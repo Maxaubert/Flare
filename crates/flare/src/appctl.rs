@@ -207,6 +207,7 @@ pub enum UiMsg {
 mod app_keys_glue;
 mod ask_glue;
 mod bar_glue;
+mod claude_glue;
 mod device_glue;
 mod install_glue;
 mod launcher_glue;
@@ -436,7 +437,7 @@ fn push_frame(app: &AppWindow, p: MarkPhase, icon: &IconPhase, pulse: f32) {
 fn compute_marks(prefs: &PrefStore) -> UiMarks {
     let store = LookStore::new(prefs.clone());
     let snap = store.input_snapshot();
-    let look = apply_look(&snap.as_input(false));
+    let look = apply_look(&snap.as_input());
     let accent = preset_accent(
         &look.theme_id,
         &look.theme_id,
@@ -553,6 +554,8 @@ pub struct AppCtl {
     rfolder: Option<crate::remote_folder::Browser>,
     rfolder_seq: u64,
     rfolder_lister: Arc<dyn crate::remote_folder::FolderLister>,
+    /// How long one listing may take before the dialog says the machine cannot be reached (rule 1373).
+    rfolder_limit: Duration,
     /// A remote tab's fitted conversation view (remote sessions PR 7).
     rconvo: remote_glue::RemoteConvoView,
     /// The host's own fitted view of a tab a remote viewer sizes (rule 1211).
@@ -689,6 +692,10 @@ pub struct AppCtl {
     downloads: crate::download_ask::DownloadQueue,
     /// The app links of web pages waiting for the person's Open (rule 252).
     app_asks: crate::app_ask::AppAsks,
+    /// The "Claude sessions" rows' ends under way (rule 1381).
+    claude_run: crate::claude_sessions::Runner,
+    /// The busy Claude sessions question while it is on the dialog (rule 1382).
+    claude_ask: Option<claude_glue::ClaudeAsk>,
     /// What opens an app link after Open: a recorder until startup hands in the shell (rule 252).
     app_launcher: Rc<dyn crate::app_ask::AppLauncher>,
     /// A plugin's question in Flare's own dialog (a fill to approve, a secret to type), one at a time (the `fill`
@@ -1163,6 +1170,7 @@ impl AppCtl {
             rfolder: None,
             rfolder_seq: 0,
             rfolder_lister: Arc::new(crate::remote_folder::NoLister),
+            rfolder_limit: crate::remote_folder::LIST_LIMIT,
             rconvo: remote_glue::RemoteConvoView::default(),
             hconvo: remote_glue::HostConvoView::default(),
             source_id: None,
@@ -1228,6 +1236,8 @@ impl AppCtl {
             device_gate: None,
             downloads: crate::download_ask::DownloadQueue::default(),
             app_asks: crate::app_ask::AppAsks::default(),
+            claude_run: crate::claude_sessions::Runner::default(),
+            claude_ask: None,
             app_launcher: Rc::new(crate::app_ask::RecordingLauncher::default()),
             plugin_ask: None,
             plugin_ask_seq: 0,
@@ -1560,6 +1570,7 @@ impl AppCtl {
             .overflow_query(&q));
         bind!(app, rc, on_dialog_cancel, |c| c.dialog_cancel());
         bind!(app, rc, on_dialog_confirm, |c| c.dialog_confirm());
+        bind!(app, rc, on_dialog_alt, |c| c.dialog_alt());
         bind!(app, rc, on_pask_fill, |c, choice: i32| c
             .answer_fill(choice));
         bind!(
@@ -1577,6 +1588,7 @@ impl AppCtl {
             .rfolder_step(down));
         bind!(app, rc, on_rfolder_open_here, |c| c.rfolder_open_here());
         bind!(app, rc, on_rfolder_cancel, |c| c.rfolder_cancel());
+        bind!(app, rc, on_rfolder_retry, |c| c.rfolder_retry());
         bind!(
             app,
             rc,
@@ -1665,6 +1677,21 @@ impl AppCtl {
             .launcher_menu_clicked(y));
         bind!(app, rc, on_launcher_picked, |c, i: i32| c.launcher_pick(i));
         bind!(app, rc, on_panel_open_in_clicked, |c| c.panel_open_in());
+        // The web bar's More menu (rule 1389).
+        bind!(
+            app,
+            rc,
+            on_panel_web_more_clicked,
+            |c, right: f32, top: f32, foot: f32| c.web_more_clicked(right, top, foot)
+        );
+        bind!(
+            app,
+            rc,
+            on_panel_web_more_tip,
+            |c, t: SharedString, x: f32, y: f32, w: f32, h: f32| {
+                c.tip_request_toward(&t, x, y, w, h, Some(TipSide::Left));
+            }
+        );
         bind!(app, rc, on_panel_pressed, |c| c.panel_focus_seen = true);
         bind!(
             app,
@@ -3306,6 +3333,8 @@ impl AppCtl {
                 .into_iter()
                 .map(|r| (r, String::new()))
                 .collect();
+        // This tab's Claude row and the "Claude sessions" flyout (rule 1380).
+        self.claude_menu_rows(id, &mut rows);
         // The plugins' actions for a shell tab, one flyout under each plugin's name (plugins phase 4).
         if shell {
             self.plugin_menu_rows(id, &mut rows);
@@ -3335,6 +3364,19 @@ impl AppCtl {
         y: f32,
         drop: Option<f32>,
     ) {
+        self.show_menu_from(kind, rows, x, y, drop, false);
+    }
+
+    /// `show_menu_at`, and `below`: a dropdown that opens downward first (the web bar's More menu, rule 1389).
+    pub(super) fn show_menu_from(
+        &mut self,
+        kind: MenuKind,
+        rows: Vec<(MenuRowData, String)>,
+        x: f32,
+        y: f32,
+        drop: Option<f32>,
+        below: bool,
+    ) {
         self.clear_tip();
         self.term.hide_thumb();
         self.menu = Some(MenuState { kind, rows });
@@ -3343,6 +3385,7 @@ impl AppCtl {
             app.set_menu_y(y);
             app.set_menu_drop(drop.is_some());
             app.set_menu_foot(drop.unwrap_or(y));
+            app.set_menu_below(drop.is_some() && below);
         }
         self.push_menu();
         if let Some(app) = self.app() {
@@ -3362,6 +3405,11 @@ impl AppCtl {
             }
             None => app.set_menu_open(false),
         }
+        app.set_panel_web_more_open(
+            self.menu
+                .as_ref()
+                .is_some_and(|m| matches!(m.kind, MenuKind::WebMore { .. })),
+        );
     }
 
     fn close_menu_quietly(&mut self) {
@@ -3417,9 +3465,14 @@ impl AppCtl {
                     self.open_recent(path);
                 }
             }
+            MenuKind::Tab { id, .. } if self.claude_menu_picked(&id.clone(), &path.clone()) => {}
             MenuKind::Tab { id, .. } if self.plugin_menu_picked(&id.clone(), &path.clone()) => {}
             MenuKind::Section { sid } => self.section_menu_picked(&sid.clone(), &row.label.clone()),
             MenuKind::Machines => self.machine_menu_picked(&path.clone()),
+            MenuKind::WebMore { tab } => {
+                let (tab, action) = (tab.clone(), path.clone());
+                self.web_more_picked(&tab, &action);
+            }
             MenuKind::Tab { id, cwd } => match row.label.as_str() {
                 "Close tab" => self.request_close(id),
                 "Copy folder path" => (self.deps.clipboard)(cwd),
@@ -3569,16 +3622,30 @@ impl AppCtl {
 
     /// A tooltip where tips usually go: right of a vertical sidebar's items, else below.
     fn tip_request(&mut self, text: &str, x: f32, y: f32, w: f32, h: f32) {
+        self.tip_request_toward(text, x, y, w, h, None);
+    }
+
+    /// A tooltip on the side `side` asks for (still flipped when there is no room), or where tips usually go. The web
+    /// bar's More button asks for the left (rule 1389): below it is the page's own window, which would hide the tip.
+    pub(super) fn tip_request_toward(
+        &mut self,
+        text: &str,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        side: Option<TipSide>,
+    ) {
         if text.is_empty() {
             self.clear_tip();
             return;
         }
         let now = self.now();
         let side_width = self.sidebar.view(self.scale, now).width_css as f32;
-        let prefer = if self.vertical() && x < side_width {
-            TipSide::Right
-        } else {
-            TipSide::Below
+        let prefer = match side {
+            Some(s) => s,
+            None if self.vertical() && x < side_width => TipSide::Right,
+            None => TipSide::Below,
         };
         let item = BoxF {
             left: f64::from(x),
@@ -5003,6 +5070,7 @@ impl AppCtl {
             self.surf7_next_due(),
             reveal,
             self.host_convo_due(),
+            self.claude_next_due(),
         ]
         .into_iter()
         .flatten()
@@ -5066,6 +5134,7 @@ impl AppCtl {
             self.sync_model_agents();
             changed = true;
         }
+        self.claude_step();
         let resuming: Vec<_> = self
             .deps
             .host
@@ -5747,6 +5816,8 @@ impl AppCtl {
             // A question has the keys: a page that holds them (Ctrl+W pressed in it) gives them back.
             if self.ask.is_some() {
                 self.web.release_focus(crate::window::hwnd_of(&app));
+                // The close question takes the dialog: a busy Claude sessions question under it goes as a Cancel.
+                self.drop_claude_ask();
             }
             match &self.ask {
                 Some(a) => {
@@ -5770,7 +5841,18 @@ impl AppCtl {
         self.refresh();
     }
 
+    /// The dialog's third button: only the busy Claude sessions question has one (Wait, rule 1382).
+    fn dialog_alt(&mut self) {
+        if self.ask.is_none() && self.claude_ask_up() {
+            self.answer_claude_ask(Some(false));
+        }
+    }
+
     fn dialog_cancel(&mut self) {
+        if self.ask.is_none() && self.claude_ask_up() {
+            self.answer_claude_ask(None);
+            return;
+        }
         if self.ask.is_none() && self.downloads.current().is_some() {
             self.answer_download(false);
             return;
@@ -5803,6 +5885,10 @@ impl AppCtl {
     }
 
     fn dialog_confirm(&mut self) {
+        if self.ask.is_none() && self.claude_ask_up() {
+            self.answer_claude_ask(Some(true));
+            return;
+        }
         if self.ask.is_none() && self.downloads.current().is_some() {
             self.answer_download(true);
             return;
@@ -6181,6 +6267,8 @@ impl AppCtl {
             self.push_term();
             self.wake_term();
         }
+        // The Claude sessions rows' ends follow the tabs' new state (rule 1381).
+        self.claude_step();
     }
 }
 
@@ -6200,8 +6288,6 @@ impl ChordTarget for Target<'_> {
             return;
         }
         if let Some(app) = self.0.app() {
-            // The UI turns solid and the backdrop comes off before the OS is asked (D7).
-            crate::look_ctl::LookCtl::with_current(|l| l.before_fullscreen());
             let w = app.window();
             w.set_fullscreen(!w.is_fullscreen());
         }
@@ -6347,6 +6433,7 @@ mod tests {
     mod app_keys_tests;
     mod arrow_tests;
     mod ask_tests;
+    mod claude_sessions_tests;
     // Rule 1118: a timer steps the slide without an OS window and on a Mac under --e2e only.
     #[test]
     fn a_timer_steps_the_slide_without_frames_and_in_a_mac_e2e_run() {
