@@ -70,7 +70,8 @@ impl AppCtl {
     /// The download question of the first waiting download is on the dialog (unless the close question
     /// has it: that one is answered first and this is asked after).
     pub(super) fn show_download_ask(&mut self) {
-        if self.ask.is_some() {
+        // The busy Claude sessions question keeps the dialog until it is answered (rule 1382).
+        if self.ask.is_some() || self.claude_ask_up() {
             return;
         }
         let Some(app) = self.app() else { return };
@@ -161,6 +162,7 @@ impl AppCtl {
     /// first) and it is not on the screen already.
     pub(super) fn sync_app_ask(&mut self) {
         if self.ask.is_none()
+            && !self.claude_ask_up()
             && self.downloads.current().is_none()
             && self.app_asks.current().is_some()
             && !self.app_asks.is_shown()
@@ -171,7 +173,7 @@ impl AppCtl {
 
     /// Shows the first waiting app link: "Open an app?", Cancel the default, Open unarmed for 0.3 s.
     pub(super) fn show_app_ask(&mut self) {
-        if self.ask.is_some() || self.downloads.current().is_some() {
+        if self.ask.is_some() || self.downloads.current().is_some() || self.claude_ask_up() {
             return;
         }
         let Some(app) = self.app() else { return };
@@ -258,7 +260,11 @@ impl AppCtl {
     /// An app link whose tab is gone is not asked about, and a tab's page on another site forgets its Cancels.
     pub(super) fn prune_app_asks(&mut self) {
         let changed = self.app_asks.prune(|t| self.web.has_tab(t));
-        if changed && self.ask.is_none() && self.downloads.current().is_none() {
+        if changed
+            && self.ask.is_none()
+            && self.downloads.current().is_none()
+            && !self.claude_ask_up()
+        {
             if self.app_asks.current().is_some() {
                 self.show_app_ask();
             } else if let Some(app) = self.app() {
@@ -298,8 +304,6 @@ impl AppCtl {
                 self.web_full_was = Some(was);
                 self.web.set_window_follows(!was);
                 if !was {
-                    // The UI turns solid and the backdrop comes off before the OS is asked (D7).
-                    crate::look_ctl::LookCtl::with_current(|l| l.before_fullscreen());
                     w.set_fullscreen(true);
                 }
             }
@@ -428,6 +432,10 @@ impl AppCtl {
                         .page_at(&tab, &flare_surfaces::web::site_of(&url));
                     if self.panels.set_web_url(&tab, &url) {
                         self.panel_changed(&tab);
+                        // "Open in browser" follows the page the panel is on now (rule 1388).
+                        if let Some(app) = self.app() {
+                            self.sync_launcher(&app);
+                        }
                     }
                 }
                 WebOut::Title { tab, title } => {
