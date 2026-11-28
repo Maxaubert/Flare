@@ -1589,10 +1589,10 @@ account is root. Windows sees every account's listeners and is unchanged. Held b
 `the_loopback_probe_tells_a_held_address_from_a_free_one` (a second account cannot be staged in a test; the
 same-user and wildcard answers were measured on this Mac). Source: macOS port phase 4 review (2026-11-08).
 1020. **macOS: the web engine is CEF, pinned to one build, cached outside the repo, and run from a bundle CEF can
-use.** `cef` and `cef-dll-sys` (tauri-apps/cef-rs) are pinned with `=156.2.0` (Cargo.lock: 156.2.0+156.0.14, CEF
-156.0.14, Chromium 156.0.8078.48; the newest release two weeks old on 2026-11-08) under
+use.** `cef` and `cef-dll-sys` (tauri-apps/cef-rs) are pinned with `=156.7.0` (Cargo.lock: 156.7.0+156.0.31, CEF
+156.0.31, Chromium 156.0.8078.100; Dependabot bump 2026-11-28, first pinned at 156.2.0 on 2026-11-08) under
 `[target.'cfg(target_os = "macos")'.dependencies]` of `crates/flare-cef` only, so Windows builds nothing of it and
-keeps WebView2 unchanged. The binary is downloaded by cef-dll-sys's build script into `$CEF_PATH/156.0.14`
+keeps WebView2 unchanged. The binary is downloaded by cef-dll-sys's build script into `$CEF_PATH/156.0.31`
 (`~/Library/Caches/flare-cef`, the CI cache) or the target dir, never the repo; the build needs CMake and Ninja. The
 dev bundle (`flare_cef::macos::bundle`, `flare-cef-bundle`, built under the target dir) has the framework in
 `Contents/Frameworks` (an APFS clone of the cached build), five helper apps (`<Name> Helper`, `(GPU)`, `(Renderer)`,
