@@ -107,8 +107,7 @@ component TitleButton inherits Rectangle {
         commands: root.commands;
         fill: transparent;
         stroke: ta.has-hover ? (root.danger ? #ffffff : (root.on-secondary ? Theme.secondary-text : Theme.text)) : (root.on-secondary ? Theme.secondary-icon : Theme.icon);
-        // Under glass the stroke is at least two device pixels (audit V7), so it never anti-aliases away.
-        stroke-width: max(root.stroke-units * root.icon-size / 24, Theme.glyph-stroke-floor * 1phx);
+        stroke-width: root.stroke-units * root.icon-size / 24;
         stroke-line-cap: round;
         stroke-line-join: round;
     }
@@ -310,7 +309,8 @@ export component AppWindow inherits Window {
     in property <length> caption-gap: 0px;
     title: "Flare";
     no-frame: !root.native-caption;
-    background: Theme.window-clear;
+    // The window is solid: its clear colour is the theme's ground (PT's setBackgroundColor).
+    background: Theme.ground-solid;
     preferred-width: 1000px;
     preferred-height: 640px;
     min-width: 560px;
@@ -882,6 +882,8 @@ export component AppWindow inherits Window {
     in property <bool> dialog-default-cancel;
     // Raised for each app-link question, so the next one starts on Cancel again in the same open dialog (rule 252).
     in property <int> dialog-question;
+    // The third button's words; "" for every question but the busy Claude sessions one (rule 1382).
+    in property <string> dialog-alt-label;
     // A plugin's question (the `fill` permission): a fill to approve (kind 0) or a secret to type (kind 1).
     in property <bool> pask-open;
     in property <int> pask-kind;
@@ -1135,6 +1137,8 @@ export component AppWindow inherits Window {
     callback overflow-query-edited(string);
     callback dialog-cancel();
     callback dialog-confirm();
+    // The dialog's third button (the busy Claude sessions question's Wait, rule 1382).
+    callback dialog-alt();
     // A plugin fill's answer (0 Deny, 1 Allow) and a secret's (OK with the text, or Cancel).
     callback pask-fill(int);
     callback pask-secret(bool, string);
@@ -1146,6 +1150,7 @@ export component AppWindow inherits Window {
     callback rfolder-step(bool);
     callback rfolder-open-here();
     callback rfolder-cancel();
+    callback rfolder-retry();
     callback tip-request(string, length, length, length, length);
     callback bar-double-clicked();
     callback title-pressed();
@@ -2209,6 +2214,7 @@ export component AppWindow inherits Window {
             step(d) => { root.rfolder-step(d); }
             open-here => { root.rfolder-open-here(); }
             cancel => { root.rfolder-cancel(); }
+            retry => { root.rfolder-retry(); }
             tip(a, b, c, d, e) => { root.tip-request(a, b, c, d, e); }
         }
         // A plugin's question sits under the close question: that one is answered first.
@@ -2249,8 +2255,10 @@ export component AppWindow inherits Window {
             opened-by-key: root.dialog-by-key;
             default-cancel: root.dialog-default-cancel;
             question: root.dialog-question;
+            alt-label: root.dialog-alt-label;
             cancel => { root.dialog-cancel(); }
             confirm => { root.dialog-confirm(); }
+            alt => { root.dialog-alt(); }
         }
         // The Copied badge shows even over a dialog (PT LAYER.toast); the tip is above it.
         // Centred over the terminal, not the window: a web panel's browser window sits above anything drawn, and the
