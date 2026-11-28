@@ -187,22 +187,11 @@ are added as milestones land.
   theme. A theme pick forgets all three, except that Custom restores what it kept. Each row shows the
   theme's colour until a pick, then a plain Reset forgets it. Held by `unset_colours_follow_the_theme_exactly`,
   `custom_keeps_no_window_colours_until_save_keeps_some` and `accent_forgets_when_handed_none_and_tells_the_painter_both_times`.
-- **See-through 0 to 70.** 0 is solid and reads "Off"; other values read "N%". The desktop shows through
-  every surface with one coat at the slider value (ground alpha = 1 - level/100). Each theme's own
-  see-through is 0; Custom keeps its own. Held by `see_through_reads_clamped_and_nonsense_as_zero`,
-  `ground_alpha_is_one_minus_the_level` and `glass_paints_the_ground_once`.
-  Under glass the title buttons' and the new-tab "+" strokes are at least 2 device pixels (audit 2026-10-20,
-  V7): a 1.1 px stroke at 100% anti-aliased into two part-covered rows and dropped out on the GPU window
-  (the minimise glyph vanished, the "+" went faint). The solid window keeps each glyph's own width. Held by
-  `glyph_stroke_floor_device_px` and `the_glyph_stroke_floor_is_set_only_under_glass`.
+- **See-through 0 to 70** (removed 2026-11-28, see "The see-through window removed" below).
 - **Edges: None, Faint, Hairline (default), Solid.** The window line and the one-pixel DWM border step
   follow the ground. Nothing is stored until a choice is made. Held by `edges_are_offered_weakest_to_strongest_by_every_number`,
   `default_to_hairline_and_read_anything_else_as_it` and `apply_is_debounced_250_ms`.
-- **Acrylic on Windows 11 through DWM, GPU renderer only.** The row reads "Needs Windows 11." on builds
-  under 22000 and "Needs Windows 11 22H2." on 22000 to 22620 (decision D6); the window stays solid there.
-  Material is set before colour, so no frame shows a translucent ground without a backdrop behind it
-  (held by `order_only_material_first_when_glass_turns_on`); a failed DWM call leaves the window solid
-  (`a_failed_backdrop_call_leaves_the_window_solid`).
+- **Acrylic on Windows 11 through DWM** (removed 2026-11-28, see "The see-through window removed" below).
 - **Fonts and size belong to no theme.** Fifteen faces with fallback stacks (default Cascadia Mono),
   base 13 px, size steps 50 to 200 percent. Ctrl+wheel (Cmd+wheel and Cmd+plus, minus and 0 on the
   Mac) moves one zoom that every tab shares, between 7 and 64 px: every open tab, hidden ones included, takes the new
@@ -213,9 +202,9 @@ are added as milestones land.
   owner may overrule any of them. Q1 (see-through on the software renderer stays solid), Q2 (21H2
   reads "Needs Windows 11 22H2."), Q3 (the reference is Prism Terminal 0.58.0) and Q4 (the transparent
   DirectComposition swapchain is used from start) wait for the owner's answer.
-- **Developer flags until M7.** `--theme`, `--see-through`, `--font`, `--font-pct`, `--accent`,
-  `--background`, `--secondary` and `--edges` wear a theme for one run; F9 and Shift+F9 walk the wall,
-  F8 steps the see-through by 10 (with the F12 overlay open). The keys write the store.
+- **Developer flags until M7.** `--theme`, `--font`, `--font-pct`, `--accent`, `--background`,
+  `--secondary` and `--edges` wear a theme for one run (`--see-through` went on 2026-11-28); F9 and
+  Shift+F9 walk the wall (with the F12 overlay open). The keys write the store.
 - **Tests that hold it.** The whole workspace: 1548 run, 1548 passed, 2 skipped (M3 ended at 1107).
   `flare-theme` 235, `flare-settings` 131, `flare-win` 93, `flare` 365 (the app crate, which holds the
   look controller, the pixel tests and the screenshots). The Prism Terminal ledger is in
@@ -500,7 +489,7 @@ the icon. Every size is held to a layout test (`layout::rows_match_prism_termina
 
 - **Every row applies at once, Settings still open (owner bug 2026-10-21).** As in Prism Terminal, a change
   reaches the live window without leaving Settings: Tab position moves the tabs to the side or the top, the
-  look rows (theme, colours, see through, Panel edges) are worn, the terminal font and size reach the grid, the
+  look rows (theme, colours, Panel edges) are worn, the terminal font and size reach the grid, the
   marks and the taskbar count follow their switches, Command help goes, the key rows hold for the next key and
   Detailed logging switches. The cause was the tab view reading its own rows (the tab position, the taskbar
   count) only on its next refresh, which closing Settings caused; the controller now listens to every row key
@@ -519,8 +508,9 @@ the icon. Every size is held to a layout test (`layout::rows_match_prism_termina
 - **Neutral controls (rule 78).** Only Save changes and an ON switch wear the accent. The chosen rail page is a
   grey fill. Rendered pixels prove it (`settings_ink::no_other_settings_file_uses_the_accent_except_the_wall_and_help_marks`).
 - **Plain words (rule 79).** Every label is plain, every subtext is at most eight words and names no key. The
-  See-through row keeps Prism Terminal's nine-word subtext (decision D5, O8), the one named exception
-  (`copy_rules::every_subtext_of_the_tables_is_at_most_eight_words_except_the_see_through_one`).
+  See-through row kept Prism Terminal's nine-word subtext (decision D5, O8) until the row went on 2026-11-28;
+  the Flare hotkeys row is the one named exception now
+  (`copy_rules::every_subtext_of_the_tables_is_at_most_eight_words_except_the_flare_hotkeys_one`).
 - **One colour picker with alpha everywhere.** HEX, RGBA and HSLA with the format toggle (remembered), the three
   named sliders, before and after, Escape reverts exactly the opening value. A colour field commits only on
   Enter or on losing focus, and only with a parseable change (rule 77). Tests: `picker::*`, `settings_colour::*`.
@@ -2433,14 +2423,14 @@ Spec `docs/superpowers/specs/2026-11-10-ask-agent-additions-design.md`, section 
   typing in the page, a navigation, the panel or tab closing, or after 60 s. It is drawn only where the agent's cursor may be (the page
   in front and live: not under a Flare menu, the still, another tab or a minimised window) and never over a pop-up; with a pop-up open
   the call answers "a pop-up is open, the person must finish it". The tool text says it is for steps the person must do themselves.
-- **The person points ("Draw arrow").** A button left of the close button in the web bar (and in a mini-app's header), only on a tab with an
+- **The person points ("Draw arrow").** A row of the web bar's More menu (rule 1389; before 2026-11-28 a button left of the close button) and a button in a mini-app's header, only on a tab with an
   agent, on a web page or a mini-app (never a plugin's page), and not while a pop-up is open. It puts a pad over the page: a layered
   window, every pixel at alpha 1, that catches the mouse and never takes the keyboard from the page. Press, drag and release are read on
   the 16 ms agent tick; a blue arrow follows live. On release Flare asks the browser, with no page script, what is under the head
   (`DOM.getNodeForLocation`, then `Accessibility.getPartialAXTree` for its role and name, the nearest element a look would list) and types
   this at the prompt, unsent (a Claude tab with hooks gets nothing typed and hears of the arrow in the quiet context instead, 2026-11-15,
   rule 1268): `About this arrow on <site>:`, `> points at: <role> "<name>"`, `> at: x, y in a W x H page`,
-  `> (use browser_look to see it)`. A click with no drag points at the target from up and left. Cancel: the button again, a right click,
+  `> (use browser_look to see it)`. A click with no drag points at the target from up and left. Cancel: the button again (in the web bar the row, which says "Stop drawing the arrow" while it is on), a right click,
   Escape (in the page or in Flare's window), a menu, a tab switch, a pop-up or a navigation.
 - **The agent sees the person's arrow.** It is kept for 5 minutes or until the page moves on. The next `browser_look` gets
   `user_arrow` `{from, to, ref, role, name}` (a ref is made for the element when the look did not list it) and its screenshot has the
@@ -3302,6 +3292,53 @@ Follow-ups to A1 to A6 (PR #339).
   `an_android_panel_takes_touches_in_dp_and_keys`, `an_android_panel_shows_slow_still_and_asleep` and
   `a_mac_chooser_has_an_android_setup_row_that_leads_to_the_licence`, and the unit tests named in rules 1361 to 1369.
 
+## Claude sessions in all tabs, 2026-11-28
+
+- **End and start Claude without closing a tab** (Max, 2026-11-28: "some way for me to close all sessions
+  without closing the tabs ... in one place"; he chose a menu item over an MCP command, and does not want a restart
+  row). A tab's right-click menu has "End Claude session" (Claude runs there) or "Start Claude" (the shell waits at its
+  prompt), and a "Claude sessions" flyout: "End all Claude sessions (N)" and "Start Claude in all tabs (N)". An idle Claude gets `/exit` and Enter; a busy one asks
+  first (Cancel, Wait, End now; End now sends Escape first); a draft in the prompt box is never sent, `/exit` goes only
+  into an empty prompt box on the screen and its Enter only once the box shows it; Start types
+  `claude --resume <id>` with the tab's last session, or `claude`. Remote tabs are left out. Rules 1380 to 1382.
+  Held by `claude_sessions.rs`'s tests and `appctl/tests/claude_sessions_tests.rs`. Design:
+  `docs/superpowers/specs/2026-11-28-session-controls-design.md`.
+
+## The see-through window removed, 2026-11-28
+
+Max (2026-11-28): "remove the see through window feature. I want that feature but only for mac, and it should
+be liquid glass, not just transparent or acrylic or whatever, so remove the current feature." Liquid Glass on the
+Mac comes later as its own feature; nothing here blocks it.
+
+- **Every window is solid, on Windows and macOS.** The window wears its theme ground; no surface lets the desktop
+  through. The main window is never created transparent, there is no DWM backdrop (acrylic) call and no Mac
+  `NSVisualEffectView`. Held by `the_window_sheet_is_always_opaque`, `every_theme_wears_an_opaque_ground`,
+  `the_window_ground_is_the_opaque_solid_ground` and `the_main_window_is_never_created_transparent`.
+- **Gone from Settings.** The See-through row (`term-acrylic`) is not drawn and Find does not offer it; Save as
+  Custom saves the theme and agent colours ("Saves the theme and agent colours as Custom"). Held by
+  `row_finds_by_id_and_there_is_no_see_through_row` and
+  `the_wall_sits_under_the_theme_row_and_the_window_colours_under_the_wall`.
+- **Old settings load and are ignored.** A stored `flare.term.seeThrough` is read by nothing and never written
+  again; a saved Custom's `seeThrough` field is read no more and dropped on the next save. Held by
+  `an_old_see_through_level_is_ignored_and_the_window_stays_solid`, `nothing_writes_the_old_see_through_level`,
+  `older_keys_are_read_no_more` and `an_old_see_through_level_leaves_the_window_solid`.
+- **Prism Terminal's transparency imports as nothing.** `prism.term.acrylic`, `prism.term.opacity` and
+  `prism.term.seeThrough` write nothing; a Custom loses its `acrylic`, `opacity` and `seeThrough` fields; the
+  grounds the glass touched (the Custom's own, the picked Background, the Background a Custom keeps) are written
+  opaque, their colour kept. Held by `the_legacy_keys_map_to_nothing_and_no_background_is_made_from_them`,
+  `a_saved_custom_loses_its_glass_fields_and_its_ground_goes_opaque`, `the_see_through_level_maps_to_nothing`,
+  `imported_transparency_maps_to_nothing_and_the_window_stays_solid` and
+  `an_old_see_through_profile_imports_a_solid_window`; the e2e `opacityAlpha`.
+- **What stays.** The window edge and its 250 ms border (`frame_ctl::WindowFrame`, the old window material), the
+  dark or light window frame by the ground (DWM immersive dark, the Mac's Aqua appearance), alpha in picked
+  colours, and the dictation widget's rounded card: the GPU instance still presents through DirectComposition on
+  Windows 11 22H2 and later for it alone (`AlphaPlan`, `the_alpha_plan_needs_the_gpu_and_the_22h2_build`).
+- **Removed with it.** `flare-theme`'s `see_through` module and its lift test, `flare-win`'s `material` module and
+  the DWM backdrop call, the Mac glass (`macos/glass.rs` became `macos/ns_window.rs`), the Slint `window-clear`
+  and `glyph-stroke-floor` properties, the `--see-through` flag, the e2e `seeThrough` scenario (retired in the
+  ledger), `tools/material-spike` and `tools/glass-light`. Regression rules 73, 149, 150 and 152 are retired;
+  parity DIFF-30 records the difference.
+
 ## Panel launcher and "Open in", 2026-11-24
 
 Spec `docs/superpowers/specs/2026-11-24-panel-launcher-design.md`, rules 1384 to 1388. Mockups approved by Max
@@ -3317,7 +3354,7 @@ Spec `docs/superpowers/specs/2026-11-24-panel-launcher-design.md`, rules 1384 to
   Crossing the 6 px gap to the menu keeps it open, and it closes 250 ms after the pointer has left both. A click opens
   it with the keys (arrows, Home, End, Enter, Escape); a menu the pointer opened leaves every key alone, so an agent's
   Escape is never swallowed.
-- **"Open in".** The panel header (or a web page's bar) has a labelled button: "Open in <app>" (the default app's name
+- **"Open in".** The panel header has a labelled button (a web page has it as a row of the bar's More menu, rule 1389): "Open in <app>" (the default app's name
   on Windows, "default app" when it is not known), "Open in browser" for a page, "Show in Explorer" for a file a click
   would never open. It uses the openers file links use, so nothing runs that a click would not run.
 - **Tests.** The unit tests in `launcher.rs` (the hover rules with the clock passed in, where it shows, the rows, Last
@@ -3327,6 +3364,45 @@ Spec `docs/superpowers/specs/2026-11-24-panel-launcher-design.md`, rules 1384 to
 - **Not yet.** A Mac lookup of the default app's name; an e2e scenario of its own (the window tests run the real
   controller and window headless).
 
+## Remote machines: found again after an address change, and no endless Loading, 2026-11-25
+
+Max, 2026-11-25: the router gave the paired Mac Mini a new address, Flare kept the old one, and "Choose a folder on
+Maxs-Mac-Mini" stayed on "Loading..." with nothing to say. Rules 1373 and 1374.
+
+- **A linked machine is found again.** When a paired machine's saved address does not answer (one 3 s check), Flare
+  asks the network (mDNS) for its `.local` names: the one saved at pairing (new `hostname` field), `<name>.local`, and
+  the name its Flare answers while Computer sharing is on. At a new address ssh must prove the SSH host key pinned at
+  pairing (`HostKeyAlias` to the old pin, strict checking); only then is the new address pinned and saved in
+  `machines.json`. A computer there with another key is never used: "Its identity changed. Pair again". Every remote
+  tab, its reconnects and the folder browser go through it (`machine_follow`).
+- **The folder browser always ends.** After 20 s with no answer, or when the machine cannot be reached, the dialog says
+  "Cannot reach <name>. Check that it is on and on this network." under the list, with a Try again button. A listing
+  that comes later is still shown.
+- **Not yet.** Settings > Machines' Test and the Preview tunnel still use the saved address as it is (they follow once
+  a tab or the folder browser has saved the new one). A machine with no pinned key (an `~/.ssh/config` alias) is not
+  followed. Real hardware: checked by hand only that Windows' OpenSSH 9.5 passes `HostKeyAlias` with the right key and
+  fails it with another.
+## The web bar's More menu, 2026-11-28
+
+Max, 2026-11-28: "make the arrow in browser, the one used to draw arrows, a 3 dot menu, and inside that menu we have
+options like open in default browser, and draw arrow, and others in the future, vertical 3 dot menu." Rule 1389.
+
+- **What it is.** A web page's bar has one icon-only button left of the close: three dots one above the other ("More",
+  with a tooltip on its left, over the bar). It replaces the bar's "Open in browser" button and its "Draw arrow"
+  button. A click drops Flare's own menu from it (the menu every other Flare menu uses, under the button with the right
+  edges together; the page shows its still under it, like under any Flare menu). The button is pressed while the menu
+  is open.
+- **The rows.** "Open in browser" (only for an http or https page, the same rules and opener as "Open in", rule 1388),
+  then "Draw arrow" (only where the draw mode is offered, rule 256), which says "Stop drawing the arrow" while it is on.
+  A row with nothing to do is left out, and the button hides when no row is left (an empty page in a tab with no
+  agent). The rows are a list (`menus_ui::web_more_rows`), so a new one is one more entry; each row carries its action,
+  so a pick never goes by its words.
+- **Keys.** The keys of Flare's other menus: Escape closes it, and a click outside closes it.
+- **Not changed.** The panel header's "Open in" for a file and a mini-app's header "Draw arrow" button stay as they were.
+- **Tests.** `menus_ui::tests::the_web_more_menu_lists_only_what_it_can_do`, `ui_tests::panel` (the button shows only
+  with a row, the field's room, the call back with its edges), `ui_tests::icons_misc` (the glyph at full size at every
+  scale), `appctl/tests/launcher_tests.rs` (the drop under the button, "Open in browser" with real clicks, Escape, the
+  tooltip on the left) and `arrow_tests::draw_arrow_starts_and_stops_from_the_more_menu`.
 
 ## Remote tabs: faster typing, with timing in the log, 2026-11-28
 
