@@ -295,7 +295,7 @@ fn actions_are_pinned_to_major_tags_that_exist() {
     let wf = read(WF);
     let allowed = [
         "actions/checkout@v4",
-        "actions/setup-dotnet@v4",
+        "actions/setup-dotnet@v6",
         "Swatinem/rust-cache@v2",
         "taiki-e/install-action@v2",
         "actions/upload-artifact@v4",
