@@ -200,13 +200,17 @@ pub enum UiMsg {
     RemoteFolder(crate::remote_folder::FolderMsg),
     /// The device panel's source has events waiting, or a boot's second passed (issue #248).
     Device(DeviceMsg),
+    /// The panel launcher's workers (2026-11-24): a picked file the panel cannot show, a default app's name.
+    Launcher(launcher_glue::LauncherMsg),
 }
 
 mod app_keys_glue;
 mod ask_glue;
 mod bar_glue;
+mod claude_glue;
 mod device_glue;
 mod install_glue;
+mod launcher_glue;
 mod mods_glue;
 mod notice_glue;
 mod plugins_glue;
@@ -433,7 +437,7 @@ fn push_frame(app: &AppWindow, p: MarkPhase, icon: &IconPhase, pulse: f32) {
 fn compute_marks(prefs: &PrefStore) -> UiMarks {
     let store = LookStore::new(prefs.clone());
     let snap = store.input_snapshot();
-    let look = apply_look(&snap.as_input(false));
+    let look = apply_look(&snap.as_input());
     let accent = preset_accent(
         &look.theme_id,
         &look.theme_id,
@@ -550,6 +554,8 @@ pub struct AppCtl {
     rfolder: Option<crate::remote_folder::Browser>,
     rfolder_seq: u64,
     rfolder_lister: Arc<dyn crate::remote_folder::FolderLister>,
+    /// How long one listing may take before the dialog says the machine cannot be reached (rule 1373).
+    rfolder_limit: Duration,
     /// A remote tab's fitted conversation view (remote sessions PR 7).
     rconvo: remote_glue::RemoteConvoView,
     /// The host's own fitted view of a tab a remote viewer sizes (rule 1211).
@@ -686,6 +692,10 @@ pub struct AppCtl {
     downloads: crate::download_ask::DownloadQueue,
     /// The app links of web pages waiting for the person's Open (rule 252).
     app_asks: crate::app_ask::AppAsks,
+    /// The "Claude sessions" rows' ends under way (rule 1381).
+    claude_run: crate::claude_sessions::Runner,
+    /// The busy Claude sessions question while it is on the dialog (rule 1382).
+    claude_ask: Option<claude_glue::ClaudeAsk>,
     /// What opens an app link after Open: a recorder until startup hands in the shell (rule 252).
     app_launcher: Rc<dyn crate::app_ask::AppLauncher>,
     /// A plugin's question in Flare's own dialog (a fill to approve, a secret to type), one at a time (the `fill`
@@ -700,6 +710,8 @@ pub struct AppCtl {
     plugin_notices: crate::plugin_notice::Notices,
     /// The prompt hook's `panel.state` calls that wait for a page's selection (rule 1268), by the read's id.
     quiet_reads: quiet_glue::QuietReads,
+    /// The panel launcher and the panel header's "Open in" (2026-11-24, `launcher_glue`).
+    launcher: launcher_glue::LauncherState,
     /// The panel had the keys at the last look, so they go back to the terminal when it goes away.
     panel_focus_seen: bool,
     /// The key being handled is one the page's key filter handed back (macOS): it never goes to the page again.
@@ -715,6 +727,10 @@ pub struct AppCtl {
     /// (rule 296). None in a run that serves none.
     keep_awake: Option<Arc<dyn flare_win::keep_awake::KeepAwake>>,
     awake_hold: Option<flare_win::keep_awake::Hold>,
+    /// What keeps this app out of App Nap while it serves a remote session, and the hold while it does (rule 1392).
+    /// None in a run that serves none.
+    no_nap: Option<Arc<dyn flare_win::app_nap::NoNap>>,
+    nap_hold: Option<flare_win::app_nap::NapHold>,
     /// Remote sessions (PR 6): this run's copies of the host files remote tabs' links fetched (rule 303).
     remote_copies: Arc<crate::remote_files::Copies>,
     /// The staged build of an installed copy (install when idle); None for any other run.
@@ -1158,6 +1174,7 @@ impl AppCtl {
             rfolder: None,
             rfolder_seq: 0,
             rfolder_lister: Arc::new(crate::remote_folder::NoLister),
+            rfolder_limit: crate::remote_folder::LIST_LIMIT,
             rconvo: remote_glue::RemoteConvoView::default(),
             hconvo: remote_glue::HostConvoView::default(),
             source_id: None,
@@ -1223,12 +1240,15 @@ impl AppCtl {
             device_gate: None,
             downloads: crate::download_ask::DownloadQueue::default(),
             app_asks: crate::app_ask::AppAsks::default(),
+            claude_run: crate::claude_sessions::Runner::default(),
+            claude_ask: None,
             app_launcher: Rc::new(crate::app_ask::RecordingLauncher::default()),
             plugin_ask: None,
             plugin_ask_seq: 0,
             plugin_ask_ended: None,
             plugin_notices: crate::plugin_notice::Notices::default(),
             quiet_reads: quiet_glue::QuietReads::default(),
+            launcher: launcher_glue::LauncherState::default(),
             panel_focus_seen: false,
             key_from_page: false,
             panel_front_seen: None,
@@ -1238,6 +1258,8 @@ impl AppCtl {
             keep_awake: None,
             remote_copies: Arc::new(crate::remote_files::Copies::in_temp()),
             awake_hold: None,
+            no_nap: None,
+            nap_hold: None,
             mods: None,
             staged: None,
         };
@@ -1554,6 +1576,7 @@ impl AppCtl {
             .overflow_query(&q));
         bind!(app, rc, on_dialog_cancel, |c| c.dialog_cancel());
         bind!(app, rc, on_dialog_confirm, |c| c.dialog_confirm());
+        bind!(app, rc, on_dialog_alt, |c| c.dialog_alt());
         bind!(app, rc, on_pask_fill, |c, choice: i32| c
             .answer_fill(choice));
         bind!(
@@ -1571,6 +1594,7 @@ impl AppCtl {
             .rfolder_step(down));
         bind!(app, rc, on_rfolder_open_here, |c| c.rfolder_open_here());
         bind!(app, rc, on_rfolder_cancel, |c| c.rfolder_cancel());
+        bind!(app, rc, on_rfolder_retry, |c| c.rfolder_retry());
         bind!(
             app,
             rc,
@@ -1649,6 +1673,31 @@ impl AppCtl {
         bind!(app, rc, on_preview_chip_clicked, |c| c
             .preview_chip_clicked());
         bind!(app, rc, on_rconvo_take_over, |c| c.remote_convo_take_over());
+        // The panel launcher and "Open in" (2026-11-24, `launcher_glue`).
+        bind!(app, rc, on_launcher_hover, |c, zone: i32, on: bool| c
+            .launcher_hover(zone, on));
+        bind!(app, rc, on_launcher_clicked, |c| c.launcher_clicked());
+        bind!(app, rc, on_launcher_menu_moved, |c, y: f32| c
+            .launcher_menu_moved(y));
+        bind!(app, rc, on_launcher_menu_clicked, |c, y: f32| c
+            .launcher_menu_clicked(y));
+        bind!(app, rc, on_launcher_picked, |c, i: i32| c.launcher_pick(i));
+        bind!(app, rc, on_panel_open_in_clicked, |c| c.panel_open_in());
+        // The web bar's More menu (rule 1389).
+        bind!(
+            app,
+            rc,
+            on_panel_web_more_clicked,
+            |c, right: f32, top: f32, foot: f32| c.web_more_clicked(right, top, foot)
+        );
+        bind!(
+            app,
+            rc,
+            on_panel_web_more_tip,
+            |c, t: SharedString, x: f32, y: f32, w: f32, h: f32| {
+                c.tip_request_toward(&t, x, y, w, h, Some(TipSide::Left));
+            }
+        );
         bind!(app, rc, on_panel_pressed, |c| c.panel_focus_seen = true);
         bind!(
             app,
@@ -1862,6 +1911,35 @@ impl AppCtl {
     /// Sets whose keys apply (tests of the Mac keys on any system).
     pub fn set_key_os(&mut self, os: KeyOs) {
         self.key_os = os;
+    }
+
+    /// The system of the tab in front's host when it is a remote tab whose host said what it is (`remote.hello`),
+    /// else None (rule 1391).
+    pub fn front_host_os(&self) -> Option<flare_tabs::tabs::Os> {
+        self.model.active_shell()?.remote.as_ref()?.kind
+    }
+
+    /// What the shell in front (`handle`) gets for a key the app did not take: the Mac way on macOS (Cmd never types),
+    /// and on a PC the editing keys as a remote tab's host reads them, unless a full-screen program has its screen
+    /// (rule 1391).
+    pub fn front_pty_key(
+        &self,
+        ev: &KeyEvent,
+        handle: &TermHandle,
+    ) -> flare_term::mac_keys::PtyKey {
+        let host = self.front_host_os();
+        let alt_screen = host.is_some() && handle.mode().alt_screen;
+        crate::keymap::tab_pty_key(self.key_os, host, alt_screen, ev, self.option_as_meta())
+    }
+
+    /// The system whose editor keys the tab's shell reads: its host's for a remote tab whose host is known, else this
+    /// machine's (rule 1391).
+    fn shell_key_os(&self, id: &str) -> KeyOs {
+        match self.model.remote_of(id).and_then(|m| m.kind) {
+            Some(flare_tabs::tabs::Os::Mac) => KeyOs::Mac,
+            Some(flare_tabs::tabs::Os::Pc) => KeyOs::Windows,
+            None => self.key_os,
+        }
     }
 
     /// "Use Option as Meta" (macOS; default off, like Terminal.app).
@@ -2113,6 +2191,9 @@ impl AppCtl {
 
         self.push_term();
         self.update_skeleton(now);
+        // The panel launcher and "Open in" follow the panel of the tab in front (2026-11-24), after the skeleton (the
+        // launcher hides under it).
+        self.sync_launcher(&app);
         self.update_clock();
         self.update_badge();
         // What changed on the tabs since the last refresh goes to the plugins that listen (one round a refresh).
@@ -2699,7 +2780,14 @@ impl AppCtl {
                     open_id,
                 );
                 self.model.set_remote_live(&s.id, live.clone());
+                // Rule 1390: the agent `tabs.json` saved for it (the boot put it on the placeholder) stays on the tab
+                // for its icon until the host's first status sets or drops it. Never a resume: the host owns that.
+                let saved = self.model.agent_kind(&s.id);
                 self.start_remote(&s.id, &r.machine, &s.cwd, None, live);
+                if let Some(k) = saved {
+                    self.model.set_agent(&s.id, Some(k));
+                    self.hub.seed_remote_agent(&s.id, DetectedAgent::from(k));
+                }
                 continue;
             }
             // A hidden session comes back hidden, at its opener's last size (rule 1302), resumed as a local tab is.
@@ -3251,6 +3339,8 @@ impl AppCtl {
                 .into_iter()
                 .map(|r| (r, String::new()))
                 .collect();
+        // This tab's Claude row and the "Claude sessions" flyout (rule 1380).
+        self.claude_menu_rows(id, &mut rows);
         // The plugins' actions for a shell tab, one flyout under each plugin's name (plugins phase 4).
         if shell {
             self.plugin_menu_rows(id, &mut rows);
@@ -3280,6 +3370,19 @@ impl AppCtl {
         y: f32,
         drop: Option<f32>,
     ) {
+        self.show_menu_from(kind, rows, x, y, drop, false);
+    }
+
+    /// `show_menu_at`, and `below`: a dropdown that opens downward first (the web bar's More menu, rule 1389).
+    pub(super) fn show_menu_from(
+        &mut self,
+        kind: MenuKind,
+        rows: Vec<(MenuRowData, String)>,
+        x: f32,
+        y: f32,
+        drop: Option<f32>,
+        below: bool,
+    ) {
         self.clear_tip();
         self.term.hide_thumb();
         self.menu = Some(MenuState { kind, rows });
@@ -3288,6 +3391,7 @@ impl AppCtl {
             app.set_menu_y(y);
             app.set_menu_drop(drop.is_some());
             app.set_menu_foot(drop.unwrap_or(y));
+            app.set_menu_below(drop.is_some() && below);
         }
         self.push_menu();
         if let Some(app) = self.app() {
@@ -3307,6 +3411,11 @@ impl AppCtl {
             }
             None => app.set_menu_open(false),
         }
+        app.set_panel_web_more_open(
+            self.menu
+                .as_ref()
+                .is_some_and(|m| matches!(m.kind, MenuKind::WebMore { .. })),
+        );
     }
 
     fn close_menu_quietly(&mut self) {
@@ -3362,9 +3471,14 @@ impl AppCtl {
                     self.open_recent(path);
                 }
             }
+            MenuKind::Tab { id, .. } if self.claude_menu_picked(&id.clone(), &path.clone()) => {}
             MenuKind::Tab { id, .. } if self.plugin_menu_picked(&id.clone(), &path.clone()) => {}
             MenuKind::Section { sid } => self.section_menu_picked(&sid.clone(), &row.label.clone()),
             MenuKind::Machines => self.machine_menu_picked(&path.clone()),
+            MenuKind::WebMore { tab } => {
+                let (tab, action) = (tab.clone(), path.clone());
+                self.web_more_picked(&tab, &action);
+            }
             MenuKind::Tab { id, cwd } => match row.label.as_str() {
                 "Close tab" => self.request_close(id),
                 "Copy folder path" => (self.deps.clipboard)(cwd),
@@ -3514,16 +3628,30 @@ impl AppCtl {
 
     /// A tooltip where tips usually go: right of a vertical sidebar's items, else below.
     fn tip_request(&mut self, text: &str, x: f32, y: f32, w: f32, h: f32) {
+        self.tip_request_toward(text, x, y, w, h, None);
+    }
+
+    /// A tooltip on the side `side` asks for (still flipped when there is no room), or where tips usually go. The web
+    /// bar's More button asks for the left (rule 1389): below it is the page's own window, which would hide the tip.
+    pub(super) fn tip_request_toward(
+        &mut self,
+        text: &str,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        side: Option<TipSide>,
+    ) {
         if text.is_empty() {
             self.clear_tip();
             return;
         }
         let now = self.now();
         let side_width = self.sidebar.view(self.scale, now).width_css as f32;
-        let prefer = if self.vertical() && x < side_width {
-            TipSide::Right
-        } else {
-            TipSide::Below
+        let prefer = match side {
+            Some(s) => s,
+            None if self.vertical() && x < side_width => TipSide::Right,
+            None => TipSide::Below,
         };
         let item = BoxF {
             left: f64::from(x),
@@ -3634,6 +3762,8 @@ impl AppCtl {
         let Some(app) = self.app() else { return };
         let fs = self.term.find_state();
         app.set_find_open(fs.open);
+        // The panel launcher shares the find bar's corner and goes while it is open (rule 1384).
+        self.launcher_find_changed(&app, fs.open);
         if app.get_find_query().as_str() != fs.query {
             app.set_find_query(fs.query.as_str().into());
         }
@@ -3792,10 +3922,13 @@ impl AppCtl {
         let option_as_meta = self.option_as_meta();
         // Agent hotkeys with Claude in front: the prompt is a text box (rule 1235). Only Claude: Flare knows no
         // other agent's editor keys.
+        // The keys are this machine's; the editor keys sent are those of the system the agent runs on (rule 1391).
+        let shell_os = self.shell_key_os(&front.id);
         if ctx.agent_keys
             && armed == Some(flare_agent::kinds::AgentKind::Claude)
             && let Some(KeyDone::Handled) =
-                self.term.prompt_key(&info, ev, self.key_os, option_as_meta)
+                self.term
+                    .prompt_key(&info, ev, self.key_os, shell_os, option_as_meta)
         {
             self.push_term();
             self.wake_term();
@@ -4943,6 +5076,7 @@ impl AppCtl {
             self.surf7_next_due(),
             reveal,
             self.host_convo_due(),
+            self.claude_next_due(),
         ]
         .into_iter()
         .flatten()
@@ -5006,6 +5140,7 @@ impl AppCtl {
             self.sync_model_agents();
             changed = true;
         }
+        self.claude_step();
         let resuming: Vec<_> = self
             .deps
             .host
@@ -5098,6 +5233,10 @@ impl AppCtl {
         if ev.pressed && ev.key == "Escape" && self.menu.is_some() {
             self.close_menu();
             return KeyOutcome::Consumed;
+        }
+        // The panel launcher's open menu (rule 1385): a keyed one holds its keys; Escape closes any.
+        if let Some(out) = self.launcher_key(ev) {
+            return out;
         }
         // Escape while the person draws an arrow ends the draw mode and goes nowhere else (rule 256).
         if ev.pressed
@@ -5683,6 +5822,8 @@ impl AppCtl {
             // A question has the keys: a page that holds them (Ctrl+W pressed in it) gives them back.
             if self.ask.is_some() {
                 self.web.release_focus(crate::window::hwnd_of(&app));
+                // The close question takes the dialog: a busy Claude sessions question under it goes as a Cancel.
+                self.drop_claude_ask();
             }
             match &self.ask {
                 Some(a) => {
@@ -5706,7 +5847,18 @@ impl AppCtl {
         self.refresh();
     }
 
+    /// The dialog's third button: only the busy Claude sessions question has one (Wait, rule 1382).
+    fn dialog_alt(&mut self) {
+        if self.ask.is_none() && self.claude_ask_up() {
+            self.answer_claude_ask(Some(false));
+        }
+    }
+
     fn dialog_cancel(&mut self) {
+        if self.ask.is_none() && self.claude_ask_up() {
+            self.answer_claude_ask(None);
+            return;
+        }
         if self.ask.is_none() && self.downloads.current().is_some() {
             self.answer_download(false);
             return;
@@ -5739,6 +5891,10 @@ impl AppCtl {
     }
 
     fn dialog_confirm(&mut self) {
+        if self.ask.is_none() && self.claude_ask_up() {
+            self.answer_claude_ask(Some(true));
+            return;
+        }
         if self.ask.is_none() && self.downloads.current().is_some() {
             self.answer_download(true);
             return;
@@ -5794,6 +5950,7 @@ impl AppCtl {
             UiMsg::Reopen(r) => self.reopened(r),
             UiMsg::RemoteFolder(m) => self.rfolder_answered(m),
             UiMsg::Device(m) => self.device_msg(m),
+            UiMsg::Launcher(m) => self.launcher_msg(m),
             UiMsg::StarterFolders(list) => self.starters = list,
             UiMsg::Machines(list) => self.set_machines(list),
             UiMsg::HostConvo(read) => self.on_host_convo(read),
@@ -6116,6 +6273,8 @@ impl AppCtl {
             self.push_term();
             self.wake_term();
         }
+        // The Claude sessions rows' ends follow the tabs' new state (rule 1381).
+        self.claude_step();
     }
 }
 
@@ -6135,8 +6294,6 @@ impl ChordTarget for Target<'_> {
             return;
         }
         if let Some(app) = self.0.app() {
-            // The UI turns solid and the backdrop comes off before the OS is asked (D7).
-            crate::look_ctl::LookCtl::with_current(|l| l.before_fullscreen());
             let w = app.window();
             w.set_fullscreen(!w.is_fullscreen());
         }
@@ -6282,6 +6439,7 @@ mod tests {
     mod app_keys_tests;
     mod arrow_tests;
     mod ask_tests;
+    mod claude_sessions_tests;
     // Rule 1118: a timer steps the slide without an OS window and on a Mac under --e2e only.
     #[test]
     fn a_timer_steps_the_slide_without_frames_and_in_a_mac_e2e_run() {
@@ -6296,6 +6454,7 @@ mod tests {
     mod ctl_socket_tests;
     mod device_input_tests;
     mod key_release_tests;
+    mod launcher_tests;
     mod md_tests;
     mod mods_tests;
     mod page_keys_tests;
@@ -6351,6 +6510,8 @@ mod tests {
         lookup: Option<Arc<dyn SessionLookup>>,
         /// The plugin folder the host hands new shells (None: the environment is untouched).
         plugin_dir: Option<String>,
+        /// The places of saved tabs that are remote tabs on the machine `mac` (rule 1390).
+        saved_remote: Vec<usize>,
     }
 
     struct Fx {
@@ -6381,7 +6542,14 @@ mod tests {
                     .map(|(i, (cwd, agent))| SavedTab {
                         cwd: (*cwd).to_string(),
                         agent: *agent,
-                        remote: None,
+                        remote: opts.saved_remote.contains(&i).then(|| {
+                            flare_tabs::restore::SavedRemote {
+                                machine: "mac".into(),
+                                host_tab: Some(format!("h{i}")),
+                                last_seq: 0,
+                                open_id: Some(format!("o{i}")),
+                            }
+                        }),
                         session: opts
                             .saved_sessions
                             .get(i)
@@ -6603,6 +6771,41 @@ mod tests {
         assert!(rows.row_data(1).unwrap().loading);
         assert_eq!(f.h.comp.get_front_kind(), 3);
         assert_eq!(f.sp.made().len(), 0);
+    }
+
+    /// Rule 1390: a remote tab saved with its host's agent wears that agent's icon from the first frame, with no
+    /// loading ring (nothing resumes here), and keeps it once the restore attached it, until its host speaks. It is
+    /// never armed by what was saved.
+    #[test]
+    fn a_restored_remote_tab_wears_its_saved_agent_from_the_first_frame() {
+        let f = fx_with(Opts {
+            saved: vec![
+                ("/Users/max/proj", Some(AgentKind::Claude)),
+                ("C:\\a", None),
+            ],
+            saved_remote: vec![0],
+            active: 1,
+            ..Opts::default()
+        });
+        let rows = f.h.comp.get_tab_rows();
+        let first = rows.row_data(0).unwrap();
+        assert_eq!(first.agent, 1, "the Claude icon from the first frame");
+        assert!(!first.loading, "a remote tab resumes nothing here");
+        f.start_restore_and_wait();
+        f.pump_until("the local shell", |f| !f.made_with("C:\\a").is_empty());
+        let id = f.ctl.borrow().model().state.tabs[0].id.clone();
+        assert!(f.ctl.borrow().model().remote_of(&id).is_some());
+        f.ctl.borrow_mut().refresh();
+        let rows = f.h.comp.get_tab_rows();
+        assert_eq!(rows.row_data(0).unwrap().agent, 1, "kept once attached");
+        let c = f.ctl.borrow();
+        assert_eq!(
+            c.agent_view.armed(&id),
+            None,
+            "never armed by what was saved"
+        );
+        assert_eq!(c.model().agent_kind(&id), Some(AgentKind::Claude));
+        assert_eq!(c.model().saved().tabs[0].agent, Some(AgentKind::Claude));
     }
 
     #[test]
