@@ -3,11 +3,11 @@
 
 /// The `cef` and `cef-dll-sys` crate version (workspace `Cargo.toml`, both pinned with `=` to the part before `+`:
 /// Cargo ignores build metadata in a requirement, and `Cargo.lock` holds the full version).
-pub const CRATE_VERSION: &str = "156.2.0+156.0.14";
+pub const CRATE_VERSION: &str = "156.7.0+156.0.31";
 /// The CEF build those crates were generated for (the part after `+`), the folder name under the cache.
-pub const CEF_VERSION: &str = "156.0.14";
-/// The Chromium inside that CEF build (the archive's name: `cef_binary_156.0.14+g4fa4ab5+chromium-156.0.8078.48`).
-pub const CHROMIUM_VERSION: &str = "156.0.8078.48";
+pub const CEF_VERSION: &str = "156.0.31";
+/// The Chromium inside that CEF build (the archive's name: `cef_binary_156.0.31+ge603d97+chromium-156.0.8078.100`).
+pub const CHROMIUM_VERSION: &str = "156.0.8078.100";
 
 /// Where the CEF binary goes (`CEF_PATH`): a cache outside the repo, under the user's Library. cef-dll-sys's build
 /// script downloads the archive into `<this>/<CEF_VERSION>/cef_macos_aarch64` when it is missing; without `CEF_PATH`

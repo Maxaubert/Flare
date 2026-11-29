@@ -100,7 +100,7 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/Library/Caches/flare-cef
-          key: cef-macos-arm64-156.0.14
+          key: cef-macos-arm64-156.0.31
       - name: No em-dashes
         shell: bash
         run: bash tools/release/check-no-emdash.sh
@@ -196,7 +196,7 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/Library/Caches/flare-cef
-          key: cef-macos-arm64-156.0.14
+          key: cef-macos-arm64-156.0.31
       # flare-device too: its flare-sim-host lands next to target/release/flare, where the opt-in deviceReal finds it
       # (device panel PR 4b).
       - name: Build the app, the MCP server, the sim host and the harness (release)

@@ -58,7 +58,7 @@ resvg = { version = "=0.48.1", default-features = false }
 image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "gif", "bmp", "webp", "ico"] }
 pollster = "=1.0.3"
 # The Android device panel maps each emulator's frame region (rule 1364): the version Slint's font stack already pulls in.
-memmap2 = "=0.9.11"
+memmap2 = "=0.9.12"
 bytemuck = { version = "=1.25.2", features = ["derive"] }
 log = "=0.4.35"
 env_logger = "=0.11.12"
@@ -91,14 +91,14 @@ objc2-app-kit = "=0.3.2"
 block2 = "=0.6.2"
 # The main queue on macOS (the eyedropper hands its sampler to the main thread): the version objc2 already pulls in.
 dispatch2 = "=0.3.1"
-# The macOS web engine (port phase 5, the phase 1 verdict: CEF): tauri-apps/cef-rs. 156.2.0+156.0.14 (2026-10-25,
-# CEF 156.0.14, Chromium 156.0.8078.48) is the newest release at least two weeks old on 2026-11-08. The sys crate is
-# pinned beside it so the bindings and the CEF binary it downloads always agree (cef asks only for ^156.2; Cargo.lock
-# holds the full 156.2.0+156.0.14). The binary
+# The macOS web engine (port phase 5, the phase 1 verdict: CEF): tauri-apps/cef-rs. 156.7.0+156.0.31 (Dependabot bump,
+# CEF 156.0.31, Chromium 156.0.8078.100), taken 2026-11-28; first pinned at 156.2.0 on 2026-11-08. The sys crate is
+# pinned beside it so the bindings and the CEF binary it downloads always agree (cef asks only for ^156.7; Cargo.lock
+# holds the full 156.7.0+156.0.31). The binary
 # is fetched by cef-dll-sys's build script into `$CEF_PATH/<version>` (set it to ~/Library/Caches/flare-cef) or the
 # target dir, never the repo. macOS only: no other target pulls either crate.
-cef = { version = "=156.2.0", default-features = false, features = ["sandbox"] }
-cef-dll-sys = { version = "=156.2.0", default-features = false, features = ["sandbox"] }
+cef = { version = "=156.7.0", default-features = false, features = ["sandbox"] }
+cef-dll-sys = { version = "=156.7.0", default-features = false, features = ["sandbox"] }
 # The window server's list (the screen rule's evidence in the CEF tests): the version objc2-app-kit already pulls in.
 objc2-core-graphics = "=0.3.2"
 objc2-core-foundation = "=0.3.2"
@@ -125,11 +125,11 @@ webview2-com = "=0.39.1"
 # RUSTSEC-2026-0414 (>= 0.13.5) and RUSTSEC-2026-0433 (>= 0.13.6); it is 11 days old on 2026-11-10, so the age rule
 # gives way to the advisory rule, as for zip below. Slint's i-slint-common shares this copy.
 pulldown-cmark = { version = "=0.13.6", default-features = false }
-zip = { version = "=9.8.1", default-features = false, features = ["deflate"] }
+zip = { version = "=9.8.2", default-features = false, features = ["deflate"] }
 # Android setup (Android plan PR A2b, rule 1361): Google's package lists are read with roxmltree, the copy usvg already
 # brings into flare.exe (Cargo.lock). Its default options refuse a DOCTYPE, so no entity is ever expanded. The SHA-1 of
 # each download (the lists give only SHA-1) and of the licence text: sha1_smol, already in the lockfile (download-cef).
-roxmltree = { version = "=0.21.1", default-features = false, features = ["std", "positions"] }
+roxmltree = { version = "=0.21.2", default-features = false, features = ["std", "positions"] }
 sha1_smol = { version = "=1.0.1", default-features = false }
 # Machine pairing PR 3 (2026-11-14): the 6-digit code is a SPAKE2 password (RFC 9382; RustCrypto PAKEs, the crate Magic
 # Wormhole uses; 0.4.0 is from 2023-07), the confirmed key is split with HKDF and checked with HMAC (SHA-256, the sha2
