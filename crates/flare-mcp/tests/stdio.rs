@@ -642,3 +642,115 @@ fn the_session_start_hook_tells_a_flare_session_about_file_links_once() {
         Some(flare_mcp::FILE_LINK_NOTE)
     );
 }
+
+/// Rule 1400: `--status-line` passes only the limits and the context to its own tab, prints nothing, exits 0, and
+/// never holds the status line: outside Flare, with no Flare on the pipe, and with a stdin that never closes.
+#[test]
+fn the_status_line_feed_reports_to_its_tab_and_prints_nothing() {
+    let temp = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("status-line-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&temp);
+    std::fs::create_dir_all(&temp).unwrap();
+    let temp_text = temp.to_string_lossy().to_string();
+    let input = r#"{"session_id":"s-1","transcript_path":"/home/x.jsonl","rate_limits":{"seven_day":{"used_percentage":84,"resets_at":1796518800}},"context_window":{"used_percentage":41}}"#;
+    let run = |env: &[(&str, &str)], remove: &[&str]| -> (String, Duration) {
+        let started = Instant::now();
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_flare-mcp"));
+        cmd.arg("--status-line")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        for r in remove {
+            cmd.env_remove(r);
+        }
+        for (k, v) in env {
+            cmd.env(k, v);
+        }
+        let mut child = cmd.spawn().unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(input.as_bytes()).unwrap();
+        drop(stdin);
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success(), "the feed always exits 0");
+        assert!(
+            out.stderr.is_empty(),
+            "the feed writes nothing to stderr either"
+        );
+        (String::from_utf8(out.stdout).unwrap(), started.elapsed())
+    };
+    let temps = [
+        ("TEMP", temp_text.as_str()),
+        ("TMP", temp_text.as_str()),
+        ("TMPDIR", temp_text.as_str()),
+    ];
+
+    // Outside Flare: nothing, at once.
+    let (out, took) = run(
+        &temps,
+        &["FLARE_TAB_TOKEN", "FLARE_CTL_PIPE", "FLARE_CTL_PID"],
+    );
+    assert_eq!(out, "");
+    assert!(took < Duration::from_secs(2), "{took:?}");
+    // A tab but no Flare on the pipe: nothing, within the budget plus the process start.
+    let nobody = nobody_pipe("flare-mcp-status-nobody");
+    let mut env: Vec<(&str, &str)> = temps.to_vec();
+    env.extend([
+        ("FLARE_TAB_TOKEN", "secret-7"),
+        ("FLARE_CTL_PIPE", nobody.as_str()),
+        ("FLARE_CTL_PID", "4"),
+    ]);
+    let (out, took) = run(&env, &[]);
+    assert_eq!(out, "");
+    assert!(took < Duration::from_secs(2), "{took:?}");
+    // A stdin that never closes cannot hold the status line.
+    let started = Instant::now();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_flare-mcp"))
+        .arg("--status-line")
+        .env("TEMP", &temp_text)
+        .env("TMP", &temp_text)
+        .env("TMPDIR", &temp_text)
+        .env("FLARE_TAB_TOKEN", "secret-7")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let held = child.stdin.take().unwrap();
+    let out = child.wait_with_output().unwrap();
+    drop(held);
+    assert!(out.status.success() && out.stdout.is_empty());
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        started.elapsed()
+    );
+
+    // A real server: one `usage.report` for the token's tab, with only the numbers.
+    let pipe = test_pipe("flare-mcp-status-test");
+    let rec = Arc::new(Recorder::default());
+    let _server = Server::start(&pipe, ServerConfig::default(), rec.clone()).unwrap();
+    let pid = std::process::id().to_string();
+    let mut env: Vec<(&str, &str)> = temps.to_vec();
+    env.extend([
+        ("FLARE_TAB_TOKEN", "secret-7"),
+        ("FLARE_CTL_PIPE", pipe.as_str()),
+        ("FLARE_CTL_PID", pid.as_str()),
+    ]);
+    let (out, took) = run(&env, &[]);
+    assert_eq!(out, "");
+    eprintln!("status line feed with a Flare that answers: {took:?}");
+    assert!(took < Duration::from_secs(1), "{took:?}");
+    let calls = rec.calls.lock().unwrap().clone();
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    let (m, p, tab) = &calls[0];
+    assert_eq!(*m, Method::UsageReport);
+    assert_eq!(tab.as_deref(), Some("tab-7"));
+    assert_eq!(
+        *p,
+        json!({"weekly": {"used": 84.0, "resets_at": 1796518800}, "context": 41.0})
+    );
+    // The same numbers again at once: not sent.
+    run(&env, &[]);
+    assert_eq!(rec.calls.lock().unwrap().len(), 1);
+    let _ = std::fs::remove_dir_all(&temp);
+}

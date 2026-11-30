@@ -387,6 +387,7 @@ so without `tabs` it can name none (`forbidden`) and with it, it must name one (
 | `open.remote` (remote sessions PR 5; **no** for `remote` and `bridge`) | yes, with no prompt (owner decision); the tab it opens takes no typing from it (rule 299) | **no** (no permission opens it) | yes |
 | `device.list`, `device.boot`, `device.shutdown`, `device.look`, `device.ui`, `device.tap`, `device.swipe`, `device.type`, `device.press`, `device.launch`, `device.install`, `device.state` (device panel PR 5, rule 1322; **no** for `remote` and `bridge`) | yes (its own tab's device panel only) | **no** (no permission opens it, so plugins have no device access) | **no** (the person drives the panel directly) |
 | `install.staged` (2026-11-20; **no** for `remote` and `bridge`) | yes; it arms the install, which waits for every agent to be idle (rule 1326) | **no** (no permission opens it) | yes |
+| `usage.report` (2026-11-30, issue #354; **no** for `remote` and `bridge`) | yes, for its own tab only (a tab token; rule 1401) | **no** (no permission opens it; `decorate` does not) | **no** (the dispatcher answers `forbidden`: it has no tab) |
 
 **Rule S3** is the last row and the `agent` column: the agent can show content and drive its panel
 browser, and open a tab that shows a session on another machine (`open.remote`, rule 299, amending rule 188). It
@@ -1215,6 +1216,20 @@ away: look again), `unavailable` (no Xcode, no device in the panel, still pictur
 `not_found` (a stale ref, a point off the screen, an unknown device), `busy` (booting, another device call running in
 the tab), `retry` (the touch connection dropped), `forbidden` (shutdown or install outside the rules). An input call
 ends early with what it held down let go of. `panel.open` refuses `kind: device` from every caller, naming `device_boot`.
+
+### usage.report (2026-11-30, issue #354, rules 1400 to 1402)
+
+The numbers a Claude Code status line passes on, for the sidebar quick view. `flare-mcp --status-line` sends it (see
+`docs/quick-view.md`); nothing else does. Only a connection with a tab token reaches it, and the tab is that token's tab,
+never a value in the call. Listed in `capabilities` always.
+
+Params, every one optional: `five_hour` and `weekly` (`{used, resets_at}`: `used` a percentage, clamped to 0 to 100;
+`resets_at` Unix seconds, dropped when more than 8 days ahead or more than an hour back) and `context` (a percentage,
+clamped). A field that is missing, null or not a number is dropped and the kept value stays. Unknown params are
+ignored, so a newer `flare-mcp` can send more to an older Flare.
+
+Result, at once: `{}`. `no_tab` when the token's tab is gone. Flare keeps the newest limits for the whole app and each
+tab's context until the tab closes, in memory only. Timeout: 15 s (`flare-mcp` waits 250 ms).
 
 ### install.staged (2026-11-20, rule 1326)
 

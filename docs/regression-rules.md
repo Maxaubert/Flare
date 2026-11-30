@@ -6350,3 +6350,27 @@ idle sleep stays the keep-awake's (rules 296, 1302); under `--e2e` a counter sta
 options checked on macOS only) and `the_host_holds_app_nap_off_while_a_remote_viewer_follows_a_tab`
 (`ui_tests/agent_flows/remote_flows.rs`). Source: Max, 2026-11-28 ("when i type since it uses ssh, theres a big
 delay"; step 1 approved: measure and quick wins, no push protocol).
+
+## The sidebar quick view's feed (2026-11-30)
+
+1400. **`flare-mcp --status-line` passes on only the limits and the context, prints nothing, exits 0 and never holds
+the status line.** It reads at most 64 KiB of the status line's JSON and sends one `usage.report` with
+`rate_limits.five_hour` and `.seven_day` (`used_percentage`, `resets_at`, as `five_hour` and `weekly`) and
+`context_window.used_percentage`, percentages clamped to 0 to 100; every other key (session id, transcript path,
+folders, model, costs) stays in the process. Outside a Flare tab (no tab token) it returns at once; each connect or
+answer waits 250 ms and the whole run is capped at 300 ms; the same numbers within 2 s are not sent again (a note per
+tab under `%TEMP%\flare-mcp`, named by a hash, never the token). Held by the tests in `flare-mcp` `status_line.rs` and
+`the_status_line_feed_reports_to_its_tab_and_prints_nothing` (`tests/stdio.rs`). Source: issue #354, spec
+`docs/superpowers/specs/2026-11-30-sidebar-quick-view-design.md` (Max approved 2026-11-30).
+
+1401. **Only a tab's own token reports usage, for that tab.** `usage.report` lives in its own namespace (`usage`) that
+no permission opens, so no plugin (`decorate` included), protocol 1 mod, remote link or bridge reaches it; the
+dispatcher also turns away every grant but the agent's, and takes the tab from the token, never from the call.
+Held by `only_the_agent_and_the_app_report_usage` (`flare-ctl` `grant.rs`),
+`usage_report_is_vetted_and_only_a_tabs_own_token_sends_it` (`ctl_app.rs`) and the namespace tests in `grant.rs`.
+
+1402. **Limits are the account's, context is the tab's, and a passed reset reads as unknown.** The window keeps the
+newest 5-hour and weekly readings from any tab and each tab's last context, in memory only; a tab's context leaves with
+the tab (`forget_tab_surfaces`). A missing or null field keeps the last value; a limit whose `resets_at` has passed
+reads as none until a new reading. Reset times more than 8 days ahead or an hour back are dropped. Held by the tests in
+`usage_feed.rs`.

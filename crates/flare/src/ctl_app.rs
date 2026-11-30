@@ -422,6 +422,12 @@ pub enum CtlOp {
         sig: String,
         check: bool,
     },
+    /// `usage.report` (sidebar quick view, rules 1400 to 1402): the numbers the tab's status line passed on, vetted
+    /// on the call thread. Answered at once with `{}`.
+    UsageReport {
+        tab: String,
+        report: crate::usage_feed::Report,
+    },
 }
 
 /// Where `browser.navigate` sends the page.
@@ -495,6 +501,7 @@ impl std::fmt::Debug for CtlRequestBox {
             CtlOp::RemoteFind { .. } => "CtlOp::RemoteFind",
             CtlOp::OpenRemote { .. } => "CtlOp::OpenRemote",
             CtlOp::InstallStaged { .. } => "CtlOp::InstallStaged",
+            CtlOp::UsageReport { .. } => "CtlOp::UsageReport",
         })
     }
 }
@@ -3139,6 +3146,7 @@ impl Dispatcher for AppDispatcher {
             Method::TabsBadgeClear,
             Method::TabsProgressSet,
             Method::TabsProgressClear,
+            Method::UsageReport,
         ];
         // Mini-apps, and the audio player that is one, are listed only when this run can write them.
         if self.apps.is_some() {
@@ -3275,6 +3283,20 @@ impl AppDispatcher {
                 } else {
                     self.ask(CtlOp::PanelState { tab, cwd })
                 }
+            }
+            Method::UsageReport => {
+                // The status line's numbers (rule 1401): only a tab's own token reports them, for that tab. The
+                // namespace already keeps every plugin out; the tab comes from the token, never from the call.
+                if !matches!(ctx.grant, Grant::Agent { .. }) {
+                    return Err(CtlError::new(
+                        code::FORBIDDEN,
+                        "usage.report is for a tab's own status line only",
+                    ));
+                }
+                let tab = Self::tab_of_call(ctx)?;
+                let report =
+                    crate::usage_feed::Report::from_params(&params, crate::usage_feed::unix_now());
+                self.ask(CtlOp::UsageReport { tab, report })
             }
             Method::PanelClose => self.ask(CtlOp::PanelClose {
                 tab: Self::tab_of_call(ctx)?,
@@ -5277,6 +5299,53 @@ mod tests {
         {
             assert_eq!(seen.lock().unwrap().last(), Some(&None));
         }
+    }
+
+    /// Rules 1400 and 1401: `usage.report` takes the tab from the caller's token, vets the numbers on the call
+    /// thread, and is answered only for a tab's own token: the app's UI is turned away, and a call with no tab is
+    /// `no_tab`.
+    #[test]
+    fn usage_report_is_vetted_and_only_a_tabs_own_token_sends_it() {
+        let seen: Arc<Mutex<Vec<(String, crate::usage_feed::Report)>>> =
+            Arc::new(Mutex::new(Vec::new()));
+        let got = seen.clone();
+        let r = rig(
+            move |op| {
+                if let CtlOp::UsageReport { tab, report } = op {
+                    got.lock().unwrap().push((tab.clone(), *report));
+                }
+                Ok(json!({}))
+            },
+            false,
+            FILES,
+        );
+        assert!(r.d.capabilities().contains(&Method::UsageReport));
+        let now = crate::usage_feed::unix_now();
+        r.d.call(
+            &agent_in_tab(),
+            Method::UsageReport,
+            json!({"five_hour": {"used": 162, "resets_at": now + 600}, "context": 41, "tab": "someone-else"}),
+        )
+        .unwrap();
+        let first = seen.lock().unwrap()[0].clone();
+        assert_eq!(
+            first.0,
+            agent_in_tab().tab.unwrap(),
+            "the token's tab, never the call's"
+        );
+        assert_eq!(first.1.five_hour.map(|l| l.used), Some(100.0));
+        assert_eq!(first.1.context, Some(41.0));
+        let ui = ctx(Some("tab-1"), Grant::Ui);
+        assert_eq!(
+            code_of(r.d.call(&ui, Method::UsageReport, json!({"context": 1}))),
+            code::FORBIDDEN
+        );
+        let tabless = ctx(None, Grant::agent());
+        assert_eq!(
+            code_of(r.d.call(&tabless, Method::UsageReport, json!({"context": 1}))),
+            code::NO_TAB
+        );
+        assert_eq!(seen.lock().unwrap().len(), 1);
     }
 
     /// Rule 1268: what the person marked in the panel (the quiet context) goes to the tab's own agent only. A plugin or

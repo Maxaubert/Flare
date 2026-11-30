@@ -140,19 +140,19 @@ draw any item the same way, so later items (plugins) need no new drawing.
 ### The feed
 
 - New flag: `flare-mcp --status-line`. It reads stdin (at most 64 KiB), takes only these fields, and sends one ctl
-  call without waiting for the answer. It prints nothing and always exits 0. Target: under 60 ms in the normal case
-  (measured in a test); 300 ms at most when Flare does not answer, then it gives up silently.
+  call, waiting at most 250 ms for its answer. It prints nothing and always exits 0. Under 60 ms in the normal case
+  (17 ms measured in the binary test, 2026-11-30); 300 ms at most when Flare does not answer, then it gives up
+  silently.
   - `rate_limits.five_hour.used_percentage`, `.resets_at`
   - `rate_limits.seven_day.used_percentage`, `.resets_at`
   - `context_window.used_percentage`
-  - `session_id` (same rule as `hook.rs:207`: 1 to 100 bytes of letters, digits, `-`, `_`)
 - Percentages are clamped to 0 to 100; a non-number is dropped. A null or missing field sends nothing for that item,
   so the card keeps its last reading (until that reading's reset time passes, then "–"). Reset times must be within 8 days of now, or they
   are dropped. Raw JSON is never forwarded.
-- New ctl method `usage.report {five_hour?, weekly?, context?, session?}`, in the Decor namespace (the Agent grant
-  reaches it). A plugin with `decorate` also reaches Decor (`grant.rs:477`), so the `call_inner` arm answers
-  `forbidden` to every grant but `Grant::Agent`, as the `PanelState` arm does (`ctl_app.rs:3261`). The tab is the
-  caller's token tab, never a value in the call.
+- New ctl method `usage.report {five_hour?, weekly?, context?}` in a namespace of its own, `usage`, that no permission
+  opens (built 2026-11-30: Decor was the first plan, but a plugin with `decorate` reaches Decor). The `call_inner` arm
+  also answers `forbidden` to every grant but `Grant::Agent`. The tab is the caller's token tab, never a value in the
+  call. The session id is not sent: the tab token already names the tab.
 - Throttle in `flare-mcp`: a small state file per tab (`state_dir`, `state_key`) skips a call when the values are the
   same as the last call less than 2 s ago. The status line runs often; this keeps calls far under the session bucket.
 - Flare keeps: the newest limits reading (with the time it came), for the whole app, and the last context reading per
@@ -180,6 +180,9 @@ draw any item the same way, so later items (plugins) need no new drawing.
 Not yet seen in a real run; one real status line run with Flare's env must confirm them before code:
 - The status line command inherits `FLARE_TAB_TOKEN`, `FLARE_CTL_PID` and `FLARE_MCP_EXE` from Claude Code (seen in a
   Claude tab's shell on Windows, 2026-11-30; not yet in the status line process itself, and not on macOS).
+- Confirmed on Windows 2026-11-30 by one real run: the status line process has the three `FLARE_*` variables, and the
+  JSON has `rate_limits.seven_day.{used_percentage, resets_at}`, `context_window.used_percentage` and `session_id`;
+  `rate_limits.five_hour` was absent in that run. macOS not yet checked.
 - The status line JSON has `session_id`, and `rate_limits` with the field names above (seen in Max's `statusline.ps1`,
   which reads them; Claude Code docs to be quoted in `docs/quick-view.md`).
 - Hooks do not get `rate_limits` (from the Claude Code docs; to quote).

@@ -18,6 +18,7 @@
 mod browser;
 mod device;
 pub mod hook;
+pub mod status_line;
 
 /// The buttons `device_press` names per kind of device (Flare's tests hold them to its own lists, rule 1371).
 pub use device::{EMU_BUTTONS, SIM_BUTTONS};
