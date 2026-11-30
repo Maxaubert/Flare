@@ -1,16 +1,22 @@
-//! The sidebar quick view's items as data (issue #354, rules 1403 to 1407): the item table, what each item reads now,
-//! the card's rows and the popover's checklist. The card and the popover draw any item the same way, so a later item
-//! needs no new drawing. Pure: the facts come in, the words and fractions go out.
+//! The sidebar quick view's items as data (issue #354, rules 1403 to 1407 and 1412 to 1417): the item table, what each
+//! item reads now, the card's sections and the popover's list, with their geometry. The card and the popover draw any
+//! item the same way, so a later item needs no new drawing. Pure: the facts come in, the words, fractions and places
+//! go out.
+//!
+//! Quick view v2: the items live in sections (Claude usage, Performance), each with its own style (Bars or Dials) and
+//! order; the sections have an order too. An item never leaves its own section. An item this machine cannot read (no
+//! NVIDIA GPU for its temperature, no battery) is left out of the popover and the card, never drawn as a dash.
 
-use flare_settings::quick_view::DEFAULT_ITEMS;
+use flare_settings::quick_view::{
+    PERF, QuickSection, SectionStyle, USAGE, default_sections, section_of,
+};
 
+use crate::pc_stats::{Caps, PcReading};
 use crate::usage_api::Failure;
-use crate::usage_feed::{Limit, LimitsFrom};
+use crate::usage_feed::Limit;
 
 /// The ticks of a row: each one is 5 %.
 pub const TICKS: i32 = 20;
-/// Dials show this many items; the rest are ticked but not drawn (the popover says so).
-pub const DIALS_MAX: usize = 3;
 /// From here a value is drawn in `Theme.warn` (rule 1406).
 pub const WARN_AT: f32 = 0.80;
 /// From here a value is drawn in `Theme.danger` (rule 1406).
@@ -18,71 +24,88 @@ pub const DANGER_AT: f32 = 0.95;
 /// What the card and the popover show for no reading.
 pub const NONE: &str = "\u{2013}";
 
-/// The headings of the popover, in their order.
+/// How an item reads and draws.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Group {
-    Claude,
-    Pc,
-}
-
-impl Group {
-    pub fn title(self) -> &'static str {
-        match self {
-            Group::Claude => "Claude",
-            Group::Pc => "This PC",
-        }
-    }
+pub enum Kind {
+    /// 0 to 100 %: ticks or a dial, warn at 80, danger at 95.
+    Percent,
+    /// "2 of 5": ticks or a dial, never warn.
+    Count,
+    /// 0 to 100 °C on the dial, warn at 80 °C, danger at 95 °C.
+    Temp,
+    /// A strip of tiny bars, one per core (a full-width strip in Dials).
+    Cores,
+    /// Words only, in both styles (rates and uptime: no fake gauge).
+    Text,
+    /// A battery: a gauge whose tone warns when low, not when full.
+    Battery,
 }
 
 /// One item of the table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ItemDef {
     pub id: &'static str,
-    pub group: Group,
+    /// The section it lives in (`USAGE` or `PERF`); it never leaves it.
+    pub section: &'static str,
     /// The popover's name.
     pub name: &'static str,
     /// The card's label (46 px wide).
     pub label: &'static str,
+    pub kind: Kind,
 }
 
-/// Every item of v1, in the popover's order (the spec's table).
-pub const ITEMS: [ItemDef; 6] = [
+const fn def_of(
+    id: &'static str,
+    section: &'static str,
+    name: &'static str,
+    label: &'static str,
+    kind: Kind,
+) -> ItemDef {
     ItemDef {
-        id: "claude.five_hour",
-        group: Group::Claude,
-        name: "5-hour limit",
-        label: "5-hour",
-    },
-    ItemDef {
-        id: "claude.weekly",
-        group: Group::Claude,
-        name: "Weekly limit",
-        label: "Weekly",
-    },
-    ItemDef {
-        id: "claude.context",
-        group: Group::Claude,
-        name: "Context",
-        label: "Context",
-    },
-    ItemDef {
-        id: "claude.agents",
-        group: Group::Claude,
-        name: "Agents working",
-        label: "Agents",
-    },
-    ItemDef {
-        id: "pc.ram",
-        group: Group::Pc,
-        name: "RAM",
-        label: "RAM",
-    },
-    ItemDef {
-        id: "pc.cpu",
-        group: Group::Pc,
-        name: "CPU",
-        label: "CPU",
-    },
+        id,
+        section,
+        name,
+        label,
+        kind,
+    }
+}
+
+/// Every item, each section's in its default order. CPU temperature is not here: Windows cannot read it without a
+/// driver, and macOS has only private interfaces for it (rule 1417).
+pub const ITEMS: [ItemDef; 15] = [
+    def_of("claude.context", USAGE, "Context", "Context", Kind::Percent),
+    def_of(
+        "claude.weekly",
+        USAGE,
+        "Weekly limit",
+        "Weekly",
+        Kind::Percent,
+    ),
+    def_of(
+        "claude.five_hour",
+        USAGE,
+        "5-hour limit",
+        "5-hour",
+        Kind::Percent,
+    ),
+    def_of(
+        "claude.agents",
+        USAGE,
+        "Agents working",
+        "Agents",
+        Kind::Count,
+    ),
+    def_of("pc.cpu", PERF, "CPU", "CPU", Kind::Percent),
+    def_of("pc.cores", PERF, "CPU cores", "Cores", Kind::Cores),
+    def_of("pc.ram", PERF, "RAM", "RAM", Kind::Percent),
+    def_of("pc.gpu", PERF, "GPU", "GPU", Kind::Percent),
+    def_of("pc.vram", PERF, "VRAM", "VRAM", Kind::Percent),
+    def_of("pc.gpu_temp", PERF, "GPU temp", "GPU \u{b0}C", Kind::Temp),
+    def_of("pc.disk", PERF, "Disk", "Disk", Kind::Percent),
+    def_of("pc.disk_io", PERF, "Disk activity", "Disk I/O", Kind::Text),
+    def_of("pc.net", PERF, "Network", "Net", Kind::Text),
+    def_of("pc.battery", PERF, "Battery", "Battery", Kind::Battery),
+    def_of("pc.uptime", PERF, "Uptime", "Uptime", Kind::Text),
 ];
 
 /// The item an id names, if this Flare knows it.
@@ -90,89 +113,153 @@ pub fn def(id: &str) -> Option<&'static ItemDef> {
     ITEMS.iter().find(|d| d.id == id)
 }
 
-/// The ids that need the PC sampler (rule 1407).
-pub fn is_pc(id: &str) -> bool {
-    def(id).is_some_and(|d| d.group == Group::Pc)
+/// Whether this machine can read the item (rule 1417): the Claude items always; a PC item as the probe found.
+pub fn readable(id: &str, caps: &Caps) -> bool {
+    def(id).is_some_and(|d| d.section != PERF || caps.has(d.id))
 }
 
-/// The known ticked items, in the card's order. Unknown ids are skipped (and kept in the pref).
-pub fn ticked(raw: &[String]) -> Vec<&'static ItemDef> {
-    raw.iter().filter_map(|id| def(id)).collect()
+/// The heading of a known section, `None` for one this Flare does not know.
+pub fn section_title(id: &str) -> Option<&'static str> {
+    match id {
+        USAGE => Some("CLAUDE USAGE"),
+        PERF => Some("PERFORMANCE"),
+        _ => None,
+    }
 }
 
-/// The items in force: the stored ones, or (when none of them is known to this Flare, say all came from a newer one)
-/// the defaults after them, so the card always has an item to click (rule 1404). Unknown ids stay as they were.
-pub fn in_force(raw: &[String]) -> Vec<String> {
-    let mut out = raw.to_vec();
-    if ticked(raw).is_empty() {
-        out.extend(DEFAULT_ITEMS.iter().map(|s| (*s).to_string()));
+/// The sections with every known item in its own section: an item missing from the list joins its section at the end
+/// (unticked), an item stored in the other section moves home (its tick kept). Unknown ids and sections stay.
+pub fn normalize(list: &[QuickSection]) -> Vec<QuickSection> {
+    let mut out: Vec<QuickSection> = list.to_vec();
+    // Known items stored in another section than their own, with their ticks.
+    let mut strays: Vec<(String, bool)> = Vec::new();
+    for s in &mut out {
+        let home = s.id.clone();
+        let away: Vec<String> = s
+            .items
+            .iter()
+            .filter(|id| def(id).is_some_and(|d| d.section != home))
+            .cloned()
+            .collect();
+        for id in away {
+            strays.push((id.clone(), s.is_on(&id)));
+            s.items.retain(|i| *i != id);
+            s.on.retain(|i| *i != id);
+        }
+    }
+    for (id, ticked) in strays {
+        if let Some(s) = out.iter_mut().find(|s| s.id == section_of(&id)) {
+            if !s.items.contains(&id) {
+                s.items.push(id.clone());
+            }
+            if ticked && !s.on.contains(&id) {
+                s.on.push(id);
+            }
+        }
+    }
+    for d in &ITEMS {
+        if let Some(s) = out.iter_mut().find(|s| s.id == d.section)
+            && !s.items.iter().any(|i| i == d.id)
+        {
+            s.items.push(d.id.to_string());
+        }
     }
     out
 }
 
-/// The popover's order, fixed while it is open so a row never jumps under the pointer: the ticked items in the card's
-/// order, then each other item right after the last listed item of its group (at the defaults, the table).
-pub fn list_order(raw: &[String]) -> Vec<&'static str> {
-    let mut order: Vec<&'static str> = ticked(raw).iter().map(|d| d.id).collect();
-    let rest: Vec<&ItemDef> = ITEMS.iter().filter(|d| !order.contains(&d.id)).collect();
-    for d in rest {
-        let after = order
-            .iter()
-            .rposition(|id| def(id).is_some_and(|o| o.group == d.group));
-        match after {
-            Some(i) => order.insert(i + 1, d.id),
-            None => order.push(d.id),
-        }
-    }
-    order
-}
-
-/// The pref for the list `order` with the ticked set `on`: the ticked ids in the list's order (the card's order), then
-/// the unknown ids of `raw` as they were.
-fn stored(order: &[&'static str], on: &[&str], raw: &[String]) -> Vec<String> {
-    order
+/// The known, readable, ticked items of a section, in its order.
+pub fn shown_in(s: &QuickSection, caps: &Caps) -> Vec<&'static ItemDef> {
+    s.items
         .iter()
-        .filter(|id| on.contains(id))
-        .map(|id| (*id).to_string())
-        .chain(raw.iter().filter(|r| def(r).is_none()).cloned())
+        .filter(|id| s.is_on(id) && readable(id, caps))
+        .filter_map(|id| def(id))
         .collect()
 }
 
-/// The pref with `id` ticked or unticked, the list's order kept. `None` when refused: the last known ticked item
-/// cannot be unticked (rule 1404), so the card can always be clicked again; nor can an id the list does not hold.
-pub fn flip(order: &[&'static str], raw: &[String], id: &str) -> Option<Vec<String>> {
-    if !order.contains(&id) {
-        return None;
-    }
-    let mut on: Vec<&str> = ticked(raw).iter().map(|d| d.id).collect();
-    if let Some(i) = on.iter().position(|o| *o == id) {
-        if on.len() <= 1 {
-            return None;
-        }
-        on.remove(i);
-    } else {
-        on.push(id);
-    }
-    Some(stored(order, &on, raw))
+/// Every item the card draws now, over all sections.
+pub fn shown_ids(list: &[QuickSection], caps: &Caps) -> Vec<&'static str> {
+    list.iter()
+        .filter(|s| section_title(&s.id).is_some())
+        .flat_map(|s| shown_in(s, caps).into_iter().map(|d| d.id))
+        .collect()
 }
 
-/// The list with `id` moved `delta` places (any row, across the groups too). `None` when it cannot move.
-pub fn moved(order: &[&'static str], id: &str, delta: i32) -> Option<Vec<&'static str>> {
-    let at = order.iter().position(|o| *o == id)?;
-    let to = at as i64 + i64::from(delta);
-    if delta == 0 || to < 0 || to >= order.len() as i64 {
+/// The sections in force: when nothing the card can draw is ticked (all of it unknown here, or unreadable on this
+/// machine), the usage section's default ticks join, so the card always has an item to click (rule 1404).
+pub fn in_force(list: &[QuickSection], caps: &Caps) -> Vec<QuickSection> {
+    let mut out = normalize(list);
+    if shown_ids(&out, caps).is_empty() {
+        let defaults = default_sections();
+        if let Some(s) = out.iter_mut().find(|s| s.id == USAGE) {
+            for id in &defaults[0].on {
+                if !s.on.contains(id) {
+                    s.on.push(id.clone());
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The sections with `id` ticked or unticked. `None` when refused: the last item the card draws cannot be unticked
+/// (rule 1404), so the card can always be clicked again; nor can an id this machine does not list.
+pub fn flip(list: &[QuickSection], caps: &Caps, id: &str) -> Option<Vec<QuickSection>> {
+    if !readable(id, caps) {
         return None;
     }
-    let mut out = order.to_vec();
-    let item = out.remove(at);
-    out.insert(to as usize, item);
+    let shown = shown_ids(list, caps);
+    let mut out = list.to_vec();
+    let s = out.iter_mut().find(|s| s.items.iter().any(|i| i == id))?;
+    if let Some(i) = s.on.iter().position(|o| o == id) {
+        if shown.len() <= 1 && shown.contains(&def(id)?.id) {
+            return None;
+        }
+        s.on.remove(i);
+    } else {
+        s.on.push(id.to_string());
+    }
     Some(out)
 }
 
-/// The pref that follows a reordered list: the same ticked set, in the list's new order.
-pub fn stored_for(order: &[&'static str], raw: &[String]) -> Vec<String> {
-    let on: Vec<&str> = ticked(raw).iter().map(|d| d.id).collect();
-    stored(order, &on, raw)
+/// A section's items with its listed ones (the popover's rows) in the order `listed`; every other id keeps its place.
+pub fn reorder_items(
+    list: &[QuickSection],
+    sec: &str,
+    listed: &[&str],
+) -> Option<Vec<QuickSection>> {
+    let mut out = list.to_vec();
+    let s = out.iter_mut().find(|s| s.id == sec)?;
+    let mut next = listed.iter();
+    for slot in &mut s.items {
+        if listed.contains(&slot.as_str()) {
+            *slot = (*next.next()?).to_string();
+        }
+    }
+    Some(out)
+}
+
+/// The sections with the listed ones (the popover's) in the order `listed`; unknown sections keep their places.
+pub fn reorder_sections(list: &[QuickSection], listed: &[&str]) -> Option<Vec<QuickSection>> {
+    let mut next = listed.iter();
+    let mut out = Vec::with_capacity(list.len());
+    for s in list {
+        if listed.contains(&s.id.as_str()) {
+            let id = next.next()?;
+            out.push(list.iter().find(|q| q.id == *id)?.clone());
+        } else {
+            out.push(s.clone());
+        }
+    }
+    Some(out)
+}
+
+/// The sections with `sec`'s style set.
+pub fn restyle(list: &[QuickSection], sec: &str, style: SectionStyle) -> Vec<QuickSection> {
+    let mut out = list.to_vec();
+    if let Some(s) = out.iter_mut().find(|s| s.id == sec) {
+        s.style = style;
+    }
+    out
 }
 
 /// Agents working and agent tabs, as the tab marks read them: a tab with a question or a failure never counts as
@@ -203,10 +290,8 @@ pub struct Facts {
     pub context: Option<f32>,
     /// (working, agent tabs), hidden sessions left out.
     pub agents: (usize, usize),
-    /// (used, total) bytes of RAM.
-    pub ram: Option<(u64, u64)>,
-    /// Busy share of the CPU, 0 to 1, over the last sample.
-    pub cpu: Option<f32>,
+    /// The PC's numbers (none while the sampler is off).
+    pub pc: PcReading,
     /// When the newest limits reading came.
     pub limits_at: Option<i64>,
 }
@@ -231,172 +316,412 @@ pub fn ticks_on(fraction: Option<f32>) -> i32 {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Item {
     pub id: &'static str,
-    pub group: Group,
     pub name: &'static str,
     pub label: &'static str,
-    /// The card's value: "62%", "2/5", or the dash.
+    pub kind: Kind,
+    /// The card's value: "62%", "2/5", "71°", the words of a text item, or the dash.
     pub value: String,
-    /// The dial's value: "62", "2/5", or the dash.
+    /// The dial's value: "62", "2/5", "71", or the dash.
     pub dial: String,
-    /// The popover's value: "62% · 14:40", "2 of 5", "21 / 64 GB".
+    /// The popover's value: "62% · 14:40", "2 of 5", "21 / 64 GB", "↓ 4.2 · ↑ 0.3 MB/s".
     pub detail: String,
     /// 0 to 1, or `None` for no reading (empty ticks).
     pub fraction: Option<f32>,
     pub tone: i32,
+    /// Each core's load, 0 to 1 (CPU cores only).
+    pub cores: Vec<f32>,
 }
 
 fn pct_text(p: f32) -> String {
     format!("{}%", p.round() as i64)
 }
 
+/// Bytes as GB: one decimal under 10, whole above ("9.3", "21").
+fn gb(b: u64) -> String {
+    let g = b as f64 / (1u64 << 30) as f64;
+    if g < 9.95 {
+        format!("{g:.1}")
+    } else {
+        format!("{}", g.round() as u64)
+    }
+}
+
+/// Two rates in one unit, the larger's: "4.2 · 0.3 MB/s" as (4.2, 0.3, "MB/s").
+fn rates(a: f64, b: f64) -> (String, String, &'static str) {
+    let top = a.max(b);
+    let (div, unit) = if top >= 1e9 {
+        (1e9, "GB/s")
+    } else if top >= 1e6 {
+        (1e6, "MB/s")
+    } else if top >= 1e3 {
+        (1e3, "KB/s")
+    } else {
+        (1.0, "B/s")
+    };
+    let n = |v: f64| {
+        let v = v / div;
+        if v < 9.95 && div > 1.0 {
+            format!("{v:.1}")
+        } else {
+            format!("{}", v.round() as u64)
+        }
+    };
+    (n(a), n(b), unit)
+}
+
+/// An uptime: "3 d 4 h", "5 h 12 m", "12 m".
+pub fn uptime_text(s: u64) -> String {
+    let (d, h, m) = (s / 86_400, s / 3600 % 24, s / 60 % 60);
+    if d > 0 {
+        format!("{d} d {h} h")
+    } else if h > 0 {
+        format!("{h} h {m} m")
+    } else {
+        format!("{m} m")
+    }
+}
+
 /// An item read from the facts; `tz` turns a reset time into local fields (`[y, mo, d, h, mi, s, ms]`).
 pub fn item(d: &'static ItemDef, f: &Facts, tz: &dyn Fn(i64) -> [i32; 7]) -> Item {
+    let none = || (None, NONE.to_string(), NONE.to_string());
     let limit = |l: Option<Limit>| match l {
         Some(l) => {
             let v = pct_text(l.used);
             let detail = format!("{v} \u{b7} {}", reset_text(l.resets_at, f.now_unix, tz));
             (Some(l.used / 100.0), v, detail)
         }
-        None => (None, NONE.to_string(), NONE.to_string()),
+        None => none(),
     };
+    let share = |used: u64, total: u64| -> (Option<f32>, String, String) {
+        if total == 0 {
+            return none();
+        }
+        let frac = used as f32 / total as f32;
+        (
+            Some(frac),
+            pct_text(frac * 100.0),
+            format!("{} / {} GB", gb(used), gb(total)),
+        )
+    };
+    let p = &f.pc;
+    let mut cores = Vec::new();
     let (fraction, value, detail) = match d.id {
         "claude.five_hour" => limit(f.five_hour),
         "claude.weekly" => limit(f.weekly),
         "claude.context" => match f.context {
             Some(c) => (Some(c / 100.0), pct_text(c), pct_text(c)),
-            None => (None, NONE.to_string(), NONE.to_string()),
+            None => none(),
         },
         "claude.agents" => {
             let (w, n) = f.agents;
             let frac = if n > 0 { w as f32 / n as f32 } else { 0.0 };
             (Some(frac), format!("{w}/{n}"), format!("{w} of {n}"))
         }
-        "pc.ram" => match f.ram {
-            Some((used, total)) if total > 0 => {
-                let frac = used as f32 / total as f32;
-                let gb = |b: u64| (b as f64 / (1u64 << 30) as f64).round() as u64;
-                (
-                    Some(frac),
-                    pct_text(frac * 100.0),
-                    format!("{} / {} GB", gb(used), gb(total)),
-                )
-            }
-            _ => (None, NONE.to_string(), NONE.to_string()),
-        },
-        "pc.cpu" => match f.cpu {
+        "pc.ram" => p.ram.map_or_else(none, |(u, t)| share(u, t)),
+        "pc.vram" => p.vram.map_or_else(none, |(u, t)| share(u, t)),
+        "pc.disk" => p.disk.map_or_else(none, |(u, t)| share(u, t)),
+        "pc.cpu" | "pc.gpu" => match if d.id == "pc.cpu" { p.cpu } else { p.gpu } {
             Some(c) => (Some(c), pct_text(c * 100.0), pct_text(c * 100.0)),
-            None => (None, NONE.to_string(), NONE.to_string()),
+            None => none(),
         },
-        _ => (None, NONE.to_string(), NONE.to_string()),
+        "pc.gpu_temp" => match p.gpu_temp {
+            Some(t) => (
+                Some(t / 100.0),
+                format!("{}\u{b0}", t.round() as i64),
+                format!("{} \u{b0}C", t.round() as i64),
+            ),
+            None => none(),
+        },
+        "pc.cores" => match &p.cores {
+            Some(c) if !c.is_empty() => {
+                cores = c.iter().map(|x| x.clamp(0.0, 1.0)).collect();
+                (None, String::new(), format!("{} cores", c.len()))
+            }
+            _ => none(),
+        },
+        "pc.disk_io" => match p.disk_io {
+            Some((r, w)) => {
+                let (r, w, unit) = rates(r, w);
+                let t = format!("R {r} \u{b7} W {w} {unit}");
+                (None, t.clone(), t)
+            }
+            None => none(),
+        },
+        "pc.net" => match p.net {
+            Some((down, up)) => {
+                let (dn, upn, unit) = rates(down, up);
+                let t = format!("\u{2193} {dn} \u{b7} \u{2191} {upn} {unit}");
+                (None, t.clone(), t)
+            }
+            None => none(),
+        },
+        "pc.battery" => match p.battery {
+            Some((pct, charging)) => {
+                let v = pct_text(pct);
+                let detail = if charging {
+                    format!("{v}, charging")
+                } else {
+                    v.clone()
+                };
+                (Some(pct / 100.0), v, detail)
+            }
+            None => none(),
+        },
+        "pc.uptime" => match p.uptime {
+            Some(s) => {
+                let t = uptime_text(s);
+                (None, t.clone(), t)
+            }
+            None => none(),
+        },
+        _ => none(),
     };
     let fraction = fraction.map(|x| x.clamp(0.0, 1.0));
+    let tone = match d.kind {
+        // The count of agents is not a limit: it never turns warn (5 of 5 working is good news).
+        Kind::Count | Kind::Text | Kind::Cores => 0,
+        // A battery warns when low and not charging: 20 % and under, danger at 10 %.
+        Kind::Battery => match (fraction, p.battery) {
+            (Some(x), Some((_, false))) if x <= 0.10 + 1e-4 => 2,
+            (Some(x), Some((_, false))) if x <= 0.20 + 1e-4 => 1,
+            _ => 0,
+        },
+        Kind::Percent | Kind::Temp => tone(fraction),
+    };
+    let dial = match d.kind {
+        Kind::Temp => value.trim_end_matches('\u{b0}').to_string(),
+        _ => value.trim_end_matches('%').to_string(),
+    };
     Item {
         id: d.id,
-        group: d.group,
         name: d.name,
         label: d.label,
-        dial: value.trim_end_matches('%').to_string(),
+        kind: d.kind,
+        dial,
         value,
         detail,
         fraction,
-        // The count of agents is not a limit: it never turns warn (5 of 5 working is good news).
-        tone: if d.id == "claude.agents" {
-            0
-        } else {
-            tone(fraction)
-        },
+        tone,
+        cores,
     }
 }
 
-/// The card's rows: the known ticked items in order (Dials: the first three).
-pub fn card_items(
-    raw: &[String],
-    dials: bool,
+// ---- the card ----
+
+/// The card's padding.
+pub const CARD_PAD: f32 = 10.0;
+/// A Bars row, and the space between two.
+pub const BAR_H: f32 = 20.0;
+pub const BAR_GAP: f32 = 8.0;
+/// A row of dials, and the space between two rows.
+pub const DIAL_H: f32 = 46.0;
+pub const DIAL_GAP: f32 = 8.0;
+/// Dials to a row.
+pub const DIALS_PER_ROW: i32 = 3;
+/// A full-width strip of cores in Dials (the strip and its label under it).
+pub const STRIP_H: f32 = 34.0;
+/// Between two sections: 9 px, a 1 px rule, 9 px.
+pub const SECTION_GAP: f32 = 9.0;
+
+/// One thing the card draws.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CardRow {
+    pub item: Item,
+    /// Its section's style.
+    pub style: SectionStyle,
+    /// Its dial cell, 0 to 2; -1 for the full width (a Bars row, a strip, a text item in Dials).
+    pub col: i32,
+    /// Its top in the card and its height.
+    pub y: f32,
+    pub h: f32,
+    /// A 1 px rule is drawn `SECTION_GAP + 1` above it: the first row of a section after another.
+    pub rule: bool,
+}
+
+/// The card's rows, section by section in the list's order, each in its own style; and the card's height. A section
+/// with nothing to draw takes no room.
+pub fn card_layout(
+    list: &[QuickSection],
+    caps: &Caps,
     f: &Facts,
     tz: &dyn Fn(i64) -> [i32; 7],
-) -> Vec<Item> {
-    let mut defs = ticked(raw);
-    if dials {
-        defs.truncate(DIALS_MAX);
+) -> (Vec<CardRow>, f32) {
+    let mut rows: Vec<CardRow> = Vec::new();
+    let mut y = CARD_PAD;
+    let mut first = true;
+    for s in list.iter().filter(|s| section_title(&s.id).is_some()) {
+        let defs = shown_in(s, caps);
+        if defs.is_empty() {
+            continue;
+        }
+        if !first {
+            y += SECTION_GAP + 1.0 + SECTION_GAP;
+        }
+        let mut rule = !first;
+        first = false;
+        match s.style {
+            SectionStyle::Bars => {
+                for (k, d) in defs.iter().enumerate() {
+                    if k > 0 {
+                        y += BAR_GAP;
+                    }
+                    rows.push(CardRow {
+                        item: item(d, f, tz),
+                        style: s.style,
+                        col: -1,
+                        y,
+                        h: BAR_H,
+                        rule,
+                    });
+                    rule = false;
+                    y += BAR_H;
+                }
+            }
+            SectionStyle::Dials => {
+                // Cells fill three to a row; a strip or a text item takes a row of its own.
+                let mut col = 0;
+                let mut row_open = false;
+                for d in defs {
+                    let wide = matches!(d.kind, Kind::Cores | Kind::Text);
+                    if wide || col == DIALS_PER_ROW {
+                        if row_open {
+                            y += DIAL_H + DIAL_GAP;
+                        }
+                        row_open = false;
+                        col = 0;
+                    }
+                    if wide {
+                        let h = if d.kind == Kind::Cores {
+                            STRIP_H
+                        } else {
+                            BAR_H
+                        };
+                        rows.push(CardRow {
+                            item: item(d, f, tz),
+                            style: s.style,
+                            col: -1,
+                            y,
+                            h,
+                            rule,
+                        });
+                        y += h + DIAL_GAP;
+                    } else {
+                        rows.push(CardRow {
+                            item: item(d, f, tz),
+                            style: s.style,
+                            col,
+                            y,
+                            h: DIAL_H,
+                            rule,
+                        });
+                        col += 1;
+                        row_open = true;
+                    }
+                    rule = false;
+                }
+                if row_open {
+                    y += DIAL_H;
+                } else {
+                    y -= DIAL_GAP;
+                }
+            }
+        }
     }
-    defs.into_iter().map(|d| item(d, f, tz)).collect()
+    if rows.is_empty() {
+        return (rows, 0.0);
+    }
+    (rows, y + CARD_PAD)
 }
 
-/// One row of the popover's checklist.
+// ---- the popover ----
+
+/// A section's heading row (its grip, name and Bars | Dials), an item row, the room under a section's last item, and
+/// the space between two sections.
+pub const HEAD_H: f32 = 32.0;
+pub const PICK_H: f32 = 30.0;
+pub const SECTION_FOOT: f32 = 2.0;
+pub const SECTION_SPACE: f32 = 6.0;
+
+/// One row of the popover's list: a section's heading or an item.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Pick {
-    pub item: Item,
+    /// The section's index in the popover's list of sections.
+    pub sec: usize,
+    pub sec_id: String,
+    /// The item, or `None` for the section's heading.
+    pub item: Option<Item>,
+    /// The heading's name ("CLAUDE USAGE") or the item's.
+    pub name: String,
+    pub style: SectionStyle,
     pub ticked: bool,
-    /// The last ticked item: its box is faint and a press does nothing.
+    /// The last item the card draws: its box is faint and a press does nothing.
     pub locked: bool,
-    /// The heading drawn above the row ("" for none): whenever the group changes.
-    pub heading: &'static str,
+    /// Its top in the list and its height.
+    pub y: f32,
+    pub h: f32,
 }
 
-/// The checklist in the list's `order`, each row ticked as `raw` says, a heading whenever the group changes (at the
-/// defaults this is the table with its two headings).
+impl Pick {
+    pub fn id(&self) -> &str {
+        self.item.as_ref().map_or(self.sec_id.as_str(), |i| i.id)
+    }
+}
+
+/// The popover's list: each known section (in the list's order) as its heading and then its readable items in its
+/// order, ticked or not; and the list's height.
 pub fn picks(
-    order: &[&'static str],
-    raw: &[String],
+    list: &[QuickSection],
+    caps: &Caps,
     f: &Facts,
     tz: &dyn Fn(i64) -> [i32; 7],
-) -> Vec<Pick> {
-    let on = ticked(raw);
-    let alone = on.len() == 1;
-    let mut out: Vec<Pick> = Vec::new();
-    let mut last: Option<Group> = None;
-    for d in order.iter().filter_map(|id| def(id)) {
-        let is_on = on.iter().any(|o| o.id == d.id);
-        let heading = if last != Some(d.group) {
-            d.group.title()
-        } else {
-            ""
-        };
-        last = Some(d.group);
-        out.push(Pick {
-            item: item(d, f, tz),
-            ticked: is_on,
-            locked: is_on && alone,
-            heading,
-        });
-    }
-    out
-}
-
-/// The popover's geometry, in css px: a heading's height and a row's.
-pub const HEADING_H: f32 = 22.0;
-pub const PICK_H: f32 = 28.0;
-
-/// Each pick's top in the list (a heading sits above its row), and the list's height.
-pub fn pick_tops(p: &[Pick]) -> (Vec<f32>, f32) {
+) -> (Vec<Pick>, f32) {
+    let shown = shown_ids(list, caps);
+    let alone = shown.len() == 1;
+    let mut out = Vec::new();
     let mut y = 0.0;
-    let mut tops = Vec::with_capacity(p.len());
-    for pick in p {
-        if !pick.heading.is_empty() {
-            y += HEADING_H;
-        }
-        tops.push(y);
-        y += PICK_H;
-    }
-    (tops, y)
-}
-
-/// Where a row dropped at `y` (in the list) lands: the place of the row nearest to it, as a `moved` delta. `None` for no
-/// move.
-pub fn drop_delta(p: &[Pick], from: &str, y: f32) -> Option<i32> {
-    let (tops, _) = pick_tops(p);
-    let at = p.iter().position(|q| q.item.id == from)?;
-    let to = tops
+    for (k, s) in list
         .iter()
+        .filter(|s| section_title(&s.id).is_some())
         .enumerate()
-        .min_by(|(_, a), (_, b)| {
-            let da = (*a + PICK_H / 2.0 - y).abs();
-            let db = (*b + PICK_H / 2.0 - y).abs();
-            da.total_cmp(&db)
-        })
-        .map(|(k, _)| k)?;
-    let delta = to as i32 - at as i32;
-    (delta != 0).then_some(delta)
+    {
+        if k > 0 {
+            y += SECTION_SPACE;
+        }
+        out.push(Pick {
+            sec: k,
+            sec_id: s.id.clone(),
+            item: None,
+            name: section_title(&s.id).unwrap_or_default().to_string(),
+            style: s.style,
+            ticked: false,
+            locked: false,
+            y,
+            h: HEAD_H,
+        });
+        y += HEAD_H;
+        for d in s
+            .items
+            .iter()
+            .filter(|id| readable(id, caps))
+            .filter_map(|id| def(id))
+        {
+            let on = s.is_on(d.id);
+            out.push(Pick {
+                sec: k,
+                sec_id: s.id.clone(),
+                item: Some(item(d, f, tz)),
+                name: d.name.to_string(),
+                style: s.style,
+                ticked: on,
+                locked: on && alone,
+                y,
+                h: PICK_H,
+            });
+            y += PICK_H;
+        }
+        y += SECTION_FOOT;
+    }
+    (out, y)
 }
 
 /// The reset time as the popover reads it: "14:40" today, "Thu 09:00" on another day (local time).
@@ -436,40 +761,50 @@ pub enum AccountNote {
     Failed(Failure, i64),
 }
 
-/// The popover's quiet line: where the newest limits came from and how old they are, or what waits for them.
-pub fn source_line(
+/// The popover's foot (rule 1415): nothing in the normal state. It shows only when something is wrong or missing, and
+/// only while a limit is ticked on the card: why the account gave no reading, or, with no limits reading at all, what
+/// waits for one and the links that get one.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Foot {
+    /// "Limits need the status line feed.", "Asking your Claude account." or "No limits yet."; "" for none.
+    pub missing: String,
+    /// Why the account's last try failed; "" for none.
+    pub problem: String,
+    /// "How to set it up".
+    pub link: bool,
+    /// "Read from your account".
+    pub account_link: bool,
+}
+
+/// The foot for the newest limits reading's time, the account source's state and whether a limit is ticked.
+pub fn foot(
     limits_at: Option<i64>,
-    from: LimitsFrom,
     account: AccountNote,
-    now_unix: i64,
-) -> String {
-    let Some(at) = limits_at else {
-        return match account {
+    limits_ticked: bool,
+    tz: &dyn Fn(i64) -> [i32; 7],
+) -> Foot {
+    if !limits_ticked {
+        return Foot::default();
+    }
+    let missing = if limits_at.is_none() {
+        match account {
             AccountNote::Off => "Limits need the status line feed.",
             AccountNote::Asking => "Asking your Claude account.",
             AccountNote::Fine | AccountNote::Failed(..) => "No limits yet.",
         }
-        .to_string();
-    };
-    let s = (now_unix - at).max(0);
-    let ago = if s < 60 {
-        "just now".to_string()
-    } else if s < 3600 {
-        format!("{} m ago", s / 60)
-    } else if s < 86_400 {
-        format!("{} h ago", s / 3600)
     } else {
-        format!("{} d ago", s / 86_400)
+        ""
     };
-    let from = match from {
-        LimitsFrom::StatusLine => "From the status line",
-        LimitsFrom::Account => "From your Claude account",
-    };
-    format!("{from}, {ago}")
+    Foot {
+        missing: missing.to_string(),
+        problem: account_problem(account, tz),
+        link: limits_at.is_none(),
+        account_link: limits_at.is_none() && account == AccountNote::Off,
+    }
 }
 
-/// Why the account gave no reading on its last try, on the line under the source; "" when it is off or fine. The
-/// time of the next try is local `HH:MM` through `tz` (as the reset times).
+/// Why the account gave no reading on its last try; "" when it is off or fine. The time of the next try is local
+/// `HH:MM` through `tz` (as the reset times).
 pub fn account_problem(account: AccountNote, tz: &dyn Fn(i64) -> [i32; 7]) -> String {
     let AccountNote::Failed(f, retry_unix) = account else {
         return String::new();
@@ -486,7 +821,7 @@ pub fn account_problem(account: AccountNote, tz: &dyn Fn(i64) -> [i32; 7]) -> St
     }
 }
 
-/// The card's accessible name: "Quick view: 5-hour 62 %, weekly 84 %, context 41 %. Opens the choices."
+/// The card's accessible name: "Quick view: context 41 %, weekly 84 %, CPU 12 %. Opens the choices."
 pub fn accessible(items: &[Item]) -> String {
     let parts: Vec<String> = items
         .iter()
@@ -496,7 +831,7 @@ pub fn accessible(items: &[Item]) -> String {
             if label.chars().nth(1).is_some_and(char::is_lowercase) {
                 label = label[..1].to_lowercase() + &label[1..];
             }
-            let value = if i.value == NONE {
+            let value = if i.value == NONE || i.detail == NONE {
                 "no reading".to_string()
             } else if let Some(p) = i.value.strip_suffix('%') {
                 format!("{p} %")
@@ -554,9 +889,23 @@ fn mac_local(secs: i64) -> Option<[i32; 7]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pc_stats::PcReading;
+    use crate::usage_api::Failure;
 
     const NOW: i64 = 1_796_000_000;
-    const DEFAULTS: [&str; 3] = ["claude.five_hour", "claude.weekly", "claude.context"];
+
+    /// Every PC item readable (a machine with an NVIDIA GPU and a battery).
+    fn all_caps() -> Caps {
+        Caps {
+            basic: true,
+            gpu: true,
+            vram: true,
+            gpu_temp: true,
+            disk_io: true,
+            net: true,
+            battery: true,
+        }
+    }
 
     fn ids(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| s.to_string()).collect()
@@ -600,31 +949,85 @@ mod tests {
             }),
             context: Some(41.0),
             agents: (2, 5),
-            ram: Some((21 << 30, 64 << 30)),
-            cpu: Some(0.12),
+            pc: PcReading {
+                ram: Some((21 << 30, 64 << 30)),
+                cpu: Some(0.23),
+                cores: Some(vec![0.12, 0.9, 0.08]),
+                gpu: Some(0.47),
+                vram: Some(((93 << 30) / 10, 16 << 30)),
+                gpu_temp: Some(71.0),
+                disk: Some((812 << 30, 1000 << 30)),
+                disk_io: Some((1_200_000.0, 300_000.0)),
+                net: Some((4_200_000.0, 300_000.0)),
+                battery: Some((76.0, true)),
+                uptime: Some(3 * 86_400 + 4 * 3600 + 120),
+            },
             limits_at: Some(NOW - 180),
         }
     }
 
+    fn val(id: &str) -> Item {
+        item(def(id).unwrap(), &facts(), &utc)
+    }
+
     #[test]
-    fn the_defaults_draw_the_mockup_values() {
-        let raw = ids(&DEFAULTS);
-        let rows = card_items(&raw, false, &facts(), &utc);
-        let got: Vec<(&str, &str, i32, i32)> = rows
+    fn the_defaults_draw_usage_bars_then_performance_dials() {
+        let list = in_force(&default_sections(), &all_caps());
+        let (rows, h) = card_layout(&list, &all_caps(), &facts(), &utc);
+        let got: Vec<(&str, i32, f32, bool)> = rows
             .iter()
-            .map(|r| (r.label, r.value.as_str(), ticks_on(r.fraction), r.tone))
+            .map(|r| (r.item.id, r.col, r.y, r.rule))
             .collect();
+        // Bars: Context and Weekly, 20 px rows 8 apart; then 9, the rule, 9; then CPU, RAM, GPU on one dial row.
         assert_eq!(
             got,
             vec![
-                ("5-hour", "62%", 12, 0),
-                ("Weekly", "84%", 16, 1),
-                ("Context", "41%", 8, 0)
+                ("claude.context", -1, 10.0, false),
+                ("claude.weekly", -1, 38.0, false),
+                ("pc.cpu", 0, 77.0, true),
+                ("pc.ram", 1, 77.0, false),
+                ("pc.gpu", 2, 77.0, false),
             ]
         );
+        assert_eq!(h, 77.0 + DIAL_H + CARD_PAD);
         assert_eq!(
-            accessible(&rows),
-            "Quick view: 5-hour 62 %, weekly 84 %, context 41 %. Opens the choices."
+            accessible(&rows.iter().map(|r| r.item.clone()).collect::<Vec<_>>()),
+            "Quick view: context 41 %, weekly 84 %, CPU 23 %, RAM 33 %, GPU 47 %. Opens the choices."
+        );
+    }
+
+    /// Rule 1414: each section draws in its own style, in the list's order; a section with nothing ticked takes no
+    /// room; dials wrap three to a row, and a strip or words take a row of their own.
+    #[test]
+    fn sections_draw_in_their_order_and_style_and_dials_wrap() {
+        let mut list = in_force(&default_sections(), &all_caps());
+        list.reverse();
+        list[0].on = ids(&[
+            "pc.cpu", "pc.cores", "pc.ram", "pc.gpu", "pc.vram", "pc.net",
+        ]);
+        list[1].style = SectionStyle::Dials;
+        let (rows, h) = card_layout(&list, &all_caps(), &facts(), &utc);
+        let got: Vec<(&str, i32, f32)> = rows.iter().map(|r| (r.item.id, r.col, r.y)).collect();
+        assert_eq!(
+            got,
+            vec![
+                ("pc.cpu", 0, 10.0),
+                ("pc.cores", -1, 64.0),
+                ("pc.ram", 0, 106.0),
+                ("pc.gpu", 1, 106.0),
+                ("pc.vram", 2, 106.0),
+                ("pc.net", -1, 160.0),
+                ("claude.context", 0, 199.0),
+                ("claude.weekly", 1, 199.0),
+            ]
+        );
+        assert_eq!(h, 199.0 + DIAL_H + CARD_PAD);
+        // Nothing ticked in Performance: only usage, no rule.
+        list[0].on.clear();
+        let (rows, _) = card_layout(&list, &all_caps(), &facts(), &utc);
+        assert!(
+            rows.iter()
+                .all(|r| !r.rule && r.item.id.starts_with("claude."))
         );
     }
 
@@ -649,32 +1052,211 @@ mod tests {
         };
         for d in ITEMS.iter().filter(|d| d.id != "claude.agents") {
             let i = item(d, &f, &utc);
-            assert_eq!((i.value.as_str(), i.fraction), (NONE, None), "{}", d.id);
-            assert_eq!(i.dial, NONE);
+            assert_eq!((i.detail.as_str(), i.fraction), (NONE, None), "{}", d.id);
         }
-        let none = card_items(&ids(&["claude.weekly"]), false, &f, &utc);
+    }
+
+    /// Rule 1417: the readable values, in the units the popover and the card read.
+    #[test]
+    fn every_item_reads_its_value_and_units() {
+        // NOW is 2026-11-30 00:53:20 UTC, a Monday.
+        assert_eq!(utc(NOW * 1000)[..5], [2026, 11, 30, 0, 53]);
+        let d = |id: &str| val(id).detail;
+        assert_eq!(d("claude.five_hour"), "62% \u{b7} 03:03");
+        assert_eq!(d("claude.weekly"), "84% \u{b7} Thu 00:53");
+        assert_eq!(d("claude.agents"), "2 of 5");
+        assert_eq!(d("pc.ram"), "21 / 64 GB");
+        assert_eq!(d("pc.vram"), "9.3 / 16 GB");
+        assert_eq!(d("pc.disk"), "812 / 1000 GB");
+        assert_eq!(d("pc.cpu"), "23%");
+        assert_eq!(d("pc.cores"), "3 cores");
+        assert_eq!(d("pc.gpu_temp"), "71 \u{b0}C");
+        assert_eq!(d("pc.net"), "\u{2193} 4.2 \u{b7} \u{2191} 0.3 MB/s");
+        assert_eq!(d("pc.disk_io"), "R 1.2 \u{b7} W 0.3 MB/s");
+        assert_eq!(d("pc.battery"), "76%, charging");
+        assert_eq!(d("pc.uptime"), "3 d 4 h");
+        assert_eq!(val("pc.gpu_temp").value, "71\u{b0}");
+        assert_eq!(val("pc.gpu_temp").dial, "71");
+        assert_eq!(val("claude.agents").value, "2/5");
+        assert_eq!(val("claude.agents").tone, 0, "agents never warn");
+        assert_eq!(val("pc.disk").tone, 1, "81 % is warn");
+        assert_eq!(val("pc.cores").cores, vec![0.12, 0.9, 0.08]);
+        assert_eq!(val("pc.battery").tone, 0, "charging, 76 %");
+        assert_eq!(uptime_text(5 * 3600 + 12 * 60), "5 h 12 m");
+        assert_eq!(uptime_text(12 * 60 + 5), "12 m");
+        let mut f = facts();
+        f.pc.battery = Some((9.0, false));
         assert_eq!(
-            accessible(&none),
-            "Quick view: weekly no reading. Opens the choices."
+            item(def("pc.battery").unwrap(), &f, &utc).tone,
+            2,
+            "low and draining"
+        );
+        f.pc.gpu_temp = Some(96.0);
+        assert_eq!(
+            item(def("pc.gpu_temp").unwrap(), &f, &utc).tone,
+            2,
+            "95 C and over"
         );
     }
 
+    /// Rule 1417: an item this machine cannot read is left out of the popover and the card, not drawn as a dash.
     #[test]
-    fn the_popover_values_carry_the_reset_time_and_the_units() {
-        let f = facts();
-        let detail = |id: &str| item(def(id).unwrap(), &f, &utc).detail;
-        // NOW is 2026-11-30 00:53:20 UTC, a Monday.
-        assert_eq!(utc(NOW * 1000)[..5], [2026, 11, 30, 0, 53]);
-        assert_eq!(detail("claude.five_hour"), "62% \u{b7} 03:03");
-        assert_eq!(detail("claude.weekly"), "84% \u{b7} Thu 00:53");
-        assert_eq!(detail("claude.agents"), "2 of 5");
-        assert_eq!(detail("pc.ram"), "21 / 64 GB");
-        assert_eq!(detail("pc.cpu"), "12%");
-        let card = |id: &str| item(def(id).unwrap(), &f, &utc);
-        assert_eq!(card("claude.agents").value, "2/5");
-        assert_eq!(card("claude.agents").tone, 0, "agents never warn");
-        assert_eq!(card("pc.ram").value, "33%");
-        assert_eq!(card("pc.ram").dial, "33");
+    fn unreadable_items_are_left_out() {
+        let caps = Caps::basic();
+        let list = in_force(&default_sections(), &caps);
+        let (p, _) = picks(&list, &caps, &facts(), &utc);
+        let listed: Vec<&str> = p
+            .iter()
+            .filter(|p| p.item.is_some())
+            .map(Pick::id)
+            .collect();
+        assert!(!listed.contains(&"pc.gpu"));
+        assert!(!listed.contains(&"pc.battery"));
+        assert!(listed.contains(&"pc.cpu"));
+        let (rows, _) = card_layout(&list, &caps, &facts(), &utc);
+        assert!(
+            rows.iter().all(|r| r.item.id != "pc.gpu"),
+            "GPU is ticked but unreadable"
+        );
+        // Nothing drawable ticked (only GPU, unreadable here): the usage defaults join so the card can be clicked.
+        let mut only_gpu = default_sections();
+        only_gpu[0].on.clear();
+        only_gpu[1].on = ids(&["pc.gpu"]);
+        let forced = in_force(&only_gpu, &caps);
+        assert_eq!(
+            shown_ids(&forced, &caps),
+            vec!["claude.context", "claude.weekly"]
+        );
+        assert_eq!(flip(&forced, &caps, "pc.gpu"), None, "not listed here");
+    }
+
+    /// Rule 1404: the last item the card draws cannot be unticked, across both sections; a tick keeps every row where
+    /// it is.
+    #[test]
+    fn the_last_drawn_item_is_locked_and_a_tick_keeps_the_rows() {
+        let caps = all_caps();
+        let mut list = in_force(&default_sections(), &caps);
+        let rows = |l: &[QuickSection]| -> Vec<String> {
+            picks(l, &caps, &facts(), &utc)
+                .0
+                .iter()
+                .map(|p| p.id().to_string())
+                .collect()
+        };
+        let before = rows(&list);
+        for id in ["claude.context", "claude.weekly", "pc.cpu", "pc.ram"] {
+            list = flip(&list, &caps, id).unwrap();
+        }
+        assert_eq!(rows(&list), before, "no row moved");
+        assert_eq!(shown_ids(&list, &caps), vec!["pc.gpu"]);
+        assert_eq!(flip(&list, &caps, "pc.gpu"), None, "the last one stays");
+        let (p, _) = picks(&list, &caps, &facts(), &utc);
+        assert!(p.iter().find(|p| p.id() == "pc.gpu").unwrap().locked);
+        let back = flip(&list, &caps, "claude.five_hour").unwrap();
+        assert!(back[0].is_on("claude.five_hour"));
+        assert_eq!(rows(&back), before);
+    }
+
+    /// The popover: each section's heading then its readable items, the geometry the drag freezes.
+    #[test]
+    fn the_popover_lists_each_section_under_its_heading() {
+        let caps = all_caps();
+        let list = in_force(&default_sections(), &caps);
+        let (p, h) = picks(&list, &caps, &facts(), &utc);
+        let heads: Vec<(&str, f32)> = p
+            .iter()
+            .filter(|p| p.item.is_none())
+            .map(|p| (p.name.as_str(), p.y))
+            .collect();
+        let usage_h = HEAD_H + 4.0 * PICK_H + SECTION_FOOT;
+        assert_eq!(
+            heads,
+            vec![
+                ("CLAUDE USAGE", 0.0),
+                ("PERFORMANCE", usage_h + SECTION_SPACE)
+            ]
+        );
+        let first: Vec<(&str, bool)> = p
+            .iter()
+            .skip(1)
+            .take(4)
+            .map(|p| (p.id(), p.ticked))
+            .collect();
+        assert_eq!(
+            first,
+            vec![
+                ("claude.context", true),
+                ("claude.weekly", true),
+                ("claude.five_hour", false),
+                ("claude.agents", false),
+            ]
+        );
+        let perf_items = p.iter().filter(|p| p.sec == 1 && p.item.is_some()).count();
+        assert_eq!(perf_items, 11);
+        assert_eq!(
+            h,
+            usage_h + SECTION_SPACE + HEAD_H + 11.0 * PICK_H + SECTION_FOOT
+        );
+    }
+
+    /// Rule 1413: a reorder touches only its own section, unknown ids keep their places, and a stray item goes home.
+    #[test]
+    fn reorders_stay_inside_their_section() {
+        let mut list = default_sections();
+        list[0].items = ids(&["claude.context", "plugin.ci", "claude.weekly", "pc.cpu"]);
+        list[0].on = ids(&["pc.cpu", "claude.weekly"]);
+        let n = normalize(&list);
+        assert_eq!(
+            n[0].items,
+            vec![
+                "claude.context",
+                "plugin.ci",
+                "claude.weekly",
+                "claude.five_hour",
+                "claude.agents"
+            ],
+            "CPU went home; the missing usage items joined"
+        );
+        assert!(n[1].is_on("pc.cpu"), "its tick went with it");
+        let r = reorder_items(
+            &n,
+            USAGE,
+            &[
+                "claude.weekly",
+                "claude.five_hour",
+                "claude.context",
+                "claude.agents",
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            r[0].items,
+            vec![
+                "claude.weekly",
+                "plugin.ci",
+                "claude.five_hour",
+                "claude.context",
+                "claude.agents"
+            ]
+        );
+        assert_eq!(r[1], n[1], "the other section is untouched");
+        let mut with_unknown = n.clone();
+        with_unknown.insert(
+            1,
+            QuickSection {
+                id: "plugins".into(),
+                style: SectionStyle::Bars,
+                items: vec![],
+                on: vec![],
+            },
+        );
+        let s = reorder_sections(&with_unknown, &[PERF, USAGE]).unwrap();
+        let order: Vec<&str> = s.iter().map(|q| q.id.as_str()).collect();
+        assert_eq!(order, vec![PERF, "plugins", USAGE]);
+        assert_eq!(
+            restyle(&n, PERF, SectionStyle::Bars)[1].style,
+            SectionStyle::Bars
+        );
     }
 
     #[test]
@@ -683,171 +1265,6 @@ mod tests {
         assert_eq!(weekday(2026, 12, 3), 3, "a Thursday");
         assert_eq!(weekday(2024, 2, 29), 3, "a Thursday");
         assert_eq!(weekday(2000, 1, 1), 5, "a Saturday");
-    }
-
-    #[test]
-    fn the_last_ticked_item_cannot_be_unticked() {
-        let raw = ids(&["claude.weekly", "plugin.ci"]);
-        let order = list_order(&raw);
-        assert_eq!(
-            flip(&order, &raw, "claude.weekly"),
-            None,
-            "the last known one"
-        );
-        assert_eq!(
-            flip(&order, &raw, "plugin.ci"),
-            None,
-            "unknown ids are not in the list"
-        );
-        // RAM joins the card where the list holds it (after Agents working), the unknown id kept at the end.
-        assert_eq!(
-            flip(&order, &raw, "pc.ram"),
-            Some(ids(&["claude.weekly", "pc.ram", "plugin.ci"]))
-        );
-        let two = ids(&["claude.weekly", "plugin.ci", "pc.ram"]);
-        assert_eq!(
-            flip(&list_order(&two), &two, "claude.weekly"),
-            Some(ids(&["pc.ram", "plugin.ci"]))
-        );
-        let p = picks(&order, &raw, &facts(), &utc);
-        let weekly = p.iter().find(|p| p.item.id == "claude.weekly").unwrap();
-        assert!(weekly.ticked && weekly.locked);
-        assert!(
-            p.iter()
-                .filter(|p| p.item.id != "claude.weekly")
-                .all(|p| !p.locked)
-        );
-    }
-
-    #[test]
-    fn a_tick_keeps_every_row_where_it_is() {
-        let raw = ids(&DEFAULTS);
-        let order = list_order(&raw);
-        let rows = |raw: &[String]| -> Vec<&str> {
-            picks(&order, raw, &facts(), &utc)
-                .iter()
-                .map(|p| p.item.id)
-                .collect()
-        };
-        let before = rows(&raw);
-        let ticked = flip(&order, &raw, "pc.ram").unwrap();
-        assert_eq!(rows(&ticked), before, "the list does not move");
-        assert_eq!(
-            ticked,
-            ids(&[
-                "claude.five_hour",
-                "claude.weekly",
-                "claude.context",
-                "pc.ram"
-            ])
-        );
-        let back = flip(&order, &ticked, "pc.ram").unwrap();
-        assert_eq!(back, raw, "a second tick undoes the first");
-    }
-
-    #[test]
-    fn a_move_goes_anywhere_and_the_card_follows_the_list() {
-        let raw = ids(&["claude.weekly", "plugin.ci", "pc.ram"]);
-        let order = list_order(&raw);
-        assert_eq!(
-            order,
-            vec![
-                "claude.weekly",
-                "claude.five_hour",
-                "claude.context",
-                "claude.agents",
-                "pc.ram",
-                "pc.cpu"
-            ]
-        );
-        // RAM up past the Claude rows, to the top: across the groups.
-        let up = moved(&order, "pc.ram", -4).unwrap();
-        assert_eq!(up[0], "pc.ram");
-        assert_eq!(
-            stored_for(&up, &raw),
-            ids(&["pc.ram", "claude.weekly", "plugin.ci"])
-        );
-        // An unticked row moves too; the card is unchanged.
-        let agents = moved(&order, "claude.agents", -3).unwrap();
-        assert_eq!(agents[0], "claude.agents");
-        assert_eq!(
-            stored_for(&agents, &raw),
-            ids(&["claude.weekly", "pc.ram", "plugin.ci"])
-        );
-        assert_eq!(moved(&order, "claude.weekly", -1), None);
-        assert_eq!(moved(&order, "pc.cpu", 1), None);
-    }
-
-    #[test]
-    fn the_checklist_follows_the_list_with_a_heading_where_the_group_changes() {
-        let raw = ids(&DEFAULTS);
-        let p = picks(&list_order(&raw), &raw, &facts(), &utc);
-        let rows: Vec<(&str, &str, bool)> =
-            p.iter().map(|p| (p.heading, p.item.id, p.ticked)).collect();
-        assert_eq!(
-            rows,
-            vec![
-                ("Claude", "claude.five_hour", true),
-                ("", "claude.weekly", true),
-                ("", "claude.context", true),
-                ("", "claude.agents", false),
-                ("This PC", "pc.ram", false),
-                ("", "pc.cpu", false),
-            ]
-        );
-        // RAM first on the card: This PC opens the list, then Claude.
-        let raw = ids(&["pc.ram", "claude.weekly"]);
-        let p = picks(&list_order(&raw), &raw, &facts(), &utc);
-        let heads: Vec<(&str, &str)> = p.iter().map(|p| (p.heading, p.item.id)).collect();
-        assert_eq!(
-            heads,
-            vec![
-                ("This PC", "pc.ram"),
-                ("", "pc.cpu"),
-                ("Claude", "claude.weekly"),
-                ("", "claude.five_hour"),
-                ("", "claude.context"),
-                ("", "claude.agents"),
-            ]
-        );
-        let (tops, h) = pick_tops(&p);
-        assert_eq!(tops[0], HEADING_H);
-        assert_eq!(tops[2], HEADING_H * 2.0 + PICK_H * 2.0);
-        assert_eq!(h, HEADING_H * 2.0 + PICK_H * 6.0);
-    }
-
-    #[test]
-    fn a_drop_lands_on_the_nearest_row() {
-        let raw = ids(&DEFAULTS);
-        let p = picks(&list_order(&raw), &raw, &facts(), &utc);
-        let (tops, _) = pick_tops(&p);
-        assert_eq!(drop_delta(&p, "claude.context", tops[0] + 2.0), Some(-2));
-        assert_eq!(drop_delta(&p, "claude.five_hour", tops[1] + 14.0), Some(1));
-        assert_eq!(
-            drop_delta(&p, "claude.five_hour", 500.0),
-            Some(5),
-            "past the end"
-        );
-        assert_eq!(drop_delta(&p, "claude.five_hour", tops[0] + 3.0), None);
-        assert_eq!(
-            drop_delta(&p, "pc.ram", tops[0]),
-            Some(-4),
-            "an unticked row moves too"
-        );
-    }
-
-    #[test]
-    fn only_unknown_ids_bring_the_defaults_in() {
-        assert_eq!(
-            in_force(&ids(&["plugin.ci"])),
-            ids(&[
-                "plugin.ci",
-                "claude.five_hour",
-                "claude.weekly",
-                "claude.context"
-            ])
-        );
-        assert_eq!(in_force(&ids(&["pc.cpu"])), ids(&["pc.cpu"]));
     }
 
     #[test]
@@ -866,51 +1283,35 @@ mod tests {
         );
     }
 
+    /// Rule 1415: no foot in the normal state; only a problem, or no limits reading at all (with a limit ticked).
     #[test]
-    fn dials_show_the_first_three() {
-        let raw = ids(&[
-            "claude.five_hour",
-            "claude.weekly",
-            "claude.context",
-            "pc.cpu",
-        ]);
-        assert_eq!(card_items(&raw, true, &facts(), &utc).len(), 3);
-        assert_eq!(card_items(&raw, false, &facts(), &utc).len(), 4);
-    }
-
-    #[test]
-    fn the_source_line_says_how_old_the_limits_are() {
-        let line = |at| source_line(at, LimitsFrom::StatusLine, AccountNote::Off, NOW);
-        assert_eq!(line(None), "Limits need the status line feed.");
-        assert_eq!(line(Some(NOW - 180)), "From the status line, 3 m ago");
-        assert_eq!(line(Some(NOW - 5)), "From the status line, just now");
-        assert_eq!(line(Some(NOW - 7200)), "From the status line, 2 h ago");
-    }
-
-    /// Rule 1411: the line names the source of the newest limits, and what the account source waits for.
-    #[test]
-    fn the_source_line_names_the_account_and_its_problem() {
+    fn the_foot_shows_only_when_something_is_wrong_or_missing() {
+        let fine = foot(Some(NOW - 60), AccountNote::Fine, true, &utc);
         assert_eq!(
-            source_line(Some(NOW - 60), LimitsFrom::Account, AccountNote::Fine, NOW),
-            "From your Claude account, 1 m ago"
+            fine,
+            Foot::default(),
+            "a reading and a fine source: nothing"
         );
+        assert_eq!(
+            foot(Some(NOW - 60), AccountNote::Off, true, &utc),
+            Foot::default()
+        );
+        let none = foot(None, AccountNote::Off, true, &utc);
+        assert_eq!(none.missing, "Limits need the status line feed.");
+        assert!(none.link && none.account_link);
+        let asking = foot(None, AccountNote::Asking, true, &utc);
+        assert_eq!(asking.missing, "Asking your Claude account.");
+        assert!(asking.link && !asking.account_link);
         let busy = AccountNote::Failed(Failure::Busy, NOW + 600);
+        let b = foot(Some(NOW - 60), busy, true, &utc);
+        assert_eq!(b.missing, "");
+        assert_eq!(b.problem, "Anthropic is busy, trying again at 01:03.");
+        assert!(!b.link && !b.account_link);
+        assert_eq!(foot(None, busy, true, &utc).missing, "No limits yet.");
         assert_eq!(
-            source_line(Some(NOW - 180), LimitsFrom::StatusLine, busy, NOW),
-            "From the status line, 3 m ago"
-        );
-        assert_eq!(
-            source_line(None, LimitsFrom::StatusLine, AccountNote::Asking, NOW),
-            "Asking your Claude account."
-        );
-        assert_eq!(
-            source_line(None, LimitsFrom::StatusLine, busy, NOW),
-            "No limits yet."
-        );
-        // 2026-11-30 00:53:20 UTC + 600 s, read in UTC.
-        assert_eq!(
-            account_problem(busy, &utc),
-            "Anthropic is busy, trying again at 01:03."
+            foot(None, busy, false, &utc),
+            Foot::default(),
+            "no limit ticked"
         );
         assert_eq!(
             account_problem(AccountNote::Failed(Failure::NoLogin, NOW), &utc),

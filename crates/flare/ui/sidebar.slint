@@ -289,12 +289,12 @@ export component TabSidebar inherits Rectangle {
     in property <[PluginRow]> plugin-rows;
     out property <length> sections-y: sec-box.absolute-position.y;
     out property <length> sections-h: sec-box.height;
-    // The quick view (issue #354, rules 1403 to 1405): its rows, whether the glue shows it (the switch, the vertical
-    // layout and a ticked item), its look (0 Ticks, 1 Dials), its accessible name and whether its popover is open.
-    // Collapsed, it never shows. Its place in the window anchors the popover.
+    // The quick view (issue #354, rules 1403 to 1405): its rows and their height (from the glue), whether the glue
+    // shows it (the switch, the vertical layout and a ticked item), its accessible name and whether its popover is
+    // open. Collapsed, it never shows. Its place in the window anchors the popover.
     in property <[QuickRow]> quick-rows;
+    in property <length> quick-content-h;
     in property <bool> quick-shown;
-    in property <int> quick-look;
     in property <string> quick-label;
     in property <bool> quick-open;
     property <bool> quick-on: root.quick-shown && !root.collapsed && root.quick-rows.length > 0;
@@ -307,6 +307,7 @@ export component TabSidebar inherits Rectangle {
     out property <length> list-scroll: flick.content-y;
     out property <length> list-content-h: flick.content-height;
     out property <bool> quick-has-focus: quick.has-focus;
+    out property <bool> quick-ring: quick.ring;
     callback quick-clicked();
     public function focus-quick() { quick.focus-card(); }
     out property <bool> find-has-focus: find-input.has-focus;
@@ -500,7 +501,9 @@ export component TabSidebar inherits Rectangle {
             }
 
             // The quick view (rule 1403): a fixed-height item between the plugin sections and the foot, so the tab list
-            // keeps the stretch and the sections keep their 45 percent. 4 above the card, 8 below it.
+            // keeps the stretch and the sections keep their 45 percent. 4 above the card, 8 below it. A tall card
+            // (many items ticked) takes at most half of what the find box, the sections and the foot leave, and
+            // scrolls inside, so the tab list always keeps the other half.
             quick-box := Rectangle {
                 height: root.quick-on ? Px.snap(quick.want-h) + 4px + 8px : 0px;
                 visible: root.quick-on;
@@ -510,7 +513,8 @@ export component TabSidebar inherits Rectangle {
                     width: parent.width - 16px;
                     height: Px.snap(self.want-h);
                     rows: root.quick-rows;
-                    look: root.quick-look;
+                    content-h: root.quick-content-h;
+                    max-h: Px.snap(max(40px, (root.height - 50px - 51px - 12px - sec-box.height) / 2));
                     open: root.quick-open;
                     label: root.quick-label;
                     clicked => { root.quick-clicked(); }
@@ -735,8 +739,8 @@ export component TabSidebarPreview inherits Window {
     in property <bool> folder-open;
     in property <[PluginRow]> plugin-rows;
     in property <[QuickRow]> quick-rows;
+    in property <length> quick-content-h;
     in property <bool> quick-shown;
-    in property <int> quick-look;
     in property <string> quick-label;
     in property <bool> quick-open;
     out property <bool> quick-visible: sb.quick-visible;
@@ -748,6 +752,7 @@ export component TabSidebarPreview inherits Window {
     out property <length> list-scroll: sb.list-scroll;
     out property <length> list-content-h: sb.list-content-h;
     out property <bool> quick-has-focus: sb.quick-has-focus;
+    out property <bool> quick-ring: sb.quick-ring;
     callback quick-clicked();
     public function focus-quick() { sb.focus-quick(); }
     out property <length> sections-y: sb.sections-y;
@@ -797,8 +802,8 @@ export component TabSidebarPreview inherits Window {
         folder-open: root.folder-open;
         plugin-rows: root.plugin-rows;
         quick-rows: root.quick-rows;
+        quick-content-h: root.quick-content-h;
         quick-shown: root.quick-shown;
-        quick-look: root.quick-look;
         quick-label: root.quick-label;
         quick-open: root.quick-open;
         quick-clicked => { root.quick-clicked(); }

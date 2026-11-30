@@ -150,6 +150,13 @@ impl UsageState {
     }
 
     /// Where the newest limits reading came from (meaningful once [`UsageState::limits_at`] is some).
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the popover no longer names the source (rule 1415); the tests still pin it"
+        )
+    )]
     pub fn limits_from(&self) -> LimitsFrom {
         self.limits_from
     }

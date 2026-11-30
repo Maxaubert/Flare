@@ -1,34 +1,127 @@
-//! The sidebar quick view's settings (issue #354, rules 1403 to 1407): the switch in Settings > Agents > Claude
-//! Code, the items the card shows (in their order) and its look.
+//! The sidebar quick view's settings (issue #354, rules 1403 to 1407 and 1412 to 1417): the switch in Settings >
+//! Agents > Claude Code, and the card's sections (quick view v2): each section's style (Bars or Dials), its items in
+//! their order, and which of them are ticked; the sections themselves in their order.
 //!
-//! The items are a comma-separated list of ids. An id this Flare does not know is kept as it is, so a newer or an
-//! older Flare does not lose a choice; the window skips it when it draws.
+//! `flare.quickview.sections` is JSON: `[{"id":"usage","style":"bars","items":[...],"on":[...]}, ...]`. An id this
+//! Flare does not know (an item or a whole section) is kept as it is, so a newer or an older Flare does not lose a
+//! choice; the window skips it when it draws. Junk reads as the defaults, never a crash. Before v2 the card kept
+//! `flare.quickview.items` (the ticked ids in order) and `flare.quickview.look` (ticks or dials); until v2 writes its
+//! own key, those are read into sections (`migrate`), and they are never rewritten, so an older Flare still reads them.
 
-use crate::kv::{EnumPref, PrefStore, bool_pref_get, bool_pref_set};
+use serde_json::{Value, json};
+
+use crate::kv::{PrefStore, bool_pref_get, bool_pref_set};
 use crate::tab_layout::{TabLayout, tab_layout};
 
 /// "Usage in the sidebar": on until somebody switches it off.
 pub const ON_KEY: &str = "flare.quickview.on";
 /// "Read limits from your Claude account" (rules 1408 to 1411): off until somebody switches it on.
 pub const API_KEY: &str = "flare.quickview.api";
-/// The ticked items, in the order the card shows them.
+/// The sections (v2).
+pub const SECTIONS_KEY: &str = "flare.quickview.sections";
+/// v1: the ticked items in the card's order. Read only, to migrate.
 pub const ITEMS_KEY: &str = "flare.quickview.items";
-/// The items before anybody chose: the two limits and the front tab's context.
-pub const DEFAULT_ITEMS: [&str; 3] = ["claude.five_hour", "claude.weekly", "claude.context"];
+/// v1: "ticks" or "dials" for the whole card. Read only, to migrate.
+pub const LOOK_KEY: &str = "flare.quickview.look";
 
-const LOOK: EnumPref = EnumPref {
-    key: "flare.quickview.look",
-    allowed: &["ticks", "dials"],
-    fallback: "ticks",
-};
+/// The Claude usage section's id.
+pub const USAGE: &str = "usage";
+/// The Performance section's id.
+pub const PERF: &str = "perf";
 
-/// How the card draws its items.
+/// The usage section before anybody chose: Context first; the 5-hour limit unticked (most plans have none).
+pub const USAGE_ITEMS: [&str; 4] = [
+    "claude.context",
+    "claude.weekly",
+    "claude.five_hour",
+    "claude.agents",
+];
+pub const USAGE_ON: [&str; 2] = ["claude.context", "claude.weekly"];
+/// The Performance section before anybody chose: CPU, RAM and GPU ticked. An item a machine cannot read is left out
+/// by the window; one this list does not name yet joins at the end.
+pub const PERF_ITEMS: [&str; 11] = [
+    "pc.cpu",
+    "pc.cores",
+    "pc.ram",
+    "pc.gpu",
+    "pc.vram",
+    "pc.gpu_temp",
+    "pc.disk",
+    "pc.disk_io",
+    "pc.net",
+    "pc.battery",
+    "pc.uptime",
+];
+pub const PERF_ON: [&str; 3] = ["pc.cpu", "pc.ram", "pc.gpu"];
+
+/// How a section draws its items on the card.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum QuickLook {
+pub enum SectionStyle {
     /// A row per item: label, 20 ticks, value.
-    Ticks,
-    /// Up to three half dials side by side.
+    Bars,
+    /// Half dials, three to a row.
     Dials,
+}
+
+impl SectionStyle {
+    fn key(self) -> &'static str {
+        match self {
+            SectionStyle::Bars => "bars",
+            SectionStyle::Dials => "dials",
+        }
+    }
+
+    fn from_key(s: &str) -> Option<Self> {
+        match s {
+            "bars" | "ticks" => Some(SectionStyle::Bars),
+            "dials" => Some(SectionStyle::Dials),
+            _ => None,
+        }
+    }
+}
+
+/// One section of the card.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QuickSection {
+    pub id: String,
+    pub style: SectionStyle,
+    /// Its items in the popover's (and the card's) order, ticked or not; unknown ids kept where they are.
+    pub items: Vec<String>,
+    /// The ticked ones (a subset of `items`).
+    pub on: Vec<String>,
+}
+
+impl QuickSection {
+    pub fn is_on(&self, id: &str) -> bool {
+        self.on.iter().any(|o| o == id)
+    }
+}
+
+fn strings(list: &[&str]) -> Vec<String> {
+    list.iter().map(|s| (*s).to_string()).collect()
+}
+
+/// The sections before anybody chose: usage (Bars) above Performance (Dials).
+pub fn default_sections() -> Vec<QuickSection> {
+    vec![
+        QuickSection {
+            id: USAGE.into(),
+            style: SectionStyle::Bars,
+            items: strings(&USAGE_ITEMS),
+            on: strings(&USAGE_ON),
+        },
+        QuickSection {
+            id: PERF.into(),
+            style: SectionStyle::Dials,
+            items: strings(&PERF_ITEMS),
+            on: strings(&PERF_ON),
+        },
+    ]
+}
+
+/// The section an item id belongs to by its prefix: `pc.` is Performance, anything else the usage section.
+pub fn section_of(id: &str) -> &'static str {
+    if id.starts_with("pc.") { PERF } else { USAGE }
 }
 
 pub fn quickview_on(s: &PrefStore) -> bool {
@@ -59,14 +152,17 @@ pub fn quickview_switch_open(s: &PrefStore) -> bool {
     tab_layout(s) == TabLayout::Vertical
 }
 
-/// The stored ids, unknown ones included, in order; the defaults until anything is stored. Blanks and repeats are
-/// dropped.
-pub fn quickview_items(s: &PrefStore) -> Vec<String> {
-    let Some(raw) = s.get(ITEMS_KEY) else {
-        return DEFAULT_ITEMS.iter().map(|s| (*s).to_string()).collect();
-    };
+/// The ids of a JSON array, blanks and repeats dropped; anything else in it is skipped.
+fn id_list(v: Option<&Value>) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    for id in raw.split(',').map(str::trim).filter(|id| !id.is_empty()) {
+    for id in v
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+    {
         if !out.iter().any(|o| o == id) {
             out.push(id.to_string());
         }
@@ -74,25 +170,113 @@ pub fn quickview_items(s: &PrefStore) -> Vec<String> {
     out
 }
 
-pub fn set_quickview_items(s: &PrefStore, ids: &[String]) {
-    s.set(ITEMS_KEY, &ids.join(","));
-}
-
-pub fn quickview_look(s: &PrefStore) -> QuickLook {
-    match LOOK.get(s) {
-        "dials" => QuickLook::Dials,
-        _ => QuickLook::Ticks,
+/// The sections as stored, or `None` when the text is not a list of sections. A section with no id, or a repeated
+/// one, is dropped; a style that is not known reads Bars; a ticked id missing from the items joins them at the end.
+fn parse(raw: &str) -> Option<Vec<QuickSection>> {
+    let v: Value = serde_json::from_str(raw).ok()?;
+    let mut out: Vec<QuickSection> = Vec::new();
+    for s in v.as_array()? {
+        let Some(id) = s.get("id").and_then(Value::as_str).map(str::trim) else {
+            continue;
+        };
+        if id.is_empty() || out.iter().any(|o| o.id == id) {
+            continue;
+        }
+        let style = s
+            .get("style")
+            .and_then(Value::as_str)
+            .and_then(SectionStyle::from_key)
+            .unwrap_or(SectionStyle::Bars);
+        let mut items = id_list(s.get("items"));
+        let on = id_list(s.get("on"));
+        for o in &on {
+            if !items.contains(o) {
+                items.push(o.clone());
+            }
+        }
+        out.push(QuickSection {
+            id: id.to_string(),
+            style,
+            items,
+            on,
+        });
     }
+    Some(out)
 }
 
-pub fn set_quickview_look(s: &PrefStore, look: QuickLook) {
-    LOOK.set(
-        s,
-        match look {
-            QuickLook::Ticks => "ticks",
-            QuickLook::Dials => "dials",
-        },
-    );
+/// The two known sections are always there (a missing one joins with its defaults at the end); unknown sections are
+/// kept where they are.
+fn complete(mut list: Vec<QuickSection>) -> Vec<QuickSection> {
+    for d in default_sections() {
+        if !list.iter().any(|s| s.id == d.id) {
+            list.push(d);
+        }
+    }
+    list
+}
+
+/// v1's prefs as sections: the ticked items keep their order at the head of their own section (the rest of the
+/// defaults after them), the old look goes to both sections, and the section of the first ticked item comes first.
+/// Unknown ids stay, ticked, in the section their prefix names. With no items stored (v1's defaults, never chosen)
+/// v2's defaults are used, with the old look if one was stored.
+pub fn migrate(items: Option<&str>, look: Option<&str>) -> Vec<QuickSection> {
+    let mut out = default_sections();
+    if let Some(style) = look.and_then(|l| SectionStyle::from_key(l.trim())) {
+        for s in &mut out {
+            s.style = style;
+        }
+    }
+    let Some(raw) = items else {
+        return out;
+    };
+    let mut ticked: Vec<String> = Vec::new();
+    for id in raw.split(',').map(str::trim).filter(|id| !id.is_empty()) {
+        if !ticked.iter().any(|o| o == id) {
+            ticked.push(id.to_string());
+        }
+    }
+    for s in &mut out {
+        let mine: Vec<String> = ticked
+            .iter()
+            .filter(|id| section_of(id) == s.id)
+            .cloned()
+            .collect();
+        let mut order = mine.clone();
+        for d in &s.items {
+            if !order.contains(d) {
+                order.push(d.clone());
+            }
+        }
+        s.items = order;
+        s.on = mine;
+    }
+    if ticked.first().is_some_and(|id| section_of(id) == PERF) {
+        out.reverse();
+    }
+    out
+}
+
+/// The sections in force: v2's key when it reads, else v1's prefs migrated (or the defaults).
+pub fn quickview_sections(s: &PrefStore) -> Vec<QuickSection> {
+    if let Some(list) = s.get(SECTIONS_KEY).as_deref().and_then(parse) {
+        return complete(list);
+    }
+    migrate(s.get(ITEMS_KEY).as_deref(), s.get(LOOK_KEY).as_deref())
+}
+
+pub fn set_quickview_sections(s: &PrefStore, list: &[QuickSection]) {
+    let v: Vec<Value> = list
+        .iter()
+        .map(|q| {
+            json!({
+                "id": q.id,
+                "style": q.style.key(),
+                "items": q.items,
+                "on": q.on,
+            })
+        })
+        .collect();
+    s.set(SECTIONS_KEY, &Value::Array(v).to_string());
 }
 
 #[cfg(test)]
@@ -101,14 +285,27 @@ mod tests {
     use crate::tab_layout::set_tab_layout;
 
     #[test]
-    fn the_defaults_are_on_three_items_and_ticks() {
+    fn the_defaults_are_on_usage_bars_above_performance_dials() {
         let s = PrefStore::memory();
         assert!(quickview_on(&s));
+        let list = quickview_sections(&s);
+        assert_eq!(list, default_sections());
+        assert_eq!(list[0].id, USAGE);
+        assert_eq!(list[0].style, SectionStyle::Bars);
         assert_eq!(
-            quickview_items(&s),
-            vec!["claude.five_hour", "claude.weekly", "claude.context"]
+            list[0].items,
+            vec![
+                "claude.context",
+                "claude.weekly",
+                "claude.five_hour",
+                "claude.agents"
+            ]
         );
-        assert_eq!(quickview_look(&s), QuickLook::Ticks);
+        assert_eq!(list[0].on, vec!["claude.context", "claude.weekly"]);
+        assert!(!list[0].is_on("claude.five_hour"), "5-hour is off");
+        assert_eq!(list[1].id, PERF);
+        assert_eq!(list[1].style, SectionStyle::Dials);
+        assert_eq!(list[1].on, vec!["pc.cpu", "pc.ram", "pc.gpu"]);
         assert!(!quickview_api(&s), "the account source is off by default");
     }
 
@@ -126,31 +323,102 @@ mod tests {
         assert!(quickview_api(&s), "the stored choice is kept");
     }
 
+    /// Rule 1416: the sections round-trip, unknown items and unknown sections kept where they are.
     #[test]
-    fn items_round_trip_with_unknown_ids_kept_in_place() {
+    fn sections_round_trip_with_unknown_ids_kept_in_place() {
         let s = PrefStore::memory();
-        let ids: Vec<String> = ["pc.ram", "plugin.ci", "claude.weekly"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
-        set_quickview_items(&s, &ids);
-        assert_eq!(
-            s.get(ITEMS_KEY).as_deref(),
-            Some("pc.ram,plugin.ci,claude.weekly")
-        );
-        assert_eq!(quickview_items(&s), ids);
-        // Blanks and repeats from a hand edit are dropped.
-        s.set(ITEMS_KEY, " pc.ram,,pc.ram , claude.weekly");
-        assert_eq!(quickview_items(&s), vec!["pc.ram", "claude.weekly"]);
+        let list = vec![
+            QuickSection {
+                id: PERF.into(),
+                style: SectionStyle::Bars,
+                items: strings(&["pc.ram", "pc.future", "pc.cpu"]),
+                on: strings(&["pc.future", "pc.cpu"]),
+            },
+            QuickSection {
+                id: "plugins".into(),
+                style: SectionStyle::Dials,
+                items: strings(&["plugin.ci"]),
+                on: strings(&["plugin.ci"]),
+            },
+            QuickSection {
+                id: USAGE.into(),
+                style: SectionStyle::Dials,
+                items: strings(&["claude.weekly"]),
+                on: vec![],
+            },
+        ];
+        set_quickview_sections(&s, &list);
+        assert_eq!(quickview_sections(&s), list);
     }
 
+    /// Rule 1416: junk never crashes; it reads as the defaults (or v1's prefs), and a missing known section joins.
     #[test]
-    fn the_look_is_ticks_or_dials_and_junk_reads_ticks() {
+    fn junk_reads_as_the_defaults_and_a_missing_section_joins() {
         let s = PrefStore::memory();
-        set_quickview_look(&s, QuickLook::Dials);
-        assert_eq!(quickview_look(&s), QuickLook::Dials);
-        s.set("flare.quickview.look", "pie");
-        assert_eq!(quickview_look(&s), QuickLook::Ticks);
+        for junk in ["", "{", "42", "{\"id\":\"usage\"}", "null"] {
+            s.set(SECTIONS_KEY, junk);
+            assert_eq!(quickview_sections(&s), default_sections(), "{junk:?}");
+        }
+        s.set(
+            SECTIONS_KEY,
+            r#"[{"id":"perf","style":"pie","items":["pc.cpu","pc.cpu",3,""],"on":["pc.ram"]},{"id":"perf"},{"style":"bars"}]"#,
+        );
+        let list = quickview_sections(&s);
+        assert_eq!(list.len(), 2, "the repeat and the nameless one are dropped");
+        assert_eq!(list[0].id, PERF);
+        assert_eq!(
+            list[0].style,
+            SectionStyle::Bars,
+            "an unknown style reads Bars"
+        );
+        assert_eq!(
+            list[0].items,
+            vec!["pc.cpu", "pc.ram"],
+            "a ticked id joins the items"
+        );
+        assert_eq!(list[1], default_sections()[0], "usage joins at the end");
+    }
+
+    /// Rule 1416: v1's ticked items and look carry over: the items keep their order at the head of their section, the
+    /// look goes to both, and the first ticked item's section comes first.
+    #[test]
+    fn v1_prefs_migrate_to_sections() {
+        let s = PrefStore::memory();
+        s.set(ITEMS_KEY, "pc.ram,claude.weekly,plugin.ci,claude.five_hour");
+        s.set(LOOK_KEY, "dials");
+        let list = quickview_sections(&s);
+        assert_eq!(list[0].id, PERF, "RAM came first");
+        assert_eq!(list[0].on, vec!["pc.ram"]);
+        assert_eq!(
+            list[0].items[..4],
+            ["pc.ram", "pc.cpu", "pc.cores", "pc.gpu"]
+        );
+        assert_eq!(list[1].id, USAGE);
+        assert_eq!(
+            list[1].on,
+            vec!["claude.weekly", "plugin.ci", "claude.five_hour"]
+        );
+        assert_eq!(
+            list[1].items,
+            vec![
+                "claude.weekly",
+                "plugin.ci",
+                "claude.five_hour",
+                "claude.context",
+                "claude.agents"
+            ]
+        );
+        assert!(list.iter().all(|q| q.style == SectionStyle::Dials));
+        // Only the look stored: v2's defaults in that look.
+        let s = PrefStore::memory();
+        s.set(LOOK_KEY, "ticks");
+        let list = quickview_sections(&s);
+        assert_eq!(list[1].style, SectionStyle::Bars);
+        assert_eq!(list[0].on, default_sections()[0].on);
+        // v2's key wins over v1's, and v1's keys are never rewritten.
+        set_quickview_sections(&s, &default_sections());
+        assert_eq!(s.get(LOOK_KEY).as_deref(), Some("ticks"));
+        assert_eq!(quickview_sections(&s), default_sections());
     }
 
     #[test]

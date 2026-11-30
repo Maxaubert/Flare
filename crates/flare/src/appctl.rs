@@ -204,6 +204,8 @@ pub enum UiMsg {
     Launcher(launcher_glue::LauncherMsg),
     /// The quick view's RAM and CPU reading (rule 1407), every 2 s while an item shows them.
     Pc(crate::pc_stats::PcReading),
+    /// What this machine can read for the quick view (the probe, once per run).
+    PcCaps(crate::pc_stats::Caps),
     /// One try's answer from the quick view's account source (rules 1408 to 1411).
     UsageApi(crate::usage_api::ApiAnswer),
 }
@@ -218,7 +220,7 @@ mod launcher_glue;
 mod mods_glue;
 mod notice_glue;
 mod plugins_glue;
-mod quickview_glue;
+pub(crate) mod quickview_glue;
 mod quiet_glue;
 mod remote_files_glue;
 mod remote_folder_glue;
@@ -1506,12 +1508,27 @@ impl AppCtl {
         bind!(app, rc, on_quick_dismissed, |c| c.quick_dismissed());
         bind!(app, rc, on_quick_toggle, |c, id: SharedString| c
             .quick_toggle(&id));
-        bind!(app, rc, on_quick_shift, |c, id: SharedString, d: i32| c
-            .quick_shift(&id, d));
-        bind!(app, rc, on_quick_dropped, |c, id: SharedString, y: f32| c
-            .quick_dropped(&id, y));
-        bind!(app, rc, on_quick_look_picked, |c, i: i32| c
-            .quick_look_picked(i));
+        bind!(
+            app,
+            rc,
+            on_quick_style_picked,
+            |c, id: SharedString, k: i32| c.quick_style_picked(&id, k)
+        );
+        bind!(
+            app,
+            rc,
+            on_quick_drag_start,
+            |c, id: SharedString, k: i32| c.quick_drag_start(&id, k)
+        );
+        bind!(app, rc, on_quick_drag_move, |c, dy: f32| c
+            .quick_drag_move(dy));
+        bind!(app, rc, on_quick_drag_end, |c| c.quick_drag_end());
+        bind!(
+            app,
+            rc,
+            on_quick_key_move,
+            |c, id: SharedString, d: i32, s: bool| c.quick_key_move(&id, d, s)
+        );
         bind!(app, rc, on_quick_link_clicked, |c| c.quick_link_clicked());
         bind!(app, rc, on_quick_account_clicked, |c| c
             .quick_account_clicked());
@@ -5994,6 +6011,7 @@ impl AppCtl {
             UiMsg::Device(m) => self.device_msg(m),
             UiMsg::Launcher(m) => self.launcher_msg(m),
             UiMsg::Pc(r) => self.quick_pc(r),
+            UiMsg::PcCaps(caps) => self.quick_caps(caps),
             UiMsg::UsageApi(a) => self.quick_api(a),
             UiMsg::StarterFolders(list) => self.starters = list,
             UiMsg::Machines(list) => self.set_machines(list),

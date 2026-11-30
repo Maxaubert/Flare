@@ -1,26 +1,44 @@
-//! Component tests for the sidebar quick view (issue #354, rules 1403 to 1406), headless: the card's place between the
-//! plugin sections and the foot, its ticks and tones, when it hides, its click and keys, and the popover's keys and
-//! presses, and its foot with the account source (rules 1408 to 1411). With `FLARE_QUICKVIEW_SHOTS=<folder>` the
-//! screenshot test saves the card (Ticks and Dials) and the open popover at 100 and 150 percent.
+//! Component tests for the sidebar quick view (issue #354, rules 1403 to 1406 and 1412 to 1417), headless: the card's
+//! place between the plugin sections and the foot (a tall card too), its sections and tones, when it hides, its click
+//! and keys and its focus ring, and the popover's keys, presses, grips and foot. The drag's behaviour through the real
+//! glue is in `appctl/tests/quickview_tests.rs`. With `FLARE_QUICKVIEW_SHOTS=<folder>` the screenshot test saves the
+//! card, the popover (at rest and mid-drag) and the window at 100 and 150 percent.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use flare_settings::quick_view::{PERF, QuickSection, SectionStyle, USAGE, default_sections};
 use slint::platform::{Key, PointerEventButton};
-use slint::{ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
+use crate::appctl::quickview_glue::pick_model;
+use crate::pc_stats::{Caps, PcReading};
+use crate::quick_drag::{Drag, Slot};
 use crate::quick_items::{self as qi, AccountNote, Facts};
 use crate::ui_harness::{Frame, Harness, SCALES};
 use crate::usage_api::Failure;
-use crate::usage_feed::{Limit, LimitsFrom};
+use crate::usage_feed::Limit;
 use crate::{
     AppWindow, PluginRow, QuickPick, QuickRow, QuickViewPopoverPreview, TabRow, TabSidebarPreview,
 };
 
 const NOW: i64 = 1_796_000_000;
-/// The default `Theme.text-soft` (a lit neutral tick) and `Theme.warn`.
+/// The default `Theme.text-soft` (a lit neutral tick), `Theme.warn` and `Theme.accent-hi` (the focus ring).
 const SOFT: [u8; 4] = [194, 191, 181, 255];
 const WARN: [u8; 4] = [240, 169, 52, 255];
+const ACCENT: [u8; 4] = [246, 162, 91, 255];
+
+fn all_caps() -> Caps {
+    Caps {
+        basic: true,
+        gpu: true,
+        vram: true,
+        gpu_temp: true,
+        disk_io: true,
+        net: true,
+        battery: true,
+    }
+}
 
 fn facts() -> Facts {
     Facts {
@@ -35,8 +53,22 @@ fn facts() -> Facts {
         }),
         context: Some(41.0),
         agents: (2, 5),
-        ram: Some((21 << 30, 64 << 30)),
-        cpu: Some(0.12),
+        pc: PcReading {
+            ram: Some((21 << 30, 64 << 30)),
+            cpu: Some(0.23),
+            cores: Some(vec![
+                0.12, 0.55, 0.08, 0.31, 0.9, 0.04, 0.22, 0.17, 0.64, 0.09, 0.38, 0.05, 0.71, 0.13,
+                0.27, 0.46,
+            ]),
+            gpu: Some(0.47),
+            vram: Some(((93 << 30) / 10, 16 << 30)),
+            gpu_temp: Some(71.0),
+            disk: Some((812 << 30, 1000 << 30)),
+            disk_io: Some((1_200_000.0, 300_000.0)),
+            net: Some((4_200_000.0, 300_000.0)),
+            battery: Some((76.0, true)),
+            uptime: Some(3 * 86_400 + 4 * 3600),
+        },
         limits_at: Some(NOW - 180),
     }
 }
@@ -45,22 +77,58 @@ fn ids(list: &[&str]) -> Vec<String> {
     list.iter().map(|s| s.to_string()).collect()
 }
 
-const DEFAULTS: [&str; 3] = ["claude.five_hour", "claude.weekly", "claude.context"];
+/// The sections with the usage section's ticks, style and the Performance section's, in that order.
+fn sections(
+    usage: &[&str],
+    u_style: SectionStyle,
+    perf: &[&str],
+    p_style: SectionStyle,
+) -> Vec<QuickSection> {
+    let mut l = default_sections();
+    l[0].on = ids(usage);
+    l[0].style = u_style;
+    l[1].on = ids(perf);
+    l[1].style = p_style;
+    qi::normalize(&l)
+}
 
-/// The card's rows as the glue makes them, from the mockup's numbers.
-fn quick_rows(items: &[&str], dials: bool) -> Vec<QuickRow> {
-    qi::card_items(&ids(items), dials, &facts(), &qi::local_fields)
+/// The card's rows as the glue makes them, and their height.
+fn card(list: &[QuickSection]) -> (Vec<QuickRow>, f32) {
+    let (rows, h) = qi::card_layout(list, &all_caps(), &facts(), &qi::local_fields);
+    let models = rows
         .iter()
-        .map(|i| QuickRow {
-            id: i.id.into(),
-            label: i.label.into(),
-            value: i.value.as_str().into(),
-            dial: i.dial.as_str().into(),
-            ticks: qi::ticks_on(i.fraction),
-            tone: i.tone,
-            arc: qi::arc_path(i.fraction).into(),
+        .map(|r| QuickRow {
+            id: r.item.id.into(),
+            label: r.item.label.into(),
+            value: r.item.value.as_str().into(),
+            dial: r.item.dial.as_str().into(),
+            ticks: qi::ticks_on(r.item.fraction),
+            tone: r.item.tone,
+            arc: qi::arc_path(r.item.fraction).into(),
+            kind: match r.item.kind {
+                qi::Kind::Cores => 1,
+                qi::Kind::Text => 2,
+                _ => 0,
+            },
+            style: i32::from(r.style == SectionStyle::Dials),
+            col: r.col,
+            y: r.y,
+            h: r.h,
+            rule: r.rule,
+            cores: ModelRc::new(VecModel::from(r.item.cores.clone())),
         })
-        .collect()
+        .collect();
+    (models, h)
+}
+
+/// The usage section alone in Bars: 5-hour, Weekly, Context (the v1 card's rows: 62 % neutral, 84 % warn).
+fn three_bars() -> Vec<QuickSection> {
+    sections(
+        &["claude.five_hour", "claude.weekly", "claude.context"],
+        SectionStyle::Bars,
+        &[],
+        SectionStyle::Dials,
+    )
 }
 
 fn tab_rows(n: usize) -> Vec<TabRow> {
@@ -77,37 +145,40 @@ fn tab_rows(n: usize) -> Vec<TabRow> {
         .collect()
 }
 
-fn side(scale: f32, tabs: usize, rows: Vec<QuickRow>, look: i32) -> Harness<TabSidebarPreview> {
-    let h = Harness::new(scale, 700, 500, move || {
+fn side(scale: f32, tabs: usize, list: &[QuickSection]) -> Harness<TabSidebarPreview> {
+    let (rows, h) = card(list);
+    let hh = Harness::new(scale, 700, 500, move || {
         let c = TabSidebarPreview::new().expect("the preview builds");
         c.set_rows(ModelRc::new(VecModel::from(tab_rows(tabs))));
         c.set_quick_rows(ModelRc::new(VecModel::from(rows)));
-        c.set_quick_look(look);
+        c.set_quick_content_h(h);
         c.set_quick_shown(true);
         c.set_quick_label("Quick view".into());
         c
     });
-    h.advance(0);
-    h
+    hh.advance(0);
+    hh
 }
 
 fn near(a: f32, b: f32, tol: f32) -> bool {
     (a - b).abs() <= tol
 }
 
-/// Rule 1403: the card is a fixed-height item right above the foot; the tab list takes the rest.
+/// Rule 1403: the card is a fixed-height item right above the foot; the tab list takes the rest. The defaults: two
+/// Bars rows, the rule, a row of three dials.
 #[test]
 fn the_card_sits_above_the_foot_and_the_tab_list_keeps_the_rest() {
     for s in SCALES {
-        let h = side(s, 3, quick_rows(&DEFAULTS, false), 0);
+        let h = side(s, 3, &qi::in_force(&default_sections(), &all_caps()));
         assert!(h.comp.get_quick_visible(), "scale {s}");
-        // 10 padding, three 20 px rows 8 apart, 10 padding.
         let ch = h.comp.get_quick_h();
-        assert!(near(ch, 96.0, 1.0), "scale {s}: card {ch}");
+        assert!(
+            near(ch, 10.0 + 48.0 + 19.0 + 46.0 + 10.0, 1.0),
+            "scale {s}: card {ch}"
+        );
         // 8 below the card, then the foot (51).
         let foot = h.comp.get_quick_y() + ch + 8.0;
         assert!(near(foot, 500.0 - 51.0, 1.5), "scale {s}: foot at {foot}");
-        // The find box (50) and the list over it.
         let list = h.comp.get_list_h();
         assert!(
             near(list, 500.0 - 50.0 - (ch + 12.0) - 51.0, 2.0),
@@ -116,16 +187,66 @@ fn the_card_sits_above_the_foot_and_the_tab_list_keeps_the_rest() {
         assert!(near(h.comp.get_quick_x(), 8.0, 0.5));
         assert!(near(h.comp.get_quick_w(), 204.0, 0.5));
     }
-    // Dials: one 46 px row.
-    let h = side(1.0, 3, quick_rows(&DEFAULTS, true), 1);
-    assert!(near(h.comp.get_quick_h(), 66.0, 1.0));
+    // v1's three Bars rows: 10, three 20 px rows 8 apart, 10.
+    let h = side(1.0, 3, &three_bars());
+    assert!(near(h.comp.get_quick_h(), 96.0, 1.0));
+}
+
+/// Rule 1403: ten items ticked make a tall card; it takes at most half of what the find box, the sections and the
+/// foot leave (and scrolls inside), so the tab list keeps the other half and still scrolls to its end with 30 tabs.
+#[test]
+fn a_tall_card_keeps_half_and_the_tab_list_still_scrolls() {
+    let ten = sections(
+        &[
+            "claude.context",
+            "claude.weekly",
+            "claude.five_hour",
+            "claude.agents",
+        ],
+        SectionStyle::Bars,
+        &[
+            "pc.cpu",
+            "pc.ram",
+            "pc.gpu",
+            "pc.vram",
+            "pc.disk",
+            "pc.gpu_temp",
+        ],
+        SectionStyle::Bars,
+    );
+    let (_, want) = card(&ten);
+    assert!(want > 280.0, "ten Bars rows: {want}");
+    for s in SCALES {
+        let h = side(s, 30, &ten);
+        let ch = h.comp.get_quick_h();
+        let cap = (500.0 - 50.0 - 51.0 - 12.0) / 2.0;
+        assert!(near(ch, cap, 1.0), "scale {s}: card {ch}, cap {cap}");
+        let list = h.comp.get_list_h();
+        assert!(list >= cap - 1.0, "scale {s}: the list keeps half: {list}");
+        let content = h.comp.get_list_content_h();
+        for _ in 0..80 {
+            h.wheel(110.0, 120.0, 0.0, -120.0);
+            h.advance(16);
+        }
+        h.advance(500);
+        let scroll = h.comp.get_list_scroll();
+        assert!(
+            near(scroll, -(content - list), 2.0),
+            "scale {s}: the list scrolls to its end: {scroll} of {}",
+            content - list
+        );
+        assert!(
+            near(h.comp.get_quick_y() + ch + 8.0, 449.0, 1.5),
+            "scale {s}"
+        );
+    }
 }
 
 /// Rule 1404: hidden while collapsed, switched off (the glue says not shown) or with nothing ticked; then it takes no
 /// room.
 #[test]
 fn the_card_hides_collapsed_switched_off_or_empty() {
-    let h = side(1.0, 3, quick_rows(&DEFAULTS, false), 0);
+    let h = side(1.0, 3, &three_bars());
     let with = h.comp.get_list_h();
     h.comp.set_collapsed(true);
     h.advance(0);
@@ -145,37 +266,7 @@ fn the_card_hides_collapsed_switched_off_or_empty() {
     assert!(!h.comp.get_quick_visible(), "nothing ticked");
 }
 
-/// Rule 1403: with 30 tabs and the card shown, the list still scrolls to its last row.
-#[test]
-fn the_tab_list_still_scrolls_with_30_tabs_and_the_card_shown() {
-    let h = side(1.0, 30, quick_rows(&DEFAULTS, false), 0);
-    let list = h.comp.get_list_h();
-    assert!(list > 150.0, "the list keeps the stretch: {list}");
-    let content = h.comp.get_list_content_h();
-    assert!(
-        content > list + 1000.0,
-        "30 rows overflow the list: {content}"
-    );
-    for _ in 0..80 {
-        h.wheel(110.0, 200.0, 0.0, -120.0);
-        h.advance(16);
-    }
-    h.advance(500);
-    let scroll = h.comp.get_list_scroll();
-    assert!(
-        near(scroll, -(content - list), 2.0),
-        "the list scrolls to its end: {scroll} of {}",
-        content - list
-    );
-    // The card did not move.
-    assert!(near(
-        h.comp.get_quick_y() + h.comp.get_quick_h() + 8.0,
-        449.0,
-        1.5
-    ));
-}
-
-/// Rule 1403: the plugin sections keep their 45 percent with the card shown, and the list keeps a share.
+/// Rule 1403: the plugin sections keep their 45 percent with a tall card shown, and the list keeps a share.
 #[test]
 fn the_plugin_sections_keep_their_45_percent_with_the_card() {
     let mut plugin = Vec::new();
@@ -199,29 +290,53 @@ fn the_plugin_sections_keep_their_45_percent_with_the_card() {
             });
         }
     }
-    let rows = quick_rows(&DEFAULTS, false);
-    let h = Harness::new(1.0, 700, 500, move || {
-        let c = TabSidebarPreview::new().expect("the preview builds");
-        c.set_rows(ModelRc::new(VecModel::from(tab_rows(3))));
-        c.set_plugin_rows(ModelRc::new(VecModel::from(plugin)));
-        c.set_quick_rows(ModelRc::new(VecModel::from(rows)));
-        c.set_quick_shown(true);
-        c
-    });
-    h.advance(0);
-    assert!(h.comp.get_sections_h() <= 500.0 * 0.45 + 1.0);
-    assert!(h.comp.get_sections_h() > 200.0);
-    let list = h.comp.get_list_h();
-    let total = 50.0 + list + h.comp.get_sections_h() + h.comp.get_quick_h() + 12.0 + 51.0;
-    assert!(near(total, 500.0, 2.0), "{total}");
-    assert!(list > 40.0, "the list keeps a share: {list}");
+    for list in [
+        three_bars(),
+        sections(
+            &[
+                "claude.context",
+                "claude.weekly",
+                "claude.five_hour",
+                "claude.agents",
+            ],
+            SectionStyle::Bars,
+            &[
+                "pc.cpu",
+                "pc.ram",
+                "pc.gpu",
+                "pc.vram",
+                "pc.disk",
+                "pc.gpu_temp",
+            ],
+            SectionStyle::Bars,
+        ),
+    ] {
+        let (rows, ch) = card(&list);
+        let plugin = plugin.clone();
+        let h = Harness::new(1.0, 700, 500, move || {
+            let c = TabSidebarPreview::new().expect("the preview builds");
+            c.set_rows(ModelRc::new(VecModel::from(tab_rows(3))));
+            c.set_plugin_rows(ModelRc::new(VecModel::from(plugin)));
+            c.set_quick_rows(ModelRc::new(VecModel::from(rows)));
+            c.set_quick_content_h(ch);
+            c.set_quick_shown(true);
+            c
+        });
+        h.advance(0);
+        assert!(h.comp.get_sections_h() <= 500.0 * 0.45 + 1.0);
+        assert!(h.comp.get_sections_h() > 200.0);
+        let list = h.comp.get_list_h();
+        let total = 50.0 + list + h.comp.get_sections_h() + h.comp.get_quick_h() + 12.0 + 51.0;
+        assert!(near(total, 500.0, 2.0), "{total}");
+        assert!(list > 40.0, "the list keeps a share: {list}");
+    }
 }
 
-/// Rule 1406: 62 % lights 12 neutral ticks; 84 % lights 16 in the warn tone.
+/// Rule 1406: 41 % lights 8 neutral ticks, 62 % 12; 84 % lights 16 in the warn tone.
 #[test]
 fn the_ticks_light_in_5_percent_steps_and_turn_warn_at_80() {
     for s in [1.0_f32, 1.5, 2.25] {
-        let h = side(s, 3, quick_rows(&DEFAULTS, false), 0);
+        let h = side(s, 3, &three_bars());
         let f = h.render();
         // The span: card x 8, padding 10, label 46 and 6 gap; value 32 and 6 gap.
         let x0 = 8.0 + 10.0 + 52.0;
@@ -230,13 +345,23 @@ fn the_ticks_light_in_5_percent_steps_and_turn_warn_at_80() {
         let mid = |k: f32| h.phys(x0 + k * pitch + (pitch - 2.0) / 2.0);
         let y_of = |row: f32| h.phys(h.comp.get_quick_y() + 10.0 + row * 28.0 + 10.0);
         let at = |k: f32, row: f32| f.px(mid(k), y_of(row));
+        // Context first (the section's order): 41 % lights 8.
         assert!(
-            Frame::near(at(11.0, 0.0), SOFT, 8),
-            "scale {s}: tick 12 of 62 % {:?}",
-            at(11.0, 0.0)
+            Frame::near(at(7.0, 0.0), SOFT, 8),
+            "scale {s}: tick 8 of 41 % {:?}",
+            at(7.0, 0.0)
         );
         assert!(
-            !Frame::near(at(12.0, 0.0), SOFT, 40),
+            !Frame::near(at(8.0, 0.0), SOFT, 40),
+            "scale {s}: tick 9 of 41 % is unlit"
+        );
+        assert!(
+            Frame::near(at(11.0, 2.0), SOFT, 8),
+            "scale {s}: tick 12 of 62 % {:?}",
+            at(11.0, 2.0)
+        );
+        assert!(
+            !Frame::near(at(12.0, 2.0), SOFT, 40),
             "scale {s}: tick 13 of 62 % is unlit"
         );
         assert!(
@@ -251,10 +376,41 @@ fn the_ticks_light_in_5_percent_steps_and_turn_warn_at_80() {
     }
 }
 
+/// Rule 1414: each section in its own style, a hairline between them: usage Bars above Performance Dials, then the
+/// other way round.
+#[test]
+fn each_section_draws_in_its_own_style_with_a_rule_between() {
+    let list = qi::in_force(&default_sections(), &all_caps());
+    let h = side(1.0, 1, &list);
+    let f = h.render();
+    let top = h.comp.get_quick_y();
+    // Context's ticks (Bars) on the first row; a dial's track under the rule (the CPU dial's left end).
+    let tick = f.px(h.phys(8.0 + 10.0 + 52.0 + 1.0), h.phys(top + 10.0 + 10.0));
+    assert!(Frame::near(tick, SOFT, 8), "Context's first tick {tick:?}");
+    let rule_y = top + 77.0 - 9.0 - 1.0;
+    let ground = f.px(h.phys(60.0), h.phys(rule_y - 3.0));
+    let rule = f.px(h.phys(60.0), h.phys(rule_y));
+    assert_ne!(rule, ground, "the rule between the sections");
+    // Performance first, in Bars; usage under it in Dials: the first row's label is CPU's, in Bars.
+    let mut rev = list.clone();
+    rev.reverse();
+    rev[0].style = SectionStyle::Bars;
+    rev[1].style = SectionStyle::Dials;
+    let (rows, _) = card(&rev);
+    assert_eq!(rows[0].id.as_str(), "pc.cpu");
+    assert_eq!((rows[0].style, rows[0].col), (0, -1));
+    let usage: Vec<(i32, i32)> = rows
+        .iter()
+        .filter(|r| r.id.starts_with("claude."))
+        .map(|r| (r.style, r.col))
+        .collect();
+    assert_eq!(usage, vec![(1, 0), (1, 1)]);
+}
+
 /// Rule 1405: a click, Enter and Space each ask once; the card has no button of its own.
 #[test]
 fn a_click_enter_or_space_on_the_card_asks_for_the_popover() {
-    let h = side(1.0, 3, quick_rows(&DEFAULTS, false), 0);
+    let h = side(1.0, 3, &three_bars());
     let n = Rc::new(RefCell::new(0));
     let k = Rc::clone(&n);
     h.comp.on_quick_clicked(move || *k.borrow_mut() += 1);
@@ -269,20 +425,66 @@ fn a_click_enter_or_space_on_the_card_asks_for_the_popover() {
     assert_eq!(*n.borrow(), 3);
 }
 
+/// Rule 1414 (keyboard-only focus ring): a click on the card focuses it but draws no accent ring; focus from the
+/// keyboard (Tab) draws it.
+#[test]
+fn only_keyboard_focus_draws_the_ring() {
+    for s in [1.0_f32, 1.5] {
+        let h = side(s, 1, &three_bars());
+        let ring_at = |f: &Frame| {
+            // The card's left edge, halfway down.
+            let y = h.phys(h.comp.get_quick_y() + h.comp.get_quick_h() / 2.0);
+            Frame::near(f.px(h.phys(8.0), y), ACCENT, 60)
+                || Frame::near(f.px(h.phys(8.0) + 1, y), ACCENT, 60)
+        };
+        h.click(110.0, h.comp.get_quick_y() + 30.0);
+        h.advance(0);
+        assert!(
+            h.comp.get_quick_has_focus(),
+            "scale {s}: the click focused the card"
+        );
+        assert!(!h.comp.get_quick_ring(), "scale {s}: no ring on a click");
+        assert!(!ring_at(&h.render()), "scale {s}: no accent drawn");
+        // Tab around until the card has the focus again, from the keyboard this time.
+        h.comp.invoke_focus_quick();
+        h.advance(0);
+        let tab = char::from(Key::Tab).to_string();
+        let mut reached = false;
+        for _ in 0..12 {
+            h.key_text(&tab);
+            h.advance(0);
+            if h.comp.get_quick_has_focus() {
+                reached = true;
+                break;
+            }
+        }
+        assert!(reached, "scale {s}: Tab reaches the card");
+        assert!(h.comp.get_quick_ring(), "scale {s}: the ring on Tab");
+        assert!(ring_at(&h.render()), "scale {s}: the accent is drawn");
+        // A press on it takes the ring away again.
+        h.click(110.0, h.comp.get_quick_y() + 30.0);
+        h.advance(0);
+        assert!(
+            !h.comp.get_quick_ring(),
+            "scale {s}: a press clears the ring"
+        );
+    }
+}
+
 /// A narrow sidebar (150 px) draws the ticks as one bar and the dials smaller; nothing overflows the card.
 #[test]
 fn a_narrow_sidebar_keeps_the_card_inside() {
-    for look in [0, 1] {
-        let h = side(1.0, 3, quick_rows(&DEFAULTS, look == 1), look);
+    for list in [three_bars(), qi::in_force(&default_sections(), &all_caps())] {
+        let h = side(1.0, 3, &list);
         h.comp.set_side_width(150.0);
         h.advance(0);
         assert!(near(h.comp.get_quick_w(), 134.0, 0.5));
         let f = h.render();
         // Nothing of the card is drawn past its right edge (css 142) into the panel's margin.
         let panel = f.px(h.phys(146.0), h.phys(h.comp.get_quick_y() + 20.0));
-        for y in [20.0, 40.0] {
+        for y in [20.0, 40.0, 80.0] {
             let p = f.px(h.phys(146.0), h.phys(h.comp.get_quick_y() + y));
-            assert_eq!(p, panel, "look {look}: drawn past the card at y {y}");
+            assert_eq!(p, panel, "drawn past the card at y {y}");
         }
     }
 }
@@ -294,66 +496,114 @@ struct Pop {
     said: Rc<RefCell<Vec<String>>>,
 }
 
-fn pop(scale: f32, items: &[&str], look: i32, limits: bool) -> Pop {
-    pop_from(
-        scale,
-        items,
-        look,
-        limits,
-        LimitsFrom::StatusLine,
-        AccountNote::Off,
-    )
+/// The popover's rows for `list`, with a drag's offsets when one is given (its frozen slots from the rows).
+fn pick_models(
+    list: &[QuickSection],
+    drag: Option<(&str, bool, f32)>,
+) -> (Vec<QuickPick>, f32, Option<(f32, f32, f32)>) {
+    let (picks, list_h) = qi::picks(list, &all_caps(), &facts(), &qi::local_fields);
+    let mut shift = vec![(0.0, false); picks.len()];
+    let mut lift = None;
+    if let Some((id, section, dy)) = drag {
+        if section {
+            let heads: Vec<usize> = picks
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| p.item.is_none())
+                .map(|(i, _)| i)
+                .collect();
+            let slots: Vec<Slot> = heads
+                .iter()
+                .enumerate()
+                .map(|(k, &i)| {
+                    let end = heads
+                        .get(k + 1)
+                        .map_or(list_h, |&n| picks[n].y - qi::SECTION_SPACE);
+                    Slot {
+                        top: picks[i].y,
+                        h: end - picks[i].y,
+                    }
+                })
+                .collect();
+            let from = picks
+                .iter()
+                .find(|p| p.item.is_none() && p.sec_id == id)
+                .unwrap()
+                .sec;
+            let mut d = Drag::new(slots.clone(), qi::SECTION_SPACE, from).unwrap();
+            d.follow(dy);
+            for (i, p) in picks.iter().enumerate() {
+                shift[i] = if p.sec == from {
+                    (0.0, true)
+                } else {
+                    (d.shift(p.sec), false)
+                };
+            }
+            lift = Some((slots[from].top, slots[from].h, d.dy));
+        } else {
+            let me = picks.iter().find(|p| p.id() == id).unwrap();
+            let mine: Vec<usize> = picks
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| p.item.is_some() && p.sec_id == me.sec_id)
+                .map(|(i, _)| i)
+                .collect();
+            let slots: Vec<Slot> = mine
+                .iter()
+                .map(|&i| Slot {
+                    top: picks[i].y,
+                    h: picks[i].h,
+                })
+                .collect();
+            let from = mine.iter().position(|&i| picks[i].id() == id).unwrap();
+            let mut d = Drag::new(slots.clone(), 0.0, from).unwrap();
+            d.follow(dy);
+            for (k, &i) in mine.iter().enumerate() {
+                shift[i] = if k == from {
+                    (0.0, true)
+                } else {
+                    (d.shift(k), false)
+                };
+            }
+            lift = Some((slots[from].top, slots[from].h, d.dy));
+        }
+    }
+    let models = picks
+        .iter()
+        .zip(shift)
+        .map(|(p, (s, l))| pick_model(p, s, l))
+        .collect();
+    (models, list_h, lift)
 }
 
-/// The popover with its foot as the window would set it for this source and account note.
-fn pop_from(
+/// The popover with its foot as the window would set it for this account note and limits.
+fn pop_with(
     scale: f32,
-    items: &[&str],
-    look: i32,
+    list: &[QuickSection],
     limits: bool,
-    from: LimitsFrom,
     account: AccountNote,
+    drag: Option<(&str, bool, f32)>,
 ) -> Pop {
-    let mut f = facts();
-    if !limits {
-        f.five_hour = None;
-        f.weekly = None;
-        f.limits_at = None;
-    }
-    let raw = ids(items);
-    let picks = qi::picks(&qi::list_order(&raw), &raw, &f, &qi::local_fields);
-    let (tops, list_h) = qi::pick_tops(&picks);
-    let models: Vec<QuickPick> = picks
+    let (models, list_h, lift) = pick_models(list, drag);
+    let limits_at = limits.then_some(NOW - 180);
+    let ticked = qi::shown_ids(list, &all_caps())
         .iter()
-        .zip(tops)
-        .map(|(p, y)| QuickPick {
-            id: p.item.id.into(),
-            heading: p.heading.into(),
-            name: p.item.name.into(),
-            value: p.item.detail.as_str().into(),
-            ticked: p.ticked,
-            locked: p.locked,
-            tone: p.item.tone,
-            y,
-        })
-        .collect();
-    let note = if look == 1 && qi::ticked(&ids(items)).len() > qi::DIALS_MAX {
-        "Dials show 3 items"
-    } else {
-        ""
-    };
-    let source = qi::source_line(f.limits_at, from, account, NOW);
-    let problem = qi::account_problem(account, &qi::local_fields);
-    let h = Harness::new(scale, 600, 480, move || {
+        .any(|id| matches!(*id, "claude.five_hour" | "claude.weekly"));
+    let foot = qi::foot(limits_at, account, ticked, &qi::local_fields);
+    let h = Harness::new(scale, 640, 760, move || {
         let c = QuickViewPopoverPreview::new().expect("the preview builds");
         c.set_picks(ModelRc::new(VecModel::from(models)));
         c.set_list_h(list_h);
-        c.set_look(look);
-        c.set_note(note.into());
-        c.set_source(source.as_str().into());
-        c.set_link(!limits);
-        c.set_problem(problem.as_str().into());
-        c.set_account_link(account == AccountNote::Off);
+        c.set_missing(foot.missing.as_str().into());
+        c.set_problem(foot.problem.as_str().into());
+        c.set_link(foot.link);
+        c.set_account_link(foot.account_link);
+        if let Some((y, hh, dy)) = lift {
+            c.set_phase(1);
+            c.set_lift_y(y);
+            c.set_lift_h(hh);
+            c.set_drag_dy(dy);
+        }
         c
     });
     let said = Rc::new(RefCell::new(Vec::new()));
@@ -365,40 +615,67 @@ fn pop_from(
         .on_toggle(move |id| s.borrow_mut().push(format!("toggle {id}")));
     let s = Rc::clone(&said);
     h.comp
-        .on_shift(move |id, d| s.borrow_mut().push(format!("shift {id} {d}")));
+        .on_style_picked(move |id, k| s.borrow_mut().push(format!("style {id} {k}")));
     let s = Rc::clone(&said);
     h.comp
-        .on_look_picked(move |i| s.borrow_mut().push(format!("look {i}")));
+        .on_key_move(move |id, d, sec| s.borrow_mut().push(format!("key {id} {d} {sec}")));
+    let s = Rc::clone(&said);
+    h.comp
+        .on_drag_start(move |id, k| s.borrow_mut().push(format!("start {id} {k}")));
+    let s = Rc::clone(&said);
+    h.comp
+        .on_drag_move(move |dy| s.borrow_mut().push(format!("move {}", dy.round())));
+    let s = Rc::clone(&said);
+    h.comp
+        .on_drag_end(move || s.borrow_mut().push("end".into()));
     let s = Rc::clone(&said);
     h.comp
         .on_link_clicked(move || s.borrow_mut().push("link".into()));
     let s = Rc::clone(&said);
     h.comp
         .on_account_clicked(move || s.borrow_mut().push("account".into()));
-    let s = Rc::clone(&said);
-    h.comp
-        .on_dropped(move |id, y| s.borrow_mut().push(format!("drop {id} {}", y.round())));
     h.comp.invoke_focus_list();
     h.advance(0);
     Pop { h, said }
+}
+
+fn defaults() -> Vec<QuickSection> {
+    qi::in_force(&default_sections(), &all_caps())
+}
+
+fn pop(scale: f32) -> Pop {
+    pop_with(scale, &defaults(), true, AccountNote::Fine, None)
 }
 
 impl Pop {
     fn take(&self) -> Vec<String> {
         std::mem::take(&mut *self.said.borrow_mut())
     }
+
+    /// A row's middle in the window.
+    fn row_mid(&self, id: &str) -> (f32, f32) {
+        let picks = self.h.comp.get_picks();
+        let p = (0..slint::Model::row_count(&picks))
+            .filter_map(|i| slint::Model::row_data(&picks, i))
+            .find(|p| p.id == id)
+            .unwrap();
+        (
+            self.h.comp.get_card_x() + 12.0,
+            self.h.comp.get_list_y() + p.y + p.h / 2.0,
+        )
+    }
 }
 
-/// Rule 1405: the popover's foot is on the card's, right of the sidebar, 330 wide.
+/// Rule 1405: the popover's foot is on the card's, right of the sidebar, 360 wide (the mockup's).
 #[test]
 fn the_popover_opens_right_of_the_sidebar_on_the_cards_foot() {
     for s in SCALES {
-        let p = pop(s, &DEFAULTS, 0, true);
+        let p = pop(s);
         let c = &p.h.comp;
         assert!(near(c.get_card_x(), 234.0, 0.5), "scale {s}");
-        assert!(near(c.get_card_w(), 330.0, 0.5));
+        assert!(near(c.get_card_w(), 360.0, 0.5));
         assert!(
-            near(c.get_card_y() + c.get_card_h(), 420.0, 1.0),
+            near(c.get_card_y() + c.get_card_h(), 720.0, 1.0),
             "scale {s}"
         );
     }
@@ -406,7 +683,7 @@ fn the_popover_opens_right_of_the_sidebar_on_the_cards_foot() {
 
 #[test]
 fn escape_and_a_press_outside_close_the_popover() {
-    let p = pop(1.0, &DEFAULTS, 0, true);
+    let p = pop(1.0);
     p.h.key_text(&char::from(Key::Escape).to_string());
     assert_eq!(p.take(), vec!["dismissed"]);
     p.h.comp.invoke_focus_list();
@@ -419,114 +696,269 @@ fn escape_and_a_press_outside_close_the_popover() {
     assert!(p.take().is_empty());
 }
 
-/// Up, Down and Space walk and tick; Alt+Down and Alt+Up move the row, never past either end.
+/// Up and Down walk the items (the headings are passed over), Space ticks; Alt+Up and Alt+Down ask to move the item,
+/// Alt+Shift its section.
 #[test]
-fn the_keys_walk_tick_and_move_the_items() {
-    let p = pop(1.0, &DEFAULTS, 0, true);
+fn the_keys_walk_the_items_tick_and_move() {
+    let p = pop(1.0);
     let down = char::from(Key::DownArrow).to_string();
     let up = char::from(Key::UpArrow).to_string();
     p.h.key_text(&down);
+    assert_eq!(p.h.comp.get_hi(), 1, "the first item, past the heading");
     p.h.key_text(" ");
-    assert_eq!(p.take(), vec!["toggle claude.five_hour"]);
+    assert_eq!(p.take(), vec!["toggle claude.context"]);
     p.h.key_alt(&down);
-    assert_eq!(p.take(), vec!["shift claude.five_hour 1"]);
-    assert_eq!(p.h.comp.get_hi(), 1, "the highlight follows the item");
-    p.h.key_alt(&up);
-    // The preview's list does not change: the highlight is on Weekly now.
-    assert_eq!(p.take(), vec!["shift claude.weekly -1"]);
-    // Down to Context: Alt+Down moves it past Agents working (an unticked row moves and is passed like any other).
-    p.h.key_text(&down);
-    p.h.key_text(&down);
-    p.h.key_alt(&down);
-    assert_eq!(p.take(), vec!["shift claude.context 1"]);
-    // Alt+Up on the first row: nothing.
-    for _ in 0..6 {
-        p.h.key_text(&up);
-    }
-    p.h.key_alt(&up);
-    assert!(p.take().is_empty());
-    // Down past the end stays on the last row.
-    for _ in 0..10 {
+    assert_eq!(p.take(), vec!["key claude.context 1 false"]);
+    for _ in 0..4 {
         p.h.key_text(&down);
     }
-    assert_eq!(p.h.comp.get_hi(), 5);
-}
-
-#[test]
-fn a_press_on_a_row_ticks_it_and_the_switch_picks_the_look() {
-    let p = pop(1.0, &DEFAULTS, 0, true);
-    let c = &p.h.comp;
-    // Agents working: the fourth row (one heading above).
-    let y = c.get_list_y() + 22.0 + 3.0 * 28.0 + 14.0;
-    p.h.click(c.get_card_x() + 12.0 + 120.0, y);
-    assert_eq!(p.take(), vec!["toggle claude.agents"]);
-    // Dials: the right half of the switch at the top right.
-    let seg_x = c.get_card_x() + 330.0 - 12.0 - 108.0;
-    p.h.click(seg_x + 2.0 + 54.0 + 26.0, c.get_card_y() + 12.0 + 12.0);
-    assert_eq!(p.take(), vec!["look 1"]);
-}
-
-#[test]
-fn a_grip_drag_drops_a_ticked_row_where_it_was_let_go() {
-    let p = pop(1.0, &DEFAULTS, 0, true);
-    let c = &p.h.comp;
-    let x = c.get_card_x() + 12.0 + 3.0;
-    let y0 = c.get_list_y() + 22.0 + 14.0;
-    p.h.drag((x, y0), (x, y0 + 56.0), 8);
+    assert_eq!(p.h.comp.get_hi(), 6, "over the Performance heading to CPU");
+    p.h.key_text(&up);
+    assert_eq!(p.h.comp.get_hi(), 4, "back over it to Agents working");
+    let alt_shift_up = || {
+        let alt = SharedString::from(char::from(Key::Alt));
+        let shift = SharedString::from(char::from(Key::Shift));
+        let w = p.h.comp.window();
+        w.dispatch_event(slint::platform::WindowEvent::KeyPressed { text: alt.clone() });
+        w.dispatch_event(slint::platform::WindowEvent::KeyPressed {
+            text: shift.clone(),
+        });
+        p.h.key_text(&up);
+        w.dispatch_event(slint::platform::WindowEvent::KeyReleased { text: shift });
+        w.dispatch_event(slint::platform::WindowEvent::KeyReleased { text: alt });
+    };
+    alt_shift_up();
+    assert_eq!(p.take(), vec!["key claude.agents -1 true"]);
+    for _ in 0..30 {
+        p.h.key_text(&down);
+    }
+    let last = slint::Model::row_count(&p.h.comp.get_picks()) as i32 - 1;
     assert_eq!(
-        p.take(),
-        vec![format!("drop claude.five_hour {}", 22 + 14 + 56)]
+        p.h.comp.get_hi(),
+        last,
+        "down past the end stays on the last item"
     );
 }
 
+/// A press on an item ticks it; Bars | Dials on a heading picks that section's style.
 #[test]
-fn with_no_reading_the_foot_offers_the_setup_link() {
-    let p = pop(1.0, &DEFAULTS, 0, false);
-    let c = &p.h.comp;
-    let foot_y = c.get_card_y() + c.get_card_h() - 12.0 - 8.0;
-    p.h.click(c.get_card_x() + 330.0 - 12.0 - 30.0, foot_y);
-    assert_eq!(p.take(), vec!["link"]);
+fn a_press_on_a_row_ticks_it_and_each_heading_picks_its_style() {
+    let p = pop(1.0);
+    let (x, y) = p.row_mid("claude.agents");
+    p.h.click(x + 120.0, y);
+    assert_eq!(p.take(), vec!["toggle claude.agents"]);
+    // Dials on the usage heading, Bars on Performance's: the right half of each switch.
+    let right = p.h.comp.get_card_x() + 360.0 - 12.0;
+    let (_, uy) = p.row_mid(USAGE);
+    p.h.click(right - 2.0 - 23.0, uy);
+    let (_, py) = p.row_mid(PERF);
+    p.h.click(right - 2.0 - 48.0 - 23.0, py);
+    assert_eq!(
+        p.take(),
+        vec![format!("style {USAGE} 1"), format!("style {PERF} 0")]
+    );
 }
 
-/// Rule 1408: with the account source off the foot offers "Read from your account", left of the setup link when that
-/// shows too; a press on it asks for the account.
+/// A grip drag reports its start (the row and its kind), each move from the press, and its release; a heading's grip
+/// drags its section.
 #[test]
-fn the_account_link_asks_for_the_account_source() {
-    for s in SCALES {
-        for limits in [true, false] {
-            let p = pop(s, &DEFAULTS, 0, limits);
-            let c = &p.h.comp;
-            let foot_y = c.get_card_y() + c.get_card_h() - 12.0 - 8.0;
-            let right = c.get_card_x() + 330.0 - 12.0 - if limits { 0.0 } else { 96.0 + 16.0 };
-            p.h.click(right - 40.0, foot_y);
-            assert_eq!(p.take(), vec!["account"], "scale {s}, limits {limits}");
-            if !limits {
-                p.h.click(c.get_card_x() + 330.0 - 12.0 - 30.0, foot_y);
-                assert_eq!(p.take(), vec!["link"], "scale {s}");
+fn a_grip_drag_reports_start_moves_and_release() {
+    let p = pop(1.0);
+    let (x, y) = p.row_mid("claude.weekly");
+    p.h.drag((x + 3.0, y), (x + 3.0, y + 45.0), 3);
+    assert_eq!(
+        p.take(),
+        vec![
+            "start claude.weekly 1",
+            "move 15",
+            "move 30",
+            "move 45",
+            "end"
+        ]
+    );
+    let (x, y) = p.row_mid(USAGE);
+    p.h.drag((x + 3.0, y), (x + 3.0, y + 200.0), 2);
+    assert_eq!(
+        p.take(),
+        vec![
+            format!("start {USAGE} 0"),
+            "move 100".into(),
+            "move 200".into(),
+            "end".into()
+        ]
+    );
+    // A plain click on a grip is no drag.
+    p.h.click(x + 3.0, y);
+    assert!(p.take().is_empty());
+}
+
+/// Rule 1412: mid-drag the lifted row follows the drag's offset and the others are moved aside (drawn there).
+#[test]
+fn mid_drag_the_rows_are_drawn_moved_aside() {
+    // Context dragged 40 px down: past Weekly's midpoint and its dead zone, so Weekly moves up one row.
+    let p = pop_with(
+        1.0,
+        &defaults(),
+        true,
+        AccountNote::Fine,
+        Some(("claude.context", false, 40.0)),
+    );
+    p.h.advance(400);
+    let picks = p.h.comp.get_picks();
+    let get = |id: &str| {
+        (0..slint::Model::row_count(&picks))
+            .filter_map(|i| slint::Model::row_data(&picks, i))
+            .find(|p| p.id == id)
+            .unwrap()
+    };
+    assert!(get("claude.context").lifted);
+    assert_eq!(get("claude.weekly").shift, -qi::PICK_H);
+    assert_eq!(get("claude.five_hour").shift, 0.0);
+    // Weekly's name is drawn a row higher: in Context's old place.
+    let f = p.h.render();
+    let x = p.h.phys(p.h.comp.get_card_x() + 12.0 + 40.0);
+    let at = |y: f32| {
+        f.count_where(
+            x,
+            p.h.phys(p.h.comp.get_list_y() + y),
+            x + 60,
+            p.h.phys(p.h.comp.get_list_y() + y + qi::PICK_H),
+            |q| u32::from(q[0]) > 150,
+        )
+    };
+    let weekly_slot = get("claude.weekly").y;
+    assert!(at(weekly_slot - qi::PICK_H) > 0, "Weekly's text moved up");
+}
+
+/// Rule 1412 (no jump): at the commit the rows take their new places and the offsets go to none in one frame with no
+/// easing, so the frame right after the commit is the frame of the committed list drawn fresh. The rows are changed in
+/// place (`set_row_data`), as the glue does, so any easing still running would show.
+#[test]
+fn the_commit_draws_the_new_order_with_no_jump() {
+    for s in [1.0_f32, 1.5] {
+        let list = defaults();
+        let (models, list_h, lift) = pick_models(&list, Some(("claude.context", false, 40.0)));
+        let model = Rc::new(VecModel::from(models));
+        let m = Rc::clone(&model);
+        let h = Harness::new(s, 640, 760, move || {
+            let c = QuickViewPopoverPreview::new().expect("the preview builds");
+            c.set_picks(ModelRc::from(m));
+            c.set_list_h(list_h);
+            let (y, hh, dy) = lift.unwrap();
+            c.set_phase(1);
+            c.set_lift_y(y);
+            c.set_lift_h(hh);
+            c.set_drag_dy(dy);
+            c
+        });
+        // Every frame is drawn, as on screen: an easing starts only from a value that was drawn.
+        h.advance(16);
+        h.render();
+        h.advance(400);
+        h.render();
+        // The release: the glide to the slot (Context one row down), to its end.
+        h.comp.set_phase(2);
+        h.comp.set_drag_dy(qi::PICK_H);
+        h.advance(16);
+        h.render();
+        h.advance(400);
+        h.render();
+        // The commit, in one go: the new order, no offsets, no drag.
+        let done = qi::reorder_items(
+            &list,
+            USAGE,
+            &[
+                "claude.weekly",
+                "claude.context",
+                "claude.five_hour",
+                "claude.agents",
+            ],
+        )
+        .unwrap();
+        let (fresh, _, _) = pick_models(&done, None);
+        for (i, r) in fresh.iter().enumerate() {
+            slint::Model::set_row_data(&*model, i, r.clone());
+        }
+        h.comp.set_phase(0);
+        h.comp.set_drag_dy(0.0);
+        h.advance(0);
+        let after = h.render();
+        let again = pop_with(s, &done, true, AccountNote::Fine, None);
+        again.h.comp.set_hi(-1);
+        again.h.advance(0);
+        let want = again.h.render();
+        let mut bad = 0;
+        for y in (0..h.phys(760.0)).step_by(2) {
+            for x in (0..h.phys(640.0)).step_by(2) {
+                if !Frame::near(after.px(x, y), want.px(x, y), 6) {
+                    bad += 1;
+                }
             }
         }
+        assert_eq!(
+            bad, 0,
+            "scale {s}: the frame after the commit is the committed list's"
+        );
     }
 }
 
-/// Rule 1411: the foot is one line when the account source is on and fine, and grows a line for the problem and one
-/// for the links.
+/// Rule 1415: the foot shows only when something is wrong or missing, and grows a line for each.
 #[test]
-fn the_foot_grows_with_the_problem_and_the_links() {
-    let h = |from, account, limits| {
-        let p = pop_from(1.0, &DEFAULTS, 0, limits, from, account);
-        p.h.comp.get_card_h()
+fn the_foot_shows_only_on_a_problem_or_no_reading() {
+    let h = |limits, account| {
+        pop_with(1.0, &defaults(), limits, account, None)
+            .h
+            .comp
+            .get_card_h()
     };
-    let fine = h(LimitsFrom::Account, AccountNote::Fine, true);
-    let busy = h(
-        LimitsFrom::Account,
-        AccountNote::Failed(Failure::Busy, NOW + 600),
-        true,
+    let fine = h(true, AccountNote::Fine);
+    let off = h(true, AccountNote::Off);
+    assert!(
+        near(fine, off, 0.5),
+        "a reading: no foot, the account source off or on"
     );
-    let off = h(LimitsFrom::StatusLine, AccountNote::Off, true);
-    let off_none = h(LimitsFrom::StatusLine, AccountNote::Off, false);
-    assert!(near(busy - fine, 20.0, 0.6), "{fine} {busy}");
-    assert!(near(off - fine, 20.0, 0.6), "{fine} {off}");
-    assert!(near(off_none, off, 0.6), "both links share one row");
+    let base = 12.0 + 24.0 + 8.0 + 12.0;
+    let (_, list_h, _) = pick_models(&defaults(), None);
+    assert!(near(fine, base + list_h, 1.0), "{fine}");
+    let busy = h(true, AccountNote::Failed(Failure::Busy, NOW + 600));
+    assert!(
+        near(busy - fine, 10.0 + 1.0 + 10.0 + 16.0, 1.0),
+        "{fine} {busy}"
+    );
+    let none = h(false, AccountNote::Off);
+    assert!(
+        near(none - fine, 21.0 + 16.0 + 4.0 + 16.0, 1.0),
+        "missing and the links: {none}"
+    );
+    // No limit ticked: no foot even with no reading.
+    let no_limits = sections(
+        &["claude.context"],
+        SectionStyle::Bars,
+        &["pc.cpu"],
+        SectionStyle::Dials,
+    );
+    let a = pop_with(1.0, &no_limits, false, AccountNote::Off, None)
+        .h
+        .comp
+        .get_card_h();
+    let (_, lh, _) = pick_models(&no_limits, None);
+    assert!(near(a, base + lh, 1.0));
+}
+
+/// Rule 1408: with no reading and the account source off the foot offers "Read from your account" left of the setup
+/// link; a press on each asks for it.
+#[test]
+fn the_foot_links_ask_for_the_account_and_the_setup_page() {
+    for s in SCALES {
+        let p = pop_with(s, &defaults(), false, AccountNote::Off, None);
+        let c = &p.h.comp;
+        let foot_y = c.get_card_y() + c.get_card_h() - 12.0 - 8.0;
+        let right = c.get_card_x() + 360.0 - 12.0;
+        p.h.click(right - 96.0 - 16.0 - 40.0, foot_y);
+        assert_eq!(p.take(), vec!["account"], "scale {s}");
+        p.h.click(right - 30.0, foot_y);
+        assert_eq!(p.take(), vec!["link"], "scale {s}");
+    }
 }
 
 // ---- the window: a second click on the card closes the popover ----
@@ -540,7 +972,9 @@ fn a_second_press_on_the_card_closes_the_popover_and_does_not_open_it_again() {
     c.set_layout_vertical(true);
     c.set_has_tabs(true);
     c.set_tab_rows(ModelRc::new(VecModel::from(tab_rows(2))));
-    c.set_quick_rows(ModelRc::new(VecModel::from(quick_rows(&DEFAULTS, false))));
+    let (rows, ch) = card(&three_bars());
+    c.set_quick_rows(ModelRc::new(VecModel::from(rows)));
+    c.set_quick_content_h(ch);
     c.set_quick_shown(true);
     h.advance(0);
     assert!(c.get_quick_visible());
@@ -559,7 +993,6 @@ fn a_second_press_on_the_card_closes_the_popover_and_does_not_open_it_again() {
     h.advance(0);
     assert!(c.get_quick_popover_open());
     assert!(c.get_overlay_open(), "the popover joins overlay-open");
-    // The popover's foot is on the card's.
     assert!(near(
         c.get_quick_pop_y() + c.get_quick_pop_h(),
         c.get_quick_card_y() + c.get_quick_card_h(),
@@ -567,7 +1000,6 @@ fn a_second_press_on_the_card_closes_the_popover_and_does_not_open_it_again() {
     ));
     h.click(x, y);
     assert_eq!(*said.borrow(), vec!["clicked", "dismissed"]);
-    // Horizontal tabs: the card and the popover go, and overlay-open with them.
     c.set_layout_vertical(false);
     h.advance(0);
     assert!(!c.get_quick_visible() && !c.get_quick_popover_open());
@@ -585,42 +1017,57 @@ fn screenshots_of_the_card_and_the_popover() {
     std::fs::create_dir_all(&dir).expect("the folder");
     for s in [1.0_f32, 1.5] {
         let pct = (s * 100.0) as u32;
-        let h = side(s, 1, quick_rows(&DEFAULTS, false), 0);
-        h.render()
-            .save_png(&dir.join(format!("card-ticks-{pct}.png")))
-            .unwrap();
-        let h = side(s, 1, quick_rows(&DEFAULTS, true), 1);
-        h.render()
-            .save_png(&dir.join(format!("card-dials-{pct}.png")))
-            .unwrap();
-        let p = pop(s, &DEFAULTS, 0, true);
-        p.h.render()
-            .save_png(&dir.join(format!("popover-{pct}.png")))
-            .unwrap();
-        let p = pop(s, &DEFAULTS, 0, false);
-        p.h.render()
-            .save_png(&dir.join(format!("popover-no-feed-{pct}.png")))
-            .unwrap();
-        // The account source on: a reading from the account, then its last try turned away as busy.
-        let p = pop_from(
+        let save =
+            |f: Frame, name: &str| f.save_png(&dir.join(format!("{name}-{pct}.png"))).unwrap();
+        let list = defaults();
+        save(side(s, 1, &list).render(), "card-bars-dials");
+        let mut rev = list.clone();
+        rev.reverse();
+        save(side(s, 1, &rev).render(), "card-perf-above");
+        let mut more = list.clone();
+        more[1].on = ids(&[
+            "pc.cpu",
+            "pc.cores",
+            "pc.ram",
+            "pc.gpu",
+            "pc.vram",
+            "pc.gpu_temp",
+            "pc.net",
+        ]);
+        save(side(s, 1, &more).render(), "card-more-perf");
+        save(pop(s).h.render(), "popover");
+        let p = pop_with(
             s,
-            &DEFAULTS,
-            0,
+            &list,
             true,
-            LimitsFrom::Account,
             AccountNote::Fine,
+            Some(("claude.context", false, 40.0)),
         );
-        p.h.render()
-            .save_png(&dir.join(format!("popover-account-{pct}.png")))
-            .unwrap();
+        p.h.advance(400);
+        save(p.h.render(), "popover-drag-item");
+        let p = pop_with(
+            s,
+            &list,
+            true,
+            AccountNote::Fine,
+            Some((USAGE, true, 120.0)),
+        );
+        p.h.advance(400);
+        save(p.h.render(), "popover-drag-section");
+        save(
+            pop_with(s, &list, false, AccountNote::Off, None).h.render(),
+            "popover-no-limits",
+        );
         let busy = AccountNote::Failed(Failure::Busy, NOW + 600);
-        let p = pop_from(s, &DEFAULTS, 0, true, LimitsFrom::Account, busy);
-        p.h.render()
-            .save_png(&dir.join(format!("popover-account-busy-{pct}.png")))
-            .unwrap();
+        save(
+            pop_with(s, &list, true, busy, None).h.render(),
+            "popover-account-busy",
+        );
         // The whole window in the default theme (its own warn and danger): the sidebar with the card, the popover
         // open beside it. The component shots above wear the Slint defaults.
-        let h = Harness::new(s, 900, 560, || AppWindow::new().expect("the window builds"));
+        let h = Harness::new(s, 1000, 720, || {
+            AppWindow::new().expect("the window builds")
+        });
         let look = flare_theme::look::apply_look(&flare_theme::look::LookInput {
             theme_id: flare_theme::preset::DEFAULT_TERM_THEME,
             custom: None,
@@ -631,56 +1078,37 @@ fn screenshots_of_the_card_and_the_popover() {
             edges: flare_theme::edges::DEFAULT_WINDOW_EDGES,
         });
         crate::chrome_apply::apply_chrome(&h.comp, &look);
-        eprintln!(
-            "default theme {}: warn {} danger {}",
-            flare_theme::preset::DEFAULT_TERM_THEME,
-            look.chrome.extra["--f-warn"],
-            look.chrome.extra["--f-danger"]
-        );
         let c = &h.comp;
         c.set_layout_vertical(true);
         c.set_has_tabs(true);
         c.set_tab_rows(ModelRc::new(VecModel::from(tab_rows(2))));
-        c.set_quick_rows(ModelRc::new(VecModel::from(quick_rows(&DEFAULTS, false))));
+        let (rows, ch) = card(&list);
+        c.set_quick_rows(ModelRc::new(VecModel::from(rows)));
+        c.set_quick_content_h(ch);
         c.set_quick_shown(true);
-        let raw = ids(&DEFAULTS);
-        let picks = qi::picks(&qi::list_order(&raw), &raw, &facts(), &qi::local_fields);
-        let (tops, list_h) = qi::pick_tops(&picks);
-        let models: Vec<QuickPick> = picks
-            .iter()
-            .zip(tops)
-            .map(|(p, y)| QuickPick {
-                id: p.item.id.into(),
-                heading: p.heading.into(),
-                name: p.item.name.into(),
-                value: p.item.detail.as_str().into(),
-                ticked: p.ticked,
-                locked: p.locked,
-                tone: p.item.tone,
-                y,
-            })
-            .collect();
+        let (models, list_h, _) = pick_models(&list, None);
         c.set_quick_picks(ModelRc::new(VecModel::from(models)));
         c.set_quick_list_h(list_h);
-        c.set_quick_source(
-            qi::source_line(Some(NOW - 60), LimitsFrom::Account, AccountNote::Fine, NOW).into(),
-        );
         c.set_quick_open(true);
         h.advance(0);
-        h.render()
-            .save_png(&dir.join(format!("window-popover-{pct}.png")))
-            .unwrap();
+        save(h.render(), "window-popover");
     }
 }
 
 // ---- the stroked paths draw at full size (the scan in `icons_misc.rs`) ----
 
-/// The dial's arc spans its 54 by 30 box (left 5, top 5, foot 27, the 84 % end at 44.5 plus the stroke), and the checklist's
-/// tick spans 6 by 4.5 of its 14 px box plus the stroke, at every scale.
+/// The dial's arc spans its 54 by 30 box (left 5, top 5, foot 27, the 84 % end at 44.5 plus the stroke), and the
+/// checklist's tick spans 6 by 4.5 of its 14 px box plus the stroke, at every scale.
 #[test]
 fn the_dials_and_the_box_tick_draw_at_full_size_at_every_scale() {
+    let dials = sections(
+        &["claude.five_hour", "claude.weekly", "claude.context"],
+        SectionStyle::Dials,
+        &[],
+        SectionStyle::Dials,
+    );
     for s in SCALES {
-        let h = side(s, 1, quick_rows(&DEFAULTS, true), 1);
+        let h = side(s, 1, &dials);
         let f = h.render();
         // The second dial (84 %, warn): its cell is a third of the card's inside, the dial centred in it.
         let cell = (204.0 - 20.0) / 3.0;
@@ -689,8 +1117,6 @@ fn the_dials_and_the_box_tick_draw_at_full_size_at_every_scale() {
         let warn = |p: [u8; 4]| Frame::near(p, WARN, 40);
         let px = |v: f32| h.phys(v);
         let tol = 1.5;
-        // The left end, clear of the value: its foot is the arc's start (27), plus the round cap where the renderer
-        // draws one (the software renderer ends it square).
         let (left, _, _, foot) = f
             .bbox_where(px(bx), px(by), px(bx + 12.0), px(by + 32.0), warn)
             .expect("the arc's left end");
@@ -701,24 +1127,22 @@ fn the_dials_and_the_box_tick_draw_at_full_size_at_every_scale() {
         );
         let left = left as f32 / s - bx;
         assert!(near(left, 5.0, tol), "scale {s}: left {left}");
-        // The top, above the value.
         let (_, top, _, _) = f
             .bbox_where(px(bx), px(by), px(bx + 54.0), px(by + 12.0), warn)
             .expect("the arc's top");
         let top = top as f32 / s - by;
         assert!(near(top, 5.0, tol), "scale {s}: top {top}");
-        // The 84 % end.
         let (_, _, right, _) = f
             .bbox_where(px(bx + 38.0), px(by), px(bx + 54.0), px(by + 30.0), warn)
             .expect("the arc's end");
         let right = (right + 1) as f32 / s - bx;
         assert!(near(right, 44.5 + 2.0, tol + 0.5), "scale {s}: end {right}");
 
-        // The tick of the first row's box.
-        let p = pop(s, &DEFAULTS, 0, true);
+        // The tick of the first item's box (Context, ticked).
+        let p = pop(s);
         let c = &p.h.comp;
         let x0 = c.get_card_x() + 12.0 + 15.0;
-        let y0 = c.get_list_y() + qi::HEADING_H + 7.0;
+        let y0 = c.get_list_y() + qi::HEAD_H + (qi::PICK_H - 14.0) / 2.0;
         let f = p.h.render();
         let dark = |q: [u8; 4]| u32::from(q[0]) + u32::from(q[1]) + u32::from(q[2]) < 3 * 128;
         let (l, t, r, b) = f

@@ -774,8 +774,14 @@ fn set_overlay(c: &AppWindow, which: Overlay, on: bool) {
             c.set_has_tabs(true);
             c.set_quick_shown(true);
             c.set_quick_rows(slint::ModelRc::new(slint::VecModel::from(vec![
-                crate::QuickRow::default(),
+                crate::QuickRow {
+                    h: 20.0,
+                    y: 10.0,
+                    col: -1,
+                    ..crate::QuickRow::default()
+                },
             ])));
+            c.set_quick_content_h(40.0);
             c.set_quick_open(on);
         }
     }
