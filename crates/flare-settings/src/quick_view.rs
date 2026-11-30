@@ -9,6 +9,8 @@ use crate::tab_layout::{TabLayout, tab_layout};
 
 /// "Usage in the sidebar": on until somebody switches it off.
 pub const ON_KEY: &str = "flare.quickview.on";
+/// "Read limits from your Claude account" (rules 1408 to 1411): off until somebody switches it on.
+pub const API_KEY: &str = "flare.quickview.api";
 /// The ticked items, in the order the card shows them.
 pub const ITEMS_KEY: &str = "flare.quickview.items";
 /// The items before anybody chose: the two limits and the front tab's context.
@@ -35,6 +37,21 @@ pub fn quickview_on(s: &PrefStore) -> bool {
 
 pub fn set_quickview_on(s: &PrefStore, on: bool) {
     bool_pref_set(s, ON_KEY, on);
+}
+
+/// Whether the quick view reads the limits from the Claude account too. Off by default: it sends Claude Code's login
+/// to Anthropic, so only somebody who asked for it gets it (rule 1408).
+pub fn quickview_api(s: &PrefStore) -> bool {
+    bool_pref_get(s, API_KEY, false)
+}
+
+pub fn set_quickview_api(s: &PrefStore, on: bool) {
+    bool_pref_set(s, API_KEY, on);
+}
+
+/// The account switch can be changed only while the quick view itself can show: its switch on, with vertical tabs.
+pub fn quickview_api_open(s: &PrefStore) -> bool {
+    quickview_switch_open(s) && quickview_on(s)
 }
 
 /// The switch can be changed only with vertical tabs: the quick view lives in the sidebar.
@@ -92,6 +109,21 @@ mod tests {
             vec!["claude.five_hour", "claude.weekly", "claude.context"]
         );
         assert_eq!(quickview_look(&s), QuickLook::Ticks);
+        assert!(!quickview_api(&s), "the account source is off by default");
+    }
+
+    #[test]
+    fn the_account_switch_opens_only_while_the_quick_view_can_show() {
+        let s = PrefStore::memory();
+        assert!(quickview_api_open(&s));
+        set_quickview_api(&s, true);
+        assert!(quickview_api(&s));
+        set_quickview_on(&s, false);
+        assert!(!quickview_api_open(&s));
+        set_quickview_on(&s, true);
+        set_tab_layout(&s, TabLayout::Horizontal);
+        assert!(!quickview_api_open(&s));
+        assert!(quickview_api(&s), "the stored choice is kept");
     }
 
     #[test]
