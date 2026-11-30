@@ -76,3 +76,25 @@ The highest rule on main is 1392 (e80a2e77, 2026-11-30). This plan takes **1400 
 ## Decided
 
 - PR 2 and PR 3 are merged and installed together (Max, 2026-11-30), so the card is never shown without its popover.
+
+## PR 4: the account source (`feat/quickview-api`, added 2026-11-30)
+
+Spec: "Account source (added 2026-11-30)". Built on `feat/quickview-card`. Rules **1408 to 1411** (highest before:
+1407).
+
+1. `flare-settings`: `flare.quickview.api` (default off) in `quick_view.rs`; row `quickview-api` in `rows.rs`
+   (`APP_OPTIONS`, `ROW_ORDER`, Find words), `page/agents.rs` under `quickview-on`, greyed with it; `actions.rs`
+   refuses the change while greyed.
+2. `flare/src/usage_api.rs`: credentials read (file, macOS keychain first), ISO-8601 parse, answer parse, `Pacer`
+   (pace, backoff, 60 s floor) and `ApiPoller` (worker thread, none under `cfg(test)`). `main.rs` keeps
+   `ureq_proto` at info so no trace prints the header.
+3. `usage_feed.rs`: `LimitsFrom` and `UsageState::account`. `quick_items.rs`: `source_line` names the source,
+   `account_problem` says why.
+4. `quickview_glue.rs`: the poller runs while the switch is on and the card shows; answers become readings; the
+   popover's open pokes it; "Read from your account" switches it on. `quick_view.slint`: the problem line and the links
+   row.
+5. Tests: parse (fixture, nulls, garbage), token (expired makes no call, never in a Debug), statuses, a loopback
+   request, the backoff, no worker while off, the glue, the popover foot, the Settings row; screenshots
+   `docs/screenshots/quickview/popover-account*` and `settings-account*`. One manual `#[ignore]` call to the real
+   endpoint.
+

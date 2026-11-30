@@ -245,10 +245,14 @@ export component QuickViewPopover inherits Rectangle {
     in property <int> look;
     // "Dials show 3 items" while Dials hides some, else "".
     in property <string> note;
-    // "From the status line, 3 m ago", or "Limits need the status line feed."
+    // "From the status line, 3 m ago", "From your Claude account, 1 m ago", or "Limits need the status line feed."
     in property <string> source;
+    // Why the account source's last try gave nothing ("Anthropic is busy, trying again at 14:20."), else "".
+    in property <string> problem;
     // The "How to set it up" link shows (no reading yet).
     in property <bool> link;
+    // The "Read from your account" link shows (the account source is off).
+    in property <bool> account-link;
     // The card's right side and foot, in window coordinates.
     in property <length> anchor-left;
     in property <length> anchor-bottom;
@@ -265,12 +269,15 @@ export component QuickViewPopover inherits Rectangle {
     callback dropped(string, length);
     callback look-picked(int);
     callback link-clicked();
+    callback account-clicked();
     visible: root.open;
 
     property <string> drag-id;
     property <length> drag-dy;
     property <length> drag-from;
-    property <length> foot-h: 16px;
+    // The foot: the source line, then the problem line and the links row when they show, 4 px apart.
+    property <bool> links: root.link || root.account-link;
+    property <length> foot-h: 16px + (root.problem != "" ? 20px : 0px) + (root.links ? 20px : 0px);
 
     TouchArea {
         pointer-event(e) => {
@@ -497,7 +504,8 @@ export component QuickViewPopover inherits Rectangle {
             }
         }
 
-        // The foot: a hairline, then where the limits come from (and the setup link before the first reading).
+        // The foot: a hairline, then where the limits come from, why the account gave nothing (when it did not), and
+        // the links: "Read from your account" while the account source is off, the setup link before the first reading.
         Rectangle {
             x: 0px;
             y: list.y + list.height + 10px;
@@ -508,19 +516,48 @@ export component QuickViewPopover inherits Rectangle {
         Text {
             x: 12px;
             y: list.y + list.height + 10px + Px.hair() + 10px;
-            width: parent.width - 24px - (root.link ? 104px : 0px);
-            height: root.foot-h;
+            width: parent.width - 24px;
+            height: 16px;
             text: root.source;
             color: Theme.dim2;
             font-size: 11.5px;
             vertical-alignment: center;
             overflow: elide;
         }
+        if root.problem != "": Text {
+            x: 12px;
+            y: list.y + list.height + 10px + Px.hair() + 10px + 20px;
+            width: parent.width - 24px;
+            height: 16px;
+            text: root.problem;
+            color: Theme.dim2;
+            font-size: 11.5px;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        if root.account-link: Text {
+            x: parent.width - 12px - (root.link ? 96px + 16px : 0px) - 150px;
+            y: list.y + list.height + 10px + Px.hair() + 10px + root.foot-h - 16px;
+            width: 150px;
+            height: 16px;
+            text: "Read from your account";
+            color: account-ta.has-hover ? Theme.accent-hi : Theme.accent-ink;
+            font-size: 11.5px;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+            accessible-role: button;
+            accessible-label: "Read from your account";
+            accessible-action-default => { root.account-clicked(); }
+            account-ta := TouchArea {
+                mouse-cursor: MouseCursor.pointer;
+                clicked => { root.account-clicked(); }
+            }
+        }
         if root.link: Text {
             x: parent.width - 12px - 96px;
-            y: list.y + list.height + 10px + Px.hair() + 10px;
+            y: list.y + list.height + 10px + Px.hair() + 10px + root.foot-h - 16px;
             width: 96px;
-            height: root.foot-h;
+            height: 16px;
             text: "How to set it up";
             color: link-ta.has-hover ? Theme.accent-hi : Theme.accent-ink;
             font-size: 11.5px;
@@ -549,7 +586,9 @@ export component QuickViewPopoverPreview inherits Window {
     in property <int> look;
     in property <string> note;
     in property <string> source;
+    in property <string> problem;
     in property <bool> link;
+    in property <bool> account-link;
     in property <length> anchor-left: 234px;
     in property <length> anchor-bottom: 420px;
     in-out property <int> hi <=> pop.hi;
@@ -566,6 +605,7 @@ export component QuickViewPopoverPreview inherits Window {
     callback dropped(string, length);
     callback look-picked(int);
     callback link-clicked();
+    callback account-clicked();
     public function focus-list() { pop.focus-list(); }
     changed win-scale => { Px.scale = root.win-scale; }
     init => { Px.scale = root.win-scale; }
@@ -581,6 +621,8 @@ export component QuickViewPopoverPreview inherits Window {
         note: root.note;
         source: root.source;
         link: root.link;
+        problem: root.problem;
+        account-link: root.account-link;
         anchor-left: root.anchor-left;
         anchor-bottom: root.anchor-bottom;
         dismissed => { root.dismissed(); }
@@ -589,5 +631,6 @@ export component QuickViewPopoverPreview inherits Window {
         dropped(id, y) => { root.dropped(id, y); }
         look-picked(i) => { root.look-picked(i); }
         link-clicked => { root.link-clicked(); }
+        account-clicked => { root.account-clicked(); }
     }
 }

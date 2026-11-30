@@ -2,7 +2,8 @@
 //! 1402): the account's 5-hour and weekly limits, and the caller's tab's context. Vetted on the call thread
 //! ([`Report::from_params`]); kept by the window ([`UsageState`]) in memory only.
 //!
-//! The limits are the account's, so the newest reading from any tab wins. The context is the tab's own and leaves
+//! The limits are the account's, so the newest reading from any tab, or from the account itself (`usage_api`, rules
+//! 1408 to 1411), wins. The context is the tab's own and leaves
 //! with the tab. A limit whose reset time has passed is no longer shown: it reads as unknown until a new reading.
 
 use std::collections::HashMap;
@@ -57,17 +58,31 @@ pub fn pct(v: &Value) -> Option<f32> {
 fn limit(v: &Value, now_unix: i64) -> Option<Limit> {
     let used = pct(v.get("used")?)?;
     let resets_at = v.get("resets_at")?.as_i64()?;
-    let ok =
-        resets_at >= now_unix - RESET_BEHIND_MAX_S && resets_at <= now_unix + RESET_AHEAD_MAX_S;
-    ok.then_some(Limit { used, resets_at })
+    in_window(resets_at, now_unix).then_some(Limit { used, resets_at })
 }
 
-/// What the window keeps: the newest limits (with the Unix time they came) and each tab's context.
+/// A reset time a 5-hour or weekly limit can have as of `now_unix`: at most 8 days ahead and an hour back.
+pub fn in_window(resets_at: i64, now_unix: i64) -> bool {
+    resets_at >= now_unix - RESET_BEHIND_MAX_S && resets_at <= now_unix + RESET_AHEAD_MAX_S
+}
+
+/// Where the newest limits reading came from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LimitsFrom {
+    /// A Claude Code status line in a Flare tab (`usage.report`).
+    #[default]
+    StatusLine,
+    /// The Claude account itself (`usage_api`).
+    Account,
+}
+
+/// What the window keeps: the newest limits (with the Unix time they came and where from) and each tab's context.
 #[derive(Debug, Default)]
 pub struct UsageState {
     five_hour: Option<Limit>,
     weekly: Option<Limit>,
     limits_at: Option<i64>,
+    limits_from: LimitsFrom,
     context: HashMap<String, f32>,
 }
 
@@ -76,16 +91,35 @@ impl UsageState {
     pub fn report(&mut self, tab: &str, r: Report, now_unix: i64) -> bool {
         let mut changed = false;
         if r.five_hour.is_some() || r.weekly.is_some() {
+            changed |= self.limits_from != LimitsFrom::StatusLine;
             self.limits_at = Some(now_unix);
+            self.limits_from = LimitsFrom::StatusLine;
         }
+        changed |= self.take_limits(r);
+        if let Some(c) = r.context {
+            changed |= self.context.insert(tab.to_string(), c) != Some(c);
+        }
+        changed
+    }
+
+    /// Takes one reading from the Claude account at `now_unix` (rule 1411): its limits replace the kept ones like a
+    /// status line's, a null one keeps the last; its context is ignored (the context is each tab's own). An answer
+    /// with both limits null is still a reading: the popover says the account was asked then. Always true (the age in
+    /// the popover moves).
+    pub fn account(&mut self, r: Report, now_unix: i64) -> bool {
+        self.take_limits(r);
+        self.limits_at = Some(now_unix);
+        self.limits_from = LimitsFrom::Account;
+        true
+    }
+
+    fn take_limits(&mut self, r: Report) -> bool {
+        let mut changed = false;
         if let Some(l) = r.five_hour {
             changed |= self.five_hour.replace(l) != Some(l);
         }
         if let Some(l) = r.weekly {
             changed |= self.weekly.replace(l) != Some(l);
-        }
-        if let Some(c) = r.context {
-            changed |= self.context.insert(tab.to_string(), c) != Some(c);
         }
         changed
     }
@@ -113,6 +147,11 @@ impl UsageState {
     /// When the newest limits reading came (Unix seconds), for the popover's "3 m ago".
     pub fn limits_at(&self) -> Option<i64> {
         self.limits_at
+    }
+
+    /// Where the newest limits reading came from (meaningful once [`UsageState::limits_at`] is some).
+    pub fn limits_from(&self) -> LimitsFrom {
+        self.limits_from
     }
 }
 
@@ -221,5 +260,48 @@ mod tests {
             None,
             "a context alone is not a limits reading"
         );
+    }
+
+    /// Rule 1411: the newest reading wins whichever source it came from, the account's context is never taken, and a
+    /// null field from the account keeps the last reading.
+    #[test]
+    fn the_newest_reading_wins_whichever_source_it_came_from() {
+        let mut s = UsageState::default();
+        let line = Report::from_params(
+            &json!({"five_hour": {"used": 62, "resets_at": NOW + 99}, "weekly": {"used": 40, "resets_at": NOW + 999}}),
+            NOW,
+        );
+        s.report("tab", line, NOW);
+        assert_eq!(s.limits_from(), LimitsFrom::StatusLine);
+        let account = Report {
+            five_hour: None,
+            weekly: Some(Limit {
+                used: 41.0,
+                resets_at: NOW + 999,
+            }),
+            context: Some(12.0),
+        };
+        assert!(s.account(account, NOW + 10));
+        assert_eq!(s.limits_from(), LimitsFrom::Account);
+        assert_eq!(s.limits_at(), Some(NOW + 10));
+        assert_eq!(s.weekly(NOW + 11).map(|l| l.used), Some(41.0));
+        assert_eq!(
+            s.five_hour(NOW + 11).map(|l| l.used),
+            Some(62.0),
+            "a null field keeps the last reading"
+        );
+        assert_eq!(s.context("tab"), None, "the account gives no context");
+        // A newer status line reading wins again.
+        let line = Report::from_params(
+            &json!({"weekly": {"used": 42, "resets_at": NOW + 999}}),
+            NOW,
+        );
+        assert!(s.report("tab", line, NOW + 20));
+        assert_eq!(s.limits_from(), LimitsFrom::StatusLine);
+        assert_eq!(s.weekly(NOW + 21).map(|l| l.used), Some(42.0));
+        // An account answer with both limits null still counts as a reading of the account.
+        s.account(Report::default(), NOW + 30);
+        assert_eq!(s.limits_from(), LimitsFrom::Account);
+        assert_eq!(s.weekly(NOW + 31).map(|l| l.used), Some(42.0));
     }
 }

@@ -6422,3 +6422,48 @@ reading that comes after the stop is dropped. Windows: `GlobalMemoryStatusEx` an
 `host_statistics64`, `host_statistics` and `sysctl hw.memsize`. Held by `the_pc_sampler_runs_only_while_ram_or_cpu_shows`
 and the tests in `pc_stats.rs`. Source for 1403 to 1407: issue #354, spec
 `docs/superpowers/specs/2026-11-30-sidebar-quick-view-design.md` (Max approved 2026-11-30).
+
+## The sidebar quick view's account source (2026-11-30)
+
+1408. **The account source is off by default and asks nothing while off.** `flare.quickview.api` (Settings > Agents >
+Claude Code > Read limits from your Claude account) is false until somebody switches it on, there or with "Read from
+your account" in the popover. The row is greyed, drawn off and refused by the action while the quick view is off or tabs
+are horizontal, the stored choice kept. The worker (`usage_api::ApiPoller`) runs only while the switch is on and the
+card shows; no thread starts while off, while the card is hidden, or under `cfg(test)` (tests inject a fetcher); an
+answer that comes after it stopped is dropped. Held by `the_account_source_is_off_by_default_and_greyed_with_the_quick_view`,
+`the_account_switch_changes_only_while_the_quick_view_can_show`, `find_the_account_source_switch` (`flare-settings`),
+`off_means_no_worker_and_a_restart_keeps_the_floor` (`usage_api.rs`),
+`the_account_source_is_off_by_default_and_runs_only_while_the_card_shows`,
+`a_failed_try_says_why_and_a_late_answer_is_dropped`, `read_from_your_account_switches_the_source_on`
+(`appctl/tests/quickview_tests.rs`) and `the_account_source_row_sits_under_the_quick_view_row` (`ui_tests/settings_flows.rs`).
+
+1409. **Claude Code's token is read-only and goes only into one request header.** Flare reads
+`claudeAiOauth.accessToken` (and `expiresAt`) from `<CLAUDE_CONFIG_DIR or ~/.claude>/.credentials.json`, on macOS from
+the keychain item "Claude Code-credentials" first, and never refreshes, writes, logs, prints or stores it. It lives in
+`usage_api::Token` (its `Debug` says `Token(hidden)`, no `Display`) only for the request, and is sent only as
+`Authorization: Bearer` to `https://api.anthropic.com/api/oauth/usage` with no redirect followed. Failures are unit
+variants (no serde or ureq error text is ever formatted, since it can quote the input), and `main` keeps `ureq_proto`
+(which traces raw request bytes) at info whatever `RUST_LOG` says. An expired token is never sent. Held by
+`the_token_never_appears_in_any_debug_or_error`, `an_expired_or_missing_login_makes_no_call`,
+`the_token_is_read_unless_missing_or_expired` and `the_request_carries_the_token_only_in_its_header` (`usage_api.rs`).
+
+1410. **The account is asked every 2 minutes at most, backs off, and never twice within 60 s.** At once when switched
+on or when the card appears, then every 120 s; on a popover open when the newest reading is over 30 s old. 429, 5xx or
+an answer that is not the usage: 10 minutes. 401, 403, no login or an expired one: when the credentials file changes, or
+5 minutes. A network error: the next 120 s tick. The 60 s floor holds against every one of these, also across a stop and
+a start (the `Pacer` is the owner's, shared with each worker, and a try is claimed before its request). Held by
+`the_backoff_timings` and `off_means_no_worker_and_a_restart_keeps_the_floor` (`usage_api.rs`).
+
+1411. **The newest limits reading wins whichever source gave it, and the popover names it.** An account reading
+(`five_hour`, `seven_day`, percent clamped, reset times outside the window of rule 1402 dropped) goes into the same
+limits as a `usage.report`; a null keeps the last reading until its reset passes; the context stays the status line's,
+per tab. A 200 with both limits null still counts as asking the account. The foot reads "From your Claude account, 1 m
+ago" or "From the status line, 3 m ago"; with the source on and its last try failed, a second line says why; "How to
+set it up" shows only with no reading at all, "Read from your account" while the source is off. Held by
+`the_newest_reading_wins_whichever_source_it_came_from` (`usage_feed.rs`),
+`the_fixture_reads_weekly_5_and_its_reset_in_unix_seconds`, `nulls_bad_fields_and_far_resets_read_as_none`,
+`garbage_is_an_unexpected_answer` (`usage_api.rs`), `the_source_line_names_the_account_and_its_problem`
+(`quick_items.rs`), `an_account_reading_shows_on_the_card_and_the_newest_source_wins` (`quickview_tests.rs`),
+`the_account_link_asks_for_the_account_source` and `the_foot_grows_with_the_problem_and_the_links`
+(`ui_tests/quick_view.rs`). Source for 1408 to 1411: issue #354, Max 2026-11-30 ("the status bar only updates when you
+use claude. so it can go stale say if i use my phone"), spec "Account source (added 2026-11-30)".

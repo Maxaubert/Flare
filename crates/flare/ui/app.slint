@@ -768,6 +768,8 @@ export component AppWindow inherits Window {
     in property <string> quick-note;
     in property <string> quick-source;
     in property <bool> quick-link;
+    in property <string> quick-problem;
+    in property <bool> quick-account-link;
     // The popover is open only while its card shows: a layout switch, a collapse or the switch going off closes it.
     property <bool> quick-pop-open: root.quick-open && root.side-mode && sb.quick-visible;
     out property <bool> quick-visible: root.side-mode && sb.quick-visible;
@@ -787,6 +789,7 @@ export component AppWindow inherits Window {
     callback quick-dropped(string, length);
     callback quick-look-picked(int);
     callback quick-link-clicked();
+    callback quick-account-clicked();
     // ---- sidebar ----
     in property <bool> sidebar-collapsed;
     in property <bool> sidebar-revealed;
@@ -1985,6 +1988,8 @@ export component AppWindow inherits Window {
             note: root.quick-note;
             source: root.quick-source;
             link: root.quick-link;
+            problem: root.quick-problem;
+            account-link: root.quick-account-link;
             anchor-left: Px.snap(sb.panel-left + root.sidebar-width + 14px);
             anchor-bottom: Px.snap(sb.quick-y + sb.quick-h);
             dismissed => { root.quick-dismissed(); }
@@ -1994,6 +1999,7 @@ export component AppWindow inherits Window {
             dropped(id, y) => { root.quick-dropped(id, y); }
             look-picked(i) => { root.quick-look-picked(i); }
             link-clicked => { root.quick-link-clicked(); }
+            account-clicked => { root.quick-account-clicked(); }
         }
         menu := ContextMenu {
             x: 0px;

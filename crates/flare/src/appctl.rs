@@ -204,6 +204,8 @@ pub enum UiMsg {
     Launcher(launcher_glue::LauncherMsg),
     /// The quick view's RAM and CPU reading (rule 1407), every 2 s while an item shows them.
     Pc(crate::pc_stats::PcReading),
+    /// One try's answer from the quick view's account source (rules 1408 to 1411).
+    UsageApi(crate::usage_api::ApiAnswer),
 }
 
 mod app_keys_glue;
@@ -1511,6 +1513,8 @@ impl AppCtl {
         bind!(app, rc, on_quick_look_picked, |c, i: i32| c
             .quick_look_picked(i));
         bind!(app, rc, on_quick_link_clicked, |c| c.quick_link_clicked());
+        bind!(app, rc, on_quick_account_clicked, |c| c
+            .quick_account_clicked());
         bind!(app, rc, on_plugins_clicked, |c| c.plugins_clicked());
         bind!(app, rc, on_plugins_dismissed, |c| c.plugins_dismissed());
         bind!(app, rc, on_plugin_top_clicked, |c, i: i32| c
@@ -5990,6 +5994,7 @@ impl AppCtl {
             UiMsg::Device(m) => self.device_msg(m),
             UiMsg::Launcher(m) => self.launcher_msg(m),
             UiMsg::Pc(r) => self.quick_pc(r),
+            UiMsg::UsageApi(a) => self.quick_api(a),
             UiMsg::StarterFolders(list) => self.starters = list,
             UiMsg::Machines(list) => self.set_machines(list),
             UiMsg::HostConvo(read) => self.on_host_convo(read),

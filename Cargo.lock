@@ -1890,6 +1890,7 @@ dependencies = [
  "slint-build",
  "spake2",
  "tempfile",
+ "ureq",
  "velopack",
  "wgpu",
  "windows",
