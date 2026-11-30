@@ -578,7 +578,15 @@ pub fn card_layout(
                 }
             }
             SectionStyle::Dials => {
-                // Cells fill three to a row; a strip or a text item takes a row of its own.
+                // Cells fill three to a row first, in the list's order; the strips and text items, which take a
+                // row of their own, come after them, so a wide item never leaves a dial alone on its row.
+                let is_wide = |d: &ItemDef| matches!(d.kind, Kind::Cores | Kind::Text);
+                let defs: Vec<&'static ItemDef> = defs
+                    .iter()
+                    .filter(|d| !is_wide(d))
+                    .chain(defs.iter().filter(|d| is_wide(d)))
+                    .copied()
+                    .collect();
                 let mut col = 0;
                 let mut row_open = false;
                 for d in defs {
@@ -997,7 +1005,7 @@ mod tests {
     }
 
     /// Rule 1414: each section draws in its own style, in the list's order; a section with nothing ticked takes no
-    /// room; dials wrap three to a row, and a strip or words take a row of their own.
+    /// room; dials wrap three to a row, and a strip or words take a row of their own, after the dials.
     #[test]
     fn sections_draw_in_their_order_and_style_and_dials_wrap() {
         let mut list = in_force(&default_sections(), &all_caps());
@@ -1011,11 +1019,12 @@ mod tests {
         assert_eq!(
             got,
             vec![
+                // The dials fill their rows first; the strip and the words follow them.
                 ("pc.cpu", 0, 10.0),
-                ("pc.cores", -1, 64.0),
-                ("pc.ram", 0, 106.0),
-                ("pc.gpu", 1, 106.0),
-                ("pc.vram", 2, 106.0),
+                ("pc.ram", 1, 10.0),
+                ("pc.gpu", 2, 10.0),
+                ("pc.vram", 0, 64.0),
+                ("pc.cores", -1, 118.0),
                 ("pc.net", -1, 160.0),
                 ("claude.context", 0, 199.0),
                 ("claude.weekly", 1, 199.0),
