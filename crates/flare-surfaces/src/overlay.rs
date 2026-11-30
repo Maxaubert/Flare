@@ -67,11 +67,13 @@ pub enum Overlay {
     TabDrag,
     /// The collapsed sidebar, out on a hover, reaching over the panel's slot.
     SidebarOverSlot,
+    /// The sidebar quick view's popover, "Show in the sidebar" (issue #354, rule 1405).
+    QuickView,
 }
 
 impl Overlay {
     /// All of them.
-    pub const ALL: [Overlay; 28] = [
+    pub const ALL: [Overlay; 29] = [
         Overlay::Menu,
         Overlay::Overflow,
         Overlay::PluginsDropdown,
@@ -100,6 +102,7 @@ impl Overlay {
         Overlay::Diagnostics,
         Overlay::TabDrag,
         Overlay::SidebarOverSlot,
+        Overlay::QuickView,
     ];
 }
 

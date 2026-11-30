@@ -17,6 +17,7 @@ use crate::agent_prefs::{
     device_shutdown_on_quit, notify_ask_on, taskbar_badge_on,
 };
 use crate::look::{AgentColourState, AgentIndicator};
+use crate::quick_view::{quickview_on, quickview_switch_open};
 use crate::rows::{RowDef, row};
 use flare_theme::colour_contrast::AlphaRange;
 
@@ -101,11 +102,33 @@ fn marks_section(env: &PageEnv<'_>) -> SectionModel {
 fn claude_section(env: &PageEnv<'_>) -> SectionModel {
     section(
         "claude",
-        vec![BlockModel::Row(switch_row(
-            def("agent-hooks"),
-            agent_hooks_on(env.prefs),
-        ))],
+        vec![
+            BlockModel::Row(switch_row(def("agent-hooks"), agent_hooks_on(env.prefs))),
+            BlockModel::Row(quickview_row(env.prefs)),
+        ],
     )
+}
+
+/// The quick view's words with vertical tabs (the sidebar holds the card).
+pub const QUICKVIEW_SUB: &str =
+    "Limits, context and more at the foot of the sidebar. Click it to choose what it shows.";
+/// ...and with horizontal tabs, where there is no sidebar to hold it.
+pub const QUICKVIEW_SUB_HORIZONTAL: &str =
+    "Only with vertical tabs. Set Tab position to Vertical under Appearance.";
+
+/// "Usage in the sidebar" (rule 1404): greyed and drawn off with horizontal tabs, the stored choice kept.
+fn quickview_row(prefs: &crate::kv::PrefStore) -> RowModel {
+    let open = quickview_switch_open(prefs);
+    let mut row = switch_row(def("quickview-on"), open && quickview_on(prefs));
+    row.sub = (if open {
+        QUICKVIEW_SUB
+    } else {
+        QUICKVIEW_SUB_HORIZONTAL
+    })
+    .to_string();
+    row.off = !open;
+    row.tap &= open;
+    row
 }
 
 /// The Notifications section (Surfaces stage 7): the switch for the Windows notification of a question.
@@ -282,6 +305,7 @@ mod tests {
                 "agent-failed-on",
                 "taskbar-badge",
                 "agent-hooks",
+                "quickview-on",
                 "agent-color",
                 "agent-done-color",
                 "agent-question-color",
@@ -449,11 +473,48 @@ mod tests {
             let page = build(env);
             let claude = section_of(&page, "claude");
             assert_eq!(claude.title, "Claude Code");
-            assert_eq!(claude.blocks.len(), 1);
+            assert_eq!(claude.blocks.len(), 2);
             let row = the_row(&page, "agent-hooks");
             assert_eq!(row.label, def("agent-hooks").label);
             assert!(row.tap, "a press on the row flips the switch");
         });
+    }
+
+    /// Rule 1404: "Usage in the sidebar" sits under "Exact status from Claude Code", on by default; with horizontal
+    /// tabs it is greyed, drawn off, cannot be pressed and says why, and the stored choice is kept.
+    #[test]
+    fn usage_in_the_sidebar_is_greyed_with_horizontal_tabs() {
+        use crate::tab_layout::{TabLayout, set_tab_layout};
+        let prefs = PrefStore::memory();
+        let look = LookStore::new(PrefStore::memory());
+        with_env(&prefs, &look, ["", "", ""], |env| {
+            let page = build(env);
+            let ids: Vec<&str> = section_of(&page, "claude")
+                .blocks
+                .iter()
+                .filter_map(|b| match b {
+                    BlockModel::Row(r) => Some(r.id),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(ids, vec!["agent-hooks", "quickview-on"]);
+            let row = the_row(&page, "quickview-on");
+            assert_eq!(row.label, "Usage in the sidebar");
+            assert_eq!(row.sub, QUICKVIEW_SUB);
+            assert_eq!(row.control, Control::Switch { on: true });
+            assert!(row.tap && !row.off);
+        });
+        set_tab_layout(&prefs, TabLayout::Horizontal);
+        with_env(&prefs, &look, ["", "", ""], |env| {
+            let row = the_row(&build(env), "quickview-on").clone();
+            assert_eq!(row.sub, QUICKVIEW_SUB_HORIZONTAL);
+            assert_eq!(row.control, Control::Switch { on: false });
+            assert!(row.off && !row.tap);
+        });
+        assert!(
+            crate::quick_view::quickview_on(&prefs),
+            "the stored choice is kept"
+        );
     }
 
     #[test]

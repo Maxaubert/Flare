@@ -6374,3 +6374,51 @@ newest 5-hour and weekly readings from any tab and each tab's last context, in m
 the tab (`forget_tab_surfaces`). A missing or null field keeps the last value; a limit whose `resets_at` has passed
 reads as none until a new reading. Reset times more than 8 days ahead or an hour back are dropped. Held by the tests in
 `usage_feed.rs`.
+
+## The sidebar quick view's card and popover (2026-11-30)
+
+1403. **The quick view is a fixed-height item between the plugin sections and the foot.** `quick-box` in
+`TabSidebar`'s `VerticalLayout` takes the card's own height (10 padding, 20 per Ticks row and 8 between, or one 46 px
+Dials row) plus 4 above and 8 below, and nothing while hidden; the tab list (`flick`) stays the only stretch item and
+still scrolls to its last row with 30 tabs, and the plugin sections keep their 45 percent cap. Held by
+`the_card_sits_above_the_foot_and_the_tab_list_keeps_the_rest`, `the_tab_list_still_scrolls_with_30_tabs_and_the_card_shown`
+and `the_plugin_sections_keep_their_45_percent_with_the_card` (`ui_tests/quick_view.rs`).
+
+1404. **The quick view shows only with the switch on, vertical tabs, an open sidebar and a ticked item; the last ticked
+item cannot be unticked.** `flare.quickview.on` (default on) is Settings > Agents > Claude Code > Usage in the sidebar;
+with horizontal tabs the row is greyed, drawn off, cannot be pressed and says why, the action refuses the change and the
+stored choice is kept. A collapsed sidebar (revealed on a hover too) draws no card. `flare.quickview.items` keeps the
+ticked ids in the card's order, unknown ids kept (after the known ones) and skipped; the last known one stays ticked
+(its box faint), so the card can always be clicked again, and when no stored id is known here (all from a newer Flare)
+the defaults show after them. Held by `usage_in_the_sidebar_is_greyed_with_horizontal_tabs`,
+`the_quick_view_switch_changes_only_with_vertical_tabs`, `find_the_quick_view_switch` (`flare-settings`),
+`the_card_hides_collapsed_switched_off_or_empty`, `the_card_hides_with_the_switch_off_or_horizontal_tabs_and_the_popover_closes`,
+`the_checklist_writes_the_choices_and_keeps_the_last_item` and the tests in `quick_items.rs`.
+
+1405. **The card has no header or buttons; the whole card opens the popover.** A click, Enter or Space on the card opens
+"Show in the sidebar" right of the sidebar with its foot on the card's; a press outside (the card included, so a second
+click closes it), Escape or a layout switch closes it. Its flag joins `overlay-open` (`Overlay::QuickView`), and it is
+open only while its card shows. While it is open its rows keep their order (a tick flips the box in place, so a second
+Space or click undoes the first), and its two lists are models changed row by row, so a reading every 2 s never ends a
+drag. Keys: Up and Down move, Space ticks, Alt+Up and Alt+Down move the row (any row, across the groups too); the grip
+drags one; the card follows the list's order. Held by `a_click_enter_or_space_on_the_card_asks_for_the_popover`,
+`a_second_press_on_the_card_closes_the_popover_and_does_not_open_it_again`, `escape_and_a_press_outside_close_the_popover`,
+`the_keys_walk_tick_and_move_the_items`, `a_grip_drag_drops_a_ticked_row_where_it_was_let_go` (`ui_tests/quick_view.rs`),
+`the_popover_works_by_pointer_and_keys_in_the_real_window` (`appctl/tests/quickview_tests.rs`), `a_tick_keeps_every_row_where_it_is`
+(`quick_items.rs`) and `every_overlay_turns_overlay_open_on_and_off_again` (`ui_tests/panel.rs`).
+
+1406. **Ticks and value turn warn at 80 percent and danger at 95, from theme tokens.** `Theme.warn` and `Theme.danger`
+are Flare inks (`--f-warn`, `--f-danger`, `agent_colours::quick_tones`): the theme's yellow (else the amber) and the
+Failed mark's red, each held at 4.5:1 on the sidebar and apart from each other on every preset. The count of agents
+never turns warn, and a tab with a question or a failure, or a hidden session, is never counted as working
+(`agents_working_leaves_out_questions_failures_and_hidden_sessions`). A limit with no reading or a passed reset shows "–" with no ticks lit. Held by
+`the_quick_view_tones_read_on_the_sidebar_of_every_preset` (`flare-theme`), `applying_a_theme_sets_every_slint_token`,
+`the_ticks_light_in_5_percent_steps_and_turn_warn_at_80`, `warn_from_80_and_danger_from_95` and
+`a_limit_whose_reset_passed_shows_the_dash`.
+
+1407. **RAM and CPU are sampled only while an item that shows them is visible.** The worker (`pc_stats.rs`, rule 34)
+reads every 2 s while the card shows RAM or CPU, or the popover (which lists them) is open, and stops otherwise; a
+reading that comes after the stop is dropped. Windows: `GlobalMemoryStatusEx` and `GetSystemTimes`; macOS:
+`host_statistics64`, `host_statistics` and `sysctl hw.memsize`. Held by `the_pc_sampler_runs_only_while_ram_or_cpu_shows`
+and the tests in `pc_stats.rs`. Source for 1403 to 1407: issue #354, spec
+`docs/superpowers/specs/2026-11-30-sidebar-quick-view-design.md` (Max approved 2026-11-30).

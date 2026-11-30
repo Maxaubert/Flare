@@ -25,6 +25,7 @@ mod panel_wrap;
 mod plugin_bar;
 mod plugin_notice;
 mod plugin_surfaces;
+mod quick_view;
 mod remote_convo;
 mod remote_folder;
 mod scrollbar;

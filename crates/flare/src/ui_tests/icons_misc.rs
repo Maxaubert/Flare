@@ -763,7 +763,7 @@ fn the_launchers_glyphs_and_open_in_draw_at_full_size_at_every_scale() {
 /// Stroked paths per top-level `ui/*.slint` file that are glyphs with a size test (the test files named in each
 /// file's comment). `tabs.slint`, `tabmark.slint`, `sidebar.slint` and `menus.slint` are covered by `icons_tabs.rs`
 /// and `icons_side.rs`; the rest by this file.
-const SIZED: [(&str, usize); 18] = [
+const SIZED: [(&str, usize); 19] = [
     // `the_folder_browsers_back_home_and_file_glyphs_draw_at_full_size_at_every_scale`: Back and Home share one.
     ("remote_folder.slint", 2),
     // `the_secret_fields_eye_and_the_chip_logo_draw_at_full_size_at_every_scale`, and the check and the spinner:
@@ -790,6 +790,9 @@ const SIZED: [(&str, usize); 18] = [
     ("decor.slint", 1),
     // The notice's close cross (rule 1275): `the_plugin_notices_close_cross_draws_at_full_size_at_every_scale`.
     ("plugin_notice.slint", 1),
+    // The dial's track and arc, and the checklist's tick (rules 1405, 1406):
+    // `ui_tests::quick_view::the_dials_and_the_box_tick_draw_at_full_size_at_every_scale`.
+    ("quick_view.slint", 3),
 ];
 
 /// The hairline rules: straight rules or the sidebar's corner arcs, not glyphs, with no size test.

@@ -8,7 +8,7 @@
 //! See-through row went with the see-through window on 2026-11-28.
 //!
 //! Every row carries the storage keys its module reads and writes. `ROW_ORDER` is the draw order
-//! of the 47 rows; within each section the order follows the tables.
+//! of the 54 rows; within each section the order follows the tables.
 
 /// What control a row draws. `Registry` is the Explorer verb (read back from Windows, M9);
 /// `Info` is a row that stores nothing (the version).
@@ -447,7 +447,7 @@ pub const DIAGNOSTICS_OPTIONS: [RowDef; 3] = [
 ];
 
 /// This app's own rows, in draw order (section by section, as the pages draw them).
-pub const APP_OPTIONS: [RowDef; 24] = [
+pub const APP_OPTIONS: [RowDef; 25] = [
     RowDef {
         id: "tab-layout",
         label: "Tab position",
@@ -700,6 +700,23 @@ pub const APP_OPTIONS: [RowDef; 24] = [
         only_nvidia: false,
     },
     RowDef {
+        id: "quickview-on",
+        label: "Usage in the sidebar",
+        sub: "Limits, context and more under the tabs.",
+        section: "claude",
+        page: "agents",
+        icon: "quickview",
+        keywords: "usage quick view limits rate limit context five hour weekly ram cpu status line card",
+        keys: &[
+            "flare.quickview.on",
+            "flare.quickview.items",
+            "flare.quickview.look",
+        ],
+        kind: RowKind::Switch,
+        source: Source::App,
+        only_nvidia: false,
+    },
+    RowDef {
         id: "notify-ask",
         label: "Notify me when an agent asks",
         sub: "A notification when a question waits.",
@@ -774,7 +791,7 @@ pub const APP_OPTIONS: [RowDef; 24] = [
 ];
 
 /// The row ids in draw order (Appendix C, the `#` column), with Flare's own rows where their pages draw them.
-pub const ROW_ORDER: [&str; 53] = [
+pub const ROW_ORDER: [&str; 54] = [
     "tab-layout",
     "tab-switch",
     "window-edges",
@@ -807,6 +824,7 @@ pub const ROW_ORDER: [&str; 53] = [
     "agent-failed-on",
     "taskbar-badge",
     "agent-hooks",
+    "quickview-on",
     "agent-color",
     "agent-done-color",
     "agent-question-color",
@@ -892,14 +910,14 @@ mod tests {
     #[test]
     fn the_tables_name_the_46_rows_in_row_order() {
         let ids: Vec<&str> = table_order().iter().map(|r| r.id).collect();
-        assert_eq!(ids.len(), 53);
+        assert_eq!(ids.len(), 54);
         let mut sorted_tables = ids.clone();
         sorted_tables.sort_unstable();
         let mut sorted_order: Vec<&str> = ROW_ORDER.to_vec();
         sorted_order.sort_unstable();
         assert_eq!(sorted_tables, sorted_order);
         let distinct: BTreeSet<&str> = ROW_ORDER.iter().copied().collect();
-        assert_eq!(distinct.len(), 53);
+        assert_eq!(distinct.len(), 54);
         let drawn: Vec<&str> = all_rows().map(|r| r.id).collect();
         assert_eq!(drawn, ROW_ORDER.to_vec());
     }
@@ -1029,6 +1047,7 @@ mod tests {
                 "app-network=flare.web.appNetwork",
                 "dev-preview=flare.window.devPreview",
                 "taskbar-badge=flare.window.taskbarBadge",
+                "quickview-on=flare.quickview.on+flare.quickview.items+flare.quickview.look",
                 "notify-ask=flare.window.notifyAsk",
                 "device-shutdown=flare.device.shutdown_on_quit",
                 "machines-sharing=flare.machines.sharing",
@@ -1036,7 +1055,7 @@ mod tests {
                 "app-version=",
             ]
         );
-        assert_eq!(app.len(), 24);
+        assert_eq!(app.len(), 25);
     }
 
     #[test]
@@ -1144,6 +1163,7 @@ mod tests {
                     "theme",
                     "marks",
                     "notify",
+                    "claude",
                     "device",
                     "this-computer",
                     "machines",
@@ -1174,6 +1194,7 @@ mod tests {
             include_str!("custom_theme.rs"),
             include_str!("window_colours.rs"),
             include_str!("machine_prefs.rs"),
+            include_str!("quick_view.rs"),
         ];
         for r in all_rows() {
             for k in r.keys {

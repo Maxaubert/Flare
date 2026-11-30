@@ -271,7 +271,7 @@ mod tests {
         // The device panel's row is drawn on macOS only.
         assert_eq!(
             n,
-            51 + usize::from(crate::page::agents::device_section_drawn())
+            52 + usize::from(crate::page::agents::device_section_drawn())
         );
         assert!(
             settings_index(&IndexEnv {
@@ -341,6 +341,22 @@ mod tests {
             } else {
                 assert!(found.iter().all(|e| e.id != "device-shutdown"), "{q}");
             }
+        }
+    }
+
+    /// Rule 1404: "Usage in the sidebar" is found by the words people use for it, under Claude Code on Agents.
+    #[test]
+    fn find_the_quick_view_switch() {
+        let index = index_all();
+        let names = page_names();
+        for q in ["usage", "quick view", "limits"] {
+            let found = search_settings(&index, q, &names);
+            let hit = found
+                .iter()
+                .find(|e| e.id == "quickview-on")
+                .unwrap_or_else(|| panic!("{q} misses the quick view row"));
+            assert_eq!(hit.page, "agents", "{q}");
+            assert_eq!(hit.section, "Claude Code", "{q}");
         }
     }
 
