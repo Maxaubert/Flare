@@ -561,3 +561,67 @@ fn screenshots_of_the_card_and_the_popover() {
             .unwrap();
     }
 }
+
+// ---- the stroked paths draw at full size (the scan in `icons_misc.rs`) ----
+
+/// The dial's arc spans its 54 by 30 box (left 5, top 5, foot 27, the 84 % end at 44.5 plus the stroke), and the checklist's
+/// tick spans 6 by 4.5 of its 14 px box plus the stroke, at every scale.
+#[test]
+fn the_dials_and_the_box_tick_draw_at_full_size_at_every_scale() {
+    for s in SCALES {
+        let h = side(s, 1, quick_rows(&DEFAULTS, true), 1);
+        let f = h.render();
+        // The second dial (84 %, warn): its cell is a third of the card's inside, the dial centred in it.
+        let cell = (204.0 - 20.0) / 3.0;
+        let bx = 8.0 + 10.0 + cell + (cell - 54.0) / 2.0;
+        let by = h.comp.get_quick_y() + 10.0;
+        let warn = |p: [u8; 4]| Frame::near(p, WARN, 40);
+        let px = |v: f32| h.phys(v);
+        let tol = 1.5;
+        // The left end, clear of the value: its foot is the arc's start (27), plus the round cap where the renderer
+        // draws one (the software renderer ends it square).
+        let (left, _, _, foot) = f
+            .bbox_where(px(bx), px(by), px(bx + 12.0), px(by + 32.0), warn)
+            .expect("the arc's left end");
+        let foot = (foot + 1) as f32 / s - by;
+        assert!(
+            (27.0 - tol..=29.0 + tol).contains(&foot),
+            "scale {s}: foot {foot}"
+        );
+        let left = left as f32 / s - bx;
+        assert!(near(left, 5.0, tol), "scale {s}: left {left}");
+        // The top, above the value.
+        let (_, top, _, _) = f
+            .bbox_where(px(bx), px(by), px(bx + 54.0), px(by + 12.0), warn)
+            .expect("the arc's top");
+        let top = top as f32 / s - by;
+        assert!(near(top, 5.0, tol), "scale {s}: top {top}");
+        // The 84 % end.
+        let (_, _, right, _) = f
+            .bbox_where(px(bx + 38.0), px(by), px(bx + 54.0), px(by + 30.0), warn)
+            .expect("the arc's end");
+        let right = (right + 1) as f32 / s - bx;
+        assert!(near(right, 44.5 + 2.0, tol + 0.5), "scale {s}: end {right}");
+
+        // The tick of the first row's box.
+        let p = pop(s, &DEFAULTS, 0, true);
+        let c = &p.h.comp;
+        let x0 = c.get_card_x() + 12.0 + 15.0;
+        let y0 = c.get_list_y() + qi::HEADING_H + 7.0;
+        let f = p.h.render();
+        let dark = |q: [u8; 4]| u32::from(q[0]) + u32::from(q[1]) + u32::from(q[2]) < 3 * 128;
+        let (l, t, r, b) = f
+            .bbox_where(
+                p.h.phys(x0 + 1.5),
+                p.h.phys(y0 + 1.5),
+                p.h.phys(x0 + 12.5),
+                p.h.phys(y0 + 12.5),
+                dark,
+            )
+            .expect("the tick is drawn");
+        let w = (r + 1 - l) as f32 / s;
+        let hh = (b + 1 - t) as f32 / s;
+        assert!(near(w, 6.0 + 1.8, 1.6), "scale {s}: tick width {w}");
+        assert!(near(hh, 4.5 + 1.8, 1.6), "scale {s}: tick height {hh}");
+    }
+}

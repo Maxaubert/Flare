@@ -4,6 +4,13 @@ The quick view at the foot of the vertical sidebar shows your Claude usage limit
 (issue #354; spec `docs/superpowers/specs/2026-11-30-sidebar-quick-view-design.md`). Claude Code gives these numbers
 only to a **status line** command, so your status line script passes them on to Flare with one extra line.
 
+## The quick view
+
+A card at the foot of the vertical sidebar, above New tab. Click it (or focus it and press Enter or Space) to choose
+what it shows, in which order, and whether it draws ticks or dials. Items: 5-hour limit, Weekly limit, Context (of
+the tab in front), Agents working, RAM and CPU. Values turn amber at 80 % and red at 95 %. Switch it off in Settings >
+Agents > Claude Code > Usage in the sidebar. It shows only with vertical tabs and an open sidebar.
+
 ## Set it up
 
 Your status line script already reads the JSON that Claude Code sends on its standard input. After it reads it, pipe

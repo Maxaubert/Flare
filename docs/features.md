@@ -3463,3 +3463,32 @@ wins); output is still polled, not pushed.
 - **Not yet.** Output pushed by the host (a protocol change, step 2), the pipe hops' sleeps, and Mac keys (word delete
   and word jumps as a Mac shell reads them). The App Nap hold is compiled for macOS (checked for `aarch64-apple-darwin`
   here) but not run on a Mac.
+
+## The sidebar quick view, 2026-11-30
+
+Rules 1400 to 1407, issue #354. Max, 2026-11-28: "A small card in the sidebar that shows useful live numbers, so the
+Claude Code status line does not have to carry them." Spec: `docs/superpowers/specs/2026-11-30-sidebar-quick-view-design.md`.
+
+- **The card.** At the foot of the vertical sidebar, above New tab: one row per item, a label, 20 ticks (5 % each) and
+  the value, or (Dials) up to three half dials. Ticks and value turn `Theme.warn` at 80 % and `Theme.danger` at 95 %.
+  No reading shows "–" with empty ticks. No header, no button: the whole card opens the popover (click, Enter or
+  Space). Hidden with horizontal tabs, a collapsed sidebar, the switch off, or nothing ticked. Near the sidebar's
+  150 px floor the ticks become one bar and the dials shrink.
+- **The popover, "Show in the sidebar".** Every item, grouped (Claude, This PC), with a box, a drag grip and its live
+  value ("62% · 14:40", "84% · Thu 09:00", "2 of 5", "21 / 64 GB"); Ticks | Dials at the top; Up, Down, Space,
+  Alt+Up, Alt+Down and Escape. Ticked items come first, in the card's order, then the rest; a heading shows wherever
+  the group changes. The last ticked item cannot be unticked. The foot says "From the status line, 3 m ago", or
+  "Limits need the status line feed." with "How to set it up", which opens `docs/quick-view.md` on GitHub in the front
+  tab's browser panel (the default browser when no shell tab is in front). With Dials and more than three ticked it
+  says "Dials show 3 items".
+- **Items.** 5-hour limit, Weekly limit, Context (of the front tab; a hidden session's or a remote tab's never shows),
+  Agents working (working / agent tabs, hidden sessions left out), RAM and CPU (read every 2 s on a worker, only while
+  one shows). Defaults: the two limits and Context, Ticks. Prefs: `flare.quickview.on`, `flare.quickview.items`
+  (ticked ids in order; an unknown id is kept), `flare.quickview.look`.
+- **The switch.** Settings > Agents > Claude Code > Usage in the sidebar, on by default, greyed with horizontal tabs.
+  Find finds it by "usage", "quick view" and "limits".
+- **Tests.** `quick_items.rs`, `pc_stats.rs`, `appctl/tests/quickview_tests.rs`, `ui_tests/quick_view.rs`, the Agents
+  page and Find tests in `flare-settings`, and the tones test in `flare-theme`. Screenshots at 100 and 150 percent:
+  `docs/screenshots/quickview/` (`FLARE_QUICKVIEW_SHOTS=<folder> cargo test -p flare --bin flare screenshots_of_the_card`).
+- **Not yet.** Items from plugins (a later spec). The macOS RAM and CPU readers are type-checked against `libc` for
+  `aarch64-apple-darwin` here but not yet run on a Mac.

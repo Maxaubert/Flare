@@ -55,11 +55,13 @@ component QuickDial inherits Rectangle {
     in property <QuickRow> item;
     property <length> dw: min(54px, root.width);
     property <float> k: root.dw / 54px;
+    // Slint fits a stroked path inside its box less one stroke, so each path is grown by one stroke and moved back by
+    // half (as the sidebar's glyphs are): the 54 by 30 box then maps one to one.
     Path {
-        x: (root.width - root.dw) / 2;
-        y: 0px;
-        width: root.dw;
-        height: root.dw * 30 / 54;
+        x: (root.width - root.dw) / 2 - 2px * root.k;
+        y: -2px * root.k;
+        width: root.dw + 4px * root.k;
+        height: root.dw * 30 / 54 + 4px * root.k;
         viewbox-x: 0;
         viewbox-y: 0;
         viewbox-width: 54;
@@ -71,10 +73,10 @@ component QuickDial inherits Rectangle {
         stroke-line-cap: round;
     }
     if root.item.arc != "": Path {
-        x: (root.width - root.dw) / 2;
-        y: 0px;
-        width: root.dw;
-        height: root.dw * 30 / 54;
+        x: (root.width - root.dw) / 2 - 2px * root.k;
+        y: -2px * root.k;
+        width: root.dw + 4px * root.k;
+        height: root.dw * 30 / 54 + 4px * root.k;
         viewbox-x: 0;
         viewbox-y: 0;
         viewbox-width: 54;
@@ -212,11 +214,12 @@ component QuickBox inherits Rectangle {
     border-color: Theme.text.with-alpha(0.3);
     background: root.on ? Theme.text : transparent;
     opacity: root.faint ? 0.4 : 1.0;
+    // Grown by one stroke and moved back by half, so the 16-unit box maps to 10 px.
     if root.on: Path {
-        x: 2px;
-        y: 2px;
-        width: 10px;
-        height: 10px;
+        x: 2px - 0.9px;
+        y: 2px - 0.9px;
+        width: 10px + 1.8px;
+        height: 10px + 1.8px;
         viewbox-width: 16;
         viewbox-height: 16;
         commands: Glyphs.check;
