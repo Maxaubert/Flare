@@ -49,7 +49,8 @@ No status line yet? Make a small script with one of the forms above that ends by
 - Not sent: your prompt, the model, folders, the transcript path, costs, the session id or anything else in the JSON.
 - The limits are your account's, so the newest reading from any tab is shown. The context is per tab.
 - Flare keeps the numbers in memory only. After Flare restarts, the quick view shows "–" until a status line runs
-  again, which happens with any Claude activity.
+  again, which happens with any Claude activity (or, with "Read limits from your Claude account" on, until the first
+  answer from your account, a moment after the card shows).
 
 ## It never slows your status line
 

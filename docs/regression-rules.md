@@ -6442,8 +6442,9 @@ answer that comes after it stopped is dropped. Held by `the_account_source_is_of
 the keychain item "Claude Code-credentials" first, and never refreshes, writes, logs, prints or stores it. It lives in
 `usage_api::Token` (its `Debug` says `Token(hidden)`, no `Display`) only for the request, and is sent only as
 `Authorization: Bearer` to `https://api.anthropic.com/api/oauth/usage` with no redirect followed. Failures are unit
-variants (no serde or ureq error text is ever formatted, since it can quote the input), and `main` keeps `ureq_proto`
-(which traces raw request bytes) at info whatever `RUST_LOG` says. An expired token is never sent. Held by
+variants (no serde or ureq error text is ever formatted, since it can quote the input), and `main` wraps the logger in
+`usage_api::NoRawHttpLog`, which drops `ureq_proto`'s debug and trace records (raw request bytes) whatever `RUST_LOG`
+says. An expired token is never sent. Held by `raw_http_traces_never_reach_the_log`,
 `the_token_never_appears_in_any_debug_or_error`, `an_expired_or_missing_login_makes_no_call`,
 `the_token_is_read_unless_missing_or_expired` and `the_request_carries_the_token_only_in_its_header` (`usage_api.rs`).
 
@@ -6451,7 +6452,8 @@ variants (no serde or ureq error text is ever formatted, since it can quote the 
 on or when the card appears, then every 120 s; on a popover open when the newest reading is over 30 s old. 429, 5xx or
 an answer that is not the usage: 10 minutes. 401, 403, no login or an expired one: when the credentials file changes, or
 5 minutes. A network error: the next 120 s tick. The 60 s floor holds against every one of these, also across a stop and
-a start (the `Pacer` is the owner's, shared with each worker, and a try is claimed before its request). Held by
+a start (the `Pacer` is the window's, shared with each worker, and a try is claimed before its request; Flare runs one
+window per process and one process per user, so this is per PC user). Held by
 `the_backoff_timings` and `off_means_no_worker_and_a_restart_keeps_the_floor` (`usage_api.rs`).
 
 1411. **The newest limits reading wins whichever source gave it, and the popover names it.** An account reading

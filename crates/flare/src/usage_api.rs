@@ -308,6 +308,32 @@ fn http_get(url: &str, token: &Token) -> Result<(u16, String), Failure> {
     Ok((status, body))
 }
 
+/// Whether a log record is one of `ureq_proto`'s below info: its traces dump the raw request bytes, the Authorization
+/// header included. A prefix match, so no `RUST_LOG` directive (`ureq_proto::util=trace`, `ureq_proto::u=trace`) gets
+/// one through.
+pub fn raw_http_record(target: &str, level: log::Level) -> bool {
+    target.starts_with("ureq_proto") && level > log::Level::Info
+}
+
+/// The app's logger with [`raw_http_record`]s dropped (rule 1409); `main` installs it around `env_logger`.
+pub struct NoRawHttpLog<L>(pub L);
+
+impl<L: log::Log> log::Log for NoRawHttpLog<L> {
+    fn enabled(&self, m: &log::Metadata<'_>) -> bool {
+        !raw_http_record(m.target(), m.level()) && self.0.enabled(m)
+    }
+
+    fn log(&self, r: &log::Record<'_>) {
+        if !raw_http_record(r.target(), r.level()) {
+            self.0.log(r);
+        }
+    }
+
+    fn flush(&self) {
+        self.0.flush();
+    }
+}
+
 /// When to try next, on a monotonic clock in seconds. Kept by the owner and shared with each worker it starts, so a
 /// stop and a start never break the floor or a backoff (rule 1410).
 #[derive(Debug)]
@@ -718,6 +744,60 @@ mod tests {
         for s in &seen {
             assert!(!s.contains("SECRET") && !s.contains("REFRESH"), "{s}");
         }
+    }
+
+    /// Rule 1409: `ureq_proto`'s debug and trace records never reach the app's logger, whatever its filter, and the
+    /// app installs the wrapper.
+    #[test]
+    fn raw_http_traces_never_reach_the_log() {
+        use log::Log;
+        struct Keep(Mutex<Vec<String>>);
+        impl log::Log for Keep {
+            fn enabled(&self, _: &log::Metadata<'_>) -> bool {
+                true
+            }
+            fn log(&self, r: &log::Record<'_>) {
+                self.0
+                    .lock()
+                    .unwrap()
+                    .push(format!("{} {}", r.target(), r.args()));
+            }
+            fn flush(&self) {}
+        }
+        let l = NoRawHttpLog(Keep(Mutex::new(Vec::new())));
+        for (target, level) in [
+            ("ureq_proto::util", log::Level::Trace),
+            ("ureq_proto::client", log::Level::Debug),
+            ("ureq_proto", log::Level::Trace),
+            ("ureq::run", log::Level::Debug),
+            ("ureq_proto::client", log::Level::Warn),
+            ("flare::usage_api", log::Level::Trace),
+        ] {
+            let meta = log::Metadata::builder().target(target).level(level).build();
+            assert_eq!(
+                l.enabled(&meta),
+                !raw_http_record(target, level),
+                "{target}"
+            );
+            l.log(
+                &log::Record::builder()
+                    .target(target)
+                    .level(level)
+                    .args(format_args!("{SECRET}"))
+                    .build(),
+            );
+        }
+        let kept = l.0.0.lock().unwrap().clone();
+        assert_eq!(kept.len(), 3, "{kept:?}");
+        assert!(
+            kept.iter()
+                .all(|k| !k.starts_with("ureq_proto ") && !k.starts_with("ureq_proto::util"))
+        );
+        let main = include_str!("main.rs");
+        assert!(
+            main.contains("usage_api::NoRawHttpLog(logger)"),
+            "main installs the wrapper"
+        );
     }
 
     /// The request a loopback server sees: the token only in the Authorization header, the beta header, no redirect

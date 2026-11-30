@@ -86,8 +86,8 @@ Spec: "Account source (added 2026-11-30)". Built on `feat/quickview-card`. Rules
    (`APP_OPTIONS`, `ROW_ORDER`, Find words), `page/agents.rs` under `quickview-on`, greyed with it; `actions.rs`
    refuses the change while greyed.
 2. `flare/src/usage_api.rs`: credentials read (file, macOS keychain first), ISO-8601 parse, answer parse, `Pacer`
-   (pace, backoff, 60 s floor) and `ApiPoller` (worker thread, none under `cfg(test)`). `main.rs` keeps
-   `ureq_proto` at info so no trace prints the header.
+   (pace, backoff, 60 s floor) and `ApiPoller` (worker thread, none under `cfg(test)`). `main.rs` wraps the
+   logger in `NoRawHttpLog` so no `ureq_proto` trace prints the header.
 3. `usage_feed.rs`: `LimitsFrom` and `UsageState::account`. `quick_items.rs`: `source_line` names the source,
    `account_problem` says why.
 4. `quickview_glue.rs`: the poller runs while the switch is on and the card shows; answers become readings; the
