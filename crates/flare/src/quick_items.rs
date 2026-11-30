@@ -2,6 +2,8 @@
 //! the card's rows and the popover's checklist. The card and the popover draw any item the same way, so a later item
 //! needs no new drawing. Pure: the facts come in, the words and fractions go out.
 
+use flare_settings::quick_view::DEFAULT_ITEMS;
+
 use crate::usage_feed::Limit;
 
 /// The ticks of a row: each one is 5 %.
@@ -97,39 +99,96 @@ pub fn ticked(raw: &[String]) -> Vec<&'static ItemDef> {
     raw.iter().filter_map(|id| def(id)).collect()
 }
 
-/// `raw` with `id` ticked or unticked. `None` when nothing changes or the change is refused: the last known ticked
-/// item cannot be unticked (rule 1404), so the card can always be clicked again. A newly ticked item goes last.
-pub fn toggle(raw: &[String], id: &str) -> Option<Vec<String>> {
-    def(id)?;
-    if raw.iter().any(|r| r == id) {
-        if ticked(raw).len() <= 1 {
-            return None;
-        }
-        Some(raw.iter().filter(|r| *r != id).cloned().collect())
-    } else {
-        let mut out = raw.to_vec();
-        out.push(id.to_string());
-        Some(out)
+/// The items in force: the stored ones, or (when none of them is known to this Flare, say all came from a newer one)
+/// the defaults after them, so the card always has an item to click (rule 1404). Unknown ids stay as they were.
+pub fn in_force(raw: &[String]) -> Vec<String> {
+    let mut out = raw.to_vec();
+    if ticked(raw).is_empty() {
+        out.extend(DEFAULT_ITEMS.iter().map(|s| (*s).to_string()));
     }
+    out
 }
 
-/// `raw` with the ticked `id` moved `delta` places among the known ticked items (unknown ids keep their slots).
-/// `None` when it cannot move (not ticked, unknown, or at the end already).
-pub fn shift(raw: &[String], id: &str, delta: i32) -> Option<Vec<String>> {
-    let known: Vec<usize> = (0..raw.len()).filter(|&i| def(&raw[i]).is_some()).collect();
-    let at = known.iter().position(|&i| raw[i] == id)?;
-    let to = at as i64 + i64::from(delta);
-    if delta == 0 || to < 0 || to >= known.len() as i64 {
+/// The popover's order, fixed while it is open so a row never jumps under the pointer: the ticked items in the card's
+/// order, then each other item right after the last listed item of its group (at the defaults, the table).
+pub fn list_order(raw: &[String]) -> Vec<&'static str> {
+    let mut order: Vec<&'static str> = ticked(raw).iter().map(|d| d.id).collect();
+    let rest: Vec<&ItemDef> = ITEMS.iter().filter(|d| !order.contains(&d.id)).collect();
+    for d in rest {
+        let after = order
+            .iter()
+            .rposition(|id| def(id).is_some_and(|o| o.group == d.group));
+        match after {
+            Some(i) => order.insert(i + 1, d.id),
+            None => order.push(d.id),
+        }
+    }
+    order
+}
+
+/// The pref for the list `order` with the ticked set `on`: the ticked ids in the list's order (the card's order), then
+/// the unknown ids of `raw` as they were.
+fn stored(order: &[&'static str], on: &[&str], raw: &[String]) -> Vec<String> {
+    order
+        .iter()
+        .filter(|id| on.contains(id))
+        .map(|id| (*id).to_string())
+        .chain(raw.iter().filter(|r| def(r).is_none()).cloned())
+        .collect()
+}
+
+/// The pref with `id` ticked or unticked, the list's order kept. `None` when refused: the last known ticked item
+/// cannot be unticked (rule 1404), so the card can always be clicked again; nor can an id the list does not hold.
+pub fn flip(order: &[&'static str], raw: &[String], id: &str) -> Option<Vec<String>> {
+    if !order.contains(&id) {
         return None;
     }
-    let mut ids: Vec<String> = known.iter().map(|&i| raw[i].clone()).collect();
-    let moved = ids.remove(at);
-    ids.insert(to as usize, moved);
-    let mut out = raw.to_vec();
-    for (slot, id) in known.iter().zip(ids) {
-        out[*slot] = id;
+    let mut on: Vec<&str> = ticked(raw).iter().map(|d| d.id).collect();
+    if let Some(i) = on.iter().position(|o| *o == id) {
+        if on.len() <= 1 {
+            return None;
+        }
+        on.remove(i);
+    } else {
+        on.push(id);
     }
+    Some(stored(order, &on, raw))
+}
+
+/// The list with `id` moved `delta` places (any row, across the groups too). `None` when it cannot move.
+pub fn moved(order: &[&'static str], id: &str, delta: i32) -> Option<Vec<&'static str>> {
+    let at = order.iter().position(|o| *o == id)?;
+    let to = at as i64 + i64::from(delta);
+    if delta == 0 || to < 0 || to >= order.len() as i64 {
+        return None;
+    }
+    let mut out = order.to_vec();
+    let item = out.remove(at);
+    out.insert(to as usize, item);
     Some(out)
+}
+
+/// The pref that follows a reordered list: the same ticked set, in the list's new order.
+pub fn stored_for(order: &[&'static str], raw: &[String]) -> Vec<String> {
+    let on: Vec<&str> = ticked(raw).iter().map(|d| d.id).collect();
+    stored(order, &on, raw)
+}
+
+/// Agents working and agent tabs, as the tab marks read them: a tab with a question or a failure never counts as
+/// working (the sets overlap, see `agent_hub::tab_state`), and a hidden session (rule 1302) is not counted at all.
+pub fn agents_count(
+    agents: &std::collections::HashSet<String>,
+    working: &std::collections::HashSet<String>,
+    question: &std::collections::HashSet<String>,
+    failed: &std::collections::HashSet<String>,
+    hidden: &dyn Fn(&str) -> bool,
+) -> (usize, usize) {
+    let shown: Vec<&String> = agents.iter().filter(|id| !hidden(id)).collect();
+    let busy = shown
+        .iter()
+        .filter(|id| working.contains(**id) && !question.contains(**id) && !failed.contains(**id))
+        .count();
+    (busy, shown.len())
 }
 
 /// What the items read now, gathered by the window.
@@ -273,19 +332,20 @@ pub struct Pick {
     pub heading: &'static str,
 }
 
-/// The checklist: ticked items in the card's order, then the rest in the table's order, a heading whenever the group
-/// changes (at the defaults this is the table with its two headings).
-pub fn picks(raw: &[String], f: &Facts, tz: &dyn Fn(i64) -> [i32; 7]) -> Vec<Pick> {
+/// The checklist in the list's `order`, each row ticked as `raw` says, a heading whenever the group changes (at the
+/// defaults this is the table with its two headings).
+pub fn picks(
+    order: &[&'static str],
+    raw: &[String],
+    f: &Facts,
+    tz: &dyn Fn(i64) -> [i32; 7],
+) -> Vec<Pick> {
     let on = ticked(raw);
     let alone = on.len() == 1;
-    let rest = ITEMS.iter().filter(|d| !on.iter().any(|o| o.id == d.id));
     let mut out: Vec<Pick> = Vec::new();
     let mut last: Option<Group> = None;
-    for (d, is_on) in on
-        .iter()
-        .map(|d| (*d, true))
-        .chain(rest.map(|d| (d, false)))
-    {
+    for d in order.iter().filter_map(|id| def(id)) {
+        let is_on = on.iter().any(|o| o.id == d.id);
         let heading = if last != Some(d.group) {
             d.group.title()
         } else {
@@ -320,18 +380,17 @@ pub fn pick_tops(p: &[Pick]) -> (Vec<f32>, f32) {
     (tops, y)
 }
 
-/// Where a ticked row dropped at `y` (in the list) lands: the place among the ticked rows nearest to it, as a
-/// `shift` delta. `None` for an unticked row or no move.
+/// Where a row dropped at `y` (in the list) lands: the place of the row nearest to it, as a `moved` delta. `None` for no
+/// move.
 pub fn drop_delta(p: &[Pick], from: &str, y: f32) -> Option<i32> {
     let (tops, _) = pick_tops(p);
-    let ticked: Vec<usize> = (0..p.len()).filter(|&i| p[i].ticked).collect();
-    let at = ticked.iter().position(|&i| p[i].item.id == from)?;
-    let to = ticked
+    let at = p.iter().position(|q| q.item.id == from)?;
+    let to = tops
         .iter()
         .enumerate()
         .min_by(|(_, a), (_, b)| {
-            let da = (tops[**a] + PICK_H / 2.0 - y).abs();
-            let db = (tops[**b] + PICK_H / 2.0 - y).abs();
+            let da = (*a + PICK_H / 2.0 - y).abs();
+            let db = (*b + PICK_H / 2.0 - y).abs();
             da.total_cmp(&db)
         })
         .map(|(k, _)| k)?;
@@ -451,6 +510,7 @@ mod tests {
     use super::*;
 
     const NOW: i64 = 1_796_000_000;
+    const DEFAULTS: [&str; 3] = ["claude.five_hour", "claude.weekly", "claude.context"];
 
     fn ids(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| s.to_string()).collect()
@@ -502,7 +562,7 @@ mod tests {
 
     #[test]
     fn the_defaults_draw_the_mockup_values() {
-        let raw = ids(&["claude.five_hour", "claude.weekly", "claude.context"]);
+        let raw = ids(&DEFAULTS);
         let rows = card_items(&raw, false, &facts(), &utc);
         let got: Vec<(&str, &str, i32, i32)> = rows
             .iter()
@@ -582,23 +642,28 @@ mod tests {
     #[test]
     fn the_last_ticked_item_cannot_be_unticked() {
         let raw = ids(&["claude.weekly", "plugin.ci"]);
-        assert_eq!(toggle(&raw, "claude.weekly"), None, "the last known one");
+        let order = list_order(&raw);
         assert_eq!(
-            toggle(&raw, "pc.ram"),
-            Some(ids(&["claude.weekly", "plugin.ci", "pc.ram"]))
+            flip(&order, &raw, "claude.weekly"),
+            None,
+            "the last known one"
+        );
+        assert_eq!(
+            flip(&order, &raw, "plugin.ci"),
+            None,
+            "unknown ids are not in the list"
+        );
+        // RAM joins the card where the list holds it (after Agents working), the unknown id kept at the end.
+        assert_eq!(
+            flip(&order, &raw, "pc.ram"),
+            Some(ids(&["claude.weekly", "pc.ram", "plugin.ci"]))
         );
         let two = ids(&["claude.weekly", "plugin.ci", "pc.ram"]);
         assert_eq!(
-            toggle(&two, "claude.weekly"),
-            Some(ids(&["plugin.ci", "pc.ram"])),
-            "the unknown id is kept"
+            flip(&list_order(&two), &two, "claude.weekly"),
+            Some(ids(&["pc.ram", "plugin.ci"]))
         );
-        assert_eq!(
-            toggle(&two, "plugin.ci"),
-            None,
-            "unknown ids are not toggled here"
-        );
-        let p = picks(&raw, &facts(), &utc);
+        let p = picks(&order, &raw, &facts(), &utc);
         let weekly = p.iter().find(|p| p.item.id == "claude.weekly").unwrap();
         assert!(weekly.ticked && weekly.locked);
         assert!(
@@ -609,35 +674,68 @@ mod tests {
     }
 
     #[test]
-    fn shift_moves_among_the_known_ticked_items_and_keeps_unknown_slots() {
-        let raw = ids(&["claude.five_hour", "plugin.ci", "claude.weekly", "pc.ram"]);
+    fn a_tick_keeps_every_row_where_it_is() {
+        let raw = ids(&DEFAULTS);
+        let order = list_order(&raw);
+        let rows = |raw: &[String]| -> Vec<&str> {
+            picks(&order, raw, &facts(), &utc)
+                .iter()
+                .map(|p| p.item.id)
+                .collect()
+        };
+        let before = rows(&raw);
+        let ticked = flip(&order, &raw, "pc.ram").unwrap();
+        assert_eq!(rows(&ticked), before, "the list does not move");
         assert_eq!(
-            shift(&raw, "pc.ram", -1),
-            Some(ids(&[
+            ticked,
+            ids(&[
                 "claude.five_hour",
-                "plugin.ci",
-                "pc.ram",
-                "claude.weekly"
-            ]))
-        );
-        assert_eq!(
-            shift(&raw, "claude.five_hour", 2),
-            Some(ids(&[
                 "claude.weekly",
-                "plugin.ci",
-                "pc.ram",
-                "claude.five_hour"
-            ]))
+                "claude.context",
+                "pc.ram"
+            ])
         );
-        assert_eq!(shift(&raw, "claude.five_hour", -1), None);
-        assert_eq!(shift(&raw, "pc.cpu", 1), None, "not ticked");
-        assert_eq!(shift(&raw, "plugin.ci", 1), None, "unknown");
+        let back = flip(&order, &ticked, "pc.ram").unwrap();
+        assert_eq!(back, raw, "a second tick undoes the first");
     }
 
     #[test]
-    fn the_checklist_is_ticked_first_with_a_heading_where_the_group_changes() {
-        let raw = ids(&["claude.five_hour", "claude.weekly", "claude.context"]);
-        let p = picks(&raw, &facts(), &utc);
+    fn a_move_goes_anywhere_and_the_card_follows_the_list() {
+        let raw = ids(&["claude.weekly", "plugin.ci", "pc.ram"]);
+        let order = list_order(&raw);
+        assert_eq!(
+            order,
+            vec![
+                "claude.weekly",
+                "claude.five_hour",
+                "claude.context",
+                "claude.agents",
+                "pc.ram",
+                "pc.cpu"
+            ]
+        );
+        // RAM up past the Claude rows, to the top: across the groups.
+        let up = moved(&order, "pc.ram", -4).unwrap();
+        assert_eq!(up[0], "pc.ram");
+        assert_eq!(
+            stored_for(&up, &raw),
+            ids(&["pc.ram", "claude.weekly", "plugin.ci"])
+        );
+        // An unticked row moves too; the card is unchanged.
+        let agents = moved(&order, "claude.agents", -3).unwrap();
+        assert_eq!(agents[0], "claude.agents");
+        assert_eq!(
+            stored_for(&agents, &raw),
+            ids(&["claude.weekly", "pc.ram", "plugin.ci"])
+        );
+        assert_eq!(moved(&order, "claude.weekly", -1), None);
+        assert_eq!(moved(&order, "pc.cpu", 1), None);
+    }
+
+    #[test]
+    fn the_checklist_follows_the_list_with_a_heading_where_the_group_changes() {
+        let raw = ids(&DEFAULTS);
+        let p = picks(&list_order(&raw), &raw, &facts(), &utc);
         let rows: Vec<(&str, &str, bool)> =
             p.iter().map(|p| (p.heading, p.item.id, p.ticked)).collect();
         assert_eq!(
@@ -651,33 +749,74 @@ mod tests {
                 ("", "pc.cpu", false),
             ]
         );
-        // RAM put first on the card: the headings follow the order.
-        let p = picks(&ids(&["pc.ram", "claude.weekly"]), &facts(), &utc);
-        let heads: Vec<&str> = p.iter().map(|p| p.heading).collect();
-        assert_eq!(heads, vec!["This PC", "Claude", "", "", "", "This PC"]);
+        // RAM first on the card: This PC opens the list, then Claude.
+        let raw = ids(&["pc.ram", "claude.weekly"]);
+        let p = picks(&list_order(&raw), &raw, &facts(), &utc);
+        let heads: Vec<(&str, &str)> = p.iter().map(|p| (p.heading, p.item.id)).collect();
+        assert_eq!(
+            heads,
+            vec![
+                ("This PC", "pc.ram"),
+                ("", "pc.cpu"),
+                ("Claude", "claude.weekly"),
+                ("", "claude.five_hour"),
+                ("", "claude.context"),
+                ("", "claude.agents"),
+            ]
+        );
         let (tops, h) = pick_tops(&p);
         assert_eq!(tops[0], HEADING_H);
-        assert_eq!(tops[1], HEADING_H * 2.0 + PICK_H);
-        assert_eq!(h, HEADING_H * 3.0 + PICK_H * 6.0);
+        assert_eq!(tops[2], HEADING_H * 2.0 + PICK_H * 2.0);
+        assert_eq!(h, HEADING_H * 2.0 + PICK_H * 6.0);
     }
 
     #[test]
-    fn a_drop_lands_on_the_nearest_ticked_place() {
-        let raw = ids(&["claude.five_hour", "claude.weekly", "claude.context"]);
-        let p = picks(&raw, &facts(), &utc);
+    fn a_drop_lands_on_the_nearest_row() {
+        let raw = ids(&DEFAULTS);
+        let p = picks(&list_order(&raw), &raw, &facts(), &utc);
         let (tops, _) = pick_tops(&p);
         assert_eq!(drop_delta(&p, "claude.context", tops[0] + 2.0), Some(-2));
         assert_eq!(drop_delta(&p, "claude.five_hour", tops[1] + 14.0), Some(1));
         assert_eq!(
             drop_delta(&p, "claude.five_hour", 500.0),
-            Some(2),
+            Some(5),
             "past the end"
         );
         assert_eq!(drop_delta(&p, "claude.five_hour", tops[0] + 3.0), None);
         assert_eq!(
             drop_delta(&p, "pc.ram", tops[0]),
-            None,
-            "unticked rows do not move"
+            Some(-4),
+            "an unticked row moves too"
+        );
+    }
+
+    #[test]
+    fn only_unknown_ids_bring_the_defaults_in() {
+        assert_eq!(
+            in_force(&ids(&["plugin.ci"])),
+            ids(&[
+                "plugin.ci",
+                "claude.five_hour",
+                "claude.weekly",
+                "claude.context"
+            ])
+        );
+        assert_eq!(in_force(&ids(&["pc.cpu"])), ids(&["pc.cpu"]));
+    }
+
+    #[test]
+    fn agents_working_leaves_out_questions_failures_and_hidden_sessions() {
+        use std::collections::HashSet;
+        let set = |l: &[&str]| -> HashSet<String> { l.iter().map(|s| s.to_string()).collect() };
+        let agents = set(&["a", "b", "c", "d", "h"]);
+        let working = set(&["a", "b", "c", "h", "x"]);
+        let question = set(&["b"]);
+        let failed = set(&["c"]);
+        let hidden = |id: &str| id == "h";
+        assert_eq!(
+            agents_count(&agents, &working, &question, &failed, &hidden),
+            (1, 4),
+            "a works; b asks, c failed, h is hidden, x is no agent tab"
         );
     }
 

@@ -3476,19 +3476,21 @@ Claude Code status line does not have to carry them." Spec: `docs/superpowers/sp
   150 px floor the ticks become one bar and the dials shrink.
 - **The popover, "Show in the sidebar".** Every item, grouped (Claude, This PC), with a box, a drag grip and its live
   value ("62% · 14:40", "84% · Thu 09:00", "2 of 5", "21 / 64 GB"); Ticks | Dials at the top; Up, Down, Space,
-  Alt+Up, Alt+Down and Escape. Ticked items come first, in the card's order, then the rest; a heading shows wherever
-  the group changes. The last ticked item cannot be unticked. The foot says "From the status line, 3 m ago", or
+  Alt+Up, Alt+Down and Escape. Ticked items come first, in the card's order, then each other item after the last of
+  its group; a heading shows wherever the group changes. While it is open no row moves on a tick; Alt+arrows and the
+  grip move any row, across the groups too, and the card follows. The last ticked item cannot be unticked. The foot says "From the status line, 3 m ago", or
   "Limits need the status line feed." with "How to set it up", which opens `docs/quick-view.md` on GitHub in the front
   tab's browser panel (the default browser when no shell tab is in front). With Dials and more than three ticked it
   says "Dials show 3 items".
 - **Items.** 5-hour limit, Weekly limit, Context (of the front tab; a hidden session's or a remote tab's never shows),
-  Agents working (working / agent tabs, hidden sessions left out), RAM and CPU (read every 2 s on a worker, only while
+  Agents working (working / agent tabs; a question, a failure or a hidden session is not working), RAM and CPU (read every 2 s on a worker, only while
   one shows). Defaults: the two limits and Context, Ticks. Prefs: `flare.quickview.on`, `flare.quickview.items`
-  (ticked ids in order; an unknown id is kept), `flare.quickview.look`.
+  (ticked ids in order; an unknown id is kept, and with no known one the defaults show), `flare.quickview.look`.
 - **The switch.** Settings > Agents > Claude Code > Usage in the sidebar, on by default, greyed with horizontal tabs.
   Find finds it by "usage", "quick view" and "limits".
 - **Tests.** `quick_items.rs`, `pc_stats.rs`, `appctl/tests/quickview_tests.rs`, `ui_tests/quick_view.rs`, the Agents
-  page and Find tests in `flare-settings`, and the tones test in `flare-theme`. Screenshots at 100 and 150 percent:
+  page and Find tests in `flare-settings`, and the tones test in `flare-theme`. Screenshots at 100 and 150 percent
+  (the window shots in the default theme, the component shots in the Slint defaults):
   `docs/screenshots/quickview/` (`FLARE_QUICKVIEW_SHOTS=<folder> cargo test -p flare --bin flare screenshots_of_the_card`).
 - **Not yet.** Items from plugins (a later spec). The macOS RAM and CPU readers are type-checked against `libc` for
   `aarch64-apple-darwin` here but not yet run on a Mac.

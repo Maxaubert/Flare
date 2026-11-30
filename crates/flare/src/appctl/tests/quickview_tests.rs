@@ -142,11 +142,20 @@ fn the_card_hides_with_the_switch_off_or_horizontal_tabs_and_the_popover_closes(
     set_quickview_on(&f.prefs, false);
     f.ctl.borrow_mut().refresh();
     assert!(!f.h.comp.get_quick_shown());
-    // No known item ticked: nothing to show.
+    // No known item ticked (all from a newer Flare): the defaults show, so the card can still be clicked.
     set_quickview_on(&f.prefs, true);
     set_quickview_items(&f.prefs, &ids_of(&["plugin.ci"]));
     f.ctl.borrow_mut().refresh();
-    assert!(!f.h.comp.get_quick_shown());
+    assert!(f.h.comp.get_quick_shown());
+    assert_eq!(values(&f).len(), 3);
+}
+
+fn pick_ids(f: &Fx) -> Vec<String> {
+    let picks = f.h.comp.get_quick_picks();
+    (0..picks.row_count())
+        .filter_map(|i| picks.row_data(i))
+        .map(|p| p.id.to_string())
+        .collect()
 }
 
 #[test]
@@ -157,7 +166,8 @@ fn the_checklist_writes_the_choices_and_keeps_the_last_item() {
     assert_eq!(picks.row_count(), 6);
     assert_eq!(picks.row_data(0).unwrap().heading.as_str(), "Claude");
     assert_eq!(picks.row_data(4).unwrap().heading.as_str(), "This PC");
-    // Untick down to one: the last one stays, its box locked.
+    let rows = pick_ids(&f);
+    // Untick down to one: the last one stays, its box locked; no row moves.
     f.ctl.borrow_mut().quick_toggle("claude.five_hour");
     f.ctl.borrow_mut().quick_toggle("claude.context");
     assert_eq!(quickview_items(&f.prefs), ids_of(&["claude.weekly"]));
@@ -167,20 +177,22 @@ fn the_checklist_writes_the_choices_and_keeps_the_last_item() {
         ids_of(&["claude.weekly"]),
         "locked"
     );
-    assert!(f.h.comp.get_quick_picks().row_data(0).unwrap().locked);
-    // Tick RAM, move it up with Alt+Up, then by the grip back down; an unknown id keeps its slot.
-    set_quickview_items(&f.prefs, &ids_of(&["claude.weekly", "plugin.ci"]));
+    assert!(f.h.comp.get_quick_picks().row_data(1).unwrap().locked);
+    // Tick RAM: it joins the card where the list holds it; the rows stay where they are.
     f.ctl.borrow_mut().quick_toggle("pc.ram");
     assert_eq!(
         quickview_items(&f.prefs),
-        ids_of(&["claude.weekly", "plugin.ci", "pc.ram"])
+        ids_of(&["claude.weekly", "pc.ram"])
     );
-    f.ctl.borrow_mut().quick_shift("pc.ram", -1);
+    assert_eq!(pick_ids(&f), rows);
+    // RAM to the top (across the groups), then dropped by its grip on Weekly's row.
+    f.ctl.borrow_mut().quick_shift("pc.ram", -4);
     assert_eq!(
         quickview_items(&f.prefs),
-        ids_of(&["pc.ram", "plugin.ci", "claude.weekly"])
+        ids_of(&["pc.ram", "claude.weekly"])
     );
-    assert_eq!(values(&f).len(), 2, "the unknown id is skipped on the card");
+    assert_eq!(pick_ids(&f)[0], "pc.ram");
+    assert_eq!(values(&f).len(), 2);
     let picks = f.h.comp.get_quick_picks();
     let weekly = (0..picks.row_count())
         .filter_map(|i| picks.row_data(i))
@@ -189,7 +201,16 @@ fn the_checklist_writes_the_choices_and_keeps_the_last_item() {
     f.ctl.borrow_mut().quick_dropped("pc.ram", weekly.y + 14.0);
     assert_eq!(
         quickview_items(&f.prefs),
-        ids_of(&["claude.weekly", "plugin.ci", "pc.ram"])
+        ids_of(&["claude.weekly", "pc.ram"])
+    );
+    // An unknown id is kept at the end through every change.
+    f.ctl.borrow_mut().quick_dismissed();
+    set_quickview_items(&f.prefs, &ids_of(&["claude.weekly", "plugin.ci"]));
+    f.ctl.borrow_mut().quick_clicked();
+    f.ctl.borrow_mut().quick_toggle("pc.ram");
+    assert_eq!(
+        quickview_items(&f.prefs),
+        ids_of(&["claude.weekly", "pc.ram", "plugin.ci"])
     );
     // The look.
     f.ctl.borrow_mut().quick_look_picked(1);
@@ -202,6 +223,76 @@ fn the_checklist_writes_the_choices_and_keeps_the_last_item() {
     assert_eq!(f.h.comp.get_quick_rows().row_count(), 3);
     f.ctl.borrow_mut().quick_dismissed();
     assert!(!f.h.comp.get_quick_open());
+}
+
+/// The real window, driven by the pointer and the keys only (rule 1405): a click on the card opens the popover, Space
+/// twice on a row undoes itself, Alt+Down moves the row, a RAM reading in the middle of a grip drag does not end it,
+/// and Escape closes it.
+#[test]
+fn the_popover_works_by_pointer_and_keys_in_the_real_window() {
+    let f = live_side();
+    let h = &f.h;
+    let c = &h.comp;
+    h.advance(0);
+    let (x, y) = (
+        c.get_quick_card_x() + 40.0,
+        c.get_quick_card_y() + c.get_quick_card_h() / 2.0,
+    );
+    h.click(x, y);
+    h.advance(0);
+    assert!(c.get_quick_popover_open(), "the click opened it");
+    let down = char::from(slint::platform::Key::DownArrow).to_string();
+    // Down onto the first row, then Space twice: the same item flips back.
+    h.key_text(&down);
+    let before = quickview_items(&f.prefs);
+    h.key_text(" ");
+    assert_eq!(
+        quickview_items(&f.prefs),
+        ids_of(&["claude.weekly", "claude.context"])
+    );
+    h.key_text(" ");
+    assert_eq!(
+        quickview_items(&f.prefs),
+        before,
+        "the second Space undid the first"
+    );
+    // Alt+Down moves 5-hour below Weekly.
+    h.key_alt(&down);
+    assert_eq!(
+        quickview_items(&f.prefs),
+        ids_of(&["claude.weekly", "claude.five_hour", "claude.context"])
+    );
+    // A grip drag of Context to the top, with a RAM reading arriving while it is held.
+    let rows = pick_ids(&f);
+    let at = rows.iter().position(|r| r == "claude.context").unwrap();
+    let picks = c.get_quick_picks();
+    let ctx_y = picks.row_data(at).unwrap().y;
+    let gx = c.get_quick_pop_x() + 12.0 + 3.0;
+    let list_top = c.get_quick_pop_y() + 12.0 + 24.0 + 10.0;
+    let gy = list_top + ctx_y + 14.0;
+    h.press(gx, gy, slint::platform::PointerEventButton::Left);
+    h.move_to(gx, gy - 20.0);
+    f.ctl
+        .borrow_mut()
+        .on_msg(UiMsg::Pc(crate::pc_stats::PcReading {
+            ram: Some((21 << 30, 64 << 30)),
+            cpu: Some(0.12),
+        }));
+    h.move_to(gx, gy - 40.0);
+    h.move_to(gx, list_top + picks.row_data(0).unwrap().y + 4.0);
+    h.release(
+        gx,
+        list_top + picks.row_data(0).unwrap().y + 4.0,
+        slint::platform::PointerEventButton::Left,
+    );
+    assert_eq!(
+        quickview_items(&f.prefs),
+        ids_of(&["claude.context", "claude.weekly", "claude.five_hour"]),
+        "the drop landed though a reading came mid-drag"
+    );
+    // Escape closes it.
+    h.key_text(&char::from(slint::platform::Key::Escape).to_string());
+    assert!(!c.get_quick_popover_open());
 }
 
 /// Rule 1407: RAM and CPU are read only while the card shows one, or the popover (which lists them) is open.

@@ -300,7 +300,8 @@ fn pop(scale: f32, items: &[&str], look: i32, limits: bool) -> Pop {
         f.weekly = None;
         f.limits_at = None;
     }
-    let picks = qi::picks(&ids(items), &f, &qi::local_fields);
+    let raw = ids(items);
+    let picks = qi::picks(&qi::list_order(&raw), &raw, &f, &qi::local_fields);
     let (tops, list_h) = qi::pick_tops(&picks);
     let models: Vec<QuickPick> = picks
         .iter()
@@ -392,7 +393,7 @@ fn escape_and_a_press_outside_close_the_popover() {
     assert!(p.take().is_empty());
 }
 
-/// Up, Down and Space walk and tick; Alt+Down and Alt+Up move a ticked item, never past an unticked one.
+/// Up, Down and Space walk and tick; Alt+Down and Alt+Up move the row, never past either end.
 #[test]
 fn the_keys_walk_tick_and_move_the_items() {
     let p = pop(1.0, &DEFAULTS, 0, true);
@@ -407,10 +408,16 @@ fn the_keys_walk_tick_and_move_the_items() {
     p.h.key_alt(&up);
     // The preview's list does not change: the highlight is on Weekly now.
     assert_eq!(p.take(), vec!["shift claude.weekly -1"]);
-    // Down to Context (ticked, the last ticked): Alt+Down would pass Agents (unticked): nothing.
+    // Down to Context: Alt+Down moves it past Agents working (an unticked row moves and is passed like any other).
     p.h.key_text(&down);
     p.h.key_text(&down);
     p.h.key_alt(&down);
+    assert_eq!(p.take(), vec!["shift claude.context 1"]);
+    // Alt+Up on the first row: nothing.
+    for _ in 0..6 {
+        p.h.key_text(&up);
+    }
+    p.h.key_alt(&up);
     assert!(p.take().is_empty());
     // Down past the end stays on the last row.
     for _ in 0..10 {
@@ -527,15 +534,33 @@ fn screenshots_of_the_card_and_the_popover() {
         p.h.render()
             .save_png(&dir.join(format!("popover-no-feed-{pct}.png")))
             .unwrap();
-        // The whole window: the sidebar with the card, the popover open beside it.
+        // The whole window in the default theme (its own warn and danger): the sidebar with the card, the popover
+        // open beside it. The component shots above wear the Slint defaults.
         let h = Harness::new(s, 900, 560, || AppWindow::new().expect("the window builds"));
+        let look = flare_theme::look::apply_look(&flare_theme::look::LookInput {
+            theme_id: flare_theme::preset::DEFAULT_TERM_THEME,
+            custom: None,
+            draft: None,
+            background: None,
+            accent: None,
+            secondary: None,
+            edges: flare_theme::edges::DEFAULT_WINDOW_EDGES,
+        });
+        crate::chrome_apply::apply_chrome(&h.comp, &look);
+        eprintln!(
+            "default theme {}: warn {} danger {}",
+            flare_theme::preset::DEFAULT_TERM_THEME,
+            look.chrome.extra["--f-warn"],
+            look.chrome.extra["--f-danger"]
+        );
         let c = &h.comp;
         c.set_layout_vertical(true);
         c.set_has_tabs(true);
         c.set_tab_rows(ModelRc::new(VecModel::from(tab_rows(2))));
         c.set_quick_rows(ModelRc::new(VecModel::from(quick_rows(&DEFAULTS, false))));
         c.set_quick_shown(true);
-        let picks = qi::picks(&ids(&DEFAULTS), &facts(), &qi::local_fields);
+        let raw = ids(&DEFAULTS);
+        let picks = qi::picks(&qi::list_order(&raw), &raw, &facts(), &qi::local_fields);
         let (tops, list_h) = qi::pick_tops(&picks);
         let models: Vec<QuickPick> = picks
             .iter()

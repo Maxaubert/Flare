@@ -1,6 +1,10 @@
 //! The sidebar quick view in the window (issue #354, rules 1403 to 1407): the card's rows and the popover's checklist
 //! from the status line's numbers (`usage_feed`), the agent hub and the PC sampler, the choices written to the prefs,
 //! and the timers. What an item reads is `crate::quick_items`'s; here the facts are gathered and the models typed.
+//!
+//! Both lists are models kept for the window's life and changed row by row, so a new reading (every 2 s while RAM or
+//! CPU shows) never rebuilds a row under the pointer or ends a drag. While the popover is open its order is fixed: a
+//! tick flips a box in place, so the row under the pointer stays the same item.
 
 use std::rc::Rc;
 use std::time::Duration;
@@ -9,7 +13,7 @@ use flare_settings::quick_view::{
     QuickLook, quickview_items, quickview_look, quickview_on, set_quickview_items,
     set_quickview_look,
 };
-use slint::{ModelRc, VecModel};
+use slint::{Model, ModelRc, VecModel};
 
 use super::AppCtl;
 use crate::pc_stats::{PcReading, PcSampler};
@@ -34,6 +38,12 @@ pub(crate) struct QuickState {
     pushed: Option<Pushed>,
     /// The checklist in force (the drop and the keys map onto it).
     picks: Vec<Pick>,
+    /// The popover's order while it is open (empty while closed).
+    order: Vec<&'static str>,
+    rows_model: Rc<VecModel<QuickRow>>,
+    picks_model: Rc<VecModel<QuickPick>>,
+    /// The two models were handed to the window.
+    bound: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -57,6 +67,10 @@ impl QuickState {
             timer: slint::Timer::default(),
             pushed: None,
             picks: Vec::new(),
+            order: Vec::new(),
+            rows_model: Rc::new(VecModel::default()),
+            picks_model: Rc::new(VecModel::default()),
+            bound: false,
         }
     }
 }
@@ -73,6 +87,19 @@ fn row_model(i: &Item) -> QuickRow {
     }
 }
 
+/// The model takes `rows` changing only the rows that differ; a new length replaces the list.
+fn sync_model<T: Clone + PartialEq + 'static>(model: &VecModel<T>, rows: Vec<T>) {
+    if model.row_count() != rows.len() {
+        model.set_vec(rows);
+        return;
+    }
+    for (i, r) in rows.into_iter().enumerate() {
+        if model.row_data(i).as_ref() != Some(&r) {
+            model.set_row_data(i, r);
+        }
+    }
+}
+
 impl AppCtl {
     /// The facts the items read now. The context is the front tab's own; a hidden session's or a remote tab's is never
     /// shown, and hidden sessions are not counted among the agents (rule 1302).
@@ -84,24 +111,28 @@ impl AppCtl {
             .filter(|id| !self.model.is_hidden(id) && !self.hub.is_remote(id))
             .and_then(|id| self.usage.context(id));
         let ind = self.hub.indicator();
-        let counted = |id: &&String| !self.model.is_hidden(id);
-        let total = ind.agent_ids().iter().filter(counted).count();
-        let working = ind
-            .working_ids()
-            .iter()
-            .filter(|id| ind.agent_ids().contains(*id))
-            .filter(counted)
-            .count();
+        let agents = qi::agents_count(
+            ind.agent_ids(),
+            ind.working_ids(),
+            ind.question_ids(),
+            ind.failed_ids(),
+            &|id| self.model.is_hidden(id),
+        );
         Facts {
             now_unix: now,
             five_hour: self.usage.five_hour(now),
             weekly: self.usage.weekly(now),
             context,
-            agents: (working, total),
+            agents,
             ram: self.quick.pc.ram,
             cpu: self.quick.pc.cpu,
             limits_at: self.usage.limits_at(),
         }
+    }
+
+    /// The ticked ids in force (the defaults join when none is known here).
+    fn quick_items(&self) -> Vec<String> {
+        qi::in_force(&quickview_items(&self.prefs))
     }
 
     /// The card shows: the switch is on, tabs are vertical, the sidebar is open and an item is ticked (rule 1404).
@@ -109,17 +140,27 @@ impl AppCtl {
         quickview_on(&self.prefs)
             && self.vertical()
             && !collapsed
-            && !qi::ticked(&quickview_items(&self.prefs)).is_empty()
+            && !qi::ticked(&self.quick_items()).is_empty()
     }
 
     /// Gives the window the quick view as it stands, starts or stops the sampler and the timer. Called from every
     /// refresh, after the sidebar's state is set.
     pub(super) fn push_quick_view(&mut self, app: &AppWindow) {
+        if !self.quick.bound {
+            app.set_quick_rows(ModelRc::from(Rc::clone(&self.quick.rows_model)));
+            app.set_quick_picks(ModelRc::from(Rc::clone(&self.quick.picks_model)));
+            self.quick.bound = true;
+        }
         let shown = self.quick_shown(app.get_sidebar_collapsed()) && app.get_has_tabs();
         if !shown {
             self.quick.open = false;
         }
-        let raw = quickview_items(&self.prefs);
+        let raw = self.quick_items();
+        if !self.quick.open {
+            self.quick.order.clear();
+        } else if self.quick.order.is_empty() {
+            self.quick.order = qi::list_order(&raw);
+        }
         let dials = quickview_look(&self.prefs) == QuickLook::Dials;
         let facts = self.quick_facts();
         let tz = qi::local_fields;
@@ -129,7 +170,7 @@ impl AppCtl {
             Vec::new()
         };
         let picks = if self.quick.open {
-            qi::picks(&raw, &facts, &tz)
+            qi::picks(&self.quick.order, &raw, &facts, &tz)
         } else {
             Vec::new()
         };
@@ -158,8 +199,10 @@ impl AppCtl {
         if self.quick.pushed.as_ref() == Some(&view) {
             return;
         }
-        let models: Vec<QuickRow> = view.rows.iter().map(row_model).collect();
-        app.set_quick_rows(ModelRc::from(Rc::new(VecModel::from(models))));
+        sync_model(
+            &self.quick.rows_model,
+            view.rows.iter().map(row_model).collect(),
+        );
         app.set_quick_label(qi::accessible(&view.rows).into());
         app.set_quick_look(view.look);
         app.set_quick_shown(view.shown);
@@ -180,7 +223,7 @@ impl AppCtl {
                 y,
             })
             .collect();
-        app.set_quick_picks(ModelRc::from(Rc::new(VecModel::from(picks))));
+        sync_model(&self.quick.picks_model, picks);
         app.set_quick_list_h(list_h);
         app.set_quick_note(view.note.as_str().into());
         app.set_quick_source(view.source.as_str().into());
@@ -245,23 +288,39 @@ impl AppCtl {
         }
     }
 
-    /// A tick or an untick; the last ticked item stays (rule 1404).
+    /// A tick or an untick, the list's order kept; the last ticked item stays (rule 1404).
     pub(super) fn quick_toggle(&mut self, id: &str) {
-        if let Some(next) = qi::toggle(&quickview_items(&self.prefs), id) {
+        let raw = self.quick_items();
+        let order = if self.quick.order.is_empty() {
+            qi::list_order(&raw)
+        } else {
+            self.quick.order.clone()
+        };
+        if let Some(next) = qi::flip(&order, &raw, id) {
             set_quickview_items(&self.prefs, &next);
             self.quick_redraw();
         }
     }
 
-    /// Alt+Up or Alt+Down: the item moves one place among the ticked ones.
+    /// Alt+Up or Alt+Down, or a drag by the grip: the row moves `delta` places (across the groups too) and the card
+    /// follows the list's order.
     pub(super) fn quick_shift(&mut self, id: &str, delta: i32) {
-        if let Some(next) = qi::shift(&quickview_items(&self.prefs), id, delta) {
-            set_quickview_items(&self.prefs, &next);
+        let raw = self.quick_items();
+        let order = if self.quick.order.is_empty() {
+            qi::list_order(&raw)
+        } else {
+            self.quick.order.clone()
+        };
+        if let Some(next) = qi::moved(&order, id, delta) {
+            set_quickview_items(&self.prefs, &qi::stored_for(&next, &raw));
+            if self.quick.open {
+                self.quick.order = next;
+            }
             self.quick_redraw();
         }
     }
 
-    /// A ticked row dropped by its grip at `y` in the list.
+    /// A row dropped by its grip at `y` in the list.
     pub(super) fn quick_dropped(&mut self, id: &str, y: f32) {
         if let Some(delta) = qi::drop_delta(&self.quick.picks, id, y) {
             self.quick_shift(id, delta);

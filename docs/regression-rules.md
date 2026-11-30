@@ -6388,8 +6388,9 @@ and `the_plugin_sections_keep_their_45_percent_with_the_card` (`ui_tests/quick_v
 item cannot be unticked.** `flare.quickview.on` (default on) is Settings > Agents > Claude Code > Usage in the sidebar;
 with horizontal tabs the row is greyed, drawn off, cannot be pressed and says why, the action refuses the change and the
 stored choice is kept. A collapsed sidebar (revealed on a hover too) draws no card. `flare.quickview.items` keeps the
-ticked ids in the card's order, unknown ids kept in place and skipped; the last known one stays ticked (its box faint),
-so the card can always be clicked again. Held by `usage_in_the_sidebar_is_greyed_with_horizontal_tabs`,
+ticked ids in the card's order, unknown ids kept (after the known ones) and skipped; the last known one stays ticked
+(its box faint), so the card can always be clicked again, and when no stored id is known here (all from a newer Flare)
+the defaults show after them. Held by `usage_in_the_sidebar_is_greyed_with_horizontal_tabs`,
 `the_quick_view_switch_changes_only_with_vertical_tabs`, `find_the_quick_view_switch` (`flare-settings`),
 `the_card_hides_collapsed_switched_off_or_empty`, `the_card_hides_with_the_switch_off_or_horizontal_tabs_and_the_popover_closes`,
 `the_checklist_writes_the_choices_and_keeps_the_last_item` and the tests in `quick_items.rs`.
@@ -6397,16 +6398,20 @@ so the card can always be clicked again. Held by `usage_in_the_sidebar_is_greyed
 1405. **The card has no header or buttons; the whole card opens the popover.** A click, Enter or Space on the card opens
 "Show in the sidebar" right of the sidebar with its foot on the card's; a press outside (the card included, so a second
 click closes it), Escape or a layout switch closes it. Its flag joins `overlay-open` (`Overlay::QuickView`), and it is
-open only while its card shows. Keys: Up and Down move, Space ticks, Alt+Up and Alt+Down move a ticked item; the grip
-drags one. Held by `a_click_enter_or_space_on_the_card_asks_for_the_popover`,
+open only while its card shows. While it is open its rows keep their order (a tick flips the box in place, so a second
+Space or click undoes the first), and its two lists are models changed row by row, so a reading every 2 s never ends a
+drag. Keys: Up and Down move, Space ticks, Alt+Up and Alt+Down move the row (any row, across the groups too); the grip
+drags one; the card follows the list's order. Held by `a_click_enter_or_space_on_the_card_asks_for_the_popover`,
 `a_second_press_on_the_card_closes_the_popover_and_does_not_open_it_again`, `escape_and_a_press_outside_close_the_popover`,
-`the_keys_walk_tick_and_move_the_items`, `a_grip_drag_drops_a_ticked_row_where_it_was_let_go` (`ui_tests/quick_view.rs`)
-and `every_overlay_turns_overlay_open_on_and_off_again` (`ui_tests/panel.rs`).
+`the_keys_walk_tick_and_move_the_items`, `a_grip_drag_drops_a_ticked_row_where_it_was_let_go` (`ui_tests/quick_view.rs`),
+`the_popover_works_by_pointer_and_keys_in_the_real_window` (`appctl/tests/quickview_tests.rs`), `a_tick_keeps_every_row_where_it_is`
+(`quick_items.rs`) and `every_overlay_turns_overlay_open_on_and_off_again` (`ui_tests/panel.rs`).
 
 1406. **Ticks and value turn warn at 80 percent and danger at 95, from theme tokens.** `Theme.warn` and `Theme.danger`
 are Flare inks (`--f-warn`, `--f-danger`, `agent_colours::quick_tones`): the theme's yellow (else the amber) and the
 Failed mark's red, each held at 4.5:1 on the sidebar and apart from each other on every preset. The count of agents
-never turns warn. A limit with no reading or a passed reset shows "–" with no ticks lit. Held by
+never turns warn, and a tab with a question or a failure, or a hidden session, is never counted as working
+(`agents_working_leaves_out_questions_failures_and_hidden_sessions`). A limit with no reading or a passed reset shows "–" with no ticks lit. Held by
 `the_quick_view_tones_read_on_the_sidebar_of_every_preset` (`flare-theme`), `applying_a_theme_sets_every_slint_token`,
 `the_ticks_light_in_5_percent_steps_and_turn_warn_at_80`, `warn_from_80_and_danger_from_95` and
 `a_limit_whose_reset_passed_shows_the_dash`.

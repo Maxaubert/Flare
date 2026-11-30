@@ -234,7 +234,8 @@ component QuickBox inherits Rectangle {
 // The popover (Checklist): opens right of the sidebar, its foot on the card's, over the terminal. It fills the window
 // like the menus: a left press outside closes it (a press on the card too, so a second click on the card closes it),
 // a right press outside is handed on after its release, and Escape closes it. Keys: Up and Down move, Space ticks,
-// Alt+Up and Alt+Down move the item. The grip drags a ticked row to another place.
+// Alt+Up and Alt+Down move the item. The grip drags a row to another place. The glue keeps the rows' order while it is
+// open, so a tick never moves a row.
 export component QuickViewPopover inherits Rectangle {
     in property <bool> open;
     in property <[QuickPick]> picks;
@@ -291,9 +292,9 @@ export component QuickViewPopover inherits Rectangle {
             if e.text == Key.UpArrow || e.text == Key.DownArrow {
                 let down = e.text == Key.DownArrow;
                 if e.modifiers.alt {
-                    if root.hi >= 0 && root.hi < root.picks.length && root.picks[root.hi].ticked {
+                    if root.hi >= 0 && root.hi < root.picks.length {
                         let to = down ? root.hi + 1 : root.hi - 1;
-                        if to >= 0 && to < root.picks.length && root.picks[to].ticked {
+                        if to >= 0 && to < root.picks.length {
                             root.shift(root.picks[root.hi].id, down ? 1 : -1);
                             root.hi = to;
                         }
@@ -422,14 +423,14 @@ export component QuickViewPopover inherits Rectangle {
                         root.toggle(p.id);
                     }
                 }
-                // The grip: two columns of three dots, faint; only a ticked row moves.
+                // The grip: two columns of three dots, faint; any row moves, across the groups too.
                 grip-ta := TouchArea {
                     x: -6px;
                     width: 26px;
-                    mouse-cursor: p.ticked ? (self.pressed ? MouseCursor.grabbing : MouseCursor.grab) : MouseCursor.default;
+                    mouse-cursor: self.pressed ? MouseCursor.grabbing : MouseCursor.grab;
                     // The pointer's height in the window: the row moves with the drag, so its own mouse-y does too.
                     moved => {
-                        if self.pressed && p.ticked {
+                        if self.pressed {
                             root.drag-id = p.id;
                             root.drag-dy = self.absolute-position.y + self.mouse-y - root.drag-from;
                         }
@@ -452,7 +453,7 @@ export component QuickViewPopover inherits Rectangle {
                     y: (28px - 10px) / 2;
                     width: 6px;
                     height: 10px;
-                    opacity: p.ticked ? 0.55 : 0.25;
+                    opacity: 0.5;
                     for d in 6: Rectangle {
                         x: mod(d, 2) * 4px;
                         y: floor(d / 2) * 4px;
