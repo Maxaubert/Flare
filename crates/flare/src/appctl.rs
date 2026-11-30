@@ -675,6 +675,8 @@ pub struct AppCtl {
     mods: Option<crate::mods_ctl::ModCtl>,
     /// The tabs' panels (Surfaces stage 1).
     panels: PanelCtl,
+    /// The status line's numbers for the sidebar quick view (issue #354): limits app-wide, context per tab.
+    usage: crate::usage_feed::UsageState,
     /// The conversation panels' transcript trackers (Surfaces stage 6; none run while no such panel is open).
     convo: ConvoCtl,
     /// The web panel's browser (made by the first web panel; nothing exists while none is open).
@@ -1234,6 +1236,7 @@ impl AppCtl {
             spawn_marks: HashMap::new(),
             s7: surfaces7::Surf7::new(),
             panels,
+            usage: crate::usage_feed::UsageState::default(),
             convo,
             web,
             device,
@@ -3084,6 +3087,7 @@ impl AppCtl {
     /// its dev chip, its notifier row and its browser. One list for a close and for a shell that exited.
     fn forget_tab_surfaces(&mut self, id: &str) {
         self.panels.forget(id);
+        self.usage.forget(id);
         self.agent_panel_seen.remove(id);
         self.convo.forget(id);
         self.dev_forget(id);
@@ -4769,6 +4773,18 @@ impl AppCtl {
             }
             // Rule 1326: an agent's install of the staged build, armed until every agent is idle (`staged_glue`).
             CtlOp::InstallStaged { sig, check } => Ok(self.staged_arm(&sig, check)),
+            // The sidebar quick view's numbers (rules 1400 to 1402). A hidden session's status line reports too: its
+            // limits are the account's; its context is kept but never shown (rule 1302).
+            CtlOp::UsageReport { tab, report } => {
+                if self.session_tab_folder(&tab).is_none() {
+                    return Err(no_tab());
+                }
+                // Nothing draws the numbers yet: the quick view (PR 2) redraws when this says they changed.
+                let _changed = self
+                    .usage
+                    .report(&tab, report, crate::usage_feed::unix_now());
+                Ok(json!({}))
+            }
             // Answered by the browser's message, never here (see `ctl_browser`), or by the person (`ask_glue`).
             CtlOp::BrowserOpen { .. }
             | CtlOp::BrowserNavigate { .. }
