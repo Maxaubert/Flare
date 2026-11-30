@@ -170,7 +170,6 @@ pub fn parse_usage(body: &str, now_unix: i64) -> Result<Report, Failure> {
     Ok(Report {
         five_hour: o.get("five_hour").and_then(|l| account_limit(l, now_unix)),
         weekly: o.get("seven_day").and_then(|l| account_limit(l, now_unix)),
-        context: None,
     })
 }
 
@@ -587,7 +586,6 @@ mod tests {
             })
         );
         assert_eq!(r.five_hour, None, "null in the fixture");
-        assert_eq!(r.context, None, "the account never gives a context");
     }
 
     #[test]

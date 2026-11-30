@@ -1,11 +1,11 @@
 # The sidebar quick view: where its numbers come from
 
-The quick view at the foot of the vertical sidebar shows your Claude usage limits and the context of the tab in front
+The quick view at the foot of the vertical sidebar shows your Claude usage limits and your PC's numbers
 (issue #354; spec `docs/superpowers/specs/2026-11-30-sidebar-quick-view-design.md`). There are two sources:
 
 - **The status line feed** (below): Claude Code gives the numbers only to a **status line** command, so your status
-  line script passes them on to Flare with one extra line. It gives the limits and each tab's context, but only while
-  a Claude Code session in a Flare tab runs.
+  line script passes them on to Flare with one extra line. It gives the limits, but only while a Claude Code session
+  in a Flare tab runs.
 - **Your Claude account** (opt-in, see "Read limits from your Claude account"): Flare asks Anthropic for the limits
   every 2 minutes, so they stay current when you use Claude on your phone or the web.
 
@@ -21,13 +21,17 @@ shows:
   Performance above or below Claude usage. The other rows slide aside while you drag. Keys: Alt+Up and Alt+Down move
   the item, Alt+Shift+Up and Alt+Shift+Down move its section.
 
-Claude usage: Context (of the tab in front), Weekly limit, 5-hour limit, Agents working. Performance: CPU, CPU cores,
+Claude usage: Weekly limit, 5-hour limit, Agents working. Performance: CPU, CPU cores,
 RAM, GPU, VRAM, GPU temp, Disk (the system drive), Disk activity, Network, Battery and Uptime. An item your computer
 cannot read (no GPU counters, no battery) is not listed. CPU temperature is not offered: Windows cannot read it without
 a driver. On a Mac, GPU, VRAM, GPU temp and Disk activity are not read. The numbers are read every 2 seconds, and only
 those on screen.
 
-By default the card shows Context and Weekly limit as bars, and CPU, RAM and GPU as dials. Percent values turn amber at
+The card shows only numbers that are the same in every tab. A session's own numbers, such as its context, are not
+offered: they belong to one session, and the card is for the whole app (Context was removed on 2026-11-30, rule 1418;
+a saved choice that still names it simply drops it).
+
+By default the card shows Weekly limit as a bar, and CPU, RAM and GPU as dials. Percent values turn amber at
 80 % and red at 95 %; a temperature at 80 °C and 95 °C; a battery when it runs low. Switch the card off in Settings >
 Agents > Claude Code > Usage in the sidebar. It shows only with vertical tabs and an open sidebar.
 
@@ -60,9 +64,10 @@ No status line yet? Make a small script with one of the forms above that ends by
 ## What it sends, and what it does not
 
 - Sent to the Flare tab it runs in, over Flare's local control channel: the 5-hour and weekly limits (percent used and
-  reset time) and the context percent. Nothing from the feed leaves your PC.
-- Not sent: your prompt, the model, folders, the transcript path, costs, the session id or anything else in the JSON.
-- The limits are your account's, so the newest reading from any tab is shown. The context is per tab.
+  reset time). Nothing from the feed leaves your PC.
+- Not sent: your prompt, the model, folders, the transcript path, costs, the context, the session id or anything else
+  in the JSON.
+- The limits are your account's, so the newest reading from any tab is shown.
 - Flare keeps the numbers in memory only. After Flare restarts, the quick view shows "–" until a status line runs
   again, which happens with any Claude activity (or, with "Read limits from your Claude account" on, until the first
   answer from your account, a moment after the card shows).
@@ -75,8 +80,8 @@ answer (about 15 ms when it does). Outside a Flare tab it returns at once. The s
 
 ## Where the numbers come from
 
-Claude Code passes `rate_limits.five_hour`, `rate_limits.seven_day` (each with `used_percentage` and `resets_at`) and
-`context_window.used_percentage` to the status line command (keys seen in a real run, 2026-11-30). `five_hour` can be
+Claude Code passes `rate_limits.five_hour` and `rate_limits.seven_day` (each with `used_percentage` and `resets_at`)
+to the status line command, among other keys (seen in a real run, 2026-11-30). The feed reads only those two. `five_hour` can be
 missing or null, for example before any use in a new window; the quick view then keeps its last reading until that
 reading's reset time passes, then shows "–".
 
@@ -96,7 +101,7 @@ What it does:
 - The token is Claude Code's own login: `claudeAiOauth.accessToken` in `~/.claude/.credentials.json` (or under
   `CLAUDE_CONFIG_DIR`); on macOS the login keychain item "Claude Code-credentials" first, then that file.
 - From the answer Flare reads only `five_hour` and `seven_day` (percent used and reset time). Everything else in it is
-  ignored. The context number still comes from the status line feed, per tab.
+  ignored.
 
 What it sends, and what it does not:
 

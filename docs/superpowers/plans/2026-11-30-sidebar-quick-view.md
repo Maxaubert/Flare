@@ -3,6 +3,13 @@
 Spec: `docs/superpowers/specs/2026-11-30-sidebar-quick-view-design.md`. Issue: #354.
 Status: approved by Max 2026-11-30. PR 2 and PR 3 merge and install together.
 
+**Context removed 2026-11-30: per session, not app-wide.** Max: "actaully dont have context as an optoin, it doesnt
+make sene just realized that, removee it, since thats per sesion". The `claude.context` item, the per-tab context
+store, `usage.report`'s `context` and the status line feed's `context_window` are gone (rule 1418: the quick view
+shows no per-session numbers). Usage defaults are now Weekly limit, 5-hour limit, Agents working, with only Weekly
+ticked; a stored pref that names `claude.context` drops it silently. Where this document still speaks of Context, it
+is history.
+
 Three code PRs, in order. Each builds, passes its own tests, is installed on this PC before the merge question, and
 can ship alone (PR 1 adds a feed nothing shows yet; PR 2 shows a fixed card; PR 3 makes it customizable).
 

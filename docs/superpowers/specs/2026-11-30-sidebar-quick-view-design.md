@@ -2,6 +2,13 @@
 
 Status: approved by Max (2026-11-30): Dials as a second look (yes), dashes with no feed, PR 2 and 3 ship together. Plan: `docs/superpowers/plans/2026-11-30-sidebar-quick-view.md`.
 Issue: #354. Research: `Documents\Claude\research\flare\2026-11-30-sidebar-stats-card.md`.
+
+**Context removed 2026-11-30: per session, not app-wide.** Max: "actaully dont have context as an optoin, it doesnt
+make sene just realized that, removee it, since thats per sesion". The `claude.context` item, the per-tab context
+store, `usage.report`'s `context` and the status line feed's `context_window` are gone (rule 1418: the quick view
+shows no per-session numbers). Usage defaults are now Weekly limit, 5-hour limit, Agents working, with only Weekly
+ticked; a stored pref that names `claude.context` drops it silently. Where this document still speaks of Context, it
+is history.
 Mockups: `2026-11-30-quick-view-cards.html` (Max picked Blocks 04 "Fine ticks" and named Dials 01 "Classic"; Dials as a
 second look you switch to, confirmed by Max) and `2026-11-30-quick-view-popover.html` (Max picked popover
 01 "Checklist"; Settings switch at the bottom).
@@ -169,7 +176,8 @@ draw any item the same way, so later items (plugins) need no new drawing.
 ### Settings
 
 - Agents > Claude Code, below "Exact status from Claude Code": switch **Usage in the sidebar**, default on.
-  - Vertical tabs: sub line "Limits, context and more at the foot of the sidebar. Click it to choose what it shows."
+  - Vertical tabs: sub line "Limits, CPU, RAM and more at the foot of the sidebar. Click it to choose what it shows."
+    (Until 2026-11-30 "Limits, context and more"; Context was removed.)
   - Horizontal tabs: the row is greyed and cannot be changed; sub line "Only with vertical tabs. Set Tab position to
     Vertical under Appearance."
   - Find (Settings search) finds it by "usage", "quick view", "limits".
@@ -282,7 +290,8 @@ Performance items. Context first, the 5-hour limit unticked by default. No foot 
   one ("Limits need the status line feed.", "Asking your Claude account.", "No limits yet.") and the links ("Read from
   your account" while the account source is off, "How to set it up"). With the account source failing: its reason. No
   "N m ago" line and no source line any more.
-- **Defaults.** Usage (Bars): Context, Weekly limit, 5-hour limit, Agents working; Context and Weekly ticked.
+- **Defaults.** Usage (Bars): Weekly limit, 5-hour limit, Agents working; Weekly ticked (Context, first here at
+  first, was removed on 2026-11-30, see the note at the top).
   Performance (Dials): CPU, CPU cores, RAM, GPU, VRAM, GPU temp, Disk, Disk activity, Network, Battery, Uptime; CPU,
   RAM and GPU ticked. Usage above Performance.
 - **Prefs (rule 1414).** `flare.quickview.sections`, JSON: `[{"id":"usage","style":"bars","items":[...],"on":[...]},

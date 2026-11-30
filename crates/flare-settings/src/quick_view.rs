@@ -29,14 +29,17 @@ pub const USAGE: &str = "usage";
 /// The Performance section's id.
 pub const PERF: &str = "perf";
 
-/// The usage section before anybody chose: Context first; the 5-hour limit unticked (most plans have none).
-pub const USAGE_ITEMS: [&str; 4] = [
-    "claude.context",
-    "claude.weekly",
-    "claude.five_hour",
-    "claude.agents",
-];
-pub const USAGE_ON: [&str; 2] = ["claude.context", "claude.weekly"];
+/// The usage section before anybody chose: the weekly limit ticked; the 5-hour limit unticked (most plans have none).
+/// No per-session number is offered: the card is app-wide (rule 1418).
+pub const USAGE_ITEMS: [&str; 3] = ["claude.weekly", "claude.five_hour", "claude.agents"];
+pub const USAGE_ON: [&str; 1] = ["claude.weekly"];
+/// Ids an earlier build offered and this one dropped for good: a stored list loses them silently (never kept as an
+/// unknown id, never counted as ticked). `claude.context` went on 2026-11-30: context is per session, not app-wide.
+pub const RETIRED: [&str; 1] = ["claude.context"];
+
+fn retired(id: &str) -> bool {
+    RETIRED.contains(&id)
+}
 /// The Performance section before anybody chose: CPU, RAM and GPU ticked. An item a machine cannot read is left out
 /// by the window; one this list does not name yet joins at the end.
 pub const PERF_ITEMS: [&str; 11] = [
@@ -152,7 +155,7 @@ pub fn quickview_switch_open(s: &PrefStore) -> bool {
     tab_layout(s) == TabLayout::Vertical
 }
 
-/// The ids of a JSON array, blanks and repeats dropped; anything else in it is skipped.
+/// The ids of a JSON array, blanks, repeats and retired ids dropped; anything else in it is skipped.
 fn id_list(v: Option<&Value>) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for id in v
@@ -161,7 +164,7 @@ fn id_list(v: Option<&Value>) -> Vec<String> {
         .flatten()
         .filter_map(Value::as_str)
         .map(str::trim)
-        .filter(|id| !id.is_empty())
+        .filter(|id| !id.is_empty() && !retired(id))
     {
         if !out.iter().any(|o| o == id) {
             out.push(id.to_string());
@@ -230,7 +233,11 @@ pub fn migrate(items: Option<&str>, look: Option<&str>) -> Vec<QuickSection> {
         return out;
     };
     let mut ticked: Vec<String> = Vec::new();
-    for id in raw.split(',').map(str::trim).filter(|id| !id.is_empty()) {
+    for id in raw
+        .split(',')
+        .map(str::trim)
+        .filter(|id| !id.is_empty() && !retired(id))
+    {
         if !ticked.iter().any(|o| o == id) {
             ticked.push(id.to_string());
         }
@@ -294,14 +301,9 @@ mod tests {
         assert_eq!(list[0].style, SectionStyle::Bars);
         assert_eq!(
             list[0].items,
-            vec![
-                "claude.context",
-                "claude.weekly",
-                "claude.five_hour",
-                "claude.agents"
-            ]
+            vec!["claude.weekly", "claude.five_hour", "claude.agents"]
         );
-        assert_eq!(list[0].on, vec!["claude.context", "claude.weekly"]);
+        assert_eq!(list[0].on, vec!["claude.weekly"]);
         assert!(!list[0].is_on("claude.five_hour"), "5-hour is off");
         assert_eq!(list[1].id, PERF);
         assert_eq!(list[1].style, SectionStyle::Dials);
@@ -404,7 +406,6 @@ mod tests {
                 "claude.weekly",
                 "plugin.ci",
                 "claude.five_hour",
-                "claude.context",
                 "claude.agents"
             ]
         );
@@ -419,6 +420,35 @@ mod tests {
         set_quickview_sections(&s, &default_sections());
         assert_eq!(s.get(LOOK_KEY).as_deref(), Some("ticks"));
         assert_eq!(quickview_sections(&s), default_sections());
+    }
+
+    /// Rule 1418: a stored `claude.context` (v2's key or v1's) drops silently: not kept as an unknown id, not ticked.
+    #[test]
+    fn a_stored_context_item_drops_silently() {
+        let s = PrefStore::memory();
+        s.set(
+            SECTIONS_KEY,
+            r#"[{"id":"usage","style":"bars","items":["claude.context","claude.weekly","claude.agents"],"on":["claude.context"]},{"id":"perf","style":"dials","items":["pc.cpu"],"on":["pc.cpu"]}]"#,
+        );
+        let list = quickview_sections(&s);
+        assert_eq!(list[0].items, vec!["claude.weekly", "claude.agents"]);
+        assert!(list[0].on.is_empty(), "nothing usage is ticked any more");
+        assert_eq!(list[1].on, vec!["pc.cpu"]);
+        // The only ticked item anywhere: nothing is ticked at all.
+        s.set(
+            SECTIONS_KEY,
+            r#"[{"id":"usage","items":["claude.weekly"],"on":["claude.context"]},{"id":"perf","items":["pc.cpu"],"on":[]}]"#,
+        );
+        let list = quickview_sections(&s);
+        assert!(list.iter().all(|q| q.on.is_empty()));
+        assert!(list[0].items == vec!["claude.weekly"]);
+        // v1's list.
+        let s = PrefStore::memory();
+        s.set(ITEMS_KEY, "claude.context,pc.cpu");
+        let list = quickview_sections(&s);
+        assert_eq!(list[0].id, PERF, "the first ticked item left is CPU");
+        assert!(list[1].on.is_empty());
+        assert!(!list[1].items.iter().any(|i| i == "claude.context"));
     }
 
     #[test]

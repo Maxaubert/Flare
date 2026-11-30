@@ -6353,11 +6353,11 @@ delay"; step 1 approved: measure and quick wins, no push protocol).
 
 ## The sidebar quick view's feed (2026-11-30)
 
-1400. **`flare-mcp --status-line` passes on only the limits and the context, prints nothing, exits 0 and never holds
-the status line.** It reads at most 64 KiB of the status line's JSON and sends one `usage.report` with
-`rate_limits.five_hour` and `.seven_day` (`used_percentage`, `resets_at`, as `five_hour` and `weekly`) and
-`context_window.used_percentage`, percentages clamped to 0 to 100; every other key (session id, transcript path,
-folders, model, costs) stays in the process. Outside a Flare tab (no tab token) it returns at once; each connect or
+1400. **`flare-mcp --status-line` passes on only the limits, prints nothing, exits 0 and never holds the status
+line.** It reads at most 64 KiB of the status line's JSON and sends one `usage.report` with `rate_limits.five_hour`
+and `.seven_day` (`used_percentage`, `resets_at`, as `five_hour` and `weekly`), percentages clamped to 0 to 100; every
+other key (session id, transcript path, folders, model, costs, and since 2026-11-30 the context, rule 1418) stays in
+the process, and a JSON with nothing but the context sends nothing. Outside a Flare tab (no tab token) it returns at once; each connect or
 answer waits 250 ms and the whole run is capped at 300 ms; the same numbers within 2 s are not sent again (a note per
 tab under `%TEMP%\flare-mcp`, named by a hash, never the token). Held by the tests in `flare-mcp` `status_line.rs` and
 `the_status_line_feed_reports_to_its_tab_and_prints_nothing` (`tests/stdio.rs`). Source: issue #354, spec
@@ -6369,9 +6369,9 @@ dispatcher also turns away every grant but the agent's, and takes the tab from t
 Held by `only_the_agent_and_the_app_report_usage` (`flare-ctl` `grant.rs`),
 `usage_report_is_vetted_and_only_a_tabs_own_token_sends_it` (`ctl_app.rs`) and the namespace tests in `grant.rs`.
 
-1402. **Limits are the account's, context is the tab's, and a passed reset reads as unknown.** The window keeps the
-newest 5-hour and weekly readings from any tab and each tab's last context, in memory only; a tab's context leaves with
-the tab (`forget_tab_surfaces`). A missing or null field keeps the last value; a limit whose `resets_at` has passed
+1402. **Limits are the account's, and a passed reset reads as unknown.** The window keeps the newest 5-hour and weekly
+readings from any tab, in memory only (no per-tab number since 2026-11-30, rule 1418; a `context` from an older
+`flare-mcp` is ignored, never an error). A missing or null field keeps the last value; a limit whose `resets_at` has passed
 reads as none until a new reading. Reset times more than 8 days ahead or an hour back are dropped. Held by the tests in
 `usage_feed.rs`.
 
@@ -6466,8 +6466,7 @@ window per process and one process per user, so this is per PC user). Held by
 
 1411. **The newest limits reading wins whichever source gave it, and the popover names it.** An account reading
 (`five_hour`, `seven_day`, percent clamped, reset times outside the window of rule 1402 dropped) goes into the same
-limits as a `usage.report`; a null keeps the last reading until its reset passes; the context stays the status line's,
-per tab. A 200 with both limits null still counts as asking the account. The popover no longer names the source
+limits as a `usage.report`; a null keeps the last reading until its reset passes. A 200 with both limits null still counts as asking the account. The popover no longer names the source
 (rule 1416: no foot while the limits read fine); with the source on and its last try failed, the foot says why; "How
 to set it up" shows only with no reading at all, "Read from your account" with no reading while the source is off.
 Held by `the_newest_reading_wins_whichever_source_it_came_from` (`usage_feed.rs`),
@@ -6509,8 +6508,8 @@ keep their places), and a known item stored in the other section (a hand edit) m
 1414. **Each section has its own style and its own place; the sections are one pref.** `flare.quickview.sections` is
 JSON, `[{"id","style":"bars"|"dials","items":[...],"on":[...]}]`: the sections in the card's order, each one's items
 in order (ticked or not) and its ticks. Unknown ids and unknown sections are kept where they are and skipped; junk
-reads as the defaults (usage Bars with Context and Weekly ticked, then Performance Dials with CPU, RAM and GPU), never a
-crash. Until it is written, v1's `flare.quickview.items` and `.look` are read into it (the ticked items first in their
+reads as the defaults (usage Bars with Weekly ticked and 5-hour and Agents working not, then Performance Dials with
+CPU, RAM and GPU), never a crash. Until it is written, v1's `flare.quickview.items` and `.look` are read into it (the ticked items first in their
 own section, the look on both, the first ticked item's section first) and never rewritten. The card draws each section
 in its own style with a hairline between two; Dials wrap three to a row. Held by
 `the_defaults_are_on_usage_bars_above_performance_dials`, `sections_round_trip_with_unknown_ids_kept_in_place`,
@@ -6550,3 +6549,14 @@ post readings and caps). Measured on the development PC 2026-11-30: every reader
 `pc_stats.rs`) and `the_defaults_show_usage_then_performance_and_a_reading_fills_them`
 (`appctl/tests/quickview_tests.rs`). Source for 1413 to 1417: issue #354, Max 2026-11-30, spec "Quick view v2",
 research `Documents\Claude\research\flare\2026-11-30-quick-view-hardware-stats.md`.
+
+1418. **The quick view shows no per-session numbers.** The card is app-wide, so it offers only what is the same in
+every tab: the account's limits, the agents working and the PC. A session's own number (its context, its cost, its
+model) is not an item, is not read from the status line and is not kept. A stored pref that still names a dropped item
+(`claude.context`, removed 2026-11-30) loses it silently when read (`RETIRED` in `flare-settings` `quick_view.rs`): it
+is neither kept as an unknown id nor counted as ticked, so a card whose only ticked item it was falls back as rule
+1404 says. Held by `a_stored_context_item_drops_silently` (`flare-settings`), `only_the_limits_go_to_flare_clamped`,
+`missing_null_and_odd_fields_are_left_out` (`flare-mcp` `status_line.rs`),
+`the_status_line_feed_reports_to_its_tab_and_prints_nothing` (`tests/stdio.rs`) and `an_old_context_is_ignored`
+(`usage_feed.rs`). Source: Max, 2026-11-30 ("actaully dont have context as an optoin, it doesnt make sene just realized that, removee
+it, since thats per sesion").

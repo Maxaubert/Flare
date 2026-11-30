@@ -51,7 +51,6 @@ fn facts() -> Facts {
             used: 84.0,
             resets_at: NOW + 3 * 86_400,
         }),
-        context: Some(41.0),
         agents: (2, 5),
         pc: PcReading {
             ram: Some((21 << 30, 64 << 30)),
@@ -121,14 +120,21 @@ fn card(list: &[QuickSection]) -> (Vec<QuickRow>, f32) {
     (models, h)
 }
 
-/// The usage section alone in Bars: 5-hour, Weekly, Context (the v1 card's rows: 62 % neutral, 84 % warn).
+/// The usage section alone in Bars, in the order Agents working, Weekly, 5-hour: 2 of 5 (40 %) neutral, 84 % warn,
+/// 62 % neutral.
 fn three_bars() -> Vec<QuickSection> {
-    sections(
-        &["claude.five_hour", "claude.weekly", "claude.context"],
+    let list = sections(
+        &["claude.five_hour", "claude.weekly", "claude.agents"],
         SectionStyle::Bars,
         &[],
         SectionStyle::Dials,
+    );
+    qi::reorder_items(
+        &list,
+        USAGE,
+        &["claude.agents", "claude.weekly", "claude.five_hour"],
     )
+    .unwrap()
 }
 
 fn tab_rows(n: usize) -> Vec<TabRow> {
@@ -164,8 +170,8 @@ fn near(a: f32, b: f32, tol: f32) -> bool {
     (a - b).abs() <= tol
 }
 
-/// Rule 1403: the card is a fixed-height item right above the foot; the tab list takes the rest. The defaults: two
-/// Bars rows, the rule, a row of three dials.
+/// Rule 1403: the card is a fixed-height item right above the foot; the tab list takes the rest. The defaults: one
+/// Bars row, the rule, a row of three dials.
 #[test]
 fn the_card_sits_above_the_foot_and_the_tab_list_keeps_the_rest() {
     for s in SCALES {
@@ -173,7 +179,7 @@ fn the_card_sits_above_the_foot_and_the_tab_list_keeps_the_rest() {
         assert!(h.comp.get_quick_visible(), "scale {s}");
         let ch = h.comp.get_quick_h();
         assert!(
-            near(ch, 10.0 + 48.0 + 19.0 + 46.0 + 10.0, 1.0),
+            near(ch, 10.0 + 20.0 + 19.0 + 46.0 + 10.0, 1.0),
             "scale {s}: card {ch}"
         );
         // 8 below the card, then the foot (51).
@@ -197,12 +203,7 @@ fn the_card_sits_above_the_foot_and_the_tab_list_keeps_the_rest() {
 #[test]
 fn a_tall_card_keeps_half_and_the_tab_list_still_scrolls() {
     let ten = sections(
-        &[
-            "claude.context",
-            "claude.weekly",
-            "claude.five_hour",
-            "claude.agents",
-        ],
+        &["claude.weekly", "claude.five_hour", "claude.agents"],
         SectionStyle::Bars,
         &[
             "pc.cpu",
@@ -211,6 +212,7 @@ fn a_tall_card_keeps_half_and_the_tab_list_still_scrolls() {
             "pc.vram",
             "pc.disk",
             "pc.gpu_temp",
+            "pc.battery",
         ],
         SectionStyle::Bars,
     );
@@ -293,12 +295,7 @@ fn the_plugin_sections_keep_their_45_percent_with_the_card() {
     for list in [
         three_bars(),
         sections(
-            &[
-                "claude.context",
-                "claude.weekly",
-                "claude.five_hour",
-                "claude.agents",
-            ],
+            &["claude.weekly", "claude.five_hour", "claude.agents"],
             SectionStyle::Bars,
             &[
                 "pc.cpu",
@@ -307,6 +304,7 @@ fn the_plugin_sections_keep_their_45_percent_with_the_card() {
                 "pc.vram",
                 "pc.disk",
                 "pc.gpu_temp",
+                "pc.battery",
             ],
             SectionStyle::Bars,
         ),
@@ -332,7 +330,7 @@ fn the_plugin_sections_keep_their_45_percent_with_the_card() {
     }
 }
 
-/// Rule 1406: 41 % lights 8 neutral ticks, 62 % 12; 84 % lights 16 in the warn tone.
+/// Rule 1406: 40 % (2 of 5 agents) lights 8 neutral ticks, 62 % 12; 84 % lights 16 in the warn tone.
 #[test]
 fn the_ticks_light_in_5_percent_steps_and_turn_warn_at_80() {
     for s in [1.0_f32, 1.5, 2.25] {
@@ -345,15 +343,15 @@ fn the_ticks_light_in_5_percent_steps_and_turn_warn_at_80() {
         let mid = |k: f32| h.phys(x0 + k * pitch + (pitch - 2.0) / 2.0);
         let y_of = |row: f32| h.phys(h.comp.get_quick_y() + 10.0 + row * 28.0 + 10.0);
         let at = |k: f32, row: f32| f.px(mid(k), y_of(row));
-        // Context first (the section's order): 41 % lights 8.
+        // Agents first (the section's order): 40 % lights 8.
         assert!(
             Frame::near(at(7.0, 0.0), SOFT, 8),
-            "scale {s}: tick 8 of 41 % {:?}",
+            "scale {s}: tick 8 of 40 % {:?}",
             at(7.0, 0.0)
         );
         assert!(
             !Frame::near(at(8.0, 0.0), SOFT, 40),
-            "scale {s}: tick 9 of 41 % is unlit"
+            "scale {s}: tick 9 of 40 % is unlit"
         );
         assert!(
             Frame::near(at(11.0, 2.0), SOFT, 8),
@@ -384,10 +382,10 @@ fn each_section_draws_in_its_own_style_with_a_rule_between() {
     let h = side(1.0, 1, &list);
     let f = h.render();
     let top = h.comp.get_quick_y();
-    // Context's ticks (Bars) on the first row; a dial's track under the rule (the CPU dial's left end).
+    // Weekly's ticks (Bars, 84 %: warn) on the first row; a dial's track under the rule (the CPU dial's left end).
     let tick = f.px(h.phys(8.0 + 10.0 + 52.0 + 1.0), h.phys(top + 10.0 + 10.0));
-    assert!(Frame::near(tick, SOFT, 8), "Context's first tick {tick:?}");
-    let rule_y = top + 77.0 - 9.0 - 1.0;
+    assert!(Frame::near(tick, WARN, 8), "Weekly's first tick {tick:?}");
+    let rule_y = top + 49.0 - 9.0 - 1.0;
     let ground = f.px(h.phys(60.0), h.phys(rule_y - 3.0));
     let rule = f.px(h.phys(60.0), h.phys(rule_y));
     assert_ne!(rule, ground, "the rule between the sections");
@@ -396,6 +394,7 @@ fn each_section_draws_in_its_own_style_with_a_rule_between() {
     rev.reverse();
     rev[0].style = SectionStyle::Bars;
     rev[1].style = SectionStyle::Dials;
+    rev[1].on.push("claude.five_hour".into());
     let (rows, _) = card(&rev);
     assert_eq!(rows[0].id.as_str(), "pc.cpu");
     assert_eq!((rows[0].style, rows[0].col), (0, -1));
@@ -706,15 +705,15 @@ fn the_keys_walk_the_items_tick_and_move() {
     p.h.key_text(&down);
     assert_eq!(p.h.comp.get_hi(), 1, "the first item, past the heading");
     p.h.key_text(" ");
-    assert_eq!(p.take(), vec!["toggle claude.context"]);
+    assert_eq!(p.take(), vec!["toggle claude.weekly"]);
     p.h.key_alt(&down);
-    assert_eq!(p.take(), vec!["key claude.context 1 false"]);
-    for _ in 0..4 {
+    assert_eq!(p.take(), vec!["key claude.weekly 1 false"]);
+    for _ in 0..3 {
         p.h.key_text(&down);
     }
-    assert_eq!(p.h.comp.get_hi(), 6, "over the Performance heading to CPU");
+    assert_eq!(p.h.comp.get_hi(), 5, "over the Performance heading to CPU");
     p.h.key_text(&up);
-    assert_eq!(p.h.comp.get_hi(), 4, "back over it to Agents working");
+    assert_eq!(p.h.comp.get_hi(), 3, "back over it to Agents working");
     let alt_shift_up = || {
         let alt = SharedString::from(char::from(Key::Alt));
         let shift = SharedString::from(char::from(Key::Shift));
@@ -795,13 +794,13 @@ fn a_grip_drag_reports_start_moves_and_release() {
 /// Rule 1412: mid-drag the lifted row follows the drag's offset and the others are moved aside (drawn there).
 #[test]
 fn mid_drag_the_rows_are_drawn_moved_aside() {
-    // Context dragged 40 px down: past Weekly's midpoint and its dead zone, so Weekly moves up one row.
+    // Weekly dragged 40 px down: past 5-hour's midpoint and its dead zone, so 5-hour moves up one row.
     let p = pop_with(
         1.0,
         &defaults(),
         true,
         AccountNote::Fine,
-        Some(("claude.context", false, 40.0)),
+        Some(("claude.weekly", false, 40.0)),
     );
     p.h.advance(400);
     let picks = p.h.comp.get_picks();
@@ -811,10 +810,10 @@ fn mid_drag_the_rows_are_drawn_moved_aside() {
             .find(|p| p.id == id)
             .unwrap()
     };
-    assert!(get("claude.context").lifted);
-    assert_eq!(get("claude.weekly").shift, -qi::PICK_H);
-    assert_eq!(get("claude.five_hour").shift, 0.0);
-    // Weekly's name is drawn a row higher: in Context's old place.
+    assert!(get("claude.weekly").lifted);
+    assert_eq!(get("claude.five_hour").shift, -qi::PICK_H);
+    assert_eq!(get("claude.agents").shift, 0.0);
+    // 5-hour's name is drawn a row higher: in Weekly's old place.
     let f = p.h.render();
     let x = p.h.phys(p.h.comp.get_card_x() + 12.0 + 40.0);
     let at = |y: f32| {
@@ -826,8 +825,8 @@ fn mid_drag_the_rows_are_drawn_moved_aside() {
             |q| u32::from(q[0]) > 150,
         )
     };
-    let weekly_slot = get("claude.weekly").y;
-    assert!(at(weekly_slot - qi::PICK_H) > 0, "Weekly's text moved up");
+    let five_slot = get("claude.five_hour").y;
+    assert!(at(five_slot - qi::PICK_H) > 0, "5-hour's text moved up");
 }
 
 /// Rule 1412 (no jump): at the commit the rows take their new places and the offsets go to none in one frame with no
@@ -837,7 +836,7 @@ fn mid_drag_the_rows_are_drawn_moved_aside() {
 fn the_commit_draws_the_new_order_with_no_jump() {
     for s in [1.0_f32, 1.5] {
         let list = defaults();
-        let (models, list_h, lift) = pick_models(&list, Some(("claude.context", false, 40.0)));
+        let (models, list_h, lift) = pick_models(&list, Some(("claude.weekly", false, 40.0)));
         let model = Rc::new(VecModel::from(models));
         let m = Rc::clone(&model);
         let h = Harness::new(s, 640, 760, move || {
@@ -856,7 +855,7 @@ fn the_commit_draws_the_new_order_with_no_jump() {
         h.render();
         h.advance(400);
         h.render();
-        // The release: the glide to the slot (Context one row down), to its end.
+        // The release: the glide to the slot (Weekly one row down), to its end.
         h.comp.set_phase(2);
         h.comp.set_drag_dy(qi::PICK_H);
         h.advance(16);
@@ -867,12 +866,7 @@ fn the_commit_draws_the_new_order_with_no_jump() {
         let done = qi::reorder_items(
             &list,
             USAGE,
-            &[
-                "claude.weekly",
-                "claude.context",
-                "claude.five_hour",
-                "claude.agents",
-            ],
+            &["claude.five_hour", "claude.weekly", "claude.agents"],
         )
         .unwrap();
         let (fresh, _, _) = pick_models(&done, None);
@@ -932,7 +926,7 @@ fn the_foot_shows_only_on_a_problem_or_no_reading() {
     );
     // No limit ticked: no foot even with no reading.
     let no_limits = sections(
-        &["claude.context"],
+        &["claude.agents"],
         SectionStyle::Bars,
         &["pc.cpu"],
         SectionStyle::Dials,
@@ -1041,7 +1035,7 @@ fn screenshots_of_the_card_and_the_popover() {
             &list,
             true,
             AccountNote::Fine,
-            Some(("claude.context", false, 40.0)),
+            Some(("claude.weekly", false, 40.0)),
         );
         p.h.advance(400);
         save(p.h.render(), "popover-drag-item");
@@ -1101,12 +1095,17 @@ fn screenshots_of_the_card_and_the_popover() {
 /// checklist's tick spans 6 by 4.5 of its 14 px box plus the stroke, at every scale.
 #[test]
 fn the_dials_and_the_box_tick_draw_at_full_size_at_every_scale() {
-    let dials = sections(
-        &["claude.five_hour", "claude.weekly", "claude.context"],
-        SectionStyle::Dials,
-        &[],
-        SectionStyle::Dials,
-    );
+    let dials = qi::reorder_items(
+        &sections(
+            &["claude.five_hour", "claude.weekly", "claude.agents"],
+            SectionStyle::Dials,
+            &[],
+            SectionStyle::Dials,
+        ),
+        USAGE,
+        &["claude.five_hour", "claude.weekly", "claude.agents"],
+    )
+    .unwrap();
     for s in SCALES {
         let h = side(s, 1, &dials);
         let f = h.render();
@@ -1138,7 +1137,7 @@ fn the_dials_and_the_box_tick_draw_at_full_size_at_every_scale() {
         let right = (right + 1) as f32 / s - bx;
         assert!(near(right, 44.5 + 2.0, tol + 0.5), "scale {s}: end {right}");
 
-        // The tick of the first item's box (Context, ticked).
+        // The tick of the first item's box (Weekly, ticked).
         let p = pop(s);
         let c = &p.h.comp;
         let x0 = c.get_card_x() + 12.0 + 15.0;

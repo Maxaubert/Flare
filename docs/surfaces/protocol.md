@@ -1217,19 +1217,21 @@ away: look again), `unavailable` (no Xcode, no device in the panel, still pictur
 the tab), `retry` (the touch connection dropped), `forbidden` (shutdown or install outside the rules). An input call
 ends early with what it held down let go of. `panel.open` refuses `kind: device` from every caller, naming `device_boot`.
 
-### usage.report (2026-11-30, issue #354, rules 1400 to 1402)
+### usage.report (2026-11-30, issue #354, rules 1400 to 1402 and 1418)
 
 The numbers a Claude Code status line passes on, for the sidebar quick view. `flare-mcp --status-line` sends it (see
 `docs/quick-view.md`); nothing else does. Only a connection with a tab token reaches it, and the tab is that token's tab,
 never a value in the call. Listed in `capabilities` always.
 
 Params, every one optional: `five_hour` and `weekly` (`{used, resets_at}`: `used` a percentage, clamped to 0 to 100;
-`resets_at` Unix seconds, dropped when more than 8 days ahead or more than an hour back) and `context` (a percentage,
-clamped). A field that is missing, null or not a number is dropped and the kept value stays. Unknown params are
-ignored, so a newer `flare-mcp` can send more to an older Flare.
+`resets_at` Unix seconds, dropped when more than 8 days ahead or more than an hour back). A field that is missing,
+null or not a number is dropped and the kept value stays. Unknown params are ignored, so a newer `flare-mcp` can send
+more to an older Flare. Until 2026-11-30 it also took `context` (the session's context percent); that was removed
+(rule 1418: the quick view shows no per-session numbers), and an older `flare-mcp` that still sends it gets `{}` as
+before, the value ignored.
 
-Result, at once: `{}`. `no_tab` when the token's tab is gone. Flare keeps the newest limits for the whole app and each
-tab's context until the tab closes, in memory only. Timeout: 15 s (`flare-mcp` waits 250 ms).
+Result, at once: `{}`. `no_tab` when the token's tab is gone. Flare keeps the newest limits for the whole app, in
+memory only. Timeout: 15 s (`flare-mcp` waits 250 ms).
 
 ### install.staged (2026-11-20, rule 1326)
 

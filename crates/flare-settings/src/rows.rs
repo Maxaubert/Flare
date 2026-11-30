@@ -702,11 +702,11 @@ pub const APP_OPTIONS: [RowDef; 26] = [
     RowDef {
         id: "quickview-on",
         label: "Usage in the sidebar",
-        sub: "Limits, context and more under the tabs.",
+        sub: "Limits, CPU, RAM and more under the tabs.",
         section: "claude",
         page: "agents",
         icon: "quickview",
-        keywords: "usage quick view limits rate limit context five hour weekly ram cpu status line card",
+        keywords: "usage quick view limits rate limit five hour weekly ram cpu gpu performance status line card",
         keys: &[
             "flare.quickview.on",
             "flare.quickview.items",

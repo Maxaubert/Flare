@@ -72,8 +72,7 @@ const fn def_of(
 
 /// Every item, each section's in its default order. CPU temperature is not here: Windows cannot read it without a
 /// driver, and macOS has only private interfaces for it (rule 1417).
-pub const ITEMS: [ItemDef; 15] = [
-    def_of("claude.context", USAGE, "Context", "Context", Kind::Percent),
+pub const ITEMS: [ItemDef; 14] = [
     def_of(
         "claude.weekly",
         USAGE,
@@ -286,8 +285,6 @@ pub struct Facts {
     /// Live limits (`UsageState::five_hour(now)`): `None` before a reading and once its reset passed.
     pub five_hour: Option<Limit>,
     pub weekly: Option<Limit>,
-    /// The front tab's context, 0 to 100.
-    pub context: Option<f32>,
     /// (working, agent tabs), hidden sessions left out.
     pub agents: (usize, usize),
     /// The PC's numbers (none while the sampler is off).
@@ -408,10 +405,6 @@ pub fn item(d: &'static ItemDef, f: &Facts, tz: &dyn Fn(i64) -> [i32; 7]) -> Ite
     let (fraction, value, detail) = match d.id {
         "claude.five_hour" => limit(f.five_hour),
         "claude.weekly" => limit(f.weekly),
-        "claude.context" => match f.context {
-            Some(c) => (Some(c / 100.0), pct_text(c), pct_text(c)),
-            None => none(),
-        },
         "claude.agents" => {
             let (w, n) = f.agents;
             let frac = if n > 0 { w as f32 / n as f32 } else { 0.0 };
@@ -829,7 +822,7 @@ pub fn account_problem(account: AccountNote, tz: &dyn Fn(i64) -> [i32; 7]) -> St
     }
 }
 
-/// The card's accessible name: "Quick view: context 41 %, weekly 84 %, CPU 12 %. Opens the choices."
+/// The card's accessible name: "Quick view: weekly 84 %, CPU 12 %. Opens the choices."
 pub fn accessible(items: &[Item]) -> String {
     let parts: Vec<String> = items
         .iter()
@@ -955,7 +948,6 @@ mod tests {
                 used: 84.0,
                 resets_at: NOW + 3 * 86_400,
             }),
-            context: Some(41.0),
             agents: (2, 5),
             pc: PcReading {
                 ram: Some((21 << 30, 64 << 30)),
@@ -986,21 +978,20 @@ mod tests {
             .iter()
             .map(|r| (r.item.id, r.col, r.y, r.rule))
             .collect();
-        // Bars: Context and Weekly, 20 px rows 8 apart; then 9, the rule, 9; then CPU, RAM, GPU on one dial row.
+        // Bars: Weekly, a 20 px row; then 9, the rule, 9; then CPU, RAM, GPU on one dial row.
         assert_eq!(
             got,
             vec![
-                ("claude.context", -1, 10.0, false),
-                ("claude.weekly", -1, 38.0, false),
-                ("pc.cpu", 0, 77.0, true),
-                ("pc.ram", 1, 77.0, false),
-                ("pc.gpu", 2, 77.0, false),
+                ("claude.weekly", -1, 10.0, false),
+                ("pc.cpu", 0, 49.0, true),
+                ("pc.ram", 1, 49.0, false),
+                ("pc.gpu", 2, 49.0, false),
             ]
         );
-        assert_eq!(h, 77.0 + DIAL_H + CARD_PAD);
+        assert_eq!(h, 49.0 + DIAL_H + CARD_PAD);
         assert_eq!(
             accessible(&rows.iter().map(|r| r.item.clone()).collect::<Vec<_>>()),
-            "Quick view: context 41 %, weekly 84 %, CPU 23 %, RAM 33 %, GPU 47 %. Opens the choices."
+            "Quick view: weekly 84 %, CPU 23 %, RAM 33 %, GPU 47 %. Opens the choices."
         );
     }
 
@@ -1014,6 +1005,7 @@ mod tests {
             "pc.cpu", "pc.cores", "pc.ram", "pc.gpu", "pc.vram", "pc.net",
         ]);
         list[1].style = SectionStyle::Dials;
+        list[1].on = ids(&["claude.weekly", "claude.five_hour"]);
         let (rows, h) = card_layout(&list, &all_caps(), &facts(), &utc);
         let got: Vec<(&str, i32, f32)> = rows.iter().map(|r| (r.item.id, r.col, r.y)).collect();
         assert_eq!(
@@ -1026,8 +1018,8 @@ mod tests {
                 ("pc.vram", 0, 64.0),
                 ("pc.cores", -1, 118.0),
                 ("pc.net", -1, 160.0),
-                ("claude.context", 0, 199.0),
-                ("claude.weekly", 1, 199.0),
+                ("claude.weekly", 0, 199.0),
+                ("claude.five_hour", 1, 199.0),
             ]
         );
         assert_eq!(h, 199.0 + DIAL_H + CARD_PAD);
@@ -1132,10 +1124,7 @@ mod tests {
         only_gpu[0].on.clear();
         only_gpu[1].on = ids(&["pc.gpu"]);
         let forced = in_force(&only_gpu, &caps);
-        assert_eq!(
-            shown_ids(&forced, &caps),
-            vec!["claude.context", "claude.weekly"]
-        );
+        assert_eq!(shown_ids(&forced, &caps), vec!["claude.weekly"]);
         assert_eq!(flip(&forced, &caps, "pc.gpu"), None, "not listed here");
     }
 
@@ -1153,7 +1142,7 @@ mod tests {
                 .collect()
         };
         let before = rows(&list);
-        for id in ["claude.context", "claude.weekly", "pc.cpu", "pc.ram"] {
+        for id in ["claude.weekly", "pc.cpu", "pc.ram"] {
             list = flip(&list, &caps, id).unwrap();
         }
         assert_eq!(rows(&list), before, "no row moved");
@@ -1177,7 +1166,7 @@ mod tests {
             .filter(|p| p.item.is_none())
             .map(|p| (p.name.as_str(), p.y))
             .collect();
-        let usage_h = HEAD_H + 4.0 * PICK_H + SECTION_FOOT;
+        let usage_h = HEAD_H + 3.0 * PICK_H + SECTION_FOOT;
         assert_eq!(
             heads,
             vec![
@@ -1188,13 +1177,12 @@ mod tests {
         let first: Vec<(&str, bool)> = p
             .iter()
             .skip(1)
-            .take(4)
+            .take(3)
             .map(|p| (p.id(), p.ticked))
             .collect();
         assert_eq!(
             first,
             vec![
-                ("claude.context", true),
                 ("claude.weekly", true),
                 ("claude.five_hour", false),
                 ("claude.agents", false),
@@ -1212,17 +1200,16 @@ mod tests {
     #[test]
     fn reorders_stay_inside_their_section() {
         let mut list = default_sections();
-        list[0].items = ids(&["claude.context", "plugin.ci", "claude.weekly", "pc.cpu"]);
+        list[0].items = ids(&["claude.agents", "plugin.ci", "claude.weekly", "pc.cpu"]);
         list[0].on = ids(&["pc.cpu", "claude.weekly"]);
         let n = normalize(&list);
         assert_eq!(
             n[0].items,
             vec![
-                "claude.context",
+                "claude.agents",
                 "plugin.ci",
                 "claude.weekly",
-                "claude.five_hour",
-                "claude.agents"
+                "claude.five_hour"
             ],
             "CPU went home; the missing usage items joined"
         );
@@ -1230,12 +1217,7 @@ mod tests {
         let r = reorder_items(
             &n,
             USAGE,
-            &[
-                "claude.weekly",
-                "claude.five_hour",
-                "claude.context",
-                "claude.agents",
-            ],
+            &["claude.weekly", "claude.five_hour", "claude.agents"],
         )
         .unwrap();
         assert_eq!(
@@ -1244,7 +1226,6 @@ mod tests {
                 "claude.weekly",
                 "plugin.ci",
                 "claude.five_hour",
-                "claude.context",
                 "claude.agents"
             ]
         );

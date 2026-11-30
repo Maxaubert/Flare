@@ -112,7 +112,7 @@ fn claude_section(env: &PageEnv<'_>) -> SectionModel {
 
 /// The quick view's words with vertical tabs (the sidebar holds the card).
 pub const QUICKVIEW_SUB: &str =
-    "Limits, context and more at the foot of the sidebar. Click it to choose what it shows.";
+    "Limits, CPU, RAM and more at the foot of the sidebar. Click it to choose what it shows.";
 /// ...and with horizontal tabs, where there is no sidebar to hold it.
 pub const QUICKVIEW_SUB_HORIZONTAL: &str =
     "Only with vertical tabs. Set Tab position to Vertical under Appearance.";

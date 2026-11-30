@@ -643,8 +643,9 @@ fn the_session_start_hook_tells_a_flare_session_about_file_links_once() {
     );
 }
 
-/// Rule 1400: `--status-line` passes only the limits and the context to its own tab, prints nothing, exits 0, and
-/// never holds the status line: outside Flare, with no Flare on the pipe, and with a stdin that never closes.
+/// Rules 1400 and 1418: `--status-line` passes only the limits (never the context) to its own tab, prints nothing,
+/// exits 0, and never holds the status line: outside Flare, with no Flare on the pipe, and with a stdin that never
+/// closes.
 #[test]
 fn the_status_line_feed_reports_to_its_tab_and_prints_nothing() {
     let temp = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
@@ -747,7 +748,7 @@ fn the_status_line_feed_reports_to_its_tab_and_prints_nothing() {
     assert_eq!(tab.as_deref(), Some("tab-7"));
     assert_eq!(
         *p,
-        json!({"weekly": {"used": 84.0, "resets_at": 1796518800}, "context": 41.0})
+        json!({"weekly": {"used": 84.0, "resets_at": 1796518800}})
     );
     // The same numbers again at once: not sent.
     run(&env, &[]);

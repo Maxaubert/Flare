@@ -271,15 +271,10 @@ fn offsets(picks: &[Pick], run: Option<&DragRun>) -> Vec<(f32, bool)> {
 }
 
 impl AppCtl {
-    /// The facts the items read now. The context is the front tab's own; a hidden session's or a remote tab's is never
-    /// shown, and hidden sessions are not counted among the agents (rule 1302).
+    /// The facts the items read now. Hidden sessions are not counted among the agents (rule 1302); no per-session
+    /// number is read (rule 1418).
     fn quick_facts(&self) -> Facts {
         let now = crate::usage_feed::unix_now();
-        let front = self.model.state.active_id.clone();
-        let context = front
-            .as_deref()
-            .filter(|id| !self.model.is_hidden(id) && !self.hub.is_remote(id))
-            .and_then(|id| self.usage.context(id));
         let ind = self.hub.indicator();
         let agents = qi::agents_count(
             ind.agent_ids(),
@@ -292,7 +287,6 @@ impl AppCtl {
             now_unix: now,
             five_hour: self.usage.five_hour(now),
             weekly: self.usage.weekly(now),
-            context,
             agents,
             pc: self.quick.pc.clone(),
             limits_at: self.usage.limits_at(),

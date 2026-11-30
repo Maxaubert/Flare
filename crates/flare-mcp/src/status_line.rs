@@ -1,8 +1,8 @@
 //! `flare-mcp --status-line`: the feed of the sidebar quick view (issue #354, rule 1400). A Claude Code status line
 //! script pipes the JSON Claude Code gave it on stdin to this program, once per status line run. It takes only the
 //! account's 5-hour and weekly limits (`rate_limits.five_hour`, `rate_limits.seven_day`: `used_percentage`,
-//! `resets_at`) and the session's context (`context_window.used_percentage`), and sends them to the Flare tab it runs
-//! in as one `usage.report`. Nothing else of the input leaves this process.
+//! `resets_at`), and sends them to the Flare tab it runs in as one `usage.report`. Nothing else of the input leaves
+//! this process: the session's context is per session, and the quick view is app-wide (rule 1418).
 //!
 //! A status line runs often and must never get slower or print more because of this: outside Flare (no tab token) it
 //! returns at once, it prints nothing on any path, it always exits 0, and the whole run is capped at
@@ -47,13 +47,6 @@ pub fn report_params(input: &str) -> Option<Value> {
         if let (Some(used), Some(resets_at)) = (used, at) {
             out.insert(to.into(), json!({"used": used, "resets_at": resets_at}));
         }
-    }
-    let context = v
-        .get("context_window")
-        .and_then(|c| c.get("used_percentage"))
-        .and_then(pct);
-    if let Some(c) = context {
-        out.insert("context".into(), json!(c));
     }
     (!out.is_empty()).then_some(Value::Object(out))
 }
@@ -176,18 +169,24 @@ mod tests {
     }
 
     #[test]
-    fn only_the_limits_and_the_context_go_to_flare_clamped() {
+    fn only_the_limits_go_to_flare_clamped() {
         let p = report_params(SAMPLE).unwrap();
         assert_eq!(
             p,
             json!({
                 "five_hour": {"used": 62.5, "resets_at": 1796015356},
-                "weekly": {"used": 100.0, "resets_at": 1796518800},
-                "context": 41.0
+                "weekly": {"used": 100.0, "resets_at": 1796518800}
             })
         );
         let text = p.to_string();
-        for secret in ["session_id", "transcript", "secret", "cwd", "model"] {
+        for secret in [
+            "session_id",
+            "transcript",
+            "secret",
+            "cwd",
+            "model",
+            "context",
+        ] {
             assert!(!text.contains(secret), "{secret} leaked: {text}");
         }
     }
@@ -208,6 +207,8 @@ mod tests {
             r#"{"rate_limits": {"five_hour": {"used_percentage": "62", "resets_at": 1}}}"#,
             r#"{"rate_limits": {"five_hour": {"used_percentage": 62}}}"#,
             r#"{"context_window": {"used_percentage": null}}"#,
+            // The context alone is nothing for Flare any more (rule 1418).
+            r#"{"context_window": {"used_percentage": 41}}"#,
         ] {
             assert_eq!(report_params(nothing), None, "{nothing}");
         }
