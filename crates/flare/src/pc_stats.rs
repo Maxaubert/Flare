@@ -372,6 +372,12 @@ mod tests {
             }
             eprintln!("{id:12} first {first:7.2} ms, then at most {worst:6.3} ms  {last:?}");
         }
+        #[cfg(windows)]
+        if let Some((open, first, tick, load, n)) = crate::pc_read::pdh_gpu_cost() {
+            eprintln!(
+                "PDH GPU fallback: open {open:.2} ms, first collect {first:.2} ms, a tick {tick:.2} ms, {n} engine instances, load {load:?}"
+            );
+        }
         let t = Instant::now();
         let all = r.read(u32::MAX);
         eprintln!(

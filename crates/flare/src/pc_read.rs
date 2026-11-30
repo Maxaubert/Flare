@@ -15,6 +15,9 @@
 
 use crate::pc_stats::{Caps, PcReading, Reader};
 
+#[cfg(all(windows, test))]
+pub use win::pdh_gpu_cost;
+
 /// The reader for this system.
 pub fn reader() -> Box<dyn Reader> {
     #[cfg(windows)]
@@ -234,13 +237,13 @@ mod win {
                 Some(unsafe { std::mem::transmute_copy::<_, F>(&p) })
             }
             let found = (|| {
-                let init: FnVoid = sym(lib, b"nvmlInit_v2 ")?;
-                let shutdown: FnVoid = sym(lib, b"nvmlShutdown ")?;
-                let count: FnCount = sym(lib, b"nvmlDeviceGetCount_v2 ")?;
-                let handle: FnHandle = sym(lib, b"nvmlDeviceGetHandleByIndex_v2 ")?;
-                let util: FnUtil = sym(lib, b"nvmlDeviceGetUtilizationRates ")?;
-                let mem: FnMem = sym(lib, b"nvmlDeviceGetMemoryInfo ")?;
-                let temp: FnTemp = sym(lib, b"nvmlDeviceGetTemperature ")?;
+                let init: FnVoid = sym(lib, b"nvmlInit_v2\0")?;
+                let shutdown: FnVoid = sym(lib, b"nvmlShutdown\0")?;
+                let count: FnCount = sym(lib, b"nvmlDeviceGetCount_v2\0")?;
+                let handle: FnHandle = sym(lib, b"nvmlDeviceGetHandleByIndex_v2\0")?;
+                let util: FnUtil = sym(lib, b"nvmlDeviceGetUtilizationRates\0")?;
+                let mem: FnMem = sym(lib, b"nvmlDeviceGetMemoryInfo\0")?;
+                let temp: FnTemp = sym(lib, b"nvmlDeviceGetTemperature\0")?;
                 // SAFETY: the library's own entry points, called as documented.
                 unsafe {
                     if init() != 0 {
@@ -477,6 +480,29 @@ mod win {
         "\\GPU Engine(*)\\Utilization Percentage",
         "\\GPU Adapter Memory(*)\\Dedicated Usage",
     ];
+
+    /// The PDH GPU fallback's cost on this machine (used where NVML is missing): opening the query (PDH expands the
+    /// wildcards), then one collect and read of every instance, as each 2 s tick does. Milliseconds, and the load.
+    #[cfg(test)]
+    pub fn pdh_gpu_cost() -> Option<(f64, f64, f64, Option<f32>, usize)> {
+        let t = Instant::now();
+        let q = Pdh::open(&GPU)?;
+        let open = t.elapsed().as_secs_f64() * 1e3;
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let t = Instant::now();
+        q.collect();
+        let engines = q.array(0);
+        let first = t.elapsed().as_secs_f64() * 1e3;
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let t = Instant::now();
+        q.collect();
+        let engines2 = q.array(0);
+        let _ = q.array(1);
+        let tick = t.elapsed().as_secs_f64() * 1e3;
+        let _ = engines;
+        let load = gpu_from_engines(engines2.iter().map(|(n, v)| (n.as_str(), *v)));
+        Some((open, first, tick, load, engines2.len()))
+    }
 
     #[derive(Default)]
     pub struct WinReader {
