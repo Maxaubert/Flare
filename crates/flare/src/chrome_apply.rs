@@ -71,13 +71,15 @@ token_table! {
 }
 
 /// Flare's own inks (`FLARE_EXTRA_TOKENS`, in order) and the Slint property each one drives.
-const EXTRA_TABLE: [(&str, &str); 6] = [
+const EXTRA_TABLE: [(&str, &str); 8] = [
     ("--f-secondary-text", "secondary-text"),
     ("--f-secondary-icon", "secondary-icon"),
     ("--f-accent-ink", "accent-ink"),
     ("--f-hover-ink", "hover-ink"),
     ("--f-pressed-ink", "pressed-text"),
     ("--f-track", "track-off"),
+    ("--f-warn", "warn"),
+    ("--f-danger", "danger"),
 ];
 
 static WARNED: AtomicBool = AtomicBool::new(false);
@@ -134,6 +136,8 @@ pub fn apply_chrome(app: &AppWindow, look: &AppliedLook) {
             "accent-ink" => theme.set_accent_ink(c),
             "hover-ink" => theme.set_hover_ink(c),
             "pressed-text" => theme.set_pressed_text(c),
+            "warn" => theme.set_warn(c),
+            "danger" => theme.set_danger(c),
             _ => theme.set_track_off(c),
         }
     }
@@ -283,6 +287,15 @@ mod tests {
             argb(theme.get_text()),
             argb(colour(&look.chrome.vars["--p-text"]))
         );
+        // Flare's own inks each reach their own property (a missing arm would land on `track-off`).
+        let extras = [
+            ("--f-warn", theme.get_warn()),
+            ("--f-danger", theme.get_danger()),
+            ("--f-track", theme.get_track_off()),
+        ];
+        for (tok, got) in extras {
+            assert_eq!(argb(got), argb(colour(&look.chrome.extra[tok])), "{tok}");
+        }
     }
 
     #[test]

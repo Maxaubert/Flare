@@ -22,6 +22,7 @@ pub mod new_tab;
 pub mod page;
 pub mod pages;
 pub mod picker;
+pub mod quick_view;
 pub mod recent_roots;
 pub mod rows;
 pub mod sections;
