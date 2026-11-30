@@ -650,7 +650,7 @@ fn how_to_set_it_up_closes_the_popover_and_opens_the_page() {
     assert!(in_panel || in_browser, "the setup page opens");
 }
 
-// ---- the account source (rules 1408 to 1411) and the foot (rule 1415) ----
+// ---- the account source (rules 1408 to 1411) and the foot (rule 1416) ----
 
 fn api_running(f: &Fx) -> bool {
     f.ctl.borrow().quick.api.running()
@@ -704,7 +704,7 @@ fn the_account_source_is_off_by_default_and_runs_only_while_the_card_shows() {
     assert!(!api_running(&f), "switched off");
 }
 
-/// Rules 1411 and 1415: an account reading fills the limits like a status line's; with a reading and nothing wrong
+/// Rules 1411 and 1416: an account reading fills the limits like a status line's; with a reading and nothing wrong
 /// the popover has no foot at all (no "N m ago" line).
 #[test]
 fn an_account_reading_shows_on_the_card_and_the_foot_goes() {
@@ -748,7 +748,7 @@ fn an_account_reading_shows_on_the_card_and_the_foot_goes() {
     assert_eq!(values(&f)[..2], ["41%", "6%"]);
 }
 
-/// Rules 1410 and 1415: a failed try says why in the foot; an answer after the switch went off is dropped.
+/// Rules 1410 and 1416: a failed try says why in the foot; an answer after the switch went off is dropped.
 #[test]
 fn a_failed_try_says_why_and_a_late_answer_is_dropped() {
     use crate::usage_api::Failure;

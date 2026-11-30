@@ -98,3 +98,26 @@ Spec: "Account source (added 2026-11-30)". Built on `feat/quickview-card`. Rules
    `docs/screenshots/quickview/popover-account*` and `settings-account*`. One manual `#[ignore]` call to the real
    endpoint.
 
+
+## PR 5: quick view v2 (`feat/quickview-v2`, added 2026-11-30)
+
+Spec: "Quick view v2" in the spec; mockup `2026-11-30-quick-view-v2.html`. Rules 1412 to 1417 (checked free on every
+remote branch on 2026-11-30).
+
+1. Prefs: `flare.quickview.sections` with the v1 migration and junk tests (`flare-settings`).
+2. `quick_drag.rs`: the frozen-layout drag with the 6 px dead zone; pixel sweep and ±3 px jitter tests.
+3. `quick_items.rs`: the item table with sections, kinds and readability; the card's and the popover's geometry; the
+   foot only on problems.
+4. Slint: the card's sections (Bars, Dials, cores strip, text rows, the rule), the keyboard-only ring, the popover's
+   headings with Bars | Dials, the eased offsets and the glide, the opaque lifted block.
+5. Glue: the drag and key glide through the real window, the wanted set for the sampler, the probe, the caps held
+   during a drag.
+6. Readers (`pc_read.rs`) for Windows and macOS, and the `#[ignore]` timing test.
+7. Docs, rules, screenshots at 100 and 150 percent.
+
+Choices made here (not settled by the brief): text items (rates, uptime) take a full row in Dials, label left and
+words right; the battery warns when low, not when full; Flare's own memory and the CPU clock are left out (summing
+Flare's own processes without the shells in its tabs needs a reliable split, and the clock is approximate on Windows
+and not public on Apple Silicon); only the first NVIDIA GPU is read; the foot shows only while a limit is ticked; a
+user with only v1's look stored gets v2's defaults in that look; unknown ids stay in the section their prefix names
+(`pc.` Performance, anything else usage); a tall card takes at most half of the free height and scrolls inside.

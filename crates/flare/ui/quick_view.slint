@@ -194,7 +194,7 @@ component QuickBarRow inherits Rectangle {
 
 // The card. 10 px padding; its rows' places come from the glue (`content-h` tall); taller than `max-h`, it scrolls
 // with the wheel inside. Hover and an open popover light it one step and draw a hairline; only focus from the keyboard
-// (Tab) draws the accent ring, never a click (rule 1414).
+// (Tab) draws the accent ring, never a click (rule 1415).
 export component QuickViewCard inherits Rectangle {
     in property <[QuickRow]> rows;
     in property <length> content-h;
@@ -363,7 +363,7 @@ export component QuickViewPopover inherits Rectangle {
     in property <length> drag-dy;
     in property <length> lift-y;
     in property <length> lift-h;
-    // The foot shows only when something is wrong or missing (rule 1415): what waits for a limits reading
+    // The foot shows only when something is wrong or missing (rule 1416): what waits for a limits reading
     // ("Limits need the status line feed."), why the account gave none, and the links.
     in property <string> missing;
     in property <string> problem;
@@ -509,7 +509,10 @@ export component QuickViewPopover inherits Rectangle {
                     height: root.lift-h;
                     z: 1;
                     border-radius: 6px;
-                    background: Theme.hover-hi;
+                    // Opaque, so the rows it passes over do not show through (the mockup's #222 with a hairline).
+                    background: Theme.side-flat.brighter(0.2);
+                    border-width: Px.hair();
+                    border-color: Theme.hover-hi;
                     drop-shadow-offset-y: 8px;
                     drop-shadow-blur: 22px;
                     drop-shadow-color: #000000c0;

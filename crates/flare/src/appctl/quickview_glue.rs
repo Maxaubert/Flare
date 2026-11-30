@@ -526,7 +526,7 @@ impl AppCtl {
         }
     }
 
-    /// Bars or Dials for one section (rule 1415's sibling: each section has its own).
+    /// Bars or Dials for one section (rule 1414: each section has its own).
     pub(super) fn quick_style_picked(&mut self, sec: &str, style: i32) {
         self.quick_finish_glide();
         let style = if style == 1 {

@@ -761,7 +761,7 @@ pub enum AccountNote {
     Failed(Failure, i64),
 }
 
-/// The popover's foot (rule 1415): nothing in the normal state. It shows only when something is wrong or missing, and
+/// The popover's foot (rule 1416): nothing in the normal state. It shows only when something is wrong or missing, and
 /// only while a limit is ticked on the card: why the account gave no reading, or, with no limits reading at all, what
 /// waits for one and the links that get one.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -1283,7 +1283,7 @@ mod tests {
         );
     }
 
-    /// Rule 1415: no foot in the normal state; only a problem, or no limits reading at all (with a limit ticked).
+    /// Rule 1416: no foot in the normal state; only a problem, or no limits reading at all (with a limit ticked).
     #[test]
     fn the_foot_shows_only_when_something_is_wrong_or_missing() {
         let fine = foot(Some(NOW - 60), AccountNote::Fine, true, &utc);

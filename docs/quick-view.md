@@ -11,9 +11,24 @@ The quick view at the foot of the vertical sidebar shows your Claude usage limit
 
 ## The quick view
 
-A card at the foot of the vertical sidebar, above New tab. Click it (or focus it and press Enter or Space) to choose
-what it shows, in which order, and whether it draws ticks or dials. Items: 5-hour limit, Weekly limit, Context (of
-the tab in front), Agents working, RAM and CPU. Values turn amber at 80 % and red at 95 %. Switch it off in Settings >
+A card at the foot of the vertical sidebar, above New tab. It has two sections, **Claude usage** and **Performance**,
+each drawn as bars or as half dials. Click the card (or focus it with Tab and press Enter or Space) to choose what it
+shows:
+
+- Tick an item to show it. The last item on the card cannot be unticked, so the card can always be clicked again.
+- Each section has its own **Bars | Dials**.
+- Drag an item by its grip to move it inside its section (it cannot leave it), or drag a section's grip to put
+  Performance above or below Claude usage. The other rows slide aside while you drag. Keys: Alt+Up and Alt+Down move
+  the item, Alt+Shift+Up and Alt+Shift+Down move its section.
+
+Claude usage: Context (of the tab in front), Weekly limit, 5-hour limit, Agents working. Performance: CPU, CPU cores,
+RAM, GPU, VRAM, GPU temp, Disk (the system drive), Disk activity, Network, Battery and Uptime. An item your computer
+cannot read (no GPU counters, no battery) is not listed. CPU temperature is not offered: Windows cannot read it without
+a driver. On a Mac, GPU, VRAM, GPU temp and Disk activity are not read. The numbers are read every 2 seconds, and only
+those on screen.
+
+By default the card shows Context and Weekly limit as bars, and CPU, RAM and GPU as dials. Percent values turn amber at
+80 % and red at 95 %; a temperature at 80 °C and 95 °C; a battery when it runs low. Switch the card off in Settings >
 Agents > Claude Code > Usage in the sidebar. It shows only with vertical tabs and an open sidebar.
 
 ## Set it up
@@ -93,15 +108,15 @@ What it sends, and what it does not:
 
 When it cannot read:
 
-- The popover says why under the source line: "Not signed in to Claude Code.", "Login expired, renews when Claude Code
-  runs.", "Anthropic is busy, trying again at 14:20." and so on.
+- The popover says why at its foot: "Not signed in to Claude Code.", "Login expired, renews when Claude Code runs.",
+  "Anthropic is busy, trying again at 14:20." and so on. While the limits read fine, the popover has no foot at all.
 - Anthropic busy (429 or a server error): the next try is in 10 minutes. Login refused (401 or 403), no login or an
   expired one: the next credentials change or 5 minutes. No connection: the next 2-minute tick. Never more often than
   once a minute, whatever happens.
 
-Both sources together: the newest reading wins, whichever source it came from. The popover says which one: "From your
-Claude account, 1 m ago" or "From the status line, 3 m ago". A null limit (for example a 5-hour window with no use yet)
-keeps the last reading until its reset time passes.
+Both sources together: the newest reading wins, whichever source it came from. A null limit (for example a 5-hour
+window with no use yet) keeps the last reading until its reset time passes. With no limits reading at all, the
+popover's foot says what it waits for and offers "Read from your account" (while that is off) and "How to set it up".
 
 **The endpoint is undocumented.** Anthropic can change or remove
 it at any time; the popover then says "Unexpected answer" and the status line feed keeps working. Checked with a real

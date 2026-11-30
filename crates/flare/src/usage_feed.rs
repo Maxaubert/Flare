@@ -154,7 +154,7 @@ impl UsageState {
         not(test),
         expect(
             dead_code,
-            reason = "the popover no longer names the source (rule 1415); the tests still pin it"
+            reason = "the popover no longer names the source (rule 1416); the tests still pin it"
         )
     )]
     pub fn limits_from(&self) -> LimitsFrom {

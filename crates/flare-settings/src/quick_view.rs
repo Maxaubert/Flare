@@ -323,7 +323,7 @@ mod tests {
         assert!(quickview_api(&s), "the stored choice is kept");
     }
 
-    /// Rule 1416: the sections round-trip, unknown items and unknown sections kept where they are.
+    /// Rule 1414: the sections round-trip, unknown items and unknown sections kept where they are.
     #[test]
     fn sections_round_trip_with_unknown_ids_kept_in_place() {
         let s = PrefStore::memory();
@@ -351,7 +351,7 @@ mod tests {
         assert_eq!(quickview_sections(&s), list);
     }
 
-    /// Rule 1416: junk never crashes; it reads as the defaults (or v1's prefs), and a missing known section joins.
+    /// Rule 1414: junk never crashes; it reads as the defaults (or v1's prefs), and a missing known section joins.
     #[test]
     fn junk_reads_as_the_defaults_and_a_missing_section_joins() {
         let s = PrefStore::memory();
@@ -379,7 +379,7 @@ mod tests {
         assert_eq!(list[1], default_sections()[0], "usage joins at the end");
     }
 
-    /// Rule 1416: v1's ticked items and look carry over: the items keep their order at the head of their section, the
+    /// Rule 1414: v1's ticked items and look carry over: the items keep their order at the head of their section, the
     /// look goes to both, and the first ticked item's section comes first.
     #[test]
     fn v1_prefs_migrate_to_sections() {

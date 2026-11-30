@@ -425,7 +425,7 @@ fn a_click_enter_or_space_on_the_card_asks_for_the_popover() {
     assert_eq!(*n.borrow(), 3);
 }
 
-/// Rule 1414 (keyboard-only focus ring): a click on the card focuses it but draws no accent ring; focus from the
+/// Rule 1415 (keyboard-only focus ring): a click on the card focuses it but draws no accent ring; focus from the
 /// keyboard (Tab) draws it.
 #[test]
 fn only_keyboard_focus_draws_the_ring() {
@@ -902,7 +902,7 @@ fn the_commit_draws_the_new_order_with_no_jump() {
     }
 }
 
-/// Rule 1415: the foot shows only when something is wrong or missing, and grows a line for each.
+/// Rule 1416: the foot shows only when something is wrong or missing, and grows a line for each.
 #[test]
 fn the_foot_shows_only_on_a_problem_or_no_reading() {
     let h = |limits, account| {

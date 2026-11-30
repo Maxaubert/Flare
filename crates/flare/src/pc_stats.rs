@@ -127,7 +127,10 @@ pub fn core_shares(before: &[CpuTicks], now: &[CpuTicks]) -> Option<Vec<f32>> {
 }
 
 /// A rate from two counter readings `secs` apart; none for a counter that went back (an adapter reset) or no time.
-#[cfg_attr(not(windows), allow(dead_code, reason = "the macOS counters are 32-bit and wrap"))]
+#[cfg_attr(
+    not(windows),
+    allow(dead_code, reason = "the macOS counters are 32-bit and wrap")
+)]
 pub fn rate(before: u64, now: u64, secs: f64) -> Option<f64> {
     let d = now.checked_sub(before)?;
     (secs > 0.0).then(|| d as f64 / secs)
