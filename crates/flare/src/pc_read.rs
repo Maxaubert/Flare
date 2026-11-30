@@ -747,8 +747,9 @@ mod mac {
     fn disk() -> Option<(u64, u64)> {
         for path in ["/System/Volumes/Data", "/"] {
             let c = CString::new(path).ok()?;
-            // SAFETY: `s` is plain data the call fills; `c` is NUL-terminated.
+            // SAFETY: `statvfs` is plain data; all zeros is a valid value.
             let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
+            // SAFETY: `c` is NUL-terminated and `s` is written by the call.
             if unsafe { libc::statvfs(c.as_ptr(), &mut s) } == 0 {
                 let frag = s.f_frsize as u64;
                 let total = (s.f_blocks as u64).saturating_mul(frag);
@@ -876,6 +877,7 @@ mod mac {
 
     fn uptime() -> Option<u64> {
         let name = CString::new("kern.boottime").ok()?;
+        // SAFETY: `timeval` is plain data; all zeros is a valid value.
         let mut tv: libc::timeval = unsafe { std::mem::zeroed() };
         let mut len = size_of::<libc::timeval>();
         // SAFETY: `tv` is plain data of the size passed in `len`.

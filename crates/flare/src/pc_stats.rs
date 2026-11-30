@@ -127,6 +127,7 @@ pub fn core_shares(before: &[CpuTicks], now: &[CpuTicks]) -> Option<Vec<f32>> {
 }
 
 /// A rate from two counter readings `secs` apart; none for a counter that went back (an adapter reset) or no time.
+#[cfg_attr(not(windows), allow(dead_code, reason = "the macOS counters are 32-bit and wrap"))]
 pub fn rate(before: u64, now: u64, secs: f64) -> Option<f64> {
     let d = now.checked_sub(before)?;
     (secs > 0.0).then(|| d as f64 / secs)
@@ -134,6 +135,7 @@ pub fn rate(before: u64, now: u64, secs: f64) -> Option<f64> {
 
 /// The GPU's load from PDH "GPU Engine" instances (`pid_..._engtype_3D` and their percent): summed per engine type,
 /// the busiest type, as Task Manager reads it. 0 to 1.
+#[cfg_attr(not(windows), allow(dead_code, reason = "PDH is Windows'"))]
 pub fn gpu_from_engines<'a>(items: impl Iterator<Item = (&'a str, f64)>) -> Option<f32> {
     let mut sums: Vec<(&str, f64)> = Vec::new();
     let mut any = false;
