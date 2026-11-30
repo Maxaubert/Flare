@@ -1,0 +1,1001 @@
+//! The quick view's account source (issue #354, rules 1408 to 1411): the 5-hour and weekly limits read straight from
+//! the person's Claude account, so the card stays current when Claude is used on a phone or the web (the status line
+//! feed, `usage_feed`, moves only while a Claude Code session in a Flare tab runs).
+//!
+//! Opt-in (`flare.quickview.api`, off by default). One GET to `https://api.anthropic.com/api/oauth/usage` with Claude
+//! Code's own login: `<CLAUDE_CONFIG_DIR or ~/.claude>/.credentials.json` (`claudeAiOauth.accessToken`, with
+//! `expiresAt` in Unix ms); on macOS the login keychain item "Claude Code-credentials" first (the same JSON), then the
+//! file. The endpoint is undocumented; a real call answered 200 on 2026-11-30 (the fixture
+//! `tests/fixtures/usage_api_sample.json`). Only `five_hour` and `seven_day` are read, each null or
+//! `{utilization: 0 to 100, resets_at: ISO-8601}`.
+//!
+//! The token is read-only and short-lived here (rule 1409): it is never refreshed, never written, never logged, never
+//! put in an error or a `Debug`, and is held only for the one request, in its header. An expired token is not sent:
+//! the worker waits until the credentials file changes (Claude Code renews it when it runs) or 5 minutes pass.
+//!
+//! Pace (rule 1410): every 2 minutes while the card shows; at once when the switch goes on or the card appears; when
+//! the popover opens on a reading over 30 s old. 429 or 5xx: 10 minutes. 401, 403, no login or an expired one: the
+//! next credentials change or 5 minutes. A network error: the next normal tick. Never twice within 60 s, whatever
+//! happens, also across a stop and a start (the pace is kept by the owner, not by the thread).
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard, mpsc};
+use std::time::{Duration, Instant, SystemTime};
+
+use serde_json::Value;
+
+use crate::usage_feed::{Limit, Report, in_window, pct, unix_now};
+
+/// The one address the token is ever sent to.
+pub const URL: &str = "https://api.anthropic.com/api/oauth/usage";
+/// The beta header the endpoint wants with an OAuth token.
+const BETA: &str = "oauth-2025-04-20";
+/// The normal pace while the card shows.
+pub const EVERY_S: i64 = 120;
+/// Never two tries closer than this.
+pub const FLOOR_S: i64 = 60;
+/// After a 429, a 5xx or an answer that is not the usage: wait this long.
+pub const BUSY_S: i64 = 600;
+/// After 401 or 403, no login or an expired one: wait this long, or until the credentials change.
+pub const LOGIN_S: i64 = 300;
+/// The popover asks for a new reading when the newest is older than this.
+pub const FRESH_S: i64 = 30;
+/// The whole request, connect to the last byte.
+pub const TIMEOUT: Duration = Duration::from_secs(10);
+/// While the worker waits for a new login, it looks at the credentials file's time this often.
+const LOOK_EVERY_S: i64 = 15;
+/// The most of an answer that is read (the real one is under 1 KiB).
+const BODY_MAX: u64 = 256 * 1024;
+
+/// Why a try gave no reading. Unit variants only: nothing from the credentials or the answer is carried (rule 1409).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Failure {
+    /// No credentials, or no access token in them.
+    NoLogin,
+    /// The token's `expiresAt` has passed: not sent.
+    Expired,
+    /// 401 or 403.
+    Refused,
+    /// 429 or 5xx.
+    Busy,
+    /// No answer: no connection, a timeout, a cut body.
+    Network,
+    /// An answer that is not the usage (another status, or a body without `five_hour` and `seven_day`).
+    Unexpected,
+}
+
+/// What the worker waits for after a try.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Wait {
+    Normal,
+    Busy,
+    Login,
+}
+
+impl Failure {
+    fn wait(self) -> Wait {
+        match self {
+            Failure::NoLogin | Failure::Expired | Failure::Refused => Wait::Login,
+            Failure::Busy | Failure::Unexpected => Wait::Busy,
+            Failure::Network => Wait::Normal,
+        }
+    }
+}
+
+/// Claude Code's access token, held only for one request. Its `Debug` never shows it; it has no `Display`.
+pub struct Token(String);
+
+impl std::fmt::Debug for Token {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Token(hidden)")
+    }
+}
+
+/// The token in Claude Code's credentials JSON (`claudeAiOauth.accessToken`), unless `expiresAt` (Unix ms) is at or
+/// before `now_ms`. The JSON (which also holds the refresh token) is dropped before this returns; a parse error is
+/// never formatted, since serde's messages can quote the text.
+pub fn token_from(creds: &str, now_ms: i64) -> Result<Token, Failure> {
+    let v: Value = serde_json::from_str(creds).map_err(|_| Failure::NoLogin)?;
+    let o = v.get("claudeAiOauth").ok_or(Failure::NoLogin)?;
+    let token = o
+        .get("accessToken")
+        .and_then(Value::as_str)
+        .filter(|t| !t.is_empty())
+        .ok_or(Failure::NoLogin)?;
+    if let Some(exp) = o.get("expiresAt").and_then(Value::as_f64)
+        && exp <= now_ms as f64
+    {
+        return Err(Failure::Expired);
+    }
+    Ok(Token(token.to_string()))
+}
+
+/// `<CLAUDE_CONFIG_DIR or ~/.claude>/.credentials.json`, where Claude Code keeps its login on Windows and Linux (and on
+/// macOS when the keychain is not used).
+pub fn creds_file() -> Option<PathBuf> {
+    let home = flare_agent::resume::claude_home()?;
+    let dir =
+        flare_agent::resume::store_root(&home, std::env::var_os("CLAUDE_CONFIG_DIR").as_deref());
+    Some(dir.join(".credentials.json"))
+}
+
+/// When the credentials file last changed (none without one, as on a Mac that keeps the login in the keychain).
+pub fn creds_stamp() -> Option<SystemTime> {
+    std::fs::metadata(creds_file()?)
+        .and_then(|m| m.modified())
+        .ok()
+}
+
+/// The credentials JSON: on macOS the keychain item first, then the file.
+fn read_creds() -> Option<String> {
+    if cfg!(target_os = "macos")
+        && let Some(s) = keychain_creds()
+    {
+        return Some(s);
+    }
+    std::fs::read_to_string(creds_file()?).ok()
+}
+
+/// `security find-generic-password -s "Claude Code-credentials" -w` (macOS; not tested on this PC). Its error output
+/// is dropped unread.
+fn keychain_creds() -> Option<String> {
+    let out = std::process::Command::new("/usr/bin/security")
+        .args([
+            "find-generic-password",
+            "-s",
+            "Claude Code-credentials",
+            "-w",
+        ])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    String::from_utf8(out.stdout)
+        .ok()
+        .map(|s| s.trim().to_string())
+}
+
+/// The limits in a 200 answer as of `now_unix`: `five_hour` and `seven_day` (as weekly), each checked like a status
+/// line's (percent clamped to 0 to 100, a reset time outside the window dropped). A null or bad field is `None`.
+/// A body that is not an object with at least one of the two keys is [`Failure::Unexpected`] (the endpoint changed).
+pub fn parse_usage(body: &str, now_unix: i64) -> Result<Report, Failure> {
+    let v: Value = serde_json::from_str(body).map_err(|_| Failure::Unexpected)?;
+    let o = v.as_object().ok_or(Failure::Unexpected)?;
+    if !o.contains_key("five_hour") && !o.contains_key("seven_day") {
+        return Err(Failure::Unexpected);
+    }
+    Ok(Report {
+        five_hour: o.get("five_hour").and_then(|l| account_limit(l, now_unix)),
+        weekly: o.get("seven_day").and_then(|l| account_limit(l, now_unix)),
+        context: None,
+    })
+}
+
+fn account_limit(v: &Value, now_unix: i64) -> Option<Limit> {
+    let used = pct(v.get("utilization")?)?;
+    let resets_at = iso_unix(v.get("resets_at")?.as_str()?)?;
+    in_window(resets_at, now_unix).then_some(Limit { used, resets_at })
+}
+
+/// An ISO-8601 time with a zone (`2026-12-06T01:00:00.290247+00:00`, `...Z`) as Unix seconds; fractions dropped.
+pub fn iso_unix(s: &str) -> Option<i64> {
+    let b = s.as_bytes();
+    let num = |from: usize, to: usize| -> Option<i64> {
+        let part = s.get(from..to)?;
+        if part.is_empty() || !part.bytes().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        part.parse().ok()
+    };
+    if b.len() < 20
+        || b[4] != b'-'
+        || b[7] != b'-'
+        || !matches!(b[10], b'T' | b't' | b' ')
+        || b[13] != b':'
+        || b[16] != b':'
+    {
+        return None;
+    }
+    let (y, mo, d) = (num(0, 4)?, num(5, 7)?, num(8, 10)?);
+    let (h, mi, se) = (num(11, 13)?, num(14, 16)?, num(17, 19)?);
+    if !(1..=12).contains(&mo) || !(1..=31).contains(&d) || h > 23 || mi > 59 || se > 60 {
+        return None;
+    }
+    let mut rest = &s[19..];
+    if let Some(frac) = rest.strip_prefix('.') {
+        let digits = frac.bytes().take_while(u8::is_ascii_digit).count();
+        if digits == 0 {
+            return None;
+        }
+        rest = &frac[digits..];
+    }
+    let offset = match rest {
+        "Z" | "z" => 0,
+        _ => {
+            let rb = rest.as_bytes();
+            if rb.len() != 6 || rb[3] != b':' {
+                return None;
+            }
+            let sign = match rb[0] {
+                b'+' => 1,
+                b'-' => -1,
+                _ => return None,
+            };
+            let oh: i64 = rest.get(1..3)?.parse().ok()?;
+            let om: i64 = rest.get(4..6)?.parse().ok()?;
+            if oh > 23 || om > 59 {
+                return None;
+            }
+            sign * (oh * 3600 + om * 60)
+        }
+    };
+    Some(days_from_civil(y, mo, d) * 86_400 + h * 3600 + mi * 60 + se - offset)
+}
+
+/// Days since 1970-01-01 of a proleptic Gregorian date (Howard Hinnant's `days_from_civil`).
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (m + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+/// One try: the token from `creds` (none read is [`Failure::NoLogin`]; an expired one is never handed to `get`), the
+/// request through `get`, then the answer. The credentials text is dropped before the request, the token right after.
+pub fn fetch_with(
+    creds: Option<String>,
+    now_unix: i64,
+    get: impl FnOnce(&Token) -> Result<(u16, String), Failure>,
+) -> Result<Report, Failure> {
+    let token = {
+        let text = creds.ok_or(Failure::NoLogin)?;
+        token_from(&text, now_unix.saturating_mul(1000))?
+    };
+    let got = get(&token);
+    drop(token);
+    let (status, body) = got?;
+    answer(status, &body, now_unix)
+}
+
+/// What a status and a body mean.
+pub fn answer(status: u16, body: &str, now_unix: i64) -> Result<Report, Failure> {
+    match status {
+        200 => parse_usage(body, now_unix),
+        401 | 403 => Err(Failure::Refused),
+        429 | 500..=599 => Err(Failure::Busy),
+        _ => Err(Failure::Unexpected),
+    }
+}
+
+/// The real try: Claude Code's login, one GET to [`URL`].
+pub fn fetch_live(now_unix: i64) -> Result<Report, Failure> {
+    fetch_with(read_creds(), now_unix, |t| http_get(URL, t))
+}
+
+/// One GET to `url` with the token in the Authorization header and nowhere else: no redirect is followed (the header
+/// never goes to another host), 10 s for the whole request, at most 256 KiB read. An error is never formatted (ureq's
+/// own logs leave the Authorization header out; `main` keeps `ureq_proto`, which can trace raw bytes, at info).
+fn http_get(url: &str, token: &Token) -> Result<(u16, String), Failure> {
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(TIMEOUT))
+        .http_status_as_error(false)
+        .max_redirects(0)
+        .build()
+        .into();
+    let mut resp = agent
+        .get(url)
+        .header("authorization", format!("Bearer {}", token.0))
+        .header("anthropic-beta", BETA)
+        .header("accept", "application/json")
+        .call()
+        .map_err(|_| Failure::Network)?;
+    let status = resp.status().as_u16();
+    if status != 200 {
+        return Ok((status, String::new()));
+    }
+    let body = resp
+        .body_mut()
+        .with_config()
+        .limit(BODY_MAX)
+        .read_to_string()
+        .map_err(|_| Failure::Network)?;
+    Ok((status, body))
+}
+
+/// Whether a log record is one of `ureq_proto`'s below info: its traces dump the raw request bytes, the Authorization
+/// header included. A prefix match, so no `RUST_LOG` directive (`ureq_proto::util=trace`, `ureq_proto::u=trace`) gets
+/// one through.
+pub fn raw_http_record(target: &str, level: log::Level) -> bool {
+    target.starts_with("ureq_proto") && level > log::Level::Info
+}
+
+/// The app's logger with [`raw_http_record`]s dropped (rule 1409); `main` installs it around `env_logger`.
+pub struct NoRawHttpLog<L>(pub L);
+
+impl<L: log::Log> log::Log for NoRawHttpLog<L> {
+    fn enabled(&self, m: &log::Metadata<'_>) -> bool {
+        !raw_http_record(m.target(), m.level()) && self.0.enabled(m)
+    }
+
+    fn log(&self, r: &log::Record<'_>) {
+        if !raw_http_record(r.target(), r.level()) {
+            self.0.log(r);
+        }
+    }
+
+    fn flush(&self) {
+        self.0.flush();
+    }
+}
+
+/// When to try next, on a monotonic clock in seconds. Kept by the owner and shared with each worker it starts, so a
+/// stop and a start never break the floor or a backoff (rule 1410).
+#[derive(Debug)]
+pub struct Pacer {
+    last_try: Option<i64>,
+    next: i64,
+    wait: Wait,
+    stamp: Option<SystemTime>,
+}
+
+impl Default for Pacer {
+    fn default() -> Self {
+        Self {
+            last_try: None,
+            next: 0,
+            wait: Wait::Normal,
+            stamp: None,
+        }
+    }
+}
+
+impl Pacer {
+    /// The switch went on, the card appeared or the popover asked: try at once, unless a backoff holds. The floor
+    /// always holds.
+    pub fn now_please(&mut self, now: i64) {
+        if self.wait == Wait::Normal {
+            self.next = self.next.min(now);
+        }
+    }
+
+    /// Whether a try may go at `now`; `stamp` is the credentials file's time now. While waiting for a new login, a
+    /// change of that time makes it due (after the floor).
+    pub fn due(&self, now: i64, stamp: Option<SystemTime>) -> bool {
+        let floor = self.last_try.is_none_or(|t| now - t >= FLOOR_S);
+        let login_changed = self.wait == Wait::Login && stamp.is_some() && stamp != self.stamp;
+        floor && (now >= self.next || login_changed)
+    }
+
+    /// A try starts at `now` (claimed before the request, so another worker waits out the floor).
+    pub fn claim(&mut self, now: i64, stamp: Option<SystemTime>) {
+        self.last_try = Some(now);
+        self.stamp = stamp;
+    }
+
+    /// A try ended at `now`: the next one per the outcome.
+    pub fn tried(&mut self, now: i64, outcome: Result<(), Failure>) {
+        let wait = outcome.err().map_or(Wait::Normal, Failure::wait);
+        self.wait = wait;
+        self.next = now
+            + match wait {
+                Wait::Normal => EVERY_S,
+                Wait::Busy => BUSY_S,
+                Wait::Login => LOGIN_S,
+            };
+    }
+
+    /// The earliest the next try can go (the floor included).
+    pub fn next_at(&self) -> i64 {
+        self.last_try
+            .map_or(self.next, |t| self.next.max(t + FLOOR_S))
+    }
+}
+
+/// One try's result for the window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ApiAnswer {
+    /// When it came (Unix seconds).
+    pub at_unix: i64,
+    pub result: Result<Report, Failure>,
+    /// The earliest next try (Unix seconds), for "trying again at 14:20".
+    pub retry_unix: i64,
+}
+
+/// A try: the Unix time in, the reading or why not out.
+pub type Fetch = Arc<dyn Fn(i64) -> Result<Report, Failure> + Send + Sync>;
+/// The credentials file's time now.
+pub type Stamp = Arc<dyn Fn() -> Option<SystemTime> + Send + Sync>;
+/// Where answers go (the window's message queue).
+pub type PostAnswer = Arc<dyn Fn(ApiAnswer) + Send + Sync>;
+
+fn lock(p: &Mutex<Pacer>) -> MutexGuard<'_, Pacer> {
+    p.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The worker, started and stopped by the window like the PC sampler. Under `cfg(test)` no thread is started unless a
+/// test asks for one with its own fetcher ([`ApiPoller::with`]); no test ever reaches the network.
+pub struct ApiPoller {
+    post: PostAnswer,
+    fetch: Fetch,
+    stamp: Stamp,
+    pacer: Arc<Mutex<Pacer>>,
+    epoch: Instant,
+    wake: Option<mpsc::Sender<()>>,
+    running: bool,
+    threads: bool,
+}
+
+impl ApiPoller {
+    /// The real poller (no thread under `cfg(test)`).
+    pub fn new(post: PostAnswer) -> Self {
+        Self::with(
+            post,
+            Arc::new(fetch_live),
+            Arc::new(creds_stamp),
+            !cfg!(test),
+        )
+    }
+
+    /// A poller over `fetch` and `stamp`; `threads` false starts no thread at all.
+    pub fn with(post: PostAnswer, fetch: Fetch, stamp: Stamp, threads: bool) -> Self {
+        Self {
+            post,
+            fetch,
+            stamp,
+            pacer: Arc::new(Mutex::new(Pacer::default())),
+            epoch: Instant::now(),
+            wake: None,
+            running: false,
+            threads,
+        }
+    }
+
+    /// Whether the window wants readings now.
+    pub fn running(&self) -> bool {
+        self.running
+    }
+
+    fn now(&self) -> i64 {
+        self.epoch.elapsed().as_secs() as i64
+    }
+
+    /// Starts the worker (it tries at once, unless the floor or a backoff says wait) or stops it. A second call with
+    /// the same value is a no-op.
+    pub fn set_running(&mut self, on: bool) {
+        if on == self.running {
+            return;
+        }
+        self.running = on;
+        if !on {
+            // Dropping the sender wakes the worker out of its wait: it ends (one in a request ends after it).
+            self.wake = None;
+            return;
+        }
+        lock(&self.pacer).now_please(self.now());
+        if !self.threads {
+            return;
+        }
+        let (tx, rx) = mpsc::channel::<()>();
+        self.wake = Some(tx);
+        let pacer = Arc::clone(&self.pacer);
+        let fetch = Arc::clone(&self.fetch);
+        let stamp = Arc::clone(&self.stamp);
+        let post = Arc::clone(&self.post);
+        let epoch = self.epoch;
+        let spawned = std::thread::Builder::new()
+            .name("flare-usage-api".into())
+            .spawn(move || work(&rx, &pacer, epoch, &fetch, &stamp, &post));
+        if let Err(e) = spawned {
+            log::warn!("the quick view's account source did not start: {e}");
+            self.wake = None;
+        }
+    }
+
+    /// The popover opened on an old reading: try now if the floor and any backoff allow.
+    pub fn poke(&mut self) {
+        if !self.running {
+            return;
+        }
+        lock(&self.pacer).now_please(self.now());
+        if let Some(tx) = &self.wake {
+            let _ = tx.send(());
+        }
+    }
+}
+
+impl Drop for ApiPoller {
+    fn drop(&mut self) {
+        self.wake = None;
+    }
+}
+
+fn work(
+    rx: &mpsc::Receiver<()>,
+    pacer: &Mutex<Pacer>,
+    epoch: Instant,
+    fetch: &Fetch,
+    stamp: &Stamp,
+    post: &PostAnswer,
+) {
+    let secs = || epoch.elapsed().as_secs() as i64;
+    loop {
+        let now = secs();
+        let st = stamp();
+        let go = {
+            let mut p = lock(pacer);
+            let due = p.due(now, st);
+            if due {
+                p.claim(now, st);
+            }
+            due
+        };
+        if go {
+            let result = fetch(unix_now());
+            let after = {
+                let mut p = lock(pacer);
+                let end = secs();
+                p.tried(end, result.map(|_| ()));
+                p.next_at() - end
+            };
+            let at = unix_now();
+            post(ApiAnswer {
+                at_unix: at,
+                result,
+                retry_unix: at + after,
+            });
+        }
+        let wait = (lock(pacer).next_at() - secs()).clamp(1, LOOK_EVERY_S);
+        match rx.recv_timeout(Duration::from_secs(wait as u64)) {
+            Ok(()) | Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => return,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// 2026-11-30 12:00 UTC, the day the fixture was taken.
+    const NOW: i64 = 1_796_040_000;
+    /// The fixture's `seven_day.resets_at`, 2026-12-06T01:00:00.290247+00:00 (`date -u -d ... +%s`).
+    const WEEKLY_RESET: i64 = 1_796_518_800;
+    const SAMPLE: &str = include_str!("../tests/fixtures/usage_api_sample.json");
+    const SECRET: &str = "sk-ant-oat01-SECRET-never-shown";
+
+    fn creds(expires_ms: i64) -> String {
+        format!(
+            r#"{{"claudeAiOauth":{{"accessToken":"{SECRET}","refreshToken":"sk-ant-ort01-REFRESH","expiresAt":{expires_ms},"scopes":["user:inference"]}}}}"#
+        )
+    }
+
+    #[test]
+    fn the_fixture_reads_weekly_5_and_its_reset_in_unix_seconds() {
+        let r = parse_usage(SAMPLE, NOW).expect("the fixture parses");
+        assert_eq!(
+            r.weekly,
+            Some(Limit {
+                used: 5.0,
+                resets_at: WEEKLY_RESET
+            })
+        );
+        assert_eq!(r.five_hour, None, "null in the fixture");
+        assert_eq!(r.context, None, "the account never gives a context");
+    }
+
+    #[test]
+    fn nulls_bad_fields_and_far_resets_read_as_none() {
+        let r = parse_usage(r#"{"five_hour":null,"seven_day":null}"#, NOW).unwrap();
+        assert_eq!(r, Report::default());
+        let at = "2026-11-30T14:00:00Z";
+        for bad in [
+            format!(r#"{{"five_hour":{{"utilization":"5","resets_at":"{at}"}}}}"#),
+            r#"{"five_hour":{"utilization":5}}"#.to_string(),
+            r#"{"five_hour":{"utilization":5,"resets_at":"tomorrow"}}"#.to_string(),
+            r#"{"five_hour":{"utilization":5,"resets_at":1796047200}}"#.to_string(),
+            r#"{"five_hour":{"utilization":5,"resets_at":"2027-01-30T14:00:00Z"}}"#.to_string(),
+            r#"{"five_hour":[],"seven_day":7}"#.to_string(),
+        ] {
+            assert_eq!(parse_usage(&bad, NOW), Ok(Report::default()), "{bad}");
+        }
+        let r = parse_usage(
+            &format!(r#"{{"five_hour":{{"utilization":130.5,"resets_at":"{at}"}}}}"#),
+            NOW,
+        )
+        .unwrap();
+        assert_eq!(r.five_hour.map(|l| l.used), Some(100.0), "clamped");
+        assert_eq!(r.five_hour.map(|l| l.resets_at), Some(NOW + 7200));
+    }
+
+    #[test]
+    fn garbage_is_an_unexpected_answer() {
+        for bad in [
+            "",
+            "not json",
+            "[]",
+            "null",
+            "{}",
+            r#"{"limits":[]}"#,
+            "<html>",
+        ] {
+            assert_eq!(parse_usage(bad, NOW), Err(Failure::Unexpected), "{bad}");
+        }
+    }
+
+    #[test]
+    fn iso_times_read_with_their_zone() {
+        assert_eq!(iso_unix("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(
+            iso_unix("2026-12-06T01:00:00.290247+00:00"),
+            Some(WEEKLY_RESET)
+        );
+        assert_eq!(iso_unix("2026-12-06T03:00:00+02:00"), Some(WEEKLY_RESET));
+        assert_eq!(iso_unix("2026-12-05T20:30:00-04:30"), Some(WEEKLY_RESET));
+        assert_eq!(iso_unix("2024-02-29T00:00:00Z"), Some(1_709_164_800));
+        for bad in [
+            "",
+            "2026-12-06",
+            "2026-12-06T01:00:00",
+            "2026-13-06T01:00:00Z",
+            "2026-12-06T01:00:00.+00:00",
+            "2026-12-06T01:00:00+0000",
+            "2026/12/06T01:00:00Z",
+            "2026-12-06T01:00:00Zjunk",
+            "２026-12-06T01:00:00Z",
+        ] {
+            assert_eq!(iso_unix(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_token_is_read_unless_missing_or_expired() {
+        let t = token_from(&creds((NOW + 3600) * 1000), NOW * 1000).expect("a live token");
+        assert_eq!(t.0, SECRET);
+        assert_eq!(
+            token_from(&creds(NOW * 1000), NOW * 1000).err(),
+            Some(Failure::Expired)
+        );
+        for bad in [
+            "",
+            "{",
+            "{}",
+            r#"{"claudeAiOauth":{}}"#,
+            r#"{"claudeAiOauth":{"accessToken":""}}"#,
+            r#"{"claudeAiOauth":{"accessToken":5}}"#,
+        ] {
+            assert_eq!(
+                token_from(bad, NOW * 1000).err(),
+                Some(Failure::NoLogin),
+                "{bad}"
+            );
+        }
+        // No expiresAt: the token is sent and the answer decides.
+        assert!(
+            token_from(
+                &format!(r#"{{"claudeAiOauth":{{"accessToken":"{SECRET}"}}}}"#),
+                0
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn an_expired_or_missing_login_makes_no_call() {
+        let called = std::cell::Cell::new(false);
+        let get = |_: &Token| -> Result<(u16, String), Failure> {
+            called.set(true);
+            Ok((200, SAMPLE.to_string()))
+        };
+        assert_eq!(
+            fetch_with(Some(creds(NOW * 1000 - 1)), NOW, get),
+            Err(Failure::Expired)
+        );
+        assert_eq!(fetch_with(None, NOW, get), Err(Failure::NoLogin));
+        assert!(!called.get(), "no request without a live token");
+        assert!(fetch_with(Some(creds((NOW + 60) * 1000)), NOW, get).is_ok());
+        assert!(called.get());
+    }
+
+    #[test]
+    fn each_status_means_its_failure() {
+        assert!(answer(200, SAMPLE, NOW).is_ok());
+        assert_eq!(answer(200, "oops", NOW), Err(Failure::Unexpected));
+        assert_eq!(answer(401, "", NOW), Err(Failure::Refused));
+        assert_eq!(answer(403, "", NOW), Err(Failure::Refused));
+        assert_eq!(answer(429, "", NOW), Err(Failure::Busy));
+        assert_eq!(answer(503, "", NOW), Err(Failure::Busy));
+        assert_eq!(answer(404, "", NOW), Err(Failure::Unexpected));
+        assert_eq!(answer(302, "", NOW), Err(Failure::Unexpected));
+    }
+
+    /// Rule 1409: the token shows in no `Debug`, no failure, no answer and no error string.
+    #[test]
+    fn the_token_never_appears_in_any_debug_or_error() {
+        let t = token_from(&creds((NOW + 3600) * 1000), NOW * 1000).unwrap();
+        let mut seen = vec![format!("{t:?}")];
+        for status in [200, 401, 403, 429, 500, 404] {
+            let r = fetch_with(Some(creds((NOW + 3600) * 1000)), NOW, |_| {
+                Ok((status, format!("{{\"echo\":\"{SECRET}\"}}")))
+            });
+            seen.push(format!("{r:?}"));
+            seen.push(format!(
+                "{:?}",
+                ApiAnswer {
+                    at_unix: NOW,
+                    result: r,
+                    retry_unix: NOW
+                }
+            ));
+        }
+        for creds_text in [creds(0), "{\"claudeAiOauth\":".to_string() + SECRET] {
+            seen.push(format!(
+                "{:?}",
+                fetch_with(Some(creds_text), NOW, |_| Err(Failure::Network))
+            ));
+        }
+        seen.push(format!("{:?}", Pacer::default()));
+        for s in &seen {
+            assert!(!s.contains("SECRET") && !s.contains("REFRESH"), "{s}");
+        }
+    }
+
+    /// Rule 1409: `ureq_proto`'s debug and trace records never reach the app's logger, whatever its filter, and the
+    /// app installs the wrapper.
+    #[test]
+    fn raw_http_traces_never_reach_the_log() {
+        use log::Log;
+        struct Keep(Mutex<Vec<String>>);
+        impl log::Log for Keep {
+            fn enabled(&self, _: &log::Metadata<'_>) -> bool {
+                true
+            }
+            fn log(&self, r: &log::Record<'_>) {
+                self.0
+                    .lock()
+                    .unwrap()
+                    .push(format!("{} {}", r.target(), r.args()));
+            }
+            fn flush(&self) {}
+        }
+        let l = NoRawHttpLog(Keep(Mutex::new(Vec::new())));
+        for (target, level) in [
+            ("ureq_proto::util", log::Level::Trace),
+            ("ureq_proto::client", log::Level::Debug),
+            ("ureq_proto", log::Level::Trace),
+            ("ureq::run", log::Level::Debug),
+            ("ureq_proto::client", log::Level::Warn),
+            ("flare::usage_api", log::Level::Trace),
+        ] {
+            let meta = log::Metadata::builder().target(target).level(level).build();
+            assert_eq!(
+                l.enabled(&meta),
+                !raw_http_record(target, level),
+                "{target}"
+            );
+            l.log(
+                &log::Record::builder()
+                    .target(target)
+                    .level(level)
+                    .args(format_args!("{SECRET}"))
+                    .build(),
+            );
+        }
+        let kept = l.0.0.lock().unwrap().clone();
+        assert_eq!(kept.len(), 3, "{kept:?}");
+        assert!(
+            kept.iter()
+                .all(|k| !k.starts_with("ureq_proto ") && !k.starts_with("ureq_proto::util"))
+        );
+        let main = include_str!("main.rs");
+        assert!(
+            main.contains("usage_api::NoRawHttpLog(logger)"),
+            "main installs the wrapper"
+        );
+    }
+
+    /// The request a loopback server sees: the token only in the Authorization header, the beta header, no redirect
+    /// followed, and a 429 read as a status (not an error).
+    #[test]
+    fn the_request_carries_the_token_only_in_its_header() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        let serve = |reply: &'static str| {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let h = std::thread::spawn(move || {
+                let (mut s, _) = listener.accept().unwrap();
+                s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                let mut buf = vec![0u8; 8192];
+                let mut got = Vec::new();
+                while !got.windows(4).any(|w| w == b"\r\n\r\n") {
+                    let n = s.read(&mut buf).unwrap();
+                    if n == 0 {
+                        break;
+                    }
+                    got.extend_from_slice(&buf[..n]);
+                }
+                s.write_all(reply.as_bytes()).unwrap();
+                String::from_utf8_lossy(&got).to_string()
+            });
+            (format!("http://127.0.0.1:{port}/api/oauth/usage"), h)
+        };
+        let token = Token(SECRET.to_string());
+        let body = SAMPLE.trim();
+        let ok: &'static str = Box::leak(
+            format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .into_boxed_str(),
+        );
+        let (url, h) = serve(ok);
+        let (status, got) = http_get(&url, &token).expect("an answer");
+        assert_eq!(status, 200);
+        assert_eq!(
+            answer(status, &got, NOW).unwrap().weekly.map(|l| l.used),
+            Some(5.0)
+        );
+        let req = h.join().unwrap().to_ascii_lowercase();
+        let first = req.lines().next().unwrap().to_string();
+        assert_eq!(first, "get /api/oauth/usage http/1.1");
+        assert!(req.contains(&format!(
+            "authorization: bearer {}",
+            SECRET.to_ascii_lowercase()
+        )));
+        assert!(req.contains("anthropic-beta: oauth-2025-04-20"));
+        assert_eq!(
+            req.matches(&SECRET.to_ascii_lowercase()).count(),
+            1,
+            "once, in the header"
+        );
+
+        let (url, h) = serve(
+            "HTTP/1.1 429 Too Many Requests\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+        );
+        assert_eq!(http_get(&url, &token).map(|(s, _)| s), Ok(429));
+        h.join().unwrap();
+        let (url, h) = serve(
+            "HTTP/1.1 302 Found\r\nlocation: http://127.0.0.1:9/steal\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+        );
+        let r = http_get(&url, &token).map(|(s, _)| s);
+        assert!(
+            matches!(r, Ok(302) | Err(Failure::Network)),
+            "not followed: {r:?}"
+        );
+        h.join().unwrap();
+    }
+
+    /// Rule 1410: the pace after each outcome, the 60 s floor, and a new login cutting the wait short.
+    #[test]
+    fn the_backoff_timings() {
+        let mut p = Pacer::default();
+        assert!(p.due(0, None), "at once the first time");
+        p.claim(0, None);
+        p.tried(1, Ok(()));
+        assert_eq!(p.next_at(), 1 + EVERY_S);
+        assert!(!p.due(100, None) && p.due(121, None));
+        // The popover asks: the floor holds.
+        p.now_please(30);
+        assert!(!p.due(59, None), "never within 60 s");
+        assert!(p.due(60, None));
+        p.claim(60, None);
+        p.tried(61, Err(Failure::Busy));
+        assert_eq!(p.next_at(), 61 + BUSY_S);
+        p.now_please(200);
+        assert!(!p.due(200, None), "a backoff holds against the popover");
+        assert!(p.due(661, None));
+        p.claim(661, None);
+        p.tried(661, Err(Failure::Network));
+        assert_eq!(
+            p.next_at(),
+            661 + EVERY_S,
+            "a network error waits a normal tick"
+        );
+        p.claim(781, None);
+        p.tried(781, Err(Failure::Unexpected));
+        assert_eq!(p.next_at(), 781 + BUSY_S);
+        // A login problem: 5 minutes, or the credentials changing (after the floor).
+        let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1000);
+        let t1 = t0 + Duration::from_secs(1);
+        for f in [Failure::NoLogin, Failure::Expired, Failure::Refused] {
+            let mut p = Pacer::default();
+            p.claim(0, Some(t0));
+            p.tried(0, Err(f));
+            assert_eq!(p.next_at(), LOGIN_S, "{f:?}");
+            assert!(!p.due(100, Some(t0)), "{f:?}: the same login");
+            assert!(
+                !p.due(30, Some(t1)),
+                "{f:?}: a new login, but within the floor"
+            );
+            assert!(p.due(61, Some(t1)), "{f:?}: a new login");
+            assert!(p.due(LOGIN_S, Some(t0)), "{f:?}: 5 minutes");
+        }
+        // No credentials file at the try, one later: that is a change too.
+        let mut p = Pacer::default();
+        p.claim(0, None);
+        p.tried(0, Err(Failure::NoLogin));
+        assert!(!p.due(90, None));
+        assert!(p.due(90, Some(t0)));
+    }
+
+    fn counting(threads: bool) -> (ApiPoller, Arc<AtomicUsize>, Arc<AtomicUsize>) {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let answers = Arc::new(AtomicUsize::new(0));
+        let c = Arc::clone(&calls);
+        let a = Arc::clone(&answers);
+        let poller = ApiPoller::with(
+            Arc::new(move |_| {
+                a.fetch_add(1, Ordering::SeqCst);
+            }),
+            Arc::new(move |_| {
+                c.fetch_add(1, Ordering::SeqCst);
+                Ok(Report::default())
+            }),
+            Arc::new(|| None),
+            threads,
+        );
+        (poller, calls, answers)
+    }
+
+    fn wait_for(n: &AtomicUsize, want: usize) {
+        let until = Instant::now() + Duration::from_secs(5);
+        while n.load(Ordering::SeqCst) < want && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Rule 1408: off means no worker and no try; on tries at once; a stop and a start within the floor make no
+    /// second try (rule 1410).
+    #[test]
+    fn off_means_no_worker_and_a_restart_keeps_the_floor() {
+        let (mut p, calls, answers) = counting(true);
+        std::thread::sleep(Duration::from_millis(150));
+        assert_eq!(calls.load(Ordering::SeqCst), 0, "never switched on: no try");
+        assert!(!p.running() && p.wake.is_none(), "no worker");
+        p.set_running(true);
+        wait_for(&answers, 1);
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "at once when switched on");
+        for _ in 0..2 {
+            p.set_running(false);
+            assert!(p.wake.is_none());
+            p.set_running(true);
+            p.poke();
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "hidden and shown twice: still one try"
+        );
+        p.set_running(false);
+        // The default poller under test starts no thread at all.
+        let (mut q, calls, _) = counting(false);
+        q.set_running(true);
+        q.poke();
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert!(q.running());
+    }
+
+    /// The one manual check against the real endpoint (`cargo test -p flare --bin flare usage_api -- --ignored
+    /// --nocapture`): prints only the parsed percentages and reset times, never the token.
+    #[test]
+    #[ignore = "calls api.anthropic.com with this PC's Claude Code login"]
+    fn the_real_endpoint_answers() {
+        match fetch_live(unix_now()) {
+            Ok(r) => eprintln!(
+                "five_hour {:?} weekly {:?}",
+                r.five_hour.map(|l| (l.used, l.resets_at)),
+                r.weekly.map(|l| (l.used, l.resets_at))
+            ),
+            Err(f) => panic!("no reading: {f:?}"),
+        }
+    }
+}

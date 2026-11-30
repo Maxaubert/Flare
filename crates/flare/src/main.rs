@@ -106,6 +106,7 @@ mod timer_registry;
 mod ui_clock;
 mod ui_font;
 mod update_ctl;
+mod usage_api;
 mod usage_feed;
 mod web_ctl;
 mod window;
@@ -124,7 +125,14 @@ fn main() {
     ship_ctl::bootstrap();
     startup_trace::mark(startup_trace::Phase::Main);
     let start = std::time::Instant::now();
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    // `ureq_proto` traces the raw bytes of every request, headers and all: the wrapper drops its debug and trace records
+    // whatever RUST_LOG says, so the quick view's account request never puts Claude Code's token in a log (rule 1409).
+    let logger =
+        env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).build();
+    let max = logger.filter();
+    if log::set_boxed_logger(Box::new(usage_api::NoRawHttpLog(logger))).is_ok() {
+        log::set_max_level(max);
+    }
     let argv: Vec<String> = startup::args_after_exe();
     let env_renderer = std::env::var("FLARE_RENDERER").ok();
     // The GPU device is built on a worker thread while the rest of start-up runs (Task 64).

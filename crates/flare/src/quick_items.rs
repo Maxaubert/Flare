@@ -4,7 +4,8 @@
 
 use flare_settings::quick_view::DEFAULT_ITEMS;
 
-use crate::usage_feed::Limit;
+use crate::usage_api::Failure;
+use crate::usage_feed::{Limit, LimitsFrom};
 
 /// The ticks of a row: each one is 5 %.
 pub const TICKS: i32 = 20;
@@ -422,10 +423,33 @@ fn weekday(y: i32, m: i32, d: i32) -> usize {
     (days + 3).rem_euclid(7) as usize
 }
 
-/// The popover's quiet line: where the limits come from and how old they are, or that they need the feed.
-pub fn source_line(limits_at: Option<i64>, now_unix: i64) -> String {
+/// What the account source (rules 1408 to 1411) has to say in the popover's foot.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum AccountNote {
+    /// "Read limits from your Claude account" is off.
+    Off,
+    /// On, and no try has ended since.
+    Asking,
+    /// On, and the last try gave a reading.
+    Fine,
+    /// On, and the last try failed; the next try is at the Unix time.
+    Failed(Failure, i64),
+}
+
+/// The popover's quiet line: where the newest limits came from and how old they are, or what waits for them.
+pub fn source_line(
+    limits_at: Option<i64>,
+    from: LimitsFrom,
+    account: AccountNote,
+    now_unix: i64,
+) -> String {
     let Some(at) = limits_at else {
-        return "Limits need the status line feed.".to_string();
+        return match account {
+            AccountNote::Off => "Limits need the status line feed.",
+            AccountNote::Asking => "Asking your Claude account.",
+            AccountNote::Fine | AccountNote::Failed(..) => "No limits yet.",
+        }
+        .to_string();
     };
     let s = (now_unix - at).max(0);
     let ago = if s < 60 {
@@ -437,7 +461,29 @@ pub fn source_line(limits_at: Option<i64>, now_unix: i64) -> String {
     } else {
         format!("{} d ago", s / 86_400)
     };
-    format!("From the status line, {ago}")
+    let from = match from {
+        LimitsFrom::StatusLine => "From the status line",
+        LimitsFrom::Account => "From your Claude account",
+    };
+    format!("{from}, {ago}")
+}
+
+/// Why the account gave no reading on its last try, on the line under the source; "" when it is off or fine. The
+/// time of the next try is local `HH:MM` through `tz` (as the reset times).
+pub fn account_problem(account: AccountNote, tz: &dyn Fn(i64) -> [i32; 7]) -> String {
+    let AccountNote::Failed(f, retry_unix) = account else {
+        return String::new();
+    };
+    let at = tz(retry_unix.saturating_mul(1000));
+    let hm = format!("{:02}:{:02}", at[3], at[4]);
+    match f {
+        Failure::NoLogin => "Not signed in to Claude Code.".to_string(),
+        Failure::Expired => "Login expired, renews when Claude Code runs.".to_string(),
+        Failure::Refused => format!("Anthropic refused the login, trying again at {hm}."),
+        Failure::Busy => format!("Anthropic is busy, trying again at {hm}."),
+        Failure::Network => format!("No connection, trying again at {hm}."),
+        Failure::Unexpected => format!("Unexpected answer, trying again at {hm}."),
+    }
 }
 
 /// The card's accessible name: "Quick view: 5-hour 62 %, weekly 84 %, context 41 %. Opens the choices."
@@ -834,19 +880,49 @@ mod tests {
 
     #[test]
     fn the_source_line_says_how_old_the_limits_are() {
-        assert_eq!(source_line(None, NOW), "Limits need the status line feed.");
+        let line = |at| source_line(at, LimitsFrom::StatusLine, AccountNote::Off, NOW);
+        assert_eq!(line(None), "Limits need the status line feed.");
+        assert_eq!(line(Some(NOW - 180)), "From the status line, 3 m ago");
+        assert_eq!(line(Some(NOW - 5)), "From the status line, just now");
+        assert_eq!(line(Some(NOW - 7200)), "From the status line, 2 h ago");
+    }
+
+    /// Rule 1411: the line names the source of the newest limits, and what the account source waits for.
+    #[test]
+    fn the_source_line_names_the_account_and_its_problem() {
         assert_eq!(
-            source_line(Some(NOW - 180), NOW),
+            source_line(Some(NOW - 60), LimitsFrom::Account, AccountNote::Fine, NOW),
+            "From your Claude account, 1 m ago"
+        );
+        let busy = AccountNote::Failed(Failure::Busy, NOW + 600);
+        assert_eq!(
+            source_line(Some(NOW - 180), LimitsFrom::StatusLine, busy, NOW),
             "From the status line, 3 m ago"
         );
         assert_eq!(
-            source_line(Some(NOW - 5), NOW),
-            "From the status line, just now"
+            source_line(None, LimitsFrom::StatusLine, AccountNote::Asking, NOW),
+            "Asking your Claude account."
         );
         assert_eq!(
-            source_line(Some(NOW - 7200), NOW),
-            "From the status line, 2 h ago"
+            source_line(None, LimitsFrom::StatusLine, busy, NOW),
+            "No limits yet."
         );
+        // 2026-11-30 00:53:20 UTC + 600 s, read in UTC.
+        assert_eq!(
+            account_problem(busy, &utc),
+            "Anthropic is busy, trying again at 01:03."
+        );
+        assert_eq!(
+            account_problem(AccountNote::Failed(Failure::NoLogin, NOW), &utc),
+            "Not signed in to Claude Code."
+        );
+        assert_eq!(
+            account_problem(AccountNote::Failed(Failure::Network, NOW + 120), &utc),
+            "No connection, trying again at 00:55."
+        );
+        for quiet in [AccountNote::Off, AccountNote::Asking, AccountNote::Fine] {
+            assert_eq!(account_problem(quiet, &utc), "");
+        }
     }
 
     #[test]

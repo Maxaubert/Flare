@@ -44,6 +44,11 @@ struct Fx {
 }
 
 fn fx_at(scale: f32) -> Fx {
+    fx_sized(scale, 1000, 640)
+}
+
+/// The fixture in a window of `w` by `h` logical px.
+fn fx_sized(scale: f32, w: u32, h: u32) -> Fx {
     let prefs = PrefStore::memory();
     let look = LookStore::new(prefs.clone());
     let q: Queue = Arc::default();
@@ -55,7 +60,7 @@ fn fx_at(scale: f32) -> Fx {
                 .push_back(m);
         })
     };
-    let h = Harness::new(scale, 1000, 640, || AppWindow::new().unwrap());
+    let h = Harness::new(scale, w, h, || AppWindow::new().unwrap());
     h.comp.set_front_kind(1);
     h.advance(0);
     let opened: Rc<RefCell<Vec<PathBuf>>> = Rc::default();
@@ -899,4 +904,42 @@ fn show_all_expands_and_show_fewer_collapses_and_the_label_says_how_many() {
 #[test]
 fn the_pencil_is_on_the_selected_card_only_and_opens_the_editor_seeded_from_it() {
     every_scale(the_pencil_is_on_the_selected_card_only_and_opens_the_editor_seeded_from_it_at);
+}
+
+/// Rule 1408: Settings > Agents draws "Read limits from your Claude account" right under "Usage in the sidebar", off,
+/// with its subtext; switched on through the row, it stores the choice. With `FLARE_QUICKVIEW_SHOTS=<folder>` the page
+/// is saved at 100 and 150 percent.
+#[test]
+fn the_account_source_row_sits_under_the_quick_view_row() {
+    let shots = std::env::var("FLARE_QUICKVIEW_SHOTS").ok();
+    for s in [1.0_f32, 1.5] {
+        let f = fx_sized(s, 1000, 1000);
+        f.page("agents");
+        f.h.advance(0);
+        let ids = f.row_ids();
+        let at = ids
+            .iter()
+            .position(|i| i == "quickview-on")
+            .expect("the quick view row");
+        assert_eq!(ids[at + 1], "quickview-api");
+        let row = f.row("quickview-api").expect("the account row");
+        assert_eq!(row.label.as_str(), "Read limits from your Claude account");
+        assert_eq!(
+            row.sub.as_str(),
+            flare_settings::page::agents::QUICKVIEW_API_SUB
+        );
+        assert!(!row.on && !row.off && row.tap);
+        if let Some(dir) = &shots {
+            let dir = PathBuf::from(dir);
+            std::fs::create_dir_all(&dir).expect("the folder");
+            let pct = (s * 100.0) as u32;
+            f.h.render()
+                .save_png(&dir.join(format!("settings-account-{pct}.png")))
+                .unwrap();
+        }
+        f.b().invoke_row_switch("quickview-api".into(), true);
+        f.pump();
+        assert!(flare_settings::quick_view::quickview_api(&f.prefs));
+        assert!(f.row("quickview-api").expect("the account row").on);
+    }
 }

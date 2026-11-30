@@ -199,6 +199,11 @@ fn switch(ctx: &Ctx, row: &str, on: bool) -> Vec<Effect> {
             quick_view::set_quickview_on(p, on)
         }
         "quickview-on" => {}
+        // Greyed with the quick view's own switch (rule 1408): the stored choice stays as it was.
+        "quickview-api" if quick_view::quickview_api_open(p) => {
+            quick_view::set_quickview_api(p, on)
+        }
+        "quickview-api" => {}
         "taskbar-badge" => agent_prefs::set_taskbar_badge_on(p, on),
         "agent-guard" => agent_prefs::set_agent_guard(p, on),
         "agent-keys" => term_prefs::set_agent_keys(p, on),
@@ -429,6 +434,29 @@ mod tests {
         set_tab_layout(&r.prefs, TabLayout::Vertical);
         flip(true);
         assert!(quick_view::quickview_on(&r.prefs));
+    }
+
+    /// Rule 1408: the account switch is refused while the quick view is off or tabs are horizontal.
+    #[test]
+    fn the_account_switch_changes_only_while_the_quick_view_can_show() {
+        let r = Rig::new();
+        let flip = |on: bool| {
+            r.go(Event::Switch {
+                row: "quickview-api".into(),
+                on,
+            });
+        };
+        flip(true);
+        assert!(quick_view::quickview_api(&r.prefs));
+        quick_view::set_quickview_on(&r.prefs, false);
+        flip(false);
+        assert!(
+            quick_view::quickview_api(&r.prefs),
+            "refused while the quick view is off"
+        );
+        quick_view::set_quickview_on(&r.prefs, true);
+        flip(false);
+        assert!(!quick_view::quickview_api(&r.prefs));
     }
 
     #[test]
@@ -736,6 +764,10 @@ mod tests {
                 continue;
             }
             seen += 1;
+            if def.id == "quickview-api" {
+                // Greyed while the quick view is off (rule 1408), and the row before it just switched it off.
+                quick_view::set_quickview_on(&r.prefs, true);
+            }
             r.go(Event::Switch {
                 row: def.id.into(),
                 on: false,

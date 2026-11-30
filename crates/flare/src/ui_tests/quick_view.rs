@@ -1,7 +1,7 @@
 //! Component tests for the sidebar quick view (issue #354, rules 1403 to 1406), headless: the card's place between the
 //! plugin sections and the foot, its ticks and tones, when it hides, its click and keys, and the popover's keys and
-//! presses. With `FLARE_QUICKVIEW_SHOTS=<folder>` the screenshot test saves the card (Ticks and Dials) and the open
-//! popover at 100 and 150 percent.
+//! presses, and its foot with the account source (rules 1408 to 1411). With `FLARE_QUICKVIEW_SHOTS=<folder>` the
+//! screenshot test saves the card (Ticks and Dials) and the open popover at 100 and 150 percent.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -9,9 +9,10 @@ use std::rc::Rc;
 use slint::platform::{Key, PointerEventButton};
 use slint::{ModelRc, SharedString, VecModel};
 
-use crate::quick_items::{self as qi, Facts};
+use crate::quick_items::{self as qi, AccountNote, Facts};
 use crate::ui_harness::{Frame, Harness, SCALES};
-use crate::usage_feed::Limit;
+use crate::usage_api::Failure;
+use crate::usage_feed::{Limit, LimitsFrom};
 use crate::{
     AppWindow, PluginRow, QuickPick, QuickRow, QuickViewPopoverPreview, TabRow, TabSidebarPreview,
 };
@@ -294,6 +295,25 @@ struct Pop {
 }
 
 fn pop(scale: f32, items: &[&str], look: i32, limits: bool) -> Pop {
+    pop_from(
+        scale,
+        items,
+        look,
+        limits,
+        LimitsFrom::StatusLine,
+        AccountNote::Off,
+    )
+}
+
+/// The popover with its foot as the window would set it for this source and account note.
+fn pop_from(
+    scale: f32,
+    items: &[&str],
+    look: i32,
+    limits: bool,
+    from: LimitsFrom,
+    account: AccountNote,
+) -> Pop {
     let mut f = facts();
     if !limits {
         f.five_hour = None;
@@ -322,7 +342,8 @@ fn pop(scale: f32, items: &[&str], look: i32, limits: bool) -> Pop {
     } else {
         ""
     };
-    let source = qi::source_line(f.limits_at, NOW);
+    let source = qi::source_line(f.limits_at, from, account, NOW);
+    let problem = qi::account_problem(account, &qi::local_fields);
     let h = Harness::new(scale, 600, 480, move || {
         let c = QuickViewPopoverPreview::new().expect("the preview builds");
         c.set_picks(ModelRc::new(VecModel::from(models)));
@@ -331,6 +352,8 @@ fn pop(scale: f32, items: &[&str], look: i32, limits: bool) -> Pop {
         c.set_note(note.into());
         c.set_source(source.as_str().into());
         c.set_link(!limits);
+        c.set_problem(problem.as_str().into());
+        c.set_account_link(account == AccountNote::Off);
         c
     });
     let said = Rc::new(RefCell::new(Vec::new()));
@@ -349,6 +372,9 @@ fn pop(scale: f32, items: &[&str], look: i32, limits: bool) -> Pop {
     let s = Rc::clone(&said);
     h.comp
         .on_link_clicked(move || s.borrow_mut().push("link".into()));
+    let s = Rc::clone(&said);
+    h.comp
+        .on_account_clicked(move || s.borrow_mut().push("account".into()));
     let s = Rc::clone(&said);
     h.comp
         .on_dropped(move |id, y| s.borrow_mut().push(format!("drop {id} {}", y.round())));
@@ -462,6 +488,47 @@ fn with_no_reading_the_foot_offers_the_setup_link() {
     assert_eq!(p.take(), vec!["link"]);
 }
 
+/// Rule 1408: with the account source off the foot offers "Read from your account", left of the setup link when that
+/// shows too; a press on it asks for the account.
+#[test]
+fn the_account_link_asks_for_the_account_source() {
+    for s in SCALES {
+        for limits in [true, false] {
+            let p = pop(s, &DEFAULTS, 0, limits);
+            let c = &p.h.comp;
+            let foot_y = c.get_card_y() + c.get_card_h() - 12.0 - 8.0;
+            let right = c.get_card_x() + 330.0 - 12.0 - if limits { 0.0 } else { 96.0 + 16.0 };
+            p.h.click(right - 40.0, foot_y);
+            assert_eq!(p.take(), vec!["account"], "scale {s}, limits {limits}");
+            if !limits {
+                p.h.click(c.get_card_x() + 330.0 - 12.0 - 30.0, foot_y);
+                assert_eq!(p.take(), vec!["link"], "scale {s}");
+            }
+        }
+    }
+}
+
+/// Rule 1411: the foot is one line when the account source is on and fine, and grows a line for the problem and one
+/// for the links.
+#[test]
+fn the_foot_grows_with_the_problem_and_the_links() {
+    let h = |from, account, limits| {
+        let p = pop_from(1.0, &DEFAULTS, 0, limits, from, account);
+        p.h.comp.get_card_h()
+    };
+    let fine = h(LimitsFrom::Account, AccountNote::Fine, true);
+    let busy = h(
+        LimitsFrom::Account,
+        AccountNote::Failed(Failure::Busy, NOW + 600),
+        true,
+    );
+    let off = h(LimitsFrom::StatusLine, AccountNote::Off, true);
+    let off_none = h(LimitsFrom::StatusLine, AccountNote::Off, false);
+    assert!(near(busy - fine, 20.0, 0.6), "{fine} {busy}");
+    assert!(near(off - fine, 20.0, 0.6), "{fine} {off}");
+    assert!(near(off_none, off, 0.6), "both links share one row");
+}
+
 // ---- the window: a second click on the card closes the popover ----
 
 #[test]
@@ -534,6 +601,23 @@ fn screenshots_of_the_card_and_the_popover() {
         p.h.render()
             .save_png(&dir.join(format!("popover-no-feed-{pct}.png")))
             .unwrap();
+        // The account source on: a reading from the account, then its last try turned away as busy.
+        let p = pop_from(
+            s,
+            &DEFAULTS,
+            0,
+            true,
+            LimitsFrom::Account,
+            AccountNote::Fine,
+        );
+        p.h.render()
+            .save_png(&dir.join(format!("popover-account-{pct}.png")))
+            .unwrap();
+        let busy = AccountNote::Failed(Failure::Busy, NOW + 600);
+        let p = pop_from(s, &DEFAULTS, 0, true, LimitsFrom::Account, busy);
+        p.h.render()
+            .save_png(&dir.join(format!("popover-account-busy-{pct}.png")))
+            .unwrap();
         // The whole window in the default theme (its own warn and danger): the sidebar with the card, the popover
         // open beside it. The component shots above wear the Slint defaults.
         let h = Harness::new(s, 900, 560, || AppWindow::new().expect("the window builds"));
@@ -578,7 +662,9 @@ fn screenshots_of_the_card_and_the_popover() {
             .collect();
         c.set_quick_picks(ModelRc::new(VecModel::from(models)));
         c.set_quick_list_h(list_h);
-        c.set_quick_source(qi::source_line(Some(NOW - 180), NOW).into());
+        c.set_quick_source(
+            qi::source_line(Some(NOW - 60), LimitsFrom::Account, AccountNote::Fine, NOW).into(),
+        );
         c.set_quick_open(true);
         h.advance(0);
         h.render()

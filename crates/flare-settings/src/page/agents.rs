@@ -17,7 +17,7 @@ use crate::agent_prefs::{
     device_shutdown_on_quit, notify_ask_on, taskbar_badge_on,
 };
 use crate::look::{AgentColourState, AgentIndicator};
-use crate::quick_view::{quickview_on, quickview_switch_open};
+use crate::quick_view::{quickview_api, quickview_api_open, quickview_on, quickview_switch_open};
 use crate::rows::{RowDef, row};
 use flare_theme::colour_contrast::AlphaRange;
 
@@ -105,6 +105,7 @@ fn claude_section(env: &PageEnv<'_>) -> SectionModel {
         vec![
             BlockModel::Row(switch_row(def("agent-hooks"), agent_hooks_on(env.prefs))),
             BlockModel::Row(quickview_row(env.prefs)),
+            BlockModel::Row(quickview_api_row(env.prefs)),
         ],
     )
 }
@@ -126,6 +127,21 @@ fn quickview_row(prefs: &crate::kv::PrefStore) -> RowModel {
         QUICKVIEW_SUB_HORIZONTAL
     })
     .to_string();
+    row.off = !open;
+    row.tap &= open;
+    row
+}
+
+/// The account source's words on the page (the table's short line is for Find).
+pub const QUICKVIEW_API_SUB: &str =
+    "Asks Anthropic every 2 minutes with the Claude Code login. Counts use on your phone too.";
+
+/// "Read limits from your Claude account" (rule 1408): off by default, greyed and drawn off while the quick view is
+/// switched off or tabs are horizontal, the stored choice kept.
+fn quickview_api_row(prefs: &crate::kv::PrefStore) -> RowModel {
+    let open = quickview_api_open(prefs);
+    let mut row = switch_row(def("quickview-api"), open && quickview_api(prefs));
+    row.sub = QUICKVIEW_API_SUB.to_string();
     row.off = !open;
     row.tap &= open;
     row
@@ -306,6 +322,7 @@ mod tests {
                 "taskbar-badge",
                 "agent-hooks",
                 "quickview-on",
+                "quickview-api",
                 "agent-color",
                 "agent-done-color",
                 "agent-question-color",
@@ -473,7 +490,7 @@ mod tests {
             let page = build(env);
             let claude = section_of(&page, "claude");
             assert_eq!(claude.title, "Claude Code");
-            assert_eq!(claude.blocks.len(), 2);
+            assert_eq!(claude.blocks.len(), 3);
             let row = the_row(&page, "agent-hooks");
             assert_eq!(row.label, def("agent-hooks").label);
             assert!(row.tap, "a press on the row flips the switch");
@@ -497,7 +514,7 @@ mod tests {
                     _ => None,
                 })
                 .collect();
-            assert_eq!(ids, vec!["agent-hooks", "quickview-on"]);
+            assert_eq!(ids, vec!["agent-hooks", "quickview-on", "quickview-api"]);
             let row = the_row(&page, "quickview-on");
             assert_eq!(row.label, "Usage in the sidebar");
             assert_eq!(row.sub, QUICKVIEW_SUB);
@@ -513,6 +530,40 @@ mod tests {
         });
         assert!(
             crate::quick_view::quickview_on(&prefs),
+            "the stored choice is kept"
+        );
+    }
+
+    /// Rule 1408: "Read limits from your Claude account" sits under "Usage in the sidebar", off by default; it is greyed,
+    /// drawn off and cannot be pressed while the quick view is off or tabs are horizontal, and the stored choice is kept.
+    #[test]
+    fn the_account_source_is_off_by_default_and_greyed_with_the_quick_view() {
+        use crate::quick_view::{set_quickview_api, set_quickview_on};
+        use crate::tab_layout::{TabLayout, set_tab_layout};
+        let prefs = PrefStore::memory();
+        let look = LookStore::new(PrefStore::memory());
+        let row_now = |prefs: &PrefStore| {
+            with_env(prefs, &look, ["", "", ""], |env| {
+                the_row(&build(env), "quickview-api")
+            })
+        };
+        let row = row_now(&prefs);
+        assert_eq!(row.label, "Read limits from your Claude account");
+        assert_eq!(row.sub, QUICKVIEW_API_SUB);
+        assert_eq!(row.control, Control::Switch { on: false });
+        assert!(row.tap && !row.off);
+        set_quickview_api(&prefs, true);
+        assert_eq!(row_now(&prefs).control, Control::Switch { on: true });
+        set_quickview_on(&prefs, false);
+        let row = row_now(&prefs);
+        assert_eq!(row.control, Control::Switch { on: false });
+        assert!(row.off && !row.tap);
+        set_quickview_on(&prefs, true);
+        set_tab_layout(&prefs, TabLayout::Horizontal);
+        let row = row_now(&prefs);
+        assert!(row.off && !row.tap);
+        assert!(
+            crate::quick_view::quickview_api(&prefs),
             "the stored choice is kept"
         );
     }

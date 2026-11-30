@@ -41,7 +41,9 @@ Words used here:
   issue's "Later"). The item list is built so that it can take them (see "Items").
 - A quick view in the horizontal tab layout, or in the collapsed sidebar (Max chose: hide it).
 - Dimming old numbers (Max chose: never). The popover says how old they are.
-- Reading Claude's account usage API with the stored Claude login. It is undocumented and fragile.
+- Reading Claude's account usage API with the stored Claude login. It is undocumented and fragile. (Changed
+  2026-11-30: added as an opt-in second source after the status line feed went stale with use on the phone; see
+  "Account source (added 2026-11-30)".)
 - Reading transcripts for the context number. Context comes from the feed only in v1.
 - Changing the user's Claude Code settings or status line script for them.
 
@@ -214,3 +216,31 @@ Not yet seen in a real run; one real status line run with Flare's env must confi
 - Settings: the row exists, is greyed in horizontal, and Find finds it.
 - Headless e2e on the hidden desktop: a fake status line run sends a reading and the card shows 62 %.
 - Pixel check of the card and popover at 100, 150 and 225 % against the mockups.
+
+## Account source (added 2026-11-30)
+
+Max (2026-11-30): "i wanted this to replace the staus bar and be better. teh status bar only updates when you use
+claude. so it can go stale say if i use my phone with aclude". The status line feed moves only while a Claude Code
+session in a Flare tab runs, so a second source reads the limits from the account itself.
+
+- **Switch:** `flare.quickview.api`, default off. Settings > Agents > Claude Code, right under "Usage in the sidebar":
+  "Read limits from your Claude account", greyed with that row (off or horizontal tabs). Find: usage, account,
+  limits. The popover offers "Read from your account" while it is off (a press switches it on).
+- **Request:** `GET https://api.anthropic.com/api/oauth/usage`, `Authorization: Bearer <Claude Code's accessToken>`,
+  `anthropic-beta: oauth-2025-04-20`; no redirects, 10 s timeout. Read: `five_hour` and `seven_day`, each null or
+  `{utilization, resets_at}` (ISO-8601). Verified with a real call on 2026-11-30. Undocumented: it can change.
+- **Token:** `<CLAUDE_CONFIG_DIR or ~/.claude>/.credentials.json`, `claudeAiOauth.accessToken` and `.expiresAt` (ms);
+  macOS: keychain item "Claude Code-credentials" first. Read-only: never refreshed, written, logged or stored. Expired:
+  not sent.
+- **Pace:** a worker thread, only while the switch is on and the card shows: every 120 s; at once on switch-on or when
+  the card appears; on popover open when the newest reading is over 30 s old. 429 or 5xx (or an answer that is not the
+  usage): 10 min. 401, 403, no login, expired: the credentials file changing, or 5 min. Network error: next tick.
+  Floor: 60 s between tries, kept across a stop and a start.
+- **Merge:** a reading goes into the same limits as a `usage.report`; the newest wins whatever its source; a null
+  keeps the last reading until its reset passes. The context stays the status line's, per tab.
+- **Popover foot:** "From your Claude account, 1 m ago" or "From the status line, 3 m ago"; with the source on and its
+  last try failed, a second line says why ("Anthropic is busy, trying again at 14:20."). Links on a third line: "Read
+  from your account" while off; "How to set it up" only while there is no reading at all.
+- **Not done:** making the account source the default (it sends a login to Anthropic, so it stays opt-in), and
+  replacing the status line feed (it still gives the per-tab context, which the account does not have).
+- Rules 1408 to 1411.

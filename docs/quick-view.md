@@ -1,8 +1,13 @@
-# The status line feed for the sidebar quick view
+# The sidebar quick view: where its numbers come from
 
 The quick view at the foot of the vertical sidebar shows your Claude usage limits and the context of the tab in front
-(issue #354; spec `docs/superpowers/specs/2026-11-30-sidebar-quick-view-design.md`). Claude Code gives these numbers
-only to a **status line** command, so your status line script passes them on to Flare with one extra line.
+(issue #354; spec `docs/superpowers/specs/2026-11-30-sidebar-quick-view-design.md`). There are two sources:
+
+- **The status line feed** (below): Claude Code gives the numbers only to a **status line** command, so your status
+  line script passes them on to Flare with one extra line. It gives the limits and each tab's context, but only while
+  a Claude Code session in a Flare tab runs.
+- **Your Claude account** (opt-in, see "Read limits from your Claude account"): Flare asks Anthropic for the limits
+  every 2 minutes, so they stay current when you use Claude on your phone or the web.
 
 ## The quick view
 
@@ -40,11 +45,12 @@ No status line yet? Make a small script with one of the forms above that ends by
 ## What it sends, and what it does not
 
 - Sent to the Flare tab it runs in, over Flare's local control channel: the 5-hour and weekly limits (percent used and
-  reset time) and the context percent. Nothing leaves your PC.
+  reset time) and the context percent. Nothing from the feed leaves your PC.
 - Not sent: your prompt, the model, folders, the transcript path, costs, the session id or anything else in the JSON.
 - The limits are your account's, so the newest reading from any tab is shown. The context is per tab.
 - Flare keeps the numbers in memory only. After Flare restarts, the quick view shows "–" until a status line runs
-  again, which happens with any Claude activity.
+  again, which happens with any Claude activity (or, with "Read limits from your Claude account" on, until the first
+  answer from your account, a moment after the card shows).
 
 ## It never slows your status line
 
@@ -58,3 +64,46 @@ Claude Code passes `rate_limits.five_hour`, `rate_limits.seven_day` (each with `
 `context_window.used_percentage` to the status line command (keys seen in a real run, 2026-11-30). `five_hour` can be
 missing or null, for example before any use in a new window; the quick view then keeps its last reading until that
 reading's reset time passes, then shows "–".
+
+## Read limits from your Claude account (added 2026-11-30)
+
+The status line feed moves only while a Claude Code session in a Flare tab is active. Use Claude on your phone or on
+claude.ai and the card goes stale. Switch on **Settings > Agents > Claude Code > Read limits from your Claude account**
+(or press "Read from your account" in the quick view's popover) and Flare reads the limits from your account instead.
+It is off until you switch it on.
+
+What it does:
+
+- Every 2 minutes while the card shows (and once at once when you switch it on, when the card appears, and when you
+  open the popover on a reading more than 30 seconds old), Flare sends one request:
+  `GET https://api.anthropic.com/api/oauth/usage` with the header `Authorization: Bearer <token>` and
+  `anthropic-beta: oauth-2025-04-20`. Nothing runs while the switch is off or the card is hidden.
+- The token is Claude Code's own login: `claudeAiOauth.accessToken` in `~/.claude/.credentials.json` (or under
+  `CLAUDE_CONFIG_DIR`); on macOS the login keychain item "Claude Code-credentials" first, then that file.
+- From the answer Flare reads only `five_hour` and `seven_day` (percent used and reset time). Everything else in it is
+  ignored. The context number still comes from the status line feed, per tab.
+
+What it sends, and what it does not:
+
+- Sent: the token, in that one header, to `api.anthropic.com` only. No redirect is followed, so it cannot go anywhere
+  else. Nothing else about you, your PC or your tabs is sent.
+- Flare never refreshes the token, never writes your credentials, and never logs, prints or stores the token. It holds
+  it only for the request. If the token has expired, Flare does not send it: it waits until Claude Code renews it (the
+  next time you use Claude Code) and tries again when the credentials file changes, or after 5 minutes.
+
+When it cannot read:
+
+- The popover says why under the source line: "Not signed in to Claude Code.", "Login expired, renews when Claude Code
+  runs.", "Anthropic is busy, trying again at 14:20." and so on.
+- Anthropic busy (429 or a server error): the next try is in 10 minutes. Login refused (401 or 403), no login or an
+  expired one: the next credentials change or 5 minutes. No connection: the next 2-minute tick. Never more often than
+  once a minute, whatever happens.
+
+Both sources together: the newest reading wins, whichever source it came from. The popover says which one: "From your
+Claude account, 1 m ago" or "From the status line, 3 m ago". A null limit (for example a 5-hour window with no use yet)
+keeps the last reading until its reset time passes.
+
+**The endpoint is undocumented.** Anthropic can change or remove
+it at any time; the popover then says "Unexpected answer" and the status line feed keeps working. Checked with a real
+call on 2026-11-30 (`crates/flare/tests/fixtures/usage_api_sample.json`). Code: `crates/flare/src/usage_api.rs`, rules
+1408 to 1411 in `docs/regression-rules.md`.

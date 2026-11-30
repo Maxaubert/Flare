@@ -348,3 +348,165 @@ fn how_to_set_it_up_closes_the_popover_and_opens_the_page() {
     let in_browser = f.log.borrow().urls.iter().any(|u| u == url);
     assert!(in_panel || in_browser, "the setup page opens");
 }
+
+// ---- the account source (rules 1408 to 1411) ----
+
+fn api_running(f: &Fx) -> bool {
+    f.ctl.borrow().quick.api.running()
+}
+
+fn answer(f: &Fx, result: Result<Report, crate::usage_api::Failure>, retry_unix: i64) {
+    f.ctl
+        .borrow_mut()
+        .on_msg(UiMsg::UsageApi(crate::usage_api::ApiAnswer {
+            at_unix: unix_now(),
+            result,
+            retry_unix,
+        }));
+}
+
+/// Rule 1408: off by default, so nothing asks the account; on, it asks only while the card shows.
+#[test]
+fn the_account_source_is_off_by_default_and_runs_only_while_the_card_shows() {
+    use flare_settings::quick_view::{quickview_api, set_quickview_api};
+    let f = live_side();
+    assert!(!quickview_api(&f.prefs));
+    assert!(!api_running(&f), "off by default: no worker");
+    assert!(
+        f.h.comp.get_quick_account_link(),
+        "the popover offers the account while it is off"
+    );
+    assert_eq!(f.h.comp.get_quick_problem().as_str(), "");
+    set_quickview_api(&f.prefs, true);
+    f.ctl.borrow_mut().refresh();
+    assert!(api_running(&f));
+    assert!(!f.h.comp.get_quick_account_link());
+    assert_eq!(
+        f.h.comp.get_quick_source().as_str(),
+        "Asking your Claude account."
+    );
+    set_quickview_on(&f.prefs, false);
+    f.ctl.borrow_mut().refresh();
+    assert!(!api_running(&f), "the card is gone");
+    set_quickview_on(&f.prefs, true);
+    set_tab_layout(&f.prefs, TabLayout::Horizontal);
+    f.ctl.borrow_mut().refresh();
+    assert!(!api_running(&f), "no sidebar");
+    set_tab_layout(&f.prefs, TabLayout::Vertical);
+    f.ctl.borrow_mut().refresh();
+    assert!(api_running(&f));
+    set_quickview_api(&f.prefs, false);
+    f.ctl.borrow_mut().refresh();
+    assert!(!api_running(&f), "switched off");
+}
+
+/// Rule 1411: an account reading fills the limits like a status line's and the newest source is named.
+#[test]
+fn an_account_reading_shows_on_the_card_and_the_newest_source_wins() {
+    use flare_settings::quick_view::set_quickview_api;
+    let f = live_side();
+    set_quickview_api(&f.prefs, true);
+    f.ctl.borrow_mut().refresh();
+    let now = unix_now();
+    answer(
+        &f,
+        Ok(Report {
+            five_hour: None,
+            weekly: Some(Limit {
+                used: 5.0,
+                resets_at: now + 86_400,
+            }),
+            context: None,
+        }),
+        now + 120,
+    );
+    assert_eq!(values(&f), vec!["\u{2013}", "5%", "\u{2013}"]);
+    assert_eq!(
+        f.h.comp.get_quick_source().as_str(),
+        "From your Claude account, just now"
+    );
+    assert!(!f.h.comp.get_quick_link(), "a reading: no setup link");
+    let id = f.ctl.borrow().front_id().unwrap();
+    report(
+        &f,
+        &id,
+        Report {
+            five_hour: Some(Limit {
+                used: 62.0,
+                resets_at: now + 7800,
+            }),
+            weekly: Some(Limit {
+                used: 6.0,
+                resets_at: now + 86_400,
+            }),
+            context: Some(41.0),
+        },
+    );
+    assert_eq!(values(&f), vec!["62%", "6%", "41%"]);
+    assert_eq!(
+        f.h.comp.get_quick_source().as_str(),
+        "From the status line, just now"
+    );
+}
+
+/// Rule 1410 and 1411: a failed try says why on its own line; an answer after the switch went off is dropped.
+#[test]
+fn a_failed_try_says_why_and_a_late_answer_is_dropped() {
+    use crate::usage_api::Failure;
+    use flare_settings::quick_view::set_quickview_api;
+    let f = live_side();
+    set_quickview_api(&f.prefs, true);
+    f.ctl.borrow_mut().refresh();
+    let retry = unix_now() + 600;
+    answer(&f, Err(Failure::Busy), retry);
+    let at = crate::quick_items::local_fields(retry * 1000);
+    assert_eq!(
+        f.h.comp.get_quick_problem().as_str(),
+        format!(
+            "Anthropic is busy, trying again at {:02}:{:02}.",
+            at[3], at[4]
+        )
+    );
+    assert_eq!(f.h.comp.get_quick_source().as_str(), "No limits yet.");
+    assert!(f.h.comp.get_quick_link(), "no reading yet: the setup link");
+    answer(&f, Err(Failure::NoLogin), retry);
+    assert_eq!(
+        f.h.comp.get_quick_problem().as_str(),
+        "Not signed in to Claude Code."
+    );
+    set_quickview_api(&f.prefs, false);
+    f.ctl.borrow_mut().refresh();
+    assert_eq!(f.h.comp.get_quick_problem().as_str(), "", "off: no problem");
+    let now = unix_now();
+    answer(
+        &f,
+        Ok(Report {
+            five_hour: None,
+            weekly: Some(Limit {
+                used: 5.0,
+                resets_at: now + 86_400,
+            }),
+            context: None,
+        }),
+        now,
+    );
+    assert_eq!(
+        f.ctl.borrow().usage.limits_at(),
+        None,
+        "a late answer is dropped"
+    );
+}
+
+/// Rule 1408: "Read from your account" switches the source on (the person asked) and keeps the popover open.
+#[test]
+fn read_from_your_account_switches_the_source_on() {
+    use flare_settings::quick_view::quickview_api;
+    let f = live_side();
+    f.ctl.borrow_mut().quick_clicked();
+    assert!(f.h.comp.get_quick_open());
+    f.ctl.borrow_mut().quick_account_clicked();
+    assert!(quickview_api(&f.prefs));
+    assert!(api_running(&f));
+    assert!(f.h.comp.get_quick_open(), "the popover stays open");
+    assert!(!f.h.comp.get_quick_account_link());
+}

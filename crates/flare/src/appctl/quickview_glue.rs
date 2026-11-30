@@ -1,5 +1,6 @@
-//! The sidebar quick view in the window (issue #354, rules 1403 to 1407): the card's rows and the popover's checklist
-//! from the status line's numbers (`usage_feed`), the agent hub and the PC sampler, the choices written to the prefs,
+//! The sidebar quick view in the window (issue #354, rules 1403 to 1411): the card's rows and the popover's checklist
+//! from the status line's numbers (`usage_feed`), the Claude account's (`usage_api`, opt-in), the agent hub and the PC
+//! sampler, the choices written to the prefs,
 //! and the timers. What an item reads is `crate::quick_items`'s; here the facts are gathered and the models typed.
 //!
 //! Both lists are models kept for the window's life and changed row by row, so a new reading (every 2 s while RAM or
@@ -10,14 +11,15 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use flare_settings::quick_view::{
-    QuickLook, quickview_items, quickview_look, quickview_on, set_quickview_items,
-    set_quickview_look,
+    QuickLook, quickview_api, quickview_api_open, quickview_items, quickview_look, quickview_on,
+    set_quickview_api, set_quickview_items, set_quickview_look,
 };
 use slint::{Model, ModelRc, VecModel};
 
 use super::AppCtl;
 use crate::pc_stats::{PcReading, PcSampler};
-use crate::quick_items::{self as qi, Facts, Item, Pick};
+use crate::quick_items::{self as qi, AccountNote, Facts, Item, Pick};
+use crate::usage_api::{ApiAnswer, ApiPoller, FRESH_S, Failure};
 use crate::{AppWindow, QuickPick, QuickRow};
 
 /// Where "How to set it up" leads: the feed's setup page, in the tab's browser panel.
@@ -33,6 +35,10 @@ pub(crate) struct QuickState {
     /// The newest RAM and CPU reading (none while the sampler is off).
     pub(crate) pc: PcReading,
     pub(crate) sampler: PcSampler,
+    /// The account source's worker (rules 1408 to 1411): running only while its switch is on and the card shows.
+    pub(crate) api: ApiPoller,
+    /// How the account's last try ended since its switch went on (none: no try has ended yet).
+    pub(crate) api_last: Option<Result<(), (Failure, i64)>>,
     timer: slint::Timer,
     /// What was last given to the window, so an unchanged view is not pushed again.
     pushed: Option<Pushed>,
@@ -55,7 +61,9 @@ struct Pushed {
     picks: Vec<Pick>,
     note: String,
     source: String,
+    problem: String,
     link: bool,
+    account_link: bool,
 }
 
 impl QuickState {
@@ -63,7 +71,14 @@ impl QuickState {
         Self {
             open: false,
             pc: PcReading::default(),
-            sampler: PcSampler::new(std::sync::Arc::new(move |r| post(super::UiMsg::Pc(r)))),
+            sampler: PcSampler::new({
+                let post = std::sync::Arc::clone(&post);
+                std::sync::Arc::new(move |r| post(super::UiMsg::Pc(r)))
+            }),
+            api: ApiPoller::new(std::sync::Arc::new(move |a| {
+                post(super::UiMsg::UsageApi(a))
+            })),
+            api_last: None,
             timer: slint::Timer::default(),
             pushed: None,
             picks: Vec::new(),
@@ -175,6 +190,16 @@ impl AppCtl {
             Vec::new()
         };
         let hidden_dials = dials && qi::ticked(&raw).len() > qi::DIALS_MAX;
+        let api_on = quickview_api(&self.prefs);
+        if !api_on {
+            self.quick.api_last = None;
+        }
+        let account = match (api_on, self.quick.api_last) {
+            (false, _) => AccountNote::Off,
+            (true, None) => AccountNote::Asking,
+            (true, Some(Ok(()))) => AccountNote::Fine,
+            (true, Some(Err((f, retry)))) => AccountNote::Failed(f, retry),
+        };
         let view = Pushed {
             shown,
             look: i32::from(dials),
@@ -185,8 +210,15 @@ impl AppCtl {
             } else {
                 String::new()
             },
-            source: qi::source_line(facts.limits_at, facts.now_unix),
+            source: qi::source_line(
+                facts.limits_at,
+                self.usage.limits_from(),
+                account,
+                facts.now_unix,
+            ),
+            problem: qi::account_problem(account, &tz),
             link: facts.limits_at.is_none(),
+            account_link: !api_on,
             picks,
         };
         // Rule 1407: RAM and CPU are read only while an item that shows them is on screen.
@@ -195,6 +227,8 @@ impl AppCtl {
         if !pc_seen {
             self.quick.pc = PcReading::default();
         }
+        // Rule 1408: the account is asked only while its switch is on and the card shows.
+        self.quick.api.set_running(shown && api_on);
         self.quick_timer(shown);
         if self.quick.pushed.as_ref() == Some(&view) {
             return;
@@ -228,6 +262,8 @@ impl AppCtl {
         app.set_quick_note(view.note.as_str().into());
         app.set_quick_source(view.source.as_str().into());
         app.set_quick_link(view.link);
+        app.set_quick_problem(view.problem.as_str().into());
+        app.set_quick_account_link(view.account_link);
         self.quick.picks = view.picks.clone();
         self.quick.pushed = Some(view);
     }
@@ -270,12 +306,42 @@ impl AppCtl {
         }
     }
 
-    /// A click on the card, Enter or Space: the popover opens; a second click closes it (rule 1405).
+    /// One try's answer from the account source; one that comes after it stopped is dropped. A reading goes into the
+    /// limits like a status line's (rule 1411).
+    pub(super) fn quick_api(&mut self, a: ApiAnswer) {
+        if !self.quick.api.running() {
+            return;
+        }
+        self.quick.api_last = Some(match a.result {
+            Ok(r) => {
+                self.usage.account(r, a.at_unix);
+                Ok(())
+            }
+            Err(f) => Err((f, a.retry_unix)),
+        });
+        self.quick_redraw();
+    }
+
+    /// A click on the card, Enter or Space: the popover opens; a second click closes it (rule 1405). An open on a
+    /// reading over 30 s old asks the account again (the 60 s floor and any backoff still hold, rule 1410).
     pub(super) fn quick_clicked(&mut self) {
         self.close_menu_quietly();
         self.close_overflow_quietly();
         self.clear_tip();
         self.quick.open = !self.quick.open;
+        let now = crate::usage_feed::unix_now();
+        if self.quick.open && self.usage.limits_at().is_none_or(|at| now - at > FRESH_S) {
+            self.quick.api.poke();
+        }
+        self.quick_redraw();
+    }
+
+    /// "Read from your account" in the popover: the person asked, so the account source's switch goes on (rule 1408)
+    /// and the first try goes at once. The popover stays open to show it.
+    pub(super) fn quick_account_clicked(&mut self) {
+        if quickview_api_open(&self.prefs) {
+            set_quickview_api(&self.prefs, true);
+        }
         self.quick_redraw();
     }
 
