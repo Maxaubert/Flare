@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Quick view: Blocks and Dials variants (#354)</title>
+<style>
+  :root {
+    --side: #0d0d0d; --row: #121212; --row-2: #161616; --hover: #1a1a1a;
+    --line: #1f1f1f; --line-2: #262626;
+    --ink: #dedacf; --ink-2: #9a978f; --ink-3: #6d6c67;
+    --working: #e07a2f; --done: #22c55e; --question: #3b82f6; --warn: #f0a934; --fail: #ef4444;
+    --off: #222221; --on: #b9b5ab;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: #262626; color: var(--ink);
+    font: 13px/1.35 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; }
+  ::selection { background: #e07a2f55; }
+  .page { padding: 26px 30px 40px; display: grid; gap: 22px; }
+  h1 { font-size: 18px; font-weight: 600; margin: 0; color: #f4f1ea; }
+  .note { color: #a9a69e; margin: 4px 0 0; max-width: 100ch; }
+  .grid { display: grid; grid-template-columns: repeat(5, 220px); gap: 30px 26px; }
+  .m { display: grid; gap: 8px; align-content: start; }
+  .m h2 { margin: 0; font-size: 13.5px; font-weight: 600; color: #f4f1ea; }
+  .m h2 span { color: var(--ink-3); font-weight: 400; margin-right: 4px; font-variant-numeric: tabular-nums; }
+  .m p { margin: 0; color: #a3a097; font-size: 12px; min-height: 48px; }
+  .sb { width: 220px; height: 290px; background: var(--side); border-radius: 8px; padding: 8px;
+    display: flex; flex-direction: column; gap: 6px; overflow: hidden; }
+  .tab { height: 46px; flex: none; border-radius: 6px; background: var(--row); display: grid;
+    grid-template-columns: 46px 1fr auto; align-items: center; overflow: hidden; }
+  .tab .ic { height: 100%; display: grid; place-items: center; background: var(--row-2); }
+  .tab svg { width: 14px; height: 14px; stroke: var(--ink); fill: none; stroke-width: 1.6; }
+  .tab .t { padding: 0 10px; }
+  .tab .t b { display: block; font-weight: 400; font-size: 13.5px; }
+  .tab .t span { display: block; color: var(--ink-2); font-size: 12px; }
+  .mk { width: 8px; height: 8px; border-radius: 50%; margin-right: 12px; background: var(--done); }
+  .grow { flex: 1; }
+  .newtab { height: 34px; flex: none; border: 1px solid var(--line-2); border-radius: 6px; display: flex;
+    align-items: center; justify-content: center; font-size: 13px; }
+  .num { font-variant-numeric: tabular-nums; }
+  .dim { color: var(--ink-2); } .faint { color: var(--ink-3); } .hot { color: var(--warn); }
+
+  /* card */
+  .card { background: var(--row); border-radius: 6px; padding: 10px; display: grid; gap: 8px; position: relative; flex: none; }
+  .hd { display: flex; align-items: center; gap: 6px; height: 20px; font-size: 11.5px; color: var(--ink-3); }
+  .hd .age { margin-left: auto; }
+  .eb { width: 22px; height: 22px; border-radius: 5px; display: grid; place-items: center; color: var(--ink-3); flex: none; }
+  .eb svg { width: 13px; height: 13px; stroke: currentColor; fill: none; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+  .eb:hover, .eb.hov { background: #222; color: var(--ink); }
+  .hd .eb { margin-right: -5px; }
+  .hd .age + .eb { margin-left: 2px; }
+  .hd .sp { flex: 1; }
+  .card { cursor: pointer; } .card:hover, .card.hov { background: #181818; box-shadow: inset 0 0 0 1px #2a2a2a; }
+  .tip { position: absolute; right: 4px; top: -26px; background: #2a2a2a; color: var(--ink); font-size: 11.5px; padding: 3px 7px; border-radius: 4px; box-shadow: 0 4px 10px #0007; white-space: nowrap; }
+
+  /* blocks rows */
+  .r { display: grid; grid-template-columns: 46px 1fr 32px; align-items: center; gap: 6px; font-size: 12px; }
+  .r .k { color: var(--ink-2); }
+  .r b { text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .blk { display: flex; gap: 3px; }
+  .blk i { flex: 1; height: 8px; border-radius: 2px; background: var(--off); position: relative; overflow: hidden; }
+  .blk i.on { background: var(--on); }
+  .blk.h i.on { background: var(--warn); }
+  .blk.f i.on { background: var(--fail); }
+  .blk i.part::after { content: ""; position: absolute; inset: 0 auto 0 0; width: var(--pp); background: var(--on); }
+  .blk.h i.part::after { background: var(--warn); }
+  .blk.pill i { border-radius: 4px; height: 7px; }
+  .blk.tall i { height: 12px; border-radius: 3px; }
+  .blk.tick { gap: 2px; } .blk.tick i { height: 12px; border-radius: 1px; }
+  .blk.round i { border-radius: 50%; height: auto; aspect-ratio: 1; }
+  .blk.grad i.on:nth-child(1) { opacity: .45 } .blk.grad i.on:nth-child(2) { opacity: .5 } .blk.grad i.on:nth-child(3) { opacity: .56 }
+  .blk.grad i.on:nth-child(4) { opacity: .62 } .blk.grad i.on:nth-child(5) { opacity: .7 } .blk.grad i.on:nth-child(6) { opacity: .78 }
+  .blk.grad i.on:nth-child(7) { opacity: .85 } .blk.grad i.on:nth-child(8) { opacity: .92 } .blk.grad i.on:nth-child(9) { opacity: 1 }
+  .blk.sm i { height: 6px; border-radius: 1.5px; }
+  .two { display: grid; gap: 5px; }
+  .two .top { display: flex; align-items: baseline; font-size: 12px; gap: 6px; }
+  .two .top b { font-weight: 600; font-variant-numeric: tabular-nums; }
+  .two .top .rs { margin-left: auto; color: var(--ink-3); font-size: 11px; font-variant-numeric: tabular-nums; }
+  .agents { display: flex; gap: 3px; }
+  .agents i { flex: 1; height: 8px; border-radius: 2px; }
+  .ab { display: grid; grid-template-columns: 46px 1fr 32px; align-items: center; gap: 6px; font-size: 12px; }
+  .ab .k { color: var(--ink-2); } .ab b { text-align: right; font-weight: 600; }
+  .mat { display: grid; grid-template-columns: 1fr auto; gap: 6px 8px; align-items: center; }
+  .mat .lab { font-size: 11px; color: var(--ink-3); display: flex; justify-content: space-between; grid-column: 1 / -1; margin-top: -2px; }
+  .pills { display: flex; gap: 6px; }
+  .side-k { writing-mode: vertical-rl; transform: rotate(180deg); font-size: 10px; color: var(--ink-3); letter-spacing: .04em; }
+
+  /* dials */
+  .dials { display: grid; grid-template-columns: repeat(3, 1fr); gap: 2px; }
+  .dial { display: grid; justify-items: center; }
+  .dial svg { width: 54px; height: 30px; overflow: visible; }
+  .dial b { font-size: 13px; font-weight: 600; margin-top: -15px; font-variant-numeric: tabular-nums; }
+  .dial span { font-size: 10.5px; color: var(--ink-3); }
+  .dial small { font-size: 10.5px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+  .dials.two-up { grid-template-columns: 1fr 1fr; }
+  .dials.two-up svg { width: 78px; height: 43px; }
+  .dials.two-up b { font-size: 16px; margin-top: -21px; }
+  .dots { display: flex; align-items: center; gap: 5px; font-size: 11.5px; color: var(--ink-3); }
+  .dots i { width: 7px; height: 7px; border-radius: 50%; }
+  .dots .t { margin-left: auto; }
+</style>
+</head>
+<body>
+<div class="page">
+  <div>
+    <h1>Blocks: 10 card versions</h1>
+    <p class="note">All are cards at the foot of the sidebar with no header and no buttons: the whole card is clickable and opens the popover, where you choose what it shows. Same data everywhere: 5-hour 62%, weekly 84%, context 41%, 2 of 5 agents working. Card 01 shows the hover state.</p>
+  </div>
+  <div class="grid" id="blocks"></div>
+
+  <div>
+    <h1>Half dials: 4 card versions</h1>
+    <p class="note">Same data. The whole card is clickable, like the blocks.</p>
+  </div>
+  <div class="grid" id="dials"></div>
+</div>
+
+<template id="frame">
+  <div class="m"><h2></h2><p></p>
+    <div class="sb">
+      <div class="tab"><div class="ic"><svg viewBox="0 0 16 16"><path d="m3 4 4 4-4 4M8 12h5"/></svg></div><div class="t"><b>Sonara</b><span>~\Documents\Claude</span></div><div class="mk"></div></div>
+      <div class="grow"></div><div class="slot"></div>
+      <div class="newtab">+ &nbsp;New tab</div>
+    </div></div>
+</template>
+
+<script>
+const PEN = '<svg viewBox="0 0 14 14"><path d="M9.5 2.5l2 2L5 11l-2.6.6L3 9z"/><path d="M8.5 3.5l2 2"/></svg>';
+const eb = (cls='') => `<span class="eb ${cls}" title="Choose what the quick view shows">${PEN}</span>`;
+function blk(p, cls='', n=10) {
+  const full = Math.floor(p / (100/n)), rem = (p % (100/n)) / (100/n);
+  let s = '';
+  for (let k = 0; k < n; k++) {
+    if (k < full) s += '<i class="on"></i>';
+    else if (k === full && rem > 0 && cls.includes('part')) s += `<i class="part" style="--pp:${Math.round(rem*100)}%"></i>`;
+    else s += '<i></i>';
+  }
+  return `<span class="blk ${cls}">${s}</span>`;
+}
+const L = [['5-hour', 62, ''], ['Weekly', 84, 'h'], ['Context', 41, '']];
+const rows = (cls='', n=10) => L.map(([k, p, h]) =>
+  `<div class="r"><span class="k">${k}</span>${blk(p, h + ' ' + cls, n)}<b class="${h ? 'hot' : ''}">${p}%</b></div>`).join('');
+const agentsRow = `<div class="ab"><span class="k">Agents</span><span class="agents">
+  <i style="background:var(--working)"></i><i style="background:var(--working)"></i><i style="background:var(--question)"></i><i style="background:var(--done)"></i><i style="background:var(--off)"></i></span><b>2/5</b></div>`;
+
+const B = [
+  ['Classic', '07 in a card, as it was.',
+    `<div class="card"><div class="hd">Quick view<span class="sp"></span>${eb('hov')}<span class="tip">Choose what the quick view shows</span></div>${rows()}</div>`],
+  ['Airy', 'Wider gaps between rows, a bit airier.',
+    `<div class="card" style="gap:11px;padding:12px 10px">${rows()}</div>`],
+  ['Pills', 'Rounded blocks, a little softer.',
+    `<div class="card"><div class="hd">Quick view<span class="age">3 m ago</span>${eb()}</div>${rows('pill')}</div>`],
+  ['Fine ticks', '20 thin ticks per row instead of 10 blocks. Each tick is 5 %.',
+    `<div class="card"><div class="hd">Quick view<span class="sp"></span>${eb()}</div>${rows('tick', 20)}</div>`],
+  ['Exact fill', 'The last block fills part of the way, so 62 % reads as 6 and a fifth blocks.',
+    `<div class="card"><div class="hd">Quick view<span class="sp"></span>${eb()}</div>${rows('part tall')}</div>`],
+  ['Two lines', 'Label, value and reset time on top. Blocks across the full width under them.',
+    `<div class="card"><div class="hd">Quick view<span class="sp"></span>${eb()}</div>
+      <div class="two"><div class="top"><span class="dim">5-hour</span><b>62%</b><span class="rs">resets 2 h 10 m</span></div>${blk(62)}</div>
+      <div class="two"><div class="top"><span class="dim">Weekly</span><b class="hot">84%</b><span class="rs">Thu 09:00</span></div>${blk(84,'h')}</div></div>`],
+  ['With agents', 'One block per agent tab, in its state colour, under the limit rows.',
+    `<div class="card"><div class="hd">Quick view<span class="sp"></span>${eb()}</div>${rows().split('<div class="r">').slice(0,3).join('<div class="r">')}${agentsRow}</div>`],
+  ['Fading', 'Blocks grow brighter as they fill, so the leading edge stands out.',
+    `<div class="card"><div class="hd">Quick view<span class="sp"></span>${eb()}</div>${rows('grad')}</div>`],
+  ['Dots', 'Round dots instead of squares. Lighter on the eye.',
+    `<div class="card"><div class="hd">Quick view<span class="sp"></span>${eb()}</div>${rows('round')}</div>`],
+  ['Dense', 'Smaller blocks and tighter rows. Fits four items in the height of three.',
+    `<div class="card" style="gap:6px;padding-bottom:9px"><div class="hd">Quick view<span class="age">3 m ago</span>${eb()}</div>${rows('sm')}
+      <div class="r"><span class="k">RAM</span>${blk(33,'sm')}<b>33%</b></div></div>`],
+];
+
+function arc(p, color, w = 4, r = 20) {
+  const d = `M${27 - r} 27a${r} ${r} 0 0 1 ${2 * r} 0`;
+  return `<svg viewBox="0 0 54 30"><path d="${d}" stroke="#222221" stroke-width="${w}" fill="none" stroke-linecap="round"/>
+    <path d="${d}" stroke="${color}" stroke-width="${w}" fill="none" stroke-linecap="round" pathLength="100" stroke-dasharray="${p} 100"/></svg>`;
+}
+function segArc(pct, color) {
+  let s = '<svg viewBox="0 0 54 30">';
+  for (let k = 0; k < 10; k++) {
+    const a0 = Math.PI * (1 - k / 10) - 0.06, a1 = Math.PI * (1 - (k + 1) / 10) + 0.06;
+    const R = 22, r = 15, cx = 27, cy = 27;
+    const p = (a, rr) => `${(cx + rr * Math.cos(a)).toFixed(2)} ${(cy - rr * Math.sin(a)).toFixed(2)}`;
+    s += `<path d="M${p(a0,R)} A${R} ${R} 0 0 1 ${p(a1,R)} L${p(a1,r)} A${r} ${r} 0 0 0 ${p(a0,r)}Z" fill="${(k + 1) * 10 <= pct ? color : '#222221'}"/>`;
+  }
+  return s + '</svg>';
+}
+const D = [
+  ['Classic', '06 in a card.',
+    `<div class="card"><div class="hd">Quick view<span class="sp"></span>${eb()}</div><div class="dials">
+      <div class="dial">${arc(62,'#b9b5ab')}<b>62</b><span>5-hour</span></div>
+      <div class="dial">${arc(84,'#f0a934')}<b class="hot">84</b><span>Weekly</span></div>
+      <div class="dial">${arc(41,'#b9b5ab')}<b>41</b><span>Context</span></div></div></div>`],
+  ['Block dials', 'Each dial is made of 10 blocks, joining the two ideas.',
+    `<div class="card"><div class="hd">Quick view<span class="sp"></span>${eb()}</div><div class="dials">
+      <div class="dial">${segArc(62,'#b9b5ab')}<b>62</b><span>5-hour</span></div>
+      <div class="dial">${segArc(84,'#f0a934')}<b class="hot">84</b><span>Weekly</span></div>
+      <div class="dial">${segArc(41,'#b9b5ab')}<b>41</b><span>Context</span></div></div></div>`],
+  ['Two big', 'Two larger dials for the limits, with reset times. Agents as dots below.',
+    `<div class="card"><div class="hd">Quick view<span class="sp"></span>${eb()}</div><div class="dials two-up">
+      <div class="dial">${arc(62,'#b9b5ab',5,22)}<b>62%</b><span>5-hour</span><small>2 h 10 m</small></div>
+      <div class="dial">${arc(84,'#f0a934',5,22)}<b class="hot">84%</b><span>Weekly</span><small>Thu 09:00</small></div></div>
+      <div class="dots"><i style="background:var(--working)"></i><i style="background:var(--working)"></i><i style="background:var(--question)"></i><i style="background:var(--done)"></i><i style="background:#3a3a38"></i><span class="t">2 of 5 working</span></div></div>`],
+  ['Thin', 'Hairline arcs, the lightest one.',
+    `<div class="card" ><div style="position:absolute;right:4px;top:4px">${eb()}</div><div class="dials">
+      <div class="dial">${arc(62,'#b9b5ab',2)}<b>62</b><span>5-hour</span></div>
+      <div class="dial">${arc(84,'#f0a934',2)}<b class="hot">84</b><span>Weekly</span></div>
+      <div class="dial">${arc(41,'#b9b5ab',2)}<b>41</b><span>Context</span></div></div></div>`],
+];
+
+function fill(id, list) {
+  const eb0 = 0;
+  const host = document.getElementById(id), tpl = document.getElementById('frame');
+  list.forEach(([name, desc, html], i) => {
+    const n = tpl.content.cloneNode(true);
+    n.querySelector('h2').innerHTML = `<span>${String(i + 1).padStart(2, '0')}</span>${name}`;
+    n.querySelector('p').textContent = desc;
+    html = html.replace(/<div class="hd">[\s\S]*?<\/div>/, '').replace(/<div style="position:absolute;right:4px;top:4px">[\s\S]*?<\/div>/, '').replace(/<span class="tip">[^<]*<\/span>/, '');
+    if (i === 0 && id === 'blocks') html = html.replace('class="card"', 'class="card hov"');
+    n.querySelector('.slot').outerHTML = html;
+    host.appendChild(n);
+  });
+}
+fill('blocks', B); fill('dials', D);
+</script>
+</body>
+</html>

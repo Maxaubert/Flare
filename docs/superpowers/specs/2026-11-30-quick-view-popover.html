@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Quick view popover: 10 mockups + Settings (#354)</title>
+<style>
+  :root {
+    --side: #0d0d0d; --term: #171717; --row: #121212; --row-2: #161616;
+    --pop: #1c1c1c; --pop-2: #232323; --pop-line: #2b2b2b;
+    --line-2: #262626;
+    --ink: #dedacf; --ink-2: #9a978f; --ink-3: #6d6c67;
+    --working: #e07a2f; --done: #22c55e; --question: #3b82f6; --warn: #f0a934;
+    --off: #2a2a29; --on: #b9b5ab; --accent: #e07a2f;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: #262626; color: var(--ink);
+    font: 13px/1.35 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; }
+  ::selection { background: #e07a2f55; }
+  .page { padding: 26px 30px 40px; display: grid; gap: 22px; }
+  h1 { font-size: 18px; font-weight: 600; margin: 0; color: #f4f1ea; }
+  .note { color: #a9a69e; margin: 4px 0 0; max-width: 110ch; }
+  .grid { display: grid; grid-template-columns: repeat(3, 580px); gap: 34px 28px; }
+  .m { display: grid; gap: 8px; align-content: start; }
+  .m h2 { margin: 0; font-size: 13.5px; font-weight: 600; color: #f4f1ea; }
+  .m h2 span { color: var(--ink-3); font-weight: 400; margin-right: 4px; }
+  .m p { margin: 0; color: #a3a097; font-size: 12px; min-height: 34px; max-width: 70ch; }
+  .num { font-variant-numeric: tabular-nums; }
+  .dim { color: var(--ink-2); } .faint { color: var(--ink-3); } .hot { color: var(--warn); }
+
+  .frame { position: relative; width: 580px; height: 470px; background: var(--term); border-radius: 8px; overflow: hidden; }
+  .sb { position: absolute; left: 0; top: 0; bottom: 0; width: 220px; background: var(--side); padding: 8px;
+    display: flex; flex-direction: column; gap: 6px; }
+  .grow { flex: 1; }
+  .newtab { height: 34px; flex: none; border: 1px solid var(--line-2); border-radius: 6px; display: flex;
+    align-items: center; justify-content: center; font-size: 13px; }
+  .tab { height: 46px; flex: none; border-radius: 6px; background: var(--row); display: grid; grid-template-columns: 46px 1fr; align-items: center; overflow: hidden; }
+  .tab .ic { height: 100%; background: var(--row-2); }
+  .tab .t { padding: 0 10px; font-size: 13.5px; }
+  .card { background: #181818; box-shadow: inset 0 0 0 1px #2e2e2e; border-radius: 6px; padding: 10px; display: grid; gap: 8px; flex: none; }
+
+  .r { display: grid; grid-template-columns: 46px 1fr 32px; align-items: center; gap: 6px; font-size: 12px; }
+  .r .k { color: var(--ink-2); }
+  .r b { text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .tk { display: flex; gap: 2px; }
+  .tk i { flex: 1; height: 12px; border-radius: 1px; background: var(--off); }
+  .tk i.on { background: var(--on); }
+  .tk.h i.on { background: var(--warn); }
+  .tk.s i { height: 9px; }
+  .tk.xs i { height: 7px; }
+
+  .pop { position: absolute; left: 234px; bottom: 50px; width: 330px; background: var(--pop); border-radius: 8px;
+    box-shadow: 0 12px 32px #000b, 0 0 0 1px #2e2e2e; padding: 12px; display: grid; gap: 10px; }
+  .pop h3 { margin: 0; font-size: 13px; font-weight: 600; color: #f4f1ea; }
+  .sec { font-size: 11px; color: var(--ink-3); margin-top: 2px; }
+  .hr { height: 1px; background: var(--pop-line); margin: 0 -12px; }
+  .it { display: flex; align-items: center; gap: 9px; font-size: 12.5px; padding: 5px 6px; margin: 0 -6px; border-radius: 4px; min-height: 28px; }
+  .it:hover, .it.hv { background: #262626; }
+  .it .v { margin-left: auto; color: var(--ink-3); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+  .box { width: 14px; height: 14px; border-radius: 3px; border: 1px solid #4a4a48; display: grid; place-items: center; flex: none; }
+  .box.on { background: var(--ink); border-color: var(--ink); }
+  .box.on::after { content: ""; width: 7px; height: 4px; border: solid #111; border-width: 0 0 1.6px 1.6px; transform: rotate(-45deg) translate(1px, -1px); }
+  .grip { width: 8px; flex: none; display: grid; grid-template-columns: 2px 2px; gap: 2px 2px; opacity: .5; }
+  .grip i { width: 2px; height: 2px; background: var(--ink-3); border-radius: 1px; }
+  .sw { width: 28px; height: 16px; border-radius: 8px; background: #3a3a38; position: relative; flex: none; }
+  .sw::after { content: ""; position: absolute; top: 2px; left: 2px; width: 12px; height: 12px; border-radius: 50%; background: #9a978f; }
+  .sw.on { background: var(--accent); }
+  .sw.on::after { left: 14px; background: #fff; }
+  .sw.dis { opacity: .4; }
+  .seg { display: inline-flex; background: #141414; border-radius: 6px; padding: 2px; gap: 2px; }
+  .seg span { padding: 3px 10px; border-radius: 4px; font-size: 12px; color: var(--ink-2); }
+  .seg span.on { background: #2e2e2e; color: var(--ink); }
+  .row-between { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .icn { width: 14px; height: 14px; stroke: currentColor; fill: none; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+  .chip { display: inline-flex; align-items: center; gap: 6px; border-radius: 12px; padding: 4px 6px 4px 10px; font-size: 12px; background: #2a2a2a; }
+  .chip.add { background: none; box-shadow: inset 0 0 0 1px #343432; color: var(--ink-2); padding: 4px 10px 4px 8px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .x { width: 14px; height: 14px; display: grid; place-items: center; color: var(--ink-3); }
+  .dial svg { width: 40px; height: 22px; }
+  .thumb { flex: 1; border-radius: 6px; background: #141414; padding: 8px; display: grid; gap: 5px; box-shadow: inset 0 0 0 1px #2a2a2a; }
+  .thumb.on { box-shadow: inset 0 0 0 1.5px var(--accent); }
+  .thumb .lb { font-size: 11.5px; color: var(--ink-2); text-align: center; }
+  .t2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .col { display: grid; gap: 2px; align-content: start; background: #181818; border-radius: 6px; padding: 6px 8px; }
+  .tbl { width: 100%; border-collapse: collapse; font-size: 12px; }
+  .tbl td { padding: 5px 0; border-top: 1px solid #262626; }
+  .tbl td:last-child { text-align: right; }
+  .st { display: inline-flex; align-items: center; gap: 6px; }
+  .st i { width: 7px; height: 7px; border-radius: 50%; }
+  .menu { width: 220px; padding: 4px; gap: 0; }
+  .menu .it { margin: 0; padding: 6px 10px; border-radius: 4px; }
+  .menu .ck { width: 14px; color: var(--ink); }
+  .menu .hr { margin: 4px -4px; }
+  .sub { position: absolute; left: 488px; bottom: 140px; width: 150px; }
+
+  /* settings */
+  .set { width: 760px; background: var(--side); border-radius: 8px; padding: 22px 26px; display: grid; gap: 10px; }
+  .set h3 { margin: 0 0 4px; font-size: 20px; font-weight: 600; color: #f4f1ea; }
+  .set .sh { font-size: 12px; color: var(--ink-2); margin-top: 6px; }
+  .grp { background: #141414; border-radius: 8px; overflow: hidden; }
+  .srow { display: grid; grid-template-columns: 30px 1fr auto; align-items: center; gap: 10px; padding: 11px 14px; }
+  .srow + .srow { border-top: 1px solid #1d1d1d; }
+  .srow .si { width: 26px; height: 26px; border-radius: 5px; background: #1c1c1c; display: grid; place-items: center; color: var(--ink-2); }
+  .srow b { display: block; font-weight: 400; font-size: 13px; }
+  .srow span { display: block; color: var(--ink-3); font-size: 12px; }
+  .srow.dis b, .srow.dis .si { opacity: .45; }
+  .srow.new { background: #181512; }
+  .srow b .tag { display: inline; font-size: 10.5px; color: var(--accent); border: 1px solid #e07a2f66; border-radius: 3px; padding: 0 4px; margin-left: 6px; vertical-align: 1px; }
+  .two-set { display: grid; grid-template-columns: 1fr; gap: 18px; }
+</style>
+</head>
+<body>
+<div class="page">
+  <div>
+    <h1>Quick view popover: 10 mockups</h1>
+    <p class="note">A click anywhere on the quick view card opens this popover beside it (the card shows its open state). In it you choose which items the card shows and their order, and whether it uses ticks or dials. Data: 5-hour 62% (resets 14:40), weekly 84% (Thu 09:00), context 41%, 2 of 5 agents working, RAM 21 of 64 GB. "From plugins" is the later step where a plugin can offer items.</p>
+  </div>
+  <div class="grid" id="g"></div>
+
+  <div>
+    <h1>Settings: Agents › Claude Code</h1>
+    <p class="note">One switch under the existing "Exact status from Claude Code" row. Top: the vertical tab layout, where it works. Bottom: the horizontal layout, where the row is greyed and says why.</p>
+  </div>
+  <div class="two-set" id="settings"></div>
+</div>
+
+<script>
+const ticks = (p, h = '', n = 20, cls = '') => {
+  let s = ''; const f = Math.round(p / (100 / n));
+  for (let k = 0; k < n; k++) s += k < f ? '<i class="on"></i>' : '<i></i>';
+  return `<span class="tk ${h} ${cls}">${s}</span>`;
+};
+const arc = (p, c) => `<svg viewBox="0 0 54 30"><path d="M7 27a20 20 0 0 1 40 0" stroke="#2a2a29" stroke-width="4" fill="none" stroke-linecap="round"/><path d="M7 27a20 20 0 0 1 40 0" stroke="${c}" stroke-width="4" fill="none" stroke-linecap="round" pathLength="100" stroke-dasharray="${p} 100"/></svg>`;
+const grip = '<span class="grip"><i></i><i></i><i></i><i></i><i></i><i></i></span>';
+const box = on => `<span class="box ${on ? 'on' : ''}"></span>`;
+const sw = (on, dis) => `<span class="sw ${on ? 'on' : ''} ${dis ? 'dis' : ''}"></span>`;
+const card = `<div class="card">
+  <div class="r"><span class="k">5-hour</span>${ticks(62)}<b>62%</b></div>
+  <div class="r"><span class="k">Weekly</span>${ticks(84, 'h')}<b class="hot">84%</b></div>
+  <div class="r"><span class="k">Context</span>${ticks(41)}<b>41%</b></div></div>`;
+const ITEMS = [
+  ['Claude', '5-hour limit', '62%', 1], ['Claude', 'Weekly limit', '84%', 1], ['Claude', 'Context, this tab', '41%', 1],
+  ['Claude', 'Agents working', '2 of 5', 0], ['This PC', 'RAM', '21 / 64 GB', 0], ['This PC', 'CPU', '12%', 0],
+  ['From plugins', 'CI · Flare', 'Passing', 0],
+];
+const style = (on = 'Ticks') => `<span class="seg"><span class="${on == 'Ticks' ? 'on' : ''}">Ticks</span><span class="${on == 'Dials' ? 'on' : ''}">Dials</span></span>`;
+const grouped = (ctl) => {
+  let s = '', last = '';
+  ITEMS.forEach(([g, n, v, on], i) => {
+    if (g !== last) { s += `<div class="sec">${g}</div>`; last = g; }
+    s += ctl(n, v, on, i);
+  });
+  return s;
+};
+const pen = '<svg class="icn" viewBox="0 0 14 14"><path d="M7 3v8M3 7h8"/></svg>';
+const eye = on => on ? '<svg class="icn" viewBox="0 0 16 16"><path d="M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8z"/><circle cx="8" cy="8" r="2"/></svg>'
+  : '<svg class="icn" viewBox="0 0 16 16" style="color:#55554f"><path d="M2 2l12 12M6.5 4C7 3.8 7.5 3.5 8 3.5c4 0 6.5 4.5 6.5 4.5s-.8 1.4-2.2 2.7M4.2 5.5C2.5 6.8 1.5 8 1.5 8S4 12.5 8 12.5c1 0 2-.3 2.8-.7"/></svg>';
+
+const P = [
+  ['Checklist', 'One list, grouped. Tick to show, drag the grip to reorder. Ticks or Dials at the top.',
+    `<div class="pop"><div class="row-between"><h3>Show in the sidebar</h3>${style()}</div>
+      ${grouped((n, v, on, i) => `<div class="it ${i == 1 ? 'hv' : ''}">${grip}${box(on)}${n}<span class="v">${v}</span></div>`)}</div>`],
+  ['Switches', 'The same list with switches, like Settings. No grips: order follows the list, set by dragging the row.',
+    `<div class="pop"><div class="row-between"><h3>Quick view</h3>${style()}</div>
+      ${grouped((n, v, on) => `<div class="it">${n}<span class="v" style="margin-right:8px">${v}</span>${sw(on)}</div>`).replace(/margin-left:auto/g, '')}</div>`],
+  ['Details, then edit', 'Opens on the details: exact numbers and reset times. "Edit items" turns the same rows into the checklist.',
+    `<div class="pop"><h3>Claude usage</h3>
+      <div class="r" style="grid-template-columns:64px 1fr 34px"><span class="k">5-hour</span>${ticks(62)}<b>62%</b></div><div class="faint" style="font-size:11.5px;margin:-6px 0 0 70px">Resets today 14:40 · in 2 h 10 m</div>
+      <div class="r" style="grid-template-columns:64px 1fr 34px"><span class="k">Weekly</span>${ticks(84, 'h')}<b class="hot">84%</b></div><div class="faint" style="font-size:11.5px;margin:-6px 0 0 70px">Resets Thu 4 Dec 09:00</div>
+      <div class="r" style="grid-template-columns:64px 1fr 34px"><span class="k">Context</span>${ticks(41)}<b>41%</b></div><div class="faint" style="font-size:11.5px;margin:-6px 0 0 70px">This tab · Flare</div>
+      <div class="hr"></div>
+      <div class="row-between"><span class="faint" style="font-size:11.5px">From the status line, 3 m ago</span><span class="seg"><span class="on">Edit items</span></span></div></div>`],
+  ['Two tabs', 'Details and Items as two tabs at the top of one popover. Shown on Items.',
+    `<div class="pop"><span class="seg" style="justify-self:start"><span>Details</span><span class="on">Items</span><span>Look</span></span>
+      ${grouped((n, v, on) => `<div class="it">${grip}${box(on)}${n}<span class="v">${v}</span></div>`)}</div>`],
+  ['Live preview', 'The card as it will look sits at the top and changes as you tick. Below: the list.',
+    `<div class="pop"><div class="row-between"><h3>Quick view</h3>${style()}</div>
+      <div style="background:#121212;border-radius:6px;padding:9px;display:grid;gap:7px">
+        <div class="r"><span class="k">5-hour</span>${ticks(62, '', 20, 's')}<b>62%</b></div>
+        <div class="r"><span class="k">Weekly</span>${ticks(84, 'h', 20, 's')}<b class="hot">84%</b></div>
+        <div class="r"><span class="k">Context</span>${ticks(41, '', 20, 's')}<b>41%</b></div></div>
+      <div class="sec">Items</div>
+      ${ITEMS.slice(0, 5).map(([g, n, v, on]) => `<div class="it">${box(on)}${n}<span class="v">${v}</span></div>`).join('')}</div>`],
+  ['Shown and more', 'Two columns: what the card shows now (drag to order), and what you can add. A click moves an item across.',
+    `<div class="pop" style="width:340px"><div class="row-between"><h3>Quick view</h3>${style()}</div><div class="t2">
+      <div class="col"><div class="sec" style="margin:0 0 4px">Shown</div>${ITEMS.filter(x => x[3]).map(x => `<div class="it">${grip}${x[1].replace(', this tab', '')}</div>`).join('')}</div>
+      <div class="col"><div class="sec" style="margin:0 0 4px">Add</div>${ITEMS.filter(x => !x[3]).map(x => `<div class="it" style="color:var(--ink-2)">${pen}${x[1]}</div>`).join('')}</div></div></div>`],
+  ['Chips', 'Items on the card as chips you remove with ×. The rest as outline chips you add with +.',
+    `<div class="pop"><div class="row-between"><h3>Quick view</h3>${style()}</div>
+      <div class="sec">On the card · drag to reorder</div>
+      <div class="chips">${ITEMS.filter(x => x[3]).map(x => `<span class="chip">${x[1].replace(', this tab', '')}<span class="x">×</span></span>`).join('')}</div>
+      <div class="sec">Add</div>
+      <div class="chips">${ITEMS.filter(x => !x[3]).map(x => `<span class="chip add">+ ${x[1]}</span>`).join('')}</div>
+      <div class="hr"></div><span class="faint" style="font-size:11.5px">From the status line, 3 m ago</span></div>`],
+  ['Details first', 'Mostly details: limits with resets, then every agent tab with its context. A small "Shown" column ticks items.',
+    `<div class="pop"><h3>Claude usage</h3>
+      <table class="tbl">
+        <tr><td style="border:0">5-hour · <span class="faint">14:40</span></td><td style="border:0;width:110px">${ticks(62, '', 20, 'xs')}</td><td style="border:0;width:40px" class="num">62%</td><td style="border:0;width:22px">${box(1)}</td></tr>
+        <tr><td>Weekly · <span class="faint">Thu</span></td><td>${ticks(84, 'h', 20, 'xs')}</td><td class="num hot">84%</td><td>${box(1)}</td></tr>
+        <tr><td>Agents</td><td></td><td class="num">2/5</td><td>${box(0)}</td></tr></table>
+      <div class="sec">Context per tab</div>
+      <table class="tbl">
+        <tr><td style="border:0"><span class="st"><i style="background:var(--working)"></i>Flare</span></td><td style="border:0;width:110px">${ticks(41, '', 20, 'xs')}</td><td style="border:0;width:40px" class="num">41%</td><td style="border:0;width:22px">${box(1)}</td></tr>
+        <tr><td><span class="st"><i style="background:var(--working)"></i>Prism</span></td><td>${ticks(82, 'h', 20, 'xs')}</td><td class="num hot">82%</td><td></td></tr>
+        <tr><td><span class="st"><i style="background:var(--question)"></i>research</span></td><td>${ticks(23, '', 20, 'xs')}</td><td class="num">23%</td><td></td></tr></table></div>`],
+  ['Look picker', 'Ticks and Dials as two small pictures to click. Then the items, with an eye to hide one.',
+    `<div class="pop"><h3>Look</h3><div style="display:flex;gap:8px">
+        <div class="thumb on">${ticks(62, '', 20, 'xs')}${ticks(84, 'h', 20, 'xs')}${ticks(41, '', 20, 'xs')}<span class="lb">Ticks</span></div>
+        <div class="thumb"><div style="display:flex;justify-content:center;gap:2px" class="dial">${arc(62, '#b9b5ab')}${arc(84, '#f0a934')}${arc(41, '#b9b5ab')}</div><span class="lb">Dials</span></div></div>
+      <h3 style="margin-top:2px">Items</h3>
+      ${ITEMS.slice(0, 6).map(([g, n, v, on]) => `<div class="it" style="${on ? '' : 'color:var(--ink-3)'}">${grip}${n}<span class="v">${v}</span>${eye(on)}</div>`).join('')}</div>`],
+  ['Menu', 'Looks like Flare\'s own right-click menu: ticks for items, a Look submenu. The smallest and most native.',
+    `<div class="pop menu">
+      ${ITEMS.slice(0, 4).map(([g, n, v, on]) => `<div class="it"><span class="ck">${on ? '✓' : ''}</span>${n}<span class="v">${v}</span></div>`).join('')}
+      <div class="hr"></div>
+      ${ITEMS.slice(4).map(([g, n, v, on]) => `<div class="it"><span class="ck">${on ? '✓' : ''}</span>${n}<span class="v">${v}</span></div>`).join('')}
+      <div class="hr"></div>
+      <div class="it hv"><span class="ck"></span>Look<span class="v">Ticks ›</span></div>
+      <div class="it"><span class="ck"></span>Reorder…</div></div>
+     <div class="pop menu sub" style="width:110px;bottom:80px;left:458px"><div class="it"><span class="ck">✓</span>Ticks</div><div class="it"><span class="ck"></span>Dials</div></div>`],
+];
+
+const g = document.getElementById('g');
+P.forEach(([name, desc, pop], i) => {
+  g.insertAdjacentHTML('beforeend', `<div class="m"><h2><span>${String(i + 1).padStart(2, '0')}</span>${name}</h2><p>${desc}</p>
+    <div class="frame"><div class="sb"><div class="tab"><div class="ic"></div><div class="t">Sonara</div></div><div class="grow"></div>${card}<div class="newtab">+ &nbsp;New tab</div></div>${pop}</div></div>`);
+});
+
+const setPage = (horizontal) => `<div class="set">
+  <h3>Agents</h3><div class="sh">Claude Code${horizontal ? ' · tabs are horizontal' : ' · tabs are vertical'}</div>
+  <div class="grp">
+    <div class="srow"><span class="si"><svg class="icn" viewBox="0 0 16 16"><path d="M8 2v4l3 2M8 14A6 6 0 1 0 8 2a6 6 0 0 0 0 12z"/></svg></span><div><b>Exact status from Claude Code</b><span>Applies to terminals opened after a change.</span></div>${sw(1)}</div>
+    <div class="srow new ${horizontal ? 'dis' : ''}"><span class="si"><svg class="icn" viewBox="0 0 16 16"><path d="M3 5h1M3 8h1M3 11h1M6 5h7M6 8h5M6 11h6"/></svg></span>
+      <div><b>Usage in the sidebar<span class="tag">new</span></b><span>${horizontal ? 'Only with vertical tabs. Set Tab position to Vertical under Appearance.' : 'Limits, context and more at the foot of the sidebar. Click it to choose what it shows.'}</span></div>${sw(!horizontal, horizontal)}</div>
+  </div></div>`;
+document.getElementById('settings').innerHTML = setPage(false) + setPage(true);
+</script>
+</body>
+</html>

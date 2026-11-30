@@ -1,0 +1,213 @@
+# Sidebar quick view: usage and other numbers at the foot of the sidebar
+
+Status: approved by Max (2026-11-30): Dials as a second look (yes), dashes with no feed, PR 2 and 3 ship together. Plan: `docs/superpowers/plans/2026-11-30-sidebar-quick-view.md`.
+Issue: #354. Research: `Documents\Claude\research\flare\2026-11-30-sidebar-stats-card.md`.
+Mockups: `2026-11-30-quick-view-cards.html` (Max picked Blocks 04 "Fine ticks" and named Dials 01 "Classic"; Dials as a
+second look you switch to, confirmed by Max) and `2026-11-30-quick-view-popover.html` (Max picked popover
+01 "Checklist"; Settings switch at the bottom).
+
+Differences from the picked mockups: v1 has no "From plugins" group (see Non-goals). Added here, not in the mockups:
+reset times in the popover rows, the source line and setup link, the locked last item, the "Dials show 3 items" note.
+
+## Intent
+
+Max's words (2026-11-28, #354): "A small card in the sidebar that shows useful live numbers, so the Claude Code status
+line does not have to carry them." (2026-11-30): "it should also be customizable from the pop up, you can add stuff to
+the quick view." "no edit button, no quick view text, it's just clickable, then it opens the pop up." "a toggle in
+settings under agents probably, and should be greyed if tabs are horizontal."
+
+Words used here:
+- **Quick view**: the card at the foot of the vertical sidebar.
+- **Item**: one row of the quick view (for example "5-hour limit").
+- **Feed**: the numbers Claude Code gives a status line command, passed on to Flare by `flare-mcp --status-line`.
+
+## Goals
+
+- A card at the foot of the vertical sidebar, above New tab, that shows the items you chose. Each item is one row:
+  label, 20 ticks (5 % each), value.
+- The card has no header, no title and no button. The whole card is one click target. A click opens the popover.
+- The popover ("Checklist") lists every item, grouped, with a checkbox, a drag grip and its live value. Ticks or
+  Dials at the top. Changes apply at once.
+- Items in v1: Claude (5-hour limit, Weekly limit, Context of the front tab, Agents working) and This PC (RAM, CPU).
+  Default: 5-hour limit, Weekly limit, Context.
+- A switch in Settings > Agents > Claude Code: "Usage in the sidebar". Greyed, with the reason, while tabs are
+  horizontal.
+- The limits and context come from a general, opt-in feed that any status line script can use with one line. Nothing
+  in Flare depends on Max's own `statusline.ps1`.
+
+## Non-goals
+
+- Items from plugins. The popover's "From plugins" group and a plugin API for it are a later, separate spec (the
+  issue's "Later"). The item list is built so that it can take them (see "Items").
+- A quick view in the horizontal tab layout, or in the collapsed sidebar (Max chose: hide it).
+- Dimming old numbers (Max chose: never). The popover says how old they are.
+- Reading Claude's account usage API with the stored Claude login. It is undocumented and fragile.
+- Reading transcripts for the context number. Context comes from the feed only in v1.
+- Changing the user's Claude Code settings or status line script for them.
+
+## Anti-goals (a failure even if it works)
+
+- The status line gets slower or prints anything extra because of the feed.
+- The quick view takes height from the tab list so that a tab row cannot be reached, or pushes plugin sections past
+  their 45 % share.
+- A wrong number: a limit from another account, a context from another tab, or a percentage over 100.
+- The card shows a stale reset time as if it were current (a "resets in" in the past).
+- The feed lets a process outside a Flare tab, or a plugin, write numbers into the card.
+
+## What happens today (read on main e80a2e77, 2026-11-30)
+
+- The sidebar is Slint: `TabSidebar` (`crates/flare/ui/sidebar.slint:273`). Its `panel` (`:337`) holds a
+  `VerticalLayout`: find box, the tab list `flick` (`:427`, the only stretch item), plugin sections `sec-box`
+  (`:457`, at most 45 % of the height, `:458`), then the foot with New tab (`:489` to `:541`).
+- Popovers: `PluginsDropdown` (`plugin_sections.slint:228`, mounted at `app.slint:1838`) and `ContextMenu`
+  (`menus.slint:169`). Any open overlay is listed in `overlay-open` (`app.slint:691`).
+- Agent state per tab lives in `AgentHub` (`crates/flare/src/agent_hub.rs`): `working_count` (`:1106`), `tab_state`
+  (`:1248`), `claude_session` (`:990`). Changes set a dirty flag. `AppCtl::refresh` (`appctl.rs:1865`) rebuilds the
+  view.
+- `flare-mcp` reaches the running Flare with `FLARE_TAB_TOKEN` and `FLARE_CTL_PID` (`flare-mcp/src/lib.rs:35`, `:38`,
+  `open()` at `:1351`). The server maps the token to its tab (`ctl_app.rs:3103`). `--hook-context` is the pattern for
+  a short, silent run: stdin at most 1 MiB, 1000 ms channel timeout, no output, exit 0 on any failure
+  (`flare-mcp/src/hook.rs:22`, `:448`).
+- Every Flare tab has `FLARE_MCP_EXE`, `FLARE_TAB_TOKEN` and `FLARE_CTL_PID` in its environment, so Claude Code and
+  its status line command inherit them.
+- Claude Code gives the status line command a JSON on stdin with `rate_limits.five_hour` and `.seven_day`
+  (`used_percentage`, `resets_at` in Unix seconds), `context_window.used_percentage` and `session_id`. Hooks do not
+  get `rate_limits`.
+- Settings: Agents page (`flare-settings/src/page/agents.rs`), section "Claude Code" (`claude_section`, `:101`) with
+  one switch, "Exact status from Claude Code" (`agent-hooks`). Bool prefs: `kv.rs:303` and `:312`.
+- RAM is read with `GlobalMemoryStatusEx` in `diag_ctl.rs:71` already.
+- Theme has no warning or danger colour token for text and fills (`theme.slint`).
+
+## Design
+
+### The card
+
+- Place: a new fixed-height child of `panel`'s `VerticalLayout`, between `sec-box` and the foot. The tab list stays
+  the only stretch item. The card's height is its rows: 10 px padding, 20 px per row, 8 px between rows.
+- Shown only when all of these hold: the switch is on, tabs are vertical, the sidebar is open (not collapsed), and at
+  least one item is ticked.
+- Look "Ticks" (default): each row is label (46 px, secondary ink), 20 ticks (2 px apart, 12 px high), value (right,
+  tabular figures, semibold).
+- Look "Dials": up to 3 half dials side by side (54 by 30 px, 4 px stroke), the value inside, the label under it.
+  With more than 3 items ticked, Dials shows the first 3 and the popover says "Dials show 3 items".
+- Colour: ticks and value use the neutral fill. At 80 % and over they use a new `Theme.warn`; at 95 % and over a new
+  `Theme.danger`. Both tokens come from the theme's own marks (the agent colours file has amber and red), so they
+  follow light and dark themes.
+- States: hover lightens the card one step and draws a 1 px hairline; while the popover is open the card keeps that
+  look. Keyboard: the card is in the sidebar's Tab order; Enter or Space opens the popover. Screen reader name:
+  "Quick view: 5-hour 62 %, weekly 84 %, context 41 %. Opens the choices."
+- No data for an item: the value is "–" and the ticks are empty (Max chose dashes over a setup row, 2026-11-30). The
+  setup link is in the popover only. This happens for limits and context until the feed
+  has sent one reading, and for a limit whose `resets_at` has passed with no new reading since.
+
+### The popover (Checklist)
+
+- Opens to the right of the sidebar, bottom-aligned with the card, over the terminal. Width 330 px. Closes on a click
+  outside, Esc, or a second click on the card. Joins `overlay-open`.
+- Top line: title "Show in the sidebar", then a two-way switch "Ticks | Dials".
+- Then the items, grouped under small headings ("Claude", "This PC"). Each row: drag grip, checkbox, name, live value
+  (for example "62 %", "21 / 64 GB", "2 of 5"). A drag reorders within and across groups; the card shows ticked
+  items in that order. Keyboard: Up and Down move, Space ticks, Alt+Up and Alt+Down move the item.
+- The last ticked item cannot be unticked (its box is drawn faint), so the card can always be clicked again.
+- Under the limits, one quiet line says where the numbers come from and when: "From the status line, 3 m ago". With
+  no feed yet it says "Limits need the status line feed." and a link "How to set it up" that opens
+  `docs/quick-view.md` in the browser panel.
+- Reset times (issue #354 asks for them): the card shows percentages only, as in the picked mockup. In the popover, a
+  limit row's value reads "62 % · 14:40" or "84 % · Thu 09:00".
+
+### Items
+
+Each item is data: `{id, group, name, value_text, fraction (0 to 1 or none), fill_tone}`. The card and the popover
+draw any item the same way, so later items (plugins) need no new drawing.
+
+| id | Group | Name | Value | Fraction | Source |
+|---|---|---|---|---|---|
+| `claude.five_hour` | Claude | 5-hour limit | `62%` | used % | feed, account-wide |
+| `claude.weekly` | Claude | Weekly limit | `84%` | used % | feed, account-wide |
+| `claude.context` | Claude | Context | `41%` | used % | feed, of the front tab |
+| `claude.agents` | Claude | Agents working | `2/5` | working / agent tabs | AgentHub |
+| `pc.ram` | This PC | RAM | `33%` (popover: `21 / 64 GB`) | used / total | OS |
+| `pc.cpu` | This PC | CPU | `12%` | busy, 2 s average | OS |
+
+- Context is the front tab's last reading. A front tab with no Claude, or no reading, shows "–".
+- Hidden sessions (a tab this PC runs for another machine, rule 1302) are left out: they are not counted in Agents
+  working and their context is never shown. Their status line still reports the account's limits; newest wins, as
+  for any tab. A remote tab on the opener has no feed of its own (its status line runs on the host), so its context
+  is "–".
+- RAM and CPU are read every 2 s, and only while the card or popover shows one of them. Windows: `GlobalMemoryStatusEx`
+  and `GetSystemTimes`. macOS: `host_statistics64` and `sysctl hw.memsize`.
+
+### The feed
+
+- New flag: `flare-mcp --status-line`. It reads stdin (at most 64 KiB), takes only these fields, and sends one ctl
+  call without waiting for the answer. It prints nothing and always exits 0. Target: under 60 ms in the normal case
+  (measured in a test); 300 ms at most when Flare does not answer, then it gives up silently.
+  - `rate_limits.five_hour.used_percentage`, `.resets_at`
+  - `rate_limits.seven_day.used_percentage`, `.resets_at`
+  - `context_window.used_percentage`
+  - `session_id` (same rule as `hook.rs:207`: 1 to 100 bytes of letters, digits, `-`, `_`)
+- Percentages are clamped to 0 to 100; a non-number is dropped. A null or missing field sends nothing for that item,
+  so the card keeps its last reading (until that reading's reset time passes, then "–"). Reset times must be within 8 days of now, or they
+  are dropped. Raw JSON is never forwarded.
+- New ctl method `usage.report {five_hour?, weekly?, context?, session?}`, in the Decor namespace (the Agent grant
+  reaches it). A plugin with `decorate` also reaches Decor (`grant.rs:477`), so the `call_inner` arm answers
+  `forbidden` to every grant but `Grant::Agent`, as the `PanelState` arm does (`ctl_app.rs:3261`). The tab is the
+  caller's token tab, never a value in the call.
+- Throttle in `flare-mcp`: a small state file per tab (`state_dir`, `state_key`) skips a call when the values are the
+  same as the last call less than 2 s ago. The status line runs often; this keeps calls far under the session bucket.
+- Flare keeps: the newest limits reading (with the time it came), for the whole app, and the last context reading per
+  tab (dropped when the tab closes). In memory only; after a Flare restart the card shows "–" until the next status
+  line run, which comes within seconds of any Claude activity.
+- Setup line for a status line script (in `docs/quick-view.md`):
+  - PowerShell: `$raw | & $env:FLARE_MCP_EXE --status-line` (where `$raw` is the stdin text the script already read)
+  - sh: `printf '%s' "$input" | "$FLARE_MCP_EXE" --status-line`
+  - Outside Flare the variable is empty, so a script can guard the line with `if ($env:FLARE_MCP_EXE)` or
+    `[ -n "$FLARE_MCP_EXE" ]`.
+
+### Settings
+
+- Agents > Claude Code, below "Exact status from Claude Code": switch **Usage in the sidebar**, default on.
+  - Vertical tabs: sub line "Limits, context and more at the foot of the sidebar. Click it to choose what it shows."
+  - Horizontal tabs: the row is greyed and cannot be changed; sub line "Only with vertical tabs. Set Tab position to
+    Vertical under Appearance."
+  - Find (Settings search) finds it by "usage", "quick view", "limits".
+- Prefs: `flare.quickview.on` (bool, default true), `flare.quickview.items` (ordered list of ids, default the three
+  above; unknown ids are kept and skipped, so a newer or older Flare does not lose a choice), `flare.quickview.look`
+  (`ticks` or `dials`, default `ticks`).
+
+## Assumptions to check first (PR 1, step 0)
+
+Not yet seen in a real run; one real status line run with Flare's env must confirm them before code:
+- The status line command inherits `FLARE_TAB_TOKEN`, `FLARE_CTL_PID` and `FLARE_MCP_EXE` from Claude Code (seen in a
+  Claude tab's shell on Windows, 2026-11-30; not yet in the status line process itself, and not on macOS).
+- The status line JSON has `session_id`, and `rate_limits` with the field names above (seen in Max's `statusline.ps1`,
+  which reads them; Claude Code docs to be quoted in `docs/quick-view.md`).
+- Hooks do not get `rate_limits` (from the Claude Code docs; to quote).
+
+## Rules (proposed, numbers checked again before each PR)
+
+| Rule | Says |
+|---|---|
+| 1400 | `flare-mcp --status-line` prints nothing, exits 0 on every path, takes at most 300 ms, reads at most 64 KiB, and forwards only the named fields, clamped. |
+| 1401 | `usage.report` is answered only for `Grant::Agent` (a tab token); the tab is the token's tab; every other grant, a plugin with `decorate` included, gets `forbidden`. |
+| 1402 | Limits are app-wide (newest reading wins); context is per tab and leaves with the tab. A limit whose reset time has passed shows "–" until a new reading. |
+| 1403 | The quick view is a fixed-height item between plugin sections and the foot. The tab list keeps the stretch and the plugin sections keep their 45 % share. |
+| 1404 | The quick view shows only with the switch on, vertical tabs, an open sidebar and at least one ticked item; the last ticked item cannot be unticked. |
+| 1405 | The card has no header or buttons; the whole card opens the popover (click, Enter, Space) and joins `overlay-open`. |
+| 1406 | Ticks and value turn warn at 80 % and danger at 95 %, from theme tokens. |
+| 1407 | RAM and CPU are sampled only while an item that shows them is visible. |
+
+## Testing
+
+- `flare-mcp`: parse tests for a full JSON, missing fields, wrong types, values over 100, a reset time far away,
+  a bad session id, 65 KiB of input, no token (silent exit), a Flare that does not answer (silent exit under 300 ms).
+- `flare-ctl` and `ctl_app`: `usage.report` in `Method::ALL`, `name`, `namespace`, capabilities; agent yes; a plugin
+  with `decorate` gets `forbidden`.
+- `flare-mcp --status-line` timing: under 60 ms with a Flare that answers, under 300 ms with one that does not.
+- `AppCtl`: limits app-wide, context per tab, context gone on tab close, past reset shows "–".
+- UI tests (`ui_tests`): card hidden when collapsed, horizontal or switched off; tab list still scrolls with many tabs
+  and the card shown; plugin sections still at most 45 %; last item cannot be unticked; Enter opens the popover; Esc
+  closes it; reorder by Alt+Down.
+- Settings: the row exists, is greyed in horizontal, and Find finds it.
+- Headless e2e on the hidden desktop: a fake status line run sends a reading and the card shows 62 %.
+- Pixel check of the card and popover at 100, 150 and 225 % against the mockups.
