@@ -233,6 +233,16 @@ impl<C: ComponentHandle> Harness<C> {
         }
     }
 
+    /// Holds Alt, types `text`, then lets Alt go (the quick view's Alt+Up and Alt+Down).
+    pub fn key_alt(&self, text: &str) {
+        let alt = SharedString::from(char::from(slint::platform::Key::Alt));
+        self.win
+            .dispatch_event(WindowEvent::KeyPressed { text: alt.clone() });
+        self.key_text(text);
+        self.win
+            .dispatch_event(WindowEvent::KeyReleased { text: alt });
+    }
+
     /// The window becomes the active one, as when a person is using it (a field draws its selection
     /// and its caret only then).
     pub fn activate(&self) {

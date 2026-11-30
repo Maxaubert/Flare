@@ -71,9 +71,6 @@ pub struct UsageState {
     context: HashMap<String, f32>,
 }
 
-// The readers are the quick view's (PR 2 of the plan, `docs/superpowers/plans/2026-11-30-sidebar-quick-view.md`); until
-// it lands only the tests read them.
-#[cfg_attr(not(test), allow(dead_code))]
 impl UsageState {
     /// Takes one report from `tab` at `now_unix`. True when something the quick view shows changed.
     pub fn report(&mut self, tab: &str, r: Report, now_unix: i64) -> bool {
@@ -119,7 +116,6 @@ impl UsageState {
     }
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 fn live(l: Option<Limit>, now_unix: i64) -> Option<Limit> {
     l.filter(|l| l.resets_at > now_unix)
 }

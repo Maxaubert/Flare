@@ -3,11 +3,12 @@
 // a grip on its right edge. Every edge between surfaces is a whole device pixel (Px).
 import { Theme, Px, Motion } from "theme.slint";
 import { Glyphs } from "glyphs.slint";
-import { TabRow, PluginRow } from "types.slint";
+import { TabRow, PluginRow, QuickRow } from "types.slint";
 import { MarkRing, MarkBar, AgentIcon } from "tabmark.slint";
 import { LoadingRing } from "tabs.slint";
 import { DecorPill, PluginChip } from "decor.slint";
 import { PluginSections } from "plugin_sections.slint";
+import { QuickViewCard } from "quick_view.slint";
 
 // One 46 px slot of the column; the visible card moves inside it by the carry offset.
 component SideRow inherits Rectangle {
@@ -288,6 +289,26 @@ export component TabSidebar inherits Rectangle {
     in property <[PluginRow]> plugin-rows;
     out property <length> sections-y: sec-box.absolute-position.y;
     out property <length> sections-h: sec-box.height;
+    // The quick view (issue #354, rules 1403 to 1405): its rows, whether the glue shows it (the switch, the vertical
+    // layout and a ticked item), its look (0 Ticks, 1 Dials), its accessible name and whether its popover is open.
+    // Collapsed, it never shows. Its place in the window anchors the popover.
+    in property <[QuickRow]> quick-rows;
+    in property <bool> quick-shown;
+    in property <int> quick-look;
+    in property <string> quick-label;
+    in property <bool> quick-open;
+    property <bool> quick-on: root.quick-shown && !root.collapsed && root.quick-rows.length > 0;
+    out property <bool> quick-visible: root.quick-on;
+    out property <length> quick-x: quick.absolute-position.x;
+    out property <length> quick-y: quick.absolute-position.y;
+    out property <length> quick-w: quick.width;
+    out property <length> quick-h: quick.height;
+    out property <length> list-h: flick.height;
+    out property <length> list-scroll: flick.content-y;
+    out property <length> list-content-h: flick.content-height;
+    out property <bool> quick-has-focus: quick.has-focus;
+    callback quick-clicked();
+    public function focus-quick() { quick.focus-card(); }
     out property <bool> find-has-focus: find-input.has-focus;
     out property <length> slot-width: collapsed ? 0px : side-width;
     out property <length> slot-visual: slot.width;
@@ -475,6 +496,24 @@ export component TabSidebar inherits Rectangle {
                         item(s, i, b) => { root.plugin-item(s, i, b); }
                         tip(t, x, y, w, h) => { root.tip(t, x, y, w, h); }
                     }
+                }
+            }
+
+            // The quick view (rule 1403): a fixed-height item between the plugin sections and the foot, so the tab list
+            // keeps the stretch and the sections keep their 45 percent. 4 above the card, 8 below it.
+            quick-box := Rectangle {
+                height: root.quick-on ? Px.snap(quick.want-h) + 4px + 8px : 0px;
+                visible: root.quick-on;
+                quick := QuickViewCard {
+                    x: 8px;
+                    y: 4px;
+                    width: parent.width - 16px;
+                    height: Px.snap(self.want-h);
+                    rows: root.quick-rows;
+                    look: root.quick-look;
+                    open: root.quick-open;
+                    label: root.quick-label;
+                    clicked => { root.quick-clicked(); }
                 }
             }
 
@@ -695,6 +734,22 @@ export component TabSidebarPreview inherits Window {
     in property <string> new-tab-title: "New tab (Ctrl+T)";
     in property <bool> folder-open;
     in property <[PluginRow]> plugin-rows;
+    in property <[QuickRow]> quick-rows;
+    in property <bool> quick-shown;
+    in property <int> quick-look;
+    in property <string> quick-label;
+    in property <bool> quick-open;
+    out property <bool> quick-visible: sb.quick-visible;
+    out property <length> quick-x: sb.quick-x;
+    out property <length> quick-y: sb.quick-y;
+    out property <length> quick-w: sb.quick-w;
+    out property <length> quick-h: sb.quick-h;
+    out property <length> list-h: sb.list-h;
+    out property <length> list-scroll: sb.list-scroll;
+    out property <length> list-content-h: sb.list-content-h;
+    out property <bool> quick-has-focus: sb.quick-has-focus;
+    callback quick-clicked();
+    public function focus-quick() { sb.focus-quick(); }
     out property <length> sections-y: sb.sections-y;
     out property <length> sections-h: sb.sections-h;
     out property <bool> find-has-focus: sb.find-has-focus;
@@ -741,6 +796,12 @@ export component TabSidebarPreview inherits Window {
         new-tab-title: root.new-tab-title;
         folder-open: root.folder-open;
         plugin-rows: root.plugin-rows;
+        quick-rows: root.quick-rows;
+        quick-shown: root.quick-shown;
+        quick-look: root.quick-look;
+        quick-label: root.quick-label;
+        quick-open: root.quick-open;
+        quick-clicked => { root.quick-clicked(); }
         hover-action(id, n) => { root.hover-action(id, n); }
         plugin-fold(s) => { root.plugin-fold(s); }
         plugin-header-menu(s, x, y) => { root.plugin-header-menu(s, x, y); }

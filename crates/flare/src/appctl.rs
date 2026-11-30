@@ -202,6 +202,8 @@ pub enum UiMsg {
     Device(DeviceMsg),
     /// The panel launcher's workers (2026-11-24): a picked file the panel cannot show, a default app's name.
     Launcher(launcher_glue::LauncherMsg),
+    /// The quick view's RAM and CPU reading (rule 1407), every 2 s while an item shows them.
+    Pc(crate::pc_stats::PcReading),
 }
 
 mod app_keys_glue;
@@ -214,6 +216,7 @@ mod launcher_glue;
 mod mods_glue;
 mod notice_glue;
 mod plugins_glue;
+mod quickview_glue;
 mod quiet_glue;
 mod remote_files_glue;
 mod remote_folder_glue;
@@ -677,6 +680,8 @@ pub struct AppCtl {
     panels: PanelCtl,
     /// The status line's numbers for the sidebar quick view (issue #354): limits app-wide, context per tab.
     usage: crate::usage_feed::UsageState,
+    /// The sidebar quick view: its popover, the PC sampler and the timer (rules 1403 to 1407).
+    quick: quickview_glue::QuickState,
     /// The conversation panels' transcript trackers (Surfaces stage 6; none run while no such panel is open).
     convo: ConvoCtl,
     /// The web panel's browser (made by the first web panel; nothing exists while none is open).
@@ -1117,6 +1122,7 @@ impl AppCtl {
             let clock = Rc::clone(&deps.clock);
             Rc::new(move || clock() as f64)
         };
+        let quick = quickview_glue::QuickState::new(Arc::clone(&deps.post));
         let ctl = AppCtl {
             weak: app.as_weak(),
             me: Weak::new(),
@@ -1237,6 +1243,7 @@ impl AppCtl {
             s7: surfaces7::Surf7::new(),
             panels,
             usage: crate::usage_feed::UsageState::default(),
+            quick,
             convo,
             web,
             device,
@@ -1493,6 +1500,17 @@ impl AppCtl {
         );
         bind!(app, rc, on_new_tab, |c| c.new_tab());
         // The plugins' sections and actions (plugins phase 4).
+        bind!(app, rc, on_quick_clicked, |c| c.quick_clicked());
+        bind!(app, rc, on_quick_dismissed, |c| c.quick_dismissed());
+        bind!(app, rc, on_quick_toggle, |c, id: SharedString| c
+            .quick_toggle(&id));
+        bind!(app, rc, on_quick_shift, |c, id: SharedString, d: i32| c
+            .quick_shift(&id, d));
+        bind!(app, rc, on_quick_dropped, |c, id: SharedString, y: f32| c
+            .quick_dropped(&id, y));
+        bind!(app, rc, on_quick_look_picked, |c, i: i32| c
+            .quick_look_picked(i));
+        bind!(app, rc, on_quick_link_clicked, |c| c.quick_link_clicked());
         bind!(app, rc, on_plugins_clicked, |c| c.plugins_clicked());
         bind!(app, rc, on_plugins_dismissed, |c| c.plugins_dismissed());
         bind!(app, rc, on_plugin_top_clicked, |c, i: i32| c
@@ -2125,6 +2143,7 @@ impl AppCtl {
         app.set_sidebar_revealed(sv.revealed);
         app.set_sidebar_width(sv.width_css as f32);
         app.set_sidebar_sliding(sv.sliding);
+        self.push_quick_view(&app);
         self.aim_slide(&app, &sv);
         if sv.frozen {
             if app.get_grid_frozen_width() <= 0.0 {
@@ -4779,10 +4798,13 @@ impl AppCtl {
                 if self.session_tab_folder(&tab).is_none() {
                     return Err(no_tab());
                 }
-                // Nothing draws the numbers yet: the quick view (PR 2) redraws when this says they changed.
-                let _changed = self
+                // The quick view is drawn again only when a number it shows changed.
+                if self
                     .usage
-                    .report(&tab, report, crate::usage_feed::unix_now());
+                    .report(&tab, report, crate::usage_feed::unix_now())
+                {
+                    self.quick_redraw();
+                }
                 Ok(json!({}))
             }
             // Answered by the browser's message, never here (see `ctl_browser`), or by the person (`ask_glue`).
@@ -5967,6 +5989,7 @@ impl AppCtl {
             UiMsg::RemoteFolder(m) => self.rfolder_answered(m),
             UiMsg::Device(m) => self.device_msg(m),
             UiMsg::Launcher(m) => self.launcher_msg(m),
+            UiMsg::Pc(r) => self.quick_pc(r),
             UiMsg::StarterFolders(list) => self.starters = list,
             UiMsg::Machines(list) => self.set_machines(list),
             UiMsg::HostConvo(read) => self.on_host_convo(read),
@@ -6474,6 +6497,7 @@ mod tests {
     mod md_tests;
     mod mods_tests;
     mod page_keys_tests;
+    mod quickview_tests;
     mod splitter_tests;
     mod text_sel_tests;
     mod web_tests;

@@ -12,9 +12,10 @@ import { PluginAsk } from "plugin_ask.slint";
 import { RemoteFolder } from "remote_folder.slint";
 import { PluginLook } from "plugin_look.slint";
 import { PluginNotices, PluginNoticeRow } from "plugin_notice.slint";
-import { TabRow, StripGeom, Place, MenuRow, OverflowRow, NoteSection, PluginRow, PluginButton, RemoteFolderRow, RemoteCrumb } from "types.slint";
+import { TabRow, StripGeom, Place, MenuRow, OverflowRow, NoteSection, PluginRow, PluginButton, RemoteFolderRow, RemoteCrumb, QuickRow, QuickPick } from "types.slint";
 import { PluginChip } from "decor.slint";
 import { PluginsDropdown } from "plugin_sections.slint";
+import { QuickViewPopover } from "quick_view.slint";
 import { FindBar } from "find.slint";
 import { CopiedBadge } from "badge.slint";
 import { TermScrollbar } from "scrollbar.slint";
@@ -50,11 +51,12 @@ export { ThumbBubblePreview } from "thumb.slint";
 export { ScrollbarPreview } from "scrollbar.slint";
 export { TabStripPreview } from "tabs.slint";
 export { TabSidebarPreview } from "sidebar.slint";
+export { QuickViewPopoverPreview } from "quick_view.slint";
 export { StartScreenPreview } from "start.slint";
 export { MenusPreview, LogoPreview } from "menus.slint";
 export { DialogPreview } from "dialog.slint";
 export { RemoteFolderPreview } from "remote_folder.slint";
-export { TabRow, StripGeom, Place, MenuRow, OverflowRow, PluginRow, PluginButton, RemoteFolderRow, RemoteCrumb } from "types.slint";
+export { TabRow, StripGeom, Place, MenuRow, OverflowRow, PluginRow, PluginButton, RemoteFolderRow, RemoteCrumb, QuickRow, QuickPick } from "types.slint";
 export { ConvoFileRow, ConvoDiffRow, ConvoInk } from "convo.slint";
 export { DeviceRow, DeviceTrailPoint } from "panel.slint";
 export { RemoteConvoLine } from "remote_convo.slint";
@@ -688,7 +690,7 @@ export component AppWindow inherits Window {
     // The collapsed sidebar, out on a hover (or sliding), reaches over the panel's slot (a wide sidebar beside a
     // wide panel): it is drawn over the page, so a web panel hides under it like under any overlay.
     property <bool> sidebar-over-slot: root.side-mode && root.sidebar-collapsed && (root.sidebar-revealed || root.sidebar-sliding) && root.panel-slot-w > 0px && root.sidebar-width > page.width - root.panel-slot-w;
-    out property <bool> overlay-open: root.menu-open || root.overflow-open || root.plugins-open || root.dialog-open || root.pask-open || root.rfolder-open || root.update-open || root.update-notice != "" || root.staged-toast != "" || root.plugin-notices.length > 0 || root.front-kind == 1 || SettingsBridge.select-open || SettingsBridge.row-menu-open || SettingsBridge.editor-open || SettingsBridge.ask-open || SettingsBridge.dict-ask-open || SettingsBridge.machine-add-open || SettingsBridge.sharing-ask-open || SettingsBridge.pair-code-open || SettingsBridge.notice-open || SettingsBridge.sheet-open || SettingsBridge.keys-open || SettingsBridge.picker-open || HelpBridge.open || root.find-open || root.overlay-visible || root.carrying || root.sidebar-over-slot;
+    out property <bool> overlay-open: root.menu-open || root.overflow-open || root.plugins-open || root.dialog-open || root.pask-open || root.rfolder-open || root.update-open || root.update-notice != "" || root.staged-toast != "" || root.plugin-notices.length > 0 || root.front-kind == 1 || SettingsBridge.select-open || SettingsBridge.row-menu-open || SettingsBridge.editor-open || SettingsBridge.ask-open || SettingsBridge.dict-ask-open || SettingsBridge.machine-add-open || SettingsBridge.sharing-ask-open || SettingsBridge.pair-code-open || SettingsBridge.notice-open || SettingsBridge.sheet-open || SettingsBridge.keys-open || SettingsBridge.picker-open || HelpBridge.open || root.find-open || root.overlay-visible || root.carrying || root.sidebar-over-slot || root.quick-pop-open;
     changed overlay-open => { root.overlay-changed(); }
 
     // ---- tabs ----
@@ -753,6 +755,38 @@ export component AppWindow inherits Window {
     changed bar-web-y => { root.panel-web-moved(); }
     changed bar-web-w => { root.panel-web-moved(); }
     changed bar-web-h => { root.panel-web-moved(); }
+    // ---- the sidebar quick view (issue #354, rules 1403 to 1407) ----
+    // The card's rows, whether it shows, its look (0 Ticks, 1 Dials) and accessible name; the popover's state, its
+    // checklist (and the list's height), the "Dials show 3 items" note, the source line and the setup link.
+    in property <[QuickRow]> quick-rows;
+    in property <bool> quick-shown;
+    in property <int> quick-look;
+    in property <string> quick-label;
+    in property <bool> quick-open;
+    in property <[QuickPick]> quick-picks;
+    in property <length> quick-list-h;
+    in property <string> quick-note;
+    in property <string> quick-source;
+    in property <bool> quick-link;
+    // The popover is open only while its card shows: a layout switch, a collapse or the switch going off closes it.
+    property <bool> quick-pop-open: root.quick-open && root.side-mode && sb.quick-visible;
+    out property <bool> quick-visible: root.side-mode && sb.quick-visible;
+    out property <bool> quick-popover-open: root.quick-pop-open;
+    out property <length> quick-card-x: sb.quick-x;
+    out property <length> quick-card-y: sb.quick-y;
+    out property <length> quick-card-w: sb.quick-w;
+    out property <length> quick-card-h: sb.quick-h;
+    out property <length> quick-pop-x: qpop.card-x;
+    out property <length> quick-pop-y: qpop.card-y;
+    out property <length> quick-pop-w: qpop.card-w;
+    out property <length> quick-pop-h: qpop.card-h;
+    callback quick-clicked();
+    callback quick-dismissed();
+    callback quick-toggle(string);
+    callback quick-shift(string, int);
+    callback quick-dropped(string, length);
+    callback quick-look-picked(int);
+    callback quick-link-clicked();
     // ---- sidebar ----
     in property <bool> sidebar-collapsed;
     in property <bool> sidebar-revealed;
@@ -1821,6 +1855,12 @@ export component AppWindow inherits Window {
                     find-key: root.find-tab-key;
                     new-tab-title: root.new-tab-side-title;
                     plugin-rows: root.plugin-rows;
+                    quick-rows: root.quick-rows;
+                    quick-shown: root.quick-shown;
+                    quick-look: root.quick-look;
+                    quick-label: root.quick-label;
+                    quick-open: root.quick-pop-open;
+                    quick-clicked() => { root.quick-clicked(); }
                     hover-action(a, b) => { root.tab-hover-action(a, b); }
                     plugin-fold(s) => { root.plugin-fold(s); }
                     plugin-header-menu(s, x, y) => { root.plugin-header-menu(s, x, y); }
@@ -1931,6 +1971,29 @@ export component AppWindow inherits Window {
             header-menu(s, x, y) => { root.plugin-header-menu(s, x, y); }
             item(s, i, b) => { root.plugin-item(s, i, b); }
             tip(a, b, c, d, e) => { root.tip-request(a, b, c, d, e); }
+        }
+        // The quick view's popover (rule 1405), right of the sidebar with its foot on the card's, under the menus.
+        qpop := QuickViewPopover {
+            x: 0px;
+            y: 0px;
+            width: root.width;
+            height: root.height;
+            open: root.quick-pop-open;
+            picks: root.quick-picks;
+            list-h: root.quick-list-h;
+            look: root.quick-look;
+            note: root.quick-note;
+            source: root.quick-source;
+            link: root.quick-link;
+            anchor-left: Px.snap(sb.panel-left + root.sidebar-width + 14px);
+            anchor-bottom: Px.snap(sb.quick-y + sb.quick-h);
+            dismissed => { root.quick-dismissed(); }
+            outside-right(x, y) => { root.quick-dismissed(); root.menu-outside-right(x, y); }
+            toggle(id) => { root.quick-toggle(id); }
+            shift(id, d) => { root.quick-shift(id, d); }
+            dropped(id, y) => { root.quick-dropped(id, y); }
+            look-picked(i) => { root.quick-look-picked(i); }
+            link-clicked => { root.quick-link-clicked(); }
         }
         menu := ContextMenu {
             x: 0px;

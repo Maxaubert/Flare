@@ -87,3 +87,13 @@ export struct NoteSection { heading: string, entries: [string] }
 // there; `last`: the folder shown, in bold).
 export struct RemoteFolderRow { name: string, dir: bool }
 export struct RemoteCrumb { label: string, live: bool, last: bool }
+
+// One row of the sidebar quick view's card (issue #354): its label, the value (the dial's value for Dials), the
+// ticks lit (0 to 20; -1 for no reading), the tone (0 neutral, 1 warn, 2 danger) and the dial's arc path in the 54 by
+// 30 box ("" for none).
+export struct QuickRow { id: string, label: string, value: string, dial: string, ticks: int, tone: int, arc: string }
+
+// One row of the quick view's popover (Checklist): the heading above it ("" for none), its name and live value,
+// ticked, locked (the last ticked item: its box is faint), and its top in the list.
+export struct QuickPick { id: string, heading: string, name: string, value: string, ticked: bool, locked: bool,
+                          tone: int, y: length }
