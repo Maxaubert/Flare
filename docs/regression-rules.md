@@ -6560,3 +6560,23 @@ is neither kept as an unknown id nor counted as ticked, so a card whose only tic
 `the_status_line_feed_reports_to_its_tab_and_prints_nothing` (`tests/stdio.rs`) and `an_old_context_is_ignored`
 (`usage_feed.rs`). Source: Max, 2026-11-30 ("actaully dont have context as an optoin, it doesnt make sene just realized that, removee
 it, since thats per sesion").
+
+1419. **The Fable limit is an item, read from the account only.** Claude usage lists "Fable limit" (`claude.fable`)
+after Weekly, ticked by default. Its reading is the account answer's `limits` entry with `kind` "weekly_scoped" and
+`scope.model.display_name` "Fable" (any case): `percent` and `resets_at`, checked like the other limits. Its
+`is_active` is not read (it was false on an account whose Fable use counted, 2026-12-01). A status line never gives it,
+so a status line reading never blanks it; a passed reset reads as unknown, as for the others. With the account source
+off and Fable ticked, the popover offers "Read from your account" as for the other limits. A stored list that lacks it
+gets it in its section, unticked (rule 1413). Held by `the_fable_fixture_reads_the_fable_limit_from_limits`,
+`only_a_weekly_scoped_fable_entry_is_the_fable_limit` (`usage_api.rs`, fixture `tests/fixtures/usage_api_fable.json`,
+a raw answer taken 2026-12-01), `the_newest_reading_wins_whichever_source_it_came_from` (`usage_feed.rs`),
+`the_defaults_are_on_usage_bars_above_performance_dials` (`flare-settings`) and
+`the_defaults_draw_usage_bars_then_performance_dials` (`quick_items.rs`). Source: Max, 2026-12-01 ("add fable limit
+as a claude item").
+
+1420. **A tab row cut by the tab list's foot fades out.** In the vertical sidebar a row the list's lower edge cuts
+(it scrolls on under the quick view card, the plugin sections or the foot) is drawn with less opacity the less of it
+shows: fully drawn while it fits, gone once past the edge. It is the row's opacity, not a painted gradient, so a
+wallpaper behind the sidebar still shows through. Held by `a_row_cut_by_the_card_fades_out` (`ui_tests/quick_view.rs`;
+it fails with the fade taken out) and the `card-tabs-fade` screenshot. Source: Max, 2026-12-01 ("make is a fade out for
+the items that go behind the card").

@@ -122,10 +122,10 @@ fn the_defaults_show_usage_then_performance_and_a_reading_fills_them() {
     // Before the probe: GPU is ticked but not known to be readable, so it is left out.
     assert_eq!(
         card(&f).iter().map(|(i, _)| i.as_str()).collect::<Vec<_>>(),
-        vec!["claude.weekly", "pc.cpu", "pc.ram"]
+        vec!["claude.weekly", "claude.fable", "pc.cpu", "pc.ram"]
     );
     f.ctl.borrow_mut().on_msg(UiMsg::PcCaps(all_caps()));
-    assert_eq!(card(&f).len(), 4, "the probe found the GPU");
+    assert_eq!(card(&f).len(), 5, "the probe found the GPU");
     assert_eq!(values(&f)[..1], ["\u{2013}"], "no reading yet");
     let id = f.ctl.borrow().front_id().unwrap();
     let now = unix_now();
@@ -133,6 +133,7 @@ fn the_defaults_show_usage_then_performance_and_a_reading_fills_them() {
         &f,
         &id,
         Report {
+            fable: None,
             five_hour: Some(Limit {
                 used: 62.0,
                 resets_at: now + 7800,
@@ -149,14 +150,14 @@ fn the_defaults_show_usage_then_performance_and_a_reading_fills_them() {
     assert_eq!(
         (
             rows.row_data(0).unwrap().style,
-            rows.row_data(1).unwrap().style
+            rows.row_data(2).unwrap().style
         ),
         (0, 1)
     );
     assert!(
         f.h.comp
             .get_quick_label()
-            .starts_with("Quick view: weekly 84 %, CPU no reading")
+            .starts_with("Quick view: weekly 84 %, Fable no reading, CPU no reading")
     );
 }
 
@@ -172,6 +173,7 @@ fn a_limit_whose_reset_passed_shows_the_dash() {
         &f,
         &id,
         Report {
+            fable: None,
             five_hour: Some(Limit {
                 used: 62.0,
                 resets_at: now - 10,
@@ -223,7 +225,7 @@ fn the_card_hides_with_the_switch_off_or_horizontal_tabs_and_the_popover_closes(
     set_quickview_sections(&f.prefs, &l);
     f.ctl.borrow_mut().refresh();
     assert!(f.h.comp.get_quick_shown());
-    assert_eq!(card(&f).len(), 1, "the weekly limit");
+    assert_eq!(card(&f).len(), 2, "the weekly and Fable limits");
 }
 
 /// Rules 1404 and 1414: the popover writes ticks to their sections, keeps the last drawn item, and each section has
@@ -237,7 +239,7 @@ fn the_popover_writes_ticks_and_each_sections_style() {
     assert_eq!(p[0].name.as_str(), "CLAUDE USAGE");
     assert_eq!(p.iter().filter(|p| p.kind == 0).count(), 2);
     let rows: Vec<String> = p.iter().map(|p| p.id.to_string()).collect();
-    for id in ["claude.weekly", "pc.cpu", "pc.ram"] {
+    for id in ["claude.weekly", "claude.fable", "pc.cpu", "pc.ram"] {
         f.ctl.borrow_mut().quick_toggle(id);
     }
     assert_eq!(qi_shown(&f), vec!["pc.gpu"]);
@@ -296,16 +298,16 @@ fn a_drag_never_flickers_between_two_slots() {
     assert_eq!(drag_to(&f), Some(0), "the drag began");
     // Down a pixel at a time to the section's foot and back up.
     let mut seen = vec![0];
-    for d in (1..=120).chain((0..=120).rev()) {
+    for d in (1..=150).chain((0..=150).rev()) {
         h.move_to(x, y + d as f32);
         let to = drag_to(&f).unwrap();
         if *seen.last().unwrap() != to {
             seen.push(to);
         }
     }
-    assert_eq!(seen, vec![0, 1, 2, 1, 0], "each slot once each way");
+    assert_eq!(seen, vec![0, 1, 2, 3, 2, 1, 0], "each slot once each way");
     // Jitter ±3 px on each boundary (each row's midpoint, and the dead zone's edges).
-    for b in 1..3 {
+    for b in 1..4 {
         for edge in [-6.0, 0.0, 6.0] {
             let at = y + b as f32 * 30.0 + edge;
             h.move_to(x, at - 25.0);
@@ -343,9 +345,9 @@ fn an_item_never_leaves_its_section() {
     for d in [10.0, 100.0, 300.0, 500.0] {
         h.move_to(x, y + d);
     }
-    assert_eq!(drag_to(&f), Some(2), "the usage section's last slot");
+    assert_eq!(drag_to(&f), Some(3), "the usage section's last slot");
     assert!(
-        (f.h.comp.get_quick_drag_dy() - 60.0).abs() < 0.5,
+        (f.h.comp.get_quick_drag_dy() - 90.0).abs() < 0.5,
         "held at the section's foot: {}",
         f.h.comp.get_quick_drag_dy()
     );
@@ -361,7 +363,12 @@ fn an_item_never_leaves_its_section() {
     let l = quickview_sections(&f.prefs);
     assert_eq!(
         l[0].items,
-        ids_of(&["claude.five_hour", "claude.agents", "claude.weekly"])
+        ids_of(&[
+            "claude.fable",
+            "claude.five_hour",
+            "claude.agents",
+            "claude.weekly"
+        ])
     );
     assert_eq!(l[1], perf_before);
     assert_eq!(
@@ -438,6 +445,7 @@ fn readings_mid_drag_keep_the_drag() {
         &f,
         &id,
         Report {
+            fable: None,
             five_hour: None,
             weekly: Some(Limit {
                 used: 30.0,
@@ -487,7 +495,7 @@ fn the_release_commits_the_order_shown_with_no_jump() {
         h.move_to(x, y + d);
     }
     let to = drag_to(&f).unwrap();
-    assert_eq!(to, 1, "Weekly over 5-hour's midpoint and its dead zone");
+    assert_eq!(to, 1, "Weekly over Fable's midpoint and its dead zone");
     let shown: Vec<(String, f32)> = picks(&f)
         .iter()
         .filter(|p| !p.lifted)
@@ -508,7 +516,12 @@ fn the_release_commits_the_order_shown_with_no_jump() {
     );
     assert_eq!(
         quickview_sections(&f.prefs)[0].items,
-        ids_of(&["claude.five_hour", "claude.weekly", "claude.agents"])
+        ids_of(&[
+            "claude.fable",
+            "claude.weekly",
+            "claude.five_hour",
+            "claude.agents"
+        ])
     );
     for (id, at) in shown {
         let p = pick(&f, &id);
@@ -529,17 +542,18 @@ fn the_keys_move_an_item_and_a_section_with_the_glide() {
     h.key_text(&down);
     h.key_alt(&down);
     assert_eq!(f.h.comp.get_quick_phase(), 2);
-    assert_eq!(
-        pick(&f, "claude.five_hour").shift,
-        -30.0,
-        "5-hour makes room"
-    );
+    assert_eq!(pick(&f, "claude.fable").shift, -30.0, "Fable makes room");
     // A second Alt+Down before the glide ends: the first is committed, then the second runs.
     h.key_alt(&down);
     h.advance(GLIDE_MS + 10);
     assert_eq!(
         quickview_sections(&f.prefs)[0].items,
-        ids_of(&["claude.five_hour", "claude.agents", "claude.weekly"])
+        ids_of(&[
+            "claude.fable",
+            "claude.five_hour",
+            "claude.weekly",
+            "claude.agents"
+        ])
     );
     let hi = f.h.comp.get_quick_hi();
     assert_eq!(
@@ -547,7 +561,8 @@ fn the_keys_move_an_item_and_a_section_with_the_glide() {
         "claude.weekly",
         "the highlight followed"
     );
-    // Down to CPU (past the Performance heading), then Alt+Shift+Up: Performance moves above usage.
+    // Down past Agents to CPU (past the Performance heading), then Alt+Shift+Up: Performance moves above usage.
+    h.key_text(&down);
     h.key_text(&down);
     assert_eq!(
         picks(&f)[f.h.comp.get_quick_hi() as usize].id.as_str(),
@@ -700,6 +715,7 @@ fn an_account_reading_shows_on_the_card_and_the_foot_goes() {
     answer(
         &f,
         Ok(Report {
+            fable: None,
             five_hour: None,
             weekly: Some(Limit {
                 used: 5.0,
@@ -717,6 +733,7 @@ fn an_account_reading_shows_on_the_card_and_the_foot_goes() {
         &f,
         &id,
         Report {
+            fable: None,
             five_hour: Some(Limit {
                 used: 62.0,
                 resets_at: now + 7800,
@@ -762,6 +779,7 @@ fn a_failed_try_says_why_and_a_late_answer_is_dropped() {
     answer(
         &f,
         Ok(Report {
+            fable: None,
             five_hour: None,
             weekly: Some(Limit {
                 used: 5.0,

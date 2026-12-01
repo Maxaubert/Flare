@@ -3487,13 +3487,16 @@ Claude Code status line does not have to carry them." Spec: `docs/superpowers/sp
   wrong or missing: with no limits reading, "Limits need the status line feed." with "Read from your account" and
   "How to set it up" (which opens `docs/quick-view.md` on GitHub in the front tab's browser panel, or the default
   browser); with the account source failing, its reason.
-- **Items.** Claude usage: Weekly limit, 5-hour limit, Agents working (a question, a failure or a hidden session is
+- **Items.** Claude usage: Weekly limit, Fable limit (the account's `limits` entry for Fable, account source only;
+  rule 1419), 5-hour limit, Agents working (a question, a failure or a hidden session is
   not working). Performance: CPU, CPU cores, RAM, GPU, VRAM, GPU temp, Disk, Disk activity, Network, Battery, Uptime,
   read every 2 s on a worker, only those on screen; an item the machine cannot read is left out. No per-session number
   is offered: Context was removed on 2026-11-30 (it is per session, the card is app-wide; rule 1418), and a saved
-  choice that names it drops it. Defaults: Weekly ticked, 5-hour and Agents working not (Bars), CPU, RAM and GPU
+  choice that names it drops it. Defaults: Weekly and Fable ticked, 5-hour and Agents working not (Bars), CPU, RAM and GPU
   (Dials), usage above Performance. Prefs: `flare.quickview.on`, `flare.quickview.sections` (JSON; v1's `flare.quickview.items`
   and `.look` are migrated when it is missing and never rewritten).
+- **The fade.** A tab row cut by the list's foot (the card, the plugin sections, the foot) fades out by its opacity as
+  it scrolls under (rule 1420).
 - **The switch.** Settings > Agents > Claude Code > Usage in the sidebar, on by default, greyed with horizontal tabs.
   Find finds it by "usage", "quick view" and "limits".
 - **Tests.** `quick_items.rs`, `quick_drag.rs`, `pc_stats.rs` (and its `#[ignore]` timing test),

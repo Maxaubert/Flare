@@ -72,7 +72,7 @@ const fn def_of(
 
 /// Every item, each section's in its default order. CPU temperature is not here: Windows cannot read it without a
 /// driver, and macOS has only private interfaces for it (rule 1417).
-pub const ITEMS: [ItemDef; 14] = [
+pub const ITEMS: [ItemDef; 15] = [
     def_of(
         "claude.weekly",
         USAGE,
@@ -80,6 +80,7 @@ pub const ITEMS: [ItemDef; 14] = [
         "Weekly",
         Kind::Percent,
     ),
+    def_of("claude.fable", USAGE, "Fable limit", "Fable", Kind::Percent),
     def_of(
         "claude.five_hour",
         USAGE,
@@ -285,6 +286,8 @@ pub struct Facts {
     /// Live limits (`UsageState::five_hour(now)`): `None` before a reading and once its reset passed.
     pub five_hour: Option<Limit>,
     pub weekly: Option<Limit>,
+    /// The Fable weekly limit, from the account only (rule 1419).
+    pub fable: Option<Limit>,
     /// (working, agent tabs), hidden sessions left out.
     pub agents: (usize, usize),
     /// The PC's numbers (none while the sampler is off).
@@ -405,6 +408,7 @@ pub fn item(d: &'static ItemDef, f: &Facts, tz: &dyn Fn(i64) -> [i32; 7]) -> Ite
     let (fraction, value, detail) = match d.id {
         "claude.five_hour" => limit(f.five_hour),
         "claude.weekly" => limit(f.weekly),
+        "claude.fable" => limit(f.fable),
         "claude.agents" => {
             let (w, n) = f.agents;
             let frac = if n > 0 { w as f32 / n as f32 } else { 0.0 };
@@ -828,8 +832,8 @@ pub fn accessible(items: &[Item]) -> String {
         .iter()
         .map(|i| {
             let mut label = i.label.to_string();
-            // "Weekly" reads "weekly"; "RAM" and "CPU" stay as they are.
-            if label.chars().nth(1).is_some_and(char::is_lowercase) {
+            // "Weekly" reads "weekly"; "RAM", "CPU" and the model name "Fable" stay as they are.
+            if label != "Fable" && label.chars().nth(1).is_some_and(char::is_lowercase) {
                 label = label[..1].to_lowercase() + &label[1..];
             }
             let value = if i.value == NONE || i.detail == NONE {
@@ -948,6 +952,10 @@ mod tests {
                 used: 84.0,
                 resets_at: NOW + 3 * 86_400,
             }),
+            fable: Some(Limit {
+                used: 16.0,
+                resets_at: NOW + 3 * 86_400,
+            }),
             agents: (2, 5),
             pc: PcReading {
                 ram: Some((21 << 30, 64 << 30)),
@@ -978,20 +986,21 @@ mod tests {
             .iter()
             .map(|r| (r.item.id, r.col, r.y, r.rule))
             .collect();
-        // Bars: Weekly, a 20 px row; then 9, the rule, 9; then CPU, RAM, GPU on one dial row.
+        // Bars: Weekly and Fable, 20 px rows 8 apart; then 9, the rule, 9; then CPU, RAM, GPU on one dial row.
         assert_eq!(
             got,
             vec![
                 ("claude.weekly", -1, 10.0, false),
-                ("pc.cpu", 0, 49.0, true),
-                ("pc.ram", 1, 49.0, false),
-                ("pc.gpu", 2, 49.0, false),
+                ("claude.fable", -1, 38.0, false),
+                ("pc.cpu", 0, 77.0, true),
+                ("pc.ram", 1, 77.0, false),
+                ("pc.gpu", 2, 77.0, false),
             ]
         );
-        assert_eq!(h, 49.0 + DIAL_H + CARD_PAD);
+        assert_eq!(h, 77.0 + DIAL_H + CARD_PAD);
         assert_eq!(
             accessible(&rows.iter().map(|r| r.item.clone()).collect::<Vec<_>>()),
-            "Quick view: weekly 84 %, CPU 23 %, RAM 33 %, GPU 47 %. Opens the choices."
+            "Quick view: weekly 84 %, Fable 16 %, CPU 23 %, RAM 33 %, GPU 47 %. Opens the choices."
         );
     }
 
@@ -1124,7 +1133,10 @@ mod tests {
         only_gpu[0].on.clear();
         only_gpu[1].on = ids(&["pc.gpu"]);
         let forced = in_force(&only_gpu, &caps);
-        assert_eq!(shown_ids(&forced, &caps), vec!["claude.weekly"]);
+        assert_eq!(
+            shown_ids(&forced, &caps),
+            vec!["claude.weekly", "claude.fable"]
+        );
         assert_eq!(flip(&forced, &caps, "pc.gpu"), None, "not listed here");
     }
 
@@ -1142,7 +1154,7 @@ mod tests {
                 .collect()
         };
         let before = rows(&list);
-        for id in ["claude.weekly", "pc.cpu", "pc.ram"] {
+        for id in ["claude.weekly", "claude.fable", "pc.cpu", "pc.ram"] {
             list = flip(&list, &caps, id).unwrap();
         }
         assert_eq!(rows(&list), before, "no row moved");
@@ -1166,7 +1178,7 @@ mod tests {
             .filter(|p| p.item.is_none())
             .map(|p| (p.name.as_str(), p.y))
             .collect();
-        let usage_h = HEAD_H + 3.0 * PICK_H + SECTION_FOOT;
+        let usage_h = HEAD_H + 4.0 * PICK_H + SECTION_FOOT;
         assert_eq!(
             heads,
             vec![
@@ -1177,13 +1189,14 @@ mod tests {
         let first: Vec<(&str, bool)> = p
             .iter()
             .skip(1)
-            .take(3)
+            .take(4)
             .map(|p| (p.id(), p.ticked))
             .collect();
         assert_eq!(
             first,
             vec![
                 ("claude.weekly", true),
+                ("claude.fable", true),
                 ("claude.five_hour", false),
                 ("claude.agents", false),
             ]
@@ -1209,6 +1222,7 @@ mod tests {
                 "claude.agents",
                 "plugin.ci",
                 "claude.weekly",
+                "claude.fable",
                 "claude.five_hour"
             ],
             "CPU went home; the missing usage items joined"
@@ -1217,7 +1231,12 @@ mod tests {
         let r = reorder_items(
             &n,
             USAGE,
-            &["claude.weekly", "claude.five_hour", "claude.agents"],
+            &[
+                "claude.weekly",
+                "claude.fable",
+                "claude.five_hour",
+                "claude.agents",
+            ],
         )
         .unwrap();
         assert_eq!(
@@ -1225,6 +1244,7 @@ mod tests {
             vec![
                 "claude.weekly",
                 "plugin.ci",
+                "claude.fable",
                 "claude.five_hour",
                 "claude.agents"
             ]

@@ -287,6 +287,7 @@ impl AppCtl {
             now_unix: now,
             five_hour: self.usage.five_hour(now),
             weekly: self.usage.weekly(now),
+            fable: self.usage.fable(now),
             agents,
             pc: self.quick.pc.clone(),
             limits_at: self.usage.limits_at(),
@@ -348,7 +349,7 @@ impl AppCtl {
         let shown_ids = qi::shown_ids(&list, &caps);
         let limits_ticked = shown_ids
             .iter()
-            .any(|id| matches!(*id, "claude.five_hour" | "claude.weekly"));
+            .any(|id| matches!(*id, "claude.five_hour" | "claude.weekly" | "claude.fable"));
         let view = Pushed {
             shown,
             content_h,

@@ -459,6 +459,12 @@ export component TabSidebar inherits Rectangle {
                         index: i;
                         visible: row.kept;
                         height: row.kept ? 46px : 0px;
+                        // A row cut by the list's foot (it scrolls on under the quick view card, the plugin sections or
+                        // the foot) fades out as it goes: fully drawn while it fits, gone once it is past the edge.
+                        // Opacity, not a painted gradient, so a wallpaper behind the sidebar still shows through.
+                        opacity: self.height > 0
+                            ? clamp(1 + (flick.height - (self.y + flick.content-y + self.height)) / self.height, 0, 1)
+                            : 1;
                         carrying: root.carrying;
                         press(y) => {
                             root.press(row.id, i, y, rows-col.absolute-position.y,

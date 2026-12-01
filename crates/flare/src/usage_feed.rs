@@ -1,5 +1,5 @@
 //! The numbers a Claude Code status line passes on (`usage.report`, sidebar quick view, issue #354, rules 1400 to
-//! 1402): the account's 5-hour and weekly limits. Vetted on the call thread ([`Report::from_params`]); kept by the
+//! 1402): the account's 5-hour and weekly limits (and, from the account only, the Fable limit, rule 1419). Vetted on the call thread ([`Report::from_params`]); kept by the
 //! window ([`UsageState`]) in memory only.
 //!
 //! The limits are the account's, so the newest reading from any tab, or from the account itself (`usage_api`, rules
@@ -27,6 +27,8 @@ pub struct Limit {
 pub struct Report {
     pub five_hour: Option<Limit>,
     pub weekly: Option<Limit>,
+    /// The weekly limit on Fable alone (rule 1419). Only the account gives it; a status line never does.
+    pub fable: Option<Limit>,
 }
 
 impl Report {
@@ -37,12 +39,13 @@ impl Report {
         Report {
             five_hour: params.get("five_hour").and_then(|v| limit(v, now_unix)),
             weekly: params.get("weekly").and_then(|v| limit(v, now_unix)),
+            fable: None,
         }
     }
 
     #[cfg(test)]
     pub fn is_empty(&self) -> bool {
-        self.five_hour.is_none() && self.weekly.is_none()
+        self.five_hour.is_none() && self.weekly.is_none() && self.fable.is_none()
     }
 }
 
@@ -78,6 +81,7 @@ pub enum LimitsFrom {
 pub struct UsageState {
     five_hour: Option<Limit>,
     weekly: Option<Limit>,
+    fable: Option<Limit>,
     limits_at: Option<i64>,
     limits_from: LimitsFrom,
 }
@@ -112,6 +116,9 @@ impl UsageState {
         if let Some(l) = r.weekly {
             changed |= self.weekly.replace(l) != Some(l);
         }
+        if let Some(l) = r.fable {
+            changed |= self.fable.replace(l) != Some(l);
+        }
         changed
     }
 
@@ -123,6 +130,12 @@ impl UsageState {
     /// The weekly limit as of `now_unix`, like [`UsageState::five_hour`].
     pub fn weekly(&self, now_unix: i64) -> Option<Limit> {
         live(self.weekly, now_unix)
+    }
+
+    /// The Fable weekly limit as of `now_unix`, like [`UsageState::five_hour`]; only the account sets it, and a status
+    /// line reading leaves it as it is.
+    pub fn fable(&self, now_unix: i64) -> Option<Limit> {
+        live(self.fable, now_unix)
     }
 
     /// When the newest limits reading came (Unix seconds), for the popover's "3 m ago".
@@ -261,6 +274,10 @@ mod tests {
                 used: 41.0,
                 resets_at: NOW + 999,
             }),
+            fable: Some(Limit {
+                used: 16.0,
+                resets_at: NOW + 999,
+            }),
         };
         assert!(s.account(account, NOW + 10));
         assert_eq!(s.limits_from(), LimitsFrom::Account);
@@ -279,6 +296,11 @@ mod tests {
         assert!(s.report(line, NOW + 20));
         assert_eq!(s.limits_from(), LimitsFrom::StatusLine);
         assert_eq!(s.weekly(NOW + 21).map(|l| l.used), Some(42.0));
+        assert_eq!(
+            s.fable(NOW + 21).map(|l| l.used),
+            Some(16.0),
+            "a status line never blanks the Fable limit (rule 1419)"
+        );
         // An account answer with both limits null still counts as a reading of the account.
         s.account(Report::default(), NOW + 30);
         assert_eq!(s.limits_from(), LimitsFrom::Account);

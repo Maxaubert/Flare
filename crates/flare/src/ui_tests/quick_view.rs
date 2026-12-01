@@ -51,6 +51,10 @@ fn facts() -> Facts {
             used: 84.0,
             resets_at: NOW + 3 * 86_400,
         }),
+        fable: Some(Limit {
+            used: 16.0,
+            resets_at: NOW + 3 * 86_400,
+        }),
         agents: (2, 5),
         pc: PcReading {
             ram: Some((21 << 30, 64 << 30)),
@@ -170,8 +174,8 @@ fn near(a: f32, b: f32, tol: f32) -> bool {
     (a - b).abs() <= tol
 }
 
-/// Rule 1403: the card is a fixed-height item right above the foot; the tab list takes the rest. The defaults: one
-/// Bars row, the rule, a row of three dials.
+/// Rule 1403: the card is a fixed-height item right above the foot; the tab list takes the rest. The defaults: two
+/// Bars rows (Weekly and Fable), the rule, a row of three dials.
 #[test]
 fn the_card_sits_above_the_foot_and_the_tab_list_keeps_the_rest() {
     for s in SCALES {
@@ -179,7 +183,7 @@ fn the_card_sits_above_the_foot_and_the_tab_list_keeps_the_rest() {
         assert!(h.comp.get_quick_visible(), "scale {s}");
         let ch = h.comp.get_quick_h();
         assert!(
-            near(ch, 10.0 + 20.0 + 19.0 + 46.0 + 10.0, 1.0),
+            near(ch, 10.0 + 20.0 + 8.0 + 20.0 + 19.0 + 46.0 + 10.0, 1.0),
             "scale {s}: card {ch}"
         );
         // 8 below the card, then the foot (51).
@@ -385,7 +389,7 @@ fn each_section_draws_in_its_own_style_with_a_rule_between() {
     // Weekly's ticks (Bars, 84 %: warn) on the first row; a dial's track under the rule (the CPU dial's left end).
     let tick = f.px(h.phys(8.0 + 10.0 + 52.0 + 1.0), h.phys(top + 10.0 + 10.0));
     assert!(Frame::near(tick, WARN, 8), "Weekly's first tick {tick:?}");
-    let rule_y = top + 49.0 - 9.0 - 1.0;
+    let rule_y = top + 77.0 - 9.0 - 1.0;
     let ground = f.px(h.phys(60.0), h.phys(rule_y - 3.0));
     let rule = f.px(h.phys(60.0), h.phys(rule_y));
     assert_ne!(rule, ground, "the rule between the sections");
@@ -403,7 +407,43 @@ fn each_section_draws_in_its_own_style_with_a_rule_between() {
         .filter(|r| r.id.starts_with("claude."))
         .map(|r| (r.style, r.col))
         .collect();
-    assert_eq!(usage, vec![(1, 0), (1, 1)]);
+    assert_eq!(usage, vec![(1, 0), (1, 1), (1, 2)]);
+}
+
+/// Rule 1420: a tab row cut by the list's foot (here the card) fades out as it scrolls under, by its opacity: the row
+/// the edge cuts is drawn fainter than a row that fits, against the ground between rows.
+#[test]
+fn a_row_cut_by_the_card_fades_out() {
+    for s in SCALES {
+        let h = side(s, 12, &defaults());
+        let f = h.render();
+        let list_h = h.comp.get_list_h();
+        let bottom = h.comp.get_quick_y() - 4.0;
+        let top = bottom - list_h;
+        let pitch = 46.0 + 4.0;
+        let cut = (list_h / pitch).floor();
+        let row_top = top + cut * pitch;
+        assert!(
+            bottom - row_top > 2.0 && bottom - row_top < 44.0,
+            "scale {s}: the edge cuts row {cut} ({} px of it show)",
+            bottom - row_top
+        );
+        let x = h.phys(120.0);
+        let at = |y: f32| f.px(x, h.phys(y));
+        let ground = at(top + pitch - 2.0);
+        let gap = |c: [u8; 4]| {
+            (0..3)
+                .map(|i| (i32::from(c[i]) - i32::from(ground[i])).abs())
+                .sum::<i32>()
+        };
+        let full = gap(at(top + pitch + (bottom - row_top) / 2.0));
+        let faded = gap(at(row_top + (bottom - row_top) / 2.0));
+        assert!(full > 0, "scale {s}: a row shows against the ground");
+        assert!(
+            faded < full,
+            "scale {s}: the cut row is fainter ({faded} against {full})"
+        );
+    }
 }
 
 /// Rule 1405: a click, Enter and Space each ask once; the card has no button of its own.
@@ -708,12 +748,12 @@ fn the_keys_walk_the_items_tick_and_move() {
     assert_eq!(p.take(), vec!["toggle claude.weekly"]);
     p.h.key_alt(&down);
     assert_eq!(p.take(), vec!["key claude.weekly 1 false"]);
-    for _ in 0..3 {
+    for _ in 0..4 {
         p.h.key_text(&down);
     }
-    assert_eq!(p.h.comp.get_hi(), 5, "over the Performance heading to CPU");
+    assert_eq!(p.h.comp.get_hi(), 6, "over the Performance heading to CPU");
     p.h.key_text(&up);
-    assert_eq!(p.h.comp.get_hi(), 3, "back over it to Agents working");
+    assert_eq!(p.h.comp.get_hi(), 4, "back over it to Agents working");
     let alt_shift_up = || {
         let alt = SharedString::from(char::from(Key::Alt));
         let shift = SharedString::from(char::from(Key::Shift));
@@ -794,7 +834,7 @@ fn a_grip_drag_reports_start_moves_and_release() {
 /// Rule 1412: mid-drag the lifted row follows the drag's offset and the others are moved aside (drawn there).
 #[test]
 fn mid_drag_the_rows_are_drawn_moved_aside() {
-    // Weekly dragged 40 px down: past 5-hour's midpoint and its dead zone, so 5-hour moves up one row.
+    // Weekly dragged 40 px down: past Fable's midpoint and its dead zone, so Fable moves up one row.
     let p = pop_with(
         1.0,
         &defaults(),
@@ -811,9 +851,10 @@ fn mid_drag_the_rows_are_drawn_moved_aside() {
             .unwrap()
     };
     assert!(get("claude.weekly").lifted);
-    assert_eq!(get("claude.five_hour").shift, -qi::PICK_H);
+    assert_eq!(get("claude.fable").shift, -qi::PICK_H);
+    assert_eq!(get("claude.five_hour").shift, 0.0);
     assert_eq!(get("claude.agents").shift, 0.0);
-    // 5-hour's name is drawn a row higher: in Weekly's old place.
+    // Fable's name is drawn a row higher: in Weekly's old place.
     let f = p.h.render();
     let x = p.h.phys(p.h.comp.get_card_x() + 12.0 + 40.0);
     let at = |y: f32| {
@@ -825,8 +866,8 @@ fn mid_drag_the_rows_are_drawn_moved_aside() {
             |q| u32::from(q[0]) > 150,
         )
     };
-    let five_slot = get("claude.five_hour").y;
-    assert!(at(five_slot - qi::PICK_H) > 0, "5-hour's text moved up");
+    let fable_slot = get("claude.fable").y;
+    assert!(at(fable_slot - qi::PICK_H) > 0, "Fable's text moved up");
 }
 
 /// Rule 1412 (no jump): at the commit the rows take their new places and the offsets go to none in one frame with no
@@ -1015,6 +1056,11 @@ fn screenshots_of_the_card_and_the_popover() {
             |f: Frame, name: &str| f.save_png(&dir.join(format!("{name}-{pct}.png"))).unwrap();
         let list = defaults();
         save(side(s, 1, &list).render(), "card-bars-dials");
+        // Scrolled part way, so a tab row is half under the card and fades.
+        let fade = side(s, 12, &list);
+        fade.wheel(110.0, 120.0, 0.0, -20.0);
+        fade.advance(600);
+        save(fade.render(), "card-tabs-fade");
         let mut rev = list.clone();
         rev.reverse();
         save(side(s, 1, &rev).render(), "card-perf-above");

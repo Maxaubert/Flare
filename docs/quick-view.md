@@ -21,7 +21,8 @@ shows:
   Performance above or below Claude usage. The other rows slide aside while you drag. Keys: Alt+Up and Alt+Down move
   the item, Alt+Shift+Up and Alt+Shift+Down move its section.
 
-Claude usage: Weekly limit, 5-hour limit, Agents working. Performance: CPU, CPU cores,
+Claude usage: Weekly limit, Fable limit (read from your Claude account only, so it needs "Read limits from your
+Claude account" on), 5-hour limit, Agents working. Performance: CPU, CPU cores,
 RAM, GPU, VRAM, GPU temp, Disk (the system drive), Disk activity, Network, Battery and Uptime. An item your computer
 cannot read (no GPU counters, no battery) is not listed. CPU temperature is not offered: Windows cannot read it without
 a driver. On a Mac, GPU, VRAM, GPU temp and Disk activity are not read. The numbers are read every 2 seconds, and only
@@ -31,9 +32,10 @@ The card shows only numbers that are the same in every tab. A session's own numb
 offered: they belong to one session, and the card is for the whole app (Context was removed on 2026-11-30, rule 1418;
 a saved choice that still names it simply drops it).
 
-By default the card shows Weekly limit as a bar, and CPU, RAM and GPU as dials. Percent values turn amber at
+By default the card shows Weekly limit and Fable limit as bars, and CPU, RAM and GPU as dials. Percent values turn amber at
 80 % and red at 95 %; a temperature at 80 °C and 95 °C; a battery when it runs low. Switch the card off in Settings >
 Agents > Claude Code > Usage in the sidebar. It shows only with vertical tabs and an open sidebar.
+Tabs that scroll on under the card fade out as they go.
 
 ## Set it up
 

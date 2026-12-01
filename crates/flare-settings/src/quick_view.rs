@@ -29,10 +29,16 @@ pub const USAGE: &str = "usage";
 /// The Performance section's id.
 pub const PERF: &str = "perf";
 
-/// The usage section before anybody chose: the weekly limit ticked; the 5-hour limit unticked (most plans have none).
+/// The usage section before anybody chose: the weekly and Fable limits ticked (rule 1419); the 5-hour limit unticked
+/// (most plans have none).
 /// No per-session number is offered: the card is app-wide (rule 1418).
-pub const USAGE_ITEMS: [&str; 3] = ["claude.weekly", "claude.five_hour", "claude.agents"];
-pub const USAGE_ON: [&str; 1] = ["claude.weekly"];
+pub const USAGE_ITEMS: [&str; 4] = [
+    "claude.weekly",
+    "claude.fable",
+    "claude.five_hour",
+    "claude.agents",
+];
+pub const USAGE_ON: [&str; 2] = ["claude.weekly", "claude.fable"];
 /// Ids an earlier build offered and this one dropped for good: a stored list loses them silently (never kept as an
 /// unknown id, never counted as ticked). `claude.context` went on 2026-11-30: context is per session, not app-wide.
 pub const RETIRED: [&str; 1] = ["claude.context"];
@@ -301,9 +307,14 @@ mod tests {
         assert_eq!(list[0].style, SectionStyle::Bars);
         assert_eq!(
             list[0].items,
-            vec!["claude.weekly", "claude.five_hour", "claude.agents"]
+            vec![
+                "claude.weekly",
+                "claude.fable",
+                "claude.five_hour",
+                "claude.agents"
+            ]
         );
-        assert_eq!(list[0].on, vec!["claude.weekly"]);
+        assert_eq!(list[0].on, vec!["claude.weekly", "claude.fable"]);
         assert!(!list[0].is_on("claude.five_hour"), "5-hour is off");
         assert_eq!(list[1].id, PERF);
         assert_eq!(list[1].style, SectionStyle::Dials);
@@ -406,6 +417,7 @@ mod tests {
                 "claude.weekly",
                 "plugin.ci",
                 "claude.five_hour",
+                "claude.fable",
                 "claude.agents"
             ]
         );
