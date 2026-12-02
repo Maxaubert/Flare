@@ -6566,10 +6566,12 @@ after Weekly, ticked by default. Its reading is the account answer's `limits` en
 `scope.model.display_name` "Fable" (any case): `percent` and `resets_at`, checked like the other limits. Its
 `is_active` is not read (it was false on an account whose Fable use counted, 2026-12-01). A status line never gives it,
 so a status line reading never blanks it; a passed reset reads as unknown, as for the others. With the account source
-off and Fable ticked, the popover offers "Read from your account" as for the other limits. A stored list that lacks it
+off and Fable ticked with no value, the popover's foot says "The Fable limit needs your Claude account." and offers
+"Read from your account", even when the status line gives the other limits (2026-12-02: it showed only "–" with no
+hint). A stored list that lacks it
 gets it in its section, unticked (rule 1413). Held by `the_fable_fixture_reads_the_fable_limit_from_limits`,
 `only_a_weekly_scoped_fable_entry_is_the_fable_limit` (`usage_api.rs`, fixture `tests/fixtures/usage_api_fable.json`,
-a raw answer taken 2026-12-01), `the_newest_reading_wins_whichever_source_it_came_from` (`usage_feed.rs`),
+a raw answer taken 2026-12-01), `the_foot_shows_only_when_something_is_wrong_or_missing` (`quick_items.rs`), `the_newest_reading_wins_whichever_source_it_came_from` (`usage_feed.rs`),
 `the_defaults_are_on_usage_bars_above_performance_dials` (`flare-settings`) and
 `the_defaults_draw_usage_bars_then_performance_dials` (`quick_items.rs`). Source: Max, 2026-12-01 ("add fable limit
 as a claude item").

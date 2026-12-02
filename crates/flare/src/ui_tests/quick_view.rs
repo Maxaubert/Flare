@@ -628,7 +628,7 @@ fn pop_with(
     let ticked = qi::shown_ids(list, &all_caps())
         .iter()
         .any(|id| matches!(*id, "claude.five_hour" | "claude.weekly"));
-    let foot = qi::foot(limits_at, account, ticked, &qi::local_fields);
+    let foot = qi::foot(limits_at, account, ticked, false, &qi::local_fields);
     let h = Harness::new(scale, 640, 760, move || {
         let c = QuickViewPopoverPreview::new().expect("the preview builds");
         c.set_picks(ModelRc::new(VecModel::from(models)));

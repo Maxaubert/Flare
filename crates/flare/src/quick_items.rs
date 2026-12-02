@@ -781,15 +781,26 @@ pub struct Foot {
     pub account_link: bool,
 }
 
-/// The foot for the newest limits reading's time, the account source's state and whether a limit is ticked.
+/// The foot for the newest limits reading's time, the account source's state, whether a limit is ticked and whether
+/// the Fable limit is ticked with no value. Only the account gives the Fable limit (rule 1419), so with the account
+/// off a ticked Fable row says so and offers the account link, even when the status line gives the other limits.
 pub fn foot(
     limits_at: Option<i64>,
     account: AccountNote,
     limits_ticked: bool,
+    fable_waiting: bool,
     tz: &dyn Fn(i64) -> [i32; 7],
 ) -> Foot {
     if !limits_ticked {
         return Foot::default();
+    }
+    if limits_at.is_some() && fable_waiting && account == AccountNote::Off {
+        return Foot {
+            missing: "The Fable limit needs your Claude account.".to_string(),
+            problem: String::new(),
+            link: false,
+            account_link: true,
+        };
     }
     let missing = if limits_at.is_none() {
         match account {
@@ -1296,30 +1307,41 @@ mod tests {
     /// Rule 1416: no foot in the normal state; only a problem, or no limits reading at all (with a limit ticked).
     #[test]
     fn the_foot_shows_only_when_something_is_wrong_or_missing() {
-        let fine = foot(Some(NOW - 60), AccountNote::Fine, true, &utc);
+        let fine = foot(Some(NOW - 60), AccountNote::Fine, true, false, &utc);
         assert_eq!(
             fine,
             Foot::default(),
             "a reading and a fine source: nothing"
         );
         assert_eq!(
-            foot(Some(NOW - 60), AccountNote::Off, true, &utc),
+            foot(Some(NOW - 60), AccountNote::Off, true, false, &utc),
             Foot::default()
         );
-        let none = foot(None, AccountNote::Off, true, &utc);
+        let fable = foot(Some(NOW - 60), AccountNote::Off, true, true, &utc);
+        assert_eq!(fable.missing, "The Fable limit needs your Claude account.");
+        assert!(
+            fable.account_link && !fable.link,
+            "the status line gives the others, so only the account link (rule 1419)"
+        );
+        assert_eq!(
+            foot(Some(NOW - 60), AccountNote::Fine, true, true, &utc),
+            Foot::default(),
+            "the account is on: an account with no Fable limit shows none"
+        );
+        let none = foot(None, AccountNote::Off, true, false, &utc);
         assert_eq!(none.missing, "Limits need the status line feed.");
         assert!(none.link && none.account_link);
-        let asking = foot(None, AccountNote::Asking, true, &utc);
+        let asking = foot(None, AccountNote::Asking, true, false, &utc);
         assert_eq!(asking.missing, "Asking your Claude account.");
         assert!(asking.link && !asking.account_link);
         let busy = AccountNote::Failed(Failure::Busy, NOW + 600);
-        let b = foot(Some(NOW - 60), busy, true, &utc);
+        let b = foot(Some(NOW - 60), busy, true, false, &utc);
         assert_eq!(b.missing, "");
         assert_eq!(b.problem, "Anthropic is busy, trying again at 01:03.");
         assert!(!b.link && !b.account_link);
-        assert_eq!(foot(None, busy, true, &utc).missing, "No limits yet.");
+        assert_eq!(foot(None, busy, true, false, &utc).missing, "No limits yet.");
         assert_eq!(
-            foot(None, busy, false, &utc),
+            foot(None, busy, false, false, &utc),
             Foot::default(),
             "no limit ticked"
         );
