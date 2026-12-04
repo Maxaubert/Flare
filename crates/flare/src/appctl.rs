@@ -11085,22 +11085,20 @@ two",
         assert_eq!(sessions, vec![Some(SESSION_A.into()), Some("new".into())]);
     }
 
-    /// Rule 1286: a Claude tab whose shell started with the hooks off names no session even when used, so it never
-    /// saves `new`, also after the setting is switched on (only a new shell sees that change).
+    /// Rule 1286: a Claude tab whose shell started without the hooks names no session even when used, so it never
+    /// saves `new`. Exact status from Claude Code is always on since 2026-12-04, so a shell starts without the hooks
+    /// only when no plugin folder was found.
     #[test]
     fn a_tab_started_with_the_hooks_off_never_saves_new() {
         let lookup = FixedSessions::new(&[]);
-        let f = fx_with_prefs(
-            Opts {
-                saved: vec![("C:\\c", Some(AgentKind::Claude))],
-                saved_sessions: vec![Some("new")],
-                lookup: lookup_of(&lookup),
-                shells: Some(vec![resume_pwsh()]),
-                plugin_dir: Some("C:\\plugin".into()),
-                ..Opts::default()
-            },
-            |p| flare_settings::agent_prefs::set_agent_hooks_on(p, false),
-        );
+        let f = fx_with(Opts {
+            saved: vec![("C:\\c", Some(AgentKind::Claude))],
+            saved_sessions: vec![Some("new")],
+            lookup: lookup_of(&lookup),
+            shells: Some(vec![resume_pwsh()]),
+            plugin_dir: None,
+            ..Opts::default()
+        });
         f.start_restore_and_wait();
         f.wait_made("C:\\c");
         let line = f.made_with("C:\\c")[0]
@@ -11112,7 +11110,6 @@ two",
         assert!(line.ends_with("; claude"), "{line}");
         let id = f.ids()[0].clone();
         assert_eq!(f.ctl.borrow().model().session(&id), None);
-        flare_settings::agent_prefs::set_agent_hooks_on(&f.prefs, true);
         f.ctl.borrow_mut().sync_model_agents();
         assert_eq!(f.ctl.borrow().model().session(&id), None);
     }

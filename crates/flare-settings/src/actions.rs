@@ -189,7 +189,6 @@ fn switch(ctx: &Ctx, row: &str, on: bool) -> Vec<Effect> {
             ctx.diag.set_verbose(on);
             return vec![Effect::Rebuild];
         }
-        "agent-hooks" => agent_prefs::set_agent_hooks_on(p, on),
         // Greyed with horizontal tabs (rule 1404): the stored choice stays as it was.
         "quickview-on" if quick_view::quickview_switch_open(p) => {
             quick_view::set_quickview_on(p, on)

@@ -1,15 +1,15 @@
 //! The agent settings (Task 16): the attention marks (done, question, failed, rainbow), the
-//! "Exact status from Claude Code" switch, the taskbar badge and Keep agent sessions open.
+//! exact status from Claude Code, the taskbar badge and Keep agent sessions open.
 //!
-//! The attention marks and the rainbow are always on: their switches were removed at the owner's
-//! request (2026-12-04), so their getters read true whatever is stored. Every other switch is on
+//! The attention marks, the rainbow and the exact status from Claude Code are always on: their
+//! switches were removed at the owner's request (2026-12-04), so their getters read true whatever
+//! is stored. Every other switch is on
 //! unless its stored value is "0". The indicator word and the three colour
 //! picks are M4's `look` store and are NOT here (decision D13). The rows in the settings window
 //! are M7's.
 
 use crate::kv::{PrefStore, Subscription, bool_pref_get, bool_pref_set, on_any_change};
 
-const HOOKS: &str = "flare.term.agentHooks";
 const TASKBAR_BADGE: &str = "flare.window.taskbarBadge";
 const AGENT_GUARD: &str = "flare.window.agentGuard";
 const NOTIFY_ASK: &str = "flare.window.notifyAsk";
@@ -43,13 +43,10 @@ pub fn agent_rainbow(_s: &PrefStore) -> bool {
     true
 }
 
-/// "Exact status from Claude Code": a NEW shell is handed the plugin while this is on.
-pub fn agent_hooks_on(s: &PrefStore) -> bool {
-    bool_pref_get(s, HOOKS, true)
-}
-
-pub fn set_agent_hooks_on(s: &PrefStore, on: bool) {
-    bool_pref_set(s, HOOKS, on);
+/// "Exact status from Claude Code": every new shell is handed the plugin. Always on (the switch
+/// was removed, 2026-12-04).
+pub fn agent_hooks_on(_s: &PrefStore) -> bool {
+    true
 }
 
 pub fn taskbar_badge_on(s: &PrefStore) -> bool {
@@ -101,12 +98,11 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    const ALL_KEYS: [&str; 3] = [HOOKS, TASKBAR_BADGE, AGENT_GUARD];
+    const ALL_KEYS: [&str; 2] = [TASKBAR_BADGE, AGENT_GUARD];
 
     #[test]
     fn the_switches_are_on_unless_stored_zero() {
         let s = PrefStore::memory();
-        assert!(agent_hooks_on(&s));
         assert!(taskbar_badge_on(&s));
         assert!(agent_guard(&s));
 
@@ -115,15 +111,21 @@ mod tests {
         set_taskbar_badge_on(&s, true);
         assert_eq!(s.get(TASKBAR_BADGE).as_deref(), Some("1"));
 
-        set_agent_hooks_on(&s, false);
         set_taskbar_badge_on(&s, false);
         set_agent_guard(&s, false);
-        assert!(!agent_hooks_on(&s));
         assert!(!taskbar_badge_on(&s));
         assert!(!agent_guard(&s));
 
-        s.set(HOOKS, "x");
-        assert!(agent_hooks_on(&s), "a stored value other than 0 reads on");
+        s.set(TASKBAR_BADGE, "x");
+        assert!(taskbar_badge_on(&s), "a stored value other than 0 reads on");
+    }
+
+    #[test]
+    fn the_exact_status_from_claude_code_is_always_on_whatever_is_stored() {
+        let s = PrefStore::memory();
+        assert!(agent_hooks_on(&s));
+        s.set("flare.term.agentHooks", "0");
+        assert!(agent_hooks_on(&s));
     }
 
     #[test]
@@ -160,8 +162,7 @@ mod tests {
     #[test]
     fn the_keys_are_flares_own() {
         let s = PrefStore::memory();
-        let setters: [fn(&PrefStore, bool); 3] =
-            [set_agent_hooks_on, set_taskbar_badge_on, set_agent_guard];
+        let setters: [fn(&PrefStore, bool); 2] = [set_taskbar_badge_on, set_agent_guard];
         for (setter, key) in setters.iter().zip(ALL_KEYS) {
             setter(&s, false);
             let raw = s.get(key).expect("setter writes its key");
@@ -187,11 +188,11 @@ mod tests {
         s.set("flare.term.agentDoneColor", "#00ff00");
         assert_eq!(calls.load(Ordering::SeqCst), 3);
 
-        set_agent_hooks_on(&s, false);
+        set_taskbar_badge_on(&s, false);
         assert_eq!(
             calls.load(Ordering::SeqCst),
             3,
-            "agentHooks is not a look key"
+            "taskbarBadge is not a look key"
         );
 
         sub.cancel();

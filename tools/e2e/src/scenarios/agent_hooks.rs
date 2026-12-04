@@ -229,13 +229,6 @@ fn boxed(v: &Value) -> Option<(f64, f64, f64, f64)> {
     ))
 }
 
-/// The centre of the grid (where the settings pane's wheel goes).
-fn grid_centre(app: &mut App) -> (f32, f32) {
-    let g = probe(app, "ui.rect", json!({ "name": "grid" }));
-    let (x, y, w, h) = boxed(&g).unwrap_or((0.0, 36.0, 1000.0, 600.0));
-    ((x + w / 2.0) as f32, (y + h / 2.0) as f32)
-}
-
 /// Opens Settings from the cog and waits for it to be in front.
 fn open_settings(ctx: &mut Ctx, app: &mut App) -> bool {
     let cog = probe(app, "ui.rect", json!({ "name": "cog" }));
@@ -258,87 +251,6 @@ fn page_of(app: &mut App, id: &str) -> Option<String> {
         .iter()
         .find(|r| r["id"].as_str() == Some(id))
         .and_then(|r| r["page"].as_str().map(str::to_string))
-}
-
-/// Brings a settings row into view (page first, then the wheel).
-fn goto_row(ctx: &mut Ctx, app: &mut App, id: &str) -> bool {
-    let Some(page) = page_of(app, id) else {
-        return false;
-    };
-    if probe(app, "settings.rows", json!({}))["page"].as_str() != Some(page.as_str()) {
-        if let Some((x, y, w, h)) = boxed(&probe(app, "settings.rail", json!({ "id": page }))) {
-            let _ = app
-                .session
-                .click((x + w / 2.0) as f32, (y + h / 2.0) as f32);
-        }
-        let drawn = ctx.until(&format!("the {page} page is drawn"), 6_000, &mut || {
-            let r = probe(app, "settings.rows", json!({}));
-            r["page"].as_str() == Some(page.as_str()) && r["count"].as_u64().unwrap_or(0) > 0
-        });
-        if !drawn {
-            return false;
-        }
-    }
-    let at = grid_centre(app);
-    ctx.until(&format!("row {id} to be in view"), 12_000, &mut || {
-        let r = probe(app, "settings.row", json!({ "id": id }));
-        if r.is_null() {
-            return false;
-        }
-        if r["visible"] == json!(true) {
-            return true;
-        }
-        let y = r["rect"]["y"].as_f64().unwrap_or(0.0);
-        let mid = boxed(&probe(app, "ui.rect", json!({ "name": "grid" })))
-            .map_or(300.0, |(_, gy, _, gh)| gy + gh / 2.0);
-        let dy = if y > mid { -160.0 } else { 160.0 };
-        let _ = app.session.call(&Request::Pointer {
-            x: at.0,
-            y: at.1,
-            action: PointerAction::Wheel { dx: 0.0, dy },
-        });
-        false
-    })
-}
-
-/// Whether the switch row `id` is on (`None` when the row is not drawn).
-fn switch_on(app: &mut App, id: &str) -> Option<bool> {
-    probe(app, "settings.row", json!({ "id": id }))["on"].as_bool()
-}
-
-/// Clicks the switch of row `id` (at the right end of its row, inside the 16 px padding).
-fn click_switch(app: &mut App, id: &str) -> bool {
-    let r = probe(app, "settings.row", json!({ "id": id }));
-    let Some((x, y, w, h)) = boxed(&r["rect"]) else {
-        return false;
-    };
-    app.session
-        .click((x + w - 16.0 - 18.0) as f32, (y + h / 2.0) as f32)
-        .is_ok()
-}
-
-/// Flips the switch `id` and waits for it to read `want`.
-fn set_switch(ctx: &mut Ctx, app: &mut App, id: &str, want: bool) -> bool {
-    if !goto_row(ctx, app, id) {
-        return false;
-    }
-    if switch_on(app, id) == Some(want) {
-        return true;
-    }
-    // The pane may still be gliding after the wheel: click once the row holds still.
-    let mut last = Value::Null;
-    ctx.until(&format!("row {id} to hold still"), 4_000, &mut || {
-        let now = probe(app, "settings.row", json!({ "id": id }))["rect"].clone();
-        let still = now == last && !now.is_null();
-        last = now;
-        still
-    });
-    click_switch(app, id);
-    ctx.until(
-        &format!("the switch {id} to read {want}"),
-        4_000,
-        &mut || switch_on(app, id) == Some(want),
-    )
 }
 
 /// Where the plugin template lives: the repo's own `claude-plugin` folder.
@@ -863,17 +775,16 @@ fn hooks_e(ctx: &mut Ctx, app: &mut App) -> Result<(), String> {
 
     // The Failed switch was removed on 2026-12-04: the Failed mark is always on.
     open_settings(ctx, app);
-    let hooks_row = goto_row(ctx, app, "agent-hooks");
-    // PT: run.mjs:969
+    // PT: run.mjs:969. Exact status from Claude Code is always on since 2026-12-04: it has no row.
     ctx.ok(
-        hooks_row && switch_on(app, "agent-hooks") == Some(true),
-        "Exact status from Claude Code is on by default",
+        page_of(app, "taskbar-badge").is_some() && page_of(app, "agent-hooks").is_none(),
+        "Exact status from Claude Code is always on, with no Settings row",
     );
     Ok(())
 }
 
 /// PT: run.mjs:971-1005. An Esc is not a finish; other payloads change nothing; a hooked session's
-/// screen is not read; with the hooks off a new shell has no plugin.
+/// screen is not read; every new shell has the plugin (the hooks are always on since 2026-12-04).
 fn hooks_f(ctx: &mut Ctx, app: &mut App) -> Result<(), String> {
     // AN ESC: working, then the idle title with no Stop. Not a finish.
     look(app, 0);
@@ -934,11 +845,8 @@ fn hooks_f(ctx: &mut Ctx, app: &mut App) -> Result<(), String> {
         format!("the question footer on screen does not mark a hooked session ({s})"),
     );
 
-    // OFF MEANS OFF: a shell opened with the setting off gets no plugin.
+    // ALWAYS ON: a shell opened now gets the plugin too (the switch was removed on 2026-12-04).
     let before: Vec<String> = (0..tab_count(app)).filter_map(|i| tab_id(app, i)).collect();
-    // Settings is behind the shell tab now: the cog brings it back to the front.
-    open_settings(ctx, app);
-    set_switch(ctx, app, "agent-hooks", false);
     tab_click(app, 1);
     let _ = app.session.key("Ctrl+T");
     let opened = ctx.until("a new tab", 8_000, &mut || {
@@ -947,15 +855,15 @@ fn hooks_f(ctx: &mut Ctx, app: &mut App) -> Result<(), String> {
     let fresh = (0..tab_count(app))
         .filter_map(|i| tab_id(app, i))
         .find(|id| !before.contains(id));
-    let mut none = false;
+    let mut plugged = false;
     if let (true, Some(id)) = (opened, fresh) {
         type_line(app, &id, PLUG);
-        none = ctx.until("PLUG-0", 10_000, &mut || {
-            grid_text(app, &id).contains("PLUG-0")
+        plugged = ctx.until("PLUG-1", 10_000, &mut || {
+            grid_text(app, &id).contains("PLUG-1")
         });
     }
     // PT: run.mjs:1004
-    ctx.ok(none, "with the setting off, a new shell has no plugin");
+    ctx.ok(plugged, "a new shell opened later has the plugin too");
     Ok(())
 }
 

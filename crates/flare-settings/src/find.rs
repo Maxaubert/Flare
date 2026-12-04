@@ -262,7 +262,7 @@ mod tests {
     fn the_index_has_46_rows_without_nvidia() {
         // 37 rows outside dictation (Computer sharing, Add a machine, the app icon and the two caret rows among them),
         // 8 dictation rows and From any app (the GPU row needs NVIDIA). The See-through row went on 2026-11-28,
-        // the four tab mark switches on 2026-12-04.
+        // the four tab mark switches and Exact status from Claude Code on 2026-12-04.
         let n = settings_index(&IndexEnv {
             nvidia: false,
             dictation_wired: true,
@@ -272,7 +272,7 @@ mod tests {
         // The device panel's row is drawn on macOS only.
         assert_eq!(
             n,
-            48 + usize::from(crate::page::agents::device_section_drawn())
+            47 + usize::from(crate::page::agents::device_section_drawn())
         );
         assert!(
             settings_index(&IndexEnv {
@@ -513,7 +513,6 @@ mod tests {
         assert_eq!(at("window-accent"), "appearance/Theme");
         assert_eq!(at("term-shell"), "terminal/Shell");
         assert_eq!(at("taskbar-badge"), "agents/Tab marks");
-        assert_eq!(at("agent-hooks"), "agents/Claude Code");
         assert_eq!(at("dictation-enabled"), "dictation/");
         assert_eq!(at("app-version"), "about/");
         assert_eq!(at("diag-verbose"), "diagnostics/");
@@ -528,6 +527,7 @@ mod tests {
             "agent-rainbow",
             "agent-question-on",
             "agent-failed-on",
+            "agent-hooks",
         ] {
             assert!(!ids.contains(&gone.to_string()), "{gone} must not be a row");
         }

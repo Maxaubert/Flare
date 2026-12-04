@@ -53,7 +53,7 @@ pub struct RowDef {
 }
 
 /// The rows of the terminal list, in PT's order.
-pub const TERMINAL_OPTIONS: [RowDef; 11] = [
+pub const TERMINAL_OPTIONS: [RowDef; 10] = [
     RowDef {
         id: "term-shell",
         label: "Default shell",
@@ -129,19 +129,6 @@ pub const TERMINAL_OPTIONS: [RowDef; 11] = [
         keywords: "claude codex busy bar minimal full mark ring spinner solid fill",
         keys: &["flare.term.agentIndicator"],
         kind: RowKind::Choice,
-        source: Source::Terminal,
-        only_nvidia: false,
-    },
-    RowDef {
-        id: "agent-hooks",
-        label: "Exact status from Claude Code",
-        sub: "Applies to terminals opened after a change.",
-        section: "claude",
-        page: "agents",
-        icon: "hook",
-        keywords: "hooks plugin status anthropic",
-        keys: &["flare.term.agentHooks"],
-        kind: RowKind::Switch,
         source: Source::Terminal,
         only_nvidia: false,
     },
@@ -736,7 +723,7 @@ pub const APP_OPTIONS: [RowDef; 25] = [
 ];
 
 /// The row ids in draw order (Appendix C, the `#` column), with Flare's own rows where their pages draw them.
-pub const ROW_ORDER: [&str; 50] = [
+pub const ROW_ORDER: [&str; 49] = [
     "tab-layout",
     "tab-switch",
     "window-edges",
@@ -764,7 +751,6 @@ pub const ROW_ORDER: [&str; 50] = [
     "help-enabled",
     "agent-indicator",
     "taskbar-badge",
-    "agent-hooks",
     "quickview-on",
     "agent-color",
     "agent-done-color",
@@ -844,21 +830,21 @@ mod tests {
     #[test]
     fn the_tables_name_the_46_rows_in_row_order() {
         let ids: Vec<&str> = table_order().iter().map(|r| r.id).collect();
-        assert_eq!(ids.len(), 50);
+        assert_eq!(ids.len(), 49);
         let mut sorted_tables = ids.clone();
         sorted_tables.sort_unstable();
         let mut sorted_order: Vec<&str> = ROW_ORDER.to_vec();
         sorted_order.sort_unstable();
         assert_eq!(sorted_tables, sorted_order);
         let distinct: BTreeSet<&str> = ROW_ORDER.iter().copied().collect();
-        assert_eq!(distinct.len(), 50);
+        assert_eq!(distinct.len(), 49);
         let drawn: Vec<&str> = all_rows().map(|r| r.id).collect();
         assert_eq!(drawn, ROW_ORDER.to_vec());
     }
 
     #[test]
     fn each_core_option_has_unique_keys_under_flare_term() {
-        assert_eq!(TERMINAL_OPTIONS.len(), 11);
+        assert_eq!(TERMINAL_OPTIONS.len(), 10);
         let mut keys: Vec<&str> = Vec::new();
         for r in TERMINAL_OPTIONS.iter() {
             for k in r.keys {
@@ -931,7 +917,6 @@ mod tests {
                 "term-caret=flare.term.caretShape",
                 "term-caret-blink=flare.term.caretBlink",
                 "agent-indicator=flare.term.agentIndicator",
-                "agent-hooks=flare.term.agentHooks",
                 "term-theme=flare.term.theme+flare.term.custom",
                 "agent-color=flare.term.agentColor",
                 "agent-done-color=flare.term.agentDoneColor",
@@ -952,7 +937,7 @@ mod tests {
                 "diag-mark=",
             ]
         );
-        assert_eq!(core.len(), 25);
+        assert_eq!(core.len(), 24);
 
         let app: Vec<String> = APP_OPTIONS.iter().map(store_line).collect();
         assert_eq!(
