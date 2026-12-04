@@ -92,14 +92,6 @@ fn tooltip(app: &mut App, i: usize) -> String {
         .to_string()
 }
 
-/// The mark colour of tab `i` (`app.state`, `#rrggbb`).
-fn mark_colour(app: &mut App, i: usize) -> String {
-    probe(app, "app.state", Value::Null)["tabs"][i]["mark"]["colour"]
-        .as_str()
-        .unwrap_or("?")
-        .to_string()
-}
-
 /// The text of tab `id`'s grid.
 fn grid_text(app: &mut App, id: &str) -> String {
     crate::world::rows_text(app, id)
@@ -842,7 +834,7 @@ fn hooks_d(ctx: &mut Ctx, app: &mut App) -> Result<(), String> {
     Ok(())
 }
 
-/// PT: run.mjs:945-969. A failure with its kind, the badge, and the Failed switch.
+/// PT: run.mjs:945-969. A failure with its kind and the badge (the Failed switch is gone, 2026-12-04).
 fn hooks_e(ctx: &mut Ctx, app: &mut App) -> Result<(), String> {
     // FAILED, with its kind.
     at(app, 0, &say("working"));
@@ -867,36 +859,10 @@ fn hooks_e(ctx: &mut Ctx, app: &mut App) -> Result<(), String> {
         badge(app) == "1 tab needs a look"
     });
     ctx.ok(counted, "the badge counts a failed tab");
-    let failed_colour = mark_colour(app, 0);
     ctx.shot(app, "agent-hooks-failed");
 
-    // THE FAILED SWITCH: off, the line goes and the turn reads as finished.
+    // The Failed switch was removed on 2026-12-04: the Failed mark is always on.
     open_settings(ctx, app);
-    let reached = goto_row(ctx, app, "agent-failed-on");
-    // PT: run.mjs:962
-    ctx.ok(
-        reached && switch_on(app, "agent-failed-on") == Some(true),
-        "the Failed indicator is on by default",
-    );
-    click_switch(app, "agent-failed-on");
-    // PT: run.mjs:964
-    let finished = ctx.until("the Finished line instead", 4_000, &mut || {
-        line(app, 0) == "finished"
-    });
-    ctx.ok(
-        finished,
-        "switched off, no Failed line: the Finished one shows instead",
-    );
-    let done_colour = mark_colour(app, 0);
-    // PT: run.mjs:966
-    ctx.ok(
-        failed_colour != done_colour,
-        format!("the Failed line is a colour of its own ({failed_colour} vs {done_colour})"),
-    );
-    click_switch(app, "agent-failed-on");
-    // PT: run.mjs:968
-    let again = ctx.until("Failed again", 4_000, &mut || line(app, 0) == "failed");
-    ctx.ok(again, "and back on, it is Failed again");
     let hooks_row = goto_row(ctx, app, "agent-hooks");
     // PT: run.mjs:969
     ctx.ok(

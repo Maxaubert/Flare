@@ -30,7 +30,6 @@ pub enum RowKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
     Terminal,
-    Marks,
     Dictation,
     Help,
     Diagnostics,
@@ -53,8 +52,8 @@ pub struct RowDef {
     pub only_nvidia: bool,
 }
 
-/// The rows of the terminal list, in PT's order (the marks row is separate; see `MARK_OPTIONS`).
-pub const TERMINAL_OPTIONS: [RowDef; 14] = [
+/// The rows of the terminal list, in PT's order.
+pub const TERMINAL_OPTIONS: [RowDef; 11] = [
     RowDef {
         id: "term-shell",
         label: "Default shell",
@@ -134,45 +133,6 @@ pub const TERMINAL_OPTIONS: [RowDef; 14] = [
         only_nvidia: false,
     },
     RowDef {
-        id: "agent-done-on",
-        label: "Mark tabs when an agent finishes",
-        sub: "Stays until you open the tab.",
-        section: "marks",
-        page: "agents",
-        icon: "done",
-        keywords: "finished complete done indicator",
-        keys: &["flare.term.agentDoneOn"],
-        kind: RowKind::Switch,
-        source: Source::Terminal,
-        only_nvidia: false,
-    },
-    RowDef {
-        id: "agent-question-on",
-        label: "Mark tabs when an agent asks",
-        sub: "Stays until you answer or open it.",
-        section: "marks",
-        page: "agents",
-        icon: "ask",
-        keywords: "question waiting answer indicator",
-        keys: &["flare.term.agentQuestionOn"],
-        kind: RowKind::Switch,
-        source: Source::Terminal,
-        only_nvidia: false,
-    },
-    RowDef {
-        id: "agent-failed-on",
-        label: "Mark tabs when an agent fails",
-        sub: "When it stops on an error.",
-        section: "marks",
-        page: "agents",
-        icon: "fail",
-        keywords: "failed error crash stopped indicator",
-        keys: &["flare.term.agentFailedOn"],
-        kind: RowKind::Switch,
-        source: Source::Terminal,
-        only_nvidia: false,
-    },
-    RowDef {
         id: "agent-hooks",
         label: "Exact status from Claude Code",
         sub: "Applies to terminals opened after a change.",
@@ -238,21 +198,6 @@ pub const TERMINAL_OPTIONS: [RowDef; 14] = [
         only_nvidia: false,
     },
 ];
-
-/// The tab marks' own row (drawn only where the marks live).
-pub const MARK_OPTIONS: [RowDef; 1] = [RowDef {
-    id: "agent-rainbow",
-    label: "Rainbow finished mark",
-    sub: "The colours of the app icon, flowing.",
-    section: "marks",
-    page: "agents",
-    icon: "rainbow",
-    keywords: "colors gradient finished done icon",
-    keys: &["flare.term.agentRainbow"],
-    kind: RowKind::Switch,
-    source: Source::Marks,
-    only_nvidia: false,
-}];
 
 /// The dictation rows. The GPU row is offered only with an NVIDIA adapter.
 pub const DICTATION_OPTIONS: [RowDef; 10] = [
@@ -688,12 +633,12 @@ pub const APP_OPTIONS: [RowDef; 25] = [
     },
     RowDef {
         id: "taskbar-badge",
-        label: "Count marked tabs on the taskbar",
+        label: "Badge in taskbar",
         sub: "A number on the taskbar button.",
         section: "marks",
         page: "agents",
         icon: "taskbar",
-        keywords: "count number badge overlay",
+        keywords: "count number overlay marked tabs",
         keys: &["flare.window.taskbarBadge"],
         kind: RowKind::Switch,
         source: Source::App,
@@ -791,7 +736,7 @@ pub const APP_OPTIONS: [RowDef; 25] = [
 ];
 
 /// The row ids in draw order (Appendix C, the `#` column), with Flare's own rows where their pages draw them.
-pub const ROW_ORDER: [&str; 54] = [
+pub const ROW_ORDER: [&str; 50] = [
     "tab-layout",
     "tab-switch",
     "window-edges",
@@ -818,10 +763,6 @@ pub const ROW_ORDER: [&str; 54] = [
     "term-caret-blink",
     "help-enabled",
     "agent-indicator",
-    "agent-done-on",
-    "agent-rainbow",
-    "agent-question-on",
-    "agent-failed-on",
     "taskbar-badge",
     "agent-hooks",
     "quickview-on",
@@ -852,7 +793,6 @@ pub const ROW_ORDER: [&str; 54] = [
 pub fn row(id: &str) -> Option<&'static RowDef> {
     TERMINAL_OPTIONS
         .iter()
-        .chain(MARK_OPTIONS.iter())
         .chain(DICTATION_OPTIONS.iter())
         .chain(HELP_OPTIONS.iter())
         .chain(DIAGNOSTICS_OPTIONS.iter())
@@ -874,16 +814,10 @@ mod tests {
     use crate::sections::section_title;
     use std::collections::BTreeSet;
 
-    /// The rows in the order the pages draw them: the terminal table with the marks row after
-    /// `agent-done-on`, then dictation, help, diagnostics and this app's rows.
+    /// The rows in the order the pages draw them: the terminal table, then dictation, help,
+    /// diagnostics and this app's rows.
     fn table_order() -> Vec<&'static RowDef> {
-        let mut out: Vec<&'static RowDef> = Vec::new();
-        for r in TERMINAL_OPTIONS.iter() {
-            out.push(r);
-            if r.id == "agent-done-on" {
-                out.extend(MARK_OPTIONS.iter());
-            }
-        }
+        let mut out: Vec<&'static RowDef> = TERMINAL_OPTIONS.iter().collect();
         out.extend(DICTATION_OPTIONS.iter());
         out.extend(HELP_OPTIONS.iter());
         out.extend(DIAGNOSTICS_OPTIONS.iter());
@@ -910,23 +844,23 @@ mod tests {
     #[test]
     fn the_tables_name_the_46_rows_in_row_order() {
         let ids: Vec<&str> = table_order().iter().map(|r| r.id).collect();
-        assert_eq!(ids.len(), 54);
+        assert_eq!(ids.len(), 50);
         let mut sorted_tables = ids.clone();
         sorted_tables.sort_unstable();
         let mut sorted_order: Vec<&str> = ROW_ORDER.to_vec();
         sorted_order.sort_unstable();
         assert_eq!(sorted_tables, sorted_order);
         let distinct: BTreeSet<&str> = ROW_ORDER.iter().copied().collect();
-        assert_eq!(distinct.len(), 54);
+        assert_eq!(distinct.len(), 50);
         let drawn: Vec<&str> = all_rows().map(|r| r.id).collect();
         assert_eq!(drawn, ROW_ORDER.to_vec());
     }
 
     #[test]
     fn each_core_option_has_unique_keys_under_flare_term() {
-        assert_eq!(TERMINAL_OPTIONS.len(), 14);
+        assert_eq!(TERMINAL_OPTIONS.len(), 11);
         let mut keys: Vec<&str> = Vec::new();
-        for r in TERMINAL_OPTIONS.iter().chain(MARK_OPTIONS.iter()) {
+        for r in TERMINAL_OPTIONS.iter() {
             for k in r.keys {
                 assert!(k.starts_with("flare.term."), "{} has key {k}", r.id);
                 keys.push(k);
@@ -997,10 +931,6 @@ mod tests {
                 "term-caret=flare.term.caretShape",
                 "term-caret-blink=flare.term.caretBlink",
                 "agent-indicator=flare.term.agentIndicator",
-                "agent-done-on=flare.term.agentDoneOn",
-                "agent-rainbow=flare.term.agentRainbow",
-                "agent-question-on=flare.term.agentQuestionOn",
-                "agent-failed-on=flare.term.agentFailedOn",
                 "agent-hooks=flare.term.agentHooks",
                 "term-theme=flare.term.theme+flare.term.custom",
                 "agent-color=flare.term.agentColor",
@@ -1022,7 +952,7 @@ mod tests {
                 "diag-mark=",
             ]
         );
-        assert_eq!(core.len(), 29);
+        assert_eq!(core.len(), 25);
 
         let app: Vec<String> = APP_OPTIONS.iter().map(store_line).collect();
         assert_eq!(
@@ -1134,7 +1064,6 @@ mod tests {
         assert_eq!(sorted.len(), app_ids.len());
         let core_ids: Vec<&str> = TERMINAL_OPTIONS
             .iter()
-            .chain(MARK_OPTIONS.iter())
             .chain(DICTATION_OPTIONS.iter())
             .chain(HELP_OPTIONS.iter())
             .chain(DIAGNOSTICS_OPTIONS.iter())

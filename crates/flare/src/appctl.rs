@@ -609,8 +609,6 @@ pub struct AppCtl {
     handles: Rc<RefCell<HashMap<String, Arc<TermHandle>>>>,
     /// The colours the marks wear, from the look and the picks.
     marks: UiMarks,
-    /// The rainbow switch `marks` was made with.
-    marks_rainbow: bool,
     _look_subs: Vec<Subscription>,
     /// The listeners of every other key a Settings row stores, and the flag that makes many
     /// changes in one turn one `PrefsChanged`.
@@ -1088,7 +1086,6 @@ impl AppCtl {
         let agent_view: Rc<dyn AgentView> = deps.term.agent.clone().unwrap_or_else(|| hub.view());
         let term = Self::make_term(app, &deps, Rc::clone(&agent_view));
         let marks = compute_marks(&prefs);
-        let marks_rainbow = agent_rainbow(&prefs);
         let look_subs = {
             let on_change = {
                 let post = Arc::clone(&deps.post);
@@ -1209,7 +1206,6 @@ impl AppCtl {
             plugin_seen: None,
             handles,
             marks,
-            marks_rainbow,
             _look_subs: look_subs,
             _prefs_subs: prefs_subs,
             prefs_dirty,
@@ -2021,7 +2017,6 @@ impl AppCtl {
             self.sync_model_agents();
         }
         self.sync_looking();
-        self.sync_marks(&app);
         let none: HashMap<String, f32> = HashMap::new();
         let base = {
             let ind = self.hub.indicator();
@@ -2548,16 +2543,6 @@ impl AppCtl {
         self.hub_known = self.handles.borrow().keys().cloned().collect();
     }
 
-    /// The rainbow switch moves the stops with it; the other changes arrive as `LookChanged`.
-    fn sync_marks(&mut self, app: &AppWindow) {
-        let rainbow = agent_rainbow(&self.prefs);
-        if rainbow != self.marks_rainbow {
-            self.marks_rainbow = rainbow;
-            self.marks = compute_marks(&self.prefs);
-            Self::push_rainbow(app, &self.marks);
-        }
-    }
-
     fn push_rainbow(app: &AppWindow, marks: &UiMarks) {
         app.global::<MarkMotion>()
             .set_rainbow(ModelRc::new(VecModel::from(marks.rainbow.clone())));
@@ -2567,7 +2552,6 @@ impl AppCtl {
     /// grid wears the terminal font and size in force (a no-op when they did not change).
     pub fn on_look_changed(&mut self) {
         self.marks = compute_marks(&self.prefs);
-        self.marks_rainbow = agent_rainbow(&self.prefs);
         if let Some(app) = self.app() {
             Self::push_rainbow(&app, &self.marks);
         }
@@ -10771,7 +10755,9 @@ two",
 
     #[test]
     fn eight_scales() {
-        // Three marked tabs under Bar: question, failed and finished lines, standing still.
+        // Three marked tabs under Bar: question, failed and finished lines, standing still. The
+        // finished line is the rainbow (always on since 2026-12-04), so only the two one-colour
+        // lines are measured by colour.
         for scale in [1.0f32, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5, 3.0] {
             let f = fx_with_prefs(
                 Opts {
@@ -10781,7 +10767,6 @@ two",
                 |p| {
                     flare_settings::look::LookStore::new(p.clone())
                         .set_agent_indicator(flare_settings::look::AgentIndicator::Minimal);
-                    flare_settings::agent_prefs::set_agent_rainbow(p, false);
                 },
             );
             f.ctl.borrow_mut().set_animations_source(Rc::new(|| false));
@@ -10793,7 +10778,8 @@ two",
             f.h.advance(50);
             let frame = f.h.render();
             let want = (3.0 * scale).round() as u32;
-            for i in 0..3 {
+            assert!(f.row(2).mark_rainbow, "the finished line is the rainbow");
+            for i in 0..2 {
                 let row = f.row(i);
                 let c = row.mark_color;
                 let target = [c.red(), c.green(), c.blue(), 255];

@@ -24,10 +24,7 @@ use flare_theme::fonts::{font_id_or_default, font_pct_from};
 use flare_theme::retired::live_theme_id;
 use serde_json::Value;
 
-use crate::agent_prefs::{
-    agent_done_on, agent_failed_on, agent_guard, agent_hooks_on, agent_question_on, agent_rainbow,
-    taskbar_badge_on,
-};
+use crate::agent_prefs::{agent_guard, agent_hooks_on, taskbar_badge_on};
 use crate::colour_format::colour_format;
 use crate::custom_theme::{parse_custom, serialize_custom};
 use crate::help_prefs::{clamp_help_width, help_enabled, help_shell, help_width};
@@ -145,26 +142,6 @@ pub const RULES: &[Rule] = &[
         from: "prism.term.agentQuestionColor",
         to: "flare.term.agentQuestionColor",
         check: Check::Colour,
-    },
-    Rule {
-        from: "prism.term.agentDoneOn",
-        to: "flare.term.agentDoneOn",
-        check: Check::Bool01,
-    },
-    Rule {
-        from: "prism.term.agentQuestionOn",
-        to: "flare.term.agentQuestionOn",
-        check: Check::Bool01,
-    },
-    Rule {
-        from: "prism.term.agentFailedOn",
-        to: "flare.term.agentFailedOn",
-        check: Check::Bool01,
-    },
-    Rule {
-        from: "prism.term.agentRainbow",
-        to: "flare.term.agentRainbow",
-        check: Check::Bool01,
     },
     Rule {
         from: "prism.term.agentHooks",
@@ -332,13 +309,21 @@ pub const RETIRED_KEYS: [(&str, &str); 3] = [
 ];
 
 /// Keys dropped on purpose, with the reason.
-pub const DROPPED_KEYS: [(&str, &str); 2] = [
+pub const DROPPED_KEYS: [(&str, &str); 6] = [
     ("prism.dictation.mic", "device ids are Chromium's"),
     (
         "prism.term.seeThrough",
         "Flare's window is solid: the see-through window was removed (2026-11-28)",
     ),
+    ("prism.term.agentDoneOn", TAB_MARKS_ALWAYS_ON),
+    ("prism.term.agentQuestionOn", TAB_MARKS_ALWAYS_ON),
+    ("prism.term.agentFailedOn", TAB_MARKS_ALWAYS_ON),
+    ("prism.term.agentRainbow", TAB_MARKS_ALWAYS_ON),
 ];
+
+/// Why the four tab mark switches are not imported.
+const TAB_MARKS_ALWAYS_ON: &str =
+    "Flare's tab marks are always on: their switches were removed (2026-12-04)";
 
 /// What one source key comes to.
 #[derive(Debug, PartialEq, Eq)]
@@ -480,10 +465,6 @@ fn read_back(to: &str, s: &PrefStore) -> Option<String> {
         "flare.term.agentQuestionColor" => {
             non_empty(look().agent_colour_choice(AgentColourState::Question))
         }
-        "flare.term.agentDoneOn" => on(agent_done_on(s)),
-        "flare.term.agentQuestionOn" => on(agent_question_on(s)),
-        "flare.term.agentFailedOn" => on(agent_failed_on(s)),
-        "flare.term.agentRainbow" => on(agent_rainbow(s)),
         "flare.term.agentHooks" => on(agent_hooks_on(s)),
         "flare.term.colourFormat" => Some(
             match colour_format(s) {
@@ -615,8 +596,9 @@ mod tests {
     use super::*;
 
     /// The table as Appendix D lists its source keys, in order (less `prism.term.seeThrough`, dropped with
-    /// the see-through window on 2026-11-28).
-    const APPENDIX_D: [&str; 42] = [
+    /// the see-through window on 2026-11-28, and the four tab mark switches, dropped when the marks
+    /// became always on on 2026-12-04).
+    const APPENDIX_D: [&str; 38] = [
         "prism.term.theme",
         "prism.term.custom",
         "prism.term.font",
@@ -625,10 +607,6 @@ mod tests {
         "prism.term.agentColor",
         "prism.term.agentDoneColor",
         "prism.term.agentQuestionColor",
-        "prism.term.agentDoneOn",
-        "prism.term.agentQuestionOn",
-        "prism.term.agentFailedOn",
-        "prism.term.agentRainbow",
         "prism.term.agentHooks",
         "prism.term.colourFormat",
         "prism.term.shell",
@@ -683,7 +661,7 @@ mod tests {
     #[test]
     fn the_rule_table_is_appendix_d() {
         let froms: Vec<&str> = RULES.iter().map(|r| r.from).collect();
-        assert_eq!(RULES.len(), 42);
+        assert_eq!(RULES.len(), 38);
         assert_eq!(froms, APPENDIX_D.to_vec());
     }
 
@@ -866,6 +844,32 @@ mod tests {
             );
         }
         assert!(RULES.iter().all(|r| r.to != "flare.term.seeThrough"));
+    }
+
+    #[test]
+    fn the_tab_mark_switches_map_to_nothing() {
+        // The tab marks are always on since 2026-12-04: an imported switch is dropped, whatever it says.
+        for key in [
+            "prism.term.agentDoneOn",
+            "prism.term.agentQuestionOn",
+            "prism.term.agentFailedOn",
+            "prism.term.agentRainbow",
+        ] {
+            for raw in ["0", "1"] {
+                assert!(
+                    matches!(map_one(key, raw), Mapped::Dropped(_)),
+                    "{key}={raw}"
+                );
+            }
+        }
+        for gone in [
+            "flare.term.agentDoneOn",
+            "flare.term.agentQuestionOn",
+            "flare.term.agentFailedOn",
+            "flare.term.agentRainbow",
+        ] {
+            assert!(RULES.iter().all(|r| r.to != gone), "{gone}");
+        }
     }
 
     #[test]

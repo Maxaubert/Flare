@@ -15,9 +15,7 @@ use flare_agent::kinds::{AgentKind, DetectedAgent};
 use flare_agent::mark_motion::mark_phase;
 use flare_agent::question_widget::ShownQuestion;
 use flare_diag::agent_diag::MemorySink;
-use flare_settings::agent_prefs::{
-    set_agent_done_on, set_agent_failed_on, set_agent_guard, set_agent_rainbow,
-};
+use flare_settings::agent_prefs::set_agent_guard;
 use flare_settings::kv::PrefStore;
 use flare_settings::look::{AgentIndicator, LookStore};
 use flare_settings::tab_layout::{TabLayout, set_tab_layout};
@@ -902,7 +900,7 @@ fn opening_does_not_clear_a_question_answering_does() {
 }
 
 #[test]
-fn finished_is_a_flowing_rainbow_by_default_plain_when_off_and_off_counts_nothing() {
+fn finished_is_a_flowing_rainbow() {
     let f = Fx::with(Opts::default(), |p| {
         LookStore::new(p.clone()).set_agent_indicator(AgentIndicator::Minimal);
     });
@@ -939,32 +937,11 @@ fn finished_is_a_flowing_rainbow_by_default_plain_when_off_and_off_counts_nothin
     let fr2 = f.frame();
     let line2: Vec<[u8; 4]> = (x..x + w).map(|px| fr2.px(px, y)).collect();
     assert_ne!(line, line2, "the rainbow flows");
-
-    // Rainbow off: one flat finished colour.
-    set_agent_rainbow(&f.prefs, false);
-    f.pump_until("flat", |f| !f.row(1).mark_rainbow);
-    let flat = f.frame();
-    let c = f.row(1).mark_color;
-    let bb = f.band(&flat, 1, c, 2).expect("a flat band");
-    let y = (bb.1 + bb.3) / 2;
-    assert!(
-        (x + 2..x + w - 2).all(|px| Frame::near(flat.px(px, y), rgba(c), 2)),
-        "one flat colour"
-    );
-
-    // Done off: no band, and nothing counted.
-    set_agent_done_on(&f.prefs, false);
-    f.pump_until("no mark", |f| f.row(1).mark_state == 0);
-    assert!(f.band_any(&f.frame(), 1).is_none());
-    assert_eq!(
-        f.badge.last().map(|b| b.0),
-        Some(None),
-        "the badge is cleared"
-    );
 }
 
-/// The marks and the taskbar count follow their Settings rows while Settings stays open (owner bug
-/// 2026-10-21, "some settings dont apply instantly"; Prism Terminal applies every row at once).
+/// The taskbar count follows its Settings row while Settings stays open (owner bug 2026-10-21, "some
+/// settings dont apply instantly"; Prism Terminal applies every row at once). The mark switches
+/// were removed on 2026-12-04: the marks are always on.
 #[test]
 fn the_mark_rows_and_the_taskbar_count_apply_while_settings_is_open() {
     for s in SCALES {
@@ -1001,10 +978,6 @@ fn the_mark_rows_and_the_taskbar_count_apply_while_settings_is_open() {
             f.badge.last().is_some_and(|b| b.0.is_some()),
             "scale {s}: the count is back with Settings open"
         );
-        // The question mark off: the tab's mark goes at once.
-        f.settings_switch("agent-question-on", false);
-        assert_eq!(f.row(1).mark_state, 0, "scale {s}: the mark went");
-        assert_eq!(f.h.comp.get_front_kind(), 1, "scale {s}: Settings stays");
     }
 }
 
@@ -1191,18 +1164,6 @@ fn failed_has_a_tooltip_and_the_failed_switch_is_on_by_default() {
     assert_eq!(
         f.h.comp.get_tip_text().as_str(),
         "C:\\b\nFailed: rate limit"
-    );
-
-    // The failed switch off: the tab shows Finished instead.
-    let g = Fx::with(Opts::default(), |p| set_agent_failed_on(p, false));
-    g.tabs(&["C:\\a", "C:\\b"]);
-    g.visit(0);
-    g.say("C:\\b", F);
-    g.pump_until("finished", |f| f.row(1).mark_state == 3);
-    assert_eq!(
-        g.row(1).tip.as_str(),
-        "C:\\b",
-        "no failed words once the switch is off"
     );
 }
 
@@ -1776,7 +1737,6 @@ fn marks_work_at_every_scale() {
                     ..Opts::default()
                 },
                 |p| {
-                    set_agent_rainbow(p, false);
                     if bar {
                         LookStore::new(p.clone()).set_agent_indicator(AgentIndicator::Minimal);
                     }
@@ -1803,11 +1763,22 @@ fn marks_work_at_every_scale() {
                 let (x, w) = f.span(i);
                 let c = f.row(i).mark_color;
                 if bar {
-                    let bb = f
-                        .band(fr, i, c, 2)
-                        .unwrap_or_else(|| panic!("no line on tab {i} at {s}"));
+                    // The finished line is the rainbow (always on since 2026-12-04): found by
+                    // its saturation, not by one colour.
+                    let rainbow = f.row(i).mark_rainbow;
+                    let bb = if rainbow {
+                        f.band_any(fr, i)
+                    } else {
+                        f.band(fr, i, c, 2)
+                    }
+                    .unwrap_or_else(|| panic!("no line on tab {i} at {s}"));
+                    let rows = if rainbow {
+                        bb.3 - bb.1 + 1
+                    } else {
+                        f.band_rows(fr, i, c)
+                    };
                     assert_eq!(
-                        f.band_rows(fr, i, c),
+                        rows,
                         f.rows_of_band(),
                         "tab {i} at {s}: round(3 * scale) rows"
                     );

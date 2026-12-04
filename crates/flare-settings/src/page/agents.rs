@@ -1,7 +1,7 @@
 //! The Agents page model (M7 Task 22).
 //!
-//! Sections in order: the tab marks (the indicator, the finished, rainbow, question and failed
-//! switches, then the taskbar count), Claude Code (the exact status switch), the mark colours
+//! Sections in order: the tab marks (the indicator, then the taskbar badge; the finished, rainbow,
+//! question and failed marks are always on, their switches removed 2026-12-04), Claude Code (the exact status switch), the mark colours
 //! (three colour rows under one Save changes heading action) and Notifications. The mark colours
 //! are drawn only while the indicator is Bar: the Ring marks are mono, in the tab name's ink, so
 //! the three colours change nothing on them (Max, 2026-11-11: "these should be hidden if you use
@@ -13,8 +13,7 @@ use super::{
     plain_row, section, switch_row,
 };
 use crate::agent_prefs::{
-    agent_done_on, agent_failed_on, agent_hooks_on, agent_question_on, agent_rainbow,
-    device_shutdown_on_quit, notify_ask_on, taskbar_badge_on,
+    agent_hooks_on, device_shutdown_on_quit, notify_ask_on, taskbar_badge_on,
 };
 use crate::look::{AgentColourState, AgentIndicator};
 use crate::quick_view::{quickview_on, quickview_switch_open};
@@ -81,16 +80,6 @@ fn marks_section(env: &PageEnv<'_>) -> SectionModel {
     };
     let blocks = vec![
         BlockModel::Row(indicator),
-        BlockModel::Row(switch_row(def("agent-done-on"), agent_done_on(env.prefs))),
-        BlockModel::Row(switch_row(def("agent-rainbow"), agent_rainbow(env.prefs))),
-        BlockModel::Row(switch_row(
-            def("agent-question-on"),
-            agent_question_on(env.prefs),
-        )),
-        BlockModel::Row(switch_row(
-            def("agent-failed-on"),
-            agent_failed_on(env.prefs),
-        )),
         BlockModel::Row(switch_row(
             def("taskbar-badge"),
             taskbar_badge_on(env.prefs),
@@ -286,7 +275,7 @@ mod tests {
     }
 
     #[test]
-    fn the_marks_rows_are_in_order_with_the_rainbow_after_finished_and_the_badge_last() {
+    fn the_marks_rows_are_the_indicator_then_the_badge() {
         let prefs = PrefStore::memory();
         let look = bar_look(PrefStore::memory());
         with_env(&prefs, &look, ["#ff0000", "#00ff00", "#0000ff"], |env| {
@@ -299,10 +288,6 @@ mod tests {
             assert_eq!(ids, want);
             let mut rows = vec![
                 "agent-indicator",
-                "agent-done-on",
-                "agent-rainbow",
-                "agent-question-on",
-                "agent-failed-on",
                 "taskbar-badge",
                 "agent-hooks",
                 "quickview-on",
@@ -397,14 +382,7 @@ mod tests {
 
     #[test]
     fn every_switch_reads_on_unless_stored_zero() {
-        const SWITCHES: [&str; 6] = [
-            "agent-done-on",
-            "agent-rainbow",
-            "agent-question-on",
-            "agent-failed-on",
-            "agent-hooks",
-            "taskbar-badge",
-        ];
+        const SWITCHES: [&str; 2] = ["agent-hooks", "taskbar-badge"];
         for id in SWITCHES {
             let key = def(id).keys[0];
             let prefs = PrefStore::memory();
