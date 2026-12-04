@@ -2,7 +2,7 @@
 //! the person's Claude account, so the card stays current when Claude is used on a phone or the web (the status line
 //! feed, `usage_feed`, moves only while a Claude Code session in a Flare tab runs).
 //!
-//! Opt-in (`flare.quickview.api`, off by default). One GET to `https://api.anthropic.com/api/oauth/usage` with Claude
+//! Always on while the quick view card shows (rule 1408, no switch since 2026-12-04). One GET to `https://api.anthropic.com/api/oauth/usage` with Claude
 //! Code's own login: `<CLAUDE_CONFIG_DIR or ~/.claude>/.credentials.json` (`claudeAiOauth.accessToken`, with
 //! `expiresAt` in Unix ms); on macOS the login keychain item "Claude Code-credentials" first (the same JSON), then the
 //! file. The endpoint is undocumented; a real call answered 200 on 2026-11-30 (the fixture

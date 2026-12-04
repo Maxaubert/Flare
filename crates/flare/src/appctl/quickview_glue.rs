@@ -12,8 +12,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use flare_settings::quick_view::{
-    QuickSection, SectionStyle, quickview_api, quickview_api_open, quickview_on,
-    quickview_sections, set_quickview_api, set_quickview_sections,
+    QuickSection, SectionStyle, quickview_on, quickview_sections, set_quickview_sections,
 };
 use slint::{Model, ModelRc, VecModel};
 
@@ -291,7 +290,6 @@ impl AppCtl {
             agents,
             pc: self.quick.pc.clone(),
             limits_at: self.usage.limits_at(),
-            account_off: !quickview_api(&self.prefs),
         }
     }
 
@@ -337,15 +335,10 @@ impl AppCtl {
         } else {
             (Vec::new(), 0.0)
         };
-        let api_on = quickview_api(&self.prefs);
-        if !api_on {
-            self.quick.api_last = None;
-        }
-        let account = match (api_on, self.quick.api_last) {
-            (false, _) => AccountNote::Off,
-            (true, None) => AccountNote::Asking,
-            (true, Some(Ok(()))) => AccountNote::Fine,
-            (true, Some(Err((f, retry)))) => AccountNote::Failed(f, retry),
+        let account = match self.quick.api_last {
+            None => AccountNote::Asking,
+            Some(Ok(())) => AccountNote::Fine,
+            Some(Err((f, retry))) => AccountNote::Failed(f, retry),
         };
         let shown_ids = qi::shown_ids(&list, &caps);
         let limits_ticked = shown_ids
@@ -356,13 +349,7 @@ impl AppCtl {
             content_h,
             open: self.quick.open,
             offsets: offsets(&picks, self.quick.drag.as_ref()),
-            foot: qi::foot(
-                facts.limits_at,
-                account,
-                limits_ticked,
-                facts.fable.is_none() && shown_ids.contains(&"claude.fable"),
-                &tz,
-            ),
+            foot: qi::foot(facts.limits_at, account, limits_ticked, &tz),
             rows,
             picks,
             list_h,
@@ -386,8 +373,8 @@ impl AppCtl {
         if wants == 0 {
             self.quick.pc = PcReading::default();
         }
-        // Rule 1408: the account is asked only while its switch is on and the card shows.
-        self.quick.api.set_running(shown && api_on);
+        // Rule 1408: the account is asked while the card shows (always on since 2026-12-04, no switch).
+        self.quick.api.set_running(shown);
         self.quick_timer(shown);
         if self.quick.pushed.as_ref() == Some(&view) {
             return;
@@ -413,7 +400,6 @@ impl AppCtl {
         app.set_quick_missing(view.foot.missing.as_str().into());
         app.set_quick_link(view.foot.link);
         app.set_quick_problem(view.foot.problem.as_str().into());
-        app.set_quick_account_link(view.foot.account_link);
         self.quick.picks = view.picks.clone();
         self.quick.pushed = Some(view);
     }
@@ -495,15 +481,6 @@ impl AppCtl {
         let now = crate::usage_feed::unix_now();
         if self.quick.open && self.usage.limits_at().is_none_or(|at| now - at > FRESH_S) {
             self.quick.api.poke();
-        }
-        self.quick_redraw();
-    }
-
-    /// "Read from your account" in the popover: the person asked, so the account source's switch goes on (rule 1408)
-    /// and the first try goes at once. The popover stays open to show it.
-    pub(super) fn quick_account_clicked(&mut self) {
-        if quickview_api_open(&self.prefs) {
-            set_quickview_api(&self.prefs, true);
         }
         self.quick_redraw();
     }

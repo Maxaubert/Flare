@@ -15,8 +15,6 @@ use crate::tab_layout::{TabLayout, tab_layout};
 
 /// "Usage in the sidebar": on until somebody switches it off.
 pub const ON_KEY: &str = "flare.quickview.on";
-/// "Read limits from your Claude account" (rules 1408 to 1411): off until somebody switches it on.
-pub const API_KEY: &str = "flare.quickview.api";
 /// The sections (v2).
 pub const SECTIONS_KEY: &str = "flare.quickview.sections";
 /// v1: the ticked items in the card's order. Read only, to migrate.
@@ -139,21 +137,6 @@ pub fn quickview_on(s: &PrefStore) -> bool {
 
 pub fn set_quickview_on(s: &PrefStore, on: bool) {
     bool_pref_set(s, ON_KEY, on);
-}
-
-/// Whether the quick view reads the limits from the Claude account too. Off by default: it sends Claude Code's login
-/// to Anthropic, so only somebody who asked for it gets it (rule 1408).
-pub fn quickview_api(s: &PrefStore) -> bool {
-    bool_pref_get(s, API_KEY, false)
-}
-
-pub fn set_quickview_api(s: &PrefStore, on: bool) {
-    bool_pref_set(s, API_KEY, on);
-}
-
-/// The account switch can be changed only while the quick view itself can show: its switch on, with vertical tabs.
-pub fn quickview_api_open(s: &PrefStore) -> bool {
-    quickview_switch_open(s) && quickview_on(s)
 }
 
 /// The switch can be changed only with vertical tabs: the quick view lives in the sidebar.
@@ -319,21 +302,6 @@ mod tests {
         assert_eq!(list[1].id, PERF);
         assert_eq!(list[1].style, SectionStyle::Dials);
         assert_eq!(list[1].on, vec!["pc.cpu", "pc.ram", "pc.gpu"]);
-        assert!(!quickview_api(&s), "the account source is off by default");
-    }
-
-    #[test]
-    fn the_account_switch_opens_only_while_the_quick_view_can_show() {
-        let s = PrefStore::memory();
-        assert!(quickview_api_open(&s));
-        set_quickview_api(&s, true);
-        assert!(quickview_api(&s));
-        set_quickview_on(&s, false);
-        assert!(!quickview_api_open(&s));
-        set_quickview_on(&s, true);
-        set_tab_layout(&s, TabLayout::Horizontal);
-        assert!(!quickview_api_open(&s));
-        assert!(quickview_api(&s), "the stored choice is kept");
     }
 
     /// Rule 1414: the sections round-trip, unknown items and unknown sections kept where they are.

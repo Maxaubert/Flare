@@ -364,13 +364,11 @@ export component QuickViewPopover inherits Rectangle {
     in property <length> lift-y;
     in property <length> lift-h;
     // The foot shows only when something is wrong or missing (rule 1416): what waits for a limits reading
-    // ("Limits need the status line feed."), why the account gave none, and the links.
+    // ("Asking your Claude account."), why the account gave none, and the setup link.
     in property <string> missing;
     in property <string> problem;
     // The "How to set it up" link shows (no reading yet).
     in property <bool> link;
-    // The "Read from your account" link shows (no reading, and the account source is off).
-    in property <bool> account-link;
     // The card's right side and foot, in window coordinates.
     in property <length> anchor-left;
     in property <length> anchor-bottom;
@@ -391,7 +389,6 @@ export component QuickViewPopover inherits Rectangle {
     // Alt+Up or Alt+Down on an item: its id, -1 or 1, and whether its whole section moves (Shift).
     callback key-move(string, int, bool);
     callback link-clicked();
-    callback account-clicked();
     visible: root.open;
 
     property <bool> dragging;
@@ -400,7 +397,7 @@ export component QuickViewPopover inherits Rectangle {
     property <length> lift: root.drag-dy;
     animate lift { duration: root.phase == 2 ? Motion.d(160ms) : 0ms; easing: ease-out; }
     // The foot: a hairline, then the lines that show, 4 px apart.
-    property <bool> links: root.link || root.account-link;
+    property <bool> links: root.link;
     property <bool> foot: root.missing != "" || root.problem != "";
     property <length> foot-h: root.foot
         ? 10px + Px.hair() + 10px + (root.missing != "" ? 20px : 0px) + (root.problem != "" ? 20px : 0px)
@@ -659,8 +656,7 @@ export component QuickViewPopover inherits Rectangle {
         }
 
         // The foot, only when something is wrong or missing: a hairline, then what waits for the limits, why the
-        // account gave nothing, and the links: "Read from your account" while the account source is off, the setup
-        // link before the first reading.
+        // account gave nothing, and the setup link before the first reading.
         if root.foot: Rectangle {
             x: 0px;
             y: list-view.y + list-view.height + 10px;
@@ -689,24 +685,6 @@ export component QuickViewPopover inherits Rectangle {
             font-size: 11.5px;
             vertical-alignment: center;
             overflow: elide;
-        }
-        if root.foot && root.account-link: Text {
-            x: parent.width - 12px - (root.link ? 96px + 16px : 0px) - 150px;
-            y: list-view.y + list-view.height + root.foot-h - 16px;
-            width: 150px;
-            height: 16px;
-            text: "Read from your account";
-            color: account-ta.has-hover ? Theme.accent-hi : Theme.accent-ink;
-            font-size: 11.5px;
-            horizontal-alignment: right;
-            vertical-alignment: center;
-            accessible-role: button;
-            accessible-label: "Read from your account";
-            accessible-action-default => { root.account-clicked(); }
-            account-ta := TouchArea {
-                mouse-cursor: MouseCursor.pointer;
-                clicked => { root.account-clicked(); }
-            }
         }
         if root.foot && root.link: Text {
             x: parent.width - 12px - 96px;
@@ -745,7 +723,6 @@ export component QuickViewPopoverPreview inherits Window {
     in property <string> missing;
     in property <string> problem;
     in property <bool> link;
-    in property <bool> account-link;
     in property <length> anchor-left: 234px;
     in property <length> anchor-bottom: 720px;
     in-out property <int> hi <=> pop.hi;
@@ -764,7 +741,6 @@ export component QuickViewPopoverPreview inherits Window {
     callback drag-end();
     callback key-move(string, int, bool);
     callback link-clicked();
-    callback account-clicked();
     public function focus-list() { pop.focus-list(); }
     changed win-scale => { Px.scale = root.win-scale; }
     init => { Px.scale = root.win-scale; }
@@ -783,7 +759,6 @@ export component QuickViewPopoverPreview inherits Window {
         missing: root.missing;
         link: root.link;
         problem: root.problem;
-        account-link: root.account-link;
         anchor-left: root.anchor-left;
         anchor-bottom: root.anchor-bottom;
         dismissed => { root.dismissed(); }
@@ -794,6 +769,5 @@ export component QuickViewPopoverPreview inherits Window {
         drag-end => { root.drag-end(); }
         key-move(id, d, s) => { root.key-move(id, d, s); }
         link-clicked => { root.link-clicked(); }
-        account-clicked => { root.account-clicked(); }
     }
 }

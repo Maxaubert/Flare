@@ -6433,18 +6433,13 @@ after the stop is dropped. RAM and CPU: Windows `GlobalMemoryStatusEx` and `GetS
 
 ## The sidebar quick view's account source (2026-11-30)
 
-1408. **The account source is off by default and asks nothing while off.** `flare.quickview.api` (Settings > Agents >
-Claude Code > Read limits from your Claude account) is false until somebody switches it on, there or with "Read from
-your account" in the popover. The row is greyed, drawn off and refused by the action while the quick view is off or tabs
-are horizontal, the stored choice kept. The worker (`usage_api::ApiPoller`) runs only while the switch is on and the
-card shows; no thread starts while off, while the card is hidden, or under `cfg(test)` (tests inject a fetcher); an
-answer that comes after it stopped is dropped. Held by `the_account_source_is_off_by_default_and_greyed_with_the_quick_view`,
-`the_account_switch_changes_only_while_the_quick_view_can_show`, `find_the_account_source_switch` (`flare-settings`),
-`off_means_no_worker_and_a_restart_keeps_the_floor` (`usage_api.rs`),
-`the_account_source_is_off_by_default_and_runs_only_while_the_card_shows`,
-`a_failed_try_says_why_and_a_late_answer_is_dropped`, `read_from_your_account_switches_the_source_on`
-(`appctl/tests/quickview_tests.rs`) and `the_account_source_row_sits_under_the_quick_view_row` (`ui_tests/settings_flows.rs`).
-
+1408. **The account source is always on; it asks only while the card shows.** There is no switch (2026-12-04: the
+owner asked for it always on; the Settings row "Read limits from your Claude account", `flare.quickview.api` and the
+popover's "Read from your account" link are gone, and a stored value is ignored). The worker (`usage_api::ApiPoller`)
+runs only while the card shows; no thread starts while the card is hidden or under `cfg(test)` (tests inject a
+fetcher); an answer that comes after it stopped is dropped. Held by
+`off_means_no_worker_and_a_restart_keeps_the_floor` (`usage_api.rs`), `the_account_is_asked_only_while_the_card_shows`
+and `a_failed_try_says_why_and_a_late_answer_is_dropped` (`quickview_tests.rs`).
 1409. **Claude Code's token is read-only and goes only into one request header.** Flare reads
 `claudeAiOauth.accessToken` (and `expiresAt`) from `<CLAUDE_CONFIG_DIR or ~/.claude>/.credentials.json`, on macOS from
 the keychain item "Claude Code-credentials" first, and never refreshes, writes, logs, prints or stores it. It lives in
@@ -6568,9 +6563,7 @@ after Weekly, ticked by default. Its reading is the account answer's `limits` en
 so a status line reading never blanks it; a passed reset reads as unknown, as for the others. With the account source
 off and Fable ticked with no value, the popover's foot says "The Fable limit needs your Claude account." and offers
 "Read from your account", even when the status line gives the other limits (2026-12-02: it showed only "–" with no
-hint). The card row itself then reads "off", and its detail and the card's accessible text say "off, turn on Settings >
-Agents > Read limits from your Claude account" (2026-12-04: the popover hint alone was missed, the card still read
-"–"; held by `a_fable_limit_with_the_account_off_reads_off_and_names_the_switch`). A stored list that lacks it
+hint). Since 2026-12-04 the account is always read (rule 1408), so that hint and the "off" row are gone. A stored list that lacks it
 gets it in its section, unticked (rule 1413). Held by `the_fable_fixture_reads_the_fable_limit_from_limits`,
 `only_a_weekly_scoped_fable_entry_is_the_fable_limit` (`usage_api.rs`, fixture `tests/fixtures/usage_api_fable.json`,
 a raw answer taken 2026-12-01), `the_foot_shows_only_when_something_is_wrong_or_missing` (`quick_items.rs`), `the_newest_reading_wins_whichever_source_it_came_from` (`usage_feed.rs`),

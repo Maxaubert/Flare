@@ -1530,8 +1530,6 @@ impl AppCtl {
             |c, id: SharedString, d: i32, s: bool| c.quick_key_move(&id, d, s)
         );
         bind!(app, rc, on_quick_link_clicked, |c| c.quick_link_clicked());
-        bind!(app, rc, on_quick_account_clicked, |c| c
-            .quick_account_clicked());
         bind!(app, rc, on_plugins_clicked, |c| c.plugins_clicked());
         bind!(app, rc, on_plugins_dismissed, |c| c.plugins_dismissed());
         bind!(app, rc, on_plugin_top_clicked, |c, i: i32| c

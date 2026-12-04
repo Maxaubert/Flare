@@ -73,7 +73,6 @@ fn facts() -> Facts {
             uptime: Some(3 * 86_400 + 4 * 3600),
         },
         limits_at: Some(NOW - 180),
-        account_off: false,
     }
 }
 
@@ -629,7 +628,7 @@ fn pop_with(
     let ticked = qi::shown_ids(list, &all_caps())
         .iter()
         .any(|id| matches!(*id, "claude.five_hour" | "claude.weekly"));
-    let foot = qi::foot(limits_at, account, ticked, false, &qi::local_fields);
+    let foot = qi::foot(limits_at, account, ticked, &qi::local_fields);
     let h = Harness::new(scale, 640, 760, move || {
         let c = QuickViewPopoverPreview::new().expect("the preview builds");
         c.set_picks(ModelRc::new(VecModel::from(models)));
@@ -637,7 +636,6 @@ fn pop_with(
         c.set_missing(foot.missing.as_str().into());
         c.set_problem(foot.problem.as_str().into());
         c.set_link(foot.link);
-        c.set_account_link(foot.account_link);
         if let Some((y, hh, dy)) = lift {
             c.set_phase(1);
             c.set_lift_y(y);
@@ -671,9 +669,6 @@ fn pop_with(
     let s = Rc::clone(&said);
     h.comp
         .on_link_clicked(move || s.borrow_mut().push("link".into()));
-    let s = Rc::clone(&said);
-    h.comp
-        .on_account_clicked(move || s.borrow_mut().push("account".into()));
     h.comp.invoke_focus_list();
     h.advance(0);
     Pop { h, said }
@@ -948,11 +943,6 @@ fn the_foot_shows_only_on_a_problem_or_no_reading() {
             .get_card_h()
     };
     let fine = h(true, AccountNote::Fine);
-    let off = h(true, AccountNote::Off);
-    assert!(
-        near(fine, off, 0.5),
-        "a reading: no foot, the account source off or on"
-    );
     let base = 12.0 + 24.0 + 8.0 + 12.0;
     let (_, list_h, _) = pick_models(&defaults(), None);
     assert!(near(fine, base + list_h, 1.0), "{fine}");
@@ -961,10 +951,10 @@ fn the_foot_shows_only_on_a_problem_or_no_reading() {
         near(busy - fine, 10.0 + 1.0 + 10.0 + 16.0, 1.0),
         "{fine} {busy}"
     );
-    let none = h(false, AccountNote::Off);
+    let none = h(false, AccountNote::Asking);
     assert!(
         near(none - fine, 21.0 + 16.0 + 4.0 + 16.0, 1.0),
-        "missing and the links: {none}"
+        "missing and the setup link: {none}"
     );
     // No limit ticked: no foot even with no reading.
     let no_limits = sections(
@@ -973,7 +963,7 @@ fn the_foot_shows_only_on_a_problem_or_no_reading() {
         &["pc.cpu"],
         SectionStyle::Dials,
     );
-    let a = pop_with(1.0, &no_limits, false, AccountNote::Off, None)
+    let a = pop_with(1.0, &no_limits, false, AccountNote::Asking, None)
         .h
         .comp
         .get_card_h();
@@ -981,17 +971,14 @@ fn the_foot_shows_only_on_a_problem_or_no_reading() {
     assert!(near(a, base + lh, 1.0));
 }
 
-/// Rule 1408: with no reading and the account source off the foot offers "Read from your account" left of the setup
-/// link; a press on each asks for it.
+/// Rule 1416: with no reading the foot offers the setup link; a press asks for it.
 #[test]
-fn the_foot_links_ask_for_the_account_and_the_setup_page() {
+fn the_foot_link_asks_for_the_setup_page() {
     for s in SCALES {
-        let p = pop_with(s, &defaults(), false, AccountNote::Off, None);
+        let p = pop_with(s, &defaults(), false, AccountNote::Asking, None);
         let c = &p.h.comp;
         let foot_y = c.get_card_y() + c.get_card_h() - 12.0 - 8.0;
         let right = c.get_card_x() + 360.0 - 12.0;
-        p.h.click(right - 96.0 - 16.0 - 40.0, foot_y);
-        assert_eq!(p.take(), vec!["account"], "scale {s}");
         p.h.click(right - 30.0, foot_y);
         assert_eq!(p.take(), vec!["link"], "scale {s}");
     }
@@ -1096,7 +1083,9 @@ fn screenshots_of_the_card_and_the_popover() {
         p.h.advance(400);
         save(p.h.render(), "popover-drag-section");
         save(
-            pop_with(s, &list, false, AccountNote::Off, None).h.render(),
+            pop_with(s, &list, false, AccountNote::Asking, None)
+                .h
+                .render(),
             "popover-no-limits",
         );
         let busy = AccountNote::Failed(Failure::Busy, NOW + 600);
