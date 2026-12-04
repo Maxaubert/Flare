@@ -65,7 +65,6 @@ fn settings_find_rect(ctx: &ProbeCtx, _arg: &Value) -> Result<Value, String> {
 fn source_name(s: Source) -> &'static str {
     match s {
         Source::Terminal => "terminal",
-        Source::Marks => "marks",
         Source::Dictation => "dictation",
         Source::Help => "help",
         Source::Diagnostics => "diagnostics",
@@ -220,14 +219,7 @@ mod tests {
         let c = catalogue_json();
         let rows = c["rows"].as_array().unwrap();
         let sources: Vec<&str> = rows.iter().map(|r| r["source"].as_str().unwrap()).collect();
-        for s in [
-            "terminal",
-            "marks",
-            "dictation",
-            "help",
-            "diagnostics",
-            "app",
-        ] {
+        for s in ["terminal", "dictation", "help", "diagnostics", "app"] {
             assert!(sources.contains(&s), "the {s} source is listed");
         }
         let gpu = rows.iter().find(|r| r["id"] == "dictation-gpu").unwrap();

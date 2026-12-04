@@ -18,8 +18,8 @@
 //!   open or not); the e2e `dictation` switches it on from the page and sees the engine start with
 //!   the page still in front.
 //!
-//! Rows Prism Terminal applies only later stay that way: the default shell and the exact status
-//! from Claude Code (new terminals), the folder for new tabs (the next new tab).
+//! Rows Prism Terminal applies only later stay that way: the default shell (new terminals), the
+//! folder for new tabs (the next new tab). Exact status from Claude Code has no row since 2026-12-04.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, VecDeque};
