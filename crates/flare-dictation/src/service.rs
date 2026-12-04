@@ -56,11 +56,12 @@ pub const HOOK_REARM_MS: u64 = 1000;
 pub const WIDGET_WIDTH: u32 = 480;
 /// What separates two texts kept together: a blank line.
 const WAITING_JOIN: &str = "\n\n";
-/// What a heard text may be, and a message.
-pub const TEXT_MAX: usize = 8000;
+/// What a heard text may be (30 minutes of speech is about 35 000 characters, MEASURED 2026-12-04), and a message.
+pub const TEXT_MAX: usize = crate::link::MAX_TEXT;
 pub const MESSAGE_MAX: usize = 200;
-/// A recording whose words have not come back counts as busy this long (the 300 s cap and a final pass).
-const BUSY_MAX_MS: f64 = 330_000.0;
+/// A recording whose words have not come back counts as busy this long: the cap, the final pass's longest wait
+/// (`engine::pass_timeout` of a capped clip) and a little more.
+const BUSY_MAX_MS: f64 = (crate::controller::MAX_SECONDS * 1.5 + 120.0 + 30.0) * 1000.0;
 /// What a note adds when the words were copied.
 const COPIED: &str = ", copied";
 
@@ -717,6 +718,18 @@ impl Service {
             }
             KeyAction::Stop => {
                 self.rec = false;
+                // Begun in another app and stopped with this copy's window in front: the words go to its front
+                // tab, not the list of sessions. The list is for a stop made in another app (2026-12-04, owner).
+                // Begun in this window and stopped elsewhere keeps its tab, as before.
+                let me = Some(self.opts.self_pid);
+                let now_front = self.last_front;
+                if now_front == me && self.rec_front != me {
+                    self.rec_front = now_front;
+                    let mut crumb = self.front_crumb(now_front);
+                    crumb["at"] = json!("stop");
+                    fx.push(SvcEffect::Crumb(crumb));
+                    fx.push(SvcEffect::NoteFront);
+                }
                 OutsideAction::Stop
             }
             KeyAction::Cancel => {
@@ -904,7 +917,7 @@ impl Service {
     }
 
     fn on_live(&mut self, fx: &mut Vec<SvcEffect>, v: LiveView) {
-        // The recording ended without the key (the 300 s cap): the key must not think it is still on, or its
+        // The recording ended without the key (the 30 minute cap): the key must not think it is still on, or its
         // next press is a dead stop and the one after starts a recording nobody wanted.
         if v.phase != LivePhase::Listening && self.feed.listening() {
             self.feed.to_idle();
@@ -1642,6 +1655,44 @@ mod tests {
         );
     }
 
+    /// Toggled on in another app (77), toggled off with this copy (1) in front: the words go to this window's
+    /// front tab, with no list of sessions (2026-12-04).
+    #[test]
+    fn begun_in_another_app_and_stopped_in_this_window_pastes_at_its_front_tab() {
+        let mut s = toggling();
+        s.on(key(true, Some(77)), 10.0);
+        s.on(key(false, None), 11.0);
+        let fx = s.on(key(true, Some(1)), 50.0);
+        assert!(has(&fx, &SvcEffect::ToController(OutsideAction::Stop)), "{fx:?}");
+        assert!(has(&fx, &SvcEffect::NoteFront), "the tab in front at the stop: {fx:?}");
+        s.on(key(false, None), 51.0);
+        let fx = s.on(SvcEvent::Routed(RouteResult::Text("words".into())), 60.0);
+        assert!(has(&fx, &SvcEffect::PastePage("words".into())), "{fx:?}");
+        assert!(!has(&fx, &SvcEffect::AskTabs), "no list of sessions: {fx:?}");
+    }
+
+    /// The other ways round keep what they did: stopped in another app gets the list; begun in this window and
+    /// stopped in another app still pastes at the tab it began in.
+    #[test]
+    fn a_stop_in_another_app_still_asks_and_a_window_start_keeps_its_tab() {
+        let mut s = toggling();
+        s.on(key(true, None), 10.0);
+        s.on(key(false, None), 11.0);
+        let fx = s.on(key(true, None), 50.0);
+        assert!(!has(&fx, &SvcEffect::NoteFront), "{fx:?}");
+        s.on(key(false, None), 51.0);
+        let fx = s.on(SvcEvent::Routed(RouteResult::Text("words".into())), 60.0);
+        assert!(has(&fx, &SvcEffect::AskTabs), "{fx:?}");
+
+        let mut s = toggling();
+        s.on(key(true, Some(1)), 10.0);
+        s.on(key(false, None), 11.0);
+        s.on(key(true, None), 50.0);
+        s.on(key(false, None), 51.0);
+        let fx = s.on(SvcEvent::Routed(RouteResult::Text("words".into())), 60.0);
+        assert!(has(&fx, &SvcEffect::PastePage("words".into())), "{fx:?}");
+    }
+
     #[test]
     fn a_changed_binding_mid_recording_still_resets_the_key_feed() {
         let mut s = Service::new(opts(true, false));
@@ -2043,7 +2094,8 @@ mod tests {
     #[test]
     fn heard_text_and_messages_are_capped() {
         let mut s = serving();
-        let fx = hear(&mut s, Some(1), &"a".repeat(9000));
+        let fx = hear(&mut s, Some(1), &"a".repeat(TEXT_MAX + 1000));
+        assert_eq!(TEXT_MAX, 100_000, "30 minutes of speech is about 35 000 characters");
         let pasted = fx
             .iter()
             .find_map(|e| match e {
