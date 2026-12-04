@@ -291,6 +291,7 @@ impl AppCtl {
             agents,
             pc: self.quick.pc.clone(),
             limits_at: self.usage.limits_at(),
+            account_off: !quickview_api(&self.prefs),
         }
     }
 

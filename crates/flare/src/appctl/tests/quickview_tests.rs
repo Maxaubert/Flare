@@ -157,7 +157,7 @@ fn the_defaults_show_usage_then_performance_and_a_reading_fills_them() {
     assert!(
         f.h.comp
             .get_quick_label()
-            .starts_with("Quick view: weekly 84 %, Fable no reading, CPU no reading")
+            .starts_with("Quick view: weekly 84 %, Fable off, turn on Settings > Agents > Read limits from your Claude account, CPU no reading")
     );
 }
 

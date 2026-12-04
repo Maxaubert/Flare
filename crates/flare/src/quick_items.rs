@@ -294,6 +294,8 @@ pub struct Facts {
     pub pc: PcReading,
     /// When the newest limits reading came.
     pub limits_at: Option<i64>,
+    /// The account read is off, so the Fable limit can never come (rule 1419).
+    pub account_off: bool,
 }
 
 /// The tone of a value: 0 neutral, 1 warn, 2 danger.
@@ -408,6 +410,11 @@ pub fn item(d: &'static ItemDef, f: &Facts, tz: &dyn Fn(i64) -> [i32; 7]) -> Ite
     let (fraction, value, detail) = match d.id {
         "claude.five_hour" => limit(f.five_hour),
         "claude.weekly" => limit(f.weekly),
+        "claude.fable" if f.fable.is_none() && f.account_off => (
+            None,
+            "off".to_string(),
+            "off, turn on Settings > Agents > Read limits from your Claude account".to_string(),
+        ),
         "claude.fable" => limit(f.fable),
         "claude.agents" => {
             let (w, n) = f.agents;
@@ -982,6 +989,7 @@ mod tests {
                 uptime: Some(3 * 86_400 + 4 * 3600 + 120),
             },
             limits_at: Some(NOW - 180),
+            account_off: false,
         }
     }
 
@@ -1063,6 +1071,21 @@ mod tests {
         assert_eq!(ticks_on(Some(0.85)), 17);
         assert_eq!(ticks_on(Some(0.049)), 0);
         assert_eq!(ticks_on(None), 0);
+    }
+
+    #[test]
+    fn a_fable_limit_with_the_account_off_reads_off_and_names_the_switch() {
+        let mut f = facts();
+        f.fable = None;
+        f.account_off = true;
+        let i = item(def("claude.fable").unwrap(), &f, &utc);
+        assert_eq!((i.value.as_str(), i.fraction), ("off", None));
+        assert!(i.detail.contains("Read limits from your Claude account"));
+        f.account_off = false;
+        assert_eq!(item(def("claude.fable").unwrap(), &f, &utc).value, NONE, "account on, no reading yet: the dash");
+        let mut f = facts();
+        f.account_off = true;
+        assert_eq!(item(def("claude.fable").unwrap(), &f, &utc).value, "16%", "a reading wins");
     }
 
     #[test]
