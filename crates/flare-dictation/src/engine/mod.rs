@@ -51,8 +51,14 @@ use whisper::{Answer, Server};
 pub const START_TIMEOUT: Duration = Duration::from_millis(60_000);
 /// Five minutes idle and the server stands down (the default; Flare passes `None`, D11).
 pub const IDLE: Duration = Duration::from_millis(300_000);
-/// A pass that has not answered by now never will.
+/// A pass that has not answered by now never will (a short clip; a long one gets more, `pass_timeout`).
 pub const REQUEST_TIMEOUT: Duration = Duration::from_millis(120_000);
+
+/// How long a pass over `wav` (16 kHz mono PCM16) may take: `base` plus half the clip's length, so a long
+/// recording is not cut off on a slow machine (a 30 minute clip took 82 s on the CPU, MEASURED 2026-12-04).
+pub fn pass_timeout(base: Duration, wav: &[u8]) -> Duration {
+    base + Duration::from_millis(wav.len() as u64 / 64)
+}
 /// The GPU engine's own kernel cache, with room (MEASURED: 31.8 s without cached kernels, 0.26 s with).
 pub const CUDA_CACHE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 /// How long a server that would not start is not started again for a partial.
@@ -923,7 +929,7 @@ impl Inner {
             dir,
             env: &env,
             wav,
-            timeout: self.cfg.request_timeout,
+            timeout: pass_timeout(self.cfg.request_timeout, wav),
         };
         // sync-ok: runs on the engine's worker thread, never the UI thread
         let answer = parakeet::run(&spec, &self.job, &|pass| {
@@ -1017,7 +1023,7 @@ impl Inner {
                 h
             }
         };
-        let answer = host.pass(wav, self.cfg.request_timeout);
+        let answer = host.pass(wav, pass_timeout(self.cfg.request_timeout, wav));
         if host.was_killed() || host.exited() {
             // A pass that timed out, or a host that died, ended it: it is no longer running (PT's gone()),
             // and the next pass starts a fresh one.
@@ -1136,7 +1142,8 @@ impl Inner {
             };
         }
         let (body, content_type) = whisper::multipart(wav);
-        let deadline = Instant::now() + self.cfg.request_timeout;
+        let timeout = pass_timeout(self.cfg.request_timeout, wav);
+        let deadline = Instant::now() + timeout;
         match http::post(
             s.port,
             "/inference",
@@ -1153,10 +1160,7 @@ impl Inner {
             Err(http::PostError::Timeout) => {
                 self.kill_server(s);
                 Answer::Failed {
-                    detail: format!(
-                        "no answer after {} ms",
-                        self.cfg.request_timeout.as_millis()
-                    ),
+                    detail: format!("no answer after {} ms", timeout.as_millis()),
                     died: false,
                 }
             }
@@ -1185,6 +1189,18 @@ impl Inner {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A long clip gets half its length on top of the base, so a capped 30 minute recording is never cut off by
+    /// the 120 s that suits a short one (2026-12-04).
+    #[test]
+    fn a_pass_gets_more_time_the_longer_its_clip() {
+        let base = REQUEST_TIMEOUT;
+        assert_eq!(pass_timeout(base, &[]), base);
+        let one_minute = vec![0u8; 60 * 32_000];
+        assert_eq!(pass_timeout(base, &one_minute), base + Duration::from_secs(30));
+        let capped = vec![0u8; (crate::controller::MAX_SECONDS as usize) * 32_000];
+        assert_eq!(pass_timeout(base, &capped), base + Duration::from_secs(900));
+    }
 
     #[test]
     fn the_runtime_goes_on_path_only_on_windows_and_only_for_another_folder() {

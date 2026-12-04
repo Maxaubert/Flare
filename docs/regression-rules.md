@@ -126,7 +126,7 @@ builds it; `docs/parity.md` holds the matching checklist lines.
 95. **The engine stands down after 5 minutes idle, except while dictation is on in the app (amended at `e5848cb`, M8 D11, N5).** The app passes no idle limit, so while dictation is on the engine stays up until `stop()` (switching dictation off, quitting, or the model's engine changing). The 5-minute stand-down is the engine's default for a host that sets none. Native: a timer on the engine actor that does not keep the process alive; `Option<Duration>` idle, where `None` never stands down (`engine/mod.rs`). Held by `never_stands_down_with_no_idle` and `kills_the_server_after_idle_with_no_request_and_starts_a_fresh_one_on_the_next` (`crates/flare-dictation/tests/engine.rs`). Source: dictationEngine.ts DICTATION_IDLE_MS; src/main/index.ts idleMs (Prism Terminal passes `Infinity`).
 96. **The microphone is the only permission, and opening Settings never opens it.** Native: capture starts only on a press or the Test button; a refused microphone shows "Microphone access was refused". Source: DictationPage.tsx header.
 97. **Pause media uses the Windows media session API, never the play/pause key, and resumes only what it paused.** Native: GSMTC through the `windows` crate, 3 s per call, never throws. Source: core/main/mediaPause.ts.
-98. **A limited-language model does not change the stored language; a recording is capped at 5 minutes and a clip under 0.35 s is dropped; the text cleaner removes only what is certainly not speech.** Native: picker shows Auto-detect disabled without writing; buffer bounded at 300 s of 16 kHz f32; lists ported verbatim. Source: dictationCatalog.ts languageFor; dictation.ts; dictationClean.ts.
+98. **A limited-language model does not change the stored language; a recording is capped at 30 minutes (5 until 2026-12-04, rule 1431) and a clip under 0.35 s is dropped; the text cleaner removes only what is certainly not speech.** Native: picker shows Auto-detect disabled without writing; buffer bounded at `MAX_SECONDS` (1800 s) of 16 kHz f32; lists ported verbatim. Source: dictationCatalog.ts languageFor; dictation.ts; dictationClean.ts.
 99. **Engine binaries are official whisper.cpp builds, pinned, with the C++ runtime Authenticode-checked and the MIT notice shipped.** Native: the fetch script copies the four runtime DLLs only when the signature is Valid from Microsoft Corporation and fails loudly otherwise; notices go into THIRD-PARTY-NOTICES.md. Source: tools/fetch-whisper.mjs.
 100. **The shared model folder survives an uninstall.** Native: the Velopack uninstaller does not delete the models folder. Source: dictation design spec.
 
@@ -6350,3 +6350,26 @@ idle sleep stays the keep-awake's (rules 296, 1302); under `--e2e` a counter sta
 options checked on macOS only) and `the_host_holds_app_nap_off_while_a_remote_viewer_follows_a_tab`
 (`ui_tests/agent_flows/remote_flows.rs`). Source: Max, 2026-11-28 ("when i type since it uses ssh, theres a big
 delay"; step 1 approved: measure and quick wins, no push protocol).
+
+1430. **Dictation begun in another app and stopped in this Flare window pastes at its front tab; only a stop made in
+another app asks which session.** Owner report (2026-12-04): a recording begun outside, then Alt+Tab into Flare, then
+the stop still opened the list of sessions. At a key stop with this copy's window in front, a recording whose press
+was in another app takes the stop's front instead (`Service::act`, `KeyAction::Stop`), and the tab in front then is
+noted (`SvcEffect::NoteFront`); the crumb says `"at": "stop"`. Begun in this window and stopped elsewhere keeps the
+tab it began in, and begun and stopped elsewhere still gets the list. Held by
+`begun_in_another_app_and_stopped_in_this_window_pastes_at_its_front_tab` and
+`a_stop_in_another_app_still_asks_and_a_window_start_keeps_its_tab` (`flare-dictation` `service.rs`). Source: Max,
+2026-12-04 ("it will still ask me what session, which should just happen when you're outside the terminal").
+
+1431. **A recording may run 30 minutes, its words may be 100 000 characters, and a long pass gets time to finish.**
+Owner report (2026-12-04): "way too limiting". The cap was 5 minutes (`MAX_SECONDS`) and heard text 8000 characters
+(`TEXT_MAX`, `link::MAX_TEXT`). Now 1800 s, and `TEXT_MAX` is `link::MAX_TEXT` (100 000; a link line may be 1 MiB).
+A pass waits its base timeout plus half the clip's length (`engine::pass_timeout`: a 30 minute clip gets 120 s + 900 s),
+the "still transcribing" window covers the cap plus that wait (`BUSY_MAX_MS`), and the Parakeet host takes a WAV up to
+128 MiB (a capped clip is 58 MB). MEASURED 2026-12-04 with the installed CPU Parakeet v3 on this PC (Windows TTS
+speech): 5 min in 42 s, 15 min in 40 s (17 886 characters), 30 min in 82 s (34 917 characters), every paragraph number
+heard in order. Held by `a_recording_is_capped_at_30_minutes` (`controller.rs`), `heard_text_and_messages_are_capped`
+(`service.rs`), `a_pass_gets_more_time_the_longer_its_clip` (`engine/mod.rs`),
+`a_pass_that_never_answers_is_killed_and_says_so` (`tests/engine.rs`), `reads_what_the_service_may_say_and_caps_the_text`
+and `a_line_over_the_line_cap_drops_the_peer` (`tests/link.rs`), and
+`a_malformed_head_or_an_oversized_pass_answers_a_bad_request_and_ends` (`flare_parakeet_host.rs`).

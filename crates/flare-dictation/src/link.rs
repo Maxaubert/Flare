@@ -81,9 +81,9 @@ use sock::{connect, Conn, Event};
 pub use sock::{peer_allowed, socket_dir};
 
 /// A line from the other end, at most this long (UTF-16 units, as Prism Terminal counts).
-pub const MAX_LINE: usize = 64 * 1024;
+pub const MAX_LINE: usize = 1024 * 1024;
 /// Dictated text, at most this long.
-pub const MAX_TEXT: usize = 8000;
+pub const MAX_TEXT: usize = 100_000;
 /// The tabs a copy may list.
 pub const MAX_TABS: usize = 64;
 /// A peer that has not proved itself in this long is dropped.
