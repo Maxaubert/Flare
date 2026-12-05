@@ -7695,7 +7695,9 @@ mod tests {
         f.h.comp.invoke_menu_picked(1); // Copy folder path
         assert_eq!(f.log.borrow().clipboard, ["C:\\a"]);
         assert!(!f.h.comp.get_menu_open());
-        // C:\a has a tab, so the menu leaves it out (rule 1269); the older recent C:\b is row 1.
+        // C:\a has a tab, so the menu leaves it out while hiding is on (rules 1269 and 1470); the older recent C:\b is
+        // row 1.
+        flare_settings::new_tab::set_hide_open_folders(&f.prefs, true);
         flare_settings::recent_roots::remember_root(&f.prefs, "C:\\b");
         flare_settings::recent_roots::remember_root(&f.prefs, "C:\\a");
         f.ctl.borrow_mut().open_plus_menu(10.0, 10.0);
