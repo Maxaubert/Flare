@@ -369,7 +369,7 @@ so without `tabs` it can name none (`forbidden`) and with it, it must name one (
 | `browser.open` ... `browser.wait` | yes (its own tab's panel only) | `browser` | yes |
 | `browser.eval` | only if the user switched "Let agents run scripts in pages" on (read at every request) | `browser` and `eval` | yes |
 | `convo.state` | yes (its own tab) | `convo` | yes |
-| `convo.question` | yes (its own tab; its hooks report what it is about to ask) | none: `Grant::may_call` refuses it to every grant but the agent, and the dispatcher again | no (the agent only) |
+| `convo.question` | yes (its own tab; its hooks report what it is about to ask) | none: `Grant::may_call` refuses it to every pipe grant but the agent, and the dispatcher again | no (the agent only) |
 | `tabs.badge.set`, `tabs.badge.clear`, `tabs.progress.set`, `tabs.progress.clear` | yes (its own tab) | `decorate` (a `mod.json` cannot ask for it: not in `ASKABLE_V1`); any tab with `tabs` too | yes |
 | `sidebar.set` | no | `sidebar` | yes |
 | `actions.set` | no | `actions` | yes |
@@ -467,11 +467,12 @@ plugin without `sessions`, never for the agent (rule S3):
   words in it. It holds while the
   same question shows: before the screen is read and after, on the review screen, and when a hook report comes later.
   The next of several questions, the next prompt with another line, or the same words asked again in a new question
-  state is a new id. Two permission prompts with the same line in one unbroken question state share an id: the id alone
-  does not prove which prompt shows.
+  state is a new id. Two permission prompts with the same line and no hook of any kind between them share an id: the id
+  alone does not prove which prompt shows.
 - `kind`: `choice` while the AskUserQuestion widget shows a question (`text` is its words), `review` on its "Review your
   answers" screen, `permission` while a permission prompt shows (`text` is its "Do you want to ...?" line), `unknown`
-  when the tab asks and neither is on the screen. A hook report (below) can turn `unknown` into `permission` or
+  when the tab asks and neither is on the screen (also for about 150 ms after a question state begins on a local tab,
+  until Flare has looked at the screen again). A hook report (below) can turn `unknown` into `permission` or
   `choice`, with its `tool` only: no `text`, `detail` or `options` that the screen has not backed.
 - `tool`, `detail` (phase 2, from the agent's own hooks through `convo.question`): the tool a permission prompt is about
   and a short preview of its input (a shell tool's command, a file tool's path, a web tool's address or search, else the
@@ -946,8 +947,8 @@ string, "options": [{"label": string, "description"?: string}], "multi"?: bool}]
   cut, which is all of a short input. It reads up to 32 MiB of hook input; an input cut there sends nothing.
 - A report is paired with one appearance of the question: it must come at most 5 s before the question state begins,
   and it goes when the question goes. A report no question followed (a prompt another hook allowed) expires; a
-  permission report also goes at the next state hook other than `question` while the tab asks nothing, and when the
-  permission line on screen changes to another line. A different report while one is held (prompts queued by parallel
+  permission report also goes at the next state hook other than `question` (asking or not), and when the permission
+  line on screen changes to another line. A different report while one is held (prompts queued by parallel
   tool calls) marks the pair mixed: none of either is given until the question goes.
 - An older Flare answers `unknown_method`, and the hook says nothing.
 

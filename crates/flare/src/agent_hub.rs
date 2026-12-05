@@ -554,20 +554,30 @@ impl AgentHub {
         }
     }
 
-    /// A state hook other than `question` came for `tab` while it asks nothing: a permission report held for it
-    /// belonged to a prompt that never showed or is over (another hook decided it, say), and goes. A choice report
-    /// stays: its `PreToolUse` hook runs beside a `working` one, so either may come first, and the words on screen
-    /// guard its options anyway.
-    fn drop_stale_permission_report(&mut self, tab: &str) {
-        use crate::pending_question::HookQuestion;
-        if self.ind.question_ids().contains(tab) {
-            return;
-        }
+    /// A state hook other than `question` came for `tab`: a permission report held for it belonged to a prompt that never
+    /// showed or is over (answered, or decided by another hook), and goes, whether or not the tab still reads as asking
+    /// (the indicator keeps the question while the old prompt is still on screen, and the next prompt may already be
+    /// painted with the same line). If the tab still asks with no widget words on screen, what shows next is another
+    /// question: a new id. A choice report stays: its `PreToolUse` hook runs beside a `working` one, so either may come
+    /// first, and the words on screen guard its options anyway. The cost is safe: a parallel subagent's hook during a
+    /// live prompt loses that prompt's preview and renews its id.
+    fn on_state_hook_not_question(&mut self, tab: &str) {
+        use crate::pending_question::{HookQuestion, Screen as Shown};
         if matches!(
             self.hook_questions.get(tab),
             Some((_, HookQuestion::Permission { .. }, _))
         ) {
             self.hook_questions.remove(tab);
+        }
+        if !self.ind.question_ids().contains(tab)
+            || matches!(self.shown(tab), Shown::Choice(_) | Shown::Review)
+        {
+            return;
+        }
+        if let Some(rec) = self.question_recs.get_mut(tab) {
+            self.question_count += 1;
+            rec.seq = self.question_count;
+            rec.words = None;
         }
     }
 
@@ -738,7 +748,7 @@ impl AgentHub {
                             },
                         );
                         if not_asked {
-                            self.drop_stale_permission_report(id);
+                            self.on_state_hook_not_question(id);
                         }
                     }
                 }
@@ -3013,6 +3023,38 @@ mod tests {
         assert_eq!(second["text"], "Do you want to delete x?");
         assert_ne!(second["id"], first["id"]);
         assert!(second.get("tool").is_none() && second.get("detail").is_none());
+    }
+
+    /// Rules 1440 and 1443: prompt A answered and prompt B (the same line, another command) already painted when the
+    /// hooks come, so the tab never stops asking: B's report missing, it never shows A's tool or preview, and its id
+    /// is new.
+    #[test]
+    fn a_prompt_with_the_same_line_and_no_report_never_shows_the_last_ones_preview() {
+        let mut r = claude_rig();
+        r.print("a", &osc("working"));
+        r.hub.on_hook_question("a", perm_report("ls"));
+        r.print(
+            "a",
+            &paint(&permission_rows("ls", "Do you want to proceed?")),
+        );
+        r.print("a", &osc("question"));
+        r.advance(150);
+        let first = r.hub.pending_question("a").expect("asking");
+        assert_eq!(first["detail"], "ls");
+        r.print(
+            "a",
+            &paint(&permission_rows("rm -rf build", "Do you want to proceed?")),
+        );
+        r.hub.on_host_events(&[
+            signal("a", "working"),
+            signal("a", "working"),
+            signal("a", "question"),
+        ]);
+        r.advance(150);
+        let second = r.hub.pending_question("a").expect("asking");
+        assert_eq!(second["text"], "Do you want to proceed?");
+        assert!(second.get("tool").is_none() && second.get("detail").is_none());
+        assert_ne!(second["id"], first["id"]);
     }
 
     /// Rules 1440 and 1443, an AskUserQuestion on a local tab: its report (whose `PreToolUse` hook runs beside a

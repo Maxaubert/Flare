@@ -6396,7 +6396,7 @@ field of a known tool, else the input's JSON cut, which is all of a short input;
 options) and prints nothing, so it never answers and never holds the prompt past `HOOK_BUDGET`. It reads up to 32 MiB of
 input (a `PermissionRequest` holds the tool's whole input); an input cut at that cap does not parse and sends nothing.
 Flare takes it from the agent grant only, for the token's own tab: `Grant::may_call` refuses `convo.question` to every
-other grant, so `hello` never offers it to a plugin, and the dispatcher refuses it again (`forbidden`). Flare cleans and
+other pipe grant (the app's own interface keeps its reach, and never calls it), so `hello` never offers it to a plugin, and the dispatcher refuses it again (`forbidden`). Flare cleans and
 caps every string and count on the call's worker, since any process in the tab holds the token. Nothing is read back.
 Held by `the_question_hook_reports_an_ask_and_its_options`,
 `the_question_hook_reports_a_permission_prompt_with_a_short_preview`,
@@ -6409,17 +6409,20 @@ fields from https://code.claude.com/docs/en/hooks, read 2026-12-05.
 
 1443. **A hook report is paired with one appearance of the question, and options are never guessed.** It must come at
 most `HOOK_PAIR_MS` (5 s) before the question state begins, goes when the question goes, and expires when no question
-followed it. A permission report also goes at the next state hook other than `question` while the tab asks nothing (its
-prompt never showed, or is over), and when the permission line on screen changes to another line (it came before the
-old line showed, so it was the old prompt's). A different report while one is held (prompts queued by parallel tool
+followed it. A permission report also goes at the next state hook other than `question`, whether or not the tab still
+reads as asking (its prompt never showed, or is over; the indicator keeps the question while the old prompt is still on
+screen), and when the permission line on screen changes to another line (it came before the old line showed, so it was
+the old prompt's). Such a hook while the tab still asks with no widget words on screen also takes a new id; a parallel
+subagent's hook during a live prompt so loses that prompt's preview, the safe direction. A different report while one is held (prompts queued by parallel tool
 calls) marks the pair mixed, and none of either is given until the question goes; the same report twice is no mix; a
 held report past the window with no question begun is dropped, never mixed, and a run of reports does not renew a mixed
 pair. A permission report never lends its tool to a question widget, nor a choice report to a permission prompt. With
 nothing read off the screen (`unknown`), a report gives its kind and tool only, never words, options or a preview.
 Options go with the question on screen only when its words match exactly one question the hooks reported; otherwise
-there are none, since phase 3 will press their numbers. Known limit: two permission prompts with the same line in one
-unbroken question state (no state hook between them), the second with no report of its own, share an id and the first
-one's report. Held by `options_go_only_with_the_question_they_belong_to`, `the_same_words_twice_give_no_options`,
+there are none, since phase 3 will press their numbers. Known limit: two permission prompts with the same line and no
+hook of any kind between them (a denied prompt followed by another, say) share an id, and the second shows the first
+one's report if its own is missing. Held by
+`a_prompt_with_the_same_line_and_no_report_never_shows_the_last_ones_preview`, `options_go_only_with_the_question_they_belong_to`, `the_same_words_twice_give_no_options`,
 `each_kind_reads_as_the_protocol_says` (`pending_question.rs`),
 `a_pending_question_lives_as_long_as_the_question_and_keeps_its_id`,
 `a_local_permission_prompt_pairs_its_report_and_the_next_prompt_keeps_none_of_it`,

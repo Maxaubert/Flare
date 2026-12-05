@@ -53,6 +53,11 @@ pub fn permission_line(rows: &[String]) -> Option<String> {
         .rposition(|r| RULE.is_match(r))
         .map_or(0, |i| i + 1);
     let start = yes.saturating_sub(ASK_ROWS_ABOVE_YES).max(floor);
+    // The line starts its own row: a command or a quote that holds the phrase further along a row is not it.
+    let start = start
+        + rows[start..yes]
+            .iter()
+            .rposition(|r| r.trim_start().to_lowercase().starts_with("do you want to "))?;
     let joined = rows[start..yes]
         .iter()
         .map(|r| r.trim())
@@ -473,5 +478,25 @@ mod tests {
             permission_line(&wrapped).as_deref(),
             Some("Do you want to make this edit to C:\\Users\\me\\a\\very\\long\\path\\main.rs?")
         );
+        // The phrase inside the command is not the line.
+        let in_command = rows(&[
+            " Bash command",
+            "",
+            "   echo \"Do you want to deploy?\"",
+            "",
+            " Do you want to proceed?",
+            " ❯ 1. Yes",
+            "   2. No",
+        ]);
+        assert_eq!(
+            permission_line(&in_command).as_deref(),
+            Some("Do you want to proceed?")
+        );
+        let quote_over_other_words = rows(&[
+            "   echo \"Do you want to deploy?\"",
+            " Would you like to proceed?",
+            " ❯ 1. Yes",
+        ]);
+        assert_eq!(permission_line(&quote_over_other_words), None);
     }
 }
