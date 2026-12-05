@@ -93,6 +93,10 @@ pub enum Method {
     NoticeShow,
     /// Reserved: what Flare knows about the conversation of the tab.
     ConvoState,
+    /// The agent's own hooks report the question its tab is about to show or shows (question bridge, phase 2): the
+    /// tool, a short preview of its input, and an AskUserQuestion's options. Write only, and only from the agent for
+    /// its own tab: nothing is read back, so rule S3 stands. Flare cleans and caps every field again.
+    ConvoQuestion,
     /// Reserved, UI only: a mod answers a tool call the agent made.
     ToolsRespond,
     /// Reserved, UI only (never over the pipe): bytes into a shell. Rules 1 and 2.
@@ -296,7 +300,7 @@ impl Namespace {
 
 impl Method {
     /// Every method, in documentation order.
-    pub const ALL: [Method; 78] = [
+    pub const ALL: [Method; 79] = [
         Method::Hello,
         Method::TabsList,
         Method::TabsBadgeSet,
@@ -339,6 +343,7 @@ impl Method {
         Method::SecretResult,
         Method::NoticeShow,
         Method::ConvoState,
+        Method::ConvoQuestion,
         Method::ToolsRespond,
         Method::ShellInput,
         Method::SettingsSet,
@@ -422,6 +427,7 @@ impl Method {
             Method::SecretResult => "secret.result",
             Method::NoticeShow => "notice.show",
             Method::ConvoState => "convo.state",
+            Method::ConvoQuestion => "convo.question",
             Method::ToolsRespond => "tools.respond",
             Method::ShellInput => "shell.input",
             Method::SettingsSet => "settings.set",
@@ -504,7 +510,7 @@ impl Method {
             | Method::SecretAsk
             | Method::SecretResult => Namespace::Fill,
             Method::NoticeShow => Namespace::Notice,
-            Method::ConvoState => Namespace::Convo,
+            Method::ConvoState | Method::ConvoQuestion => Namespace::Convo,
             Method::ToolsRespond => Namespace::Tools,
             Method::ModsTools | Method::ModsCall => Namespace::AgentTools,
             Method::ShellInput | Method::SettingsSet | Method::ModsEnable => Namespace::Ui,
@@ -667,7 +673,7 @@ mod tests {
 
     #[test]
     fn every_method_and_namespace_is_listed_once() {
-        assert_eq!(Method::ALL.len(), 78);
+        assert_eq!(Method::ALL.len(), 79);
         assert_eq!(Namespace::ALL.len(), 23);
         for (i, ns) in Namespace::ALL.iter().enumerate() {
             assert!(!Namespace::ALL[..i].contains(ns), "{ns:?} twice");

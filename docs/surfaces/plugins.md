@@ -180,7 +180,7 @@ else, and nothing after it is turned off.
 | `sidebar` | Its sidebar sections (`sidebar.set`). | Add a section to the sidebar | |
 | `actions` | Its buttons and menu items (`actions.set`) and their clicks, and its short notices under the title bar (`notice.show`). | Add buttons to tabs and menus, and show short notices | |
 | `bar` | Its strip under a terminal (`bar.show`, `bar.hide`). | Show a bar under the terminal | |
-| `sessions` | What you and Claude say in sessions (`session.read`, the `session` event). | Read what you and Claude say in sessions | with `input`: can read and steer Claude; with `network`: can send what you and Claude say to the internet |
+| `sessions` | What you and Claude say in sessions (`session.read`, the `session` event); with `tabs`, the question each tab waits on (`tabs.list`'s `question`: its words, options, and the tool and a short preview of its input). | Read what you and Claude say in sessions | with `input`: can read and steer Claude; with `network`: can send what you and Claude say to the internet |
 | `input` | Typing into a tab's shell (`tabs.input`). | Type and run commands in your terminals (full control) | Full control |
 | `network` | Its pages may reach public https addresses (no method). | Use the internet | can change what it does from the internet |
 | `process` | Flare runs its `helper` program as you (no method). | Run its own program on this PC (full access) | Full control, and it can leave things behind outside Flare |
@@ -276,7 +276,7 @@ worker, and every limit spent there, before the window hears of it.
 
 | Namespace (permission) | Methods | Limits |
 |---|---|---|
-| Hello, Tabs (none) | `hello` (a helper's first call; a page needs none), `tabs.list` (own tab; every tab with `tabs`) | |
+| Hello, Tabs (none) | `hello` (a helper's first call; a page needs none), `tabs.list` (own tab; every tab with `tabs`; with `tabs` and `sessions` each asking tab's pending `question`, `protocol.md`) | |
 | Decor (`decorate`) | `tabs.badge.set {tab?, key, icon, tip?, tone?}`, `tabs.badge.clear {tab?, key}`, `tabs.progress.set {tab?, key, value?, label?}`, `tabs.progress.clear {tab?, key}` | 10 changes a second per tab, 30 per plugin across tabs; 4 badge keys per tab, 200 in all |
 | Sidebar (`sidebar`) | `sidebar.set {key, items}` | 5 a second per section; 50 items |
 | Actions (`actions`) | `actions.set {key, tab?, enabled?, checked?, title?}` | 20 a second per plugin |

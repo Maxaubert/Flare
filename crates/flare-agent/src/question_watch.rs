@@ -5,6 +5,7 @@
 //! reported once; the widget gone resets, so the same question shown again later is reported again.
 //! The glue calls `poll` at or after `next_due`; this struct never sleeps or runs a timer of its own.
 
+use crate::question::permission_line;
 use crate::question_widget::{ShownQuestion, extract_question, same_question};
 
 /// The live screen rows of a terminal: the buffer's bottom, not the viewport, so a user scrolled up still
@@ -19,6 +20,9 @@ pub trait RowSource {
 pub struct QuestionWatch {
     /// The question last reported or seen; None once the widget is gone.
     last: Option<ShownQuestion>,
+    /// The permission prompt's "Do you want to ...?" line at the last look, None when none showed (question bridge,
+    /// phase 1). Kept beside `last`, never in it: what `current` and `poll` say is unchanged.
+    permission: Option<String>,
     /// The time (ms) the next look is due, or None when no output is pending a look.
     due: Option<u64>,
     /// How long output must settle before a look (150 in the app).
@@ -32,6 +36,7 @@ impl QuestionWatch {
     pub fn new(delay_ms: u64) -> Self {
         QuestionWatch {
             last: None,
+            permission: None,
             due: None,
             delay_ms,
             disposed: false,
@@ -60,7 +65,9 @@ impl QuestionWatch {
             _ => return None,
         }
         self.due = None;
-        let current = extract_question(&src.live_rows());
+        let rows = src.live_rows();
+        let current = extract_question(&rows);
+        self.permission = permission_line(&rows);
         if same_question(current.as_ref(), self.last.as_ref()) {
             return None;
         }
@@ -73,10 +80,16 @@ impl QuestionWatch {
         self.last.as_ref()
     }
 
+    /// The permission prompt's "Do you want to ...?" line at the last look, None when none showed.
+    pub fn permission(&self) -> Option<&str> {
+        self.permission.as_deref()
+    }
+
     /// Stops the watch: no more polls report, and no output arms one.
     pub fn dispose(&mut self) {
         self.disposed = true;
         self.due = None;
+        self.permission = None;
     }
 }
 
@@ -243,5 +256,31 @@ mod tests {
         h.advance(500);
         assert!(h.got.is_empty());
         assert_eq!(h.watch.next_due(), None);
+    }
+
+    /// Rule 1441: a permission prompt's line is kept beside the question, at each look, and goes with the prompt. What
+    /// `poll` and `current` say is unchanged: a permission prompt is no widget question.
+    #[test]
+    fn keeps_the_permission_line_beside_the_question_and_drops_it_with_the_prompt() {
+        let prompt: Vec<String> = [
+            " Bash command",
+            "",
+            "   echo hi",
+            "",
+            " Do you want to proceed?",
+            " ❯ 1. Yes",
+            "   2. No",
+        ]
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect();
+        let mut h = Harness::new(40);
+        h.write(prompt);
+        h.advance(150);
+        assert_eq!(h.watch.permission(), Some("Do you want to proceed?"));
+        assert!(h.got.is_empty() && h.watch.current().is_none());
+        h.write(vec!["PS C:\\> ".to_string()]);
+        h.advance(150);
+        assert_eq!(h.watch.permission(), None);
     }
 }

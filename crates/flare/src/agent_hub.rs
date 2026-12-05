@@ -260,6 +260,12 @@ pub struct AgentHub {
     /// Hidden sessions this machine runs for another machine (rule 1302): tracked as any tab (`remote.status` reads
     /// their marks and question), but they never ring, count or take dictation here (rule 1304).
     hidden: HashSet<String>,
+    /// When each tab's question state began (ms), for the pending question's id (question bridge, phase 1). Gone when
+    /// the question goes.
+    question_since: HashMap<String, u64>,
+    /// What each tab's agent hooks last said it is about to ask, and when (question bridge, phase 2,
+    /// `convo.question`). Paired with one appearance of the question only (`pending_question::HOOK_PAIR_MS`).
+    hook_questions: HashMap<String, (u64, crate::pending_question::HookQuestion)>,
     diag: AgentDiag,
     poll: Option<Box<dyn PollCtl>>,
     tx: Sender<PollMsg>,
@@ -292,6 +298,8 @@ impl AgentHub {
             remote_question: HashMap::new(),
             remote_kind: HashMap::new(),
             hidden: HashSet::new(),
+            question_since: HashMap::new(),
+            hook_questions: HashMap::new(),
             diag,
             poll: None,
             tx,
@@ -418,8 +426,76 @@ impl AgentHub {
         self.run_effects(effects);
     }
 
+    /// Keeps the pending questions' records in step with the question marks: a question that began now gets its start
+    /// time, and a hook report older than [`crate::pending_question::HOOK_PAIR_MS`] is dropped then; a question that
+    /// went takes its start and its report with it; a report no question followed in time expires.
+    fn sync_questions(&mut self, now: u64) {
+        use crate::pending_question::HOOK_PAIR_MS;
+        let asking = self.ind.question_ids();
+        let gone: Vec<String> = self
+            .question_since
+            .keys()
+            .filter(|t| !asking.contains(*t))
+            .cloned()
+            .collect();
+        for t in gone {
+            self.question_since.remove(&t);
+            self.hook_questions.remove(&t);
+        }
+        for t in asking {
+            if !self.question_since.contains_key(t) {
+                self.question_since.insert(t.clone(), now);
+                if self
+                    .hook_questions
+                    .get(t)
+                    .is_some_and(|(at, _)| now.saturating_sub(*at) > HOOK_PAIR_MS)
+                {
+                    self.hook_questions.remove(t);
+                }
+            }
+        }
+        let since = &self.question_since;
+        self.hook_questions
+            .retain(|t, (at, _)| since.contains_key(t) || now.saturating_sub(*at) <= HOOK_PAIR_MS);
+    }
+
+    /// The agent's own hooks said what it is about to ask in `tab` (question bridge, phase 2, `convo.question`).
+    pub fn on_hook_question(&mut self, tab: &str, q: crate::pending_question::HookQuestion) {
+        if !self.tabs.contains(tab) {
+            return;
+        }
+        let now = self.now();
+        self.hook_questions.insert(tab.to_string(), (now, q));
+    }
+
+    /// The question `tab` waits on, as a plugin with `tabs` and `sessions` reads it in `tabs.list` (question bridge,
+    /// phases 1 and 2): None unless the tab is in the question state.
+    pub fn pending_question(&self, tab: &str) -> Option<serde_json::Value> {
+        use crate::pending_question::{Screen as Shown, pending_json};
+        if !self.ind.question_ids().contains(tab) {
+            return None;
+        }
+        let since = self.question_since.get(tab).copied().unwrap_or(0);
+        let remote_text = self.remote_question.get(tab);
+        let watch = self.watches.get(tab);
+        let screen = if self.remote.contains(tab) {
+            remote_text.map_or(Shown::Unknown, |t| Shown::Choice(t))
+        } else {
+            match watch.and_then(QuestionWatch::current) {
+                Some(ShownQuestion::Text(t)) => Shown::Choice(t),
+                Some(ShownQuestion::Review) => Shown::Review,
+                None => watch
+                    .and_then(QuestionWatch::permission)
+                    .map_or(Shown::Unknown, Shown::Permission),
+            }
+        };
+        let hook = self.hook_questions.get(tab).map(|(_, q)| q);
+        Some(pending_json(tab, since, screen, hook))
+    }
+
     /// Diagnostics for what the indicator just logged, and the mark moves.
     fn settle(&mut self, now: u64) {
+        self.sync_questions(now);
         for item in self.ind.drain_log() {
             match item {
                 flare_agent::indicator::LogItem::Hook { tab, state, kind } => {
@@ -784,6 +860,8 @@ impl AgentHub {
         self.remote_question.remove(tab);
         self.remote_kind.remove(tab);
         self.hidden.remove(tab);
+        self.question_since.remove(tab);
+        self.hook_questions.remove(tab);
         self.ind.forget(tab);
         self.arms.remove(tab);
         if let Some(mut w) = self.watches.remove(tab) {
@@ -2661,5 +2739,66 @@ mod tests {
             r.hub.question_text("r").as_deref(),
             Some("Allow the command?")
         );
+    }
+
+    /// Rules 1440 and 1443: a tab's pending question is there only while it asks; its id holds while the same question
+    /// shows and is new when it is asked again; a hook report is paired with that one appearance and goes with it.
+    #[test]
+    fn a_pending_question_lives_as_long_as_the_question_and_keeps_its_id() {
+        use crate::pending_question::{HOOK_PAIR_MS, HookQuestion};
+        use flare_term::remote_pty::HostStatus;
+        let st = |state: &str, question: Option<&str>| HostStatus {
+            state: state.into(),
+            agent: Some("claude".into()),
+            session: None,
+            question: question.map(str::to_string),
+            failed: None,
+            host_sized: false,
+            folder: None,
+        };
+        let ask = HookQuestion::from_params(&serde_json::json!({"kind": "choice", "questions": [
+            {"text": "Overwrite main.rs?", "options": [{"label": "Yes"}, {"label": "No"}]}]}))
+        .expect("report");
+        let mut r = Rig::new();
+        r.open("b", None);
+        r.open_remote("r");
+        r.hub.set_looking(Some("b"), true);
+        r.hub.on_remote_status("r", &st("working", None));
+        assert_eq!(r.hub.pending_question("r"), None, "working asks nothing");
+        r.hub.on_hook_question("r", ask.clone());
+        r.hub
+            .on_remote_status("r", &st("question", Some("Overwrite main.rs?")));
+        let first = r.hub.pending_question("r").expect("asking");
+        assert_eq!(first["kind"], "choice");
+        assert_eq!(first["text"], "Overwrite main.rs?");
+        assert_eq!(
+            first["options"],
+            serde_json::json!([{"label": "Yes"}, {"label": "No"}])
+        );
+        r.advance(500);
+        assert_eq!(
+            r.hub.pending_question("r").expect("asking")["id"],
+            first["id"]
+        );
+        r.hub.on_remote_status("r", &st("working", None));
+        assert_eq!(r.hub.pending_question("r"), None);
+        // Asked again: a new id, and the old report is gone with the first question.
+        r.advance(1000);
+        r.hub
+            .on_remote_status("r", &st("question", Some("Overwrite main.rs?")));
+        let again = r.hub.pending_question("r").expect("asking again");
+        assert_ne!(again["id"], first["id"]);
+        assert!(again.get("options").is_none());
+        // A report that no question followed in time is never paired with a later one.
+        r.hub.on_remote_status("r", &st("working", None));
+        r.hub.on_hook_question("r", ask);
+        r.advance(HOOK_PAIR_MS + 1000);
+        r.hub
+            .on_remote_status("r", &st("question", Some("Overwrite main.rs?")));
+        assert!(r.hub.pending_question("r").expect("asking")["options"].is_null());
+        // A tab that never asked has none, and a closed tab forgets.
+        assert_eq!(r.hub.pending_question("b"), None);
+        r.hub.on_closed("r");
+        assert_eq!(r.hub.pending_question("r"), None);
     }
 }

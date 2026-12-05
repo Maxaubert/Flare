@@ -35,6 +35,22 @@ pub fn looks_like_question(rows: &[String]) -> bool {
     PERMISSION_ASK.is_match(&text) && PERMISSION_YES.is_match(&text)
 }
 
+/// The "Do you want to ...?" line of the permission prompt on these rows (question bridge, phase 1), trimmed, or None
+/// when no permission prompt shows. It holds to [`looks_like_question`]'s guard (no prompt box up, the line and a
+/// numbered "1. Yes" both there), and takes the LAST such line: the rows reach into scrollback, where the conversation
+/// may quote the phrase.
+pub fn permission_line(rows: &[String]) -> Option<String> {
+    if input_box_up(rows) {
+        return None;
+    }
+    let text = rows.join("\n");
+    if !PERMISSION_YES.is_match(&text) {
+        return None;
+    }
+    let line = PERMISSION_ASK.find_iter(&text).last()?.as_str().trim();
+    (!line.is_empty()).then(|| line.to_string())
+}
+
 /// A rule of the prompt's box: a long run of box-drawing dashes.
 static RULE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*─{20,}\s*$").expect("RULE"));
 
@@ -378,5 +394,37 @@ mod tests {
     fn the_box_fits_the_16_rows() {
         assert!(a_box().len() <= 16);
         assert!(g2_box().len() <= 16);
+    }
+
+    /// Rule 1441: a permission prompt keeps its "Do you want to ...?" line; the question box, a finished turn and the
+    /// repaint after the answer have none.
+    #[test]
+    fn the_permission_line_is_kept_only_while_the_prompt_shows() {
+        assert_eq!(
+            permission_line(&permission()).as_deref(),
+            Some("Do you want to proceed?")
+        );
+        assert_eq!(
+            permission_line(&a_box()).as_deref(),
+            Some("Do you want to proceed?")
+        );
+        assert_eq!(permission_line(&question_box()), None);
+        assert_eq!(permission_line(&finished()), None);
+        assert_eq!(permission_line(&a_after_yes()), None);
+    }
+
+    /// Rule 1441: the rows reach into scrollback, so an older "Do you want to ...?" in the conversation never wins over
+    /// the live prompt's own line; with the prompt box up nothing is asked at all.
+    #[test]
+    fn the_permission_line_is_the_last_one_and_never_with_the_prompt_box_up() {
+        let mut quoted = rows(&["● The tool asked: Do you want to delete the cache?", ""]);
+        quoted.extend(permission());
+        assert_eq!(
+            permission_line(&quoted).as_deref(),
+            Some("Do you want to proceed?")
+        );
+        let mut talk = rows(&["● Do you want to try it? 1. Yes it works"]);
+        talk.extend(finished());
+        assert_eq!(permission_line(&talk), None);
     }
 }

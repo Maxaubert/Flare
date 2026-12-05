@@ -4517,10 +4517,28 @@ impl AppCtl {
                     .collect();
                 Ok(json!({"tabs": tabs}))
             }
-            CtlOp::TabsWide => {
-                let tabs: Vec<serde_json::Value> =
-                    self.tab_facts().iter().map(|f| f.to_json()).collect();
+            CtlOp::TabsWide { questions } => {
+                // The pending question rides on the answer only, never on `TabFact` (whose `tabs` and `agent` events
+                // reach plugins without `sessions`), and only for a caller that may read it (rule 1440).
+                let tabs: Vec<serde_json::Value> = self
+                    .tab_facts()
+                    .iter()
+                    .map(|f| {
+                        let mut v = f.to_json();
+                        if questions
+                            && f.state == "question"
+                            && let Some(q) = self.hub.pending_question(&f.id)
+                        {
+                            v["question"] = q;
+                        }
+                        v
+                    })
+                    .collect();
                 Ok(json!({"tabs": tabs}))
+            }
+            CtlOp::HookQuestion { tab, question } => {
+                self.hub.on_hook_question(&tab, question);
+                Ok(json!({}))
             }
             CtlOp::TabCwd { tab } => {
                 let cwd = self.session_tab_folder(&tab).ok_or_else(no_tab)?;

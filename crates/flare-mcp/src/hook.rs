@@ -19,6 +19,11 @@
 //! the hook input's `cwd` along with `panel.state`, so Flare reads a relative file link from the folder the
 //! session works in (spec 2026-11-11, changes after review). A Flare that does not know the field ignores it.
 //!
+//! With `--question` after it, it is the `PermissionRequest` hook and the `PreToolUse` hook of `AskUserQuestion`
+//! (question bridge, phase 2): it tells Flare what the agent is about to ask (`convo.question`: the tool and a short
+//! preview of its input, or the questions and their options) and prints nothing, so it never decides: Claude Code asks the
+//! person as always. A Flare that does not know the call refuses it, and the hook says nothing.
+//!
 //! It must never slow a prompt or break one: outside Flare (no tab token) it returns at once, every call has a
 //! short timeout, and any failure prints nothing and exits 0. The title and address come from the web page, so
 //! they are cleaned and quoted between the page-content markers (`browser::page_block`), never written into
@@ -39,6 +44,20 @@ pub const HOOK_FLAG: &str = "--hook-context";
 pub const SESSION_START_FLAG: &str = "--session-start";
 /// The argument after [`HOOK_FLAG`] that makes it the hook that only tells Flare the session's folder.
 pub const FOLDER_FLAG: &str = "--folder";
+/// The argument after [`HOOK_FLAG`] that makes it the hook that tells Flare what the agent is about to ask (question
+/// bridge, phase 2): the `PermissionRequest` hook and the `PreToolUse` hook of `AskUserQuestion`. Prints nothing.
+pub const QUESTION_FLAG: &str = "--question";
+
+/// Which hook a run of `--hook-context` is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HookMode {
+    /// The prompt hook: the panel's page and the quiet context.
+    Prompt,
+    /// The worktree hook: the session's folder only.
+    Folder,
+    /// The question hook: what the agent is about to ask.
+    Question,
+}
 /// The longest folder sent to Flare, in bytes.
 pub const FOLDER_MAX: usize = 4096;
 /// How long the hook waits for Flare, for the connect and for the answer each. A prompt is never held longer.
@@ -408,6 +427,86 @@ pub fn run_folder_hook(input: &str, channel: &mut dyn Channel) {
     }
 }
 
+/// The longest preview of a tool's input sent to Flare (characters). Flare cuts it again.
+pub const PREVIEW_MAX: usize = 300;
+
+/// What a tool call is about, in a few words: the command of a shell tool, the file of a file tool, the address or the
+/// search of a web tool, else the input as compact JSON. Cleaned (one line, no control or invisible character) and cut
+/// to [`PREVIEW_MAX`]: a tool's input can hold secrets, so only this preview leaves, never the whole input.
+pub fn tool_preview(tool: &str, input: &Value) -> Option<String> {
+    let key = match tool {
+        "Bash" | "PowerShell" | "Monitor" => Some("command"),
+        "Edit" | "Write" | "Read" | "MultiEdit" => Some("file_path"),
+        "NotebookEdit" => Some("notebook_path"),
+        "WebFetch" => Some("url"),
+        "WebSearch" => Some("query"),
+        _ => None,
+    };
+    let raw = match key.and_then(|k| input.get(k)).and_then(Value::as_str) {
+        Some(s) => s.to_string(),
+        None if input.is_null() => return None,
+        None => input.to_string(),
+    };
+    let s = flare_ctl::text::clean_text(&raw, PREVIEW_MAX);
+    (!s.is_empty()).then_some(s)
+}
+
+/// The `convo.question` report of a hook's input (question bridge, phase 2), or None when it names no question: an
+/// AskUserQuestion's questions and options (from its `PreToolUse` or `PermissionRequest` input), or a permission
+/// prompt's tool and a preview of its input (`PermissionRequest`). Field names from Claude Code's hooks reference
+/// (`tool_name`, `tool_input`, `hook_event_name`; AskUserQuestion's `questions[].question`, `options[].label`,
+/// `options[].description`, `multiSelect`), read 2026-12-05. Anything missing or odd is left out, never an error.
+pub fn question_report(input: &str) -> Option<Value> {
+    let v: Value = serde_json::from_str(input).ok()?;
+    let tool = v.get("tool_name").and_then(Value::as_str)?;
+    let tool_input = v.get("tool_input").unwrap_or(&Value::Null);
+    if tool == "AskUserQuestion" {
+        let questions: Vec<Value> = tool_input
+            .get("questions")?
+            .as_array()?
+            .iter()
+            .filter_map(|q| {
+                let text = q.get("question").and_then(Value::as_str)?;
+                let options: Vec<Value> = q
+                    .get("options")
+                    .and_then(Value::as_array)
+                    .map(|o| {
+                        o.iter()
+                            .filter_map(|o| {
+                                let label = o.get("label").and_then(Value::as_str)?;
+                                let mut opt = json!({"label": label});
+                                if let Some(d) = o.get("description").and_then(Value::as_str) {
+                                    opt["description"] = json!(d);
+                                }
+                                Some(opt)
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let multi = q.get("multiSelect").and_then(Value::as_bool) == Some(true);
+                Some(json!({"text": text, "options": options, "multi": multi}))
+            })
+            .collect();
+        return (!questions.is_empty()).then(|| json!({"kind": "choice", "questions": questions}));
+    }
+    if v.get("hook_event_name").and_then(Value::as_str) != Some("PermissionRequest") {
+        return None;
+    }
+    let mut report = json!({"kind": "permission", "tool": tool});
+    if let Some(detail) = tool_preview(tool, tool_input) {
+        report["detail"] = json!(detail);
+    }
+    Some(report)
+}
+
+/// The `--question` hook against `channel`: tells Flare what the agent is about to ask, and prints nothing. It never
+/// decides: no output means Claude Code asks the person as it always does.
+pub fn run_question_hook(input: &str, channel: &mut dyn Channel) {
+    if let Some(report) = question_report(input) {
+        let _ = channel.call(Method::ConvoQuestion, report);
+    }
+}
+
 /// One run of the hook against `channel`, remembering in `dir`. Returns the line to print, if any. A failed
 /// call says nothing and remembers nothing, so the next prompt tries again. It asks for the panel's context too
 /// (rule 1268): what the person selected or drew there, said at every prompt while it holds.
@@ -443,9 +542,10 @@ pub fn state_dir() -> PathBuf {
 /// stdin that never closes) could hold the prompt until Claude Code's own hook timeout kills the process.
 pub const HOOK_BUDGET: Duration = Duration::from_millis(2500);
 
-/// The hook as `main` runs it. Always exits 0: a hook that fails must not get in the prompt's way. With
-/// `folder_only` it is the `--folder` hook: it tells Flare the folder and prints nothing.
-pub fn hook_main(folder_only: bool) {
+/// The hook as `main` runs it. Always exits 0: a hook that fails must not get in the prompt's way. As the `--folder`
+/// hook it tells Flare the folder and prints nothing; as the `--question` hook it tells Flare what the agent is about to
+/// ask and prints nothing.
+pub fn hook_main(mode: HookMode) {
     let Some(token) = std::env::var(TAB_TOKEN_VAR).ok().filter(|t| !t.is_empty()) else {
         return;
     };
@@ -456,11 +556,18 @@ pub fn hook_main(folder_only: bool) {
             let mut input = String::new();
             let _ = std::io::stdin().take(STDIN_MAX).read_to_string(&mut input);
             let mut channel = FlareChannel::from_env().with_timeout(HOOK_TIMEOUT);
-            if folder_only {
-                run_folder_hook(&input, &mut channel);
-                let _ = tx.send(None);
-            } else {
-                let _ = tx.send(run_hook(&input, &token, &mut channel, &state_dir()));
+            match mode {
+                HookMode::Folder => {
+                    run_folder_hook(&input, &mut channel);
+                    let _ = tx.send(None);
+                }
+                HookMode::Question => {
+                    run_question_hook(&input, &mut channel);
+                    let _ = tx.send(None);
+                }
+                HookMode::Prompt => {
+                    let _ = tx.send(run_hook(&input, &token, &mut channel, &state_dir()));
+                }
             }
         });
     if spawned.is_err() {
@@ -972,5 +1079,82 @@ mod tests {
             session_of(r#"{"session_id":"b44e954e-a9cf-4ba9-a3c0-99ec6795d1d9"}"#).as_deref(),
             Some("b44e954e-a9cf-4ba9-a3c0-99ec6795d1d9")
         );
+    }
+
+    /// Rule 1442: the question hook sends an AskUserQuestion's questions and options as Claude Code's hook input names
+    /// them, and prints nothing (it never decides).
+    #[test]
+    fn the_question_hook_reports_an_ask_and_its_options() {
+        let input = json!({
+            "hook_event_name": "PreToolUse",
+            "tool_name": "AskUserQuestion",
+            "tool_use_id": "toolu_1",
+            "tool_input": {"questions": [
+                {"question": "Which framework?", "header": "Framework", "multiSelect": false,
+                 "options": [{"label": "React", "description": "Component library"}, {"label": "Vue"}]},
+                {"question": "Which tests?", "multiSelect": true, "options": [{"label": "Unit"}, {"nolabel": 1}]},
+                {"header": "no question"}
+            ]}
+        })
+        .to_string();
+        let mut ch = Record(Vec::new());
+        run_question_hook(&input, &mut ch);
+        assert_eq!(
+            ch.0,
+            vec![(
+                Method::ConvoQuestion,
+                json!({"kind": "choice", "questions": [
+                    {"text": "Which framework?", "multi": false, "options": [
+                        {"label": "React", "description": "Component library"}, {"label": "Vue"}]},
+                    {"text": "Which tests?", "multi": true, "options": [{"label": "Unit"}]}
+                ]})
+            )]
+        );
+    }
+
+    /// Rule 1442: a permission prompt sends the tool and a short, clean preview of its input, never the whole input.
+    #[test]
+    fn the_question_hook_reports_a_permission_prompt_with_a_short_preview() {
+        let report = |tool: &str, input: Value| {
+            question_report(
+                &json!({"hook_event_name": "PermissionRequest", "tool_name": tool, "tool_input": input,
+                        "permission_suggestions": [{"type": "addRules"}]})
+                .to_string(),
+            )
+        };
+        assert_eq!(
+            report(
+                "Bash",
+                json!({"command": "npm test\n&& rm x", "description": "Run"})
+            ),
+            Some(json!({"kind": "permission", "tool": "Bash", "detail": "npm test && rm x"}))
+        );
+        assert_eq!(
+            report(
+                "Edit",
+                json!({"file_path": "C:\\a\\b.rs", "old_string": "secret", "new_string": "s"})
+            ),
+            Some(json!({"kind": "permission", "tool": "Edit", "detail": "C:\\a\\b.rs"}))
+        );
+        let long = "k".repeat(2000);
+        let mcp = report("mcp__x__send", json!({"token": long}));
+        let detail = mcp.as_ref().unwrap()["detail"].as_str().unwrap();
+        // A cut ends in "...".
+        assert!(detail.chars().count() <= PREVIEW_MAX + 3 && detail.starts_with("{\"token\""));
+        assert_eq!(
+            report("ExitPlanMode", Value::Null),
+            Some(json!({"kind": "permission", "tool": "ExitPlanMode"}))
+        );
+        // A tool other than AskUserQuestion before it runs is no question; odd input is nothing.
+        let pre = json!({"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "ls"}});
+        assert_eq!(question_report(&pre.to_string()), None);
+        assert_eq!(question_report("not json"), None);
+        assert_eq!(
+            question_report(&json!({"hook_event_name": "PermissionRequest"}).to_string()),
+            None
+        );
+        let mut ch = Record(Vec::new());
+        run_question_hook("{}", &mut ch);
+        assert!(ch.0.is_empty());
     }
 }

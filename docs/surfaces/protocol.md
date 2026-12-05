@@ -369,6 +369,7 @@ so without `tabs` it can name none (`forbidden`) and with it, it must name one (
 | `browser.open` ... `browser.wait` | yes (its own tab's panel only) | `browser` | yes |
 | `browser.eval` | only if the user switched "Let agents run scripts in pages" on (read at every request) | `browser` and `eval` | yes |
 | `convo.state` | yes (its own tab) | `convo` | yes |
+| `convo.question` | yes (its own tab; its hooks report what it is about to ask) | `convo` reaches it, but the dispatcher refuses every caller but the agent | yes |
 | `tabs.badge.set`, `tabs.badge.clear`, `tabs.progress.set`, `tabs.progress.clear` | yes (its own tab) | `decorate` (a `mod.json` cannot ask for it: not in `ASKABLE_V1`); any tab with `tabs` too | yes |
 | `sidebar.set` | no | `sidebar` | yes |
 | `actions.set` | no | `actions` | yes |
@@ -454,6 +455,28 @@ A plugin that holds `tabs` (plugins phase 3) gets every shell tab, in strip orde
 "session": string|null, "panel": string|null}`. `panel` is what the tab's open panel shows: `browser` for the web
 panel, else its kind (`image`, `text`, `changes`, `app`, `mod:<id>`), null when none is open. The same object
 is the `tab` of every `tabs` event a plugin page hears (`plugins.md`, "Events").
+
+A plugin that holds `sessions` as well (question bridge, phase 1, 2026-12-05, rule 1440; `Grant::may_read_questions`)
+also gets, on each tab whose `state` is `question`, a `question` object. Never on a `tabs` or `agent` event, never for a
+plugin without `sessions`, never for the agent (rule S3):
+`{"id": string, "kind": "choice"|"permission"|"review"|"unknown", "text"?: string, "tool"?: string, "detail"?: string,
+"options"?: [{"label": string, "description"?: string}], "multi"?: bool}`.
+
+- `id`: `q` and 16 hex digits, a hash of the tab, the time its question state began and the widget's words. It holds
+  while the same question shows (a hook report coming later does not move it); the next of several questions, or the
+  same words asked again later, is a new id. Phase 3 will answer by it.
+- `kind`: `choice` while the AskUserQuestion widget shows a question (`text` is its words), `review` on its "Review your
+  answers" screen, `permission` while a permission prompt shows (`text` is its "Do you want to ...?" line), `unknown`
+  when the tab asks and neither is on the screen. A hook report (below) can turn `unknown` into `permission` or, for an
+  AskUserQuestion of one question, `choice`.
+- `tool`, `detail` (phase 2, from the agent's own hooks through `convo.question`): the tool a permission prompt is about
+  and a short preview of its input (a shell tool's command, a file tool's path, a web tool's address or search, else the
+  input as compact JSON). `tool` is `AskUserQuestion` for a question widget the hooks reported. The choices a permission
+  prompt shows are not in the hooks' input, so a permission prompt has no `options`.
+- `options`, `multi` (phase 2): the AskUserQuestion's options for the question on screen, only when its words match one
+  the hooks reported (or the call asked one question only): options are never guessed.
+- Every string is cleaned (one line, no control or invisible character) and cut at 500 characters (`text`, `detail`),
+  100 (`tool`), 200 (`label`) or 300 (`description`), a cut ending in `...`. At most 4 questions and 10 options are kept.
 
 ### tabs.badge.set, tabs.badge.clear, tabs.progress.set, tabs.progress.clear (plugins phase 1)
 
@@ -895,6 +918,25 @@ page later. A second call on the same tab while one waits replaces it: the first
 browser is made when the tab comes to the front, and nothing switches tabs. No WebView2 Runtime: `unavailable`
 with the download link in the message (the panel shows it too). `panel.changed` follows every address the
 page moves to.
+
+### convo.question (question bridge, phase 2)
+
+The agent's own hooks tell Flare what its tab is about to ask (2026-12-05, rule 1442). `flare-mcp --hook-context
+--question` runs as the `PermissionRequest` hook (every tool) and as the `PreToolUse` hook of `AskUserQuestion`, reads the
+hook's input (`tool_name`, `tool_input`, `hook_event_name`, from Claude Code's hooks reference), sends this call and
+prints nothing, so it never decides: Claude Code asks the person as always.
+
+Params: `{"kind": "permission", "tool": string, "detail"?: string}` or `{"kind": "choice", "questions": [{"text":
+string, "options": [{"label": string, "description"?: string}], "multi"?: bool}]}`. Result: `{}`.
+
+- The agent grant only, for the connection's own tab: a plugin that holds `convo` is refused (`forbidden`). It is write
+  only: nothing is read back, so rule S3 stands.
+- Any process in the tab holds its token, so Flare cleans and caps every field again on the call's worker, as the
+  `question` object of `tabs.list` says. A report with nothing usable is `bad_params`.
+- The hook sends a short preview of a tool's input (300 characters), never the whole input: it can hold secrets.
+- A report is paired with one appearance of the question: it must come at most 30 s before the question state begins,
+  and it goes when the question goes. A report no question followed (a prompt another hook allowed) expires.
+- An older Flare answers `unknown_method`, and the hook says nothing.
 
 ### convo.state (stage 6)
 
