@@ -862,6 +862,21 @@ mod win {
             t.elapsed().as_secs_f64() * 1e3
         }
 
+        /// LHM's `Value` is a 32-bit float (VT_R4): the number path reads it (the live check meets only strings when
+        /// LHM does not run).
+        #[test]
+        fn a_float_variant_reads_as_a_number() {
+            use windows::Win32::System::Variant::{VARIANT, VT_R4, VariantToDouble};
+            let mut v = VARIANT::default();
+            // SAFETY: a VT_R4 VARIANT with its float member set; nothing to free.
+            let got = unsafe {
+                (*v.Anonymous.Anonymous).vt = VT_R4;
+                (*v.Anonymous.Anonymous).Anonymous.fltVal = 52.5;
+                VariantToDouble(&v)
+            };
+            assert_eq!(got.ok(), Some(52.5));
+        }
+
         #[test]
         #[ignore = "reads this PC's hardware monitors and prints what each source gives"]
         fn each_cpu_temp_source_on_this_pc() {

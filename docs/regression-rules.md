@@ -6581,11 +6581,11 @@ the items that go behind the card").
 
 1460. **CPU temp is read from a hardware monitor the user runs, in a fixed order, and left out when none reads.** The
 Performance item "CPU temp" (`pc.cpu_temp`, card label "CPU °C", next to GPU temp, ticked by default) reads, all user
-mode with no driver and no admin rights: (1) LibreHardwareMonitor's WMI namespace `root\LibreHardwareMonitor`, class
-`Sensor`, the CPU package sensor of `/amdcpu/N` or `/intelcpu/N` ("CPU Package", "Core (Tctl/Tdie)", "Core (Tdie)",
+mode with no driver and no admin rights: (1) LibreHardwareMonitor's WMI namespace `root\LibreHardwareMonitor` (LHM
+0.9.4 and older; 0.9.5 dropped WMI, LHM issue #2143), class `Sensor`, the CPU package sensor of `/amdcpu/N` or `/intelcpu/N` ("CPU Package", "Core (Tctl/Tdie)", "Core (Tdie)",
 "Core (Tctl)", "Core Max", in that order); (2) HWiNFO's shared memory `Global\HWiNFO_SENS_SM2` ("CPU Package", "CPU
 (Tctl/Tdie)", "CPU Tctl/Tdie", "CPU (Tctl)", "CPU Die (average)"; the header's own offsets and element sizes, every
-read bounds-checked, a copy parsed, "DEAD" or a poll older than 60 s read as none, °F turned to °C); (3) the ACPI
+read bounds-checked, a copy parsed, a magic other than "HWiS" or a poll older than 60 s read as none, °F turned to °C); (3) the ACPI
 thermal zone through PDH (Kelvin; the board's zone, the hottest plausible one). Only 5 to 125 °C counts. The sources are
 opened once, on the probe's and the sampler's own threads (never the UI thread); the WMI connect runs on a helper thread
 given up after 3 s and every WMI step waits 1 s at most (a timeout drops LHM for the run). No source reads: the item is

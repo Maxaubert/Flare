@@ -30,8 +30,9 @@ temp, CPU temp and Disk activity are not read. The numbers are read every 2 seco
 **CPU temperature needs LibreHardwareMonitor or HWiNFO running.** Windows has no reader for it that works without a
 driver, so Flare reads it from a hardware monitor you already run, in this order:
 
-1. [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) (free, open source): its WMI
-   data, there while it runs. Flare takes the CPU package sensor ("CPU Package" on Intel, "Core (Tctl/Tdie)" on AMD).
+1. [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) (free, open source) **0.9.4 or
+   older**: its WMI data, there while it runs. Flare takes the CPU package sensor ("CPU Package" on Intel, "Core
+   (Tctl/Tdie)" on AMD). LHM 0.9.5 and newer no longer publish WMI (LHM issue #2143), so use HWiNFO with those.
 2. [HWiNFO](https://www.hwinfo.com/): its shared memory, there while it runs with **Shared Memory Support** on (in
    HWiNFO's settings; the free version turns it off after 12 hours). Flare takes "CPU Package" or "CPU (Tctl/Tdie)".
 3. The board's ACPI thermal zone, if Windows reports one with a sensible value. This is a sensor on the board near the

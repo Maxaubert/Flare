@@ -4,7 +4,9 @@
 //! 1. LibreHardwareMonitor's WMI namespace `root\LibreHardwareMonitor` (class `Sensor`), present while LHM runs. The
 //!    CPU's hardware is `/amdcpu/N` or `/intelcpu/N` (LHM `GenericCpu.CreateIdentifier`); its package sensor is
 //!    "CPU Package" on Intel (`IntelCpu.cs`) and "Core (Tctl/Tdie)", "Core (Tctl)" or "Core (Tdie)" on AMD Zen
-//!    (`Amd17Cpu.cs`). Source: the LibreHardwareMonitor sources on GitHub, read 2026-12-05.
+//!    (`Amd17Cpu.cs`). Source: the LibreHardwareMonitor sources on GitHub, read 2026-12-05. LHM 0.9.5 dropped its WMI
+//!    publisher (.NET 10 has no System.Management; LHM issue #2143, 2026), so this reads LHM 0.9.4 and older only; newer
+//!    LHM offers its data on its opt-in web server (`http://localhost:8085/data.json`), which Flare does not read.
 //! 2. HWiNFO's shared memory `Global\HWiNFO_SENS_SM2`, present while HWiNFO runs with "Shared Memory Support" on. The
 //!    layout (packed): a 44-byte header (magic "HWiS", version, revision, poll time, then the offset, element size and
 //!    count of the sensor section and of the reading section), each reading: type (1 is a temperature), sensor index,
@@ -79,7 +81,7 @@ pub const HWINFO_LABELS: [&str; 5] = [
     "CPU Die (average)",
 ];
 
-/// "HWiS" as it lies in memory; "DEAD" once HWiNFO stopped sharing.
+/// "HWiS" as it lies in memory; any other magic (HWiNFO is reported to write "DEAD" when it stops sharing) reads none.
 pub const HWINFO_MAGIC: [u8; 4] = *b"HWiS";
 /// The header's size and the fields of a reading this parser reads (the element may be longer).
 pub const HWINFO_HEADER: usize = 44;
