@@ -25,6 +25,7 @@ memmap2.workspace = true
 # device_install's `.apk` check, its zip's central directory only (Android plan PR A5); flare-mods links it already.
 zip.workspace = true
 flare-mods = { path = "../flare-mods" }
+flare-temp-helper = { path = "../flare-temp-helper" }
 flare-convo = { path = "../flare-convo" }
 flare-web = { path = "../flare-web" }
 flare-ctl = { path = "../flare-ctl" }

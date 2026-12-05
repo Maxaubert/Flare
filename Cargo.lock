@@ -1861,6 +1861,7 @@ dependencies = [
  "flare-shells",
  "flare-surfaces",
  "flare-tabs",
+ "flare-temp-helper",
  "flare-term",
  "flare-theme",
  "flare-update",
