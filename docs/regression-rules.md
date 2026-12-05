@@ -6439,26 +6439,35 @@ alone still takes only `input`. No new permission: these are narrower than `tabs
 2026-12-05.
 
 1445. **An answer lands only in the prompt that was listed.** The wide `tabs.list` gives each asking tab's prompt a
-`digest` of its live rows (the whole box from its top border, up to 60 rows: its words, the command or file, its
-numbered choices; the cursor mark and spacing left out),
-only when the live prompt is of the question's kind with its text. `tabs.answer` names the id and the digest; the
-window reads the rows again just before it presses a key and refuses (`not_found`, nothing written) when the id, the
-kind, the text or the digest differs, or, for a permission prompt, the hooks' tool is not the one named. So the next
-prompt with the same "Do you want to proceed?" line and the same tool, which can share the id (rule 1443), gets
-nothing. No prompt on screen, the prompt box up, a question in other words, or numbered choices with a gap is no prompt
-to answer. A remote tab is never answered here. Held by `a_permission_prompt_is_read_with_its_choices`,
+`digest` of its live rows (the whole box from its top border, a solid rule from the first column, so a command row of
+dashes, which is indented, never cuts it: its words, the command or file, its numbered choices; the cursor mark and
+spacing left out), keyed with a random key for each run, and `screen`, the very rows the digest covers, so a caller
+decides on that text and not on the hooks' cut `detail`. A permission box with no top border on screen or taller than
+120 rows has no digest. Only when the live prompt is of the question's kind with its text. `tabs.answer` names the id
+and the digest; the window reads the rows again just before it presses a key and refuses (`not_found`, nothing
+written) when the id, the kind, the text or the digest differs, or, for a permission prompt, the hooks' tool is not
+the one named. So the next prompt with the same "Do you want to proceed?" line and the same tool, which can share the
+id (rule 1443), gets nothing. One prompt (tab, id, digest) is answered once (`not_found` after), an answer within a
+second of a key typed into the tab is `busy`, and a tab takes one `tabs.answer` at a time (burst 1), so a repeated
+call never presses a second digit into the next prompt. Only a tab where Claude runs is answered. No prompt on screen,
+the prompt box up, a question in other words, or numbered choices with a gap is no prompt to answer. A remote tab is
+never answered here. Held by `a_permission_prompt_is_read_with_its_choices`,
 `the_digest_tells_two_prompts_with_the_same_line_apart`, `the_digest_holds_the_command_of_a_ruled_box_and_all_of_a_long_one`, `nothing_is_answerable_without_a_prompt_on_screen`,
-`the_widget_digest_holds_its_options` (`live_prompt.rs`) and
-`an_answer_presses_only_the_plain_yes_of_the_prompt_that_was_listed`. Source: Max, 2026-12-05.
+`a_rule_row_inside_the_command_does_not_cut_the_digest`, `a_box_without_its_border_or_too_tall_is_not_answerable`,
+`the_widget_digest_holds_its_options` (`live_prompt.rs`),
+`an_answer_presses_only_the_plain_yes_of_the_prompt_that_was_listed` (a second identical call writes nothing) and
+`a_choice_is_answered_with_a_reported_option_only` (typed just now is `busy`). Source: Max, 2026-12-05; review of PR
+#369, 2026-12-05.
 
 1446. **A permission prompt is answered allow once or deny, never with a standing allow.** `tabs.answer` takes
 `allow_once` or `deny` and nothing else (`bad_params`). The key is chosen from the words of the choices on screen at
 answer time, never from a number the caller gives: allow once is the one choice that reads exactly "Yes"; deny the one
 that starts with "No". A choice with "don't ask", "always", "auto-accept", "this session" or "all edits" in it is
-never pressed, wherever it stands; two plain "Yes" choices, or none, press nothing. The digit is written as one key
+never pressed, wherever it stands (a "No, and always deny" too); two plain "Yes" choices, or none, press nothing. The
+digit is written as one key
 (`PluginInput::Choose`, 1 to 9, never on a remote tab), never as a paste. The bridge's own `answer_permission` refuses
-any other decision before Flare is asked. Held by `allow_once_is_only_the_plain_yes_and_never_a_standing_allow`
-(`live_prompt.rs`), `a_permission_answer_is_allow_once_or_deny_only` (`plugin_answer.rs`),
+any other decision before Flare is asked. Held by `allow_once_is_only_the_plain_yes_and_never_a_standing_allow`,
+`deny_is_never_a_standing_deny` (`live_prompt.rs`), `a_permission_answer_is_allow_once_or_deny_only` (`plugin_answer.rs`),
 `a_permission_answer_never_asks_flare_for_a_standing_allow` (`flare-session-bridge` `relay.rs`) and
 `an_answer_presses_only_the_plain_yes_of_the_prompt_that_was_listed`. Source: Max, 2026-12-05.
 
@@ -6472,21 +6481,32 @@ no reported options nothing is pressed. The review screen and `unknown` are not 
 
 1448. **A message goes only to a Claude tab that waits, as one plain line.** `tabs.send` refuses an empty text, more than
 2000 characters, any control character (tab, line breaks and the Unicode line and paragraph separators included: Flare
-presses the Enter) and a text that starts with `/`, `!` or `#` (a slash command such as `/permissions`, bash mode, a
-memory). The window types it only into a tab whose agent is Claude, neither working nor asking (`busy`), with Claude's
-prompt box on screen and empty (a draft is `busy`), while the hub still sees the agent in the tab (an old box above a
-shell takes nothing). Its Enter is pressed only if, 300 ms later, the plugin is still on,
-the agent still neither works nor asks and the box holds the text; else it is logged as not pressed. Held by
-`a_message_is_one_plain_line` (`plugin_answer.rs`), `choices_and_messages_are_checked_before_flare` (`relay.rs`) and
-`a_message_goes_only_to_a_waiting_claude_with_an_empty_box`. Source: Max, 2026-12-05.
+presses the Enter), any invisible character (`flare_ctl::text::invisible`: zero-width, direction overrides, the
+byte-order mark, tags, variation selectors) and a text that starts with `/`, `!` or `#` (a slash command such as
+`/permissions`, bash mode, a memory). The window types it only into a tab whose agent is Claude, neither working nor
+asking (`busy`), with Claude's prompt box on screen and empty (a draft is `busy`), while the hub still sees the agent
+in the tab (an old box above a shell takes nothing). Its Enter is pressed only if, 300 ms later, the plugin is still
+on, Claude still runs there and neither works nor asks, and the box holds that text (`plugin_answer::box_holds`: the
+same characters with white space left out, or Claude Code's paste stand-in); else it is logged as not pressed. Held by
+`a_message_is_one_plain_line`, `the_box_holds_the_message_or_its_paste_stand_in` (`plugin_answer.rs`),
+`choices_and_messages_are_checked_before_flare` (`relay.rs`) and
+`a_message_goes_only_to_a_waiting_claude_with_an_empty_box` (other words in the box: no Enter). Source: Max,
+2026-12-05; review of PR #369, 2026-12-05.
 
-1449. **Every answer and send is logged, done or refused.** The window writes one JSON line per `tabs.answer`,
-`tabs.send` and skipped send Enter to `<profile>\plugins-logs\<id>.actions.log`: `at` (ms), `plugin`, `tab`, `title`,
-`action`, `what` (cleaned, cut at 300 characters) and `done`, with `why` when refused. Moved to `.log.1` past 256 KB. No
-token is ever in it. A plugin switched off since the call was checked is refused (`unauthorized`) and nothing is
-typed. Held by `the_log_is_written_cut_and_moved_aside` (`plugin_answer.rs`),
+1449. **Every answer and send is logged, done or refused, and a done one before its key.** The window writes one JSON
+line per `tabs.answer`, `tabs.send` and send Enter: `at` (ms), `plugin`, `tab`, `title`, `action`, `what` (cleaned; a
+whole message) and `done`, with `why` when refused, and for an answer `key`, `label`, `digest`, `detail` and `screen`
+(the rows approved). A done line goes to `<profile>\plugins-logs\<id>.actions.log` BEFORE the key or the paste; if it
+cannot be written nothing is pressed (`unavailable`), and a run with no logs folder answers and sends nothing. A
+refusal, the window's or the call thread's (bad params, a refused text, `rate_limited`; at most a burst of 10 then 1 a
+second per plugin), goes to `<id>.refused.log`. The actions log moves to `.log.1` past 4 MB, the refused log past
+256 KB, so refused calls never roll a real action away. The rate table drops only refilled buckets when full, never a
+live one, and the answer and send buckets are per plugin as well as per tab, so made-up tab ids give no more calls. No
+token is ever in a log. A plugin switched off since the call was checked is refused (`unauthorized`) and nothing is
+typed. Held by `the_log_is_written_whole_and_moved_aside` (`plugin_answer.rs`),
+`a_full_bucket_map_never_resets_a_live_bucket` (`ctl_app.rs`),
 `an_answer_presses_only_the_plain_yes_of_the_prompt_that_was_listed` and
-`a_message_goes_only_to_a_waiting_claude_with_an_empty_box`. Source: Max, 2026-12-05.
+`a_message_goes_only_to_a_waiting_claude_with_an_empty_box`. Source: Max, 2026-12-05; review of PR #369, 2026-12-05.
 
 1450. **The bridge's MCP tools are five, annotated, and list only agent tabs.** `list_sessions` and `read_session` say
 `readOnlyHint`; `send_message`, `answer_question` and `answer_permission` do not, and the message and the permission
@@ -6499,11 +6519,16 @@ Source: Max, 2026-12-05.
 helper over the owner-only local pipe; with no helper (the plugin off, the Flare switch) every tool answers that the
 bridge is off and does nothing. The helper takes the five tools only, never a raw method, and checks every argument
 before it asks Flare. The pipe is owner-only, so the helper also refuses a client that is Flare or runs under it (the
-process that started the helper; an agent in a tab and anything it starts), found from the pipe's client process id
-and the process list; a client it cannot tell is refused. Held by `off_means_every_tool_says_so` (`mcp.rs`),
-`a_permission_answer_never_asks_flare_for_a_standing_allow` (`relay.rs`) and
-`the_mcp_side_reaches_the_helper_over_the_pipe_and_says_off_without_it` and `a_client_running_under_flare_is_refused`
-(`tests/bridge.rs`). Source: Max, 2026-12-05.
+process that started the helper; an agent in a tab and anything it starts), found from the pipe's client process id,
+the process list and each process's start time, and it fails closed (`link::client_refusal`): a client that has ended
+or cannot be read is refused; a parent younger than its child counts as gone (a reused pid); and a chain that ends at
+a process whose starter has ended (an orphan) is served only when that process is older than Flare or is Windows'
+shell. This is defence in depth, not a boundary: a scheduled task, WMI or the shell can still start a program for an
+agent. MCP request lines are capped at 1 MB. Held by `off_means_every_tool_says_so`, `an_over_long_line_is_skipped`
+(`mcp.rs`), `a_permission_answer_never_asks_flare_for_a_standing_allow` (`relay.rs`) and
+`the_mcp_side_reaches_the_helper_over_the_pipe_and_says_off_without_it`, `a_client_running_under_flare_is_refused`,
+`the_client_check_fails_closed` and `real_children_and_orphans_are_refused` (`tests/bridge.rs`). Source: Max,
+2026-12-05; review of PR #369, 2026-12-05.
 
 1452. **The bridge's plugin asks for exactly `tabs`, `sessions`, `input` and `process`, and its token stays in the
 helper.** `crates/flare-session-bridge/plugin/plugin.json` is a valid protocol 2 manifest with no page and no

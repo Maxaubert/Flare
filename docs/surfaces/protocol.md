@@ -491,9 +491,14 @@ plugin without `sessions`, never for the agent (rule S3):
   100 (`tool`), 200 (`label`) or 300 (`description`), a cut ending in `...`. At most 4 questions and 10 options are kept.
 - `digest`, `answers` (session bridge phase 3, rule 1445): read off the tab's live rows when the list is made, only when
   they show a prompt of the question's `kind` with its `text`, and never for a remote tab. `digest` is `d` and 16 hex
-  digits, a hash of the prompt's rows (its words, the command or file it is about, its numbered choices; the cursor
-  mark and spacing left out). `tabs.answer` names it. `answers`, on a permission prompt only, lists what its choices
-  allow: `allow_once` when one choice reads exactly "Yes", `deny` when one starts with "No".
+  digits, a hash keyed with a random key for each run (SipHash) of the prompt's rows (its words, the command or file
+  it is about, its numbered choices; the cursor mark and spacing left out). A permission box is read from its top
+  border (a solid rule from the first column) to its last choice; with no border on screen, or a box taller than 120
+  rows, there is no digest. `tabs.answer` names it. `screen` (2026-12-05, review of PR #369) holds those same rows
+  (blank ones dropped, each cut at 400 characters): decide on these, not on the hooks' `detail`, which is a cut preview
+  that only time pairs with the prompt. `detail_cut` is true when `detail` was cut. `answers`, on a permission prompt
+  only, lists what its choices allow: `allow_once` when one choice reads exactly "Yes", `deny` when one starts with
+  "No".
 
 ### tabs.badge.set, tabs.badge.clear, tabs.progress.set, tabs.progress.clear (plugins phase 1)
 
@@ -579,10 +584,12 @@ answer both kinds of question and send messages, with no per-action approval in 
 | `tabs.send` | `tab`, `text` (1 to 2000 characters, one line) | `{typed: true, enter}` once the paste is written; the Enter follows 300 ms later |
 
 `tabs.answer` (rules 1445 to 1447) presses one digit, as a key, never a paste (`PluginInput::Choose`), and only when:
-the tab is a strip shell tab of this machine (never remote or hidden); the plugin is still on in the generation that
-was checked; the tab's pending question still has `id` and is of `kind`; the live rows show a prompt of that kind with
-the listed `text` whose digest is `digest` (so an answer never lands in the next prompt, even one with the same line
-and tool); and for a permission prompt, the hooks' `tool` is `tool`. The key is chosen from the words of the choices
+the tab is a strip shell tab of this machine (never remote or hidden) where Claude runs; the plugin is still on in the
+generation that was checked; the run keeps an actions log; the tab's pending question still has `id` and is of `kind`;
+the live rows show a prompt of that kind with the listed `text` whose digest is `digest` (so an answer never lands in
+the next prompt, even one with the same line and tool); that prompt (tab, `id`, `digest`) was not answered before;
+nothing was typed into the tab in the last second (its screen may not show the last key's result yet); for a
+permission prompt, the hooks' `tool` is `tool`; and for a choice, the hooks do not report it as taking several answers. The key is chosen from the words of the choices
 on screen, never from a number the caller gives: `allow_once` is the one choice that reads exactly "Yes", `deny` the one
 that starts with "No"; a choice that allows more ("Yes, and don't ask again ...", "... during this session",
 "auto-accept") is never pressed, whatever its number. A `choice` is one of the options the hooks reported for the
@@ -591,19 +598,32 @@ Claude Code's own rows ("Type something.", "Chat about this") are never picked, 
 (several answers) is refused. The review screen and `unknown` cannot be answered.
 
 `tabs.send` (rule 1448) types the text as a paste into a tab whose agent is Claude, neither working nor asking, with
-Claude's prompt box on screen and empty. Refused: any control character (Flare presses the Enter itself), more than
-2000 characters, and a text that starts with `/`, `!` or `#` (a slash command, bash mode or a memory, not a message).
-Its Enter is pressed only if the agent still neither works nor asks and the box now holds the text.
+Claude's prompt box on screen and empty. Refused: any control character (Flare presses the Enter itself), any
+invisible character (`flare_ctl::text::invisible`: zero-width, direction marks, the byte-order mark, tags, variation
+selectors, so an emoji with one too), more than 2000 characters, and a text that starts with `/`, `!` or `#` (a slash
+command, bash mode or a memory, not a message). Its Enter is pressed only if Claude still runs there and neither works
+nor asks, and the box now holds the text (the same characters once white space is left out, or Claude Code's
+`[Pasted text #n ...]` stand-in).
 
-Every `tabs.answer` and `tabs.send` the window sees, done or refused, is a line in
-`<profile>\plugins-logs\<id>.actions.log` (rule 1449): `{at (ms), plugin, tab, title, action, what, done, why?}`, `what`
-cut at 300 characters, the file moved to `.log.1` past 256 KB. No token is ever in it.
+Logs (rule 1449). An answer or send that is carried out is a line in `<profile>\plugins-logs\<id>.actions.log`,
+written BEFORE the key or the paste; if the line cannot be written, nothing is pressed (`unavailable`). A run without a
+logs folder answers and sends nothing. The line is `{at (ms), plugin, tab, title, action, what, done}`, and for an
+answer `key`, `label`, `digest`, `detail` and `screen` (the rows that were approved); `what` holds a whole message. The
+Enter of a send is a line too, pressed or not (`send-enter`). Every refusal, the window's and the call thread's (a bad
+param, a refused text, `rate_limited`, at most a burst of 10 then 1 a second per plugin), is a line in
+`<id>.refused.log`. The actions log moves to `.log.1` past 4 MB, the refused log past 256 KB, so a flood of refused
+calls never pushes a real action out. A call the channel refuses before the method runs (a plugin without the three
+permissions, the agent) has no line. No token is ever in a log.
 
-Limits: `tabs.answer` 2 a second per tab; `tabs.send` shares `tabs.input`'s 2 a second per tab (`rate_limited`).
+Limits: `tabs.answer` 2 a second per plugin, and one at a time per tab (burst 1, 2 a second); `tabs.send` 2 a second
+per plugin and shares `tabs.input`'s 2 a second per tab (`rate_limited`). When the rate table is full only buckets
+that have refilled are dropped; a live one is never reset, and a new name is `rate_limited` instead.
 Errors: `bad_params` (a field that is not one, a refused text, an answer that is not `allow_once` or `deny`, no choice
-that may be pressed), `forbidden` (not `input`, `tabs` and `sessions`, the agent), `no_tab`, `not_found` (the tab asks
-nothing, or not the listed question or prompt), `busy` (the agent works or asks, the prompt box is not up and empty),
-`unauthorized` (switched off since the call was checked), `unavailable` (a remote tab, a shell not running).
+that may be pressed, a tab where Claude does not run), `forbidden` (not `input`, `tabs` and `sessions`, the agent),
+`no_tab`, `not_found` (the tab asks nothing, or not the listed question or prompt, or that prompt was answered
+already), `busy` (the agent works or asks, the prompt box is not up and empty, the tab was typed into in the last
+second), `unauthorized` (switched off since the call was checked), `unavailable` (a remote tab, a shell not running, no
+actions log or a line that could not be written).
 
 ### bar.show, bar.hide (plugins phase 6)
 

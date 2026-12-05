@@ -21,19 +21,32 @@ Phase 0 showed that ChatGPT does **not** ask before it calls a write tool. So Fl
   and every tool answers "The Flare session bridge is off". Turning it off stops everything at once.
 - **Only "allow once" or "deny".** Flare reads the choices on the screen when it answers. Allow once is only the choice
   that reads exactly "Yes". A "don't ask again", "this session" or "auto-accept" choice is never pressed.
-- **Only the listed prompt.** An answer names the question's id and a digest of the prompt's rows. If the screen shows
-  anything else (the next prompt, even with the same line and tool), nothing is pressed.
+- **Only the listed prompt.** An answer names the question's id and a digest of the prompt's rows (keyed anew each run).
+  If the screen shows anything else (the next prompt, even with the same line and tool), nothing is pressed. A prompt is
+  answered once, and never within a second of a key typed into the tab, so a repeated call cannot press a second digit
+  into the next prompt.
+- **Decided on the box itself.** `list_sessions` gives each prompt's `screen`: the box's own rows from its top border,
+  the very text the digest covers (the tool, the whole command or edit, the choices). The hook's short preview is not
+  passed on. A box with no top border on screen, or taller than 120 rows, cannot be answered.
 - **Only reported options.** An AskUserQuestion answer must be one of the options the hooks reported, and the options on
   screen must match them. Questions with several answers are refused.
 - **Only to a waiting Claude.** A message goes only into Claude's empty prompt box while it neither works nor asks. One
-  line, no control characters, and never starting with `/`, `!` or `#`.
-- **Everything is logged.** Every answer and message, done or refused:
-  `%APPDATA%\Flare\plugins-logs\session-bridge.actions.log` (time, tab, title, what, result; 256 KB, then `.log.1`).
-  The helper's own notes are in `%APPDATA%\Flare\plugins-logs\session-bridge.log`.
-- **Not for programs inside Flare.** Flare's control channel never gives these powers to the agent (rule S3); only a
-  plugin that holds `input`, `tabs` and `sessions` gets them. The helper's pipe is owner-only, so any program that runs
-  as you could reach it. The helper therefore refuses a client that runs under Flare (an agent in a tab, or anything it
-  starts). A program you run outside Flare can still use it while the plugin is on: that is the tunnel's way in.
+  line, no control or invisible characters, and never starting with `/`, `!` or `#`. Its Enter follows only when the
+  box holds that text.
+- **Everything is logged.** Each answer and message carried out is a line in
+  `%APPDATA%\Flare\plugins-logs\session-bridge.actions.log` (time, tab, title, the whole message, or for an answer the
+  key, its label, the digest and the box's rows), written before the key: no line, no key. Every refusal is in
+  `session-bridge.refused.log`. The two roll apart (4 MB and 256 KB, then `.log.1`), so refused calls cannot push a
+  real action out. The helper's own notes are in `%APPDATA%\Flare\plugins-logs\session-bridge.log`.
+- **Not for programs inside Flare (defence in depth, not a boundary).** Flare's control channel never gives these powers
+  to the agent (rule S3); only a plugin that holds `input`, `tabs` and `sessions` gets them. The helper's pipe is
+  owner-only, so any program that runs as you could reach it. The helper therefore refuses a client that runs under
+  Flare (an agent in a tab, or anything it starts), and fails closed: a client that has ended, cannot be read, or whose
+  parent has ended and that started after Flare (how a program would hide that a tab started it) is refused unless its
+  chain ends at Windows' shell (`explorer.exe`). A program you run outside Flare can still use it while the plugin is
+  on: that is the tunnel's way in. **This is not a boundary.** A program in a tab can still ask Windows to start a
+  program for it (a scheduled task, WMI, the shell), and that program is not under Flare. A real boundary needs a
+  secret the agent cannot read, or a confirmation in Flare for each action: that is Max's decision (open).
 
 ## How it fits together
 
@@ -89,6 +102,14 @@ command is clearly safe and read-only; otherwise deny or tell me. Never send a m
   never a digit. Check this first. A question with several parts ends on a review screen, which the bridge does not answer.
 - `tabs.send` answers `enter: true` when the Enter is scheduled, not pressed. A skipped Enter is logged and leaves a
   draft, and later sends are `busy` until it is cleared.
+- The permission box's layout: that its top border is a solid rule from the first column and every row inside it is
+  indented. The tests paint it that way; no measured screen backs it. If the live box differs, nothing is answerable
+  (the safe direction).
+- That a long message shows in the box as itself or as `[Pasted text #n ...]`. If Claude Code shows it another way, the
+  Enter is skipped and logged.
+- That an invisible character in front of `/`, `!` or `#` would still start a command: it no longer matters, since
+  `tabs.send` refuses every invisible character. Still untested: a trailing `\` (Enter becomes a new line), `@` (a
+  completion menu may take the Enter) and `&`.
 
 ## Files
 
