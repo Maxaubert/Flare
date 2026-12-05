@@ -2141,6 +2141,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "flare-session-bridge"
+version = "0.1.0"
+dependencies = [
+ "flare-ctl",
+ "flare-mods",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "flare-settings"
 version = "0.1.0"
 dependencies = [

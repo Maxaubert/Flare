@@ -526,6 +526,10 @@ impl LocalListener {
     }
 }
 
+// SAFETY: the pending instance's handle is owned by the listener alone and used by one thread at a time (`&mut self`);
+// a pipe handle may be used from any thread.
+unsafe impl Send for LocalListener {}
+
 impl Drop for LocalListener {
     fn drop(&mut self) {
         if let Some(h) = self.pending.take() {

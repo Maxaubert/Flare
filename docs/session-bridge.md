@@ -1,0 +1,91 @@
+# Session bridge: a ChatGPT dot answers your Claude sessions
+
+Written 2026-12-05 (session bridge phases 3 and 4). Design and Phase 0 test:
+`C:\Users\Admin\Documents\Claude\research\chatgpt-dots\2026-12-05-claude-session-bridge.md`.
+
+## What it does
+
+A ChatGPT dot (or any MCP client) reaches Flare through OpenAI's Secure MCP Tunnel and can:
+
+| Tool | What it does | Writes? |
+|---|---|---|
+| `list_sessions` | Each Claude tab: id, title, folder, state, and its pending question (id, digest, kind, text, tool, options, allowed answers) | no |
+| `read_session` | The last 1 to 50 entries of a tab's conversation, each cut to 1000 characters | no |
+| `send_message` | One line (up to 2000 characters) into a Claude tab that waits for a message | yes |
+| `answer_question` | Picks one reported option of an AskUserQuestion | yes |
+| `answer_permission` | `allow_once` or `deny` on a permission prompt | yes |
+
+Phase 0 showed that ChatGPT does **not** ask before it calls a write tool. So Flare holds every gate itself:
+
+- **Off until Max turns it on.** The bridge is a Flare plugin. A plugin arrives off. While it is off there is no helper
+  and every tool answers "The Flare session bridge is off". Turning it off stops everything at once.
+- **Only "allow once" or "deny".** Flare reads the choices on the screen when it answers. Allow once is only the choice
+  that reads exactly "Yes". A "don't ask again", "this session" or "auto-accept" choice is never pressed.
+- **Only the listed prompt.** An answer names the question's id and a digest of the prompt's rows. If the screen shows
+  anything else (the next prompt, even with the same line and tool), nothing is pressed.
+- **Only reported options.** An AskUserQuestion answer must be one of the options the hooks reported, and the options on
+  screen must match them. Questions with several answers are refused.
+- **Only to a waiting Claude.** A message goes only into Claude's empty prompt box while it neither works nor asks. One
+  line, no control characters, and never starting with `/`, `!` or `#`.
+- **Everything is logged.** Every answer and message, done or refused:
+  `%APPDATA%\Flare\plugins-logs\session-bridge.actions.log` (time, tab, title, what, result; 256 KB, then `.log.1`).
+  The helper's own notes are in `%APPDATA%\Flare\plugins-logs\session-bridge.log`.
+- **The agent never gets these powers** (rule S3). Only a plugin that holds `input`, `tabs` and `sessions` does.
+
+## How it fits together
+
+```
+ChatGPT dot -> OpenAI -> tunnel-client (on the PC) -> flare-session-bridge.exe --mcp (stdio)
+            -> owner-only pipe -> flare-session-bridge.exe --helper (started by Flare, holds the plugin token)
+            -> Flare's control channel: tabs.list, session.read, tabs.answer, tabs.send
+```
+
+The plugin token stays in memory in the helper. It is never written to disk and never crosses the local pipe.
+
+## Set it up
+
+1. **Build the plugin** (installs nothing):
+   ```
+   pwsh crates\flare-session-bridge\pack.ps1
+   ```
+   It prints a folder (`...\session-bridge`) and a zip.
+2. **Install it in Flare.** Settings, Plugins, Install from file, pick the zip. Or copy the `session-bridge` folder into
+   `%APPDATA%\Flare\plugins\`. It arrives **off**.
+3. **Copy the program for the tunnel.** Copy `flare-session-bridge.exe` from the folder to
+   `%APPDATA%\FlareBridge\flare-session-bridge.exe`. The tunnel then never holds the plugin's own copy open, so Flare
+   can update or remove the plugin.
+4. **Point the tunnel at it.** In `%APPDATA%\FlareBridge\start-tunnel.ps1`, change the `$server` line from the Phase 0
+   test server to:
+   ```powershell
+   $server = ((Join-Path $here 'flare-session-bridge.exe') -replace '\\', '/') + ' --mcp'
+   ```
+   Then restart the tunnel (stop `tunnel-client`, run `start-tunnel.ps1` again). Nothing else in the script changes: the
+   tunnel id and key stay where they are. `toy_mcp.py` is no longer used.
+5. **Turn it on.** Settings, Plugins, Session bridge. Flare shows what it asks for (Tabs, Sessions, Input, Run its own
+   program). Turning it on is your approval. Turn it off to stop the bridge at once.
+6. **In ChatGPT**, refresh the "Flare-Bridge" plugin's tools so it sees the five new ones.
+
+Suggested dot instruction: "Check my Claude sessions in Flare. Answer a permission prompt with allow_once only when the
+command is clearly safe and read-only; otherwise deny or tell me. Never send a message unless I asked for it."
+
+## Check it
+
+- Without the plugin on, any tool says the bridge is off.
+- With it on, `list_sessions` lists the Claude tabs. Every write shows up in `session-bridge.actions.log`.
+
+## Not verified yet
+
+- That one digit key answers a permission prompt and an AskUserQuestion in the live Claude Code TUI. Flare's own
+  question detection already treats a digit as a key that settles a question (`flare_agent::question::answers_question`),
+  but no test drove a live prompt. Check by hand once: a harmless Bash prompt, `answer_permission` with `allow_once`.
+- That `PermissionRequest` fires for every permission prompt. A permission answer needs the hook's tool; without it
+  Flare refuses (the safe direction).
+- That `/`, `!` and `#` are all of Claude Code's input prefixes that do something other than send a message.
+
+## Files
+
+- `crates/flare-session-bridge/`: the program (`src/mcp.rs` the MCP side, `src/relay.rs` the five tools, `src/link.rs`
+  the pipe and the link to Flare), the plugin manifest (`plugin/plugin.json`) and `pack.ps1`.
+- Flare's side: `tabs.answer` and `tabs.send` (`docs/surfaces/protocol.md`), `crates/flare/src/plugin_answer.rs`,
+  `crates/flare/src/appctl/answer_glue.rs`, `crates/flare-agent/src/live_prompt.rs`.
+- Regression rules 1444 to 1452 (`docs/regression-rules.md`).

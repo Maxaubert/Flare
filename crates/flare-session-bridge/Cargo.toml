@@ -1,0 +1,25 @@
+[package]
+name = "flare-session-bridge"
+version.workspace = true
+edition = "2024"
+license.workspace = true
+publish = false
+
+[lib]
+name = "flare_session_bridge"
+path = "src/lib.rs"
+
+[[bin]]
+name = "flare-session-bridge"
+path = "src/main.rs"
+
+[dependencies]
+flare-ctl = { path = "../flare-ctl" }
+serde_json.workspace = true
+
+[dev-dependencies]
+flare-mods = { path = "../flare-mods" }
+tempfile.workspace = true
+
+[lints]
+workspace = true
