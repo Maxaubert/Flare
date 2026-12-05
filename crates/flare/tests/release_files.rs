@@ -493,6 +493,70 @@ fn the_engine_folder_holds_the_fifteen_files_the_runtime_and_the_notice() {
     assert!(!notice.contains(char::from_u32(0x2014).expect("the em dash")));
 }
 
+/// Rule 1485: the CPU temperature helper ships beside Flare.exe (Flare starts it elevated only when the person installs
+/// the helper). Every packing workflow builds it before it packs, the stage script copies it, CI and the release run its
+/// self-test (the release from the packed folder), and the notices name the PawnIO module it embeds and the PawnIO
+/// installer it may download, with their pins.
+#[test]
+fn the_package_ships_the_cpu_temperature_helper_beside_the_app() {
+    let pack = read(PACK);
+    assert!(
+        pack.contains("(Join-Path $Stage 'flare-temp-helper.exe')"),
+        "pack.ps1 copies flare-temp-helper.exe"
+    );
+    assert!(read(VERIFY).contains("'current/flare-temp-helper.exe'"));
+    for wf in [WF, ".github/workflows/update-e2e.yml"] {
+        let text = read(wf);
+        let build = at(&text, "cargo build --release -p flare-temp-helper");
+        assert!(
+            build < at(&text, "./tools/release/pack.ps1"),
+            "{wf} builds the helper before it packs"
+        );
+    }
+    let update = read(".github/workflows/update-e2e.yml");
+    let line = update
+        .lines()
+        .find(|l| l.contains("-p flare-temp-helper"))
+        .expect("the update workflow builds the helper");
+    assert!(line.contains("--target-dir target-update"), "{line}");
+    let stage = read("tools/stage-install.ps1");
+    assert!(
+        stage.contains("$files['flare-temp-helper.exe'] = Join-Path $Bin 'flare-temp-helper.exe'")
+    );
+    let wf = read(WF);
+    let test = at(
+        &wf,
+        "& \"$env:RUNNER_TEMP\\flare-stage\\flare-temp-helper.exe\" --self-test",
+    );
+    assert!(test > at(&wf, "./tools/release/pack.ps1"));
+    assert!(test < at(&wf, "./tools/release/verify-pack.ps1"));
+    assert!(
+        read(".github/workflows/ci.yml")
+            .contains("cargo run --locked -p flare-temp-helper -- --self-test")
+    );
+    let pins = read("crates/flare-temp-helper/src/pins.rs");
+    let module = read("crates/flare-temp-helper/src/pawnio.rs");
+    for notices in [read(NOTICES), read("about.hbs")] {
+        assert!(notices.contains("PawnIO.Modules 0.2.12"));
+        assert!(notices.contains("LGPL-2.1"));
+        assert!(notices.contains("https://github.com/namazso/PawnIO.Modules"));
+        for hash in [
+            "dae74615761b78bdf064dfb3e136252ddcc6fc727d88f14738d0e5800d427a91",
+            "1f519a22e47187f70a1379a48ca604981c4fcf694f4e65b734aaa74a9fba3032",
+        ] {
+            assert!(notices.contains(hash), "the notices name {hash}");
+            assert!(
+                pins.contains(hash) || module.contains(hash),
+                "the code pins {hash}"
+            );
+        }
+    }
+    assert!(
+        read("crates/flare-temp-helper/module/COPYING-LGPL-2.1.txt")
+            .contains("LESSER GENERAL PUBLIC LICENSE")
+    );
+}
+
 #[test]
 fn the_notices_and_the_readme_name_every_new_dependency() {
     let readme = read(README);

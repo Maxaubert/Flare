@@ -68,6 +68,17 @@ jobs:
           printf '%s\n' "$out"
           if grep -q '"skipped": "' <<<"$out"; then echo "::notice::flare-emu-host --self-test skipped: $(grep '"skipped"' <<<"$out")"; fi
           exit "$rc"
+      # The CPU temperature helper (rule 1485): its pinned module and PawnIO installer, the frame and the sensor maths.
+      # A runner is not elevated, so the driver is reported as skipped, never a failure. It installs nothing.
+      - name: CPU temperature helper self-test
+        shell: bash
+        run: |
+          set -euo pipefail
+          rc=0
+          out="$(cargo run --locked -p flare-temp-helper -- --self-test)" || rc=$?
+          printf '%s\n' "$out"
+          if grep -q '"skipped": "' <<<"$out"; then echo "::notice::flare-temp-helper --self-test skipped: $(grep '"skipped"' <<<"$out")"; fi
+          exit "$rc"
       - name: Deny
         run: cargo deny check
 

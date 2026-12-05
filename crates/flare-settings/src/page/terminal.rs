@@ -298,6 +298,7 @@ mod tests {
             face_of: face,
             mods: None,
             machines: None,
+            temp_helper: None,
         }
     }
 

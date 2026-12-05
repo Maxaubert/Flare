@@ -1,0 +1,27 @@
+[package]
+name = "flare-temp-helper"
+version.workspace = true
+edition = "2024"
+license.workspace = true
+publish = false
+
+# The CPU temperature helper (issue #354, spec docs/superpowers/specs/2026-12-05-cpu-temp-helper.md): a small Windows
+# service that reads the AMD CPU's own sensor through the PawnIO driver and hands out one fixed frame of numbers on a
+# read-only pipe. A crate of its own so the elevated and LocalSystem code is small and reviewable; Flare uses only its
+# pure parts (the frame, the pins, the CPU check, the exit codes) and the pipe client. No new dependency: sha2 is the
+# workspace's, and windows-sys gains only the Services feature here.
+[dependencies]
+sha2.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_System_Services"] }
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "flare-temp-helper"
+path = "src/main.rs"
+
+[lints]
+workspace = true

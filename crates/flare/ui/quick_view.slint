@@ -6,9 +6,10 @@
 // from the glue (`quick_items.rs`, `quick_drag.rs`), so any item draws the same way. Mockup:
 // docs/superpowers/specs/2026-11-30-quick-view-v2.html (the approved v2), and for the parts it keeps,
 // 2026-11-30-quick-view-cards.html (Blocks 04 "Fine ticks", Dials 01 "Classic").
-import { Theme, Px, Motion } from "theme.slint";
+import { Theme, Px, Motion, SettingsFixed } from "theme.slint";
 import { Glyphs } from "glyphs.slint";
-import { QuickRow, QuickPick } from "types.slint";
+import { QuickRow, QuickPick, TempSheetLook } from "types.slint";
+import { DialogButton } from "dialog.slint";
 
 // The ink of a tone: 0 neutral, 1 warn (80 % and over), 2 danger (95 % and over), rule 1406.
 global QuickInk {
@@ -369,6 +370,10 @@ export component QuickViewPopover inherits Rectangle {
     in property <string> problem;
     // The "How to set it up" link shows (no reading yet).
     in property <bool> link;
+    // The CPU temperature helper's offer (rule 1485): its line, and whether its "Install helper" button shows (not
+    // while it installs). Only while no CPU temp source reads on a supported PC; empty otherwise.
+    in property <string> offer;
+    in property <bool> offer-button;
     // The card's right side and foot, in window coordinates.
     in property <length> anchor-left;
     in property <length> anchor-bottom;
@@ -389,6 +394,7 @@ export component QuickViewPopover inherits Rectangle {
     // Alt+Up or Alt+Down on an item: its id, -1 or 1, and whether its whole section moves (Shift).
     callback key-move(string, int, bool);
     callback link-clicked();
+    callback offer-clicked();
     visible: root.open;
 
     property <bool> dragging;
@@ -398,10 +404,11 @@ export component QuickViewPopover inherits Rectangle {
     animate lift { duration: root.phase == 2 ? Motion.d(160ms) : 0ms; easing: ease-out; }
     // The foot: a hairline, then the lines that show, 4 px apart.
     property <bool> links: root.link;
-    property <bool> foot: root.missing != "" || root.problem != "";
+    property <bool> foot: root.missing != "" || root.problem != "" || root.offer != "";
+    property <length> offer-y: 10px + Px.hair() + 10px + (root.missing != "" ? 20px : 0px)
+        + (root.problem != "" ? 20px : 0px);
     property <length> foot-h: root.foot
-        ? 10px + Px.hair() + 10px + (root.missing != "" ? 20px : 0px) + (root.problem != "" ? 20px : 0px)
-            + (root.links ? 20px : 0px) - 4px
+        ? root.offer-y + (root.offer != "" ? 20px : 0px) + (root.links ? 20px : 0px) - 4px
         : 0px;
 
     TouchArea {
@@ -686,6 +693,37 @@ export component QuickViewPopover inherits Rectangle {
             vertical-alignment: center;
             overflow: elide;
         }
+        // The helper's offer: its line, and the "Install helper" button at its right (an accent link like the setup
+        // link below).
+        if root.offer != "": Text {
+            x: 12px;
+            y: list-view.y + list-view.height + root.offer-y;
+            width: parent.width - 24px - (root.offer-button ? 96px + 8px : 0px);
+            height: 16px;
+            text: root.offer;
+            color: Theme.dim2;
+            font-size: 11.5px;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        if root.offer != "" && root.offer-button: Text {
+            x: parent.width - 12px - 96px;
+            y: list-view.y + list-view.height + root.offer-y;
+            width: 96px;
+            height: 16px;
+            text: "Install helper";
+            color: offer-ta.has-hover ? Theme.accent-hi : Theme.accent-ink;
+            font-size: 11.5px;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+            accessible-role: button;
+            accessible-label: "Install helper";
+            accessible-action-default => { root.offer-clicked(); }
+            offer-ta := TouchArea {
+                mouse-cursor: MouseCursor.pointer;
+                clicked => { root.offer-clicked(); }
+            }
+        }
         if root.foot && root.link: Text {
             x: parent.width - 12px - 96px;
             y: list-view.y + list-view.height + root.foot-h - 16px;
@@ -707,6 +745,160 @@ export component QuickViewPopover inherits Rectangle {
     }
 }
 
+// The CPU temperature helper's sheet (rule 1485), before the UAC prompt, in the Dialog look like the Computer sharing
+// dialog: the title, what gets installed (or removed), the FACEIT paragraph in the text colour so it is read, the
+// "Also remove PawnIO" box (only when Flare installed PawnIO; off by default), Cancel and the primary button (Install or
+// Remove). Escape and a press outside are Cancel; Return is the primary; Space ticks the box. Labelled controls have no
+// tooltip.
+export component TempHelperSheet inherits Rectangle {
+    in property <bool> open;
+    in property <TempSheetLook> look;
+    callback cancel();
+    callback primary();
+    callback tick();
+    out property <length> box-x: box.x;
+    out property <length> box-y: box.y;
+    out property <length> box-w: box.width;
+    out property <length> box-h: box.height;
+    out property <length> primary-x: primary-btn.absolute-position.x;
+    out property <length> primary-y: primary-btn.absolute-position.y;
+    out property <length> tick-x: tick-row.absolute-position.x;
+    out property <length> tick-y: tick-row.absolute-position.y;
+
+    visible: root.open;
+    width: 100%;
+    height: 100%;
+    changed open => {
+        if root.open {
+            fs.focus();
+        }
+    }
+
+    fs := FocusScope {
+        width: parent.width;
+        height: parent.height;
+        key-pressed(e) => {
+            if e.text == Key.Escape {
+                root.cancel();
+                return accept;
+            }
+            if e.text == Key.Return {
+                root.primary();
+                return accept;
+            }
+            // Space ticks or unticks "Also remove PawnIO" (when it shows), so the box has a key too.
+            if e.text == Key.Space && root.look.tick-shown {
+                root.tick();
+                return accept;
+            }
+            return reject;
+        }
+
+        Rectangle {
+            width: parent.width;
+            height: parent.height;
+            background: Theme.scrim;
+        }
+        TouchArea {
+            width: parent.width;
+            height: parent.height;
+            pointer-event(e) => {
+                if e.kind == PointerEventKind.down {
+                    root.cancel();
+                }
+            }
+        }
+        box := Rectangle {
+            width: min(420px, root.width - 48px);
+            height: col.preferred-height;
+            x: Px.snap((root.width - self.width) / 2);
+            y: Px.snap((root.height - self.height) / 2);
+            background: Theme.side-flat;
+            border-radius: 2px;
+            border-width: Px.hair();
+            border-color: Theme.divider;
+            drop-shadow-offset-y: 24px;
+            drop-shadow-blur: 70px;
+            drop-shadow-color: SettingsFixed.modal-shadow;
+            accessible-role: none;
+            accessible-label: root.look.title;
+            TouchArea {
+                width: parent.width;
+                height: parent.height;
+            }
+            col := VerticalLayout {
+                padding: 20px;
+                alignment: start;
+                Text {
+                    text: root.look.title;
+                    font-family: Theme.font-ui;
+                    font-size: 14.5px;
+                    font-weight: 600;
+                    color: Theme.text;
+                    wrap: word-wrap;
+                }
+                Rectangle { height: 12px; }
+                Text {
+                    text: root.look.body;
+                    font-family: Theme.font-ui;
+                    font-size: 12.5px;
+                    color: Theme.dim;
+                    wrap: word-wrap;
+                }
+                Rectangle { height: 10px; }
+                Text {
+                    text: root.look.faceit;
+                    font-family: Theme.font-ui;
+                    font-size: 12.5px;
+                    color: Theme.text-soft;
+                    wrap: word-wrap;
+                }
+                if root.look.tick-shown: Rectangle { height: 12px; }
+                tick-row := Rectangle {
+                    visible: root.look.tick-shown;
+                    height: root.look.tick-shown ? 20px : 0px;
+                    accessible-role: checkbox;
+                    accessible-label: "Also remove PawnIO";
+                    accessible-checked: root.look.ticked;
+                    accessible-action-default => { root.tick(); }
+                    QuickBox {
+                        x: 0px;
+                        y: (parent.height - self.height) / 2;
+                        on: root.look.ticked;
+                    }
+                    Text {
+                        x: 14px + 9px;
+                        height: parent.height;
+                        text: "Also remove PawnIO";
+                        font-family: Theme.font-ui;
+                        font-size: 12.5px;
+                        color: Theme.text;
+                        vertical-alignment: center;
+                    }
+                    TouchArea {
+                        mouse-cursor: MouseCursor.pointer;
+                        clicked => { root.tick(); }
+                    }
+                }
+                Rectangle { height: 20px; }
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 8px;
+                    DialogButton {
+                        label: "Cancel";
+                        clicked => { root.cancel(); }
+                    }
+                    primary-btn := DialogButton {
+                        label: root.look.primary;
+                        is-primary: true;
+                        clicked => { root.primary(); }
+                    }
+                }
+            }
+        }
+    }
+}
+
 // The popover alone over a plain ground, for the component tests and the screenshots.
 export component QuickViewPopoverPreview inherits Window {
     title: "Flare quick view";
@@ -723,6 +915,8 @@ export component QuickViewPopoverPreview inherits Window {
     in property <string> missing;
     in property <string> problem;
     in property <bool> link;
+    in property <string> offer;
+    in property <bool> offer-button;
     in property <length> anchor-left: 234px;
     in property <length> anchor-bottom: 720px;
     in-out property <int> hi <=> pop.hi;
@@ -741,6 +935,7 @@ export component QuickViewPopoverPreview inherits Window {
     callback drag-end();
     callback key-move(string, int, bool);
     callback link-clicked();
+    callback offer-clicked();
     public function focus-list() { pop.focus-list(); }
     changed win-scale => { Px.scale = root.win-scale; }
     init => { Px.scale = root.win-scale; }
@@ -759,6 +954,8 @@ export component QuickViewPopoverPreview inherits Window {
         missing: root.missing;
         link: root.link;
         problem: root.problem;
+        offer: root.offer;
+        offer-button: root.offer-button;
         anchor-left: root.anchor-left;
         anchor-bottom: root.anchor-bottom;
         dismissed => { root.dismissed(); }
@@ -769,5 +966,41 @@ export component QuickViewPopoverPreview inherits Window {
         drag-end => { root.drag-end(); }
         key-move(id, d, s) => { root.key-move(id, d, s); }
         link-clicked => { root.link-clicked(); }
+        offer-clicked => { root.offer-clicked(); }
+    }
+}
+
+// The helper's sheet alone over a plain ground, for the component tests and the screenshots.
+export component TempHelperSheetPreview inherits Window {
+    title: "Flare CPU temperature helper";
+    width: 640px;
+    height: 520px;
+    background: Theme.ground;
+    in property <bool> open: true;
+    in property <TempSheetLook> look;
+    out property <length> box-x: sheet.box-x;
+    out property <length> box-y: sheet.box-y;
+    out property <length> box-w: sheet.box-w;
+    out property <length> box-h: sheet.box-h;
+    out property <length> primary-x: sheet.primary-x;
+    out property <length> primary-y: sheet.primary-y;
+    out property <length> tick-x: sheet.tick-x;
+    out property <length> tick-y: sheet.tick-y;
+    out property <float> win-scale: 1px / 1phx;
+    callback cancel();
+    callback primary();
+    callback tick();
+    changed win-scale => { Px.scale = root.win-scale; }
+    init => { Px.scale = root.win-scale; }
+    sheet := TempHelperSheet {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+        open: root.open;
+        look: root.look;
+        cancel => { root.cancel(); }
+        primary => { root.primary(); }
+        tick => { root.tick(); }
     }
 }

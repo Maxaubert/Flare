@@ -6579,10 +6579,10 @@ wallpaper behind the sidebar still shows through. Held by `a_row_cut_by_the_card
 it fails with the fade taken out) and the `card-tabs-fade` screenshot. Source: Max, 2026-12-01 ("make is a fade out for
 the items that go behind the card").
 
-1460. **CPU temp is read from a hardware monitor the user runs, in a fixed order, and left out when none reads.** The
+1460. **CPU temp is read from Flare's helper or a hardware monitor the user runs, in a fixed order, and left out when none reads.** The
 Performance item "CPU temp" (`pc.cpu_temp`, card label "CPU °C", next to GPU temp; listed in the popover but not
-ticked by default, `PERF_ON` leaves it out: Max, 2026-12-05) reads, all user
-mode with no driver and no admin rights: (1) LibreHardwareMonitor's WMI namespace `root\LibreHardwareMonitor` (LHM
+ticked by default, `PERF_ON` leaves it out: Max, 2026-12-05) reads, first, (0) Flare's own CPU temperature helper when the person installed it
+(its pipe, rule 1485; amended 2026-12-05), then, all user mode with no driver and no admin rights: (1) LibreHardwareMonitor's WMI namespace `root\LibreHardwareMonitor` (LHM
 0.9.4 and older; 0.9.5 dropped WMI, LHM issue #2143), class `Sensor`, the CPU package sensor of `/amdcpu/N` or
 `/intelcpu/N` ("CPU Package", "Core (Tctl/Tdie)", "Core (Tdie)", "Core (Tctl)", "Core Max", in that order; picked by
 name and parent, its value judged on each read); (2) HWiNFO's shared memory `Global\HWiNFO_SENS_SM2` ("CPU Package",
@@ -6607,7 +6607,7 @@ nothing, so a monitor is needed.
 
 1461. **CPU temp follows its source while the card shows: a lost source takes the item off, a new one brings it back,
 and a monitor is never swapped for the board's zone.** This is about the item once the user ticked it (it is not
-ticked by default, rule 1460); unticked, it still leaves and rejoins the popover's list the same way. Once LHM or HWiNFO answered in this run, the ACPI zone is not
+ticked by default, rule 1460); unticked, it still leaves and rejoins the popover's list the same way. Once the helper (rule 1485), LHM or HWiNFO answered in this run, the ACPI zone is not
 asked again, so 65 °C never turns into the board's 28 °C under the same name. After a reading, one empty tick still
 shows the last value (a single failed WMI query does not blink); the next empty tick reads none, and the sampler then
 drops CPU temp's cap before it posts that reading, so the item leaves the card with no dash (HWiNFO free stops sharing
@@ -6622,3 +6622,78 @@ posts keep their order; a change during a drag waits for the commit (`caps_later
 (`pc_stats.rs`) and `cpu_temp_leaves_when_its_source_goes_and_comes_back_when_found`
 (`appctl/tests/quickview_tests.rs`). Not held by a test: the 3 s connect bound, the LHM give-up on a timeout and the
 HWiNFO reopen (they need a live WMI provider or shared memory). Source: review of PR #364, 2026-12-05.
+
+1480. **The CPU temperature helper's service runs only from %ProgramFiles%, owned by administrators.** `flare-temp-helper
+--install` (started elevated by Flare, one UAC prompt) copies itself to `%ProgramFiles%\Flare Helper` (the folder from
+`SHGetKnownFolderPath(FOLDERID_ProgramFiles)`, never an environment variable), checks that the folder and the exe can be
+written only by SYSTEM, Administrators and TrustedInstaller, and only then creates the LocalSystem service
+`FlareTempHelper` (delayed automatic start, restart on failure, required privileges `SeChangeNotifyPrivilege` and
+`SeCreateGlobalPrivilege` only). A service binary in a per-user folder would let any program of that user run as SYSTEM.
+The helper takes only `--service`, `--self-test`, `--install [--pawnio <file>]` and `--uninstall [--remove-pawnio]`; any
+other argument exits 91. The ACL check fails closed: a DACL or an ACE that cannot be read is an error. The elevated
+read of `--pawnio <file>` takes only a file on a local drive (no share, pipe or device path) through one handle, at most
+the pinned size plus one byte. Install never downgrades: a newer helper in the record exits 94 with nothing touched.
+Accepted risk until the exe is signed: Flare elevates the `flare-temp-helper.exe` in its own per-user folder, so a
+program of the same user that replaces that file before the UAC prompt gets its file installed as the LocalSystem
+service. This is the usual weakness of an unsigned per-user app that elevates; once signed, the elevated process checks
+the signature before the copy. Held by `install_plan::tests` (the order of the steps on a fake system), the
+`admin_only` tests (`win/sd.rs`), the `win::install` tests (Program Files passes the real check and a user folder fails
+it, the bounded local read, a wrong installer refused after the copy) and the modes test (`main.rs`). Not held by a
+test: a real install (the by-hand checklist in the PR). Source: spec `docs/superpowers/specs/2026-12-05-cpu-temp-helper.md`,
+2026-12-05; review findings, 2026-12-05.
+
+1481. **The helper's pipe reads nothing and writes one fixed frame; Flare trusts it only from SYSTEM in session 0.** The
+service's pipe `\\.\pipe\flare-temp-helper-v1` is outbound only (`PIPE_ACCESS_OUTBOUND`), created first (`FILE_FLAG_FIRST_PIPE_INSTANCE`,
+so a squatter makes the service fail rather than share the name), its descriptor `O:SYG:SYD:P(A;;GA;;;SY)(A;;GR;;;IU)`
+(SYSTEM full, interactive users read). Each connection gets one 32-byte frame (magic `FTH1`, protocol 1, helper
+version, status, Tdie and up to 8 CCD values in eighths of a degree) and is closed; the driver is read at most once a
+second. Flare's client opens the pipe read-only with identification-level impersonation, refuses it unless its owner
+is SYSTEM and its server process runs in session 0, reads with a deadline and decodes strictly (any other length,
+magic, protocol or non-zero padding is none). A squatter on the name, or a failed pipe instance, stops the service with
+an error code; its failure actions count that too (`fFailureActionsOnNonCrashFailures`), so Windows starts it again every
+5 s. Held by the `win::pipe` tests (bytes written to the pipe are never read, a second server fails, a checked client
+refuses a pipe not owned by SYSTEM), `the_service_pipe_is_system_owned_and_read_only_for_users` (the descriptor Windows
+builds: SYSTEM owner, users generic read only) and `frame::tests`. Not held by a test: the session 0 half of the client
+check and the restart after a squat (by hand). Source: spec, 2026-12-05.
+
+1482. **The helper loads only the pinned AMDFamily17 module and calls only `ioctl_read_smn` at fixed offsets.** The
+module is built in (`include_bytes!`) and loaded only when its SHA-256 matches `MODULE_SHA256` (PawnIO.Modules 0.2.12;
+the driver checks the module's own signature too). The only function name in the source is `ioctl_read_smn`, and the
+offsets come from `cpu::plan` (Tctl `0x59800`, CCDs `0x59B08` plus 4 each on Zen 4 and Zen 5 desktop): no MSR, no
+write, no other function, no offset from outside. The handle is held only while reading and closed after 60 s idle;
+PCI reads take LHM's `Global\Access_PCI` mutex (10 ms wait, busy otherwise). Held by `pawnio::tests` (a scan of the
+crate's source for MSR and write functions and any other `ioctl_` name, the module's hash) and `cpu::tests`,
+`sensor::tests`. Source: spec, 2026-12-05.
+
+1483. **Remove takes PawnIO only when Flare installed it and the person ticked the box.** The record
+`HKLM\SOFTWARE\Flare\TempHelper` keeps `InstalledPawnIO`, set to 1 only when the helper ran PawnIO's installer on a PC
+that had no PawnIO, and never turned back to 0. PawnIO is installed only when it is missing or older than 2.2.0, from
+the official installer whose size and SHA-256 match `pins.rs` (checked by Flare after the download and again by the
+elevated helper; a mismatch exits 93 and installs nothing); PawnIO already present (another app's, as on Max's PC) is
+used and never marked as Flare's. The sheet shows "Also remove PawnIO" (off by default) only on Flare's own PawnIO;
+`--remove-pawnio` is passed only then, and PawnIO's uninstaller runs only while PawnIO is still installed. Remove takes
+the Apps entry last, so a run that stops half way (PawnIO's uninstaller failed) can be run again from Windows' Apps list.
+A failed install step after the service was stopped starts it again. Held by `install_plan::tests` (Max's PC case included),
+`remove_passes_the_pawnio_flag_only_when_ticked_on_flares_pawnio` and `the_pawnio_box_shows_only_on_flares_pawnio`.
+Source: Max, 2026-12-05.
+
+1484. **The helper is offered only where it reads.** Windows on an AMD CPU of family 17h to 1Ah (`cpu::plan`); elsewhere
+no Settings row, no popover offer and no sheet. Held by `an_unsupported_pc_sees_nothing` (`temp_helper.rs`) and
+`cpu::tests`. Source: spec, 2026-12-05.
+
+1485. **Flare asks the helper first, offers it only while nothing reads, and says plainly what it costs.** The helper is
+the first CPU temp source (`cpu_temp::Order`, before LHM, HWiNFO and the ACPI zone) and counts as a monitor (rule 1461).
+While it is absent Flare asks its pipe again every 30 s. The quick view popover's foot shows "CPU temperature needs a
+helper." with Install helper only on a supported PC with no helper installed and no CPU temp source reading; Settings >
+Agents shows the row "CPU temperature helper" under Usage in the sidebar with its state and Install, Update helper or
+Remove. Both open one sheet (a modal over any tab) that names PawnIO (by namazso, signed by Microsoft), the service and,
+in its own paragraph, that FACEIT's anti-cheat blocks the PawnIO driver and how to undo it (Remove with the box when
+Flare installed PawnIO; Windows Settings > Apps otherwise). The PawnIO driver is a root-enumerated device started at
+boot: it stays loaded while PawnIO is installed whether or not the helper holds a handle, so only removing PawnIO
+helps with FACEIT. The row names the cause it can see: "the PawnIO driver is not running" when PawnIO is installed but
+has no device (Install is not offered: it would change nothing), "PawnIO is missing" only when PawnIO is gone, and "The
+PawnIO driver refused the helper" for a refusal. Space ticks the sheet's box. Under `--e2e` and in tests the offer, the row and the sheet use `NoHelperOs`: nothing is installed and no UAC prompt opens. Held by
+`temp_helper::tests`, `the_helper_is_asked_first_and_counts_as_a_monitor`,
+`the_popover_offers_the_helper_and_its_button_opens_the_sheet`, `the_foot_offers_the_cpu_temperature_helper`,
+`the_sheet_fits_and_its_buttons_and_keys_answer`, `the_agents_row_follows_the_helper_and_posts_its_button` and
+`the_package_ships_the_cpu_temperature_helper_beside_the_app`. Source: Max, 2026-12-05.

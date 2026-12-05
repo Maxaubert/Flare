@@ -754,6 +754,7 @@ fn set_overlay(c: &AppWindow, which: Overlay, on: bool) {
         Overlay::PairCode => c.global::<SettingsBridge>().set_pair_code_open(on),
         Overlay::SettingsNotice => c.global::<SettingsBridge>().set_notice_open(on),
         Overlay::PluginSheet => c.global::<SettingsBridge>().set_sheet_open(on),
+        Overlay::TempHelperSheet => c.set_temp_sheet_open(on),
         Overlay::HotkeySheet => c.global::<SettingsBridge>().set_keys_open(on),
         Overlay::ColourPicker => c.global::<SettingsBridge>().set_picker_open(on),
         Overlay::Help => c.global::<HelpBridge>().set_open(on),
@@ -858,6 +859,7 @@ fn overlay_open_is_read_only_for_rust_and_computed_in_the_window_file() {
         "root.carrying",
         "root.sidebar-over-slot",
         "root.quick-pop-open",
+        "root.temp-sheet-open",
     ] {
         assert!(line.contains(term), "overlay-open misses {term}");
     }

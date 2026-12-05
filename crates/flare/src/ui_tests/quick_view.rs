@@ -549,7 +549,16 @@ fn pick_models(
     list: &[QuickSection],
     drag: Option<(&str, bool, f32)>,
 ) -> (Vec<QuickPick>, f32, Option<(f32, f32, f32)>) {
-    let (picks, list_h) = qi::picks(list, &all_caps(), &facts(), &qi::local_fields);
+    pick_models_caps(list, drag, &all_caps())
+}
+
+/// [`pick_models`] on a PC with these sources.
+fn pick_models_caps(
+    list: &[QuickSection],
+    drag: Option<(&str, bool, f32)>,
+    caps: &Caps,
+) -> (Vec<QuickPick>, f32, Option<(f32, f32, f32)>) {
+    let (picks, list_h) = qi::picks(list, caps, &facts(), &qi::local_fields);
     let mut shift = vec![(0.0, false); picks.len()];
     let mut lift = None;
     if let Some((id, section, dy)) = drag {
@@ -632,9 +641,21 @@ fn pop_with(
     account: AccountNote,
     drag: Option<(&str, bool, f32)>,
 ) -> Pop {
-    let (models, list_h, lift) = pick_models(list, drag);
+    pop_with_caps(scale, list, limits, account, drag, &all_caps())
+}
+
+/// [`pop_with`] on a PC with these sources.
+fn pop_with_caps(
+    scale: f32,
+    list: &[QuickSection],
+    limits: bool,
+    account: AccountNote,
+    drag: Option<(&str, bool, f32)>,
+    caps: &Caps,
+) -> Pop {
+    let (models, list_h, lift) = pick_models_caps(list, drag, caps);
     let limits_at = limits.then_some(NOW - 180);
-    let ticked = qi::shown_ids(list, &all_caps())
+    let ticked = qi::shown_ids(list, caps)
         .iter()
         .any(|id| matches!(*id, "claude.five_hour" | "claude.weekly"));
     let foot = qi::foot(limits_at, account, ticked, &qi::local_fields);
@@ -678,6 +699,9 @@ fn pop_with(
     let s = Rc::clone(&said);
     h.comp
         .on_link_clicked(move || s.borrow_mut().push("link".into()));
+    let s = Rc::clone(&said);
+    h.comp
+        .on_offer_clicked(move || s.borrow_mut().push("offer".into()));
     h.comp.invoke_focus_list();
     h.advance(0);
     Pop { h, said }
@@ -1000,6 +1024,40 @@ fn the_foot_link_asks_for_the_setup_page() {
     }
 }
 
+/// Rule 1485: with no CPU temp source on a supported PC the foot offers the helper: one more line with "Install
+/// helper" at its right, which asks for the sheet. While it installs the line stays and the button goes.
+#[test]
+fn the_foot_offers_the_cpu_temperature_helper() {
+    for s in SCALES {
+        let p = pop(s);
+        let c = &p.h.comp;
+        let fine = c.get_card_h();
+        c.set_offer(crate::temp_helper::OFFER_LINE.into());
+        c.set_offer_button(true);
+        p.h.advance(0);
+        let with = c.get_card_h();
+        assert!(
+            near(with - fine, 10.0 + 1.0 + 10.0 + 16.0, 1.0),
+            "scale {s}: {fine} {with}"
+        );
+        let foot_y = c.get_card_y() + c.get_card_h() - 12.0 - 8.0;
+        let right = c.get_card_x() + 360.0 - 12.0;
+        p.h.click(right - 30.0, foot_y);
+        assert_eq!(p.take(), vec!["offer"], "scale {s}");
+        // The line itself is not a button.
+        p.h.click(c.get_card_x() + 40.0, foot_y);
+        assert!(p.take().is_empty(), "scale {s}");
+        c.set_offer_button(false);
+        p.h.advance(0);
+        p.h.click(right - 30.0, foot_y);
+        assert!(
+            p.take().is_empty(),
+            "scale {s}: no button while it installs"
+        );
+        assert!(near(c.get_card_h(), with, 0.5));
+    }
+}
+
 // ---- the window: a second click on the card closes the popover ----
 
 #[test]
@@ -1086,6 +1144,26 @@ fn screenshots_of_the_card_and_the_popover() {
         temps[1].style = SectionStyle::Bars;
         save(side(s, 1, &temps).render(), "card-temps-bars");
         save(pop(s).h.render(), "popover");
+        // The offer shows only while no CPU temp source reads (`temp_helper::offer`), so CPU temp is not listed.
+        let no_cpu_temp = Caps {
+            cpu_temp: false,
+            ..all_caps()
+        };
+        let offer = pop_with_caps(
+            s,
+            &qi::in_force(&default_sections(), &no_cpu_temp),
+            true,
+            AccountNote::Fine,
+            None,
+            &no_cpu_temp,
+        );
+        offer
+            .h
+            .comp
+            .set_offer(crate::temp_helper::OFFER_LINE.into());
+        offer.h.comp.set_offer_button(true);
+        offer.h.advance(0);
+        save(offer.h.render(), "popover-helper-offer");
         let p = pop_with(
             s,
             &list,

@@ -233,6 +233,8 @@ pub struct SettingsCtl {
     mods: Option<Rc<dyn ModsPort>>,
     /// The Machines page (remote sessions PR 7); none until the window hands it over.
     machines: Option<crate::machines_page::MachinesPage>,
+    /// The CPU temperature helper (rule 1485), shared with the window; none until the window hands it over.
+    temp: Option<Rc<RefCell<crate::temp_helper::TempHelper>>>,
     /// The App icon row's shell restart (rule 1263): one runs on a worker now (the button is off).
     restarting: bool,
     /// The settings notice's one plain line while it is open (rule 1263: a failed shell restart). A row's subtext
@@ -906,6 +908,7 @@ impl SettingsCtl {
             rebuilds: 0,
             mods: None,
             machines: None,
+            temp: None,
             restarting: false,
             notice: None,
             deps,
@@ -1175,6 +1178,7 @@ impl SettingsCtl {
             crate::dictation_ctl::page_shown();
         }
         self.mods_page_shown();
+        self.temp_helper_look();
         self.rebuild();
         self.picker_do(|p, ctx| p.recall(ctx));
     }
@@ -1367,6 +1371,29 @@ impl SettingsCtl {
     pub fn set_machines(&mut self, mut page: crate::machines_page::MachinesPage) {
         page.use_prefs(self.deps.prefs.clone());
         self.machines = Some(page);
+    }
+
+    /// The window hands over the CPU temperature helper (startup): its row on the Agents page.
+    pub fn set_temp_helper(&mut self, t: Rc<RefCell<crate::temp_helper::TempHelper>>) {
+        self.temp = Some(t);
+    }
+
+    /// The Agents page shows: the helper is looked at again on a worker (one registry read and one pipe read), so its
+    /// row is current; the answer comes to the window, which rebuilds the row.
+    fn temp_helper_look(&self) {
+        if self.page == "agents"
+            && let Some(t) = &self.temp
+            && let Ok(t) = t.try_borrow()
+        {
+            t.refresh();
+        }
+    }
+
+    /// The helper's state changed: the Agents page's row follows (now when it shows, else at the next show).
+    pub fn temp_helper_changed(&mut self) {
+        if self.page == "agents" {
+            self.refresh_if_visible();
+        }
     }
 
     /// The window hands over the door to the mods (startup).
@@ -1623,6 +1650,14 @@ impl SettingsCtl {
             face_of: &*self.deps.face_of,
             mods: mods_info.as_ref(),
             machines: machines_info.as_ref(),
+            temp_helper: (self.page == "agents")
+                .then(|| self.temp.as_ref().and_then(|t| t.try_borrow().ok()?.row()))
+                .flatten()
+                .map(|r| flare_settings::page::agents::TempHelperRow {
+                    sub: r.sub,
+                    button: r.button,
+                    warn: r.warn,
+                }),
         };
         let mut model = build_page(self.page, &env, &*self.deps.dictation);
         self.mark_restart(&mut model);
@@ -2049,6 +2084,7 @@ impl SettingsCtl {
             crate::dictation_ctl::page_left();
         }
         self.mods_page_shown();
+        self.temp_helper_look();
         crate::diag_ctl::crumb(
             "settings-page",
             &[("page", crate::diag_ctl::txt(self.page))],
@@ -2214,6 +2250,13 @@ impl SettingsCtl {
                 m.sharing_button(button);
             }
             self.rebuild();
+            return;
+        }
+        // The CPU temperature helper's Install, Update helper or Remove (rule 1485): the window opens its sheet.
+        if row == flare_settings::page::agents::TEMP_HELPER_ROW {
+            (self.deps.post)(crate::appctl::UiMsg::TempHelper(
+                crate::temp_helper::TempMsg::Button(button.to_string()),
+            ));
             return;
         }
         if row == flare_settings::page::mods::FOLDER_ROW && button == "open" {

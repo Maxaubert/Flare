@@ -8,6 +8,7 @@
 //! item shows) never rebuilds a row under the pointer or ends a drag. While a drag runs, the list's structure is
 //! frozen (a change in what this machine can read waits for the commit), and only the rows' offsets and values change.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -81,6 +82,8 @@ pub(crate) struct QuickState {
     picks_model: Rc<VecModel<QuickPick>>,
     /// The two models were handed to the window.
     bound: bool,
+    /// The CPU temperature helper (rule 1485): the popover's offer and the sheet; shared with Settings' row.
+    pub(crate) temp: Rc<RefCell<crate::temp_helper::TempHelper>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -93,10 +96,18 @@ struct Pushed {
     list_h: f32,
     offsets: Vec<(f32, bool)>,
     foot: Foot,
+    offer: Option<crate::temp_helper::Offer>,
 }
 
 impl QuickState {
     pub(crate) fn new(post: super::Post) -> Self {
+        let temp = {
+            let post = std::sync::Arc::clone(&post);
+            crate::temp_helper::TempHelper::new(
+                std::sync::Arc::new(crate::temp_helper::NoHelperOs),
+                std::sync::Arc::new(move |m| post(super::UiMsg::TempHelper(m))),
+            )
+        };
         Self {
             open: false,
             pc: PcReading::default(),
@@ -124,6 +135,7 @@ impl QuickState {
             rows_model: Rc::new(VecModel::default()),
             picks_model: Rc::new(VecModel::default()),
             bound: false,
+            temp: Rc::new(RefCell::new(temp)),
         }
     }
 }
@@ -350,6 +362,7 @@ impl AppCtl {
             open: self.quick.open,
             offsets: offsets(&picks, self.quick.drag.as_ref()),
             foot: qi::foot(facts.limits_at, account, limits_ticked, &tz),
+            offer: self.quick.temp.borrow().offer(caps.cpu_temp),
             rows,
             picks,
             list_h,
@@ -400,6 +413,8 @@ impl AppCtl {
         app.set_quick_missing(view.foot.missing.as_str().into());
         app.set_quick_link(view.foot.link);
         app.set_quick_problem(view.foot.problem.as_str().into());
+        app.set_quick_offer(view.offer.as_ref().map_or("", |o| o.line).into());
+        app.set_quick_offer_button(view.offer.as_ref().is_some_and(|o| o.button));
         self.quick.picks = view.picks.clone();
         self.quick.pushed = Some(view);
     }
@@ -481,6 +496,11 @@ impl AppCtl {
         let now = crate::usage_feed::unix_now();
         if self.quick.open && self.usage.limits_at().is_none_or(|at| now - at > FRESH_S) {
             self.quick.api.poke();
+        }
+        // The helper's offer is looked at again on each open (rule 1485): one registry read and one pipe read, on a
+        // worker.
+        if self.quick.open {
+            self.quick.temp.borrow().refresh();
         }
         self.quick_redraw();
     }
@@ -694,6 +714,88 @@ impl AppCtl {
         let shown = front.is_some_and(|tab| self.browser_open(&tab, SETUP_URL).is_ok());
         if !shown {
             (self.deps.open_url)(SETUP_URL);
+        }
+    }
+}
+
+/// The CPU temperature helper in the window (rule 1485): the popover's Install helper, the sheet and the workers'
+/// answers. Settings' row reads the same state and posts its buttons here.
+impl AppCtl {
+    /// The window hands over the real OS calls (startup; `--e2e` and tests keep none) and the first look starts.
+    pub(crate) fn set_temp_os(&mut self, os: std::sync::Arc<dyn crate::temp_helper::HelperOs>) {
+        let mut t = self.quick.temp.borrow_mut();
+        t.set_os(os);
+        t.refresh();
+    }
+
+    /// The shared state, for Settings' row.
+    pub(crate) fn temp_helper(&self) -> Rc<RefCell<crate::temp_helper::TempHelper>> {
+        Rc::clone(&self.quick.temp)
+    }
+
+    pub(super) fn temp_helper_msg(&mut self, m: crate::temp_helper::TempMsg) {
+        use crate::temp_helper::TempMsg;
+        {
+            let mut t = self.quick.temp.borrow_mut();
+            match m {
+                TempMsg::Facts(f) => t.facts = f,
+                TempMsg::Done(job, ran) => t.done(job, &ran),
+                TempMsg::Button(id) => t.ask_for(&id),
+            }
+        }
+        self.temp_pushed();
+    }
+
+    /// The popover's Install helper: the popover closes and the sheet opens.
+    pub(super) fn quick_offer_clicked(&mut self) {
+        self.quick_finish_glide();
+        self.quick.open = false;
+        self.quick
+            .temp
+            .borrow_mut()
+            .ask_for(crate::temp_helper::INSTALL);
+        self.temp_pushed();
+    }
+
+    pub(super) fn temp_sheet_cancel(&mut self) {
+        self.quick.temp.borrow_mut().cancel();
+        self.temp_pushed();
+        self.focus_terminal();
+    }
+
+    /// Install or Remove: the run starts (one UAC prompt) and the sheet closes.
+    pub(super) fn temp_sheet_primary(&mut self) {
+        self.quick.temp.borrow_mut().confirm();
+        self.temp_pushed();
+        self.focus_terminal();
+    }
+
+    pub(super) fn temp_sheet_tick(&mut self) {
+        self.quick.temp.borrow_mut().toggle_tick();
+        self.temp_pushed();
+    }
+
+    /// The state changed: the sheet, the popover's offer and Settings' row follow.
+    fn temp_pushed(&mut self) {
+        if let Some(app) = self.weak.upgrade() {
+            let sheet = self.quick.temp.borrow().sheet();
+            app.set_temp_sheet_open(sheet.is_some());
+            if let Some(s) = sheet {
+                app.set_temp_sheet(crate::TempSheetLook {
+                    title: s.title.into(),
+                    body: s.body.into(),
+                    faceit: s.faceit.into(),
+                    tick_shown: s.tick_shown,
+                    ticked: s.ticked,
+                    primary: s.primary.into(),
+                });
+            }
+        }
+        self.quick_redraw();
+        if let Some(s) = self.settings.clone()
+            && let Ok(mut s) = s.try_borrow_mut()
+        {
+            s.temp_helper_changed();
         }
     }
 }

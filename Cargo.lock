@@ -1861,6 +1861,7 @@ dependencies = [
  "flare-shells",
  "flare-surfaces",
  "flare-tabs",
+ "flare-temp-helper",
  "flare-term",
  "flare-theme",
  "flare-update",
@@ -2190,6 +2191,14 @@ dependencies = [
  "flare-win",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "flare-temp-helper"
+version = "0.1.0"
+dependencies = [
+ "sha2 0.10.9",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

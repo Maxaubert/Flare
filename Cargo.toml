@@ -19,6 +19,7 @@ members = [
     "crates/flare-surfaces",
     "crates/flare-device",
     "crates/flare-emu-host",
+    "crates/flare-temp-helper",
     "crates/flare-web",
     "crates/flare-cef",
     "crates/flare-ctl",

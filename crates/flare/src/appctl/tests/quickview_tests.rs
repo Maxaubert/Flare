@@ -689,6 +689,57 @@ fn how_to_set_it_up_closes_the_popover_and_opens_the_page() {
     assert!(in_panel || in_browser, "the setup page opens");
 }
 
+/// Rule 1485: on a supported PC with no helper and no CPU temp source, the popover offers the helper; its button
+/// closes the popover and opens the sheet; Cancel closes the sheet. With a CPU temp source reading, no offer. The test
+/// runs with `NoHelperOs`: nothing is installed and no UAC prompt can open.
+#[test]
+fn the_popover_offers_the_helper_and_its_button_opens_the_sheet() {
+    use crate::temp_helper::{Facts, OFFER_LINE, Reach, TempMsg};
+    let f = live_side();
+    f.ctl.borrow_mut().quick_clicked();
+    assert_eq!(
+        f.h.comp.get_quick_offer().as_str(),
+        "",
+        "an unsupported PC: no offer"
+    );
+    let supported = Facts {
+        supported: true,
+        record: None,
+        reach: Some(Reach::Absent),
+        pawnio_current: true,
+    };
+    f.ctl
+        .borrow_mut()
+        .on_msg(UiMsg::TempHelper(TempMsg::Facts(supported.clone())));
+    assert_eq!(f.h.comp.get_quick_offer().as_str(), OFFER_LINE);
+    assert!(f.h.comp.get_quick_offer_button());
+    f.ctl.borrow_mut().quick_offer_clicked();
+    assert!(!f.h.comp.get_quick_open(), "the popover closes");
+    assert!(f.h.comp.get_temp_sheet_open(), "the sheet opens");
+    assert_eq!(
+        f.h.comp.get_temp_sheet().title.as_str(),
+        "Install the CPU temperature helper?"
+    );
+    assert!(f.h.comp.get_temp_sheet().faceit.contains("FACEIT"));
+    f.ctl.borrow_mut().temp_sheet_cancel();
+    assert!(!f.h.comp.get_temp_sheet_open());
+    // Settings' Remove: the sheet in its Remove look.
+    f.ctl
+        .borrow_mut()
+        .on_msg(UiMsg::TempHelper(TempMsg::Button("remove".into())));
+    assert_eq!(f.h.comp.get_temp_sheet().primary.as_str(), "Remove");
+    f.ctl.borrow_mut().temp_sheet_cancel();
+    // A CPU temp source reads: no offer.
+    let mut caps = all_caps();
+    caps.cpu_temp = true;
+    f.ctl.borrow_mut().on_msg(UiMsg::PcCaps(caps));
+    f.ctl.borrow_mut().quick_clicked();
+    if !f.h.comp.get_quick_open() {
+        f.ctl.borrow_mut().quick_clicked();
+    }
+    assert_eq!(f.h.comp.get_quick_offer().as_str(), "");
+}
+
 // ---- the account source (rules 1408 to 1411) and the foot (rule 1416) ----
 
 fn api_running(f: &Fx) -> bool {

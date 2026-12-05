@@ -11,3 +11,5 @@ assets/mermaid/mermaid.min.js -text
 # The Android agent helper (built by tools/android-agent/build.py; its hash is checked byte for byte).
 *.jar binary
 assets/three/viewer.js -text
+# The PawnIO module the CPU temperature helper loads (its SHA-256 is pinned byte for byte).
+*.bin binary

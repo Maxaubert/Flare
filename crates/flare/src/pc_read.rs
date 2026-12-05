@@ -1,5 +1,6 @@
 //! The quick view's PC readers (rule 1417), one per system, each read on the sampler's worker thread only (never the
-//! UI thread) and only for what the window wants. No admin rights and no driver anywhere.
+//! UI thread) and only for what the window wants. Flare itself uses no admin rights and no driver; the one exception
+//! is read from outside: the CPU temperature helper's pipe (rule 1485), a service the user chose to install.
 //!
 //! Windows: RAM `GlobalMemoryStatusEx`; CPU `GetSystemTimes`; each core `NtQuerySystemInformation`
 //! (SystemProcessorPerformanceInformation, the processor group Flare runs in: 64 logical CPUs at most); GPU load, VRAM
@@ -8,7 +9,8 @@
 //! from DXGI (each PDH query made once and reused; the wildcard is expanded by PDH on the worker); the system drive
 //! `GetDiskFreeSpaceExW`; disk rates PDH `PhysicalDisk(_Total)`; network `GetIfTable2` (hardware adapters, no filter
 //! rows, no loopback); battery `GetSystemPowerStatus`; uptime `GetTickCount64`; CPU temperature (rule 1460) from
-//! LibreHardwareMonitor's WMI namespace, else HWiNFO's shared memory, else the ACPI thermal zone through PDH (parsing in
+//! Flare's helper's pipe (rule 1485), else LibreHardwareMonitor's WMI namespace, else HWiNFO's shared memory, else the
+//! ACPI thermal zone through PDH (parsing in
 //! `cpu_temp.rs`; each source looked for on first ask and again while absent, the WMI connect and every WMI read
 //! bounded by a timeout; rule 1461).
 //!
@@ -818,6 +820,8 @@ mod win {
     /// fails at once), and the ACPI zone only when no monitor answered.
     pub(super) struct CpuTemp {
         order: cpu_temp::Order,
+        /// When the helper's pipe may be asked again (while it is absent or not the helper's: every `LHM_RETRY`).
+        helper_next: Instant,
         /// LHM's services and the CPU package sensor's identifier.
         lhm: Option<(Wmi, String)>,
         /// When LHM may be looked for again; none once it timed out.
@@ -834,6 +838,7 @@ mod win {
         pub(super) fn open() -> Self {
             CpuTemp {
                 order: cpu_temp::Order::default(),
+                helper_next: Instant::now(),
                 lhm: None,
                 lhm_next: Some(Instant::now()),
                 hw: None,
@@ -884,6 +889,21 @@ mod win {
     }
 
     impl cpu_temp::Sources for CpuTemp {
+        /// The helper's frame (rule 1485): one pipe read of 32 bytes, bounded by 200 ms, trusted only from a
+        /// SYSTEM-owned pipe served from session 0. While there is no such pipe it is asked every `LHM_RETRY`.
+        fn helper(&mut self) -> Option<f32> {
+            if Instant::now() < self.helper_next {
+                return None;
+            }
+            match flare_temp_helper::win::client::read(Duration::from_millis(200)) {
+                Ok(f) => f.celsius().and_then(cpu_temp::plausible),
+                Err(_) => {
+                    self.helper_next = Instant::now() + LHM_RETRY;
+                    None
+                }
+            }
+        }
+
         fn lhm(&mut self) -> Option<f32> {
             self.find_lhm();
             let (w, id) = self.lhm.as_ref()?;
@@ -954,6 +974,19 @@ mod win {
 
         fn ms(t: Instant) -> f64 {
             t.elapsed().as_secs_f64() * 1e3
+        }
+
+        /// Rule 1485: what the CPU temperature helper's pipe gives on this PC (absent until the helper is installed).
+        /// Read only: it opens the pipe like Flare does, with the server check, and installs nothing.
+        #[test]
+        #[ignore = "reads this PC's CPU temperature helper pipe and prints what it gives"]
+        fn the_cpu_temp_helper_on_this_pc() {
+            let t = Instant::now();
+            let r = flare_temp_helper::win::client::read(Duration::from_millis(500));
+            eprintln!("0. Flare's helper pipe: {r:?} in {:.1} ms", ms(t));
+            if let Ok(f) = r {
+                eprintln!("   celsius: {:?}, CCDs: {:?}", f.celsius(), f.ccds);
+            }
         }
 
         #[test]

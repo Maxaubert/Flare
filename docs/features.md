@@ -3504,5 +3504,6 @@ Claude Code status line does not have to carry them." Spec: `docs/superpowers/sp
   page and Find tests in `flare-settings`, and the tones test in `flare-theme`. Screenshots at 100 and 150 percent
   (the window shots in the default theme, the component shots in the Slint defaults):
   `docs/screenshots/quickview/` (`FLARE_QUICKVIEW_SHOTS=<folder> cargo test -p flare --bin flare screenshots_of_the_card`).
-- **Not yet.** Items from plugins (a later spec). CPU temperature (no public, driver-free way on either system); GPU,
+- **CPU temperature (2026-12-05).** From LibreHardwareMonitor, HWiNFO or the ACPI zone (rule 1460), and first from Flare's own CPU temperature helper (rule 1485, Windows with an AMD Ryzen CPU): a LocalSystem service installed on request with one UAC prompt, reading the CPU's own sensor through the PawnIO driver, offered in the popover's foot while nothing reads and in Settings > Agents. See `docs/quick-view.md` and the spec `docs/superpowers/specs/2026-12-05-cpu-temp-helper.md`.
+- **Not yet.** Items from plugins (a later spec). CPU temperature on a Mac or an Intel PC without a monitor; GPU,
   VRAM and disk activity on macOS; Flare's own memory and the CPU clock.

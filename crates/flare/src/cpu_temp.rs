@@ -1,6 +1,10 @@
 //! The quick view's CPU temperature (rule 1460): Windows has no built-in reader for it (the ACPI thermal zone is the
-//! board's, and many boards report none), so it is read from a hardware monitor the user already runs, in this order:
+//! board's, and many boards report none), so it is read from Flare's own helper or a hardware monitor the user already
+//! runs, in this order:
 //!
+//! 0. Flare's CPU temperature helper (rule 1485, `temp_helper.rs`): its pipe `\\.\pipe\flare-temp-helper-v1`, served by
+//!    a LocalSystem service the user installed on purpose, which reads the AMD CPU's own sensor through PawnIO. One
+//!    32-byte frame, trusted only from a SYSTEM-owned pipe served from session 0.
 //! 1. LibreHardwareMonitor's WMI namespace `root\LibreHardwareMonitor` (class `Sensor`), present while LHM runs. The
 //!    CPU's hardware is `/amdcpu/N` or `/intelcpu/N` (LHM `GenericCpu.CreateIdentifier`); its package sensor is
 //!    "CPU Package" on Intel (`IntelCpu.cs`) and "Core (Tctl/Tdie)", "Core (Tctl)" or "Core (Tdie)" on AMD Zen
@@ -198,8 +202,10 @@ pub fn pick_acpi(kelvin: impl Iterator<Item = f64>) -> Option<f32> {
         })
 }
 
-/// The three sources, asked by `Order`. The Windows reader implements them; the tests use a fake.
+/// The four sources, asked by `Order`. The Windows reader implements them; the tests use a fake.
 pub trait Sources {
+    /// Flare's own helper (rule 1485).
+    fn helper(&mut self) -> Option<f32>;
     fn lhm(&mut self) -> Option<f32>;
     fn hwinfo(&mut self) -> Option<f32>;
     fn acpi(&mut self) -> Option<f32>;
@@ -212,18 +218,18 @@ pub const HOLD: u32 = 1;
 /// The order the sources are asked in, with what it remembers between ticks (rule 1461).
 #[derive(Debug, Default)]
 pub struct Order {
-    /// A hardware monitor (LHM or HWiNFO) answered in this run: the ACPI zone is never asked again, so a monitor that
-    /// stops is not swapped for the board's zone under the same name.
+    /// The helper or a hardware monitor (LHM or HWiNFO) answered in this run: the ACPI zone is never asked again, so a
+    /// source that stops is not swapped for the board's zone under the same name.
     monitor: bool,
     last: Option<f32>,
     misses: u32,
 }
 
 impl Order {
-    /// LHM, else HWiNFO, else (only while no monitor answered in this run) the ACPI zone. The sources after the one
-    /// that answers are not asked.
+    /// The helper, else LHM, else HWiNFO, else (only while none of them answered in this run) the ACPI zone. The
+    /// sources after the one that answers are not asked.
     pub fn read(&mut self, s: &mut impl Sources) -> Option<f32> {
-        let from_monitor = s.lhm().or_else(|| s.hwinfo());
+        let from_monitor = s.helper().or_else(|| s.lhm()).or_else(|| s.hwinfo());
         if from_monitor.is_some() {
             self.monitor = true;
         }
@@ -399,6 +405,7 @@ mod tests {
     /// What each fake source answers next, and who was asked.
     #[derive(Default)]
     struct Fake {
+        helper: Option<f32>,
         lhm: Option<f32>,
         hw: Option<f32>,
         acpi: Option<f32>,
@@ -406,6 +413,10 @@ mod tests {
     }
 
     impl Sources for Fake {
+        fn helper(&mut self) -> Option<f32> {
+            self.asked.push("helper");
+            self.helper
+        }
         fn lhm(&mut self) -> Option<f32> {
             self.asked.push("lhm");
             self.lhm
@@ -429,7 +440,11 @@ mod tests {
             ..Fake::default()
         };
         assert_eq!(Order::default().read(&mut f), Some(48.0));
-        assert_eq!(f.asked, vec!["lhm", "hwinfo"], "ACPI is not asked");
+        assert_eq!(
+            f.asked,
+            vec!["helper", "lhm", "hwinfo"],
+            "ACPI is not asked"
+        );
         let mut f = Fake {
             lhm: Some(55.0),
             hw: Some(48.0),
@@ -437,7 +452,7 @@ mod tests {
             ..Fake::default()
         };
         assert_eq!(Order::default().read(&mut f), Some(55.0), "LHM first");
-        assert_eq!(f.asked, vec!["lhm"]);
+        assert_eq!(f.asked, vec!["helper", "lhm"]);
         let mut f = Fake {
             acpi: Some(30.0),
             ..Fake::default()
@@ -447,7 +462,7 @@ mod tests {
             Some(30.0),
             "no monitor: the zone"
         );
-        assert_eq!(f.asked, vec!["lhm", "hwinfo", "acpi"]);
+        assert_eq!(f.asked, vec!["helper", "lhm", "hwinfo", "acpi"]);
         // No source reads: none (the item is then left out, rule 1417).
         let mut f = Fake::default();
         assert_eq!(Order::default().read(&mut f), None);
@@ -490,5 +505,25 @@ mod tests {
         f.lhm = None;
         let _ = o.read(&mut f);
         assert_eq!(o.read(&mut f), None);
+    }
+
+    /// Rule 1485: the helper is asked first; with it reading, no monitor and no zone is asked. A helper that stops is
+    /// a monitor like the others: never swapped for the board's zone.
+    #[test]
+    fn the_helper_is_asked_first_and_counts_as_a_monitor() {
+        let mut f = Fake {
+            helper: Some(54.25),
+            lhm: Some(55.0),
+            acpi: Some(30.0),
+            ..Fake::default()
+        };
+        let mut o = Order::default();
+        assert_eq!(o.read(&mut f), Some(54.25));
+        assert_eq!(f.asked, vec!["helper"]);
+        f.helper = None;
+        f.lhm = None;
+        assert_eq!(o.read(&mut f), Some(54.25), "one miss holds");
+        assert_eq!(o.read(&mut f), None, "then none, not the zone's 30");
+        assert!(!f.asked.contains(&"acpi"));
     }
 }
