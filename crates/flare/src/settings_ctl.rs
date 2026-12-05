@@ -3367,6 +3367,14 @@ mod tests {
                 SetKind::Slider,
             ),
             (
+                Control::Stepper {
+                    value: 5,
+                    min: 1,
+                    max: 30,
+                },
+                SetKind::Stepper,
+            ),
+            (
                 Control::Colour {
                     value: "#fe8f34".into(),
                     range,
@@ -3941,6 +3949,10 @@ mod tests {
                         }
                     }
                     SetKind::Slider => f.b().invoke_row_slide(id.as_str().into(), 20),
+                    SetKind::Stepper => {
+                        f.b().invoke_row_slide(id.as_str().into(), 20);
+                        f.b().invoke_row_text(id.as_str().into(), "7".into());
+                    }
                     SetKind::Colour => {
                         f.b()
                             .invoke_colour_edited(id.as_str().into(), "#336699".into());
