@@ -6580,7 +6580,8 @@ it fails with the fade taken out) and the `card-tabs-fade` screenshot. Source: M
 the items that go behind the card").
 
 1460. **CPU temp is read from a hardware monitor the user runs, in a fixed order, and left out when none reads.** The
-Performance item "CPU temp" (`pc.cpu_temp`, card label "CPU °C", next to GPU temp, ticked by default) reads, all user
+Performance item "CPU temp" (`pc.cpu_temp`, card label "CPU °C", next to GPU temp; listed in the popover but not
+ticked by default, `PERF_ON` leaves it out: Max, 2026-12-05) reads, all user
 mode with no driver and no admin rights: (1) LibreHardwareMonitor's WMI namespace `root\LibreHardwareMonitor` (LHM
 0.9.4 and older; 0.9.5 dropped WMI, LHM issue #2143), class `Sensor`, the CPU package sensor of `/amdcpu/N` or
 `/intelcpu/N` ("CPU Package", "Core (Tctl/Tdie)", "Core (Tdie)", "Core (Tctl)", "Core Max", in that order; picked by
@@ -6597,13 +6598,16 @@ first ask. The probe posts the other caps first and CPU temp after, so a slow mo
 reads: the item is left out of the popover and the card (rule 1417); the dash shows only before the first reading. A
 saved list gets it unticked at the end (rule 1413). Held by `cpu_temp::tests` (each parser on fake rows and buffers,
 the order, none reads none), `a_float_variant_reads_as_a_number` (`pc_read.rs`), `every_item_reads_its_value_and_units`,
-`unreadable_items_are_left_out` (left out without a source; drawn in Bars and Dials with one) and the ignored live check
+`unreadable_items_are_left_out` (left out without a source; drawn in Bars and Dials with one once ticked),
+`the_defaults_are_on_usage_bars_above_performance_dials` (flare-settings) and
+`the_defaults_draw_usage_bars_then_performance_dials` (listed, not ticked, not drawn by default) and the ignored live check
 `pc_read::win::live::each_cpu_temp_source_on_this_pc`. Source: Max, 2026-12-05 ("we dont have cpu temp in the small
 display quick view card, fix that"); on his PC (Ryzen 9 9950X3D, ASUS board) Windows' own thermal zone counters return
 nothing, so a monitor is needed.
 
 1461. **CPU temp follows its source while the card shows: a lost source takes the item off, a new one brings it back,
-and a monitor is never swapped for the board's zone.** Once LHM or HWiNFO answered in this run, the ACPI zone is not
+and a monitor is never swapped for the board's zone.** This is about the item once the user ticked it (it is not
+ticked by default, rule 1460); unticked, it still leaves and rejoins the popover's list the same way. Once LHM or HWiNFO answered in this run, the ACPI zone is not
 asked again, so 65 °C never turns into the board's 28 °C under the same name. After a reading, one empty tick still
 shows the last value (a single failed WMI query does not blink); the next empty tick reads none, and the sampler then
 drops CPU temp's cap before it posts that reading, so the item leaves the card with no dash (HWiNFO free stops sharing

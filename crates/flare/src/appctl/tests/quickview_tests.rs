@@ -127,9 +127,15 @@ fn the_defaults_show_usage_then_performance_and_a_reading_fills_them() {
     );
     f.ctl.borrow_mut().on_msg(UiMsg::PcCaps(all_caps()));
     assert_eq!(
-        card(&f).len(),
-        6,
-        "the probe found the GPU and the CPU temp"
+        card(&f).iter().map(|(i, _)| i.as_str()).collect::<Vec<_>>(),
+        vec![
+            "claude.weekly",
+            "claude.fable",
+            "pc.cpu",
+            "pc.ram",
+            "pc.gpu"
+        ],
+        "the probe found the GPU; CPU temp is readable but not ticked by default (rule 1460)"
     );
     assert_eq!(values(&f)[..1], ["\u{2013}"], "no reading yet");
     let id = f.ctl.borrow().front_id().unwrap();
@@ -173,6 +179,10 @@ fn cpu_temp_leaves_when_its_source_goes_and_comes_back_when_found() {
     let f = live_side();
     let shown = |f: &Fx| card(f).into_iter().find(|(i, _)| i == "pc.cpu_temp");
     f.ctl.borrow_mut().on_msg(UiMsg::PcCaps(all_caps()));
+    assert_eq!(shown(&f), None, "readable but not ticked by default");
+    // The user ticks it in the popover.
+    f.ctl.borrow_mut().quick_toggle("pc.cpu_temp");
+    assert!(quickview_sections(&f.prefs)[1].is_on("pc.cpu_temp"));
     let reading = |t: Option<f32>| PcReading {
         cpu_temp: t,
         ..PcReading::default()
@@ -269,13 +279,7 @@ fn the_popover_writes_ticks_and_each_sections_style() {
     assert_eq!(p[0].name.as_str(), "CLAUDE USAGE");
     assert_eq!(p.iter().filter(|p| p.kind == 0).count(), 2);
     let rows: Vec<String> = p.iter().map(|p| p.id.to_string()).collect();
-    for id in [
-        "claude.weekly",
-        "claude.fable",
-        "pc.cpu",
-        "pc.ram",
-        "pc.cpu_temp",
-    ] {
+    for id in ["claude.weekly", "claude.fable", "pc.cpu", "pc.ram"] {
         f.ctl.borrow_mut().quick_toggle(id);
     }
     assert_eq!(qi_shown(&f), vec!["pc.gpu"]);

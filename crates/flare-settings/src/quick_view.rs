@@ -44,9 +44,9 @@ pub const RETIRED: [&str; 1] = ["claude.context"];
 fn retired(id: &str) -> bool {
     RETIRED.contains(&id)
 }
-/// The Performance section before anybody chose: CPU, RAM, GPU and CPU temp ticked (CPU temp shows only where a
-/// hardware monitor reads it, rule 1460). An item a machine cannot read is left out by the window; one this list does
-/// not name yet joins at the end.
+/// The Performance section before anybody chose: CPU, RAM and GPU ticked. CPU temp is listed but not ticked (it shows
+/// only where a hardware monitor reads it, rule 1460; Max, 2026-12-05). An item a machine cannot read is left out by
+/// the window; one this list does not name yet joins at the end.
 pub const PERF_ITEMS: [&str; 12] = [
     "pc.cpu",
     "pc.cores",
@@ -61,7 +61,7 @@ pub const PERF_ITEMS: [&str; 12] = [
     "pc.battery",
     "pc.uptime",
 ];
-pub const PERF_ON: [&str; 4] = ["pc.cpu", "pc.ram", "pc.gpu", "pc.cpu_temp"];
+pub const PERF_ON: [&str; 3] = ["pc.cpu", "pc.ram", "pc.gpu"];
 
 /// How a section draws its items on the card.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -303,9 +303,10 @@ mod tests {
         assert!(!list[0].is_on("claude.five_hour"), "5-hour is off");
         assert_eq!(list[1].id, PERF);
         assert_eq!(list[1].style, SectionStyle::Dials);
-        assert_eq!(
-            list[1].on,
-            vec!["pc.cpu", "pc.ram", "pc.gpu", "pc.cpu_temp"]
+        assert_eq!(list[1].on, vec!["pc.cpu", "pc.ram", "pc.gpu"]);
+        assert!(
+            list[1].items.iter().any(|i| i == "pc.cpu_temp") && !list[1].is_on("pc.cpu_temp"),
+            "CPU temp is listed, not ticked (rule 1460)"
         );
     }
 

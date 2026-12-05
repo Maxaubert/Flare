@@ -48,8 +48,9 @@ The card shows only numbers that are the same in every tab. A session's own numb
 offered: they belong to one session, and the card is for the whole app (Context was removed on 2026-11-30, rule 1418;
 a saved choice that still names it simply drops it).
 
-By default the card shows Weekly limit and Fable limit as bars, and CPU, RAM, GPU and CPU temp (where it is read) as
-dials. A choice you saved before CPU temp existed gets it unticked at the end of Performance. Percent values turn amber at
+By default the card shows Weekly limit and Fable limit as bars, and CPU, RAM and GPU as dials. CPU temp is not ticked
+by default: tick it in the popover (it is listed where a monitor reads it). A choice you saved before CPU temp existed
+gets it unticked at the end of Performance. Percent values turn amber at
 80 % and red at 95 %; a temperature at 80 °C and 95 °C; a battery when it runs low. Switch the card off in Settings >
 Agents > Claude Code > Usage in the sidebar. It shows only with vertical tabs and an open sidebar.
 Tabs that scroll on under the card fade out as they go.

@@ -177,7 +177,7 @@ fn near(a: f32, b: f32, tol: f32) -> bool {
 }
 
 /// Rule 1403: the card is a fixed-height item right above the foot; the tab list takes the rest. The defaults: two
-/// Bars rows (Weekly and Fable), the rule, a row of three dials and CPU temp under them.
+/// Bars rows (Weekly and Fable), the rule and a row of three dials (CPU temp is not ticked by default, rule 1460).
 #[test]
 fn the_card_sits_above_the_foot_and_the_tab_list_keeps_the_rest() {
     for s in SCALES {
@@ -185,11 +185,7 @@ fn the_card_sits_above_the_foot_and_the_tab_list_keeps_the_rest() {
         assert!(h.comp.get_quick_visible(), "scale {s}");
         let ch = h.comp.get_quick_h();
         assert!(
-            near(
-                ch,
-                10.0 + 20.0 + 8.0 + 20.0 + 19.0 + 46.0 + 8.0 + 46.0 + 10.0,
-                1.0
-            ),
+            near(ch, 10.0 + 20.0 + 8.0 + 20.0 + 19.0 + 46.0 + 10.0, 1.0),
             "scale {s}: card {ch}"
         );
         // 8 below the card, then the foot (51).
@@ -421,9 +417,9 @@ fn each_section_draws_in_its_own_style_with_a_rule_between() {
 #[test]
 fn a_row_cut_by_the_card_fades_out() {
     for s in SCALES {
-        // The real default card (two dial rows) leaves the list a whole number of rows tall, so the list is scrolled
-        // part way: the edge then cuts a row.
-        let h = side(s, 12, &defaults());
+        // A card with two dial rows (the defaults and CPU temp) leaves the list a whole number of rows tall, so the
+        // list is scrolled part way: the edge then cuts a row.
+        let h = side(s, 12, &with_cpu_temp());
         h.wheel(110.0, 120.0, 0.0, -20.0);
         h.advance(600);
         let f = h.render();
@@ -689,6 +685,13 @@ fn pop_with(
 
 fn defaults() -> Vec<QuickSection> {
     qi::in_force(&default_sections(), &all_caps())
+}
+
+/// The defaults with CPU temp ticked too: a second dial row.
+fn with_cpu_temp() -> Vec<QuickSection> {
+    let mut l = defaults();
+    l[1].on.push("pc.cpu_temp".into());
+    l
 }
 
 fn pop(scale: f32) -> Pop {
@@ -1058,7 +1061,7 @@ fn screenshots_of_the_card_and_the_popover() {
         let list = defaults();
         save(side(s, 1, &list).render(), "card-bars-dials");
         // Scrolled part way, so a tab row is half under the card and fades.
-        let fade = side(s, 12, &list);
+        let fade = side(s, 12, &with_cpu_temp());
         fade.wheel(110.0, 120.0, 0.0, -20.0);
         fade.advance(600);
         save(fade.render(), "card-tabs-fade");

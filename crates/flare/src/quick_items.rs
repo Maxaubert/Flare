@@ -993,8 +993,8 @@ mod tests {
             .iter()
             .map(|r| (r.item.id, r.col, r.y, r.rule))
             .collect();
-        // Bars: Weekly and Fable, 20 px rows 8 apart; then 9, the rule, 9; then CPU, RAM, GPU on one dial row and CPU
-        // temp under them.
+        // Bars: Weekly and Fable, 20 px rows 8 apart; then 9, the rule, 9; then CPU, RAM, GPU on one dial row. CPU
+        // temp is readable here but not ticked by default (rule 1460).
         assert_eq!(
             got,
             vec![
@@ -1003,14 +1003,17 @@ mod tests {
                 ("pc.cpu", 0, 77.0, true),
                 ("pc.ram", 1, 77.0, false),
                 ("pc.gpu", 2, 77.0, false),
-                ("pc.cpu_temp", 0, 77.0 + DIAL_H + DIAL_GAP, false),
             ]
         );
-        assert_eq!(h, 77.0 + 2.0 * DIAL_H + DIAL_GAP + CARD_PAD);
+        assert_eq!(h, 77.0 + DIAL_H + CARD_PAD);
         assert_eq!(
             accessible(&rows.iter().map(|r| r.item.clone()).collect::<Vec<_>>()),
-            "Quick view: weekly 84 %, Fable 16 %, CPU 23 %, RAM 33 %, GPU 47 %, CPU temp 58 \u{b0}C. Opens the choices."
+            "Quick view: weekly 84 %, Fable 16 %, CPU 23 %, RAM 33 %, GPU 47 %. Opens the choices."
         );
+        // It is still offered in the popover, unticked.
+        let (p, _) = picks(&list, &all_caps(), &facts(), &utc);
+        let temp = p.iter().find(|p| p.id() == "pc.cpu_temp").unwrap();
+        assert!(temp.item.is_some() && !list[1].is_on("pc.cpu_temp"));
     }
 
     /// Rule 1414: each section draws in its own style, in the list's order; a section with nothing ticked takes no
@@ -1147,13 +1150,16 @@ mod tests {
             "no hardware monitor runs: CPU temp is not listed (rule 1460)"
         );
         assert!(listed.contains(&"pc.cpu"));
+        // CPU temp ticked by the user (it is not by default), GPU ticked by default; both unreadable here.
+        let mut list = list;
+        list[1].on.push("pc.cpu_temp".into());
         let (rows, _) = card_layout(&list, &caps, &facts(), &utc);
         assert!(
             rows.iter()
                 .all(|r| r.item.id != "pc.gpu" && r.item.id != "pc.cpu_temp"),
             "GPU and CPU temp are ticked but unreadable"
         );
-        // Readable again (a monitor found by the probe): CPU temp is drawn, in every style.
+        // Readable again (a monitor found by the probe): the ticked CPU temp is drawn, in every style.
         let temp = Caps {
             cpu_temp: true,
             ..caps
@@ -1190,13 +1196,7 @@ mod tests {
                 .collect()
         };
         let before = rows(&list);
-        for id in [
-            "claude.weekly",
-            "claude.fable",
-            "pc.cpu",
-            "pc.ram",
-            "pc.cpu_temp",
-        ] {
+        for id in ["claude.weekly", "claude.fable", "pc.cpu", "pc.ram"] {
             list = flip(&list, &caps, id).unwrap();
         }
         assert_eq!(rows(&list), before, "no row moved");
