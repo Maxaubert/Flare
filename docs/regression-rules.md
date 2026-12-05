@@ -6358,34 +6358,49 @@ delay"; step 1 approved: measure and quick wins, no push protocol).
 (`protocol.md`, `tabs.list`). It rides on the answer only, never on `TabFact`, so no `tabs` or `agent` event carries it
 and a plugin with `tabs` alone never sees it. The agent never does (rule S3: it reads no session), nor a remote link or
 the bridge. A hidden session is never listed (rule 1302). The `id` hashes the tab, the time its question state began
-and the widget's words: it holds while the same question shows and a hook report coming later leaves it alone; the next
-of several questions, or the same words asked again, is a new id. The rule is one predicate,
-`Grant::may_read_questions`. Held by `only_tabs_and_sessions_together_read_the_pending_questions` (`grant.rs`),
+and a count the hub takes anew when a question state begins and when the words on screen (the widget's question or the
+permission line) change to other words in it. So it holds while the same question shows, from before the screen is read to after, on the
+review screen, through a flicker of the screen and when a hook report comes later; the next of several questions, the
+next prompt with another line, or the same words asked again in a new question state is a new id. The hub follows the
+question state after every indicator event, not once a batch, so a question, work and a question in one batch are two
+questions. When a local tab's question state begins, the watch is asked for a fresh look, and the screen counts only
+from a look taken since then (an older one may show the last question), so the first 150 ms read `unknown`. On a remote viewer tab only the host's widget words come: its permission prompt and review are `unknown`,
+and no hook report reaches it (the hooks run on the host). The rule is one predicate, `Grant::may_read_questions`. Held
+by `only_tabs_and_sessions_together_read_the_pending_questions` (`grant.rs`),
 `only_a_plugin_with_tabs_and_sessions_asks_for_the_questions` (`ctl_app.rs`),
 `the_wide_list_carries_the_pending_question_only_for_a_caller_that_may_read_it` (`remote_flows.rs`),
-`a_pending_question_lives_as_long_as_the_question_and_keeps_its_id` (`agent_hub.rs`) and
+`a_pending_question_lives_as_long_as_the_question_and_keeps_its_id`,
+`a_local_permission_prompt_pairs_its_report_and_the_next_prompt_keeps_none_of_it`,
+`the_next_prompt_in_one_question_state_is_a_new_question`,
+`a_local_ask_keeps_its_id_until_the_next_question_and_options_follow_the_words` (`agent_hub.rs`) and
 `the_id_is_stable_for_one_question_and_new_for_the_next` (`pending_question.rs`). Source: Max, 2026-12-05 (the session
 bridge design study, phase 1).
 
 1441. **A permission prompt keeps its "Do you want to ...?" line beside the question, and what the watch says is
-unchanged.** `question::permission_line` holds to `looks_like_question`'s guard (no prompt box up, the line and a
-numbered "1. Yes" both there) and takes the last such line, since the rows reach into scrollback where the conversation
-may quote the phrase. The watch keeps it in its own field (`QuestionWatch::permission`), so `current`, `poll`, the
-remote link's `question_text`, Sonara's post and rule 1381's busy check are as before. Held by
-`the_permission_line_is_kept_only_while_the_prompt_shows`,
-`the_permission_line_is_the_last_one_and_never_with_the_prompt_box_up` (`question.rs`) and
+unchanged.** `question::permission_line` holds to `looks_like_question`'s guard (no prompt box up) and takes the line
+only from the few rows just above the last numbered "1. Yes", below any rule between them, joining a line wrapped over
+rows: the rows reach into scrollback where the conversation may quote the phrase, and a prompt that asks in other words
+("Would you like to proceed?") gives no line rather than an older one. The watch keeps it in its own field
+(`QuestionWatch::permission`), so `current`, `poll`, the remote link's `question_text`, Sonara's post and rule 1381's
+busy check are as before. Held by `the_permission_line_is_kept_only_while_the_prompt_shows`,
+`the_permission_line_is_the_last_one_and_never_with_the_prompt_box_up`,
+`the_permission_line_is_never_borrowed_and_a_wrapped_one_is_joined` (`question.rs`) and
 `keeps_the_permission_line_beside_the_question_and_drops_it_with_the_prompt` (`question_watch.rs`).
 
 1442. **The agent's hooks report what it is about to ask, write only, and Flare cleans every field again.**
 `flare-mcp --hook-context --question` runs as the `PermissionRequest` hook (every tool) and the `PreToolUse` hook of
-`AskUserQuestion`, after the state hook of the same event, and is left out with the other `flare-mcp` hooks when there
-is no program. It sends `convo.question` (a permission prompt's tool and a preview of its input of at most 300
-characters, never the whole input; an AskUserQuestion's questions and options) and prints nothing, so it never answers
-and never holds the prompt past `HOOK_BUDGET`. Flare takes it from the agent grant only, for the token's own tab (a
-plugin that holds `convo` is `forbidden`), and cleans and caps every string and count on the call's worker, since any
-process in the tab holds the token. Nothing is read back. Held by
-`the_question_hook_reports_an_ask_and_its_options`,
-`the_question_hook_reports_a_permission_prompt_with_a_short_preview` (`flare-mcp` `hook.rs`),
+`AskUserQuestion`, beside the state hook of the same event (Claude Code runs an event's hooks in parallel, so either may
+come first, and Flare copes with both orders), and is left out with the other `flare-mcp` hooks when there is no
+program. It sends `convo.question` (a permission prompt's tool and a preview of its input of at most 300 characters: one
+field of a known tool, else the input's JSON cut, which is all of a short input; an AskUserQuestion's questions and
+options) and prints nothing, so it never answers and never holds the prompt past `HOOK_BUDGET`. It reads up to 32 MiB of
+input (a `PermissionRequest` holds the tool's whole input); an input cut at that cap does not parse and sends nothing.
+Flare takes it from the agent grant only, for the token's own tab: `Grant::may_call` refuses `convo.question` to every
+other grant, so `hello` never offers it to a plugin, and the dispatcher refuses it again (`forbidden`). Flare cleans and
+caps every string and count on the call's worker, since any process in the tab holds the token. Nothing is read back.
+Held by `the_question_hook_reports_an_ask_and_its_options`,
+`the_question_hook_reports_a_permission_prompt_with_a_short_preview`,
+`a_question_input_cut_at_the_cap_sends_nothing` (`flare-mcp` `hook.rs`),
 `a_permission_prompt_and_an_ask_tell_flare_what_is_asked` (`plugin.rs`),
 `the_agent_may_report_its_question_but_still_reads_no_session` (`grant.rs`),
 `only_the_agents_hooks_report_a_question_and_only_for_its_own_tab` (`ctl_app.rs`) and
@@ -6393,9 +6408,20 @@ process in the tab holds the token. Nothing is read back. Held by
 fields from https://code.claude.com/docs/en/hooks, read 2026-12-05.
 
 1443. **A hook report is paired with one appearance of the question, and options are never guessed.** It must come at
-most `HOOK_PAIR_MS` (30 s) before the question state begins, goes when the question goes, and expires when no question
-followed it. A different report while one is held (prompts queued by parallel tool calls) marks the pair mixed, and none of either is given until the question goes; the same report twice is no mix. A permission report never lends its tool to a question widget, nor a choice report to a permission prompt.
-Options go with the question on screen only when its words match one the hooks reported, or the call asked one question
-and the screen shows none; with several and no match there are none, since phase 3 will press their numbers. Held by
-`options_go_only_with_the_question_they_belong_to`, `each_kind_reads_as_the_protocol_says` (`pending_question.rs`) and
-`a_pending_question_lives_as_long_as_the_question_and_keeps_its_id` (`agent_hub.rs`).
+most `HOOK_PAIR_MS` (5 s) before the question state begins, goes when the question goes, and expires when no question
+followed it. A permission report also goes at the next state hook other than `question` while the tab asks nothing (its
+prompt never showed, or is over), and when the permission line on screen changes to another line (it came before the
+old line showed, so it was the old prompt's). A different report while one is held (prompts queued by parallel tool
+calls) marks the pair mixed, and none of either is given until the question goes; the same report twice is no mix; a
+held report past the window with no question begun is dropped, never mixed, and a run of reports does not renew a mixed
+pair. A permission report never lends its tool to a question widget, nor a choice report to a permission prompt. With
+nothing read off the screen (`unknown`), a report gives its kind and tool only, never words, options or a preview.
+Options go with the question on screen only when its words match exactly one question the hooks reported; otherwise
+there are none, since phase 3 will press their numbers. Known limit: two permission prompts with the same line in one
+unbroken question state (no state hook between them), the second with no report of its own, share an id and the first
+one's report. Held by `options_go_only_with_the_question_they_belong_to`, `the_same_words_twice_give_no_options`,
+`each_kind_reads_as_the_protocol_says` (`pending_question.rs`),
+`a_pending_question_lives_as_long_as_the_question_and_keeps_its_id`,
+`a_local_permission_prompt_pairs_its_report_and_the_next_prompt_keeps_none_of_it`,
+`the_next_prompt_in_one_question_state_is_a_new_question` and
+`an_old_report_neither_mixes_with_the_next_nor_holds_the_pair_open` (`agent_hub.rs`).

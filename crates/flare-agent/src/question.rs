@@ -35,19 +35,31 @@ pub fn looks_like_question(rows: &[String]) -> bool {
     PERMISSION_ASK.is_match(&text) && PERMISSION_YES.is_match(&text)
 }
 
+/// How many rows above its "1. Yes" a permission prompt's "Do you want to ...?" line may start (a long line wraps).
+const ASK_ROWS_ABOVE_YES: usize = 5;
+
 /// The "Do you want to ...?" line of the permission prompt on these rows (question bridge, phase 1), trimmed, or None
-/// when no permission prompt shows. It holds to [`looks_like_question`]'s guard (no prompt box up, the line and a
-/// numbered "1. Yes" both there), and takes the LAST such line: the rows reach into scrollback, where the conversation
-/// may quote the phrase.
+/// when no permission prompt shows. It holds to [`looks_like_question`]'s guard (no prompt box up), and takes the line
+/// only from the few rows just above the LAST numbered "1. Yes", and below any rule between them: the rows reach into
+/// scrollback, where the conversation may quote the phrase, and a prompt that asks in other words ("Would you like to
+/// proceed?") must not borrow an older line. A line wrapped over rows is joined first.
 pub fn permission_line(rows: &[String]) -> Option<String> {
     if input_box_up(rows) {
         return None;
     }
-    let text = rows.join("\n");
-    if !PERMISSION_YES.is_match(&text) {
-        return None;
-    }
-    let line = PERMISSION_ASK.find_iter(&text).last()?.as_str().trim();
+    let yes = rows.iter().rposition(|r| PERMISSION_YES.is_match(r))?;
+    let floor = rows[..yes]
+        .iter()
+        .rposition(|r| RULE.is_match(r))
+        .map_or(0, |i| i + 1);
+    let start = yes.saturating_sub(ASK_ROWS_ABOVE_YES).max(floor);
+    let joined = rows[start..yes]
+        .iter()
+        .map(|r| r.trim())
+        .filter(|r| !r.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let line = PERMISSION_ASK.find_iter(&joined).last()?.as_str().trim();
     (!line.is_empty()).then(|| line.to_string())
 }
 
@@ -426,5 +438,40 @@ mod tests {
         let mut talk = rows(&["● Do you want to try it? 1. Yes it works"]);
         talk.extend(finished());
         assert_eq!(permission_line(&talk), None);
+    }
+
+    /// Rule 1441: a prompt that asks in other words never borrows an older "Do you want to ...?" from the
+    /// conversation, and a long line wrapped over two rows is read whole.
+    #[test]
+    fn the_permission_line_is_never_borrowed_and_a_wrapped_one_is_joined() {
+        let mut other = rows(&[
+            "● Earlier I asked: Do you want to delete the cache?",
+            "",
+            " Ready to code?",
+            "",
+            " Here is Claude's plan:",
+            " Step one",
+            " Step two",
+            " Step three",
+            "",
+            " Would you like to proceed?",
+        ]);
+        other.extend(rows(&[
+            " ❯ 1. Yes, and auto-accept edits",
+            "   2. No, keep planning",
+        ]));
+        assert_eq!(permission_line(&other), None);
+        let wrapped = rows(&[
+            " Edit file",
+            "",
+            " Do you want to make this edit to",
+            " C:\\Users\\me\\a\\very\\long\\path\\main.rs?",
+            " ❯ 1. Yes",
+            "   2. No",
+        ]);
+        assert_eq!(
+            permission_line(&wrapped).as_deref(),
+            Some("Do you want to make this edit to C:\\Users\\me\\a\\very\\long\\path\\main.rs?")
+        );
     }
 }

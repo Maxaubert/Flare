@@ -8,7 +8,9 @@
 //! questions and their options. The report is outside words from a process in the tab, so every field is cleaned and
 //! capped here again, whatever the hook did. A report is paired with one appearance of the question only: it must come
 //! at most [`HOOK_PAIR_MS`] before the question shows, and it goes when the question goes. Options are given only
-//! when they belong to the question on screen (its words match), since a later answer may press their numbers.
+//! when they belong to the question on screen (its words match exactly one reported question), since a later answer
+//! may press their numbers. With nothing read off the screen (`unknown`), a report gives its kind and tool only: no
+//! words, options or preview that the screen has not backed.
 //!
 //! Who may read it is [`flare_ctl::Grant::may_read_questions`]: a plugin with `tabs` and `sessions`, never the agent.
 
@@ -30,8 +32,9 @@ pub const QUESTIONS_MAX: usize = 4;
 /// The most options of one question kept.
 pub const OPTIONS_MAX: usize = 10;
 /// How long before the question shows its hook report may have come (ms). An older one belonged to something else (a
-/// prompt another hook allowed, say), and is dropped.
-pub const HOOK_PAIR_MS: u64 = 30_000;
+/// prompt another hook allowed, say), and is dropped. A report and its dialog are well under this apart: the report's
+/// hook runs beside the dialog's state hook, and gives up after 2.5 s.
+pub const HOOK_PAIR_MS: u64 = 5_000;
 /// How long a matched text may be when the words on screen are compared with the hook's (characters).
 const MATCH_MAX: usize = 2000;
 
@@ -129,17 +132,17 @@ pub enum Screen<'a> {
     Unknown,
 }
 
-/// The question's id: a short hash of the tab, the time the question state began and the widget's words when it shows
-/// one. Asked again later is a new id; the next of several questions is a new id; a hook report coming later is not.
-pub fn question_id(tab: &str, since: u64, shown: &str) -> String {
+/// The question's id: a short hash of the tab, the time the question state began and `seq`, a count the hub takes anew
+/// when a question state begins and when the words on screen change to other words in it. Asked again is a new id; the next of
+/// several questions is a new id; the screen read late, the review, a flicker of the screen or a hook report coming
+/// later is not.
+pub fn question_id(tab: &str, since: u64, seq: u64) -> String {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    let since = since.to_le_bytes();
     for byte in tab
         .bytes()
         .chain([0u8])
-        .chain(since)
-        .chain([0u8])
-        .chain(shown.bytes())
+        .chain(since.to_le_bytes())
+        .chain(seq.to_le_bytes())
     {
         hash ^= u64::from(byte);
         hash = hash.wrapping_mul(0x0100_0000_01b3);
@@ -165,12 +168,14 @@ fn options_json(ask: &HookAsk) -> Value {
 }
 
 /// The `question` object of one tab: `{id, kind, text?, tool?, detail?, options?, multi?}`.
-pub fn pending_json(tab: &str, since: u64, screen: Screen, hook: Option<&HookQuestion>) -> Value {
-    let shown = match screen {
-        Screen::Choice(t) => clean_text(t, MATCH_MAX),
-        _ => String::new(),
-    };
-    let mut v = json!({"id": question_id(tab, since, &shown)});
+pub fn pending_json(
+    tab: &str,
+    since: u64,
+    seq: u64,
+    screen: Screen,
+    hook: Option<&HookQuestion>,
+) -> Value {
+    let mut v = json!({"id": question_id(tab, since, seq)});
     let set_choice = |v: &mut Value, ask: &HookAsk| {
         v["tool"] = json!("AskUserQuestion");
         v["options"] = options_json(ask);
@@ -182,7 +187,9 @@ pub fn pending_json(tab: &str, since: u64, screen: Screen, hook: Option<&HookQue
             v["text"] = json!(clean_text(t, TEXT_MAX));
             if let Some(HookQuestion::Choice { questions }) = hook {
                 v["tool"] = json!("AskUserQuestion");
-                if let Some(ask) = questions.iter().find(|q| same_words(&q.text, t)) {
+                // Exactly one: two reported questions with the same words cannot be told apart on screen.
+                let mut matched = questions.iter().filter(|q| same_words(&q.text, t));
+                if let (Some(ask), None) = (matched.next(), matched.next()) {
                     set_choice(&mut v, ask);
                 }
             }
@@ -203,19 +210,12 @@ pub fn pending_json(tab: &str, since: u64, screen: Screen, hook: Option<&HookQue
                 }
             }
         }
+        // Nothing on screen backs the report: it may belong to a dialog that never showed (another hook decided it)
+        // while another kind of question is up. Its kind and tool only, never words, options or a preview.
         Screen::Unknown => match hook {
-            Some(HookQuestion::Permission { tool, detail }) => {
+            Some(HookQuestion::Permission { tool, .. }) => {
                 v["kind"] = json!("permission");
                 v["tool"] = json!(tool);
-                if let Some(d) = detail {
-                    v["detail"] = json!(d);
-                }
-            }
-            // One question only: with several, which one shows is not known, and its options must not be guessed.
-            Some(HookQuestion::Choice { questions }) if questions.len() == 1 => {
-                v["kind"] = json!("choice");
-                v["text"] = json!(clean_text(&questions[0].text, TEXT_MAX));
-                set_choice(&mut v, &questions[0]);
             }
             Some(HookQuestion::Choice { .. }) => {
                 v["kind"] = json!("choice");
@@ -277,61 +277,87 @@ mod tests {
         }
     }
 
-    /// Rule 1440: the id holds while the same question shows, a hook report coming later leaves it alone, and the same
-    /// words asked again (a new start) or the next of several questions get a new one.
+    /// Rule 1440: the id holds while the same question shows, whatever the screen gave of it (nothing yet, its words,
+    /// the review) and whether a hook report came; the same words asked again (a new start) or the next of several
+    /// questions (the hub's count goes up) get a new one.
     #[test]
     fn the_id_is_stable_for_one_question_and_new_for_the_next() {
         let hook = HookQuestion::from_params(&ask_params());
-        let a = pending_json("t1", 1000, Screen::Choice("Which colour?"), None);
-        let b = pending_json("t1", 1000, Screen::Choice("Which colour?"), hook.as_ref());
-        assert_eq!(a["id"], b["id"]);
-        let again = pending_json("t1", 9000, Screen::Choice("Which colour?"), None);
+        let a = pending_json("t1", 1000, 0, Screen::Choice("Which colour?"), None);
+        for same in [
+            pending_json(
+                "t1",
+                1000,
+                0,
+                Screen::Choice("Which colour?"),
+                hook.as_ref(),
+            ),
+            pending_json("t1", 1000, 0, Screen::Unknown, None),
+            pending_json("t1", 1000, 0, Screen::Unknown, hook.as_ref()),
+            pending_json("t1", 1000, 0, Screen::Review, hook.as_ref()),
+        ] {
+            assert_eq!(a["id"], same["id"]);
+        }
+        let again = pending_json("t1", 9000, 0, Screen::Choice("Which colour?"), None);
         assert_ne!(a["id"], again["id"]);
-        let next = pending_json("t1", 1000, Screen::Choice("Which size?"), None);
+        let next = pending_json("t1", 1000, 1, Screen::Choice("Which size?"), None);
         assert_ne!(a["id"], next["id"]);
-        let other_tab = pending_json("t2", 1000, Screen::Choice("Which colour?"), None);
+        let other_tab = pending_json("t2", 1000, 0, Screen::Choice("Which colour?"), None);
         assert_ne!(a["id"], other_tab["id"]);
         // A permission prompt's id does not move when the screen's line comes after the hook's report.
         let p = HookQuestion::from_params(&json!({"kind": "permission", "tool": "Bash"}));
         assert_eq!(
-            pending_json("t1", 5, Screen::Unknown, p.as_ref())["id"],
+            pending_json("t1", 5, 0, Screen::Unknown, p.as_ref())["id"],
             pending_json(
                 "t1",
                 5,
+                0,
                 Screen::Permission("Do you want to proceed?"),
                 p.as_ref()
             )["id"]
         );
     }
 
+    /// Rule 1443: two reported questions with the same words cannot be told apart on screen, so neither's options go.
+    #[test]
+    fn the_same_words_twice_give_no_options() {
+        let twice = HookQuestion::from_params(&json!({"kind": "choice", "questions": [
+            {"text": "Keep it?", "options": [{"label": "Yes"}, {"label": "No"}]},
+            {"text": "Keep it?", "options": [{"label": "Later"}, {"label": "Never"}]}]}));
+        let v = pending_json("t", 1, 0, Screen::Choice("Keep it?"), twice.as_ref());
+        assert_eq!(v["tool"], "AskUserQuestion");
+        assert!(v.get("options").is_none() && v.get("multi").is_none());
+    }
+
     /// Rule 1443: options are given only for the question on screen; with several questions and none matched, none.
     #[test]
     fn options_go_only_with_the_question_they_belong_to() {
         let hook = HookQuestion::from_params(&ask_params());
-        let v = pending_json("t", 1, Screen::Choice("Which  size?"), hook.as_ref());
+        let v = pending_json("t", 1, 0, Screen::Choice("Which  size?"), hook.as_ref());
         assert_eq!(v["kind"], "choice");
         assert_eq!(v["tool"], "AskUserQuestion");
         assert_eq!(v["options"], json!([{"label": "S"}, {"label": "L"}]));
         assert_eq!(v["multi"], true);
-        let v = pending_json("t", 1, Screen::Choice("Which colour?"), hook.as_ref());
+        let v = pending_json("t", 1, 0, Screen::Choice("Which colour?"), hook.as_ref());
         assert_eq!(
             v["options"],
             json!([{"label": "Red", "description": "warm"}, {"label": "Blue"}])
         );
-        let v = pending_json("t", 1, Screen::Choice("Something else?"), hook.as_ref());
+        let v = pending_json("t", 1, 0, Screen::Choice("Something else?"), hook.as_ref());
         assert!(v.get("options").is_none());
-        let v = pending_json("t", 1, Screen::Unknown, hook.as_ref());
+        let v = pending_json("t", 1, 0, Screen::Unknown, hook.as_ref());
         assert_eq!(v["kind"], "choice");
         assert!(v.get("options").is_none() && v.get("text").is_none());
         // A permission report never lends its tool to a question widget, and a choice report never to a prompt.
         let perm = HookQuestion::from_params(
             &json!({"kind": "permission", "tool": "Bash", "detail": "ls"}),
         );
-        let v = pending_json("t", 1, Screen::Choice("Which colour?"), perm.as_ref());
+        let v = pending_json("t", 1, 0, Screen::Choice("Which colour?"), perm.as_ref());
         assert!(v.get("tool").is_none() && v.get("detail").is_none());
         let v = pending_json(
             "t",
             1,
+            0,
             Screen::Permission("Do you want to proceed?"),
             hook.as_ref(),
         );
@@ -341,7 +367,13 @@ mod tests {
     /// Rules 1440 and 1442: what each screen gives, with and without a report.
     #[test]
     fn each_kind_reads_as_the_protocol_says() {
-        let v = pending_json("t", 1, Screen::Permission(" Do you want to proceed?"), None);
+        let v = pending_json(
+            "t",
+            1,
+            0,
+            Screen::Permission(" Do you want to proceed?"),
+            None,
+        );
         assert_eq!(v["kind"], "permission");
         assert_eq!(v["text"], "Do you want to proceed?");
         assert!(v.get("tool").is_none());
@@ -351,6 +383,7 @@ mod tests {
         let v = pending_json(
             "t",
             1,
+            0,
             Screen::Permission("Do you want to make this edit?"),
             perm.as_ref(),
         );
@@ -358,24 +391,31 @@ mod tests {
             (v["tool"].as_str(), v["detail"].as_str()),
             (Some("Edit"), Some("C:\\a.rs"))
         );
-        let v = pending_json("t", 1, Screen::Unknown, perm.as_ref());
-        assert_eq!(v["kind"], "permission");
-        assert!(v.get("text").is_none());
+        // Nothing read off the screen: a report gives its kind and tool, never its preview, words or options.
+        let v = pending_json("t", 1, 0, Screen::Unknown, perm.as_ref());
         assert_eq!(
-            pending_json("t", 1, Screen::Unknown, None)["kind"],
+            (v["kind"].as_str(), v["tool"].as_str()),
+            (Some("permission"), Some("Edit"))
+        );
+        assert!(v.get("text").is_none() && v.get("detail").is_none());
+        assert_eq!(
+            pending_json("t", 1, 0, Screen::Unknown, None)["kind"],
             "unknown"
         );
-        assert_eq!(pending_json("t", 1, Screen::Review, None)["kind"], "review");
+        assert_eq!(
+            pending_json("t", 1, 0, Screen::Review, None)["kind"],
+            "review"
+        );
         let one = HookQuestion::from_params(&json!({"kind": "choice", "questions": [
             {"text": "Ship it?", "options": [{"label": "Yes"}, {"label": "No"}]}]}));
-        let v = pending_json("t", 1, Screen::Unknown, one.as_ref());
+        let v = pending_json("t", 1, 0, Screen::Unknown, one.as_ref());
         assert_eq!(
-            (v["kind"].as_str(), v["text"].as_str()),
-            (Some("choice"), Some("Ship it?"))
+            (v["kind"].as_str(), v["tool"].as_str()),
+            (Some("choice"), Some("AskUserQuestion"))
         );
-        assert_eq!(v["options"], json!([{"label": "Yes"}, {"label": "No"}]));
+        assert!(v.get("text").is_none() && v.get("options").is_none() && v.get("multi").is_none());
         let long = "w ".repeat(400);
-        let v = pending_json("t", 1, Screen::Choice(&long), None);
+        let v = pending_json("t", 1, 0, Screen::Choice(&long), None);
         assert!(v["text"].as_str().unwrap().chars().count() <= TEXT_MAX + 3);
     }
 }

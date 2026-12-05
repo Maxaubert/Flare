@@ -215,6 +215,19 @@ pub fn e2e_sonara_post() -> Arc<dyn Fn(String, ShownQuestion) + Send + Sync> {
     )
 }
 
+/// One tab's question state while it lasts (question bridge, phase 1).
+struct QuestionRec {
+    /// When the question state began (ms).
+    since: u64,
+    /// The hub's question count when this question showed: taken anew when the state begins and when the words on
+    /// screen change to other words in it (the next of several questions, or the next prompt). With `since`, the
+    /// pending question's id; a count, not only the time, since a question, work and a question in one batch of events
+    /// share one time.
+    seq: u64,
+    /// The last words seen on screen (the widget's question or the permission line), and when they first showed.
+    words: Option<(String, u64)>,
+}
+
 pub struct AgentHub {
     deps: HubDeps,
     ind: Indicator,
@@ -260,9 +273,12 @@ pub struct AgentHub {
     /// Hidden sessions this machine runs for another machine (rule 1302): tracked as any tab (`remote.status` reads
     /// their marks and question), but they never ring, count or take dictation here (rule 1304).
     hidden: HashSet<String>,
-    /// When each tab's question state began (ms), for the pending question's id (question bridge, phase 1). Gone when
-    /// the question goes.
-    question_since: HashMap<String, u64>,
+    /// Each tab's question state while it lasts (question bridge, phase 1): when it began, and a count of the
+    /// questions shown in it, for the pending question's id. Gone when the question goes. Kept in step after every
+    /// indicator event, not once a batch, so a question, work and a question in one batch are two questions.
+    question_recs: HashMap<String, QuestionRec>,
+    /// How many questions the hub has seen begin or change, over all tabs (`QuestionRec::seq`).
+    question_count: u64,
     /// What each tab's agent hooks last said it is about to ask, and when (question bridge, phase 2,
     /// `convo.question`). Paired with one appearance of the question only (`pending_question::HOOK_PAIR_MS`).
     /// The flag is "mixed": a different report came while one was held, so none of it is given.
@@ -299,7 +315,8 @@ impl AgentHub {
             remote_question: HashMap::new(),
             remote_kind: HashMap::new(),
             hidden: HashSet::new(),
-            question_since: HashMap::new(),
+            question_recs: HashMap::new(),
+            question_count: 0,
             hook_questions: HashMap::new(),
             diag,
             poll: None,
@@ -425,27 +442,39 @@ impl AgentHub {
         };
         let effects = self.ind.handle(now, ev, &screen);
         self.run_effects(effects);
+        // The question state may begin or end at any event of a batch: kept in step here, not only at `settle`.
+        self.sync_questions(now);
     }
 
     /// Keeps the pending questions' records in step with the question marks: a question that began now gets its start
     /// time, and a hook report older than [`crate::pending_question::HOOK_PAIR_MS`] is dropped then; a question that
-    /// went takes its start and its report with it; a report no question followed in time expires.
+    /// went takes its record and its report with it; a report no question followed in time expires. While a question
+    /// shows, its words on screen changing to other words is the next question: a new id, and a permission report that
+    /// came before the old words showed belonged to the old prompt and goes.
     fn sync_questions(&mut self, now: u64) {
         use crate::pending_question::HOOK_PAIR_MS;
-        let asking = self.ind.question_ids();
+        let asking = self.ind.question_ids().clone();
         let gone: Vec<String> = self
-            .question_since
+            .question_recs
             .keys()
             .filter(|t| !asking.contains(*t))
             .cloned()
             .collect();
         for t in gone {
-            self.question_since.remove(&t);
+            self.question_recs.remove(&t);
             self.hook_questions.remove(&t);
         }
-        for t in asking {
-            if !self.question_since.contains_key(t) {
-                self.question_since.insert(t.clone(), now);
+        for t in &asking {
+            if !self.question_recs.contains_key(t) {
+                self.question_count += 1;
+                self.question_recs.insert(
+                    t.clone(),
+                    QuestionRec {
+                        since: now,
+                        seq: self.question_count,
+                        words: None,
+                    },
+                );
                 if self
                     .hook_questions
                     .get(t)
@@ -453,56 +482,145 @@ impl AgentHub {
                 {
                     self.hook_questions.remove(t);
                 }
+                // What the watch read before the state began may be the last question's: a fresh look is asked for, and
+                // until it comes the screen gives nothing (`shown`).
+                if let Some(w) = self.watches.get_mut(t) {
+                    w.on_output(now);
+                }
+            }
+            let Some(words) = self.shown_words(t) else {
+                continue;
+            };
+            let Some(rec) = self.question_recs.get_mut(t) else {
+                continue;
+            };
+            match &rec.words {
+                Some((held, _)) if *held == words => {}
+                Some((_, seen_at)) => {
+                    let seen_at = *seen_at;
+                    self.question_count += 1;
+                    rec.seq = self.question_count;
+                    rec.words = Some((words, now));
+                    // A choice report covers all its questions (their words guard their options), so it stays.
+                    if self.hook_questions.get(t).is_some_and(|(at, q, _)| {
+                        *at <= seen_at
+                            && matches!(q, crate::pending_question::HookQuestion::Permission { .. })
+                    }) {
+                        self.hook_questions.remove(t);
+                    }
+                }
+                None => rec.words = Some((words, now)),
             }
         }
-        let since = &self.question_since;
+        let recs = &self.question_recs;
         self.hook_questions.retain(|t, (at, _, _)| {
-            since.contains_key(t) || now.saturating_sub(*at) <= HOOK_PAIR_MS
+            recs.contains_key(t) || now.saturating_sub(*at) <= HOOK_PAIR_MS
         });
+    }
+
+    /// What the screen shows of `tab`'s question (question bridge, phase 1). A local tab's screen counts only from a look
+    /// taken since its question state began: an older one may show the last question.
+    fn shown(&self, tab: &str) -> crate::pending_question::Screen<'_> {
+        use crate::pending_question::Screen as Shown;
+        // A remote tab's screen is the host's: only the words of its question widget come (rule 294).
+        if self.remote.contains(tab) {
+            return self
+                .remote_question
+                .get(tab)
+                .map_or(Shown::Unknown, |t| Shown::Choice(t));
+        }
+        let since = self.question_recs.get(tab).map_or(0, |r| r.since);
+        let watch = self
+            .watches
+            .get(tab)
+            .filter(|w| w.looked_at().is_some_and(|at| at >= since));
+        match watch.and_then(QuestionWatch::current) {
+            Some(ShownQuestion::Text(t)) => Shown::Choice(t),
+            Some(ShownQuestion::Review) => Shown::Review,
+            None => watch
+                .and_then(QuestionWatch::permission)
+                .map_or(Shown::Unknown, Shown::Permission),
+        }
+    }
+
+    /// The words that tell one question on screen from the next: the widget's question or the permission prompt's line,
+    /// None for the review and when the screen gave nothing (neither of those is another question).
+    fn shown_words(&self, tab: &str) -> Option<String> {
+        use crate::pending_question::Screen as Shown;
+        match self.shown(tab) {
+            Shown::Choice(t) => Some(format!("c:{t}")),
+            Shown::Permission(l) => Some(format!("p:{l}")),
+            Shown::Review | Shown::Unknown => None,
+        }
+    }
+
+    /// A state hook other than `question` came for `tab` while it asks nothing: a permission report held for it
+    /// belonged to a prompt that never showed or is over (another hook decided it, say), and goes. A choice report
+    /// stays: its `PreToolUse` hook runs beside a `working` one, so either may come first, and the words on screen
+    /// guard its options anyway.
+    fn drop_stale_permission_report(&mut self, tab: &str) {
+        use crate::pending_question::HookQuestion;
+        if self.ind.question_ids().contains(tab) {
+            return;
+        }
+        if matches!(
+            self.hook_questions.get(tab),
+            Some((_, HookQuestion::Permission { .. }, _))
+        ) {
+            self.hook_questions.remove(tab);
+        }
     }
 
     /// The agent's own hooks said what it is about to ask in `tab` (question bridge, phase 2, `convo.question`).
     pub fn on_hook_question(&mut self, tab: &str, q: crate::pending_question::HookQuestion) {
+        use crate::pending_question::HOOK_PAIR_MS;
         if !self.tabs.contains(tab) {
             return;
         }
         let now = self.now();
+        // A report held past the pair window with no question begun is no longer anyone's: it neither mixes with this
+        // one nor stays.
+        let asking = self.question_recs.contains_key(tab);
+        if !asking
+            && self
+                .hook_questions
+                .get(tab)
+                .is_some_and(|(at, _, _)| now.saturating_sub(*at) > HOOK_PAIR_MS)
+        {
+            self.hook_questions.remove(tab);
+        }
         // A different report while one is still held (two prompts queued, say from parallel tool calls) cannot be told
-        // apart from the one on screen: the pair is marked mixed and none of it is given until the question goes.
-        let mixed = self
-            .hook_questions
-            .get(tab)
-            .is_some_and(|(_, held, mixed)| *mixed || *held != q);
-        self.hook_questions.insert(tab.to_string(), (now, q, mixed));
+        // apart from the one on screen: the pair is marked mixed and none of it is given until the question goes. A
+        // mixed pair keeps its first time, so a run of reports does not hold it open past the window.
+        match self.hook_questions.get_mut(tab) {
+            Some((_, held, mixed)) if *held != q => *mixed = true,
+            Some((_, _, true)) => {}
+            Some(slot) => *slot = (now, q, false),
+            None => {
+                self.hook_questions.insert(tab.to_string(), (now, q, false));
+            }
+        }
     }
 
     /// The question `tab` waits on, as a plugin with `tabs` and `sessions` reads it in `tabs.list` (question bridge,
     /// phases 1 and 2): None unless the tab is in the question state.
     pub fn pending_question(&self, tab: &str) -> Option<serde_json::Value> {
-        use crate::pending_question::{Screen as Shown, pending_json};
+        use crate::pending_question::pending_json;
         if !self.ind.question_ids().contains(tab) {
             return None;
         }
-        let since = self.question_since.get(tab).copied().unwrap_or(0);
-        let remote_text = self.remote_question.get(tab);
-        let watch = self.watches.get(tab);
-        let screen = if self.remote.contains(tab) {
-            remote_text.map_or(Shown::Unknown, |t| Shown::Choice(t))
-        } else {
-            match watch.and_then(QuestionWatch::current) {
-                Some(ShownQuestion::Text(t)) => Shown::Choice(t),
-                Some(ShownQuestion::Review) => Shown::Review,
-                None => watch
-                    .and_then(QuestionWatch::permission)
-                    .map_or(Shown::Unknown, Shown::Permission),
-            }
-        };
+        let rec = self.question_recs.get(tab);
+        debug_assert!(
+            rec.is_some(),
+            "a question state with no record: a missed sync"
+        );
+        let (since, seq) = rec.map_or((0, 0), |r| (r.since, r.seq));
         let hook = self
             .hook_questions
             .get(tab)
             .filter(|(_, _, mixed)| !mixed)
             .map(|(_, q, _)| q);
-        Some(pending_json(tab, since, screen, hook))
+        Some(pending_json(tab, since, seq, self.shown(tab), hook))
     }
 
     /// Diagnostics for what the indicator just logged, and the mark moves.
@@ -611,6 +729,7 @@ impl AgentHub {
                                     .push((id.clone(), DecorGone::SessionChanged));
                             }
                         }
+                        let not_asked = signal.state != flare_agent::signal::HookState::Question;
                         self.ind_handle(
                             now,
                             Event::Signal {
@@ -618,6 +737,9 @@ impl AgentHub {
                                 signal,
                             },
                         );
+                        if not_asked {
+                            self.drop_stale_permission_report(id);
+                        }
                     }
                 }
                 HostEvent::Osc7501 { id, data } => {
@@ -872,7 +994,7 @@ impl AgentHub {
         self.remote_question.remove(tab);
         self.remote_kind.remove(tab);
         self.hidden.remove(tab);
-        self.question_since.remove(tab);
+        self.question_recs.remove(tab);
         self.hook_questions.remove(tab);
         self.ind.forget(tab);
         self.arms.remove(tab);
@@ -2753,13 +2875,8 @@ mod tests {
         );
     }
 
-    /// Rules 1440 and 1443: a tab's pending question is there only while it asks; its id holds while the same question
-    /// shows and is new when it is asked again; a hook report is paired with that one appearance and goes with it.
-    #[test]
-    fn a_pending_question_lives_as_long_as_the_question_and_keeps_its_id() {
-        use crate::pending_question::{HOOK_PAIR_MS, HookQuestion};
-        use flare_term::remote_pty::HostStatus;
-        let st = |state: &str, question: Option<&str>| HostStatus {
+    fn host_status(state: &str, question: Option<&str>) -> flare_term::remote_pty::HostStatus {
+        flare_term::remote_pty::HostStatus {
             state: state.into(),
             agent: Some("claude".into()),
             session: None,
@@ -2767,7 +2884,187 @@ mod tests {
             failed: None,
             host_sized: false,
             folder: None,
-        };
+        }
+    }
+
+    fn signal(id: &str, state: &str) -> HostEvent {
+        HostEvent::Osc777 {
+            id: id.into(),
+            data: format!("flare-agent;state={state}"),
+        }
+    }
+
+    fn perm_report(cmd: &str) -> crate::pending_question::HookQuestion {
+        crate::pending_question::HookQuestion::from_params(
+            &serde_json::json!({"kind": "permission", "tool": "Bash", "detail": cmd}),
+        )
+        .expect("report")
+    }
+
+    /// A Claude tab beside a front tab, so its marks show.
+    fn claude_rig() -> Rig {
+        let mut r = Rig::new();
+        r.open("front", None);
+        r.open("a", None);
+        r.hub.set_looking(Some("front"), true);
+        r.hub
+            .queue_poll_answer("a", true, Some(DetectedAgent::Claude));
+        r.hub.drain_poll();
+        r
+    }
+
+    fn permission_rows(cmd: &str, ask: &str) -> Vec<String> {
+        [
+            " Bash command".to_string(),
+            String::new(),
+            format!("   {cmd}"),
+            String::new(),
+            format!(" {ask}"),
+            " ❯ 1. Yes".to_string(),
+            "   2. No".to_string(),
+        ]
+        .to_vec()
+    }
+
+    /// Rules 1440 and 1442, on a local tab as it runs: the state hook, the screen's permission line and the hook's report
+    /// make one pending question, whose id holds from before the screen is read to after; a prompt approved and the next
+    /// one asked in one batch of events is a new question that keeps nothing of the first one's report.
+    #[test]
+    fn a_local_permission_prompt_pairs_its_report_and_the_next_prompt_keeps_none_of_it() {
+        let mut r = claude_rig();
+        r.print("a", &osc("working"));
+        assert_eq!(r.hub.pending_question("a"), None, "working asks nothing");
+        r.hub.on_hook_question("a", perm_report("ls -la"));
+        r.print(
+            "a",
+            &paint(&permission_rows("ls -la", "Do you want to proceed?")),
+        );
+        r.hub.on_host_events(&[signal("a", "question")]);
+        let early = r.hub.pending_question("a").expect("asking");
+        assert_eq!(
+            (early["kind"].as_str(), early["tool"].as_str()),
+            (Some("permission"), Some("Bash"))
+        );
+        assert!(
+            early.get("detail").is_none(),
+            "nothing on screen backs the preview yet"
+        );
+        r.advance(150);
+        let read = r.hub.pending_question("a").expect("asking");
+        assert_eq!(read["id"], early["id"]);
+        assert_eq!(read["text"], "Do you want to proceed?");
+        assert_eq!(read["detail"], "ls -la");
+        // The same question hook again (PermissionRequest, then the Notification of the same prompt): one question.
+        r.hub.on_host_events(&[signal("a", "question")]);
+        assert_eq!(r.hub.pending_question("a").unwrap(), read);
+        // Approved (the prompt goes from the screen), a quick tool, the next prompt: the two hooks in one batch. A new
+        // id, and the first prompt's report is gone.
+        let ran: Vec<String> = (0..80).map(|i| format!("● output line {i}")).collect();
+        r.print("a", &paint(&ran));
+        r.hub
+            .on_host_events(&[signal("a", "working"), signal("a", "question")]);
+        let next = r.hub.pending_question("a").expect("asking again");
+        assert_ne!(next["id"], read["id"]);
+        assert!(next.get("tool").is_none() && next.get("detail").is_none());
+        // A report whose prompt never showed (another hook allowed it) goes with the next state hook.
+        r.hub.on_host_events(&[signal("a", "working")]);
+        r.hub.on_hook_question("a", perm_report("cargo build"));
+        r.hub.on_host_events(&[signal("a", "working")]);
+        r.hub.on_host_events(&[signal("a", "question")]);
+        assert!(r.hub.pending_question("a").unwrap().get("tool").is_none());
+        // Two different reports for one appearance (prompts queued by parallel tool calls): none of either is given;
+        // the same report twice is no mix.
+        r.hub.on_host_events(&[signal("a", "working")]);
+        r.hub.on_hook_question("a", perm_report("ls"));
+        r.hub.on_hook_question("a", perm_report("ls"));
+        r.hub.on_host_events(&[signal("a", "question")]);
+        assert_eq!(r.hub.pending_question("a").unwrap()["tool"], "Bash");
+        r.hub.on_hook_question("a", perm_report("rm -rf build"));
+        let mixed = r.hub.pending_question("a").unwrap();
+        assert!(mixed.get("tool").is_none() && mixed.get("detail").is_none());
+        // A tab that never asked has none, and a closed tab forgets.
+        assert_eq!(r.hub.pending_question("front"), None);
+        r.hub.on_closed("a");
+        assert_eq!(r.hub.pending_question("a"), None);
+    }
+
+    /// Rule 1440: in one question state, a prompt whose line on screen differs from the last one is the next question:
+    /// a new id, and a report that came before the old line showed is not lent to it.
+    #[test]
+    fn the_next_prompt_in_one_question_state_is_a_new_question() {
+        let mut r = claude_rig();
+        r.print("a", &osc("working"));
+        r.hub.on_hook_question("a", perm_report("ls"));
+        r.print(
+            "a",
+            &paint(&permission_rows("ls", "Do you want to proceed?")),
+        );
+        r.print("a", &osc("question"));
+        r.advance(150);
+        let first = r.hub.pending_question("a").expect("asking");
+        assert_eq!(first["detail"], "ls");
+        r.advance(100);
+        r.print(
+            "a",
+            &paint(&permission_rows("rm x", "Do you want to delete x?")),
+        );
+        r.advance(150);
+        let second = r.hub.pending_question("a").expect("asking");
+        assert_eq!(second["text"], "Do you want to delete x?");
+        assert_ne!(second["id"], first["id"]);
+        assert!(second.get("tool").is_none() && second.get("detail").is_none());
+    }
+
+    /// Rules 1440 and 1443, an AskUserQuestion on a local tab: its report (whose `PreToolUse` hook runs beside a
+    /// `working` one) survives that hook; the id holds from before the widget is read to its words; the next of its
+    /// questions is a new id with its own options.
+    #[test]
+    fn a_local_ask_keeps_its_id_until_the_next_question_and_options_follow_the_words() {
+        use crate::pending_question::HookQuestion;
+        let ask = HookQuestion::from_params(&serde_json::json!({"kind": "choice", "questions": [
+            {"text": "Pick a colour?", "options": [{"label": "Red"}, {"label": "Blue"}]},
+            {"text": "Pick a size?", "options": [{"label": "S"}, {"label": "L"}], "multi": true}]}))
+        .expect("report");
+        let mut r = claude_rig();
+        r.hub.on_hook_question("a", ask);
+        r.hub
+            .on_host_events(&[signal("a", "working"), signal("a", "question")]);
+        let unread = r.hub.pending_question("a").expect("asking");
+        assert_eq!(
+            (unread["kind"].as_str(), unread["tool"].as_str()),
+            (Some("choice"), Some("AskUserQuestion"))
+        );
+        assert!(unread.get("options").is_none() && unread.get("text").is_none());
+        r.print("a", &paint(&screens("run2-01-question-1")));
+        r.advance(150);
+        let first = r.hub.pending_question("a").expect("asking");
+        assert_eq!(
+            first["id"], unread["id"],
+            "the screen read late is the same question"
+        );
+        assert_eq!(first["text"], "Pick a colour?");
+        assert_eq!(
+            first["options"],
+            serde_json::json!([{"label": "Red"}, {"label": "Blue"}])
+        );
+        r.print("a", &paint(&screens("run2-02-right")));
+        r.advance(150);
+        let second = r.hub.pending_question("a").expect("asking");
+        assert_ne!(second["id"], first["id"]);
+        assert_eq!(second["text"], "Pick a size?");
+        assert_eq!(
+            second["options"],
+            serde_json::json!([{"label": "S"}, {"label": "L"}])
+        );
+        assert_eq!(second["multi"], true);
+    }
+
+    /// Rules 1440 and 1443 on a remote viewer tab: the host's words make the question, its id holds while they do and is
+    /// new when it is asked again; a report is paired with one appearance only, and goes with it.
+    #[test]
+    fn a_pending_question_lives_as_long_as_the_question_and_keeps_its_id() {
+        use crate::pending_question::{HOOK_PAIR_MS, HookQuestion};
+        let st = host_status;
         let ask = HookQuestion::from_params(&serde_json::json!({"kind": "choice", "questions": [
             {"text": "Overwrite main.rs?", "options": [{"label": "Yes"}, {"label": "No"}]}]}))
         .expect("report");
@@ -2801,6 +3098,11 @@ mod tests {
         let again = r.hub.pending_question("r").expect("asking again");
         assert_ne!(again["id"], first["id"]);
         assert!(again.get("options").is_none());
+        // The host's next question in the same state: a new id.
+        r.hub
+            .on_remote_status("r", &st("question", Some("Delete main.rs?")));
+        let next = r.hub.pending_question("r").expect("asking");
+        assert_ne!(next["id"], again["id"]);
         // A report that no question followed in time is never paired with a later one.
         r.hub.on_remote_status("r", &st("working", None));
         r.hub.on_hook_question("r", ask);
@@ -2808,30 +3110,24 @@ mod tests {
         r.hub
             .on_remote_status("r", &st("question", Some("Overwrite main.rs?")));
         assert!(r.hub.pending_question("r").expect("asking")["options"].is_null());
-        // Two different reports for one appearance (prompts queued by parallel tool calls): none of either is given,
-        // until the question goes; the same report twice (PreToolUse and PermissionRequest of one ask) is no mix.
-        r.hub.on_remote_status("r", &st("working", None));
-        let perm = |cmd: &str| {
-            HookQuestion::from_params(
-                &serde_json::json!({"kind": "permission", "tool": "Bash", "detail": cmd}),
-            )
-            .unwrap()
-        };
-        r.hub.on_hook_question("r", perm("ls"));
-        r.hub.on_hook_question("r", perm("ls"));
-        r.hub.on_remote_status("r", &st("question", None));
-        assert_eq!(r.hub.pending_question("r").unwrap()["detail"], "ls");
-        r.hub.on_hook_question("r", perm("rm -rf build"));
-        let mixed = r.hub.pending_question("r").unwrap();
-        assert_eq!(mixed["kind"], "unknown");
-        assert!(mixed.get("tool").is_none() && mixed.get("detail").is_none());
-        r.hub.on_remote_status("r", &st("working", None));
-        r.hub.on_hook_question("r", perm("cargo test"));
-        r.hub.on_remote_status("r", &st("question", None));
-        assert_eq!(r.hub.pending_question("r").unwrap()["detail"], "cargo test");
-        // A tab that never asked has none, and a closed tab forgets.
-        assert_eq!(r.hub.pending_question("b"), None);
-        r.hub.on_closed("r");
-        assert_eq!(r.hub.pending_question("r"), None);
+    }
+
+    /// A held report past the pair window, with no question begun, neither mixes with the next report nor is renewed by
+    /// a run of them.
+    #[test]
+    fn an_old_report_neither_mixes_with_the_next_nor_holds_the_pair_open() {
+        let mut r = claude_rig();
+        r.print("a", &osc("working"));
+        r.hub.on_hook_question("a", perm_report("ls"));
+        r.clock
+            .set(r.clock.get() + crate::pending_question::HOOK_PAIR_MS + 1);
+        r.hub.on_hook_question("a", perm_report("cargo test"));
+        r.print(
+            "a",
+            &paint(&permission_rows("cargo test", "Do you want to proceed?")),
+        );
+        r.hub.on_host_events(&[signal("a", "question")]);
+        r.advance(150);
+        assert_eq!(r.hub.pending_question("a").unwrap()["detail"], "cargo test");
     }
 }

@@ -369,7 +369,7 @@ so without `tabs` it can name none (`forbidden`) and with it, it must name one (
 | `browser.open` ... `browser.wait` | yes (its own tab's panel only) | `browser` | yes |
 | `browser.eval` | only if the user switched "Let agents run scripts in pages" on (read at every request) | `browser` and `eval` | yes |
 | `convo.state` | yes (its own tab) | `convo` | yes |
-| `convo.question` | yes (its own tab; its hooks report what it is about to ask) | `convo` reaches it, but the dispatcher refuses every caller but the agent | no (the agent only) |
+| `convo.question` | yes (its own tab; its hooks report what it is about to ask) | none: `Grant::may_call` refuses it to every grant but the agent, and the dispatcher again | no (the agent only) |
 | `tabs.badge.set`, `tabs.badge.clear`, `tabs.progress.set`, `tabs.progress.clear` | yes (its own tab) | `decorate` (a `mod.json` cannot ask for it: not in `ASKABLE_V1`); any tab with `tabs` too | yes |
 | `sidebar.set` | no | `sidebar` | yes |
 | `actions.set` | no | `actions` | yes |
@@ -462,19 +462,27 @@ plugin without `sessions`, never for the agent (rule S3):
 `{"id": string, "kind": "choice"|"permission"|"review"|"unknown", "text"?: string, "tool"?: string, "detail"?: string,
 "options"?: [{"label": string, "description"?: string}], "multi"?: bool}`.
 
-- `id`: `q` and 16 hex digits, a hash of the tab, the time its question state began and the widget's words. It holds
-  while the same question shows (a hook report coming later does not move it); the next of several questions, or the
-  same words asked again later, is a new id. A permission prompt has no widget words, so permission prompts shown one after another within one question state share an id: the id alone does not prove which prompt shows.
+- `id`: `q` and 16 hex digits, a hash of the tab, the time its question state began and a count Flare takes anew when
+  a question state begins and when the words on screen (the widget's question or the permission line) change to other
+  words in it. It holds while the
+  same question shows: before the screen is read and after, on the review screen, and when a hook report comes later.
+  The next of several questions, the next prompt with another line, or the same words asked again in a new question
+  state is a new id. Two permission prompts with the same line in one unbroken question state share an id: the id alone
+  does not prove which prompt shows.
 - `kind`: `choice` while the AskUserQuestion widget shows a question (`text` is its words), `review` on its "Review your
   answers" screen, `permission` while a permission prompt shows (`text` is its "Do you want to ...?" line), `unknown`
-  when the tab asks and neither is on the screen. A hook report (below) can turn `unknown` into `permission` or, for an
-  AskUserQuestion of one question, `choice`.
+  when the tab asks and neither is on the screen. A hook report (below) can turn `unknown` into `permission` or
+  `choice`, with its `tool` only: no `text`, `detail` or `options` that the screen has not backed.
 - `tool`, `detail` (phase 2, from the agent's own hooks through `convo.question`): the tool a permission prompt is about
   and a short preview of its input (a shell tool's command, a file tool's path, a web tool's address or search, else the
-  input as compact JSON). `tool` is `AskUserQuestion` for a question widget the hooks reported. The choices a permission
+  input's JSON cut at 300 characters, which is all of a short input). `detail` comes only while the screen shows the
+  permission prompt. `tool` is `AskUserQuestion` for a question widget the hooks reported. The choices a permission
   prompt shows are not in the hooks' input, so a permission prompt has no `options`.
-- `options`, `multi` (phase 2): the AskUserQuestion's options for the question on screen, only when its words match one
-  the hooks reported (or the call asked one question only): options are never guessed.
+- `options`, `multi` (phase 2): the AskUserQuestion's options for the question on screen, only when its words match
+  exactly one question the hooks reported: options are never guessed.
+- A remote viewer tab gives the host's widget words only: its permission prompt and review read `unknown`, and `tool`,
+  `detail` and `options` never come (the hooks run on the host). Its words are what this machine's screen already shows
+  of that tab, and `session.read` answers for a viewer tab too, so `sessions` covers them.
 - Every string is cleaned (one line, no control or invisible character) and cut at 500 characters (`text`, `detail`),
   100 (`tool`), 200 (`label`) or 300 (`description`), a cut ending in `...`. At most 4 questions and 10 options are kept.
 
@@ -929,13 +937,18 @@ prints nothing, so it never decides: Claude Code asks the person as always.
 Params: `{"kind": "permission", "tool": string, "detail"?: string}` or `{"kind": "choice", "questions": [{"text":
 string, "options": [{"label": string, "description"?: string}], "multi"?: bool}]}`. Result: `{}`.
 
-- The agent grant only, for the connection's own tab: a plugin that holds `convo` is refused (`forbidden`). It is write
-  only: nothing is read back, so rule S3 stands.
+- The agent grant only, for the connection's own tab: no other grant may call it, so `hello` never lists it for a
+  plugin, and a plugin that holds `convo` is refused (`forbidden`). It is write only: nothing is read back, so rule S3
+  stands.
 - Any process in the tab holds its token, so Flare cleans and caps every field again on the call's worker, as the
   `question` object of `tabs.list` says. A report with nothing usable is `bad_params`.
-- The hook sends a short preview of a tool's input (300 characters), never the whole input: it can hold secrets.
-- A report is paired with one appearance of the question: it must come at most 30 s before the question state begins,
-  and it goes when the question goes. A report no question followed (a prompt another hook allowed) expires. A different report while one is held (prompts queued by parallel tool calls) marks the pair mixed: none of either is given until the question goes.
+- The hook sends a short preview of a tool's input (300 characters): one field of a known tool, else the input's JSON
+  cut, which is all of a short input. It reads up to 32 MiB of hook input; an input cut there sends nothing.
+- A report is paired with one appearance of the question: it must come at most 5 s before the question state begins,
+  and it goes when the question goes. A report no question followed (a prompt another hook allowed) expires; a
+  permission report also goes at the next state hook other than `question` while the tab asks nothing, and when the
+  permission line on screen changes to another line. A different report while one is held (prompts queued by parallel
+  tool calls) marks the pair mixed: none of either is given until the question goes.
 - An older Flare answers `unknown_method`, and the hook says nothing.
 
 ### convo.state (stage 6)

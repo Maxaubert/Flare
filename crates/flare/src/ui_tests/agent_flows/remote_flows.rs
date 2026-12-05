@@ -405,8 +405,10 @@ fn remote_status_says_the_windows_own_marks_as_words() {
 }
 
 /// Rule 1440 (question bridge, phase 1): the wide `tabs.list` carries a tab's pending question (its id, kind and words)
-/// only for a caller that may read it; without it the tab says `question` and nothing more. A hook's report that
-/// comes in through the window (`convo.question`) adds the options of the question on screen.
+/// only when the window is asked for it; without it the tab says `question` and nothing more. A hook's report that
+/// comes in through the window (`convo.question`) adds the options of the question on screen. Which caller may ask
+/// (`questions: true`) is the grant's, held by `only_a_plugin_with_tabs_and_sessions_asks_for_the_questions`
+/// (`ctl_app.rs`); this test drives the window's op directly.
 #[test]
 fn the_wide_list_carries_the_pending_question_only_for_a_caller_that_may_read_it() {
     let f = Fx::new();

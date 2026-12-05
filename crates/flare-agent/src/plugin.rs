@@ -973,7 +973,8 @@ mod tests {
     }
 
     /// Rule 1442 (question bridge, phase 2): a permission prompt and an AskUserQuestion tell Flare what is asked, through
-    /// `flare-mcp --hook-context --question`, after the state hook of the same event, and never instead of it.
+    /// `flare-mcp --hook-context --question`, beside the state hook of the same event and never instead of it. The order
+    /// in the array is not a run order (Claude Code runs an event's matching hooks in parallel); Flare copes with either.
     #[test]
     fn a_permission_prompt_and_an_ask_tell_flare_what_is_asked() {
         let value = hooks_value();

@@ -23,6 +23,8 @@ pub struct QuestionWatch {
     /// The permission prompt's "Do you want to ...?" line at the last look, None when none showed (question bridge,
     /// phase 1). Kept beside `last`, never in it: what `current` and `poll` say is unchanged.
     permission: Option<String>,
+    /// When the last look read the screen (ms), None before the first.
+    looked: Option<u64>,
     /// The time (ms) the next look is due, or None when no output is pending a look.
     due: Option<u64>,
     /// How long output must settle before a look (150 in the app).
@@ -37,6 +39,7 @@ impl QuestionWatch {
         QuestionWatch {
             last: None,
             permission: None,
+            looked: None,
             due: None,
             delay_ms,
             disposed: false,
@@ -65,6 +68,7 @@ impl QuestionWatch {
             _ => return None,
         }
         self.due = None;
+        self.looked = Some(now);
         let rows = src.live_rows();
         let current = extract_question(&rows);
         self.permission = permission_line(&rows);
@@ -83,6 +87,12 @@ impl QuestionWatch {
     /// The permission prompt's "Do you want to ...?" line at the last look, None when none showed.
     pub fn permission(&self) -> Option<&str> {
         self.permission.as_deref()
+    }
+
+    /// When the last look read the screen (ms), None before the first: what `current` and `permission` say is as old
+    /// as this.
+    pub fn looked_at(&self) -> Option<u64> {
+        self.looked
     }
 
     /// Stops the watch: no more polls report, and no output arms one.
@@ -275,8 +285,10 @@ mod tests {
         .map(|s| (*s).to_string())
         .collect();
         let mut h = Harness::new(40);
+        assert_eq!(h.watch.looked_at(), None);
         h.write(prompt);
         h.advance(150);
+        assert!(h.watch.looked_at().is_some(), "the look is dated");
         assert_eq!(h.watch.permission(), Some("Do you want to proceed?"));
         assert!(h.got.is_empty() && h.watch.current().is_none());
         h.write(vec!["PS C:\\> ".to_string()]);

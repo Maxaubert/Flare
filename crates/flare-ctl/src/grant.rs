@@ -204,7 +204,13 @@ impl Grant {
         if *self == Grant::Bridge && method == Method::RemoteHello {
             return false;
         }
-        self.may_enter(method.namespace()) && (method != Method::BrowserEval || eval_ok)
+        // A question report is the agent's own hooks' only (question bridge, phase 2): a plugin that holds `convo`
+        // cannot plant a question's options or tool on a tab, so `hello` does not offer it one either. The app's own
+        // interface keeps its reach to every method but the device tools.
+        let question_ok = matches!(self, Grant::Agent { .. } | Grant::Ui);
+        self.may_enter(method.namespace())
+            && (method != Method::BrowserEval || eval_ok)
+            && (method != Method::ConvoQuestion || question_ok)
     }
 
     /// Whether this grant reaches anything in the namespace (`browser.eval` asks for more, see [`Grant::may_call`]).
@@ -329,8 +335,12 @@ mod tests {
         let g = Grant::agent();
         assert!(g.may_call(Method::ConvoQuestion));
         assert!(!g.may_call(Method::SessionRead) && !g.may_call(Method::TabsInput));
-        // A plugin without `convo` cannot even reach it; one with `convo` is refused by the dispatcher (agent only).
+        // No plugin may call it, `convo` or not, so `hello` never offers it one (the dispatcher refuses it again).
         assert!(!mod_with(&[P::Tabs, P::Sessions]).may_call(Method::ConvoQuestion));
+        assert!(!mod_with(&[P::Convo]).may_call(Method::ConvoQuestion));
+        assert!(!mod_with(&Permission::ALL).may_call(Method::ConvoQuestion));
+        assert!(!v1_mod_with(&Permission::ALL).may_call(Method::ConvoQuestion));
+        assert!(!Grant::Remote.may_call(Method::ConvoQuestion));
     }
 
     fn v1_mod_with(perms: &[Permission]) -> Grant {
@@ -662,6 +672,18 @@ mod tests {
                     Namespace::View => "view",
                     Namespace::Browser if m == Method::BrowserEval => "eval",
                     Namespace::Browser => "browser",
+                    // The agent's own hooks report its question (and the app reaches it); no plugin does, `convo` or
+                    // not.
+                    Namespace::Convo if m == Method::ConvoQuestion => {
+                        assert_eq!(
+                            g.may_call(m),
+                            matches!(g, Grant::Agent { .. } | Grant::Ui),
+                            "{} {}",
+                            g.kind(),
+                            m.name()
+                        );
+                        continue;
+                    }
                     Namespace::Convo => "convo",
                     Namespace::Tools => "tools",
                     Namespace::Decor => "decorate",

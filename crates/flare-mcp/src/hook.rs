@@ -64,6 +64,9 @@ pub const FOLDER_MAX: usize = 4096;
 pub const HOOK_TIMEOUT: Duration = Duration::from_millis(1000);
 /// The most of the hook's input that is read (Claude Code sends the prompt along; only the session id is used).
 const STDIN_MAX: u64 = 1 << 20;
+/// The most of the `--question` hook's input that is read. A `PermissionRequest` carries the tool's whole input (a
+/// Write of a big file, say), so this is larger; an input cut at the cap does not parse, and no report is sent.
+const QUESTION_STDIN_MAX: u64 = 32 << 20;
 
 /// What the tab's panel shows, as far as the hook cares: a web page, a phone simulator (device panel PR 5), or
 /// neither.
@@ -432,7 +435,8 @@ pub const PREVIEW_MAX: usize = 300;
 
 /// What a tool call is about, in a few words: the command of a shell tool, the file of a file tool, the address or the
 /// search of a web tool, else the input as compact JSON. Cleaned (one line, no control or invisible character) and cut
-/// to [`PREVIEW_MAX`]: a tool's input can hold secrets, so only this preview leaves, never the whole input.
+/// to [`PREVIEW_MAX`]. For a known tool only the one field leaves; for any other tool the input's JSON is cut, so a
+/// short input leaves whole. A plugin reads it only with `sessions`, which already reads the same input in the session.
 pub fn tool_preview(tool: &str, input: &Value) -> Option<String> {
     let key = match tool {
         "Bash" | "PowerShell" | "Monitor" => Some("command"),
@@ -553,8 +557,12 @@ pub fn hook_main(mode: HookMode) {
     let spawned = std::thread::Builder::new()
         .name("flare-mcp-hook".into())
         .spawn(move || {
+            let cap = match mode {
+                HookMode::Question => QUESTION_STDIN_MAX,
+                HookMode::Folder | HookMode::Prompt => STDIN_MAX,
+            };
             let mut input = String::new();
-            let _ = std::io::stdin().take(STDIN_MAX).read_to_string(&mut input);
+            let _ = std::io::stdin().take(cap).read_to_string(&mut input);
             let mut channel = FlareChannel::from_env().with_timeout(HOOK_TIMEOUT);
             match mode {
                 HookMode::Folder => {
@@ -1156,5 +1164,24 @@ mod tests {
         let mut ch = Record(Vec::new());
         run_question_hook("{}", &mut ch);
         assert!(ch.0.is_empty());
+    }
+
+    /// Rule 1442: an input cut at the read cap does not parse, so nothing is sent (never a report built from part of
+    /// it); the cap is well above a big Write.
+    #[test]
+    fn a_question_input_cut_at_the_cap_sends_nothing() {
+        let big = json!({"hook_event_name": "PermissionRequest", "tool_name": "Write",
+                         "tool_input": {"file_path": "C:\\a.txt", "content": "x".repeat(3 << 20)}})
+        .to_string();
+        assert!(
+            question_report(&big).is_some(),
+            "a 3 MiB Write is read whole"
+        );
+        let cut = &big[..big.len() / 2];
+        assert_eq!(question_report(cut), None);
+        let mut ch = Record(Vec::new());
+        run_question_hook(cut, &mut ch);
+        assert!(ch.0.is_empty());
+        const { assert!(QUESTION_STDIN_MAX > STDIN_MAX) };
     }
 }
