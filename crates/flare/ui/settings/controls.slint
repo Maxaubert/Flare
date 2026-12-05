@@ -472,7 +472,7 @@ component StepperButton inherits Rectangle {
         height: root.height;
         visible: fs.has-focus;
         border-width: Px.hair();
-        border-color: Theme.accent-hi;
+        border-color: fs.has-focus ? Theme.accent-hi : transparent;
         border-top-left-radius: root.border-top-left-radius;
         border-bottom-left-radius: root.border-bottom-left-radius;
         border-top-right-radius: root.border-top-right-radius;

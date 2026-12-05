@@ -512,6 +512,17 @@ fn the_recent_count_stepper_takes_clicks_and_keys_across_rebuilds() {
     for s in [1.0_f32, 1.5] {
         let f = Fx::new(s);
         f.page("terminal");
+        // The shell list comes from a worker and adds the Default shell row above, which moves the stepper down: wait
+        // for it, so the clicks below land where the stepper stays.
+        let start = std::time::Instant::now();
+        while drawn_row(&f, "term-shell").is_none() {
+            assert!(
+                start.elapsed() < Duration::from_secs(20),
+                "scale {s}: the shell list never came"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+            f.pump();
+        }
         // A drawn frame lays the page out, and the stepper reports where it landed.
         let _ = f.h.render();
         f.h.advance(0);
