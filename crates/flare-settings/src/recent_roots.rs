@@ -320,7 +320,7 @@ mod tests {
             list = with_root(&list, &format!("C:\\f{i}"));
         }
         assert_eq!(list.len(), RECENT_CAP);
-        assert!(RECENT_CAP >= 30);
+        const _: () = assert!(RECENT_CAP >= 30);
         assert_eq!(list[0], "C:\\f59");
         assert_eq!(list[29], "C:\\f30");
         assert_eq!(with_root(&v(&["C:\\x"]), "   "), v(&["C:\\x"]));
