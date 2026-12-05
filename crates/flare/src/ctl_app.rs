@@ -80,8 +80,18 @@ pub enum CtlOp {
         own: Option<String>,
     },
     /// `tabs.list` for a plugin that holds `tabs` (plugins phase 3): every shell tab with its folder, its agent's
-    /// kind, state and Claude session, and what its panel shows.
-    TabsWide,
+    /// kind, state and Claude session, and what its panel shows. With `questions` (the plugin holds `sessions` too,
+    /// `Grant::may_read_questions`), each tab in the question state also carries its pending question (question
+    /// bridge, phase 1).
+    TabsWide {
+        questions: bool,
+    },
+    /// The agent's own hooks report the question its tab is about to show (`convo.question`, question bridge phase 2).
+    /// Already cleaned and capped on the call thread.
+    HookQuestion {
+        tab: String,
+        question: crate::pending_question::HookQuestion,
+    },
     /// The tab's folder, so a relative path can be resolved the way the tab sees it.
     TabCwd {
         tab: String,
@@ -450,7 +460,8 @@ impl std::fmt::Debug for CtlRequestBox {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self.0.op {
             CtlOp::Tabs { .. } => "CtlOp::Tabs",
-            CtlOp::TabsWide => "CtlOp::TabsWide",
+            CtlOp::TabsWide { .. } => "CtlOp::TabsWide",
+            CtlOp::HookQuestion { .. } => "CtlOp::HookQuestion",
             CtlOp::TabCwd { .. } => "CtlOp::TabCwd",
             CtlOp::PanelState { .. } => "CtlOp::PanelState",
             CtlOp::PanelContext { .. } => "CtlOp::PanelContext",
@@ -3135,6 +3146,7 @@ impl Dispatcher for AppDispatcher {
             Method::ViewFile,
             Method::ViewText,
             Method::ConvoState,
+            Method::ConvoQuestion,
             Method::TabsBadgeSet,
             Method::TabsBadgeClear,
             Method::TabsProgressSet,
@@ -3247,7 +3259,9 @@ impl AppDispatcher {
             Method::TabsList
                 if matches!(ctx.grant, Grant::Mod { .. }) && ctx.grant.may_act_on_any_tab() =>
             {
-                self.ask(CtlOp::TabsWide)
+                self.ask(CtlOp::TabsWide {
+                    questions: ctx.grant.may_read_questions(),
+                })
             }
             Method::TabsList => {
                 // The agent and a mod see their own tab only (id and title, never a screen: S3). Tab titles carry
@@ -3422,6 +3436,26 @@ impl AppDispatcher {
             Method::ConvoState => self.ask(CtlOp::ConvoState {
                 tab: Self::tab_of_call(ctx)?,
             }),
+            Method::ConvoQuestion => {
+                // The agent's own hooks only (question bridge, phase 2): a plugin that holds `convo` cannot plant a
+                // question's options or tool on a tab. Everything is cleaned and capped here, whatever the hook did; a
+                // report with nothing usable is a bad request.
+                if !matches!(ctx.grant, Grant::Agent { .. }) {
+                    return Err(CtlError::new(
+                        code::FORBIDDEN,
+                        "convo.question is for the agent's own hooks only",
+                    ));
+                }
+                let tab = Self::tab_of_call(ctx)?;
+                let question = crate::pending_question::HookQuestion::from_params(&params)
+                    .ok_or_else(|| {
+                        CtlError::new(
+                            code::BAD_PARAMS,
+                            "convo.question needs a kind and its fields",
+                        )
+                    })?;
+                self.ask(CtlOp::HookQuestion { tab, question })
+            }
             Method::TabsBadgeSet
             | Method::TabsBadgeClear
             | Method::TabsProgressSet
@@ -4483,6 +4517,94 @@ mod tests {
                 "CtlOp::Tabs"
             ]
         );
+    }
+
+    /// Rule 1440: the wide list carries the pending questions only for a plugin that holds `sessions` too, by its pipe
+    /// or its page (both come through here); the agent never gets the wide list at all.
+    #[test]
+    fn only_a_plugin_with_tabs_and_sessions_asks_for_the_questions() {
+        let r = rig(
+            |op| match op {
+                CtlOp::TabsWide { questions } => Ok(json!({"questions": questions})),
+                _ => Ok(json!({"tabs": []})),
+            },
+            false,
+            FILES,
+        );
+        let asks = |c: &CallContext| r.d.call(c, Method::TabsList, json!({})).unwrap();
+        assert_eq!(
+            asks(&plugin(None, &[Permission::Tabs, Permission::Sessions])),
+            json!({"questions": true})
+        );
+        let mut page = plugin(Some("tab-1"), &[Permission::Tabs, Permission::Sessions]);
+        page.conn = 0;
+        assert_eq!(asks(&page), json!({"questions": true}));
+        assert_eq!(
+            asks(&plugin(None, &[Permission::Tabs])),
+            json!({"questions": false})
+        );
+        assert_eq!(
+            asks(&plugin(None, &[Permission::Tabs, Permission::Input])),
+            json!({"questions": false})
+        );
+        assert_eq!(asks(&agent_in_tab()), json!({"tabs": []}));
+        assert_eq!(
+            asks(&plugin(Some("tab-1"), &[Permission::Sessions])),
+            json!({"tabs": []})
+        );
+    }
+
+    /// Rule 1442: `convo.question` is the agent's own hooks', for its own tab, cleaned before it reaches the window; a
+    /// plugin that holds `convo` is refused, and so is a report with nothing usable.
+    #[test]
+    fn only_the_agents_hooks_report_a_question_and_only_for_its_own_tab() {
+        let got = Arc::new(Mutex::new(Vec::new()));
+        let seen = got.clone();
+        let r = rig(
+            move |op| {
+                if let CtlOp::HookQuestion { tab, question } = op {
+                    seen.lock().unwrap().push((tab.clone(), question.clone()));
+                }
+                Ok(json!({}))
+            },
+            false,
+            FILES,
+        );
+        let report = json!({"kind": "permission", "tool": "Bash\u{200b}", "detail": "ls\n-la", "tab": "tab-2"});
+        r.d.call(&agent_in_tab(), Method::ConvoQuestion, report.clone())
+            .unwrap();
+        assert_eq!(
+            got.lock().unwrap().as_slice(),
+            [(
+                "tab-1".to_string(),
+                crate::pending_question::HookQuestion::Permission {
+                    tool: "Bash".into(),
+                    detail: Some("ls -la".into()),
+                }
+            )]
+        );
+        let e =
+            r.d.call(
+                &plugin(Some("tab-1"), &[Permission::Convo, Permission::Tabs]),
+                Method::ConvoQuestion,
+                report.clone(),
+            )
+            .unwrap_err();
+        assert_eq!(e.code, code::FORBIDDEN);
+        let e =
+            r.d.call(
+                &agent_in_tab(),
+                Method::ConvoQuestion,
+                json!({"kind": "permission"}),
+            )
+            .unwrap_err();
+        assert_eq!(e.code, code::BAD_PARAMS);
+        // An agent with no tab has nothing to report on.
+        assert!(
+            r.d.call(&ctx(None, Grant::agent()), Method::ConvoQuestion, report)
+                .is_err()
+        );
+        assert_eq!(got.lock().unwrap().len(), 1);
     }
 
     #[test]

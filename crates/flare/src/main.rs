@@ -60,6 +60,7 @@ mod pair_wire;
 mod pairing;
 mod panel_ctl;
 mod panel_sel;
+mod pending_question;
 mod picker_ctl;
 mod plugin_ask;
 mod plugin_bar;

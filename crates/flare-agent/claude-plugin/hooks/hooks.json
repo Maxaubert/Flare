@@ -1,5 +1,5 @@
 {
-  "description": "Flare reads the agent state from these. Each runs hook.cmd, which prints one fixed OSC 777 line through terminalSequence. The command is a placeholder that Flare replaces with the absolute System32 cmd.exe when it installs the plugin; this template is never valid as-is. Exec form (args): no shell, so it runs the same with Git Bash or PowerShell, in a folder with spaces or brackets. UserPromptSubmit and Stop add +sid: the turn's Claude session id. One more UserPromptSubmit hook runs flare-mcp --hook-context, which tells Claude which web page the browser panel beside the tab shows; its placeholder becomes the absolute flare-mcp.exe, and the hook is left out when there is none. The SessionStart hook (start, resume, clear and compact) runs flare-mcp --hook-context --session-start, which tells Claude to write file paths between the file-link marks Flare reads; it is left out the same way. The flare-mcp UserPromptSubmit hook also sends Flare the session's folder (the cwd of the hook input), so Flare reads a relative file link from it; a PostToolUse hook of EnterWorktree and ExitWorktree runs flare-mcp --hook-context --folder, which only does that.",
+  "description": "Flare reads the agent state from these. Each runs hook.cmd, which prints one fixed OSC 777 line through terminalSequence. The command is a placeholder that Flare replaces with the absolute System32 cmd.exe when it installs the plugin; this template is never valid as-is. Exec form (args): no shell, so it runs the same with Git Bash or PowerShell, in a folder with spaces or brackets. UserPromptSubmit and Stop add +sid: the turn's Claude session id. One more UserPromptSubmit hook runs flare-mcp --hook-context, which tells Claude which web page the browser panel beside the tab shows; its placeholder becomes the absolute flare-mcp.exe, and the hook is left out when there is none. The SessionStart hook (start, resume, clear and compact) runs flare-mcp --hook-context --session-start, which tells Claude to write file paths between the file-link marks Flare reads; it is left out the same way. The flare-mcp UserPromptSubmit hook also sends Flare the session's folder (the cwd of the hook input), so Flare reads a relative file link from it; a PostToolUse hook of EnterWorktree and ExitWorktree runs flare-mcp --hook-context --folder, which only does that. A PermissionRequest hook and a PreToolUse hook of AskUserQuestion run flare-mcp --hook-context --question, which tells Flare what Claude is about to ask (the tool and a short preview of its input, or the questions and their options) and prints nothing, so it never answers.",
   "hooks": {
     "UserPromptSubmit": [
       {
@@ -63,6 +63,20 @@
               "call",
               "${CLAUDE_PLUGIN_ROOT}/hook.cmd",
               "working"
+            ],
+            "timeout": 15
+          }
+        ]
+      },
+      {
+        "matcher": "AskUserQuestion",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "@@FLARE_MCP_EXE@@",
+            "args": [
+              "--hook-context",
+              "--question"
             ],
             "timeout": 15
           }
@@ -172,6 +186,20 @@
               "call",
               "${CLAUDE_PLUGIN_ROOT}/hook.cmd",
               "question"
+            ],
+            "timeout": 15
+          }
+        ]
+      },
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "@@FLARE_MCP_EXE@@",
+            "args": [
+              "--hook-context",
+              "--question"
             ],
             "timeout": 15
           }

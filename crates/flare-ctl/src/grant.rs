@@ -177,6 +177,21 @@ impl Grant {
         }
     }
 
+    /// Whether the wide `tabs.list` may carry each tab's pending question (question bridge, phase 1): its words, its
+    /// kind, the tool a permission prompt is about and a short preview of that tool's input. That is reading what the
+    /// session shows, so it takes `sessions` on top of `tabs`. The agent never gets it (rule S3), and neither does a
+    /// remote link or the bridge. The app's own interface may.
+    pub fn may_read_questions(&self) -> bool {
+        match self {
+            Grant::Ui => true,
+            Grant::Agent { .. } | Grant::Remote | Grant::Bridge => false,
+            Grant::Mod { permissions, .. } => {
+                permissions.contains(&Permission::Tabs)
+                    && permissions.contains(&Permission::Sessions)
+            }
+        }
+    }
+
     /// Whether this grant may call `method`. The whole of rule S3 lives here.
     pub fn may_call(&self, method: Method) -> bool {
         let eval_ok = match self {
@@ -189,7 +204,13 @@ impl Grant {
         if *self == Grant::Bridge && method == Method::RemoteHello {
             return false;
         }
-        self.may_enter(method.namespace()) && (method != Method::BrowserEval || eval_ok)
+        // A question report is the agent's own hooks' only (question bridge, phase 2): a plugin that holds `convo`
+        // cannot plant a question's options or tool on a tab, so `hello` does not offer it one either. The app's own
+        // interface keeps its reach to every method but the device tools.
+        let question_ok = matches!(self, Grant::Agent { .. } | Grant::Ui);
+        self.may_enter(method.namespace())
+            && (method != Method::BrowserEval || eval_ok)
+            && (method != Method::ConvoQuestion || question_ok)
     }
 
     /// Whether this grant reaches anything in the namespace (`browser.eval` asks for more, see [`Grant::may_call`]).
@@ -290,6 +311,36 @@ mod tests {
             permissions: perms.to_vec(),
             plugin: true,
         }
+    }
+
+    /// Rule 1440 (question bridge, phase 1): only a plugin that holds both `tabs` and `sessions` reads the pending
+    /// questions in the wide `tabs.list`. The agent never does, whatever its switches (rule S3).
+    #[test]
+    fn only_tabs_and_sessions_together_read_the_pending_questions() {
+        assert!(mod_with(&[P::Tabs, P::Sessions]).may_read_questions());
+        assert!(!mod_with(&[P::Tabs]).may_read_questions());
+        assert!(!mod_with(&[P::Sessions]).may_read_questions());
+        assert!(!mod_with(&[P::Tabs, P::Input, P::Convo]).may_read_questions());
+        assert!(!Grant::agent().may_read_questions());
+        assert!(!Grant::Agent { eval: true }.may_read_questions());
+        assert!(!Grant::Remote.may_read_questions());
+        assert!(!Grant::Bridge.may_read_questions());
+        assert!(Grant::Ui.may_read_questions());
+    }
+
+    /// Question bridge, phase 2: the agent may report its own tab's question (`convo.question`), and that is all it is:
+    /// it still reads no session and types nothing (rule S3).
+    #[test]
+    fn the_agent_may_report_its_question_but_still_reads_no_session() {
+        let g = Grant::agent();
+        assert!(g.may_call(Method::ConvoQuestion));
+        assert!(!g.may_call(Method::SessionRead) && !g.may_call(Method::TabsInput));
+        // No plugin may call it, `convo` or not, so `hello` never offers it one (the dispatcher refuses it again).
+        assert!(!mod_with(&[P::Tabs, P::Sessions]).may_call(Method::ConvoQuestion));
+        assert!(!mod_with(&[P::Convo]).may_call(Method::ConvoQuestion));
+        assert!(!mod_with(&Permission::ALL).may_call(Method::ConvoQuestion));
+        assert!(!v1_mod_with(&Permission::ALL).may_call(Method::ConvoQuestion));
+        assert!(!Grant::Remote.may_call(Method::ConvoQuestion));
     }
 
     fn v1_mod_with(perms: &[Permission]) -> Grant {
@@ -621,6 +672,18 @@ mod tests {
                     Namespace::View => "view",
                     Namespace::Browser if m == Method::BrowserEval => "eval",
                     Namespace::Browser => "browser",
+                    // The agent's own hooks report its question (and the app reaches it); no plugin does, `convo` or
+                    // not.
+                    Namespace::Convo if m == Method::ConvoQuestion => {
+                        assert_eq!(
+                            g.may_call(m),
+                            matches!(g, Grant::Agent { .. } | Grant::Ui),
+                            "{} {}",
+                            g.kind(),
+                            m.name()
+                        );
+                        continue;
+                    }
                     Namespace::Convo => "convo",
                     Namespace::Tools => "tools",
                     Namespace::Decor => "decorate",

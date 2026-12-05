@@ -1,7 +1,7 @@
 //! `flare-mcp.exe`: the stdio MCP server. stdout carries protocol messages only; nothing is logged.
 //! With `--hook-context` it is Claude Code's prompt hook instead, and with `--hook-context --session-start` its
 //! session start hook, and with `--hook-context --folder` the hook that only tells Flare the session's folder
-//! (`flare_mcp::hook`).
+//! (`flare_mcp::hook`), and with `--hook-context --question` the hook that tells Flare what the agent is about to ask.
 
 use std::io::{self, BufReader};
 
@@ -9,8 +9,13 @@ fn main() {
     if std::env::args().nth(1).as_deref() == Some(flare_mcp::hook::HOOK_FLAG) {
         match std::env::args().nth(2).as_deref() {
             Some(flare_mcp::hook::SESSION_START_FLAG) => flare_mcp::hook::session_start_main(),
-            Some(flare_mcp::hook::FOLDER_FLAG) => flare_mcp::hook::hook_main(true),
-            _ => flare_mcp::hook::hook_main(false),
+            Some(flare_mcp::hook::FOLDER_FLAG) => {
+                flare_mcp::hook::hook_main(flare_mcp::hook::HookMode::Folder)
+            }
+            Some(flare_mcp::hook::QUESTION_FLAG) => {
+                flare_mcp::hook::hook_main(flare_mcp::hook::HookMode::Question)
+            }
+            _ => flare_mcp::hook::hook_main(flare_mcp::hook::HookMode::Prompt),
         }
         return;
     }
