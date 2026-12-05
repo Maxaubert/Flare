@@ -104,6 +104,7 @@ fn every_value_control_is_named_by_its_row_label_and_described_by_its_subtext() 
         ("settings/slider.slint", "SetSlider"),
         ("settings/colour.slint", "ColourField"),
         ("settings/controls.slint", "SetTextField"),
+        ("settings/controls.slint", "SetStepper"),
     ];
     for (file, name) in cases {
         let body = component(&ui(file), name);
@@ -127,16 +128,16 @@ fn the_row_hands_its_label_and_subtext_to_each_control() {
     let view = ui("settings/view.slint");
     let controls = component(&view, "RowControls");
     // switch, segmented, select, slider and the colour field, then the dictation key field and the microphone
-    // (M8 Task 25), and the text field (plugins phase 7): eight controls, each given both.
+    // (M8 Task 25), the text field (plugins phase 7) and the stepper (rule 1470): nine controls, each given both.
     assert_eq!(
         controls.matches("label: root.data.label;").count(),
-        8,
-        "eight controls carry the row label"
+        9,
+        "nine controls carry the row label"
     );
     assert_eq!(
         controls.matches("sub: root.data.sub;").count(),
-        8,
-        "eight controls carry the row subtext"
+        9,
+        "nine controls carry the row subtext"
     );
 }
 

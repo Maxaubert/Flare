@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use flare_agent::kinds::AgentKind;
 use flare_settings::kv::PrefStore;
-use flare_settings::new_tab::set_new_tab_folder;
+use flare_settings::new_tab::{set_hide_open_folders, set_new_tab_folder, set_recent_shown};
 use flare_settings::recent_roots::{forget_root, pinned_roots, recent_roots, remember_root};
 use flare_settings::sidebar::{SidebarMode, sidebar_mode};
 use flare_settings::tab_layout::{TabLayout, set_tab_layout};
@@ -755,6 +755,29 @@ fn closing_the_last_tab_lands_on_the_start_screen() {
     assert_eq!(f.log.borrow().quit, 0);
 }
 
+/// Rule 1470 (review of #370): the real start screen lists "Recent folders shown" places, and follows the setting
+/// while it is in front: 5 by default, then 30, then 12.
+#[test]
+fn the_start_screen_lists_the_recent_folders_shown_count() {
+    let f = Fx::with_prefs(Opts::default().saved(&["C:\\p1"]), |p| {
+        for n in names(36).iter().rev() {
+            remember_root(p, n);
+        }
+    });
+    f.restore();
+    let (x, y) = f.tab_center(0);
+    f.h.middle_click(x, y);
+    f.h.advance(500);
+    assert_eq!(f.h.comp.get_front_kind(), 2, "the start screen");
+    assert_eq!(f.h.comp.get_places().row_count(), 5, "the default count");
+    set_recent_shown(&f.prefs, 30);
+    f.pump();
+    assert_eq!(f.h.comp.get_places().row_count(), 30, "the count at 30");
+    set_recent_shown(&f.prefs, 12);
+    f.pump();
+    assert_eq!(f.h.comp.get_places().row_count(), 12, "the count at 12");
+}
+
 #[test]
 fn dragging_the_first_tab_moves_it_and_not_the_window() {
     let f = Fx::new(Opts::default().saved(&["C:\\a", "C:\\b", "C:\\c"]));
@@ -1303,6 +1326,8 @@ fn a_row_dragged_over_the_next_swaps_and_a_filtered_list_refuses() {
 fn plus_opens_at_once_in_the_chosen_folder_and_does_not_ask_again() {
     let f = Fx::with_prefs(Opts::default().saved(&["C:\\a"]), |p| {
         set_new_tab_folder(p, "D:\\w");
+        // Rule 1470: open folders are listed by default; this test holds rule 1269's hiding.
+        set_hide_open_folders(p, true);
         remember_root(p, "C:\\r1");
         remember_root(p, "C:\\r2");
         remember_root(p, "C:\\r3");
@@ -1369,6 +1394,76 @@ fn plus_opens_at_once_in_the_chosen_folder_and_does_not_ask_again() {
         [crate::menus_ui::CHOOSE_FOLDER, "No recent folders"]
     );
     assert!(f.h.comp.get_menu_rows().row_data(1).unwrap().disabled);
+}
+
+/// Rule 1470 (Max, 2026-12-05): with "Recent folders shown" at 30 the folder menu lists 30 recents, the ones with an
+/// open tab among them while "Hide folders open in a tab" is off (the default); the menu is taller than the window, so
+/// it is capped and the wheel reaches its last row. At 100% and 150%. `FLARE_SAVE_RECENT_PNG=<dir>` saves the menu.
+#[test]
+fn thirty_recents_fill_the_folder_menu_and_open_ones_stay_until_hidden() {
+    for s in [1.0_f32, 1.5] {
+        let f = Fx::with_prefs(
+            Opts::default()
+                .saved(&[r"C:\w\proj01", r"C:\w\proj02"])
+                .scale(s),
+            |p| {
+                for n in names(36).iter().rev() {
+                    remember_root(p, n);
+                }
+                set_recent_shown(p, 30);
+            },
+        );
+        f.restore();
+        let labels = |f: &Fx| -> Vec<String> {
+            let rows = f.h.comp.get_menu_rows();
+            (0..rows.row_count())
+                .map(|i| rows.row_data(i).unwrap().label.to_string())
+                .collect()
+        };
+        let (px, py) = f.plus_center();
+        f.h.right_click(px, py);
+        f.h.advance(0);
+        assert!(f.h.comp.get_menu_open(), "scale {s}");
+        let shown = labels(&f);
+        assert_eq!(shown.len(), 31, "scale {s}: choose, then 30 recents");
+        // The two open tabs' folders are the newest (every spawn remembers its folder) and stay listed.
+        let mut open = [shown[1].as_str(), shown[2].as_str()];
+        open.sort_unstable();
+        assert_eq!(
+            open,
+            ["proj01", "proj02"],
+            "scale {s}: the open folders are listed"
+        );
+        assert_eq!(shown[30], "proj30");
+        if let Ok(dir) = std::env::var("FLARE_SAVE_RECENT_PNG") {
+            let name = format!("folder-menu-30-{}.png", (s * 100.0) as u32);
+            f.h.render()
+                .save_png(&std::path::Path::new(&dir).join(name))
+                .unwrap();
+        }
+        // The panel is capped inside the window: its foot never passes the window's.
+        let foot = f.h.comp.get_menu_panel_y() + f.h.comp.get_menu_h();
+        assert!(
+            foot <= f.css.1 as f32 + 0.5,
+            "scale {s}: the menu ends at {foot}, past the window"
+        );
+        f.h.leave();
+        f.h.comp.invoke_menu_dismissed();
+        f.h.advance(0);
+
+        // Hiding on: the two open folders leave, older recents take their spots, still 30.
+        set_hide_open_folders(&f.prefs, true);
+        f.pump();
+        f.h.right_click(px, py);
+        f.h.advance(0);
+        let hidden = labels(&f);
+        assert_eq!(hidden.len(), 31, "scale {s}");
+        assert_eq!(
+            hidden[1], "proj03",
+            "scale {s}: the open folders are left out"
+        );
+        assert_eq!(hidden[30], "proj32");
+    }
 }
 
 #[test]

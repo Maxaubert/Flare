@@ -2038,13 +2038,20 @@ Spec: `docs/superpowers/specs/2026-10-27-new-tab-folder-arrow.md`; the picked lo
 - **The folder menu.** "Choose a folder…" is always the first row: the folder picker (starting in the new-tab folder),
   then a tab there, and the folder joins the recents (every spawn remembers its folder). Right under it, in the same
   group, one row per linked machine (rule 1357, Max 2026-11-21: "1 this pc 2 remote | recent folders"). Under a rule:
-  this PC's pins in pin order, then the 5 newest unpinned recents. While fewer recents than that are known, Documents, Downloads, Desktop and
+  this PC's pins in pin order, then the newest unpinned recents, as many as Settings > Terminal > "Recent folders shown"
+  says (rule 1470, Max 2026-12-05: 1 to 30, 5 by default; the history keeps 40). While fewer than five recents are
+  known, Documents, Downloads, Desktop and
   the user folder fill the empty spots, in that order, each once, never one already pinned or in the history; they say
-  where they are on the right (`~\Documents`, "user folder"), and a real recent pushes one out. Each folder row keeps its
-  pin. Nothing to list at all: a disabled "No recent folders" under the rule.
-- **Open folders are left out** (rule 1269, Max 2026-11-15). When the menu opens, a recent, pinned or starter folder
-  that an open local tab is in is not listed (pins too since rule 1357, 2026-11-21; the pin is kept and the row comes
-  back when the tab closes). A hidden folder's spot goes to the next older recent
+  where they are on the right (`~\Documents`, "user folder"), and a real recent pushes one out. The starters fill only
+  the first five spots whatever the count. Each folder row keeps its pin. Nothing to list at all: a disabled "No recent
+  folders" under the rule. The start screen lists the same number of recents. A menu taller than the window is capped
+  and scrolls; the start screen's list scrolls above its footer.
+- **Open folders are listed unless hidden** (rule 1470, Max 2026-12-05: "so that u still see folders in that list even
+  if they are open as tabs"). Settings > Terminal > "Hide folders open in a tab", off by default. Off, a folder with an
+  open tab is listed like any other. On, the rules below hold.
+- **Open folders are left out while hiding is on** (rule 1269, Max 2026-11-15). When the menu opens, a recent, pinned
+  or starter folder that an open local tab is in is not listed (pins too since rule 1357, 2026-11-21; the pin is kept and
+  the row comes back when the tab closes). A hidden folder's spot goes to the next older recent
   without a tab, then to a starter (rule 1298, Max 2026-11-18), with no note. Remote tabs hide nothing here.
 - **The starter folders** are Windows' known folders (`SHGetKnownFolderPath`, so a Documents redirected to OneDrive is the
   one Explorer shows), checked for existence on a worker once at start (`flare_win::paths::starter_folders`, rule 34);

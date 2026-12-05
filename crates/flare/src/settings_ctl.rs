@@ -242,6 +242,9 @@ pub struct SettingsCtl {
 
 // ---- the pure mappers ------------------------------------------------------------------------------
 
+/// The Recent folders shown row (rule 1470): its field's typed text comes through `row-text`.
+const RECENT_SHOWN_ROW: &str = "recent-shown";
+
 /// The Slint control kind of a model control.
 pub fn control_kind(c: &Control) -> SetKind {
     match c {
@@ -251,6 +254,7 @@ pub fn control_kind(c: &Control) -> SetKind {
         Control::Segmented { .. } => SetKind::Segmented,
         Control::Select { .. } => SetKind::Select,
         Control::Slider { .. } => SetKind::Slider,
+        Control::Stepper { .. } => SetKind::Stepper,
         Control::Colour { .. } => SetKind::Colour,
         Control::Save { .. } => SetKind::Save,
         Control::Key { .. } => SetKind::Key,
@@ -425,6 +429,11 @@ pub fn to_slint_row(r: &RowModel, y: f64, h: f64, ctx: &RowCtx<'_>) -> SetRow {
             out.num_max = *max as i32;
             out.num_text = text.as_str().into();
             out.off = out.off || *disabled;
+        }
+        Control::Stepper { value, min, max } => {
+            out.num = i32::try_from(*value).unwrap_or(i32::MAX);
+            out.num_min = i32::try_from(*min).unwrap_or(0);
+            out.num_max = i32::try_from(*max).unwrap_or(i32::MAX);
         }
         Control::Colour { value, range, .. } => {
             out.colour = colour_of(value);
@@ -2173,6 +2182,17 @@ impl SettingsCtl {
     /// What is typed in a text field. The Plugins page's address is kept here, with no rebuild (a rebuild would
     /// make the field again under the caret); the page reads it when it is next drawn.
     fn row_text(&mut self, row: &str, text: &str) {
+        // The Recent folders shown field commits what was typed (rule 1470): a number is clamped to 1..=30 and
+        // stored; anything else is refused, and the field has already gone back to the number in force.
+        if row == RECENT_SHOWN_ROW {
+            if let Some(value) = flare_settings::new_tab::parse_recent_shown(text) {
+                self.event(Event::Slide {
+                    row: row.to_string(),
+                    value,
+                });
+            }
+            return;
+        }
         if row == flare_settings::page::mods::URL_ROW {
             self.plugin_url = text.to_string();
         }
@@ -3347,6 +3367,14 @@ mod tests {
                 SetKind::Slider,
             ),
             (
+                Control::Stepper {
+                    value: 5,
+                    min: 1,
+                    max: 30,
+                },
+                SetKind::Stepper,
+            ),
+            (
                 Control::Colour {
                     value: "#fe8f34".into(),
                     range,
@@ -3921,6 +3949,10 @@ mod tests {
                         }
                     }
                     SetKind::Slider => f.b().invoke_row_slide(id.as_str().into(), 20),
+                    SetKind::Stepper => {
+                        f.b().invoke_row_slide(id.as_str().into(), 20);
+                        f.b().invoke_row_text(id.as_str().into(), "7".into());
+                    }
                     SetKind::Colour => {
                         f.b()
                             .invoke_colour_edited(id.as_str().into(), "#336699".into());

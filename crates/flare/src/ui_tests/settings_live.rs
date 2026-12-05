@@ -443,6 +443,146 @@ fn the_diagnostics_rows_act_while_settings_is_open() {
     }
 }
 
+/// The drawn row with this id on the page in front, if any.
+fn drawn_row(f: &Fx, id: &str) -> Option<crate::SetRow> {
+    use slint::Model;
+    let sections = f.b().get_sections();
+    (0..sections.row_count())
+        .filter_map(|i| sections.row_data(i))
+        .flat_map(|s| {
+            let rows = s.rows;
+            (0..rows.row_count())
+                .filter_map(|j| rows.row_data(j))
+                .collect::<Vec<_>>()
+        })
+        .find(|r| r.id.as_str() == id)
+}
+
+/// Rule 1470 (Max, 2026-12-05): "Recent folders shown" is a stepper from 1 to 30 showing 5, and "Hide folders open in
+/// a tab" a switch that is off. The stepper's buttons and a typed number are stored clamped (words change nothing),
+/// the switch flips, and the page draws what is stored, all with Settings open. At 100% and 150%.
+/// `FLARE_SAVE_RECENT_PNG=<dir>` saves the Terminal page before and after.
+#[test]
+fn the_recent_folder_rows_apply_while_settings_is_open() {
+    use flare_settings::new_tab::{hide_open_folders, recent_shown};
+    for s in [1.0_f32, 1.5] {
+        let f = Fx::new(s);
+        f.page("terminal");
+        let save = |tag: &str| {
+            if let Ok(dir) = std::env::var("FLARE_SAVE_RECENT_PNG") {
+                let name = format!("settings-terminal-{tag}-{}.png", (s * 100.0) as u32);
+                f.h.render()
+                    .save_png(&std::path::Path::new(&dir).join(name))
+                    .unwrap();
+            }
+        };
+        let row = drawn_row(&f, "recent-shown").expect("the count row is drawn");
+        assert_eq!(row.kind, crate::SetKind::Stepper, "scale {s}");
+        assert_eq!((row.num, row.num_min, row.num_max), (5, 1, 30));
+        assert_eq!(row.label.as_str(), "Recent folders shown");
+        let hide = drawn_row(&f, "recent-hide-open").expect("the hide row is drawn");
+        assert_eq!(hide.kind, crate::SetKind::Switch);
+        assert!(!hide.on, "scale {s}: off by default");
+        save("default");
+
+        f.b().invoke_row_slide("recent-shown".into(), 6);
+        f.pump();
+        assert_eq!(recent_shown(&f.prefs), 6, "scale {s}: plus stores 6");
+        for (typed, kept) in [("12", 12), ("99", 30), ("abc", 30), ("0", 1), ("30", 30)] {
+            f.b().invoke_row_text("recent-shown".into(), typed.into());
+            f.pump();
+            assert_eq!(recent_shown(&f.prefs), kept, "scale {s}: typed {typed}");
+        }
+        assert_eq!(drawn_row(&f, "recent-shown").unwrap().num, 30);
+        f.switch("recent-hide-open", true);
+        assert!(hide_open_folders(&f.prefs), "scale {s}");
+        assert!(drawn_row(&f, "recent-hide-open").unwrap().on);
+        save("changed");
+        f.still_open("the recent folder rows");
+    }
+}
+
+/// Review of #370: the stepper drawn on the Terminal page, driven by the pointer and the keys. Every change draws the
+/// page again, so this holds that nothing is lost to the rebuild: a number typed without Enter is stored at once and
+/// survives a change on another row, the second key of "12" still lands in the field, and Space on the plus steps
+/// twice in a row. At 100% and 150%.
+#[test]
+fn the_recent_count_stepper_takes_clicks_and_keys_across_rebuilds() {
+    use flare_settings::new_tab::{hide_open_folders, recent_shown};
+    for s in [1.0_f32, 1.5] {
+        let f = Fx::new(s);
+        f.page("terminal");
+        // The shell list comes from a worker and adds the Default shell row above, which moves the stepper down: wait
+        // for it, so the clicks below land where the stepper stays.
+        let start = std::time::Instant::now();
+        while drawn_row(&f, "term-shell").is_none() {
+            assert!(
+                start.elapsed() < Duration::from_secs(20),
+                "scale {s}: the shell list never came"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+            f.pump();
+        }
+        // A drawn frame lays the page out, and the stepper reports where it landed.
+        let _ = f.h.render();
+        f.h.advance(0);
+        let (x, y) = (f.b().get_stepper_x(), f.b().get_stepper_y());
+        assert!(x > 0.0 && y > 0.0, "scale {s}: the stepper is at {x},{y}");
+        let mid = y + 16.0;
+        let (minus, field, plus) = (x + 16.0, x + 54.0, x + 108.0 - 16.0);
+        let type_keys = |keys: &str| {
+            for k in keys.chars() {
+                f.h.key_text(&k.to_string());
+                f.pump();
+            }
+        };
+
+        f.h.click(plus, mid);
+        f.pump();
+        assert_eq!(recent_shown(&f.prefs), 6, "scale {s}: plus");
+        f.h.click(minus, mid);
+        f.pump();
+        f.h.click(minus, mid);
+        f.pump();
+        assert_eq!(recent_shown(&f.prefs), 4, "scale {s}: minus twice");
+
+        // Type 12 with no Enter: each key lands in the field the rebuild made, and the number is stored at once.
+        f.h.click(field, mid);
+        f.pump();
+        f.h.key_with(false, true, "a");
+        f.pump();
+        type_keys("12");
+        assert_eq!(recent_shown(&f.prefs), 12, "scale {s}: typed 12");
+        // A change on another row draws the page again; 12 stays.
+        f.switch("recent-hide-open", true);
+        assert!(hide_open_folders(&f.prefs));
+        assert_eq!(
+            recent_shown(&f.prefs),
+            12,
+            "scale {s}: kept after the switch"
+        );
+        assert_eq!(drawn_row(&f, "recent-shown").unwrap().num, 12);
+
+        // Tab to the plus, then Space twice: the plus keeps the keys after each rebuild.
+        f.h.click(field, mid);
+        f.pump();
+        type_keys("\t  ");
+        assert_eq!(
+            recent_shown(&f.prefs),
+            14,
+            "scale {s}: Space twice on the plus"
+        );
+        // Shift+Tab back to the field, select all, and a big number is clamped.
+        f.h.key_with(true, false, "\t");
+        f.pump();
+        f.h.key_with(false, true, "a");
+        f.pump();
+        type_keys("99\n");
+        assert_eq!(recent_shown(&f.prefs), 30, "scale {s}: clamped");
+        f.still_open("the stepper");
+    }
+}
+
 /// The sweep's guard: every key a row stores and the look, the help panel and the dictation
 /// controller do not own reaches the tab view's own listener, so a row added later is live too.
 /// The owned keys are checked from the other side: the look keys are heard as a look change, and

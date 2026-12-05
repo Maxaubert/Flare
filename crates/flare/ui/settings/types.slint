@@ -1,6 +1,6 @@
 // The shared structs of the Settings tab (M7 Task 1). Change them only through the orchestrator.
 
-export enum SetKind { none, pill, switch, segmented, select, slider, colour, save, key, mic, text, icons }
+export enum SetKind { none, pill, switch, segmented, select, slider, colour, save, key, mic, text, icons, stepper }
 export enum BlockKind { row, wall, about, slint, note, model, machine-head, machine }
 
 // face: the font-family for the font select ("" = the UI font); vendor: a system's logo before the name (mac, pc, linux, ""), the
@@ -30,6 +30,7 @@ export struct SetRow {
     on: bool,                                   // a switch
     value: string, options: [SetOption],        // segmented and select: the chosen id; pill: the text
     num: int, num-max: int, num-text: string,   // slider
+    num-min: int,                               // stepper: num from num-min to num-max (rule 1470)
     reset: bool,                                // a Reset link before the control
     colour: color, code: string, code-wide: bool,   // colour field: swatch colour, code text, 172 px field
     save-dirty: bool, save-title: string,
