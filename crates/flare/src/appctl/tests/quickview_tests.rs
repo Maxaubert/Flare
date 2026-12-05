@@ -1,15 +1,20 @@
-//! The sidebar quick view in the real window controller (issue #354, rules 1402 to 1407): a status line reading drawn
-//! on the card, a passed reset shown as the dash, the switch and the layout hiding it, the checklist's choices written
-//! to the prefs (the last item locked, the order, the look), the PC sampler running only while RAM or CPU shows, and
-//! the setup link.
+//! The sidebar quick view in the real window controller (issue #354, rules 1402 to 1417): a status line reading drawn on
+//! the card, a passed reset shown as the dash, the switch and the layout hiding it, the popover's choices written to
+//! the sections (the last item locked, each section's style), the drag through the real pointer and glue (no flicker,
+//! items held in their section, whole sections, a reading mid-drag, the commit of what was shown), the keys, the PC
+//! sampler reading only what shows, and the account source and the foot.
 
 use flare_settings::quick_view::{
-    QuickLook, quickview_items, quickview_look, set_quickview_items, set_quickview_on,
+    PERF, SectionStyle, USAGE, default_sections, quickview_sections, set_quickview_on,
+    set_quickview_sections,
 };
 use flare_settings::tab_layout::{TabLayout, set_tab_layout};
 use slint::Model;
+use slint::platform::{Key, PointerEventButton};
 
 use super::*;
+use crate::pc_stats::{Caps, PcReading, bit};
+use crate::quick_drag::GLIDE_MS;
 use crate::usage_feed::{Limit, Report, unix_now};
 
 /// A live tab with vertical tabs (the fixture's default is the strip).
@@ -27,6 +32,20 @@ fn live_side() -> Fx {
     f
 }
 
+/// Every PC item readable, as the probe would say on a PC with an NVIDIA GPU and a battery.
+fn all_caps() -> Caps {
+    Caps {
+        basic: true,
+        gpu: true,
+        vram: true,
+        gpu_temp: true,
+        cpu_temp: true,
+        disk_io: true,
+        net: true,
+        battery: true,
+    }
+}
+
 fn report(f: &Fx, tab: &str, r: Report) {
     ctl_call(
         f,
@@ -38,11 +57,33 @@ fn report(f: &Fx, tab: &str, r: Report) {
     .expect("the report is taken");
 }
 
-fn values(f: &Fx) -> Vec<String> {
+fn card(f: &Fx) -> Vec<(String, String)> {
     let rows = f.h.comp.get_quick_rows();
     (0..rows.row_count())
         .filter_map(|i| rows.row_data(i))
-        .map(|r| r.value.to_string())
+        .map(|r| (r.id.to_string(), r.value.to_string()))
+        .collect()
+}
+
+fn values(f: &Fx) -> Vec<String> {
+    card(f).into_iter().map(|(_, v)| v).collect()
+}
+
+fn picks(f: &Fx) -> Vec<crate::QuickPick> {
+    let p = f.h.comp.get_quick_picks();
+    (0..p.row_count()).filter_map(|i| p.row_data(i)).collect()
+}
+
+fn pick(f: &Fx, id: &str) -> crate::QuickPick {
+    picks(f).into_iter().find(|p| p.id == id).unwrap()
+}
+
+fn items_of(f: &Fx, sec: &str) -> Vec<String> {
+    let k = pick(f, sec).sec;
+    picks(f)
+        .into_iter()
+        .filter(|p| p.kind == 1 && p.sec == k)
+        .map(|p| p.id.to_string())
         .collect()
 }
 
@@ -50,28 +91,60 @@ fn ids_of(list: &[&str]) -> Vec<String> {
     list.iter().map(|s| s.to_string()).collect()
 }
 
+/// The grip of a popover row in the window.
+fn grip(f: &Fx, id: &str) -> (f32, f32) {
+    let c = &f.h.comp;
+    let p = pick(f, id);
+    (
+        c.get_quick_pop_x() + 12.0 + 3.0,
+        c.get_quick_pop_y() + 12.0 + 24.0 + 8.0 + p.y + p.h / 2.0,
+    )
+}
+
+/// The open popover on a PC that reads everything.
+fn open_all(f: &Fx) {
+    f.ctl.borrow_mut().on_msg(UiMsg::PcCaps(all_caps()));
+    f.ctl.borrow_mut().quick_clicked();
+    f.h.advance(0);
+    assert!(f.h.comp.get_quick_popover_open());
+}
+
+fn drag_to(f: &Fx) -> Option<usize> {
+    f.ctl.borrow().quick.drag.as_ref().map(|r| r.drag.to)
+}
+
 #[test]
-fn a_status_line_reading_shows_62_on_the_card() {
+fn the_defaults_show_usage_then_performance_and_a_reading_fills_them() {
     let f = live_side();
     assert!(
         f.h.comp.get_quick_shown(),
         "on by default with vertical tabs"
     );
+    // Before the probe: GPU is ticked but not known to be readable, so it is left out.
     assert_eq!(
-        values(&f),
-        vec!["\u{2013}", "\u{2013}", "\u{2013}"],
-        "no reading yet"
+        card(&f).iter().map(|(i, _)| i.as_str()).collect::<Vec<_>>(),
+        vec!["claude.weekly", "claude.fable", "pc.cpu", "pc.ram"]
     );
-    assert!(
-        f.h.comp.get_quick_link(),
-        "the setup link waits for the feed"
+    f.ctl.borrow_mut().on_msg(UiMsg::PcCaps(all_caps()));
+    assert_eq!(
+        card(&f).iter().map(|(i, _)| i.as_str()).collect::<Vec<_>>(),
+        vec![
+            "claude.weekly",
+            "claude.fable",
+            "pc.cpu",
+            "pc.ram",
+            "pc.gpu"
+        ],
+        "the probe found the GPU; CPU temp is readable but not ticked by default (rule 1460)"
     );
+    assert_eq!(values(&f)[..1], ["\u{2013}"], "no reading yet");
     let id = f.ctl.borrow().front_id().unwrap();
     let now = unix_now();
     report(
         &f,
         &id,
         Report {
+            fable: None,
             five_hour: Some(Limit {
                 used: 62.0,
                 resets_at: now + 7800,
@@ -80,34 +153,67 @@ fn a_status_line_reading_shows_62_on_the_card() {
                 used: 84.0,
                 resets_at: now + 3 * 86_400,
             }),
-            context: Some(41.0),
         },
     );
-    assert_eq!(values(&f), vec!["62%", "84%", "41%"]);
+    assert_eq!(values(&f)[..1], ["84%"]);
     let rows = f.h.comp.get_quick_rows();
-    let first = rows.row_data(0).unwrap();
-    assert_eq!((first.ticks, first.tone), (12, 0));
-    assert_eq!(rows.row_data(1).unwrap().tone, 1, "84 % is warn");
+    assert_eq!(rows.row_data(0).unwrap().tone, 1, "84 % is warn");
     assert_eq!(
-        f.h.comp.get_quick_label().as_str(),
-        "Quick view: 5-hour 62 %, weekly 84 %, context 41 %. Opens the choices."
+        (
+            rows.row_data(0).unwrap().style,
+            rows.row_data(2).unwrap().style
+        ),
+        (0, 1)
     );
-    assert!(!f.h.comp.get_quick_link());
-    assert_eq!(
-        f.h.comp.get_quick_source().as_str(),
-        "From the status line, just now"
+    assert!(
+        f.h.comp
+            .get_quick_label()
+            .starts_with("Quick view: weekly 84 %, Fable no reading, CPU no reading")
     );
+}
+
+/// Rule 1461: the worker drops CPU temp's cap when its source goes away (the cap lands before the empty reading), and
+/// sets it again once a monitor is found: the item leaves the card with no dash, and comes back.
+#[test]
+fn cpu_temp_leaves_when_its_source_goes_and_comes_back_when_found() {
+    let f = live_side();
+    let shown = |f: &Fx| card(f).into_iter().find(|(i, _)| i == "pc.cpu_temp");
+    f.ctl.borrow_mut().on_msg(UiMsg::PcCaps(all_caps()));
+    assert_eq!(shown(&f), None, "readable but not ticked by default");
+    // The user ticks it in the popover.
+    f.ctl.borrow_mut().quick_toggle("pc.cpu_temp");
+    assert!(quickview_sections(&f.prefs)[1].is_on("pc.cpu_temp"));
+    let reading = |t: Option<f32>| PcReading {
+        cpu_temp: t,
+        ..PcReading::default()
+    };
+    f.ctl.borrow_mut().on_msg(UiMsg::Pc(reading(Some(58.0))));
+    assert_eq!(shown(&f).map(|(_, v)| v).as_deref(), Some("58\u{b0}"));
+    let lost = Caps {
+        cpu_temp: false,
+        ..all_caps()
+    };
+    f.ctl.borrow_mut().on_msg(UiMsg::PcCaps(lost));
+    f.ctl.borrow_mut().on_msg(UiMsg::Pc(reading(None)));
+    assert_eq!(shown(&f), None, "gone, not a dash");
+    f.ctl.borrow_mut().on_msg(UiMsg::PcCaps(all_caps()));
+    f.ctl.borrow_mut().on_msg(UiMsg::Pc(reading(Some(61.0))));
+    assert_eq!(shown(&f).map(|(_, v)| v).as_deref(), Some("61\u{b0}"));
 }
 
 #[test]
 fn a_limit_whose_reset_passed_shows_the_dash() {
     let f = live_side();
+    let mut l = default_sections();
+    l[0].on = ids_of(&["claude.five_hour", "claude.weekly"]);
+    set_quickview_sections(&f.prefs, &l);
     let id = f.ctl.borrow().front_id().unwrap();
     let now = unix_now();
     report(
         &f,
         &id,
         Report {
+            fable: None,
             five_hour: Some(Limit {
                 used: 62.0,
                 resets_at: now - 10,
@@ -116,11 +222,19 @@ fn a_limit_whose_reset_passed_shows_the_dash() {
                 used: 50.0,
                 resets_at: now + 600,
             }),
-            context: None,
         },
     );
-    assert_eq!(values(&f), vec!["\u{2013}", "50%", "\u{2013}"]);
-    assert_eq!(f.h.comp.get_quick_rows().row_data(0).unwrap().ticks, 0);
+    assert_eq!(
+        values(&f)[..2],
+        ["50%", "\u{2013}"],
+        "Weekly, then 5-hour (the section's order)"
+    );
+    let rows = f.h.comp.get_quick_rows();
+    let five = (0..rows.row_count())
+        .filter_map(|i| rows.row_data(i))
+        .find(|r| r.id == "claude.five_hour")
+        .unwrap();
+    assert_eq!((five.value.as_str(), five.ticks), ("\u{2013}", 0));
 }
 
 #[test]
@@ -142,198 +256,424 @@ fn the_card_hides_with_the_switch_off_or_horizontal_tabs_and_the_popover_closes(
     set_quickview_on(&f.prefs, false);
     f.ctl.borrow_mut().refresh();
     assert!(!f.h.comp.get_quick_shown());
-    // No known item ticked (all from a newer Flare): the defaults show, so the card can still be clicked.
+    // Nothing the card can draw is ticked (only ids from a newer Flare): the usage defaults show, so the card can
+    // still be clicked.
     set_quickview_on(&f.prefs, true);
-    set_quickview_items(&f.prefs, &ids_of(&["plugin.ci"]));
+    let mut l = default_sections();
+    l[0].on = ids_of(&["plugin.ci"]);
+    l[1].on.clear();
+    set_quickview_sections(&f.prefs, &l);
     f.ctl.borrow_mut().refresh();
     assert!(f.h.comp.get_quick_shown());
-    assert_eq!(values(&f).len(), 3);
+    assert_eq!(card(&f).len(), 2, "the weekly and Fable limits");
 }
 
-fn pick_ids(f: &Fx) -> Vec<String> {
-    let picks = f.h.comp.get_quick_picks();
-    (0..picks.row_count())
-        .filter_map(|i| picks.row_data(i))
-        .map(|p| p.id.to_string())
-        .collect()
-}
-
+/// Rules 1404 and 1414: the popover writes ticks to their sections, keeps the last drawn item, and each section has
+/// its own style; the old single look is gone.
 #[test]
-fn the_checklist_writes_the_choices_and_keeps_the_last_item() {
+fn the_popover_writes_ticks_and_each_sections_style() {
     let f = live_side();
-    f.ctl.borrow_mut().quick_clicked();
-    let picks = f.h.comp.get_quick_picks();
-    assert_eq!(picks.row_count(), 6);
-    assert_eq!(picks.row_data(0).unwrap().heading.as_str(), "Claude");
-    assert_eq!(picks.row_data(4).unwrap().heading.as_str(), "This PC");
-    let rows = pick_ids(&f);
-    // Untick down to one: the last one stays, its box locked; no row moves.
-    f.ctl.borrow_mut().quick_toggle("claude.five_hour");
-    f.ctl.borrow_mut().quick_toggle("claude.context");
-    assert_eq!(quickview_items(&f.prefs), ids_of(&["claude.weekly"]));
-    f.ctl.borrow_mut().quick_toggle("claude.weekly");
+    open_all(&f);
+    let p = picks(&f);
+    assert_eq!(p[0].id.as_str(), USAGE);
+    assert_eq!(p[0].name.as_str(), "CLAUDE USAGE");
+    assert_eq!(p.iter().filter(|p| p.kind == 0).count(), 2);
+    let rows: Vec<String> = p.iter().map(|p| p.id.to_string()).collect();
+    for id in ["claude.weekly", "claude.fable", "pc.cpu", "pc.ram"] {
+        f.ctl.borrow_mut().quick_toggle(id);
+    }
+    assert_eq!(qi_shown(&f), vec!["pc.gpu"]);
+    f.ctl.borrow_mut().quick_toggle("pc.gpu");
+    assert_eq!(qi_shown(&f), vec!["pc.gpu"], "the last one is locked");
+    assert!(pick(&f, "pc.gpu").locked);
     assert_eq!(
-        quickview_items(&f.prefs),
-        ids_of(&["claude.weekly"]),
-        "locked"
+        picks(&f)
+            .iter()
+            .map(|p| p.id.to_string())
+            .collect::<Vec<_>>(),
+        rows,
+        "no row moved"
     );
-    assert!(f.h.comp.get_quick_picks().row_data(1).unwrap().locked);
-    // Tick RAM: it joins the card where the list holds it; the rows stay where they are.
-    f.ctl.borrow_mut().quick_toggle("pc.ram");
+    f.ctl.borrow_mut().quick_toggle("claude.agents");
+    f.ctl.borrow_mut().quick_style_picked(USAGE, 1);
+    f.ctl.borrow_mut().quick_style_picked(PERF, 0);
+    let l = quickview_sections(&f.prefs);
     assert_eq!(
-        quickview_items(&f.prefs),
-        ids_of(&["claude.weekly", "pc.ram"])
+        (l[0].style, l[1].style),
+        (SectionStyle::Dials, SectionStyle::Bars)
     );
-    assert_eq!(pick_ids(&f), rows);
-    // RAM to the top (across the groups), then dropped by its grip on Weekly's row.
-    f.ctl.borrow_mut().quick_shift("pc.ram", -4);
+    assert_eq!(pick(&f, USAGE).style, 1);
+    let rows = f.h.comp.get_quick_rows();
+    let styles: Vec<(String, i32)> = (0..rows.row_count())
+        .filter_map(|i| rows.row_data(i))
+        .map(|r| (r.id.to_string(), r.style))
+        .collect();
     assert_eq!(
-        quickview_items(&f.prefs),
-        ids_of(&["pc.ram", "claude.weekly"])
+        styles,
+        vec![("claude.agents".into(), 1), ("pc.gpu".into(), 0)]
     );
-    assert_eq!(pick_ids(&f)[0], "pc.ram");
-    assert_eq!(values(&f).len(), 2);
-    let picks = f.h.comp.get_quick_picks();
-    let weekly = (0..picks.row_count())
-        .filter_map(|i| picks.row_data(i))
-        .find(|p| p.id == "claude.weekly")
-        .unwrap();
-    f.ctl.borrow_mut().quick_dropped("pc.ram", weekly.y + 14.0);
-    assert_eq!(
-        quickview_items(&f.prefs),
-        ids_of(&["claude.weekly", "pc.ram"])
-    );
-    // An unknown id is kept at the end through every change.
-    f.ctl.borrow_mut().quick_dismissed();
-    set_quickview_items(&f.prefs, &ids_of(&["claude.weekly", "plugin.ci"]));
-    f.ctl.borrow_mut().quick_clicked();
-    f.ctl.borrow_mut().quick_toggle("pc.ram");
-    assert_eq!(
-        quickview_items(&f.prefs),
-        ids_of(&["claude.weekly", "pc.ram", "plugin.ci"])
-    );
-    // The look.
-    f.ctl.borrow_mut().quick_look_picked(1);
-    assert_eq!(quickview_look(&f.prefs), QuickLook::Dials);
-    assert_eq!(f.h.comp.get_quick_look(), 1);
-    assert_eq!(f.h.comp.get_quick_note().as_str(), "");
-    f.ctl.borrow_mut().quick_toggle("pc.cpu");
-    f.ctl.borrow_mut().quick_toggle("claude.context");
-    assert_eq!(f.h.comp.get_quick_note().as_str(), "Dials show 3 items");
-    assert_eq!(f.h.comp.get_quick_rows().row_count(), 3);
     f.ctl.borrow_mut().quick_dismissed();
     assert!(!f.h.comp.get_quick_open());
 }
 
-/// The real window, driven by the pointer and the keys only (rule 1405): a click on the card opens the popover, Space
-/// twice on a row undoes itself, Alt+Down moves the row, a RAM reading in the middle of a grip drag does not end it,
-/// and Escape closes it.
-#[test]
-fn the_popover_works_by_pointer_and_keys_in_the_real_window() {
-    let f = live_side();
-    let h = &f.h;
-    let c = &h.comp;
-    h.advance(0);
-    let (x, y) = (
-        c.get_quick_card_x() + 40.0,
-        c.get_quick_card_y() + c.get_quick_card_h() / 2.0,
-    );
-    h.click(x, y);
-    h.advance(0);
-    assert!(c.get_quick_popover_open(), "the click opened it");
-    let down = char::from(slint::platform::Key::DownArrow).to_string();
-    // Down onto the first row, then Space twice: the same item flips back.
-    h.key_text(&down);
-    let before = quickview_items(&f.prefs);
-    h.key_text(" ");
-    assert_eq!(
-        quickview_items(&f.prefs),
-        ids_of(&["claude.weekly", "claude.context"])
-    );
-    h.key_text(" ");
-    assert_eq!(
-        quickview_items(&f.prefs),
-        before,
-        "the second Space undid the first"
-    );
-    // Alt+Down moves 5-hour below Weekly.
-    h.key_alt(&down);
-    assert_eq!(
-        quickview_items(&f.prefs),
-        ids_of(&["claude.weekly", "claude.five_hour", "claude.context"])
-    );
-    // A grip drag of Context to the top, with a RAM reading arriving while it is held.
-    let rows = pick_ids(&f);
-    let at = rows.iter().position(|r| r == "claude.context").unwrap();
-    let picks = c.get_quick_picks();
-    let ctx_y = picks.row_data(at).unwrap().y;
-    let gx = c.get_quick_pop_x() + 12.0 + 3.0;
-    let list_top = c.get_quick_pop_y() + 12.0 + 24.0 + 10.0;
-    let gy = list_top + ctx_y + 14.0;
-    h.press(gx, gy, slint::platform::PointerEventButton::Left);
-    h.move_to(gx, gy - 20.0);
-    f.ctl
-        .borrow_mut()
-        .on_msg(UiMsg::Pc(crate::pc_stats::PcReading {
-            ram: Some((21 << 30, 64 << 30)),
-            cpu: Some(0.12),
-        }));
-    h.move_to(gx, gy - 40.0);
-    h.move_to(gx, list_top + picks.row_data(0).unwrap().y + 4.0);
-    h.release(
-        gx,
-        list_top + picks.row_data(0).unwrap().y + 4.0,
-        slint::platform::PointerEventButton::Left,
-    );
-    assert_eq!(
-        quickview_items(&f.prefs),
-        ids_of(&["claude.context", "claude.weekly", "claude.five_hour"]),
-        "the drop landed though a reading came mid-drag"
-    );
-    // Escape closes it.
-    h.key_text(&char::from(slint::platform::Key::Escape).to_string());
-    assert!(!c.get_quick_popover_open());
+fn qi_shown(f: &Fx) -> Vec<String> {
+    let caps = f.ctl.borrow().quick.caps;
+    crate::quick_items::shown_ids(&quickview_sections(&f.prefs), &caps)
+        .into_iter()
+        .map(String::from)
+        .collect()
 }
 
-/// Rule 1407: RAM and CPU are read only while the card shows one, or the popover (which lists them) is open.
+/// Rule 1412 (a): the pointer held at every pixel across the boundaries, and jittered ±3 px on each, through the real
+/// window: the slot changes at most once per crossing and never goes back and forth.
 #[test]
-fn the_pc_sampler_runs_only_while_ram_or_cpu_shows() {
+fn a_drag_never_flickers_between_two_slots() {
     let f = live_side();
-    let running = |f: &Fx| f.ctl.borrow().quick.sampler.running();
-    assert!(!running(&f), "the defaults show no PC item");
-    f.ctl.borrow_mut().quick_clicked();
-    assert!(running(&f), "the popover lists RAM and CPU");
-    f.ctl
-        .borrow_mut()
-        .on_msg(UiMsg::Pc(crate::pc_stats::PcReading {
-            ram: Some((21 << 30, 64 << 30)),
-            cpu: Some(0.12),
-        }));
-    let picks = f.h.comp.get_quick_picks();
-    let ram = (0..picks.row_count())
-        .filter_map(|i| picks.row_data(i))
-        .find(|p| p.id == "pc.ram")
-        .unwrap();
-    assert_eq!(ram.value.as_str(), "21 / 64 GB");
-    f.ctl.borrow_mut().quick_dismissed();
-    assert!(!running(&f));
-    // A late reading after the stop is dropped.
-    f.ctl
-        .borrow_mut()
-        .on_msg(UiMsg::Pc(crate::pc_stats::PcReading {
-            ram: Some((1, 2)),
-            cpu: None,
-        }));
-    assert_eq!(
-        f.ctl.borrow().quick.pc,
-        crate::pc_stats::PcReading::default()
+    open_all(&f);
+    let h = &f.h;
+    let (x, y) = grip(&f, "claude.weekly");
+    h.move_to(x, y);
+    h.press(x, y, PointerEventButton::Left);
+    h.move_to(x, y + 1.0);
+    assert_eq!(drag_to(&f), Some(0), "the drag began");
+    // Down a pixel at a time to the section's foot and back up.
+    let mut seen = vec![0];
+    for d in (1..=150).chain((0..=150).rev()) {
+        h.move_to(x, y + d as f32);
+        let to = drag_to(&f).unwrap();
+        if *seen.last().unwrap() != to {
+            seen.push(to);
+        }
+    }
+    assert_eq!(seen, vec![0, 1, 2, 3, 2, 1, 0], "each slot once each way");
+    // Jitter ±3 px on each boundary (each row's midpoint, and the dead zone's edges).
+    for b in 1..4 {
+        for edge in [-6.0, 0.0, 6.0] {
+            let at = y + b as f32 * 30.0 + edge;
+            h.move_to(x, at - 25.0);
+            h.move_to(x, at);
+            let mut last = drag_to(&f).unwrap();
+            let mut changes = 0;
+            for k in 0..120 {
+                let j = [-3.0, 2.0, -1.0, 3.0, 0.0, -2.0, 1.0][k % 7];
+                h.move_to(x, at + j);
+                let to = drag_to(&f).unwrap();
+                if to != last {
+                    changes += 1;
+                    last = to;
+                }
+            }
+            assert!(changes <= 1, "boundary {b}, edge {edge}: {changes} changes");
+        }
+    }
+    h.release(x, y, PointerEventButton::Left);
+    h.advance(GLIDE_MS + 10);
+    assert!(f.ctl.borrow().quick.drag.is_none());
+}
+
+/// Rule 1413 (b): an item dragged far past its section's foot stays in its section: its slot is the section's last,
+/// the lifted row is held at the foot, and Performance is untouched.
+#[test]
+fn an_item_never_leaves_its_section() {
+    let f = live_side();
+    open_all(&f);
+    let perf_before = quickview_sections(&f.prefs)[1].clone();
+    let h = &f.h;
+    let (x, y) = grip(&f, "claude.weekly");
+    h.move_to(x, y);
+    h.press(x, y, PointerEventButton::Left);
+    for d in [10.0, 100.0, 300.0, 500.0] {
+        h.move_to(x, y + d);
+    }
+    assert_eq!(drag_to(&f), Some(3), "the usage section's last slot");
+    assert!(
+        (f.h.comp.get_quick_drag_dy() - 90.0).abs() < 0.5,
+        "held at the section's foot: {}",
+        f.h.comp.get_quick_drag_dy()
     );
-    set_quickview_items(&f.prefs, &ids_of(&["pc.cpu"]));
+    // No Performance row moved aside.
+    assert!(
+        picks(&f)
+            .iter()
+            .filter(|p| p.sec == 1)
+            .all(|p| p.shift == 0.0 && !p.lifted)
+    );
+    h.release(x, y + 500.0, PointerEventButton::Left);
+    h.advance(GLIDE_MS + 10);
+    let l = quickview_sections(&f.prefs);
+    assert_eq!(
+        l[0].items,
+        ids_of(&[
+            "claude.fable",
+            "claude.five_hour",
+            "claude.agents",
+            "claude.weekly"
+        ])
+    );
+    assert_eq!(l[1], perf_before);
+    assert_eq!(
+        items_of(&f, USAGE).last().map(String::as_str),
+        Some("claude.weekly")
+    );
+}
+
+/// Rule 1412 (c): a heading's grip drags its whole section; dropped under Performance, the sections swap and the card
+/// follows.
+#[test]
+fn a_section_drag_swaps_the_sections_and_the_card_follows() {
+    let f = live_side();
+    open_all(&f);
+    let h = &f.h;
+    let (x, y) = grip(&f, USAGE);
+    let perf_y = pick(&f, PERF).y;
+    h.move_to(x, y);
+    h.press(x, y, PointerEventButton::Left);
+    for k in 1..=20 {
+        h.move_to(x, y + k as f32 * 20.0);
+    }
+    assert_eq!(drag_to(&f), Some(1));
+    // Every Performance row moved up by the usage section's height and the gap; every usage row is lifted.
+    let ps = picks(&f);
+    let shift = -(perf_y);
+    assert!(
+        ps.iter()
+            .filter(|p| p.sec == 1)
+            .all(|p| (p.shift - shift).abs() < 0.5),
+        "{shift}"
+    );
+    assert!(ps.iter().filter(|p| p.sec == 0).all(|p| p.lifted));
+    h.release(x, y + 400.0, PointerEventButton::Left);
+    h.advance(GLIDE_MS + 10);
+    let l = quickview_sections(&f.prefs);
+    assert_eq!((l[0].id.as_str(), l[1].id.as_str()), (PERF, USAGE));
+    assert_eq!(picks(&f)[0].id.as_str(), PERF);
+    assert_eq!(
+        card(&f)[0].0,
+        "pc.cpu",
+        "the card follows: Performance first"
+    );
+    let rows = f.h.comp.get_quick_rows();
+    let first_usage = (0..rows.row_count())
+        .filter_map(|i| rows.row_data(i))
+        .find(|r| r.id.starts_with("claude."))
+        .unwrap();
+    assert!(first_usage.rule, "a rule between the two");
+}
+
+/// Rule 1412 (d): readings arriving mid-drag (the PC every 2 s, a status line report, the probe) change values in
+/// place: the drag keeps its slot and offsets, no row comes or goes, and the release still commits.
+#[test]
+fn readings_mid_drag_keep_the_drag() {
+    let f = live_side();
+    f.ctl.borrow_mut().on_msg(UiMsg::PcCaps(Caps::basic()));
+    f.ctl.borrow_mut().quick_clicked();
+    let h = &f.h;
+    let (x, y) = grip(&f, "pc.ram");
+    h.move_to(x, y);
+    h.press(x, y, PointerEventButton::Left);
+    h.move_to(x, y - 20.0);
+    h.move_to(x, y - 40.0);
+    let to = drag_to(&f);
+    let before = picks(&f);
+    f.ctl.borrow_mut().on_msg(UiMsg::Pc(PcReading {
+        ram: Some((21 << 30, 64 << 30)),
+        cpu: Some(0.12),
+        ..PcReading::default()
+    }));
+    let id = f.ctl.borrow().front_id().unwrap();
+    report(
+        &f,
+        &id,
+        Report {
+            fable: None,
+            five_hour: None,
+            weekly: Some(Limit {
+                used: 30.0,
+                resets_at: unix_now() + 3600,
+            }),
+        },
+    );
+    // The probe finds a GPU mid-drag: its rows wait for the commit.
+    f.ctl.borrow_mut().on_msg(UiMsg::PcCaps(all_caps()));
+    let after = picks(&f);
+    assert_eq!(drag_to(&f), to, "the slot held");
+    assert_eq!(after.len(), before.len(), "no row came or went");
+    for (a, b) in before.iter().zip(&after) {
+        assert_eq!(
+            (a.id.as_str(), a.y, a.shift, a.lifted),
+            (b.id.as_str(), b.y, b.shift, b.lifted)
+        );
+    }
+    assert_eq!(
+        pick(&f, "pc.ram").value.as_str(),
+        "21 / 64 GB",
+        "the value changed in place"
+    );
+    assert!(f.ctl.borrow().quick.drag.is_some(), "still dragging");
+    h.move_to(x, y - 60.0);
+    h.release(x, y - 60.0, PointerEventButton::Left);
+    h.advance(GLIDE_MS + 10);
+    let perf = &quickview_sections(&f.prefs)[1];
+    assert_eq!(perf.items[0], "pc.ram", "the drop landed: {:?}", perf.items);
+    assert!(
+        picks(&f).iter().any(|p| p.id == "pc.gpu"),
+        "the GPU joined after the commit"
+    );
+}
+
+/// Rule 1412 (e): the release glides the row to the slot the drag showed and commits that order; at the commit every
+/// row's new place is where it was drawn (no jump), and the offsets are gone.
+#[test]
+fn the_release_commits_the_order_shown_with_no_jump() {
+    let f = live_side();
+    open_all(&f);
+    let h = &f.h;
+    let (x, y) = grip(&f, "claude.weekly");
+    h.move_to(x, y);
+    h.press(x, y, PointerEventButton::Left);
+    for d in [10.0, 20.0, 30.0, 40.0, 47.0] {
+        h.move_to(x, y + d);
+    }
+    let to = drag_to(&f).unwrap();
+    assert_eq!(to, 1, "Weekly over Fable's midpoint and its dead zone");
+    let shown: Vec<(String, f32)> = picks(&f)
+        .iter()
+        .filter(|p| !p.lifted)
+        .map(|p| (p.id.to_string(), p.y + p.shift))
+        .collect();
+    let weekly_from = pick(&f, "claude.weekly").y;
+    h.release(x, y + 47.0, PointerEventButton::Left);
+    assert_eq!(f.h.comp.get_quick_phase(), 2, "gliding");
+    let settle = f.h.comp.get_quick_drag_dy();
+    assert_eq!(settle, 30.0, "to the slot shown");
+    h.advance(GLIDE_MS / 2);
+    assert!(f.ctl.borrow().quick.drag.is_some(), "still gliding");
+    h.advance(GLIDE_MS);
+    assert!(f.ctl.borrow().quick.drag.is_none(), "committed");
+    assert_eq!(
+        (f.h.comp.get_quick_phase(), f.h.comp.get_quick_drag_dy()),
+        (0, 0.0)
+    );
+    assert_eq!(
+        quickview_sections(&f.prefs)[0].items,
+        ids_of(&[
+            "claude.fable",
+            "claude.weekly",
+            "claude.five_hour",
+            "claude.agents"
+        ])
+    );
+    for (id, at) in shown {
+        let p = pick(&f, &id);
+        assert_eq!((p.y, p.shift), (at, 0.0), "{id} stays where it was drawn");
+    }
+    assert_eq!(pick(&f, "claude.weekly").y, weekly_from + settle);
+}
+
+/// Rule 1412: Alt+Down moves the highlighted item one place with the glide, the highlight following it; Alt+Shift+Up
+/// moves its whole section; a key while a glide runs commits the first glide before the next.
+#[test]
+fn the_keys_move_an_item_and_a_section_with_the_glide() {
+    let f = live_side();
+    open_all(&f);
+    let h = &f.h;
+    let down = char::from(Key::DownArrow).to_string();
+    let up = char::from(Key::UpArrow).to_string();
+    h.key_text(&down);
+    h.key_alt(&down);
+    assert_eq!(f.h.comp.get_quick_phase(), 2);
+    assert_eq!(pick(&f, "claude.fable").shift, -30.0, "Fable makes room");
+    // A second Alt+Down before the glide ends: the first is committed, then the second runs.
+    h.key_alt(&down);
+    h.advance(GLIDE_MS + 10);
+    assert_eq!(
+        quickview_sections(&f.prefs)[0].items,
+        ids_of(&[
+            "claude.fable",
+            "claude.five_hour",
+            "claude.weekly",
+            "claude.agents"
+        ])
+    );
+    let hi = f.h.comp.get_quick_hi();
+    assert_eq!(
+        picks(&f)[hi as usize].id.as_str(),
+        "claude.weekly",
+        "the highlight followed"
+    );
+    // Down past Agents to CPU (past the Performance heading), then Alt+Shift+Up: Performance moves above usage.
+    h.key_text(&down);
+    h.key_text(&down);
+    assert_eq!(
+        picks(&f)[f.h.comp.get_quick_hi() as usize].id.as_str(),
+        "pc.cpu"
+    );
+    let w = f.h.comp.window();
+    let alt = slint::SharedString::from(char::from(Key::Alt));
+    let shift = slint::SharedString::from(char::from(Key::Shift));
+    w.dispatch_event(slint::platform::WindowEvent::KeyPressed { text: alt.clone() });
+    w.dispatch_event(slint::platform::WindowEvent::KeyPressed {
+        text: shift.clone(),
+    });
+    h.key_text(&up);
+    w.dispatch_event(slint::platform::WindowEvent::KeyReleased { text: shift });
+    w.dispatch_event(slint::platform::WindowEvent::KeyReleased { text: alt });
+    h.advance(GLIDE_MS + 10);
+    assert_eq!(quickview_sections(&f.prefs)[0].id, PERF);
+    assert_eq!(
+        picks(&f)[f.h.comp.get_quick_hi() as usize].id.as_str(),
+        "pc.cpu"
+    );
+    // Escape closes it.
+    h.key_text(&char::from(Key::Escape).to_string());
+    assert!(!f.h.comp.get_quick_popover_open());
+}
+
+/// Rule 1407: the PC is read only for what shows: the card's PC items, or all the popover lists while it is open.
+#[test]
+fn the_pc_sampler_reads_only_what_shows() {
+    let f = live_side();
+    let wants = |f: &Fx| f.ctl.borrow().quick.sampler.running();
+    assert!(wants(&f), "CPU and RAM are on the card by default");
+    let mut l = default_sections();
+    l[1].on.clear();
+    set_quickview_sections(&f.prefs, &l);
     f.ctl.borrow_mut().refresh();
-    assert!(running(&f), "CPU on the card");
+    assert!(!wants(&f), "no PC item on the card");
+    f.ctl.borrow_mut().on_msg(UiMsg::PcCaps(all_caps()));
+    f.ctl.borrow_mut().quick_clicked();
+    assert!(wants(&f), "the popover lists them");
+    f.ctl.borrow_mut().on_msg(UiMsg::Pc(PcReading {
+        ram: Some((21 << 30, 64 << 30)),
+        cpu: Some(0.12),
+        net: Some((4_200_000.0, 300_000.0)),
+        ..PcReading::default()
+    }));
+    assert_eq!(pick(&f, "pc.ram").value.as_str(), "21 / 64 GB");
+    assert_eq!(
+        pick(&f, "pc.net").value.as_str(),
+        "\u{2193} 4.2 \u{b7} \u{2191} 0.3 MB/s"
+    );
+    f.ctl.borrow_mut().quick_dismissed();
+    assert!(!wants(&f));
+    // A late reading after the stop is dropped.
+    f.ctl.borrow_mut().on_msg(UiMsg::Pc(PcReading {
+        ram: Some((1, 2)),
+        ..PcReading::default()
+    }));
+    assert_eq!(f.ctl.borrow().quick.pc, PcReading::default());
+    let mut l = default_sections();
+    l[1].on = ids_of(&["pc.net"]);
+    set_quickview_sections(&f.prefs, &l);
+    f.ctl.borrow_mut().refresh();
+    assert_eq!(
+        f.ctl.borrow().quick.sampler.wants(),
+        bit("pc.net"),
+        "only the network"
+    );
     set_quickview_on(&f.prefs, false);
     f.ctl.borrow_mut().refresh();
-    assert!(!running(&f), "the card is gone");
+    assert!(!wants(&f), "the card is gone");
 }
 
 #[test]
@@ -349,7 +689,7 @@ fn how_to_set_it_up_closes_the_popover_and_opens_the_page() {
     assert!(in_panel || in_browser, "the setup page opens");
 }
 
-// ---- the account source (rules 1408 to 1411) ----
+// ---- the account source (rules 1408 to 1411) and the foot (rule 1416) ----
 
 fn api_running(f: &Fx) -> bool {
     f.ctl.borrow().quick.api.running()
@@ -365,24 +705,13 @@ fn answer(f: &Fx, result: Result<Report, crate::usage_api::Failure>, retry_unix:
         }));
 }
 
-/// Rule 1408: off by default, so nothing asks the account; on, it asks only while the card shows.
+/// Rule 1408: the account is always read (no switch since 2026-12-04), but only while the card shows.
 #[test]
-fn the_account_source_is_off_by_default_and_runs_only_while_the_card_shows() {
-    use flare_settings::quick_view::{quickview_api, set_quickview_api};
+fn the_account_is_asked_only_while_the_card_shows() {
     let f = live_side();
-    assert!(!quickview_api(&f.prefs));
-    assert!(!api_running(&f), "off by default: no worker");
-    assert!(
-        f.h.comp.get_quick_account_link(),
-        "the popover offers the account while it is off"
-    );
-    assert_eq!(f.h.comp.get_quick_problem().as_str(), "");
-    set_quickview_api(&f.prefs, true);
-    f.ctl.borrow_mut().refresh();
-    assert!(api_running(&f));
-    assert!(!f.h.comp.get_quick_account_link());
+    assert!(api_running(&f), "on with the card");
     assert_eq!(
-        f.h.comp.get_quick_source().as_str(),
+        f.h.comp.get_quick_missing().as_str(),
         "Asking your Claude account."
     );
     set_quickview_on(&f.prefs, false);
@@ -395,42 +724,36 @@ fn the_account_source_is_off_by_default_and_runs_only_while_the_card_shows() {
     set_tab_layout(&f.prefs, TabLayout::Vertical);
     f.ctl.borrow_mut().refresh();
     assert!(api_running(&f));
-    set_quickview_api(&f.prefs, false);
-    f.ctl.borrow_mut().refresh();
-    assert!(!api_running(&f), "switched off");
 }
 
-/// Rule 1411: an account reading fills the limits like a status line's and the newest source is named.
+/// Rules 1411 and 1416: an account reading fills the limits like a status line's; with a reading and nothing wrong
+/// the popover has no foot at all (no "N m ago" line).
 #[test]
-fn an_account_reading_shows_on_the_card_and_the_newest_source_wins() {
-    use flare_settings::quick_view::set_quickview_api;
+fn an_account_reading_shows_on_the_card_and_the_foot_goes() {
     let f = live_side();
-    set_quickview_api(&f.prefs, true);
-    f.ctl.borrow_mut().refresh();
     let now = unix_now();
     answer(
         &f,
         Ok(Report {
+            fable: None,
             five_hour: None,
             weekly: Some(Limit {
                 used: 5.0,
                 resets_at: now + 86_400,
             }),
-            context: None,
         }),
         now + 120,
     );
-    assert_eq!(values(&f), vec!["\u{2013}", "5%", "\u{2013}"]);
-    assert_eq!(
-        f.h.comp.get_quick_source().as_str(),
-        "From your Claude account, just now"
-    );
-    assert!(!f.h.comp.get_quick_link(), "a reading: no setup link");
+    assert_eq!(values(&f)[..1], ["5%"]);
+    assert_eq!(f.h.comp.get_quick_missing().as_str(), "");
+    assert_eq!(f.h.comp.get_quick_problem().as_str(), "");
+    assert!(!f.h.comp.get_quick_link());
     let id = f.ctl.borrow().front_id().unwrap();
     report(
         &f,
         &id,
         Report {
+            fable: None,
             five_hour: Some(Limit {
                 used: 62.0,
                 resets_at: now + 7800,
@@ -439,24 +762,16 @@ fn an_account_reading_shows_on_the_card_and_the_newest_source_wins() {
                 used: 6.0,
                 resets_at: now + 86_400,
             }),
-            context: Some(41.0),
         },
     );
-    assert_eq!(values(&f), vec!["62%", "6%", "41%"]);
-    assert_eq!(
-        f.h.comp.get_quick_source().as_str(),
-        "From the status line, just now"
-    );
+    assert_eq!(values(&f)[..1], ["6%"]);
 }
 
-/// Rule 1410 and 1411: a failed try says why on its own line; an answer after the switch went off is dropped.
+/// Rules 1410 and 1416: a failed try says why in the foot; an answer after the card went away is dropped.
 #[test]
 fn a_failed_try_says_why_and_a_late_answer_is_dropped() {
     use crate::usage_api::Failure;
-    use flare_settings::quick_view::set_quickview_api;
     let f = live_side();
-    set_quickview_api(&f.prefs, true);
-    f.ctl.borrow_mut().refresh();
     let retry = unix_now() + 600;
     answer(&f, Err(Failure::Busy), retry);
     let at = crate::quick_items::local_fields(retry * 1000);
@@ -467,26 +782,25 @@ fn a_failed_try_says_why_and_a_late_answer_is_dropped() {
             at[3], at[4]
         )
     );
-    assert_eq!(f.h.comp.get_quick_source().as_str(), "No limits yet.");
+    assert_eq!(f.h.comp.get_quick_missing().as_str(), "No limits yet.");
     assert!(f.h.comp.get_quick_link(), "no reading yet: the setup link");
     answer(&f, Err(Failure::NoLogin), retry);
     assert_eq!(
         f.h.comp.get_quick_problem().as_str(),
         "Not signed in to Claude Code."
     );
-    set_quickview_api(&f.prefs, false);
+    set_quickview_on(&f.prefs, false);
     f.ctl.borrow_mut().refresh();
-    assert_eq!(f.h.comp.get_quick_problem().as_str(), "", "off: no problem");
     let now = unix_now();
     answer(
         &f,
         Ok(Report {
+            fable: None,
             five_hour: None,
             weekly: Some(Limit {
                 used: 5.0,
                 resets_at: now + 86_400,
             }),
-            context: None,
         }),
         now,
     );
@@ -495,18 +809,4 @@ fn a_failed_try_says_why_and_a_late_answer_is_dropped() {
         None,
         "a late answer is dropped"
     );
-}
-
-/// Rule 1408: "Read from your account" switches the source on (the person asked) and keeps the popover open.
-#[test]
-fn read_from_your_account_switches_the_source_on() {
-    use flare_settings::quick_view::quickview_api;
-    let f = live_side();
-    f.ctl.borrow_mut().quick_clicked();
-    assert!(f.h.comp.get_quick_open());
-    f.ctl.borrow_mut().quick_account_clicked();
-    assert!(quickview_api(&f.prefs));
-    assert!(api_running(&f));
-    assert!(f.h.comp.get_quick_open(), "the popover stays open");
-    assert!(!f.h.comp.get_quick_account_link());
 }

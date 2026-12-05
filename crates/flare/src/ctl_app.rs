@@ -5334,15 +5334,16 @@ mod tests {
             "the token's tab, never the call's"
         );
         assert_eq!(first.1.five_hour.map(|l| l.used), Some(100.0));
-        assert_eq!(first.1.context, Some(41.0));
+        // An older flare-mcp's `context` is ignored, never an error (rule 1418).
+        assert_eq!(first.1.weekly, None);
         let ui = ctx(Some("tab-1"), Grant::Ui);
         assert_eq!(
-            code_of(r.d.call(&ui, Method::UsageReport, json!({"context": 1}))),
+            code_of(r.d.call(&ui, Method::UsageReport, json!({}))),
             code::FORBIDDEN
         );
         let tabless = ctx(None, Grant::agent());
         assert_eq!(
-            code_of(r.d.call(&tabless, Method::UsageReport, json!({"context": 1}))),
+            code_of(r.d.call(&tabless, Method::UsageReport, json!({}))),
             code::NO_TAB
         );
         assert_eq!(seen.lock().unwrap().len(), 1);

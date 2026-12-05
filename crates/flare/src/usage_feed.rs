@@ -1,12 +1,11 @@
 //! The numbers a Claude Code status line passes on (`usage.report`, sidebar quick view, issue #354, rules 1400 to
-//! 1402): the account's 5-hour and weekly limits, and the caller's tab's context. Vetted on the call thread
-//! ([`Report::from_params`]); kept by the window ([`UsageState`]) in memory only.
+//! 1402): the account's 5-hour and weekly limits (and, from the account only, the Fable limit, rule 1419). Vetted on the call thread ([`Report::from_params`]); kept by the
+//! window ([`UsageState`]) in memory only.
 //!
 //! The limits are the account's, so the newest reading from any tab, or from the account itself (`usage_api`, rules
-//! 1408 to 1411), wins. The context is the tab's own and leaves
-//! with the tab. A limit whose reset time has passed is no longer shown: it reads as unknown until a new reading.
-
-use std::collections::HashMap;
+//! 1408 to 1411), wins. A limit whose reset time has passed is no longer shown: it reads as unknown until a new
+//! reading. No per-session number is kept (rule 1418): a `context` from an older flare-mcp is ignored like any
+//! unknown key.
 
 use serde_json::Value;
 
@@ -28,24 +27,25 @@ pub struct Limit {
 pub struct Report {
     pub five_hour: Option<Limit>,
     pub weekly: Option<Limit>,
-    pub context: Option<f32>,
+    /// The weekly limit on Fable alone (rule 1419). Only the account gives it; a status line never does.
+    pub fable: Option<Limit>,
 }
 
 impl Report {
-    /// The report in `params` (`{five_hour?: {used, resets_at}, weekly?: {..}, context?}`), with every number
-    /// checked: percentages clamped to 0 to 100, non-numbers dropped, reset times outside the window around
-    /// `now_unix` dropped. Unknown keys are ignored.
+    /// The report in `params` (`{five_hour?: {used, resets_at}, weekly?: {..}}`), with every number checked:
+    /// percentages clamped to 0 to 100, non-numbers dropped, reset times outside the window around `now_unix`
+    /// dropped. Unknown keys (an older flare-mcp's `context` among them) are ignored.
     pub fn from_params(params: &Value, now_unix: i64) -> Report {
         Report {
             five_hour: params.get("five_hour").and_then(|v| limit(v, now_unix)),
             weekly: params.get("weekly").and_then(|v| limit(v, now_unix)),
-            context: params.get("context").and_then(pct),
+            fable: None,
         }
     }
 
     #[cfg(test)]
     pub fn is_empty(&self) -> bool {
-        self.five_hour.is_none() && self.weekly.is_none() && self.context.is_none()
+        self.five_hour.is_none() && self.weekly.is_none() && self.fable.is_none()
     }
 }
 
@@ -76,35 +76,30 @@ pub enum LimitsFrom {
     Account,
 }
 
-/// What the window keeps: the newest limits (with the Unix time they came and where from) and each tab's context.
+/// What the window keeps: the newest limits, with the Unix time they came and where from.
 #[derive(Debug, Default)]
 pub struct UsageState {
     five_hour: Option<Limit>,
     weekly: Option<Limit>,
+    fable: Option<Limit>,
     limits_at: Option<i64>,
     limits_from: LimitsFrom,
-    context: HashMap<String, f32>,
 }
 
 impl UsageState {
-    /// Takes one report from `tab` at `now_unix`. True when something the quick view shows changed.
-    pub fn report(&mut self, tab: &str, r: Report, now_unix: i64) -> bool {
+    /// Takes one status line report at `now_unix`. True when something the quick view shows changed.
+    pub fn report(&mut self, r: Report, now_unix: i64) -> bool {
         let mut changed = false;
         if r.five_hour.is_some() || r.weekly.is_some() {
             changed |= self.limits_from != LimitsFrom::StatusLine;
             self.limits_at = Some(now_unix);
             self.limits_from = LimitsFrom::StatusLine;
         }
-        changed |= self.take_limits(r);
-        if let Some(c) = r.context {
-            changed |= self.context.insert(tab.to_string(), c) != Some(c);
-        }
-        changed
+        changed | self.take_limits(r)
     }
 
     /// Takes one reading from the Claude account at `now_unix` (rule 1411): its limits replace the kept ones like a
-    /// status line's, a null one keeps the last; its context is ignored (the context is each tab's own). An answer
-    /// with both limits null is still a reading: the popover says the account was asked then. Always true (the age in
+    /// status line's, a null one keeps the last. An answer with both limits null is still a reading: the popover says the account was asked then. Always true (the age in
     /// the popover moves).
     pub fn account(&mut self, r: Report, now_unix: i64) -> bool {
         self.take_limits(r);
@@ -121,12 +116,10 @@ impl UsageState {
         if let Some(l) = r.weekly {
             changed |= self.weekly.replace(l) != Some(l);
         }
+        if let Some(l) = r.fable {
+            changed |= self.fable.replace(l) != Some(l);
+        }
         changed
-    }
-
-    /// A tab that closed: its context goes with it.
-    pub fn forget(&mut self, tab: &str) {
-        self.context.remove(tab);
     }
 
     /// The 5-hour limit as of `now_unix`: `None` before any reading and once its reset time has passed.
@@ -139,9 +132,10 @@ impl UsageState {
         live(self.weekly, now_unix)
     }
 
-    /// The tab's last context reading.
-    pub fn context(&self, tab: &str) -> Option<f32> {
-        self.context.get(tab).copied()
+    /// The Fable weekly limit as of `now_unix`, like [`UsageState::five_hour`]; only the account sets it, and a status
+    /// line reading leaves it as it is.
+    pub fn fable(&self, now_unix: i64) -> Option<Limit> {
+        live(self.fable, now_unix)
     }
 
     /// When the newest limits reading came (Unix seconds), for the popover's "3 m ago".
@@ -150,6 +144,13 @@ impl UsageState {
     }
 
     /// Where the newest limits reading came from (meaningful once [`UsageState::limits_at`] is some).
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the popover no longer names the source (rule 1416); the tests still pin it"
+        )
+    )]
     pub fn limits_from(&self) -> LimitsFrom {
         self.limits_from
     }
@@ -180,7 +181,7 @@ mod tests {
             &json!({
                 "five_hour": {"used": 62.4, "resets_at": NOW + 7800},
                 "weekly": {"used": 130, "resets_at": NOW + 3 * 86400},
-                "context": -5,
+                "context": 41,
                 "other": "ignored"
             }),
             NOW,
@@ -193,7 +194,20 @@ mod tests {
             })
         );
         assert_eq!(r.weekly.map(|l| l.used), Some(100.0));
-        assert_eq!(r.context, Some(0.0));
+    }
+
+    /// Rule 1418: an older flare-mcp's `context` is ignored, never an error; a report with only it is empty.
+    #[test]
+    fn an_old_context_is_ignored() {
+        let r = Report::from_params(&json!({"context": 41}), NOW);
+        assert!(r.is_empty());
+        let mut s = UsageState::default();
+        assert!(!s.report(r, NOW));
+        assert_eq!(
+            s.limits_at(),
+            None,
+            "a context alone is not a limits reading"
+        );
     }
 
     #[test]
@@ -203,9 +217,8 @@ mod tests {
             json!({"five_hour": {"used": 62}}),
             json!({"five_hour": {"used": 62, "resets_at": NOW + RESET_AHEAD_MAX_S + 1}}),
             json!({"five_hour": {"used": 62, "resets_at": NOW - RESET_BEHIND_MAX_S - 1}}),
-            json!({"five_hour": null, "weekly": [], "context": "41"}),
+            json!({"five_hour": null, "weekly": []}),
             json!("not an object"),
-            json!({"context": f64::NAN}),
         ] {
             assert!(Report::from_params(&bad, NOW).is_empty(), "{bad}");
         }
@@ -216,12 +229,12 @@ mod tests {
         let mut s = UsageState::default();
         let a = Report::from_params(&json!({"weekly": {"used": 40, "resets_at": NOW + 99}}), NOW);
         let b = Report::from_params(&json!({"weekly": {"used": 41, "resets_at": NOW + 99}}), NOW);
-        assert!(s.report("tab-a", a, NOW));
-        assert!(s.report("tab-b", b, NOW + 5));
+        assert!(s.report(a, NOW));
+        assert!(s.report(b, NOW + 5));
         assert_eq!(s.weekly(NOW + 6).map(|l| l.used), Some(41.0));
         assert_eq!(s.limits_at(), Some(NOW + 5));
         // The same reading again changes nothing the card shows.
-        assert!(!s.report("tab-a", b, NOW + 7));
+        assert!(!s.report(b, NOW + 7));
     }
 
     #[test]
@@ -231,9 +244,8 @@ mod tests {
             &json!({"five_hour": {"used": 62, "resets_at": NOW + 100}}),
             NOW,
         );
-        s.report("t", r, NOW);
+        s.report(r, NOW);
         s.report(
-            "t",
             Report::from_params(&json!({"five_hour": null}), NOW + 10),
             NOW + 10,
         );
@@ -245,25 +257,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn context_is_per_tab_and_leaves_with_the_tab() {
-        let mut s = UsageState::default();
-        s.report("a", Report::from_params(&json!({"context": 41}), NOW), NOW);
-        s.report("b", Report::from_params(&json!({"context": 82}), NOW), NOW);
-        assert_eq!(s.context("a"), Some(41.0));
-        assert_eq!(s.context("b"), Some(82.0));
-        s.forget("a");
-        assert_eq!(s.context("a"), None);
-        assert_eq!(s.context("b"), Some(82.0));
-        assert_eq!(
-            s.limits_at(),
-            None,
-            "a context alone is not a limits reading"
-        );
-    }
-
-    /// Rule 1411: the newest reading wins whichever source it came from, the account's context is never taken, and a
-    /// null field from the account keeps the last reading.
+    /// Rule 1411: the newest reading wins whichever source it came from, and a null field from the account keeps the
+    /// last reading.
     #[test]
     fn the_newest_reading_wins_whichever_source_it_came_from() {
         let mut s = UsageState::default();
@@ -271,7 +266,7 @@ mod tests {
             &json!({"five_hour": {"used": 62, "resets_at": NOW + 99}, "weekly": {"used": 40, "resets_at": NOW + 999}}),
             NOW,
         );
-        s.report("tab", line, NOW);
+        s.report(line, NOW);
         assert_eq!(s.limits_from(), LimitsFrom::StatusLine);
         let account = Report {
             five_hour: None,
@@ -279,7 +274,10 @@ mod tests {
                 used: 41.0,
                 resets_at: NOW + 999,
             }),
-            context: Some(12.0),
+            fable: Some(Limit {
+                used: 16.0,
+                resets_at: NOW + 999,
+            }),
         };
         assert!(s.account(account, NOW + 10));
         assert_eq!(s.limits_from(), LimitsFrom::Account);
@@ -290,15 +288,19 @@ mod tests {
             Some(62.0),
             "a null field keeps the last reading"
         );
-        assert_eq!(s.context("tab"), None, "the account gives no context");
         // A newer status line reading wins again.
         let line = Report::from_params(
             &json!({"weekly": {"used": 42, "resets_at": NOW + 999}}),
             NOW,
         );
-        assert!(s.report("tab", line, NOW + 20));
+        assert!(s.report(line, NOW + 20));
         assert_eq!(s.limits_from(), LimitsFrom::StatusLine);
         assert_eq!(s.weekly(NOW + 21).map(|l| l.used), Some(42.0));
+        assert_eq!(
+            s.fable(NOW + 21).map(|l| l.used),
+            Some(16.0),
+            "a status line never blanks the Fable limit (rule 1419)"
+        );
         // An account answer with both limits null still counts as a reading of the account.
         s.account(Report::default(), NOW + 30);
         assert_eq!(s.limits_from(), LimitsFrom::Account);

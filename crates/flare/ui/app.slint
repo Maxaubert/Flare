@@ -755,21 +755,25 @@ export component AppWindow inherits Window {
     changed bar-web-y => { root.panel-web-moved(); }
     changed bar-web-w => { root.panel-web-moved(); }
     changed bar-web-h => { root.panel-web-moved(); }
-    // ---- the sidebar quick view (issue #354, rules 1403 to 1407) ----
-    // The card's rows, whether it shows, its look (0 Ticks, 1 Dials) and accessible name; the popover's state, its
-    // checklist (and the list's height), the "Dials show 3 items" note, the source line and the setup link.
+    // ---- the sidebar quick view (issue #354, rules 1403 to 1407 and 1412 to 1417) ----
+    // The card's rows and their height, whether it shows and its accessible name; the popover's state, its list (and
+    // the list's height), the drag (phase, offset and the lifted block's frozen place), the highlighted row, and the
+    // foot (only when something is wrong or missing) with its links.
     in property <[QuickRow]> quick-rows;
+    in property <length> quick-content-h;
     in property <bool> quick-shown;
-    in property <int> quick-look;
     in property <string> quick-label;
     in property <bool> quick-open;
     in property <[QuickPick]> quick-picks;
     in property <length> quick-list-h;
-    in property <string> quick-note;
-    in property <string> quick-source;
+    in property <int> quick-phase;
+    in property <length> quick-drag-dy;
+    in property <length> quick-lift-y;
+    in property <length> quick-lift-h;
+    in-out property <int> quick-hi: -1;
+    in property <string> quick-missing;
     in property <bool> quick-link;
     in property <string> quick-problem;
-    in property <bool> quick-account-link;
     // The popover is open only while its card shows: a layout switch, a collapse or the switch going off closes it.
     property <bool> quick-pop-open: root.quick-open && root.side-mode && sb.quick-visible;
     out property <bool> quick-visible: root.side-mode && sb.quick-visible;
@@ -785,11 +789,12 @@ export component AppWindow inherits Window {
     callback quick-clicked();
     callback quick-dismissed();
     callback quick-toggle(string);
-    callback quick-shift(string, int);
-    callback quick-dropped(string, length);
-    callback quick-look-picked(int);
+    callback quick-style-picked(string, int);
+    callback quick-drag-start(string, int);
+    callback quick-drag-move(length);
+    callback quick-drag-end();
+    callback quick-key-move(string, int, bool);
     callback quick-link-clicked();
-    callback quick-account-clicked();
     // ---- sidebar ----
     in property <bool> sidebar-collapsed;
     in property <bool> sidebar-revealed;
@@ -1859,8 +1864,8 @@ export component AppWindow inherits Window {
                     new-tab-title: root.new-tab-side-title;
                     plugin-rows: root.plugin-rows;
                     quick-rows: root.quick-rows;
+                    quick-content-h: root.quick-content-h;
                     quick-shown: root.quick-shown;
-                    quick-look: root.quick-look;
                     quick-label: root.quick-label;
                     quick-open: root.quick-pop-open;
                     quick-clicked() => { root.quick-clicked(); }
@@ -1984,22 +1989,25 @@ export component AppWindow inherits Window {
             open: root.quick-pop-open;
             picks: root.quick-picks;
             list-h: root.quick-list-h;
-            look: root.quick-look;
-            note: root.quick-note;
-            source: root.quick-source;
+            phase: root.quick-phase;
+            drag-dy: root.quick-drag-dy;
+            lift-y: root.quick-lift-y;
+            lift-h: root.quick-lift-h;
+            hi <=> root.quick-hi;
+            missing: root.quick-missing;
             link: root.quick-link;
             problem: root.quick-problem;
-            account-link: root.quick-account-link;
             anchor-left: Px.snap(sb.panel-left + root.sidebar-width + 14px);
             anchor-bottom: Px.snap(sb.quick-y + sb.quick-h);
             dismissed => { root.quick-dismissed(); }
             outside-right(x, y) => { root.quick-dismissed(); root.menu-outside-right(x, y); }
             toggle(id) => { root.quick-toggle(id); }
-            shift(id, d) => { root.quick-shift(id, d); }
-            dropped(id, y) => { root.quick-dropped(id, y); }
-            look-picked(i) => { root.quick-look-picked(i); }
+            style-picked(id, k) => { root.quick-style-picked(id, k); }
+            drag-start(id, k) => { root.quick-drag-start(id, k); }
+            drag-move(dy) => { root.quick-drag-move(dy); }
+            drag-end => { root.quick-drag-end(); }
+            key-move(id, d, sh) => { root.quick-key-move(id, d, sh); }
             link-clicked => { root.quick-link-clicked(); }
-            account-clicked => { root.quick-account-clicked(); }
         }
         menu := ContextMenu {
             x: 0px;

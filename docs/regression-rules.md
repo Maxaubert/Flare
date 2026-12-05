@@ -6353,11 +6353,11 @@ delay"; step 1 approved: measure and quick wins, no push protocol).
 
 ## The sidebar quick view's feed (2026-11-30)
 
-1400. **`flare-mcp --status-line` passes on only the limits and the context, prints nothing, exits 0 and never holds
-the status line.** It reads at most 64 KiB of the status line's JSON and sends one `usage.report` with
-`rate_limits.five_hour` and `.seven_day` (`used_percentage`, `resets_at`, as `five_hour` and `weekly`) and
-`context_window.used_percentage`, percentages clamped to 0 to 100; every other key (session id, transcript path,
-folders, model, costs) stays in the process. Outside a Flare tab (no tab token) it returns at once; each connect or
+1400. **`flare-mcp --status-line` passes on only the limits, prints nothing, exits 0 and never holds the status
+line.** It reads at most 64 KiB of the status line's JSON and sends one `usage.report` with `rate_limits.five_hour`
+and `.seven_day` (`used_percentage`, `resets_at`, as `five_hour` and `weekly`), percentages clamped to 0 to 100; every
+other key (session id, transcript path, folders, model, costs, and since 2026-11-30 the context, rule 1418) stays in
+the process, and a JSON with nothing but the context sends nothing. Outside a Flare tab (no tab token) it returns at once; each connect or
 answer waits 250 ms and the whole run is capped at 300 ms; the same numbers within 2 s are not sent again (a note per
 tab under `%TEMP%\flare-mcp`, named by a hash, never the token). Held by the tests in `flare-mcp` `status_line.rs` and
 `the_status_line_feed_reports_to_its_tab_and_prints_nothing` (`tests/stdio.rs`). Source: issue #354, spec
@@ -6369,43 +6369,50 @@ dispatcher also turns away every grant but the agent's, and takes the tab from t
 Held by `only_the_agent_and_the_app_report_usage` (`flare-ctl` `grant.rs`),
 `usage_report_is_vetted_and_only_a_tabs_own_token_sends_it` (`ctl_app.rs`) and the namespace tests in `grant.rs`.
 
-1402. **Limits are the account's, context is the tab's, and a passed reset reads as unknown.** The window keeps the
-newest 5-hour and weekly readings from any tab and each tab's last context, in memory only; a tab's context leaves with
-the tab (`forget_tab_surfaces`). A missing or null field keeps the last value; a limit whose `resets_at` has passed
+1402. **Limits are the account's, and a passed reset reads as unknown.** The window keeps the newest 5-hour and weekly
+readings from any tab, in memory only (no per-tab number since 2026-11-30, rule 1418; a `context` from an older
+`flare-mcp` is ignored, never an error). A missing or null field keeps the last value; a limit whose `resets_at` has passed
 reads as none until a new reading. Reset times more than 8 days ahead or an hour back are dropped. Held by the tests in
 `usage_feed.rs`.
 
 ## The sidebar quick view's card and popover (2026-11-30)
 
 1403. **The quick view is a fixed-height item between the plugin sections and the foot.** `quick-box` in
-`TabSidebar`'s `VerticalLayout` takes the card's own height (10 padding, 20 per Ticks row and 8 between, or one 46 px
-Dials row) plus 4 above and 8 below, and nothing while hidden; the tab list (`flick`) stays the only stretch item and
-still scrolls to its last row with 30 tabs, and the plugin sections keep their 45 percent cap. Held by
-`the_card_sits_above_the_foot_and_the_tab_list_keeps_the_rest`, `the_tab_list_still_scrolls_with_30_tabs_and_the_card_shown`
-and `the_plugin_sections_keep_their_45_percent_with_the_card` (`ui_tests/quick_view.rs`).
+`TabSidebar`'s `VerticalLayout` takes the card's own height (10 padding; its sections' rows from `card_layout`: 20 per
+Bars row and 8 between, 46 per row of dials, a 1 px rule with 9 either side between two sections) plus 4 above and 8
+below, and nothing while hidden. A taller card (v2, many items ticked) takes at most half of what the find box, the
+plugin sections and the foot leave and scrolls inside; the tab list (`flick`) stays the only stretch item and still
+scrolls to its last row with 30 tabs, and the plugin sections keep their 45 percent cap. Held by
+`the_card_sits_above_the_foot_and_the_tab_list_keeps_the_rest`, `a_tall_card_keeps_half_and_the_tab_list_still_scrolls`
+and `the_plugin_sections_keep_their_45_percent_with_the_card` (`ui_tests/quick_view.rs`, the last two with ten items
+ticked).
 
 1404. **The quick view shows only with the switch on, vertical tabs, an open sidebar and a ticked item; the last ticked
 item cannot be unticked.** `flare.quickview.on` (default on) is Settings > Agents > Claude Code > Usage in the sidebar;
 with horizontal tabs the row is greyed, drawn off, cannot be pressed and says why, the action refuses the change and the
-stored choice is kept. A collapsed sidebar (revealed on a hover too) draws no card. `flare.quickview.items` keeps the
-ticked ids in the card's order, unknown ids kept (after the known ones) and skipped; the last known one stays ticked
-(its box faint), so the card can always be clicked again, and when no stored id is known here (all from a newer Flare)
-the defaults show after them. Held by `usage_in_the_sidebar_is_greyed_with_horizontal_tabs`,
-`the_quick_view_switch_changes_only_with_vertical_tabs`, `find_the_quick_view_switch` (`flare-settings`),
-`the_card_hides_collapsed_switched_off_or_empty`, `the_card_hides_with_the_switch_off_or_horizontal_tabs_and_the_popover_closes`,
-`the_checklist_writes_the_choices_and_keeps_the_last_item` and the tests in `quick_items.rs`.
+stored choice is kept. A collapsed sidebar (revealed on a hover too) draws no card. The ticks live in
+`flare.quickview.sections` (rule 1414); the last item the card draws, over all its sections, stays ticked (its box
+faint), so the card can always be clicked again; when nothing ticked can be drawn here (all from a newer Flare, or not
+readable on this machine) the usage section's default ticks join. A section with nothing ticked draws nothing. Held
+by `usage_in_the_sidebar_is_greyed_with_horizontal_tabs`, `the_quick_view_switch_changes_only_with_vertical_tabs`,
+`find_the_quick_view_switch` (`flare-settings`), `the_card_hides_collapsed_switched_off_or_empty`,
+`the_card_hides_with_the_switch_off_or_horizontal_tabs_and_the_popover_closes`,
+`the_popover_writes_ticks_and_each_sections_style`, `the_last_drawn_item_is_locked_and_a_tick_keeps_the_rows` and
+`unreadable_items_are_left_out` (`quick_items.rs`).
 
 1405. **The card has no header or buttons; the whole card opens the popover.** A click, Enter or Space on the card opens
 "Show in the sidebar" right of the sidebar with its foot on the card's; a press outside (the card included, so a second
 click closes it), Escape or a layout switch closes it. Its flag joins `overlay-open` (`Overlay::QuickView`), and it is
-open only while its card shows. While it is open its rows keep their order (a tick flips the box in place, so a second
-Space or click undoes the first), and its two lists are models changed row by row, so a reading every 2 s never ends a
-drag. Keys: Up and Down move, Space ticks, Alt+Up and Alt+Down move the row (any row, across the groups too); the grip
-drags one; the card follows the list's order. Held by `a_click_enter_or_space_on_the_card_asks_for_the_popover`,
+open only while its card shows. Its rows keep their order on a tick (the box flips in place, so a second Space or click
+undoes the first), and its two lists are models changed row by row, so a reading every 2 s never ends a drag. Keys: Up
+and Down walk the items (passing the section headings), Space and Enter tick, Alt+Up and Alt+Down move the item inside
+its section, Alt+Shift+Up and Alt+Shift+Down move its section (rule 1412); the grips drag; the card follows the
+popover's order. Held by `a_click_enter_or_space_on_the_card_asks_for_the_popover`,
 `a_second_press_on_the_card_closes_the_popover_and_does_not_open_it_again`, `escape_and_a_press_outside_close_the_popover`,
-`the_keys_walk_tick_and_move_the_items`, `a_grip_drag_drops_a_ticked_row_where_it_was_let_go` (`ui_tests/quick_view.rs`),
-`the_popover_works_by_pointer_and_keys_in_the_real_window` (`appctl/tests/quickview_tests.rs`), `a_tick_keeps_every_row_where_it_is`
-(`quick_items.rs`) and `every_overlay_turns_overlay_open_on_and_off_again` (`ui_tests/panel.rs`).
+`the_keys_walk_the_items_tick_and_move`, `a_grip_drag_reports_start_moves_and_release` (`ui_tests/quick_view.rs`),
+`the_keys_move_an_item_and_a_section_with_the_glide` (`appctl/tests/quickview_tests.rs`),
+`the_last_drawn_item_is_locked_and_a_tick_keeps_the_rows` (`quick_items.rs`) and
+`every_overlay_turns_overlay_open_on_and_off_again` (`ui_tests/panel.rs`).
 
 1406. **Ticks and value turn warn at 80 percent and danger at 95, from theme tokens.** `Theme.warn` and `Theme.danger`
 are Flare inks (`--f-warn`, `--f-danger`, `agent_colours::quick_tones`): the theme's yellow (else the amber) and the
@@ -6416,27 +6423,23 @@ never turns warn, and a tab with a question or a failure, or a hidden session, i
 `the_ticks_light_in_5_percent_steps_and_turn_warn_at_80`, `warn_from_80_and_danger_from_95` and
 `a_limit_whose_reset_passed_shows_the_dash`.
 
-1407. **RAM and CPU are sampled only while an item that shows them is visible.** The worker (`pc_stats.rs`, rule 34)
-reads every 2 s while the card shows RAM or CPU, or the popover (which lists them) is open, and stops otherwise; a
-reading that comes after the stop is dropped. Windows: `GlobalMemoryStatusEx` and `GetSystemTimes`; macOS:
-`host_statistics64`, `host_statistics` and `sysctl hw.memsize`. Held by `the_pc_sampler_runs_only_while_ram_or_cpu_shows`
-and the tests in `pc_stats.rs`. Source for 1403 to 1407: issue #354, spec
+1407. **A PC number is sampled only while an item that shows it is visible.** The worker (`pc_stats.rs`, rule 34)
+reads every 2 s only the items the card shows, or every item the popover lists while it is open (a bit set the window
+changes without restarting the worker, so the deltas carry on), and stops when there is none; a reading that comes
+after the stop is dropped. RAM and CPU: Windows `GlobalMemoryStatusEx` and `GetSystemTimes`; macOS
+`host_statistics64`, `host_statistics` and `sysctl hw.memsize`; the other readers are rule 1417's. Held by
+`the_pc_sampler_reads_only_what_shows` and the tests in `pc_stats.rs`. Source for 1403 to 1407: issue #354, spec
 `docs/superpowers/specs/2026-11-30-sidebar-quick-view-design.md` (Max approved 2026-11-30).
 
 ## The sidebar quick view's account source (2026-11-30)
 
-1408. **The account source is off by default and asks nothing while off.** `flare.quickview.api` (Settings > Agents >
-Claude Code > Read limits from your Claude account) is false until somebody switches it on, there or with "Read from
-your account" in the popover. The row is greyed, drawn off and refused by the action while the quick view is off or tabs
-are horizontal, the stored choice kept. The worker (`usage_api::ApiPoller`) runs only while the switch is on and the
-card shows; no thread starts while off, while the card is hidden, or under `cfg(test)` (tests inject a fetcher); an
-answer that comes after it stopped is dropped. Held by `the_account_source_is_off_by_default_and_greyed_with_the_quick_view`,
-`the_account_switch_changes_only_while_the_quick_view_can_show`, `find_the_account_source_switch` (`flare-settings`),
-`off_means_no_worker_and_a_restart_keeps_the_floor` (`usage_api.rs`),
-`the_account_source_is_off_by_default_and_runs_only_while_the_card_shows`,
-`a_failed_try_says_why_and_a_late_answer_is_dropped`, `read_from_your_account_switches_the_source_on`
-(`appctl/tests/quickview_tests.rs`) and `the_account_source_row_sits_under_the_quick_view_row` (`ui_tests/settings_flows.rs`).
-
+1408. **The account source is always on; it asks only while the card shows.** There is no switch (2026-12-04: the
+owner asked for it always on; the Settings row "Read limits from your Claude account", `flare.quickview.api` and the
+popover's "Read from your account" link are gone, and a stored value is ignored). The worker (`usage_api::ApiPoller`)
+runs only while the card shows; no thread starts while the card is hidden or under `cfg(test)` (tests inject a
+fetcher); an answer that comes after it stopped is dropped. Held by
+`off_means_no_worker_and_a_restart_keeps_the_floor` (`usage_api.rs`), `the_account_is_asked_only_while_the_card_shows`
+and `a_failed_try_says_why_and_a_late_answer_is_dropped` (`quickview_tests.rs`).
 1409. **Claude Code's token is read-only and goes only into one request header.** Flare reads
 `claudeAiOauth.accessToken` (and `expiresAt`) from `<CLAUDE_CONFIG_DIR or ~/.claude>/.credentials.json`, on macOS from
 the keychain item "Claude Code-credentials" first, and never refreshes, writes, logs, prints or stores it. It lives in
@@ -6458,14 +6461,164 @@ window per process and one process per user, so this is per PC user). Held by
 
 1411. **The newest limits reading wins whichever source gave it, and the popover names it.** An account reading
 (`five_hour`, `seven_day`, percent clamped, reset times outside the window of rule 1402 dropped) goes into the same
-limits as a `usage.report`; a null keeps the last reading until its reset passes; the context stays the status line's,
-per tab. A 200 with both limits null still counts as asking the account. The foot reads "From your Claude account, 1 m
-ago" or "From the status line, 3 m ago"; with the source on and its last try failed, a second line says why; "How to
-set it up" shows only with no reading at all, "Read from your account" while the source is off. Held by
-`the_newest_reading_wins_whichever_source_it_came_from` (`usage_feed.rs`),
+limits as a `usage.report`; a null keeps the last reading until its reset passes. A 200 with both limits null still counts as asking the account. The popover no longer names the source
+(rule 1416: no foot while the limits read fine); with the source on and its last try failed, the foot says why; "How
+to set it up" shows only with no reading at all, "Read from your account" with no reading while the source is off.
+Held by `the_newest_reading_wins_whichever_source_it_came_from` (`usage_feed.rs`),
 `the_fixture_reads_weekly_5_and_its_reset_in_unix_seconds`, `nulls_bad_fields_and_far_resets_read_as_none`,
-`garbage_is_an_unexpected_answer` (`usage_api.rs`), `the_source_line_names_the_account_and_its_problem`
-(`quick_items.rs`), `an_account_reading_shows_on_the_card_and_the_newest_source_wins` (`quickview_tests.rs`),
-`the_account_link_asks_for_the_account_source` and `the_foot_grows_with_the_problem_and_the_links`
+`garbage_is_an_unexpected_answer` (`usage_api.rs`), `the_foot_shows_only_when_something_is_wrong_or_missing`
+(`quick_items.rs`), `an_account_reading_shows_on_the_card_and_the_foot_goes` (`quickview_tests.rs`),
+`the_foot_links_ask_for_the_account_and_the_setup_page` and `the_foot_shows_only_on_a_problem_or_no_reading`
 (`ui_tests/quick_view.rs`). Source for 1408 to 1411: issue #354, Max 2026-11-30 ("the status bar only updates when you
 use claude. so it can go stale say if i use my phone"), spec "Account source (added 2026-11-30)".
+
+## The sidebar quick view v2 (2026-11-30)
+
+1412. **The popover's drag uses the layout frozen at its start, with a 6 px dead zone, so a row never flickers between
+two slots.** One engine (`quick_drag.rs`) for an item inside its section and for a whole section: at the start every
+slot's top and height is taken once and only that is used for the whole drag (never the live, shifted rows). The lifted
+row follows the pointer 1:1, held inside its list; its centre against the other rows' frozen midpoints picks the slot,
+with a 6 px dead zone at each boundary that favours the slot it has, and held at either end of its list it is in the
+end slot. The other rows move aside by the lifted row's height plus the gap, eased over 160 ms (`animate` on `shift`,
+only while a drag runs); the lifted rows have no easing while they follow. On release the row glides to its slot
+(160 ms, phase 2), then the order is committed in one frame with the offsets gone and no easing, so nothing moves.
+Readings mid-drag (the PC, a status line report, the account) change values in place; a change in what the machine
+can read waits for the commit, so no row comes or goes under the pointer. Alt+Up and Alt+Down (the item) and
+Alt+Shift+Up and Alt+Shift+Down (its section) use the same glide; a key, a tick, a close or a new drag during a glide
+commits it first. Held by `the_slot_never_flickers_across_a_boundary`, `the_dead_zone_favours_the_slot_it_has`,
+`the_rows_make_room_and_the_release_commits_what_was_shown`, `the_keys_aim_one_place_without_the_pointer`
+(`quick_drag.rs`), `a_drag_never_flickers_between_two_slots`, `a_section_drag_swaps_the_sections_and_the_card_follows`,
+`readings_mid_drag_keep_the_drag`, `the_release_commits_the_order_shown_with_no_jump`,
+`the_keys_move_an_item_and_a_section_with_the_glide` (`appctl/tests/quickview_tests.rs`),
+`mid_drag_the_rows_are_drawn_moved_aside` and `the_commit_draws_the_new_order_with_no_jump` (`ui_tests/quick_view.rs`).
+Source: issue #354, Max 2026-11-30 ("it must never get into a state where it can't decide between up and down and
+flickers between two positions"), mockup `docs/superpowers/specs/2026-11-30-quick-view-v2.html`.
+
+1413. **An item never leaves its own section.** An item's drag is over its own section's rows only (it is held at the
+section's top and foot, and its slots are its section's), the commit rewrites only that section's order (unknown ids
+keep their places), and a known item stored in the other section (a hand edit) moves home with its tick. Held by
+`the_row_stays_inside_its_list` (`quick_drag.rs`), `reorders_stay_inside_their_section` (`quick_items.rs`) and
+`an_item_never_leaves_its_section` (`appctl/tests/quickview_tests.rs`).
+
+1414. **Each section has its own style and its own place; the sections are one pref.** `flare.quickview.sections` is
+JSON, `[{"id","style":"bars"|"dials","items":[...],"on":[...]}]`: the sections in the card's order, each one's items
+in order (ticked or not) and its ticks. Unknown ids and unknown sections are kept where they are and skipped; junk
+reads as the defaults (usage Bars with Weekly ticked and 5-hour and Agents working not, then Performance Dials with
+CPU, RAM and GPU), never a crash. Until it is written, v1's `flare.quickview.items` and `.look` are read into it (the ticked items first in their
+own section, the look on both, the first ticked item's section first) and never rewritten. The card draws each section
+in its own style with a hairline between two; Dials wrap three to a row. Held by
+`the_defaults_are_on_usage_bars_above_performance_dials`, `sections_round_trip_with_unknown_ids_kept_in_place`,
+`junk_reads_as_the_defaults_and_a_missing_section_joins`, `v1_prefs_migrate_to_sections` (`flare-settings`),
+`the_defaults_draw_usage_bars_then_performance_dials`, `sections_draw_in_their_order_and_style_and_dials_wrap`
+(`quick_items.rs`), `each_section_draws_in_its_own_style_with_a_rule_between` (`ui_tests/quick_view.rs`) and
+`the_popover_writes_ticks_and_each_sections_style` (`appctl/tests/quickview_tests.rs`).
+
+1415. **Only keyboard focus draws the card's accent ring.** A press on the card focuses it but draws no ring (Slint
+1.18's `focus-gained(reason)`: Tab and a programmatic focus draw it, a pointer click does not, a window coming back keeps
+what was), and a press clears a ring Tab drew. Held by `only_keyboard_focus_draws_the_ring` (`ui_tests/quick_view.rs`,
+pixels at 100 and 150 percent). Source: Max 2026-11-30 (a yellow border flashed on every click).
+
+1416. **The popover's foot shows only when something is wrong or missing.** Nothing while the limits read fine (no
+"N m ago", no source). With a limit ticked and no limits reading at all: what waits for one ("Limits need the status
+line feed.", "Asking your Claude account.", "No limits yet.") with "How to set it up" and, while the account source is
+off, "Read from your account"; with the account source's last try failed: why. With no limit ticked, no foot. Held by
+`the_foot_shows_only_when_something_is_wrong_or_missing` (`quick_items.rs`),
+`the_foot_shows_only_on_a_problem_or_no_reading`, `the_foot_links_ask_for_the_account_and_the_setup_page`
+(`ui_tests/quick_view.rs`), `an_account_reading_shows_on_the_card_and_the_foot_goes` and
+`a_failed_try_says_why_and_a_late_answer_is_dropped` (`appctl/tests/quickview_tests.rs`).
+
+1417. **A stat this machine cannot read is left out, and every reader is cheap, unprivileged and off the UI thread.**
+What a machine reads is probed once, on its own thread, when the card first shows (`Caps`; CPU temp alone is then kept
+current by the sampler, rule 1461); the popover and the card
+leave out an item it cannot read (no dash). Windows: cores `NtQuerySystemInformation`; GPU, VRAM and GPU temperature
+from NVML loaded at run time from System32 only (none without NVIDIA's driver), else GPU load and VRAM from PDH (the
+query made once, on the worker) with DXGI's total; disk `GetDiskFreeSpaceExW`; disk rates PDH; network `GetIfTable2`
+(hardware adapters that are up, no filter rows, no loopback); battery `GetSystemPowerStatus` (only with a battery);
+uptime `GetTickCount64`. macOS: cores `host_processor_info`, disk `statvfs`, network `getifaddrs` (`en` adapters),
+battery IOKit power sources, uptime `kern.boottime`; no GPU, VRAM, temperatures or disk rates. CPU temperature on Windows
+comes only from a hardware monitor the user runs, or the board's ACPI zone (rule 1460); never on macOS (private
+interfaces). No admin rights; under `cfg(test)` no thread starts (tests post readings and caps). Measured on the development PC 2026-11-30: every reader under 0.2 ms a tick, the network
+1.4 ms, all together 1.6 ms, the PDH GPU fallback 2.8 ms a tick. Held by `unreadable_items_are_left_out`,
+`every_item_reads_its_value_and_units` (`quick_items.rs`), `every_pc_item_has_a_bit_and_a_cap`,
+`rates_and_the_gpu_engines`, `the_cpu_share_is_busy_over_all_between_two_readings`,
+`the_sampler_runs_only_when_asked_and_starts_no_thread_in_tests`, `the_readers_cost_on_this_machine` (`#[ignore]`,
+`pc_stats.rs`) and `the_defaults_show_usage_then_performance_and_a_reading_fills_them`
+(`appctl/tests/quickview_tests.rs`). Source for 1413 to 1417: issue #354, Max 2026-11-30, spec "Quick view v2",
+research `Documents\Claude\research\flare\2026-11-30-quick-view-hardware-stats.md`.
+
+1418. **The quick view shows no per-session numbers.** The card is app-wide, so it offers only what is the same in
+every tab: the account's limits, the agents working and the PC. A session's own number (its context, its cost, its
+model) is not an item, is not read from the status line and is not kept. A stored pref that still names a dropped item
+(`claude.context`, removed 2026-11-30) loses it silently when read (`RETIRED` in `flare-settings` `quick_view.rs`): it
+is neither kept as an unknown id nor counted as ticked, so a card whose only ticked item it was falls back as rule
+1404 says. Held by `a_stored_context_item_drops_silently` (`flare-settings`), `only_the_limits_go_to_flare_clamped`,
+`missing_null_and_odd_fields_are_left_out` (`flare-mcp` `status_line.rs`),
+`the_status_line_feed_reports_to_its_tab_and_prints_nothing` (`tests/stdio.rs`) and `an_old_context_is_ignored`
+(`usage_feed.rs`). Source: Max, 2026-11-30 ("actaully dont have context as an optoin, it doesnt make sene just realized that, removee
+it, since thats per sesion").
+
+1419. **The Fable limit is an item, read from the account only.** Claude usage lists "Fable limit" (`claude.fable`)
+after Weekly, ticked by default. Its reading is the account answer's `limits` entry with `kind` "weekly_scoped" and
+`scope.model.display_name` "Fable" (any case): `percent` and `resets_at`, checked like the other limits. Its
+`is_active` is not read (it was false on an account whose Fable use counted, 2026-12-01). A status line never gives it,
+so a status line reading never blanks it; a passed reset reads as unknown, as for the others. With the account source
+off and Fable ticked with no value, the popover's foot says "The Fable limit needs your Claude account." and offers
+"Read from your account", even when the status line gives the other limits (2026-12-02: it showed only "–" with no
+hint). Since 2026-12-04 the account is always read (rule 1408), so that hint and the "off" row are gone. A stored list that lacks it
+gets it in its section, unticked (rule 1413). Held by `the_fable_fixture_reads_the_fable_limit_from_limits`,
+`only_a_weekly_scoped_fable_entry_is_the_fable_limit` (`usage_api.rs`, fixture `tests/fixtures/usage_api_fable.json`,
+a raw answer taken 2026-12-01), `the_foot_shows_only_when_something_is_wrong_or_missing` (`quick_items.rs`), `the_newest_reading_wins_whichever_source_it_came_from` (`usage_feed.rs`),
+`the_defaults_are_on_usage_bars_above_performance_dials` (`flare-settings`) and
+`the_defaults_draw_usage_bars_then_performance_dials` (`quick_items.rs`). Source: Max, 2026-12-01 ("add fable limit
+as a claude item").
+
+1420. **A tab row cut by the tab list's foot fades out.** In the vertical sidebar a row the list's lower edge cuts
+(it scrolls on under the quick view card, the plugin sections or the foot) is drawn with less opacity the less of it
+shows: fully drawn while it fits, gone once past the edge. It is the row's opacity, not a painted gradient, so a
+wallpaper behind the sidebar still shows through. Held by `a_row_cut_by_the_card_fades_out` (`ui_tests/quick_view.rs`;
+it fails with the fade taken out) and the `card-tabs-fade` screenshot. Source: Max, 2026-12-01 ("make is a fade out for
+the items that go behind the card").
+
+1460. **CPU temp is read from a hardware monitor the user runs, in a fixed order, and left out when none reads.** The
+Performance item "CPU temp" (`pc.cpu_temp`, card label "CPU °C", next to GPU temp; listed in the popover but not
+ticked by default, `PERF_ON` leaves it out: Max, 2026-12-05) reads, all user
+mode with no driver and no admin rights: (1) LibreHardwareMonitor's WMI namespace `root\LibreHardwareMonitor` (LHM
+0.9.4 and older; 0.9.5 dropped WMI, LHM issue #2143), class `Sensor`, the CPU package sensor of `/amdcpu/N` or
+`/intelcpu/N` ("CPU Package", "Core (Tctl/Tdie)", "Core (Tdie)", "Core (Tctl)", "Core Max", in that order; picked by
+name and parent, its value judged on each read); (2) HWiNFO's shared memory `Global\HWiNFO_SENS_SM2` ("CPU Package",
+"CPU (Tctl/Tdie)", "CPU Tctl/Tdie", "CPU (Tctl)", "CPU Die (average)"; the header's own offsets and element sizes, every
+read bounds-checked, a copy parsed, a magic other than "HWiS" read as none, °F turned to °C; the layout checked against
+namazso's HWiNFOSharedMem header 2026-12-05, and the test fixture written with literal offsets, not the parser's
+constants); (3) the ACPI thermal zone through PDH (Kelvin; the board's zone, the hottest plausible one). Only 5 to
+125 °C counts. The order lives in one place, `cpu_temp::Order`, which the Windows reader calls. Nothing is opened up
+front, and every source is asked on the probe's or the sampler's own thread (never the UI thread): the WMI connect runs
+on a helper thread given up after 3 s, a thread that could not join COM's multithreaded apartment gets no WMI, each WMI
+step waits 1 s at most and a whole query 3 s (a timeout drops LHM for the run); the ACPI query is opened only on its
+first ask. The probe posts the other caps first and CPU temp after, so a slow monitor holds up nothing. No source
+reads: the item is left out of the popover and the card (rule 1417); the dash shows only before the first reading. A
+saved list gets it unticked at the end (rule 1413). Held by `cpu_temp::tests` (each parser on fake rows and buffers,
+the order, none reads none), `a_float_variant_reads_as_a_number` (`pc_read.rs`), `every_item_reads_its_value_and_units`,
+`unreadable_items_are_left_out` (left out without a source; drawn in Bars and Dials with one once ticked),
+`the_defaults_are_on_usage_bars_above_performance_dials` (flare-settings) and
+`the_defaults_draw_usage_bars_then_performance_dials` (listed, not ticked, not drawn by default) and the ignored live check
+`pc_read::win::live::each_cpu_temp_source_on_this_pc`. Source: Max, 2026-12-05 ("we dont have cpu temp in the small
+display quick view card, fix that"); on his PC (Ryzen 9 9950X3D, ASUS board) Windows' own thermal zone counters return
+nothing, so a monitor is needed.
+
+1461. **CPU temp follows its source while the card shows: a lost source takes the item off, a new one brings it back,
+and a monitor is never swapped for the board's zone.** This is about the item once the user ticked it (it is not
+ticked by default, rule 1460); unticked, it still leaves and rejoins the popover's list the same way. Once LHM or HWiNFO answered in this run, the ACPI zone is not
+asked again, so 65 °C never turns into the board's 28 °C under the same name. After a reading, one empty tick still
+shows the last value (a single failed WMI query does not blink); the next empty tick reads none, and the sampler then
+drops CPU temp's cap before it posts that reading, so the item leaves the card with no dash (HWiNFO free stops sharing
+after 12 hours). While the cap is off, the sampler asks the sources at its start and then every 15 ticks (30 s), so a
+monitor started after Flare shows up without a restart; LHM is reconnected the same way (every 30 s while absent, at
+once after a failed query). HWiNFO's data is stale once its poll time has not changed for 60 s of Flare's monotonic
+clock (Flare's own handle keeps a closed HWiNFO's mapping alive), never judged against the wall clock, so its time zone
+does not matter. Caps are posted only when they change, under one lock shared by the probe and the sampler, so the
+posts keep their order; a change during a drag waits for the commit (`caps_later`). Held by
+`a_monitor_that_stops_is_not_swapped_for_the_zone`, `hwinfo_is_stale_when_its_poll_time_stands_still`
+(`cpu_temp.rs`), `cpu_temp_follows_its_source_while_the_sampler_runs`, `caps_are_posted_only_when_they_change`
+(`pc_stats.rs`) and `cpu_temp_leaves_when_its_source_goes_and_comes_back_when_found`
+(`appctl/tests/quickview_tests.rs`). Not held by a test: the 3 s connect bound, the LHM give-up on a timeout and the
+HWiNFO reopen (they need a live WMI provider or shared memory). Source: review of PR #364, 2026-12-05.

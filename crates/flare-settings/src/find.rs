@@ -271,7 +271,7 @@ mod tests {
         // The device panel's row is drawn on macOS only.
         assert_eq!(
             n,
-            53 + usize::from(crate::page::agents::device_section_drawn())
+            52 + usize::from(crate::page::agents::device_section_drawn())
         );
         assert!(
             settings_index(&IndexEnv {
@@ -355,22 +355,6 @@ mod tests {
                 .iter()
                 .find(|e| e.id == "quickview-on")
                 .unwrap_or_else(|| panic!("{q} misses the quick view row"));
-            assert_eq!(hit.page, "agents", "{q}");
-            assert_eq!(hit.section, "Claude Code", "{q}");
-        }
-    }
-
-    /// Rule 1408: "Read limits from your Claude account" is found by usage, account and limits, under Claude Code.
-    #[test]
-    fn find_the_account_source_switch() {
-        let index = index_all();
-        let names = page_names();
-        for q in ["usage", "account", "limits"] {
-            let found = search_settings(&index, q, &names);
-            let hit = found
-                .iter()
-                .find(|e| e.id == "quickview-api")
-                .unwrap_or_else(|| panic!("{q} misses the account source row"));
             assert_eq!(hit.page, "agents", "{q}");
             assert_eq!(hit.section, "Claude Code", "{q}");
         }

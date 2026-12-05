@@ -1,9 +1,12 @@
-// The sidebar quick view (issue #354, rules 1403 to 1407): the card at the foot of the vertical sidebar and its
-// popover, "Show in the sidebar" (the Checklist mockup). The card has no header and no button: the whole card is one
-// click target that opens the popover (rule 1405). Its rows come from the glue (`quick_items.rs`), so any item draws
-// the same way. Mockups: docs/superpowers/specs/2026-11-30-quick-view-cards.html (Blocks 04 "Fine ticks", Dials 01
-// "Classic") and 2026-11-30-quick-view-popover.html (01 "Checklist").
-import { Theme, Px } from "theme.slint";
+// The sidebar quick view (issue #354, rules 1403 to 1407 and 1412 to 1417): the card at the foot of the vertical
+// sidebar and its popover, "Show in the sidebar". The card has no header and no button: the whole card is one click
+// target that opens the popover (rule 1405). Quick view v2: the card draws its sections in the person's order, each in
+// its own style (Bars or Dials), a hairline between two; the popover lists each section (a grip, its name, Bars |
+// Dials) with its items under it, and a drag moves an item inside its section or a whole section. Every place comes
+// from the glue (`quick_items.rs`, `quick_drag.rs`), so any item draws the same way. Mockup:
+// docs/superpowers/specs/2026-11-30-quick-view-v2.html (the approved v2), and for the parts it keeps,
+// 2026-11-30-quick-view-cards.html (Blocks 04 "Fine ticks", Dials 01 "Classic").
+import { Theme, Px, Motion } from "theme.slint";
 import { Glyphs } from "glyphs.slint";
 import { QuickRow, QuickPick } from "types.slint";
 
@@ -46,6 +49,29 @@ component QuickTicks inherits Rectangle {
             width: Px.snap(root.width * max(0, root.on) / 20);
             border-radius: 2px;
             background: QuickInk.fill(root.tone);
+        }
+    }
+}
+
+// The CPU cores: one tiny vertical bar per core, filled from the foot to its load; warn from 80 %.
+component QuickCores inherits Rectangle {
+    in property <[float]> loads;
+    property <length> gap: Px.snap(2px);
+    property <length> pitch: (root.width + root.gap) / max(1, root.loads.length);
+    for v[k] in root.loads: Rectangle {
+        x: Px.snap(k * root.pitch);
+        y: 0px;
+        width: max(1px, Px.snap((k + 1) * root.pitch) - Px.snap(k * root.pitch) - root.gap);
+        height: root.height;
+        border-radius: 1px;
+        background: QuickInk.off();
+        Rectangle {
+            x: 0px;
+            width: parent.width;
+            height: Px.snap(parent.height * clamp(v, 0, 1));
+            y: parent.height - self.height;
+            border-radius: 1px;
+            background: v >= 0.8 ? Theme.warn : Theme.text-soft;
         }
     }
 }
@@ -113,86 +139,159 @@ component QuickDial inherits Rectangle {
     }
 }
 
-// The card. 10 px padding; Ticks: 20 px per row and 8 between; Dials: one 46 px row of up to three dials. Hover,
-// focus and an open popover light it one step and draw a hairline (the open popover keeps that look).
+// One full-width row of the card: label, then the ticks and the value, the cores' strip, or the words.
+component QuickBarRow inherits Rectangle {
+    in property <QuickRow> item;
+    Text {
+        x: 0px;
+        width: 46px;
+        height: 20px;
+        text: root.item.label;
+        color: Theme.side-dim;
+        font-size: 12px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    if root.item.kind == 0: QuickTicks {
+        x: 52px;
+        y: 4px;
+        width: Px.snap(root.width - 52px - 38px);
+        height: 12px;
+        on: root.item.ticks;
+        tone: root.item.tone;
+    }
+    if root.item.kind == 0: Text {
+        x: root.width - 32px;
+        width: 32px;
+        height: 20px;
+        text: root.item.value;
+        color: QuickInk.value(root.item.tone);
+        font-size: 12px;
+        font-weight: 600;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+    }
+    if root.item.kind == 1: QuickCores {
+        x: 52px;
+        y: 4px;
+        width: Px.snap(root.width - 52px - 38px);
+        height: 12px;
+        loads: root.item.cores;
+    }
+    if root.item.kind == 2: Text {
+        x: 52px;
+        width: root.width - 52px;
+        height: 20px;
+        text: root.item.value;
+        color: Theme.text;
+        font-size: 12px;
+        font-weight: 600;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+}
+
+// The card. 10 px padding; its rows' places come from the glue (`content-h` tall); taller than `max-h`, it scrolls
+// with the wheel inside. Hover and an open popover light it one step and draw a hairline; only focus from the keyboard
+// (Tab) draws the accent ring, never a click (rule 1415).
 export component QuickViewCard inherits Rectangle {
     in property <[QuickRow]> rows;
-    // 0 Ticks, 1 Dials.
-    in property <int> look;
+    in property <length> content-h;
+    in property <length> max-h: 100000px;
     in property <bool> open;
     // The accessible name: the values, then what a press does.
     in property <string> label;
     callback clicked();
-    out property <length> want-h: root.look == 1 ? 10px + 46px + 10px
-        : 20px + root.rows.length * 20px + max(0, root.rows.length - 1) * 8px;
+    out property <length> want-h: min(root.content-h, root.max-h);
     out property <bool> has-focus: fs.has-focus;
+    out property <bool> ring: fs.has-focus && root.kb-focus;
+    // Focus came from the keyboard: Tab, or a key command that moved it here.
+    property <bool> kb-focus;
     property <bool> lit: ta.has-hover || root.open;
+    property <length> cell: (root.width - 20px) / 3;
     public function focus-card() { fs.focus(); }
 
     border-radius: 8px;
     background: root.lit ? Theme.text.with-alpha(0.06) : Theme.text.with-alpha(0.03);
-    border-width: root.lit || fs.has-focus ? Px.hair() : 0px;
-    border-color: fs.has-focus ? Theme.accent-hi : Theme.divider;
+    border-width: root.lit || root.ring ? Px.hair() : 0px;
+    border-color: root.ring ? Theme.accent-hi : Theme.divider;
+    clip: true;
     accessible-role: button;
     accessible-label: root.label;
     accessible-expanded: root.open;
     accessible-action-default => { root.clicked(); }
 
-    if root.look == 0: Rectangle {
-        for row[i] in root.rows: Rectangle {
+    fl := Flickable {
+        content-height: root.content-h;
+        content-width: self.width;
+        interactive: false;
+        // The hairline between two sections.
+        for row in root.rows: Rectangle {
+            visible: row.rule;
             x: 10px;
-            y: 10px + i * 28px;
+            y: row.y - 9px - Px.hair();
             width: root.width - 20px;
-            height: 20px;
-            Text {
-                x: 0px;
-                width: 46px;
-                height: parent.height;
-                text: row.label;
-                color: Theme.side-dim;
-                font-size: 12px;
-                vertical-alignment: center;
-                overflow: elide;
+            height: Px.hair();
+            background: Theme.divider;
+        }
+        for row in root.rows: Rectangle {
+            x: row.col < 0 ? 10px : 10px + Px.snap(row.col * root.cell);
+            y: row.y;
+            width: row.col < 0 ? root.width - 20px : Px.snap(root.cell);
+            height: row.h;
+            if row.style == 0 || row.kind == 2: QuickBarRow {
+                item: row;
             }
-            QuickTicks {
-                x: 52px;
-                y: 4px;
-                width: Px.snap(parent.width - 52px - 38px);
-                height: 12px;
-                on: row.ticks;
-                tone: row.tone;
+            if row.style == 1 && row.kind == 0: QuickDial {
+                item: row;
             }
-            Text {
-                x: parent.width - 32px;
-                width: 32px;
-                height: parent.height;
-                text: row.value;
-                color: QuickInk.value(row.tone);
-                font-size: 12px;
-                font-weight: 600;
-                horizontal-alignment: right;
-                vertical-alignment: center;
+            if row.style == 1 && row.kind == 1: Rectangle {
+                QuickCores {
+                    x: 0px;
+                    y: 0px;
+                    width: parent.width;
+                    height: 18px;
+                    loads: row.cores;
+                }
+                Text {
+                    x: 0px;
+                    y: 19px;
+                    width: parent.width;
+                    height: 14px;
+                    text: row.label;
+                    color: Theme.dim2;
+                    font-size: 10.5px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
             }
         }
-    }
-    if root.look == 1: Rectangle {
-        for row[i] in root.rows: QuickDial {
-            x: 10px + Px.snap(i * (root.width - 20px) / max(1, root.rows.length));
-            y: 10px;
-            width: Px.snap((root.width - 20px) / max(1, root.rows.length));
-            height: 46px;
-            item: row;
-        }
-    }
-
-    ta := TouchArea {
-        pointer-event(e) => {
-            if e.kind == PointerEventKind.up && e.button == PointerEventButton.left && self.has-hover {
-                root.clicked();
+        ta := TouchArea {
+            width: fl.content-width;
+            height: max(fl.height, root.content-h);
+            pointer-event(e) => {
+                if e.kind == PointerEventKind.down {
+                    root.kb-focus = false;
+                }
+                if e.kind == PointerEventKind.up && e.button == PointerEventButton.left && self.has-hover {
+                    root.clicked();
+                }
             }
         }
     }
     fs := FocusScope {
+        // Slint 1.18 says why focus came: only keyboard focus draws the ring. A window coming back keeps what was.
+        focus-gained(reason) => {
+            if reason != FocusReason.window-activation {
+                root.kb-focus = reason == FocusReason.tab-navigation || reason == FocusReason.programmatic;
+            }
+        }
+        focus-lost(reason) => {
+            if reason != FocusReason.window-activation {
+                root.kb-focus = false;
+            }
+        }
         key-pressed(e) => {
             if e.text == Key.Return || e.text == " " {
                 root.clicked();
@@ -231,28 +330,45 @@ component QuickBox inherits Rectangle {
     }
 }
 
-// The popover (Checklist): opens right of the sidebar, its foot on the card's, over the terminal. It fills the window
-// like the menus: a left press outside closes it (a press on the card too, so a second click on the card closes it),
-// a right press outside is handed on after its release, and Escape closes it. Keys: Up and Down move, Space ticks,
-// Alt+Up and Alt+Down move the item. The grip drags a row to another place. The glue keeps the rows' order while it is
-// open, so a tick never moves a row.
+// The grip: two columns of three dots, faint.
+component QuickGrip inherits Rectangle {
+    width: 6px;
+    height: 10px;
+    opacity: 0.5;
+    for d in 6: Rectangle {
+        x: mod(d, 2) * 4px;
+        y: floor(d / 2) * 4px;
+        width: 2px;
+        height: 2px;
+        border-radius: 1px;
+        background: Theme.dim;
+    }
+}
+
+// The popover: opens right of the sidebar, its foot on the card's, over the terminal. It fills the window like the
+// menus: a left press outside closes it (a press on the card too, so a second click on the card closes it), a right
+// press outside is handed on after its release, and Escape closes it. Keys: Up and Down walk the items, Space or Enter
+// ticks, Alt+Up and Alt+Down move the item inside its section, Alt+Shift+Up and Alt+Shift+Down move its section. A
+// grip drags an item inside its section, or a section's grip the whole section (rule 1412): the glue keeps the layout
+// frozen from the drag's start, moves the other rows aside (`shift`, eased over 160 ms here) and the lifted rows with
+// the pointer (`drag-dy`, no easing while it follows; `phase` 2 is the glide to the slot, eased).
 export component QuickViewPopover inherits Rectangle {
     in property <bool> open;
     in property <[QuickPick]> picks;
-    // The list's height (its rows and headings, from the glue).
+    // The list's height (its headings and rows, from the glue).
     in property <length> list-h;
-    // 0 Ticks, 1 Dials.
-    in property <int> look;
-    // "Dials show 3 items" while Dials hides some, else "".
-    in property <string> note;
-    // "From the status line, 3 m ago", "From your Claude account, 1 m ago", or "Limits need the status line feed."
-    in property <string> source;
-    // Why the account source's last try gave nothing ("Anthropic is busy, trying again at 14:20."), else "".
+    // The drag: 0 none, 1 following the pointer, 2 gliding to its slot. The lifted rows' offset, and the lifted
+    // block's frozen top and height (its shadow).
+    in property <int> phase;
+    in property <length> drag-dy;
+    in property <length> lift-y;
+    in property <length> lift-h;
+    // The foot shows only when something is wrong or missing (rule 1416): what waits for a limits reading
+    // ("Asking your Claude account."), why the account gave none, and the setup link.
+    in property <string> missing;
     in property <string> problem;
     // The "How to set it up" link shows (no reading yet).
     in property <bool> link;
-    // The "Read from your account" link shows (the account source is off).
-    in property <bool> account-link;
     // The card's right side and foot, in window coordinates.
     in property <length> anchor-left;
     in property <length> anchor-bottom;
@@ -265,19 +381,28 @@ export component QuickViewPopover inherits Rectangle {
     callback dismissed();
     callback outside-right(length, length);
     callback toggle(string);
-    callback shift(string, int);
-    callback dropped(string, length);
-    callback look-picked(int);
+    callback style-picked(string, int);
+    // A drag by a grip: its start (the row's id and kind), each move (px from the press), and the release.
+    callback drag-start(string, int);
+    callback drag-move(length);
+    callback drag-end();
+    // Alt+Up or Alt+Down on an item: its id, -1 or 1, and whether its whole section moves (Shift).
+    callback key-move(string, int, bool);
     callback link-clicked();
-    callback account-clicked();
     visible: root.open;
 
-    property <string> drag-id;
-    property <length> drag-dy;
-    property <length> drag-from;
-    // The foot: the source line, then the problem line and the links row when they show, 4 px apart.
-    property <bool> links: root.link || root.account-link;
-    property <length> foot-h: 16px + (root.problem != "" ? 20px : 0px) + (root.links ? 20px : 0px);
+    property <bool> dragging;
+    property <length> press-y;
+    // The lifted rows' offset: it follows the pointer with no easing, and eases only on the glide.
+    property <length> lift: root.drag-dy;
+    animate lift { duration: root.phase == 2 ? Motion.d(160ms) : 0ms; easing: ease-out; }
+    // The foot: a hairline, then the lines that show, 4 px apart.
+    property <bool> links: root.link;
+    property <bool> foot: root.missing != "" || root.problem != "";
+    property <length> foot-h: root.foot
+        ? 10px + Px.hair() + 10px + (root.missing != "" ? 20px : 0px) + (root.problem != "" ? 20px : 0px)
+            + (root.links ? 20px : 0px) - 4px
+        : 0px;
 
     TouchArea {
         pointer-event(e) => {
@@ -299,19 +424,23 @@ export component QuickViewPopover inherits Rectangle {
             if e.text == Key.UpArrow || e.text == Key.DownArrow {
                 let down = e.text == Key.DownArrow;
                 if e.modifiers.alt {
-                    if root.hi >= 0 && root.hi < root.picks.length {
-                        let to = down ? root.hi + 1 : root.hi - 1;
-                        if to >= 0 && to < root.picks.length {
-                            root.shift(root.picks[root.hi].id, down ? 1 : -1);
-                            root.hi = to;
-                        }
+                    if root.hi >= 0 && root.hi < root.picks.length && root.picks[root.hi].kind == 1 {
+                        root.key-move(root.picks[root.hi].id, down ? 1 : -1, e.modifiers.shift);
                     }
                     return accept;
                 }
-                root.hi = down ? min(root.picks.length - 1, root.hi + 1) : max(0, root.hi - 1);
+                // Walk the items; a heading is passed over.
+                let step = down ? 1 : -1;
+                let next = root.hi < 0 && !down ? -1 : root.hi + step;
+                let skip = next >= 0 && next < root.picks.length && root.picks[next].kind == 0;
+                let to = skip ? next + step : next;
+                if to >= 0 && to < root.picks.length {
+                    root.hi = to;
+                }
                 return accept;
             }
-            if (e.text == " " || e.text == Key.Return) && root.hi >= 0 && root.hi < root.picks.length {
+            if (e.text == " " || e.text == Key.Return) && root.hi >= 0 && root.hi < root.picks.length
+                && root.picks[root.hi].kind == 1 {
                 root.toggle(root.picks[root.hi].id);
                 return accept;
             }
@@ -328,9 +457,10 @@ export component QuickViewPopover inherits Rectangle {
     out property <bool> list-has-focus: fs.has-focus;
 
     card := Rectangle {
-        width: 330px;
-        height: Px.snap(12px + 24px + 10px + (root.note != "" ? 16px + 6px : 0px) + root.list-h + 10px + Px.hair() + 10px
-            + root.foot-h + 12px);
+        width: 360px;
+        // Taller than the window allows, the list scrolls inside (the wheel); the drag works in the list's own
+        // coordinates, so it is not affected.
+        height: Px.snap(min(12px + 24px + 8px + root.list-h + root.foot-h + 12px, root.height - 16px));
         x: Px.snap(max(8px, min(root.anchor-left, root.width - self.width - 8px)));
         y: Px.snap(max(8px, min(root.anchor-bottom, root.height - 8px) - self.height));
         background: Theme.side-flat;
@@ -344,7 +474,6 @@ export component QuickViewPopover inherits Rectangle {
         accessible-label: "Show in the sidebar";
         TouchArea { }
 
-        // The top line: the title, then Ticks | Dials.
         Text {
             x: 12px;
             y: 12px;
@@ -355,170 +484,192 @@ export component QuickViewPopover inherits Rectangle {
             font-weight: 600;
             vertical-alignment: center;
         }
-        seg := Rectangle {
-            x: parent.width - 12px - self.width;
-            y: 12px;
-            width: 2px + 52px + 2px + 52px + 2px;
-            height: 24px;
-            border-radius: 6px;
-            background: Theme.secondary;
-            for name[i] in ["Ticks", "Dials"]: Rectangle {
-                x: 2px + i * 54px;
-                y: 2px;
-                width: 52px;
-                height: 20px;
-                border-radius: 4px;
-                background: root.look == i ? Theme.hover-hi : (seg-ta.has-hover ? Theme.hover : transparent);
-                accessible-role: button;
-                accessible-label: name;
-                accessible-checked: root.look == i;
-                accessible-action-default => { root.look-picked(i); }
-                Text {
-                    text: name;
-                    color: root.look == i ? Theme.text : Theme.dim;
-                    font-size: 12px;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                }
-                seg-ta := TouchArea {
-                    clicked => { root.look-picked(i); }
-                }
-            }
-        }
-        if root.note != "": Text {
-            x: 12px;
-            y: 12px + 24px + 10px;
-            height: 16px;
-            text: root.note;
-            color: Theme.dim;
-            font-size: 11.5px;
-            vertical-alignment: center;
-        }
 
-        list := Rectangle {
-            x: 12px;
-            y: 12px + 24px + 10px + (root.note != "" ? 16px + 6px : 0px);
-            width: parent.width - 24px;
-            height: root.list-h;
-            for p[i] in root.picks: Rectangle {
-                property <bool> lifted: root.drag-id == p.id;
-                x: 0px;
-                y: p.y + (self.lifted ? root.drag-dy : 0px);
-                width: parent.width;
-                height: 28px;
-                z: self.lifted ? 1 : 0;
-                if p.heading != "": Text {
-                    x: 0px;
-                    y: -22px;
-                    height: 22px;
-                    text: p.heading;
-                    color: Theme.dim2;
-                    font-size: 11px;
-                    vertical-alignment: center;
-                }
-                Rectangle {
+        list-view := Flickable {
+            x: 6px;
+            y: 12px + 24px + 8px;
+            width: parent.width - 12px;
+            height: parent.height - self.y - root.foot-h - 12px;
+            content-width: self.width;
+            content-height: root.list-h;
+            interactive: false;
+            list := Rectangle {
+                x: 6px;
+                y: 0px;
+                width: parent.width - 12px;
+                height: root.list-h;
+                // The lifted block's shadow and ground, under its rows and over the others.
+                if root.phase != 0: Rectangle {
                     x: -6px;
+                    y: root.lift-y + root.lift;
                     width: parent.width + 12px;
-                    border-radius: 4px;
-                    background: row-ta.has-hover || grip-ta.has-hover || root.hi == i || parent.lifted ? Theme.hover : transparent;
+                    height: root.lift-h;
+                    z: 1;
+                    border-radius: 6px;
+                    // Opaque, so the rows it passes over do not show through (the mockup's #222 with a hairline).
+                    background: Theme.side-flat.brighter(0.2);
+                    border-width: Px.hair();
+                    border-color: Theme.hover-hi;
+                    drop-shadow-offset-y: 8px;
+                    drop-shadow-blur: 22px;
+                    drop-shadow-color: #000000c0;
                 }
-                row-ta := TouchArea {
-                    x: 20px;
-                    width: parent.width - 20px;
-                    clicked => {
-                        root.hi = i;
-                        root.toggle(p.id);
-                    }
-                }
-                // The grip: two columns of three dots, faint; any row moves, across the groups too.
-                grip-ta := TouchArea {
-                    x: -6px;
-                    width: 26px;
-                    mouse-cursor: self.pressed ? MouseCursor.grabbing : MouseCursor.grab;
-                    // The pointer's height in the window: the row moves with the drag, so its own mouse-y does too.
-                    moved => {
-                        if self.pressed {
-                            root.drag-id = p.id;
-                            root.drag-dy = self.absolute-position.y + self.mouse-y - root.drag-from;
-                        }
-                    }
-                    pointer-event(e) => {
-                        if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
-                            root.drag-from = self.absolute-position.y + self.mouse-y;
-                        }
-                        if e.kind == PointerEventKind.up && e.button == PointerEventButton.left {
-                            if root.drag-id == p.id {
-                                root.dropped(p.id, p.y + 14px + root.drag-dy);
-                            }
-                            root.drag-id = "";
-                            root.drag-dy = 0px;
-                        }
-                    }
-                }
-                Rectangle {
+                for p[i] in root.picks: Rectangle {
+                    // The other rows ease aside while a drag runs; at rest (and at the commit) nothing eases, so the
+                    // order changes with no visible jump.
+                    property <length> s: p.shift;
+                    animate s { duration: root.phase == 0 ? 0ms : Motion.d(160ms); easing: ease-out; }
                     x: 0px;
-                    y: (28px - 10px) / 2;
-                    width: 6px;
-                    height: 10px;
-                    opacity: 0.5;
-                    for d in 6: Rectangle {
-                        x: mod(d, 2) * 4px;
-                        y: floor(d / 2) * 4px;
-                        width: 2px;
-                        height: 2px;
-                        border-radius: 1px;
-                        background: Theme.dim;
+                    y: p.y + (p.lifted ? root.lift : self.s);
+                    width: parent.width;
+                    height: p.h;
+                    z: p.lifted ? 2 : 0;
+                    Rectangle {
+                        x: -6px;
+                        width: parent.width + 12px;
+                        border-radius: 4px;
+                        background: p.kind == 1 && !p.lifted && root.phase == 0
+                            && (row-ta.has-hover || grip-ta.has-hover || root.hi == i) ? Theme.hover : transparent;
+                    }
+                    // Press anywhere on an item (but its grip): tick or untick it.
+                    row-ta := TouchArea {
+                        x: 20px;
+                        width: p.kind == 1 ? parent.width - 20px : 0px;
+                        clicked => {
+                            root.hi = i;
+                            root.toggle(p.id);
+                        }
+                    }
+                    // The grip: a press and a move start the drag; the pointer's height in the window is read, as the
+                    // row moves with the drag.
+                    grip-ta := TouchArea {
+                        x: -6px;
+                        width: 26px;
+                        mouse-cursor: self.pressed ? MouseCursor.grabbing : MouseCursor.grab;
+                        moved => {
+                            if self.pressed {
+                                if !root.dragging {
+                                    root.dragging = true;
+                                    root.drag-start(p.id, p.kind);
+                                }
+                                root.drag-move(self.absolute-position.y + self.mouse-y - root.press-y);
+                            }
+                        }
+                        pointer-event(e) => {
+                            if e.button != PointerEventButton.left {
+                                return;
+                            }
+                            if e.kind == PointerEventKind.down {
+                                root.press-y = self.absolute-position.y + self.mouse-y;
+                            }
+                            if e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel {
+                                if root.dragging {
+                                    root.dragging = false;
+                                    root.drag-end();
+                                }
+                            }
+                        }
+                    }
+                    QuickGrip {
+                        x: 0px;
+                        y: (p.h - 10px) / 2;
+                    }
+                    // A heading: the section's name and its Bars | Dials.
+                    if p.kind == 0: Text {
+                        x: 14px;
+                        height: parent.height;
+                        text: p.name;
+                        color: Theme.side-dim;
+                        font-size: 11.5px;
+                        font-weight: 600;
+                        letter-spacing: 0.2px;
+                        vertical-alignment: center;
+                    }
+                    if p.kind == 0: Rectangle {
+                        x: parent.width - self.width;
+                        y: (parent.height - self.height) / 2;
+                        width: 2px + 46px + 2px + 46px + 2px;
+                        height: 22px;
+                        border-radius: 6px;
+                        background: Theme.secondary;
+                        for name[k] in ["Bars", "Dials"]: Rectangle {
+                            x: 2px + k * 48px;
+                            y: 2px;
+                            width: 46px;
+                            height: 18px;
+                            border-radius: 4px;
+                            background: p.style == k ? Theme.hover-hi : (seg-ta.has-hover ? Theme.hover : transparent);
+                            accessible-role: button;
+                            accessible-label: name;
+                            accessible-checked: p.style == k;
+                            accessible-action-default => { root.style-picked(p.id, k); }
+                            Text {
+                                text: name;
+                                color: p.style == k ? Theme.text : Theme.dim;
+                                font-size: 11.5px;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                            seg-ta := TouchArea {
+                                clicked => { root.style-picked(p.id, k); }
+                            }
+                        }
+                    }
+                    // An item: its box, name and live value.
+                    if p.kind == 1: QuickBox {
+                        x: 15px;
+                        y: (p.h - 14px) / 2;
+                        on: p.ticked;
+                        faint: p.locked;
+                    }
+                    if p.kind == 1: Text {
+                        x: 15px + 14px + 9px;
+                        width: parent.width - self.x - 140px;
+                        height: p.h;
+                        text: p.name;
+                        color: Theme.text;
+                        font-size: 12.5px;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    if p.kind == 1: Text {
+                        x: parent.width - 140px;
+                        width: 140px;
+                        height: p.h;
+                        text: p.value;
+                        color: Theme.dim;
+                        font-size: 11.5px;
+                        horizontal-alignment: right;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    if p.kind == 1: Rectangle {
+                        accessible-role: checkbox;
+                        accessible-label: p.name + ", " + p.value;
+                        accessible-checked: p.ticked;
+                        accessible-enabled: !p.locked;
+                        accessible-action-default => { root.toggle(p.id); }
                     }
                 }
-                QuickBox {
-                    x: 15px;
-                    y: (28px - 14px) / 2;
-                    on: p.ticked;
-                    faint: p.locked;
-                }
-                Text {
-                    x: 15px + 14px + 9px;
-                    width: parent.width - self.x - 96px;
-                    height: 28px;
-                    text: p.name;
-                    color: Theme.text;
-                    font-size: 12.5px;
-                    vertical-alignment: center;
-                    overflow: elide;
-                }
-                Text {
-                    x: parent.width - 96px;
-                    width: 96px;
-                    height: 28px;
-                    text: p.value;
-                    color: Theme.dim;
-                    font-size: 11.5px;
-                    horizontal-alignment: right;
-                    vertical-alignment: center;
-                }
-                accessible-role: checkbox;
-                accessible-label: p.name + ", " + p.value;
-                accessible-checked: p.ticked;
-                accessible-enabled: !p.locked;
-                accessible-action-default => { root.toggle(p.id); }
             }
+
         }
 
-        // The foot: a hairline, then where the limits come from, why the account gave nothing (when it did not), and
-        // the links: "Read from your account" while the account source is off, the setup link before the first reading.
-        Rectangle {
+        // The foot, only when something is wrong or missing: a hairline, then what waits for the limits, why the
+        // account gave nothing, and the setup link before the first reading.
+        if root.foot: Rectangle {
             x: 0px;
-            y: list.y + list.height + 10px;
+            y: list-view.y + list-view.height + 10px;
             width: parent.width;
             height: Px.hair();
             background: Theme.divider;
         }
-        Text {
+        if root.missing != "": Text {
             x: 12px;
-            y: list.y + list.height + 10px + Px.hair() + 10px;
+            y: list-view.y + list-view.height + 10px + Px.hair() + 10px;
             width: parent.width - 24px;
             height: 16px;
-            text: root.source;
+            text: root.missing;
             color: Theme.dim2;
             font-size: 11.5px;
             vertical-alignment: center;
@@ -526,7 +677,7 @@ export component QuickViewPopover inherits Rectangle {
         }
         if root.problem != "": Text {
             x: 12px;
-            y: list.y + list.height + 10px + Px.hair() + 10px + 20px;
+            y: list-view.y + list-view.height + 10px + Px.hair() + 10px + (root.missing != "" ? 20px : 0px);
             width: parent.width - 24px;
             height: 16px;
             text: root.problem;
@@ -535,27 +686,9 @@ export component QuickViewPopover inherits Rectangle {
             vertical-alignment: center;
             overflow: elide;
         }
-        if root.account-link: Text {
-            x: parent.width - 12px - (root.link ? 96px + 16px : 0px) - 150px;
-            y: list.y + list.height + 10px + Px.hair() + 10px + root.foot-h - 16px;
-            width: 150px;
-            height: 16px;
-            text: "Read from your account";
-            color: account-ta.has-hover ? Theme.accent-hi : Theme.accent-ink;
-            font-size: 11.5px;
-            horizontal-alignment: right;
-            vertical-alignment: center;
-            accessible-role: button;
-            accessible-label: "Read from your account";
-            accessible-action-default => { root.account-clicked(); }
-            account-ta := TouchArea {
-                mouse-cursor: MouseCursor.pointer;
-                clicked => { root.account-clicked(); }
-            }
-        }
-        if root.link: Text {
+        if root.foot && root.link: Text {
             x: parent.width - 12px - 96px;
-            y: list.y + list.height + 10px + Px.hair() + 10px + root.foot-h - 16px;
+            y: list-view.y + list-view.height + root.foot-h - 16px;
             width: 96px;
             height: 16px;
             text: "How to set it up";
@@ -577,20 +710,21 @@ export component QuickViewPopover inherits Rectangle {
 // The popover alone over a plain ground, for the component tests and the screenshots.
 export component QuickViewPopoverPreview inherits Window {
     title: "Flare quick view";
-    width: 600px;
-    height: 480px;
+    width: 640px;
+    height: 760px;
     background: Theme.ground;
     in property <bool> open: true;
     in property <[QuickPick]> picks;
     in property <length> list-h;
-    in property <int> look;
-    in property <string> note;
-    in property <string> source;
+    in property <int> phase;
+    in property <length> drag-dy;
+    in property <length> lift-y;
+    in property <length> lift-h;
+    in property <string> missing;
     in property <string> problem;
     in property <bool> link;
-    in property <bool> account-link;
     in property <length> anchor-left: 234px;
-    in property <length> anchor-bottom: 420px;
+    in property <length> anchor-bottom: 720px;
     in-out property <int> hi <=> pop.hi;
     out property <length> card-x: pop.card-x;
     out property <length> card-y: pop.card-y;
@@ -601,11 +735,12 @@ export component QuickViewPopoverPreview inherits Window {
     out property <float> win-scale: 1px / 1phx;
     callback dismissed();
     callback toggle(string);
-    callback shift(string, int);
-    callback dropped(string, length);
-    callback look-picked(int);
+    callback style-picked(string, int);
+    callback drag-start(string, int);
+    callback drag-move(length);
+    callback drag-end();
+    callback key-move(string, int, bool);
     callback link-clicked();
-    callback account-clicked();
     public function focus-list() { pop.focus-list(); }
     changed win-scale => { Px.scale = root.win-scale; }
     init => { Px.scale = root.win-scale; }
@@ -617,20 +752,22 @@ export component QuickViewPopoverPreview inherits Window {
         open: root.open;
         picks: root.picks;
         list-h: root.list-h;
-        look: root.look;
-        note: root.note;
-        source: root.source;
+        phase: root.phase;
+        drag-dy: root.drag-dy;
+        lift-y: root.lift-y;
+        lift-h: root.lift-h;
+        missing: root.missing;
         link: root.link;
         problem: root.problem;
-        account-link: root.account-link;
         anchor-left: root.anchor-left;
         anchor-bottom: root.anchor-bottom;
         dismissed => { root.dismissed(); }
         toggle(id) => { root.toggle(id); }
-        shift(id, d) => { root.shift(id, d); }
-        dropped(id, y) => { root.dropped(id, y); }
-        look-picked(i) => { root.look-picked(i); }
+        style-picked(id, k) => { root.style-picked(id, k); }
+        drag-start(id, k) => { root.drag-start(id, k); }
+        drag-move(dy) => { root.drag-move(dy); }
+        drag-end => { root.drag-end(); }
+        key-move(id, d, s) => { root.key-move(id, d, s); }
         link-clicked => { root.link-clicked(); }
-        account-clicked => { root.account-clicked(); }
     }
 }

@@ -2,6 +2,13 @@
 
 Status: approved by Max (2026-11-30): Dials as a second look (yes), dashes with no feed, PR 2 and 3 ship together. Plan: `docs/superpowers/plans/2026-11-30-sidebar-quick-view.md`.
 Issue: #354. Research: `Documents\Claude\research\flare\2026-11-30-sidebar-stats-card.md`.
+
+**Context removed 2026-11-30: per session, not app-wide.** Max: "actaully dont have context as an optoin, it doesnt
+make sene just realized that, removee it, since thats per sesion". The `claude.context` item, the per-tab context
+store, `usage.report`'s `context` and the status line feed's `context_window` are gone (rule 1418: the quick view
+shows no per-session numbers). Usage defaults are now Weekly limit, 5-hour limit, Agents working, with only Weekly
+ticked; a stored pref that names `claude.context` drops it silently. Where this document still speaks of Context, it
+is history.
 Mockups: `2026-11-30-quick-view-cards.html` (Max picked Blocks 04 "Fine ticks" and named Dials 01 "Classic"; Dials as a
 second look you switch to, confirmed by Max) and `2026-11-30-quick-view-popover.html` (Max picked popover
 01 "Checklist"; Settings switch at the bottom).
@@ -169,7 +176,8 @@ draw any item the same way, so later items (plugins) need no new drawing.
 ### Settings
 
 - Agents > Claude Code, below "Exact status from Claude Code": switch **Usage in the sidebar**, default on.
-  - Vertical tabs: sub line "Limits, context and more at the foot of the sidebar. Click it to choose what it shows."
+  - Vertical tabs: sub line "Limits, CPU, RAM and more at the foot of the sidebar. Click it to choose what it shows."
+    (Until 2026-11-30 "Limits, context and more"; Context was removed.)
   - Horizontal tabs: the row is greyed and cannot be changed; sub line "Only with vertical tabs. Set Tab position to
     Vertical under Appearance."
   - Find (Settings search) finds it by "usage", "quick view", "limits".
@@ -244,3 +252,81 @@ session in a Flare tab runs, so a second source reads the limits from the accoun
 - **Not done:** making the account source the default (it sends a login to Anthropic, so it stays opt-in), and
   replacing the status line feed (it still gives the per-tab context, which the account does not have).
 - Rules 1408 to 1411.
+
+## Quick view v2 (added 2026-11-30)
+
+Approved mockup: `2026-11-30-quick-view-v2.html` (live; Max approved it). Branch `feat/quickview-v2`, rules 1412 to 1417.
+
+Max's asks (condensed): the popover's drag was broken; other rows must move aside while you drag, it must never flicker
+between two places, and the motion must be natural with no snapping. Mix styles: each section (Claude usage,
+Performance) has its own Bars | Dials, and the single Ticks | Dials switch goes. Sections move as a whole (Performance
+above or below usage); items move only inside their own section. No accent border on a click, only for Tab. More
+Performance items. Context first, the 5-hour limit unticked by default. No foot line in the normal state.
+
+### What changed
+
+- **Sections.** The card draws its sections in the person's order, each in its own style, a 1 px rule between two (9 px
+  either side). Bars: a 20 px row per item, 8 apart. Dials: three to a row (a third of the width each), 46 px rows 8
+  apart; a strip of cores (34 px) or a text item (20 px) takes a full row of its own. A section with nothing ticked
+  takes no room. A tall card takes at most half of what the find box, the plugin sections and the foot leave, and
+  scrolls inside with the wheel, so the tab list keeps the other half.
+- **The popover.** "Show in the sidebar", 360 px wide (the mockup's). Each section: a 32 px heading (grip, name in
+  capitals, Bars | Dials on the right), then its items (30 px each: grip, box, name, live value); 6 px between two
+  sections. The foot shows only when something is wrong or missing (see below). Taller than the window, the list
+  scrolls inside.
+- **The drag (rule 1412).** One engine (`quick_drag.rs`) for an item inside its section and for a whole section. At the
+  start every slot's top and height is frozen; only that layout is used for the whole drag. The lifted row follows the
+  pointer 1:1, held inside its list (an item cannot leave its section, rule 1413). Its centre against the other rows'
+  frozen midpoints picks the slot, with a 6 px dead zone at each boundary that favours the slot it has; held at either
+  end, it is in the end slot (the dead zone would otherwise make the end slots unreachable). The others ease aside by
+  the lifted row's height plus the gap over 160 ms (Slint `animate`, ease-out). On release the lifted row glides to its
+  slot (160 ms), then the order is committed in one frame with the offsets gone and no easing, so nothing moves.
+  Readings mid-drag change values in place; a change in what the machine can read waits for the commit. Keys: Alt+Up
+  and Alt+Down move the item, Alt+Shift+Up and Alt+Shift+Down its section, with the same glide; Space and Enter tick,
+  Escape closes. A key, tick, close or new drag during a glide commits the glide first.
+- **Focus ring (rule 1415).** The card's accent ring shows only for focus from the keyboard: Slint 1.18's FocusScope
+  `focus-gained(reason)` tells Tab (and a programmatic focus) from a pointer click; a press on the card clears it.
+- **Foot (rule 1416).** Nothing while the limits read fine. With a limit ticked and no reading at all: what waits for
+  one ("Limits need the status line feed.", "Asking your Claude account.", "No limits yet.") and the links ("Read from
+  your account" while the account source is off, "How to set it up"). With the account source failing: its reason. No
+  "N m ago" line and no source line any more.
+- **Defaults.** Usage (Bars): Weekly limit, 5-hour limit, Agents working; Weekly ticked (Context, first here at
+  first, was removed on 2026-11-30, see the note at the top).
+  Performance (Dials): CPU, CPU cores, RAM, GPU, VRAM, GPU temp, Disk, Disk activity, Network, Battery, Uptime; CPU,
+  RAM and GPU ticked. Usage above Performance.
+- **Prefs (rule 1414).** `flare.quickview.sections`, JSON: `[{"id":"usage","style":"bars","items":[...],"on":[...]},
+  ...]`. Items keep their order ticked or not; unknown ids and unknown sections are kept where they are; junk reads as
+  the defaults. Until it is written, v1's `flare.quickview.items` and `.look` are read into sections: the ticked items
+  keep their order at the head of their own section, the old look goes to both sections, and the section of the first
+  ticked item comes first; with only a look stored, v2's defaults in that look. v1's keys are never rewritten (an older
+  Flare still reads them). The last item the card draws cannot be unticked (rule 1404, across both sections); with
+  nothing drawable ticked (all unknown or unreadable here) the usage defaults join, so the card can always be clicked.
+
+### Performance items (rule 1417)
+
+Read on the sampler's worker, every 2 s, only those the card shows (or all the popover lists while it is open); the
+window changes the wanted set without restarting the worker. What a machine can read is probed once on its own thread
+when the card first shows; an item it cannot read is left out of the popover and the card.
+
+| Item | Windows | macOS | Draws |
+|---|---|---|---|
+| CPU, RAM | as v1 | as v1 | percent |
+| CPU cores | `NtQuerySystemInformation` (SystemProcessorPerformanceInformation; the processor group Flare runs in) | `host_processor_info` | strip of bars, warn from 80 % |
+| GPU | NVML `nvmlDeviceGetUtilizationRates`, else PDH `GPU Engine(*)` summed per engine type, busiest type | not read | percent |
+| VRAM | NVML `nvmlDeviceGetMemoryInfo`, else PDH `GPU Adapter Memory(*)\Dedicated Usage` with DXGI's largest `DedicatedVideoMemory` | not read | percent, "9.3 / 16 GB" |
+| GPU temp | NVML `nvmlDeviceGetTemperature` | not read | 0 to 100 °C, warn 80, danger 95 |
+| Disk | `GetDiskFreeSpaceExW` on `%SystemDrive%` | `statvfs` on the data volume | percent, "812 / 1000 GB" |
+| Disk activity | PDH `PhysicalDisk(_Total)` read and write bytes/s | not read | text "R 1.2 · W 0.3 MB/s" |
+| Network | `GetIfTable2`: hardware adapters that are up, no filter rows, no loopback | `getifaddrs`, the `en` adapters | text "↓ 4.2 · ↑ 0.3 MB/s" |
+| Battery | `GetSystemPowerStatus`, only with a battery | IOKit power sources, only with a battery | percent; warn at 20 % and danger at 10 % while draining |
+| Uptime | `GetTickCount64` | `sysctl kern.boottime` | text "3 d 4 h" |
+
+NVML (`nvml.dll`) is loaded at run time from System32 only, so a PC without NVIDIA's driver has no NVML and falls back
+to PDH; the first GPU is read. Signatures checked against `nvml.h` (rust-nvml/nvml-wrapper, 2026-11-30); the windows-sys
+and libc declarations against the crate sources in the registry. CPU temperature is not offered: Windows needs a driver
+for it, and macOS has only private interfaces. Flare's own memory and the CPU clock were left out (see the plan).
+
+Costs measured on the development PC (RTX 5090, 32 logical CPUs, 2026-11-30, `the_readers_cost_on_this_machine`): every
+reader under 0.2 ms a tick except the network (`GetIfTable2`, 1.4 ms); everything together 1.6 ms; the probe 340 to
+780 ms (loading NVML, on its own thread); the PDH GPU fallback 3.8 ms to open and 2.8 ms a tick over 1181 engine
+instances. On the Mac mini (Apple Silicon): every reader under 0.25 ms, the probe 0.4 ms.

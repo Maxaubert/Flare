@@ -1,51 +1,82 @@
-//! The sidebar quick view in the window (issue #354, rules 1403 to 1411): the card's rows and the popover's checklist
+//! The sidebar quick view in the window (issue #354, rules 1403 to 1417): the card's sections and the popover's list
 //! from the status line's numbers (`usage_feed`), the Claude account's (`usage_api`, opt-in), the agent hub and the PC
-//! sampler, the choices written to the prefs,
-//! and the timers. What an item reads is `crate::quick_items`'s; here the facts are gathered and the models typed.
+//! sampler; the choices written to the prefs; the popover's drag; and the timers. What an item reads and where it
+//! sits is `crate::quick_items`'s, the drag's maths `crate::quick_drag`'s; here the facts are gathered and the models
+//! typed.
 //!
-//! Both lists are models kept for the window's life and changed row by row, so a new reading (every 2 s while RAM or
-//! CPU shows) never rebuilds a row under the pointer or ends a drag. While the popover is open its order is fixed: a
-//! tick flips a box in place, so the row under the pointer stays the same item.
+//! Both lists are models kept for the window's life and changed row by row, so a new reading (every 2 s while a PC
+//! item shows) never rebuilds a row under the pointer or ends a drag. While a drag runs, the list's structure is
+//! frozen (a change in what this machine can read waits for the commit), and only the rows' offsets and values change.
 
 use std::rc::Rc;
 use std::time::Duration;
 
 use flare_settings::quick_view::{
-    QuickLook, quickview_api, quickview_api_open, quickview_items, quickview_look, quickview_on,
-    set_quickview_api, set_quickview_items, set_quickview_look,
+    QuickSection, SectionStyle, quickview_on, quickview_sections, set_quickview_sections,
 };
 use slint::{Model, ModelRc, VecModel};
 
 use super::AppCtl;
-use crate::pc_stats::{PcReading, PcSampler};
-use crate::quick_items::{self as qi, AccountNote, Facts, Item, Pick};
+use crate::pc_stats::{Caps, PcReading, PcSampler, bit};
+use crate::quick_drag::{Drag, GLIDE_MS, Slot};
+use crate::quick_items::{self as qi, AccountNote, CardRow, Facts, Foot, Pick};
 use crate::usage_api::{ApiAnswer, ApiPoller, FRESH_S, Failure};
 use crate::{AppWindow, QuickPick, QuickRow};
 
 /// Where "How to set it up" leads: the feed's setup page, in the tab's browser panel.
 pub(crate) const SETUP_URL: &str =
     "https://github.com/Maxaubert/Flare/blob/main/docs/quick-view.md";
-/// While the card shows, a passed reset turns to "–" and the popover's age moves on within this.
+/// While the card shows, a passed reset turns to "–" within this.
 const QUICK_TICK: Duration = Duration::from_secs(30);
+
+/// What a drag moves.
+#[derive(Clone, Debug, PartialEq)]
+enum DragWhat {
+    /// An item inside its section (the section's id).
+    Item(String),
+    /// A whole section.
+    Section,
+}
+
+/// A drag (or a key's glide) in progress.
+#[derive(Clone, Debug)]
+pub(crate) struct DragRun {
+    what: DragWhat,
+    /// The ids of the list being reordered, in their order at the start: the section's listed items, or the
+    /// sections.
+    ids: Vec<String>,
+    pub(crate) drag: Drag,
+    /// 1 following the pointer, 2 gliding to its slot.
+    pub(crate) phase: i32,
+    /// The lifted block's frozen top and height in the list.
+    lift: (f32, f32),
+    /// The item to keep highlighted after the commit (a key move).
+    keep_hi: Option<String>,
+}
 
 /// What the window keeps for the quick view.
 pub(crate) struct QuickState {
     /// The popover is open.
     pub(crate) open: bool,
-    /// The newest RAM and CPU reading (none while the sampler is off).
+    /// The newest PC reading (none while the sampler is off).
     pub(crate) pc: PcReading,
+    /// What this machine can read (the probe's answer; the basics until it comes).
+    pub(crate) caps: Caps,
+    /// A probe's answer that came during a drag, applied at its commit.
+    caps_later: Option<Caps>,
     pub(crate) sampler: PcSampler,
     /// The account source's worker (rules 1408 to 1411): running only while its switch is on and the card shows.
     pub(crate) api: ApiPoller,
     /// How the account's last try ended since its switch went on (none: no try has ended yet).
     pub(crate) api_last: Option<Result<(), (Failure, i64)>>,
     timer: slint::Timer,
+    /// The glide's end: the order is committed when it fires.
+    glide: slint::Timer,
     /// What was last given to the window, so an unchanged view is not pushed again.
     pushed: Option<Pushed>,
-    /// The checklist in force (the drop and the keys map onto it).
-    picks: Vec<Pick>,
-    /// The popover's order while it is open (empty while closed).
-    order: Vec<&'static str>,
+    /// The popover's list in force (the drag and the keys map onto it).
+    pub(crate) picks: Vec<Pick>,
+    pub(crate) drag: Option<DragRun>,
     rows_model: Rc<VecModel<QuickRow>>,
     picks_model: Rc<VecModel<QuickPick>>,
     /// The two models were handed to the window.
@@ -55,15 +86,13 @@ pub(crate) struct QuickState {
 #[derive(Clone, Debug, PartialEq)]
 struct Pushed {
     shown: bool,
-    look: i32,
-    rows: Vec<Item>,
+    rows: Vec<CardRow>,
+    content_h: f32,
     open: bool,
     picks: Vec<Pick>,
-    note: String,
-    source: String,
-    problem: String,
-    link: bool,
-    account_link: bool,
+    list_h: f32,
+    offsets: Vec<(f32, bool)>,
+    foot: Foot,
 }
 
 impl QuickState {
@@ -71,18 +100,27 @@ impl QuickState {
         Self {
             open: false,
             pc: PcReading::default(),
-            sampler: PcSampler::new({
-                let post = std::sync::Arc::clone(&post);
-                std::sync::Arc::new(move |r| post(super::UiMsg::Pc(r)))
-            }),
+            caps: Caps::basic(),
+            caps_later: None,
+            sampler: PcSampler::new(
+                {
+                    let post = std::sync::Arc::clone(&post);
+                    std::sync::Arc::new(move |r| post(super::UiMsg::Pc(r)))
+                },
+                {
+                    let post = std::sync::Arc::clone(&post);
+                    std::sync::Arc::new(move |c| post(super::UiMsg::PcCaps(c)))
+                },
+            ),
             api: ApiPoller::new(std::sync::Arc::new(move |a| {
                 post(super::UiMsg::UsageApi(a))
             })),
             api_last: None,
             timer: slint::Timer::default(),
+            glide: slint::Timer::default(),
             pushed: None,
             picks: Vec::new(),
-            order: Vec::new(),
+            drag: None,
             rows_model: Rc::new(VecModel::default()),
             picks_model: Rc::new(VecModel::default()),
             bound: false,
@@ -90,7 +128,8 @@ impl QuickState {
     }
 }
 
-fn row_model(i: &Item) -> QuickRow {
+fn row_model(r: &CardRow) -> QuickRow {
+    let i = &r.item;
     QuickRow {
         id: i.id.into(),
         label: i.label.into(),
@@ -99,32 +138,142 @@ fn row_model(i: &Item) -> QuickRow {
         ticks: qi::ticks_on(i.fraction),
         tone: i.tone,
         arc: qi::arc_path(i.fraction).into(),
+        kind: match i.kind {
+            qi::Kind::Cores => 1,
+            qi::Kind::Text => 2,
+            _ => 0,
+        },
+        style: i32::from(r.style == SectionStyle::Dials),
+        col: r.col,
+        y: r.y,
+        h: r.h,
+        rule: r.rule,
+        cores: ModelRc::new(VecModel::from(i.cores.clone())),
+    }
+}
+
+/// The popover's row as the window draws it, with the drag's offset.
+pub(crate) fn pick_model(p: &Pick, shift: f32, lifted: bool) -> QuickPick {
+    QuickPick {
+        id: p.id().into(),
+        kind: i32::from(p.item.is_some()),
+        sec: p.sec as i32,
+        name: p.name.as_str().into(),
+        value: p
+            .item
+            .as_ref()
+            .map_or(String::new(), |i| i.detail.clone())
+            .into(),
+        ticked: p.ticked,
+        locked: p.locked,
+        tone: p.item.as_ref().map_or(0, |i| i.tone),
+        style: i32::from(p.style == SectionStyle::Dials),
+        y: p.y,
+        h: p.h,
+        shift,
+        lifted,
     }
 }
 
 /// The model takes `rows` changing only the rows that differ; a new length replaces the list.
-fn sync_model<T: Clone + PartialEq + 'static>(model: &VecModel<T>, rows: Vec<T>) {
+fn sync_model<T: Clone + 'static>(
+    model: &VecModel<T>,
+    rows: Vec<T>,
+    same: impl Fn(&T, &T) -> bool,
+) {
     if model.row_count() != rows.len() {
         model.set_vec(rows);
         return;
     }
     for (i, r) in rows.into_iter().enumerate() {
-        if model.row_data(i).as_ref() != Some(&r) {
+        if !model.row_data(i).is_some_and(|old| same(&old, &r)) {
             model.set_row_data(i, r);
         }
     }
 }
 
+/// Two card rows are the same when everything but the cores' model is, and the cores' values are too.
+fn same_row(a: &QuickRow, b: &QuickRow) -> bool {
+    let cores = |r: &QuickRow| r.cores.iter().collect::<Vec<f32>>();
+    QuickRow {
+        cores: ModelRc::default(),
+        ..a.clone()
+    } == QuickRow {
+        cores: ModelRc::default(),
+        ..b.clone()
+    } && cores(a) == cores(b)
+}
+
+/// The frozen slots of a drag over the list `picks`: the section's items, or the sections; and the dragged one's
+/// index. `None` for an id the list does not hold.
+fn slots_for(
+    picks: &[Pick],
+    id: &str,
+    section: bool,
+) -> Option<(DragWhat, Vec<String>, Vec<Slot>, usize)> {
+    if section {
+        let sec = picks
+            .iter()
+            .find(|p| p.item.is_none() && p.sec_id == id)?
+            .sec;
+        let mut ids = Vec::new();
+        let mut slots: Vec<Slot> = Vec::new();
+        for p in picks {
+            if p.item.is_none() {
+                ids.push(p.sec_id.clone());
+                slots.push(Slot { top: p.y, h: p.h });
+            } else if let Some(s) = slots.last_mut() {
+                s.h = p.y + p.h - s.top;
+            }
+        }
+        for s in &mut slots {
+            s.h += qi::SECTION_FOOT;
+        }
+        return Some((DragWhat::Section, ids, slots, sec));
+    }
+    let me = picks.iter().find(|p| p.item.is_some() && p.id() == id)?;
+    let mine: Vec<&Pick> = picks
+        .iter()
+        .filter(|p| p.item.is_some() && p.sec_id == me.sec_id)
+        .collect();
+    let from = mine.iter().position(|p| p.id() == id)?;
+    Some((
+        DragWhat::Item(me.sec_id.clone()),
+        mine.iter().map(|p| p.id().to_string()).collect(),
+        mine.iter().map(|p| Slot { top: p.y, h: p.h }).collect(),
+        from,
+    ))
+}
+
+/// Each pick's offset and whether it is lifted, for the drag in progress.
+fn offsets(picks: &[Pick], run: Option<&DragRun>) -> Vec<(f32, bool)> {
+    let Some(run) = run else {
+        return vec![(0.0, false); picks.len()];
+    };
+    picks
+        .iter()
+        .map(|p| {
+            let slot = match &run.what {
+                DragWhat::Section => Some(p.sec),
+                DragWhat::Item(sec) if p.item.is_some() && *sec == p.sec_id => {
+                    run.ids.iter().position(|i| i == p.id())
+                }
+                DragWhat::Item(_) => None,
+            };
+            match slot {
+                Some(k) if k == run.drag.from => (0.0, true),
+                Some(k) => (run.drag.shift(k), false),
+                None => (0.0, false),
+            }
+        })
+        .collect()
+}
+
 impl AppCtl {
-    /// The facts the items read now. The context is the front tab's own; a hidden session's or a remote tab's is never
-    /// shown, and hidden sessions are not counted among the agents (rule 1302).
+    /// The facts the items read now. Hidden sessions are not counted among the agents (rule 1302); no per-session
+    /// number is read (rule 1418).
     fn quick_facts(&self) -> Facts {
         let now = crate::usage_feed::unix_now();
-        let front = self.model.state.active_id.clone();
-        let context = front
-            .as_deref()
-            .filter(|id| !self.model.is_hidden(id) && !self.hub.is_remote(id))
-            .and_then(|id| self.usage.context(id));
         let ind = self.hub.indicator();
         let agents = qi::agents_count(
             ind.agent_ids(),
@@ -137,17 +286,16 @@ impl AppCtl {
             now_unix: now,
             five_hour: self.usage.five_hour(now),
             weekly: self.usage.weekly(now),
-            context,
+            fable: self.usage.fable(now),
             agents,
-            ram: self.quick.pc.ram,
-            cpu: self.quick.pc.cpu,
+            pc: self.quick.pc.clone(),
             limits_at: self.usage.limits_at(),
         }
     }
 
-    /// The ticked ids in force (the defaults join when none is known here).
-    fn quick_items(&self) -> Vec<String> {
-        qi::in_force(&quickview_items(&self.prefs))
+    /// The sections in force (the defaults' ticks join when nothing ticked can be drawn here).
+    fn quick_sections(&self) -> Vec<QuickSection> {
+        qi::in_force(&quickview_sections(&self.prefs), &self.quick.caps)
     }
 
     /// The card shows: the switch is on, tabs are vertical, the sidebar is open and an item is ticked (rule 1404).
@@ -155,7 +303,7 @@ impl AppCtl {
         quickview_on(&self.prefs)
             && self.vertical()
             && !collapsed
-            && !qi::ticked(&self.quick_items()).is_empty()
+            && !qi::shown_ids(&self.quick_sections(), &self.quick.caps).is_empty()
     }
 
     /// Gives the window the quick view as it stands, starts or stops the sampler and the timer. Called from every
@@ -168,67 +316,65 @@ impl AppCtl {
         }
         let shown = self.quick_shown(app.get_sidebar_collapsed()) && app.get_has_tabs();
         if !shown {
+            if self.quick.drag.is_some() {
+                self.quick_commit_now(app);
+            }
             self.quick.open = false;
         }
-        let raw = self.quick_items();
-        if !self.quick.open {
-            self.quick.order.clear();
-        } else if self.quick.order.is_empty() {
-            self.quick.order = qi::list_order(&raw);
-        }
-        let dials = quickview_look(&self.prefs) == QuickLook::Dials;
+        let list = self.quick_sections();
+        let caps = self.quick.caps;
         let facts = self.quick_facts();
         let tz = qi::local_fields;
-        let rows = if shown {
-            qi::card_items(&raw, dials, &facts, &tz)
+        let (rows, content_h) = if shown {
+            qi::card_layout(&list, &caps, &facts, &tz)
         } else {
-            Vec::new()
+            (Vec::new(), 0.0)
         };
-        let picks = if self.quick.open {
-            qi::picks(&self.quick.order, &raw, &facts, &tz)
+        let (picks, list_h) = if self.quick.open {
+            qi::picks(&list, &caps, &facts, &tz)
         } else {
-            Vec::new()
+            (Vec::new(), 0.0)
         };
-        let hidden_dials = dials && qi::ticked(&raw).len() > qi::DIALS_MAX;
-        let api_on = quickview_api(&self.prefs);
-        if !api_on {
-            self.quick.api_last = None;
-        }
-        let account = match (api_on, self.quick.api_last) {
-            (false, _) => AccountNote::Off,
-            (true, None) => AccountNote::Asking,
-            (true, Some(Ok(()))) => AccountNote::Fine,
-            (true, Some(Err((f, retry)))) => AccountNote::Failed(f, retry),
+        let account = match self.quick.api_last {
+            None => AccountNote::Asking,
+            Some(Ok(())) => AccountNote::Fine,
+            Some(Err((f, retry))) => AccountNote::Failed(f, retry),
         };
+        let shown_ids = qi::shown_ids(&list, &caps);
+        let limits_ticked = shown_ids
+            .iter()
+            .any(|id| matches!(*id, "claude.five_hour" | "claude.weekly" | "claude.fable"));
         let view = Pushed {
             shown,
-            look: i32::from(dials),
-            rows,
+            content_h,
             open: self.quick.open,
-            note: if hidden_dials {
-                "Dials show 3 items".to_string()
-            } else {
-                String::new()
-            },
-            source: qi::source_line(
-                facts.limits_at,
-                self.usage.limits_from(),
-                account,
-                facts.now_unix,
-            ),
-            problem: qi::account_problem(account, &tz),
-            link: facts.limits_at.is_none(),
-            account_link: !api_on,
+            offsets: offsets(&picks, self.quick.drag.as_ref()),
+            foot: qi::foot(facts.limits_at, account, limits_ticked, &tz),
+            rows,
             picks,
+            list_h,
         };
-        // Rule 1407: RAM and CPU are read only while an item that shows them is on screen.
-        let pc_seen = shown && (self.quick.open || view.rows.iter().any(|r| qi::is_pc(r.id)));
-        self.quick.sampler.set_running(pc_seen);
-        if !pc_seen {
+        // Rule 1407: the PC is read only for the items on screen: the card's, or all the popover lists.
+        let mut wants = 0;
+        if shown {
+            self.quick.sampler.probe();
+            for id in &shown_ids {
+                wants |= bit(id);
+            }
+            if self.quick.open {
+                for p in &view.picks {
+                    if let Some(i) = &p.item {
+                        wants |= bit(i.id);
+                    }
+                }
+            }
+        }
+        self.quick.sampler.set_wants(wants);
+        if wants == 0 {
             self.quick.pc = PcReading::default();
         }
-        // Rule 1408: the account is asked only while its switch is on and the card shows.
-        self.quick.api.set_running(shown && api_on);
+        // Rule 1408: the account is asked while the card shows (always on since 2026-12-04, no switch).
+        self.quick.api.set_running(shown);
         self.quick_timer(shown);
         if self.quick.pushed.as_ref() == Some(&view) {
             return;
@@ -236,34 +382,24 @@ impl AppCtl {
         sync_model(
             &self.quick.rows_model,
             view.rows.iter().map(row_model).collect(),
+            same_row,
         );
-        app.set_quick_label(qi::accessible(&view.rows).into());
-        app.set_quick_look(view.look);
+        app.set_quick_content_h(view.content_h);
+        let items: Vec<qi::Item> = view.rows.iter().map(|r| r.item.clone()).collect();
+        app.set_quick_label(qi::accessible(&items).into());
         app.set_quick_shown(view.shown);
         app.set_quick_open(view.open);
-        let (tops, list_h) = qi::pick_tops(&view.picks);
-        let picks: Vec<QuickPick> = view
+        let models: Vec<QuickPick> = view
             .picks
             .iter()
-            .zip(tops)
-            .map(|(p, y)| QuickPick {
-                id: p.item.id.into(),
-                heading: p.heading.into(),
-                name: p.item.name.into(),
-                value: p.item.detail.as_str().into(),
-                ticked: p.ticked,
-                locked: p.locked,
-                tone: p.item.tone,
-                y,
-            })
+            .zip(&view.offsets)
+            .map(|(p, (s, l))| pick_model(p, *s, *l))
             .collect();
-        sync_model(&self.quick.picks_model, picks);
-        app.set_quick_list_h(list_h);
-        app.set_quick_note(view.note.as_str().into());
-        app.set_quick_source(view.source.as_str().into());
-        app.set_quick_link(view.link);
-        app.set_quick_problem(view.problem.as_str().into());
-        app.set_quick_account_link(view.account_link);
+        sync_model(&self.quick.picks_model, models, |a, b| a == b);
+        app.set_quick_list_h(view.list_h);
+        app.set_quick_missing(view.foot.missing.as_str().into());
+        app.set_quick_link(view.foot.link);
+        app.set_quick_problem(view.foot.problem.as_str().into());
         self.quick.picks = view.picks.clone();
         self.quick.pushed = Some(view);
     }
@@ -298,12 +434,24 @@ impl AppCtl {
         }
     }
 
-    /// A RAM and CPU reading from the sampler; one that comes after the sampler stopped is dropped.
+    /// A PC reading from the sampler; one that comes after the sampler stopped is dropped. A drag in progress goes on:
+    /// the rows keep their places and only their values change.
     pub(super) fn quick_pc(&mut self, r: PcReading) {
         if self.quick.sampler.running() {
             self.quick.pc = r;
             self.quick_redraw();
         }
+    }
+
+    /// What this machine can read (the probe). During a drag it waits for the commit, so no row comes or goes under
+    /// the pointer.
+    pub(super) fn quick_caps(&mut self, caps: Caps) {
+        if self.quick.drag.is_some() {
+            self.quick.caps_later = Some(caps);
+            return;
+        }
+        self.quick.caps = caps;
+        self.quick_redraw();
     }
 
     /// One try's answer from the account source; one that comes after it stopped is dropped. A reading goes into the
@@ -328,6 +476,7 @@ impl AppCtl {
         self.close_menu_quietly();
         self.close_overflow_quietly();
         self.clear_tip();
+        self.quick_finish_glide();
         self.quick.open = !self.quick.open;
         let now = crate::usage_feed::unix_now();
         if self.quick.open && self.usage.limits_at().is_none_or(|at| now - at > FRESH_S) {
@@ -336,17 +485,9 @@ impl AppCtl {
         self.quick_redraw();
     }
 
-    /// "Read from your account" in the popover: the person asked, so the account source's switch goes on (rule 1408)
-    /// and the first try goes at once. The popover stays open to show it.
-    pub(super) fn quick_account_clicked(&mut self) {
-        if quickview_api_open(&self.prefs) {
-            set_quickview_api(&self.prefs, true);
-        }
-        self.quick_redraw();
-    }
-
-    /// A press outside, Escape, or a second press on the card.
+    /// A press outside, Escape, or a second press on the card. A glide still running is committed first.
     pub(super) fn quick_dismissed(&mut self) {
+        self.quick_finish_glide();
         if self.quick.open {
             self.quick.open = false;
             self.quick_redraw();
@@ -354,54 +495,195 @@ impl AppCtl {
         }
     }
 
-    /// A tick or an untick, the list's order kept; the last ticked item stays (rule 1404).
+    /// A tick or an untick, the list's order kept; the last item the card draws stays (rule 1404).
     pub(super) fn quick_toggle(&mut self, id: &str) {
-        let raw = self.quick_items();
-        let order = if self.quick.order.is_empty() {
-            qi::list_order(&raw)
-        } else {
-            self.quick.order.clone()
-        };
-        if let Some(next) = qi::flip(&order, &raw, id) {
-            set_quickview_items(&self.prefs, &next);
+        self.quick_finish_glide();
+        let list = self.quick_sections();
+        if let Some(next) = qi::flip(&list, &self.quick.caps, id) {
+            set_quickview_sections(&self.prefs, &next);
             self.quick_redraw();
         }
     }
 
-    /// Alt+Up or Alt+Down, or a drag by the grip: the row moves `delta` places (across the groups too) and the card
-    /// follows the list's order.
-    pub(super) fn quick_shift(&mut self, id: &str, delta: i32) {
-        let raw = self.quick_items();
-        let order = if self.quick.order.is_empty() {
-            qi::list_order(&raw)
+    /// Bars or Dials for one section (rule 1414: each section has its own).
+    pub(super) fn quick_style_picked(&mut self, sec: &str, style: i32) {
+        self.quick_finish_glide();
+        let style = if style == 1 {
+            SectionStyle::Dials
         } else {
-            self.quick.order.clone()
+            SectionStyle::Bars
         };
-        if let Some(next) = qi::moved(&order, id, delta) {
-            set_quickview_items(&self.prefs, &qi::stored_for(&next, &raw));
-            if self.quick.open {
-                self.quick.order = next;
-            }
-            self.quick_redraw();
-        }
-    }
-
-    /// A row dropped by its grip at `y` in the list.
-    pub(super) fn quick_dropped(&mut self, id: &str, y: f32) {
-        if let Some(delta) = qi::drop_delta(&self.quick.picks, id, y) {
-            self.quick_shift(id, delta);
-        }
-    }
-
-    /// Ticks or Dials at the top of the popover.
-    pub(super) fn quick_look_picked(&mut self, i: i32) {
-        let look = if i == 1 {
-            QuickLook::Dials
-        } else {
-            QuickLook::Ticks
-        };
-        set_quickview_look(&self.prefs, look);
+        let list = self.quick_sections();
+        set_quickview_sections(&self.prefs, &qi::restyle(&list, sec, style));
         self.quick_redraw();
+    }
+
+    /// A grip's drag began on the row `id` (kind 0 a section's heading, 1 an item): the layout is frozen now.
+    pub(super) fn quick_drag_start(&mut self, id: &str, kind: i32) {
+        self.quick_finish_glide();
+        let Some((what, ids, slots, from)) = slots_for(&self.quick.picks, id, kind == 0) else {
+            return;
+        };
+        let lift = (slots[from].top, slots[from].h);
+        let gap = if what == DragWhat::Section {
+            qi::SECTION_SPACE
+        } else {
+            0.0
+        };
+        let Some(drag) = Drag::new(slots, gap, from) else {
+            return;
+        };
+        self.quick.drag = Some(DragRun {
+            what,
+            ids,
+            drag,
+            phase: 1,
+            lift,
+            keep_hi: None,
+        });
+        if let Some(app) = self.app() {
+            app.set_quick_lift_y(lift.0);
+            app.set_quick_lift_h(lift.1);
+            app.set_quick_drag_dy(0.0);
+            app.set_quick_phase(1);
+            self.push_quick_view(&app);
+        }
+    }
+
+    /// The pointer moved `dy` px from the press: the lifted rows follow it 1:1, held in their list; the others move
+    /// aside when the slot changes.
+    pub(super) fn quick_drag_move(&mut self, dy: f32) {
+        let Some(run) = self.quick.drag.as_mut().filter(|r| r.phase == 1) else {
+            return;
+        };
+        let changed = run.drag.follow(dy);
+        let at = run.drag.dy;
+        if let Some(app) = self.app() {
+            app.set_quick_drag_dy(at);
+            if changed {
+                self.push_quick_view(&app);
+            }
+        }
+    }
+
+    /// The release: the row glides to its slot, then the order is committed.
+    pub(super) fn quick_drag_end(&mut self) {
+        let Some(run) = self.quick.drag.as_mut().filter(|r| r.phase == 1) else {
+            return;
+        };
+        run.phase = 2;
+        let to = run.drag.settle_dy();
+        if let Some(app) = self.app() {
+            app.set_quick_phase(2);
+            app.set_quick_drag_dy(to);
+        }
+        self.quick_glide_timer();
+    }
+
+    /// Alt+Up or Alt+Down on the item `id`: it (or, with Shift, its section) glides one place, then is committed.
+    pub(super) fn quick_key_move(&mut self, id: &str, delta: i32, section: bool) {
+        self.quick_finish_glide();
+        let sec_id = self
+            .quick
+            .picks
+            .iter()
+            .find(|p| p.item.is_some() && p.id() == id)
+            .map(|p| p.sec_id.clone());
+        let target = if section {
+            sec_id
+        } else {
+            Some(id.to_string())
+        };
+        let Some(target) = target else {
+            return;
+        };
+        let Some((what, ids, slots, from)) = slots_for(&self.quick.picks, &target, section) else {
+            return;
+        };
+        let to = from as i64 + i64::from(delta);
+        if delta == 0 || to < 0 || to >= ids.len() as i64 {
+            return;
+        }
+        let lift = (slots[from].top, slots[from].h);
+        let gap = if section { qi::SECTION_SPACE } else { 0.0 };
+        let Some(mut drag) = Drag::new(slots, gap, from) else {
+            return;
+        };
+        drag.aim(to as usize);
+        let settle = drag.settle_dy();
+        self.quick.drag = Some(DragRun {
+            what,
+            ids,
+            drag,
+            phase: 2,
+            lift,
+            keep_hi: Some(id.to_string()),
+        });
+        if let Some(app) = self.app() {
+            app.set_quick_lift_y(lift.0);
+            app.set_quick_lift_h(lift.1);
+            app.set_quick_drag_dy(0.0);
+            app.set_quick_phase(2);
+            self.push_quick_view(&app);
+            app.set_quick_drag_dy(settle);
+        }
+        self.quick_glide_timer();
+    }
+
+    fn quick_glide_timer(&mut self) {
+        let weak = self.me.clone();
+        self.quick.glide.start(
+            slint::TimerMode::SingleShot,
+            Duration::from_millis(GLIDE_MS),
+            move || {
+                if let Some(rc) = weak.upgrade()
+                    && let Ok(mut c) = rc.try_borrow_mut()
+                {
+                    c.quick_finish_glide();
+                }
+            },
+        );
+    }
+
+    /// A glide that has not ended yet is committed now (a key, a tick, a close or a new drag came first).
+    fn quick_finish_glide(&mut self) {
+        if self.quick.drag.as_ref().is_some_and(|r| r.phase == 2)
+            && let Some(app) = self.app()
+        {
+            self.quick_commit_now(&app);
+        }
+    }
+
+    /// The order the drag showed is written, and in the same frame the offsets go back to none and the rows take
+    /// their new places, with no easing: nothing moves on screen.
+    fn quick_commit_now(&mut self, app: &AppWindow) {
+        self.quick.glide.stop();
+        let Some(run) = self.quick.drag.take() else {
+            return;
+        };
+        let list = self.quick_sections();
+        let order = run.drag.reorder(&run.ids);
+        let listed: Vec<&str> = order.iter().map(String::as_str).collect();
+        let next = match &run.what {
+            DragWhat::Section => qi::reorder_sections(&list, &listed),
+            DragWhat::Item(sec) => qi::reorder_items(&list, sec, &listed),
+        };
+        if run.drag.from != run.drag.to
+            && let Some(next) = next
+        {
+            set_quickview_sections(&self.prefs, &next);
+        }
+        if let Some(c) = self.quick.caps_later.take() {
+            self.quick.caps = c;
+        }
+        app.set_quick_phase(0);
+        app.set_quick_drag_dy(0.0);
+        self.push_quick_view(app);
+        if let Some(id) = run.keep_hi
+            && let Some(i) = self.quick.picks.iter().position(|p| p.id() == id)
+        {
+            app.set_quick_hi(i as i32);
+        }
     }
 
     /// "How to set it up": the setup page in the front tab's browser panel, else in the default browser.

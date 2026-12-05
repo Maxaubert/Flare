@@ -3466,31 +3466,43 @@ wins); output is still polled, not pushed.
 
 ## The sidebar quick view, 2026-11-30
 
-Rules 1400 to 1407, issue #354. Max, 2026-11-28: "A small card in the sidebar that shows useful live numbers, so the
-Claude Code status line does not have to carry them." Spec: `docs/superpowers/specs/2026-11-30-sidebar-quick-view-design.md`.
+Rules 1400 to 1417, issue #354. Max, 2026-11-28: "A small card in the sidebar that shows useful live numbers, so the
+Claude Code status line does not have to carry them." Spec: `docs/superpowers/specs/2026-11-30-sidebar-quick-view-design.md`
+("Quick view v2" for the sections, the drag and the Performance items; mockup `2026-11-30-quick-view-v2.html`).
 
-- **The card.** At the foot of the vertical sidebar, above New tab: one row per item, a label, 20 ticks (5 % each) and
-  the value, or (Dials) up to three half dials. Ticks and value turn `Theme.warn` at 80 % and `Theme.danger` at 95 %.
-  No reading shows "–" with empty ticks. No header, no button: the whole card opens the popover (click, Enter or
-  Space). Hidden with horizontal tabs, a collapsed sidebar, the switch off, or nothing ticked. Near the sidebar's
-  150 px floor the ticks become one bar and the dials shrink.
-- **The popover, "Show in the sidebar".** Every item, grouped (Claude, This PC), with a box, a drag grip and its live
-  value ("62% · 14:40", "84% · Thu 09:00", "2 of 5", "21 / 64 GB"); Ticks | Dials at the top; Up, Down, Space,
-  Alt+Up, Alt+Down and Escape. Ticked items come first, in the card's order, then each other item after the last of
-  its group; a heading shows wherever the group changes. While it is open no row moves on a tick; Alt+arrows and the
-  grip move any row, across the groups too, and the card follows. The last ticked item cannot be unticked. The foot says "From the status line, 3 m ago", or
-  "Limits need the status line feed." with "How to set it up", which opens `docs/quick-view.md` on GitHub in the front
-  tab's browser panel (the default browser when no shell tab is in front). With Dials and more than three ticked it
-  says "Dials show 3 items".
-- **Items.** 5-hour limit, Weekly limit, Context (of the front tab; a hidden session's or a remote tab's never shows),
-  Agents working (working / agent tabs; a question, a failure or a hidden session is not working), RAM and CPU (read every 2 s on a worker, only while
-  one shows). Defaults: the two limits and Context, Ticks. Prefs: `flare.quickview.on`, `flare.quickview.items`
-  (ticked ids in order; an unknown id is kept, and with no known one the defaults show), `flare.quickview.look`.
+- **The card.** At the foot of the vertical sidebar, above New tab: its sections (Claude usage, Performance) in the
+  person's order, each in its own style, a hairline between them. Bars: a row per item, a label, 20 ticks (5 % each)
+  and the value. Dials: half dials three to a row. CPU cores draw as a strip of tiny bars; rates and uptime as words.
+  Ticks and value turn `Theme.warn` at 80 % and `Theme.danger` at 95 %. No reading shows "–" with empty ticks. No
+  header, no button: the whole card opens the popover (click, Enter or Space). Only focus from the keyboard (Tab) draws
+  the accent ring, never a click. Hidden with horizontal tabs, a collapsed sidebar, the switch off, or nothing ticked.
+  A tall card takes at most half of the free height and scrolls inside. Near the sidebar's 150 px floor the ticks
+  become one bar and the dials shrink.
+- **The popover, "Show in the sidebar".** Each section under a heading with a grip and its own Bars | Dials, then its
+  items with a box, a grip and the live value ("84% · Thu 09:00", "2 of 5", "21 / 64 GB", "↓ 4.2 · ↑ 0.3 MB/s").
+  A grip drags an item inside its section, or a whole section; the other rows slide aside (160 ms), the slot comes from
+  the layout frozen at the drag's start with a 6 px dead zone (no flicker), and the release glides the row into place.
+  Keys: Up, Down, Space, Enter, Alt+Up and Alt+Down (the item), Alt+Shift+Up and Alt+Shift+Down (its section), Escape.
+  A tick never moves a row. The last item the card draws cannot be unticked. The foot shows only when something is
+  wrong or missing: with no limits reading, "Limits need the status line feed." with "Read from your account" and
+  "How to set it up" (which opens `docs/quick-view.md` on GitHub in the front tab's browser panel, or the default
+  browser); with the account source failing, its reason.
+- **Items.** Claude usage: Weekly limit, Fable limit (the account's `limits` entry for Fable, account source only;
+  rule 1419), 5-hour limit, Agents working (a question, a failure or a hidden session is
+  not working). Performance: CPU, CPU cores, RAM, GPU, VRAM, GPU temp, Disk, Disk activity, Network, Battery, Uptime,
+  read every 2 s on a worker, only those on screen; an item the machine cannot read is left out. No per-session number
+  is offered: Context was removed on 2026-11-30 (it is per session, the card is app-wide; rule 1418), and a saved
+  choice that names it drops it. Defaults: Weekly and Fable ticked, 5-hour and Agents working not (Bars), CPU, RAM and GPU
+  (Dials), usage above Performance. Prefs: `flare.quickview.on`, `flare.quickview.sections` (JSON; v1's `flare.quickview.items`
+  and `.look` are migrated when it is missing and never rewritten).
+- **The fade.** A tab row cut by the list's foot (the card, the plugin sections, the foot) fades out by its opacity as
+  it scrolls under (rule 1420).
 - **The switch.** Settings > Agents > Claude Code > Usage in the sidebar, on by default, greyed with horizontal tabs.
   Find finds it by "usage", "quick view" and "limits".
-- **Tests.** `quick_items.rs`, `pc_stats.rs`, `appctl/tests/quickview_tests.rs`, `ui_tests/quick_view.rs`, the Agents
+- **Tests.** `quick_items.rs`, `quick_drag.rs`, `pc_stats.rs` (and its `#[ignore]` timing test),
+  `appctl/tests/quickview_tests.rs`, `ui_tests/quick_view.rs`, the Agents
   page and Find tests in `flare-settings`, and the tones test in `flare-theme`. Screenshots at 100 and 150 percent
   (the window shots in the default theme, the component shots in the Slint defaults):
   `docs/screenshots/quickview/` (`FLARE_QUICKVIEW_SHOTS=<folder> cargo test -p flare --bin flare screenshots_of_the_card`).
-- **Not yet.** Items from plugins (a later spec). The macOS RAM and CPU readers are type-checked against `libc` for
-  `aarch64-apple-darwin` here but not yet run on a Mac.
+- **Not yet.** Items from plugins (a later spec). CPU temperature (no public, driver-free way on either system); GPU,
+  VRAM and disk activity on macOS; Flare's own memory and the CPU clock.

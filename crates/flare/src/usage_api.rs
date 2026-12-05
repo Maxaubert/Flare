@@ -2,12 +2,13 @@
 //! the person's Claude account, so the card stays current when Claude is used on a phone or the web (the status line
 //! feed, `usage_feed`, moves only while a Claude Code session in a Flare tab runs).
 //!
-//! Opt-in (`flare.quickview.api`, off by default). One GET to `https://api.anthropic.com/api/oauth/usage` with Claude
+//! Always on while the quick view card shows (rule 1408, no switch since 2026-12-04). One GET to `https://api.anthropic.com/api/oauth/usage` with Claude
 //! Code's own login: `<CLAUDE_CONFIG_DIR or ~/.claude>/.credentials.json` (`claudeAiOauth.accessToken`, with
 //! `expiresAt` in Unix ms); on macOS the login keychain item "Claude Code-credentials" first (the same JSON), then the
 //! file. The endpoint is undocumented; a real call answered 200 on 2026-11-30 (the fixture
 //! `tests/fixtures/usage_api_sample.json`). Only `five_hour` and `seven_day` are read, each null or
-//! `{utilization: 0 to 100, resets_at: ISO-8601}`.
+//! `{utilization: 0 to 100, resets_at: ISO-8601}`, and the Fable entry of `limits` (rule 1419,
+//! `tests/fixtures/usage_api_fable.json`, 2026-12-01).
 //!
 //! The token is read-only and short-lived here (rule 1409): it is never refreshed, never written, never logged, never
 //! put in an error or a `Debug`, and is held only for the one request, in its header. An expired token is not sent:
@@ -170,8 +171,27 @@ pub fn parse_usage(body: &str, now_unix: i64) -> Result<Report, Failure> {
     Ok(Report {
         five_hour: o.get("five_hour").and_then(|l| account_limit(l, now_unix)),
         weekly: o.get("seven_day").and_then(|l| account_limit(l, now_unix)),
-        context: None,
+        fable: o
+            .get("limits")
+            .and_then(Value::as_array)
+            .and_then(|all| all.iter().find_map(|l| fable_limit(l, now_unix))),
     })
+}
+
+/// The Fable limit in `limits` (rule 1419): the entry with `kind` "weekly_scoped" whose `scope.model.display_name` is
+/// "Fable" (any case), as `{percent, resets_at}`. Its `is_active` is not read: it was false on an account whose Fable
+/// use counted (2026-12-01), and its meaning is not known.
+fn fable_limit(v: &Value, now_unix: i64) -> Option<Limit> {
+    if v.get("kind")?.as_str()? != "weekly_scoped" {
+        return None;
+    }
+    let name = v.pointer("/scope/model/display_name")?.as_str()?;
+    if !name.eq_ignore_ascii_case("fable") {
+        return None;
+    }
+    let used = pct(v.get("percent")?)?;
+    let resets_at = iso_unix(v.get("resets_at")?.as_str()?)?;
+    in_window(resets_at, now_unix).then_some(Limit { used, resets_at })
 }
 
 fn account_limit(v: &Value, now_unix: i64) -> Option<Limit> {
@@ -587,7 +607,60 @@ mod tests {
             })
         );
         assert_eq!(r.five_hour, None, "null in the fixture");
-        assert_eq!(r.context, None, "the account never gives a context");
+    }
+
+    /// Rule 1419: the Fable limit is the `weekly_scoped` entry named Fable in `limits` (a raw body taken
+    /// 2026-12-01; its resets are 2026-12-06T01:00:00Z, so the same `WEEKLY_RESET`).
+    #[test]
+    fn the_fable_fixture_reads_the_fable_limit_from_limits() {
+        let r = parse_usage(include_str!("../tests/fixtures/usage_api_fable.json"), NOW).unwrap();
+        assert_eq!(
+            r.fable,
+            Some(Limit {
+                used: 16.0,
+                resets_at: WEEKLY_RESET
+            })
+        );
+        assert_eq!(r.weekly.map(|l| l.used), Some(24.0));
+        assert_eq!(
+            parse_usage(SAMPLE, NOW).unwrap().fable,
+            None,
+            "no Fable entry reads as none"
+        );
+    }
+
+    #[test]
+    fn only_a_weekly_scoped_fable_entry_is_the_fable_limit() {
+        let at = "2026-12-06T01:00:00Z";
+        let entry = |kind: &str, name: &str| {
+            format!(
+                r#"{{"seven_day":null,"limits":[{{"kind":"{kind}","percent":40,"resets_at":"{at}","scope":{{"model":{{"display_name":"{name}"}}}}}}]}}"#
+            )
+        };
+        assert_eq!(
+            parse_usage(&entry("weekly_scoped", "fable"), NOW)
+                .unwrap()
+                .fable
+                .map(|l| l.used),
+            Some(40.0)
+        );
+        for (kind, name) in [
+            ("weekly_all", "Fable"),
+            ("weekly_scoped", "Opus"),
+            ("weekly_scoped", ""),
+        ] {
+            assert_eq!(
+                parse_usage(&entry(kind, name), NOW).unwrap().fable,
+                None,
+                "{kind} {name}"
+            );
+        }
+        for bad in [
+            r#"{"seven_day":null,"limits":"no"}"#,
+            r#"{"seven_day":null,"limits":[{"kind":"weekly_scoped","percent":"40","scope":{"model":{"display_name":"Fable"}}}]}"#,
+        ] {
+            assert_eq!(parse_usage(bad, NOW).unwrap().fable, None, "{bad}");
+        }
     }
 
     #[test]
@@ -991,9 +1064,10 @@ mod tests {
     fn the_real_endpoint_answers() {
         match fetch_live(unix_now()) {
             Ok(r) => eprintln!(
-                "five_hour {:?} weekly {:?}",
+                "five_hour {:?} weekly {:?} fable {:?}",
                 r.five_hour.map(|l| (l.used, l.resets_at)),
-                r.weekly.map(|l| (l.used, l.resets_at))
+                r.weekly.map(|l| (l.used, l.resets_at)),
+                r.fable.map(|l| (l.used, l.resets_at))
             ),
             Err(f) => panic!("no reading: {f:?}"),
         }

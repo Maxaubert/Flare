@@ -178,7 +178,7 @@ pub enum Method {
     /// signed it). The agent's and the `flare --install-staged` command's; no permission opens it.
     InstallStaged,
     /// The numbers a Claude Code status line passes on (`usage.report`, sidebar quick view, rule 1400): the account's
-    /// limits and the caller's tab's context. The agent's tab token only.
+    /// limits. The agent's tab token only.
     UsageReport,
 }
 
