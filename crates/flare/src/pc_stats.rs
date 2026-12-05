@@ -29,6 +29,8 @@ pub struct PcReading {
     pub vram: Option<(u64, u64)>,
     /// The GPU's temperature in °C.
     pub gpu_temp: Option<f32>,
+    /// The CPU's package temperature in °C, from a hardware monitor (rule 1460).
+    pub cpu_temp: Option<f32>,
     /// The system drive (used, total) in bytes.
     pub disk: Option<(u64, u64)>,
     /// Disk (read, write) in bytes per second.
@@ -49,6 +51,8 @@ pub struct Caps {
     pub gpu: bool,
     pub vram: bool,
     pub gpu_temp: bool,
+    /// A hardware monitor (or the board's ACPI zone) reads the CPU's temperature (rule 1460).
+    pub cpu_temp: bool,
     pub disk_io: bool,
     pub net: bool,
     pub battery: bool,
@@ -73,6 +77,7 @@ impl Caps {
             "pc.gpu" => self.gpu,
             "pc.vram" => self.vram,
             "pc.gpu_temp" => self.gpu_temp,
+            "pc.cpu_temp" => self.cpu_temp,
             "pc.disk_io" => self.disk_io,
             "pc.net" => self.net,
             "pc.battery" => self.battery,
@@ -95,6 +100,7 @@ pub fn bit(id: &str) -> u32 {
         "pc.net" => 1 << 8,
         "pc.battery" => 1 << 9,
         "pc.uptime" => 1 << 10,
+        "pc.cpu_temp" => 1 << 11,
         _ => 0,
     }
 }
@@ -240,6 +246,7 @@ impl PcSampler {
                         break;
                     }
                     post(r.read(w));
+                    // sync-ok: the sampler's own worker thread waits for its next tick
                     if !matches!(rx.recv_timeout(EVERY), Err(mpsc::RecvTimeoutError::Timeout)) {
                         break;
                     }
@@ -306,6 +313,7 @@ mod tests {
                 gpu: true,
                 vram: true,
                 gpu_temp: true,
+                cpu_temp: true,
                 disk_io: true,
                 net: true,
                 battery: true,
@@ -356,6 +364,7 @@ mod tests {
             "pc.gpu",
             "pc.vram",
             "pc.gpu_temp",
+            "pc.cpu_temp",
             "pc.disk",
             "pc.disk_io",
             "pc.net",

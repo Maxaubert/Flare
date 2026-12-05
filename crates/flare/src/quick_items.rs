@@ -5,7 +5,8 @@
 //!
 //! Quick view v2: the items live in sections (Claude usage, Performance), each with its own style (Bars or Dials) and
 //! order; the sections have an order too. An item never leaves its own section. An item this machine cannot read (no
-//! NVIDIA GPU for its temperature, no battery) is left out of the popover and the card, never drawn as a dash.
+//! NVIDIA GPU for its temperature, no hardware monitor for the CPU's, no battery) is left out of the popover and the
+//! card, never drawn as a dash.
 
 use flare_settings::quick_view::{
     PERF, QuickSection, SectionStyle, USAGE, default_sections, section_of,
@@ -70,9 +71,10 @@ const fn def_of(
     }
 }
 
-/// Every item, each section's in its default order. CPU temperature is not here: Windows cannot read it without a
-/// driver, and macOS has only private interfaces for it (rule 1417).
-pub const ITEMS: [ItemDef; 15] = [
+/// Every item, each section's in its default order. CPU temperature comes from a hardware monitor the user runs
+/// (LibreHardwareMonitor or HWiNFO), else the board's ACPI zone; Windows has no driver-free reader of its own, and macOS
+/// only private interfaces, so on most machines without a monitor it is left out (rules 1417 and 1460).
+pub const ITEMS: [ItemDef; 16] = [
     def_of(
         "claude.weekly",
         USAGE,
@@ -101,6 +103,7 @@ pub const ITEMS: [ItemDef; 15] = [
     def_of("pc.gpu", PERF, "GPU", "GPU", Kind::Percent),
     def_of("pc.vram", PERF, "VRAM", "VRAM", Kind::Percent),
     def_of("pc.gpu_temp", PERF, "GPU temp", "GPU \u{b0}C", Kind::Temp),
+    def_of("pc.cpu_temp", PERF, "CPU temp", "CPU \u{b0}C", Kind::Temp),
     def_of("pc.disk", PERF, "Disk", "Disk", Kind::Percent),
     def_of("pc.disk_io", PERF, "Disk activity", "Disk I/O", Kind::Text),
     def_of("pc.net", PERF, "Network", "Net", Kind::Text),
@@ -421,7 +424,11 @@ pub fn item(d: &'static ItemDef, f: &Facts, tz: &dyn Fn(i64) -> [i32; 7]) -> Ite
             Some(c) => (Some(c), pct_text(c * 100.0), pct_text(c * 100.0)),
             None => none(),
         },
-        "pc.gpu_temp" => match p.gpu_temp {
+        "pc.gpu_temp" | "pc.cpu_temp" => match if d.id == "pc.gpu_temp" {
+            p.gpu_temp
+        } else {
+            p.cpu_temp
+        } {
             Some(t) => (
                 Some(t / 100.0),
                 format!("{}\u{b0}", t.round() as i64),
@@ -826,7 +833,12 @@ pub fn accessible(items: &[Item]) -> String {
     let parts: Vec<String> = items
         .iter()
         .map(|i| {
-            let mut label = i.label.to_string();
+            // A temperature reads its name ("CPU temp 58 °C"), not its label ("CPU °C 58 °C").
+            let mut label = if i.kind == Kind::Temp {
+                i.name.to_string()
+            } else {
+                i.label.to_string()
+            };
             // "Weekly" reads "weekly"; "RAM", "CPU" and the model name "Fable" stay as they are.
             if label != "Fable" && label.chars().nth(1).is_some_and(char::is_lowercase) {
                 label = label[..1].to_lowercase() + &label[1..];
@@ -901,6 +913,7 @@ mod tests {
             gpu: true,
             vram: true,
             gpu_temp: true,
+            cpu_temp: true,
             disk_io: true,
             net: true,
             battery: true,
@@ -959,6 +972,7 @@ mod tests {
                 gpu: Some(0.47),
                 vram: Some(((93 << 30) / 10, 16 << 30)),
                 gpu_temp: Some(71.0),
+                cpu_temp: Some(58.0),
                 disk: Some((812 << 30, 1000 << 30)),
                 disk_io: Some((1_200_000.0, 300_000.0)),
                 net: Some((4_200_000.0, 300_000.0)),
@@ -981,7 +995,8 @@ mod tests {
             .iter()
             .map(|r| (r.item.id, r.col, r.y, r.rule))
             .collect();
-        // Bars: Weekly and Fable, 20 px rows 8 apart; then 9, the rule, 9; then CPU, RAM, GPU on one dial row.
+        // Bars: Weekly and Fable, 20 px rows 8 apart; then 9, the rule, 9; then CPU, RAM, GPU on one dial row and CPU
+        // temp under them.
         assert_eq!(
             got,
             vec![
@@ -990,12 +1005,13 @@ mod tests {
                 ("pc.cpu", 0, 77.0, true),
                 ("pc.ram", 1, 77.0, false),
                 ("pc.gpu", 2, 77.0, false),
+                ("pc.cpu_temp", 0, 77.0 + DIAL_H + DIAL_GAP, false),
             ]
         );
-        assert_eq!(h, 77.0 + DIAL_H + CARD_PAD);
+        assert_eq!(h, 77.0 + 2.0 * DIAL_H + DIAL_GAP + CARD_PAD);
         assert_eq!(
             accessible(&rows.iter().map(|r| r.item.clone()).collect::<Vec<_>>()),
-            "Quick view: weekly 84 %, Fable 16 %, CPU 23 %, RAM 33 %, GPU 47 %. Opens the choices."
+            "Quick view: weekly 84 %, Fable 16 %, CPU 23 %, RAM 33 %, GPU 47 %, CPU temp 58 \u{b0}C. Opens the choices."
         );
     }
 
@@ -1082,6 +1098,11 @@ mod tests {
         assert_eq!(d("pc.uptime"), "3 d 4 h");
         assert_eq!(val("pc.gpu_temp").value, "71\u{b0}");
         assert_eq!(val("pc.gpu_temp").dial, "71");
+        assert_eq!(d("pc.cpu_temp"), "58 \u{b0}C");
+        assert_eq!(val("pc.cpu_temp").value, "58\u{b0}");
+        assert_eq!(val("pc.cpu_temp").dial, "58");
+        assert_eq!(val("pc.cpu_temp").label, "CPU \u{b0}C");
+        assert_eq!(val("pc.cpu_temp").fraction, Some(0.58));
         assert_eq!(val("claude.agents").value, "2/5");
         assert_eq!(val("claude.agents").tone, 0, "agents never warn");
         assert_eq!(val("pc.disk").tone, 1, "81 % is warn");
@@ -1102,6 +1123,12 @@ mod tests {
             2,
             "95 C and over"
         );
+        f.pc.cpu_temp = Some(83.4);
+        let t = item(def("pc.cpu_temp").unwrap(), &f, &utc);
+        assert_eq!((t.value.as_str(), t.tone), ("83\u{b0}", 1), "80 C and over");
+        // No reading yet (the first tick): the dash, like every item.
+        f.pc.cpu_temp = None;
+        assert_eq!(item(def("pc.cpu_temp").unwrap(), &f, &utc).value, NONE);
     }
 
     /// Rule 1417: an item this machine cannot read is left out of the popover and the card, not drawn as a dash.
@@ -1117,12 +1144,28 @@ mod tests {
             .collect();
         assert!(!listed.contains(&"pc.gpu"));
         assert!(!listed.contains(&"pc.battery"));
+        assert!(
+            !listed.contains(&"pc.cpu_temp"),
+            "no hardware monitor runs: CPU temp is not listed (rule 1460)"
+        );
         assert!(listed.contains(&"pc.cpu"));
         let (rows, _) = card_layout(&list, &caps, &facts(), &utc);
         assert!(
-            rows.iter().all(|r| r.item.id != "pc.gpu"),
-            "GPU is ticked but unreadable"
+            rows.iter()
+                .all(|r| r.item.id != "pc.gpu" && r.item.id != "pc.cpu_temp"),
+            "GPU and CPU temp are ticked but unreadable"
         );
+        // Readable again (a monitor found by the probe): CPU temp is drawn, in every style.
+        let temp = Caps {
+            cpu_temp: true,
+            ..caps
+        };
+        for style in [SectionStyle::Bars, SectionStyle::Dials] {
+            let l = restyle(&list, PERF, style);
+            let (rows, _) = card_layout(&l, &temp, &facts(), &utc);
+            let r = rows.iter().find(|r| r.item.id == "pc.cpu_temp").unwrap();
+            assert_eq!(r.item.value, "58\u{b0}", "{style:?}");
+        }
         // Nothing drawable ticked (only GPU, unreadable here): the usage defaults join so the card can be clicked.
         let mut only_gpu = default_sections();
         only_gpu[0].on.clear();
@@ -1149,7 +1192,13 @@ mod tests {
                 .collect()
         };
         let before = rows(&list);
-        for id in ["claude.weekly", "claude.fable", "pc.cpu", "pc.ram"] {
+        for id in [
+            "claude.weekly",
+            "claude.fable",
+            "pc.cpu",
+            "pc.ram",
+            "pc.cpu_temp",
+        ] {
             list = flip(&list, &caps, id).unwrap();
         }
         assert_eq!(rows(&list), before, "no row moved");
@@ -1197,10 +1246,10 @@ mod tests {
             ]
         );
         let perf_items = p.iter().filter(|p| p.sec == 1 && p.item.is_some()).count();
-        assert_eq!(perf_items, 11);
+        assert_eq!(perf_items, 12);
         assert_eq!(
             h,
-            usage_h + SECTION_SPACE + HEAD_H + 11.0 * PICK_H + SECTION_FOOT
+            usage_h + SECTION_SPACE + HEAD_H + 12.0 * PICK_H + SECTION_FOOT
         );
     }
 

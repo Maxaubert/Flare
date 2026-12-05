@@ -7,7 +7,9 @@
 //! simply has none), else the GPU load from PDH "GPU Engine" and VRAM used from PDH "GPU Adapter Memory" with the total
 //! from DXGI (each PDH query made once and reused; the wildcard is expanded by PDH on the worker); the system drive
 //! `GetDiskFreeSpaceExW`; disk rates PDH `PhysicalDisk(_Total)`; network `GetIfTable2` (hardware adapters, no filter
-//! rows, no loopback); battery `GetSystemPowerStatus`; uptime `GetTickCount64`.
+//! rows, no loopback); battery `GetSystemPowerStatus`; uptime `GetTickCount64`; CPU temperature (rule 1460) from
+//! LibreHardwareMonitor's WMI namespace, else HWiNFO's shared memory, else the ACPI thermal zone through PDH (parsing in
+//! `cpu_temp.rs`; each source opened once, the WMI connect and every WMI read bounded by a timeout).
 //!
 //! macOS: RAM `host_statistics64`; CPU `host_statistics`; each core `host_processor_info`; the data volume `statvfs`;
 //! network `getifaddrs` (the `en` adapters); battery IOKit `IOPSCopyPowerSourcesInfo`; uptime `sysctl kern.boottime`.
@@ -44,12 +46,14 @@ impl Reader for NoReader {
 #[cfg(windows)]
 mod win {
     use std::ffi::c_void;
-    use std::time::Instant;
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
 
-    use windows_sys::Win32::Foundation::{FILETIME, FreeLibrary, HMODULE};
+    use windows_sys::Win32::Foundation::{FILETIME, FreeLibrary, HANDLE, HMODULE};
     use windows_sys::Win32::System::LibraryLoader::{
         GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
     };
+    use windows_sys::Win32::System::Memory::MEMORY_MAPPED_VIEW_ADDRESS;
     use windows_sys::Win32::System::Performance::{
         PDH_CSTATUS_VALID_DATA, PDH_FMT_COUNTERVALUE, PDH_FMT_COUNTERVALUE_ITEM_W, PDH_FMT_DOUBLE,
         PDH_HCOUNTER, PDH_HQUERY, PDH_MORE_DATA, PdhAddEnglishCounterW, PdhCloseQuery,
@@ -58,6 +62,7 @@ mod win {
     };
 
     use super::{Caps, PcReading, Reader};
+    use crate::cpu_temp::{self, LhmRow};
     use crate::pc_stats::{CpuTicks, bit, core_shares, cpu_share, gpu_from_engines, rate};
 
     fn wide(s: &str) -> Vec<u16> {
@@ -488,12 +493,12 @@ mod win {
         let t = Instant::now();
         let q = Pdh::open(&GPU)?;
         let open = t.elapsed().as_secs_f64() * 1e3;
-        std::thread::sleep(std::time::Duration::from_millis(500));
+        std::thread::sleep(std::time::Duration::from_millis(500)); // sync-ok: a test-only measurement
         let t = Instant::now();
         q.collect();
         let engines = q.array(0);
         let first = t.elapsed().as_secs_f64() * 1e3;
-        std::thread::sleep(std::time::Duration::from_millis(500));
+        std::thread::sleep(std::time::Duration::from_millis(500)); // sync-ok: a test-only measurement
         let t = Instant::now();
         q.collect();
         let engines2 = q.array(0);
@@ -502,6 +507,427 @@ mod win {
         let _ = engines;
         let load = gpu_from_engines(engines2.iter().map(|(n, v)| (n.as_str(), *v)));
         Some((open, first, tick, load, engines2.len()))
+    }
+
+    // ---- CPU temperature (rule 1460) ----
+
+    /// COM in the multithreaded apartment for this thread, left again when dropped.
+    struct Com(bool);
+
+    impl Com {
+        fn init() -> Self {
+            use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+            // SAFETY: no pointers; S_OK and S_FALSE both need the CoUninitialize in `drop`, a refused call does not.
+            Com(unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok())
+        }
+    }
+
+    impl Drop for Com {
+        fn drop(&mut self) {
+            if self.0 {
+                // SAFETY: pairs the successful CoInitializeEx of this thread.
+                unsafe { windows::Win32::System::Com::CoUninitialize() };
+            }
+        }
+    }
+
+    /// The WMI connect may take this long (it runs on a helper thread; past it the source is given up).
+    const WMI_CONNECT: Duration = Duration::from_secs(3);
+    /// Each step of a WMI result may take this long.
+    const WMI_NEXT_MS: i32 = 1000;
+
+    /// Why a WMI query gave no rows.
+    #[derive(Debug, PartialEq)]
+    pub(super) enum WmiFail {
+        /// The provider did not answer within `WMI_NEXT_MS`: the source is given up for the run.
+        TimedOut,
+        /// Any other failure (the provider went away, a bad query).
+        Failed,
+    }
+
+    /// A WMI namespace's services.
+    pub(super) struct Wmi(windows::Win32::System::Wmi::IWbemServices);
+
+    // SAFETY: the proxy is made in the multithreaded apartment, which every thread that holds a `Wmi` joins first
+    // (`Com`), and an MTA proxy may be called from any thread of that apartment.
+    unsafe impl Send for Wmi {}
+
+    impl Wmi {
+        /// Connects to `namespace` on a helper thread, waiting `WMI_CONNECT` at most. The caller's thread must have
+        /// joined the multithreaded apartment (`Com::init`), so the proxy outlives the helper.
+        pub(super) fn connect(namespace: &str) -> Option<Wmi> {
+            let ns = namespace.to_string();
+            let (tx, rx) = mpsc::channel();
+            std::thread::Builder::new()
+                .name("flare-wmi-connect".into())
+                .spawn(move || {
+                    let _com = Com::init();
+                    // A late answer is dropped here, inside the apartment.
+                    let _ = tx.send(Wmi::connect_here(&ns));
+                })
+                .ok()?;
+            rx.recv_timeout(WMI_CONNECT).ok().flatten() // sync-ok: the probe or sampler worker, never the UI thread
+        }
+
+        fn connect_here(namespace: &str) -> Option<Wmi> {
+            use windows::Win32::System::Com::{
+                CLSCTX_INPROC_SERVER, CoCreateInstance, CoSetProxyBlanket, EOAC_NONE,
+                RPC_C_AUTHN_LEVEL_CALL, RPC_C_IMP_LEVEL_IMPERSONATE,
+            };
+            use windows::Win32::System::Wmi::{
+                IWbemContext, IWbemLocator, WBEM_FLAG_CONNECT_USE_MAX_WAIT, WbemLocator,
+            };
+            use windows::core::{BSTR, PCWSTR};
+            const RPC_C_AUTHN_WINNT: u32 = 10;
+            const RPC_C_AUTHZ_NONE: u32 = 0;
+            // SAFETY: COM calls on this thread, which joined the MTA; every argument is a live BSTR or a null.
+            unsafe {
+                let loc: IWbemLocator =
+                    CoCreateInstance(&WbemLocator, None, CLSCTX_INPROC_SERVER).ok()?;
+                let none = BSTR::new();
+                let svc = loc
+                    .ConnectServer(
+                        &BSTR::from(namespace),
+                        &none,
+                        &none,
+                        &none,
+                        WBEM_FLAG_CONNECT_USE_MAX_WAIT.0,
+                        &none,
+                        None::<&IWbemContext>,
+                    )
+                    .ok()?;
+                CoSetProxyBlanket(
+                    &svc,
+                    RPC_C_AUTHN_WINNT,
+                    RPC_C_AUTHZ_NONE,
+                    PCWSTR::null(),
+                    RPC_C_AUTHN_LEVEL_CALL,
+                    RPC_C_IMP_LEVEL_IMPERSONATE,
+                    None,
+                    EOAC_NONE,
+                )
+                .ok()?;
+                Some(Wmi(svc))
+            }
+        }
+
+        /// The rows of a WQL query, read as LHM's `Sensor` (a property the class lacks reads empty, or 0).
+        pub(super) fn rows(&self, wql: &str) -> Result<Vec<LhmRow>, WmiFail> {
+            use windows::Win32::System::Wmi::{
+                IWbemClassObject, IWbemContext, WBEM_FLAG_FORWARD_ONLY,
+                WBEM_FLAG_RETURN_IMMEDIATELY, WBEM_GENERIC_FLAG_TYPE, WBEM_S_TIMEDOUT,
+            };
+            use windows::core::{BSTR, HRESULT};
+            let flags =
+                WBEM_GENERIC_FLAG_TYPE(WBEM_FLAG_FORWARD_ONLY.0 | WBEM_FLAG_RETURN_IMMEDIATELY.0);
+            // SAFETY: a live services proxy and live BSTRs; the semisynchronous call returns at once.
+            let en = unsafe {
+                self.0.ExecQuery(
+                    &BSTR::from("WQL"),
+                    &BSTR::from(wql),
+                    flags,
+                    None::<&IWbemContext>,
+                )
+            }
+            .map_err(|_| WmiFail::Failed)?;
+            let mut out = Vec::new();
+            // 64 steps of 16 rows at most: LHM lists a few hundred sensors.
+            for _ in 0..64 {
+                let mut objs: [Option<IWbemClassObject>; 16] = Default::default();
+                let mut n = 0u32;
+                // SAFETY: `objs` is the out array of the call; `n` receives how many it filled.
+                let hr = unsafe { en.Next(WMI_NEXT_MS, &mut objs, &mut n) };
+                if hr == HRESULT(WBEM_S_TIMEDOUT.0) {
+                    return Err(WmiFail::TimedOut);
+                }
+                if hr.is_err() {
+                    return Err(WmiFail::Failed);
+                }
+                for o in objs.iter().take(n as usize).flatten() {
+                    out.push(LhmRow {
+                        name: wmi_text(o, "Name"),
+                        identifier: wmi_text(o, "Identifier"),
+                        parent: wmi_text(o, "Parent"),
+                        sensor_type: wmi_text(o, "SensorType"),
+                        value: wmi_number(o, "Value").unwrap_or(f64::NAN),
+                    });
+                }
+                if (n as usize) < objs.len() {
+                    break;
+                }
+            }
+            Ok(out)
+        }
+    }
+
+    /// A property as a VARIANT, cleared after `f` reads it.
+    fn wmi_prop<T>(
+        o: &windows::Win32::System::Wmi::IWbemClassObject,
+        name: &str,
+        f: impl FnOnce(&windows::Win32::System::Variant::VARIANT) -> Option<T>,
+    ) -> Option<T> {
+        use windows::Win32::System::Variant::{VARIANT, VariantClear};
+        use windows::core::PCWSTR;
+        let n = wide(name);
+        let mut v = VARIANT::default();
+        // SAFETY: `n` is NUL-terminated and alive for the call; `v` is written by it and cleared below.
+        unsafe {
+            o.Get(PCWSTR(n.as_ptr()), 0, &mut v, None, None).ok()?;
+            let out = f(&v);
+            let _ = VariantClear(&mut v);
+            out
+        }
+    }
+
+    fn wmi_text(o: &windows::Win32::System::Wmi::IWbemClassObject, name: &str) -> String {
+        use windows::Win32::System::Com::CoTaskMemFree;
+        use windows::Win32::System::Variant::VariantToStringAlloc;
+        wmi_prop(o, name, |v| {
+            // SAFETY: `v` is a live VARIANT; the string is allocated by the call and freed here.
+            unsafe {
+                let p = VariantToStringAlloc(v).ok()?;
+                let s = p.to_string().ok();
+                CoTaskMemFree(Some(p.0 as *const c_void));
+                s
+            }
+        })
+        .unwrap_or_default()
+    }
+
+    fn wmi_number(o: &windows::Win32::System::Wmi::IWbemClassObject, name: &str) -> Option<f64> {
+        use windows::Win32::System::Variant::VariantToDouble;
+        // SAFETY: `v` is a live VARIANT (LHM's Value is a VT_R4).
+        wmi_prop(o, name, |v| unsafe { VariantToDouble(v) }.ok())
+    }
+
+    /// HWiNFO's shared memory, mapped read-only.
+    pub(super) struct HwInfo {
+        map: HANDLE,
+        view: MEMORY_MAPPED_VIEW_ADDRESS,
+        size: usize,
+    }
+
+    // SAFETY: a handle and a read-only view of this process, used by one thread at a time.
+    unsafe impl Send for HwInfo {}
+
+    impl HwInfo {
+        pub(super) fn open() -> Option<Self> {
+            use windows_sys::Win32::Foundation::CloseHandle;
+            use windows_sys::Win32::System::Memory::{
+                FILE_MAP_READ, MEMORY_BASIC_INFORMATION, MapViewOfFile, OpenFileMappingW,
+                UnmapViewOfFile, VirtualQuery,
+            };
+            let name = wide("Global\\HWiNFO_SENS_SM2");
+            // SAFETY: a NUL-terminated name; read access only. The handle and the view are released in `drop`, or
+            // here when a step fails.
+            unsafe {
+                let map = OpenFileMappingW(FILE_MAP_READ, 0, name.as_ptr());
+                if map.is_null() {
+                    return None;
+                }
+                let view = MapViewOfFile(map, FILE_MAP_READ, 0, 0, 0);
+                if view.Value.is_null() {
+                    CloseHandle(map);
+                    return None;
+                }
+                let mut mbi: MEMORY_BASIC_INFORMATION = std::mem::zeroed();
+                let got = VirtualQuery(view.Value, &mut mbi, size_of::<MEMORY_BASIC_INFORMATION>());
+                if got == 0 || mbi.RegionSize < cpu_temp::HWINFO_HEADER {
+                    UnmapViewOfFile(view);
+                    CloseHandle(map);
+                    return None;
+                }
+                Some(HwInfo {
+                    map,
+                    view,
+                    size: mbi.RegionSize,
+                })
+            }
+        }
+
+        /// A copy of the header and the readings (as long as the header says, within the view), parsed.
+        pub(super) fn read(&self) -> Option<f32> {
+            let base = self.view.Value as *const u8;
+            let mut head = [0u8; cpu_temp::HWINFO_HEADER];
+            // SAFETY: the view holds `self.size` bytes, at least the header.
+            unsafe { std::ptr::copy_nonoverlapping(base, head.as_mut_ptr(), head.len()) };
+            let len = cpu_temp::hwinfo_len(&head)?;
+            if len > self.size {
+                return None;
+            }
+            let mut buf = vec![0u8; len];
+            // SAFETY: `len` bytes lie inside the view (checked above).
+            unsafe { std::ptr::copy_nonoverlapping(base, buf.as_mut_ptr(), len) };
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs() as i64);
+            cpu_temp::pick_hwinfo(&buf, now)
+        }
+    }
+
+    impl Drop for HwInfo {
+        fn drop(&mut self) {
+            // SAFETY: mapped and opened in `open`, released once.
+            unsafe {
+                windows_sys::Win32::System::Memory::UnmapViewOfFile(self.view);
+                windows_sys::Win32::Foundation::CloseHandle(self.map);
+            }
+        }
+    }
+
+    /// The ACPI thermal zones (Kelvin).
+    const ACPI: [&str; 1] = ["\\Thermal Zone Information(*)\\Temperature"];
+    /// LibreHardwareMonitor's namespace.
+    pub(super) const LHM_NS: &str = "root\\LibreHardwareMonitor";
+
+    /// The CPU temperature's sources, each opened once, asked in order each tick.
+    pub(super) struct CpuTemp {
+        /// LHM's services and the CPU package sensor's identifier.
+        lhm: Option<(Wmi, String)>,
+        hw: Option<HwInfo>,
+        acpi: Option<Pdh>,
+        /// Last, so the COM objects above are released before the thread leaves the apartment.
+        _com: Com,
+    }
+
+    impl CpuTemp {
+        pub(super) fn open() -> Self {
+            let com = Com::init();
+            let lhm = Self::open_lhm();
+            CpuTemp {
+                lhm,
+                hw: HwInfo::open(),
+                acpi: Pdh::open(&ACPI),
+                _com: com,
+            }
+        }
+
+        /// LHM's namespace and its CPU package sensor, or none when LHM does not run (or lists no CPU sensor).
+        pub(super) fn open_lhm() -> Option<(Wmi, String)> {
+            let w = Wmi::connect(LHM_NS)?;
+            let rows = w.rows(cpu_temp::LHM_LIST).ok()?;
+            let (id, _) = cpu_temp::pick_lhm(&rows)?;
+            Some((w, id))
+        }
+
+        pub(super) fn read_lhm(&mut self) -> Option<f32> {
+            let (w, id) = self.lhm.as_ref()?;
+            match w.rows(&cpu_temp::lhm_one(id)?) {
+                Ok(rows) => rows.first().and_then(|r| cpu_temp::plausible(r.value)),
+                Err(WmiFail::TimedOut) => {
+                    log::warn!(
+                        "LibreHardwareMonitor did not answer in time; CPU temp stops reading it"
+                    );
+                    self.lhm = None;
+                    None
+                }
+                Err(WmiFail::Failed) => None,
+            }
+        }
+
+        /// HWiNFO's reading; a failed read lets go of the view, and the next ask opens it again (one cheap call that
+        /// fails at once while HWiNFO is closed), so a restarted HWiNFO is found.
+        pub(super) fn read_hwinfo(&mut self) -> Option<f32> {
+            if self.hw.is_none() {
+                self.hw = HwInfo::open();
+            }
+            let v = self.hw.as_ref()?.read();
+            if v.is_none() {
+                self.hw = None;
+            }
+            v
+        }
+
+        pub(super) fn read_acpi(&mut self) -> Option<f32> {
+            let q = self.acpi.as_ref()?;
+            if !q.collect() {
+                return None;
+            }
+            cpu_temp::pick_acpi(q.array(0).into_iter().map(|(_, k)| k))
+        }
+
+        /// LHM, else HWiNFO, else the ACPI zone.
+        pub(super) fn read(&mut self) -> Option<f32> {
+            cpu_temp::first_of(self, &[Self::read_lhm, Self::read_hwinfo, Self::read_acpi])
+        }
+    }
+
+    /// Each CPU temperature source on this PC, alone, with its cost; and the WMI path proved on namespaces every
+    /// Windows has. Run with `--ignored --nocapture`.
+    #[cfg(test)]
+    mod live {
+        use super::*;
+
+        fn ms(t: Instant) -> f64 {
+            t.elapsed().as_secs_f64() * 1e3
+        }
+
+        #[test]
+        #[ignore = "reads this PC's hardware monitors and prints what each source gives"]
+        fn each_cpu_temp_source_on_this_pc() {
+            let _com = Com::init();
+            let t = Instant::now();
+            let cim = Wmi::connect("root\\cimv2")
+                .map(|w| w.rows("SELECT Name FROM Win32_Processor"))
+                .map(|r| r.map(|v| v.into_iter().map(|x| x.name).collect::<Vec<_>>()));
+            eprintln!(
+                "WMI path, root\\cimv2 Win32_Processor: {cim:?} in {:.1} ms",
+                ms(t)
+            );
+            let t = Instant::now();
+            let acpi_wmi = Wmi::connect("root\\wmi")
+                .map(|w| w.rows("SELECT InstanceName FROM MSAcpi_ThermalZoneTemperature"))
+                .map(|r| r.map(|v| v.len()));
+            eprintln!(
+                "root\\wmi MSAcpi_ThermalZoneTemperature rows: {acpi_wmi:?} in {:.1} ms",
+                ms(t)
+            );
+            let t = Instant::now();
+            let lhm = Wmi::connect(LHM_NS);
+            eprintln!(
+                "1. LibreHardwareMonitor namespace: {} in {:.1} ms",
+                if lhm.is_some() { "connected" } else { "none" },
+                ms(t)
+            );
+            if let Some(w) = &lhm {
+                let rows = w.rows(cpu_temp::LHM_LIST);
+                eprintln!("   temperatures: {rows:?}");
+                if let Ok(rows) = rows {
+                    eprintln!("   picked: {:?}", cpu_temp::pick_lhm(&rows));
+                }
+            }
+            let t = Instant::now();
+            let hw = HwInfo::open();
+            eprintln!(
+                "2. HWiNFO shared memory: {} ({:?}) in {:.2} ms",
+                if hw.is_some() { "mapped" } else { "none" },
+                hw.as_ref().and_then(HwInfo::read),
+                ms(t)
+            );
+            let t = Instant::now();
+            let acpi = Pdh::open(&ACPI);
+            let zones = acpi.as_ref().map(|q| q.array(0));
+            eprintln!(
+                "3. ACPI thermal zones (K): {zones:?} -> {:?} in {:.2} ms",
+                zones
+                    .as_ref()
+                    .and_then(|z| cpu_temp::pick_acpi(z.iter().map(|(_, k)| *k))),
+                ms(t)
+            );
+            let t = Instant::now();
+            let mut all = CpuTemp::open();
+            let open = ms(t);
+            let first = all.read();
+            let t = Instant::now();
+            let mut worst: f64 = 0.0;
+            for _ in 0..5 {
+                let t = Instant::now();
+                let _ = all.read();
+                worst = worst.max(ms(t));
+            }
+            let _ = t;
+            eprintln!("All in order: {first:?}; open {open:.1} ms, a tick at most {worst:.3} ms");
+        }
     }
 
     #[derive(Default)]
@@ -516,9 +942,15 @@ mod win {
         gpu_q: Option<Pdh>,
         gpu_tried: bool,
         vram_total: Option<u64>,
+        cpu_temp: Option<CpuTemp>,
     }
 
     impl WinReader {
+        /// The CPU temperature's sources, opened on first use (on the probe's or the worker's thread).
+        fn cpu_temp(&mut self) -> &mut CpuTemp {
+            self.cpu_temp.get_or_insert_with(CpuTemp::open)
+        }
+
         fn nvml(&mut self) -> Option<&Nvml> {
             if !self.nvml_tried {
                 self.nvml_tried = true;
@@ -559,6 +991,7 @@ mod win {
                 let used = !q.array(1).is_empty();
                 c.vram = used && self.vram_total.is_some();
             }
+            c.cpu_temp = self.cpu_temp().read().is_some();
             c
         }
 
@@ -612,6 +1045,9 @@ mod win {
                 && q.collect()
             {
                 r.disk_io = q.value(0).zip(q.value(1));
+            }
+            if want("pc.cpu_temp") {
+                r.cpu_temp = self.cpu_temp().read();
             }
             let gpu_bits = bit("pc.gpu") | bit("pc.vram") | bit("pc.gpu_temp");
             if w & gpu_bits != 0 {

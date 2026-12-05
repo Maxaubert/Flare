@@ -23,16 +23,29 @@ shows:
 
 Claude usage: Weekly limit, Fable limit (read from your Claude account only, so it needs "Read limits from your
 Claude account" on), 5-hour limit, Agents working. Performance: CPU, CPU cores,
-RAM, GPU, VRAM, GPU temp, Disk (the system drive), Disk activity, Network, Battery and Uptime. An item your computer
-cannot read (no GPU counters, no battery) is not listed. CPU temperature is not offered: Windows cannot read it without
-a driver. On a Mac, GPU, VRAM, GPU temp and Disk activity are not read. The numbers are read every 2 seconds, and only
-those on screen.
+RAM, GPU, VRAM, GPU temp, CPU temp, Disk (the system drive), Disk activity, Network, Battery and Uptime. An item your
+computer cannot read (no GPU counters, no battery, no CPU temperature source) is not listed. On a Mac, GPU, VRAM, GPU
+temp, CPU temp and Disk activity are not read. The numbers are read every 2 seconds, and only those on screen.
+
+**CPU temperature needs LibreHardwareMonitor or HWiNFO running.** Windows has no reader for it that works without a
+driver, so Flare reads it from a hardware monitor you already run, in this order:
+
+1. [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) (free, open source): its WMI
+   data, there while it runs. Flare takes the CPU package sensor ("CPU Package" on Intel, "Core (Tctl/Tdie)" on AMD).
+2. [HWiNFO](https://www.hwinfo.com/): its shared memory, there while it runs with **Shared Memory Support** on (in
+   HWiNFO's settings; the free version turns it off after 12 hours). Flare takes "CPU Package" or "CPU (Tctl/Tdie)".
+3. The board's ACPI thermal zone, if Windows reports one with a sensible value. This is a sensor on the board near the
+   CPU, not the CPU itself, and many boards (for example ASUS boards with AMD CPUs) report none.
+
+Flare looks for these once, when the card first shows. Start the monitor before Flare, or restart Flare after you start
+it. If none reads, CPU temp is not listed. Flare needs no admin rights for this; only the monitor does.
 
 The card shows only numbers that are the same in every tab. A session's own numbers, such as its context, are not
 offered: they belong to one session, and the card is for the whole app (Context was removed on 2026-11-30, rule 1418;
 a saved choice that still names it simply drops it).
 
-By default the card shows Weekly limit and Fable limit as bars, and CPU, RAM and GPU as dials. Percent values turn amber at
+By default the card shows Weekly limit and Fable limit as bars, and CPU, RAM, GPU and CPU temp (where it is read) as
+dials. A choice you saved before CPU temp existed gets it unticked at the end of Performance. Percent values turn amber at
 80 % and red at 95 %; a temperature at 80 °C and 95 °C; a battery when it runs low. Switch the card off in Settings >
 Agents > Claude Code > Usage in the sidebar. It shows only with vertical tabs and an open sidebar.
 Tabs that scroll on under the card fade out as they go.

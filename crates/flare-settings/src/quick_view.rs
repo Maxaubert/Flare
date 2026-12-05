@@ -44,22 +44,24 @@ pub const RETIRED: [&str; 1] = ["claude.context"];
 fn retired(id: &str) -> bool {
     RETIRED.contains(&id)
 }
-/// The Performance section before anybody chose: CPU, RAM and GPU ticked. An item a machine cannot read is left out
-/// by the window; one this list does not name yet joins at the end.
-pub const PERF_ITEMS: [&str; 11] = [
+/// The Performance section before anybody chose: CPU, RAM, GPU and CPU temp ticked (CPU temp shows only where a
+/// hardware monitor reads it, rule 1460). An item a machine cannot read is
+/// left out by the window; one this list does not name yet joins at the end.
+pub const PERF_ITEMS: [&str; 12] = [
     "pc.cpu",
     "pc.cores",
     "pc.ram",
     "pc.gpu",
     "pc.vram",
     "pc.gpu_temp",
+    "pc.cpu_temp",
     "pc.disk",
     "pc.disk_io",
     "pc.net",
     "pc.battery",
     "pc.uptime",
 ];
-pub const PERF_ON: [&str; 3] = ["pc.cpu", "pc.ram", "pc.gpu"];
+pub const PERF_ON: [&str; 4] = ["pc.cpu", "pc.ram", "pc.gpu", "pc.cpu_temp"];
 
 /// How a section draws its items on the card.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -301,7 +303,10 @@ mod tests {
         assert!(!list[0].is_on("claude.five_hour"), "5-hour is off");
         assert_eq!(list[1].id, PERF);
         assert_eq!(list[1].style, SectionStyle::Dials);
-        assert_eq!(list[1].on, vec!["pc.cpu", "pc.ram", "pc.gpu"]);
+        assert_eq!(
+            list[1].on,
+            vec!["pc.cpu", "pc.ram", "pc.gpu", "pc.cpu_temp"]
+        );
     }
 
     /// Rule 1414: the sections round-trip, unknown items and unknown sections kept where they are.

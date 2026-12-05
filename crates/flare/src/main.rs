@@ -17,6 +17,7 @@ mod cli_open;
 mod clip_flow;
 mod config;
 mod convo_ctl;
+mod cpu_temp;
 mod ctl_app;
 mod device_ctl;
 mod device_frames;

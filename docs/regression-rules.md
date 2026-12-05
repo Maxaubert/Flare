@@ -6534,8 +6534,9 @@ from NVML loaded at run time from System32 only (none without NVIDIA's driver), 
 query made once, on the worker) with DXGI's total; disk `GetDiskFreeSpaceExW`; disk rates PDH; network `GetIfTable2`
 (hardware adapters that are up, no filter rows, no loopback); battery `GetSystemPowerStatus` (only with a battery);
 uptime `GetTickCount64`. macOS: cores `host_processor_info`, disk `statvfs`, network `getifaddrs` (`en` adapters),
-battery IOKit power sources, uptime `kern.boottime`; no GPU, VRAM, temperatures or disk rates. CPU temperature is never
-offered (a driver on Windows, private interfaces on macOS). No admin rights; under `cfg(test)` no thread starts (tests
+battery IOKit power sources, uptime `kern.boottime`; no GPU, VRAM, temperatures or disk rates. CPU temperature on Windows
+comes only from a hardware monitor the user runs, or the board's ACPI zone (rule 1460); never on macOS (private
+interfaces). No admin rights; under `cfg(test)` no thread starts (tests
 post readings and caps). Measured on the development PC 2026-11-30: every reader under 0.2 ms a tick, the network
 1.4 ms, all together 1.6 ms, the PDH GPU fallback 2.8 ms a tick. Held by `unreadable_items_are_left_out`,
 `every_item_reads_its_value_and_units` (`quick_items.rs`), `every_pc_item_has_a_bit_and_a_cap`,
@@ -6577,3 +6578,20 @@ shows: fully drawn while it fits, gone once past the edge. It is the row's opaci
 wallpaper behind the sidebar still shows through. Held by `a_row_cut_by_the_card_fades_out` (`ui_tests/quick_view.rs`;
 it fails with the fade taken out) and the `card-tabs-fade` screenshot. Source: Max, 2026-12-01 ("make is a fade out for
 the items that go behind the card").
+
+1460. **CPU temp is read from a hardware monitor the user runs, in a fixed order, and left out when none reads.** The
+Performance item "CPU temp" (`pc.cpu_temp`, card label "CPU °C", next to GPU temp, ticked by default) reads, all user
+mode with no driver and no admin rights: (1) LibreHardwareMonitor's WMI namespace `root\LibreHardwareMonitor`, class
+`Sensor`, the CPU package sensor of `/amdcpu/N` or `/intelcpu/N` ("CPU Package", "Core (Tctl/Tdie)", "Core (Tdie)",
+"Core (Tctl)", "Core Max", in that order); (2) HWiNFO's shared memory `Global\HWiNFO_SENS_SM2` ("CPU Package", "CPU
+(Tctl/Tdie)", "CPU Tctl/Tdie", "CPU (Tctl)", "CPU Die (average)"; the header's own offsets and element sizes, every
+read bounds-checked, a copy parsed, "DEAD" or a poll older than 60 s read as none, °F turned to °C); (3) the ACPI
+thermal zone through PDH (Kelvin; the board's zone, the hottest plausible one). Only 5 to 125 °C counts. The sources are
+opened once, on the probe's and the sampler's own threads (never the UI thread); the WMI connect runs on a helper thread
+given up after 3 s and every WMI step waits 1 s at most (a timeout drops LHM for the run). No source reads: the item is
+left out of the popover and the card (rule 1417), never a dash. A saved list gets it unticked at the end (rule 1413).
+Held by `cpu_temp::tests` (each parser on fake rows and buffers, the order, none reads none), `every_item_reads_its_value_and_units`,
+`unreadable_items_are_left_out` (left out without a source; drawn in Bars and Dials with one) and the ignored live check
+`pc_read::win::live::each_cpu_temp_source_on_this_pc`. Source: Max, 2026-12-05 ("we dont have cpu temp in the small
+display quick view card, fix that"); on his PC (Ryzen 9 9950X3D, ASUS board) Windows' own thermal zone counters return
+nothing, so a monitor is needed.

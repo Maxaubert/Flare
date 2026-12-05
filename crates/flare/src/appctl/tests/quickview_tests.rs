@@ -39,6 +39,7 @@ fn all_caps() -> Caps {
         gpu: true,
         vram: true,
         gpu_temp: true,
+        cpu_temp: true,
         disk_io: true,
         net: true,
         battery: true,
@@ -125,7 +126,11 @@ fn the_defaults_show_usage_then_performance_and_a_reading_fills_them() {
         vec!["claude.weekly", "claude.fable", "pc.cpu", "pc.ram"]
     );
     f.ctl.borrow_mut().on_msg(UiMsg::PcCaps(all_caps()));
-    assert_eq!(card(&f).len(), 5, "the probe found the GPU");
+    assert_eq!(
+        card(&f).len(),
+        6,
+        "the probe found the GPU and the CPU temp"
+    );
     assert_eq!(values(&f)[..1], ["\u{2013}"], "no reading yet");
     let id = f.ctl.borrow().front_id().unwrap();
     let now = unix_now();
@@ -239,7 +244,13 @@ fn the_popover_writes_ticks_and_each_sections_style() {
     assert_eq!(p[0].name.as_str(), "CLAUDE USAGE");
     assert_eq!(p.iter().filter(|p| p.kind == 0).count(), 2);
     let rows: Vec<String> = p.iter().map(|p| p.id.to_string()).collect();
-    for id in ["claude.weekly", "claude.fable", "pc.cpu", "pc.ram"] {
+    for id in [
+        "claude.weekly",
+        "claude.fable",
+        "pc.cpu",
+        "pc.ram",
+        "pc.cpu_temp",
+    ] {
         f.ctl.borrow_mut().quick_toggle(id);
     }
     assert_eq!(qi_shown(&f), vec!["pc.gpu"]);

@@ -34,6 +34,7 @@ fn all_caps() -> Caps {
         gpu: true,
         vram: true,
         gpu_temp: true,
+        cpu_temp: true,
         disk_io: true,
         net: true,
         battery: true,
@@ -66,6 +67,7 @@ fn facts() -> Facts {
             gpu: Some(0.47),
             vram: Some(((93 << 30) / 10, 16 << 30)),
             gpu_temp: Some(71.0),
+            cpu_temp: Some(58.0),
             disk: Some((812 << 30, 1000 << 30)),
             disk_io: Some((1_200_000.0, 300_000.0)),
             net: Some((4_200_000.0, 300_000.0)),
@@ -175,7 +177,7 @@ fn near(a: f32, b: f32, tol: f32) -> bool {
 }
 
 /// Rule 1403: the card is a fixed-height item right above the foot; the tab list takes the rest. The defaults: two
-/// Bars rows (Weekly and Fable), the rule, a row of three dials.
+/// Bars rows (Weekly and Fable), the rule, a row of three dials and CPU temp under them.
 #[test]
 fn the_card_sits_above_the_foot_and_the_tab_list_keeps_the_rest() {
     for s in SCALES {
@@ -183,7 +185,11 @@ fn the_card_sits_above_the_foot_and_the_tab_list_keeps_the_rest() {
         assert!(h.comp.get_quick_visible(), "scale {s}");
         let ch = h.comp.get_quick_h();
         assert!(
-            near(ch, 10.0 + 20.0 + 8.0 + 20.0 + 19.0 + 46.0 + 10.0, 1.0),
+            near(
+                ch,
+                10.0 + 20.0 + 8.0 + 20.0 + 19.0 + 46.0 + 8.0 + 46.0 + 10.0,
+                1.0
+            ),
             "scale {s}: card {ch}"
         );
         // 8 below the card, then the foot (51).
@@ -415,7 +421,10 @@ fn each_section_draws_in_its_own_style_with_a_rule_between() {
 #[test]
 fn a_row_cut_by_the_card_fades_out() {
     for s in SCALES {
-        let h = side(s, 12, &defaults());
+        // The defaults before CPU temp (one dial row): there the list's edge cuts a row part way.
+        let mut list = defaults();
+        list[1].on.retain(|i| i != "pc.cpu_temp");
+        let h = side(s, 12, &list);
         let f = h.render();
         let list_h = h.comp.get_list_h();
         let bottom = h.comp.get_quick_y() - 4.0;
@@ -1063,6 +1072,12 @@ fn screenshots_of_the_card_and_the_popover() {
             "pc.net",
         ]);
         save(side(s, 1, &more).render(), "card-more-perf");
+        // CPU temp beside GPU temp, in Dials and in Bars (rule 1460).
+        let mut temps = list.clone();
+        temps[1].on = ids(&["pc.cpu", "pc.gpu_temp", "pc.cpu_temp"]);
+        save(side(s, 1, &temps).render(), "card-temps-dials");
+        temps[1].style = SectionStyle::Bars;
+        save(side(s, 1, &temps).render(), "card-temps-bars");
         save(pop(s).h.render(), "popover");
         let p = pop_with(
             s,
