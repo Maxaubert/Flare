@@ -12,6 +12,8 @@ use crate::kv::PrefStore;
 pub const RECENT_CAP: usize = 40;
 /// Remote tabs' folders kept in storage (rule 1213; never listed in the + menu since rule 1357).
 pub const REMOTE_CAP: usize = 12;
+// The history always has more than the menu can show, whatever the setting's top is.
+const _: () = assert!(RECENT_CAP > crate::new_tab::RECENT_SHOWN_MAX as usize);
 
 const RECENT_KEY: &str = "flare.recentRoots";
 const PIN_KEY: &str = "flare.pinnedRoots";
@@ -320,7 +322,6 @@ mod tests {
             list = with_root(&list, &format!("C:\\f{i}"));
         }
         assert_eq!(list.len(), RECENT_CAP);
-        const _: () = assert!(RECENT_CAP >= 30);
         assert_eq!(list[0], "C:\\f59");
         assert_eq!(list[29], "C:\\f30");
         assert_eq!(with_root(&v(&["C:\\x"]), "   "), v(&["C:\\x"]));

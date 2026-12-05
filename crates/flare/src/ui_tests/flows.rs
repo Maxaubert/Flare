@@ -755,6 +755,29 @@ fn closing_the_last_tab_lands_on_the_start_screen() {
     assert_eq!(f.log.borrow().quit, 0);
 }
 
+/// Rule 1470 (review of #370): the real start screen lists "Recent folders shown" places, and follows the setting
+/// while it is in front: 5 by default, then 30, then 12.
+#[test]
+fn the_start_screen_lists_the_recent_folders_shown_count() {
+    let f = Fx::with_prefs(Opts::default().saved(&["C:\\p1"]), |p| {
+        for n in names(36).iter().rev() {
+            remember_root(p, n);
+        }
+    });
+    f.restore();
+    let (x, y) = f.tab_center(0);
+    f.h.middle_click(x, y);
+    f.h.advance(500);
+    assert_eq!(f.h.comp.get_front_kind(), 2, "the start screen");
+    assert_eq!(f.h.comp.get_places().row_count(), 5, "the default count");
+    set_recent_shown(&f.prefs, 30);
+    f.pump();
+    assert_eq!(f.h.comp.get_places().row_count(), 30, "the count at 30");
+    set_recent_shown(&f.prefs, 12);
+    f.pump();
+    assert_eq!(f.h.comp.get_places().row_count(), 12, "the count at 12");
+}
+
 #[test]
 fn dragging_the_first_tab_moves_it_and_not_the_window() {
     let f = Fx::new(Opts::default().saved(&["C:\\a", "C:\\b", "C:\\c"]));

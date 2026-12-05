@@ -561,7 +561,7 @@ pub const APP_OPTIONS: [RowDef; 26] = [
     RowDef {
         id: "recent-shown",
         label: "Recent folders shown",
-        sub: "How many the folder menu lists.",
+        sub: "How many the folder menu and the start screen list.",
         section: "opening",
         page: "terminal",
         icon: "folder",

@@ -6363,14 +6363,19 @@ view that should by default be off, so that u still see folders in that list eve
 Terminal > Opening terminals has two new rows under "Folder for new tabs". "Recent folders shown"
 (`flare.newtab.recentShown`, 1 to 30, 5 by default) is a stepper: a minus button, the number in a field, a plus button,
 one 32 px box in the row-button look. Each button steps by one and is off at its end; both are icon-only, so they say a
-tooltip ("One fewer", "One more"); the field has none. The field commits on Enter and when it loses the focus: a whole
-number is clamped to 1..30 (a huge one is 30, zero or a negative one is 1), anything else is refused, and the field goes
-back to the number in force. "Hide folders open in a tab" (`flare.newtab.hideOpen`) is a switch, off by default: off, a
+tooltip ("One fewer", "One more"); the field has none. A whole number typed in the field is stored at once, with no
+Enter (each change draws the Settings page again, so a number held only in the field would be lost to a click on another
+row): it is clamped to 1..30 (a huge one is 30, zero or a negative one is 1). Anything else waits in the field and is
+refused on Enter or when the focus leaves, and the field goes back to the number in force. A rebuilt page gives the keys
+back to the part that had them (minus, the field with what was typed, or plus), so typing and Space on a button go on
+across rebuilds; a button with the keys shows an accent hairline inside its square, and the tip goes when a step reaches
+the end. "Hide folders open in a tab" (`flare.newtab.hideOpen`) is a switch, off by default: off, a
 folder with an open local tab is listed like any other, its pin too; on, rules 1269, 1298 and 1357 hold as written. The
 folder menu (the strip's + right-click and the sidebar's arrow) lists the pins, then that many unpinned recents; the
 start screen lists the same number. The starters (Documents, Downloads, Desktop, the user folder) still fill only the
 first five spots, so a count of 30 with a few recents lists no starter. `flare.recentRoots` now keeps 40 folders (was
-12), so the menu has 30 to show even when some are hidden; the remote list (`flare.recentRemoteRoots`) stays at 12. A
+12), so the menu has 30 to show even when some are hidden (with more than ten of the 40 pinned or hidden as open, fewer
+than 30 are listed; accepted); the remote list (`flare.recentRemoteRoots`) stays at 12. A
 menu taller than the window is capped and scrolls (as before), and the start screen's list scrolls above its footer
 (rule 1346). Both rows are found by Settings search and apply at once with Settings open. Native:
 `flare_settings::new_tab::{recent_shown, set_recent_shown, parse_recent_shown, hide_open_folders,
@@ -6383,6 +6388,7 @@ set_hide_open_folders}`, `Control::Stepper` and `SetKind.stepper` with `SetStepp
 `the_recent_folder_rows_are_found` (`find.rs`), `open_folders_stay_listed_until_hiding_them_is_switched_on`,
 `the_menu_lists_as_many_recents_as_the_setting_says`, `starters_fill_only_the_first_five_spots_whatever_the_count`
 (`menus_ui.rs`), the stepper tests in `ui_tests/settings_controls.rs`,
-`the_recent_folder_rows_apply_while_settings_is_open` (`ui_tests/settings_live.rs`),
+`the_recent_folder_rows_apply_while_settings_is_open` and `the_recent_count_stepper_takes_clicks_and_keys_across_rebuilds`
+(`ui_tests/settings_live.rs`), `the_start_screen_lists_the_recent_folders_shown_count`,
 `thirty_recents_fill_the_folder_menu_and_open_ones_stay_until_hidden` (`ui_tests/flows.rs`) and
 `thirty_places_scroll_under_the_mark_to_the_last_one` (`ui_tests/start.rs`). Source: Max, 2026-12-05.

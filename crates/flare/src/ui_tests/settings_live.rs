@@ -502,6 +502,76 @@ fn the_recent_folder_rows_apply_while_settings_is_open() {
     }
 }
 
+/// Review of #370: the stepper drawn on the Terminal page, driven by the pointer and the keys. Every change draws the
+/// page again, so this holds that nothing is lost to the rebuild: a number typed without Enter is stored at once and
+/// survives a change on another row, the second key of "12" still lands in the field, and Space on the plus steps
+/// twice in a row. At 100% and 150%.
+#[test]
+fn the_recent_count_stepper_takes_clicks_and_keys_across_rebuilds() {
+    use flare_settings::new_tab::{hide_open_folders, recent_shown};
+    for s in [1.0_f32, 1.5] {
+        let f = Fx::new(s);
+        f.page("terminal");
+        // A drawn frame lays the page out, and the stepper reports where it landed.
+        let _ = f.h.render();
+        f.h.advance(0);
+        let (x, y) = (f.b().get_stepper_x(), f.b().get_stepper_y());
+        assert!(x > 0.0 && y > 0.0, "scale {s}: the stepper is at {x},{y}");
+        let mid = y + 16.0;
+        let (minus, field, plus) = (x + 16.0, x + 54.0, x + 108.0 - 16.0);
+        let type_keys = |keys: &str| {
+            for k in keys.chars() {
+                f.h.key_text(&k.to_string());
+                f.pump();
+            }
+        };
+
+        f.h.click(plus, mid);
+        f.pump();
+        assert_eq!(recent_shown(&f.prefs), 6, "scale {s}: plus");
+        f.h.click(minus, mid);
+        f.pump();
+        f.h.click(minus, mid);
+        f.pump();
+        assert_eq!(recent_shown(&f.prefs), 4, "scale {s}: minus twice");
+
+        // Type 12 with no Enter: each key lands in the field the rebuild made, and the number is stored at once.
+        f.h.click(field, mid);
+        f.pump();
+        f.h.key_with(false, true, "a");
+        f.pump();
+        type_keys("12");
+        assert_eq!(recent_shown(&f.prefs), 12, "scale {s}: typed 12");
+        // A change on another row draws the page again; 12 stays.
+        f.switch("recent-hide-open", true);
+        assert!(hide_open_folders(&f.prefs));
+        assert_eq!(
+            recent_shown(&f.prefs),
+            12,
+            "scale {s}: kept after the switch"
+        );
+        assert_eq!(drawn_row(&f, "recent-shown").unwrap().num, 12);
+
+        // Tab to the plus, then Space twice: the plus keeps the keys after each rebuild.
+        f.h.click(field, mid);
+        f.pump();
+        type_keys("\t  ");
+        assert_eq!(
+            recent_shown(&f.prefs),
+            14,
+            "scale {s}: Space twice on the plus"
+        );
+        // Shift+Tab back to the field, select all, and a big number is clamped.
+        f.h.key_with(true, false, "\t");
+        f.pump();
+        f.h.key_with(false, true, "a");
+        f.pump();
+        type_keys("99\n");
+        assert_eq!(recent_shown(&f.prefs), 30, "scale {s}: clamped");
+        f.still_open("the stepper");
+    }
+}
+
 /// The sweep's guard: every key a row stores and the look, the help panel and the dictation
 /// controller do not own reaches the tab view's own listener, so a row added later is live too.
 /// The owned keys are checked from the other side: the look keys are heard as a look change, and
