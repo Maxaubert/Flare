@@ -12,7 +12,7 @@ import { PluginSheet } from "plugin_sheet.slint";
 import { HotkeySheet } from "hotkey_sheet.slint";
 import { SetFrame } from "frame.slint";
 import { SetRowFrame, SetBlockFrame, SetPanel, SetSectionHeading } from "row.slint";
-import { SetSwitch, SetSegmented, SetSaveButton, SetRowButton, SetResetLink, SetTextField } from "controls.slint";
+import { SetSwitch, SetSegmented, SetSaveButton, SetRowButton, SetResetLink, SetTextField, SetStepper } from "controls.slint";
 import { SetSlider } from "slider.slint";
 import { SetSelect, SelectMenu } from "select.slint";
 import { ColourField, ColourPopover } from "colour.slint";
@@ -388,6 +388,29 @@ component RowControls inherits HorizontalLayout {
                 }
             }
             changed(v) => { SettingsBridge.row-slide(root.data.id, v); }
+        }
+    }
+    // The stepper (rule 1470): minus and plus send the next number through row-slide; the field sends what was typed
+    // through row-text when it commits (Enter or the focus leaving), and Rust clamps it or refuses it.
+    if root.data.kind == SetKind.stepper: VerticalLayout {
+        alignment: center;
+        property <bool> want: root.wants;
+        changed want => {
+            if self.want {
+                st.focus-me();
+                SettingsBridge.focus-id = "";
+            }
+        }
+        st := SetStepper {
+            value: root.data.num;
+            min: root.data.num-min;
+            max: root.data.num-max;
+            off: root.data.off;
+            label: root.data.label;
+            sub: root.data.sub;
+            stepped(v) => { SettingsBridge.row-slide(root.data.id, v); }
+            committed(t) => { SettingsBridge.row-text(root.data.id, t); }
+            tip(t, x, y, w, h) => { SettingsBridge.tip(t, x, y, w, h); }
         }
     }
     if root.data.kind == SetKind.colour && root.data.reset: VerticalLayout {

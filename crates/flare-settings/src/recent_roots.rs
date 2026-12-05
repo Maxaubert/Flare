@@ -1,16 +1,17 @@
 //! Recent and pinned folders, their labels and the + menu list (Task 4).
 //!
-//! Keys `flare.recentRoots` (history, capped at 12, the front is the newest) and `flare.pinnedRoots`
+//! Keys `flare.recentRoots` (history, capped at 40 so the 30 the menu can show have spots to spare for folders hidden
+//! by an open tab, rule 1470; the front is the newest) and `flare.pinnedRoots`
 //! (pins in the order they were pinned). A visit never touches the pins; a pin never falls off history.
 
 use std::collections::HashMap;
 
 use crate::kv::PrefStore;
 
-/// Kept in storage.
-pub const RECENT_CAP: usize = 12;
-/// Shown under the pins in the + menu.
-pub const RECENT_SHOWN: usize = 5;
+/// This machine's folders kept in storage: more than the most the menu shows (30, rule 1470).
+pub const RECENT_CAP: usize = 40;
+/// Remote tabs' folders kept in storage (rule 1213; never listed in the + menu since rule 1357).
+pub const REMOTE_CAP: usize = 12;
 
 const RECENT_KEY: &str = "flare.recentRoots";
 const PIN_KEY: &str = "flare.pinnedRoots";
@@ -189,7 +190,7 @@ pub fn with_remote_root(
             .filter(|x| !(x.machine == m && (x.path == p || (fold_case && same(&x.path, p)))))
             .cloned(),
     );
-    out.truncate(RECENT_CAP);
+    out.truncate(REMOTE_CAP);
     out
 }
 
@@ -312,13 +313,16 @@ mod tests {
     }
 
     #[test]
-    fn with_root_caps_at_twelve_and_ignores_blank() {
+    fn with_root_keeps_at_least_thirty_and_ignores_blank() {
+        // Rule 1470: the menu can show 30, so the history keeps more than that.
         let mut list = Vec::new();
-        for i in 0..20 {
+        for i in 0..60 {
             list = with_root(&list, &format!("C:\\f{i}"));
         }
-        assert_eq!(list.len(), 12);
-        assert_eq!(list[0], "C:\\f19");
+        assert_eq!(list.len(), RECENT_CAP);
+        assert!(RECENT_CAP >= 30);
+        assert_eq!(list[0], "C:\\f59");
+        assert_eq!(list[29], "C:\\f30");
         assert_eq!(with_root(&v(&["C:\\x"]), "   "), v(&["C:\\x"]));
     }
 
@@ -462,7 +466,7 @@ mod tests {
         for i in 0..20 {
             remember_remote_root(&s, "mac", &format!("/f{i}"), false);
         }
-        assert_eq!(remote_roots(&s).len(), RECENT_CAP);
+        assert_eq!(remote_roots(&s).len(), REMOTE_CAP);
         s.set(
             REMOTE_KEY,
             "[\"/a\", {\"machine\": \"mac\"}, {\"machine\": \"m\", \"path\": \"/p\"}]",
@@ -507,7 +511,7 @@ mod tests {
         }
         assert_eq!(pinned_roots(&s), v(&["C:\\keep"]));
         assert!(is_pinned(&s, "c:\\KEEP"));
-        let menu = plus_menu_list(&pinned_roots(&s), &recent_roots(&s), RECENT_SHOWN);
+        let menu = plus_menu_list(&pinned_roots(&s), &recent_roots(&s), 5);
         assert_eq!(menu[0], place("C:\\keep", true));
         toggle_pin(&s, "C:\\keep");
         assert!(pinned_roots(&s).is_empty());

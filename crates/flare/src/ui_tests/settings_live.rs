@@ -443,6 +443,65 @@ fn the_diagnostics_rows_act_while_settings_is_open() {
     }
 }
 
+/// The drawn row with this id on the page in front, if any.
+fn drawn_row(f: &Fx, id: &str) -> Option<crate::SetRow> {
+    use slint::Model;
+    let sections = f.b().get_sections();
+    (0..sections.row_count())
+        .filter_map(|i| sections.row_data(i))
+        .flat_map(|s| {
+            let rows = s.rows;
+            (0..rows.row_count())
+                .filter_map(|j| rows.row_data(j))
+                .collect::<Vec<_>>()
+        })
+        .find(|r| r.id.as_str() == id)
+}
+
+/// Rule 1470 (Max, 2026-12-05): "Recent folders shown" is a stepper from 1 to 30 showing 5, and "Hide folders open in
+/// a tab" a switch that is off. The stepper's buttons and a typed number are stored clamped (words change nothing),
+/// the switch flips, and the page draws what is stored, all with Settings open. At 100% and 150%.
+/// `FLARE_SAVE_RECENT_PNG=<dir>` saves the Terminal page before and after.
+#[test]
+fn the_recent_folder_rows_apply_while_settings_is_open() {
+    use flare_settings::new_tab::{hide_open_folders, recent_shown};
+    for s in [1.0_f32, 1.5] {
+        let f = Fx::new(s);
+        f.page("terminal");
+        let save = |tag: &str| {
+            if let Ok(dir) = std::env::var("FLARE_SAVE_RECENT_PNG") {
+                let name = format!("settings-terminal-{tag}-{}.png", (s * 100.0) as u32);
+                f.h.render()
+                    .save_png(&std::path::Path::new(&dir).join(name))
+                    .unwrap();
+            }
+        };
+        let row = drawn_row(&f, "recent-shown").expect("the count row is drawn");
+        assert_eq!(row.kind, crate::SetKind::Stepper, "scale {s}");
+        assert_eq!((row.num, row.num_min, row.num_max), (5, 1, 30));
+        assert_eq!(row.label.as_str(), "Recent folders shown");
+        let hide = drawn_row(&f, "recent-hide-open").expect("the hide row is drawn");
+        assert_eq!(hide.kind, crate::SetKind::Switch);
+        assert!(!hide.on, "scale {s}: off by default");
+        save("default");
+
+        f.b().invoke_row_slide("recent-shown".into(), 6);
+        f.pump();
+        assert_eq!(recent_shown(&f.prefs), 6, "scale {s}: plus stores 6");
+        for (typed, kept) in [("12", 12), ("99", 30), ("abc", 30), ("0", 1), ("30", 30)] {
+            f.b().invoke_row_text("recent-shown".into(), typed.into());
+            f.pump();
+            assert_eq!(recent_shown(&f.prefs), kept, "scale {s}: typed {typed}");
+        }
+        assert_eq!(drawn_row(&f, "recent-shown").unwrap().num, 30);
+        f.switch("recent-hide-open", true);
+        assert!(hide_open_folders(&f.prefs), "scale {s}");
+        assert!(drawn_row(&f, "recent-hide-open").unwrap().on);
+        save("changed");
+        f.still_open("the recent folder rows");
+    }
+}
+
 /// The sweep's guard: every key a row stores and the look, the help panel and the dictation
 /// controller do not own reaches the tab view's own listener, so a row added later is live too.
 /// The owned keys are checked from the other side: the look keys are heard as a look change, and

@@ -2101,17 +2101,22 @@ impl AppCtl {
         app.set_version_text(format!("Version {}", crate::app_facts::version()).into());
 
         if view.front_kind == 2 {
-            let places: Vec<Place> =
-                place_rows(&pinned_roots(&self.prefs), &recent_roots(&self.prefs))
-                    .into_iter()
-                    .map(|p| Place {
-                        path: p.path.into(),
-                        name: p.name.into(),
-                        near: p.near.into(),
-                        label: p.label.into(),
-                        pinned: p.pinned,
-                    })
-                    .collect();
+            // The Recent folders shown setting counts here too (rule 1470).
+            let shown = flare_settings::new_tab::recent_shown(&self.prefs) as usize;
+            let places: Vec<Place> = place_rows(
+                &pinned_roots(&self.prefs),
+                &recent_roots(&self.prefs),
+                shown,
+            )
+            .into_iter()
+            .map(|p| Place {
+                path: p.path.into(),
+                name: p.name.into(),
+                near: p.near.into(),
+                label: p.label.into(),
+                pinned: p.pinned,
+            })
+            .collect();
             app.set_places(ModelRc::from(Rc::new(VecModel::from(places))));
         }
 

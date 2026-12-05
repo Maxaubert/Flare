@@ -4574,7 +4574,9 @@ and `no_error_keeps_todays_look_and_the_error_does_not_move_the_box`. No line un
 `the_secret_box_ends_at_cancel_with_no_line_under_it` (`ui_tests/secret_error.rs`, both looks, every scale) and the
 e2e `brand` scenario (the box ends 16 px under Cancel). Source: Max, 2026-11-15, and 2026-11-16 for the line's removal.
 
-1269. **The folder menu leaves out the folders of open tabs.** Max, 2026-11-15: the New tab button's folder menu (and
+1269. **The folder menu leaves out the folders of open tabs.** (Amended by rule 1470 on 2026-12-05: this holds only
+while Settings > Terminal > "Hide folders open in a tab" is on; it is off by default, and then open folders are listed.)
+Max, 2026-11-15: the New tab button's folder menu (and
 the strip's right-click on +) listed folders that already had a terminal tab. Now, when the menu opens, an unpinned
 recent or starter folder that an open local shell tab is in is not listed. (Amended by rule 1357 on 2026-11-21: a pin
 with an open tab is left out too; it used to always stay.) Two spellings of one folder match: a trailing slash, either slash, the `\\?\` prefix and, on Windows, any
@@ -4943,7 +4945,8 @@ with the same TXT name, system and port, are one computer: the one without the s
 proof, so a copy is never tried first) (`merge_nearby` in `flare/src/pairing.rs`). Another port, another system or a suffix that is not a number
 stays apart. Held by `a_computer_found_twice_after_a_name_conflict_shows_once` (`flare/src/pairing_tests.rs`). Source:
 Max, 2026-11-18.
-1298. **Older recents fill the folder menu's spots that open tabs leave.** Max, 2026-11-18: "the new tab right click
+1298. **Older recents fill the folder menu's spots that open tabs leave.** (Amended by rule 1470 on 2026-12-05: only
+while hiding open folders is on, and "the newest five" is now the Recent folders shown count, 1 to 30.) Max, 2026-11-18: "the new tab right click
 menu only shows choose a folder on this machine or the mac, no recent folders". His `flare.recentRoots` held twelve
 folders, and the seven newest each had an open tab. Rule 1269 took the newest five first and then hid those with a
 tab, and a hidden folder's spot stayed empty, so all five spots were empty and only "Choose a folder…" and the
@@ -5742,7 +5745,8 @@ fits is laid out and behaves exactly as before. The wheel reaches the last row. 
 `a_menu_taller_than_the_window_is_capped_and_scrolls_to_its_last_row`, `a_tall_dropdown_stays_in_the_window` and
 `a_flyout_taller_than_the_window_is_capped_and_scrolls` (`crates/flare/src/ui_tests/menus.rs`). Source: audit report
 `research/audit/2026-11-18-flare-full.md`, 2026-11-20.
-1357. **The + menu is this PC, then the machines, then a rule and this PC's recents without a tab.** Max, 2026-11-21,
+1357. **The + menu is this PC, then the machines, then a rule and this PC's recents without a tab.** (Amended by rule
+1470 on 2026-12-05: "without a tab" only while hiding open folders is on; off by default.) Max, 2026-11-21,
 with a screenshot of the New tab folder menu: "move the remote option to be the second option 1 this pc 2 remote |
 recent folders, excluding ones that are open. only recents from this pc". His menu listed five pinned folders that all
 had an open tab, then remote folders, then the machine last. Now the menu is "Choose a folder…" (this PC), then right
@@ -6350,3 +6354,35 @@ idle sleep stays the keep-awake's (rules 296, 1302); under `--e2e` a counter sta
 options checked on macOS only) and `the_host_holds_app_nap_off_while_a_remote_viewer_follows_a_tab`
 (`ui_tests/agent_flows/remote_flows.rs`). Source: Max, 2026-11-28 ("when i type since it uses ssh, theres a big
 delay"; step 1 approved: measure and quick wins, no push protocol).
+
+1470. **The folder menu lists as many recent folders as Settings says, and lists open folders unless told to hide
+them.** Max, 2026-12-05: "raise the limit of how many things can show up in the recently used folders for new tab. and
+add a setting for it where the user can choose, but it needs a cap though. maybe 30 folders with 5 as default, make it
+an input field with - number + in settings, also add a toggle of whether or not to show already open folders in that
+view that should by default be off, so that u still see folders in that list even if they are open as tabs". Settings >
+Terminal > Opening terminals has two new rows under "Folder for new tabs". "Recent folders shown"
+(`flare.newtab.recentShown`, 1 to 30, 5 by default) is a stepper: a minus button, the number in a field, a plus button,
+one 32 px box in the row-button look. Each button steps by one and is off at its end; both are icon-only, so they say a
+tooltip ("One fewer", "One more"); the field has none. The field commits on Enter and when it loses the focus: a whole
+number is clamped to 1..30 (a huge one is 30, zero or a negative one is 1), anything else is refused, and the field goes
+back to the number in force. "Hide folders open in a tab" (`flare.newtab.hideOpen`) is a switch, off by default: off, a
+folder with an open local tab is listed like any other, its pin too; on, rules 1269, 1298 and 1357 hold as written. The
+folder menu (the strip's + right-click and the sidebar's arrow) lists the pins, then that many unpinned recents; the
+start screen lists the same number. The starters (Documents, Downloads, Desktop, the user folder) still fill only the
+first five spots, so a count of 30 with a few recents lists no starter. `flare.recentRoots` now keeps 40 folders (was
+12), so the menu has 30 to show even when some are hidden; the remote list (`flare.recentRemoteRoots`) stays at 12. A
+menu taller than the window is capped and scrolls (as before), and the start screen's list scrolls above its footer
+(rule 1346). Both rows are found by Settings search and apply at once with Settings open. Native:
+`flare_settings::new_tab::{recent_shown, set_recent_shown, parse_recent_shown, hide_open_folders,
+set_hide_open_folders}`, `Control::Stepper` and `SetKind.stepper` with `SetStepper` (`ui/settings/controls.slint`),
+`menus_ui::folder_rows`, `flare_tabs::places::place_rows`, `recent_roots::{RECENT_CAP, REMOTE_CAP}`. Held by
+`the_count_is_five_until_set_and_stays_in_one_to_thirty`, `typed_counts_are_clamped_and_words_are_refused`,
+`open_folders_are_shown_until_hiding_is_switched_on` (`new_tab.rs`), `with_root_keeps_at_least_thirty_and_ignores_blank`
+(`recent_roots.rs`), `the_recent_folder_count_is_stored_clamped` (`actions.rs`),
+`the_recent_folder_rows_are_a_one_to_thirty_stepper_and_an_off_switch` (`page/terminal.rs`),
+`the_recent_folder_rows_are_found` (`find.rs`), `open_folders_stay_listed_until_hiding_them_is_switched_on`,
+`the_menu_lists_as_many_recents_as_the_setting_says`, `starters_fill_only_the_first_five_spots_whatever_the_count`
+(`menus_ui.rs`), the stepper tests in `ui_tests/settings_controls.rs`,
+`the_recent_folder_rows_apply_while_settings_is_open` (`ui_tests/settings_live.rs`),
+`thirty_recents_fill_the_folder_menu_and_open_ones_stay_until_hidden` (`ui_tests/flows.rs`) and
+`thirty_places_scroll_under_the_mark_to_the_last_one` (`ui_tests/start.rs`). Source: Max, 2026-12-05.

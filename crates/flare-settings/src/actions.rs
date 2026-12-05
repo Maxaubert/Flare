@@ -206,6 +206,7 @@ fn switch(ctx: &Ctx, row: &str, on: bool) -> Vec<Effect> {
         "notify-ask" => agent_prefs::set_notify_ask_on(p, on),
         "device-shutdown" => agent_prefs::set_device_shutdown_on_quit(p, on),
         "help-enabled" => help_prefs::set_help_enabled(p, on),
+        "recent-hide-open" => new_tab::set_hide_open_folders(p, on),
         "term-caret-blink" => ctx.look.set_caret_blink(on),
         _ => {}
     }
@@ -242,8 +243,11 @@ fn choose(ctx: &Ctx, row: &str, option: &str) -> Vec<Effect> {
 }
 
 fn slide(ctx: &Ctx, row: &str, value: u32) {
-    if row == "term-font" {
-        ctx.look.set_font_pct(value);
+    match row {
+        "term-font" => ctx.look.set_font_pct(value),
+        // The stepper's new number (rule 1470), clamped to 1..=30 by the setter.
+        "recent-shown" => new_tab::set_recent_shown(ctx.prefs, value),
+        _ => {}
     }
 }
 
@@ -740,6 +744,25 @@ mod tests {
             }),
             vec![Effect::PickFolder]
         );
+    }
+
+    /// Rule 1470: the stepper's number is stored clamped to 1..=30.
+    #[test]
+    fn the_recent_folder_count_is_stored_clamped() {
+        let r = Rig::new();
+        assert_eq!(new_tab::recent_shown(&r.prefs), 5);
+        for (sent, kept) in [(12, 12), (0, 1), (31, 30), (30, 30), (1, 1)] {
+            r.go(Event::Slide {
+                row: "recent-shown".into(),
+                value: sent,
+            });
+            assert_eq!(new_tab::recent_shown(&r.prefs), kept, "sent {sent}");
+        }
+        r.go(Event::Switch {
+            row: "recent-hide-open".into(),
+            on: true,
+        });
+        assert!(new_tab::hide_open_folders(&r.prefs));
     }
 
     #[test]

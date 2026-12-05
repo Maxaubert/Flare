@@ -11,7 +11,9 @@ use super::{
 use crate::agent_prefs::agent_guard;
 use crate::help_prefs::help_enabled;
 use crate::look::CARET_SHAPES;
-use crate::new_tab::new_tab_folder;
+use crate::new_tab::{
+    RECENT_SHOWN_MAX, RECENT_SHOWN_MIN, hide_open_folders, new_tab_folder, recent_shown,
+};
 use crate::rows::{RowDef, row};
 use crate::term_prefs::{
     agent_eval, agent_keys, app_network, dev_preview, hover_thumbs, open_previews,
@@ -109,9 +111,25 @@ fn opening_section(env: &PageEnv<'_>) -> SectionModel {
         )
     };
 
+    // Rule 1470: how many recent folders the folder menu lists, and whether it hides the ones that have a tab.
+    let shown = plain_row(
+        def("recent-shown"),
+        Control::Stepper {
+            value: recent_shown(env.prefs),
+            min: RECENT_SHOWN_MIN,
+            max: RECENT_SHOWN_MAX,
+        },
+    );
+    let hide_open = switch_row(def("recent-hide-open"), hide_open_folders(env.prefs));
+
     section(
         "opening",
-        vec![BlockModel::Row(newtab_row), BlockModel::Row(verb_row)],
+        vec![
+            BlockModel::Row(newtab_row),
+            BlockModel::Row(shown),
+            BlockModel::Row(hide_open),
+            BlockModel::Row(verb_row),
+        ],
     )
 }
 
@@ -380,6 +398,8 @@ mod tests {
             vec![
                 "term-shell",
                 "newtab-mode",
+                "recent-shown",
+                "recent-hide-open",
                 "explorer-verb",
                 "agent-keys",
                 "agent-guard",
@@ -588,6 +608,42 @@ mod tests {
         e.home = String::new();
         let page = build_terminal(&e);
         assert_eq!(the_row(&page, "newtab-mode").row_tip, "");
+    }
+
+    /// Rule 1470: the count is a stepper from 1 to 30 showing 5 until changed, and the hide switch is off until on.
+    #[test]
+    fn the_recent_folder_rows_are_a_one_to_thirty_stepper_and_an_off_switch() {
+        let prefs = PrefStore::memory();
+        let look = LookStore::new(prefs.clone());
+        let face: &dyn Fn(&str) -> String = &face_of_test;
+        let page = build_terminal(&env(&prefs, &look, face));
+        let shown = the_row(&page, "recent-shown");
+        assert_eq!(shown.label, "Recent folders shown");
+        assert_eq!(
+            shown.control,
+            Control::Stepper {
+                value: 5,
+                min: 1,
+                max: 30
+            }
+        );
+        assert_eq!(shown.row_tip, "", "a labelled control has no tooltip");
+        let hide = the_row(&page, "recent-hide-open");
+        assert_eq!(hide.label, "Hide folders open in a tab");
+        assert_eq!(hide.control, Control::Switch { on: false });
+        assert!(hide.tap);
+
+        crate::new_tab::set_recent_shown(&prefs, 30);
+        crate::new_tab::set_hide_open_folders(&prefs, true);
+        let page = build_terminal(&env(&prefs, &look, face));
+        assert!(matches!(
+            the_row(&page, "recent-shown").control,
+            Control::Stepper { value: 30, .. }
+        ));
+        assert_eq!(
+            the_row(&page, "recent-hide-open").control,
+            Control::Switch { on: true }
+        );
     }
 
     #[test]
