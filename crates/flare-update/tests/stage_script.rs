@@ -58,6 +58,7 @@ fn the_stage_script_writes_a_stage_the_app_accepts_and_a_second_replaces_it() {
         ("flare-mcp.exe", "mcp"),
         ("flare-parakeet-host.exe", "host"),
         ("flare-emu-host.exe", "emu"),
+        ("flare-temp-helper.exe", "temp"),
     ] {
         std::fs::write(bin.join(f), body).unwrap();
     }
@@ -73,6 +74,8 @@ fn the_stage_script_writes_a_stage_the_app_accepts_and_a_second_replaces_it() {
     assert!(m.files.contains_key("flare-mcp.exe"));
     // Android plan PR A6: the emu host and, beside it, the checked-in agent helper jar, as pack.ps1 ships them.
     assert!(m.files.contains_key("flare-emu-host.exe"));
+    // Rule 1485: the CPU temperature helper, as pack.ps1 ships it (staging only copies it; it installs nothing).
+    assert!(m.files.contains_key("flare-temp-helper.exe"));
     assert_eq!(
         std::fs::read(root.join("staged").join("flare-agent.jar")).unwrap(),
         std::fs::read(

@@ -976,6 +976,19 @@ mod win {
             t.elapsed().as_secs_f64() * 1e3
         }
 
+        /// Rule 1485: what the CPU temperature helper's pipe gives on this PC (absent until the helper is installed).
+        /// Read only: it opens the pipe like Flare does, with the server check, and installs nothing.
+        #[test]
+        #[ignore = "reads this PC's CPU temperature helper pipe and prints what it gives"]
+        fn the_cpu_temp_helper_on_this_pc() {
+            let t = Instant::now();
+            let r = flare_temp_helper::win::client::read(Duration::from_millis(500));
+            eprintln!("0. Flare's helper pipe: {r:?} in {:.1} ms", ms(t));
+            if let Ok(f) = r {
+                eprintln!("   celsius: {:?}, CCDs: {:?}", f.celsius(), f.ccds);
+            }
+        }
+
         #[test]
         #[ignore = "reads this PC's hardware monitors and prints what each source gives"]
         fn each_cpu_temp_source_on_this_pc() {
