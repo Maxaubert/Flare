@@ -41,6 +41,13 @@ pub enum Method {
     /// Text typed into a tab's shell as one paste, and an Enter after it when asked (plugins phase 5), under `input`.
     /// The only way a caller outside Flare's own interface writes into a shell (rule 2's plugin exception).
     TabsInput,
+    /// Answers the question a tab shows (session bridge, phase 3): a permission prompt with `allow_once` or `deny` only,
+    /// an AskUserQuestion with one of the options its hooks reported. Under `input`, and only with `tabs` and `sessions`
+    /// too (`Grant::may_answer`). Flare checks the question's id and its screen again before it presses one digit.
+    TabsAnswer,
+    /// Sends a message to a Claude tab that waits for one (session bridge, phase 3): one line, no control character, into
+    /// Claude's empty prompt box, then Enter. Under `input`, with `tabs` and `sessions` too.
+    TabsSend,
     /// A plugin's own small store (plugins phase 5): what it keeps, read back. No permission, never the agent's.
     StorageGet,
     StorageSet,
@@ -300,7 +307,7 @@ impl Namespace {
 
 impl Method {
     /// Every method, in documentation order.
-    pub const ALL: [Method; 79] = [
+    pub const ALL: [Method; 81] = [
         Method::Hello,
         Method::TabsList,
         Method::TabsBadgeSet,
@@ -311,6 +318,8 @@ impl Method {
         Method::ActionsSet,
         Method::SessionRead,
         Method::TabsInput,
+        Method::TabsAnswer,
+        Method::TabsSend,
         Method::StorageGet,
         Method::StorageSet,
         Method::BarShow,
@@ -395,6 +404,8 @@ impl Method {
             Method::ActionsSet => "actions.set",
             Method::SessionRead => "session.read",
             Method::TabsInput => "tabs.input",
+            Method::TabsAnswer => "tabs.answer",
+            Method::TabsSend => "tabs.send",
             Method::StorageGet => "storage.get",
             Method::StorageSet => "storage.set",
             Method::BarShow => "bar.show",
@@ -483,7 +494,7 @@ impl Method {
             Method::SidebarSet => Namespace::Sidebar,
             Method::ActionsSet => Namespace::Actions,
             Method::SessionRead => Namespace::Session,
-            Method::TabsInput => Namespace::Input,
+            Method::TabsInput | Method::TabsAnswer | Method::TabsSend => Namespace::Input,
             Method::StorageGet | Method::StorageSet => Namespace::Storage,
             Method::BarShow | Method::BarHide => Namespace::Bar,
             Method::AgentsMotionSet | Method::AgentsMotionClear => Namespace::Agents,
@@ -673,7 +684,7 @@ mod tests {
 
     #[test]
     fn every_method_and_namespace_is_listed_once() {
-        assert_eq!(Method::ALL.len(), 79);
+        assert_eq!(Method::ALL.len(), 81);
         assert_eq!(Namespace::ALL.len(), 23);
         for (i, ns) in Namespace::ALL.iter().enumerate() {
             assert!(!Namespace::ALL[..i].contains(ns), "{ns:?} twice");

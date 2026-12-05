@@ -62,6 +62,7 @@ mod panel_ctl;
 mod panel_sel;
 mod pending_question;
 mod picker_ctl;
+mod plugin_answer;
 mod plugin_ask;
 mod plugin_bar;
 mod plugin_install;

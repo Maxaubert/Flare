@@ -148,7 +148,7 @@ impl AppCtl {
     }
 
     /// Whether the plugin's live grant holds `p`.
-    fn plugin_holds(&self, plugin: &str, p: Permission) -> bool {
+    pub(super) fn plugin_holds(&self, plugin: &str, p: Permission) -> bool {
         self.mods.as_ref().is_some_and(|m| {
             matches!(
                 m.hub().grant_of_mod(plugin),
@@ -338,6 +338,7 @@ impl AppCtl {
                     plugin,
                     tab,
                     generation,
+                    send: None,
                 })));
             };
             if let Err(e) = std::thread::Builder::new()

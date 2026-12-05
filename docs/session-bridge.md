@@ -1,0 +1,120 @@
+# Session bridge: a ChatGPT dot answers your Claude sessions
+
+Written 2026-12-05 (session bridge phases 3 and 4). Design and Phase 0 test:
+`C:\Users\Admin\Documents\Claude\research\chatgpt-dots\2026-12-05-claude-session-bridge.md`.
+
+## What it does
+
+A ChatGPT dot (or any MCP client) reaches Flare through OpenAI's Secure MCP Tunnel and can:
+
+| Tool | What it does | Writes? |
+|---|---|---|
+| `list_sessions` | Each Claude tab: id, title, folder, state, and its pending question (id, digest, kind, text, tool, options, allowed answers) | no |
+| `read_session` | The last 1 to 50 entries of a tab's conversation, each cut to 1000 characters | no |
+| `send_message` | One line (up to 2000 characters) into a Claude tab that waits for a message | yes |
+| `answer_question` | Picks one reported option of an AskUserQuestion | yes |
+| `answer_permission` | `allow_once` or `deny` on a permission prompt | yes |
+
+Phase 0 showed that ChatGPT does **not** ask before it calls a write tool. So Flare holds every gate itself:
+
+- **Off until Max turns it on.** The bridge is a Flare plugin. A plugin arrives off. While it is off there is no helper
+  and every tool answers "The Flare session bridge is off". Turning it off stops everything at once.
+- **Only "allow once" or "deny".** Flare reads the choices on the screen when it answers. Allow once is only the choice
+  that reads exactly "Yes". A "don't ask again", "this session" or "auto-accept" choice is never pressed.
+- **Only the listed prompt.** An answer names the question's id and a digest of the prompt's rows (keyed anew each run).
+  If the screen shows anything else (the next prompt, even with the same line and tool), nothing is pressed. A prompt is
+  answered once, and never within a second of a key typed into the tab, so a repeated call cannot press a second digit
+  into the next prompt.
+- **Decided on the box itself.** `list_sessions` gives each prompt's `screen`: the box's own rows from its top border,
+  the very text the digest covers (the tool, the whole command or edit, the choices). The hook's short preview is not
+  passed on. A box with no top border on screen, or taller than 120 rows, cannot be answered.
+- **Only reported options.** An AskUserQuestion answer must be one of the options the hooks reported, and the options on
+  screen must match them. Questions with several answers are refused.
+- **Only to a waiting Claude.** A message goes only into Claude's empty prompt box while it neither works nor asks. One
+  line, no control or invisible characters, and never starting with `/`, `!` or `#`. Its Enter follows only when the
+  box holds that text.
+- **Everything is logged.** Each answer and message carried out is a line in
+  `%APPDATA%\Flare\plugins-logs\session-bridge.actions.log` (time, tab, title, the whole message, or for an answer the
+  key, its label, the digest and the box's rows), written before the key: no line, no key. Every refusal is in
+  `session-bridge.refused.log`. The two roll apart (4 MB and 256 KB, then `.log.1`), so refused calls cannot push a
+  real action out. The helper's own notes are in `%APPDATA%\Flare\plugins-logs\session-bridge.log`.
+- **Not for programs inside Flare (defence in depth, not a boundary).** Flare's control channel never gives these powers
+  to the agent (rule S3); only a plugin that holds `input`, `tabs` and `sessions` gets them. The helper's pipe is
+  owner-only, so any program that runs as you could reach it. The helper therefore refuses a client that runs under
+  Flare (an agent in a tab, or anything it starts), and fails closed: a client that has ended, cannot be read, or whose
+  parent has ended and that started after Flare (how a program would hide that a tab started it) is refused unless its
+  chain ends at Windows' shell (`explorer.exe`). A program you run outside Flare can still use it while the plugin is
+  on: that is the tunnel's way in. **This is not a boundary.** A program in a tab can still ask Windows to start a
+  program for it (a scheduled task, WMI, the shell), and that program is not under Flare. A real boundary needs a
+  secret the agent cannot read, or a confirmation in Flare for each action: that is Max's decision (open).
+
+## How it fits together
+
+```
+ChatGPT dot -> OpenAI -> tunnel-client (on the PC) -> flare-session-bridge.exe --mcp (stdio)
+            -> owner-only pipe -> flare-session-bridge.exe --helper (started by Flare, holds the plugin token)
+            -> Flare's control channel: tabs.list, session.read, tabs.answer, tabs.send
+```
+
+The plugin token stays in memory in the helper. It is never written to disk and never crosses the local pipe.
+
+## Set it up
+
+1. **Build the plugin** (installs nothing):
+   ```
+   pwsh crates\flare-session-bridge\pack.ps1
+   ```
+   It prints a folder (`...\session-bridge`) and a zip.
+2. **Install it in Flare.** Settings, Plugins, Install from file, pick the zip. Or copy the `session-bridge` folder into
+   `%APPDATA%\Flare\plugins\`. It arrives **off**.
+3. **Copy the program for the tunnel.** Copy `flare-session-bridge.exe` from the folder to
+   `%APPDATA%\FlareBridge\flare-session-bridge.exe`. The tunnel then never holds the plugin's own copy open, so Flare
+   can update or remove the plugin.
+4. **Point the tunnel at it.** In `%APPDATA%\FlareBridge\start-tunnel.ps1`, change the `$server` line from the Phase 0
+   test server to:
+   ```powershell
+   $server = ((Join-Path $here 'flare-session-bridge.exe') -replace '\\', '/') + ' --mcp'
+   ```
+   Then restart the tunnel (stop `tunnel-client`, run `start-tunnel.ps1` again). Nothing else in the script changes: the
+   tunnel id and key stay where they are. `toy_mcp.py` is no longer used. **Start the tunnel outside Flare** (a
+   scheduled task, or a Windows Terminal window): one started from a Flare tab runs under Flare, and the helper refuses it.
+5. **Turn it on.** Settings, Plugins, Session bridge. Flare shows what it asks for (Tabs, Sessions, Input, Run its own
+   program). Turning it on is your approval. Turn it off to stop the bridge at once.
+6. **In ChatGPT**, refresh the "Flare-Bridge" plugin's tools so it sees the five new ones.
+
+Suggested dot instruction: "Check my Claude sessions in Flare. Answer a permission prompt with allow_once only when the
+command is clearly safe and read-only; otherwise deny or tell me. Never send a message unless I asked for it."
+
+## Check it
+
+- Without the plugin on, any tool says the bridge is off.
+- With it on, `list_sessions` lists the Claude tabs. Every write shows up in `session-bridge.actions.log`.
+
+## Not verified yet
+
+- That one digit key answers a permission prompt and an AskUserQuestion in the live Claude Code TUI. Flare's own
+  question detection already treats a digit as a key that settles a question (`flare_agent::question::answers_question`),
+  but no test drove a live prompt. Check by hand once: a harmless Bash prompt, `answer_permission` with `allow_once`.
+- That `PermissionRequest` fires for every permission prompt. A permission answer needs the hook's tool; without it
+  Flare refuses (the safe direction).
+- That `/`, `!` and `#` are all of Claude Code's input prefixes that do something other than send a message.
+- That one digit picks an AskUserQuestion option: the measured widget screens record Enter, arrows, space and typing,
+  never a digit. Check this first. A question with several parts ends on a review screen, which the bridge does not answer.
+- `tabs.send` answers `enter: true` when the Enter is scheduled, not pressed. A skipped Enter is logged and leaves a
+  draft, and later sends are `busy` until it is cleared.
+- The permission box's layout: that its top border is a solid rule from the first column and every row inside it is
+  indented. The tests paint it that way; no measured screen backs it. If the live box differs, nothing is answerable
+  (the safe direction).
+- That a long message shows in the box as itself or as `[Pasted text #n ...]`. If Claude Code shows it another way, the
+  Enter is skipped and logged.
+- That an invisible character in front of `/`, `!` or `#` would still start a command: it no longer matters, since
+  `tabs.send` refuses every invisible character. Still untested: a trailing `\` (Enter becomes a new line), `@` (a
+  completion menu may take the Enter) and `&`.
+
+## Files
+
+- `crates/flare-session-bridge/`: the program (`src/mcp.rs` the MCP side, `src/relay.rs` the five tools, `src/link.rs`
+  the pipe and the link to Flare), the plugin manifest (`plugin/plugin.json`) and `pack.ps1`.
+- Flare's side: `tabs.answer` and `tabs.send` (`docs/surfaces/protocol.md`), `crates/flare/src/plugin_answer.rs`,
+  `crates/flare/src/appctl/answer_glue.rs`, `crates/flare-agent/src/live_prompt.rs`.
+- Regression rules 1444 to 1452 (`docs/regression-rules.md`).

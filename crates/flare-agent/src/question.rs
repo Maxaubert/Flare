@@ -15,7 +15,7 @@ static FOOTER_CANCEL: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)Esc to cancel").expect("FOOTER_CANCEL"));
 static PERMISSION_ASK: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)Do you want to [^\n]*\?").expect("PERMISSION_ASK"));
-static PERMISSION_YES: LazyLock<Regex> =
+pub(crate) static PERMISSION_YES: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?m)(^|\s)1\.\s+Yes\b").expect("PERMISSION_YES"));
 
 /// True when the rows show a question box: the question tool's footer, or a permission prompt.
@@ -69,10 +69,11 @@ pub fn permission_line(rows: &[String]) -> Option<String> {
 }
 
 /// A rule of the prompt's box: a long run of box-drawing dashes.
-static RULE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*─{20,}\s*$").expect("RULE"));
+pub(crate) static RULE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^\s*─{20,}\s*$").expect("RULE"));
 
 /// The prompt box is on the screen: a rule, the `❯` input row (and any more rows of a draft), a rule.
-fn input_box_up(rows: &[String]) -> bool {
+pub(crate) fn input_box_up(rows: &[String]) -> bool {
     rows.iter().enumerate().any(|(i, r)| {
         RULE.is_match(r)
             && rows.get(i + 1).is_some_and(|p| p.starts_with('❯'))
