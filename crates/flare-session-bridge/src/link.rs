@@ -9,7 +9,6 @@
 use serde_json::Value;
 
 use crate::mcp::Backend;
-use crate::relay::Flare;
 
 /// How long the MCP server waits for the helper's answer (Flare's own calls take at most 20 s).
 pub const ANSWER_WAIT_MS: u64 = 25_000;
@@ -195,7 +194,7 @@ impl Backend for PipeBackend {
 pub fn run_helper() -> Result<(), String> {
     let mut flare = FlareLink::from_env()?;
     serve(|tool, args| {
-        let r = crate::relay::handle(tool, args, &mut flare as &mut dyn Flare);
+        let r = crate::relay::handle(tool, args, &mut flare as &mut dyn crate::relay::Flare);
         eprintln!(
             "flare-session-bridge: {}",
             crate::relay::log_line(tool, args, &r)
