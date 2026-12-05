@@ -69,11 +69,13 @@ pub enum Overlay {
     SidebarOverSlot,
     /// The sidebar quick view's popover, "Show in the sidebar" (issue #354, rule 1405).
     QuickView,
+    /// The CPU temperature helper's sheet before the UAC prompt, over any tab (rule 1485).
+    TempHelperSheet,
 }
 
 impl Overlay {
     /// All of them.
-    pub const ALL: [Overlay; 29] = [
+    pub const ALL: [Overlay; 30] = [
         Overlay::Menu,
         Overlay::Overflow,
         Overlay::PluginsDropdown,
@@ -103,6 +105,7 @@ impl Overlay {
         Overlay::TabDrag,
         Overlay::SidebarOverSlot,
         Overlay::QuickView,
+        Overlay::TempHelperSheet,
     ];
 }
 

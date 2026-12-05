@@ -208,6 +208,8 @@ pub enum UiMsg {
     PcCaps(crate::pc_stats::Caps),
     /// One try's answer from the quick view's account source (rules 1408 to 1411).
     UsageApi(crate::usage_api::ApiAnswer),
+    /// The CPU temperature helper (rule 1485): a worker's look or run, or a Settings row button.
+    TempHelper(crate::temp_helper::TempMsg),
 }
 
 mod app_keys_glue;
@@ -1530,6 +1532,10 @@ impl AppCtl {
             |c, id: SharedString, d: i32, s: bool| c.quick_key_move(&id, d, s)
         );
         bind!(app, rc, on_quick_link_clicked, |c| c.quick_link_clicked());
+        bind!(app, rc, on_quick_offer_clicked, |c| c.quick_offer_clicked());
+        bind!(app, rc, on_temp_sheet_cancel, |c| c.temp_sheet_cancel());
+        bind!(app, rc, on_temp_sheet_primary, |c| c.temp_sheet_primary());
+        bind!(app, rc, on_temp_sheet_tick, |c| c.temp_sheet_tick());
         bind!(app, rc, on_plugins_clicked, |c| c.plugins_clicked());
         bind!(app, rc, on_plugins_dismissed, |c| c.plugins_dismissed());
         bind!(app, rc, on_plugin_top_clicked, |c, i: i32| c
@@ -6007,6 +6013,7 @@ impl AppCtl {
             UiMsg::Pc(r) => self.quick_pc(r),
             UiMsg::PcCaps(caps) => self.quick_caps(caps),
             UiMsg::UsageApi(a) => self.quick_api(a),
+            UiMsg::TempHelper(m) => self.temp_helper_msg(m),
             UiMsg::StarterFolders(list) => self.starters = list,
             UiMsg::Machines(list) => self.set_machines(list),
             UiMsg::HostConvo(read) => self.on_host_convo(read),

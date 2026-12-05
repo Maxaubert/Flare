@@ -101,3 +101,7 @@ export struct QuickRow { id: string, label: string, value: string, dial: string,
 // its place in the list; `shift` how far a drag moves it aside (animated); `lifted` it moves with the pointer.
 export struct QuickPick { id: string, kind: int, sec: int, name: string, value: string, ticked: bool, locked: bool,
                           tone: int, style: int, y: length, h: length, shift: length, lifted: bool }
+
+// The CPU temperature helper's sheet (rule 1485): its title, body (lines split by \n), the FACEIT paragraph, the
+// "Also remove PawnIO" box (shown only when Flare installed PawnIO) and the primary button's word.
+export struct TempSheetLook { title: string, body: string, faceit: string, tick-shown: bool, ticked: bool, primary: string }

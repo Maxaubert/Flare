@@ -9,7 +9,7 @@
 //! overflowing strip; a pick made under Bar stays in force there (regression rule 1140).
 
 use super::{
-    BlockModel, Control, HeadingAction, PageEnv, PageModel, RowModel, SectionModel, opts,
+    BlockModel, Button, Control, HeadingAction, PageEnv, PageModel, RowModel, SectionModel, opts,
     plain_row, section, switch_row,
 };
 use crate::agent_prefs::{
@@ -100,13 +100,58 @@ fn marks_section(env: &PageEnv<'_>) -> SectionModel {
 }
 
 fn claude_section(env: &PageEnv<'_>) -> SectionModel {
-    section(
-        "claude",
-        vec![
-            BlockModel::Row(switch_row(def("agent-hooks"), agent_hooks_on(env.prefs))),
-            BlockModel::Row(quickview_row(env.prefs)),
-        ],
-    )
+    let mut rows = vec![
+        BlockModel::Row(switch_row(def("agent-hooks"), agent_hooks_on(env.prefs))),
+        BlockModel::Row(quickview_row(env.prefs)),
+    ];
+    if let Some(t) = &env.temp_helper {
+        rows.push(BlockModel::Row(temp_helper_row(t)));
+    }
+    section("claude", rows)
+}
+
+/// The CPU temperature helper's row id (rule 1485). Not in the row tables: it is drawn only on a PC the helper reads
+/// (an AMD CPU of family 17h to 1Ah on Windows), so Find and the row order leave it out.
+pub const TEMP_HELPER_ROW: &str = "temp-helper";
+
+/// What the app says about the helper: the row's line, its one button (id, label; none while a run is in progress)
+/// and whether the line is a warning.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TempHelperRow {
+    pub sub: String,
+    pub button: Option<(&'static str, &'static str)>,
+    pub warn: bool,
+}
+
+/// "CPU temperature helper" under Usage in the sidebar: its state and Install, Update helper or Remove.
+fn temp_helper_row(t: &TempHelperRow) -> RowModel {
+    RowModel {
+        id: TEMP_HELPER_ROW,
+        icon: "chip",
+        label: "CPU temperature helper".into(),
+        sub: t.sub.clone(),
+        warn: t.warn,
+        off: false,
+        tap: false,
+        row_tip: String::new(),
+        control: Control::None,
+        reset: false,
+        buttons: t
+            .button
+            .iter()
+            .map(|(id, label)| Button {
+                id,
+                label: (*label).into(),
+                alt: None,
+                off: false,
+                icon: "",
+                tip: String::new(),
+                warn: false,
+                lead: false,
+            })
+            .collect(),
+        logo: None,
+    }
 }
 
 /// The quick view's words with vertical tabs (the sidebar holds the card).
@@ -254,6 +299,7 @@ mod tests {
             face_of,
             mods: None,
             machines: None,
+            temp_helper: None,
         };
         f(&env)
     }
@@ -690,5 +736,41 @@ mod tests {
         assert!(!has_colours(&look), "back to Ring: hidden again");
         look.set_agent_indicator(AgentIndicator::Minimal);
         assert!(has_colours(&look), "Bar again: shown again");
+    }
+
+    /// Rule 1485: the helper's row is drawn only when the app says the PC is one it reads, under Usage in the
+    /// sidebar, with its one button.
+    #[test]
+    fn the_temp_helper_row_shows_its_state_and_one_button() {
+        let prefs = PrefStore::memory();
+        let look = LookStore::new(PrefStore::memory());
+        with_env(&prefs, &look, ["", "", ""], |env| {
+            assert!(
+                row_of(&build(env), TEMP_HELPER_ROW).is_none(),
+                "not a supported PC"
+            );
+        });
+        let r = temp_helper_row(&TempHelperRow {
+            sub: "Reads the CPU's own sensor. Not installed.".into(),
+            button: Some(("install", "Install")),
+            warn: false,
+        });
+        assert_eq!(r.label, "CPU temperature helper");
+        assert_eq!(r.icon, "chip");
+        assert_eq!(r.buttons.len(), 1);
+        assert_eq!(
+            (r.buttons[0].id, r.buttons[0].label.as_str()),
+            ("install", "Install")
+        );
+        assert!(
+            r.buttons[0].tip.is_empty(),
+            "a labelled button has no tooltip"
+        );
+        let busy = temp_helper_row(&TempHelperRow {
+            sub: "Installing. Windows asks for admin rights.".into(),
+            button: None,
+            warn: false,
+        });
+        assert!(busy.buttons.is_empty());
     }
 }

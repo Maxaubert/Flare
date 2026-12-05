@@ -214,6 +214,9 @@ pub struct PageEnv<'a> {
     pub mods: Option<&'a mods::ModsInfo>,
     /// What the Machines page shows (remote sessions PR 7); `None` builds it with no machine.
     pub machines: Option<&'a machines::MachinesInfo>,
+    /// The CPU temperature helper's row on the Agents page (rule 1485); `None` (not a supported PC, or not known yet)
+    /// leaves it out.
+    pub temp_helper: Option<agents::TempHelperRow>,
 }
 
 /// The Dictation page's content. The app's provider (`flare`'s `dictation_page`, M8 Task 24) fills it.
@@ -413,6 +416,7 @@ pub(crate) mod test_env {
             face_of,
             mods: None,
             machines: None,
+            temp_helper: None,
         };
         f(&env)
     }
@@ -445,6 +449,7 @@ pub(crate) mod test_env {
             agent_colours: [String::new(), String::new(), String::new()],
             face_of,
             mods: Some(&info),
+            temp_helper: None,
             machines: None,
         };
         f(&env)
@@ -480,6 +485,7 @@ pub(crate) mod test_env {
             },
             agent_colours: [String::new(), String::new(), String::new()],
             face_of,
+            temp_helper: None,
             mods: None,
             machines: Some(&info),
         };

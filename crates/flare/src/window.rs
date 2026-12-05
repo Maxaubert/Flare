@@ -1752,6 +1752,13 @@ fn run_window_with(
             if let Err(e) = started {
                 log::warn!("could not read the machines: {e}");
             }
+            // The CPU temperature helper (rule 1485): the real OS calls, none under --e2e (no pipe read, no UAC
+            // prompt). Settings' row reads the window's state.
+            rc.borrow_mut()
+                .set_temp_os(crate::temp_helper::os_for(e2e::global().on()));
+            settings
+                .borrow_mut()
+                .set_temp_helper(rc.borrow().temp_helper());
             rc.borrow_mut().set_settings(settings);
         }
         *inputs_cell.borrow_mut() = Some(rc.borrow().decor_inputs());

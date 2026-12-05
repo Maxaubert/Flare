@@ -18,8 +18,7 @@ use flare_temp_helper::frame::Status;
 use flare_temp_helper::install_plan::Record;
 use flare_temp_helper::{HELPER_VERSION, pins, version_text};
 
-/// Settings > Agents: the row's id and its buttons' ids.
-pub const ROW: &str = "temp-helper";
+/// Settings > Agents: the row's buttons' ids (the row is `flare_settings::page::agents::TEMP_HELPER_ROW`).
 pub const INSTALL: &str = "install";
 pub const UPDATE: &str = "update";
 pub const REMOVE: &str = "remove";
@@ -144,8 +143,6 @@ pub enum TempMsg {
     Done(Job, Ran),
     /// Settings' row button: Install, Update or Remove.
     Button(String),
-    /// Look again (the popover opened).
-    Refresh,
 }
 
 /// The Settings row's words and button.
@@ -180,9 +177,6 @@ pub struct SheetLook {
 
 pub const OFFER_LINE: &str = "CPU temperature needs a helper.";
 pub const OFFER_BUSY: &str = "Installing the CPU temperature helper.";
-pub const OFFER_BUTTON: &str = "Install helper";
-pub const ROW_LABEL: &str = "CPU temperature helper";
-pub const TICK_LABEL: &str = "Also remove PawnIO";
 pub const NO_PAWNIO: &str = "Could not get PawnIO. Nothing was installed.";
 
 /// Pure: the Settings row, or none when it is not drawn (not a supported PC).
@@ -214,29 +208,59 @@ pub fn row(f: &Facts, job: Option<Job>, note: Option<&str>) -> Option<RowLook> {
         return Some(look(n.to_string(), Some((REMOVE, "Remove")), true));
     }
     Some(match f.reach {
-        Some(Reach::Frame { version, .. }) if version < HELPER_VERSION => {
-            look(format!("Installed {}. Needs an update.", version_text(version)), Some((UPDATE, "Update helper")), true)
-        }
-        Some(Reach::Frame { status: Status::Ok, .. }) | Some(Reach::Frame { status: Status::Busy, .. }) => {
-            look(format!("Installed {v}. Reads the CPU's own sensor."), Some((REMOVE, "Remove")), false)
-        }
-        Some(Reach::Frame { status: Status::NoDriver, .. }) if rec.restart_pending => {
-            look("Restart Windows to finish.".into(), Some((REMOVE, "Remove")), false)
-        }
-        Some(Reach::Frame { status: Status::NoDriver, .. }) => look(
+        Some(Reach::Frame { version, .. }) if version < HELPER_VERSION => look(
+            format!("Installed {}. Needs an update.", version_text(version)),
+            Some((UPDATE, "Update helper")),
+            true,
+        ),
+        Some(Reach::Frame {
+            status: Status::Ok, ..
+        })
+        | Some(Reach::Frame {
+            status: Status::Busy,
+            ..
+        }) => look(
+            format!("Installed {v}. Reads the CPU's own sensor."),
+            Some((REMOVE, "Remove")),
+            false,
+        ),
+        Some(Reach::Frame {
+            status: Status::NoDriver,
+            ..
+        }) if rec.restart_pending => look(
+            "Restart Windows to finish.".into(),
+            Some((REMOVE, "Remove")),
+            false,
+        ),
+        Some(Reach::Frame {
+            status: Status::NoDriver,
+            ..
+        }) => look(
             format!("Installed {v}, but PawnIO is missing. Install again to get it."),
             Some((INSTALL, "Install")),
             true,
         ),
-        Some(Reach::Frame { status: Status::DriverRefused, .. }) => look(
-            "Windows blocked the PawnIO driver (Memory Integrity or a policy). CPU temp uses the other sources.".into(),
+        Some(Reach::Frame {
+            status: Status::DriverRefused,
+            ..
+        }) => look(
+            "Windows blocked the PawnIO driver (Memory Integrity or a policy).".into(),
             Some((REMOVE, "Remove")),
             true,
         ),
-        Some(Reach::Frame { status: Status::Unsupported, .. }) => {
-            look(format!("Installed {v}. This CPU is not one it reads."), Some((REMOVE, "Remove")), true)
-        }
-        _ => look(format!("Installed {v}, not running."), Some((REMOVE, "Remove")), true),
+        Some(Reach::Frame {
+            status: Status::Unsupported,
+            ..
+        }) => look(
+            format!("Installed {v}. This CPU is not one it reads."),
+            Some((REMOVE, "Remove")),
+            true,
+        ),
+        _ => look(
+            format!("Installed {v}, not running."),
+            Some((REMOVE, "Remove")),
+            true,
+        ),
     })
 }
 
@@ -269,18 +293,18 @@ pub fn sheet(ask: Ask, f: &Facts) -> SheetLook {
                 "Flare downloads PawnIO 2.2.0 from its official GitHub release and checks it before it runs."
             };
             let faceit = if f.pawnio_current && !flares {
-                "FACEIT: FACEIT's anti-cheat blocks the PawnIO driver. PawnIO is already on this PC, so this \
-                 does not change that. To play FACEIT games, remove PawnIO in Windows Settings > Apps."
+                "FACEIT's anti-cheat blocks the PawnIO driver. PawnIO is already on this PC, so this does not \
+                 change that. To play FACEIT games, remove PawnIO in Windows Settings > Apps."
             } else {
-                "FACEIT: FACEIT's anti-cheat blocks the PawnIO driver, so FACEIT games do not start while it is \
+                "FACEIT's anti-cheat blocks the PawnIO driver, so FACEIT games do not start while it is \
                  installed. To undo it, use Remove in Settings > Agents and tick \"Also remove PawnIO\"."
             };
             SheetLook {
                 title: "Install the CPU temperature helper?".into(),
                 body: format!(
                     "Flare reads your CPU's own temperature sensor with two parts:\n\
-                     PawnIO, a driver by namazso, signed by Microsoft. {pawnio}\n\
-                     A small Flare service that only reads the temperature.\n\
+                     \u{2022}  PawnIO, a driver by namazso, signed by Microsoft. {pawnio}\n\
+                     \u{2022}  A small Flare service that only reads the temperature.\n\n\
                      Windows asks for admin rights once."
                 ),
                 faceit: faceit.into(),
@@ -379,6 +403,11 @@ impl TempHelper {
             note: None,
             ask: None,
         }
+    }
+
+    /// The real OS calls (the window, at startup).
+    pub fn set_os(&mut self, os: Arc<dyn HelperOs>) {
+        self.os = os;
     }
 
     /// Looks again on a worker (the registry and one pipe read); the answer comes as `TempMsg::Facts`.

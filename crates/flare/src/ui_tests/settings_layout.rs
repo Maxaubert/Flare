@@ -97,6 +97,7 @@ pub(super) fn build(page: &str, prefs: &PrefStore, look: &LookStore) -> PageMode
         face_of: &face,
         mods: None,
         machines: None,
+        temp_helper: None,
     };
     build_page(page, &env, &crate::dictation_page::DictationPageProvider)
 }

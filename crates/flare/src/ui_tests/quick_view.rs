@@ -678,6 +678,9 @@ fn pop_with(
     let s = Rc::clone(&said);
     h.comp
         .on_link_clicked(move || s.borrow_mut().push("link".into()));
+    let s = Rc::clone(&said);
+    h.comp
+        .on_offer_clicked(move || s.borrow_mut().push("offer".into()));
     h.comp.invoke_focus_list();
     h.advance(0);
     Pop { h, said }
@@ -1000,6 +1003,40 @@ fn the_foot_link_asks_for_the_setup_page() {
     }
 }
 
+/// Rule 1485: with no CPU temp source on a supported PC the foot offers the helper: one more line with "Install
+/// helper" at its right, which asks for the sheet. While it installs the line stays and the button goes.
+#[test]
+fn the_foot_offers_the_cpu_temperature_helper() {
+    for s in SCALES {
+        let p = pop(s);
+        let c = &p.h.comp;
+        let fine = c.get_card_h();
+        c.set_offer(crate::temp_helper::OFFER_LINE.into());
+        c.set_offer_button(true);
+        p.h.advance(0);
+        let with = c.get_card_h();
+        assert!(
+            near(with - fine, 10.0 + 1.0 + 10.0 + 16.0, 1.0),
+            "scale {s}: {fine} {with}"
+        );
+        let foot_y = c.get_card_y() + c.get_card_h() - 12.0 - 8.0;
+        let right = c.get_card_x() + 360.0 - 12.0;
+        p.h.click(right - 30.0, foot_y);
+        assert_eq!(p.take(), vec!["offer"], "scale {s}");
+        // The line itself is not a button.
+        p.h.click(c.get_card_x() + 40.0, foot_y);
+        assert!(p.take().is_empty(), "scale {s}");
+        c.set_offer_button(false);
+        p.h.advance(0);
+        p.h.click(right - 30.0, foot_y);
+        assert!(
+            p.take().is_empty(),
+            "scale {s}: no button while it installs"
+        );
+        assert!(near(c.get_card_h(), with, 0.5));
+    }
+}
+
 // ---- the window: a second click on the card closes the popover ----
 
 #[test]
@@ -1086,6 +1123,14 @@ fn screenshots_of_the_card_and_the_popover() {
         temps[1].style = SectionStyle::Bars;
         save(side(s, 1, &temps).render(), "card-temps-bars");
         save(pop(s).h.render(), "popover");
+        let offer = pop(s);
+        offer
+            .h
+            .comp
+            .set_offer(crate::temp_helper::OFFER_LINE.into());
+        offer.h.comp.set_offer_button(true);
+        offer.h.advance(0);
+        save(offer.h.render(), "popover-helper-offer");
         let p = pop_with(
             s,
             &list,

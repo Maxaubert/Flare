@@ -318,6 +318,7 @@ mod tests {
             face_of,
             mods: None,
             machines: None,
+            temp_helper: None,
         };
         f(&env)
     }

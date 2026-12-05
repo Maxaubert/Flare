@@ -12,10 +12,10 @@ import { PluginAsk } from "plugin_ask.slint";
 import { RemoteFolder } from "remote_folder.slint";
 import { PluginLook } from "plugin_look.slint";
 import { PluginNotices, PluginNoticeRow } from "plugin_notice.slint";
-import { TabRow, StripGeom, Place, MenuRow, OverflowRow, NoteSection, PluginRow, PluginButton, RemoteFolderRow, RemoteCrumb, QuickRow, QuickPick } from "types.slint";
+import { TabRow, StripGeom, Place, MenuRow, OverflowRow, NoteSection, PluginRow, PluginButton, RemoteFolderRow, RemoteCrumb, QuickRow, QuickPick, TempSheetLook } from "types.slint";
 import { PluginChip } from "decor.slint";
 import { PluginsDropdown } from "plugin_sections.slint";
-import { QuickViewPopover } from "quick_view.slint";
+import { QuickViewPopover, TempHelperSheet } from "quick_view.slint";
 import { FindBar } from "find.slint";
 import { CopiedBadge } from "badge.slint";
 import { TermScrollbar } from "scrollbar.slint";
@@ -51,12 +51,12 @@ export { ThumbBubblePreview } from "thumb.slint";
 export { ScrollbarPreview } from "scrollbar.slint";
 export { TabStripPreview } from "tabs.slint";
 export { TabSidebarPreview } from "sidebar.slint";
-export { QuickViewPopoverPreview } from "quick_view.slint";
+export { QuickViewPopoverPreview, TempHelperSheetPreview } from "quick_view.slint";
 export { StartScreenPreview } from "start.slint";
 export { MenusPreview, LogoPreview } from "menus.slint";
 export { DialogPreview } from "dialog.slint";
 export { RemoteFolderPreview } from "remote_folder.slint";
-export { TabRow, StripGeom, Place, MenuRow, OverflowRow, PluginRow, PluginButton, RemoteFolderRow, RemoteCrumb, QuickRow, QuickPick } from "types.slint";
+export { TabRow, StripGeom, Place, MenuRow, OverflowRow, PluginRow, PluginButton, RemoteFolderRow, RemoteCrumb, QuickRow, QuickPick, TempSheetLook } from "types.slint";
 export { ConvoFileRow, ConvoDiffRow, ConvoInk } from "convo.slint";
 export { DeviceRow, DeviceTrailPoint } from "panel.slint";
 export { RemoteConvoLine } from "remote_convo.slint";
@@ -690,7 +690,7 @@ export component AppWindow inherits Window {
     // The collapsed sidebar, out on a hover (or sliding), reaches over the panel's slot (a wide sidebar beside a
     // wide panel): it is drawn over the page, so a web panel hides under it like under any overlay.
     property <bool> sidebar-over-slot: root.side-mode && root.sidebar-collapsed && (root.sidebar-revealed || root.sidebar-sliding) && root.panel-slot-w > 0px && root.sidebar-width > page.width - root.panel-slot-w;
-    out property <bool> overlay-open: root.menu-open || root.overflow-open || root.plugins-open || root.dialog-open || root.pask-open || root.rfolder-open || root.update-open || root.update-notice != "" || root.staged-toast != "" || root.plugin-notices.length > 0 || root.front-kind == 1 || SettingsBridge.select-open || SettingsBridge.row-menu-open || SettingsBridge.editor-open || SettingsBridge.ask-open || SettingsBridge.dict-ask-open || SettingsBridge.machine-add-open || SettingsBridge.sharing-ask-open || SettingsBridge.pair-code-open || SettingsBridge.notice-open || SettingsBridge.sheet-open || SettingsBridge.keys-open || SettingsBridge.picker-open || HelpBridge.open || root.find-open || root.overlay-visible || root.carrying || root.sidebar-over-slot || root.quick-pop-open;
+    out property <bool> overlay-open: root.menu-open || root.overflow-open || root.plugins-open || root.dialog-open || root.pask-open || root.rfolder-open || root.update-open || root.update-notice != "" || root.staged-toast != "" || root.plugin-notices.length > 0 || root.front-kind == 1 || SettingsBridge.select-open || SettingsBridge.row-menu-open || SettingsBridge.editor-open || SettingsBridge.ask-open || SettingsBridge.dict-ask-open || SettingsBridge.machine-add-open || SettingsBridge.sharing-ask-open || SettingsBridge.pair-code-open || SettingsBridge.notice-open || SettingsBridge.sheet-open || SettingsBridge.keys-open || SettingsBridge.picker-open || HelpBridge.open || root.find-open || root.overlay-visible || root.carrying || root.sidebar-over-slot || root.quick-pop-open || root.temp-sheet-open;
     changed overlay-open => { root.overlay-changed(); }
 
     // ---- tabs ----
@@ -774,6 +774,16 @@ export component AppWindow inherits Window {
     in property <string> quick-missing;
     in property <bool> quick-link;
     in property <string> quick-problem;
+    // The CPU temperature helper (rule 1485): the popover foot's offer and its button, and the sheet before the UAC
+    // prompt (over any tab).
+    in property <string> quick-offer;
+    in property <bool> quick-offer-button;
+    in property <bool> temp-sheet-open;
+    in property <TempSheetLook> temp-sheet;
+    callback quick-offer-clicked();
+    callback temp-sheet-cancel();
+    callback temp-sheet-primary();
+    callback temp-sheet-tick();
     // The popover is open only while its card shows: a layout switch, a collapse or the switch going off closes it.
     property <bool> quick-pop-open: root.quick-open && root.side-mode && sb.quick-visible;
     out property <bool> quick-visible: root.side-mode && sb.quick-visible;
@@ -1997,6 +2007,8 @@ export component AppWindow inherits Window {
             missing: root.quick-missing;
             link: root.quick-link;
             problem: root.quick-problem;
+            offer: root.quick-offer;
+            offer-button: root.quick-offer-button;
             anchor-left: Px.snap(sb.panel-left + root.sidebar-width + 14px);
             anchor-bottom: Px.snap(sb.quick-y + sb.quick-h);
             dismissed => { root.quick-dismissed(); }
@@ -2008,6 +2020,7 @@ export component AppWindow inherits Window {
             drag-end => { root.quick-drag-end(); }
             key-move(id, d, sh) => { root.quick-key-move(id, d, sh); }
             link-clicked => { root.quick-link-clicked(); }
+            offer-clicked => { root.quick-offer-clicked(); }
         }
         menu := ContextMenu {
             x: 0px;
@@ -2265,6 +2278,19 @@ export component AppWindow inherits Window {
             query <=> SettingsBridge.keys-query;
             close => { SettingsBridge.keys-close(); }
             query-edited(q) => { SettingsBridge.keys-query-edited(q); }
+        }
+        // The CPU temperature helper's sheet (rule 1485): a modal like the hotkeys sheet, over any tab (the popover's
+        // Install helper or the Settings row opens it), under a plugin's question and the close question.
+        temp-sheet := TempHelperSheet {
+            x: 0px;
+            y: 0px;
+            width: root.width;
+            height: root.height;
+            open: root.temp-sheet-open;
+            look: root.temp-sheet;
+            cancel => { root.temp-sheet-cancel(); }
+            primary => { root.temp-sheet-primary(); }
+            tick => { root.temp-sheet-tick(); }
         }
         // The remote folder browser (rule 1282): over the Settings overlays, under a plugin's question and the close
         // question.
