@@ -305,19 +305,25 @@ impl PcSampler {
                     }
                     let reading = r.read(w);
                     let got = (w & bit("pc.cpu_temp") != 0).then_some(reading.cpu_temp);
-                    // The cap goes first, so an item whose source went away leaves before its empty reading lands. The
-                    // sources are asked outside the lock (an LHM connect may take a moment).
-                    let has = lock(&shared).map(|c| c.cpu_temp);
-                    if let Some(has) = has
-                        && let Some(v) = watch.tick(has, got, || r.cpu_temp_found())
-                    {
+                    let set_temp = |v: bool| {
                         set_caps(&shared, &*post_caps, |c| {
                             if let Some(c) = c {
                                 c.cpu_temp = v;
                             }
                         });
+                    };
+                    let has = lock(&shared).map(|c| c.cpu_temp);
+                    // A lost source: the cap goes first, so the item leaves before its empty reading lands.
+                    if has == Some(true) && watch.tick(true, got, || false) == Some(false) {
+                        set_temp(false);
                     }
                     post(reading);
+                    // No source: look for one after the reading is out (asking may take a moment), outside the lock.
+                    if has == Some(false)
+                        && watch.tick(false, None, || r.cpu_temp_found()) == Some(true)
+                    {
+                        set_temp(true);
+                    }
                     // sync-ok: the sampler's own worker thread waits for its next tick
                     if !matches!(rx.recv_timeout(EVERY), Err(mpsc::RecvTimeoutError::Timeout)) {
                         break;
