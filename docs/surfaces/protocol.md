@@ -369,7 +369,7 @@ so without `tabs` it can name none (`forbidden`) and with it, it must name one (
 | `browser.open` ... `browser.wait` | yes (its own tab's panel only) | `browser` | yes |
 | `browser.eval` | only if the user switched "Let agents run scripts in pages" on (read at every request) | `browser` and `eval` | yes |
 | `convo.state` | yes (its own tab) | `convo` | yes |
-| `convo.question` | yes (its own tab; its hooks report what it is about to ask) | `convo` reaches it, but the dispatcher refuses every caller but the agent | yes |
+| `convo.question` | yes (its own tab; its hooks report what it is about to ask) | `convo` reaches it, but the dispatcher refuses every caller but the agent | no (the agent only) |
 | `tabs.badge.set`, `tabs.badge.clear`, `tabs.progress.set`, `tabs.progress.clear` | yes (its own tab) | `decorate` (a `mod.json` cannot ask for it: not in `ASKABLE_V1`); any tab with `tabs` too | yes |
 | `sidebar.set` | no | `sidebar` | yes |
 | `actions.set` | no | `actions` | yes |
@@ -464,7 +464,7 @@ plugin without `sessions`, never for the agent (rule S3):
 
 - `id`: `q` and 16 hex digits, a hash of the tab, the time its question state began and the widget's words. It holds
   while the same question shows (a hook report coming later does not move it); the next of several questions, or the
-  same words asked again later, is a new id. Phase 3 will answer by it.
+  same words asked again later, is a new id. A permission prompt has no widget words, so permission prompts shown one after another within one question state share an id: the id alone does not prove which prompt shows.
 - `kind`: `choice` while the AskUserQuestion widget shows a question (`text` is its words), `review` on its "Review your
   answers" screen, `permission` while a permission prompt shows (`text` is its "Do you want to ...?" line), `unknown`
   when the tab asks and neither is on the screen. A hook report (below) can turn `unknown` into `permission` or, for an
@@ -935,7 +935,7 @@ string, "options": [{"label": string, "description"?: string}], "multi"?: bool}]
   `question` object of `tabs.list` says. A report with nothing usable is `bad_params`.
 - The hook sends a short preview of a tool's input (300 characters), never the whole input: it can hold secrets.
 - A report is paired with one appearance of the question: it must come at most 30 s before the question state begins,
-  and it goes when the question goes. A report no question followed (a prompt another hook allowed) expires.
+  and it goes when the question goes. A report no question followed (a prompt another hook allowed) expires. A different report while one is held (prompts queued by parallel tool calls) marks the pair mixed: none of either is given until the question goes.
 - An older Flare answers `unknown_method`, and the hook says nothing.
 
 ### convo.state (stage 6)

@@ -6394,7 +6394,7 @@ fields from https://code.claude.com/docs/en/hooks, read 2026-12-05.
 
 1443. **A hook report is paired with one appearance of the question, and options are never guessed.** It must come at
 most `HOOK_PAIR_MS` (30 s) before the question state begins, goes when the question goes, and expires when no question
-followed it. A permission report never lends its tool to a question widget, nor a choice report to a permission prompt.
+followed it. A different report while one is held (prompts queued by parallel tool calls) marks the pair mixed, and none of either is given until the question goes; the same report twice is no mix. A permission report never lends its tool to a question widget, nor a choice report to a permission prompt.
 Options go with the question on screen only when its words match one the hooks reported, or the call asked one question
 and the screen shows none; with several and no match there are none, since phase 3 will press their numbers. Held by
 `options_go_only_with_the_question_they_belong_to`, `each_kind_reads_as_the_protocol_says` (`pending_question.rs`) and

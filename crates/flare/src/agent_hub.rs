@@ -265,7 +265,8 @@ pub struct AgentHub {
     question_since: HashMap<String, u64>,
     /// What each tab's agent hooks last said it is about to ask, and when (question bridge, phase 2,
     /// `convo.question`). Paired with one appearance of the question only (`pending_question::HOOK_PAIR_MS`).
-    hook_questions: HashMap<String, (u64, crate::pending_question::HookQuestion)>,
+    /// The flag is "mixed": a different report came while one was held, so none of it is given.
+    hook_questions: HashMap<String, (u64, crate::pending_question::HookQuestion, bool)>,
     diag: AgentDiag,
     poll: Option<Box<dyn PollCtl>>,
     tx: Sender<PollMsg>,
@@ -448,15 +449,16 @@ impl AgentHub {
                 if self
                     .hook_questions
                     .get(t)
-                    .is_some_and(|(at, _)| now.saturating_sub(*at) > HOOK_PAIR_MS)
+                    .is_some_and(|(at, _, _)| now.saturating_sub(*at) > HOOK_PAIR_MS)
                 {
                     self.hook_questions.remove(t);
                 }
             }
         }
         let since = &self.question_since;
-        self.hook_questions
-            .retain(|t, (at, _)| since.contains_key(t) || now.saturating_sub(*at) <= HOOK_PAIR_MS);
+        self.hook_questions.retain(|t, (at, _, _)| {
+            since.contains_key(t) || now.saturating_sub(*at) <= HOOK_PAIR_MS
+        });
     }
 
     /// The agent's own hooks said what it is about to ask in `tab` (question bridge, phase 2, `convo.question`).
@@ -465,7 +467,13 @@ impl AgentHub {
             return;
         }
         let now = self.now();
-        self.hook_questions.insert(tab.to_string(), (now, q));
+        // A different report while one is still held (two prompts queued, say from parallel tool calls) cannot be told
+        // apart from the one on screen: the pair is marked mixed and none of it is given until the question goes.
+        let mixed = self
+            .hook_questions
+            .get(tab)
+            .is_some_and(|(_, held, mixed)| *mixed || *held != q);
+        self.hook_questions.insert(tab.to_string(), (now, q, mixed));
     }
 
     /// The question `tab` waits on, as a plugin with `tabs` and `sessions` reads it in `tabs.list` (question bridge,
@@ -489,7 +497,11 @@ impl AgentHub {
                     .map_or(Shown::Unknown, Shown::Permission),
             }
         };
-        let hook = self.hook_questions.get(tab).map(|(_, q)| q);
+        let hook = self
+            .hook_questions
+            .get(tab)
+            .filter(|(_, _, mixed)| !mixed)
+            .map(|(_, q, _)| q);
         Some(pending_json(tab, since, screen, hook))
     }
 
@@ -2796,6 +2808,27 @@ mod tests {
         r.hub
             .on_remote_status("r", &st("question", Some("Overwrite main.rs?")));
         assert!(r.hub.pending_question("r").expect("asking")["options"].is_null());
+        // Two different reports for one appearance (prompts queued by parallel tool calls): none of either is given,
+        // until the question goes; the same report twice (PreToolUse and PermissionRequest of one ask) is no mix.
+        r.hub.on_remote_status("r", &st("working", None));
+        let perm = |cmd: &str| {
+            HookQuestion::from_params(
+                &serde_json::json!({"kind": "permission", "tool": "Bash", "detail": cmd}),
+            )
+            .unwrap()
+        };
+        r.hub.on_hook_question("r", perm("ls"));
+        r.hub.on_hook_question("r", perm("ls"));
+        r.hub.on_remote_status("r", &st("question", None));
+        assert_eq!(r.hub.pending_question("r").unwrap()["detail"], "ls");
+        r.hub.on_hook_question("r", perm("rm -rf build"));
+        let mixed = r.hub.pending_question("r").unwrap();
+        assert_eq!(mixed["kind"], "unknown");
+        assert!(mixed.get("tool").is_none() && mixed.get("detail").is_none());
+        r.hub.on_remote_status("r", &st("working", None));
+        r.hub.on_hook_question("r", perm("cargo test"));
+        r.hub.on_remote_status("r", &st("question", None));
+        assert_eq!(r.hub.pending_question("r").unwrap()["detail"], "cargo test");
         // A tab that never asked has none, and a closed tab forgets.
         assert_eq!(r.hub.pending_question("b"), None);
         r.hub.on_closed("r");
