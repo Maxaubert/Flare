@@ -3,12 +3,13 @@
 //! says what it wants (`set_wants`) without restarting the worker, so the CPU and rate deltas carry on.
 //!
 //! What a machine can read at all (an NVIDIA GPU, a battery) is found once by a probe on its own thread, when the card
-//! first shows; an item a machine cannot read is left out of the popover. The readers are in `pc_read_win.rs` and
-//! `pc_read_mac.rs`; elsewhere nothing is read. Under `cfg(test)` no thread starts: the tests post readings and caps.
+//! first shows; an item a machine cannot read is left out of the popover. CPU temp alone is followed after that: the
+//! worker drops it when its source goes away and looks for one every 30 s while it has none (rule 1461). The readers
+//! are in `pc_read.rs`; elsewhere nothing is read. Under `cfg(test)` no thread starts: the tests post readings and caps.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// How often the worker reads.
@@ -164,8 +165,45 @@ pub fn gpu_from_engines<'a>(items: impl Iterator<Item = (&'a str, f64)>) -> Opti
 
 /// What a platform's reader does: probe once, then read what is wanted each tick.
 pub trait Reader {
+    /// Everything but CPU temp, which is found apart (`cpu_temp_found`).
     fn caps(&mut self) -> Caps;
     fn read(&mut self, wants: u32) -> PcReading;
+    /// Whether a source reads the CPU's temperature now (rules 1460 and 1461). Asked once by the probe, then by the
+    /// worker while the item is not readable, so a monitor started after Flare is found.
+    fn cpu_temp_found(&mut self) -> bool {
+        false
+    }
+}
+
+/// While the item is not readable, the worker looks for a CPU temp source at its start and then every this many
+/// ticks (30 s).
+pub const TEMP_LOOK: u32 = 15;
+
+/// Keeps the CPU temp cap in step with its source while the sampler runs (rule 1461).
+#[derive(Debug, Default)]
+pub struct TempWatch {
+    ticks: u32,
+}
+
+impl TempWatch {
+    /// One tick: the cap's new value when it changes. `has` is the cap now; `got` this tick's reading when CPU temp
+    /// was read (`None` when it was not wanted); `look` asks the sources, only when it is time. A readable item that
+    /// reads none is gone at once (the reader already held its last value over one empty tick), so it leaves the card
+    /// instead of showing a dash.
+    pub fn tick(
+        &mut self,
+        has: bool,
+        got: Option<Option<f32>>,
+        look: impl FnOnce() -> bool,
+    ) -> Option<bool> {
+        if has {
+            self.ticks = 0;
+            return (got == Some(None)).then_some(false);
+        }
+        let due = self.ticks.is_multiple_of(TEMP_LOOK);
+        self.ticks = self.ticks.wrapping_add(1);
+        (due && look()).then_some(true)
+    }
 }
 
 /// The worker and the probe, started and stopped by the window. Under `cfg(test)` no thread is started.
@@ -175,6 +213,9 @@ pub struct PcSampler {
     stop: Option<mpsc::Sender<()>>,
     wants: Arc<AtomicU32>,
     probed: bool,
+    /// The caps last posted (none before the probe answers), shared by the probe and the worker so the worker can
+    /// change CPU temp's alone. Each post happens under the lock, so the posts keep their order.
+    caps: Arc<Mutex<Option<Caps>>>,
 }
 
 impl PcSampler {
@@ -188,6 +229,7 @@ impl PcSampler {
             stop: None,
             wants: Arc::new(AtomicU32::new(0)),
             probed: false,
+            caps: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -203,6 +245,7 @@ impl PcSampler {
     }
 
     /// Finds what this machine can read, once per run, on its own thread (loading the GPU library can take a moment).
+    /// CPU temp is posted after the rest, and the worker keeps it current from then on (`TempWatch`).
     pub fn probe(&mut self) {
         if self.probed {
             return;
@@ -212,9 +255,21 @@ impl PcSampler {
             return;
         }
         let post = Arc::clone(&self.post_caps);
+        let shared = Arc::clone(&self.caps);
         let spawned = std::thread::Builder::new()
             .name("flare-pc-probe".into())
-            .spawn(move || post(crate::pc_read::reader().caps()));
+            .spawn(move || {
+                // The other items first, so a slow hardware monitor does not hold them up; then CPU temp.
+                let mut r = crate::pc_read::reader();
+                let caps = r.caps();
+                set_caps(&shared, &*post, |c| *c = Some(caps));
+                let found = r.cpu_temp_found();
+                set_caps(&shared, &*post, |c| {
+                    if let Some(c) = c {
+                        c.cpu_temp |= found;
+                    }
+                });
+            });
         if let Err(e) = spawned {
             log::warn!("the quick view's PC probe did not start: {e}");
         }
@@ -235,17 +290,34 @@ impl PcSampler {
         let (tx, rx) = mpsc::channel::<()>();
         self.stop = Some(tx);
         let post = Arc::clone(&self.post);
+        let post_caps = Arc::clone(&self.post_caps);
+        let shared = Arc::clone(&self.caps);
         let wants = Arc::clone(&self.wants);
         let spawned = std::thread::Builder::new()
             .name("flare-pc-stats".into())
             .spawn(move || {
                 let mut r = crate::pc_read::reader();
+                let mut watch = TempWatch::default();
                 loop {
                     let w = wants.load(Ordering::Relaxed);
                     if w == 0 {
                         break;
                     }
-                    post(r.read(w));
+                    let reading = r.read(w);
+                    let got = (w & bit("pc.cpu_temp") != 0).then_some(reading.cpu_temp);
+                    // The cap goes first, so an item whose source went away leaves before its empty reading lands. The
+                    // sources are asked outside the lock (an LHM connect may take a moment).
+                    let has = lock(&shared).map(|c| c.cpu_temp);
+                    if let Some(has) = has
+                        && let Some(v) = watch.tick(has, got, || r.cpu_temp_found())
+                    {
+                        set_caps(&shared, &*post_caps, |c| {
+                            if let Some(c) = c {
+                                c.cpu_temp = v;
+                            }
+                        });
+                    }
+                    post(reading);
                     // sync-ok: the sampler's own worker thread waits for its next tick
                     if !matches!(rx.recv_timeout(EVERY), Err(mpsc::RecvTimeoutError::Timeout)) {
                         break;
@@ -256,6 +328,28 @@ impl PcSampler {
             log::warn!("the quick view's PC sampler did not start: {e}");
             self.stop = None;
         }
+    }
+}
+
+fn lock(shared: &Mutex<Option<Caps>>) -> std::sync::MutexGuard<'_, Option<Caps>> {
+    shared
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Changes the shared caps under their lock and posts them when they changed.
+fn set_caps(
+    shared: &Mutex<Option<Caps>>,
+    post: &(dyn Fn(Caps) + Send + Sync),
+    f: impl FnOnce(&mut Option<Caps>),
+) {
+    let mut g = lock(shared);
+    let before = *g;
+    f(&mut g);
+    if *g != before
+        && let Some(c) = *g
+    {
+        post(c);
     }
 }
 
@@ -321,6 +415,47 @@ mod tests {
             assert!(all.has(d.id), "{}", d.id);
             assert!(!Caps::default().has(d.id), "{}", d.id);
         }
+    }
+
+    /// Rule 1461: a source lost while the card shows takes the item off at once (no dash); a monitor started later is
+    /// found at the worker's start or within 30 s, and the sources are not asked between.
+    #[test]
+    fn cpu_temp_follows_its_source_while_the_sampler_runs() {
+        let mut w = TempWatch::default();
+        assert_eq!(w.tick(true, Some(Some(58.0)), || panic!()), None);
+        assert_eq!(w.tick(true, None, || panic!()), None, "not wanted");
+        assert_eq!(
+            w.tick(true, Some(None), || panic!()),
+            Some(false),
+            "source lost: the item leaves"
+        );
+        let asked = std::cell::Cell::new(0);
+        let look = |found: bool| {
+            asked.set(asked.get() + 1);
+            found
+        };
+        assert_eq!(w.tick(false, None, || look(false)), None, "looks at once");
+        for _ in 1..TEMP_LOOK {
+            assert_eq!(w.tick(false, None, || look(true)), None);
+        }
+        assert_eq!(asked.get(), 1, "not between looks");
+        assert_eq!(
+            w.tick(false, None, || look(true)),
+            Some(true),
+            "found 30 s later"
+        );
+        assert_eq!(asked.get(), 2);
+    }
+
+    #[test]
+    fn caps_are_posted_only_when_they_change() {
+        let shared = Mutex::new(None);
+        let posted = Mutex::new(Vec::new());
+        let post = |c: Caps| posted.lock().unwrap().push(c.cpu_temp);
+        set_caps(&shared, &post, |c| *c = Some(Caps::basic()));
+        set_caps(&shared, &post, |c| c.as_mut().unwrap().cpu_temp |= false);
+        set_caps(&shared, &post, |c| c.as_mut().unwrap().cpu_temp = true);
+        assert_eq!(*posted.lock().unwrap(), vec![false, true]);
     }
 
     #[test]

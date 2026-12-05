@@ -166,6 +166,31 @@ fn the_defaults_show_usage_then_performance_and_a_reading_fills_them() {
     );
 }
 
+/// Rule 1461: the worker drops CPU temp's cap when its source goes away (the cap lands before the empty reading), and
+/// sets it again once a monitor is found: the item leaves the card with no dash, and comes back.
+#[test]
+fn cpu_temp_leaves_when_its_source_goes_and_comes_back_when_found() {
+    let f = live_side();
+    let shown = |f: &Fx| card(f).into_iter().find(|(i, _)| i == "pc.cpu_temp");
+    f.ctl.borrow_mut().on_msg(UiMsg::PcCaps(all_caps()));
+    let reading = |t: Option<f32>| PcReading {
+        cpu_temp: t,
+        ..PcReading::default()
+    };
+    f.ctl.borrow_mut().on_msg(UiMsg::Pc(reading(Some(58.0))));
+    assert_eq!(shown(&f).map(|(_, v)| v).as_deref(), Some("58\u{b0}"));
+    let lost = Caps {
+        cpu_temp: false,
+        ..all_caps()
+    };
+    f.ctl.borrow_mut().on_msg(UiMsg::PcCaps(lost));
+    f.ctl.borrow_mut().on_msg(UiMsg::Pc(reading(None)));
+    assert_eq!(shown(&f), None, "gone, not a dash");
+    f.ctl.borrow_mut().on_msg(UiMsg::PcCaps(all_caps()));
+    f.ctl.borrow_mut().on_msg(UiMsg::Pc(reading(Some(61.0))));
+    assert_eq!(shown(&f).map(|(_, v)| v).as_deref(), Some("61\u{b0}"));
+}
+
 #[test]
 fn a_limit_whose_reset_passed_shows_the_dash() {
     let f = live_side();

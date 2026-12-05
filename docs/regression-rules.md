@@ -6528,7 +6528,8 @@ off, "Read from your account"; with the account source's last try failed: why. W
 `a_failed_try_says_why_and_a_late_answer_is_dropped` (`appctl/tests/quickview_tests.rs`).
 
 1417. **A stat this machine cannot read is left out, and every reader is cheap, unprivileged and off the UI thread.**
-What a machine reads is probed once, on its own thread, when the card first shows (`Caps`); the popover and the card
+What a machine reads is probed once, on its own thread, when the card first shows (`Caps`; CPU temp alone is then kept
+current by the sampler, rule 1461); the popover and the card
 leave out an item it cannot read (no dash). Windows: cores `NtQuerySystemInformation`; GPU, VRAM and GPU temperature
 from NVML loaded at run time from System32 only (none without NVIDIA's driver), else GPU load and VRAM from PDH (the
 query made once, on the worker) with DXGI's total; disk `GetDiskFreeSpaceExW`; disk rates PDH; network `GetIfTable2`
@@ -6536,8 +6537,7 @@ query made once, on the worker) with DXGI's total; disk `GetDiskFreeSpaceExW`; d
 uptime `GetTickCount64`. macOS: cores `host_processor_info`, disk `statvfs`, network `getifaddrs` (`en` adapters),
 battery IOKit power sources, uptime `kern.boottime`; no GPU, VRAM, temperatures or disk rates. CPU temperature on Windows
 comes only from a hardware monitor the user runs, or the board's ACPI zone (rule 1460); never on macOS (private
-interfaces). No admin rights; under `cfg(test)` no thread starts (tests
-post readings and caps). Measured on the development PC 2026-11-30: every reader under 0.2 ms a tick, the network
+interfaces). No admin rights; under `cfg(test)` no thread starts (tests post readings and caps). Measured on the development PC 2026-11-30: every reader under 0.2 ms a tick, the network
 1.4 ms, all together 1.6 ms, the PDH GPU fallback 2.8 ms a tick. Held by `unreadable_items_are_left_out`,
 `every_item_reads_its_value_and_units` (`quick_items.rs`), `every_pc_item_has_a_bit_and_a_cap`,
 `rates_and_the_gpu_engines`, `the_cpu_share_is_busy_over_all_between_two_readings`,
@@ -6582,16 +6582,39 @@ the items that go behind the card").
 1460. **CPU temp is read from a hardware monitor the user runs, in a fixed order, and left out when none reads.** The
 Performance item "CPU temp" (`pc.cpu_temp`, card label "CPU °C", next to GPU temp, ticked by default) reads, all user
 mode with no driver and no admin rights: (1) LibreHardwareMonitor's WMI namespace `root\LibreHardwareMonitor` (LHM
-0.9.4 and older; 0.9.5 dropped WMI, LHM issue #2143), class `Sensor`, the CPU package sensor of `/amdcpu/N` or `/intelcpu/N` ("CPU Package", "Core (Tctl/Tdie)", "Core (Tdie)",
-"Core (Tctl)", "Core Max", in that order); (2) HWiNFO's shared memory `Global\HWiNFO_SENS_SM2` ("CPU Package", "CPU
-(Tctl/Tdie)", "CPU Tctl/Tdie", "CPU (Tctl)", "CPU Die (average)"; the header's own offsets and element sizes, every
-read bounds-checked, a copy parsed, a magic other than "HWiS" or a poll older than 60 s read as none, °F turned to °C); (3) the ACPI
-thermal zone through PDH (Kelvin; the board's zone, the hottest plausible one). Only 5 to 125 °C counts. The sources are
-opened once, on the probe's and the sampler's own threads (never the UI thread); the WMI connect runs on a helper thread
-given up after 3 s and every WMI step waits 1 s at most (a timeout drops LHM for the run). No source reads: the item is
-left out of the popover and the card (rule 1417), never a dash. A saved list gets it unticked at the end (rule 1413).
-Held by `cpu_temp::tests` (each parser on fake rows and buffers, the order, none reads none), `every_item_reads_its_value_and_units`,
+0.9.4 and older; 0.9.5 dropped WMI, LHM issue #2143), class `Sensor`, the CPU package sensor of `/amdcpu/N` or
+`/intelcpu/N` ("CPU Package", "Core (Tctl/Tdie)", "Core (Tdie)", "Core (Tctl)", "Core Max", in that order; picked by
+name and parent, its value judged on each read); (2) HWiNFO's shared memory `Global\HWiNFO_SENS_SM2` ("CPU Package",
+"CPU (Tctl/Tdie)", "CPU Tctl/Tdie", "CPU (Tctl)", "CPU Die (average)"; the header's own offsets and element sizes, every
+read bounds-checked, a copy parsed, a magic other than "HWiS" read as none, °F turned to °C; the layout checked against
+namazso's HWiNFOSharedMem header 2026-12-05, and the test fixture written with literal offsets, not the parser's
+constants); (3) the ACPI thermal zone through PDH (Kelvin; the board's zone, the hottest plausible one). Only 5 to
+125 °C counts. The order lives in one place, `cpu_temp::Order`, which the Windows reader calls. Nothing is opened up
+front, and every source is asked on the probe's or the sampler's own thread (never the UI thread): the WMI connect runs
+on a helper thread given up after 3 s, a thread that could not join COM's multithreaded apartment gets no WMI, each WMI
+step waits 1 s at most and a whole query 3 s (a timeout drops LHM for the run); the ACPI query is opened only on its
+first ask. The probe posts the other caps first and CPU temp after, so a slow monitor holds up nothing. No source
+reads: the item is left out of the popover and the card (rule 1417); the dash shows only before the first reading. A
+saved list gets it unticked at the end (rule 1413). Held by `cpu_temp::tests` (each parser on fake rows and buffers,
+the order, none reads none), `a_float_variant_reads_as_a_number` (`pc_read.rs`), `every_item_reads_its_value_and_units`,
 `unreadable_items_are_left_out` (left out without a source; drawn in Bars and Dials with one) and the ignored live check
 `pc_read::win::live::each_cpu_temp_source_on_this_pc`. Source: Max, 2026-12-05 ("we dont have cpu temp in the small
 display quick view card, fix that"); on his PC (Ryzen 9 9950X3D, ASUS board) Windows' own thermal zone counters return
 nothing, so a monitor is needed.
+
+1461. **CPU temp follows its source while the card shows: a lost source takes the item off, a new one brings it back,
+and a monitor is never swapped for the board's zone.** Once LHM or HWiNFO answered in this run, the ACPI zone is not
+asked again, so 65 °C never turns into the board's 28 °C under the same name. After a reading, one empty tick still
+shows the last value (a single failed WMI query does not blink); the next empty tick reads none, and the sampler then
+drops CPU temp's cap before it posts that reading, so the item leaves the card with no dash (HWiNFO free stops sharing
+after 12 hours). While the cap is off, the sampler asks the sources at its start and then every 15 ticks (30 s), so a
+monitor started after Flare shows up without a restart; LHM is reconnected the same way (every 30 s while absent, at
+once after a failed query). HWiNFO's data is stale once its poll time has not changed for 60 s of Flare's monotonic
+clock (Flare's own handle keeps a closed HWiNFO's mapping alive), never judged against the wall clock, so its time zone
+does not matter. Caps are posted only when they change, under one lock shared by the probe and the sampler, so the
+posts keep their order; a change during a drag waits for the commit (`caps_later`). Held by
+`a_monitor_that_stops_is_not_swapped_for_the_zone`, `hwinfo_is_stale_when_its_poll_time_stands_still`
+(`cpu_temp.rs`), `cpu_temp_follows_its_source_while_the_sampler_runs`, `caps_are_posted_only_when_they_change`
+(`pc_stats.rs`) and `cpu_temp_leaves_when_its_source_goes_and_comes_back_when_found`
+(`appctl/tests/quickview_tests.rs`). Not held by a test: the 3 s connect bound, the LHM give-up on a timeout and the
+HWiNFO reopen (they need a live WMI provider or shared memory). Source: review of PR #364, 2026-12-05.

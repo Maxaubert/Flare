@@ -36,10 +36,13 @@ driver, so Flare reads it from a hardware monitor you already run, in this order
 2. [HWiNFO](https://www.hwinfo.com/): its shared memory, there while it runs with **Shared Memory Support** on (in
    HWiNFO's settings; the free version turns it off after 12 hours). Flare takes "CPU Package" or "CPU (Tctl/Tdie)".
 3. The board's ACPI thermal zone, if Windows reports one with a sensible value. This is a sensor on the board near the
-   CPU, not the CPU itself, and many boards (for example ASUS boards with AMD CPUs) report none.
+   CPU, not the CPU itself, and many boards (for example ASUS boards with AMD CPUs) report none. Flare uses it only
+   while no monitor has answered since Flare started.
 
-Flare looks for these once, when the card first shows. Start the monitor before Flare, or restart Flare after you start
-it. If none reads, CPU temp is not listed. Flare needs no admin rights for this; only the monitor does.
+Flare looks for these when the card first shows, and again every 30 seconds while none reads, so a monitor you start
+later shows up within half a minute. You do not need to restart Flare. If none reads, CPU temp is not listed. If the
+monitor stops (or HWiNFO's numbers stop changing for a minute), CPU temp leaves the card; it does not switch to the
+board's sensor. Flare needs no admin rights for this; only the monitor does.
 
 The card shows only numbers that are the same in every tab. A session's own numbers, such as its context, are not
 offered: they belong to one session, and the card is for the whole app (Context was removed on 2026-11-30, rule 1418;

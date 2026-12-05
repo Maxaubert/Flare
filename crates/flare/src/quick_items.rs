@@ -406,6 +406,14 @@ pub fn item(d: &'static ItemDef, f: &Facts, tz: &dyn Fn(i64) -> [i32; 7]) -> Ite
             format!("{} / {} GB", gb(used), gb(total)),
         )
     };
+    let temp = |t: Option<f32>| match t {
+        Some(t) => (
+            Some(t / 100.0),
+            format!("{}\u{b0}", t.round() as i64),
+            format!("{} \u{b0}C", t.round() as i64),
+        ),
+        None => none(),
+    };
     let p = &f.pc;
     let mut cores = Vec::new();
     let (fraction, value, detail) = match d.id {
@@ -424,18 +432,8 @@ pub fn item(d: &'static ItemDef, f: &Facts, tz: &dyn Fn(i64) -> [i32; 7]) -> Ite
             Some(c) => (Some(c), pct_text(c * 100.0), pct_text(c * 100.0)),
             None => none(),
         },
-        "pc.gpu_temp" | "pc.cpu_temp" => match if d.id == "pc.gpu_temp" {
-            p.gpu_temp
-        } else {
-            p.cpu_temp
-        } {
-            Some(t) => (
-                Some(t / 100.0),
-                format!("{}\u{b0}", t.round() as i64),
-                format!("{} \u{b0}C", t.round() as i64),
-            ),
-            None => none(),
-        },
+        "pc.gpu_temp" => temp(p.gpu_temp),
+        "pc.cpu_temp" => temp(p.cpu_temp),
         "pc.cores" => match &p.cores {
             Some(c) if !c.is_empty() => {
                 cores = c.iter().map(|x| x.clamp(0.0, 1.0)).collect();

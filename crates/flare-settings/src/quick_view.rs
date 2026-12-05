@@ -45,8 +45,8 @@ fn retired(id: &str) -> bool {
     RETIRED.contains(&id)
 }
 /// The Performance section before anybody chose: CPU, RAM, GPU and CPU temp ticked (CPU temp shows only where a
-/// hardware monitor reads it, rule 1460). An item a machine cannot read is
-/// left out by the window; one this list does not name yet joins at the end.
+/// hardware monitor reads it, rule 1460). An item a machine cannot read is left out by the window; one this list does
+/// not name yet joins at the end.
 pub const PERF_ITEMS: [&str; 12] = [
     "pc.cpu",
     "pc.cores",

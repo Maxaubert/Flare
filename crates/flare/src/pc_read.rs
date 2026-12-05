@@ -9,7 +9,8 @@
 //! `GetDiskFreeSpaceExW`; disk rates PDH `PhysicalDisk(_Total)`; network `GetIfTable2` (hardware adapters, no filter
 //! rows, no loopback); battery `GetSystemPowerStatus`; uptime `GetTickCount64`; CPU temperature (rule 1460) from
 //! LibreHardwareMonitor's WMI namespace, else HWiNFO's shared memory, else the ACPI thermal zone through PDH (parsing in
-//! `cpu_temp.rs`; each source opened once, the WMI connect and every WMI read bounded by a timeout).
+//! `cpu_temp.rs`; each source looked for on first ask and again while absent, the WMI connect and every WMI read
+//! bounded by a timeout; rule 1461).
 //!
 //! macOS: RAM `host_statistics64`; CPU `host_statistics`; each core `host_processor_info`; the data volume `statvfs`;
 //! network `getifaddrs` (the `en` adapters); battery IOKit `IOPSCopyPowerSourcesInfo`; uptime `sysctl kern.boottime`.
@@ -512,7 +513,7 @@ mod win {
     // ---- CPU temperature (rule 1460) ----
 
     /// COM in the multithreaded apartment for this thread, left again when dropped.
-    struct Com(bool);
+    pub(super) struct Com(bool);
 
     impl Com {
         fn init() -> Self {
@@ -535,6 +536,8 @@ mod win {
     const WMI_CONNECT: Duration = Duration::from_secs(3);
     /// Each step of a WMI result may take this long.
     const WMI_NEXT_MS: i32 = 1000;
+    /// A whole WMI query may take this long.
+    const WMI_QUERY: Duration = Duration::from_secs(3);
 
     /// Why a WMI query gave no rows.
     #[derive(Debug, PartialEq)]
@@ -553,20 +556,30 @@ mod win {
     unsafe impl Send for Wmi {}
 
     impl Wmi {
-        /// Connects to `namespace` on a helper thread, waiting `WMI_CONNECT` at most. The caller's thread must have
-        /// joined the multithreaded apartment (`Com::init`), so the proxy outlives the helper.
-        pub(super) fn connect(namespace: &str) -> Option<Wmi> {
+        /// Connects to `namespace` on a helper thread, waiting `WMI_CONNECT` at most. `com` proves the caller's thread
+        /// joined the multithreaded apartment, so the proxy outlives the helper; a thread that could not join gets none.
+        /// A connect past `WMI_CONNECT` is `TimedOut`; a missing namespace (the monitor does not run) is `Failed`.
+        pub(super) fn connect(com: &Com, namespace: &str) -> Result<Wmi, WmiFail> {
+            if !com.0 {
+                return Err(WmiFail::Failed);
+            }
             let ns = namespace.to_string();
             let (tx, rx) = mpsc::channel();
             std::thread::Builder::new()
                 .name("flare-wmi-connect".into())
                 .spawn(move || {
-                    let _com = Com::init();
+                    let com = Com::init();
                     // A late answer is dropped here, inside the apartment.
-                    let _ = tx.send(Wmi::connect_here(&ns));
+                    let _ = tx.send(com.0.then(|| Wmi::connect_here(&ns)).flatten());
+                    drop(com);
                 })
-                .ok()?;
-            rx.recv_timeout(WMI_CONNECT).ok().flatten() // sync-ok: the probe or sampler worker, never the UI thread
+                .map_err(|_| WmiFail::Failed)?;
+            // sync-ok: the probe or sampler worker, never the UI thread
+            match rx.recv_timeout(WMI_CONNECT) {
+                Ok(w) => w.ok_or(WmiFail::Failed),
+                Err(mpsc::RecvTimeoutError::Timeout) => Err(WmiFail::TimedOut),
+                Err(mpsc::RecvTimeoutError::Disconnected) => Err(WmiFail::Failed),
+            }
         }
 
         fn connect_here(namespace: &str) -> Option<Wmi> {
@@ -631,8 +644,13 @@ mod win {
             }
             .map_err(|_| WmiFail::Failed)?;
             let mut out = Vec::new();
+            // A provider that answers each step just inside `WMI_NEXT_MS` still gives up the worker after this.
+            let deadline = Instant::now() + WMI_QUERY;
             // 64 steps of 16 rows at most: LHM lists a few hundred sensors.
             for _ in 0..64 {
+                if Instant::now() > deadline {
+                    return Err(WmiFail::TimedOut);
+                }
                 let mut objs: [Option<IWbemClassObject>; 16] = Default::default();
                 let mut n = 0u32;
                 // SAFETY: `objs` is the out array of the call; `n` receives how many it filled.
@@ -695,9 +713,19 @@ mod win {
     }
 
     fn wmi_number(o: &windows::Win32::System::Wmi::IWbemClassObject, name: &str) -> Option<f64> {
-        use windows::Win32::System::Variant::VariantToDouble;
-        // SAFETY: `v` is a live VARIANT (LHM's Value is a VT_R4).
-        wmi_prop(o, name, |v| unsafe { VariantToDouble(v) }.ok())
+        wmi_prop(o, name, variant_number)
+    }
+
+    /// A VARIANT as a number (LHM's Value is a VT_R4); a text or an empty VARIANT reads none.
+    fn variant_number(v: &windows::Win32::System::Variant::VARIANT) -> Option<f64> {
+        use windows::Win32::System::Variant::{VT_EMPTY, VT_NULL, VariantToDouble};
+        // SAFETY: `v` is a live VARIANT, only read.
+        let vt = unsafe { v.Anonymous.Anonymous.vt };
+        if vt == VT_EMPTY || vt == VT_NULL {
+            return None;
+        }
+        // SAFETY: as above.
+        unsafe { VariantToDouble(v) }.ok()
     }
 
     /// HWiNFO's shared memory, mapped read-only.
@@ -745,8 +773,9 @@ mod win {
             }
         }
 
-        /// A copy of the header and the readings (as long as the header says, within the view), parsed.
-        pub(super) fn read(&self) -> Option<f32> {
+        /// A copy of the header and the readings (as long as the header says, within the view), parsed; none while the
+        /// poll time stands still (`watch`).
+        pub(super) fn read(&self, watch: &mut cpu_temp::PollWatch) -> Option<f32> {
             let base = self.view.Value as *const u8;
             let mut head = [0u8; cpu_temp::HWINFO_HEADER];
             // SAFETY: the view holds `self.size` bytes, at least the header.
@@ -758,10 +787,10 @@ mod win {
             let mut buf = vec![0u8; len];
             // SAFETY: `len` bytes lie inside the view (checked above).
             unsafe { std::ptr::copy_nonoverlapping(base, buf.as_mut_ptr(), len) };
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_secs() as i64);
-            cpu_temp::pick_hwinfo(&buf, now)
+            if !watch.fresh(cpu_temp::hwinfo_poll(&buf)?, Instant::now()) {
+                return None;
+            }
+            cpu_temp::pick_hwinfo(&buf)
         }
     }
 
@@ -780,75 +809,140 @@ mod win {
     /// LibreHardwareMonitor's namespace.
     pub(super) const LHM_NS: &str = "root\\LibreHardwareMonitor";
 
-    /// The CPU temperature's sources, each opened once, asked in order each tick.
+    /// While LHM is not connected it is looked for again this often (it may start after Flare, or list no CPU sensor
+    /// yet). A timeout gives it up for the run instead.
+    const LHM_RETRY: Duration = Duration::from_secs(30);
+
+    /// The CPU temperature's sources, asked in `cpu_temp::Order` each tick. Nothing is opened up front: LHM is looked
+    /// for on the first ask (then every `LHM_RETRY` while absent), HWiNFO on every ask while absent (one call that
+    /// fails at once), and the ACPI zone only when no monitor answered.
     pub(super) struct CpuTemp {
+        order: cpu_temp::Order,
         /// LHM's services and the CPU package sensor's identifier.
         lhm: Option<(Wmi, String)>,
+        /// When LHM may be looked for again; none once it timed out.
+        lhm_next: Option<Instant>,
         hw: Option<HwInfo>,
+        poll: cpu_temp::PollWatch,
         acpi: Option<Pdh>,
+        acpi_tried: bool,
         /// Last, so the COM objects above are released before the thread leaves the apartment.
-        _com: Com,
+        com: Com,
     }
 
     impl CpuTemp {
         pub(super) fn open() -> Self {
-            let com = Com::init();
-            let lhm = Self::open_lhm();
             CpuTemp {
-                lhm,
-                hw: HwInfo::open(),
-                acpi: Pdh::open(&ACPI),
-                _com: com,
+                order: cpu_temp::Order::default(),
+                lhm: None,
+                lhm_next: Some(Instant::now()),
+                hw: None,
+                poll: cpu_temp::PollWatch::default(),
+                acpi: None,
+                acpi_tried: false,
+                com: Com::init(),
             }
         }
 
-        /// LHM's namespace and its CPU package sensor, or none when LHM does not run (or lists no CPU sensor).
-        pub(super) fn open_lhm() -> Option<(Wmi, String)> {
-            let w = Wmi::connect(LHM_NS)?;
-            let rows = w.rows(cpu_temp::LHM_LIST).ok()?;
-            let (id, _) = cpu_temp::pick_lhm(&rows)?;
-            Some((w, id))
-        }
-
-        pub(super) fn read_lhm(&mut self) -> Option<f32> {
-            let (w, id) = self.lhm.as_ref()?;
-            match w.rows(&cpu_temp::lhm_one(id)?) {
-                Ok(rows) => rows.first().and_then(|r| cpu_temp::plausible(r.value)),
-                Err(WmiFail::TimedOut) => {
+        fn lhm_gone(&mut self, why: &WmiFail) {
+            self.lhm = None;
+            self.lhm_next = match why {
+                WmiFail::TimedOut => {
                     log::warn!(
                         "LibreHardwareMonitor did not answer in time; CPU temp stops reading it"
                     );
-                    self.lhm = None;
                     None
                 }
-                Err(WmiFail::Failed) => None,
+                WmiFail::Failed => Some(Instant::now() + LHM_RETRY),
+            };
+        }
+
+        /// LHM's namespace and its CPU package sensor, looked for when the retry time has come.
+        fn find_lhm(&mut self) {
+            if self.lhm.is_some() || !self.lhm_next.is_some_and(|t| Instant::now() >= t) {
+                return;
+            }
+            let found = Wmi::connect(&self.com, LHM_NS).and_then(|w| {
+                let rows = w.rows(cpu_temp::LHM_LIST)?;
+                cpu_temp::pick_lhm(&rows)
+                    .map(|id| (w, id))
+                    .ok_or(WmiFail::Failed)
+            });
+            match found {
+                Ok(l) => self.lhm = Some(l),
+                Err(e) => self.lhm_gone(&e),
             }
         }
 
-        /// HWiNFO's reading; a failed read lets go of the view, and the next ask opens it again (one cheap call that
-        /// fails at once while HWiNFO is closed), so a restarted HWiNFO is found.
-        pub(super) fn read_hwinfo(&mut self) -> Option<f32> {
+        /// The CPU temperature now, in the sources' order.
+        pub(super) fn read(&mut self) -> Option<f32> {
+            let mut order = std::mem::take(&mut self.order);
+            let v = order.read(self);
+            self.order = order;
+            v
+        }
+    }
+
+    impl cpu_temp::Sources for CpuTemp {
+        fn lhm(&mut self) -> Option<f32> {
+            self.find_lhm();
+            let (w, id) = self.lhm.as_ref()?;
+            match w.rows(&cpu_temp::lhm_one(id)?) {
+                Ok(rows) => rows.first().and_then(|r| cpu_temp::plausible(r.value)),
+                // A failed query (LHM closed or restarted) drops the connection; it is looked for again next tick,
+                // then every `LHM_RETRY`.
+                Err(e) => {
+                    self.lhm_gone(&e);
+                    if e == WmiFail::Failed {
+                        self.lhm_next = Some(Instant::now());
+                    }
+                    None
+                }
+            }
+        }
+
+        /// HWiNFO's reading; a failed or stale read lets go of the view, and the next ask opens it again (one cheap call
+        /// that fails at once while HWiNFO is closed), so a restarted HWiNFO is found.
+        fn hwinfo(&mut self) -> Option<f32> {
             if self.hw.is_none() {
                 self.hw = HwInfo::open();
             }
-            let v = self.hw.as_ref()?.read();
+            let v = self.hw.as_ref()?.read(&mut self.poll);
             if v.is_none() {
                 self.hw = None;
             }
             v
         }
 
-        pub(super) fn read_acpi(&mut self) -> Option<f32> {
+        fn acpi(&mut self) -> Option<f32> {
+            if !self.acpi_tried {
+                self.acpi_tried = true;
+                self.acpi = Pdh::open(&ACPI);
+            }
             let q = self.acpi.as_ref()?;
             if !q.collect() {
                 return None;
             }
             cpu_temp::pick_acpi(q.array(0).into_iter().map(|(_, k)| k))
         }
+    }
 
-        /// LHM, else HWiNFO, else the ACPI zone.
-        pub(super) fn read(&mut self) -> Option<f32> {
-            cpu_temp::first_of(self, &[Self::read_lhm, Self::read_hwinfo, Self::read_acpi])
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// LHM's `Value` is a 32-bit float (VT_R4): Flare's number path reads it; an empty property reads none.
+        #[test]
+        fn a_float_variant_reads_as_a_number() {
+            use windows::Win32::System::Variant::{VARIANT, VT_R4};
+            let mut v = VARIANT::default();
+            assert_eq!(variant_number(&v), None, "VT_EMPTY");
+            // SAFETY: a VT_R4 VARIANT with its float member set; nothing to free.
+            unsafe {
+                (*v.Anonymous.Anonymous).vt = VT_R4;
+                (*v.Anonymous.Anonymous).Anonymous.fltVal = 52.5;
+            }
+            assert_eq!(variant_number(&v), Some(52.5));
         }
     }
 
@@ -862,27 +956,12 @@ mod win {
             t.elapsed().as_secs_f64() * 1e3
         }
 
-        /// LHM's `Value` is a 32-bit float (VT_R4): the number path reads it (the live check meets only strings when
-        /// LHM does not run).
-        #[test]
-        fn a_float_variant_reads_as_a_number() {
-            use windows::Win32::System::Variant::{VARIANT, VT_R4, VariantToDouble};
-            let mut v = VARIANT::default();
-            // SAFETY: a VT_R4 VARIANT with its float member set; nothing to free.
-            let got = unsafe {
-                (*v.Anonymous.Anonymous).vt = VT_R4;
-                (*v.Anonymous.Anonymous).Anonymous.fltVal = 52.5;
-                VariantToDouble(&v)
-            };
-            assert_eq!(got.ok(), Some(52.5));
-        }
-
         #[test]
         #[ignore = "reads this PC's hardware monitors and prints what each source gives"]
         fn each_cpu_temp_source_on_this_pc() {
-            let _com = Com::init();
+            let com = Com::init();
             let t = Instant::now();
-            let cim = Wmi::connect("root\\cimv2")
+            let cim = Wmi::connect(&com, "root\\cimv2")
                 .map(|w| w.rows("SELECT Name FROM Win32_Processor"))
                 .map(|r| r.map(|v| v.into_iter().map(|x| x.name).collect::<Vec<_>>()));
             eprintln!(
@@ -890,7 +969,7 @@ mod win {
                 ms(t)
             );
             let t = Instant::now();
-            let acpi_wmi = Wmi::connect("root\\wmi")
+            let acpi_wmi = Wmi::connect(&com, "root\\wmi")
                 .map(|w| w.rows("SELECT InstanceName FROM MSAcpi_ThermalZoneTemperature"))
                 .map(|r| r.map(|v| v.len()));
             eprintln!(
@@ -898,13 +977,13 @@ mod win {
                 ms(t)
             );
             let t = Instant::now();
-            let lhm = Wmi::connect(LHM_NS);
+            let lhm = Wmi::connect(&com, LHM_NS);
             eprintln!(
                 "1. LibreHardwareMonitor namespace: {} in {:.1} ms",
-                if lhm.is_some() { "connected" } else { "none" },
+                if lhm.is_ok() { "connected" } else { "none" },
                 ms(t)
             );
-            if let Some(w) = &lhm {
+            if let Ok(w) = &lhm {
                 let rows = w.rows(cpu_temp::LHM_LIST);
                 eprintln!("   temperatures: {rows:?}");
                 if let Ok(rows) = rows {
@@ -916,7 +995,8 @@ mod win {
             eprintln!(
                 "2. HWiNFO shared memory: {} ({:?}) in {:.2} ms",
                 if hw.is_some() { "mapped" } else { "none" },
-                hw.as_ref().and_then(HwInfo::read),
+                hw.as_ref()
+                    .and_then(|h| h.read(&mut cpu_temp::PollWatch::default())),
                 ms(t)
             );
             let t = Instant::now();
@@ -931,17 +1011,17 @@ mod win {
             );
             let t = Instant::now();
             let mut all = CpuTemp::open();
-            let open = ms(t);
             let first = all.read();
-            let t = Instant::now();
+            let open = ms(t);
             let mut worst: f64 = 0.0;
             for _ in 0..5 {
                 let t = Instant::now();
                 let _ = all.read();
                 worst = worst.max(ms(t));
             }
-            let _ = t;
-            eprintln!("All in order: {first:?}; open {open:.1} ms, a tick at most {worst:.3} ms");
+            eprintln!(
+                "All in order: {first:?}; open and first read {open:.1} ms, a tick at most {worst:.3} ms"
+            );
         }
     }
 
@@ -961,7 +1041,7 @@ mod win {
     }
 
     impl WinReader {
-        /// The CPU temperature's sources, opened on first use (on the probe's or the worker's thread).
+        /// The CPU temperature's sources, made on first use (on the probe's or the worker's thread).
         fn cpu_temp(&mut self) -> &mut CpuTemp {
             self.cpu_temp.get_or_insert_with(CpuTemp::open)
         }
@@ -1006,8 +1086,12 @@ mod win {
                 let used = !q.array(1).is_empty();
                 c.vram = used && self.vram_total.is_some();
             }
-            c.cpu_temp = self.cpu_temp().read().is_some();
+            // CPU temp is found apart (`cpu_temp_found`), so a slow monitor does not hold up the other items.
             c
+        }
+
+        fn cpu_temp_found(&mut self) -> bool {
+            self.cpu_temp().read().is_some()
         }
 
         fn read(&mut self, w: u32) -> PcReading {

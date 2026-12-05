@@ -14,11 +14,13 @@
 //!    namazso's HWiNFOSharedMem header (gist 0c37be5a53863954c8c8279f66cfb1cc), read 2026-12-05; the element sizes are
 //!    read from the header, so newer HWiNFO builds with longer elements still parse.
 //! 3. The ACPI thermal zone (PDH "Thermal Zone Information", Kelvin): the board's zone near the CPU, not the die, and
-//!    only when it reports a plausible value.
+//!    only when it reports a plausible value, and only while no monitor answered in this run (`Order`, rule 1461).
 //!
-//! Only parsing lives here, pure, so it is tested on every system; the readers are in `pc_read.rs`.
+//! Only parsing and the order live here, pure, so they are tested on every system; the readers are in `pc_read.rs`.
 
 #![cfg_attr(not(windows), allow(dead_code, reason = "the readers are Windows'"))]
+
+use std::time::{Duration, Instant};
 
 /// A CPU temperature below or above this is a bad reading (an idle sensor's 0, a Kelvin value read as Celsius).
 pub const MIN_C: f64 = 5.0;
@@ -63,12 +65,13 @@ fn is_cpu(parent: &str) -> bool {
     parent.starts_with("/amdcpu/") || parent.starts_with("/intelcpu/")
 }
 
-/// The CPU package sensor among LHM's rows: its identifier and its value.
-pub fn pick_lhm(rows: &[LhmRow]) -> Option<(String, f32)> {
+/// The CPU package sensor among LHM's rows, by its name and its CPU parent only. Its value is judged on each read, so
+/// a sensor that reads 0 on LHM's first update is still found.
+pub fn pick_lhm(rows: &[LhmRow]) -> Option<String> {
     LHM_NAMES.iter().find_map(|want| {
         rows.iter()
-            .filter(|r| r.sensor_type == "Temperature" && is_cpu(&r.parent) && r.name == *want)
-            .find_map(|r| plausible(r.value).map(|v| (r.identifier.clone(), v)))
+            .find(|r| r.sensor_type == "Temperature" && is_cpu(&r.parent) && r.name == *want)
+            .map(|r| r.identifier.clone())
     })
 }
 
@@ -118,18 +121,40 @@ pub fn hwinfo_len(header: &[u8]) -> Option<usize> {
     off.checked_add(size.checked_mul(count)?)
 }
 
-/// HWiNFO's last poll may be this old (seconds) before its numbers count as stale (HWiNFO closed without saying so).
-pub const HWINFO_STALE_S: i64 = 60;
+/// HWiNFO's poll time may stand still this long before its numbers count as stale (HWiNFO hung, or closed while
+/// Flare's own handle keeps the mapping alive).
+pub const HWINFO_STALE: Duration = Duration::from_secs(60);
 
-/// The CPU package temperature in HWiNFO's shared memory (a copy of it), in °C; none when its last poll (a Unix time
-/// at 0x0C) is older than `HWINFO_STALE_S` before `now_unix`.
-pub fn pick_hwinfo(buf: &[u8], now_unix: i64) -> Option<f32> {
+/// HWiNFO's last poll time (at 0x0C). Only compared with itself: whether it is UTC or local time does not matter.
+pub fn hwinfo_poll(buf: &[u8]) -> Option<i64> {
+    Some(i64::from_le_bytes(buf.get(0x0C..0x14)?.try_into().ok()?))
+}
+
+/// Judges HWiNFO's data stale when its poll time has not changed for `HWINFO_STALE`, by Flare's own monotonic clock
+/// (never the wall clock).
+#[derive(Debug, Default)]
+pub struct PollWatch {
+    /// The poll time last seen and when it was first seen.
+    seen: Option<(i64, Instant)>,
+}
+
+impl PollWatch {
+    /// Whether the data with this poll time is fresh at `now`.
+    pub fn fresh(&mut self, poll: i64, now: Instant) -> bool {
+        match self.seen {
+            Some((p, since)) if p == poll => now.saturating_duration_since(since) <= HWINFO_STALE,
+            _ => {
+                self.seen = Some((poll, now));
+                true
+            }
+        }
+    }
+}
+
+/// The CPU package temperature in HWiNFO's shared memory (a copy of it), in °C.
+pub fn pick_hwinfo(buf: &[u8]) -> Option<f32> {
     let end = hwinfo_len(buf)?;
     if end > buf.len() {
-        return None;
-    }
-    let polled = i64::from_le_bytes(buf.get(0x0C..0x14)?.try_into().ok()?);
-    if polled > 0 && now_unix - polled > HWINFO_STALE_S {
         return None;
     }
     let off = u32_at(buf, 0x20)? as usize;
@@ -173,17 +198,56 @@ pub fn pick_acpi(kelvin: impl Iterator<Item = f64>) -> Option<f32> {
         })
 }
 
-/// The first source that reads, in their order (LHM, HWiNFO, ACPI). The sources after the one that answers are not
-/// asked.
-pub fn first_of<S>(state: &mut S, sources: &[fn(&mut S) -> Option<f32>]) -> Option<f32> {
-    sources.iter().find_map(|s| s(state))
+/// The three sources, asked by `Order`. The Windows reader implements them; the tests use a fake.
+pub trait Sources {
+    fn lhm(&mut self) -> Option<f32>;
+    fn hwinfo(&mut self) -> Option<f32>;
+    fn acpi(&mut self) -> Option<f32>;
+}
+
+/// After a reading, this many empty ticks in a row still show the last value (a single failed WMI query does not
+/// blink the item). The next empty tick reads none.
+pub const HOLD: u32 = 1;
+
+/// The order the sources are asked in, with what it remembers between ticks (rule 1461).
+#[derive(Debug, Default)]
+pub struct Order {
+    /// A hardware monitor (LHM or HWiNFO) answered in this run: the ACPI zone is never asked again, so a monitor that
+    /// stops is not swapped for the board's zone under the same name.
+    monitor: bool,
+    last: Option<f32>,
+    misses: u32,
+}
+
+impl Order {
+    /// LHM, else HWiNFO, else (only while no monitor answered in this run) the ACPI zone. The sources after the one
+    /// that answers are not asked.
+    pub fn read(&mut self, s: &mut impl Sources) -> Option<f32> {
+        let from_monitor = s.lhm().or_else(|| s.hwinfo());
+        if from_monitor.is_some() {
+            self.monitor = true;
+        }
+        let got = from_monitor.or_else(|| if self.monitor { None } else { s.acpi() });
+        match got {
+            Some(v) => {
+                self.last = Some(v);
+                self.misses = 0;
+                Some(v)
+            }
+            None => {
+                self.misses = self.misses.saturating_add(1);
+                if self.misses > HOLD {
+                    self.last = None;
+                }
+                self.last
+            }
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    const NOW: i64 = 1_796_000_000;
 
     fn row(name: &str, parent: &str, ty: &str, value: f64) -> LhmRow {
         LhmRow {
@@ -203,21 +267,23 @@ mod tests {
             row("CPU Package", "/intelcpu/0", "Temperature", 64.0),
             row("CPU Package", "/intelcpu/0", "Load", 12.0),
         ];
-        let (id, v) = pick_lhm(&rows).unwrap();
-        assert_eq!(v, 64.0);
-        assert_eq!(id, "/intelcpu/0/temperature/11");
+        assert_eq!(
+            pick_lhm(&rows).as_deref(),
+            Some("/intelcpu/0/temperature/11")
+        );
         // AMD Zen: Tctl/Tdie before Tctl; a board sensor called "CPU Package" is not the CPU's.
         let rows = vec![
             row("CPU Package", "/lpc/nct6798d/0", "Temperature", 40.0),
             row("Core (Tctl)", "/amdcpu/0", "Temperature", 55.0),
             row("Core (Tctl/Tdie)", "/amdcpu/0", "Temperature", 52.5),
         ];
-        assert_eq!(pick_lhm(&rows).unwrap().1, 52.5);
-        // Only implausible values, or no CPU sensor: none.
+        assert_eq!(pick_lhm(&rows).as_deref(), Some("/amdcpu/0/temperature/16"));
+        // A sensor that reads 0 on LHM's first update is still picked (its value is judged on each read).
         assert_eq!(
-            pick_lhm(&[row("CPU Package", "/intelcpu/0", "Temperature", 0.0)]),
-            None
+            pick_lhm(&[row("CPU Package", "/intelcpu/0", "Temperature", 0.0)]).as_deref(),
+            Some("/intelcpu/0/temperature/11")
         );
+        // No CPU sensor: none.
         assert_eq!(
             pick_lhm(&[row("GPU Core", "/gpu-nvidia/0", "Temperature", 60.0)]),
             None
@@ -236,19 +302,20 @@ mod tests {
         assert_eq!(lhm_one("x' OR '1'='1"), None);
     }
 
-    /// A fake shared memory: the header, two sensors, the readings with `size`-byte elements.
+    /// A fake shared memory written from the published layout with literal offsets (namazso's HWiNFOSharedMem
+    /// header, checked against the gist 2026-12-05), never the parser's own constants: a 44-byte header, two
+    /// 264-byte sensors, then the readings with `size`-byte elements (type at 0x00, label at 0x0C, unit at 0x10C,
+    /// value at 0x11C).
     fn hwinfo(readings: &[(u32, &str, &[u8], f64)], size: usize) -> Vec<u8> {
-        let sensors_off = HWINFO_HEADER;
-        let sensor_size = 264;
-        let off = sensors_off + 2 * sensor_size;
+        let off = 44 + 2 * 264;
         let mut b = vec![0u8; off + readings.len() * size];
-        b[..4].copy_from_slice(&HWINFO_MAGIC);
-        b[4..8].copy_from_slice(&2u32.to_le_bytes());
-        b[0x0C..0x14].copy_from_slice(&(NOW - 2).to_le_bytes());
         let put =
             |b: &mut Vec<u8>, at: usize, v: u32| b[at..at + 4].copy_from_slice(&v.to_le_bytes());
-        put(&mut b, 0x14, sensors_off as u32);
-        put(&mut b, 0x18, sensor_size as u32);
+        b[..4].copy_from_slice(b"HWiS");
+        put(&mut b, 0x04, 2);
+        b[0x0C..0x14].copy_from_slice(&1_796_000_000i64.to_le_bytes());
+        put(&mut b, 0x14, 44);
+        put(&mut b, 0x18, 264);
         put(&mut b, 0x1C, 2);
         put(&mut b, 0x20, off as u32);
         put(&mut b, 0x24, size as u32);
@@ -256,15 +323,17 @@ mod tests {
         for (i, (ty, label, unit, v)) in readings.iter().enumerate() {
             let at = off + i * size;
             put(&mut b, at, *ty);
-            b[at + R_LABEL..at + R_LABEL + label.len()].copy_from_slice(label.as_bytes());
-            b[at + R_UNIT..at + R_UNIT + unit.len()].copy_from_slice(unit);
-            b[at + R_VALUE..at + R_VALUE + 8].copy_from_slice(&v.to_le_bytes());
+            b[at + 0x0C..at + 0x0C + label.len()].copy_from_slice(label.as_bytes());
+            b[at + 0x10C..at + 0x10C + unit.len()].copy_from_slice(unit);
+            b[at + 0x11C..at + 0x11C + 8].copy_from_slice(&v.to_le_bytes());
         }
         b
     }
 
     #[test]
     fn hwinfo_picks_the_cpu_package_reading() {
+        assert_eq!(HWINFO_HEADER, 44, "the published header size");
+        assert_eq!(HWINFO_READING_MIN, 0x11C + 8, "a reading up to its value");
         let c = b"\xb0C";
         for size in [316, 460] {
             let b = hwinfo(
@@ -276,33 +345,47 @@ mod tests {
                 ],
                 size,
             );
-            assert_eq!(pick_hwinfo(&b, NOW), Some(51.25), "element size {size}");
+            assert_eq!(pick_hwinfo(&b), Some(51.25), "element size {size}");
+            assert_eq!(hwinfo_poll(&b), Some(1_796_000_000));
         }
         // Fahrenheit is turned back to Celsius.
         let b = hwinfo(&[(1, "CPU Package", b"\xb0F", 158.0)], 316);
-        assert_eq!(pick_hwinfo(&b, NOW), Some(70.0));
+        assert_eq!(pick_hwinfo(&b), Some(70.0));
         // No CPU reading, a stopped HWiNFO ("DEAD"), a cut copy, junk: none.
         let b = hwinfo(&[(1, "GPU Temperature", c, 61.0)], 316);
-        assert_eq!(pick_hwinfo(&b, NOW), None);
+        assert_eq!(pick_hwinfo(&b), None);
         let mut dead = hwinfo(&[(1, "CPU Package", c, 60.0)], 316);
         dead[..4].copy_from_slice(b"DEAD");
-        assert_eq!(pick_hwinfo(&dead, NOW), None);
+        assert_eq!(pick_hwinfo(&dead), None);
         let whole = hwinfo(&[(1, "CPU Package", c, 60.0)], 316);
         assert_eq!(hwinfo_len(&whole), Some(whole.len()));
-        assert_eq!(pick_hwinfo(&whole[..whole.len() - 1], NOW), None);
-        assert_eq!(pick_hwinfo(&[0u8; 10], NOW), None);
+        assert_eq!(pick_hwinfo(&whole[..whole.len() - 1]), None);
+        assert_eq!(pick_hwinfo(&[0u8; 10]), None);
         let mut short = whole.clone();
         short[0x24..0x28].copy_from_slice(&8u32.to_le_bytes());
         assert_eq!(
-            pick_hwinfo(&short, NOW),
+            pick_hwinfo(&short),
             None,
             "an element too small to hold a value"
         );
-        // A poll older than a minute is stale; a zero poll time is not judged.
-        assert_eq!(pick_hwinfo(&whole, NOW + 61), None);
-        let mut unknown = whole.clone();
-        unknown[0x0C..0x14].copy_from_slice(&0i64.to_le_bytes());
-        assert_eq!(pick_hwinfo(&unknown, NOW + 999), Some(60.0));
+    }
+
+    /// Rule 1461: HWiNFO's data is stale once its poll time stands still for a minute of Flare's own clock, whatever
+    /// time zone the poll time is in.
+    #[test]
+    fn hwinfo_is_stale_when_its_poll_time_stands_still() {
+        let t0 = Instant::now();
+        let s = |n: u64| t0 + Duration::from_secs(n);
+        let mut w = PollWatch::default();
+        assert!(w.fresh(100, s(0)), "first sight");
+        assert!(w.fresh(100, s(60)), "a minute still counts");
+        assert!(!w.fresh(100, s(61)), "past a minute: stale");
+        assert!(w.fresh(102, s(62)), "a new poll is fresh again");
+        // A poll time hours off the wall clock (local time west of UTC) is fresh while it moves.
+        let mut w = PollWatch::default();
+        for i in 0..100 {
+            assert!(w.fresh(-36_000 + i, s(i as u64 * 2)));
+        }
     }
 
     #[test]
@@ -313,44 +396,99 @@ mod tests {
         assert_eq!(pick_acpi(std::iter::empty()), None);
     }
 
+    /// What each fake source answers next, and who was asked.
+    #[derive(Default)]
+    struct Fake {
+        lhm: Option<f32>,
+        hw: Option<f32>,
+        acpi: Option<f32>,
+        asked: Vec<&'static str>,
+    }
+
+    impl Sources for Fake {
+        fn lhm(&mut self) -> Option<f32> {
+            self.asked.push("lhm");
+            self.lhm
+        }
+        fn hwinfo(&mut self) -> Option<f32> {
+            self.asked.push("hwinfo");
+            self.hw
+        }
+        fn acpi(&mut self) -> Option<f32> {
+            self.asked.push("acpi");
+            self.acpi
+        }
+    }
+
+    /// Rule 1460: LHM, else HWiNFO, else the ACPI zone; the sources after the one that answers are not asked.
     #[test]
     fn the_sources_are_asked_in_order_and_none_reads_none() {
-        /// What each fake source answers, and who was asked.
-        struct Fake {
-            answers: [Option<f32>; 3],
-            asked: Vec<&'static str>,
-        }
-        fn lhm(f: &mut Fake) -> Option<f32> {
-            f.asked.push("lhm");
-            f.answers[0]
-        }
-        fn hw(f: &mut Fake) -> Option<f32> {
-            f.asked.push("hwinfo");
-            f.answers[1]
-        }
-        fn acpi(f: &mut Fake) -> Option<f32> {
-            f.asked.push("acpi");
-            f.answers[2]
-        }
-        let order: [fn(&mut Fake) -> Option<f32>; 3] = [lhm, hw, acpi];
         let mut f = Fake {
-            answers: [None, Some(48.0), Some(30.0)],
-            asked: vec![],
+            hw: Some(48.0),
+            acpi: Some(30.0),
+            ..Fake::default()
         };
-        assert_eq!(first_of(&mut f, &order), Some(48.0));
+        assert_eq!(Order::default().read(&mut f), Some(48.0));
         assert_eq!(f.asked, vec!["lhm", "hwinfo"], "ACPI is not asked");
         let mut f = Fake {
-            answers: [Some(55.0), Some(48.0), Some(30.0)],
-            asked: vec![],
+            lhm: Some(55.0),
+            hw: Some(48.0),
+            acpi: Some(30.0),
+            ..Fake::default()
         };
-        assert_eq!(first_of(&mut f, &order), Some(55.0), "LHM first");
+        assert_eq!(Order::default().read(&mut f), Some(55.0), "LHM first");
         assert_eq!(f.asked, vec!["lhm"]);
-        // No source reads: none (the item is then left out, rule 1417).
         let mut f = Fake {
-            answers: [None; 3],
-            asked: vec![],
+            acpi: Some(30.0),
+            ..Fake::default()
         };
-        assert_eq!(first_of(&mut f, &order), None);
+        assert_eq!(
+            Order::default().read(&mut f),
+            Some(30.0),
+            "no monitor: the zone"
+        );
         assert_eq!(f.asked, vec!["lhm", "hwinfo", "acpi"]);
+        // No source reads: none (the item is then left out, rule 1417).
+        let mut f = Fake::default();
+        assert_eq!(Order::default().read(&mut f), None);
+    }
+
+    /// Rule 1461: a monitor that stops is never swapped for the board's zone under the same name; one empty tick shows
+    /// the last value, the next reads none.
+    #[test]
+    fn a_monitor_that_stops_is_not_swapped_for_the_zone() {
+        let mut o = Order::default();
+        let mut f = Fake {
+            hw: Some(65.0),
+            acpi: Some(28.0),
+            ..Fake::default()
+        };
+        assert_eq!(o.read(&mut f), Some(65.0));
+        f.hw = None;
+        f.asked.clear();
+        assert_eq!(o.read(&mut f), Some(65.0), "one miss holds the last value");
+        assert_eq!(
+            o.read(&mut f),
+            None,
+            "the next reads none, not the zone's 28"
+        );
+        assert!(!f.asked.contains(&"acpi"), "the zone is never asked");
+        // HWiNFO back: read again, and a later miss holds again.
+        f.hw = Some(61.0);
+        assert_eq!(o.read(&mut f), Some(61.0));
+        f.hw = None;
+        assert_eq!(o.read(&mut f), Some(61.0));
+        // A monitor found after the zone read takes over, and the zone is dropped from then on.
+        let mut o = Order::default();
+        let mut f = Fake {
+            acpi: Some(28.0),
+            ..Fake::default()
+        };
+        assert_eq!(o.read(&mut f), Some(28.0));
+        f.lhm = Some(52.0);
+        assert_eq!(o.read(&mut f), Some(52.0));
+        f.lhm = None;
+        let _ = o.read(&mut f);
+        assert_eq!(o.read(&mut f), None);
     }
 }

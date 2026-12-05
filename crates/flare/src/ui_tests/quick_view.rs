@@ -421,32 +421,36 @@ fn each_section_draws_in_its_own_style_with_a_rule_between() {
 #[test]
 fn a_row_cut_by_the_card_fades_out() {
     for s in SCALES {
-        // The defaults before CPU temp (one dial row): there the list's edge cuts a row part way.
-        let mut list = defaults();
-        list[1].on.retain(|i| i != "pc.cpu_temp");
-        let h = side(s, 12, &list);
+        // The real default card (two dial rows) leaves the list a whole number of rows tall, so the list is scrolled
+        // part way: the edge then cuts a row.
+        let h = side(s, 12, &defaults());
+        h.wheel(110.0, 120.0, 0.0, -20.0);
+        h.advance(600);
         let f = h.render();
         let list_h = h.comp.get_list_h();
         let bottom = h.comp.get_quick_y() - 4.0;
         let top = bottom - list_h;
         let pitch = 46.0 + 4.0;
-        let cut = (list_h / pitch).floor();
-        let row_top = top + cut * pitch;
+        // Row 0's top, above the list's top once scrolled.
+        let first = top + h.comp.get_list_scroll();
+        let cut = ((bottom - first) / pitch).floor();
+        let row_top = first + cut * pitch;
+        let shows = bottom - row_top;
         assert!(
-            bottom - row_top > 2.0 && bottom - row_top < 44.0,
-            "scale {s}: the edge cuts row {cut} ({} px of it show)",
-            bottom - row_top
+            shows > 2.0 && shows < 44.0,
+            "scale {s}: the edge cuts row {cut} ({shows} px of it show)"
         );
         let x = h.phys(120.0);
         let at = |y: f32| f.px(x, h.phys(y));
-        let ground = at(top + pitch - 2.0);
+        // The ground between the cut row and the whole row above it.
+        let ground = at(row_top - 2.0);
         let gap = |c: [u8; 4]| {
             (0..3)
                 .map(|i| (i32::from(c[i]) - i32::from(ground[i])).abs())
                 .sum::<i32>()
         };
-        let full = gap(at(top + pitch + (bottom - row_top) / 2.0));
-        let faded = gap(at(row_top + (bottom - row_top) / 2.0));
+        let full = gap(at(row_top - pitch + shows / 2.0));
+        let faded = gap(at(row_top + shows / 2.0));
         assert!(full > 0, "scale {s}: a row shows against the ground");
         assert!(
             faded < full,
