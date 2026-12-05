@@ -6439,14 +6439,15 @@ alone still takes only `input`. No new permission: these are narrower than `tabs
 2026-12-05.
 
 1445. **An answer lands only in the prompt that was listed.** The wide `tabs.list` gives each asking tab's prompt a
-`digest` of its live rows (its words, the command or file, its numbered choices; the cursor mark and spacing left out),
+`digest` of its live rows (the whole box from its top border, up to 60 rows: its words, the command or file, its
+numbered choices; the cursor mark and spacing left out),
 only when the live prompt is of the question's kind with its text. `tabs.answer` names the id and the digest; the
 window reads the rows again just before it presses a key and refuses (`not_found`, nothing written) when the id, the
 kind, the text or the digest differs, or, for a permission prompt, the hooks' tool is not the one named. So the next
 prompt with the same "Do you want to proceed?" line and the same tool, which can share the id (rule 1443), gets
 nothing. No prompt on screen, the prompt box up, a question in other words, or numbered choices with a gap is no prompt
 to answer. A remote tab is never answered here. Held by `a_permission_prompt_is_read_with_its_choices`,
-`the_digest_tells_two_prompts_with_the_same_line_apart`, `nothing_is_answerable_without_a_prompt_on_screen`,
+`the_digest_tells_two_prompts_with_the_same_line_apart`, `the_digest_holds_the_command_of_a_ruled_box_and_all_of_a_long_one`, `nothing_is_answerable_without_a_prompt_on_screen`,
 `the_widget_digest_holds_its_options` (`live_prompt.rs`) and
 `an_answer_presses_only_the_plain_yes_of_the_prompt_that_was_listed`. Source: Max, 2026-12-05.
 
@@ -6473,7 +6474,8 @@ no reported options nothing is pressed. The review screen and `unknown` are not 
 2000 characters, any control character (tab, line breaks and the Unicode line and paragraph separators included: Flare
 presses the Enter) and a text that starts with `/`, `!` or `#` (a slash command such as `/permissions`, bash mode, a
 memory). The window types it only into a tab whose agent is Claude, neither working nor asking (`busy`), with Claude's
-prompt box on screen and empty (a draft is `busy`). Its Enter is pressed only if, 300 ms later, the plugin is still on,
+prompt box on screen and empty (a draft is `busy`), while the hub still sees the agent in the tab (an old box above a
+shell takes nothing). Its Enter is pressed only if, 300 ms later, the plugin is still on,
 the agent still neither works nor asks and the box holds the text; else it is logged as not pressed. Held by
 `a_message_is_one_plain_line` (`plugin_answer.rs`), `choices_and_messages_are_checked_before_flare` (`relay.rs`) and
 `a_message_goes_only_to_a_waiting_claude_with_an_empty_box`. Source: Max, 2026-12-05.
@@ -6496,9 +6498,12 @@ Source: Max, 2026-12-05.
 1451. **The bridge is off while its plugin is off, and serves its five tools only.** The MCP side (`--mcp`) reaches the
 helper over the owner-only local pipe; with no helper (the plugin off, the Flare switch) every tool answers that the
 bridge is off and does nothing. The helper takes the five tools only, never a raw method, and checks every argument
-before it asks Flare. Held by `off_means_every_tool_says_so` (`mcp.rs`),
+before it asks Flare. The pipe is owner-only, so the helper also refuses a client that is Flare or runs under it (the
+process that started the helper; an agent in a tab and anything it starts), found from the pipe's client process id
+and the process list; a client it cannot tell is refused. Held by `off_means_every_tool_says_so` (`mcp.rs`),
 `a_permission_answer_never_asks_flare_for_a_standing_allow` (`relay.rs`) and
-`the_mcp_side_reaches_the_helper_over_the_pipe_and_says_off_without_it` (`tests/bridge.rs`). Source: Max, 2026-12-05.
+`the_mcp_side_reaches_the_helper_over_the_pipe_and_says_off_without_it` and `a_client_running_under_flare_is_refused`
+(`tests/bridge.rs`). Source: Max, 2026-12-05.
 
 1452. **The bridge's plugin asks for exactly `tabs`, `sessions`, `input` and `process`, and its token stays in the
 helper.** `crates/flare-session-bridge/plugin/plugin.json` is a valid protocol 2 manifest with no page and no

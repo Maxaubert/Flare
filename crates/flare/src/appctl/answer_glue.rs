@@ -183,7 +183,7 @@ impl AppCtl {
         generation: u64,
     ) -> Result<Value, CtlError> {
         self.answer_scope(plugin, tab, generation)?;
-        if self.hub.agent_kind(tab) != Some(DetectedAgent::Claude) {
+        if !self.hub.agent_here(tab) || self.hub.agent_kind(tab) != Some(DetectedAgent::Claude) {
             return Err(refuse(
                 code::BAD_PARAMS,
                 "only a tab where Claude runs takes a message",
@@ -270,6 +270,7 @@ impl AppCtl {
     /// neither works nor asks, and the prompt box holds the text. Logged when it is not pressed.
     pub(super) fn plugin_send_enter(&mut self, plugin: &str, tab: &str, generation: u64) {
         let pressed = self.answer_scope(plugin, tab, generation).is_ok()
+            && self.hub.agent_here(tab)
             && self.claude_waits(tab).is_ok()
             && self.handle_of(tab).is_some_and(|h| {
                 let rows = h.question_rows();

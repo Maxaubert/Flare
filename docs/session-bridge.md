@@ -30,7 +30,10 @@ Phase 0 showed that ChatGPT does **not** ask before it calls a write tool. So Fl
 - **Everything is logged.** Every answer and message, done or refused:
   `%APPDATA%\Flare\plugins-logs\session-bridge.actions.log` (time, tab, title, what, result; 256 KB, then `.log.1`).
   The helper's own notes are in `%APPDATA%\Flare\plugins-logs\session-bridge.log`.
-- **The agent never gets these powers** (rule S3). Only a plugin that holds `input`, `tabs` and `sessions` does.
+- **Not for programs inside Flare.** Flare's control channel never gives these powers to the agent (rule S3); only a
+  plugin that holds `input`, `tabs` and `sessions` gets them. The helper's pipe is owner-only, so any program that runs
+  as you could reach it. The helper therefore refuses a client that runs under Flare (an agent in a tab, or anything it
+  starts). A program you run outside Flare can still use it while the plugin is on: that is the tunnel's way in.
 
 ## How it fits together
 
@@ -60,7 +63,8 @@ The plugin token stays in memory in the helper. It is never written to disk and 
    $server = ((Join-Path $here 'flare-session-bridge.exe') -replace '\\', '/') + ' --mcp'
    ```
    Then restart the tunnel (stop `tunnel-client`, run `start-tunnel.ps1` again). Nothing else in the script changes: the
-   tunnel id and key stay where they are. `toy_mcp.py` is no longer used.
+   tunnel id and key stay where they are. `toy_mcp.py` is no longer used. **Start the tunnel outside Flare** (a
+   scheduled task, or a Windows Terminal window): one started from a Flare tab runs under Flare, and the helper refuses it.
 5. **Turn it on.** Settings, Plugins, Session bridge. Flare shows what it asks for (Tabs, Sessions, Input, Run its own
    program). Turning it on is your approval. Turn it off to stop the bridge at once.
 6. **In ChatGPT**, refresh the "Flare-Bridge" plugin's tools so it sees the five new ones.
@@ -81,6 +85,10 @@ command is clearly safe and read-only; otherwise deny or tell me. Never send a m
 - That `PermissionRequest` fires for every permission prompt. A permission answer needs the hook's tool; without it
   Flare refuses (the safe direction).
 - That `/`, `!` and `#` are all of Claude Code's input prefixes that do something other than send a message.
+- That one digit picks an AskUserQuestion option: the measured widget screens record Enter, arrows, space and typing,
+  never a digit. Check this first. A question with several parts ends on a review screen, which the bridge does not answer.
+- `tabs.send` answers `enter: true` when the Enter is scheduled, not pressed. A skipped Enter is logged and leaves a
+  draft, and later sends are `busy` until it is cleared.
 
 ## Files
 

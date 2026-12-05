@@ -294,6 +294,15 @@ fn a_message_goes_only_to_a_waiting_claude_with_an_empty_box() {
     });
     let v = send(12, &a, "hello");
     assert_eq!(code_of_reply(&v), "busy");
+    // Claude has left: an old empty box still on screen above the shell takes nothing.
+    f.agent_exits(&a);
+    f.say("C:\\a", "\x1b]0;\x07");
+    f.say("C:\\a", &paint(&prompt_box("")));
+    f.pump_until("a free", |f| !f.agent_here(&a));
+    let before = written(&f, "C:\\a");
+    let v = send(13, &a, "hello");
+    assert_eq!(code_of_reply(&v), "bad_params", "{v}");
+    assert_eq!(written(&f, "C:\\a"), before);
     // Off: the window refuses what was checked while it was on.
     let generation = w.hub.generation("bridge");
     turn(&f, "bridge", false);

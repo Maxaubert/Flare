@@ -20,6 +20,7 @@ pub struct PipeBackend;
 
 #[cfg(windows)]
 mod imp {
+    use std::collections::HashMap;
     use std::sync::atomic::AtomicBool;
     use std::time::{Duration, Instant};
 
@@ -27,6 +28,11 @@ mod imp {
     use flare_ctl::pipe::{LocalListener, PipeEnd, local_pipe_name, open_local};
     use flare_ctl::{Client, ClientError, HelloParams};
     use serde_json::{Value, json};
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+        TH32CS_SNAPPROCESS,
+    };
 
     use super::{ANSWER_WAIT_MS, LINE_MAX};
 
@@ -137,18 +143,81 @@ mod imp {
         }
     }
 
-    /// The helper's loop: one request per connection, answered by `serve_one`.
+    /// Every process as pid to parent pid, or None when Windows gives no list.
+    fn parents() -> Option<HashMap<u32, u32>> {
+        // SAFETY: plain values in; an invalid handle is checked.
+        let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+        if snap == INVALID_HANDLE_VALUE || snap.is_null() {
+            return None;
+        }
+        let mut map = HashMap::new();
+        // SAFETY: PROCESSENTRY32W is plain data; zero is a valid state before dwSize is set.
+        let mut e: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
+        e.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        // SAFETY: `snap` is a live snapshot handle and `e` has its size set.
+        let mut ok = unsafe { Process32FirstW(snap, &mut e) } != 0;
+        while ok {
+            map.insert(e.th32ProcessID, e.th32ParentProcessID);
+            // SAFETY: as above.
+            ok = unsafe { Process32NextW(snap, &mut e) } != 0;
+        }
+        // SAFETY: `snap` is closed once.
+        unsafe { CloseHandle(snap) };
+        (!map.is_empty()).then_some(map)
+    }
+
+    /// True when `pid` is `root` or runs under it (its parent, the parent's parent, ...).
+    pub fn descends_from(parents: &HashMap<u32, u32>, pid: u32, root: u32) -> bool {
+        let mut at = pid;
+        for _ in 0..64 {
+            if at == root {
+                return true;
+            }
+            match parents.get(&at) {
+                Some(&p) if p != 0 && p != at => at = p,
+                _ => return false,
+            }
+        }
+        false
+    }
+
+    /// Flare: the process that started this helper.
+    fn flare_pid() -> Option<u32> {
+        parents()?.get(&std::process::id()).copied()
+    }
+
+    /// Why a client may not use the bridge, or None. A program Flare runs (an agent in a tab, or anything it starts)
+    /// would otherwise reach the powers rule S3 keeps from the agent through this pipe; only a program outside
+    /// Flare (the tunnel) may. Refused too when the client cannot be told.
+    fn refusal(end: &PipeEnd, refuse_under: Option<u32>) -> Option<String> {
+        let root = refuse_under?;
+        let Some(pid) = end.client_process_id() else {
+            return Some("the bridge could not tell which program called it".into());
+        };
+        match parents() {
+            Some(p) if !descends_from(&p, pid, root) => None,
+            Some(_) => Some(
+                "a program running inside Flare may not use the bridge; run the tunnel outside Flare".into(),
+            ),
+            None => Some("the bridge could not read the process list".into()),
+        }
+    }
+
+    /// The helper's loop: one request per connection, answered by `serve_one`. A client that runs under Flare is
+    /// refused.
     pub fn serve(
         serve_one: impl FnMut(&str, &Value) -> Result<Value, String>,
     ) -> Result<(), String> {
+        let flare = flare_pid().ok_or("could not tell which process started the helper")?;
         let listener =
             LocalListener::bind(&name()?).map_err(|e| format!("the bridge pipe: {e}"))?;
-        serve_on(listener, serve_one)
+        serve_on(listener, Some(flare), serve_one)
     }
 
-    /// [serve] on a bound listener.
+    /// [serve] on a bound listener; a client that is `refuse_under` or runs under it is refused.
     pub fn serve_on(
         mut listener: LocalListener,
+        refuse_under: Option<u32>,
         mut serve_one: impl FnMut(&str, &Value) -> Result<Value, String>,
     ) -> Result<(), String> {
         loop {
@@ -159,6 +228,15 @@ mod imp {
                     continue;
                 }
             };
+            if let Some(why) = refusal(&end, refuse_under) {
+                eprintln!("flare-session-bridge: refused a client: {why}");
+                let _ = write_line(
+                    &end,
+                    format!("{}\n", json!({"error": why})).as_bytes(),
+                    LINE_MAX,
+                );
+                continue;
+            }
             let reply = match read_one(&end, 5_000) {
                 Ok(req) => {
                     let tool = req["tool"].as_str().unwrap_or("").to_string();
@@ -176,7 +254,7 @@ mod imp {
 }
 
 #[cfg(windows)]
-pub use imp::{FlareLink, ask, ask_on, serve, serve_on};
+pub use imp::{FlareLink, ask, ask_on, descends_from, serve, serve_on};
 
 #[cfg(not(windows))]
 pub fn ask(_tool: &str, _args: &Value) -> Result<Value, String> {

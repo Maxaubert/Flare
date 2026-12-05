@@ -31,8 +31,10 @@ static HINT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*Enter to select
 /// A check box in front of an option: the question takes several answers.
 static CHECKBOX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\[.\]").expect("CHECKBOX"));
 
-/// How many rows above its "1. Yes" a permission prompt's digest covers (the tool, the command, the reason).
-const PERMISSION_ROWS_ABOVE: usize = 12;
+/// How many rows above its "1. Yes" a permission prompt's digest covers at most: the whole box from its top border (the
+/// tool, the command, the reason) up to this, so a long command is held whole; the cap only stops a box with no top
+/// border on screen from hashing the scrollback.
+const PERMISSION_ROWS_ABOVE: usize = 60;
 /// The highest choice a single key can press.
 pub const MAX_KEY: u8 = 9;
 
@@ -384,6 +386,52 @@ mod tests {
         moved[9] = "   1. Yes".into();
         moved[10] = " ❯ 2. Yes, and don't ask again for echo commands in this folder".into();
         assert_eq!(live_prompt(&moved).unwrap().digest, a.digest);
+    }
+
+    /// A box as Claude Code draws it: a solid top border, the command between two dashed rules, the reason.
+    fn ruled_box(body: &[&str]) -> Vec<String> {
+        let dashes = "─".repeat(40);
+        let dashed = "╌".repeat(40);
+        let mut lines = vec![
+            "  ⎿  Waiting…",
+            "",
+            &dashes,
+            " Bash command",
+            " Run it",
+            &dashed,
+        ];
+        lines.extend_from_slice(body);
+        lines.extend_from_slice(&[
+            &dashed,
+            " Permission rule Bash(powershell *) requires confirmation for this command.",
+            "",
+            " Do you want to proceed?",
+            " ❯ 1. Yes",
+            "   2. No",
+            "",
+            " Esc to cancel · Tab to amend",
+        ]);
+        rows(&lines)
+    }
+
+    /// Rule 1445: in the box Claude Code draws (the command between dashed rules) the digest holds the command, and
+    /// a long command is held from its first row.
+    #[test]
+    fn the_digest_holds_the_command_of_a_ruled_box_and_all_of_a_long_one() {
+        let a = live_prompt(&ruled_box(&[" powershell -Command Start-Sleep 25"])).unwrap();
+        let b = live_prompt(&ruled_box(&[
+            " powershell -Command Remove-Item -Recurse C:\\x",
+        ]))
+        .unwrap();
+        assert_eq!(a.text, b.text);
+        assert_ne!(a.digest, b.digest);
+        let tail: Vec<String> = (0..20).map(|i| format!("   step {i}")).collect();
+        let long = |top: &str| {
+            let mut body = vec![top];
+            body.extend(tail.iter().map(String::as_str));
+            live_prompt(&ruled_box(&body)).unwrap().digest
+        };
+        assert_ne!(long(" rm -rf build &&"), long(" echo hi &&"));
     }
 
     /// Rule 1446: "allow once" is only the plain "Yes", wherever it stands; a standing allow is never pressed.

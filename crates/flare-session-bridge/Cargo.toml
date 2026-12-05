@@ -17,6 +17,9 @@ path = "src/main.rs"
 flare-ctl = { path = "../flare-ctl" }
 serde_json.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true
+
 [dev-dependencies]
 flare-mods = { path = "../flare-mods" }
 tempfile.workspace = true

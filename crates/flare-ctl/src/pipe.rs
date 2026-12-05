@@ -28,8 +28,8 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 use windows_sys::Win32::System::IO::CancelIoEx;
 use windows_sys::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeServerProcessId, PIPE_READMODE_BYTE,
-    PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT, PeekNamedPipe,
+    ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId, GetNamedPipeServerProcessId,
+    PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT, PeekNamedPipe,
 };
 
 use crate::client::{Client, ClientError};
@@ -89,6 +89,15 @@ pub fn default_pipe_name() -> Option<String> {
 /// One end of a connected pipe.
 pub struct PipeEnd(File);
 
+impl PipeEnd {
+    /// On a server's end: the process id of the client at the other end, or None.
+    pub fn client_process_id(&self) -> Option<u32> {
+        let mut pid = 0u32;
+        // SAFETY: the handle is this end's live pipe handle; `pid` is a valid out pointer.
+        let ok = unsafe { GetNamedPipeClientProcessId(self.0.as_raw_handle() as _, &mut pid) } != 0;
+        (ok && pid != 0).then_some(pid)
+    }
+}
 impl Wire for PipeEnd {
     fn poll_read(&self, buf: &mut [u8]) -> io::Result<Option<usize>> {
         let mut avail: u32 = 0;
