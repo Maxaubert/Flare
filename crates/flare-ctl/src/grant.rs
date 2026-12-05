@@ -192,6 +192,23 @@ impl Grant {
         }
     }
 
+    /// Whether this grant may answer a tab's question and send a message to a waiting Claude tab (`tabs.answer`,
+    /// `tabs.send`, session bridge phase 3): a plugin that holds `input` (full control, typing into any tab it sees) and
+    /// also `tabs` and `sessions`, since it answers what it read with those. No new permission: these are narrower than
+    /// `tabs.input`, which the same plugin may already call. The agent never may (rule S3), nor a remote link or the
+    /// bridge. The app's own interface may.
+    pub fn may_answer(&self) -> bool {
+        match self {
+            Grant::Ui => true,
+            Grant::Agent { .. } | Grant::Remote | Grant::Bridge => false,
+            Grant::Mod { permissions, .. } => {
+                [Permission::Input, Permission::Tabs, Permission::Sessions]
+                    .iter()
+                    .all(|p| permissions.contains(p))
+            }
+        }
+    }
+
     /// Whether this grant may call `method`. The whole of rule S3 lives here.
     pub fn may_call(&self, method: Method) -> bool {
         let eval_ok = match self {
@@ -211,6 +228,7 @@ impl Grant {
         self.may_enter(method.namespace())
             && (method != Method::BrowserEval || eval_ok)
             && (method != Method::ConvoQuestion || question_ok)
+            && (!matches!(method, Method::TabsAnswer | Method::TabsSend) || self.may_answer())
     }
 
     /// Whether this grant reaches anything in the namespace (`browser.eval` asks for more, see [`Grant::may_call`]).
@@ -341,6 +359,25 @@ mod tests {
         assert!(!mod_with(&Permission::ALL).may_call(Method::ConvoQuestion));
         assert!(!v1_mod_with(&Permission::ALL).may_call(Method::ConvoQuestion));
         assert!(!Grant::Remote.may_call(Method::ConvoQuestion));
+    }
+
+    /// Rule 1444 (session bridge, phase 3): answering a question and sending a message take `input`, `tabs` and
+    /// `sessions` together; `tabs.input` alone still takes only `input`. The agent never gets either (rule S3).
+    #[test]
+    fn answering_and_sending_take_input_tabs_and_sessions_and_never_the_agent() {
+        for m in [Method::TabsAnswer, Method::TabsSend] {
+            assert!(mod_with(&[P::Input, P::Tabs, P::Sessions]).may_call(m));
+            assert!(!mod_with(&[P::Input]).may_call(m));
+            assert!(!mod_with(&[P::Input, P::Tabs]).may_call(m));
+            assert!(!mod_with(&[P::Input, P::Sessions]).may_call(m));
+            assert!(!mod_with(&[P::Tabs, P::Sessions]).may_call(m));
+            assert!(!Grant::agent().may_call(m));
+            assert!(!Grant::Agent { eval: true }.may_call(m));
+            assert!(!Grant::Remote.may_call(m) && !Grant::Bridge.may_call(m));
+            assert!(Grant::Ui.may_call(m));
+        }
+        assert!(mod_with(&[P::Input]).may_call(Method::TabsInput));
+        assert!(!Grant::agent().may_answer());
     }
 
     fn v1_mod_with(perms: &[Permission]) -> Grant {

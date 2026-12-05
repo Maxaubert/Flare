@@ -26,6 +26,7 @@ impl AppCtl {
     pub fn set_plugin_helpers(&mut self, logs: std::path::PathBuf, pipe: String) {
         let post = Arc::clone(&self.deps.post);
         if let Some(m) = self.mods.as_mut() {
+            m.actions_logs = Some(logs.clone());
             m.helpers = Some(flare_mods::helper::Host::new(logs, pipe, move |note| {
                 post(UiMsg::Mods(ModsMsgBox(ModsMsg::Helper(note))));
             }));

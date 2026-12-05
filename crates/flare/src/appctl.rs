@@ -204,6 +204,7 @@ pub enum UiMsg {
     Launcher(launcher_glue::LauncherMsg),
 }
 
+mod answer_glue;
 mod app_keys_glue;
 mod ask_glue;
 mod bar_glue;
@@ -4527,8 +4528,9 @@ impl AppCtl {
                         let mut v = f.to_json();
                         if questions
                             && f.state == "question"
-                            && let Some(q) = self.hub.pending_question(&f.id)
+                            && let Some(mut q) = self.hub.pending_question(&f.id)
                         {
+                            self.add_live_prompt(&f.id, &mut q);
                             v["question"] = q;
                         }
                         v
@@ -4738,6 +4740,21 @@ impl AppCtl {
                 enter,
                 generation,
             } => self.ctl_tab_input(plugin, tab, text, enter, generation),
+            // Answers and sends (session bridge phase 3): checked again and logged in `answer_glue`.
+            CtlOp::TabAnswer {
+                plugin,
+                tab,
+                id,
+                digest,
+                answer,
+                generation,
+            } => self.ctl_tab_answer(plugin, tab, id, digest, answer, generation),
+            CtlOp::TabSend {
+                plugin,
+                tab,
+                text,
+                generation,
+            } => self.ctl_tab_send(plugin, tab, text, generation),
             // The session bar (plugins phase 6): checked on the worker, applied in `bar_glue`.
             CtlOp::BarShow {
                 plugin,

@@ -264,6 +264,26 @@ pub enum CtlOp {
         /// As for `BadgeSet`.
         generation: u64,
     },
+    /// `tabs.answer` (session bridge, phase 3): the params checked on the call's thread; the tab, the question's id,
+    /// the live screen and the key are checked on the UI thread just before one digit is pressed.
+    TabAnswer {
+        plugin: String,
+        tab: String,
+        id: String,
+        digest: String,
+        answer: crate::plugin_answer::AnswerReq,
+        /// As for `BadgeSet`.
+        generation: u64,
+    },
+    /// `tabs.send` (session bridge, phase 3): one checked line for a Claude tab that waits for a message, then its
+    /// Enter, both checked again on the UI thread.
+    TabSend {
+        plugin: String,
+        tab: String,
+        text: String,
+        /// As for `BadgeSet`.
+        generation: u64,
+    },
     /// `bar.show` (plugins phase 6): the plugin's bar under the tab's terminal, checked on the call's thread (the plugin
     /// has a bar, the tab is one it may see, the rate). `busy` when another plugin's bar shows there.
     BarShow {
@@ -486,6 +506,8 @@ impl std::fmt::Debug for CtlRequestBox {
             CtlOp::ActionsSet { .. } => "CtlOp::ActionsSet",
             CtlOp::SessionOf { .. } => "CtlOp::SessionOf",
             CtlOp::TabInput { .. } => "CtlOp::TabInput",
+            CtlOp::TabAnswer { .. } => "CtlOp::TabAnswer",
+            CtlOp::TabSend { .. } => "CtlOp::TabSend",
             CtlOp::BarShow { .. } => "CtlOp::BarShow",
             CtlOp::BarHide { .. } => "CtlOp::BarHide",
             CtlOp::MotionSet { .. } => "CtlOp::MotionSet",
@@ -1336,6 +1358,90 @@ impl AppDispatcher {
             enter,
             generation,
         })
+    }
+
+    /// `tabs.answer {tab, id, digest, kind, answer?, tool?, index?, label?}` (session bridge, phase 3): a plugin that
+    /// holds `input`, `tabs` and `sessions` answers the question a tab shows. Here the params are checked; the window
+    /// checks the tab, the id, the screen and the key just before it presses one digit (`answer_glue`).
+    fn tabs_answer(&self, ctx: &CallContext, params: &Value) -> Result<Value, CtlError> {
+        use crate::plugin_sessions::INPUT_RATE;
+        let generation = self.generation_of(ctx);
+        let plugin = Self::plugin_caller(ctx, "answering a question")?;
+        Self::may_answer(ctx)?;
+        only_fields(
+            params,
+            &[
+                "tab", "id", "digest", "kind", "answer", "tool", "index", "label",
+            ],
+            "tabs.answer",
+        )?;
+        let tab = self.scoped_tab(ctx, params)?;
+        let short = |key: &str, what: &str| -> Result<String, CtlError> {
+            match str_param(params, key)? {
+                Some(s) if !s.is_empty() && s.len() <= 40 && s.is_ascii() => Ok(s.to_string()),
+                _ => Err(CtlError::new(
+                    code::BAD_PARAMS,
+                    format!("{key} is required: the {what} tabs.list gave"),
+                )),
+            }
+        };
+        let id = short("id", "question's id")?;
+        let digest = short("digest", "question's digest")?;
+        let answer = crate::plugin_answer::AnswerReq::from_params(params)?;
+        self.spend_surface(
+            format!("tabs.answer:{tab}"),
+            INPUT_RATE,
+            "tabs.answer calls on one tab",
+        )?;
+        self.ask(CtlOp::TabAnswer {
+            plugin,
+            tab,
+            id,
+            digest,
+            answer,
+            generation,
+        })
+    }
+
+    /// `tabs.send {tab, text}` (session bridge, phase 3): one plain line for a Claude tab that waits for a message. Here
+    /// the text and the rate are checked; the window checks the tab is a Claude tab with its prompt box up and empty.
+    fn tabs_send(&self, ctx: &CallContext, params: &Value) -> Result<Value, CtlError> {
+        use crate::plugin_sessions::INPUT_RATE;
+        let generation = self.generation_of(ctx);
+        let plugin = Self::plugin_caller(ctx, "sending a message")?;
+        Self::may_answer(ctx)?;
+        only_fields(params, &["tab", "text"], "tabs.send")?;
+        let tab = self.scoped_tab(ctx, params)?;
+        let text = match params.get("text") {
+            Some(Value::String(s)) => s.clone(),
+            _ => return Err(CtlError::new(code::BAD_PARAMS, "text is required")),
+        };
+        if let Some(why) = crate::plugin_answer::send_refusal(&text) {
+            return Err(CtlError::new(code::BAD_PARAMS, why));
+        }
+        self.spend_surface(
+            format!("tabs.input:{tab}"),
+            INPUT_RATE,
+            "tabs.input and tabs.send calls on one tab",
+        )?;
+        self.ask(CtlOp::TabSend {
+            plugin,
+            tab,
+            text,
+            generation,
+        })
+    }
+
+    /// `forbidden` unless the caller may answer and send (`input`, `tabs` and `sessions`); the pipe checked it already.
+    fn may_answer(ctx: &CallContext) -> Result<(), CtlError> {
+        if ctx.grant.may_answer() {
+            Ok(())
+        } else {
+            Err(CtlError::new(
+                code::FORBIDDEN,
+                "answering and sending need the input, tabs and sessions permissions together",
+            ))
+        }
     }
 
     /// `bar.show {tab?}` and `bar.hide {tab?}` (plugins phase 6): the calling plugin's bar on the tab it names (one it may
@@ -3196,6 +3302,8 @@ impl Dispatcher for AppDispatcher {
                 Method::ActionsSet,
                 Method::SessionRead,
                 Method::TabsInput,
+                Method::TabsAnswer,
+                Method::TabsSend,
                 Method::StorageGet,
                 Method::StorageSet,
                 Method::BarShow,
@@ -3464,6 +3572,8 @@ impl AppDispatcher {
             Method::ActionsSet => self.actions_set(ctx, &params),
             Method::SessionRead => self.session_read(ctx, &params),
             Method::TabsInput => self.tabs_input(ctx, &params),
+            Method::TabsAnswer => self.tabs_answer(ctx, &params),
+            Method::TabsSend => self.tabs_send(ctx, &params),
             Method::StorageGet | Method::StorageSet => self.storage_call(ctx, method, &params),
             Method::BarShow | Method::BarHide => self.bar_call(ctx, method, &params),
             Method::AgentsMotionSet | Method::AgentsMotionClear => {

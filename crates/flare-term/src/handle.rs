@@ -42,6 +42,10 @@ const STOPS_KEPT: usize = 64;
 pub enum PluginInput<'a> {
     Paste(&'a str),
     Enter,
+    /// One digit key, 1 to 9, that picks a numbered choice of the question on screen (`tabs.answer`, session bridge
+    /// phase 3): typed as a key, never a paste. Only the app's answer path sends it, after it read the choices on
+    /// screen; anything outside 1 to 9 writes nothing.
+    Choose(u8),
 }
 
 /// What the tab menu's "Claude sessions" rows type (rules 2 and 1381): fixed words, never caller text. `Exit` ends an
@@ -835,6 +839,15 @@ impl TermHandle {
                 self.sh.finish_reveal();
                 self.sh.snap_to_bottom();
                 self.sh.mgr.write(&self.sh.id, b"\r");
+                self.sh.mark_typed();
+            }
+            PluginInput::Choose(n) => {
+                if !(1..=9).contains(&n) || self.is_remote() {
+                    return false;
+                }
+                self.sh.finish_reveal();
+                self.sh.snap_to_bottom();
+                self.sh.mgr.write(&self.sh.id, &[b'0' + n]);
                 self.sh.mark_typed();
             }
         }

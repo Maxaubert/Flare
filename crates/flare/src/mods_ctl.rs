@@ -103,6 +103,9 @@ pub enum ModsMsg {
         tab: String,
         /// The plugin's generation when the call was checked: a plugin switched off since presses nothing.
         generation: u64,
+        /// The Enter of a `tabs.send` (session bridge, phase 3): pressed only while the agent neither works nor asks
+        /// and the prompt box holds the text.
+        send: bool,
     },
     /// Settings: install a plugin from a `.zip` file (the picker opens).
     InstallFile,
@@ -247,6 +250,9 @@ pub struct ModCtl {
     pub install: Arc<Mutex<InstallState>>,
     /// The plugins' helper programs (plugins phase 7); None without the control channel (a helper needs its pipe).
     pub helpers: Option<flare_mods::helper::Host>,
+    /// The plugins' logs folder (`<profile>\plugins-logs`), where each plugin's answers and sends are logged
+    /// (`plugin_answer`); None without the control channel (nothing can answer without it).
+    pub actions_logs: Option<std::path::PathBuf>,
     /// Where events for a plugin's helper go (the channel); None without it.
     pub owner_events: Option<OwnerEvents>,
     /// The file picker of Install from file; None in a run without a window (the tests answer through it too).
@@ -274,6 +280,7 @@ impl ModCtl {
             record_told: false,
             install: Arc::new(Mutex::new(InstallState::default())),
             helpers: None,
+            actions_logs: None,
             owner_events: None,
             pick_zip: None,
         }

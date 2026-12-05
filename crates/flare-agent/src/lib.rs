@@ -14,6 +14,7 @@ pub mod icon_motion;
 pub mod indicator;
 pub mod keys;
 pub mod kinds;
+pub mod live_prompt;
 pub mod mark_motion;
 pub mod osc7501;
 pub mod plugin;

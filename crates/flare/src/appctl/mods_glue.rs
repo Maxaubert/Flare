@@ -314,7 +314,14 @@ impl AppCtl {
                 plugin,
                 tab,
                 generation,
+                send: false,
             } => self.plugin_enter(&plugin, &tab, generation),
+            ModsMsg::Enter {
+                plugin,
+                tab,
+                generation,
+                send: true,
+            } => self.plugin_send_enter(&plugin, &tab, generation),
             // Install, update, remove and the helpers (plugins phase 7).
             other => self.on_install_msg(other),
         }
