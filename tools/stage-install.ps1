@@ -38,6 +38,9 @@ try {
   # agent helper jar (rule 1369).
   $files['flare-emu-host.exe'] = Join-Path $Bin 'flare-emu-host.exe'
   $files['flare-agent.jar'] = Join-Path $Repo 'crates\flare-device\assets\flare-agent.jar'
+  # The CPU temperature helper (rule 1485), as pack.ps1 ships it. Staging only copies it beside Flare.exe: it installs
+  # no service and changes nothing in %ProgramFiles%.
+  $files['flare-temp-helper.exe'] = Join-Path $Bin 'flare-temp-helper.exe'
   $files['LICENSE'] = Join-Path $Repo 'LICENSE'
   $files['THIRD-PARTY-NOTICES.md'] = Join-Path $Repo 'THIRD-PARTY-NOTICES.md'
   # The pinned ConPTY pair beside the exe, as tools\release\pack.ps1 ships it: a build that pins a new one checks
@@ -51,7 +54,7 @@ try {
     }
   }
   foreach ($k in @($files.Keys)) {
-    if (-not (Test-Path $files[$k])) { throw "$($files[$k]) is missing; build first (cargo build --release -p flare -p flare-mcp -p flare-dictation --bin flare --bin flare-mcp --bin flare-parakeet-host; cargo build --release -p flare-emu-host)" }
+    if (-not (Test-Path $files[$k])) { throw "$($files[$k]) is missing; build first (cargo build --release -p flare -p flare-mcp -p flare-dictation --bin flare --bin flare-mcp --bin flare-parakeet-host; cargo build --release -p flare-emu-host -p flare-temp-helper)" }
   }
 
   $commit = (& git -C $Repo rev-parse HEAD 2>$null)

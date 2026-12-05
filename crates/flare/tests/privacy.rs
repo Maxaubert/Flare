@@ -128,6 +128,10 @@ pub const INVENTORY: &[(&str, &str)] = &[
     // Android plan PR A3 (rule 1369): the emu host reaches the agent helper inside the emulator through adb's forward,
     // a port on 127.0.0.1 only.
     ("flare-emu-host/src/agent.rs", "Android devices"),
+    // Rule 1485: the CPU temperature helper's install downloads PawnIO's pinned installer from its GitHub release, only
+    // when the person presses Install and PawnIO is missing. The helper's pipe is local (a named pipe on this PC).
+    ("flare-temp-helper/src/pins.rs", "CPU temperature helper"),
+    ("flare/src/temp_helper.rs", "CPU temperature helper"),
 ];
 
 /// Tokens that mark a line as possibly reaching the network.

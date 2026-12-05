@@ -203,3 +203,26 @@ Each needs admin or real hardware, so they go in `docs/cpu-temp-helper-by-hand.m
    asks. On demand (started by Flare, stops when idle) runs nothing while Flare is closed, but needs a wider
    service ACL and more code.
 6. **Where the button lives:** popover foot plus Settings row (as written), or Settings only. Settled at task 6.
+
+## Decisions 2026-12-05 (Max)
+
+1. PawnIO is downloaded during the helper install from its official release 2.2.0
+   (`https://github.com/namazso/PawnIO.Setup/releases/download/2.2.0/PawnIO_setup.exe`, 3,410,960 bytes, sha256
+   `1f519a22e47187f70a1379a48ca604981c4fcf694f4e65b734aaa74a9fba3032`, GitHub's digest and our own download agreed on
+   2026-12-05; Authenticode valid, signer namazso.eu). A mismatch refuses and installs nothing (exit 93).
+2. Remove takes PawnIO only when Flare installed it, behind "Also remove PawnIO", off by default.
+3. Uninstalling Flare leaves the helper; it is removable from Windows' Apps list ("Flare CPU temperature helper").
+4. Any interactive user may read the pipe (read only).
+5. The service starts automatic (delayed).
+6. Install helper sits in the popover foot, only while no CPU temp source reads; Settings > Agents has the row too.
+7. No mockups: the UI matches the existing look; headless screenshots at 100 and 150 % instead.
+8. FACEIT: the sheet says plainly that FACEIT's anti-cheat blocks the PawnIO driver and that Remove (with the PawnIO
+   box) undoes it. What is true (checked 2026-12-05, research
+   `research/flare-cpu-temp/2026-12-05-pawnio-cpu-temp.md`): PawnIO.sys is a root-enumerated device (`ROOT\PAWNIO\000N`)
+   started at boot, so it stays loaded while PawnIO is installed whether or not the helper holds a handle. Closing the
+   handle unloads only the Pawn module, not the driver. FACEIT blocks PawnIO's signer certificate (PawnIO.Setup issue
+   #1; FACEIT's "Forbidden driver" article lists PawnIO.sys). The service still holds the handle only while reading
+   (closed after 60 s idle), but that does not help FACEIT: only removing PawnIO does. When another app installed
+   PawnIO (as on Max's PC: PawnIO 2.2.0.0, not Flare's), the sheet says to remove it in Windows Settings > Apps.
+9. PawnIO 2.2.0 already on Max's PC is detected (HKLM Uninstall\PawnIO DisplayVersion), not reinstalled, and not
+   marked as Flare's.

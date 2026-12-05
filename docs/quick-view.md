@@ -27,9 +27,20 @@ RAM, GPU, VRAM, GPU temp, CPU temp, Disk (the system drive), Disk activity, Netw
 computer cannot read (no GPU counters, no battery, no CPU temperature source) is not listed. On a Mac, GPU, VRAM, GPU
 temp, CPU temp and Disk activity are not read. The numbers are read every 2 seconds, and only those on screen.
 
-**CPU temperature needs LibreHardwareMonitor or HWiNFO running.** Windows has no reader for it that works without a
-driver, so Flare reads it from a hardware monitor you already run, in this order:
+**CPU temperature needs Flare's helper, or LibreHardwareMonitor or HWiNFO running.** Windows has no reader for it that
+works without a driver, so Flare reads it in this order:
 
+0. **Flare's CPU temperature helper** (Windows with an AMD Ryzen CPU, Zen 1 to Zen 5). When nothing else reads the
+   CPU temperature, the quick view's popover says "CPU temperature needs a helper." with **Install helper**; Settings >
+   Agents has the same **Install** under Usage in the sidebar. Before Windows asks for admin rights (once), a sheet says
+   what is installed: the PawnIO driver (by namazso, signed by Microsoft; downloaded from its official GitHub release
+   and checked against a fixed SHA-256, only when PawnIO 2.2.0 or newer is not already on the PC) and a small Flare
+   service that only reads the temperature. **FACEIT:** FACEIT's anti-cheat blocks the PawnIO driver, so FACEIT games
+   do not start while PawnIO is installed. The driver stays loaded while it is installed, even when nothing reads, so
+   only removing PawnIO helps: Settings > Agents > Remove, with "Also remove PawnIO" ticked (shown when Flare installed
+   PawnIO), or Windows Settings > Apps > PawnIO when another app installed it. Uninstalling Flare leaves the helper: remove
+   it first in Settings > Agents, or later in Windows Settings > Apps ("Flare CPU temperature helper"). Memory Integrity
+   or a company policy can block PawnIO; Settings then says so and CPU temp uses the sources below.
 1. [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) (free, open source) **0.9.4 or
    older**: its WMI data, there while it runs. Flare takes the CPU package sensor ("CPU Package" on Intel, "Core
    (Tctl/Tdie)" on AMD). LHM 0.9.5 and newer no longer publish WMI (LHM issue #2143), so use HWiNFO with those.
@@ -42,7 +53,7 @@ driver, so Flare reads it from a hardware monitor you already run, in this order
 Flare looks for these when the card first shows, and again every 30 seconds while none reads, so a monitor you start
 later shows up within half a minute. You do not need to restart Flare. If none reads, CPU temp is not listed. If the
 monitor stops (or HWiNFO's numbers stop changing for a minute), CPU temp leaves the card; it does not switch to the
-board's sensor. Flare needs no admin rights for this; only the monitor does.
+board's sensor. Flare itself needs no admin rights to read it; installing or removing the helper asks once.
 
 The card shows only numbers that are the same in every tab. A session's own numbers, such as its context, are not
 offered: they belong to one session, and the card is for the whole app (Context was removed on 2026-11-30, rule 1418;

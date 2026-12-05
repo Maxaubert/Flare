@@ -129,6 +129,10 @@ jobs:
         if: steps.ver.outputs.fresh == 'true'
         run: cargo build --release -p flare-emu-host
 
+      - name: Build the CPU temperature helper (pack.ps1 copies it from beside flare.exe)
+        if: steps.ver.outputs.fresh == 'true'
+        run: cargo build --release -p flare-temp-helper
+
       - name: Fetch the speech engine (vendor/whisper, gitignored)
         if: steps.ver.outputs.fresh == 'true'
         shell: pwsh
@@ -164,6 +168,17 @@ jobs:
           $out | ForEach-Object { Write-Host $_ }
           $skip = $out | Select-String -SimpleMatch '"skipped": "'
           if ($skip) { Write-Host "::notice::flare-emu-host --self-test skipped: $($skip[0].Line.Trim())" }
+          exit $rc
+
+      # The CPU temperature helper as the package ships it (rule 1485): its pinned module and PawnIO installer, its frame
+      # and sensor maths. It installs nothing and, not elevated, opens no driver.
+      - name: CPU temperature helper self-test, from the packed folder
+        if: steps.ver.outputs.fresh == 'true'
+        shell: pwsh
+        run: |
+          $out = & "$env:RUNNER_TEMP\flare-stage\flare-temp-helper.exe" --self-test | Out-String
+          $rc = $LASTEXITCODE
+          Write-Host $out
           exit $rc
 
       - name: Verify the pack
