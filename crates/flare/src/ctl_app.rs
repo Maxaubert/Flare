@@ -284,6 +284,15 @@ pub enum CtlOp {
         /// As for `BadgeSet`.
         generation: u64,
     },
+    /// A `tabs.answer` or `tabs.send` refused on the call's thread, for the plugin's refused log (the window writes
+    /// every line). Nobody waits for its answer.
+    LogRefused {
+        plugin: String,
+        tab: String,
+        action: String,
+        what: String,
+        err: CtlError,
+    },
     /// `bar.show` (plugins phase 6): the plugin's bar under the tab's terminal, checked on the call's thread (the plugin
     /// has a bar, the tab is one it may see, the rate). `busy` when another plugin's bar shows there.
     BarShow {
@@ -508,6 +517,7 @@ impl std::fmt::Debug for CtlRequestBox {
             CtlOp::TabInput { .. } => "CtlOp::TabInput",
             CtlOp::TabAnswer { .. } => "CtlOp::TabAnswer",
             CtlOp::TabSend { .. } => "CtlOp::TabSend",
+            CtlOp::LogRefused { .. } => "CtlOp::LogRefused",
             CtlOp::BarShow { .. } => "CtlOp::BarShow",
             CtlOp::BarHide { .. } => "CtlOp::BarHide",
             CtlOp::MotionSet { .. } => "CtlOp::MotionSet",
@@ -1078,7 +1088,11 @@ impl AppDispatcher {
         let now = (self.clock)();
         let mut map = self.surface_rate.lock().unwrap_or_else(|e| e.into_inner());
         if map.len() >= DECOR_BUCKETS_MAX && !map.contains_key(&name) {
-            map.clear();
+            // Only buckets that have refilled go: clearing a live one would hand its caller a fresh burst.
+            map.retain(|_, b| !b.idle(now));
+            if map.len() >= DECOR_BUCKETS_MAX {
+                return Err(CtlError::new(code::RATE_LIMITED, why()));
+            }
         }
         let ok = map
             .entry(name)
@@ -1364,6 +1378,18 @@ impl AppDispatcher {
     /// holds `input`, `tabs` and `sessions` answers the question a tab shows. Here the params are checked; the window
     /// checks the tab, the id, the screen and the key just before it presses one digit (`answer_glue`).
     fn tabs_answer(&self, ctx: &CallContext, params: &Value) -> Result<Value, CtlError> {
+        match self.tabs_answer_op(ctx, params) {
+            Ok(op) => self.ask(op),
+            Err(e) => {
+                self.log_refused(ctx, "answer", params, &e);
+                Err(e)
+            }
+        }
+    }
+
+    /// The checked `tabs.answer`, or why it is refused here (logged by [`Self::tabs_answer`]). Spent from two buckets:
+    /// the plugin's, so made-up tab ids give no more calls, and the tab's, with no burst (one answer at a time).
+    fn tabs_answer_op(&self, ctx: &CallContext, params: &Value) -> Result<CtlOp, CtlError> {
         use crate::plugin_sessions::INPUT_RATE;
         let generation = self.generation_of(ctx);
         let plugin = Self::plugin_caller(ctx, "answering a question")?;
@@ -1389,11 +1415,14 @@ impl AppDispatcher {
         let digest = short("digest", "question's digest")?;
         let answer = crate::plugin_answer::AnswerReq::from_params(params)?;
         self.spend_surface(
-            format!("tabs.answer:{tab}"),
+            format!("tabs.answer@{plugin}"),
             INPUT_RATE,
-            "tabs.answer calls on one tab",
+            "tabs.answer calls by one plugin",
         )?;
-        self.ask(CtlOp::TabAnswer {
+        self.spend_bucket(format!("tabs.answer:{tab}"), INPUT_RATE, 1.0, || {
+            "at most one tabs.answer call on a tab at a time, 2 a second".to_string()
+        })?;
+        Ok(CtlOp::TabAnswer {
             plugin,
             tab,
             id,
@@ -1406,6 +1435,61 @@ impl AppDispatcher {
     /// `tabs.send {tab, text}` (session bridge, phase 3): one plain line for a Claude tab that waits for a message. Here
     /// the text and the rate are checked; the window checks the tab is a Claude tab with its prompt box up and empty.
     fn tabs_send(&self, ctx: &CallContext, params: &Value) -> Result<Value, CtlError> {
+        match self.tabs_send_op(ctx, params) {
+            Ok(op) => self.ask(op),
+            Err(e) => {
+                self.log_refused(ctx, "send", params, &e);
+                Err(e)
+            }
+        }
+    }
+
+    /// A refusal of `tabs.answer` or `tabs.send` on the call's thread, for the plugin's refused log (the window writes
+    /// it). Only a plugin's call is logged (an agent's has no plugin log; rule S3 refuses it anyway), and at most a
+    /// burst of 10 then 1 a second per plugin, so a flood of refused calls costs the window and the disk little.
+    fn log_refused(&self, ctx: &CallContext, action: &str, params: &Value, e: &CtlError) {
+        let Ok(plugin) = Self::plugin_caller(ctx, action) else {
+            return;
+        };
+        if self
+            .spend_bucket(format!("refused-log@{plugin}"), 1.0, 10.0, String::new)
+            .is_err()
+        {
+            return;
+        }
+        let s = |k: &str| params.get(k).and_then(Value::as_str).unwrap_or("");
+        let what = if action == "send" {
+            s("text").to_string()
+        } else {
+            let pick = match (params.get("index"), s("label")) {
+                (Some(i), _) => format!(" option {i}"),
+                (None, l) if !l.is_empty() => format!(" option \"{l}\""),
+                _ => String::new(),
+            };
+            format!(
+                "{} {} ({}){pick} to {}",
+                s("kind"),
+                s("answer"),
+                s("tool"),
+                s("id")
+            )
+        };
+        let (tx, _rx) = mpsc::channel();
+        (self.post)(UiMsg::Ctl(CtlRequestBox(CtlRequest {
+            op: CtlOp::LogRefused {
+                plugin,
+                tab: flare_ctl::text::clean_text(s("tab"), 64),
+                action: action.to_string(),
+                what: flare_ctl::text::clean_text(&what, crate::plugin_answer::LOG_WHAT_MAX),
+                err: e.clone(),
+            },
+            deadline: Instant::now() + UI_WAIT,
+            reply: tx,
+        })));
+    }
+
+    /// The checked `tabs.send`, or why it is refused here (logged by [`Self::tabs_send`]).
+    fn tabs_send_op(&self, ctx: &CallContext, params: &Value) -> Result<CtlOp, CtlError> {
         use crate::plugin_sessions::INPUT_RATE;
         let generation = self.generation_of(ctx);
         let plugin = Self::plugin_caller(ctx, "sending a message")?;
@@ -1420,11 +1504,16 @@ impl AppDispatcher {
             return Err(CtlError::new(code::BAD_PARAMS, why));
         }
         self.spend_surface(
+            format!("tabs.send@{plugin}"),
+            INPUT_RATE,
+            "tabs.send calls by one plugin",
+        )?;
+        self.spend_surface(
             format!("tabs.input:{tab}"),
             INPUT_RATE,
             "tabs.input and tabs.send calls on one tab",
         )?;
-        self.ask(CtlOp::TabSend {
+        Ok(CtlOp::TabSend {
             plugin,
             tab,
             text,
@@ -4234,6 +4323,34 @@ mod tests {
             FILES,
         );
         (r.d.with_clock(still), r.ops, seen)
+    }
+
+    /// Rule 1444: made-up bucket names never reset a live bucket. With every slot holding a bucket that is still
+    /// counting, a new name is refused instead of the map being cleared, and the spent bucket stays spent.
+    #[test]
+    fn a_full_bucket_map_never_resets_a_live_bucket() {
+        let (d, _, _) = decor_rig();
+        let one = || "one".to_string();
+        assert!(
+            d.spend_bucket("tabs.answer:real".into(), 2.0, 1.0, one)
+                .is_ok()
+        );
+        assert!(
+            d.spend_bucket("tabs.answer:real".into(), 2.0, 1.0, one)
+                .is_err()
+        );
+        for i in 0..DECOR_BUCKETS_MAX {
+            let _ = d.spend_bucket(format!("tabs.answer:fake{i}"), 2.0, 1.0, one);
+        }
+        let e = d
+            .spend_bucket("tabs.answer:another".into(), 2.0, 1.0, one)
+            .unwrap_err();
+        assert_eq!(e.code, code::RATE_LIMITED);
+        assert!(
+            d.spend_bucket("tabs.answer:real".into(), 2.0, 1.0, one)
+                .is_err(),
+            "the real tab's bucket was not reset"
+        );
     }
 
     #[test]

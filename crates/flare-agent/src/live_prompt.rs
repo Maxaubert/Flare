@@ -2,9 +2,11 @@
 //!
 //! A plugin that answers a question (`tabs.answer`) names what it saw in `tabs.list`: the question's id and a digest of
 //! the prompt's rows. Flare reads the rows again just before it presses a key, and presses nothing unless the same
-//! prompt still shows: the digest covers the prompt's words, the command or file it is about, and its numbered
-//! choices. So an answer can never land in the next prompt, even one with the same "Do you want to proceed?" line and
-//! the same tool.
+//! prompt still shows: the digest covers the whole permission box from its top border (the tool, the command or file
+//! it is about, the question and its numbered choices). So an answer can never land in the next prompt, even one with
+//! the same "Do you want to proceed?" line and the same tool. The rows it covers are handed out too
+//! ([`LivePrompt::rows`]), so the caller decides on the text the digest holds, not on a hook's preview. The digest is
+//! keyed with a random key for each run.
 //!
 //! What may be pressed is decided here, from the words of the choices on screen, never from a number the caller gives:
 //! - A permission prompt: "allow once" is the one choice whose words are exactly "Yes"; "deny" is the one that starts
@@ -15,9 +17,18 @@
 //!   that takes several answers (its options have check boxes) is refused.
 
 use regex::Regex;
+use std::collections::hash_map::RandomState;
+use std::hash::{BuildHasher, Hasher};
 use std::sync::LazyLock;
 
-use crate::question::{PERMISSION_YES, RULE, input_box_up, permission_line};
+use crate::question::{PERMISSION_YES, input_box_up, permission_line};
+
+/// The digest's key: random for each run of Flare (SipHash, keyed), so nobody can make two prompts with one digest
+/// ahead of time. A digest is only ever compared inside the run that gave it.
+static DIGEST_KEY: LazyLock<RandomState> = LazyLock::new(RandomState::new);
+/// A permission box's top border: a solid rule from the first column. Every row inside the box is indented, so a
+/// command row of dashes is never taken for it and can only make the digest cover more, never less.
+static BORDER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^─{20,}\s*$").expect("BORDER"));
 use crate::question_widget::{ShownQuestion, extract_question};
 
 /// A numbered choice row: `❯ 1. Yes`, `  2. [ ] Linux`.
@@ -31,10 +42,10 @@ static HINT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*Enter to select
 /// A check box in front of an option: the question takes several answers.
 static CHECKBOX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\[.\]").expect("CHECKBOX"));
 
-/// How many rows above its "1. Yes" a permission prompt's digest covers at most: the whole box from its top border (the
-/// tool, the command, the reason) up to this, so a long command is held whole; the cap only stops a box with no top
-/// border on screen from hashing the scrollback.
-const PERMISSION_ROWS_ABOVE: usize = 60;
+/// How many rows above its "1. Yes" a permission box may reach: the digest covers the whole box from its top border
+/// (the tool, the command, the reason). A box with no top border, or one taller than this, is not answerable, so a
+/// command is never held in part.
+pub const PERMISSION_ROWS_ABOVE: usize = 120;
 /// The highest choice a single key can press.
 pub const MAX_KEY: u8 = 9;
 
@@ -73,9 +84,12 @@ pub struct LivePrompt {
     pub text: String,
     /// The numbered choices, in order, numbered 1, 2, 3 ...
     pub options: Vec<LiveOption>,
-    /// `d` and 16 hex: a hash of the prompt's rows (its words, what it is about, its choices), the cursor mark and
-    /// spacing left out, so moving the cursor or a repaint does not change it.
+    /// `d` and 16 hex: a keyed hash of the prompt's rows (its words, what it is about, its choices), the cursor mark
+    /// and spacing left out, so moving the cursor or a repaint does not change it.
     pub digest: String,
+    /// The rows the digest covers, as it reads them (blank rows dropped): the whole box, so a caller decides on the
+    /// very text the digest holds.
+    pub rows: Vec<String>,
 }
 
 /// What a plugin may answer a permission prompt.
@@ -125,23 +139,20 @@ fn digest_row(r: &str) -> String {
         .join(" ")
 }
 
-fn digest_of(kind: PromptKind, rows: &[String]) -> String {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    let mut feed = |bytes: &[u8]| {
-        for b in bytes {
-            hash ^= u64::from(*b);
-            hash = hash.wrapping_mul(0x0100_0000_01b3);
-        }
-    };
-    feed(kind.name().as_bytes());
-    for r in rows {
-        let r = digest_row(r);
-        if !r.is_empty() {
-            feed(b"\n");
-            feed(r.as_bytes());
-        }
+/// The digest of `rows` and the rows it covers (as read, blank ones dropped).
+fn digest_of(kind: PromptKind, rows: &[String]) -> (String, Vec<String>) {
+    let read: Vec<String> = rows
+        .iter()
+        .map(|r| digest_row(r))
+        .filter(|r| !r.is_empty())
+        .collect();
+    let mut h = DIGEST_KEY.build_hasher();
+    h.write(kind.name().as_bytes());
+    for r in &read {
+        h.write(b"\n");
+        h.write(r.as_bytes());
     }
-    format!("d{hash:016x}")
+    (format!("d{:016x}", h.finish()), read)
 }
 
 /// The options numbered 1, 2, 3 ... with no gap, or None.
@@ -172,20 +183,24 @@ pub fn live_prompt(rows: &[String]) -> Option<LivePrompt> {
         let hint = tab + rows[tab..].iter().position(|r| HINT.is_match(r))?;
         let block = &rows[tab..=hint];
         let options = numbered(block.iter().filter_map(|r| option_of(r)).collect())?;
+        let (digest, read) = digest_of(PromptKind::Choice, block);
         return Some(LivePrompt {
             kind: PromptKind::Choice,
             text,
             options,
-            digest: digest_of(PromptKind::Choice, block),
+            digest,
+            rows: read,
         });
     }
-    let line = permission_line(rows)?;
     let yes = rows.iter().rposition(|r| PERMISSION_YES.is_match(r))?;
-    let floor = rows[..yes]
-        .iter()
-        .rposition(|r| RULE.is_match(r))
-        .map_or(0, |i| i + 1);
-    let start = yes.saturating_sub(PERMISSION_ROWS_ABOVE).max(floor);
+    // The box's top border must be on screen, and close enough that the whole box is read.
+    let top = rows[..yes].iter().rposition(|r| BORDER.is_match(r))?;
+    if yes - top > PERMISSION_ROWS_ABOVE {
+        return None;
+    }
+    let start = top + 1;
+    // The question line must be inside the box.
+    let line = permission_line(&rows[top..])?;
     let mut options: Vec<LiveOption> = Vec::new();
     let mut end = yes;
     for (i, r) in rows.iter().enumerate().skip(yes) {
@@ -204,11 +219,13 @@ pub fn live_prompt(rows: &[String]) -> Option<LivePrompt> {
         end = i;
     }
     let options = numbered(options)?;
+    let (digest, read) = digest_of(PromptKind::Permission, &rows[start..=end]);
     Some(LivePrompt {
         kind: PromptKind::Permission,
         text: line,
         options,
-        digest: digest_of(PromptKind::Permission, &rows[start..=end]),
+        digest,
+        rows: read,
     })
 }
 
@@ -432,6 +449,56 @@ mod tests {
             live_prompt(&ruled_box(&body)).unwrap().digest
         };
         assert_ne!(long(" rm -rf build &&"), long(" echo hi &&"));
+    }
+
+    /// Rule 1445: a command row of dashes inside the box is not its border, so two commands with the same tail after
+    /// such a row still have different digests, and the rows the digest covers start at the box's title.
+    #[test]
+    fn a_rule_row_inside_the_command_does_not_cut_the_digest() {
+        let inner = format!("   {}", "─".repeat(30));
+        let a = live_prompt(&ruled_box(&[" rm -rf C:\\work &&", &inner, " echo done"])).unwrap();
+        let b = live_prompt(&ruled_box(&[" echo hi &&", &inner, " echo done"])).unwrap();
+        assert_ne!(a.digest, b.digest);
+        assert_eq!(a.rows[0], "Bash command");
+        assert!(
+            a.rows.iter().any(|r| r == "rm -rf C:\\work &&"),
+            "{:?}",
+            a.rows
+        );
+        assert_eq!(a.rows.last().unwrap(), "2. No");
+    }
+
+    /// Rule 1445: a permission box with no top border on screen, or one taller than the digest may cover, is not
+    /// answerable: nothing is hashed in part.
+    #[test]
+    fn a_box_without_its_border_or_too_tall_is_not_answerable() {
+        let mut no_border = bash_prompt("echo hi");
+        no_border.remove(2);
+        assert_eq!(live_prompt(&no_border), None);
+        let tall: Vec<String> = (0..PERMISSION_ROWS_ABOVE)
+            .map(|i| format!("   step {i}"))
+            .collect();
+        let body: Vec<&str> = tall.iter().map(String::as_str).collect();
+        assert_eq!(live_prompt(&ruled_box(&body)), None);
+        let fits: Vec<&str> = body[..PERMISSION_ROWS_ABOVE - 20].to_vec();
+        assert!(live_prompt(&ruled_box(&fits)).is_some());
+    }
+
+    /// Rule 1446: a deny choice that would also deny from now on is not pressed either.
+    #[test]
+    fn deny_is_never_a_standing_deny() {
+        let opts = vec![
+            LiveOption {
+                number: 1,
+                label: "Yes".into(),
+            },
+            LiveOption {
+                number: 2,
+                label: "No, and always deny this command".into(),
+            },
+        ];
+        assert!(permission_key(&opts, PermissionAnswer::Deny).is_err());
+        assert_eq!(permission_key(&opts, PermissionAnswer::AllowOnce), Ok(1));
     }
 
     /// Rule 1446: "allow once" is only the plain "Yes", wherever it stands; a standing allow is never pressed.

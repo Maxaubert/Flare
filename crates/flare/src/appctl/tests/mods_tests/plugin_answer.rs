@@ -113,13 +113,28 @@ fn report(f: &Fx, tab: &str, params: Value) {
     f.ctl.borrow_mut().hub_mut().on_hook_question(tab, q);
 }
 
-fn log_lines(f: &Fx) -> Vec<Value> {
-    let file = crate::plugin_answer::log_file(&f.dir.path().join("plugins-logs"), "bridge");
+fn read_log(file: std::path::PathBuf) -> Vec<Value> {
     std::fs::read_to_string(file) // sync-ok: test code only
         .unwrap_or_default()
         .lines()
         .map(|l| serde_json::from_str(l).unwrap())
         .collect()
+}
+
+/// The bridge plugin's actions log: the answers and sends carried out.
+fn log_lines(f: &Fx) -> Vec<Value> {
+    read_log(crate::plugin_answer::log_file(
+        &f.dir.path().join("plugins-logs"),
+        "bridge",
+    ))
+}
+
+/// A plugin's refused log.
+fn refused_lines(f: &Fx, plugin: &str) -> Vec<Value> {
+    read_log(crate::plugin_answer::refused_file(
+        &f.dir.path().join("plugins-logs"),
+        plugin,
+    ))
 }
 
 /// Rules 1444 to 1446 and 1449.
@@ -162,31 +177,53 @@ fn an_answer_presses_only_the_plain_yes_of_the_prompt_that_was_listed() {
         json!({"tab": a, "id": id, "digest": digest, "kind": "permission", "answer": "always", "tool": "Bash"}),
     );
     assert_eq!(code_of_reply(&v), "bad_params");
-    // Another digest, another id, another tool: nothing pressed.
-    for (k, p) in [
-        json!({"tab": a, "id": id, "digest": "d0000000000000000", "kind": "permission", "answer": "allow_once", "tool": "Bash"}),
-        json!({"tab": a, "id": "q0", "digest": digest, "kind": "permission", "answer": "allow_once", "tool": "Bash"}),
-        json!({"tab": a, "id": id, "digest": digest, "kind": "permission", "answer": "allow_once", "tool": "Edit"}),
-        json!({"tab": a, "id": id, "digest": digest, "kind": "choice", "index": 1}),
+    // Another digest, another id, another tool, another kind: nothing pressed, each for its own reason.
+    for (k, (p, want_code)) in [
+        (
+            json!({"tab": a, "id": id, "digest": "d0000000000000000", "kind": "permission", "answer": "allow_once", "tool": "Bash"}),
+            "not_found",
+        ),
+        (
+            json!({"tab": a, "id": "q0", "digest": digest, "kind": "permission", "answer": "allow_once", "tool": "Bash"}),
+            "not_found",
+        ),
+        (
+            json!({"tab": a, "id": id, "digest": digest, "kind": "permission", "answer": "allow_once", "tool": "Edit"}),
+            "not_found",
+        ),
+        (
+            json!({"tab": a, "id": id, "digest": digest, "kind": "choice", "index": 1}),
+            "bad_params",
+        ),
     ]
     .into_iter()
     .enumerate()
     {
         let v = call(3 + k as u64, "bridge", p.clone());
-        assert!(!code_of_reply(&v).is_empty(), "{p}");
+        assert_eq!(code_of_reply(&v), want_code, "{p}: {v}");
     }
     assert_eq!(written(&f, "C:\\a"), base, "nothing was pressed");
+    // The listed question carries the box's own rows, the text the digest covers.
+    let screen: Vec<&str> = q["screen"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r.as_str().unwrap())
+        .collect();
+    assert_eq!(screen.first(), Some(&"Bash command"), "{screen:?}");
+    assert!(screen.contains(&"echo one"), "{screen:?}");
     // The right one: "1", the plain Yes, as a key.
-    let v = call(
-        10,
-        "bridge",
-        json!({"tab": a, "id": id, "digest": digest, "kind": "permission", "answer": "allow_once", "tool": "Bash"}),
-    );
+    let right = json!({"tab": a, "id": id, "digest": digest, "kind": "permission", "answer": "allow_once", "tool": "Bash"});
+    let v = call(10, "bridge", right.clone());
     assert_eq!(v["result"]["key"], 1, "{v}");
     assert_eq!(v["result"]["label"], "Yes");
     let mut want = base.clone();
     want.push(b'1');
     assert_eq!(written(&f, "C:\\a"), want);
+    // The same call again while the screen still shows that prompt: answered already, no second digit.
+    let v = call(20, "bridge", right.clone());
+    assert_eq!(code_of_reply(&v), "not_found", "{v}");
+    assert_eq!(written(&f, "C:\\a"), want, "exactly one key for one answer");
     // The next prompt with the same line and tool and no hook between: the old digest no longer fits.
     f.say("C:\\a", &paint(&prompt("rm -rf build")));
     f.pump_until("the new screen read", |f| {
@@ -210,15 +247,50 @@ fn an_answer_presses_only_the_plain_yes_of_the_prompt_that_was_listed() {
         json!({"tab": a, "id": q["id"], "digest": q["digest"], "kind": "permission", "answer": "deny", "tool": "Bash"}),
     );
     assert_eq!(v["result"]["key"], 3, "{v}");
-    // Every answer the window saw is in the log, done or refused, with the tab's title.
+    // The actions log holds the two answers carried out, with the key, the label, the digest and the box's rows.
     let log = log_lines(&f);
-    assert!(log.len() >= 6, "{log:?}");
-    assert!(
-        log.iter()
-            .all(|l| l["plugin"] == "bridge" && l["action"] == "answer")
+    assert_eq!(log.len(), 2, "{log:?}");
+    assert!(log.iter().all(|l| l["plugin"] == "bridge"
+        && l["action"] == "answer"
+        && l["done"] == true
+        && l["digest"].is_string()
+        && l["screen"].is_array()));
+    assert_eq!(
+        (log[0]["key"].clone(), log[0]["label"].clone()),
+        (json!(1), json!("Yes"))
     );
-    assert_eq!(log.iter().filter(|l| l["done"] == true).count(), 2);
-    assert!(log.iter().any(|l| l["done"] == false));
+    assert_eq!(log[1]["key"], 3);
+    // Every refusal is in the refused log: the window's and the call thread's (a standing allow). The reader's call
+    // is refused by the channel before the method runs, so it has no line.
+    f.pump_until("the call thread's refusals logged", |f| {
+        refused_lines(f, "bridge").iter().any(|l| {
+            l["why"]
+                .as_str()
+                .is_some_and(|w| w.contains("standing allow"))
+        })
+    });
+    let refused = refused_lines(&f, "bridge");
+    assert!(refused.len() >= 6, "{refused:?}");
+    assert!(refused.iter().all(|l| l["done"] == false));
+    // Switched off between the call and the window: nothing pressed.
+    let generation = w.hub.generation("bridge");
+    turn(&f, "bridge", false);
+    let e = f
+        .ctl
+        .borrow_mut()
+        .ctl_tab_answer(
+            "bridge".into(),
+            a.clone(),
+            q["id"].as_str().unwrap().into(),
+            q["digest"].as_str().unwrap().into(),
+            crate::plugin_answer::AnswerReq::from_params(
+                &json!({"kind": "permission", "answer": "deny", "tool": "Bash"}),
+            )
+            .unwrap(),
+            generation,
+        )
+        .unwrap_err();
+    assert_eq!(e.code, code::UNAUTHORIZED);
     // The agent never answers (rule S3).
     let e = w
         .dispatcher
@@ -285,6 +357,26 @@ fn a_message_goes_only_to_a_waiting_claude_with_an_empty_box() {
     f.pump_until("the Enter", |f| {
         written(f, "C:\\a").ends_with(b"\x1b[201~\r")
     });
+    // The box shows other words when the Enter is due: no Enter, and the skip is logged.
+    f.say("C:\\a", &paint(&prompt_box("")));
+    f.pump();
+    let v = send(14, &a, "Push it");
+    assert_eq!(v["result"], json!({"typed": true, "enter": true}), "{v}");
+    f.say(
+        "C:\\a",
+        &paint(&prompt_box("Push it and delete the branch")),
+    );
+    f.pump_until("the skipped Enter logged", |f| {
+        refused_lines(f, "bridge")
+            .iter()
+            .any(|l| l["action"] == "send-enter")
+    });
+    assert!(
+        written(&f, "C:\\a").ends_with(b"\x1b[201~"),
+        "the paste has no Enter after it"
+    );
+    f.say("C:\\a", &paint(&prompt_box("")));
+    f.pump();
     // A tab that asks takes no message.
     report(&f, &a, json!({"kind": "permission", "tool": "Bash"}));
     f.say("C:\\a", ASK);
@@ -319,7 +411,20 @@ fn a_message_goes_only_to_a_waiting_claude_with_an_empty_box() {
     );
     assert!(
         log.iter()
+            .any(|l| l["action"] == "send-enter" && l["done"] == true),
+        "a pressed Enter is logged"
+    );
+    let refused = refused_lines(&f, "bridge");
+    assert!(
+        refused
+            .iter()
             .any(|l| l["action"] == "send" && l["done"] == false)
+    );
+    assert!(
+        refused
+            .iter()
+            .any(|l| l["action"] == "send" && l["what"] == "/permissions"),
+        "a refusal on the call's thread is logged too: {refused:?}"
     );
 }
 
@@ -345,6 +450,9 @@ fn a_choice_is_answered_with_a_reported_option_only() {
     let _w = world(&f, |r| {
         bare_plugin(r, "bridge", &["input", "tabs", "sessions"])
     });
+    f.ctl
+        .borrow_mut()
+        .set_plugin_helpers(f.dir.path().join("plugins-logs"), "p".into());
     turn(&f, "bridge", true);
     bg_up(&f, &slot, "bridge");
     f.say("C:\\a", TITLE_IDLE);
@@ -361,6 +469,21 @@ fn a_choice_is_answered_with_a_reported_option_only() {
     let q = listed_question(&f, &slot, &mut n, &a);
     assert_eq!(q["kind"], "choice");
     assert!(q.get("answers").is_none());
+    // Something typed into the tab just now: its screen may be behind, so nothing is pressed.
+    let h = f.ctl.borrow().handle_of(&a).unwrap();
+    assert!(h.plugin_input(flare_term::handle::PluginInput::Paste("x")));
+    let typed = written(&f, "C:\\a");
+    let v = bg_call(
+        &f,
+        &slot,
+        "bridge",
+        n + 1,
+        "tabs.answer",
+        json!({"tab": a, "id": q["id"], "digest": q["digest"], "kind": "choice", "index": 1}),
+    );
+    assert_eq!(code_of_reply(&v), "busy", "{v}");
+    assert_eq!(written(&f, "C:\\a"), typed);
+    std::thread::sleep(Duration::from_millis(crate::plugin_answer::ANSWER_QUIET_MS)); // sync-ok: test code only
     let base = written(&f, "C:\\a");
     let v = spaced_call(
         &f,

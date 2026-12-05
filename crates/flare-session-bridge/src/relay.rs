@@ -2,7 +2,7 @@
 //! raw method, no other tab action, no store. Every argument is checked here before Flare checks it again
 //! (`tabs.answer`, `tabs.send` hold the hard gates and the log).
 
-use flare_ctl::text::clean_text;
+use flare_ctl::text::{clean_text, invisible};
 use serde_json::{Map, Value, json};
 
 /// How many of a session's last entries `read_session` gives by default, and at most.
@@ -51,13 +51,22 @@ pub fn send_refusal(text: &str) -> Option<String> {
             "a message is one line with no control character; Flare presses its Enter".into(),
         );
     }
+    if text.chars().any(invisible) {
+        return Some(
+            "a message may hold no invisible character (zero-width, direction marks, tags, variation selectors such \
+             as an emoji's)"
+                .into(),
+        );
+    }
     if text.trim_start().starts_with(['/', '!', '#']) {
         return Some("a message may not start with /, ! or #".into());
     }
     None
 }
 
-/// The sessions as the model reads them: each tab with an agent, and its pending question.
+/// The sessions as the model reads them: each tab with an agent, and its pending question. A question's `detail` (the
+/// hooks' short preview, which may be cut or belong to another prompt) is left out: the model decides on `screen`,
+/// the prompt's own rows that the digest covers.
 fn sessions(list: &Value) -> Value {
     let tabs = list["tabs"].as_array().cloned().unwrap_or_default();
     let out: Vec<Value> = tabs
@@ -69,6 +78,10 @@ fn sessions(list: &Value) -> Value {
                 if !t[key].is_null() {
                     m.insert(key.into(), t[key].clone());
                 }
+            }
+            if let Some(Value::Object(q)) = m.get_mut("question") {
+                q.remove("detail");
+                q.remove("detail_cut");
             }
             m.insert("tab".into(), t["id"].clone());
             Value::Object(m)
@@ -207,7 +220,8 @@ mod tests {
             Ok(match method {
                 "tabs.list" => json!({"tabs": [
                     {"id": "t1", "title": "Flare", "folder": "C:\\f", "agent": "claude", "state": "question", "active": true,
-                     "question": {"id": "q1", "digest": "d1", "kind": "permission", "tool": "Bash", "answers": ["allow_once", "deny"]}},
+                     "question": {"id": "q1", "digest": "d1", "kind": "permission", "tool": "Bash", "answers": ["allow_once", "deny"],
+                                  "detail": "echo hi", "detail_cut": false, "screen": ["Bash command", "echo hi", "Do you want to proceed?", "1. Yes", "2. No"]}},
                     {"id": "t2", "title": "pwsh", "folder": "C:\\", "agent": null, "state": "idle", "active": false}
                 ]}),
                 "session.read" => {
@@ -227,6 +241,12 @@ mod tests {
         assert_eq!(s.len(), 1);
         assert_eq!(s[0]["tab"], "t1");
         assert_eq!(s[0]["question"]["digest"], "d1");
+        assert_eq!(s[0]["question"]["screen"][1], "echo hi");
+        assert!(
+            s[0]["question"].get("detail").is_none(),
+            "decide on the screen"
+        );
+        assert!(s[0]["question"].get("detail_cut").is_none());
         assert!(s[0].get("active").is_none());
         let v = handle("read_session", &json!({"tab": "t1"}), &mut f).unwrap();
         let e = v["entries"].as_array().unwrap();
@@ -290,6 +310,10 @@ mod tests {
             "!ls",
             "# note",
             "esc\u{1b}[2J",
+            "zero\u{200B}width",
+            "\u{202E}reversed",
+            "tag\u{E0041}",
+            "\u{FEFF}/permissions",
         ] {
             assert!(
                 handle("send_message", &json!({"tab": "t1", "text": bad}), &mut f).is_err(),

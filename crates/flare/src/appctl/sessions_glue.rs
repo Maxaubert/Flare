@@ -338,7 +338,7 @@ impl AppCtl {
                     plugin,
                     tab,
                     generation,
-                    send: false,
+                    send: None,
                 })));
             };
             if let Err(e) = std::thread::Builder::new()

@@ -6,9 +6,75 @@
 //!
 //! Windows only, as Flare's plugin helpers are here; elsewhere every call says the bridge is unavailable.
 
+use std::collections::HashMap;
+
 use serde_json::Value;
 
 use crate::mcp::Backend;
+
+/// What the helper knows of the processes when it judges a client.
+pub struct ProcFacts<'a> {
+    /// Every process: pid to parent pid, from one snapshot.
+    pub parents: &'a HashMap<u32, u32>,
+    /// When a process started (any unit that grows with time), or None when this user may not read it (a system
+    /// process: never one a tab started, since a tab's programs run as this user).
+    pub born: &'a dyn Fn(u32) -> Option<u64>,
+    /// Whether a process is Windows' own shell (`<Windows folder>\explorer.exe`).
+    pub is_shell: &'a dyn Fn(u32) -> bool,
+}
+
+/// The refusal of a client under Flare.
+pub const UNDER_FLARE: &str =
+    "a program running inside Flare may not use the bridge; run the tunnel outside Flare";
+
+/// Why `client` may not use the bridge that `flare` started, or None. Fails closed: the client must still run and its
+/// start must be readable. Its parents are walked up, a parent younger than its child counting as gone (its pid was
+/// reused). The walk refuses when it reaches Flare. When it ends at a process whose starter has ended (an orphan),
+/// that process must be older than Flare or be Windows' shell; an orphan made after Flare, which is how a program in
+/// a tab would hide its parent (`start`, a parent that exits), is refused. A walk that reaches a process this user
+/// cannot read (a system service, such as the task scheduler) is served.
+///
+/// This is defence in depth, not a boundary: a program in a tab can still ask Windows to start a program for it (a
+/// scheduled task, WMI, the shell), and that program is not under Flare.
+pub fn client_refusal(f: &ProcFacts<'_>, client: u32, flare: u32) -> Option<String> {
+    let Some(flare_born) = (f.born)(flare) else {
+        return Some("the bridge could not tell when Flare started".into());
+    };
+    if !f.parents.contains_key(&client) {
+        return Some("the program that called the bridge has already ended".into());
+    }
+    let Some(mut at_born) = (f.born)(client) else {
+        return Some("the bridge could not tell when the calling program started".into());
+    };
+    let mut at = client;
+    for _ in 0..64 {
+        if at == flare {
+            return Some(UNDER_FLARE.into());
+        }
+        let p = f.parents.get(&at).copied().unwrap_or(0);
+        if p != 0 && p != at && f.parents.contains_key(&p) {
+            match (f.born)(p) {
+                None => return None,
+                Some(pb) if pb <= at_born => {
+                    at = p;
+                    at_born = pb;
+                    continue;
+                }
+                // The parent's pid now names a younger process: `at`'s starter has ended.
+                Some(_) => {}
+            }
+        }
+        if at_born < flare_born || (f.is_shell)(at) {
+            return None;
+        }
+        return Some(
+            "a program whose starter has ended and that started after Flare may not use the bridge: start the \
+             tunnel from a terminal, the Start menu or a scheduled task"
+                .into(),
+        );
+    }
+    Some("the calling program's chain of parents is too long".into())
+}
 
 /// How long the MCP server waits for the helper's answer (Flare's own calls take at most 20 s).
 pub const ANSWER_WAIT_MS: u64 = 25_000;
@@ -28,10 +94,14 @@ mod imp {
     use flare_ctl::pipe::{LocalListener, PipeEnd, local_pipe_name, open_local};
     use flare_ctl::{Client, ClientError, HelloParams};
     use serde_json::{Value, json};
-    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
         TH32CS_SNAPPROCESS,
+    };
+    use windows_sys::Win32::System::SystemInformation::GetWindowsDirectoryW;
+    use windows_sys::Win32::System::Threading::{
+        GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
     };
 
     use super::{ANSWER_WAIT_MS, LINE_MAX};
@@ -166,19 +236,62 @@ mod imp {
         (!map.is_empty()).then_some(map)
     }
 
-    /// True when `pid` is `root` or runs under it (its parent, the parent's parent, ...).
-    pub fn descends_from(parents: &HashMap<u32, u32>, pid: u32, root: u32) -> bool {
-        let mut at = pid;
-        for _ in 0..64 {
-            if at == root {
-                return true;
-            }
-            match parents.get(&at) {
-                Some(&p) if p != 0 && p != at => at = p,
-                _ => return false,
-            }
+    /// An open process handle for reading only, closed when dropped.
+    struct Proc(HANDLE);
+
+    impl Proc {
+        fn open(pid: u32) -> Option<Proc> {
+            // SAFETY: plain values in; a null handle is checked.
+            let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+            (!h.is_null()).then_some(Proc(h))
         }
-        false
+    }
+
+    impl Drop for Proc {
+        fn drop(&mut self) {
+            // SAFETY: the handle is open and closed once.
+            unsafe { CloseHandle(self.0) };
+        }
+    }
+
+    /// When `pid` started (FILETIME, 100 ns since 1601), or None when this user may not read it.
+    fn born(pid: u32) -> Option<u64> {
+        let p = Proc::open(pid)?;
+        let zero = FILETIME {
+            dwLowDateTime: 0,
+            dwHighDateTime: 0,
+        };
+        let (mut made, mut ended, mut kernel, mut user) = (zero, zero, zero, zero);
+        // SAFETY: a live handle and four out values.
+        let ok = unsafe { GetProcessTimes(p.0, &mut made, &mut ended, &mut kernel, &mut user) };
+        (ok != 0).then(|| (u64::from(made.dwHighDateTime) << 32) | u64::from(made.dwLowDateTime))
+    }
+
+    /// Whether `pid` runs `<Windows folder>\explorer.exe`, Windows' own shell.
+    fn is_shell(pid: u32) -> bool {
+        let Some(p) = Proc::open(pid) else {
+            return false;
+        };
+        let mut path = [0u16; 1024];
+        let mut len = path.len() as u32;
+        // SAFETY: a live handle, a buffer and its length in characters.
+        if unsafe { QueryFullProcessImageNameW(p.0, 0, path.as_mut_ptr(), &mut len) } == 0 {
+            return false;
+        }
+        let mut win = [0u16; 512];
+        // SAFETY: a buffer and its length in characters.
+        let n = unsafe { GetWindowsDirectoryW(win.as_mut_ptr(), win.len() as u32) } as usize;
+        if n == 0 || n >= win.len() {
+            return false;
+        }
+        let image = String::from_utf16_lossy(&path[..len as usize]).to_lowercase();
+        let shell = format!("{}\\explorer.exe", String::from_utf16_lossy(&win[..n])).to_lowercase();
+        image == shell
+    }
+
+    /// Every process as pid to parent pid (for the tests that start real processes).
+    pub fn live_parents() -> Option<HashMap<u32, u32>> {
+        parents()
     }
 
     /// Flare: the process that started this helper.
@@ -186,21 +299,31 @@ mod imp {
         parents()?.get(&std::process::id()).copied()
     }
 
+    /// [`super::client_refusal`] on the live process list.
+    pub fn live_refusal(client: u32, flare: u32) -> Option<String> {
+        let Some(map) = parents() else {
+            return Some("the bridge could not read the process list".into());
+        };
+        super::client_refusal(
+            &super::ProcFacts {
+                parents: &map,
+                born: &born,
+                is_shell: &is_shell,
+            },
+            client,
+            flare,
+        )
+    }
+
     /// Why a client may not use the bridge, or None. A program Flare runs (an agent in a tab, or anything it starts)
     /// would otherwise reach the powers rule S3 keeps from the agent through this pipe; only a program outside
-    /// Flare (the tunnel) may. Refused too when the client cannot be told.
+    /// Flare (the tunnel) may. Refused too when the client cannot be told ([`super::client_refusal`]).
     fn refusal(end: &PipeEnd, refuse_under: Option<u32>) -> Option<String> {
         let root = refuse_under?;
         let Some(pid) = end.client_process_id() else {
             return Some("the bridge could not tell which program called it".into());
         };
-        match parents() {
-            Some(p) if !descends_from(&p, pid, root) => None,
-            Some(_) => Some(
-                "a program running inside Flare may not use the bridge; run the tunnel outside Flare".into(),
-            ),
-            None => Some("the bridge could not read the process list".into()),
-        }
+        live_refusal(pid, root)
     }
 
     /// The helper's loop: one request per connection, answered by `serve_one`. A client that runs under Flare is
@@ -254,7 +377,7 @@ mod imp {
 }
 
 #[cfg(windows)]
-pub use imp::{FlareLink, ask, ask_on, descends_from, serve, serve_on};
+pub use imp::{FlareLink, ask, ask_on, live_parents, live_refusal, serve, serve_on};
 
 #[cfg(not(windows))]
 pub fn ask(_tool: &str, _args: &Value) -> Result<Value, String> {

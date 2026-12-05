@@ -4755,6 +4755,13 @@ impl AppCtl {
                 text,
                 generation,
             } => self.ctl_tab_send(plugin, tab, text, generation),
+            CtlOp::LogRefused {
+                plugin,
+                tab,
+                action,
+                what,
+                err,
+            } => self.ctl_log_refused(&plugin, &tab, &action, &what, err),
             // The session bar (plugins phase 6): checked on the worker, applied in `bar_glue`.
             CtlOp::BarShow {
                 plugin,
