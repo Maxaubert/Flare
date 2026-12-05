@@ -7,7 +7,10 @@ use windows_sys::Win32::Foundation::{HLOCAL, LocalFree};
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
 };
-use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES};
+use windows_sys::Win32::Security::{
+    ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, ACL_SIZE_INFORMATION, AclSizeInformation, GetAce,
+    GetAclInformation, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES,
+};
 
 use super::wide;
 
@@ -68,6 +71,57 @@ impl Drop for Descriptor {
         // SAFETY: the descriptor came from the SDDL conversion and is freed once.
         unsafe { LocalFree(self.0 as HLOCAL) };
     }
+}
+
+/// The allow and deny ACEs of a DACL, in order. A DACL that cannot be read whole is an error (the folder check fails
+/// closed); ACE types other than allow and deny (object ACEs, callbacks; they do not occur on files) count as allowing
+/// everything to an unknown SID, so they fail that check too.
+///
+/// # Safety
+/// `dacl` must point at a valid ACL for the duration of the call.
+pub unsafe fn dacl_aces(dacl: *mut ACL) -> Result<Vec<Ace>, String> {
+    // SAFETY: an all-zero ACL_SIZE_INFORMATION is valid for the out-parameter.
+    let mut info: ACL_SIZE_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: the caller vouches for `dacl`; `info` holds the size given.
+    let ok = unsafe {
+        GetAclInformation(
+            dacl,
+            (&mut info as *mut ACL_SIZE_INFORMATION).cast(),
+            std::mem::size_of::<ACL_SIZE_INFORMATION>() as u32,
+            AclSizeInformation,
+        )
+    };
+    if ok == 0 {
+        return Err("could not read the ACL".into());
+    }
+    let mut v = Vec::new();
+    for i in 0..info.AceCount {
+        let mut ace: *mut core::ffi::c_void = std::ptr::null_mut();
+        // SAFETY: `i` is below the ACL's count; `ace` receives a pointer into the ACL.
+        if unsafe { GetAce(dacl, i, &mut ace) } == 0 || ace.is_null() {
+            return Err(format!("could not read ACE {i}"));
+        }
+        // SAFETY: `ace` points at an ACE inside the ACL; allow (0) and deny (1) share ACCESS_ALLOWED_ACE's layout,
+        // and its SID starts at SidStart.
+        let (allow, mask, sid) = unsafe {
+            let head = &*(ace as *const ACE_HEADER);
+            let a = &*(ace as *const ACCESS_ALLOWED_ACE);
+            match head.AceType {
+                0 | 1 => (
+                    head.AceType == 0,
+                    a.Mask,
+                    sid_text((&a.SidStart as *const u32).cast_mut().cast()),
+                ),
+                _ => (true, u32::MAX, Some(String::from("?"))),
+            }
+        };
+        v.push(Ace {
+            allow,
+            mask,
+            sid: sid.unwrap_or_default(),
+        });
+    }
+    Ok(v)
 }
 
 /// A SID as `S-1-...` text.
@@ -158,10 +212,44 @@ mod tests {
         assert!(!owner_is_system(""));
     }
 
+    /// Rule 1481: the descriptor Windows builds from the pipe's SDDL is owned by SYSTEM, and its only other ACE gives
+    /// interactive users generic read: no write, no right to create a pipe instance.
     #[test]
     fn the_service_pipe_is_system_owned_and_read_only_for_users() {
-        assert_eq!(SERVICE_PIPE_SDDL, "O:SYG:SYD:P(A;;GA;;;SY)(A;;GR;;;IU)");
-        assert!(Descriptor::from_sddl(SERVICE_PIPE_SDDL).is_ok());
+        use windows_sys::Win32::Security::{GetSecurityDescriptorDacl, GetSecurityDescriptorOwner};
+        const GENERIC_READ: u32 = 0x8000_0000;
+        const GENERIC_ALL: u32 = 0x1000_0000;
+        const FILE_CREATE_PIPE_INSTANCE: u32 = 0x0004;
+        let d = Descriptor::from_sddl(SERVICE_PIPE_SDDL).unwrap();
+        let mut owner: PSID = std::ptr::null_mut();
+        let mut defaulted = 0;
+        let (mut present, mut dacl) = (0, std::ptr::null_mut());
+        // SAFETY: a live descriptor; the out-pointers point into it and are read while `d` lives.
+        let (owner, aces) = unsafe {
+            assert!(GetSecurityDescriptorOwner(d.0, &mut owner, &mut defaulted) != 0);
+            assert!(GetSecurityDescriptorDacl(d.0, &mut present, &mut dacl, &mut defaulted) != 0);
+            assert!(present != 0 && !dacl.is_null(), "a DACL, not a NULL one");
+            (sid_text(owner).unwrap(), dacl_aces(dacl).unwrap())
+        };
+        assert_eq!(owner, SYSTEM_SID);
+        let interactive = "S-1-5-4";
+        assert_eq!(
+            aces,
+            vec![
+                Ace {
+                    allow: true,
+                    mask: GENERIC_ALL,
+                    sid: SYSTEM_SID.into()
+                },
+                Ace {
+                    allow: true,
+                    mask: GENERIC_READ,
+                    sid: interactive.into()
+                },
+            ]
+        );
+        let users = &aces[1];
+        assert_eq!(users.mask & (WRITE_RIGHTS | FILE_CREATE_PIPE_INSTANCE), 0);
         assert!(Descriptor::from_sddl(PCI_MUTEX_SDDL).is_ok());
     }
 

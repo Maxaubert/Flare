@@ -6630,9 +6630,17 @@ written only by SYSTEM, Administrators and TrustedInstaller, and only then creat
 `FlareTempHelper` (delayed automatic start, restart on failure, required privileges `SeChangeNotifyPrivilege` and
 `SeCreateGlobalPrivilege` only). A service binary in a per-user folder would let any program of that user run as SYSTEM.
 The helper takes only `--service`, `--self-test`, `--install [--pawnio <file>]` and `--uninstall [--remove-pawnio]`; any
-other argument exits 91. Held by `install_plan::tests` (the order of the steps on a fake system), the `admin_only` tests
-(`win/sd.rs`) and the modes test (`main.rs`). Not held by a test: a real install (the by-hand checklist in the PR).
-Source: spec `docs/superpowers/specs/2026-12-05-cpu-temp-helper.md`, 2026-12-05.
+other argument exits 91. The ACL check fails closed: a DACL or an ACE that cannot be read is an error. The elevated
+read of `--pawnio <file>` takes only a file on a local drive (no share, pipe or device path) through one handle, at most
+the pinned size plus one byte. Install never downgrades: a newer helper in the record exits 94 with nothing touched.
+Accepted risk until the exe is signed: Flare elevates the `flare-temp-helper.exe` in its own per-user folder, so a
+program of the same user that replaces that file before the UAC prompt gets its file installed as the LocalSystem
+service. This is the usual weakness of an unsigned per-user app that elevates; once signed, the elevated process checks
+the signature before the copy. Held by `install_plan::tests` (the order of the steps on a fake system), the
+`admin_only` tests (`win/sd.rs`), the `win::install` tests (Program Files passes the real check and a user folder fails
+it, the bounded local read, a wrong installer refused after the copy) and the modes test (`main.rs`). Not held by a
+test: a real install (the by-hand checklist in the PR). Source: spec `docs/superpowers/specs/2026-12-05-cpu-temp-helper.md`,
+2026-12-05; review findings, 2026-12-05.
 
 1481. **The helper's pipe reads nothing and writes one fixed frame; Flare trusts it only from SYSTEM in session 0.** The
 service's pipe `\\.\pipe\flare-temp-helper-v1` is outbound only (`PIPE_ACCESS_OUTBOUND`), created first (`FILE_FLAG_FIRST_PIPE_INSTANCE`,
@@ -6641,8 +6649,12 @@ so a squatter makes the service fail rather than share the name), its descriptor
 version, status, Tdie and up to 8 CCD values in eighths of a degree) and is closed; the driver is read at most once a
 second. Flare's client opens the pipe read-only with identification-level impersonation, refuses it unless its owner
 is SYSTEM and its server process runs in session 0, reads with a deadline and decodes strictly (any other length,
-magic, protocol or non-zero padding is none). Held by the `win::pipe` tests (bytes written to the pipe are never read,
-a second server fails, a checked client refuses a pipe not owned by SYSTEM) and `frame::tests`. Source: spec, 2026-12-05.
+magic, protocol or non-zero padding is none). A squatter on the name, or a failed pipe instance, stops the service with
+an error code; its failure actions count that too (`fFailureActionsOnNonCrashFailures`), so Windows starts it again every
+5 s. Held by the `win::pipe` tests (bytes written to the pipe are never read, a second server fails, a checked client
+refuses a pipe not owned by SYSTEM), `the_service_pipe_is_system_owned_and_read_only_for_users` (the descriptor Windows
+builds: SYSTEM owner, users generic read only) and `frame::tests`. Not held by a test: the session 0 half of the client
+check and the restart after a squat (by hand). Source: spec, 2026-12-05.
 
 1482. **The helper loads only the pinned AMDFamily17 module and calls only `ioctl_read_smn` at fixed offsets.** The
 module is built in (`include_bytes!`) and loaded only when its SHA-256 matches `MODULE_SHA256` (PawnIO.Modules 0.2.12;
@@ -6659,7 +6671,9 @@ that had no PawnIO, and never turned back to 0. PawnIO is installed only when it
 the official installer whose size and SHA-256 match `pins.rs` (checked by Flare after the download and again by the
 elevated helper; a mismatch exits 93 and installs nothing); PawnIO already present (another app's, as on Max's PC) is
 used and never marked as Flare's. The sheet shows "Also remove PawnIO" (off by default) only on Flare's own PawnIO;
-`--remove-pawnio` is passed only then. Held by `install_plan::tests` (Max's PC case included),
+`--remove-pawnio` is passed only then, and PawnIO's uninstaller runs only while PawnIO is still installed. Remove takes
+the Apps entry last, so a run that stops half way (PawnIO's uninstaller failed) can be run again from Windows' Apps list.
+A failed install step after the service was stopped starts it again. Held by `install_plan::tests` (Max's PC case included),
 `remove_passes_the_pawnio_flag_only_when_ticked_on_flares_pawnio` and `the_pawnio_box_shows_only_on_flares_pawnio`.
 Source: Max, 2026-12-05.
 
@@ -6676,7 +6690,9 @@ Remove. Both open one sheet (a modal over any tab) that names PawnIO (by namazso
 in its own paragraph, that FACEIT's anti-cheat blocks the PawnIO driver and how to undo it (Remove with the box when
 Flare installed PawnIO; Windows Settings > Apps otherwise). The PawnIO driver is a root-enumerated device started at
 boot: it stays loaded while PawnIO is installed whether or not the helper holds a handle, so only removing PawnIO
-helps with FACEIT. Under `--e2e` and in tests the offer, the row and the sheet use `NoHelperOs`: nothing is installed and no UAC prompt opens. Held by
+helps with FACEIT. The row names the cause it can see: "the PawnIO driver is not running" when PawnIO is installed but
+has no device (Install is not offered: it would change nothing), "PawnIO is missing" only when PawnIO is gone, and "The
+PawnIO driver refused the helper" for a refusal. Space ticks the sheet's box. Under `--e2e` and in tests the offer, the row and the sheet use `NoHelperOs`: nothing is installed and no UAC prompt opens. Held by
 `temp_helper::tests`, `the_helper_is_asked_first_and_counts_as_a_monitor`,
 `the_popover_offers_the_helper_and_its_button_opens_the_sheet`, `the_foot_offers_the_cpu_temperature_helper`,
 `the_sheet_fits_and_its_buttons_and_keys_answer`, `the_agents_row_follows_the_helper_and_posts_its_button` and

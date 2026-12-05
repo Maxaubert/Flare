@@ -232,6 +232,18 @@ pub fn row(f: &Facts, job: Option<Job>, note: Option<&str>) -> Option<RowLook> {
             Some((REMOVE, "Remove")),
             false,
         ),
+        // PawnIO installed but no device: its driver did not start (blocked at load, or a restart is due). Install
+        // would do nothing here (PawnIO is current), so the row does not offer it.
+        Some(Reach::Frame {
+            status: Status::NoDriver,
+            ..
+        }) if f.pawnio_current => look(
+            format!(
+                "Installed {v}, but the PawnIO driver is not running (blocked, or Windows needs a restart)."
+            ),
+            Some((REMOVE, "Remove")),
+            true,
+        ),
         Some(Reach::Frame {
             status: Status::NoDriver,
             ..
@@ -244,7 +256,7 @@ pub fn row(f: &Facts, job: Option<Job>, note: Option<&str>) -> Option<RowLook> {
             status: Status::DriverRefused,
             ..
         }) => look(
-            "Windows blocked the PawnIO driver (Memory Integrity or a policy).".into(),
+            "The PawnIO driver refused the helper (a policy, Memory Integrity or access).".into(),
             Some((REMOVE, "Remove")),
             true,
         ),
@@ -317,8 +329,8 @@ pub fn sheet(ask: Ask, f: &Facts) -> SheetLook {
             title: "Remove the CPU temperature helper?".into(),
             body: "Windows asks for admin rights once. The Flare service and its files go.".into(),
             faceit: if flares {
-                "Flare installed PawnIO. Tick the box to remove it too: FACEIT then works again, and other apps \
-                 that use PawnIO stop reading sensors."
+                "Flare installed PawnIO. Tick the box to remove it too: FACEIT can start again (a restart may be \
+                 needed), and other apps that use PawnIO stop reading sensors."
                     .into()
             } else {
                 "PawnIO stays: Flare did not install it. To play FACEIT games, remove PawnIO in Windows Settings \

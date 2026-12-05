@@ -131,7 +131,10 @@ fn the_settings_row_follows_the_state() {
         "Restart Windows to finish."
     );
     let gone = r(
-        &facts(Some(rec(false)), frame(Status::NoDriver)),
+        &Facts {
+            pawnio_current: false,
+            ..facts(Some(rec(false)), frame(Status::NoDriver))
+        },
         None,
         None,
     );
@@ -141,12 +144,20 @@ fn the_settings_row_follows_the_state() {
         Some((INSTALL, "Install")),
         "another app removed PawnIO: Install again"
     );
+    // PawnIO is installed but its driver did not start: Install would do nothing, so it is not offered.
+    let not_running = r(
+        &facts(Some(rec(false)), frame(Status::NoDriver)),
+        None,
+        None,
+    );
+    assert!(not_running.sub.contains("driver is not running") && not_running.warn);
+    assert_eq!(not_running.button, Some((REMOVE, "Remove")));
     let blocked = r(
         &facts(Some(rec(false)), frame(Status::DriverRefused)),
         None,
         None,
     );
-    assert!(blocked.sub.contains("blocked") && blocked.warn);
+    assert!(blocked.sub.contains("refused") && blocked.warn);
     let old = r(
         &facts(
             Some(rec(false)),
@@ -200,7 +211,11 @@ fn the_sheet_names_faceit_and_how_to_undo_it() {
     // Remove: the box only when Flare installed PawnIO, off by default.
     let remove = sheet(Ask::Remove { tick: false }, &facts(Some(rec(true)), None));
     assert!(remove.tick_shown && !remove.ticked);
-    assert!(remove.faceit.contains("FACEIT then works again"));
+    assert!(
+        remove
+            .faceit
+            .contains("FACEIT can start again (a restart may be needed)")
+    );
     let theirs = sheet(Ask::Remove { tick: true }, &facts(Some(rec(false)), None));
     assert!(
         !theirs.tick_shown && !theirs.ticked,
@@ -236,8 +251,12 @@ fn a_finished_run_leaves_its_note() {
         Some("The helper could not create the service.")
     );
     assert_eq!(
-        note_after(Job::Removing, &Ran::Exit(105)).as_deref(),
+        note_after(Job::Removing, &Ran::Exit(104)).as_deref(),
         Some("The helper could not remove the files.")
+    );
+    assert_eq!(
+        note_after(Job::Installing, &Ran::Exit(94)).as_deref(),
+        Some("The helper found a newer helper already installed; nothing was changed.")
     );
 }
 

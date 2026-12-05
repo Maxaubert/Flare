@@ -97,7 +97,18 @@ does) and reads its exit code (as `sharing.rs` does). It then:
   forge that owner, so it is ignored. (`flare-ctl`'s `open_verified` checks "same user", which does not fit here.)
 - **Rate limit:** the service reads the sensor at most once a second and answers from that cache. It takes the
   `Global\Access_PCI` mutex (10 ms wait) around the reads, so it coexists with LHM and FanControl. If the mutex is
-  busy, it serves a value up to 5 s old, else "busy".
+  busy, it serves a value up to 5 s old, else "busy". Accepted, as in LHM: any user process can hold that mutex (then
+  every read is busy) or create it first with an ACL that shuts SYSTEM out (then the service reads without it, and a
+  read can interleave with another monitor's index and data pair). Both cost readings only, never more access.
+- **Pipe squat:** a user program that creates the pipe name before the delayed start makes the service stop with an
+  error. Its failure actions count a stop with an error code (`fFailureActionsOnNonCrashFailures`), so Windows starts
+  it again every 5 s until the name is free. Flare refuses the squatter's pipe (owner check above).
+- **Accepted risk until the exe is signed:** Flare elevates the `flare-temp-helper.exe` beside `Flare.exe` in the
+  user's own `%LOCALAPPDATA%\Flare` folder. A program of the same user can replace that file before the UAC prompt, and
+  its file then becomes the LocalSystem service. That is the usual weakness of an unsigned per-user app that elevates;
+  here it gives a lasting service, not one elevated run. The elevated process cannot tell the planted file from the
+  real one without a signature, so closing the shorter window after the prompt would not change the result. Once the
+  exe is signed, `--install` checks its own Authenticode signature before the copy. (Review, 2026-12-05.)
 - **Idle:** with no client for 60 s the service closes the driver handle (the module unloads). It reads no file, no
   registry value from user-writable places, and it never uses the network.
 - **Updates (honest version):** Flare is unsigned, so there is no signed update. The trust chain is: the PawnIO
@@ -105,9 +116,13 @@ does) and reads its exit code (as `sharing.rs` does). It then:
   checks at load. Velopack cannot write to Program Files, so the helper is not updated with Flare. The v1 frame stays
   stable. When Flare needs a newer helper than the frame reports, the state says "Needs an update" and **Update
   helper** runs `--install` again (one UAC). An older helper keeps working until then.
-- **Uninstall:** `--uninstall` (elevated) stops and deletes the service, removes the Apps entry, the registry key and
-  the Program Files folder. PawnIO is removed only when `InstalledPawnIO` is 1 and the user asked for it (open
-  decision 2); a PawnIO that another app installed is never touched.
+- **Install order:** a newer helper in the record is left alone (exit 94, no downgrade by an older Flare copy). PawnIO's
+  need is settled before the service stops; a failed step after the stop starts the service again. The stop waits for
+  the service's process to exit before the exe is copied over or deleted.
+- **Uninstall:** `--uninstall` (elevated) stops and deletes the service, removes the registry key, the Program Files
+  folder and, last, the Apps entry, so a run that stops half way can be run again from Windows' Apps list. PawnIO is
+  removed only when `InstalledPawnIO` is 1, the user asked for it (open decision 2) and PawnIO is still installed; a
+  PawnIO that another app installed is never touched.
 
 ## Failure modes
 
@@ -220,8 +235,10 @@ Each needs admin or real hardware, so they go in `docs/cpu-temp-helper-by-hand.m
    box) undoes it. What is true (checked 2026-12-05, research
    `research/flare-cpu-temp/2026-12-05-pawnio-cpu-temp.md`): PawnIO.sys is a root-enumerated device (`ROOT\PAWNIO\000N`)
    started at boot, so it stays loaded while PawnIO is installed whether or not the helper holds a handle. Closing the
-   handle unloads only the Pawn module, not the driver. FACEIT blocks PawnIO's signer certificate (PawnIO.Setup issue
-   #1; FACEIT's "Forbidden driver" article lists PawnIO.sys). The service still holds the handle only while reading
+   handle unloads only the Pawn module, not the driver. FACEIT blocks the PawnIO driver (PawnIO.Setup issue #1;
+   FACEIT's "Forbidden driver" article lists PawnIO.sys; the installed PawnIO.sys is signed by Microsoft's hardware
+   compatibility publisher, so the block is on the driver, not a whole signer). Whether Windows needs a restart before
+   FACEIT starts after PawnIO's removal is not known yet, so the sheet says "a restart may be needed". The service still holds the handle only while reading
    (closed after 60 s idle), but that does not help FACEIT: only removing PawnIO does. When another app installed
    PawnIO (as on Max's PC: PawnIO 2.2.0.0, not Flare's), the sheet says to remove it in Windows Settings > Apps.
 9. PawnIO 2.2.0 already on Max's PC is detected (HKLM Uninstall\PawnIO DisplayVersion), not reinstalled, and not

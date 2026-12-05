@@ -6,6 +6,7 @@
 //! - [`NOT_ELEVATED`]: the process had no admin rights and could not get them.
 //! - [`BAD_ARGS`]: unknown arguments.
 //! - [`NO_PAWNIO_FILE`] and [`PAWNIO_HASH`]: PawnIO was needed but no installer was given, or it was not the pinned one.
+//! - [`NEWER_INSTALLED`]: a newer helper is installed; nothing was changed (no downgrade).
 //! - [`STEP_BASE`] + n: step n failed (the install's steps 1 to 6, the uninstall's 1 to 5).
 
 /// Done, restart Windows to finish.
@@ -16,6 +17,8 @@ pub const BAD_ARGS: u32 = 91;
 pub const NO_PAWNIO_FILE: u32 = 92;
 /// The installer handed over is not the pinned one (size or SHA-256): nothing was run.
 pub const PAWNIO_HASH: u32 = 93;
+/// A newer helper than this one is installed (another, older Flare copy ran Install): nothing was changed.
+pub const NEWER_INSTALLED: u32 = 94;
 /// Step n failed: `STEP_BASE + n`.
 pub const STEP_BASE: u32 = 100;
 
@@ -29,13 +32,13 @@ pub const INSTALL_STEPS: [&str; 6] = [
     "start the service",
 ];
 
-/// The uninstall's steps, in order.
+/// The uninstall's steps, in order. The Apps entry goes last, so a run that stops half way can be run again from it.
 pub const UNINSTALL_STEPS: [&str; 5] = [
     "stop and delete the service",
-    "remove the Apps entry",
     "remove PawnIO",
     "remove the record",
     "remove the files",
+    "remove the Apps entry",
 ];
 
 /// What an exit code says.
@@ -56,6 +59,9 @@ pub fn read(code: u32, steps: &[&str]) -> Outcome {
         RESTART => Outcome::Restart,
         NO_PAWNIO_FILE | PAWNIO_HASH => Outcome::NoPawnIo,
         NOT_ELEVATED => Outcome::Failed("Windows did not give the helper admin rights".into()),
+        NEWER_INSTALLED => {
+            Outcome::Failed("found a newer helper already installed; nothing was changed".into())
+        }
         c if c > STEP_BASE && c <= STEP_BASE + steps.len() as u32 => {
             Outcome::Failed(format!("could not {}", steps[(c - STEP_BASE - 1) as usize]))
         }
@@ -84,7 +90,7 @@ mod tests {
             Outcome::Failed("could not create the service".into())
         );
         assert_eq!(
-            read(step(5), &UNINSTALL_STEPS),
+            read(step(4), &UNINSTALL_STEPS),
             Outcome::Failed("could not remove the files".into())
         );
         // Step 0, a step past the list and a crash code are not the helper's steps.
@@ -95,5 +101,10 @@ mod tests {
             Outcome::Failed(_)
         ));
         assert!(matches!(read(90, &INSTALL_STEPS), Outcome::Failed(s) if s.contains("admin")));
+        assert!(matches!(read(94, &INSTALL_STEPS), Outcome::Failed(s) if s.contains("newer")));
+        assert_eq!(
+            read(step(5), &UNINSTALL_STEPS),
+            Outcome::Failed("could not remove the Apps entry".into())
+        );
     }
 }

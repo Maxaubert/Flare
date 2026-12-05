@@ -180,6 +180,20 @@ fn the_pawnio_box_shows_only_on_flares_pawnio() {
     let p = sheet_at(1.0, look_of(&fresh));
     let c = &p.h.comp;
     assert!(c.get_tick_y() > c.get_box_y() && c.get_tick_y() < c.get_primary_y());
+    // Space ticks the box from the keyboard; on a sheet without the box it does nothing.
+    c.set_open(false);
+    p.h.advance(0);
+    c.set_open(true);
+    p.h.advance(0);
+    p.h.key_text(" ");
+    assert_eq!(p.take(), vec!["tick"], "Space");
+    let q = sheet_at(1.0, look_of(&sheets()[3].1));
+    q.h.comp.set_open(false);
+    q.h.advance(0);
+    q.h.comp.set_open(true);
+    q.h.advance(0);
+    q.h.key_text(" ");
+    assert!(q.take().is_empty(), "no box, no tick");
 }
 
 // ---- Settings > Agents ----
@@ -339,6 +353,19 @@ fn states() -> Vec<(&'static str, Facts, Option<Job>, Option<&'static str>)> {
                 Some(rec(false, false)),
                 Reach::Frame {
                     status: Status::DriverRefused,
+                    version: 100,
+                },
+                true,
+            ),
+            None,
+            None,
+        ),
+        (
+            "driver-not-running",
+            facts(
+                Some(rec(false, false)),
+                Reach::Frame {
+                    status: Status::NoDriver,
                     version: 100,
                 },
                 true,

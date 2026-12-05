@@ -8,7 +8,7 @@
 
 use std::path::Path;
 
-use crate::exit::{self, NO_PAWNIO_FILE, PAWNIO_HASH, RESTART, step};
+use crate::exit::{self, NEWER_INSTALLED, NO_PAWNIO_FILE, PAWNIO_HASH, RESTART, step};
 
 /// The registry record (`HKLM\SOFTWARE\Flare\TempHelper`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -56,24 +56,44 @@ pub trait Sys {
 }
 
 /// `--install [--pawnio <file>]`: the exit code.
+///
+/// A newer helper already installed (an older Flare copy pressed Install) is left as it is: nothing is stopped or
+/// copied ([`NEWER_INSTALLED`]). The PawnIO question is settled before the service is stopped, and a PawnIO failure
+/// after the stop starts the service again, so a failed run never leaves a working helper stopped.
 pub fn install(sys: &mut dyn Sys, pawnio_file: Option<&Path>) -> u32 {
-    if sys.stop_service().and_then(|()| sys.copy_self()).is_err() {
+    let prior = sys.record().unwrap_or_default();
+    if prior.version > crate::HELPER_VERSION {
+        return NEWER_INSTALLED;
+    }
+    let found = sys.pawnio_version();
+    let needs_pawnio = !found.as_deref().is_some_and(crate::pins::pawnio_current);
+    // The file is used only when the elevated process itself found PawnIO missing or old.
+    if needs_pawnio && pawnio_file.is_none() {
+        return NO_PAWNIO_FILE;
+    }
+    if sys.stop_service().is_err() {
         return step(1);
     }
-    let prior = sys.record().unwrap_or_default();
-    let found = sys.pawnio_version();
+    if sys.copy_self().is_err() {
+        let _ = sys.start_service();
+        return step(1);
+    }
     let mut restart = false;
     let mut ours = prior.installed_pawnio;
-    if !found.as_deref().is_some_and(crate::pins::pawnio_current) {
-        // The file is used only when the elevated process itself found PawnIO missing or old.
-        let Some(file) = pawnio_file else {
-            return NO_PAWNIO_FILE;
+    if let (true, Some(file)) = (needs_pawnio, pawnio_file) {
+        let fail = match sys.install_pawnio(file) {
+            Ok(0) => None,
+            Ok(RESTART) => {
+                restart = true;
+                None
+            }
+            Ok(_) | Err(PawnIoFail::Other(_)) => Some(step(2)),
+            Err(PawnIoFail::Hash) => Some(PAWNIO_HASH),
         };
-        match sys.install_pawnio(file) {
-            Ok(0) => {}
-            Ok(RESTART) => restart = true,
-            Ok(_) | Err(PawnIoFail::Other(_)) => return step(2),
-            Err(PawnIoFail::Hash) => return PAWNIO_HASH,
+        if let Some(code) = fail {
+            // Fine when there is no service yet (a first install): the start fails and is ignored.
+            let _ = sys.start_service();
+            return code;
         }
         // Flare's only when there was none before; an update of another app's PawnIO stays theirs.
         ours |= found.is_none();
@@ -99,26 +119,29 @@ pub fn install(sys: &mut dyn Sys, pawnio_file: Option<&Path>) -> u32 {
 }
 
 /// `--uninstall [--remove-pawnio]`: the exit code.
+///
+/// The Apps entry goes last, so a run that stops half way can be run again from Windows' Apps list. PawnIO's
+/// uninstaller runs only when PawnIO is still there (the person may have removed it by hand).
 pub fn uninstall(sys: &mut dyn Sys, remove_pawnio: bool) -> u32 {
     if sys.delete_service().is_err() {
         return step(1);
     }
-    if sys.remove_apps_entry().is_err() {
-        return step(2);
-    }
     let rec = sys.record().unwrap_or_default();
     let mut restart = false;
-    if remove_pawnio && rec.installed_pawnio {
+    if remove_pawnio && rec.installed_pawnio && sys.pawnio_version().is_some() {
         match sys.uninstall_pawnio() {
             Ok(0) => {}
             Ok(RESTART) => restart = true,
-            _ => return step(3),
+            _ => return step(2),
         }
     }
     if sys.remove_record().is_err() {
-        return step(4);
+        return step(3);
     }
     if sys.remove_files().is_err() {
+        return step(4);
+    }
+    if sys.remove_apps_entry().is_err() {
         return step(5);
     }
     if restart { exit::RESTART } else { 0 }
@@ -326,8 +349,9 @@ mod tests {
         };
         assert_eq!(uninstall(&mut f, false), 0);
         assert!(!f.did.contains(&"unpawnio".to_string()), "not ticked");
-        assert_eq!(f.did, vec!["delete", "unapps", "unrecord", "unfiles"]);
+        assert_eq!(f.did, vec!["delete", "unrecord", "unfiles", "unapps"]);
         let mut f = Fake {
+            pawnio: Some("2.2.0.0".into()),
             record: Some(flares),
             ..Fake::default()
         };
@@ -351,16 +375,92 @@ mod tests {
         assert!(!f.did.contains(&"unpawnio".to_string()));
         // PawnIO's uninstaller asking for a restart is passed on.
         let mut f = Fake {
+            pawnio: Some("2.2.0.0".into()),
             record: Some(flares),
             uninstall_answer: Some(3010),
             ..Fake::default()
         };
         assert_eq!(uninstall(&mut f, true), RESTART);
+    }
+
+    /// A run that stops half way keeps the Apps entry (it goes last), so Windows' Apps list can run Remove again.
+    #[test]
+    fn a_failed_pawnio_removal_keeps_the_apps_entry_and_a_missing_pawnio_is_skipped() {
+        let flares = Record {
+            version: 100,
+            installed_pawnio: true,
+            restart_pending: false,
+        };
         let mut f = Fake {
+            pawnio: Some("2.2.0.0".into()),
             record: Some(flares),
             uninstall_answer: Some(5),
             ..Fake::default()
         };
-        assert_eq!(uninstall(&mut f, true), step(3));
+        assert_eq!(uninstall(&mut f, true), step(2));
+        assert!(!f.did.contains(&"unapps".to_string()));
+        assert!(f.record.is_some(), "the record stays for the next try");
+        // PawnIO removed by hand while the record still says Flare's: its uninstaller is not looked for.
+        let mut f = Fake {
+            record: Some(flares),
+            ..Fake::default()
+        };
+        assert_eq!(uninstall(&mut f, true), 0);
+        assert_eq!(f.did, vec!["delete", "unrecord", "unfiles", "unapps"]);
+        for (what, code) in [
+            ("delete", step(1)),
+            ("unrecord", step(3)),
+            ("unfiles", step(4)),
+            ("unapps", step(5)),
+        ] {
+            let mut f = Fake {
+                fail: Some(what),
+                ..Fake::default()
+            };
+            assert_eq!(uninstall(&mut f, false), code, "{what}");
+        }
+    }
+
+    /// An older Flare copy never replaces a newer helper.
+    #[test]
+    fn a_newer_installed_helper_is_left_alone() {
+        let mut f = Fake {
+            pawnio: Some("2.2.0.0".into()),
+            record: Some(Record {
+                version: crate::HELPER_VERSION + 1,
+                ..Record::default()
+            }),
+            ..Fake::default()
+        };
+        assert_eq!(install(&mut f, None), NEWER_INSTALLED);
+        assert!(f.did.is_empty(), "nothing stopped or copied: {:?}", f.did);
+    }
+
+    /// A PawnIO failure after the stop starts the service again; a missing file stops before anything is touched.
+    #[test]
+    fn a_failed_pawnio_step_restarts_the_service() {
+        for answer in [Err(PawnIoFail::Hash), Ok(1603)] {
+            let mut f = Fake {
+                setup_answer: Some(answer),
+                ..Fake::default()
+            };
+            install(&mut f, Some(file()));
+            assert_eq!(
+                f.did.last().map(String::as_str),
+                Some("start"),
+                "{:?}",
+                f.did
+            );
+        }
+        let mut f = Fake::default();
+        assert_eq!(install(&mut f, None), NO_PAWNIO_FILE);
+        assert!(f.did.is_empty(), "nothing stopped: {:?}", f.did);
+        let mut f = Fake {
+            pawnio: Some("2.2.0.0".into()),
+            fail: Some("copy"),
+            ..Fake::default()
+        };
+        assert_eq!(install(&mut f, None), step(1));
+        assert_eq!(f.did, vec!["stop", "copy", "start"]);
     }
 }

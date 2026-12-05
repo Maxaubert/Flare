@@ -549,7 +549,16 @@ fn pick_models(
     list: &[QuickSection],
     drag: Option<(&str, bool, f32)>,
 ) -> (Vec<QuickPick>, f32, Option<(f32, f32, f32)>) {
-    let (picks, list_h) = qi::picks(list, &all_caps(), &facts(), &qi::local_fields);
+    pick_models_caps(list, drag, &all_caps())
+}
+
+/// [`pick_models`] on a PC with these sources.
+fn pick_models_caps(
+    list: &[QuickSection],
+    drag: Option<(&str, bool, f32)>,
+    caps: &Caps,
+) -> (Vec<QuickPick>, f32, Option<(f32, f32, f32)>) {
+    let (picks, list_h) = qi::picks(list, caps, &facts(), &qi::local_fields);
     let mut shift = vec![(0.0, false); picks.len()];
     let mut lift = None;
     if let Some((id, section, dy)) = drag {
@@ -632,9 +641,21 @@ fn pop_with(
     account: AccountNote,
     drag: Option<(&str, bool, f32)>,
 ) -> Pop {
-    let (models, list_h, lift) = pick_models(list, drag);
+    pop_with_caps(scale, list, limits, account, drag, &all_caps())
+}
+
+/// [`pop_with`] on a PC with these sources.
+fn pop_with_caps(
+    scale: f32,
+    list: &[QuickSection],
+    limits: bool,
+    account: AccountNote,
+    drag: Option<(&str, bool, f32)>,
+    caps: &Caps,
+) -> Pop {
+    let (models, list_h, lift) = pick_models_caps(list, drag, caps);
     let limits_at = limits.then_some(NOW - 180);
-    let ticked = qi::shown_ids(list, &all_caps())
+    let ticked = qi::shown_ids(list, caps)
         .iter()
         .any(|id| matches!(*id, "claude.five_hour" | "claude.weekly"));
     let foot = qi::foot(limits_at, account, ticked, &qi::local_fields);
@@ -1123,7 +1144,19 @@ fn screenshots_of_the_card_and_the_popover() {
         temps[1].style = SectionStyle::Bars;
         save(side(s, 1, &temps).render(), "card-temps-bars");
         save(pop(s).h.render(), "popover");
-        let offer = pop(s);
+        // The offer shows only while no CPU temp source reads (`temp_helper::offer`), so CPU temp is not listed.
+        let no_cpu_temp = Caps {
+            cpu_temp: false,
+            ..all_caps()
+        };
+        let offer = pop_with_caps(
+            s,
+            &qi::in_force(&default_sections(), &no_cpu_temp),
+            true,
+            AccountNote::Fine,
+            None,
+            &no_cpu_temp,
+        );
         offer
             .h
             .comp

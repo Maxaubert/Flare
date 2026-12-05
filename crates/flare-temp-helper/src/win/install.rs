@@ -15,11 +15,11 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::Security::Authorization::{GetNamedSecurityInfoW, SE_FILE_OBJECT};
 use windows_sys::Win32::Security::{
-    ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, ACL_SIZE_INFORMATION, AclSizeInformation,
-    DACL_SECURITY_INFORMATION, GetAce, GetAclInformation, OWNER_SECURITY_INFORMATION,
-    PSECURITY_DESCRIPTOR, PSID,
+    ACL, DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
 };
-use windows_sys::Win32::Storage::FileSystem::{MOVEFILE_DELAY_UNTIL_REBOOT, MoveFileExW};
+use windows_sys::Win32::Storage::FileSystem::{
+    FILE_TYPE_DISK, GetFileType, MOVEFILE_DELAY_UNTIL_REBOOT, MoveFileExW,
+};
 use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_LOCAL_MACHINE, KEY_WOW64_64KEY, KEY_WRITE, REG_DWORD, REG_OPTION_NON_VOLATILE,
@@ -37,13 +37,17 @@ use windows_sys::Win32::System::Services::{
     SERVICE_REQUIRED_PRIVILEGES_INFOW, SERVICE_START, SERVICE_STATUS, SERVICE_STOP,
     SERVICE_STOPPED, SERVICE_WIN32_OWN_PROCESS, StartServiceW,
 };
+use windows_sys::Win32::System::Services::{
+    QueryServiceStatusEx, SC_STATUS_PROCESS_INFO, SERVICE_CONFIG_FAILURE_ACTIONS_FLAG,
+    SERVICE_FAILURE_ACTIONS_FLAG, SERVICE_STATUS_PROCESS,
+};
 use windows_sys::Win32::System::Threading::{
-    CREATE_NO_WINDOW, CreateProcessW, GetExitCodeProcess, PROCESS_INFORMATION, STARTUPINFOW,
-    WaitForSingleObject,
+    CREATE_NO_WINDOW, CreateProcessW, GetExitCodeProcess, OpenProcess, PROCESS_INFORMATION,
+    PROCESS_SYNCHRONIZE, STARTUPINFOW, WaitForSingleObject,
 };
 use windows_sys::Win32::UI::Shell::{FOLDERID_ProgramFiles, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
 
-use super::sd::{Ace, admin_only, sid_text};
+use super::sd::{Ace, admin_only, dacl_aces, sid_text};
 use super::wide;
 use crate::install_plan::{PawnIoFail, Record, Sys};
 use crate::pins;
@@ -115,52 +119,22 @@ fn file_acl(path: &Path) -> Result<(String, Option<Vec<Ace>>), String> {
             path.display()
         ));
     }
-    // SAFETY: `owner` and `dacl` point into `sd`, which lives until the free at the end of this block.
+    // SAFETY: `owner` and `dacl` point into `sd`, which lives until the free below.
     let out = unsafe {
         let o = sid_text(owner).unwrap_or_default();
         let aces = if dacl.is_null() {
-            None
+            Ok(None)
         } else {
-            let mut info: ACL_SIZE_INFORMATION = std::mem::zeroed();
-            GetAclInformation(
-                dacl,
-                (&mut info as *mut ACL_SIZE_INFORMATION).cast(),
-                std::mem::size_of::<ACL_SIZE_INFORMATION>() as u32,
-                AclSizeInformation,
-            );
-            let mut v = Vec::new();
-            for i in 0..info.AceCount {
-                let mut ace: *mut core::ffi::c_void = std::ptr::null_mut();
-                if GetAce(dacl, i, &mut ace) == 0 {
-                    continue;
-                }
-                let head = &*(ace as *const ACE_HEADER);
-                // ACCESS_ALLOWED_ACE_TYPE (0) and ACCESS_DENIED_ACE_TYPE (1) share the layout; other types (object
-                // ACEs, callbacks) do not occur on files and are counted as allowing everything, so they fail.
-                let a = &*(ace as *const ACCESS_ALLOWED_ACE);
-                let (allow, mask, sid) = match head.AceType {
-                    0 | 1 => (
-                        head.AceType == 0,
-                        a.Mask,
-                        sid_text((&a.SidStart as *const u32).cast_mut().cast()),
-                    ),
-                    _ => (true, u32::MAX, Some(String::from("?"))),
-                };
-                v.push(Ace {
-                    allow,
-                    mask,
-                    sid: sid.unwrap_or_default(),
-                });
-            }
-            Some(v)
+            dacl_aces(dacl).map(Some)
         };
         LocalFree(sd as HLOCAL);
-        (o, aces)
+        aces.map(|a| (o, a))
     };
-    Ok(out)
+    out.map_err(|e| format!("{}: {e}", path.display()))
 }
 
-fn check_admin_only(path: &Path) -> Result<(), String> {
+/// Rule 1480: Err unless only SYSTEM, Administrators and TrustedInstaller may write `path` and one of them owns it.
+pub fn check_admin_only(path: &Path) -> Result<(), String> {
     let (owner, aces) = file_acl(path)?;
     admin_only(&owner, aces.as_deref()).map_err(|e| format!("{}: {e}", path.display()))
 }
@@ -201,8 +175,50 @@ fn service(m: &Sc, access: u32) -> Result<Option<Sc>, String> {
     }
 }
 
-/// Stops the service and waits until it has.
+/// The running service's process, for a wait on its exit (none when it is not running or cannot be opened).
+fn service_process(s: &Sc) -> Option<OwnedHandle> {
+    // SAFETY: an all-zero SERVICE_STATUS_PROCESS is valid for the out-parameter.
+    let mut sp: SERVICE_STATUS_PROCESS = unsafe { std::mem::zeroed() };
+    let mut need = 0u32;
+    // SAFETY: a live service handle opened with SERVICE_QUERY_STATUS; `sp` holds the size given.
+    let ok = unsafe {
+        QueryServiceStatusEx(
+            s.0,
+            SC_STATUS_PROCESS_INFO,
+            (&mut sp as *mut SERVICE_STATUS_PROCESS).cast(),
+            std::mem::size_of::<SERVICE_STATUS_PROCESS>() as u32,
+            &mut need,
+        )
+    };
+    if ok == 0 || sp.dwProcessId == 0 {
+        return None;
+    }
+    // SAFETY: a process id from the service manager; only SYNCHRONIZE is asked for.
+    let h = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, sp.dwProcessId) };
+    // SAFETY: a fresh process handle, owned from here.
+    (!h.is_null()).then(|| unsafe { OwnedHandle::from_raw_handle(h) })
+}
+
+/// Stops the service and waits until it has, and until its process has exited: Windows reports STOPPED a moment
+/// before the process is gone, and a copy over (or a delete of) its exe in that moment fails.
 fn stop_and_wait(s: &Sc) -> Result<(), String> {
+    let until = Instant::now() + STOP_WAIT;
+    let process = service_process(s);
+    stop_service_only(s, until)?;
+    if let Some(p) = process {
+        let left = until.saturating_duration_since(Instant::now());
+        // SAFETY: a live process handle opened with SYNCHRONIZE; a bounded wait.
+        if unsafe { WaitForSingleObject(p.as_raw_handle(), left.as_millis() as u32) }
+            != WAIT_OBJECT_0
+        {
+            return Err("the service's process did not exit".into());
+        }
+    }
+    Ok(())
+}
+
+/// Stops the service and waits until it reports STOPPED (before `until`).
+fn stop_service_only(s: &Sc, until: Instant) -> Result<(), String> {
     // SAFETY: an all-zero SERVICE_STATUS is valid for the out-parameter.
     let mut st: SERVICE_STATUS = unsafe { std::mem::zeroed() };
     // SAFETY: a live service handle opened with SERVICE_STOP.
@@ -214,7 +230,6 @@ fn stop_and_wait(s: &Sc) -> Result<(), String> {
         }
         return Ok(());
     }
-    let until = Instant::now() + STOP_WAIT;
     while Instant::now() < until {
         // SAFETY: a live service handle opened with SERVICE_QUERY_STATUS.
         if unsafe { QueryServiceStatus(s.0, &mut st) } != 0 && st.dwCurrentState == SERVICE_STOPPED
@@ -415,6 +430,40 @@ fn delete_key(path: &str) -> Result<(), String> {
     }
 }
 
+/// Reads at most `max` bytes of `file`, a file on a local drive (`C:\...`): a share (`\\host\...`), a device or a
+/// pipe path is refused, so the elevated process never logs in to a host the caller chose or reads without end. One
+/// handle: the size cannot change between a check and the read. A file over `max` is not the pinned installer.
+pub(crate) fn read_local_bounded(file: &Path, max: u64) -> Result<Vec<u8>, PawnIoFail> {
+    use std::io::Read;
+    use std::path::{Component, Prefix};
+    let on_a_drive = matches!(
+        file.components().next(),
+        Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
+    );
+    if !on_a_drive {
+        return Err(PawnIoFail::Other(format!(
+            "{} is not on a local drive",
+            file.display()
+        )));
+    }
+    let f = std::fs::File::open(file).map_err(|e| PawnIoFail::Other(e.to_string()))?; // sync-ok: elevated installer
+    // SAFETY: a live file handle.
+    if unsafe { GetFileType(f.as_raw_handle()) } != FILE_TYPE_DISK {
+        return Err(PawnIoFail::Other(format!(
+            "{} is not a file",
+            file.display()
+        )));
+    }
+    let mut bytes = Vec::new();
+    f.take(max + 1)
+        .read_to_end(&mut bytes) // sync-ok: elevated installer
+        .map_err(|e| PawnIoFail::Other(e.to_string()))?;
+    if bytes.len() as u64 > max {
+        return Err(PawnIoFail::Hash);
+    }
+    Ok(bytes)
+}
+
 pub struct WinSys {
     dir: PathBuf,
     exe: PathBuf,
@@ -462,13 +511,7 @@ impl Sys for WinSys {
     }
 
     fn install_pawnio(&mut self, file: &Path) -> Result<u32, PawnIoFail> {
-        let len = std::fs::metadata(file)
-            .map_err(|e| PawnIoFail::Other(e.to_string()))?
-            .len(); // sync-ok: elevated installer
-        if len > pins::PAWNIO_SETUP_MAX {
-            return Err(PawnIoFail::Hash);
-        }
-        let bytes = std::fs::read(file).map_err(|e| PawnIoFail::Other(e.to_string()))?; // sync-ok: elevated installer
+        let bytes = read_local_bounded(file, pins::PAWNIO_SETUP_MAX)?;
         // The copy lives in the admin-only folder; it is hashed there, so no user process can swap it after the check.
         let copy = self.dir.join("PawnIO_setup.exe");
         std::fs::write(&copy, &bytes).map_err(|e| PawnIoFail::Other(e.to_string()))?; // sync-ok: elevated installer
@@ -554,6 +597,11 @@ impl Sys for WinSys {
             cActions: actions.len() as u32,
             lpsaActions: actions.as_mut_ptr(),
         };
+        // A stop with an error code (a squatter on the pipe name, a failed pipe instance) restarts the service too,
+        // not only a crash. The last action repeats for every later failure, so it keeps trying every 5 s.
+        let non_crash = SERVICE_FAILURE_ACTIONS_FLAG {
+            fFailureActionsOnNonCrashFailures: 1,
+        };
         let mut privs: Vec<u16> = PRIVILEGES.encode_utf16().chain([0]).collect();
         let p = SERVICE_REQUIRED_PRIVILEGES_INFOW {
             pmszRequiredPrivileges: privs.as_mut_ptr(),
@@ -575,6 +623,11 @@ impl Sys for WinSys {
                     s.0,
                     SERVICE_CONFIG_FAILURE_ACTIONS,
                     (&failure as *const SERVICE_FAILURE_ACTIONSW).cast(),
+                ) != 0
+                && ChangeServiceConfig2W(
+                    s.0,
+                    SERVICE_CONFIG_FAILURE_ACTIONS_FLAG,
+                    (&non_crash as *const SERVICE_FAILURE_ACTIONS_FLAG).cast(),
                 ) != 0
                 && ChangeServiceConfig2W(
                     s.0,
@@ -688,5 +741,75 @@ impl Sys for WinSys {
         }
         let _ = std::fs::remove_dir(&self.dir); // sync-ok: elevated uninstaller
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!(
+            "flare-temp-helper-test-{tag}-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// Rule 1480 on real folders, read only: Program Files passes the check, a folder the user made fails it.
+    #[test]
+    fn program_files_is_admin_only_and_a_user_folder_is_not() {
+        let pf = program_files().unwrap();
+        assert_eq!(check_admin_only(&pf), Ok(()), "{}", pf.display());
+        let mine = scratch("acl");
+        let err = check_admin_only(&mine).unwrap_err();
+        assert!(err.contains(&mine.display().to_string()), "{err}");
+        let _ = std::fs::remove_dir_all(&mine);
+    }
+
+    /// The elevated read of `--pawnio` stays on a local drive and stops at the cap.
+    #[test]
+    fn the_pawnio_file_is_read_bounded_and_only_from_a_local_drive() {
+        let d = scratch("read");
+        let f = d.join("setup.exe");
+        std::fs::write(&f, [7u8; 10]).unwrap();
+        assert_eq!(read_local_bounded(&f, 10).unwrap().len(), 10);
+        assert_eq!(
+            read_local_bounded(&f, 9),
+            Err(PawnIoFail::Hash),
+            "over the cap"
+        );
+        for p in [
+            r"\\attacker-host\share\PawnIO_setup.exe",
+            r"\\.\pipe\flare-temp-helper-test",
+            r"\\?\UNC\attacker-host\share\PawnIO_setup.exe",
+            r"relative\PawnIO_setup.exe",
+        ] {
+            assert!(
+                matches!(
+                    read_local_bounded(Path::new(p), 10),
+                    Err(PawnIoFail::Other(_))
+                ),
+                "{p}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The installer copy is hashed inside the folder it runs from; a file that is not the pinned one is refused there,
+    /// the copy is deleted and nothing runs.
+    #[test]
+    fn a_wrong_installer_is_refused_after_the_copy_and_the_copy_goes() {
+        let dir = scratch("copy");
+        let mut sys = WinSys {
+            exe: dir.join(EXE_NAME),
+            dir: dir.clone(),
+        };
+        let given = dir.join("given.exe");
+        std::fs::write(&given, b"MZ not PawnIO").unwrap();
+        assert_eq!(sys.install_pawnio(&given), Err(PawnIoFail::Hash));
+        assert!(!dir.join("PawnIO_setup.exe").exists(), "the copy is gone");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

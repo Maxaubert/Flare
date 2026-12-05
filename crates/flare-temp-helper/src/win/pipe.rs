@@ -1,6 +1,8 @@
 //! The service's pipe (rule 1481): outbound only, local clients only, created first-instance (a squatter that made
 //! the name first makes the start fail instead of receiving clients). A client connects, gets one 32-byte frame, and
-//! the instance closes. Nothing is ever read from a client: the pipe has no inbound direction at all.
+//! the instance closes. Nothing is ever read from a client: the pipe has no inbound direction at all. A squatter that
+//! holds the name makes the service stop with an error; Windows then starts it again every 5 s (its failure actions
+//! count a stop with an error code), so the name comes back once the squatter lets it go.
 //!
 //! One thread serves: the connect waits on an event in 1 s steps, so the stop flag and the idle close are seen. The
 //! next instance is made before the current one closes, so the name never goes free for a squatter.
@@ -175,8 +177,9 @@ pub fn serve<S: Smn>(
         if matches!(got, Wait::Stop) {
             break;
         }
-        // The next instance first, so the name is never free; on failure (out of resources) the loop ends and the
-        // service restarts (its failure actions).
+        // The next instance first, so the name is never free. On failure (out of resources) the loop ends, the service
+        // stops with the error code, and Windows starts it again: its failure actions are set to count a stop with
+        // an error code too, not only a crash (`win::install`, `SERVICE_CONFIG_FAILURE_ACTIONS_FLAG`).
         let next = create(&name, &sd, false)?;
         if matches!(got, Wait::Client) {
             let frame = sampler.frame(Instant::now());
@@ -326,7 +329,7 @@ pub(crate) mod tests {
                 let _ = f.read_to_end(&mut b);
                 assert_eq!(b.len(), 32);
             }
-            Err(e) => assert!(e.raw_os_error().is_some(), "{e}"),
+            Err(e) => assert_eq!(e.kind(), std::io::ErrorKind::PermissionDenied, "{e}"),
         }
         let f = client::read_unchecked(&name, Duration::from_secs(2)).unwrap();
         assert_eq!(f.tdie, Some(420));

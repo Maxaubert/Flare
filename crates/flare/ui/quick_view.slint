@@ -748,7 +748,8 @@ export component QuickViewPopover inherits Rectangle {
 // The CPU temperature helper's sheet (rule 1485), before the UAC prompt, in the Dialog look like the Computer sharing
 // dialog: the title, what gets installed (or removed), the FACEIT paragraph in the text colour so it is read, the
 // "Also remove PawnIO" box (only when Flare installed PawnIO; off by default), Cancel and the primary button (Install or
-// Remove). Escape and a press outside are Cancel; Return is the primary. Labelled controls have no tooltip.
+// Remove). Escape and a press outside are Cancel; Return is the primary; Space ticks the box. Labelled controls have no
+// tooltip.
 export component TempHelperSheet inherits Rectangle {
     in property <bool> open;
     in property <TempSheetLook> look;
@@ -783,6 +784,11 @@ export component TempHelperSheet inherits Rectangle {
             }
             if e.text == Key.Return {
                 root.primary();
+                return accept;
+            }
+            // Space ticks or unticks "Also remove PawnIO" (when it shows), so the box has a key too.
+            if e.text == Key.Space && root.look.tick-shown {
+                root.tick();
                 return accept;
             }
             return reject;
