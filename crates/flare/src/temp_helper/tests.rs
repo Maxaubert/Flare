@@ -309,12 +309,17 @@ fn remove_passes_the_pawnio_flag_only_when_ticked_on_flares_pawnio() {
         }
         t.confirm();
         assert_eq!(t.job, Some(Job::Removing));
-        let m = rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap(); // sync-ok: a test waits for its worker
+        // A look posted by an earlier round's settle may come first: the run's end is waited for.
+        let m = loop {
+            let m = rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap(); // sync-ok: a test waits for its worker
+            if !matches!(m, TempMsg::Facts(_)) {
+                break m;
+            }
+        };
         assert!(matches!(m, TempMsg::Done(Job::Removing, Ran::Exit(0))));
         assert_eq!(*os.runs.lock().unwrap(), vec![want]);
         t.done(Job::Removing, &Ran::Exit(0));
         assert_eq!(t.job, None);
-        let _ = rx.recv_timeout(std::time::Duration::from_secs(5)); // sync-ok: a test waits for the fresh look
     }
 }
 

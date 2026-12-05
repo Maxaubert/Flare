@@ -12,7 +12,7 @@ Never run them on a PC where FACEIT matters unless you plan to remove PawnIO aft
 2. **Install on a clean VM** (no PawnIO). The installer is downloaded, its hash checked, PawnIO installed silently;
    `InstalledPawnIO 1`. If PawnIO's installer asks for a restart (exit 3010), the row says "Restart Windows to finish",
    and after the restart the first reading clears `RestartPending`.
-3. **The service reads.** Within 2 s of the service start, the quick view's CPU temp shows. Compare with
+3. **The service reads.** Tick CPU temp in the quick view's popover (it is not ticked by default). Within 30 s of the service start (Flare asks the pipe again every 30 s while it was absent) the value shows. Compare with
    LibreHardwareMonitor 0.9.6 (PawnIO build) "Core (Tctl/Tdie)" and the CCD values: within 1 °C.
 4. **The driver as LocalSystem.** The service opens `\\?\GLOBALROOT\Device\PawnIO` and loads AMDFamily17.bin with only
    `SeChangeNotifyPrivilege` and `SeCreateGlobalPrivilege` (the required-privileges list). If the device refuses,

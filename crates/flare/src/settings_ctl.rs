@@ -1178,6 +1178,7 @@ impl SettingsCtl {
             crate::dictation_ctl::page_shown();
         }
         self.mods_page_shown();
+        self.temp_helper_look();
         self.rebuild();
         self.picker_do(|p, ctx| p.recall(ctx));
     }
@@ -1375,6 +1376,17 @@ impl SettingsCtl {
     /// The window hands over the CPU temperature helper (startup): its row on the Agents page.
     pub fn set_temp_helper(&mut self, t: Rc<RefCell<crate::temp_helper::TempHelper>>) {
         self.temp = Some(t);
+    }
+
+    /// The Agents page shows: the helper is looked at again on a worker (one registry read and one pipe read), so its
+    /// row is current; the answer comes to the window, which rebuilds the row.
+    fn temp_helper_look(&self) {
+        if self.page == "agents"
+            && let Some(t) = &self.temp
+            && let Ok(t) = t.try_borrow()
+        {
+            t.refresh();
+        }
     }
 
     /// The helper's state changed: the Agents page's row follows (now when it shows, else at the next show).
@@ -2072,6 +2084,7 @@ impl SettingsCtl {
             crate::dictation_ctl::page_left();
         }
         self.mods_page_shown();
+        self.temp_helper_look();
         crate::diag_ctl::crumb(
             "settings-page",
             &[("page", crate::diag_ctl::txt(self.page))],

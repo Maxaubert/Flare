@@ -16,7 +16,7 @@ use std::sync::Arc;
 use flare_temp_helper::exit::{self, Outcome};
 use flare_temp_helper::frame::Status;
 use flare_temp_helper::install_plan::Record;
-use flare_temp_helper::{HELPER_VERSION, pins, version_text};
+use flare_temp_helper::{HELPER_VERSION, version_text};
 
 /// Settings > Agents: the row's buttons' ids (the row is `flare_settings::page::agents::TEMP_HELPER_ROW`).
 pub const INSTALL: &str = "install";
@@ -383,6 +383,9 @@ pub fn remove_run(os: &dyn HelperOs, remove_pawnio: bool) -> Ran {
     })
 }
 
+/// How long after a run the helper is looked at once more.
+pub const SETTLE: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// The window's helper state: the facts, a run in progress, the last run's note and the open sheet.
 pub struct TempHelper {
     os: Arc<dyn HelperOs>,
@@ -485,11 +488,19 @@ impl TempHelper {
         }
     }
 
-    /// A run ended: its note, then a fresh look.
+    /// A run ended: its note, then a fresh look now and one more after [`SETTLE`] (the service starts and reads its
+    /// first frame a moment after the install returns).
     pub fn done(&mut self, job: Job, ran: &Ran) {
         self.job = None;
         self.note = note_after(job, ran);
         self.refresh();
+        let (os, post) = (Arc::clone(&self.os), Arc::clone(&self.post));
+        let _ = std::thread::Builder::new()
+            .name("flare-temp-helper-settle".into())
+            .spawn(move || {
+                std::thread::sleep(SETTLE); // sync-ok: a worker waits for the service to start
+                post(TempMsg::Facts(Facts::read(&*os)));
+            });
     }
 }
 
@@ -508,7 +519,8 @@ impl HelperOs for RealHelperOs {
     }
 
     fn pawnio_current(&self) -> bool {
-        flare_temp_helper::win::install::pawnio_version().is_some_and(|v| pins::pawnio_current(&v))
+        flare_temp_helper::win::install::pawnio_version()
+            .is_some_and(|v| flare_temp_helper::pins::pawnio_current(&v))
     }
 
     fn reach(&self) -> Reach {
@@ -532,17 +544,17 @@ impl HelperOs for RealHelperOs {
             .timeout_global(Some(std::time::Duration::from_secs(120)))
             .build()
             .into();
-        let mut resp = agent
-            .get(pins::PAWNIO_SETUP_URL)
+        let mut resp = agent // sync-ok: the install worker
+            .get(flare_temp_helper::pins::PAWNIO_SETUP_URL)
             .call()
             .map_err(|e| e.to_string())?;
         let bytes = resp
             .body_mut()
             .with_config()
-            .limit(pins::PAWNIO_SETUP_MAX)
-            .read_to_vec()
+            .limit(flare_temp_helper::pins::PAWNIO_SETUP_MAX)
+            .read_to_vec() // sync-ok: the install worker
             .map_err(|e| e.to_string())?;
-        if !pins::setup_ok(&bytes) {
+        if !flare_temp_helper::pins::setup_ok(&bytes) {
             return Err("not the pinned PawnIO installer".into());
         }
         let mut f = std::fs::OpenOptions::new() // sync-ok: the install worker
@@ -550,7 +562,7 @@ impl HelperOs for RealHelperOs {
             .create_new(true)
             .open(to)
             .map_err(|e| e.to_string())?;
-        f.write_all(&bytes).map_err(|e| e.to_string())
+        f.write_all(&bytes).map_err(|e| e.to_string()) // sync-ok: the install worker
     }
 
     fn run_helper(&self, args: &str) -> Ran {
