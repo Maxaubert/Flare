@@ -1,4 +1,4 @@
-//! Rule 1490: each of the sixteen reads as its name, whatever theme is worn (Max, 2026-12-06: "if py asks
+//! Rule 1490: each hue slot of the sixteen reads as its name, whatever theme is worn (Max, 2026-12-06: "if py asks
 //! for green or ps asks for blue it should be green and blue"). The one place the hue families live: a
 //! red, yellow, green, cyan, blue or magenta slot sits in its HSL hue family with enough chroma to read as
 //! a colour, and a green reads apart from an accent that is a colour and not itself a green. Black and
@@ -38,7 +38,7 @@ impl Named {
     }
 
     /// The HSL hues the name covers, `[from, to)` in degrees (red wraps through 0). `None` for black and
-    /// white, which are held by lightness. The families do not overlap: one hue, at most one name. The
+    /// white, which have no hue to hold (each preset keeps its own). The families do not overlap: one hue, at most one name. The
     /// gaps (orange 20 to 33, chartreuse 70 to 75) read as no name. The red and yellow edges sit in the
     /// empty stretches between the presets' own hues (no preset slot falls between 332.7 and 338.4, or
     /// between 20.2 and 35.0), so a curated pink-red or gold is not moved for a degree or two.
@@ -84,7 +84,7 @@ fn in_hues(h: f64, (from, to): (f64, f64)) -> bool {
     }
 }
 
-/// Slot `i` coloured `hex` sits in its name's hue family (black and white always do: lightness holds them).
+/// Slot `i` coloured `hex` sits in its name's hue family (black and white always do: they have no hue family).
 pub fn in_family(i: usize, hex: &str) -> bool {
     Named::of_slot(i)
         .hues()
