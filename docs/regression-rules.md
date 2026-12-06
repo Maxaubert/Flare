@@ -80,11 +80,11 @@ builds it; `docs/parity.md` holds the matching checklist lines.
 ## Agent indicator
 
 57. **The indicator is the agent's own word.** Title first, Claude's hook signal above it, output scoring only for sessions with no title and no hook. Native: rules in `flare-agent` with no UI types so the timelines test runs without a window. Source: regression-rules.md indicator-agent-word, claude-hooks.
-58. **Claude's hooks run in exec form with a static echo.** Native: `cmd.exe /d /c call <root>\hook.cmd <args>`, never a shell string, no stdin read, timeout 15 s (5 s until 2026-11-26: under memory pressure a 30 ms hook took over 5 s to start and Claude Code showed "hook timed out"); a test reads hooks.json and checks event, matcher and args against the table. Source: core/renderer/lib/agentHookSignal.ts; core/claude-plugin.
+58. **Claude's hooks run in exec form with a static echo.** Native: `cmd.exe /d /c call <root>\hook.cmd <args>`, never a shell string, no stdin read, timeout 15 s (5 s until 2026-11-26: under memory pressure a 30 ms hook took over 5 s to start and Claude Code showed "hook timed out"); a test reads hooks.json and checks event, matcher and args against the table. Source: core/renderer/lib/agentHookSignal.ts; core/claude-plugin. Note (2026-12-04, at the owner's request): the Settings switch "Exact status from Claude Code" was removed. Claude's status hooks are always on: every new shell is handed the plugin when its folder was found, a stored `flare.term.agentHooks` is ignored, and the first-run import drops `prism.term.agentHooks`. The Agents page has no Claude Code section while it has no row.
 59. **A hooked session is never scored from output; the screen is read only to hold a question the hooks raised.** Native: the screen read is a function of the grid called only from the hook step path. Source: regression-rules.md claude-hooks.
 60. **While the question box is on screen the question stands (#148); a spinner after a question is the approved work but never from the answer key; a Stop with the spinner up waits for the next title (#149, STOP_SETTLE_MS 1500).** Native: a deadline on the tab's own timer, cancelled by any state change; pin with the measured timelines. Source: agentHookState.ts; agentHookState.timelines.test.
 61. **Failed and Finished are news; Question is state.** Native: done and failed clear on looking; question clears on answer, work again, agent gone or tab close; a look is focus plus the active tab. EXCEPT a done or failed mark raised on the tab in front while the window was unfocused: it is HELD, and neither focus returning nor the pointer moving takes it down (the 2026-10-14 pointer look is gone); only the front tab changing to a DIFFERENT tab (a click, a key, an overflow pick; clicking the tab already in front does nothing, and closing another tab keeps the mark), work again, agent gone or tab close does, and the badge counts it until then (owner, 2026-10-21, narrowed 2026-10-23; PT core 0.44.4, narrowed in PT #252). Source: regression-rules.md finished-and-question (#144).
-62. **Every working tab has its own mark; the taskbar counts marked tabs, as an overlay only.** Native: one mark per tab from its own state; the only window-level mark is the taskbar overlay (ITaskbarList3), never a window icon. Source: regression-rules.md finished-and-question.
+62. **Every working tab has its own mark; the taskbar counts marked tabs, as an overlay only.** Native: one mark per tab from its own state; the only window-level mark is the taskbar overlay (ITaskbarList3), never a window icon. Source: regression-rules.md finished-and-question. Note (2026-12-04, at the owner's request): the Settings switches "Mark tabs when an agent finishes", "Rainbow finished mark", "Mark tabs when an agent asks" and "Mark tabs when an agent fails" were removed. The finished, question and failed marks and the rainbow finished mark are always on; a stored `flare.term.agentDoneOn`, `agentQuestionOn`, `agentFailedOn` or `agentRainbow` is ignored, and the first-run import drops the `prism.*` twins. The taskbar count stays a switch, now labelled "Badge in taskbar".
 63. **Ring or Bar only, Ring by default, theme-coloured.** Native: stored off or full reads Ring; colours follow the theme until picked. Source: regression-rules.md indicator-minimal.
 64. **A folder path is not the program.** Native: match the agent by exact basename or first argv token, never by a path segment alone. Source: two-apps.md; resumeReveal.ts namesAgent; agentDetect.ts.
 65. **After a theme push, a resize nudge, never a key.** Native: a one-column resize and back; a test that the pty sees cols minus 1 then cols. Source: regression-rules.md redraw-nudge.
@@ -240,7 +240,7 @@ These older rules gained test names when M6 made them testable.
 - Rule 58 (Claude's hooks run in exec form): held by `hooks_json_matches_the_table`, `hooks_json_has_25_entries` and `hook_cmd_is_crlf_and_static`.
 - Rule 59 (a hooked session is never scored from output): held by `a_hooked_session_is_never_scored_and_its_screen_is_not_read_for_output` and the seven `timeline_*` tests.
 - Rule 60 (the question stands while the box is on screen): held by the seven `timeline_*` tests.
-- Rule 61 (Failed and Finished are news, Question is state): held by `finished_is_not_raised_on_the_tab_in_front_but_a_question_is` and `each_attention_mark_is_behind_its_own_switch`.
+- Rule 61 (Failed and Finished are news, Question is state): held by `finished_is_not_raised_on_the_tab_in_front_but_a_question_is` and `each_attention_mark_is_behind_its_own_switch`. The per-mark switches have no Settings row since 2026-12-04 (rule 62's note): the app always passes them on, and `each_attention_mark_is_behind_its_own_switch` holds only the `flare-agent` logic.
 - Rule 62 (every working tab has its own mark; the taskbar counts): held by `working_outranks_question_outranks_failed_outranks_done` and `the_badge_counts_marked_tabs_and_clears`.
 - Rule 63 (Ring or Bar only): held by `the_stored_word_minimal_is_bar_everything_else_ring` and `the_indicator_pick_turns_a_ring_row_into_a_run_bar`.
 - Rule 64 (a folder path is not the program): held by `a_title_names_the_agent_only_when_it_is_the_program` and `never_clears_on_a_shell_title_nor_on_a_folder_called_claude`.
@@ -4998,7 +4998,8 @@ typed into, so that tab got an older conversation, or a plain shell when the fol
 tab saves `"session"`: the id its hooks (or its resume) named, or `"new"` when none was named and the tab's shell started with the hooks on
 (the `+sid` hooks name the session with the first message sent, so nothing was sent). The hooks state is the one the
 tab's shell started with (`TabHost::hooks_on_in`), not the setting now: a shell started before the hooks were switched
-on has no hooks, so its used session would read as unused. On restore a saved id is resumed
+on has no hooks, so its used session would read as unused. Note (2026-12-04): the hooks are always on since the
+Exact status switch was removed (rule 58's note), so a shell starts without them only when no plugin folder was found. On restore a saved id is resumed
 only when its transcript in that folder holds a user message (`claude_session_used`: streamed line by line, stops at
 the first `"type":"user"` line that is not `isMeta`, at most 1 MB, on the restore worker; a first message the cap cuts,
 such as one with pasted images, counts by its head, where Claude writes `type` before `message`) and no tab before took it;
@@ -5017,7 +5018,7 @@ SESSION_NEW}`, `TabModel::set_session`, `AppCtl::session_to_save`, `flare_agent:
 `resolve_restore_asks_the_lookup_whether_the_saved_session_was_used`, `saved_keeps_a_claude_tabs_session_only`,
 `a_session_is_used_only_when_its_transcript_holds_a_user_message`, `the_user_message_scan_is_bounded`,
 `a_first_message_longer_than_the_cap_still_counts`, `a_tab_started_with_the_hooks_off_never_saves_new`,
-`a_new_shell_gets_the_plugin_while_the_setting_is_on`,
+`every_new_shell_gets_the_plugin_whatever_is_stored`,
 `accepts_the_new_claude_marker_and_nothing_near_it`, `the_new_claude_marker_starts_plain_claude_on_every_windows_shell`,
 `a_restored_zsh_or_bash_tab_resumes_claude_through_the_login_shell`,
 `the_claude_lookup_says_a_session_is_used_only_with_a_user_message`,

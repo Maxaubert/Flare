@@ -405,8 +405,9 @@ are added as milestones land.
   in eight seconds; reduced motion and a minimised window stop it. Held by
   `the_rainbow_line_flows_one_tab_in_eight_seconds` and `animation_effects_off_stills_every_mark`.
 - **"Exact status from Claude Code" is on by default (2026-10-05).** The hooks that Claude Code runs
-  report working, question, finished and failed; `flare.term.agentHooks` turns them off, and only a
-  new shell sees the change. Held by `hooks_json_matches_the_table`, `hooks_json_has_25_entries` and
+  report working, question, finished and failed. Since 2026-12-04 they are always on, at the owner's
+  request: the Settings switch is gone and a stored `flare.term.agentHooks` is ignored.
+  Held by `hooks_json_matches_the_table`, `hooks_json_has_25_entries` and
   `hook_cmd_is_crlf_and_static`.
 - **The launch skeleton (2026-09-30).** A restoring agent tab shows the resume skeleton from the first
   frame and the clear reaches the grid only, never the shell. The reveal waits for the agent's own title
@@ -494,7 +495,7 @@ the icon. Every size is held to a layout test (`layout::rows_match_prism_termina
   Detailed logging switches. The cause was the tab view reading its own rows (the tab position, the taskbar
   count) only on its next refresh, which closing Settings caused; the controller now listens to every row key
   the look, the help panel and dictation do not own and refreshes once per turn (`AppCtl::listen_to_rows`).
-  Kept as Prism Terminal has them: the default shell and Exact status from Claude Code apply to terminals
+  Kept as Prism Terminal has them: the default shell applies to terminals
   opened after the change, the folder for new tabs to the next new tab. Held by `ui_tests::settings_live::*`
   (a test per row class at 100 to 300 percent, plus `every_other_row_key_reaches_the_main_window`, which
   makes a row added later live too), `the_mark_rows_and_the_taskbar_count_apply_while_settings_is_open`, and
