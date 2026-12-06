@@ -50,6 +50,13 @@ pub enum Control {
         text: String,
         disabled: bool,
     },
+    /// A whole number from `min` to `max` (rule 1470): a minus button, the number in a field that can be typed in, and a
+    /// plus button. Each button steps by one and is off at its end.
+    Stepper {
+        value: u32,
+        min: u32,
+        max: u32,
+    },
     /// `value` is the stored form in force (the picked one, else the theme's).
     Colour {
         value: String,

@@ -270,9 +270,10 @@ mod tests {
         })
         .len();
         // The device panel's row is drawn on macOS only.
+        // Rule 1470 added the two recent folder rows.
         assert_eq!(
             n,
-            47 + usize::from(crate::page::agents::device_section_drawn())
+            49 + usize::from(crate::page::agents::device_section_drawn())
         );
         assert!(
             settings_index(&IndexEnv {
@@ -291,6 +292,30 @@ mod tests {
             dictation_wired: true,
             mark_colours: true,
         })
+    }
+
+    /// Rule 1470: both recent folder rows are found by their words, on the Terminal page.
+    #[test]
+    fn the_recent_folder_rows_are_found() {
+        let index = index_all();
+        let names = page_names();
+        for (q, id) in [
+            ("recent folders", "recent-shown"),
+            ("how many folders", "recent-shown"),
+            ("hide open folders", "recent-hide-open"),
+            ("folders open in a tab", "recent-hide-open"),
+        ] {
+            let found = search_settings(&index, q, &names);
+            assert!(
+                found.iter().any(|e| e.id == id && e.page == "terminal"),
+                "{q} finds {id}"
+            );
+        }
+        let both: Vec<&str> = search_settings(&index, "recent folders", &names)
+            .iter()
+            .map(|e| e.id.as_str())
+            .collect();
+        assert!(both.contains(&"recent-shown") && both.contains(&"recent-hide-open"));
     }
 
     #[test]

@@ -5,7 +5,7 @@
 use crate::folder_names::base_name;
 #[cfg(windows)]
 use crate::folder_names::path_parts;
-use flare_settings::recent_roots::{RECENT_SHOWN, plus_menu_list, recent_labels};
+use flare_settings::recent_roots::{plus_menu_list, recent_labels};
 
 /// One folder offered by the + menu or the start screen.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -38,9 +38,10 @@ fn whereabouts_win(p: &str) -> String {
     }
 }
 
-/// The pins, then the newest recents that are not pinned, each with the text the menu shows.
-pub fn place_rows(pinned: &[String], recent: &[String]) -> Vec<PlaceRow> {
-    let places = plus_menu_list(pinned, recent, RECENT_SHOWN);
+/// The pins, then the newest `shown` recents that are not pinned (the Recent folders shown setting, rule 1470), each
+/// with the text the menu shows.
+pub fn place_rows(pinned: &[String], recent: &[String], shown: usize) -> Vec<PlaceRow> {
+    let places = plus_menu_list(pinned, recent, shown);
     let paths: Vec<String> = places.iter().map(|p| p.path.clone()).collect();
     let labels = recent_labels(&paths);
     places
@@ -83,6 +84,7 @@ mod tests {
         let rows = place_rows(
             &v(&[r"C:\site\src"]),
             &v(&[r"C:\app\src", r"C:\site\src", r"C:\pics"]),
+            5,
         );
         let paths: Vec<&str> = rows.iter().map(|r| r.path.as_str()).collect();
         assert_eq!(paths, [r"C:\site\src", r"C:\app\src", r"C:\pics"]);

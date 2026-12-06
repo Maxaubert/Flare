@@ -6,8 +6,9 @@
 
 use crate::tabs_ui::View;
 use flare_settings::kv::PrefStore;
+use flare_settings::new_tab::{RECENT_SHOWN_DEFAULT, hide_open_folders, recent_shown};
 use flare_settings::recent_roots::{
-    RECENT_SHOWN, pinned_roots, recent_labels, recent_roots, starter_fill, toggle_pin,
+    pinned_roots, recent_labels, recent_roots, starter_fill, toggle_pin,
 };
 use flare_tabs::places::place_rows;
 use flare_tabs::sidebar_rows::find_keeps;
@@ -344,9 +345,10 @@ fn starter_hint(path: &str, home: &str) -> String {
 /// that exist) fill the empty spots; a real recent pushes one out. Nothing to list at all: a disabled note after the
 /// rule. Each row comes with what it opens ("" for the first row and the note, [`MACHINE_ROW`] and the id for a
 /// machine). Remote tabs' folders are not listed here.
-/// `open` holds the folders of the open local tabs (rule 1269): a folder among them is left out, a pin too (rule 1357),
-/// so the menu offers only folders that have no tab yet. A hidden folder's spot goes to the next older recent without a
-/// tab, then to a starter (rule 1298); no note appears for folders that are only hidden.
+/// `open` holds the folders of the open local tabs (rule 1269). While "Hide folders open in a tab" is on (rule 1470; off
+/// by default) a folder among them is left out, a pin too (rule 1357), so the menu offers only folders that have no tab
+/// yet. A hidden folder's spot goes to the next older recent without a tab, then to a starter (rule 1298); no note
+/// appears for folders that are only hidden. How many recents are listed is the Recent folders shown setting (rule 1470).
 pub fn plus_menu_rows(
     prefs: &PrefStore,
     starters: &[String],
@@ -399,11 +401,18 @@ fn folder_rows(
     open: &[String],
 ) -> Vec<(MenuRowData, String)> {
     let (pins, history) = (pinned_roots(prefs), recent_roots(prefs));
+    // Rule 1470 (Max, 2026-12-05): how many recents is the user's (1 to 30, 5 by default), and a folder with an open
+    // tab is left out only while "Hide folders open in a tab" is on (off by default, so they stay listed).
+    let shown = recent_shown(prefs) as usize;
+    let open: &[String] = if hide_open_folders(prefs) { open } else { &[] };
+    // The starters only fill the first five spots, as before the count could grow: a user who shows 30 and has
+    // eight recents sees no starters.
+    let starter_spots = shown.min(RECENT_SHOWN_DEFAULT as usize);
     let mut rows = Vec::new();
     // Rule 1269: a folder with an open tab is left out, and nothing known at all is the only time the note shows.
     let known = !pins.is_empty()
         || !history.is_empty()
-        || !starter_fill(&pins, &history, starters, RECENT_SHOWN).is_empty();
+        || !starter_fill(&pins, &history, starters, starter_spots).is_empty();
     // Rule 1357 (Max, 2026-11-21: his five pins all had a tab): a pin with an open tab is left out too.
     let pinned: Vec<String> = pins
         .iter()
@@ -416,9 +425,9 @@ fn folder_rows(
         .into_iter()
         .filter(|r| !is_open_folder(r, open))
         .collect();
-    let places = place_rows(&pinned, &recent);
+    let places = place_rows(&pinned, &recent, shown);
     // The starters are weighed against every pin, so a pinned starter is never offered as a starter.
-    let mut fill = starter_fill(&pins, &recent, starters, RECENT_SHOWN);
+    let mut fill = starter_fill(&pins, &recent, starters, starter_spots);
     fill.retain(|s| !is_open_folder(s, open));
     if !known {
         let mut note = MenuRowData::plain("No recent folders");
@@ -611,6 +620,7 @@ impl TipHost {
 mod tests {
     use super::*;
     use crate::tabs_ui::{MarkRole, ViewInput, build_view};
+    use flare_settings::new_tab::{set_hide_open_folders, set_recent_shown};
     use flare_settings::recent_roots::remember_root;
     use flare_tabs::model::TabModel;
     use std::collections::HashMap;
@@ -860,11 +870,102 @@ mod tests {
         rows.iter().map(|(_, p)| p.as_str()).collect()
     }
 
+    /// Rule 1470 (Max, 2026-12-05: "add a toggle of whether or not to show already open folders in that view that
+    /// should by default be off, so that u still see folders in that list even if they are open as tabs"): with
+    /// "Hide folders open in a tab" off, the default, a folder with a tab is listed like any other, a pin too; on, it is
+    /// left out as rules 1269, 1298 and 1357 say.
+    #[test]
+    fn open_folders_stay_listed_until_hiding_them_is_switched_on() {
+        let prefs = PrefStore::memory();
+        for p in [r"C:\x\c", r"C:\x\b", r"C:\x\a", r"C:\x\p"] {
+            remember_root(&prefs, p);
+        }
+        toggle_pin(&prefs, r"C:\x\p");
+        let open = vec![r"C:\x\p".to_string(), r"C:\x\a".to_string()];
+        let rows = plus_menu_rows(&prefs, &[], "", &[], &open);
+        assert_eq!(
+            paths(&rows),
+            ["", r"C:\x\p", r"C:\x\a", r"C:\x\b", r"C:\x\c"],
+            "off by default: every folder is listed, open or not"
+        );
+        assert!(rows[1].0.trailing_filled, "the open pin stays pinned");
+        set_hide_open_folders(&prefs, true);
+        let rows = plus_menu_rows(&prefs, &[], "", &[], &open);
+        assert_eq!(paths(&rows), ["", r"C:\x\b", r"C:\x\c"]);
+        set_hide_open_folders(&prefs, false);
+        let rows = plus_menu_rows(&prefs, &[], "", &[], &open);
+        assert_eq!(rows.len(), 5, "back off: listed again");
+    }
+
+    /// Rule 1470 (Max, 2026-12-05: "maybe 30 folders with 5 as default"): the menu lists as many recents as the setting
+    /// says, 5 until it is changed and never more than 30; the pins come on top of them, as before.
+    #[test]
+    fn the_menu_lists_as_many_recents_as_the_setting_says() {
+        let prefs = PrefStore::memory();
+        for i in (0..40).rev() {
+            remember_root(&prefs, &format!(r"C:\r\f{i:02}"));
+        }
+        let count = |p: &PrefStore| plus_menu_rows(p, &[], "", &[], &[]).len() - 1;
+        assert_eq!(count(&prefs), 5, "five by default");
+        set_recent_shown(&prefs, 12);
+        assert_eq!(count(&prefs), 12);
+        set_recent_shown(&prefs, 30);
+        let rows = plus_menu_rows(&prefs, &[], "", &[], &[]);
+        assert_eq!(rows.len(), 31);
+        assert_eq!(rows[1].1, r"C:\r\f00", "the newest first");
+        assert_eq!(rows[30].1, r"C:\r\f29");
+        set_recent_shown(&prefs, 99);
+        assert_eq!(count(&prefs), 30, "never more than 30");
+        set_recent_shown(&prefs, 1);
+        assert_eq!(count(&prefs), 1);
+        toggle_pin(&prefs, r"C:\r\f39");
+        assert_eq!(count(&prefs), 2, "a pin comes on top of the count");
+        // Hiding open folders at 30: the older recents fill the open ones' spots, so the list stays full.
+        set_recent_shown(&prefs, 30);
+        toggle_pin(&prefs, r"C:\r\f39");
+        set_hide_open_folders(&prefs, true);
+        let open: Vec<String> = (0..5).map(|i| format!(r"C:\r\f{i:02}")).collect();
+        let rows = plus_menu_rows(&prefs, &[], "", &[], &open);
+        assert_eq!(rows.len(), 31);
+        assert_eq!(rows[1].1, r"C:\r\f05");
+        assert_eq!(rows[30].1, r"C:\r\f34");
+    }
+
+    /// Rule 1470: the starters (Documents, Downloads, ...) still fill only the first five spots, so a count of 30 with a
+    /// few recents lists no starter the user never opened.
+    #[test]
+    fn starters_fill_only_the_first_five_spots_whatever_the_count() {
+        let prefs = PrefStore::memory();
+        set_recent_shown(&prefs, 30);
+        let starters: Vec<String> = [
+            r"C:\u\Documents",
+            r"C:\u\Downloads",
+            r"C:\u\Desktop",
+            r"C:\u",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let rows = plus_menu_rows(&prefs, &starters, r"C:\u", &[], &[]);
+        assert_eq!(
+            rows.len(),
+            5,
+            "an empty history still gets the four starters"
+        );
+        for i in 0..8 {
+            remember_root(&prefs, &format!(r"C:\w\r{i}"));
+        }
+        let rows = plus_menu_rows(&prefs, &starters, r"C:\u", &[], &[]);
+        assert_eq!(rows.len(), 9, "eight recents, no starter");
+        assert!(rows.iter().all(|(_, p)| !p.starts_with(r"C:\u")));
+    }
+
     /// Rule 1269: a recent folder whose tab is open is left out of the folder menu (rule 1298: an older recent takes its
     /// spot, when there is one).
     #[test]
     fn an_open_tabs_recent_folder_is_left_out_of_the_menu() {
         let prefs = PrefStore::memory();
+        set_hide_open_folders(&prefs, true);
         for p in [r"C:\x\c", r"C:\x\b", r"C:\x\a"] {
             remember_root(&prefs, p);
         }
@@ -890,6 +991,7 @@ mod tests {
     fn older_recents_fill_the_spots_of_folders_that_have_a_tab() {
         use crate::machines::Machine;
         let prefs = PrefStore::memory();
+        set_hide_open_folders(&prefs, true);
         let all: Vec<String> = (0..12).map(|i| format!(r"C:\g\r{i:02}")).collect();
         // remember_root puts the newest first: r00 ends up newest.
         for p in all.iter().rev() {
@@ -932,6 +1034,7 @@ mod tests {
     #[test]
     fn an_open_pinned_folder_is_left_out_and_comes_back_when_its_tab_closes() {
         let prefs = PrefStore::memory();
+        set_hide_open_folders(&prefs, true);
         for p in [r"C:\x\c", r"C:\x\b", r"C:\x\a", r"C:\x\p"] {
             remember_root(&prefs, p);
         }
@@ -946,6 +1049,7 @@ mod tests {
         assert!(rows[1].0.trailing_filled);
         // Max's menu: five pins, each with a tab. None is listed; the recents without a tab are.
         let max = PrefStore::memory();
+        set_hide_open_folders(&max, true);
         let pins: Vec<String> = (0..5).map(|i| format!(r"C:\g\pin{i}")).collect();
         for p in [r"C:\g\old2", r"C:\g\old1"] {
             remember_root(&max, p);
@@ -959,16 +1063,13 @@ mod tests {
         // A pinned starter with a tab is never offered as a starter either.
         let starters = vec![r"C:\s\one".to_string(), r"C:\s\two".to_string()];
         let s = PrefStore::memory();
+        set_hide_open_folders(&s, true);
         toggle_pin(&s, r"C:\s\one");
         let rows = plus_menu_rows(&s, &starters, "", &[], &[r"C:\s\one".to_string()]);
         assert_eq!(paths(&rows), ["", r"C:\s\two"]);
-        let rows = plus_menu_rows(
-            &PrefStore::memory(),
-            &starters,
-            "",
-            &[],
-            &[r"C:\s\one".to_string()],
-        );
+        let hiding = PrefStore::memory();
+        set_hide_open_folders(&hiding, true);
+        let rows = plus_menu_rows(&hiding, &starters, "", &[], &[r"C:\s\one".to_string()]);
         assert_eq!(paths(&rows), ["", r"C:\s\two"]);
     }
 
@@ -977,6 +1078,7 @@ mod tests {
     #[test]
     fn an_open_folder_matches_whatever_its_spelling() {
         let prefs = PrefStore::memory();
+        set_hide_open_folders(&prefs, true);
         remember_root(&prefs, r"C:\Work\App");
         for spelling in [r"C:\Work\App\", "C:/Work/App", r"\\?\C:\Work\App"] {
             let rows = plus_menu_rows(&prefs, &[], "", &[], &[spelling.to_string()]);

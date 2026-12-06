@@ -422,6 +422,256 @@ export component SetTextField inherits Rectangle {
     }
 }
 
+// One end of the stepper: a square that draws a minus or a plus. Icon-only, so it says its tooltip on hover and
+// carries it as its accessible label. Off at its end of the range: the glyph fades and a press does nothing, but the
+// pointer is still heard, so a tip left up by the step that reached the end goes when the pointer moves (rule 1470).
+// It takes the keys only from Tab or a rebuilt page (a click lands on the TouchArea above the FocusScope), and while
+// it has them it draws an accent hairline inside its square, like the field's edge.
+component StepperButton inherits Rectangle {
+    in property <bool> plus;
+    in property <bool> on: true;
+    in property <string> title;
+    out property <bool> hot: ta.has-hover && root.on;
+    out property <bool> focused: fs.has-focus;
+    callback clicked();
+    callback tip(string, length, length, length, length);
+
+    public function focus-me() {
+        fs.focus();
+    }
+
+    background: root.hot ? Theme.hover : transparent;
+    accessible-role: button;
+    accessible-label: root.title;
+    accessible-enabled: root.on;
+    accessible-action-default => {
+        if root.on {
+            root.clicked();
+        }
+    }
+
+    // A 12 px glyph, stroked like the row buttons' bare icons; the box grows by one stroke and moves back.
+    Path {
+        x: (root.width - 12px) / 2 - (2 * 12px / 24) / 2;
+        y: (root.height - 12px) / 2 - (2 * 12px / 24) / 2;
+        width: 12px + (2 * 12px / 24);
+        height: 12px + (2 * 12px / 24);
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: root.plus ? "M12 4 L12 20 M4 12 L20 12" : "M4 12 L20 12";
+        fill: transparent;
+        stroke: Theme.text;
+        stroke-width: 2 * 12px / 24;
+        stroke-line-cap: round;
+        opacity: root.on ? 1 : 0.35;
+    }
+
+    // The keyboard ring.
+    Rectangle {
+        width: root.width;
+        height: root.height;
+        visible: fs.has-focus;
+        border-width: Px.hair();
+        border-color: fs.has-focus ? Theme.accent-hi : transparent;
+        border-top-left-radius: root.border-top-left-radius;
+        border-bottom-left-radius: root.border-bottom-left-radius;
+        border-top-right-radius: root.border-top-right-radius;
+        border-bottom-right-radius: root.border-bottom-right-radius;
+    }
+
+    fs := FocusScope {
+        width: parent.width;
+        height: parent.height;
+        key-pressed(e) => {
+            if (e.text == Key.Space || e.text == Key.Return) && root.on {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    ta := TouchArea {
+        width: parent.width;
+        height: parent.height;
+        clicked => {
+            if root.on {
+                root.clicked();
+            }
+        }
+        changed has-hover => {
+            if self.has-hover && root.on {
+                root.tip(root.title, root.absolute-position.x, root.absolute-position.y, root.width, root.height);
+            } else {
+                root.tip("", 0px, 0px, 0px, 0px);
+            }
+        }
+    }
+}
+
+// A whole number from `min` to `max` (rule 1470: the Recent folders shown row, 1 to 30): a minus button, the number in a
+// field that can be typed in, and a plus button, as one box in the row-button look (32 high, radius-sm, a hairline that
+// turns accent while the field has the focus, fill Theme.control). Each button steps by one and is off at its end.
+// A typed whole number is sent at once (`committed` gets the text; Rust clamps it), so nothing typed is lost when a
+// click elsewhere or any change draws the page again. Enter and the focus leaving send what is left (Rust refuses
+// words) and show the number in force again.
+// The page is rebuilt on every change, which makes a new stepper: `want-part` (1 minus, 2 the field, 3 plus) gives the
+// keys back to the part that had them, and `draft` puts back what was typed, so typing and stepping by keys go on.
+export component SetStepper inherits Rectangle {
+    in property <int> value;
+    in property <int> min: 1;
+    in property <int> max: 30;
+    in property <string> label;
+    in property <string> sub;
+    in property <bool> off;
+    in property <string> less-title: "One fewer";
+    in property <string> more-title: "One more";
+    in property <int> want-part;
+    in property <string> draft;
+    out property <bool> less-on: !root.off && root.value > root.min;
+    out property <bool> more-on: !root.off && root.value < root.max;
+    out property <string> field-text: input.text;
+    out property <bool> field-focused: input.has-focus;
+    out property <bool> less-focused: less.focused;
+    out property <bool> more-focused: more.focused;
+    callback stepped(int);
+    callback committed(string);
+    callback drafted(string);
+    callback focus-moved(int, bool);
+    callback tip(string, length, length, length, length);
+
+    // The focus from Settings' search or the keys selects the number, so typing replaces it.
+    public function focus-me() {
+        input.focus();
+        input.select-all();
+    }
+
+    init => {
+        if root.want-part == 1 {
+            less.focus-me();
+        } else if root.want-part == 3 {
+            more.focus-me();
+        } else if root.want-part == 2 {
+            if root.draft != "" {
+                input.text = root.draft;
+            }
+            input.focus();
+            input.set-selection-offsets(input.text.character-count, input.text.character-count);
+        }
+    }
+
+    // What is left typed is sent once, and the field goes back to the number in force (a new number comes with the
+    // next draw of the page and replaces it).
+    function commit() {
+        if input.text != "\{root.value}" {
+            root.committed(input.text);
+        }
+        input.text = "\{root.value}";
+        root.drafted("");
+    }
+
+    // One step from a button; the tip goes when the step reaches the end, as that button turns off under the pointer.
+    function step(v: int) {
+        root.stepped(v);
+        if v <= root.min || v >= root.max {
+            root.tip("", 0px, 0px, 0px, 0px);
+        }
+    }
+
+    // Rust set a new number (the page was drawn again): the field follows it, once typing broke the binding.
+    changed value => {
+        input.text = "\{root.value}";
+    }
+
+    property <length> btn: SettingsShape.control-h;
+    property <length> field-w: 44px;
+
+    width: 2 * root.btn + root.field-w;
+    height: SettingsShape.control-h;
+    border-radius: SettingsShape.radius-sm;
+    border-width: Px.hair();
+    border-color: input.has-focus ? Theme.accent-hi : Theme.divider;
+    background: Theme.control;
+    opacity: root.off ? 0.5 : 1;
+    clip: true;
+    accessible-role: groupbox;
+    accessible-label: root.label;
+    accessible-description: root.sub;
+
+    less := StepperButton {
+        x: Px.hair();
+        y: Px.hair();
+        width: root.btn - Px.hair();
+        height: root.height - 2 * Px.hair();
+        border-top-left-radius: SettingsShape.radius-sm - Px.hair();
+        border-bottom-left-radius: SettingsShape.radius-sm - Px.hair();
+        plus: false;
+        on: root.less-on;
+        title: root.less-title;
+        clicked => { root.step(root.value - 1); }
+        tip(t, x, y, w, h) => { root.tip(t, x, y, w, h); }
+        changed focused => { root.focus-moved(1, self.focused); }
+    }
+    Rectangle {
+        x: root.btn;
+        y: Px.hair();
+        width: Px.hair();
+        height: root.height - 2 * Px.hair();
+        background: Theme.divider;
+    }
+    input := TextInput {
+        x: root.btn + Px.hair();
+        width: root.field-w - 2 * Px.hair();
+        height: root.height;
+        text: "\{root.value}";
+        single-line: true;
+        enabled: !root.off;
+        font-family: SettingsFixed.font-text;
+        font-size: 12px;
+        font-weight: 600;
+        color: Theme.text;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        accessible-role: text-input;
+        accessible-label: root.label;
+        accessible-description: root.sub;
+        accepted => { root.commit(); }
+        edited => {
+            root.drafted(self.text);
+            if self.text.is-float() && self.text != "\{root.value}" {
+                root.committed(self.text);
+            }
+        }
+        changed has-focus => {
+            root.focus-moved(2, self.has-focus);
+            if !self.has-focus {
+                root.commit();
+            }
+        }
+    }
+    Rectangle {
+        x: root.btn + root.field-w - Px.hair();
+        y: Px.hair();
+        width: Px.hair();
+        height: root.height - 2 * Px.hair();
+        background: Theme.divider;
+    }
+    more := StepperButton {
+        x: root.btn + root.field-w;
+        y: Px.hair();
+        width: root.btn - Px.hair();
+        height: root.height - 2 * Px.hair();
+        border-top-right-radius: SettingsShape.radius-sm - Px.hair();
+        border-bottom-right-radius: SettingsShape.radius-sm - Px.hair();
+        plus: true;
+        on: root.more-on;
+        title: root.more-title;
+        clicked => { root.step(root.value + 1); }
+        tip(t, x, y, w, h) => { root.tip(t, x, y, w, h); }
+        changed focused => { root.focus-moved(3, self.focused); }
+    }
+}
+
 // PT Reset link: 11 px weight 600 in accent-hi; on hover or keyboard focus a hairline underline.
 export component SetResetLink inherits Rectangle {
     in property <string> label: "Reset";
@@ -520,6 +770,26 @@ export component ControlsPreview inherits Window {
     out property <length> reset-w: reset.width;
     out property <length> reset-h: reset.height;
 
+    // The stepper (rule 1470). The test answers `step-committed` the way Settings does (it parses and clamps in Rust
+    // and sets `step-value`); minus and plus set the value here, as the row's rebuild would.
+    in-out property <int> step-value: 5;
+    in-out property <bool> step-off: false;
+    callback step-committed(string);
+    out property <int> step-steps: 0;
+    out property <string> step-tip;
+    out property <length> step-x: step.absolute-position.x;
+    out property <length> step-y: step.absolute-position.y;
+    out property <length> step-w: step.width;
+    out property <length> step-h: step.height;
+    out property <string> step-text: step.field-text;
+    out property <bool> step-focused: step.field-focused;
+    out property <bool> step-more-focused: step.more-focused;
+    out property <bool> step-less-on: step.less-on;
+    out property <bool> step-more-on: step.more-on;
+
+    public function focus-stepper() {
+        step.focus-me();
+    }
     public function focus-switch() {
         sw.focus-me();
     }
@@ -598,5 +868,21 @@ export component ControlsPreview inherits Window {
         clicked => {
             root.reset-clicks += 1;
         }
+    }
+
+    step := SetStepper {
+        x: 300px;
+        y: 20px;
+        value: root.step-value;
+        min: 1;
+        max: 30;
+        off: root.step-off;
+        label: "Preview stepper";
+        stepped(v) => {
+            root.step-steps += 1;
+            root.step-value = v;
+        }
+        committed(t) => { root.step-committed(t); }
+        tip(t, x, y, w, h) => { root.step-tip = t; }
     }
 }

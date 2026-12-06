@@ -379,7 +379,7 @@ pub const DIAGNOSTICS_OPTIONS: [RowDef; 3] = [
 ];
 
 /// This app's own rows, in draw order (section by section, as the pages draw them).
-pub const APP_OPTIONS: [RowDef; 25] = [
+pub const APP_OPTIONS: [RowDef; 27] = [
     RowDef {
         id: "tab-layout",
         label: "Tab position",
@@ -485,6 +485,34 @@ pub const APP_OPTIONS: [RowDef; 25] = [
         keywords: "folder home directory start new tab choose",
         keys: &["flare.newtab.mode", "flare.newtab.folder"],
         kind: RowKind::Action,
+        source: Source::App,
+        only_nvidia: false,
+    },
+    // Rule 1470 (Max, 2026-12-05): how many recent folders the folder menu and the start screen list, 1 to 30, and
+    // whether the menu leaves out folders that already have a tab (off by default).
+    RowDef {
+        id: "recent-shown",
+        label: "Recent folders shown",
+        sub: "How many the menu and start screen list.",
+        section: "opening",
+        page: "terminal",
+        icon: "folder",
+        keywords: "recent folders count number how many more fewer list menu new tab start screen limit",
+        keys: &["flare.newtab.recentShown"],
+        kind: RowKind::Range,
+        source: Source::App,
+        only_nvidia: false,
+    },
+    RowDef {
+        id: "recent-hide-open",
+        label: "Hide folders open in a tab",
+        sub: "Off lists them like any other folder.",
+        section: "opening",
+        page: "terminal",
+        icon: "folder",
+        keywords: "recent folders open already tabs hide show leave out menu new tab list",
+        keys: &["flare.newtab.hideOpen"],
+        kind: RowKind::Switch,
         source: Source::App,
         only_nvidia: false,
     },
@@ -723,7 +751,7 @@ pub const APP_OPTIONS: [RowDef; 25] = [
 ];
 
 /// The row ids in draw order (Appendix C, the `#` column), with Flare's own rows where their pages draw them.
-pub const ROW_ORDER: [&str; 49] = [
+pub const ROW_ORDER: [&str; 51] = [
     "tab-layout",
     "tab-switch",
     "window-edges",
@@ -734,6 +762,8 @@ pub const ROW_ORDER: [&str; 49] = [
     "window-accent",
     "term-shell",
     "newtab-mode",
+    "recent-shown",
+    "recent-hide-open",
     "explorer-verb",
     "agent-keys",
     "agent-guard",
@@ -830,14 +860,14 @@ mod tests {
     #[test]
     fn the_tables_name_the_46_rows_in_row_order() {
         let ids: Vec<&str> = table_order().iter().map(|r| r.id).collect();
-        assert_eq!(ids.len(), 49);
+        assert_eq!(ids.len(), 51);
         let mut sorted_tables = ids.clone();
         sorted_tables.sort_unstable();
         let mut sorted_order: Vec<&str> = ROW_ORDER.to_vec();
         sorted_order.sort_unstable();
         assert_eq!(sorted_tables, sorted_order);
         let distinct: BTreeSet<&str> = ROW_ORDER.iter().copied().collect();
-        assert_eq!(distinct.len(), 49);
+        assert_eq!(distinct.len(), 51);
         let drawn: Vec<&str> = all_rows().map(|r| r.id).collect();
         assert_eq!(drawn, ROW_ORDER.to_vec());
     }
@@ -951,6 +981,8 @@ mod tests {
                 "window-secondary=flare.window.secondary",
                 "window-accent=flare.window.accent",
                 "newtab-mode=flare.newtab.mode+flare.newtab.folder",
+                "recent-shown=flare.newtab.recentShown",
+                "recent-hide-open=flare.newtab.hideOpen",
                 "explorer-verb=registry",
                 "agent-keys=flare.window.agentKeys",
                 "agent-guard=flare.window.agentGuard",
@@ -970,7 +1002,7 @@ mod tests {
                 "app-version=",
             ]
         );
-        assert_eq!(app.len(), 25);
+        assert_eq!(app.len(), 27);
     }
 
     #[test]

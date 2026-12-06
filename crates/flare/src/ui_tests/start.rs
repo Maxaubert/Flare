@@ -212,6 +212,64 @@ fn a_short_window_keeps_the_mark_and_scrolls_the_nav() {
     assert_eq!(h.comp.get_nav_scroll(), 0.0);
 }
 
+/// Rule 1470: "Recent folders shown" at 30 gives the start screen 30 places. In the 600 by 400 preview at 100% and 150%
+/// the mark and the title stay, the nav ends at the footer, and the wheel reaches the last place and Settings.
+/// `FLARE_SAVE_RECENT_PNG=<dir>` saves the screen before and after the scroll.
+#[test]
+fn thirty_places_scroll_under_the_mark_to_the_last_one() {
+    let thirty: Vec<Place> = (0..30)
+        .map(|i| place(&format!("C:\\work\\project{i:02}"), i < 2))
+        .collect();
+    let (w, ht) = (W, H);
+    for s in [1.0_f32, 1.5] {
+        let picked: Rc<RefCell<Vec<String>>> = Rc::default();
+        let settings = Rc::new(RefCell::new(0));
+        let h = Harness::new(s, w, ht, preview);
+        h.comp
+            .set_places(ModelRc::new(VecModel::from(thirty.clone())));
+        h.comp.set_shown(true);
+        h.advance(500);
+        let p = picked.clone();
+        h.comp
+            .on_place_picked(move |path| p.borrow_mut().push(path.to_string()));
+        let c = settings.clone();
+        h.comp.on_settings(move || *c.borrow_mut() += 1);
+        let new_y = h.comp.get_new_y();
+        assert!(
+            new_y >= 168.0 - 0.5,
+            "scale {s}: the mark and the title stay above the nav"
+        );
+        assert!(
+            new_y + h.comp.get_nav_view_h() <= ht as f32 - 36.0 + 0.5,
+            "scale {s}: the nav runs into the footer"
+        );
+        let save = |tag: &str| {
+            if let Ok(dir) = std::env::var("FLARE_SAVE_RECENT_PNG") {
+                let name = format!("start-30-{tag}-{}.png", (s * 100.0) as u32);
+                h.render()
+                    .save_png(&std::path::Path::new(&dir).join(name))
+                    .unwrap();
+            }
+        };
+        save("top");
+        for _ in 0..40 {
+            h.wheel(300.0, new_y + 40.0, 0.0, -120.0);
+            h.advance(0);
+        }
+        let scroll = h.comp.get_nav_scroll();
+        assert!(scroll > 0.0, "scale {s}: the nav did not scroll");
+        save("end");
+        h.click(300.0, place_top(new_y, 29) - scroll + 18.0);
+        assert_eq!(
+            picked.borrow().as_slice(),
+            ["C:\\work\\project29"],
+            "scale {s}: the last place was not reached"
+        );
+        h.click(300.0, settings_top(new_y, 30) - scroll + 18.0);
+        assert_eq!(*settings.borrow(), 1, "scale {s}: Settings was not reached");
+    }
+}
+
 #[test]
 fn only_pinned_places_say_pinned() {
     // A pinned tag is drawn only in the row that is pinned: compare the frame with the tag

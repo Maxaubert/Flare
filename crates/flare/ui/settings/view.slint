@@ -12,7 +12,7 @@ import { PluginSheet } from "plugin_sheet.slint";
 import { HotkeySheet } from "hotkey_sheet.slint";
 import { SetFrame } from "frame.slint";
 import { SetRowFrame, SetBlockFrame, SetPanel, SetSectionHeading } from "row.slint";
-import { SetSwitch, SetSegmented, SetSaveButton, SetRowButton, SetResetLink, SetTextField } from "controls.slint";
+import { SetSwitch, SetSegmented, SetSaveButton, SetRowButton, SetResetLink, SetTextField, SetStepper } from "controls.slint";
 import { SetSlider } from "slider.slint";
 import { SetSelect, SelectMenu } from "select.slint";
 import { ColourField, ColourPopover } from "colour.slint";
@@ -33,6 +33,15 @@ export global SettingsBridge {
     // so the new one with this id takes the keys back and Left and Right keep stepping.
     in-out property <string> slider-focus-id;
     in-out property <string> slider-focus-page;
+    // The same for the stepper (rule 1470), with the part that had the keys (1 minus, 2 the field, 3 plus) and
+    // what was typed in the field, so a rebuild in the middle of typing or stepping by keys goes on unbroken.
+    in-out property <string> stepper-focus-id;
+    in-out property <string> stepper-focus-page;
+    in-out property <int> stepper-focus-part;
+    in-out property <string> stepper-draft;
+    // Where the drawn stepper sits in the window (read by the tests that click it).
+    in-out property <length> stepper-x;
+    in-out property <length> stepper-y;
     // The theme card whose pencil opened the editor, and whether the keys are due back to it. Set when
     // the editor closes and held for a moment (the wall is rebuilt by the close, perhaps more than once),
     // then dropped by the timer next to the editor, so a later rebuild never takes the keys.
@@ -388,6 +397,49 @@ component RowControls inherits HorizontalLayout {
                 }
             }
             changed(v) => { SettingsBridge.row-slide(root.data.id, v); }
+        }
+    }
+    // The stepper (rule 1470): minus and plus send the next number through row-slide; the field sends a typed number
+    // through row-text at once (and what is left on Enter or the focus leaving), and Rust clamps it or refuses it.
+    if root.data.kind == SetKind.stepper: VerticalLayout {
+        alignment: center;
+        property <bool> want: root.wants;
+        changed want => {
+            if self.want {
+                st.focus-me();
+                SettingsBridge.focus-id = "";
+            }
+        }
+        property <length> at-x: st.absolute-position.x;
+        property <length> at-y: st.absolute-position.y;
+        init => {
+            SettingsBridge.stepper-x = self.at-x;
+            SettingsBridge.stepper-y = self.at-y;
+        }
+        changed at-x => { SettingsBridge.stepper-x = self.at-x; }
+        changed at-y => { SettingsBridge.stepper-y = self.at-y; }
+        st := SetStepper {
+            value: root.data.num;
+            min: root.data.num-min;
+            max: root.data.num-max;
+            off: root.data.off;
+            label: root.data.label;
+            sub: root.data.sub;
+            want-part: SettingsBridge.stepper-focus-id == root.data.id && SettingsBridge.stepper-focus-page == SettingsBridge.page-title ? SettingsBridge.stepper-focus-part : 0;
+            draft: SettingsBridge.stepper-draft;
+            stepped(v) => { SettingsBridge.row-slide(root.data.id, v); }
+            committed(t) => { SettingsBridge.row-text(root.data.id, t); }
+            drafted(t) => { SettingsBridge.stepper-draft = t; }
+            focus-moved(part, on) => {
+                if on {
+                    SettingsBridge.stepper-focus-id = root.data.id;
+                    SettingsBridge.stepper-focus-page = SettingsBridge.page-title;
+                    SettingsBridge.stepper-focus-part = part;
+                } else if SettingsBridge.stepper-focus-id == root.data.id && SettingsBridge.stepper-focus-part == part {
+                    SettingsBridge.stepper-focus-id = "";
+                }
+            }
+            tip(t, x, y, w, h) => { SettingsBridge.tip(t, x, y, w, h); }
         }
     }
     if root.data.kind == SetKind.colour && root.data.reset: VerticalLayout {
