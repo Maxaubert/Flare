@@ -31,7 +31,9 @@ viewer"), with no new method; remote sessions PR 4 (2026-11-12) adds `remote.sta
 `host_not_ready` answer to `remote.hello` (section 1 "The serve process"); remote sessions PR 6 (2026-11-12) adds
 `remote.fetch` and `remote.put` (section 5 "remote.*") and the viewer's file work (section 1 "The viewer"); remote sessions
 PR 7 (2026-11-12) adds `os` to `remote.hello`'s answer, `sized` to `remote.status`'s tabs and `~` (the host's home) to
-`remote.open`, and the viewer's conversation poll and size takeover (section 1 "The viewer", section 5). Each method below says which stage owns its behaviour;
+`remote.open`, and the viewer's conversation poll and size takeover (section 1 "The viewer", section 5). The question
+bridge (2026-12-05) adds the pending `question` to the wide `tabs.list` and `convo.question` (phases 1 and 2), and
+`tabs.answer`, `tabs.send` and the question's `digest` and `answers` (session bridge phase 3). Each method below says which stage owns its behaviour;
 the names, params and grants are fixed now.
 
 Design: `../superpowers/specs/2026-10-21-surfaces-design.md` (section "Control channel").
@@ -369,12 +371,14 @@ so without `tabs` it can name none (`forbidden`) and with it, it must name one (
 | `browser.open` ... `browser.wait` | yes (its own tab's panel only) | `browser` | yes |
 | `browser.eval` | only if the user switched "Let agents run scripts in pages" on (read at every request) | `browser` and `eval` | yes |
 | `convo.state` | yes (its own tab) | `convo` | yes |
+| `convo.question` | yes (its own tab; its hooks report what it is about to ask) | none: `Grant::may_call` refuses it to every pipe grant but the agent, and the dispatcher again | no (the agent only) |
 | `tabs.badge.set`, `tabs.badge.clear`, `tabs.progress.set`, `tabs.progress.clear` | yes (its own tab) | `decorate` (a `mod.json` cannot ask for it: not in `ASKABLE_V1`); any tab with `tabs` too | yes |
 | `sidebar.set` | no | `sidebar` | yes |
 | `actions.set` | no | `actions` | yes |
 | `notice.show` | **no** | `actions` (the answer to the plugin's own click; its own namespace `Notice`) | yes |
 | `session.read` | **no** | `sessions` | yes |
 | `tabs.input` | **no** (rules 2 and 188) | `input` (a `mod.json` cannot ask for it) | yes |
+| `tabs.answer`, `tabs.send` | **no** (rule S3) | `input`, `tabs` and `sessions` together (`Grant::may_answer`, rule 1444) | yes |
 | `storage.get`, `storage.set` | **no** | (always, a protocol 2 plugin's own store; a protocol 1 mod is refused by the dispatcher) | yes |
 | `bar.show`, `bar.hide` | **no** | `bar` | yes |
 | `agents.motion.set`, `agents.motion.clear` | **no** | `agent-looks` (a `mod.json` cannot ask for it) | yes |
@@ -456,6 +460,57 @@ A plugin that holds `tabs` (plugins phase 3) gets every shell tab, in strip orde
 panel, else its kind (`image`, `text`, `changes`, `app`, `mod:<id>`), null when none is open. The same object
 is the `tab` of every `tabs` event a plugin page hears (`plugins.md`, "Events").
 
+A plugin that holds `sessions` as well (question bridge, phase 1, 2026-12-05, rule 1440; `Grant::may_read_questions`)
+also gets, on each tab whose `state` is `question`, a `question` object. Never on a `tabs` or `agent` event, never for a
+plugin without `sessions`, never for the agent (rule S3):
+`{"id": string, "kind": "choice"|"permission"|"review"|"unknown", "text"?: string, "tool"?: string, "detail"?: string,
+"options"?: [{"label": string, "description"?: string}], "multi"?: bool}`.
+
+- `id`: `q` and 16 hex digits, a hash of the tab, the time its question state began and a count Flare takes anew when
+  a question state begins and when the words on screen (the widget's question or the permission line) change to other
+  words in it. It holds while the
+  same question shows: before the screen is read and after, on the review screen, and when a hook report comes later.
+  The next of several questions, the next prompt with another line, or the same words asked again in a new question
+  state is a new id. Two permission prompts with the same line and no hook of any kind between them share an id: the id
+  alone does not prove which prompt shows.
+- `kind`: `choice` while the AskUserQuestion widget shows a question (`text` is its words), `review` on its "Review your
+  answers" screen, `permission` while a permission prompt shows (`text` is its "Do you want to ...?" line), `unknown`
+  when the tab asks and neither is on the screen (also for about 150 ms after a question state begins on a local tab,
+  until Flare has looked at the screen again). A hook report (below) can turn `unknown` into `permission` or
+  `choice`, with its `tool` only: no `text`, `detail` or `options` that the screen has not backed.
+- `tool`, `detail` (phase 2, from the agent's own hooks through `convo.question`): the tool a permission prompt is about
+  and a short preview of its input (a shell tool's command, a file tool's path, a web tool's address or search, else the
+  input's JSON cut at 300 characters, which is all of a short input). `detail` comes only while the screen shows the
+  permission prompt. `tool` is `AskUserQuestion` for a question widget the hooks reported. The choices a permission
+  prompt shows are not in the hooks' input, so a permission prompt has no `options`.
+- `options`, `multi` (phase 2): the AskUserQuestion's options for the question on screen, only when its words match
+  exactly one question the hooks reported: options are never guessed.
+- A remote viewer tab gives the host's widget words only: its permission prompt and review read `unknown`, and `tool`,
+  `detail` and `options` never come (the hooks run on the host). Its words are what this machine's screen already shows
+  of that tab, and `session.read` answers for a viewer tab too, so `sessions` covers them.
+- Every string is cleaned (one line, no control or invisible character) and cut at 500 characters (`text`, `detail`),
+  100 (`tool`), 200 (`label`) or 300 (`description`), a cut ending in `...`. At most 4 questions and 10 options are kept.
+- `digest`, `answers` (session bridge phase 3, rule 1445): read off the tab's live rows when the list is made, only when
+  they show a prompt of the question's `kind` with its `text`, and never for a remote tab. `digest` is `d` and 16 hex
+  digits, a hash keyed with a random key for each run (SipHash) of the prompt's rows (its words, the command or file
+  it is about, its numbered choices; the cursor mark and spacing left out). A permission box is read from its top
+  border (a solid rule from the first column) to its last choice; with no border on screen, or a box taller than 120
+  rows, there is no digest. `tabs.answer` names it. `screen` (2026-12-05, review of PR #369) holds those same rows
+  (blank ones dropped, each cut at 400 characters): decide on these, not on the hooks' `detail`, which is a cut preview
+  that only time pairs with the prompt. `detail_cut` is true when `detail` was cut. `answers`, on a permission prompt
+  only, lists what its choices allow: `allow_once` when one choice reads exactly "Yes", `deny` when one starts with
+  "No".
+- The review (`kind` `review`, session bridge forms 2026-12-06, rule 1503) has a `digest` and `screen` too: its rows
+  from the tab row to its last choice, the answers listed among them. With the hooks' report it has `questions`, the
+  form's question words (a review answer checks the review lists only those).
+- Forms (session bridge forms 2026-12-06, rules 1504 and 1505), on a `choice` or `review` whose form page Flare reads
+  whole: `form` (`f` and 16 hex, a keyed digest of the tab labels: the same on every page of one form, another for
+  another form), `tabs` (`[{label, answered}]`, `answered` when its box is `☒`). On a `choice` the hooks matched:
+  `index` and `total` (which of how many questions, 1-based, kept only when `total` equals the tabs on screen); with
+  `multi` true `ticked` (the options ticked now); with `multi` false `typed_answer` (true when its "Type something" row
+  is on screen and empty). On a `review`: `review_answers` (`[{question, answer}]` as listed), `complete` (true only when no
+  warning shows, every tab is answered and one non-empty answer is listed for each, rule 1508) and `actions` (`submit` only when complete, and `cancel`).
+
 ### tabs.badge.set, tabs.badge.clear, tabs.progress.set, tabs.progress.clear (plugins phase 1)
 
 What a caller draws on its own tab: badges (small glyphs) and one progress, in a bare chip (no ring) Flare draws before the
@@ -524,6 +579,88 @@ checks the tab, the plugin's generation and its `input` again before the paste a
 `bad_params` (a field that is not one, a text refused, a bad key), `forbidden` (no permission, a tab the plugin may not
 see, the agent, a protocol 1 mod's store), `no_tab`, `rate_limited`, `too_large`, `unauthorized` (switched off since
 the call was checked), `unavailable` (the tab's shell is not running, a transcript that cannot be read).
+
+### tabs.answer, tabs.send (session bridge phase 3, 2026-12-05)
+
+Namespace `Input`, and only for a plugin that holds `input`, `tabs` and `sessions` together (`Grant::may_answer`,
+checked by the pipe, the dispatcher and the window). The agent never may (rule S3). Listed in `capabilities` when the
+run has a mods hub. A caller far away (a ChatGPT dot through a tunnel) may have asked nobody before it writes, so
+Flare holds every gate itself, and checks again on the window, just before a key is written, what can have changed.
+Design: `research/chatgpt-dots/2026-12-05-claude-session-bridge.md`. Owner decisions 2026-12-05 (Max): a plugin may
+answer both kinds of question and send messages, with no per-action approval in Flare.
+
+| Method | Params | Result |
+|---|---|---|
+| `tabs.answer` | `tab`, `id` and `digest` (as `tabs.list` gave them), `kind` (`permission`, `choice` or `review`); for `permission` `answer` (`allow_once` or `deny`) and `tool` (as listed); for `choice` exactly one of `index` (1 to 9), `label`, `labels` (1 to 10 options' words, a question with `multi` true) and `text` (a typed answer, a question with `multi` false: one line of at most 500 characters, the rules of `tabs.send`); for `review` `action` (`submit` or `cancel`) and `form` (as listed) | `{answered: true, key, label}`: the digit pressed and the words of the choice it picked; for `labels`, `text` and `review` `{answered: true, keys, picked, now}`: how many keys, what was given, and the page now (`{page: question, text}`, `{page: review}` or `{page: none}`) |
+| `tabs.send` | `tab`, `text` (1 to 2000 characters, one line) | `{typed: true, enter}` once the paste is written; the Enter follows 300 ms later |
+
+`tabs.answer` (rules 1445 to 1447) presses one digit, as a key, never a paste (`PluginInput::Choose`), and only when:
+the tab is a strip shell tab of this machine (never remote or hidden) where Claude runs; the plugin is still on in the
+generation that was checked; the run keeps an actions log; the tab's pending question still has `id` and is of `kind`;
+the live rows show a prompt of that kind with the listed `text` whose digest is `digest` (so an answer never lands in
+the next prompt, even one with the same line and tool); that prompt (tab, `id`, `digest`) was not answered before;
+nothing was typed into the tab in the last second (its screen may not show the last key's result yet); for a
+permission prompt, the hooks' `tool` is `tool`; and for a choice, the hooks do not report it as taking several answers. The key is chosen from the words of the choices
+on screen, never from a number the caller gives: `allow_once` is the one choice that reads exactly "Yes", `deny` the one
+that starts with "No"; a choice that allows more ("Yes, and don't ask again ...", "... during this session",
+"auto-accept") is never pressed, whatever its number. A `choice` is one of the options the hooks reported for the
+question on screen, by number or exact words, and only while the options on screen start with exactly those words;
+Claude Code's own rows ("Type something.", "Chat about this") are never picked by a digit, a question with check boxes
+(several answers) takes `labels` instead, and a digit is pressed only while the cursor stands on a reported option (on
+the "Type something" row a digit would be typed into it: `busy`). `unknown` cannot be answered.
+
+Form answers (session bridge forms 2026-12-06, rules 1500 to 1511): `labels`, `text` and `review` pass every check
+above (the digest, the id, answered once, the quiet second), then Flare reads the form's page and plans every key from
+that one reading (`flare_agent::form_widget`), each with what the screen must show after it:
+- `labels`: each option to tick is reached with Down or Up and ticked with Space; one already ticked gets no key; an
+  option or the "Type something" row ticked on screen that was not named refuses the whole answer (Flare never unticks);
+  a name that is not one reported option is refused. Then Right moves to the next page.
+- `text`: the cursor is moved onto the empty "Type something" row, the first character typed alone as a key, the rest
+  only once the row shows exactly it, and Enter pressed once that row shows exactly the text (wrapped rows joined).
+  Refused on a question with check boxes, when the row already holds words, and for a text that starts with a digit or
+  a space (rule 1509).
+- `review`: only on the review of the same form (`form` matches, every question listed is one the hooks reported), the
+  cursor moved onto the review's own "Submit answers" or "Cancel" row, then Enter. `submit` is refused unless the review reads
+  as complete. "Chat about this" is never reached.
+The whole plan (its keys in words, what was given, the digest, the rows) is one `answer` line in the actions log before
+the first key, and the prompt is remembered as answered. The call's thread then looks every 120 ms: the tab, the
+plugin and Claude are checked again, nobody else typed since the last key, and the screen shows that key's result
+before the next key is pressed. The screen from before the key is waited on (at most about 1.5 s a key, 12 s in all);
+anything else stops the answer (`not_found`, "stopped after N of M keys"), nothing more is pressed, and an
+`answer-stopped` line with `pressed` goes to the actions log and the refused log. The last key is done only on another
+readable page, or with Claude's prompt box up; an unreadable screen ends as "result unknown". A run nobody steps any more is logged `answer-stopped` at the next answer, send or input, or when the plugin
+is turned off (rule 1511). A finished answer is an `answer-done` line. A question or form page counts only while its
+widget is the lowest thing on screen: rows under its hint (such as a permission box) give no prompt (rule 1507). While an answer runs the tab
+takes no other `tabs.answer`, `tabs.send` or `tabs.input` from a plugin (`busy`). Notes on an option, a typed answer on a
+question with check boxes and "Chat about this" are not supported.
+
+`tabs.send` (rule 1448) types the text as a paste into a tab whose agent is Claude, neither working nor asking, with
+Claude's prompt box on screen and empty. Refused: any control character (Flare presses the Enter itself), any
+invisible character (`flare_ctl::text::invisible`: zero-width, direction marks, the byte-order mark, tags, variation
+selectors, so an emoji with one too), more than 2000 characters, and a text that starts with `/`, `!` or `#` (a slash
+command, bash mode or a memory, not a message). Its Enter is pressed only if Claude still runs there and neither works
+nor asks, and the box now holds the text (the same characters once white space is left out, or Claude Code's
+`[Pasted text #n ...]` stand-in).
+
+Logs (rule 1449). An answer or send that is carried out is a line in `<profile>\plugins-logs\<id>.actions.log`,
+written BEFORE the key or the paste; if the line cannot be written, nothing is pressed (`unavailable`). A run without a
+logs folder answers and sends nothing. The line is `{at (ms), plugin, tab, title, action, what, done}`, and for an
+answer `key`, `label`, `digest`, `detail` and `screen` (the rows that were approved); `what` holds a whole message. The
+Enter of a send is a line too, pressed or not (`send-enter`). Every refusal, the window's and the call thread's (a bad
+param, a refused text, `rate_limited`, at most a burst of 10 then 1 a second per plugin), is a line in
+`<id>.refused.log`. The actions log moves to `.log.1` past 4 MB, the refused log past 256 KB, so a flood of refused
+calls never pushes a real action out. A call the channel refuses before the method runs (a plugin without the three
+permissions, the agent) has no line. No token is ever in a log.
+
+Limits: `tabs.answer` 2 a second per plugin, and one at a time per tab (burst 1, 2 a second); `tabs.send` 2 a second
+per plugin and shares `tabs.input`'s 2 a second per tab (`rate_limited`). When the rate table is full only buckets
+that have refilled are dropped; a live one is never reset, and a new name is `rate_limited` instead.
+Errors: `bad_params` (a field that is not one, a refused text, an answer that is not `allow_once` or `deny`, no choice
+that may be pressed, a tab where Claude does not run), `forbidden` (not `input`, `tabs` and `sessions`, the agent),
+`no_tab`, `not_found` (the tab asks nothing, or not the listed question or prompt, or that prompt was answered
+already), `busy` (the agent works or asks, the prompt box is not up and empty, the tab was typed into in the last
+second), `unauthorized` (switched off since the call was checked), `unavailable` (a remote tab, a shell not running, no
+actions log or a line that could not be written).
 
 ### bar.show, bar.hide (plugins phase 6)
 
@@ -896,6 +1033,30 @@ page later. A second call on the same tab while one waits replaces it: the first
 browser is made when the tab comes to the front, and nothing switches tabs. No WebView2 Runtime: `unavailable`
 with the download link in the message (the panel shows it too). `panel.changed` follows every address the
 page moves to.
+
+### convo.question (question bridge, phase 2)
+
+The agent's own hooks tell Flare what its tab is about to ask (2026-12-05, rule 1442). `flare-mcp --hook-context
+--question` runs as the `PermissionRequest` hook (every tool) and as the `PreToolUse` hook of `AskUserQuestion`, reads the
+hook's input (`tool_name`, `tool_input`, `hook_event_name`, from Claude Code's hooks reference), sends this call and
+prints nothing, so it never decides: Claude Code asks the person as always.
+
+Params: `{"kind": "permission", "tool": string, "detail"?: string}` or `{"kind": "choice", "questions": [{"text":
+string, "options": [{"label": string, "description"?: string}], "multi"?: bool}]}`. Result: `{}`.
+
+- The agent grant only, for the connection's own tab: no other grant may call it, so `hello` never lists it for a
+  plugin, and a plugin that holds `convo` is refused (`forbidden`). It is write only: nothing is read back, so rule S3
+  stands.
+- Any process in the tab holds its token, so Flare cleans and caps every field again on the call's worker, as the
+  `question` object of `tabs.list` says. A report with nothing usable is `bad_params`.
+- The hook sends a short preview of a tool's input (300 characters): one field of a known tool, else the input's JSON
+  cut, which is all of a short input. It reads up to 32 MiB of hook input; an input cut there sends nothing.
+- A report is paired with one appearance of the question: it must come at most 5 s before the question state begins,
+  and it goes when the question goes. A report no question followed (a prompt another hook allowed) expires; a
+  permission report also goes at the next state hook other than `question` (asking or not), and when the permission
+  line on screen changes to another line. A different report while one is held (prompts queued by parallel
+  tool calls) marks the pair mixed: none of either is given until the question goes.
+- An older Flare answers `unknown_method`, and the hook says nothing.
 
 ### convo.state (stage 6)
 

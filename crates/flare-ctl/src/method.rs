@@ -41,6 +41,13 @@ pub enum Method {
     /// Text typed into a tab's shell as one paste, and an Enter after it when asked (plugins phase 5), under `input`.
     /// The only way a caller outside Flare's own interface writes into a shell (rule 2's plugin exception).
     TabsInput,
+    /// Answers the question a tab shows (session bridge, phase 3): a permission prompt with `allow_once` or `deny` only,
+    /// an AskUserQuestion with one of the options its hooks reported. Under `input`, and only with `tabs` and `sessions`
+    /// too (`Grant::may_answer`). Flare checks the question's id and its screen again before it presses one digit.
+    TabsAnswer,
+    /// Sends a message to a Claude tab that waits for one (session bridge, phase 3): one line, no control character, into
+    /// Claude's empty prompt box, then Enter. Under `input`, with `tabs` and `sessions` too.
+    TabsSend,
     /// A plugin's own small store (plugins phase 5): what it keeps, read back. No permission, never the agent's.
     StorageGet,
     StorageSet,
@@ -93,6 +100,10 @@ pub enum Method {
     NoticeShow,
     /// Reserved: what Flare knows about the conversation of the tab.
     ConvoState,
+    /// The agent's own hooks report the question its tab is about to show or shows (question bridge, phase 2): the
+    /// tool, a short preview of its input, and an AskUserQuestion's options. Write only, and only from the agent for
+    /// its own tab: nothing is read back, so rule S3 stands. Flare cleans and caps every field again.
+    ConvoQuestion,
     /// Reserved, UI only: a mod answers a tool call the agent made.
     ToolsRespond,
     /// Reserved, UI only (never over the pipe): bytes into a shell. Rules 1 and 2.
@@ -304,7 +315,7 @@ impl Namespace {
 
 impl Method {
     /// Every method, in documentation order.
-    pub const ALL: [Method; 79] = [
+    pub const ALL: [Method; 82] = [
         Method::Hello,
         Method::TabsList,
         Method::TabsBadgeSet,
@@ -315,6 +326,8 @@ impl Method {
         Method::ActionsSet,
         Method::SessionRead,
         Method::TabsInput,
+        Method::TabsAnswer,
+        Method::TabsSend,
         Method::StorageGet,
         Method::StorageSet,
         Method::BarShow,
@@ -347,6 +360,7 @@ impl Method {
         Method::SecretResult,
         Method::NoticeShow,
         Method::ConvoState,
+        Method::ConvoQuestion,
         Method::ToolsRespond,
         Method::ShellInput,
         Method::SettingsSet,
@@ -399,6 +413,8 @@ impl Method {
             Method::ActionsSet => "actions.set",
             Method::SessionRead => "session.read",
             Method::TabsInput => "tabs.input",
+            Method::TabsAnswer => "tabs.answer",
+            Method::TabsSend => "tabs.send",
             Method::StorageGet => "storage.get",
             Method::StorageSet => "storage.set",
             Method::BarShow => "bar.show",
@@ -431,6 +447,7 @@ impl Method {
             Method::SecretResult => "secret.result",
             Method::NoticeShow => "notice.show",
             Method::ConvoState => "convo.state",
+            Method::ConvoQuestion => "convo.question",
             Method::ToolsRespond => "tools.respond",
             Method::ShellInput => "shell.input",
             Method::SettingsSet => "settings.set",
@@ -487,7 +504,7 @@ impl Method {
             Method::SidebarSet => Namespace::Sidebar,
             Method::ActionsSet => Namespace::Actions,
             Method::SessionRead => Namespace::Session,
-            Method::TabsInput => Namespace::Input,
+            Method::TabsInput | Method::TabsAnswer | Method::TabsSend => Namespace::Input,
             Method::StorageGet | Method::StorageSet => Namespace::Storage,
             Method::BarShow | Method::BarHide => Namespace::Bar,
             Method::AgentsMotionSet | Method::AgentsMotionClear => Namespace::Agents,
@@ -514,7 +531,7 @@ impl Method {
             | Method::SecretAsk
             | Method::SecretResult => Namespace::Fill,
             Method::NoticeShow => Namespace::Notice,
-            Method::ConvoState => Namespace::Convo,
+            Method::ConvoState | Method::ConvoQuestion => Namespace::Convo,
             Method::ToolsRespond => Namespace::Tools,
             Method::ModsTools | Method::ModsCall => Namespace::AgentTools,
             Method::ShellInput | Method::SettingsSet | Method::ModsEnable => Namespace::Ui,
@@ -679,7 +696,7 @@ mod tests {
 
     #[test]
     fn every_method_and_namespace_is_listed_once() {
-        assert_eq!(Method::ALL.len(), 79);
+        assert_eq!(Method::ALL.len(), 82);
         assert_eq!(Namespace::ALL.len(), 24);
         for (i, ns) in Namespace::ALL.iter().enumerate() {
             assert!(!Namespace::ALL[..i].contains(ns), "{ns:?} twice");

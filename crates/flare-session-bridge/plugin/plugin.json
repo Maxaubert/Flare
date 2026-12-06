@@ -1,0 +1,11 @@
+{
+  "id": "session-bridge",
+  "name": "Session bridge",
+  "version": "0.1.0",
+  "protocol": 2,
+  "description": "Lets an outside assistant (a ChatGPT dot, through OpenAI's Secure MCP Tunnel) see your Claude sessions, answer their questions and permission prompts (allow once or deny only), and send them messages. Off until you turn it on. Every answer and message is logged.",
+  "author": "Flare",
+  "homepage": "https://github.com/Maxaubert/Flare/blob/main/docs/session-bridge.md",
+  "permissions": ["tabs", "sessions", "input", "process"],
+  "helper": { "command": "flare-session-bridge.exe", "args": ["--helper"] }
+}

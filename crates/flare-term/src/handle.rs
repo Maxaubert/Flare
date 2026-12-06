@@ -42,6 +42,17 @@ const STOPS_KEPT: usize = 64;
 pub enum PluginInput<'a> {
     Paste(&'a str),
     Enter,
+    /// One digit key, 1 to 9, that picks a numbered choice of the question on screen (`tabs.answer`, session bridge
+    /// phase 3): typed as a key, never a paste. Only the app's answer path sends it, after it read the choices on
+    /// screen; anything outside 1 to 9 writes nothing.
+    Choose(u8),
+    /// One key of a form answer (`tabs.answer` with several answers, a typed answer or the review; session bridge
+    /// forms): an arrow, Space or Enter, encoded with the tab's cursor-key mode. Only the app's answer path sends it,
+    /// one key per step, after it read the form's page on screen.
+    Key(flare_agent::form_widget::FormKey),
+    /// The words of a typed answer, typed as keys (never a paste) into the form's "Type something" row the app found
+    /// the cursor on. A text with any control character, or longer than a typed answer may be, writes nothing.
+    Type(&'a str),
 }
 
 /// What the tab menu's "Claude sessions" rows type (rules 2 and 1381): fixed words, never caller text. `Exit` ends an
@@ -837,6 +848,38 @@ impl TermHandle {
                 self.sh.mgr.write(&self.sh.id, b"\r");
                 self.sh.mark_typed();
             }
+            PluginInput::Choose(n) => {
+                if !(1..=9).contains(&n) || self.is_remote() {
+                    return false;
+                }
+                self.sh.finish_reveal();
+                self.sh.snap_to_bottom();
+                self.sh.mgr.write(&self.sh.id, &[b'0' + n]);
+                self.sh.mark_typed();
+            }
+            PluginInput::Key(k) => {
+                if self.is_remote() {
+                    return false;
+                }
+                let bytes = k.bytes(self.mode().app_cursor);
+                self.sh.finish_reveal();
+                self.sh.snap_to_bottom();
+                self.sh.mgr.write(&self.sh.id, bytes);
+                self.sh.mark_typed();
+            }
+            PluginInput::Type(text) => {
+                if text.is_empty()
+                    || text.chars().count() > flare_agent::form_widget::TEXT_MAX
+                    || text.chars().any(char::is_control)
+                    || self.is_remote()
+                {
+                    return false;
+                }
+                self.sh.finish_reveal();
+                self.sh.snap_to_bottom();
+                self.sh.mgr.write(&self.sh.id, text.as_bytes());
+                self.sh.mark_typed();
+            }
         }
         true
     }
@@ -1110,6 +1153,25 @@ mod tests {
         // A local key after it makes this machine the last typist again.
         assert!(t.h.send_key(&key_a()));
         assert_eq!(t.h.last_typist(), Some(Typist::Local));
+    }
+
+    /// Rules 1500 and 1502: a form key is the plain key's bytes; a typed answer is its words as keys, and one with a
+    /// control character (an escape that would start ANSI or a bracketed paste) writes nothing.
+    #[test]
+    fn form_keys_and_a_typed_answer_are_plain_keys() {
+        use flare_agent::form_widget::FormKey;
+        let t = T::started();
+        assert!(!t.h.plugin_input(PluginInput::Type("a\x1b[200~b")));
+        assert!(!t.h.plugin_input(PluginInput::Type("")));
+        assert!(t.h.plugin_input(PluginInput::Key(FormKey::Down)));
+        assert!(t.h.plugin_input(PluginInput::Key(FormKey::Space)));
+        assert!(t.h.plugin_input(PluginInput::Type("Dot run")));
+        assert!(t.h.plugin_input(PluginInput::Key(FormKey::Enter)));
+        wait_until("the writes", || t.fake().written().len() >= 12);
+        assert_eq!(
+            String::from_utf8_lossy(&t.fake().written()),
+            "\x1b[B Dot run\r"
+        );
     }
 
     fn remote_click(act: RemoteMouseAct, col: u16, row: u16) -> RemoteIntent {

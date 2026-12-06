@@ -180,7 +180,7 @@ else, and nothing after it is turned off.
 | `sidebar` | Its sidebar sections (`sidebar.set`). | Add a section to the sidebar | |
 | `actions` | Its buttons and menu items (`actions.set`) and their clicks, and its short notices under the title bar (`notice.show`). | Add buttons to tabs and menus, and show short notices | |
 | `bar` | Its strip under a terminal (`bar.show`, `bar.hide`). | Show a bar under the terminal | |
-| `sessions` | What you and Claude say in sessions (`session.read`, the `session` event). | Read what you and Claude say in sessions | with `input`: can read and steer Claude; with `network`: can send what you and Claude say to the internet |
+| `sessions` | What you and Claude say in sessions (`session.read`, the `session` event); with `tabs`, the question each tab waits on (`tabs.list`'s `question`: its words, options, and the tool and a short preview of its input). | Read what you and Claude say in sessions | with `input`: can read and steer Claude; with `network`: can send what you and Claude say to the internet |
 | `input` | Typing into a tab's shell (`tabs.input`). | Type and run commands in your terminals (full control) | Full control |
 | `network` | Its pages may reach public https addresses (no method). | Use the internet | can change what it does from the internet |
 | `process` | Flare runs its `helper` program as you (no method). | Run its own program on this PC (full access) | Full control, and it can leave things behind outside Flare |
@@ -276,7 +276,7 @@ worker, and every limit spent there, before the window hears of it.
 
 | Namespace (permission) | Methods | Limits |
 |---|---|---|
-| Hello, Tabs (none) | `hello` (a helper's first call; a page needs none), `tabs.list` (own tab; every tab with `tabs`) | |
+| Hello, Tabs (none) | `hello` (a helper's first call; a page needs none), `tabs.list` (own tab; every tab with `tabs`; with `tabs` and `sessions` each asking tab's pending `question`, `protocol.md`) | |
 | Decor (`decorate`) | `tabs.badge.set {tab?, key, icon, tip?, tone?}`, `tabs.badge.clear {tab?, key}`, `tabs.progress.set {tab?, key, value?, label?}`, `tabs.progress.clear {tab?, key}` | 10 changes a second per tab, 30 per plugin across tabs; 4 badge keys per tab, 200 in all |
 | Sidebar (`sidebar`) | `sidebar.set {key, items}` | 5 a second per section; 50 items |
 | Actions (`actions`) | `actions.set {key, tab?, enabled?, checked?, title?}` | 20 a second per plugin |
@@ -285,6 +285,7 @@ worker, and every limit spent there, before the window hears of it.
 | Agents (`agent-looks`) | `agents.motion.set {agent, motion}`, `agents.motion.clear {agent}` | 10 a second per plugin per agent |
 | Session (`sessions`) | `session.read {tab?}` | once a second per tab; the last 200 entries |
 | Input (`input`) | `tabs.input {tab?, text, enter?}` | 2 a second per tab; 4096 bytes |
+| Input (`input` with `tabs` and `sessions`) | `tabs.answer {tab, id, digest, kind, answer?, tool?, index?, label?, labels?, text?, action?, form?}` (a permission prompt: `allow_once` or `deny` only; a form page: one option, the options to tick, a typed answer, or the review's submit or cancel, each key checked on screen), `tabs.send {tab, text}` (one line into Claude's empty prompt box) | 2 a second per tab; 2000 characters; every call logged in `plugins-logs\<id>.actions.log` (`protocol.md`) |
 | Storage (none, plugins only) | `storage.get {key?}`, `storage.set {key?, value}` | 1 MB as written; written to disk at most twice a second |
 | Panel (`panel`) | `panel.open {kind: "mod:<own id>", tab?}`, `panel.close`, `panel.state` | on another tab, a panel showing something else answers `busy` |
 | View (`view`) | `view.image`, `view.file`, `view.text`, `view.html`, `view.diagram`, `view.audio` (a `url` needs `network` too), `view.model` | as for the agent |
@@ -519,6 +520,10 @@ Flare's own dialog, and the user name, password and code never reach the agent.
   `secret.ask: plugin <id>: answered|cancelled` (a checked secret: `answered, checking` and `checked, right|wrong|ended`). The agent never holds `fill`.
 
 ## Helper programs
+
+An example in the repo: the Session bridge (`crates/flare-session-bridge`, `docs/session-bridge.md`), a helper with
+`tabs`, `sessions`, `input` and `process` that serves an owner-only local pipe for a program outside Flare (an MCP
+server a tunnel starts), and never hands on its token.
 
 - A plugin that declares `helper` and holds `process` gets its program started while it is on, and only then. The
   command passes the path checks again at start and is started by its canonical path, with the plugin folder as its

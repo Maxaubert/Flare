@@ -15,7 +15,7 @@ static FOOTER_CANCEL: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)Esc to cancel").expect("FOOTER_CANCEL"));
 static PERMISSION_ASK: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)Do you want to [^\n]*\?").expect("PERMISSION_ASK"));
-static PERMISSION_YES: LazyLock<Regex> =
+pub(crate) static PERMISSION_YES: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?m)(^|\s)1\.\s+Yes\b").expect("PERMISSION_YES"));
 
 /// True when the rows show a question box: the question tool's footer, or a permission prompt.
@@ -35,11 +35,45 @@ pub fn looks_like_question(rows: &[String]) -> bool {
     PERMISSION_ASK.is_match(&text) && PERMISSION_YES.is_match(&text)
 }
 
+/// How many rows above its "1. Yes" a permission prompt's "Do you want to ...?" line may start (a long line wraps).
+const ASK_ROWS_ABOVE_YES: usize = 5;
+
+/// The "Do you want to ...?" line of the permission prompt on these rows (question bridge, phase 1), trimmed, or None
+/// when no permission prompt shows. It holds to [`looks_like_question`]'s guard (no prompt box up), and takes the line
+/// only from the few rows just above the LAST numbered "1. Yes", and below any rule between them: the rows reach into
+/// scrollback, where the conversation may quote the phrase, and a prompt that asks in other words ("Would you like to
+/// proceed?") must not borrow an older line. A line wrapped over rows is joined first.
+pub fn permission_line(rows: &[String]) -> Option<String> {
+    if input_box_up(rows) {
+        return None;
+    }
+    let yes = rows.iter().rposition(|r| PERMISSION_YES.is_match(r))?;
+    let floor = rows[..yes]
+        .iter()
+        .rposition(|r| RULE.is_match(r))
+        .map_or(0, |i| i + 1);
+    let start = yes.saturating_sub(ASK_ROWS_ABOVE_YES).max(floor);
+    // The line starts its own row: a command or a quote that holds the phrase further along a row is not it.
+    let start = start
+        + rows[start..yes]
+            .iter()
+            .rposition(|r| r.trim_start().to_lowercase().starts_with("do you want to "))?;
+    let joined = rows[start..yes]
+        .iter()
+        .map(|r| r.trim())
+        .filter(|r| !r.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let line = PERMISSION_ASK.find_iter(&joined).last()?.as_str().trim();
+    (!line.is_empty()).then(|| line.to_string())
+}
+
 /// A rule of the prompt's box: a long run of box-drawing dashes.
-static RULE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*─{20,}\s*$").expect("RULE"));
+pub(crate) static RULE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^\s*─{20,}\s*$").expect("RULE"));
 
 /// The prompt box is on the screen: a rule, the `❯` input row (and any more rows of a draft), a rule.
-fn input_box_up(rows: &[String]) -> bool {
+pub(crate) fn input_box_up(rows: &[String]) -> bool {
     rows.iter().enumerate().any(|(i, r)| {
         RULE.is_match(r)
             && rows.get(i + 1).is_some_and(|p| p.starts_with('❯'))
@@ -67,6 +101,12 @@ pub fn prompt_draft(rows: &[String]) -> Option<bool> {
             .trim_matches(|c: char| c.is_whitespace() || c == '\u{a0}')
             .is_empty()
     }))
+}
+
+/// Claude's prompt box is up: a rule, a `❯` row under it, and a rule a few rows below. Unlike [`prompt_text`] (any two
+/// rules), never true for a question widget's page (rule 1510).
+pub fn prompt_box_up(rows: &[String]) -> bool {
+    input_box_up(rows)
 }
 
 /// The text in Claude's prompt box (its rows between the two rules, the `❯` mark and blank rows dropped, joined by
@@ -378,5 +418,92 @@ mod tests {
     fn the_box_fits_the_16_rows() {
         assert!(a_box().len() <= 16);
         assert!(g2_box().len() <= 16);
+    }
+
+    /// Rule 1441: a permission prompt keeps its "Do you want to ...?" line; the question box, a finished turn and the
+    /// repaint after the answer have none.
+    #[test]
+    fn the_permission_line_is_kept_only_while_the_prompt_shows() {
+        assert_eq!(
+            permission_line(&permission()).as_deref(),
+            Some("Do you want to proceed?")
+        );
+        assert_eq!(
+            permission_line(&a_box()).as_deref(),
+            Some("Do you want to proceed?")
+        );
+        assert_eq!(permission_line(&question_box()), None);
+        assert_eq!(permission_line(&finished()), None);
+        assert_eq!(permission_line(&a_after_yes()), None);
+    }
+
+    /// Rule 1441: the rows reach into scrollback, so an older "Do you want to ...?" in the conversation never wins over
+    /// the live prompt's own line; with the prompt box up nothing is asked at all.
+    #[test]
+    fn the_permission_line_is_the_last_one_and_never_with_the_prompt_box_up() {
+        let mut quoted = rows(&["● The tool asked: Do you want to delete the cache?", ""]);
+        quoted.extend(permission());
+        assert_eq!(
+            permission_line(&quoted).as_deref(),
+            Some("Do you want to proceed?")
+        );
+        let mut talk = rows(&["● Do you want to try it? 1. Yes it works"]);
+        talk.extend(finished());
+        assert_eq!(permission_line(&talk), None);
+    }
+
+    /// Rule 1441: a prompt that asks in other words never borrows an older "Do you want to ...?" from the
+    /// conversation, and a long line wrapped over two rows is read whole.
+    #[test]
+    fn the_permission_line_is_never_borrowed_and_a_wrapped_one_is_joined() {
+        let mut other = rows(&[
+            "● Earlier I asked: Do you want to delete the cache?",
+            "",
+            " Ready to code?",
+            "",
+            " Here is Claude's plan:",
+            " Step one",
+            " Step two",
+            " Step three",
+            "",
+            " Would you like to proceed?",
+        ]);
+        other.extend(rows(&[
+            " ❯ 1. Yes, and auto-accept edits",
+            "   2. No, keep planning",
+        ]));
+        assert_eq!(permission_line(&other), None);
+        let wrapped = rows(&[
+            " Edit file",
+            "",
+            " Do you want to make this edit to",
+            " C:\\Users\\me\\a\\very\\long\\path\\main.rs?",
+            " ❯ 1. Yes",
+            "   2. No",
+        ]);
+        assert_eq!(
+            permission_line(&wrapped).as_deref(),
+            Some("Do you want to make this edit to C:\\Users\\me\\a\\very\\long\\path\\main.rs?")
+        );
+        // The phrase inside the command is not the line.
+        let in_command = rows(&[
+            " Bash command",
+            "",
+            "   echo \"Do you want to deploy?\"",
+            "",
+            " Do you want to proceed?",
+            " ❯ 1. Yes",
+            "   2. No",
+        ]);
+        assert_eq!(
+            permission_line(&in_command).as_deref(),
+            Some("Do you want to proceed?")
+        );
+        let quote_over_other_words = rows(&[
+            "   echo \"Do you want to deploy?\"",
+            " Would you like to proceed?",
+            " ❯ 1. Yes",
+        ]);
+        assert_eq!(permission_line(&quote_over_other_words), None);
     }
 }

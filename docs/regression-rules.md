@@ -6721,3 +6721,294 @@ heard in order. Held by `a_recording_is_capped_at_30_minutes` (`controller.rs`),
 `a_pass_that_never_answers_is_killed_and_says_so` (`tests/engine.rs`), `reads_what_the_service_may_say_and_caps_the_text`
 and `a_line_over_the_line_cap_drops_the_peer` (`tests/link.rs`), and
 `a_malformed_head_or_an_oversized_pass_answers_a_bad_request_and_ends` (`flare_parakeet_host.rs`).
+## Question bridge: pending questions for plugins (2026-12-05)
+
+1440. **The wide `tabs.list` carries each asking tab's pending question only for a plugin that holds `tabs` and
+`sessions`.** The object is `{id, kind, text?, tool?, detail?, options?, multi?}` on a tab whose `state` is `question`
+(`protocol.md`, `tabs.list`). It rides on the answer only, never on `TabFact`, so no `tabs` or `agent` event carries it
+and a plugin with `tabs` alone never sees it. The agent never does (rule S3: it reads no session), nor a remote link or
+the bridge. A hidden session is never listed (rule 1302). The `id` hashes the tab, the time its question state began
+and a count the hub takes anew when a question state begins and when the words on screen (the widget's question or the
+permission line) change to other words in it. So it holds while the same question shows, from before the screen is read to after, on the
+review screen, through a flicker of the screen and when a hook report comes later; the next of several questions, the
+next prompt with another line, or the same words asked again in a new question state is a new id. The hub follows the
+question state after every indicator event, not once a batch, so a question, work and a question in one batch are two
+questions. When a local tab's question state begins, the watch is asked for a fresh look, and the screen counts only
+from a look taken since then (an older one may show the last question), so the first 150 ms read `unknown`. On a remote viewer tab only the host's widget words come: its permission prompt and review are `unknown`,
+and no hook report reaches it (the hooks run on the host). The rule is one predicate, `Grant::may_read_questions`. Held
+by `only_tabs_and_sessions_together_read_the_pending_questions` (`grant.rs`),
+`only_a_plugin_with_tabs_and_sessions_asks_for_the_questions` (`ctl_app.rs`),
+`the_wide_list_carries_the_pending_question_only_for_a_caller_that_may_read_it` (`remote_flows.rs`),
+`a_pending_question_lives_as_long_as_the_question_and_keeps_its_id`,
+`a_local_permission_prompt_pairs_its_report_and_the_next_prompt_keeps_none_of_it`,
+`the_next_prompt_in_one_question_state_is_a_new_question`,
+`a_local_ask_keeps_its_id_until_the_next_question_and_options_follow_the_words` (`agent_hub.rs`) and
+`the_id_is_stable_for_one_question_and_new_for_the_next` (`pending_question.rs`). Source: Max, 2026-12-05 (the session
+bridge design study, phase 1).
+
+1441. **A permission prompt keeps its "Do you want to ...?" line beside the question, and what the watch says is
+unchanged.** `question::permission_line` holds to `looks_like_question`'s guard (no prompt box up) and takes the line
+only from the few rows just above the last numbered "1. Yes", below any rule between them, joining a line wrapped over
+rows: the rows reach into scrollback where the conversation may quote the phrase, and a prompt that asks in other words
+("Would you like to proceed?") gives no line rather than an older one. The watch keeps it in its own field
+(`QuestionWatch::permission`), so `current`, `poll`, the remote link's `question_text`, Sonara's post and rule 1381's
+busy check are as before. Held by `the_permission_line_is_kept_only_while_the_prompt_shows`,
+`the_permission_line_is_the_last_one_and_never_with_the_prompt_box_up`,
+`the_permission_line_is_never_borrowed_and_a_wrapped_one_is_joined` (`question.rs`) and
+`keeps_the_permission_line_beside_the_question_and_drops_it_with_the_prompt` (`question_watch.rs`).
+
+1442. **The agent's hooks report what it is about to ask, write only, and Flare cleans every field again.**
+`flare-mcp --hook-context --question` runs as the `PermissionRequest` hook (every tool) and the `PreToolUse` hook of
+`AskUserQuestion`, beside the state hook of the same event (Claude Code runs an event's hooks in parallel, so either may
+come first, and Flare copes with both orders), and is left out with the other `flare-mcp` hooks when there is no
+program. It sends `convo.question` (a permission prompt's tool and a preview of its input of at most 300 characters: one
+field of a known tool, else the input's JSON cut, which is all of a short input; an AskUserQuestion's questions and
+options) and prints nothing, so it never answers and never holds the prompt past `HOOK_BUDGET`. It reads up to 32 MiB of
+input (a `PermissionRequest` holds the tool's whole input); an input cut at that cap does not parse and sends nothing.
+Flare takes it from the agent grant only, for the token's own tab: `Grant::may_call` refuses `convo.question` to every
+other pipe grant (the app's own interface keeps its reach, and never calls it), so `hello` never offers it to a plugin, and the dispatcher refuses it again (`forbidden`). Flare cleans and
+caps every string and count on the call's worker, since any process in the tab holds the token. Nothing is read back.
+Held by `the_question_hook_reports_an_ask_and_its_options`,
+`the_question_hook_reports_a_permission_prompt_with_a_short_preview`,
+`a_question_input_cut_at_the_cap_sends_nothing` (`flare-mcp` `hook.rs`),
+`a_permission_prompt_and_an_ask_tell_flare_what_is_asked` (`plugin.rs`),
+`the_agent_may_report_its_question_but_still_reads_no_session` (`grant.rs`),
+`only_the_agents_hooks_report_a_question_and_only_for_its_own_tab` (`ctl_app.rs`) and
+`a_report_is_cleaned_and_capped_here_again` (`pending_question.rs`). Source: Max, 2026-12-05 (phase 2); hook input
+fields from https://code.claude.com/docs/en/hooks, read 2026-12-05.
+
+1443. **A hook report is paired with one appearance of the question, and options are never guessed.** It must come at
+most `HOOK_PAIR_MS` (5 s) before the question state begins, goes when the question goes, and expires when no question
+followed it. A permission report also goes at the next state hook other than `question`, whether or not the tab still
+reads as asking (its prompt never showed, or is over; the indicator keeps the question while the old prompt is still on
+screen), and when the permission line on screen changes to another line (it came before the old line showed, so it was
+the old prompt's). Such a hook while the tab still asks with no widget words on screen also takes a new id; a parallel
+subagent's hook during a live prompt so loses that prompt's preview, the safe direction. A different report while one is held (prompts queued by parallel tool
+calls) marks the pair mixed, and none of either is given until the question goes; the same report twice is no mix; a
+held report past the window with no question begun is dropped, never mixed, and a run of reports does not renew a mixed
+pair. A permission report never lends its tool to a question widget, nor a choice report to a permission prompt. With
+nothing read off the screen (`unknown`), a report gives its kind and tool only, never words, options or a preview.
+Options go with the question on screen only when its words match exactly one question the hooks reported; otherwise
+there are none, since phase 3 will press their numbers. Known limit: two permission prompts with the same line and no
+hook of any kind between them (a denied prompt followed by another, say) share an id, and the second shows the first
+one's report if its own is missing. Held by
+`a_prompt_with_the_same_line_and_no_report_never_shows_the_last_ones_preview`, `options_go_only_with_the_question_they_belong_to`, `the_same_words_twice_give_no_options`,
+`each_kind_reads_as_the_protocol_says` (`pending_question.rs`),
+`a_pending_question_lives_as_long_as_the_question_and_keeps_its_id`,
+`a_local_permission_prompt_pairs_its_report_and_the_next_prompt_keeps_none_of_it`,
+`the_next_prompt_in_one_question_state_is_a_new_question` and
+`an_old_report_neither_mixes_with_the_next_nor_holds_the_pair_open` (`agent_hub.rs`).
+
+1444. **Answering and sending take `input`, `tabs` and `sessions` together, and never the agent.** `tabs.answer` and
+`tabs.send` (session bridge phase 3) are in the `Input` namespace, and `Grant::may_call` also asks
+`Grant::may_answer`: a plugin that holds all three. The dispatcher and the window check it again (the window with the
+plugin's live grant and generation). The agent, a remote link and the bridge grant never may (rule S3); `tabs.input`
+alone still takes only `input`. No new permission: these are narrower than `tabs.input`. Held by
+`answering_and_sending_take_input_tabs_and_sessions_and_never_the_agent` (`grant.rs`) and
+`an_answer_presses_only_the_plain_yes_of_the_prompt_that_was_listed` (`mods_tests/plugin_answer.rs`). Source: Max,
+2026-12-05.
+
+1445. **An answer lands only in the prompt that was listed.** The wide `tabs.list` gives each asking tab's prompt a
+`digest` of its live rows (the whole box from its top border, a solid rule from the first column, so a command row of
+dashes, which is indented, never cuts it: its words, the command or file, its numbered choices; the cursor mark and
+spacing left out), keyed with a random key for each run, and `screen`, the very rows the digest covers, so a caller
+decides on that text and not on the hooks' cut `detail`. A permission box with no top border on screen or taller than
+120 rows has no digest. Only when the live prompt is of the question's kind with its text. `tabs.answer` names the id
+and the digest; the window reads the rows again just before it presses a key and refuses (`not_found`, nothing
+written) when the id, the kind, the text or the digest differs, or, for a permission prompt, the hooks' tool is not
+the one named. So the next prompt with the same "Do you want to proceed?" line and the same tool, which can share the
+id (rule 1443), gets nothing. One prompt (tab, id, digest) is answered once (`not_found` after), an answer within a
+second of a key typed into the tab is `busy`, and a tab takes one `tabs.answer` at a time (burst 1), so a repeated
+call never presses a second digit into the next prompt. Only a tab where Claude runs is answered. No prompt on screen,
+the prompt box up, a question in other words, or numbered choices with a gap is no prompt to answer. A remote tab is
+never answered here. Held by `a_permission_prompt_is_read_with_its_choices`,
+`the_digest_tells_two_prompts_with_the_same_line_apart`, `the_digest_holds_the_command_of_a_ruled_box_and_all_of_a_long_one`, `nothing_is_answerable_without_a_prompt_on_screen`,
+`a_rule_row_inside_the_command_does_not_cut_the_digest`, `a_box_without_its_border_or_too_tall_is_not_answerable`,
+`the_widget_digest_holds_its_options` (`live_prompt.rs`),
+`an_answer_presses_only_the_plain_yes_of_the_prompt_that_was_listed` (a second identical call writes nothing) and
+`a_choice_is_answered_with_a_reported_option_only` (typed just now is `busy`). Source: Max, 2026-12-05; review of PR
+#369, 2026-12-05.
+
+1446. **A permission prompt is answered allow once or deny, never with a standing allow.** `tabs.answer` takes
+`allow_once` or `deny` and nothing else (`bad_params`). The key is chosen from the words of the choices on screen at
+answer time, never from a number the caller gives: allow once is the one choice that reads exactly "Yes"; deny the one
+that starts with "No". A choice with "don't ask", "always", "auto-accept", "this session" or "all edits" in it is
+never pressed, wherever it stands (a "No, and always deny" too); two plain "Yes" choices, or none, press nothing. The
+digit is written as one key
+(`PluginInput::Choose`, 1 to 9, never on a remote tab), never as a paste. The bridge's own `answer_permission` refuses
+any other decision before Flare is asked. Held by `allow_once_is_only_the_plain_yes_and_never_a_standing_allow`,
+`deny_is_never_a_standing_deny` (`live_prompt.rs`), `a_permission_answer_is_allow_once_or_deny_only` (`plugin_answer.rs`),
+`a_permission_answer_never_asks_flare_for_a_standing_allow` (`flare-session-bridge` `relay.rs`) and
+`an_answer_presses_only_the_plain_yes_of_the_prompt_that_was_listed`. Source: Max, 2026-12-05.
+
+1447. **An AskUserQuestion is answered only with an option its hooks reported.** By number (1 to 9) or exact words, only
+while the options on screen start with exactly the reported words in the reported order; Claude Code's own rows ("Type
+something.", "Chat about this") are never picked by a digit, a question with check boxes (several answers) takes
+the options to tick instead (rule 1501), and with no reported options nothing is pressed. A digit is pressed only
+while the cursor stands on a reported option (on the "Type something" row it would be typed: `busy`). `unknown` is
+not answered; the review is answered by rule 1503. Held by
+`a_choice_is_one_of_the_reported_options_on_screen`, `a_question_with_check_boxes_is_refused`,
+`measured_widgets_read_as_expected` (`live_prompt.rs`) and `a_choice_is_answered_with_a_reported_option_only`
+(`mods_tests/plugin_answer.rs`). Source: Max, 2026-12-05.
+
+1448. **A message goes only to a Claude tab that waits, as one plain line.** `tabs.send` refuses an empty text, more than
+2000 characters, any control character (tab, line breaks and the Unicode line and paragraph separators included: Flare
+presses the Enter), any invisible character (`flare_ctl::text::invisible`: zero-width, direction overrides, the
+byte-order mark, tags, variation selectors) and a text that starts with `/`, `!` or `#` (a slash command such as
+`/permissions`, bash mode, a memory). The window types it only into a tab whose agent is Claude, neither working nor
+asking (`busy`), with Claude's prompt box on screen and empty (a draft is `busy`), while the hub still sees the agent
+in the tab (an old box above a shell takes nothing). Its Enter is pressed only if, 300 ms later, the plugin is still
+on, Claude still runs there and neither works nor asks, and the box holds that text (`plugin_answer::box_holds`: the
+same characters with white space left out, or Claude Code's paste stand-in); else it is logged as not pressed. Held by
+`a_message_is_one_plain_line`, `the_box_holds_the_message_or_its_paste_stand_in` (`plugin_answer.rs`),
+`choices_and_messages_are_checked_before_flare` (`relay.rs`) and
+`a_message_goes_only_to_a_waiting_claude_with_an_empty_box` (other words in the box: no Enter). Source: Max,
+2026-12-05; review of PR #369, 2026-12-05.
+
+1449. **Every answer and send is logged, done or refused, and a done one before its key.** The window writes one JSON
+line per `tabs.answer`, `tabs.send` and send Enter: `at` (ms), `plugin`, `tab`, `title`, `action`, `what` (cleaned; a
+whole message) and `done`, with `why` when refused, and for an answer `key`, `label`, `digest`, `detail` and `screen`
+(the rows approved). A done line goes to `<profile>\plugins-logs\<id>.actions.log` BEFORE the key or the paste; if it
+cannot be written nothing is pressed (`unavailable`), and a run with no logs folder answers and sends nothing. A
+refusal, the window's or the call thread's (bad params, a refused text, `rate_limited`; at most a burst of 10 then 1 a
+second per plugin), goes to `<id>.refused.log`. The actions log moves to `.log.1` past 4 MB, the refused log past
+256 KB, so refused calls never roll a real action away. The rate table drops only refilled buckets when full, never a
+live one, and the answer and send buckets are per plugin as well as per tab, so made-up tab ids give no more calls. No
+token is ever in a log. A plugin switched off since the call was checked is refused (`unauthorized`) and nothing is
+typed. Held by `the_log_is_written_whole_and_moved_aside` (`plugin_answer.rs`),
+`a_full_bucket_map_never_resets_a_live_bucket` (`ctl_app.rs`),
+`an_answer_presses_only_the_plain_yes_of_the_prompt_that_was_listed` and
+`a_message_goes_only_to_a_waiting_claude_with_an_empty_box`. Source: Max, 2026-12-05; review of PR #369, 2026-12-05.
+
+1450. **The bridge's MCP tools are five, annotated, and list only agent tabs.** `list_sessions` and `read_session` say
+`readOnlyHint`; `send_message`, `answer_question` and `answer_permission` do not, and the message and the permission
+answer say `destructiveHint`. `answer_permission`'s `decision` is the enum `allow_once`, `deny`. `list_sessions` gives
+only tabs with an agent, with their question; `read_session` gives at most 50 entries of at most 1000 characters each.
+Held by `the_tools_and_their_annotations` (`mcp.rs`) and `sessions_and_reads_are_shaped_and_capped` (`relay.rs`).
+Source: Max, 2026-12-05.
+
+1451. **The bridge is off while its plugin is off, and serves its five tools only.** The MCP side (`--mcp`) reaches the
+helper over the owner-only local pipe; with no helper (the plugin off, the Flare switch) every tool answers that the
+bridge is off and does nothing. The helper takes the five tools only, never a raw method, and checks every argument
+before it asks Flare. The pipe is owner-only, so the helper also refuses a client that is Flare or runs under it (the
+process that started the helper; an agent in a tab and anything it starts), found from the pipe's client process id,
+the process list and each process's start time, and it fails closed (`link::client_refusal`): a client that has ended
+or cannot be read is refused; a parent younger than its child counts as gone (a reused pid); and a chain that ends at
+a process whose starter has ended (an orphan) is served only when that process is older than Flare or is Windows'
+shell. This is defence in depth, not a boundary: a scheduled task, WMI or the shell can still start a program for an
+agent. MCP request lines are capped at 1 MB. Held by `off_means_every_tool_says_so`, `an_over_long_line_is_skipped`
+(`mcp.rs`), `a_permission_answer_never_asks_flare_for_a_standing_allow` (`relay.rs`) and
+`the_mcp_side_reaches_the_helper_over_the_pipe_and_says_off_without_it`, `a_client_running_under_flare_is_refused`,
+`the_client_check_fails_closed` and `real_children_and_orphans_are_refused` (`tests/bridge.rs`). Source: Max,
+2026-12-05; review of PR #369, 2026-12-05.
+
+1452. **The bridge's plugin asks for exactly `tabs`, `sessions`, `input` and `process`, and its token stays in the
+helper.** `crates/flare-session-bridge/plugin/plugin.json` is a valid protocol 2 manifest with no page and no
+`network`; its helper starts with `--helper`. The helper reads `FLARE_PLUGIN_TOKEN` and never writes it or sends it on
+the pipe. The pipe (`flare_ctl::pipe::LocalListener`) is owner-only, rejects remote clients and is made first by the
+helper, so a second one fails; the MCP side checks the server runs as the same user. Held by
+`the_plugin_manifest_is_valid_and_asks_for_exactly_its_four_permissions` and
+`the_mcp_side_reaches_the_helper_over_the_pipe_and_says_off_without_it` (`tests/bridge.rs`). Source: Max, 2026-12-05.
+
+## Session bridge: forms (2026-12-06)
+
+Max's live test of 2026-12-06: the dot answered a single choice (Blue for Color) and stopped on the next page, a
+question with several answers. Owner request: the dot completes such forms. `docs/session-bridge.md`, protocol in
+`docs/surfaces/protocol.md` (`tabs.answer`).
+
+1500. **A form's page is read whole, or not at all.** `flare_agent::form_widget::read_form` reads the last tab row (its
+labels, `☒` for answered, Submit left out), the question's words or the review, every numbered row with its check box
+(`[ ]`, `[✔]`) split from its words, the one `❯` row (two cursors read as none), the "Next" row and the review's
+listed answers and its "not answered all questions" warning. Options not numbered 1, 2, 3 ..., no hint row under a
+question, anything under the hint (rule 1507), or the prompt box up read as no form. The form key (`f` and 16 hex) is a keyed hash of the tab labels:
+the same on every page of one form. Form keys are written with the tab's cursor-key mode (`ESC [ B` or `ESC O B`).
+Held by `a_form_page_is_read_whole` and `form_keys_are_plain_keys` (`form_widget/tests.rs`). Source: Max, 2026-12-06.
+
+1501. **Several answers tick exactly the named options, never untick, then Right.** `tabs.answer` with `labels` on a
+question the hooks report as `multi`: each name must be one reported option (not "Type something", not "Chat about
+this", not twice); the screen's first options must be the reported ones with check boxes and a "Next" row. An option
+already ticked and named gets no key; one ticked and not named (the "Type something" row too) refuses the whole answer
+before any key. Each option is reached with Down or Up and ticked with Space, then Right. Held by
+`several_answers_tick_exactly_the_asked_options`, `several_answers_are_refused_on_any_mismatch`,
+`a_step_stops_on_any_screen_but_the_expected_one` (`form_widget/tests.rs`), `a_form_is_answered_page_by_page` and
+`a_form_answer_is_refused_or_stopped_on_any_mismatch` (`mods_tests/plugin_answer.rs`). Source: Max, 2026-12-06.
+
+1502. **A typed answer goes only into an empty "Type something" row of a one-answer question.** `text` is one line of
+at most 500 characters with the rules of `tabs.send` (no control or invisible character, so no ANSI or bracketed-paste
+sequence; no start with `/`, `!` or `#`), checked by the bridge, the call's thread and again by the plan. Refused on a
+question with check boxes and when the row holds words already. The cursor is moved onto the row, the text typed as
+keys (`PluginInput::Type`, never a paste), and Enter pressed only once the row shows exactly the text (wrapped rows
+joined; part of it waits). Held by `a_typed_answer_goes_into_the_type_something_row_only`,
+`form_answers_are_checked_on_the_calls_thread` (`plugin_answer.rs`) and `a_form_is_answered_page_by_page`. Source:
+Max, 2026-12-06.
+
+1503. **The review is answered with its own rows, for its own form.** `live_prompt` reads the review as `kind`
+`review`, its digest over the tab row to its last choice (the listed answers among them). `tabs.answer` `kind`
+`review` takes `action` (`submit`, `cancel`) and `form`: refused when the form key differs, when the review lists a
+question the hooks did not report (or the report is mixed or gone), with no single "Submit answers" or "Cancel" row,
+and for `submit` unless the review reads as complete (rule 1508). The cursor is moved onto that row, then
+Enter. "Chat about this" is never reached. Held by `the_review_is_submitted_or_cancelled_by_its_own_rows`,
+`the_review_is_a_prompt_with_its_answers_in_the_digest` (`live_prompt.rs`) and the two form tests in
+`mods_tests/plugin_answer.rs`. Source: Max, 2026-12-06.
+
+1504. **Each page of a form is its own pending question and says where it stands.** The next question's words give a
+new id (rule 1440); the review keeps the last one's id with its own digest. A matched `choice` carries `index` and
+`total` (dropped when `total` is not the number of tabs on screen), `tabs`, `form`, and `ticked` or `typed_answer`; a
+`review` carries `questions` (the hooks'), `review_answers`, `complete`, `actions` and `form`. Held by
+`a_form_is_answered_page_by_page`. Source: Max, 2026-12-06.
+
+1505. **A form answer is planned from one reading, logged whole before its first key, and checked after every key.**
+The plan's keys, what was given, the digest and the rows are one `answer` line in the actions log before the first key
+(no line, no key); the digest is checked on the same rows the keys are planned from. The prompt is remembered as answered (a second call is `not_found`). The call's thread asks for
+each next step every 120 ms; the window checks the plugin, the tab and Claude again, that nobody typed since the last
+key, and that the screen shows the key's result (`check_step`): the screen from before waits (at most 12 looks a key,
+12 s in all), anything else stops with nothing more pressed (`not_found`, "stopped after N of M keys", an
+`answer-stopped` line in the refused log). The end is an `answer-done` line. While an answer runs, the tab takes no
+other `tabs.answer`, `tabs.send`, send Enter, `tabs.input` or its Enter from a plugin (`busy`). Held by
+`a_step_stops_on_any_screen_but_the_expected_one` and the two form tests in `mods_tests/plugin_answer.rs`. Source:
+Max, 2026-12-06.
+
+1506. **The bridge maps form answers and checks them before Flare.** `answer_question` takes exactly one of
+`option_index`, `option_label`, `option_labels` (1 to 10), `text` (at most 500 characters, a message's rules) and
+`review_action` (`submit`, `cancel`, with `form`; `form` with nothing else is refused); the tool count stays five and
+its description says what is not supported (notes on an option, a typed answer on a question with several answers,
+"Chat about this"). Flare's `tabs.answer` takes `labels`, `text`, `action` and `form` with the same limits. Held by
+`form_answers_are_checked_before_flare` (`relay.rs`), `the_tools_and_their_annotations` (`mcp.rs`) and
+`form_answers_are_checked_on_the_calls_thread` (`plugin_answer.rs`). Source: Max, 2026-12-06.
+
+Review of PR #377 (2026-12-06): a form frame printed above a live permission box, a review that does not parse, a
+typed answer into a row that takes no text, an unreadable screen after the last key, and runs nobody stepped.
+
+1507. **A question counts only while its widget is the lowest thing on screen.** `question_widget::lowest_hint`: under
+the hint row ("Enter to select ... Esc to cancel") stand only the rest of its own words (at most 2 wrapped rows) and
+blank rows. Anything else (a permission box Claude asks after printing rows that look like a form page, any output)
+and `extract_question` (the hub), `live_prompt` (`tabs.list`, `tabs.answer`) and `read_form` (the planner) read no
+question, so no digit, typed answer or tick is written. A form question whose options say Yes and No still reads. Held
+by `a_form_page_counts_only_as_the_lowest_thing_on_screen` (`form_widget/tests.rs`) and
+`a_form_frame_over_a_permission_box_gets_no_key` (`mods_tests/plugin_answer.rs`). Source: review of PR #377.
+
+1508. **A review is complete only on a positive reading.** `complete` needs no "not answered all questions" warning,
+every tab `☒`, one listed answer for each tab and no empty answer. A review whose warning is worded otherwise, or whose
+answers do not parse, is incomplete: `tabs.list` offers only `cancel`, and `submit` is refused. Held by
+`a_review_is_complete_only_when_read_so` (`form_widget/tests.rs`). Source: review of PR #377.
+
+1509. **A typed answer's first character goes alone.** The plan types the first character, waits until the row shows
+exactly it (and the page and cursor unchanged), then types the rest. A text that starts with a digit or a space is
+refused before any key (off the row a digit picks an option). `PluginInput::Type` writes nothing over 500 characters.
+Held by `a_typed_answer_starts_with_one_checked_character` (`form_widget/tests.rs`) and
+`a_typed_answer_stops_when_the_row_takes_no_text` (`mods_tests/plugin_answer.rs`). Source: review of PR #377.
+
+1510. **The last key's result is read positively.** A step that leaves the page is done on another readable page, or
+when no form reads and Claude's prompt box is up (`question::prompt_box_up`: a rule, a `❯` row, a rule; not
+`prompt_text`, which any two rules satisfy, a question page too; not the indicator, which another hook can move). An
+unreadable screen waits, then stops with "the result of the last key is unknown". Held by
+`a_step_stops_on_any_screen_but_the_expected_one` (`form_widget/tests.rs`) and
+`the_last_key_is_done_only_when_the_form_is_known_gone` (`mods_tests/plugin_answer.rs`). Source: review of PR #377.
+
+1511. **A stopped or abandoned form run is always logged with the keys it pressed.** `pressed` counts the keys written
+(a key that could not be written does not count). A run past its time, in a closed tab or of a plugin that is off is
+taken out and logged `answer-stopped` at the next `tabs.answer`, `tabs.send` or `tabs.input`, and when the plugin is
+turned off. A run is stopped when someone else typed into the tab, when its time is up, and after 12 looks with no
+result. While a run is in the tab, the Enter of an earlier `tabs.input` is not pressed. Held by
+`a_form_run_stops_on_typing_time_and_waits` and `a_form_answer_is_refused_or_stopped_on_any_mismatch`
+(`mods_tests/plugin_answer.rs`). Source: review of PR #377.

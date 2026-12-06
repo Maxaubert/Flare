@@ -80,8 +80,18 @@ pub enum CtlOp {
         own: Option<String>,
     },
     /// `tabs.list` for a plugin that holds `tabs` (plugins phase 3): every shell tab with its folder, its agent's
-    /// kind, state and Claude session, and what its panel shows.
-    TabsWide,
+    /// kind, state and Claude session, and what its panel shows. With `questions` (the plugin holds `sessions` too,
+    /// `Grant::may_read_questions`), each tab in the question state also carries its pending question (question
+    /// bridge, phase 1).
+    TabsWide {
+        questions: bool,
+    },
+    /// The agent's own hooks report the question its tab is about to show (`convo.question`, question bridge phase 2).
+    /// Already cleaned and capped on the call thread.
+    HookQuestion {
+        tab: String,
+        question: crate::pending_question::HookQuestion,
+    },
     /// The tab's folder, so a relative path can be resolved the way the tab sees it.
     TabCwd {
         tab: String,
@@ -253,6 +263,42 @@ pub enum CtlOp {
         enter: bool,
         /// As for `BadgeSet`.
         generation: u64,
+    },
+    /// `tabs.answer` (session bridge, phase 3): the params checked on the call's thread; the tab, the question's id,
+    /// the live screen and the key are checked on the UI thread just before one digit is pressed.
+    TabAnswer {
+        plugin: String,
+        tab: String,
+        id: String,
+        digest: String,
+        answer: crate::plugin_answer::AnswerReq,
+        /// As for `BadgeSet`.
+        generation: u64,
+    },
+    /// The next step of a form answer that `TabAnswer` started (`{"running": run}`): the call's thread asks for it after
+    /// a short wait, until the answer is done or stops (`answer_glue::ctl_tab_answer_step`).
+    TabAnswerStep {
+        plugin: String,
+        tab: String,
+        run: u64,
+    },
+    /// `tabs.send` (session bridge, phase 3): one checked line for a Claude tab that waits for a message, then its
+    /// Enter, both checked again on the UI thread.
+    TabSend {
+        plugin: String,
+        tab: String,
+        text: String,
+        /// As for `BadgeSet`.
+        generation: u64,
+    },
+    /// A `tabs.answer` or `tabs.send` refused on the call's thread, for the plugin's refused log (the window writes
+    /// every line). Nobody waits for its answer.
+    LogRefused {
+        plugin: String,
+        tab: String,
+        action: String,
+        what: String,
+        err: CtlError,
     },
     /// `bar.show` (plugins phase 6): the plugin's bar under the tab's terminal, checked on the call's thread (the plugin
     /// has a bar, the tab is one it may see, the rate). `busy` when another plugin's bar shows there.
@@ -456,7 +502,8 @@ impl std::fmt::Debug for CtlRequestBox {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self.0.op {
             CtlOp::Tabs { .. } => "CtlOp::Tabs",
-            CtlOp::TabsWide => "CtlOp::TabsWide",
+            CtlOp::TabsWide { .. } => "CtlOp::TabsWide",
+            CtlOp::HookQuestion { .. } => "CtlOp::HookQuestion",
             CtlOp::TabCwd { .. } => "CtlOp::TabCwd",
             CtlOp::PanelState { .. } => "CtlOp::PanelState",
             CtlOp::PanelContext { .. } => "CtlOp::PanelContext",
@@ -481,6 +528,10 @@ impl std::fmt::Debug for CtlRequestBox {
             CtlOp::ActionsSet { .. } => "CtlOp::ActionsSet",
             CtlOp::SessionOf { .. } => "CtlOp::SessionOf",
             CtlOp::TabInput { .. } => "CtlOp::TabInput",
+            CtlOp::TabAnswer { .. } => "CtlOp::TabAnswer",
+            CtlOp::TabAnswerStep { .. } => "CtlOp::TabAnswerStep",
+            CtlOp::TabSend { .. } => "CtlOp::TabSend",
+            CtlOp::LogRefused { .. } => "CtlOp::LogRefused",
             CtlOp::BarShow { .. } => "CtlOp::BarShow",
             CtlOp::BarHide { .. } => "CtlOp::BarHide",
             CtlOp::MotionSet { .. } => "CtlOp::MotionSet",
@@ -1052,7 +1103,11 @@ impl AppDispatcher {
         let now = (self.clock)();
         let mut map = self.surface_rate.lock().unwrap_or_else(|e| e.into_inner());
         if map.len() >= DECOR_BUCKETS_MAX && !map.contains_key(&name) {
-            map.clear();
+            // Only buckets that have refilled go: clearing a live one would hand its caller a fresh burst.
+            map.retain(|_, b| !b.idle(now));
+            if map.len() >= DECOR_BUCKETS_MAX {
+                return Err(CtlError::new(code::RATE_LIMITED, why()));
+            }
         }
         let ok = map
             .entry(name)
@@ -1332,6 +1387,188 @@ impl AppDispatcher {
             enter,
             generation,
         })
+    }
+
+    /// `tabs.answer {tab, id, digest, kind, answer?, tool?, index?, label?}` (session bridge, phase 3): a plugin that
+    /// holds `input`, `tabs` and `sessions` answers the question a tab shows. Here the params are checked; the window
+    /// checks the tab, the id, the screen and the key just before it presses one digit (`answer_glue`).
+    /// A form answer (several ticks, a typed answer, the review) comes back `{"running": n}` after its first key: this
+    /// thread then waits [`crate::plugin_answer::FORM_STEP_MS`] and asks for the next step, until it is done or stops.
+    fn tabs_answer(&self, ctx: &CallContext, params: &Value) -> Result<Value, CtlError> {
+        let op = match self.tabs_answer_op(ctx, params) {
+            Ok(op) => op,
+            Err(e) => {
+                self.log_refused(ctx, "answer", params, &e);
+                return Err(e);
+            }
+        };
+        let (plugin, tab) = match &op {
+            CtlOp::TabAnswer { plugin, tab, .. } => (plugin.clone(), tab.clone()),
+            _ => (String::new(), String::new()),
+        };
+        let mut reply = self.ask(op)?;
+        while let Some(run) = reply.get("running").and_then(Value::as_u64) {
+            // sync-ok: a worker thread of the control channel waits between two looks at the screen
+            std::thread::sleep(Duration::from_millis(crate::plugin_answer::FORM_STEP_MS));
+            reply = self.ask(CtlOp::TabAnswerStep {
+                plugin: plugin.clone(),
+                tab: tab.clone(),
+                run,
+            })?;
+        }
+        Ok(reply)
+    }
+
+    /// The checked `tabs.answer`, or why it is refused here (logged by [`Self::tabs_answer`]). Spent from two buckets:
+    /// the plugin's, so made-up tab ids give no more calls, and the tab's, with no burst (one answer at a time).
+    fn tabs_answer_op(&self, ctx: &CallContext, params: &Value) -> Result<CtlOp, CtlError> {
+        use crate::plugin_sessions::INPUT_RATE;
+        let generation = self.generation_of(ctx);
+        let plugin = Self::plugin_caller(ctx, "answering a question")?;
+        Self::may_answer(ctx)?;
+        only_fields(
+            params,
+            &[
+                "tab", "id", "digest", "kind", "answer", "tool", "index", "label", "labels",
+                "text", "action", "form",
+            ],
+            "tabs.answer",
+        )?;
+        let tab = self.scoped_tab(ctx, params)?;
+        let short = |key: &str, what: &str| -> Result<String, CtlError> {
+            match str_param(params, key)? {
+                Some(s) if !s.is_empty() && s.len() <= 40 && s.is_ascii() => Ok(s.to_string()),
+                _ => Err(CtlError::new(
+                    code::BAD_PARAMS,
+                    format!("{key} is required: the {what} tabs.list gave"),
+                )),
+            }
+        };
+        let id = short("id", "question's id")?;
+        let digest = short("digest", "question's digest")?;
+        let answer = crate::plugin_answer::AnswerReq::from_params(params)?;
+        self.spend_surface(
+            format!("tabs.answer@{plugin}"),
+            INPUT_RATE,
+            "tabs.answer calls by one plugin",
+        )?;
+        self.spend_bucket(format!("tabs.answer:{tab}"), INPUT_RATE, 1.0, || {
+            "at most one tabs.answer call on a tab at a time, 2 a second".to_string()
+        })?;
+        Ok(CtlOp::TabAnswer {
+            plugin,
+            tab,
+            id,
+            digest,
+            answer,
+            generation,
+        })
+    }
+
+    /// `tabs.send {tab, text}` (session bridge, phase 3): one plain line for a Claude tab that waits for a message. Here
+    /// the text and the rate are checked; the window checks the tab is a Claude tab with its prompt box up and empty.
+    fn tabs_send(&self, ctx: &CallContext, params: &Value) -> Result<Value, CtlError> {
+        match self.tabs_send_op(ctx, params) {
+            Ok(op) => self.ask(op),
+            Err(e) => {
+                self.log_refused(ctx, "send", params, &e);
+                Err(e)
+            }
+        }
+    }
+
+    /// A refusal of `tabs.answer` or `tabs.send` on the call's thread, for the plugin's refused log (the window writes
+    /// it). Only a plugin's call is logged (an agent's has no plugin log; rule S3 refuses it anyway), and at most a
+    /// burst of 10 then 1 a second per plugin, so a flood of refused calls costs the window and the disk little.
+    fn log_refused(&self, ctx: &CallContext, action: &str, params: &Value, e: &CtlError) {
+        let Ok(plugin) = Self::plugin_caller(ctx, action) else {
+            return;
+        };
+        if self
+            .spend_bucket(format!("refused-log@{plugin}"), 1.0, 10.0, String::new)
+            .is_err()
+        {
+            return;
+        }
+        let s = |k: &str| params.get(k).and_then(Value::as_str).unwrap_or("");
+        let what = if action == "send" {
+            s("text").to_string()
+        } else {
+            let pick = match (params.get("index"), s("label")) {
+                (Some(i), _) => format!(" option {i}"),
+                (None, l) if !l.is_empty() => format!(" option \"{l}\""),
+                _ => match (params.get("labels"), params.get("text"), s("action")) {
+                    (Some(l), _, _) => format!(" options {l}"),
+                    (None, Some(t), _) => format!(" typed {t}"),
+                    (None, None, a) if !a.is_empty() => format!(" {a} ({})", s("form")),
+                    _ => String::new(),
+                },
+            };
+            format!(
+                "{} {} ({}){pick} to {}",
+                s("kind"),
+                s("answer"),
+                s("tool"),
+                s("id")
+            )
+        };
+        let (tx, _rx) = mpsc::channel();
+        (self.post)(UiMsg::Ctl(CtlRequestBox(CtlRequest {
+            op: CtlOp::LogRefused {
+                plugin,
+                tab: flare_ctl::text::clean_text(s("tab"), 64),
+                action: action.to_string(),
+                what: flare_ctl::text::clean_text(&what, crate::plugin_answer::LOG_WHAT_MAX),
+                err: e.clone(),
+            },
+            deadline: Instant::now() + UI_WAIT,
+            reply: tx,
+        })));
+    }
+
+    /// The checked `tabs.send`, or why it is refused here (logged by [`Self::tabs_send`]).
+    fn tabs_send_op(&self, ctx: &CallContext, params: &Value) -> Result<CtlOp, CtlError> {
+        use crate::plugin_sessions::INPUT_RATE;
+        let generation = self.generation_of(ctx);
+        let plugin = Self::plugin_caller(ctx, "sending a message")?;
+        Self::may_answer(ctx)?;
+        only_fields(params, &["tab", "text"], "tabs.send")?;
+        let tab = self.scoped_tab(ctx, params)?;
+        let text = match params.get("text") {
+            Some(Value::String(s)) => s.clone(),
+            _ => return Err(CtlError::new(code::BAD_PARAMS, "text is required")),
+        };
+        if let Some(why) = crate::plugin_answer::send_refusal(&text) {
+            return Err(CtlError::new(code::BAD_PARAMS, why));
+        }
+        self.spend_surface(
+            format!("tabs.send@{plugin}"),
+            INPUT_RATE,
+            "tabs.send calls by one plugin",
+        )?;
+        self.spend_surface(
+            format!("tabs.input:{tab}"),
+            INPUT_RATE,
+            "tabs.input and tabs.send calls on one tab",
+        )?;
+        Ok(CtlOp::TabSend {
+            plugin,
+            tab,
+            text,
+            generation,
+        })
+    }
+
+    /// `forbidden` unless the caller may answer and send (`input`, `tabs` and `sessions`); the pipe checked it already.
+    fn may_answer(ctx: &CallContext) -> Result<(), CtlError> {
+        if ctx.grant.may_answer() {
+            Ok(())
+        } else {
+            Err(CtlError::new(
+                code::FORBIDDEN,
+                "answering and sending need the input, tabs and sessions permissions together",
+            ))
+        }
     }
 
     /// `bar.show {tab?}` and `bar.hide {tab?}` (plugins phase 6): the calling plugin's bar on the tab it names (one it may
@@ -3142,6 +3379,7 @@ impl Dispatcher for AppDispatcher {
             Method::ViewFile,
             Method::ViewText,
             Method::ConvoState,
+            Method::ConvoQuestion,
             Method::TabsBadgeSet,
             Method::TabsBadgeClear,
             Method::TabsProgressSet,
@@ -3192,6 +3430,8 @@ impl Dispatcher for AppDispatcher {
                 Method::ActionsSet,
                 Method::SessionRead,
                 Method::TabsInput,
+                Method::TabsAnswer,
+                Method::TabsSend,
                 Method::StorageGet,
                 Method::StorageSet,
                 Method::BarShow,
@@ -3255,7 +3495,9 @@ impl AppDispatcher {
             Method::TabsList
                 if matches!(ctx.grant, Grant::Mod { .. }) && ctx.grant.may_act_on_any_tab() =>
             {
-                self.ask(CtlOp::TabsWide)
+                self.ask(CtlOp::TabsWide {
+                    questions: ctx.grant.may_read_questions(),
+                })
             }
             Method::TabsList => {
                 // The agent and a mod see their own tab only (id and title, never a screen: S3). Tab titles carry
@@ -3444,6 +3686,26 @@ impl AppDispatcher {
             Method::ConvoState => self.ask(CtlOp::ConvoState {
                 tab: Self::tab_of_call(ctx)?,
             }),
+            Method::ConvoQuestion => {
+                // The agent's own hooks only (question bridge, phase 2): a plugin that holds `convo` cannot plant a
+                // question's options or tool on a tab. Everything is cleaned and capped here, whatever the hook did; a
+                // report with nothing usable is a bad request.
+                if !matches!(ctx.grant, Grant::Agent { .. }) {
+                    return Err(CtlError::new(
+                        code::FORBIDDEN,
+                        "convo.question is for the agent's own hooks only",
+                    ));
+                }
+                let tab = Self::tab_of_call(ctx)?;
+                let question = crate::pending_question::HookQuestion::from_params(&params)
+                    .ok_or_else(|| {
+                        CtlError::new(
+                            code::BAD_PARAMS,
+                            "convo.question needs a kind and its fields",
+                        )
+                    })?;
+                self.ask(CtlOp::HookQuestion { tab, question })
+            }
             Method::TabsBadgeSet
             | Method::TabsBadgeClear
             | Method::TabsProgressSet
@@ -3452,6 +3714,8 @@ impl AppDispatcher {
             Method::ActionsSet => self.actions_set(ctx, &params),
             Method::SessionRead => self.session_read(ctx, &params),
             Method::TabsInput => self.tabs_input(ctx, &params),
+            Method::TabsAnswer => self.tabs_answer(ctx, &params),
+            Method::TabsSend => self.tabs_send(ctx, &params),
             Method::StorageGet | Method::StorageSet => self.storage_call(ctx, method, &params),
             Method::BarShow | Method::BarHide => self.bar_call(ctx, method, &params),
             Method::AgentsMotionSet | Method::AgentsMotionClear => {
@@ -4114,6 +4378,34 @@ mod tests {
         (r.d.with_clock(still), r.ops, seen)
     }
 
+    /// Rule 1444: made-up bucket names never reset a live bucket. With every slot holding a bucket that is still
+    /// counting, a new name is refused instead of the map being cleared, and the spent bucket stays spent.
+    #[test]
+    fn a_full_bucket_map_never_resets_a_live_bucket() {
+        let (d, _, _) = decor_rig();
+        let one = || "one".to_string();
+        assert!(
+            d.spend_bucket("tabs.answer:real".into(), 2.0, 1.0, one)
+                .is_ok()
+        );
+        assert!(
+            d.spend_bucket("tabs.answer:real".into(), 2.0, 1.0, one)
+                .is_err()
+        );
+        for i in 0..DECOR_BUCKETS_MAX {
+            let _ = d.spend_bucket(format!("tabs.answer:fake{i}"), 2.0, 1.0, one);
+        }
+        let e = d
+            .spend_bucket("tabs.answer:another".into(), 2.0, 1.0, one)
+            .unwrap_err();
+        assert_eq!(e.code, code::RATE_LIMITED);
+        assert!(
+            d.spend_bucket("tabs.answer:real".into(), 2.0, 1.0, one)
+                .is_err(),
+            "the real tab's bucket was not reset"
+        );
+    }
+
     #[test]
     fn decor_calls_are_posted_for_the_callers_own_tab_with_what_they_carry() {
         let (d, ops, seen) = decor_rig();
@@ -4505,6 +4797,94 @@ mod tests {
                 "CtlOp::Tabs"
             ]
         );
+    }
+
+    /// Rule 1440: the wide list carries the pending questions only for a plugin that holds `sessions` too, by its pipe
+    /// or its page (both come through here); the agent never gets the wide list at all.
+    #[test]
+    fn only_a_plugin_with_tabs_and_sessions_asks_for_the_questions() {
+        let r = rig(
+            |op| match op {
+                CtlOp::TabsWide { questions } => Ok(json!({"questions": questions})),
+                _ => Ok(json!({"tabs": []})),
+            },
+            false,
+            FILES,
+        );
+        let asks = |c: &CallContext| r.d.call(c, Method::TabsList, json!({})).unwrap();
+        assert_eq!(
+            asks(&plugin(None, &[Permission::Tabs, Permission::Sessions])),
+            json!({"questions": true})
+        );
+        let mut page = plugin(Some("tab-1"), &[Permission::Tabs, Permission::Sessions]);
+        page.conn = 0;
+        assert_eq!(asks(&page), json!({"questions": true}));
+        assert_eq!(
+            asks(&plugin(None, &[Permission::Tabs])),
+            json!({"questions": false})
+        );
+        assert_eq!(
+            asks(&plugin(None, &[Permission::Tabs, Permission::Input])),
+            json!({"questions": false})
+        );
+        assert_eq!(asks(&agent_in_tab()), json!({"tabs": []}));
+        assert_eq!(
+            asks(&plugin(Some("tab-1"), &[Permission::Sessions])),
+            json!({"tabs": []})
+        );
+    }
+
+    /// Rule 1442: `convo.question` is the agent's own hooks', for its own tab, cleaned before it reaches the window; a
+    /// plugin that holds `convo` is refused, and so is a report with nothing usable.
+    #[test]
+    fn only_the_agents_hooks_report_a_question_and_only_for_its_own_tab() {
+        let got = Arc::new(Mutex::new(Vec::new()));
+        let seen = got.clone();
+        let r = rig(
+            move |op| {
+                if let CtlOp::HookQuestion { tab, question } = op {
+                    seen.lock().unwrap().push((tab.clone(), question.clone()));
+                }
+                Ok(json!({}))
+            },
+            false,
+            FILES,
+        );
+        let report = json!({"kind": "permission", "tool": "Bash\u{200b}", "detail": "ls\n-la", "tab": "tab-2"});
+        r.d.call(&agent_in_tab(), Method::ConvoQuestion, report.clone())
+            .unwrap();
+        assert_eq!(
+            got.lock().unwrap().as_slice(),
+            [(
+                "tab-1".to_string(),
+                crate::pending_question::HookQuestion::Permission {
+                    tool: "Bash".into(),
+                    detail: Some("ls -la".into()),
+                }
+            )]
+        );
+        let e =
+            r.d.call(
+                &plugin(Some("tab-1"), &[Permission::Convo, Permission::Tabs]),
+                Method::ConvoQuestion,
+                report.clone(),
+            )
+            .unwrap_err();
+        assert_eq!(e.code, code::FORBIDDEN);
+        let e =
+            r.d.call(
+                &agent_in_tab(),
+                Method::ConvoQuestion,
+                json!({"kind": "permission"}),
+            )
+            .unwrap_err();
+        assert_eq!(e.code, code::BAD_PARAMS);
+        // An agent with no tab has nothing to report on.
+        assert!(
+            r.d.call(&ctx(None, Grant::agent()), Method::ConvoQuestion, report)
+                .is_err()
+        );
+        assert_eq!(got.lock().unwrap().len(), 1);
     }
 
     #[test]

@@ -212,6 +212,7 @@ pub enum UiMsg {
     TempHelper(crate::temp_helper::TempMsg),
 }
 
+mod answer_glue;
 mod app_keys_glue;
 mod ask_glue;
 mod bar_glue;
@@ -4548,10 +4549,29 @@ impl AppCtl {
                     .collect();
                 Ok(json!({"tabs": tabs}))
             }
-            CtlOp::TabsWide => {
-                let tabs: Vec<serde_json::Value> =
-                    self.tab_facts().iter().map(|f| f.to_json()).collect();
+            CtlOp::TabsWide { questions } => {
+                // The pending question rides on the answer only, never on `TabFact` (whose `tabs` and `agent` events
+                // reach plugins without `sessions`), and only for a caller that may read it (rule 1440).
+                let tabs: Vec<serde_json::Value> = self
+                    .tab_facts()
+                    .iter()
+                    .map(|f| {
+                        let mut v = f.to_json();
+                        if questions
+                            && f.state == "question"
+                            && let Some(mut q) = self.hub.pending_question(&f.id)
+                        {
+                            self.add_live_prompt(&f.id, &mut q);
+                            v["question"] = q;
+                        }
+                        v
+                    })
+                    .collect();
                 Ok(json!({"tabs": tabs}))
+            }
+            CtlOp::HookQuestion { tab, question } => {
+                self.hub.on_hook_question(&tab, question);
+                Ok(json!({}))
             }
             CtlOp::TabCwd { tab } => {
                 let cwd = self.session_tab_folder(&tab).ok_or_else(no_tab)?;
@@ -4751,6 +4771,29 @@ impl AppCtl {
                 enter,
                 generation,
             } => self.ctl_tab_input(plugin, tab, text, enter, generation),
+            // Answers and sends (session bridge phase 3): checked again and logged in `answer_glue`.
+            CtlOp::TabAnswer {
+                plugin,
+                tab,
+                id,
+                digest,
+                answer,
+                generation,
+            } => self.ctl_tab_answer(plugin, tab, id, digest, answer, generation),
+            CtlOp::TabAnswerStep { plugin, tab, run } => self.ctl_tab_answer_step(plugin, tab, run),
+            CtlOp::TabSend {
+                plugin,
+                tab,
+                text,
+                generation,
+            } => self.ctl_tab_send(plugin, tab, text, generation),
+            CtlOp::LogRefused {
+                plugin,
+                tab,
+                action,
+                what,
+                err,
+            } => self.ctl_log_refused(&plugin, &tab, &action, &what, err),
             // The session bar (plugins phase 6): checked on the worker, applied in `bar_glue`.
             CtlOp::BarShow {
                 plugin,

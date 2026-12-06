@@ -28,8 +28,8 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 use windows_sys::Win32::System::IO::CancelIoEx;
 use windows_sys::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeServerProcessId, PIPE_READMODE_BYTE,
-    PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT, PeekNamedPipe,
+    ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId, GetNamedPipeServerProcessId,
+    PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT, PeekNamedPipe,
 };
 
 use crate::client::{Client, ClientError};
@@ -89,6 +89,15 @@ pub fn default_pipe_name() -> Option<String> {
 /// One end of a connected pipe.
 pub struct PipeEnd(File);
 
+impl PipeEnd {
+    /// On a server's end: the process id of the client at the other end, or None.
+    pub fn client_process_id(&self) -> Option<u32> {
+        let mut pid = 0u32;
+        // SAFETY: the handle is this end's live pipe handle; `pid` is a valid out pointer.
+        let ok = unsafe { GetNamedPipeClientProcessId(self.0.as_raw_handle() as _, &mut pid) } != 0;
+        (ok && pid != 0).then_some(pid)
+    }
+}
 impl Wire for PipeEnd {
     fn poll_read(&self, buf: &mut [u8]) -> io::Result<Option<usize>> {
         let mut avail: u32 = 0;
@@ -470,4 +479,76 @@ pub fn connect_default(timeout: Duration) -> Result<Client<PipeEnd>, ClientError
     let name = default_pipe_name()
         .ok_or_else(|| ClientError::Io(io::Error::other("could not work out the pipe name")))?;
     connect(&name, timeout)
+}
+
+/// The name of a local endpoint of a program of Flare's own (the session bridge's helper):
+/// `\\.\pipe\flare-<tag>-<16 hex of FNV-1a(SID)>`, so each user has their own.
+pub fn local_pipe_name(tag: &str) -> Option<String> {
+    current_user_sid().map(|sid| format!("\\\\.\\pipe\\flare-{tag}-{:016x}", fnv1a(&sid)))
+}
+
+/// A local endpoint that serves one client at a time, with the channel's own guards: the owner-only descriptor,
+/// remote clients rejected, and the first instance made at bind with `FILE_FLAG_FIRST_PIPE_INSTANCE`, so a pipe of
+/// the same name made first by someone else fails the bind instead of receiving the clients. For a plugin helper that
+/// a program outside Flare must reach (the session bridge's stdio front, started by a tunnel): it never carries the
+/// helper's token, only the few requests the helper itself chooses to serve.
+pub struct LocalListener {
+    name: Vec<u16>,
+    sd: Descriptor,
+    pending: Option<RawHandle>,
+}
+
+impl LocalListener {
+    /// Makes the first instance of `name`.
+    pub fn bind(name: &str) -> io::Result<LocalListener> {
+        let sid = current_user_sid()
+            .ok_or_else(|| io::Error::other("could not tell who this user is"))?;
+        let sd = Descriptor::owner_only(&sid)?;
+        let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+        let first = create_instance(&wide, &sd, true)?;
+        Ok(LocalListener {
+            name: wide,
+            sd,
+            pending: Some(first),
+        })
+    }
+
+    /// Waits for the next client (blocking) and gives its end; the next instance is made before it returns, so a
+    /// client that comes while this one is served waits for its turn instead of finding no pipe.
+    pub fn accept(&mut self) -> io::Result<PipeEnd> {
+        let h = match self.pending.take() {
+            Some(h) => h,
+            None => create_instance(&self.name, &self.sd, false)?,
+        };
+        // SAFETY: `h` is a pipe instance this listener owns; no OVERLAPPED, so it blocks here.
+        let ok = unsafe { ConnectNamedPipe(h as _, std::ptr::null_mut()) }; // sync-ok: the helper's own accept thread
+        // SAFETY: last error of the call above.
+        let err = unsafe { GetLastError() };
+        // SAFETY: `h` is owned here and handed to the File once.
+        let file = unsafe { File::from_raw_handle(h) };
+        self.pending = create_instance(&self.name, &self.sd, false).ok();
+        if ok != 0 || err == ERROR_PIPE_CONNECTED {
+            Ok(PipeEnd(file))
+        } else {
+            Err(io::Error::from_raw_os_error(err as i32))
+        }
+    }
+}
+
+// SAFETY: the pending instance's handle is owned by the listener alone and used by one thread at a time (`&mut self`);
+// a pipe handle may be used from any thread.
+unsafe impl Send for LocalListener {}
+
+impl Drop for LocalListener {
+    fn drop(&mut self) {
+        if let Some(h) = self.pending.take() {
+            // SAFETY: closing the unconnected instance this listener owns, once.
+            drop(unsafe { File::from_raw_handle(h) });
+        }
+    }
+}
+
+/// Opens a [`LocalListener`]'s pipe as a client and checks that the process serving it runs as this user.
+pub fn open_local(name: &str, timeout: Duration) -> Result<PipeEnd, ClientError> {
+    open_verified(name, timeout, None)
 }

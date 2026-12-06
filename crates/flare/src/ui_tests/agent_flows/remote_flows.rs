@@ -404,6 +404,65 @@ fn remote_status_says_the_windows_own_marks_as_words() {
     assert!(f.posts.lock().unwrap().is_empty(), "no question post here");
 }
 
+/// Rule 1440 (question bridge, phase 1): the wide `tabs.list` carries a tab's pending question (its id, kind and words)
+/// only when the window is asked for it; without it the tab says `question` and nothing more. A hook's report that
+/// comes in through the window (`convo.question`) adds the options of the question on screen. Which caller may ask
+/// (`questions: true`) is the grant's, held by `only_a_plugin_with_tabs_and_sessions_asks_for_the_questions`
+/// (`ctl_app.rs`); this test drives the window's op directly.
+#[test]
+fn the_wide_list_carries_the_pending_question_only_for_a_caller_that_may_read_it() {
+    let f = Fx::new();
+    f.tabs(&["C:\\work"]);
+    claude(&f, "C:\\work");
+    f.say("C:\\work", Q);
+    f.say("C:\\work", &paint_owned(&screens("run2-01-question-1")));
+    let asking = |v: &Value| -> Value {
+        v["tabs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["folder"] == "C:\\work")
+            .cloned()
+            .expect("the tab")
+    };
+    until(&f, "the question's words", |f| {
+        let v = ask(f, CtlOp::TabsWide { questions: true }).expect("wide");
+        asking(&v)["question"]["text"] == "Pick a colour?"
+    });
+    let tab = asking(&ask(&f, CtlOp::TabsWide { questions: true }).unwrap());
+    assert_eq!(tab["question"]["kind"], "choice");
+    let id = tab["question"]["id"].clone();
+    assert!(id.as_str().is_some_and(|s| s.starts_with('q')));
+    let plain = asking(&ask(&f, CtlOp::TabsWide { questions: false }).unwrap());
+    assert_eq!(plain["state"], "question");
+    assert!(plain.get("question").is_none());
+    let report = crate::pending_question::HookQuestion::from_params(&serde_json::json!({
+        "kind": "choice",
+        "questions": [
+            {"text": "Pick a colour?", "options": [{"label": "Red"}, {"label": "Blue"}]},
+            {"text": "Pick a size?", "options": [{"label": "S"}]}
+        ]
+    }))
+    .unwrap();
+    ask(
+        &f,
+        CtlOp::HookQuestion {
+            tab: tab["id"].as_str().unwrap().to_string(),
+            question: report,
+        },
+    )
+    .unwrap();
+    let tab = asking(&ask(&f, CtlOp::TabsWide { questions: true }).unwrap());
+    assert_eq!(
+        tab["question"]["id"], id,
+        "a report coming later keeps the id"
+    );
+    assert_eq!(
+        tab["question"]["options"],
+        serde_json::json!([{"label": "Red"}, {"label": "Blue"}])
+    );
+}
+
 /// Rules 1302 and 280: a hidden session is born remote-sized; the opener's resize sizes it and is saved; its last
 /// follower going leaves the size as it is (never this window's), and the session runs on.
 #[test]
@@ -698,7 +757,7 @@ fn plugins_tabs_list_and_events_leave_hidden_sessions_out() {
         .map(|t| t.id)
         .collect();
     assert_eq!(facts, strip);
-    let wide = ask(&f, CtlOp::TabsWide).expect("tabs.list wide");
+    let wide = ask(&f, CtlOp::TabsWide { questions: true }).expect("tabs.list wide");
     assert_eq!(wide["tabs"].as_array().unwrap().len(), 1);
     let all = ask(&f, CtlOp::Tabs { own: None }).expect("tabs.list");
     assert!(

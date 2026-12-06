@@ -635,7 +635,7 @@ mod tests {
     fn the_prompt_hook_runs_flare_mcp_by_its_placeholder_with_one_flag() {
         let value = hooks_value();
         let entries = mcp_hook_entries(&value);
-        assert_eq!(entries.len(), 3);
+        assert_eq!(entries.len(), 5);
         let (_, matcher, hook) = entries
             .iter()
             .find(|e| e.0 == "UserPromptSubmit")
@@ -661,7 +661,7 @@ mod tests {
         assert!(hooks_commands_are_absolute(&with));
         let value: serde_json::Value = serde_json::from_str(&with).expect("json");
         let entries = mcp_hook_entries(&value);
-        assert_eq!(entries.len(), 3);
+        assert_eq!(entries.len(), 5);
         assert!(entries.iter().all(|e| e.2["command"].as_str() == Some(exe)));
         assert_eq!(
             hook_entries(&value).len(),
@@ -701,7 +701,7 @@ mod tests {
         let text = std::fs::read_to_string(with.join("hooks").join("hooks.json")).expect("hooks"); // sync-ok: test fixture on a temp folder
         let value: serde_json::Value = serde_json::from_str(&text).expect("json");
         let entries = mcp_hook_entries(&value);
-        assert_eq!(entries.len(), 3);
+        assert_eq!(entries.len(), 5);
         assert!(
             entries
                 .iter()
@@ -972,6 +972,50 @@ mod tests {
         );
     }
 
+    /// Rule 1442 (question bridge, phase 2): a permission prompt and an AskUserQuestion tell Flare what is asked, through
+    /// `flare-mcp --hook-context --question`, beside the state hook of the same event and never instead of it. The order
+    /// in the array is not a run order (Claude Code runs an event's matching hooks in parallel); Flare copes with either.
+    #[test]
+    fn a_permission_prompt_and_an_ask_tell_flare_what_is_asked() {
+        let value = hooks_value();
+        let entries = mcp_hook_entries(&value);
+        let mut question: Vec<(&str, &str)> = entries
+            .iter()
+            .filter(|e| e.2["args"] == serde_json::json!(["--hook-context", "--question"]))
+            .map(|e| (e.0.as_str(), e.1.as_str()))
+            .collect();
+        question.sort();
+        assert_eq!(
+            question,
+            [
+                ("PermissionRequest", "*"),
+                ("PreToolUse", "AskUserQuestion")
+            ]
+        );
+        for (event, _, hook) in entries.iter().filter(|e| e.0 != "UserPromptSubmit") {
+            assert_eq!(
+                hook["command"].as_str(),
+                Some(MCP_EXE_PLACEHOLDER),
+                "{event}"
+            );
+            assert!(hook["timeout"].as_u64().expect("timeout") <= 15);
+        }
+        for event in ["PermissionRequest", "PreToolUse"] {
+            let first = &value["hooks"][event][0];
+            assert_eq!(first["matcher"].as_str(), Some("*"));
+            assert_eq!(
+                first["hooks"][0]["command"].as_str(),
+                Some(SYSTEM_CMD_PLACEHOLDER)
+            );
+        }
+        // Left out with the other flare-mcp hooks when there is no program.
+        let without = render_hooks(
+            &read_plugin_file("hooks/hooks.json"),
+            "C:\\Windows\\System32\\cmd.exe",
+        )
+        .expect("renders");
+        assert!(!without.contains("\"--question\""));
+    }
     #[test]
     fn hooks_json_has_25_entries() {
         assert_eq!(hook_entries(&hooks_value()).len(), 25);
