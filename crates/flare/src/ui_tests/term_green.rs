@@ -26,6 +26,8 @@ enum Want {
     /// An xterm 256-colour index past the sixteen (fixed by xterm, not by the theme).
     Cube(u8),
     Rgb(u8, u8, u8),
+    /// Derived from the slot by the painter (dim): held only to not move with the accent.
+    Free,
 }
 
 /// Each form: its label, the SGR that sets it, whether it is a background, and what must be drawn.
@@ -35,6 +37,9 @@ const FORMS: &[(&str, &str, bool, Want)] = &[
     // Bold brightens the low eight (xterm drawBoldTextInBrightColors), so bold green is bright green.
     ("fg 1;32", "1;32", false, Want::Slot(idx::BRIGHT_GREEN)),
     ("fg 1;92", "1;92", false, Want::Slot(idx::BRIGHT_GREEN)),
+    ("fg 2;32", "2;32", false, Want::Free),
+    // Inverse: the green becomes the cell's fill.
+    ("inv 7;32", "7;32", true, Want::Slot(idx::GREEN)),
     ("fg 38;5;2", "38;5;2", false, Want::Slot(idx::GREEN)),
     (
         "fg 38;5;10",
@@ -119,18 +124,22 @@ fn look(
     })
 }
 
-/// The bytes a script prints: one tagged line per form, the caret hidden.
-fn script() -> Vec<u8> {
+/// The bytes a script prints: one tagged line per form, the caret hidden, then `extra` lines.
+fn script(extra: &[(&str, &str)]) -> Vec<u8> {
     let mut s = String::from("\x1b[?25l");
-    for (label, sgr, _, _) in FORMS {
+    let rows = FORMS
+        .iter()
+        .map(|(l, sgr, _, _)| (*l, *sgr))
+        .chain(extra.iter().copied());
+    for (label, sgr) in rows {
         s.push_str(&format!("\x1b[{sgr}m {label:<20}\x1b[0m\r\n"));
     }
     s.into_bytes()
 }
 
-fn grid_of(cols: usize, rows: usize) -> Grid {
+fn grid_of(cols: usize, rows: usize, extra: &[(&str, &str)]) -> Grid {
     let mut e = Emulator::new(cols, rows);
-    e.feed(&script());
+    e.feed(&script(extra));
     e.snapshot()
 }
 
@@ -139,6 +148,7 @@ fn want_on(p: &Palette, w: Want) -> Rgba {
         Want::Slot(i) => p.ansi[i],
         Want::Cube(i) => indexed(p, i),
         Want::Rgb(r, g, b) => Rgba::rgb(r, g, b),
+        Want::Free => unreachable!("a free form has no fixed colour"),
     }
 }
 
@@ -183,26 +193,30 @@ fn drawn(grid: &Grid, p: &Palette) -> Vec<Rgba> {
 }
 
 fn assert_true_and_accent_free(name: &str, theme_id: &str, custom: Option<&CustomPalette>) {
-    let grid = grid_of(30, FORMS.len() + 1);
-    let mut first: Option<Vec<Rgba>> = None;
-    for accent in ACCENTS {
-        for background in [None, Some("#171717")] {
+    let grid = grid_of(30, FORMS.len() + 1, &[]);
+    for background in [None, Some("#171717")] {
+        // One baseline per ground: nothing the program drew moves with the accent.
+        let mut first: Option<Vec<Rgba>> = None;
+        for accent in ACCENTS {
             let l = look(theme_id, custom, background, *accent);
             let p = grid_palette(&l);
             let got = drawn(&grid, &p);
             for ((label, _, _, want), c) in FORMS.iter().zip(&got) {
+                if matches!(want, Want::Free) {
+                    continue;
+                }
                 assert_eq!(
                     *c,
                     want_on(&p, *want),
                     "{name} {label} under accent {accent:?} on {background:?}"
                 );
             }
-            // Nothing the program drew moves with the accent.
-            if background.is_none() {
-                match &first {
-                    None => first = Some(got),
-                    Some(f) => assert_eq!(f, &got, "{name}: accent {accent:?} moved a green"),
-                }
+            match &first {
+                None => first = Some(got),
+                Some(f) => assert_eq!(
+                    f, &got,
+                    "{name}: accent {accent:?} moved a green on {background:?}"
+                ),
             }
         }
     }
@@ -212,6 +226,23 @@ fn assert_true_and_accent_free(name: &str, theme_id: &str, custom: Option<&Custo
 fn every_green_form_is_drawn_as_asked_under_every_accent_on_maxs_theme() {
     let custom = max_custom();
     assert_true_and_accent_free("custom", "custom", Some(&custom));
+    // His saved greens are drawn exactly, on the ground he wears, whatever the accent.
+    let grid = grid_of(30, FORMS.len() + 1, &[]);
+    for accent in ACCENTS {
+        let p = grid_palette(&look("custom", Some(&custom), Some("#171717"), *accent));
+        let got = drawn(&grid, &p);
+        let green = Rgba::rgb(0xb1, 0xe9, 0x69);
+        let bright = Rgba::rgb(0xdd, 0xf8, 0x8f);
+        for ((label, _, _, want), c) in FORMS.iter().zip(&got) {
+            match want {
+                Want::Slot(idx::GREEN) => assert_eq!(*c, green, "{label} under {accent:?}"),
+                Want::Slot(idx::BRIGHT_GREEN) => {
+                    assert_eq!(*c, bright, "{label} under {accent:?}")
+                }
+                _ => {}
+            }
+        }
+    }
 }
 
 #[test]
@@ -249,10 +280,18 @@ fn shot_of_every_green_form_under_a_yellow_accent() {
             GridPainter::Cpu,
         );
         apply_to_host(&mut host, &l);
-        host.resize(520, 40 + 30 * FORMS.len() as u32, 1.5);
+        // Beside the greens, for comparison: the theme's yellows and the two accents as truecolour.
+        let extra = [
+            ("ref yellow 33", "33"),
+            ("ref yellow 93", "93"),
+            ("ref accent #facc15", "38;2;250;204;21"),
+            ("ref accent #fe8f34", "38;2;254;143;52"),
+        ];
+        let height = 40 + 30 * (FORMS.len() + extra.len()) as u32;
+        host.resize(520, height, 1.5);
         let m = host.metrics();
-        let (cols, rows) = flare_render::metrics::grid_dims(520, 40 + 30 * FORMS.len() as u32, &m);
-        host.set_source(Box::new(Fed(grid_of(cols, rows))));
+        let (cols, rows) = flare_render::metrics::grid_dims(520, height, &m);
+        host.set_source(Box::new(Fed(grid_of(cols, rows, &extra))));
         let img = host.render_rgba().expect("a frame");
         let path = std::path::Path::new(&dir).join(format!("term-green-{name}.png"));
         let file = std::fs::File::create(&path).expect("the shot file");
