@@ -506,8 +506,8 @@ checks or lists each drop with a reason in a `// DROPPED:` note in its scenario 
 | `spawn` | 8 | `scenarios/lifecycle.rs`, `spawn` | 9 | 0 | ok |
 | `cwdLabel` | 3 | `scenarios/lifecycle.rs`, `cwd_label` | 3 | 0 | ok |
 | `indicator` | 12 | `scenarios/indicators.rs`, `indicator` | 12 | 0 | ok |
-| `attention` | 25 | `scenarios/indicators.rs`, `attention` | 25 | 3 | ok |
-| `agentHooks` | 48 | `scenarios/agent_hooks.rs`, `agent_hooks` | 51 | 0 | ok |
+| `attention` | 25 | `scenarios/indicators.rs`, `attention` | 21 | 7 | ok |
+| `agentHooks` | 48 | `scenarios/agent_hooks.rs`, `agent_hooks` | 47 | 4 | ok |
 | `agentDiag` | 12 | `scenarios/agent_misc.rs`, `agent_diag` | 12 | 0 | ok |
 | `theme` | 8 | `scenarios/chrome.rs`, `theme` | 7 | 1 | ok |
 | `newTabFolder` | 6 | `scenarios/chrome.rs`, `new_tab_folder` | 6 | 0 | ok |

@@ -657,6 +657,10 @@ pub fn attention(ctx: &mut Ctx) -> Result<(), String> {
         format!("the finished line is the flowing rainbow ({rb})"),
     );
     // The Rainbow and Finished switches were removed on 2026-12-04: both marks are always on.
+    // DROPPED: "Rainbow finished mark is on by default". The switch is gone (#367): the rainbow is always on.
+    // DROPPED: "switched off, the finished line is the finished colour, still". There is no switch to turn off (#367).
+    // DROPPED: "with the Finished indicator off, nothing is counted". The Finished mark is always on (#367).
+    // DROPPED: "and no finished line is drawn". The Finished mark is always on (#367).
     at(&mut app, 0, "$Host.UI.RawUI.WindowTitle = 'pwsh'");
     app.close();
     Ok(())

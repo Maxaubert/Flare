@@ -774,6 +774,10 @@ fn hooks_e(ctx: &mut Ctx, app: &mut App) -> Result<(), String> {
     ctx.shot(app, "agent-hooks-failed");
 
     // The Failed switch was removed on 2026-12-04: the Failed mark is always on.
+    // DROPPED: "the Failed indicator is on by default" (run.mjs:962). The switch is gone (#367): always on.
+    // DROPPED: "switched off, no Failed line: the Finished one shows instead" (run.mjs:964). No switch to turn off (#367).
+    // DROPPED: "the Failed line is a colour of its own" (run.mjs:966). It compared against the switched-off line, which no longer exists (#367).
+    // DROPPED: "and back on, it is Failed again" (run.mjs:968). No switch to turn back on (#367).
     open_settings(ctx, app);
     // PT: run.mjs:969. Exact status from Claude Code is always on since 2026-12-04: it has no row.
     ctx.ok(
