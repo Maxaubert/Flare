@@ -13,8 +13,10 @@
 //!   with "No". Any choice that would allow more ("Yes, and don't ask again ...", "Yes, allow all edits during this
 //!   session", "Yes, and auto-accept edits") is never picked, whatever its number.
 //! - An AskUserQuestion: one of the options its hooks reported, and only when the options on screen start with exactly
-//!   those words. Claude Code's own extra rows ("Type something.", "Chat about this") are never picked, and a question
-//!   that takes several answers (its options have check boxes) is refused.
+//!   those words. Claude Code's own extra rows ("Type something.", "Chat about this") are never picked by a digit, and
+//!   a question that takes several answers (its options have check boxes) is refused here: its answers, a typed answer
+//!   and the review are planned key by key in `form_widget`.
+//! - The review of a form's answers is a prompt of its own kind ([`PromptKind::Review`]), with a digest of its rows.
 
 use regex::Regex;
 use std::collections::hash_map::RandomState;
@@ -37,8 +39,6 @@ static OPTION_ROW: LazyLock<Regex> =
 /// The widget's tab row, as `question_widget` reads it.
 static TAB_ROW: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^\s*←.*✔\s*Submit\s*→\s*$").expect("TAB_ROW"));
-/// The widget's last line.
-static HINT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*Enter to select").expect("HINT"));
 /// A check box in front of an option: the question takes several answers.
 static CHECKBOX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\[.\]").expect("CHECKBOX"));
 
@@ -46,6 +46,8 @@ static CHECKBOX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\[.\]").expect
 /// (the tool, the command, the reason). A box with no top border, or one taller than this, is not answerable, so a
 /// command is never held in part.
 pub const PERMISSION_ROWS_ABOVE: usize = 120;
+/// The words a review prompt's `text` holds.
+pub const REVIEW_TEXT: &str = "Review your answers";
 /// The highest choice a single key can press.
 pub const MAX_KEY: u8 = 9;
 
@@ -56,6 +58,8 @@ pub enum PromptKind {
     Permission,
     /// An AskUserQuestion's question widget.
     Choice,
+    /// The review of a form's answers after its last question ("Submit answers", "Cancel").
+    Review,
 }
 
 impl PromptKind {
@@ -63,6 +67,7 @@ impl PromptKind {
         match self {
             PromptKind::Permission => "permission",
             PromptKind::Choice => "choice",
+            PromptKind::Review => "review",
         }
     }
 }
@@ -172,15 +177,31 @@ fn option_of(row: &str) -> Option<LiveOption> {
     })
 }
 
-/// The prompt these live rows show, or None when they show no prompt a plugin may answer (the review of the answers,
-/// a prompt box, a question in other words than "Do you want to ...?", rows that do not parse).
+/// The prompt these live rows show, or None when they show no prompt a plugin may answer (a prompt box, a question in
+/// other words than "Do you want to ...?", rows that do not parse). The review of a form's answers is a prompt of its
+/// own kind: its digest covers the rows from the tab row to its last choice, the answers listed among them.
 pub fn live_prompt(rows: &[String]) -> Option<LivePrompt> {
     if input_box_up(rows) {
         return None;
     }
+    if let Some(ShownQuestion::Review) = extract_question(rows) {
+        let tab = rows.iter().rposition(|r| TAB_ROW.is_match(r))?;
+        let last = tab + rows[tab..].iter().rposition(|r| option_of(r).is_some())?;
+        let block = &rows[tab..=last];
+        let options = numbered(block.iter().filter_map(|r| option_of(r)).collect())?;
+        let (digest, read) = digest_of(PromptKind::Review, block);
+        return Some(LivePrompt {
+            kind: PromptKind::Review,
+            text: REVIEW_TEXT.to_string(),
+            options,
+            digest,
+            rows: read,
+        });
+    }
     if let Some(ShownQuestion::Text(text)) = extract_question(rows) {
         let tab = rows.iter().rposition(|r| TAB_ROW.is_match(r))?;
-        let hint = tab + rows[tab..].iter().position(|r| HINT.is_match(r))?;
+        // Only while the widget is the lowest thing on the rows (rule 1507): no key goes to a box under it.
+        let hint = crate::question_widget::lowest_hint(rows, tab)?;
         let block = &rows[tab..=hint];
         let options = numbered(block.iter().filter_map(|r| option_of(r)).collect())?;
         let (digest, read) = digest_of(PromptKind::Choice, block);
@@ -686,6 +707,22 @@ mod tests {
         let multi = live_prompt(&at("run3-03-space-on-windows")).expect("the multi widget");
         let rep = reported(&["Windows", "Linux", "macOS"]);
         assert!(choice_key(&multi.options, &rep, &ChoicePick::Index(1)).is_err());
+    }
+
+    /// Rule 1503: the review is a prompt of its own kind, read on the measured screen; its digest holds the answers
+    /// listed, so another form's review (or the same form with other answers) has another one.
+    #[test]
+    fn the_review_is_a_prompt_with_its_answers_in_the_digest() {
+        let p = live_prompt(&at("run2-08-enter-answer")).expect("the review");
+        assert_eq!(p.kind, PromptKind::Review);
+        assert_eq!(p.text, REVIEW_TEXT);
+        let labels: Vec<&str> = p.options.iter().map(|o| o.label.as_str()).collect();
+        assert_eq!(labels, ["Submit answers", "Cancel"]);
+        assert!(p.rows.iter().any(|r| r == "→ Small"), "{:?}", p.rows);
+        let mut other = at("run2-08-enter-answer");
+        let i = other.iter().position(|r| r.contains("→ Small")).unwrap();
+        other[i] = "   → Large".into();
+        assert_ne!(live_prompt(&other).unwrap().digest, p.digest);
     }
 
     /// Rule 1445: the widget's digest changes with its options and not with the cursor.

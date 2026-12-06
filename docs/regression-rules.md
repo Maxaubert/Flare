@@ -6473,8 +6473,10 @@ any other decision before Flare is asked. Held by `allow_once_is_only_the_plain_
 
 1447. **An AskUserQuestion is answered only with an option its hooks reported.** By number (1 to 9) or exact words, only
 while the options on screen start with exactly the reported words in the reported order; Claude Code's own rows ("Type
-something.", "Chat about this") are never picked, a question with check boxes (several answers) is refused, and with
-no reported options nothing is pressed. The review screen and `unknown` are not answered. Held by
+something.", "Chat about this") are never picked by a digit, a question with check boxes (several answers) takes
+the options to tick instead (rule 1501), and with no reported options nothing is pressed. A digit is pressed only
+while the cursor stands on a reported option (on the "Type something" row it would be typed: `busy`). `unknown` is
+not answered; the review is answered by rule 1503. Held by
 `a_choice_is_one_of_the_reported_options_on_screen`, `a_question_with_check_boxes_is_refused`,
 `measured_widgets_read_as_expected` (`live_prompt.rs`) and `a_choice_is_answered_with_a_reported_option_only`
 (`mods_tests/plugin_answer.rs`). Source: Max, 2026-12-05.
@@ -6537,3 +6539,106 @@ the pipe. The pipe (`flare_ctl::pipe::LocalListener`) is owner-only, rejects rem
 helper, so a second one fails; the MCP side checks the server runs as the same user. Held by
 `the_plugin_manifest_is_valid_and_asks_for_exactly_its_four_permissions` and
 `the_mcp_side_reaches_the_helper_over_the_pipe_and_says_off_without_it` (`tests/bridge.rs`). Source: Max, 2026-12-05.
+
+## Session bridge: forms (2026-12-06)
+
+Max's live test of 2026-12-06: the dot answered a single choice (Blue for Color) and stopped on the next page, a
+question with several answers. Owner request: the dot completes such forms. `docs/session-bridge.md`, protocol in
+`docs/surfaces/protocol.md` (`tabs.answer`).
+
+1500. **A form's page is read whole, or not at all.** `flare_agent::form_widget::read_form` reads the last tab row (its
+labels, `☒` for answered, Submit left out), the question's words or the review, every numbered row with its check box
+(`[ ]`, `[✔]`) split from its words, the one `❯` row (two cursors read as none), the "Next" row and the review's
+listed answers and its "not answered all questions" warning. Options not numbered 1, 2, 3 ..., no hint row under a
+question, anything under the hint (rule 1507), or the prompt box up read as no form. The form key (`f` and 16 hex) is a keyed hash of the tab labels:
+the same on every page of one form. Form keys are written with the tab's cursor-key mode (`ESC [ B` or `ESC O B`).
+Held by `a_form_page_is_read_whole` and `form_keys_are_plain_keys` (`form_widget/tests.rs`). Source: Max, 2026-12-06.
+
+1501. **Several answers tick exactly the named options, never untick, then Right.** `tabs.answer` with `labels` on a
+question the hooks report as `multi`: each name must be one reported option (not "Type something", not "Chat about
+this", not twice); the screen's first options must be the reported ones with check boxes and a "Next" row. An option
+already ticked and named gets no key; one ticked and not named (the "Type something" row too) refuses the whole answer
+before any key. Each option is reached with Down or Up and ticked with Space, then Right. Held by
+`several_answers_tick_exactly_the_asked_options`, `several_answers_are_refused_on_any_mismatch`,
+`a_step_stops_on_any_screen_but_the_expected_one` (`form_widget/tests.rs`), `a_form_is_answered_page_by_page` and
+`a_form_answer_is_refused_or_stopped_on_any_mismatch` (`mods_tests/plugin_answer.rs`). Source: Max, 2026-12-06.
+
+1502. **A typed answer goes only into an empty "Type something" row of a one-answer question.** `text` is one line of
+at most 500 characters with the rules of `tabs.send` (no control or invisible character, so no ANSI or bracketed-paste
+sequence; no start with `/`, `!` or `#`), checked by the bridge, the call's thread and again by the plan. Refused on a
+question with check boxes and when the row holds words already. The cursor is moved onto the row, the text typed as
+keys (`PluginInput::Type`, never a paste), and Enter pressed only once the row shows exactly the text (wrapped rows
+joined; part of it waits). Held by `a_typed_answer_goes_into_the_type_something_row_only`,
+`form_answers_are_checked_on_the_calls_thread` (`plugin_answer.rs`) and `a_form_is_answered_page_by_page`. Source:
+Max, 2026-12-06.
+
+1503. **The review is answered with its own rows, for its own form.** `live_prompt` reads the review as `kind`
+`review`, its digest over the tab row to its last choice (the listed answers among them). `tabs.answer` `kind`
+`review` takes `action` (`submit`, `cancel`) and `form`: refused when the form key differs, when the review lists a
+question the hooks did not report (or the report is mixed or gone), with no single "Submit answers" or "Cancel" row,
+and for `submit` unless the review reads as complete (rule 1508). The cursor is moved onto that row, then
+Enter. "Chat about this" is never reached. Held by `the_review_is_submitted_or_cancelled_by_its_own_rows`,
+`the_review_is_a_prompt_with_its_answers_in_the_digest` (`live_prompt.rs`) and the two form tests in
+`mods_tests/plugin_answer.rs`. Source: Max, 2026-12-06.
+
+1504. **Each page of a form is its own pending question and says where it stands.** The next question's words give a
+new id (rule 1440); the review keeps the last one's id with its own digest. A matched `choice` carries `index` and
+`total` (dropped when `total` is not the number of tabs on screen), `tabs`, `form`, and `ticked` or `typed_answer`; a
+`review` carries `questions` (the hooks'), `review_answers`, `complete`, `actions` and `form`. Held by
+`a_form_is_answered_page_by_page`. Source: Max, 2026-12-06.
+
+1505. **A form answer is planned from one reading, logged whole before its first key, and checked after every key.**
+The plan's keys, what was given, the digest and the rows are one `answer` line in the actions log before the first key
+(no line, no key); the digest is checked on the same rows the keys are planned from. The prompt is remembered as answered (a second call is `not_found`). The call's thread asks for
+each next step every 120 ms; the window checks the plugin, the tab and Claude again, that nobody typed since the last
+key, and that the screen shows the key's result (`check_step`): the screen from before waits (at most 12 looks a key,
+12 s in all), anything else stops with nothing more pressed (`not_found`, "stopped after N of M keys", an
+`answer-stopped` line in the refused log). The end is an `answer-done` line. While an answer runs, the tab takes no
+other `tabs.answer`, `tabs.send`, send Enter, `tabs.input` or its Enter from a plugin (`busy`). Held by
+`a_step_stops_on_any_screen_but_the_expected_one` and the two form tests in `mods_tests/plugin_answer.rs`. Source:
+Max, 2026-12-06.
+
+1506. **The bridge maps form answers and checks them before Flare.** `answer_question` takes exactly one of
+`option_index`, `option_label`, `option_labels` (1 to 10), `text` (at most 500 characters, a message's rules) and
+`review_action` (`submit`, `cancel`, with `form`; `form` with nothing else is refused); the tool count stays five and
+its description says what is not supported (notes on an option, a typed answer on a question with several answers,
+"Chat about this"). Flare's `tabs.answer` takes `labels`, `text`, `action` and `form` with the same limits. Held by
+`form_answers_are_checked_before_flare` (`relay.rs`), `the_tools_and_their_annotations` (`mcp.rs`) and
+`form_answers_are_checked_on_the_calls_thread` (`plugin_answer.rs`). Source: Max, 2026-12-06.
+
+Review of PR #377 (2026-12-06): a form frame printed above a live permission box, a review that does not parse, a
+typed answer into a row that takes no text, an unreadable screen after the last key, and runs nobody stepped.
+
+1507. **A question counts only while its widget is the lowest thing on screen.** `question_widget::lowest_hint`: under
+the hint row ("Enter to select ... Esc to cancel") stand only the rest of its own words (at most 2 wrapped rows) and
+blank rows. Anything else (a permission box Claude asks after printing rows that look like a form page, any output)
+and `extract_question` (the hub), `live_prompt` (`tabs.list`, `tabs.answer`) and `read_form` (the planner) read no
+question, so no digit, typed answer or tick is written. A form question whose options say Yes and No still reads. Held
+by `a_form_page_counts_only_as_the_lowest_thing_on_screen` (`form_widget/tests.rs`) and
+`a_form_frame_over_a_permission_box_gets_no_key` (`mods_tests/plugin_answer.rs`). Source: review of PR #377.
+
+1508. **A review is complete only on a positive reading.** `complete` needs no "not answered all questions" warning,
+every tab `☒`, one listed answer for each tab and no empty answer. A review whose warning is worded otherwise, or whose
+answers do not parse, is incomplete: `tabs.list` offers only `cancel`, and `submit` is refused. Held by
+`a_review_is_complete_only_when_read_so` (`form_widget/tests.rs`). Source: review of PR #377.
+
+1509. **A typed answer's first character goes alone.** The plan types the first character, waits until the row shows
+exactly it (and the page and cursor unchanged), then types the rest. A text that starts with a digit or a space is
+refused before any key (off the row a digit picks an option). `PluginInput::Type` writes nothing over 500 characters.
+Held by `a_typed_answer_starts_with_one_checked_character` (`form_widget/tests.rs`) and
+`a_typed_answer_stops_when_the_row_takes_no_text` (`mods_tests/plugin_answer.rs`). Source: review of PR #377.
+
+1510. **The last key's result is read positively.** A step that leaves the page is done on another readable page, or
+when no form reads and Claude's prompt box is up (`question::prompt_box_up`: a rule, a `❯` row, a rule; not
+`prompt_text`, which any two rules satisfy, a question page too; not the indicator, which another hook can move). An
+unreadable screen waits, then stops with "the result of the last key is unknown". Held by
+`a_step_stops_on_any_screen_but_the_expected_one` (`form_widget/tests.rs`) and
+`the_last_key_is_done_only_when_the_form_is_known_gone` (`mods_tests/plugin_answer.rs`). Source: review of PR #377.
+
+1511. **A stopped or abandoned form run is always logged with the keys it pressed.** `pressed` counts the keys written
+(a key that could not be written does not count). A run past its time, in a closed tab or of a plugin that is off is
+taken out and logged `answer-stopped` at the next `tabs.answer`, `tabs.send` or `tabs.input`, and when the plugin is
+turned off. A run is stopped when someone else typed into the tab, when its time is up, and after 12 looks with no
+result. While a run is in the tab, the Enter of an earlier `tabs.input` is not pressed. Held by
+`a_form_run_stops_on_typing_time_and_waits` and `a_form_answer_is_refused_or_stopped_on_any_mismatch`
+(`mods_tests/plugin_answer.rs`). Source: review of PR #377.
