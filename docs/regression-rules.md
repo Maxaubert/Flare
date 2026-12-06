@@ -6353,8 +6353,8 @@ delay"; step 1 approved: measure and quick wins, no push protocol).
 
 ## Terminal colours stay what the program asked (2026-12-06)
 
-1490. **A colour a program asks for is drawn as that colour, under every accent, and a preset's greens never read as
-its own accent.** The cell path never reads the chrome accent: SGR 30-37/90-97 and 40-47/100-107 and 38;5/48;5 indices
+1490. **A colour a program asks for is drawn as that colour, under every accent, and a preset's greens read apart
+from its accent when that accent is a colour that is not itself a green (Volt is the known exception).** The cell path never reads the chrome accent: SGR 30-37/90-97 and 40-47/100-107 and 38;5/48;5 indices
 0-15 take the theme's sixteen (bold brightens the low eight, xterm's rule), indices 16-255 take xterm's fixed cube and
 greys, and 38;2/48;2 take the exact RGB. Only the caret (rule 1233), the find highlight and the chrome wear the accent;
 a cell inside a link span takes the link ink, which comes from the ground and the text, never the accent. The bundled
