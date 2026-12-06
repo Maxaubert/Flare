@@ -4749,6 +4749,7 @@ impl AppCtl {
                 answer,
                 generation,
             } => self.ctl_tab_answer(plugin, tab, id, digest, answer, generation),
+            CtlOp::TabAnswerStep { plugin, tab, run } => self.ctl_tab_answer_step(plugin, tab, run),
             CtlOp::TabSend {
                 plugin,
                 tab,

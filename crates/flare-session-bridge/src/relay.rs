@@ -35,13 +35,24 @@ fn string<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
     }
 }
 
+/// The longest typed answer (characters), as Flare's `tabs.answer`.
+pub const TEXT_MAX: usize = 500;
+/// The most options one answer ticks, as Flare's `tabs.answer`.
+pub const LABELS_MAX: usize = 10;
+
 /// Why `text` may not be sent, or None. The same rules as Flare's `tabs.send`.
 pub fn send_refusal(text: &str) -> Option<String> {
+    text_refusal(text, SEND_MAX)
+}
+
+/// Why `text` may not be typed (a message, or with [`TEXT_MAX`] a typed answer), or None: one line of 1 to `max`
+/// characters, no control or invisible character, no start with `/`, `!` or `#`.
+pub fn text_refusal(text: &str, max: usize) -> Option<String> {
     if text.trim().is_empty() {
         return Some("text is required".into());
     }
-    if text.chars().count() > SEND_MAX {
-        return Some(format!("a message is at most {SEND_MAX} characters"));
+    if text.chars().count() > max {
+        return Some(format!("the text is at most {max} characters"));
     }
     if text
         .chars()
@@ -146,6 +157,10 @@ pub fn handle(tool: &str, args: &Value, flare: &mut dyn Flare) -> Result<Value, 
                     "digest",
                     "option_index",
                     "option_label",
+                    "option_labels",
+                    "text",
+                    "review_action",
+                    "form",
                 ],
             )?;
             let mut p = json!({
@@ -154,16 +169,73 @@ pub fn handle(tool: &str, args: &Value, flare: &mut dyn Flare) -> Result<Value, 
                 "digest": string(args, "digest")?,
                 "kind": "choice",
             });
-            match (args.get("option_index"), args.get("option_label")) {
-                (Some(i), None) => {
-                    let i = i
+            let ways = [
+                "option_index",
+                "option_label",
+                "option_labels",
+                "text",
+                "review_action",
+            ];
+            let given: Vec<&str> = ways
+                .iter()
+                .copied()
+                .filter(|k| args.get(*k).is_some())
+                .collect();
+            if given.len() != 1 {
+                return Err(
+                    "give exactly one of option_index, option_label, option_labels, text and review_action".into(),
+                );
+            }
+            if args.get("form").is_some() && given[0] != "review_action" {
+                return Err("form goes only with review_action".into());
+            }
+            match given[0] {
+                "option_index" => {
+                    let i = args["option_index"]
                         .as_u64()
                         .filter(|i| (1..=9).contains(i))
                         .ok_or("option_index is 1 to 9")?;
                     p["index"] = json!(i);
                 }
-                (None, Some(_)) => p["label"] = json!(string(args, "option_label")?),
-                _ => return Err("give exactly one of option_index and option_label".into()),
+                "option_label" => p["label"] = json!(string(args, "option_label")?),
+                "option_labels" => {
+                    let list = args["option_labels"]
+                        .as_array()
+                        .filter(|a| (1..=LABELS_MAX).contains(&a.len()))
+                        .ok_or_else(|| {
+                            format!("option_labels is a list of 1 to {LABELS_MAX} options' words")
+                        })?;
+                    let mut out = Vec::new();
+                    for l in list {
+                        match l.as_str() {
+                            Some(s) if !s.trim().is_empty() && s.len() <= 200 => out.push(s),
+                            _ => {
+                                return Err(
+                                    "each of option_labels is an option's exact words".into()
+                                );
+                            }
+                        }
+                    }
+                    p["labels"] = json!(out);
+                }
+                "text" => {
+                    let text = args["text"]
+                        .as_str()
+                        .ok_or("text is a typed answer: one line")?;
+                    if let Some(why) = text_refusal(text, TEXT_MAX) {
+                        return Err(why);
+                    }
+                    p["text"] = json!(text);
+                }
+                _ => {
+                    let action = string(args, "review_action")?;
+                    if !matches!(action, "submit" | "cancel") {
+                        return Err("review_action is submit or cancel".into());
+                    }
+                    p["kind"] = json!("review");
+                    p["action"] = json!(action);
+                    p["form"] = json!(string(args, "form")?);
+                }
             }
             flare.call("tabs.answer", p)
         }
@@ -286,6 +358,69 @@ mod tests {
         extra["key"] = json!("2");
         assert!(handle("answer_permission", &extra, &mut f).is_err());
         assert!(handle("tabs.input", &json!({"tab": "t1", "text": "x"}), &mut f).is_err());
+        assert_eq!(f.calls.len(), before, "nothing reached Flare");
+    }
+
+    /// Rule 1506: several options, a typed answer and the review's submit or cancel map to Flare's `tabs.answer`;
+    /// anything malformed reaches Flare not at all.
+    #[test]
+    fn form_answers_are_checked_before_flare() {
+        let mut f = Fake::default();
+        let base = json!({"tab": "t1", "question_id": "q1", "digest": "d1"});
+        let with = |k: &str, v: Value| {
+            let mut a = base.clone();
+            a[k] = v;
+            a
+        };
+        handle(
+            "answer_question",
+            &with("option_labels", json!(["Single choice", "Free text"])),
+            &mut f,
+        )
+        .unwrap();
+        assert_eq!(
+            f.calls.last().unwrap().1,
+            json!({"tab": "t1", "id": "q1", "digest": "d1", "kind": "choice", "labels": ["Single choice", "Free text"]})
+        );
+        handle(
+            "answer_question",
+            &with("text", json!("Dot run one")),
+            &mut f,
+        )
+        .unwrap();
+        assert_eq!(f.calls.last().unwrap().1["text"], "Dot run one");
+        let mut review = with("review_action", json!("submit"));
+        review["form"] = json!("f1");
+        handle("answer_question", &review, &mut f).unwrap();
+        assert_eq!(
+            f.calls.last().unwrap().1,
+            json!({"tab": "t1", "id": "q1", "digest": "d1", "kind": "review", "action": "submit", "form": "f1"})
+        );
+        let before = f.calls.len();
+        let mut both = with("option_labels", json!(["A"]));
+        both["text"] = json!("x");
+        let mut stray_form = with("text", json!("x"));
+        stray_form["form"] = json!("f1");
+        for bad in [
+            with("option_labels", json!([])),
+            with("option_labels", json!("A")),
+            with("option_labels", json!(["A", ""])),
+            with(
+                "option_labels",
+                json!((0..11).map(|i| format!("o{i}")).collect::<Vec<_>>()),
+            ),
+            with("text", json!("two\nlines")),
+            with("text", json!("/permissions")),
+            with("text", json!("esc\u{1b}[200~")),
+            with("text", json!("x".repeat(TEXT_MAX + 1))),
+            with("text", json!("zero\u{200B}width")),
+            with("review_action", json!("submit")),
+            with("review_action", json!("chat")),
+            both,
+            stray_form,
+        ] {
+            assert!(handle("answer_question", &bad, &mut f).is_err(), "{bad}");
+        }
         assert_eq!(f.calls.len(), before, "nothing reached Flare");
     }
 

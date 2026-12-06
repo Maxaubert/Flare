@@ -512,3 +512,642 @@ fn a_choice_is_answered_with_a_reported_option_only() {
     want.push(b'2');
     assert_eq!(written(&f, "C:\\a"), want);
 }
+
+const FEATURES: [&str; 4] = [
+    "Single choice",
+    "Multi select",
+    "Free text",
+    "Review screen",
+];
+const Q_COLOR: &str = "Pick a color?";
+const Q_FEATURES: &str = "Which bridge features should I test? (pick any)";
+const Q_NAME: &str = "What should the test session be called?";
+
+/// A stand-in for Claude Code's AskUserQuestion form (Color, Features with several answers, Name with a typed
+/// answer, then the review), driven by the keys Flare writes into the tab, as `form_widget` expects the real one to
+/// behave (the derived screens of `form_screens.json`).
+#[derive(Default)]
+struct FormSim {
+    page: usize,
+    cursor: usize,
+    ticks: [bool; 5],
+    typed: String,
+    color: Option<String>,
+    name: Option<String>,
+    done: bool,
+    /// Space ticks the row below the cursor: a widget that does not do what Flare expects.
+    wrong_space: bool,
+    /// How much of the tab's written bytes the stand-in has read.
+    seen: usize,
+}
+
+impl FormSim {
+    fn row(&self, n: usize, words: &str) -> String {
+        let mark = if self.cursor == n { "❯" } else { " " };
+        format!("{mark} {n}. {words}")
+    }
+
+    fn rows(&self) -> Vec<String> {
+        let dashes = "─".repeat(60);
+        if self.done {
+            return vec![
+                "● Thanks.".into(),
+                String::new(),
+                dashes.clone(),
+                "❯ ".into(),
+                dashes,
+            ];
+        }
+        let b = |on: bool| if on { "☒" } else { "☐" };
+        let mut r = vec![
+            "❯ Test the bridge with a small form.".to_string(),
+            dashes.clone(),
+            format!(
+                "←  {} Color  {} Features  {} Name  ✔ Submit  →",
+                b(self.color.is_some()),
+                b(self.ticks.iter().any(|t| *t)),
+                b(self.name.is_some())
+            ),
+            String::new(),
+        ];
+        let hint = "Enter to select · Tab/Arrow keys to navigate · Esc to cancel".to_string();
+        match self.page {
+            0 => {
+                r.extend([Q_COLOR.into(), String::new()]);
+                r.push(self.row(1, "Red"));
+                r.push(self.row(2, "Blue"));
+                r.push(self.row(3, "Type something."));
+                r.extend([
+                    dashes.clone(),
+                    self.row(4, "Chat about this"),
+                    String::new(),
+                    hint,
+                ]);
+            }
+            1 => {
+                r.extend([Q_FEATURES.into(), String::new()]);
+                for (i, f) in FEATURES.iter().enumerate() {
+                    let t = if self.ticks[i] { "[✔]" } else { "[ ]" };
+                    r.push(self.row(i + 1, &format!("{t} {f}")));
+                }
+                let t = if self.ticks[4] { "[✔]" } else { "[ ]" };
+                r.push(self.row(5, &format!("{t} Type something")));
+                r.push(
+                    if self.cursor == 6 {
+                        "  ❯ Next"
+                    } else {
+                        "     Next"
+                    }
+                    .into(),
+                );
+                r.extend([
+                    dashes.clone(),
+                    "  6. Chat about this".into(),
+                    String::new(),
+                    hint,
+                ]);
+            }
+            2 => {
+                r.extend([Q_NAME.into(), String::new()]);
+                r.push(self.row(1, "Bridge test"));
+                r.push(self.row(2, "Form test"));
+                let t = if self.typed.is_empty() {
+                    "Type something."
+                } else {
+                    self.typed.as_str()
+                };
+                r.push(self.row(3, t));
+                r.extend([
+                    dashes.clone(),
+                    self.row(4, "Chat about this"),
+                    String::new(),
+                    hint,
+                ]);
+            }
+            _ => {
+                r.extend(["Review your answers".into(), String::new()]);
+                r.extend([
+                    format!(" ● {Q_COLOR}"),
+                    format!("   → {}", self.color.clone().unwrap_or_default()),
+                ]);
+                let picked: Vec<&str> = FEATURES
+                    .iter()
+                    .zip(self.ticks)
+                    .filter(|(_, t)| *t)
+                    .map(|(f, _)| *f)
+                    .collect();
+                r.extend([
+                    format!(" ● {Q_FEATURES}"),
+                    format!("   → {}", picked.join(", ")),
+                ]);
+                r.extend([
+                    format!(" ● {Q_NAME}"),
+                    format!("   → {}", self.name.clone().unwrap_or_default()),
+                ]);
+                r.extend([
+                    String::new(),
+                    "Ready to submit your answers?".into(),
+                    String::new(),
+                ]);
+                r.push(self.row(1, "Submit answers"));
+                r.push(self.row(2, "Cancel"));
+            }
+        }
+        r
+    }
+
+    /// The last row the cursor may reach on this page (Next on Features; Chat about this is never reached).
+    fn last(&self) -> usize {
+        match self.page {
+            1 => 6,
+            3 => 2,
+            _ => 3,
+        }
+    }
+
+    fn on_text_row(&self) -> bool {
+        self.page == 2 && self.cursor == 3
+    }
+
+    /// Applies the bytes written since the last look; true when the screen changed.
+    fn take(&mut self, all: &[u8]) -> bool {
+        let new = all[self.seen.min(all.len())..].to_vec();
+        self.seen = all.len();
+        let mut i = 0;
+        let mut changed = false;
+        while i < new.len() {
+            if new[i] == 0x1b && i + 2 < new.len() {
+                match new[i + 2] {
+                    b'A' => self.cursor = self.cursor.saturating_sub(1).max(1),
+                    b'B' => self.cursor = (self.cursor + 1).min(self.last()),
+                    b'C' => {
+                        self.page += 1;
+                        self.cursor = 1;
+                    }
+                    _ => {}
+                }
+                i += 3;
+                changed = true;
+                continue;
+            }
+            let b = new[i];
+            i += 1;
+            changed = true;
+            if self.on_text_row() && b != b'\r' {
+                self.typed.push(b as char);
+                continue;
+            }
+            match b {
+                b' ' if self.page == 1 && (1..=5).contains(&self.cursor) => {
+                    let at = if self.wrong_space {
+                        self.cursor
+                    } else {
+                        self.cursor - 1
+                    };
+                    self.ticks[at.min(4)] = !self.ticks[at.min(4)];
+                }
+                b'1'..=b'2' if self.page == 0 => {
+                    self.color = Some(["Red", "Blue"][usize::from(b - b'1')].into());
+                    self.page = 1;
+                    self.cursor = 1;
+                }
+                b'\r' if self.on_text_row() && !self.typed.is_empty() => {
+                    self.name = Some(self.typed.clone());
+                    self.page = 3;
+                    self.cursor = 1;
+                }
+                b'\r' if self.page == 3 => self.done = true,
+                _ => {}
+            }
+        }
+        changed
+    }
+}
+
+/// The form's hooks report.
+fn form_report() -> Value {
+    json!({"kind": "choice", "questions": [
+        {"text": Q_COLOR, "options": [{"label": "Red"}, {"label": "Blue"}]},
+        {"text": Q_FEATURES, "multi": true, "options": FEATURES.iter().map(|f| json!({"label": f})).collect::<Vec<_>>()},
+        {"text": Q_NAME, "options": [{"label": "Bridge test"}, {"label": "Form test"}]},
+    ]})
+}
+
+/// A tab with Claude asking the form, the bridge plugin on; the stand-in's first page painted.
+fn form_tab() -> (Fx, Slot, String, std::cell::RefCell<FormSim>) {
+    let (f, a, _b) = two_tabs();
+    let slot = with_fake(&f);
+    let _w = world(&f, |r| {
+        bare_plugin(r, "bridge", &["input", "tabs", "sessions"])
+    });
+    f.ctl
+        .borrow_mut()
+        .set_plugin_helpers(f.dir.path().join("plugins-logs"), "p".into());
+    turn(&f, "bridge", true);
+    bg_up(&f, &slot, "bridge");
+    f.say("C:\\a", TITLE_IDLE);
+    f.pump_until("the agent", |f| f.agent_here(&a));
+    report(&f, &a, form_report());
+    f.say("C:\\a", ASK);
+    let sim = std::cell::RefCell::new(FormSim {
+        cursor: 1,
+        ..FormSim::default()
+    });
+    sim.borrow_mut().seen = written(&f, "C:\\a").len();
+    f.say("C:\\a", &paint(&sim.borrow().rows()));
+    (f, slot, a, sim)
+}
+
+/// A `tabs.answer` call while the stand-in answers the keys Flare writes: its reply. Waits out the quiet time after
+/// the last key first.
+fn form_call(
+    f: &Fx,
+    slot: &Slot,
+    sim: &std::cell::RefCell<FormSim>,
+    n: u64,
+    params: Value,
+) -> Value {
+    std::thread::sleep(Duration::from_millis(
+        crate::plugin_answer::ANSWER_QUIET_MS + 50,
+    )); // sync-ok: test code only
+    bg_message(
+        f,
+        slot,
+        "bridge",
+        &json!({"t": "call", "id": n, "method": "tabs.answer", "params": params}).to_string(),
+    );
+    let mut got = None;
+    f.pump_until("the form answer's reply", |f| {
+        let all = written(f, "C:\\a");
+        if sim.borrow_mut().take(&all) {
+            f.say("C:\\a", &paint(&sim.borrow().rows()));
+        }
+        got = bg_posts(slot, "bridge")
+            .into_iter()
+            .find(|v| v["t"] == "reply" && v["id"] == n);
+        got.is_some()
+    });
+    got.unwrap()
+}
+
+/// The question listed now, once it shows `text` (or the review).
+fn listed_page(
+    f: &Fx,
+    slot: &Slot,
+    n: &mut u64,
+    tab: &str,
+    kind: &str,
+    text: Option<&str>,
+) -> Value {
+    listed_where(f, slot, n, tab, |q| {
+        q["kind"] == kind && text.is_none_or(|t| q["text"] == t)
+    })
+}
+
+/// The question listed now, once it has a digest and passes `ok`.
+fn listed_where(f: &Fx, slot: &Slot, n: &mut u64, tab: &str, ok: impl Fn(&Value) -> bool) -> Value {
+    let mut q = Value::Null;
+    f.pump_until("the listed page", |f| {
+        look(f);
+        *n += 1;
+        let v = bg_call(f, slot, "bridge", *n, "tabs.list", json!({}));
+        q = v["result"]["tabs"]
+            .as_array()
+            .and_then(|a| a.iter().find(|t| t["id"] == tab))
+            .map(|t| t["question"].clone())
+            .unwrap_or(Value::Null);
+        q["digest"].is_string() && ok(&q)
+    });
+    q
+}
+
+/// Rules 1500 to 1505: a whole form is answered page by page: one option, several ticks, a typed answer, the review's
+/// Submit; each page reported with where it stands in the form, each key checked on screen.
+#[test]
+fn a_form_is_answered_page_by_page() {
+    let (f, slot, a, sim) = form_tab();
+    let mut n = 1000;
+    let q = listed_page(&f, &slot, &mut n, &a, "choice", Some(Q_COLOR));
+    assert_eq!(
+        (q["index"].clone(), q["total"].clone()),
+        (json!(1), json!(3)),
+        "{q}"
+    );
+    assert_eq!(q["typed_answer"], true);
+    let form = q["form"].clone();
+    assert!(form.as_str().is_some_and(|k| k.starts_with('f')));
+    let labels: Vec<&str> = q["tabs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["label"].as_str().unwrap())
+        .collect();
+    assert_eq!(labels, ["Color", "Features", "Name"]);
+    let v = form_call(
+        &f,
+        &slot,
+        &sim,
+        1,
+        json!({"tab": a, "id": q["id"], "digest": q["digest"], "kind": "choice", "label": "Blue"}),
+    );
+    assert_eq!(v["result"]["key"], 2, "{v}");
+    // Features: several answers.
+    let q = listed_page(&f, &slot, &mut n, &a, "choice", Some(Q_FEATURES));
+    assert_eq!(
+        (q["index"].clone(), q["multi"].clone()),
+        (json!(2), json!(true)),
+        "{q}"
+    );
+    assert_eq!(q["ticked"], json!([]));
+    assert_eq!(q["form"], form, "one form, one key");
+    let before = written(&f, "C:\\a").len();
+    let v = form_call(
+        &f,
+        &slot,
+        &sim,
+        2,
+        json!({"tab": a, "id": q["id"], "digest": q["digest"], "kind": "choice", "labels": ["Free text", "single choice"]}),
+    );
+    assert_eq!(v["result"]["answered"], true, "{v}");
+    assert_eq!(v["result"]["picked"], json!(["Single choice", "Free text"]));
+    assert_eq!(v["result"]["now"]["text"], Q_NAME);
+    assert_eq!(
+        &written(&f, "C:\\a")[before..],
+        b" \x1b[B\x1b[B \x1b[C",
+        "Space, Down, Down, Space, Right"
+    );
+    assert_eq!(sim.borrow().ticks, [true, false, true, false, false]);
+    // Name: a typed answer.
+    let q = listed_page(&f, &slot, &mut n, &a, "choice", Some(Q_NAME));
+    assert_eq!(
+        (q["index"].clone(), q["typed_answer"].clone()),
+        (json!(3), json!(true))
+    );
+    let before = written(&f, "C:\\a").len();
+    let v = form_call(
+        &f,
+        &slot,
+        &sim,
+        3,
+        json!({"tab": a, "id": q["id"], "digest": q["digest"], "kind": "choice", "text": "Dot run one"}),
+    );
+    assert_eq!(v["result"]["answered"], true, "{v}");
+    assert_eq!(
+        &written(&f, "C:\\a")[before..],
+        b"\x1b[B\x1b[BDot run one\r"
+    );
+    // The review: the answers listed, the same form; Submit.
+    let q = listed_page(&f, &slot, &mut n, &a, "review", None);
+    assert_eq!(q["form"], form);
+    assert_eq!(q["complete"], true);
+    assert_eq!(q["actions"], json!(["submit", "cancel"]));
+    assert_eq!(q["review_answers"][1]["answer"], "Single choice, Free text");
+    assert_eq!(q["review_answers"][2]["answer"], "Dot run one");
+    let v = form_call(
+        &f,
+        &slot,
+        &sim,
+        4,
+        json!({"tab": a, "id": q["id"], "digest": q["digest"], "kind": "review", "action": "submit", "form": form}),
+    );
+    assert_eq!(v["result"]["answered"], true, "{v}");
+    assert!(sim.borrow().done);
+    // Every form answer is logged whole before its first key, and its end.
+    let log = log_lines(&f);
+    let started: Vec<&Value> = log
+        .iter()
+        .filter(|l| l["action"] == "answer" && l["keys"].is_array())
+        .collect();
+    assert_eq!(started.len(), 3, "{log:?}");
+    assert_eq!(
+        started[0]["keys"],
+        json!(["Space", "Down", "Down", "Space", "Right"])
+    );
+    assert_eq!(
+        log.iter().filter(|l| l["action"] == "answer-done").count(),
+        3
+    );
+}
+
+/// Rules 1501 to 1503 and 1505: refused before any key: a tick on screen not asked for, an option not on screen, a
+/// typed answer on a question with several answers, the review of another form, a digit while the cursor is on the
+/// Type something row. A widget that does something else than expected stops the plan after that key.
+#[test]
+fn a_form_answer_is_refused_or_stopped_on_any_mismatch() {
+    let (f, slot, a, sim) = form_tab();
+    let mut n = 2000;
+    // A digit while the cursor stands on the Type something row: it would be typed, so nothing.
+    sim.borrow_mut().cursor = 3;
+    f.say("C:\\a", &paint(&sim.borrow().rows()));
+    let q = listed_page(&f, &slot, &mut n, &a, "choice", Some(Q_COLOR));
+    let base = written(&f, "C:\\a");
+    let v = form_call(
+        &f,
+        &slot,
+        &sim,
+        1,
+        json!({"tab": a, "id": q["id"], "digest": q["digest"], "kind": "choice", "index": 1}),
+    );
+    assert_eq!(code_of_reply(&v), "busy", "{v}");
+    assert_eq!(written(&f, "C:\\a"), base);
+    // Several answers on a page that takes one: refused.
+    let v = form_call(
+        &f,
+        &slot,
+        &sim,
+        2,
+        json!({"tab": a, "id": q["id"], "digest": q["digest"], "kind": "choice", "labels": ["Red"]}),
+    );
+    assert_eq!(code_of_reply(&v), "bad_params", "{v}");
+    sim.borrow_mut().cursor = 1;
+    f.say("C:\\a", &paint(&sim.borrow().rows()));
+    let q = listed_page(&f, &slot, &mut n, &a, "choice", Some(Q_COLOR));
+    let v = form_call(
+        &f,
+        &slot,
+        &sim,
+        3,
+        json!({"tab": a, "id": q["id"], "digest": q["digest"], "kind": "choice", "index": 1}),
+    );
+    assert_eq!(v["result"]["key"], 1, "{v}");
+    // Features, with Multi select ticked by someone else.
+    sim.borrow_mut().ticks[1] = true;
+    f.say("C:\\a", &paint(&sim.borrow().rows()));
+    let q = listed_where(&f, &slot, &mut n, &a, |q| {
+        q["ticked"] == json!(["Multi select"])
+    });
+    let base = written(&f, "C:\\a");
+    let call = |k: u64, p: Value| {
+        let mut full = json!({"tab": a, "id": q["id"], "digest": q["digest"], "kind": "choice"});
+        for (key, val) in p.as_object().unwrap() {
+            full[key] = val.clone();
+        }
+        form_call(&f, &slot, &sim, k, full)
+    };
+    for (k, (p, want)) in [
+        (json!({"labels": ["Free text"]}), "never unticks"),
+        (
+            json!({"labels": ["Everything"]}),
+            "not one of the question's options",
+        ),
+        (
+            json!({"labels": ["Type something"]}),
+            "not one of the question's options",
+        ),
+        (
+            json!({"text": "Something else"}),
+            "only for a question that takes one answer",
+        ),
+        (json!({"index": 1}), "several answers"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let v = call(10 + k as u64, p.clone());
+        assert_eq!(code_of_reply(&v), "bad_params", "{p}: {v}");
+        assert!(
+            v["error"]["message"].as_str().unwrap().contains(want),
+            "{p}: {v}"
+        );
+    }
+    assert_eq!(written(&f, "C:\\a"), base, "nothing was pressed");
+    // A widget whose Space ticks another row: the plan stops after that key, nothing more is pressed.
+    {
+        let mut s = sim.borrow_mut();
+        s.ticks[1] = false;
+        s.wrong_space = true;
+    }
+    f.say("C:\\a", &paint(&sim.borrow().rows()));
+    let q2 = listed_where(&f, &slot, &mut n, &a, |q| {
+        q["text"] == Q_FEATURES && q["ticked"] == json!([])
+    });
+    let before = written(&f, "C:\\a").len();
+    let v = form_call(
+        &f,
+        &slot,
+        &sim,
+        20,
+        json!({"tab": a, "id": q2["id"], "digest": q2["digest"], "kind": "choice", "labels": ["Single choice", "Review screen"]}),
+    );
+    assert_eq!(code_of_reply(&v), "not_found", "{v}");
+    assert!(
+        v["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("stopped after 1 of"),
+        "{v}"
+    );
+    assert_eq!(&written(&f, "C:\\a")[before..], b" ", "only the first key");
+    assert!(
+        refused_lines(&f, "bridge")
+            .iter()
+            .any(|l| l["action"] == "answer-stopped"),
+        "the stop is logged"
+    );
+    // The same listed page again: answered once already.
+    let v = form_call(
+        &f,
+        &slot,
+        &sim,
+        21,
+        json!({"tab": a, "id": q2["id"], "digest": q2["digest"], "kind": "choice", "labels": ["Single choice"]}),
+    );
+    assert_eq!(code_of_reply(&v), "not_found", "{v}");
+    // The review of another form: refused. The review with a question its hooks did not report: refused.
+    {
+        let mut s = sim.borrow_mut();
+        *s = FormSim {
+            page: 3,
+            cursor: 1,
+            ticks: [true, false, false, false, false],
+            color: Some("Red".into()),
+            name: Some("Run".into()),
+            seen: s.seen,
+            ..FormSim::default()
+        };
+    }
+    f.say("C:\\a", &paint(&sim.borrow().rows()));
+    let r = listed_page(&f, &slot, &mut n, &a, "review", None);
+    let base = written(&f, "C:\\a");
+    let v = form_call(
+        &f,
+        &slot,
+        &sim,
+        30,
+        json!({"tab": a, "id": r["id"], "digest": r["digest"], "kind": "review", "action": "submit", "form": "f0000000000000000"}),
+    );
+    assert_eq!(code_of_reply(&v), "not_found", "{v}");
+    report(
+        &f,
+        &a,
+        json!({"kind": "choice", "questions": [{"text": "Something else?", "options": [{"label": "A"}, {"label": "B"}]}]}),
+    );
+    let v = form_call(
+        &f,
+        &slot,
+        &sim,
+        31,
+        json!({"tab": a, "id": r["id"], "digest": r["digest"], "kind": "review", "action": "submit", "form": r["form"]}),
+    );
+    assert!(
+        matches!(code_of_reply(&v).as_str(), "not_found"),
+        "a mixed report gives no questions, so the review is not ours: {v}"
+    );
+    assert_eq!(
+        written(&f, "C:\\a"),
+        base,
+        "nothing was pressed on the review"
+    );
+    // While a form answer runs in the tab, no other answer or input of a plugin goes in.
+    let rows = f.ctl.borrow().handle_of(&a).unwrap().question_rows();
+    let screen = flare_agent::form_widget::read_form(&rows).expect("the review");
+    let plan = flare_agent::form_widget::plan_review(
+        &screen,
+        flare_agent::form_widget::ReviewAction::Cancel,
+    )
+    .unwrap();
+    let generation = bridge_generation(&f);
+    {
+        let mut c = f.ctl.borrow_mut();
+        let m = c.mods.as_mut().unwrap();
+        m.form_runs.insert(
+            a.clone(),
+            crate::plugin_answer::FormRun {
+                run: 99,
+                plugin: "bridge".into(),
+                generation,
+                what: "test".into(),
+                digest: "d".into(),
+                plan,
+                next: 0,
+                waits: 0,
+                last_key: std::time::Instant::now(),
+                deadline: std::time::Instant::now() + Duration::from_secs(30),
+            },
+        );
+    }
+    let e = f
+        .ctl
+        .borrow_mut()
+        .ctl_tab_input("bridge".into(), a.clone(), "x".into(), false, generation)
+        .unwrap_err();
+    assert_eq!(e.code, code::BUSY);
+    let v = form_call(
+        &f,
+        &slot,
+        &sim,
+        40,
+        json!({"tab": a, "id": r["id"], "digest": r["digest"], "kind": "review", "action": "cancel", "form": r["form"]}),
+    );
+    assert_eq!(code_of_reply(&v), "busy", "{v}");
+    assert_eq!(written(&f, "C:\\a"), base);
+}
+
+/// The bridge plugin's generation now.
+fn bridge_generation(f: &Fx) -> u64 {
+    f.ctl
+        .borrow()
+        .mods
+        .as_ref()
+        .map_or(0, |m| m.hub().generation("bridge"))
+}

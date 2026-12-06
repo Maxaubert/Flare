@@ -188,16 +188,29 @@ pub fn pending_json(
             if let Some(HookQuestion::Choice { questions }) = hook {
                 v["tool"] = json!("AskUserQuestion");
                 // Exactly one: two reported questions with the same words cannot be told apart on screen.
-                let mut matched = questions.iter().filter(|q| same_words(&q.text, t));
-                if let (Some(ask), None) = (matched.next(), matched.next()) {
+                let mut matched = questions
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, q)| same_words(&q.text, t));
+                if let (Some((i, ask)), None) = (matched.next(), matched.next()) {
                     set_choice(&mut v, ask);
+                    // Which of the form's questions this is (rule 1504): 1-based, of how many.
+                    v["index"] = json!(i + 1);
+                    v["total"] = json!(questions.len());
                 }
             }
         }
         Screen::Review => {
             v["kind"] = json!("review");
-            if let Some(HookQuestion::Choice { .. }) = hook {
+            if let Some(HookQuestion::Choice { questions }) = hook {
                 v["tool"] = json!("AskUserQuestion");
+                // The form's questions, so a review answer can check that the review lists only them (rule 1505).
+                v["questions"] = json!(
+                    questions
+                        .iter()
+                        .map(|q| clean_text(&q.text, TEXT_MAX))
+                        .collect::<Vec<_>>()
+                );
             }
         }
         Screen::Permission(line) => {

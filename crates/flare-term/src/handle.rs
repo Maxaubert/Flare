@@ -46,6 +46,13 @@ pub enum PluginInput<'a> {
     /// phase 3): typed as a key, never a paste. Only the app's answer path sends it, after it read the choices on
     /// screen; anything outside 1 to 9 writes nothing.
     Choose(u8),
+    /// One key of a form answer (`tabs.answer` with several answers, a typed answer or the review; session bridge
+    /// forms): an arrow, Space or Enter, encoded with the tab's cursor-key mode. Only the app's answer path sends it,
+    /// one key per step, after it read the form's page on screen.
+    Key(flare_agent::form_widget::FormKey),
+    /// The words of a typed answer, typed as keys (never a paste) into the form's "Type something" row the app found
+    /// the cursor on. A text with any control character writes nothing.
+    Type(&'a str),
 }
 
 /// What the tab menu's "Claude sessions" rows type (rules 2 and 1381): fixed words, never caller text. `Exit` ends an
@@ -848,6 +855,25 @@ impl TermHandle {
                 self.sh.finish_reveal();
                 self.sh.snap_to_bottom();
                 self.sh.mgr.write(&self.sh.id, &[b'0' + n]);
+                self.sh.mark_typed();
+            }
+            PluginInput::Key(k) => {
+                if self.is_remote() {
+                    return false;
+                }
+                let bytes = k.bytes(self.mode().app_cursor);
+                self.sh.finish_reveal();
+                self.sh.snap_to_bottom();
+                self.sh.mgr.write(&self.sh.id, bytes);
+                self.sh.mark_typed();
+            }
+            PluginInput::Type(text) => {
+                if text.is_empty() || text.chars().any(char::is_control) || self.is_remote() {
+                    return false;
+                }
+                self.sh.finish_reveal();
+                self.sh.snap_to_bottom();
+                self.sh.mgr.write(&self.sh.id, text.as_bytes());
                 self.sh.mark_typed();
             }
         }

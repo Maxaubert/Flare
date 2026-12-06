@@ -321,6 +321,7 @@ impl AppCtl {
                 "typing into a terminal needs the input permission",
             ));
         }
+        self.form_not_running(&tab)?;
         let Some(h) = self.handle_of(&tab) else {
             return Err(CtlError::new(
                 code::UNAVAILABLE,
@@ -358,6 +359,7 @@ impl AppCtl {
         if !self.is_shell_tab(tab)
             || self.plugin_still_on(plugin, generation).is_err()
             || !self.plugin_holds(plugin, Permission::Input)
+            || self.form_not_running(tab).is_err()
         {
             return;
         }

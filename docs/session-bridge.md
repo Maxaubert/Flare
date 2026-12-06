@@ -12,7 +12,7 @@ A ChatGPT dot (or any MCP client) reaches Flare through OpenAI's Secure MCP Tunn
 | `list_sessions` | Each Claude tab: id, title, folder, state, and its pending question (id, digest, kind, text, tool, options, allowed answers) | no |
 | `read_session` | The last 1 to 50 entries of a tab's conversation, each cut to 1000 characters | no |
 | `send_message` | One line (up to 2000 characters) into a Claude tab that waits for a message | yes |
-| `answer_question` | Picks one reported option of an AskUserQuestion | yes |
+| `answer_question` | Answers one page of an AskUserQuestion form: one option, several options, a typed answer, or the review's Submit or Cancel | yes |
 | `answer_permission` | `allow_once` or `deny` on a permission prompt | yes |
 
 Phase 0 showed that ChatGPT does **not** ask before it calls a write tool. So Flare holds every gate itself:
@@ -29,7 +29,18 @@ Phase 0 showed that ChatGPT does **not** ask before it calls a write tool. So Fl
   the very text the digest covers (the tool, the whole command or edit, the choices). The hook's short preview is not
   passed on. A box with no top border on screen, or taller than 120 rows, cannot be answered.
 - **Only reported options.** An AskUserQuestion answer must be one of the options the hooks reported, and the options on
-  screen must match them. Questions with several answers are refused.
+  screen must match them. A digit is pressed only while the cursor is on one of them.
+- **Forms, one page at a time, each key checked** (2026-12-06, rules 1500 to 1506). A form shows one question at a
+  time under its tab row, then a review. `list_sessions` says which page shows (`index` of `total`, the `tabs`, the
+  `form` key). A question with several answers takes the options to tick: Flare moves the cursor with Down or Up,
+  ticks with Space, then moves on with Right. It never unticks, and refuses the answer when an option is ticked that
+  was not asked for. A question with one answer can take a typed answer in its "Type something" row (one line, at most
+  500 characters, the rules of a message), Enter only once the row shows exactly that text. The review takes its own
+  Submit (only when every question is answered) or Cancel, for the same form only. Flare plans all keys from one
+  reading of the screen, logs the plan before the first key, and checks the screen after every key: anything but the
+  expected screen stops the answer with nothing more pressed. While an answer runs, the tab takes no other answer,
+  message or input from a plugin. Not supported: notes on an option, a typed answer on a question with several
+  answers, "Chat about this".
 - **Only to a waiting Claude.** A message goes only into Claude's empty prompt box while it neither works nor asks. One
   line, no control or invisible characters, and never starting with `/`, `!` or `#`. Its Enter follows only when the
   box holds that text.
@@ -98,8 +109,17 @@ command is clearly safe and read-only; otherwise deny or tell me. Never send a m
 - That `PermissionRequest` fires for every permission prompt. A permission answer needs the hook's tool; without it
   Flare refuses (the safe direction).
 - That `/`, `!` and `#` are all of Claude Code's input prefixes that do something other than send a message.
-- That one digit picks an AskUserQuestion option: the measured widget screens record Enter, arrows, space and typing,
-  never a digit. Check this first. A question with several parts ends on a review screen, which the bridge does not answer.
+- One digit picks an AskUserQuestion option: verified live on 2026-12-06 (Max's dot answered Blue for Color, and the
+  form moved on to its next question).
+- Form keys (2026-12-06). Measured (`crates/flare-agent/tests/fixtures/question_widget_screens.json`, Claude Code
+  2.1.301): Space ticks the cursor's row, Right shows the next question, typed text stands in the "Type something"
+  row, the review's rows. Not measured, only derived (`form_screens.json`, labelled derived): Down and Up move the
+  cursor one option, Right keeps the ticks of a question with several answers, Enter on the review presses the
+  cursor's row, typed text goes into the "Type something" row as soon as the cursor stands on it, and a single
+  question with several answers also gets a tab row. If any of these differs, the step check stops the answer after
+  that key (the safe direction). Check by hand once with a three-question test form: several answers, a typed answer,
+  then submit. To measure, re-run the probe of `research/sonara/2026-10-16-question-widget-probe.md` (a hidden ConPTY,
+  pyte) with a multi-select question, Down presses and the review; no such harness is in this repo.
 - `tabs.send` answers `enter: true` when the Enter is scheduled, not pressed. A skipped Enter is logged and leaves a
   draft, and later sends are `busy` until it is cleared.
 - The permission box's layout: that its top border is a solid rule from the first column and every row inside it is
@@ -116,5 +136,6 @@ command is clearly safe and read-only; otherwise deny or tell me. Never send a m
 - `crates/flare-session-bridge/`: the program (`src/mcp.rs` the MCP side, `src/relay.rs` the five tools, `src/link.rs`
   the pipe and the link to Flare), the plugin manifest (`plugin/plugin.json`) and `pack.ps1`.
 - Flare's side: `tabs.answer` and `tabs.send` (`docs/surfaces/protocol.md`), `crates/flare/src/plugin_answer.rs`,
-  `crates/flare/src/appctl/answer_glue.rs`, `crates/flare-agent/src/live_prompt.rs`.
-- Regression rules 1444 to 1452 (`docs/regression-rules.md`).
+  `crates/flare/src/appctl/answer_glue.rs`, `crates/flare-agent/src/live_prompt.rs`, and for forms
+  `crates/flare-agent/src/form_widget.rs` (the page reader, the key plans and the step check).
+- Regression rules 1444 to 1452 and 1500 to 1506 (`docs/regression-rules.md`).

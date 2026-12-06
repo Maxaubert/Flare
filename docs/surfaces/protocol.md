@@ -499,6 +499,16 @@ plugin without `sessions`, never for the agent (rule S3):
   that only time pairs with the prompt. `detail_cut` is true when `detail` was cut. `answers`, on a permission prompt
   only, lists what its choices allow: `allow_once` when one choice reads exactly "Yes", `deny` when one starts with
   "No".
+- The review (`kind` `review`, session bridge forms 2026-12-06, rule 1503) has a `digest` and `screen` too: its rows
+  from the tab row to its last choice, the answers listed among them. With the hooks' report it has `questions`, the
+  form's question words (a review answer checks the review lists only those).
+- Forms (session bridge forms 2026-12-06, rules 1504 and 1505), on a `choice` or `review` whose form page Flare reads
+  whole: `form` (`f` and 16 hex, a keyed digest of the tab labels: the same on every page of one form, another for
+  another form), `tabs` (`[{label, answered}]`, `answered` when its box is `☒`). On a `choice` the hooks matched:
+  `index` and `total` (which of how many questions, 1-based, kept only when `total` equals the tabs on screen); with
+  `multi` true `ticked` (the options ticked now); with `multi` false `typed_answer` (true when its "Type something" row
+  is on screen and empty). On a `review`: `review_answers` (`[{question, answer}]` as listed), `complete` (false while
+  the review says not every question was answered) and `actions` (`submit` only when complete, and `cancel`).
 
 ### tabs.badge.set, tabs.badge.clear, tabs.progress.set, tabs.progress.clear (plugins phase 1)
 
@@ -580,7 +590,7 @@ answer both kinds of question and send messages, with no per-action approval in 
 
 | Method | Params | Result |
 |---|---|---|
-| `tabs.answer` | `tab`, `id` and `digest` (as `tabs.list` gave them), `kind` (`permission` or `choice`); for `permission` `answer` (`allow_once` or `deny`) and `tool` (as listed); for `choice` exactly one of `index` (1 to 9) and `label` | `{answered: true, key, label}`: the digit pressed and the words of the choice it picked |
+| `tabs.answer` | `tab`, `id` and `digest` (as `tabs.list` gave them), `kind` (`permission`, `choice` or `review`); for `permission` `answer` (`allow_once` or `deny`) and `tool` (as listed); for `choice` exactly one of `index` (1 to 9), `label`, `labels` (1 to 10 options' words, a question with `multi` true) and `text` (a typed answer, a question with `multi` false: one line of at most 500 characters, the rules of `tabs.send`); for `review` `action` (`submit` or `cancel`) and `form` (as listed) | `{answered: true, key, label}`: the digit pressed and the words of the choice it picked; for `labels`, `text` and `review` `{answered: true, keys, picked, now}`: how many keys, what was given, and the page now (`{page: question, text}`, `{page: review}` or `{page: none}`) |
 | `tabs.send` | `tab`, `text` (1 to 2000 characters, one line) | `{typed: true, enter}` once the paste is written; the Enter follows 300 ms later |
 
 `tabs.answer` (rules 1445 to 1447) presses one digit, as a key, never a paste (`PluginInput::Choose`), and only when:
@@ -594,8 +604,30 @@ on screen, never from a number the caller gives: `allow_once` is the one choice 
 that starts with "No"; a choice that allows more ("Yes, and don't ask again ...", "... during this session",
 "auto-accept") is never pressed, whatever its number. A `choice` is one of the options the hooks reported for the
 question on screen, by number or exact words, and only while the options on screen start with exactly those words;
-Claude Code's own rows ("Type something.", "Chat about this") are never picked, and a question with check boxes
-(several answers) is refused. The review screen and `unknown` cannot be answered.
+Claude Code's own rows ("Type something.", "Chat about this") are never picked by a digit, a question with check boxes
+(several answers) takes `labels` instead, and a digit is pressed only while the cursor stands on a reported option (on
+the "Type something" row a digit would be typed into it: `busy`). `unknown` cannot be answered.
+
+Form answers (session bridge forms 2026-12-06, rules 1500 to 1506): `labels`, `text` and `review` pass every check
+above (the digest, the id, answered once, the quiet second), then Flare reads the form's page and plans every key from
+that one reading (`flare_agent::form_widget`), each with what the screen must show after it:
+- `labels`: each option to tick is reached with Down or Up and ticked with Space; one already ticked gets no key; an
+  option or the "Type something" row ticked on screen that was not named refuses the whole answer (Flare never unticks);
+  a name that is not one reported option is refused. Then Right moves to the next page.
+- `text`: the cursor is moved onto the empty "Type something" row, the text typed as keys (never a paste), and Enter
+  pressed once that row shows exactly the text (wrapped rows joined). Refused on a question with check boxes or when
+  the row already holds words.
+- `review`: only on the review of the same form (`form` matches, every question listed is one the hooks reported), the
+  cursor moved onto the review's own "Submit answers" or "Cancel" row, then Enter. `submit` is refused while the review
+  says not every question was answered. "Chat about this" is never reached.
+The whole plan (its keys in words, what was given, the digest, the rows) is one `answer` line in the actions log before
+the first key, and the prompt is remembered as answered. The call's thread then looks every 120 ms: the tab, the
+plugin and Claude are checked again, nobody else typed since the last key, and the screen shows that key's result
+before the next key is pressed. The screen from before the key is waited on (at most about 1.5 s a key, 12 s in all);
+anything else stops the answer (`not_found`, "stopped after N of M keys"), nothing more is pressed, and an
+`answer-stopped` line goes to the refused log. A finished answer is an `answer-done` line. While an answer runs the tab
+takes no other `tabs.answer`, `tabs.send` or `tabs.input` from a plugin (`busy`). Notes on an option, a typed answer on a
+question with check boxes and "Chat about this" are not supported.
 
 `tabs.send` (rule 1448) types the text as a paste into a tab whose agent is Claude, neither working nor asking, with
 Claude's prompt box on screen and empty. Refused: any control character (Flare presses the Enter itself), any
