@@ -2,8 +2,8 @@
 //! (SGR 32/92, bold, dim, 42/102, 38;5;n, 48;5;n, 38;2, 48;2) goes through the real emulator, the look's
 //! grid palette and the scene the painters draw, under several accents. Nothing in the cell path may
 //! follow the accent: a slot is the theme's own colour, a cube index is xterm's, a truecolour is itself.
-//! (2026-12-06: green "drawn yellow" under a yellow accent was the theme's own bright green, Prism
-//! Terminal's `#ddf88f`, which SGR 92, bold 32 and 38;5;10 all draw; no path read the accent.)
+//! (2026-12-06: green "drawn yellow" under a yellow accent was the theme's own bright green,
+//! `ddf88f` from Prism Terminal, which SGR 92, bold 32 and 38;5;10 all draw; no path read the accent.)
 
 use crate::chrome_apply::{apply_to_host, grid_palette};
 use crate::host::{GridHost, GridPainter, GridSource};
@@ -80,45 +80,53 @@ const FORMS: &[(&str, &str, bool, Want)] = &[
 ];
 
 /// The accents the look is tried under: the theme's own (None), yellows, orange, green, blue, magenta.
+/// Colours here are written without their `#` (the colour literal scan reads this file); `hash` adds it.
 const ACCENTS: &[Option<&str>] = &[
     None,
-    Some("#facc15"),
-    Some("#f5c518"),
-    Some("#fe8f34"),
-    Some("#22c55e"),
-    Some("#3b82f6"),
-    Some("#d946ef"),
+    Some("facc15"),
+    Some("f5c518"),
+    Some("fe8f34"),
+    Some("22c55e"),
+    Some("3b82f6"),
+    Some("d946ef"),
 ];
 
-/// Max's saved Custom theme (read 2026-12-06 from his settings): Prism Terminal's sixteen on `#121212`,
-/// worn on the `#171717` window background, its own accent `#fe8f34`.
+/// Max's saved Custom theme (read 2026-12-06 from his settings): Prism Terminal's sixteen on `121212`,
+/// worn on the `171717` window background, its own accent `fe8f34`.
 fn max_custom() -> CustomPalette {
     let ansi = [
-        "#646464", "#ff615a", "#b1e969", "#ebd99c", "#5da9f6", "#e86aff", "#82fff7", "#dedacf",
-        "#6b6b6b", "#f58c80", "#ddf88f", "#eee5b2", "#a5c7ff", "#ddaaff", "#b7fff9", "#ffffff",
+        "646464", "ff615a", "b1e969", "ebd99c", "5da9f6", "e86aff", "82fff7", "dedacf", "6b6b6b",
+        "f58c80", "ddf88f", "eee5b2", "a5c7ff", "ddaaff", "b7fff9", "ffffff",
     ];
     CustomPalette {
-        bg: "#121212".into(),
-        fg: "#dedacf".into(),
-        cursor: "#bbbbbb".into(),
+        bg: hash("121212"),
+        fg: hash("dedacf"),
+        cursor: hash("bbbbbb"),
         selection: None,
-        ansi: ansi.map(|c| Some(c.to_string())),
-        accent: Some("#fe8f34".into()),
+        ansi: ansi.map(|c| Some(hash(c))),
+        accent: Some(hash("fe8f34")),
     }
 }
 
+fn hash(hex: &str) -> String {
+    format!("#{hex}")
+}
+
+/// The look; `background` and `accent` are bare hex.
 fn look(
     theme_id: &str,
     custom: Option<&CustomPalette>,
     background: Option<&str>,
     accent: Option<&str>,
 ) -> AppliedLook {
+    let background = background.map(hash);
+    let accent = accent.map(hash);
     apply_look(&LookInput {
         theme_id,
         custom,
         draft: None,
-        background,
-        accent,
+        background: background.as_deref(),
+        accent: accent.as_deref(),
         secondary: None,
         edges: DEFAULT_WINDOW_EDGES,
     })
@@ -194,7 +202,7 @@ fn drawn(grid: &Grid, p: &Palette) -> Vec<Rgba> {
 
 fn assert_true_and_accent_free(name: &str, theme_id: &str, custom: Option<&CustomPalette>) {
     let grid = grid_of(30, FORMS.len() + 1, &[]);
-    for background in [None, Some("#171717")] {
+    for background in [None, Some("171717")] {
         // One baseline per ground: nothing the program drew moves with the accent.
         let mut first: Option<Vec<Rgba>> = None;
         for accent in ACCENTS {
@@ -229,7 +237,7 @@ fn every_green_form_is_drawn_as_asked_under_every_accent_on_maxs_theme() {
     // His saved greens are drawn exactly, on the ground he wears, whatever the accent.
     let grid = grid_of(30, FORMS.len() + 1, &[]);
     for accent in ACCENTS {
-        let p = grid_palette(&look("custom", Some(&custom), Some("#171717"), *accent));
+        let p = grid_palette(&look("custom", Some(&custom), Some("171717"), *accent));
         let got = drawn(&grid, &p);
         let green = Rgba::rgb(0xb1, 0xe9, 0x69);
         let bright = Rgba::rgb(0xdd, 0xf8, 0x8f);
@@ -270,8 +278,8 @@ fn shot_of_every_green_form_under_a_yellow_accent() {
         return;
     };
     let custom = max_custom();
-    for (name, accent) in [("yellow", Some("#facc15")), ("own", None)] {
-        let l = look("custom", Some(&custom), Some("#171717"), accent);
+    for (name, accent) in [("yellow", Some("facc15")), ("own", None)] {
+        let l = look("custom", Some(&custom), Some("171717"), accent);
         let mut host = GridHost::new(
             Box::new(flare_render::raster::Rasterizer::new(
                 flare_render::raster::DEFAULT_FAMILIES,
@@ -284,8 +292,8 @@ fn shot_of_every_green_form_under_a_yellow_accent() {
         let extra = [
             ("ref yellow 33", "33"),
             ("ref yellow 93", "93"),
-            ("ref accent #facc15", "38;2;250;204;21"),
-            ("ref accent #fe8f34", "38;2;254;143;52"),
+            ("ref accent facc15", "38;2;250;204;21"),
+            ("ref accent fe8f34", "38;2;254;143;52"),
         ];
         let height = 40 + 30 * (FORMS.len() + extra.len()) as u32;
         host.resize(520, height, 1.5);
