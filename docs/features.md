@@ -176,7 +176,7 @@ are added as milestones land.
 ## Themes, fonts, material (M4), 2026-10-17
 
 - **Flare wears Prism Terminal's look.** All 39 themes with their exact values (generated from
-  Prism Terminal's own code by `tools/oracle`, so no value is typed by hand), the Custom theme, and
+  Prism Terminal's own code by `tools/oracle`, so no value is typed by hand; where a preset's ANSI colour did not read as its name, Flare's named-colour layer moves it, rule 1490), the Custom theme, and
   the 31 window chrome tokens derived from the terminal theme. Every ink is measured against the
   ground it sits on: light or dark comes from the measured ground, never from a theme name. Text
   4.5:1, marks 3:1, sidebar tab names 7:1, name flip under 2:1.

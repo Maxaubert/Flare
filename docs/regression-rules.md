@@ -198,7 +198,7 @@ builds it; `docs/parity.md` holds the matching checklist lines.
 
 ## Theme, material and fonts (M4)
 
-148. **The oracle is Prism Terminal's own code: a colour test compares exact strings against it.** Native: the fixtures in `crates/flare-theme/tests/fixtures` are written by `tools/oracle` from Prism Terminal's theme modules, and the `oracle_*` tests compare exact strings; if a Rust function disagrees with a fixture, the function is wrong, never the fixture (the one exception is the 1-unit floating-point note in the M4 plan). The see-through fixtures (`chrome_alpha_sweep.json`, `chrome_levels.json`) and PT's glass variants went with the see-through window on 2026-11-28 (DIFF-30): only the solid rows are compared. Pinned by `oracle_every_preset_resolves_as_it_did`, `oracle_every_preset_solid_variants`, `oracle_edges_picks_and_levels`, `presets_data_equals_the_oracle` and `retired_map_equals_the_oracle`. Source: tools/oracle/README.md; core/renderer/lib/termTheme.snapshot.test.ts.
+148. **The oracle is Prism Terminal's own code: a colour test compares exact strings against it.** Native: the fixtures in `crates/flare-theme/tests/fixtures` are written by `tools/oracle` from Prism Terminal's theme modules, and the `oracle_*` tests compare exact strings; if a Rust function disagrees with a fixture, the function is wrong, never the fixture (the one exception is the 1-unit floating-point note in the M4 plan). The see-through fixtures (`chrome_alpha_sweep.json`, `chrome_levels.json`) and PT's glass variants went with the see-through window on 2026-11-28 (DIFF-30): only the solid rows are compared. The one place Flare parts from Prism Terminal on purpose is the named-colour layer (rule 1490, `tools/oracle/flare_presets.mjs` over `named_ansi.json`): the fixtures carry it, and the parity check against Prism Terminal's snapshots runs with it off (`ORACLE_PT_ONLY=1`). Pinned by `oracle_every_preset_resolves_as_it_did`, `oracle_every_preset_solid_variants`, `oracle_edges_picks_and_levels`, `presets_data_equals_the_oracle` and `retired_map_equals_the_oracle`. Source: tools/oracle/README.md; core/renderer/lib/termTheme.snapshot.test.ts.
 149. **(RETIRED 2026-11-28, with the see-through window (Max, 2026-11-28: "remove the see through window feature. I want that feature but only for mac, and it should be liquid glass, not just transparent or acrylic or whatever, so remove the current feature"; parity DIFF-30).)** It said no frame shows a translucent ground without a backdrop behind it (the backdrop first going glass, the UI first leaving it). There is no translucent ground; the number stays so the others keep theirs.
 150. **(RETIRED 2026-11-28, with the see-through window (Max, 2026-11-28: "remove the see through window feature. I want that feature but only for mac, and it should be liquid glass, not just transparent or acrylic or whatever, so remove the current feature"; parity DIFF-30).)** It said a Windows build without the backdrop makes no DWM backdrop call. Flare makes no backdrop call on any build; the number stays so the others keep theirs.
 151. **No theme colour is typed outside the theme.** Native: colour literals of six or eight hex digits live only in `flare-theme` (the presets, the fixtures and `ground.rs`) or come from the look at run time; a scan of the app crates fails on any other `#rrggbb` literal not named in `crates/flare/tests/colour_literals_allow.txt`. Pinned by `no_theme_colour_literal_in_source` (`crates/flare/tests/colour_literals.rs`) and `no_source_file_types_the_default_ground_but_the_allowed_ones`. Source: core/renderer/lib/ground.ts; M4 plan Task 5.
@@ -6350,3 +6350,52 @@ idle sleep stays the keep-awake's (rules 296, 1302); under `--e2e` a counter sta
 options checked on macOS only) and `the_host_holds_app_nap_off_while_a_remote_viewer_follows_a_tab`
 (`ui_tests/agent_flows/remote_flows.rs`). Source: Max, 2026-11-28 ("when i type since it uses ssh, theres a big
 delay"; step 1 approved: measure and quick wins, no push protocol).
+
+## Terminal colours stay what the program asked (2026-12-06)
+
+1490. **A colour a program asks for is drawn as that colour, under every accent, and on every preset each hue slot
+of the sixteen reads as its name: red as red, green as green, blue as blue (Max, 2026-12-06).** The cell path never reads the
+chrome accent: SGR 30-37/90-97 and 40-47/100-107 and 38;5/48;5 indices 0-15 take the theme's sixteen (bold brightens
+the low eight, xterm's rule), indices 16-255 take xterm's fixed cube and greys, and 38;2/48;2 take the exact RGB. Only
+the caret (rule 1233), the find highlight and the chrome wear the accent; a cell inside a link span takes the link
+ink, which comes from the ground and the text, never the accent. The bundled ConPTY passes each form through as asked
+(PowerShell 5.1's `Write-Host -ForegroundColor Green` arrives as bright green, `DarkGreen` as green, bold 32 keeps its
+bold; pwsh 7 is not run, and Flare's pwsh bootstrap blanks its green table and list accents, `flare-shells`
+`prompt.rs`). An OSC 4 palette change is not applied (the theme's slot is still drawn), the OSC 10/11 answers carry
+the terminal's foreground and ground, never the accent, and the styled remote snapshot (rule 1213) re-encodes 32, 92,
+38;5;2 and 38;5;10 as 32, 92, 32 and 92. The names are one rule in `flare-theme` `named.rs`, with no exception list:
+each hue slot sits in its HSL hue family (red 336-20, yellow 33-70, green 75-165, cyan 165-199, blue 199-245, magenta
+245-336; the families do not overlap, orange 20-33 and chartreuse 70-75 are no name; the red and yellow edges sit in
+empty stretches between the presets' hues, none between 332.7 and 338.4 or between 20.2 and 35.0) with OKLCH chroma
+0.04 or more on the preset's own ground; on a picked ground every slot that is still a colour stays within 3 degrees
+of its family (the floor walk mixes toward white or black in sRGB and can turn a hue by about a degree; the derived
+bright blue at 199.9 reaches 198.9 on `#7575f0`; 0 exits on 213 swept grounds, 2026-12-06); and where the accent is a
+colour (HSL saturation 25% or more) that is not itself a green, green and bright green sit 20 degrees of hue or more
+from it. Black and white are left as each preset drew them (Prism Terminal's light derived themes invert them on
+purpose). A Custom palette a person made is not held. The presets are Prism Terminal's with Flare's fixes laid over
+them: `tools/oracle/fit_named.mjs` turns each slot that fails in OKLCH, 8 degrees inside its family as drawn on the
+preset's own ground, keeping 90% or more of its drawn chroma (the fit fails otherwise); lightness moves only where no
+hue in reach holds the chroma at the slot's own lightness (Synthwave's blue). A grey slot takes chroma 0.08 and its
+sibling's hue, and a moved green lands 30 degrees or more from the accent. It writes `tools/oracle/named_ansi.json`, and
+`flare_presets.mjs` lays it over `TERM_PRESETS` before `gen.mjs`, `gen_vectors.mjs` and `gen_rust.mjs` write the
+fixtures and `presets_data.rs` (terminal colours only: a preset with no accent of its own whose blue moves keeps Prism Terminal's blue as its accent, so its chrome does not move, Dracula; a fixed derived preset carries all sixteen; parity with Prism Terminal is checked
+with the layer off, `ORACLE_PT_ONLY=1`). The cause, investigated 2026-12-06 on the live copy
+(`%APPDATA%\FlareStable\settings.json`: theme `volt`, ground `#171717`, no picked accent): Volt's green `#c6f41f`
+and bright green `#e2ff5c` sat about two degrees of hue from its accent `#d8ff26`, so every green a script printed
+looked like the accent; no code path read it. They are now `#94fe63` and `#abff87` (hue 101 and 102, 30 degrees from
+the accent at 70.8). The audit moved 30 slots in 11 presets (Volt, Campbell, Solarized Dark, Gruvbox Dark, Tokyo
+Night, Monokai's blues, Kanagawa, Cobalt, Synthwave, Horizon, Dracula). Held by
+`every_preset_reads_as_its_names_on_its_own_ground`, `every_preset_keeps_its_hues_on_a_picked_ground`,
+`the_hue_families_do_not_overlap`, `the_cases_behind_the_rule_do_not_read_as_their_names`, `the_edges_sit_between_the_curated_hues` and `the_ground_slack_lets_a_degree_of_drift_through_and_no_more` (`named.rs`),
+`every_green_form_is_drawn_as_asked_under_every_accent_on_every_preset` and
+`every_green_form_is_drawn_as_asked_under_every_accent_on_a_custom_palette` (`ui_tests/term_green.rs`, eight accents,
+two grounds, 23 green forms with dim and inverse, slots read from the theme layer),
+`volt_draws_green_apart_from_its_lime_accent`, `a_preset_green_reads_apart_from_its_accent` (every preset, own and
+dark ground, no exceptions), `a_green_link_takes_the_link_ink_and_other_greens_stay_green_under_every_accent`
+(`build_scene_decor`), `an_osc_4_green_change_is_not_drawn`, `the_styled_snapshot_keeps_each_green`,
+`osc_11_and_10_queries_answer_the_ground` (`flare-term` `emulator.rs`), `every_green_form_reaches_the_grid_as_green`
+(`flare-term` `tests/green_conpty.rs`, the real ConPTY), and `shot_of_every_green_form_on_volt` and
+`shot_of_every_slot_on_three_presets` (write the shots when `FLARE_GREEN_SHOT` names a folder). Source: Max,
+2026-12-06 ("i ran a script that ran in the terminal and had the color green but in flare that color was yellow like
+my current accent"; then "it's just the terminal colours not the theme colours ... if py asks for green or ps asks for
+blue it should be green and blue").

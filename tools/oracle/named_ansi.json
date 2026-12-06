@@ -1,0 +1,54 @@
+{
+  "volt": {
+    "green": "#94fe63",
+    "brightGreen": "#abff87"
+  },
+  "campbell": {
+    "cyan": "#00a6cb"
+  },
+  "solarized-dark": {
+    "green": "#719e2a",
+    "brightGreen": "#8fa872",
+    "brightYellow": "#a68d55",
+    "brightMagenta": "#7e6bbf",
+    "brightCyan": "#5eaea6"
+  },
+  "gruvbox-dark": {
+    "green": "#79a03d",
+    "blue": "#577d9e",
+    "cyan": "#3ba096",
+    "brightGreen": "#96c54c",
+    "brightBlue": "#87a0b5",
+    "brightMagenta": "#cd87ad",
+    "brightCyan": "#4ec6b9"
+  },
+  "tokyonight": {
+    "cyan": "#69d6ee",
+    "brightCyan": "#69d6ee"
+  },
+  "monokai": {
+    "blue": "#8dcbff",
+    "brightBlue": "#8dcbff"
+  },
+  "kanagawa": {
+    "cyan": "#679590",
+    "brightBlue": "#88b0d1"
+  },
+  "cobalt": {
+    "magenta": "#f988e1"
+  },
+  "synthwave": {
+    "blue": "#62b7ff",
+    "brightBlue": "#62b7ff"
+  },
+  "horizon": {
+    "yellow": "#e3c583",
+    "blue": "#61aff1",
+    "brightYellow": "#e6cf99",
+    "brightBlue": "#6db8f7"
+  },
+  "dracula": {
+    "blue": "#99a0ff",
+    "brightBlue": "#99a0ff"
+  }
+}
