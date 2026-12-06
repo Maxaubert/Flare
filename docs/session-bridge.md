@@ -120,6 +120,11 @@ command is clearly safe and read-only; otherwise deny or tell me. Never send a m
   that key (the safe direction). Check by hand once with a three-question test form: several answers, a typed answer,
   then submit. To measure, re-run the probe of `research/sonara/2026-10-16-question-widget-probe.md` (a hidden ConPTY,
   pyte) with a multi-select question, Down presses and the review; no such harness is in this repo.
+- Forms, also unknown: whether a form with a single question has a tab row (without one nothing is answerable, the
+  safe direction); whether a long typed answer shows in its row as itself (a stand-in would stop the answer before its
+  Enter). A typed answer that stops after its text was typed leaves that text in the row: the person clears it, and the
+  bridge refuses a typed answer while the row holds words. A review question longer than 500 characters cannot be
+  matched with the hooks' cut words, so that review is not answerable.
 - `tabs.send` answers `enter: true` when the Enter is scheduled, not pressed. A skipped Enter is logged and leaves a
   draft, and later sends are `busy` until it is cleared.
 - The permission box's layout: that its top border is a solid rule from the first column and every row inside it is

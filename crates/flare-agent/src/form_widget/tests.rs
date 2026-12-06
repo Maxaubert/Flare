@@ -335,6 +335,21 @@ fn the_review_is_submitted_or_cancelled_by_its_own_rows() {
     );
     let question = read_form(&derived("derived-features-multi")).unwrap();
     assert!(plan_review(&question, ReviewAction::Submit).is_err());
+    // A long question wraps onto the rows under its mark: read whole.
+    let mut rows = derived("derived-review-complete");
+    let i = rows
+        .iter()
+        .position(|r| r.contains("Which bridge"))
+        .unwrap();
+    rows[i] = " ● Which bridge features should I".into();
+    rows.insert(i + 1, "   test? (pick any)".into());
+    let FormPage::Review { answers, .. } = read_form(&rows).unwrap().page else {
+        panic!("the review");
+    };
+    assert_eq!(
+        answers[1].0,
+        "Which bridge features should I test? (pick any)"
+    );
     let mut twice = done.clone();
     twice.options[1].label = "Submit answers".into();
     assert!(plan_review(&twice, ReviewAction::Submit).is_err());

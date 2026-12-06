@@ -1151,6 +1151,25 @@ mod tests {
         assert_eq!(t.h.last_typist(), Some(Typist::Local));
     }
 
+    /// Rules 1500 and 1502: a form key is the plain key's bytes; a typed answer is its words as keys, and one with a
+    /// control character (an escape that would start ANSI or a bracketed paste) writes nothing.
+    #[test]
+    fn form_keys_and_a_typed_answer_are_plain_keys() {
+        use flare_agent::form_widget::FormKey;
+        let t = T::started();
+        assert!(!t.h.plugin_input(PluginInput::Type("a\x1b[200~b")));
+        assert!(!t.h.plugin_input(PluginInput::Type("")));
+        assert!(t.h.plugin_input(PluginInput::Key(FormKey::Down)));
+        assert!(t.h.plugin_input(PluginInput::Key(FormKey::Space)));
+        assert!(t.h.plugin_input(PluginInput::Type("Dot run")));
+        assert!(t.h.plugin_input(PluginInput::Key(FormKey::Enter)));
+        wait_until("the writes", || t.fake().written().len() >= 12);
+        assert_eq!(
+            String::from_utf8_lossy(&t.fake().written()),
+            "\x1b[B Dot run\r"
+        );
+    }
+
     fn remote_click(act: RemoteMouseAct, col: u16, row: u16) -> RemoteIntent {
         RemoteIntent::Mouse(RemoteMouse {
             act,

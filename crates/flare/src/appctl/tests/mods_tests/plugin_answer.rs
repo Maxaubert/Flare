@@ -537,6 +537,8 @@ struct FormSim {
     done: bool,
     /// Space ticks the row below the cursor: a widget that does not do what Flare expects.
     wrong_space: bool,
+    /// Down moves the cursor two rows.
+    wrong_down: bool,
     /// How much of the tab's written bytes the stand-in has read.
     seen: usize,
 }
@@ -679,7 +681,10 @@ impl FormSim {
             if new[i] == 0x1b && i + 2 < new.len() {
                 match new[i + 2] {
                     b'A' => self.cursor = self.cursor.saturating_sub(1).max(1),
-                    b'B' => self.cursor = (self.cursor + 1).min(self.last()),
+                    b'B' => {
+                        let step = if self.wrong_down { 2 } else { 1 };
+                        self.cursor = (self.cursor + step).min(self.last());
+                    }
                     b'C' => {
                         self.page += 1;
                         self.cursor = 1;
@@ -1044,6 +1049,12 @@ fn a_form_answer_is_refused_or_stopped_on_any_mismatch() {
             .any(|l| l["action"] == "answer-stopped"),
         "the stop is logged"
     );
+    assert!(
+        log_lines(&f)
+            .iter()
+            .any(|l| l["action"] == "answer-stopped" && l["pressed"] == 1 && l["done"] == false),
+        "and in the actions log, with the keys it pressed"
+    );
     // The same listed page again: answered once already.
     let v = form_call(
         &f,
@@ -1150,4 +1161,46 @@ fn bridge_generation(f: &Fx) -> u64 {
         .mods
         .as_ref()
         .map_or(0, |m| m.hub().generation("bridge"))
+}
+
+/// Rule 1502: a typed answer whose cursor does not land where the plan expects (Down moves two rows) stops after that
+/// key: no word of the text is typed into any row.
+#[test]
+fn a_typed_answer_stops_when_the_cursor_misses_its_row() {
+    let (f, slot, a, sim) = form_tab();
+    {
+        let mut s = sim.borrow_mut();
+        s.page = 2;
+        s.cursor = 1;
+        s.color = Some("Blue".into());
+        s.ticks[0] = true;
+        s.wrong_down = true;
+    }
+    f.say("C:\\a", &paint(&sim.borrow().rows()));
+    let mut n = 3000;
+    let q = listed_page(&f, &slot, &mut n, &a, "choice", Some(Q_NAME));
+    assert_eq!(q["typed_answer"], true);
+    let before = written(&f, "C:\\a").len();
+    let v = form_call(
+        &f,
+        &slot,
+        &sim,
+        1,
+        json!({"tab": a, "id": q["id"], "digest": q["digest"], "kind": "choice", "text": "Dot run one"}),
+    );
+    assert_eq!(code_of_reply(&v), "not_found", "{v}");
+    assert!(
+        v["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("stopped after 1 of 4"),
+        "{v}"
+    );
+    assert_eq!(
+        &written(&f, "C:\\a")[before..],
+        b"\x1b[B",
+        "only the first Down"
+    );
+    assert!(sim.borrow().typed.is_empty(), "nothing was typed");
+    assert_eq!(sim.borrow().name, None);
 }

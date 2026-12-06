@@ -204,6 +204,12 @@ pub fn read_form(rows: &[String]) -> Option<FormScreen> {
                     && let Some(question) = q.take()
                 {
                     answers.push((question, c[1].to_string()));
+                } else if let Some(question) = q.as_mut()
+                    && !r.trim().is_empty()
+                {
+                    // A long question wraps onto the rows under its `●`.
+                    question.push(' ');
+                    question.push_str(r.trim());
                 }
             }
             let complete = !block.iter().any(|r| NOT_ALL.is_match(r));

@@ -211,15 +211,17 @@ impl AppCtl {
                 "the actions log could not be written, so nothing was pressed",
             ));
         }
-        self.remember_answered(tab.clone(), id, digest.clone());
         let Some(first) = plan.steps.first().map(|s| s.input.clone()) else {
             return Err(refuse(code::BAD_PARAMS, "there is nothing to press"));
         };
         if !self.press_form_input(&tab, &first) {
             let r = Err(refuse(code::UNAVAILABLE, "the key could not be written"));
+            let mut extra = extra;
+            extra["pressed"] = json!(0);
             let _ = self.log_plugin_action(&plugin, &tab, "answer-stopped", &what, &extra, &r);
             return r;
         }
+        self.remember_answered(tab.clone(), id, digest.clone());
         let Some(m) = self.mods.as_mut() else {
             return Err(refuse(code::UNAVAILABLE, "plugins are not running"));
         };
@@ -798,6 +800,15 @@ impl AppCtl {
                 plugin_answer::REFUSED_MAX,
             )
         };
+        // A form answer that stopped after some of its keys pressed them: its line goes to the actions log too (with
+        // `pressed`), beside the plan logged before its first key, where refused calls can never roll it away.
+        if action == "answer-stopped" {
+            let _ = plugin_answer::append(
+                &plugin_answer::log_file(&logs, plugin),
+                &line,
+                plugin_answer::LOG_MAX,
+            );
+        }
         plugin_answer::append(&file, &line, max).map_err(|e| {
             log::warn!("the plugin actions log could not be written: {e}");
             e.to_string()
