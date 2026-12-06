@@ -426,7 +426,7 @@ pub const PRESETS: [Preset; 39] = [
         bg: "#1e1f29",
         fg: "#f8f8f2",
         cursor: "#bbbbbb",
-        accent: None,
+        accent: Some("#bd93f9"),
         ansi: Some([
             "#000000", "#ff5555", "#50fa7b", "#f1fa8c", "#99a0ff", "#ff79c6", "#8be9fd", "#bbbbbb",
             "#555555", "#ff5555", "#50fa7b", "#f1fa8c", "#99a0ff", "#ff79c6", "#8be9fd", "#ffffff",

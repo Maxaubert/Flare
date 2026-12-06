@@ -132,7 +132,7 @@ Development tools in `tools/`, never shipped in the installer:
 
 - `tools/oracle`: Node (v24, runs the TypeScript of Prism Terminal's theme modules through its
   built-in type stripping, no install step). It writes the fixtures in `crates/flare-theme/tests/fixtures`
-  and the generated `presets_data.rs` and `fonts_data.rs`. Its README says how to regenerate them.
+  and the generated `presets_data.rs` and `fonts_data.rs`, with Flare's named-colour fixes laid over the presets (rule 1490). Its README says how to regenerate them.
 - `tools/pt-shot`: Playwright (from Prism's `node_modules`) drives the installed Prism Terminal to
   take the reference screenshots.
 - `tools/theme-matrix`: PowerShell scripts that take the theme screenshots of every theme at 100,
