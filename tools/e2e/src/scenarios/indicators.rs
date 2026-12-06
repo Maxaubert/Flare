@@ -20,7 +20,7 @@ use serde_json::{json, Value};
 
 use flare_e2e_proto::{PointerAction, Request};
 
-use super::agent_misc::{goto_row, open_settings, pick_seg, set_switch, stored, switch_on};
+use super::agent_misc::{goto_row, open_settings, pick_seg, stored};
 use super::driver::pick_theme;
 use super::marks_px::{best_ink, covered, dist, foot_thickness, hex_rgb, leading_run, thick_rows};
 use super::strip::{
@@ -648,7 +648,7 @@ pub fn attention(ctx: &mut Ctx) -> Result<(), String> {
     );
     let counted = until_badge(ctx, &mut app, "1 tab needs a look", 4000);
     ctx.ok(counted, "and is counted on the taskbar");
-    // THE RAINBOW FINISH: the icon's colours, flowing, on by default.
+    // THE RAINBOW FINISH: the icon's colours, flowing, always on.
     let rb = mark(&mut app, 2);
     ctx.ok(
         rb["kind"] == json!("line")
@@ -656,41 +656,11 @@ pub fn attention(ctx: &mut Ctx) -> Result<(), String> {
             && rb["motion"] == json!("flow"),
         format!("the finished line is the flowing rainbow ({rb})"),
     );
-    let shown = settings_forward(ctx, &mut app);
-    let there = shown && goto_row(ctx, &mut app, "agent-rainbow");
-    ctx.ok(
-        there && switch_on(&mut app, "agent-rainbow") == Some(true),
-        "Rainbow finished mark is on by default",
-    );
-    let off = set_switch(ctx, &mut app, "agent-rainbow", false);
-    let plain = ctx.until("the finished line to go plain", 4000, &mut || {
-        let m = mark(&mut app, 2);
-        m["rainbow"] == json!(false) && m["motion"] == json!("none")
-    });
-    ctx.ok(
-        off && plain,
-        format!(
-            "switched off, the finished line is the finished colour, still ({})",
-            mark(&mut app, 2)
-        ),
-    );
-    set_switch(ctx, &mut app, "agent-rainbow", true);
-    // Switched off, the finished mark goes, and the badge has nothing to count.
-    settings_forward(ctx, &mut app);
-    let done_off = set_switch(ctx, &mut app, "agent-done-on", false);
-    let nothing = until_badge(ctx, &mut app, "", 4000);
-    ctx.ok(
-        done_off && nothing,
-        format!(
-            "with the Finished indicator off, nothing is counted ({:?})",
-            badge(&mut app)
-        ),
-    );
-    let drawn = marks(&mut app)
-        .iter()
-        .any(|m| m["state"] == json!("finished"));
-    ctx.ok(!drawn, "and no finished line is drawn");
-    set_switch(ctx, &mut app, "agent-done-on", true);
+    // The Rainbow and Finished switches were removed on 2026-12-04: both marks are always on.
+    // DROPPED: "Rainbow finished mark is on by default". The switch is gone (#367): the rainbow is always on.
+    // DROPPED: "switched off, the finished line is the finished colour, still". There is no switch to turn off (#367).
+    // DROPPED: "with the Finished indicator off, nothing is counted". The Finished mark is always on (#367).
+    // DROPPED: "and no finished line is drawn". The Finished mark is always on (#367).
     at(&mut app, 0, "$Host.UI.RawUI.WindowTitle = 'pwsh'");
     app.close();
     Ok(())

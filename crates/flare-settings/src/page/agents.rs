@@ -1,7 +1,8 @@
 //! The Agents page model (M7 Task 22).
 //!
-//! Sections in order: the tab marks (the indicator, the finished, rainbow, question and failed
-//! switches, then the taskbar count), Claude Code (the exact status switch), the mark colours
+//! Sections in order: the tab marks (the indicator, then the taskbar badge; the finished, rainbow,
+//! question and failed marks are always on, their switches removed 2026-12-04), Claude Code (Usage
+//! in the sidebar; Exact status is always on since 2026-12-04, no row), the mark colours
 //! (three colour rows under one Save changes heading action) and Notifications. The mark colours
 //! are drawn only while the indicator is Bar: the Ring marks are mono, in the tab name's ink, so
 //! the three colours change nothing on them (Max, 2026-11-11: "these should be hidden if you use
@@ -12,10 +13,7 @@ use super::{
     BlockModel, Control, HeadingAction, PageEnv, PageModel, RowModel, SectionModel, opts,
     plain_row, section, switch_row,
 };
-use crate::agent_prefs::{
-    agent_done_on, agent_failed_on, agent_hooks_on, agent_question_on, agent_rainbow,
-    device_shutdown_on_quit, notify_ask_on, taskbar_badge_on,
-};
+use crate::agent_prefs::{device_shutdown_on_quit, notify_ask_on, taskbar_badge_on};
 use crate::look::{AgentColourState, AgentIndicator};
 use crate::quick_view::{quickview_on, quickview_switch_open};
 use crate::rows::{RowDef, row};
@@ -81,16 +79,6 @@ fn marks_section(env: &PageEnv<'_>) -> SectionModel {
     };
     let blocks = vec![
         BlockModel::Row(indicator),
-        BlockModel::Row(switch_row(def("agent-done-on"), agent_done_on(env.prefs))),
-        BlockModel::Row(switch_row(def("agent-rainbow"), agent_rainbow(env.prefs))),
-        BlockModel::Row(switch_row(
-            def("agent-question-on"),
-            agent_question_on(env.prefs),
-        )),
-        BlockModel::Row(switch_row(
-            def("agent-failed-on"),
-            agent_failed_on(env.prefs),
-        )),
         BlockModel::Row(switch_row(
             def("taskbar-badge"),
             taskbar_badge_on(env.prefs),
@@ -100,13 +88,7 @@ fn marks_section(env: &PageEnv<'_>) -> SectionModel {
 }
 
 fn claude_section(env: &PageEnv<'_>) -> SectionModel {
-    section(
-        "claude",
-        vec![
-            BlockModel::Row(switch_row(def("agent-hooks"), agent_hooks_on(env.prefs))),
-            BlockModel::Row(quickview_row(env.prefs)),
-        ],
-    )
+    section("claude", vec![BlockModel::Row(quickview_row(env.prefs))])
 }
 
 /// The quick view's words with vertical tabs (the sidebar holds the card).
@@ -286,7 +268,7 @@ mod tests {
     }
 
     #[test]
-    fn the_marks_rows_are_in_order_with_the_rainbow_after_finished_and_the_badge_last() {
+    fn the_marks_rows_are_the_indicator_then_the_badge() {
         let prefs = PrefStore::memory();
         let look = bar_look(PrefStore::memory());
         with_env(&prefs, &look, ["#ff0000", "#00ff00", "#0000ff"], |env| {
@@ -299,12 +281,7 @@ mod tests {
             assert_eq!(ids, want);
             let mut rows = vec![
                 "agent-indicator",
-                "agent-done-on",
-                "agent-rainbow",
-                "agent-question-on",
-                "agent-failed-on",
                 "taskbar-badge",
-                "agent-hooks",
                 "quickview-on",
                 "agent-color",
                 "agent-done-color",
@@ -397,14 +374,7 @@ mod tests {
 
     #[test]
     fn every_switch_reads_on_unless_stored_zero() {
-        const SWITCHES: [&str; 6] = [
-            "agent-done-on",
-            "agent-rainbow",
-            "agent-question-on",
-            "agent-failed-on",
-            "agent-hooks",
-            "taskbar-badge",
-        ];
+        const SWITCHES: [&str; 1] = ["taskbar-badge"];
         for id in SWITCHES {
             let key = def(id).keys[0];
             let prefs = PrefStore::memory();
@@ -467,20 +437,24 @@ mod tests {
         }
     }
 
+    /// The owner (2026-12-04): Exact status from Claude Code is always on, so the page has no
+    /// row for it; the Claude Code section keeps only Usage in the sidebar.
     #[test]
-    fn exact_status_from_claude_code_is_its_own_section() {
-        fresh(|env| {
+    fn there_is_no_exact_status_row_and_claude_code_keeps_the_quick_view() {
+        let prefs = PrefStore::memory();
+        prefs.set("flare.term.agentHooks", "0");
+        let look = bar_look(PrefStore::memory());
+        with_env(&prefs, &look, ["", "", ""], |env| {
             let page = build(env);
+            assert!(row_of(&page, "agent-hooks").is_none());
             let claude = section_of(&page, "claude");
             assert_eq!(claude.title, "Claude Code");
-            assert_eq!(claude.blocks.len(), 2);
-            let row = the_row(&page, "agent-hooks");
-            assert_eq!(row.label, def("agent-hooks").label);
-            assert!(row.tap, "a press on the row flips the switch");
+            assert_eq!(claude.blocks.len(), 1, "only Usage in the sidebar");
         });
+        assert!(row("agent-hooks").is_none());
     }
 
-    /// Rule 1404: "Usage in the sidebar" sits under "Exact status from Claude Code", on by default; with horizontal
+    /// Rule 1404: "Usage in the sidebar" is the only row of Claude Code, on by default; with horizontal
     /// tabs it is greyed, drawn off, cannot be pressed and says why, and the stored choice is kept.
     #[test]
     fn usage_in_the_sidebar_is_greyed_with_horizontal_tabs() {
@@ -497,7 +471,7 @@ mod tests {
                     _ => None,
                 })
                 .collect();
-            assert_eq!(ids, vec!["agent-hooks", "quickview-on"]);
+            assert_eq!(ids, vec!["quickview-on"]);
             let row = the_row(&page, "quickview-on");
             assert_eq!(row.label, "Usage in the sidebar");
             assert_eq!(row.sub, QUICKVIEW_SUB);

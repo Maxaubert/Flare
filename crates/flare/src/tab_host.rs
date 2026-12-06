@@ -179,8 +179,8 @@ impl TabHost {
         }
     }
 
-    /// The plugin handed to a NEW shell: the folder found at startup, switched by the setting
-    /// read now (only a new shell sees a change).
+    /// The plugin handed to a NEW shell: the folder found at startup. Exact status from Claude Code
+    /// is always on since 2026-12-04, so every new shell gets it when the folder was found.
     pub fn plugin_env(&self) -> Option<PluginEnv> {
         self.plugin_dir.as_ref().map(|dir| PluginEnv {
             dir: dir.clone(),
@@ -1180,30 +1180,24 @@ mod tests {
         }
     }
 
+    /// Exact status from Claude Code is always on (2026-12-04): a "0" stored before changes nothing.
     #[test]
-    fn a_new_shell_gets_the_plugin_while_the_setting_is_on() {
+    fn every_new_shell_gets_the_plugin_whatever_is_stored() {
         let dir = "C:\\Flare\\claude-plugin";
         let (mut h, sp, prefs) = host_over(pwsh_def(), Some(dir), Some(Vec::new()));
         h.spawn("a", "C:\\a", None);
         made(&sp, 1);
         let first = env_of(&sp.made()[0], "CLAUDE_CODE_PLUGIN_DIRS").unwrap_or_default();
         assert!(first.ends_with(dir), "{first}");
-        flare_settings::agent_prefs::set_agent_hooks_on(&prefs, false);
+        prefs.set("flare.term.agentHooks", "0");
         h.spawn("b", "C:\\b", None);
         made(&sp, 2);
-        let second = sp.made()[1].clone();
-        assert!(env_of(&second, "CLAUDE_CODE_PLUGIN_DIRS").is_none());
-        // The shell that was running keeps what it started with.
-        assert!(
-            env_of(&sp.made()[0], "CLAUDE_CODE_PLUGIN_DIRS")
-                .unwrap_or_default()
-                .ends_with(dir)
-        );
-        // Rule 1286: each tab remembers whether its own shell started with the hooks, whatever the setting says now.
-        flare_settings::agent_prefs::set_agent_hooks_on(&prefs, true);
+        let second = env_of(&sp.made()[1], "CLAUDE_CODE_PLUGIN_DIRS").unwrap_or_default();
+        assert!(second.ends_with(dir), "{second}");
+        // Rule 1286: each tab remembers whether its own shell started with the hooks.
         assert!(h.hooks_on_in("a"));
-        assert!(!h.hooks_on_in("b"), "started while the hooks were off");
-        assert!(!h.hooks_on_in("never"));
+        assert!(h.hooks_on_in("b"));
+        assert!(!h.hooks_on_in("never"), "a tab this host never spawned");
         h.kill("a");
         assert!(!h.hooks_on_in("a"));
     }

@@ -189,11 +189,6 @@ fn switch(ctx: &Ctx, row: &str, on: bool) -> Vec<Effect> {
             ctx.diag.set_verbose(on);
             return vec![Effect::Rebuild];
         }
-        "agent-done-on" => agent_prefs::set_agent_done_on(p, on),
-        "agent-question-on" => agent_prefs::set_agent_question_on(p, on),
-        "agent-failed-on" => agent_prefs::set_agent_failed_on(p, on),
-        "agent-rainbow" => agent_prefs::set_agent_rainbow(p, on),
-        "agent-hooks" => agent_prefs::set_agent_hooks_on(p, on),
         // Greyed with horizontal tabs (rule 1404): the stored choice stays as it was.
         "quickview-on" if quick_view::quickview_switch_open(p) => {
             quick_view::set_quickview_on(p, on)
@@ -342,7 +337,7 @@ mod tests {
     use super::*;
     use crate::picker::CodeField;
     use crate::rows::{
-        APP_OPTIONS, DIAGNOSTICS_OPTIONS, DICTATION_OPTIONS, HELP_OPTIONS, MARK_OPTIONS, RowKind,
+        APP_OPTIONS, DIAGNOSTICS_OPTIONS, DICTATION_OPTIONS, HELP_OPTIONS, RowKind,
         TERMINAL_OPTIONS,
     };
     use crate::verb::FakeDiag;
@@ -715,7 +710,6 @@ mod tests {
         let r = Rig::new();
         let tables = [
             &TERMINAL_OPTIONS[..],
-            &MARK_OPTIONS[..],
             &DICTATION_OPTIONS[..],
             &HELP_OPTIONS[..],
             &DIAGNOSTICS_OPTIONS[..],

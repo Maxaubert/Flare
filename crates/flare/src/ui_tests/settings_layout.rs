@@ -859,10 +859,22 @@ fn the_section_and_header_rhythm_matches() {
                 .filter(|r| r.block == LayoutBlock::Slint || r.id == "app-icon")
                 .map(|r| r.h)
                 .sum();
+            // Prism Terminal's Tab marks panel also holds the four mark switches (finished, rainbow,
+            // asks, fails) that Flare removed on 2026-12-04 (the marks are always on): each was a
+            // switch row as tall as the taskbar badge row.
+            let gone: f64 = if page == "agents" {
+                4.0 * first
+                    .rows
+                    .iter()
+                    .find(|r| r.id == "taskbar-badge")
+                    .map_or(0.0, |r| r.h)
+            } else {
+                0.0
+            };
             assert!(
-                within(first.panel_h - badge, panel.3, 1.0),
+                within(first.panel_h - badge + gone, panel.3, 1.0),
                 "{page} @{key}: first panel h {} vs {}",
-                first.panel_h - badge,
+                first.panel_h - badge + gone,
                 panel.3
             );
             // The sections that have a heading: 18 under the header, 8 above the panel, 26 apart.
