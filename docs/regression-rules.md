@@ -6350,3 +6350,19 @@ idle sleep stays the keep-awake's (rules 296, 1302); under `--e2e` a counter sta
 options checked on macOS only) and `the_host_holds_app_nap_off_while_a_remote_viewer_follows_a_tab`
 (`ui_tests/agent_flows/remote_flows.rs`). Source: Max, 2026-11-28 ("when i type since it uses ssh, theres a big
 delay"; step 1 approved: measure and quick wins, no push protocol).
+
+## Terminal colours stay what the program asked (2026-12-06)
+
+1490. **A colour a program asks for is drawn as that colour, under every accent.** The cell path never reads the chrome
+accent: SGR 30-37/90-97 and 40-47/100-107 and 38;5/48;5 indices 0-15 take the theme's sixteen (bold brightens the low
+eight, xterm's rule), indices 16-255 take xterm's fixed cube and greys, and 38;2/48;2 take the exact RGB. Only the caret
+(rule 1233), the find highlight and the chrome wear the accent. The bundled ConPTY passes each form through as it was
+asked (PowerShell's `Write-Host -ForegroundColor Green` arrives as bright green, `DarkGreen` as green). Investigated
+2026-12-06: green drawn "yellow like my accent" was the theme's own bright green, Prism Terminal's `#ddf88f` (hue 75,
+near yellow), which SGR 92, bold 32 and 38;5;10 all draw; the pixels were identical under a yellow accent and the
+theme's own. Held by `every_green_form_is_drawn_as_asked_under_every_accent_on_maxs_theme` and
+`every_green_form_is_drawn_as_asked_under_every_accent_on_every_preset` (`ui_tests/term_green.rs`, seven accents, two
+grounds, 21 green forms), `every_green_form_reaches_the_grid_as_green` (`flare-term` `tests/green_conpty.rs`, the real
+ConPTY), and `shot_of_every_green_form_under_a_yellow_accent` (writes the shot when `FLARE_GREEN_SHOT` names a folder).
+Source: Max, 2026-12-06 ("i ran a script that ran in the terminal and had the color green but in flare that color was
+yellow like my current accent").
