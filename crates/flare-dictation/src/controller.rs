@@ -1256,7 +1256,10 @@ mod tests {
         h.listen();
         h.speak(MAX_SECONDS - 1.0);
         let fx = h.tick();
-        assert!(final_id(&fx).is_none(), "under the cap, and 5 minutes is far under it");
+        assert!(
+            final_id(&fx).is_none(),
+            "under the cap, and 5 minutes is far under it"
+        );
         h.speak(1.0);
         h.at(MAX_SECONDS * 1000.0 + 400.0);
         let fx = h.tick();

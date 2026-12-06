@@ -1197,7 +1197,10 @@ mod tests {
         let base = REQUEST_TIMEOUT;
         assert_eq!(pass_timeout(base, &[]), base);
         let one_minute = vec![0u8; 60 * 32_000];
-        assert_eq!(pass_timeout(base, &one_minute), base + Duration::from_secs(30));
+        assert_eq!(
+            pass_timeout(base, &one_minute),
+            base + Duration::from_secs(30)
+        );
         let capped = vec![0u8; (crate::controller::MAX_SECONDS as usize) * 32_000];
         assert_eq!(pass_timeout(base, &capped), base + Duration::from_secs(900));
     }

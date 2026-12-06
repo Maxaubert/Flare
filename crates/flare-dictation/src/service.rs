@@ -1663,12 +1663,21 @@ mod tests {
         s.on(key(true, Some(77)), 10.0);
         s.on(key(false, None), 11.0);
         let fx = s.on(key(true, Some(1)), 50.0);
-        assert!(has(&fx, &SvcEffect::ToController(OutsideAction::Stop)), "{fx:?}");
-        assert!(has(&fx, &SvcEffect::NoteFront), "the tab in front at the stop: {fx:?}");
+        assert!(
+            has(&fx, &SvcEffect::ToController(OutsideAction::Stop)),
+            "{fx:?}"
+        );
+        assert!(
+            has(&fx, &SvcEffect::NoteFront),
+            "the tab in front at the stop: {fx:?}"
+        );
         s.on(key(false, None), 51.0);
         let fx = s.on(SvcEvent::Routed(RouteResult::Text("words".into())), 60.0);
         assert!(has(&fx, &SvcEffect::PastePage("words".into())), "{fx:?}");
-        assert!(!has(&fx, &SvcEffect::AskTabs), "no list of sessions: {fx:?}");
+        assert!(
+            !has(&fx, &SvcEffect::AskTabs),
+            "no list of sessions: {fx:?}"
+        );
     }
 
     /// The other ways round keep what they did: stopped in another app gets the list; begun in this window and
@@ -2095,7 +2104,10 @@ mod tests {
     fn heard_text_and_messages_are_capped() {
         let mut s = serving();
         let fx = hear(&mut s, Some(1), &"a".repeat(TEXT_MAX + 1000));
-        assert_eq!(TEXT_MAX, 100_000, "30 minutes of speech is about 35 000 characters");
+        assert_eq!(
+            TEXT_MAX, 100_000,
+            "30 minutes of speech is about 35 000 characters"
+        );
         let pasted = fx
             .iter()
             .find_map(|e| match e {
