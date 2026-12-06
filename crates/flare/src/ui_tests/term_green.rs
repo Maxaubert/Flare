@@ -6,7 +6,7 @@
 //! (2026-12-06: green "drawn yellow like my accent" matched the Volt preset, whose own green `c6f41f` and
 //! bright green `e2ff5c` sat about two degrees of hue from its accent `d8ff26`; no path read the accent.
 //! Max then asked that each of the sixteen read as its name on every theme: Volt's greens are now
-//! `a3fc55` and `c9ff97`, `flare_theme::named` holds every preset, and
+//! `94fe63` and `abff87`, `flare_theme::named` holds every preset, and
 //! `a_preset_green_reads_apart_from_its_accent` holds the accent class with no exceptions.)
 
 use crate::chrome_apply::{apply_to_host, grid_palette};
@@ -314,8 +314,8 @@ fn volt_draws_green_apart_from_its_lime_accent() {
     let got = drawn(&grid, &grid_palette(&l));
     for ((label, _, _, want), c) in FORMS.iter().zip(&got) {
         match want {
-            Want::Slot(idx::GREEN) => assert_eq!(*c, rgb("a3fc55"), "{label}"),
-            Want::Slot(idx::BRIGHT_GREEN) => assert_eq!(*c, rgb("c9ff97"), "{label}"),
+            Want::Slot(idx::GREEN) => assert_eq!(*c, rgb("94fe63"), "{label}"),
+            Want::Slot(idx::BRIGHT_GREEN) => assert_eq!(*c, rgb("abff87"), "{label}"),
             _ => {}
         }
     }

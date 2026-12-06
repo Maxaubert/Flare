@@ -13,8 +13,9 @@ nothing is installed). It answers the questions the Rust tests ask, so the expec
   the layer off, for the parity check.
 - `fit_named.mjs` writes `named_ansi.json`: each slot of a preset that does not read as its name (rule 1490,
   Max 2026-12-06: "if py asks for green or ps asks for blue it should be green and blue") is turned in
-  OKLCH, lightness and chroma kept, until it sits in its hue family. A derived preset that needs a fix gets
-  all sixteen. The rule's numbers live in `crates/flare-theme/src/named.rs`; the script mirrors them.
+  OKLCH until, as drawn on its own ground, it sits in its hue family with 90% or more of its chroma; lightness
+  moves only where no hue in reach holds that chroma. Black and white are not touched. A derived preset that
+  needs a fix gets all sixteen. The rule's numbers live in `crates/flare-theme/src/named.rs`; the script mirrors them.
 
 `src/` and `out/` are scratch output (see `.gitignore`).
 

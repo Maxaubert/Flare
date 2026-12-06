@@ -1,195 +1,15 @@
 {
   "volt": {
-    "green": "#a3fc55",
-    "brightGreen": "#c9ff97"
-  },
-  "paper": {
-    "black": "#2a2620",
-    "brightBlack": "#4f4b45",
-    "white": "#c3c1bb",
-    "brightWhite": "#86837d",
-    "red": "#e05561",
-    "green": "#6d974f",
-    "yellow": "#a3813a",
-    "blue": "#3f8ccb",
-    "magenta": "#c162de",
-    "cyan": "#3898a4",
-    "brightRed": "#eb5965",
-    "brightGreen": "#6d944d",
-    "brightYellow": "#9e8143",
-    "brightBlue": "#378db7",
-    "brightMagenta": "#bc62d8",
-    "brightCyan": "#3696a1"
-  },
-  "mist": {
-    "black": "#26262a",
-    "brightBlack": "#48484b",
-    "white": "#b5b5b4",
-    "brightWhite": "#7b7b7d",
-    "red": "#ce4e59",
-    "green": "#648b49",
-    "yellow": "#967735",
-    "blue": "#3a81bb",
-    "magenta": "#b25acc",
-    "cyan": "#348c97",
-    "brightRed": "#d8525d",
-    "brightGreen": "#648847",
-    "brightYellow": "#91773e",
-    "brightBlue": "#3382a8",
-    "brightMagenta": "#ad5ac7",
-    "brightCyan": "#328a94"
-  },
-  "fawn": {
-    "black": "#3d2a1f",
-    "brightBlack": "#5b493c",
-    "white": "#bcad98",
-    "brightWhite": "#897867",
-    "red": "#ce4e59",
-    "green": "#5c8043",
-    "yellow": "#8a6d31",
-    "blue": "#3577ac",
-    "magenta": "#a453bc",
-    "cyan": "#30818b",
-    "brightRed": "#c74b56",
-    "brightGreen": "#5c7d41",
-    "brightYellow": "#91773e",
-    "brightBlue": "#3382a8",
-    "brightMagenta": "#9f53b7",
-    "brightCyan": "#2e7f88"
-  },
-  "blossom": {
-    "black": "#3b2230",
-    "brightBlack": "#5e4753",
-    "white": "#cbbbc2",
-    "brightWhite": "#917e87",
-    "red": "#e05561",
-    "green": "#6d974f",
-    "yellow": "#a3813a",
-    "blue": "#3f8ccb",
-    "magenta": "#c162de",
-    "cyan": "#3898a4",
-    "brightRed": "#eb5965",
-    "brightGreen": "#6d944d",
-    "brightYellow": "#9e8143",
-    "brightBlue": "#378db7",
-    "brightMagenta": "#bc62d8",
-    "brightCyan": "#3696a1"
-  },
-  "sage": {
-    "black": "#223024",
-    "brightBlack": "#465247",
-    "white": "#b7bfb5",
-    "brightWhite": "#7c867b",
-    "red": "#e05561",
-    "green": "#648b49",
-    "yellow": "#a3813a",
-    "blue": "#3f8ccb",
-    "magenta": "#b25acc",
-    "cyan": "#348c97",
-    "brightRed": "#d8525d",
-    "brightGreen": "#648847",
-    "brightYellow": "#9e8143",
-    "brightBlue": "#378db7",
-    "brightMagenta": "#bc62d8",
-    "brightCyan": "#328a94"
+    "green": "#94fe63",
+    "brightGreen": "#abff87"
   },
   "campbell": {
-    "cyan": "#00a1c5"
-  },
-  "lavender": {
-    "black": "#2e2540",
-    "brightBlack": "#514961",
-    "white": "#c0bbcc",
-    "brightWhite": "#867f94",
-    "red": "#e05561",
-    "green": "#648b49",
-    "yellow": "#a3813a",
-    "blue": "#3f8ccb",
-    "magenta": "#c162de",
-    "cyan": "#348c97",
-    "brightRed": "#d8525d",
-    "brightGreen": "#6d944d",
-    "brightYellow": "#9e8143",
-    "brightBlue": "#378db7",
-    "brightMagenta": "#bc62d8",
-    "brightCyan": "#3696a1"
-  },
-  "sky": {
-    "black": "#1c2b3a",
-    "brightBlack": "#414f5d",
-    "white": "#b7c2cc",
-    "brightWhite": "#798592",
-    "red": "#e05561",
-    "green": "#6d974f",
-    "yellow": "#a3813a",
-    "blue": "#3f8ccb",
-    "magenta": "#c162de",
-    "cyan": "#3898a4",
-    "brightRed": "#eb5965",
-    "brightGreen": "#6d944d",
-    "brightYellow": "#9e8143",
-    "brightBlue": "#378db7",
-    "brightMagenta": "#bc62d8",
-    "brightCyan": "#3696a1"
-  },
-  "peach": {
-    "black": "#3e2a20",
-    "brightBlack": "#604d43",
-    "white": "#cdbdb2",
-    "brightWhite": "#948278",
-    "red": "#e05561",
-    "green": "#648b49",
-    "yellow": "#a3813a",
-    "blue": "#3f8ccb",
-    "magenta": "#c162de",
-    "cyan": "#348c97",
-    "brightRed": "#eb5965",
-    "brightGreen": "#6d944d",
-    "brightYellow": "#9e8143",
-    "brightBlue": "#378db7",
-    "brightMagenta": "#bc62d8",
-    "brightCyan": "#3696a1"
-  },
-  "butter": {
-    "black": "#3a3320",
-    "brightBlack": "#5d5641",
-    "white": "#cbc5aa",
-    "brightWhite": "#918a73",
-    "red": "#e05561",
-    "green": "#6d974f",
-    "yellow": "#a3813a",
-    "blue": "#3f8ccb",
-    "magenta": "#c162de",
-    "cyan": "#3898a4",
-    "brightRed": "#eb5965",
-    "brightGreen": "#6d944d",
-    "brightYellow": "#9e8143",
-    "brightBlue": "#378db7",
-    "brightMagenta": "#bc62d8",
-    "brightCyan": "#3696a1"
-  },
-  "mint": {
-    "black": "#1d3129",
-    "brightBlack": "#41544d",
-    "white": "#b3c5be",
-    "brightWhite": "#778a82",
-    "red": "#e05561",
-    "green": "#6d974f",
-    "yellow": "#a3813a",
-    "blue": "#3f8ccb",
-    "magenta": "#c162de",
-    "cyan": "#3898a4",
-    "brightRed": "#eb5965",
-    "brightGreen": "#6d944d",
-    "brightYellow": "#9e8143",
-    "brightBlue": "#378db7",
-    "brightMagenta": "#bc62d8",
-    "brightCyan": "#3696a1"
+    "cyan": "#00a6cb"
   },
   "solarized-dark": {
     "green": "#719e2a",
     "brightGreen": "#8fa872",
-    "brightYellow": "#a09056",
+    "brightYellow": "#a68d55",
     "brightMagenta": "#7e6bbf",
     "brightCyan": "#5eaea6"
   },
@@ -199,42 +19,32 @@
     "cyan": "#3ba096",
     "brightGreen": "#96c54c",
     "brightBlue": "#87a0b5",
-    "brightMagenta": "#ce87a9",
+    "brightMagenta": "#cd87ad",
     "brightCyan": "#4ec6b9"
   },
   "tokyonight": {
-    "yellow": "#cfb766",
     "cyan": "#69d6ee",
-    "brightYellow": "#cfb766",
     "brightCyan": "#69d6ee"
   },
-  "catppuccin-latte": {
-    "yellow": "#ca9b00",
-    "brightYellow": "#ca9b00"
-  },
   "monokai": {
-    "red": "#fd2750",
-    "yellow": "#e2c872",
-    "blue": "#90ccff",
-    "brightRed": "#fd2750",
-    "brightYellow": "#e2c872",
-    "brightBlue": "#90ccff"
+    "blue": "#8dcbff",
+    "brightBlue": "#8dcbff"
   },
   "kanagawa": {
     "cyan": "#679590",
     "brightBlue": "#88b0d1"
   },
   "cobalt": {
-    "magenta": "#fc87dd"
+    "magenta": "#f988e1"
   },
   "synthwave": {
-    "blue": "#a7d6ff",
-    "brightBlue": "#a7d6ff"
+    "blue": "#62b7ff",
+    "brightBlue": "#62b7ff"
   },
   "horizon": {
-    "yellow": "#ddc883",
+    "yellow": "#e3c583",
     "blue": "#61aff1",
-    "brightYellow": "#e2d199",
+    "brightYellow": "#e6cf99",
     "brightBlue": "#6db8f7"
   },
   "dracula": {
