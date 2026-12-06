@@ -6357,12 +6357,13 @@ delay"; step 1 approved: measure and quick wins, no push protocol).
 accent: SGR 30-37/90-97 and 40-47/100-107 and 38;5/48;5 indices 0-15 take the theme's sixteen (bold brightens the low
 eight, xterm's rule), indices 16-255 take xterm's fixed cube and greys, and 38;2/48;2 take the exact RGB. Only the caret
 (rule 1233), the find highlight and the chrome wear the accent. The bundled ConPTY passes each form through as it was
-asked (PowerShell's `Write-Host -ForegroundColor Green` arrives as bright green, `DarkGreen` as green). Investigated
+asked (PowerShell's `Write-Host -ForegroundColor Green` arrives as bright green, `DarkGreen` as green). An OSC 4 palette change is not applied (the theme's slot is still drawn), and the OSC 10/11
+answers carry the terminal's foreground and ground, never the accent. Investigated
 2026-12-06: green drawn "yellow like my accent" was the theme's own bright green, Prism Terminal's `#ddf88f` (hue 75,
 near yellow), which SGR 92, bold 32 and 38;5;10 all draw; the pixels were identical under a yellow accent and the
 theme's own. Held by `every_green_form_is_drawn_as_asked_under_every_accent_on_maxs_theme` and
 `every_green_form_is_drawn_as_asked_under_every_accent_on_every_preset` (`ui_tests/term_green.rs`, seven accents, two
-grounds, 21 green forms), `every_green_form_reaches_the_grid_as_green` (`flare-term` `tests/green_conpty.rs`, the real
+grounds, 23 green forms with dim and inverse, his saved greens pinned exactly), `every_green_form_reaches_the_grid_as_green` (`flare-term` `tests/green_conpty.rs`, the real
 ConPTY), and `shot_of_every_green_form_under_a_yellow_accent` (writes the shot when `FLARE_GREEN_SHOT` names a folder).
 Source: Max, 2026-12-06 ("i ran a script that ran in the terminal and had the color green but in flare that color was
 yellow like my current accent").
