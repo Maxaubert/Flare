@@ -4,8 +4,10 @@
 //! follow the accent: a slot is the theme's own colour, a cube index is xterm's, a truecolour is itself.
 //! Link cells take the link ink (from the ground and text, never the accent).
 //! (2026-12-06: green "drawn yellow like my accent" matched the Volt preset, whose own green `c6f41f` and
-//! bright green `e2ff5c` sit about two degrees of hue from its accent `d8ff26`; no path read the accent.
-//! `a_preset_green_reads_apart_from_its_accent` holds that class.)
+//! bright green `e2ff5c` sat about two degrees of hue from its accent `d8ff26`; no path read the accent.
+//! Max then asked that each of the sixteen read as its name on every theme: Volt's greens are now
+//! `a3fc55` and `c9ff97`, `flare_theme::named` holds every preset, and
+//! `a_preset_green_reads_apart_from_its_accent` holds the accent class with no exceptions.)
 
 use crate::chrome_apply::{apply_to_host, grid_palette};
 use crate::host::{GridHost, GridPainter, GridSource};
@@ -15,12 +17,12 @@ use flare_render::grid::Grid;
 use flare_render::metrics::{CellMetrics, FontUnits, cell_metrics, cell_origin};
 use flare_render::scene::{Scene, build_scene};
 use flare_term::emulator::Emulator;
-use flare_theme::agent_colours::marks_apart;
 use flare_theme::ansi::idx;
 use flare_theme::edges::DEFAULT_WINDOW_EDGES;
 use flare_theme::look::{AppliedLook, LookInput, apply_look};
+use flare_theme::named::{accent_counts, green_apart_from_accent, reads_as_named};
 use flare_theme::preset::presets;
-use flare_theme::resolve::{CustomPalette, on_ground, resolve_preset, resolve_saved_theme};
+use flare_theme::resolve::{CustomPalette, on_ground, resolve_saved_theme};
 
 /// What the program asked for, as the expected colour.
 #[derive(Clone, Copy)]
@@ -147,6 +149,11 @@ fn look(
 /// The theme's own sixteen on a ground, read from the theme layer (not from the grid palette the scene
 /// draws with): the colour a slot form must be drawn as.
 fn theme_slots(theme_id: &str, custom: Option<&CustomPalette>, ground: Option<&str>) -> [Rgba; 16] {
+    theme_hex(theme_id, custom, ground).map(|c| Rgba::from_hex(&c).expect("a slot colour"))
+}
+
+/// The same sixteen as the theme layer writes them (hex).
+fn theme_hex(theme_id: &str, custom: Option<&CustomPalette>, ground: Option<&str>) -> [String; 16] {
     let ground = ground.map(hash);
     let t = on_ground(
         &resolve_saved_theme(theme_id, custom, ground.as_deref()),
@@ -154,8 +161,8 @@ fn theme_slots(theme_id: &str, custom: Option<&CustomPalette>, ground: Option<&s
     );
     std::array::from_fn(|i| {
         t.ansi_at(i)
-            .and_then(Rgba::from_hex)
             .unwrap_or_else(|| panic!("{theme_id}: slot {i} missing"))
+            .to_string()
     })
 }
 
@@ -297,63 +304,60 @@ fn every_green_form_is_drawn_as_asked_under_every_accent_on_every_preset() {
     }
 }
 
-/// The case behind rule 1490: Volt on the dark picked ground with its own accent. Its greens are drawn as
-/// the preset's literal values, and they sit beside the accent because the preset put them there.
+/// The case behind rule 1490: Volt on the dark picked ground with its own lime accent. Its greens are now
+/// green (Max, 2026-12-06), drawn as the preset's values on every green form, and they read apart from the
+/// accent and from Volt's yellow.
 #[test]
-fn volt_draws_its_own_greens_beside_its_lime_accent() {
+fn volt_draws_green_apart_from_its_lime_accent() {
     let grid = grid_of(30, FORMS.len() + 1, &[]);
     let l = look("volt", None, Some("171717"), None);
     let got = drawn(&grid, &grid_palette(&l));
     for ((label, _, _, want), c) in FORMS.iter().zip(&got) {
         match want {
-            Want::Slot(idx::GREEN) => assert_eq!(*c, rgb("c6f41f"), "{label}"),
-            Want::Slot(idx::BRIGHT_GREEN) => assert_eq!(*c, rgb("e2ff5c"), "{label}"),
+            Want::Slot(idx::GREEN) => assert_eq!(*c, rgb("a3fc55"), "{label}"),
+            Want::Slot(idx::BRIGHT_GREEN) => assert_eq!(*c, rgb("c9ff97"), "{label}"),
             _ => {}
         }
     }
     let volt = presets().iter().find(|p| p.id == "volt").expect("volt");
-    assert_eq!(volt.accent, Some(hash("d8ff26").as_str()));
-}
-
-/// A preset's greens that read as its accent (`marks_apart` fails). Only an accent that is a colour and is
-/// not itself a green counts: a grey accent never reads as a colour, and a theme whose accent is green
-/// (Moss, Sage, Monokai) chose to match its greens. Green against yellow is not held: curated themes such as
-/// Gruvbox keep an olive green beside their yellow by design.
-fn green_reads_as_accent(p: &flare_theme::preset::Preset) -> Vec<String> {
-    let Some(accent) = p.accent else {
-        return Vec::new();
-    };
-    let hsl = flare_theme::colour::rgb_to_hsl(
-        &flare_theme::colour::parse_colour(accent).expect("an accent colour"),
-    );
-    let grey = hsl.s / 100.0 < 0.25;
-    let green_accent = (75.0..=170.0).contains(&hsl.h);
-    if grey || green_accent {
-        return Vec::new();
+    let accent = hash("d8ff26");
+    assert_eq!(volt.accent, Some(accent.as_str()));
+    let slots = theme_hex("volt", None, Some("171717"));
+    for i in [idx::GREEN, idx::BRIGHT_GREEN] {
+        let (green, yellow) = (&slots[i], &slots[i + 1]);
+        assert!(green_apart_from_accent(green, &accent), "slot {i} {green}");
+        assert!(reads_as_named(i, green), "slot {i} {green}");
+        assert!(
+            green_apart_from_accent(green, yellow),
+            "{green} vs {yellow}"
+        );
     }
-    let t = resolve_preset(p);
-    [("green", idx::GREEN), ("bright green", idx::BRIGHT_GREEN)]
-        .into_iter()
-        .filter_map(|(what, i)| {
-            let slot = t.ansi_at(i).expect("sixteen");
-            (!marks_apart(slot, accent)).then(|| format!("{} {what} ({slot} vs {accent})", p.id))
-        })
-        .collect()
 }
 
-/// A preset's greens must not read as its accent, or a green a program prints looks like the accent
-/// (rule 1490). The presets that fail today are listed and must match exactly, so a new close preset fails
-/// here and a fixed one forces its line out of the list. Volt's greens are its own design (generated from
-/// the oracle) and wait on Max's decision.
+/// A preset's greens must not read as its own accent, or a green a program prints looks like the accent
+/// (rule 1490). Held for every preset whose accent is a colour and not itself a green (`named.rs`), on its
+/// own ground and on the dark picked ground. No exceptions.
 #[test]
 fn a_preset_green_reads_apart_from_its_accent() {
-    const KNOWN_CLOSE: &[&str] = &["volt green", "volt bright green"];
-    let close: Vec<String> = presets().iter().flat_map(green_reads_as_accent).collect();
-    let names: Vec<&str> = close
-        .iter()
-        .map(|c| c.split(" (").next().unwrap_or_default())
-        .collect();
-    assert_eq!(names, KNOWN_CLOSE, "close pairs: {close:#?}");
+    let mut close = Vec::new();
+    for p in presets() {
+        let Some(accent) = p.accent.filter(|a| accent_counts(a)) else {
+            continue;
+        };
+        for ground in GROUNDS {
+            let slots = theme_hex(p.id, None, ground);
+            for i in [idx::GREEN, idx::BRIGHT_GREEN] {
+                let green = &slots[i];
+                if !green_apart_from_accent(green, accent) {
+                    close.push(format!(
+                        "{} slot {i} {green} vs {accent} on {ground:?}",
+                        p.id
+                    ));
+                }
+            }
+        }
+    }
+    assert!(close.is_empty(), "{close:#?}");
 }
 /// A link span over a green cell: the decoration draws the link ink there (from the ground and the text,
 /// never the accent), and every other green stays as the program asked.
@@ -447,6 +451,34 @@ impl GridSource for Fed {
     }
 }
 
+/// Draws `bytes` with the real painter and the real font in `l`, `width` by `height`, to `path`.
+fn shoot(l: &AppliedLook, width: u32, height: u32, bytes: &[u8], path: &std::path::Path) {
+    let mut host = GridHost::new(
+        Box::new(flare_render::raster::Rasterizer::new(
+            flare_render::raster::DEFAULT_FAMILIES,
+            1.5,
+        )),
+        GridPainter::Cpu,
+    );
+    apply_to_host(&mut host, l);
+    host.resize(width, height, 1.5);
+    let m = host.metrics();
+    let (cols, rows) = flare_render::metrics::grid_dims(width, height, &m);
+    let mut e = Emulator::new(cols, rows);
+    e.feed(bytes);
+    host.set_source(Box::new(Fed(e.snapshot())));
+    let img = host.render_rgba().expect("a frame");
+    let file = std::fs::File::create(path).expect("the shot file");
+    let mut enc = png::Encoder::new(std::io::BufWriter::new(file), img.width, img.height);
+    enc.set_color(png::ColorType::Rgba);
+    enc.set_depth(png::BitDepth::Eight);
+    enc.write_header()
+        .expect("png header")
+        .write_image_data(&img.data)
+        .expect("png data");
+    println!("shot: {}", path.display());
+}
+
 /// `FLARE_GREEN_SHOT=<dir>`: the real painter, the real font, Volt on the dark picked ground under its own
 /// lime accent and under a yellow one, drawn to `<dir>/term-green-<accent>.png`. Off by default (CI has no
 /// shot folder).
@@ -457,14 +489,6 @@ fn shot_of_every_green_form_on_volt() {
     };
     for (name, accent) in [("own", None), ("yellow", Some("facc15"))] {
         let l = look("volt", None, Some("171717"), accent);
-        let mut host = GridHost::new(
-            Box::new(flare_render::raster::Rasterizer::new(
-                flare_render::raster::DEFAULT_FAMILIES,
-                1.5,
-            )),
-            GridPainter::Cpu,
-        );
-        apply_to_host(&mut host, &l);
         // Beside the greens, for comparison: the theme's yellows and the accents as truecolour.
         let extra = [
             ("ref yellow 33", "33"),
@@ -473,20 +497,44 @@ fn shot_of_every_green_form_on_volt() {
             ("ref accent facc15", "38;2;250;204;21"),
         ];
         let height = 40 + 30 * (FORMS.len() + extra.len()) as u32;
-        host.resize(520, height, 1.5);
-        let m = host.metrics();
-        let (cols, rows) = flare_render::metrics::grid_dims(520, height, &m);
-        host.set_source(Box::new(Fed(grid_of(cols, rows, &extra))));
-        let img = host.render_rgba().expect("a frame");
         let path = std::path::Path::new(&dir).join(format!("term-green-{name}.png"));
-        let file = std::fs::File::create(&path).expect("the shot file");
-        let mut enc = png::Encoder::new(std::io::BufWriter::new(file), img.width, img.height);
-        enc.set_color(png::ColorType::Rgba);
-        enc.set_depth(png::BitDepth::Eight);
-        enc.write_header()
-            .expect("png header")
-            .write_image_data(&img.data)
-            .expect("png data");
-        println!("shot: {}", path.display());
+        shoot(&l, 520, height, &script(&extra), &path);
+    }
+}
+
+/// `FLARE_GREEN_SHOT=<dir>`: every one of the sixteen as text (SGR 30-37, 90-97) and as fill (40-47,
+/// 100-107), on Volt (the ground Max wears and its own) and on two other fixed presets, drawn to
+/// `<dir>/term-slots-<preset>.png`.
+#[test]
+fn shot_of_every_slot_on_three_presets() {
+    let Ok(dir) = std::env::var("FLARE_GREEN_SHOT") else {
+        return;
+    };
+    const NAMES: [&str; 8] = [
+        "black", "red", "green", "yellow", "blue", "magenta", "cyan", "white",
+    ];
+    let mut s = String::from("\x1b[?25l");
+    for (bright, base) in [("", 30), ("bright ", 90)] {
+        for (n, name) in NAMES.iter().enumerate() {
+            let (fg, bg) = (base + n, base + 10 + n);
+            let label = format!("{bright}{name}");
+            s.push_str(&format!(
+                " \x1b[{fg}m{fg:>3} {label:<15}\x1b[0m \x1b[{bg}m {bg:>3} {label:<15}\x1b[0m\r\n"
+            ));
+        }
+    }
+    for (id, ground) in [
+        ("volt", Some("171717")),
+        ("volt", None),
+        ("gruvbox-dark", None),
+        ("dracula", None),
+    ] {
+        let l = look(id, None, ground, None);
+        let name = format!(
+            "{id}{}",
+            ground.map(|g| format!("-on-{g}")).unwrap_or_default()
+        );
+        let path = std::path::Path::new(&dir).join(format!("term-slots-{name}.png"));
+        shoot(&l, 560, 40 + 30 * 17, s.as_bytes(), &path);
     }
 }

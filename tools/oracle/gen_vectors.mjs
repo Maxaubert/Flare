@@ -2,7 +2,7 @@
 // Usage: node --no-warnings gen_vectors.mjs <out folder>
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { TERM_PRESETS } from './src/presets.ts'
+import { TERM_PRESETS } from './flare_presets.mjs'
 import { resolvePreset, resolveCustom } from './resolve.mjs'
 import { contrastRatio, deriveAnsi, ensureContrast, mixHex, normalizeColor } from './src/termAnsi.ts'
 import { colourCommit, composite, format, inkOn, legibleOn, legibleOnStrict, parseColour, rgbToHsl, selectionFor, toStored, withAlpha } from './src/colour.ts'

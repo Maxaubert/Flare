@@ -6353,30 +6353,44 @@ delay"; step 1 approved: measure and quick wins, no push protocol).
 
 ## Terminal colours stay what the program asked (2026-12-06)
 
-1490. **A colour a program asks for is drawn as that colour, under every accent, and a preset's greens read apart
-from its accent when that accent is a colour that is not itself a green (Volt is the known exception).** The cell path never reads the chrome accent: SGR 30-37/90-97 and 40-47/100-107 and 38;5/48;5 indices
-0-15 take the theme's sixteen (bold brightens the low eight, xterm's rule), indices 16-255 take xterm's fixed cube and
-greys, and 38;2/48;2 take the exact RGB. Only the caret (rule 1233), the find highlight and the chrome wear the accent;
-a cell inside a link span takes the link ink, which comes from the ground and the text, never the accent. The bundled
-ConPTY passes each form through as asked (PowerShell 5.1's `Write-Host -ForegroundColor Green` arrives as bright green,
-`DarkGreen` as green, bold 32 keeps its bold; pwsh 7 is not run, and Flare's pwsh bootstrap blanks its green table and
-list accents, `flare-shells` `prompt.rs`). An OSC 4 palette change is not applied (the theme's slot is still drawn),
-the OSC 10/11 answers carry the terminal's foreground and ground, never the accent, and the styled remote snapshot
-(rule 1213) re-encodes 32, 92, 38;5;2 and 38;5;10 as 32, 92, 32 and 92. Investigated 2026-12-06 on the live copy
-(`%APPDATA%\FlareStable\settings.json`: theme `volt`, ground `#171717`, no picked accent): the Volt preset's own green
-`#c6f41f` and bright green `#e2ff5c` sit about two degrees of hue from its accent `#d8ff26`, so every green form a
-script prints looks like the accent; no code path reads it. Volt being worn at the moment Max saw it is likely, not
-confirmed. Whether Volt's greens move away from the accent is Max's decision, made in the oracle and regenerated
-(`presets_data.rs` is generated); until then Volt is the only entry in `a_preset_green_reads_apart_from_its_accent`'s
-known list, which a new close preset fails and a fixed Volt empties. Grey accents and accents that are themselves
-green (Moss, Sage, Monokai) are not held. Held by
+1490. **A colour a program asks for is drawn as that colour, under every accent, and on every preset each of the
+sixteen reads as its name: red as red, green as green, blue as blue (Max, 2026-12-06).** The cell path never reads the
+chrome accent: SGR 30-37/90-97 and 40-47/100-107 and 38;5/48;5 indices 0-15 take the theme's sixteen (bold brightens
+the low eight, xterm's rule), indices 16-255 take xterm's fixed cube and greys, and 38;2/48;2 take the exact RGB. Only
+the caret (rule 1233), the find highlight and the chrome wear the accent; a cell inside a link span takes the link
+ink, which comes from the ground and the text, never the accent. The bundled ConPTY passes each form through as asked
+(PowerShell 5.1's `Write-Host -ForegroundColor Green` arrives as bright green, `DarkGreen` as green, bold 32 keeps its
+bold; pwsh 7 is not run, and Flare's pwsh bootstrap blanks its green table and list accents, `flare-shells`
+`prompt.rs`). An OSC 4 palette change is not applied (the theme's slot is still drawn), the OSC 10/11 answers carry
+the terminal's foreground and ground, never the accent, and the styled remote snapshot (rule 1213) re-encodes 32, 92,
+38;5;2 and 38;5;10 as 32, 92, 32 and 92. The names are one rule in `flare-theme` `named.rs`, with no exception list:
+each hue slot sits in its HSL hue family (red 340-20, yellow 38-70, green 75-165, cyan 165-199, blue 199-245, magenta
+245-340; the families do not overlap, orange 20-38 and chartreuse 70-75 are no name) with OKLCH chroma 0.04 or more
+on the preset's own ground; on a picked ground every slot that is still a colour keeps its family; the two blacks are
+darker (OKLab) than the two whites; and where the accent is a colour (HSL saturation 25% or more) that is not itself
+a green, green and bright green sit 20 degrees of hue or more from it. A Custom palette a person made is not held.
+The presets are Prism Terminal's with Flare's fixes laid over them: `tools/oracle/fit_named.mjs` turns each slot that
+fails, in OKLCH with its lightness and chroma kept, 8 degrees inside its family (a grey slot takes chroma 0.08 and
+its sibling's hue; a light derived theme's four greys are put in order), writes `tools/oracle/named_ansi.json`, and
+`flare_presets.mjs` lays it over `TERM_PRESETS` before `gen.mjs`, `gen_vectors.mjs` and `gen_rust.mjs` write the
+fixtures and `presets_data.rs` (a fixed derived preset carries all sixteen; parity with Prism Terminal is checked
+with the layer off, `ORACLE_PT_ONLY=1`). The cause, investigated 2026-12-06 on the live copy
+(`%APPDATA%\FlareStable\settings.json`: theme `volt`, ground `#171717`, no picked accent): Volt's green `#c6f41f`
+and bright green `#e2ff5c` sat about two degrees of hue from its accent `#d8ff26`, so every green a script printed
+looked like the accent; no code path read it. They are now `#a3fc55` and `#c9ff97`. The audit moved 78 slots in 22
+presets (Volt, Campbell, Solarized Dark, Gruvbox Dark, Tokyo Night, Catppuccin Latte, Monokai, Kanagawa, Cobalt,
+Synthwave, Horizon, Dracula, and the ten light derived themes' greys). Held by
+`every_preset_reads_as_its_names_on_its_own_ground`, `every_preset_keeps_its_hues_on_a_picked_ground`,
+`the_hue_families_do_not_overlap` and `the_cases_behind_the_rule_do_not_read_as_their_names` (`named.rs`),
 `every_green_form_is_drawn_as_asked_under_every_accent_on_every_preset` and
 `every_green_form_is_drawn_as_asked_under_every_accent_on_a_custom_palette` (`ui_tests/term_green.rs`, eight accents,
 two grounds, 23 green forms with dim and inverse, slots read from the theme layer),
-`volt_draws_its_own_greens_beside_its_lime_accent`, `a_preset_green_reads_apart_from_its_accent`,
-`a_green_link_takes_the_link_ink_and_other_greens_stay_green_under_every_accent` (`build_scene_decor`),
-`an_osc_4_green_change_is_not_drawn`, `the_styled_snapshot_keeps_each_green`,
+`volt_draws_green_apart_from_its_lime_accent`, `a_preset_green_reads_apart_from_its_accent` (every preset, own and
+dark ground, no exceptions), `a_green_link_takes_the_link_ink_and_other_greens_stay_green_under_every_accent`
+(`build_scene_decor`), `an_osc_4_green_change_is_not_drawn`, `the_styled_snapshot_keeps_each_green`,
 `osc_11_and_10_queries_answer_the_ground` (`flare-term` `emulator.rs`), `every_green_form_reaches_the_grid_as_green`
-(`flare-term` `tests/green_conpty.rs`, the real ConPTY), and `shot_of_every_green_form_on_volt` (writes the shot when
-`FLARE_GREEN_SHOT` names a folder). Source: Max, 2026-12-06 ("i ran a script that ran in the terminal and had the
-color green but in flare that color was yellow like my current accent").
+(`flare-term` `tests/green_conpty.rs`, the real ConPTY), and `shot_of_every_green_form_on_volt` and
+`shot_of_every_slot_on_three_presets` (write the shots when `FLARE_GREEN_SHOT` names a folder). Source: Max,
+2026-12-06 ("i ran a script that ran in the terminal and had the color green but in flare that color was yellow like
+my current accent"; then "it's just the terminal colours not the theme colours ... if py asks for green or ps asks for
+blue it should be green and blue").
