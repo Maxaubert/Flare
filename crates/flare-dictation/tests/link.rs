@@ -145,14 +145,14 @@ fn reads_what_the_service_may_say_and_caps_the_text() {
         parse_to_client(r#"{"t":"paste","text":"hi"}"#),
         Some(ToClient::Paste { text: "hi".into() })
     );
-    let long = "x".repeat(9000);
+    let long = "x".repeat(MAX_TEXT + 1000);
     assert_eq!(
         parse_to_client(&format!(
             r#"{{"t":"send","rid":2,"id":"p1","text":"{long}"}}"#
         )),
         None
     );
-    let ok = "y".repeat(8000);
+    let ok = "y".repeat(MAX_TEXT);
     assert!(parse_to_client(&format!(
         r#"{{"t":"send","rid":2,"id":"p1","text":"{ok}"}}"#
     ))
@@ -654,7 +654,7 @@ fn read_nonce_line(f: &mut RawEnd) -> Vec<u8> {
 }
 
 #[test]
-fn a_line_over_64_kib_drops_the_peer() {
+fn a_line_over_the_line_cap_drops_the_peer() {
     let pipe = pipe_name();
     let svc = LinkService::start(&pipe, key(), |e| panic!("link error: {e}"));
     let mut f = raw(&pipe);
@@ -676,7 +676,7 @@ fn a_buffer_that_never_ends_a_line_drops_the_peer_too() {
     let svc = LinkService::start(&pipe, key(), |e| panic!("link error: {e}"));
     let mut f = raw(&pipe);
     read_nonce_line(&mut f);
-    let junk = vec![b'z'; 300 * 1024];
+    let junk = vec![b'z'; MAX_LINE + 300 * 1024];
     let _ = f.write_all(&junk);
     assert!(read_to_end_within(f, 4000).is_some());
     svc.close();
