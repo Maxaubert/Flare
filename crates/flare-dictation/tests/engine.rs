@@ -890,9 +890,12 @@ fn a_pass_that_never_answers_is_killed_and_says_so() {
         },
         |c| c.request_timeout = Duration::from_millis(300),
     );
-    let r = ask(&w, base(true));
+    let req = base(true);
+    // The base timeout plus half the clip's length (`pass_timeout`).
+    let want = flare_dictation::engine::pass_timeout(Duration::from_millis(300), &req.wav);
+    let r = ask(&w, req);
     assert!(
-        failed_detail(&r).contains("no answer after 300 ms"),
+        failed_detail(&r).contains(&format!("no answer after {} ms", want.as_millis())),
         "{r:?}"
     );
     until(|| pid_gone(w.pid(0)), 4000);

@@ -33,9 +33,10 @@ use crate::wav::{encode_wav, tail_samples};
 
 /// The session id of a recording that belongs to no tab (a recording from another app).
 pub const OUTSIDE: &str = "\u{0}outside";
-/// A recording is capped: nobody dictates for five minutes on purpose, and a key held down by a book must not
-/// fill memory.
-pub const MAX_SECONDS: f64 = 300.0;
+/// A recording is capped at 30 minutes, so a key held down by a book cannot fill memory (115 MB of samples at
+/// most). It was 5 minutes until 2026-12-04, which stopped real dictations (owner: "way too limiting"). A 30
+/// minute clip transcribes in 82 s on the CPU Parakeet (MEASURED 2026-12-04, no word lost).
+pub const MAX_SECONDS: f64 = 1800.0;
 /// Whisper's window. A partial only ever needs the newest of it.
 pub const PARTIAL_WINDOW_S: f64 = 28.0;
 /// Below this there is nothing to transcribe: a brush of the key.
@@ -183,7 +184,7 @@ pub enum Effect {
         after_ms: u64,
     },
     StopEngine,
-    /// A phase crumb for the diag timeline: the phase's name only (or `cap`: the 300 s cap stopped the recording).
+    /// A phase crumb for the diag timeline: the phase's name only (or `cap`: the 30 minute cap stopped the recording).
     Crumb(&'static str),
 }
 
@@ -1250,21 +1251,25 @@ mod tests {
     // ---- partials ----
 
     #[test]
-    fn a_recording_is_capped_at_300_s() {
+    fn a_recording_is_capped_at_30_minutes() {
         let mut h = H::new();
         h.listen();
-        h.speak(299.0);
+        h.speak(MAX_SECONDS - 1.0);
         let fx = h.tick();
-        assert!(final_id(&fx).is_none(), "299 s is under the cap");
+        assert!(
+            final_id(&fx).is_none(),
+            "under the cap, and 5 minutes is far under it"
+        );
         h.speak(1.0);
-        h.at(400.0);
+        h.at(MAX_SECONDS * 1000.0 + 400.0);
         let fx = h.tick();
-        assert!(final_id(&fx).is_some(), "300 s stops the recording");
+        assert!(final_id(&fx).is_some(), "30 minutes stops the recording");
         assert!(
             fx.iter().any(|e| matches!(e, Effect::Crumb("cap"))),
             "the log says the cap stopped it"
         );
         assert_eq!(h.c.view().phase, Phase::Transcribing);
+        assert_eq!(MAX_SECONDS, 1800.0);
     }
 
     #[test]

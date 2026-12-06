@@ -20,8 +20,8 @@ use std::path::{Path, PathBuf};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 
-/// The largest WAV a pass may carry (64 MiB, the script's bound).
-const MAX_WAV: i64 = 64 * 1024 * 1024;
+/// The largest WAV a pass may carry (128 MiB; a capped 30 minute clip is 58 MB).
+const MAX_WAV: i64 = 128 * 1024 * 1024;
 
 /// `parakeet_context_params`, by value: a one-byte bool and an int.
 #[repr(C)]
@@ -734,7 +734,7 @@ mod tests {
             "pass x\n".to_string(),
             "pass -1\n".to_string(),
             "hello\n".to_string(),
-            "pass 67108865\n".to_string(),
+            format!("pass {}\n", super::MAX_WAV + 1),
             "pass 99999999999\n".to_string(),
             format!("{}\n", "p".repeat(100)),
         ] {
