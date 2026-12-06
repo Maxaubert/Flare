@@ -6550,7 +6550,7 @@ question with several answers. Owner request: the dot completes such forms. `doc
 labels, `☒` for answered, Submit left out), the question's words or the review, every numbered row with its check box
 (`[ ]`, `[✔]`) split from its words, the one `❯` row (two cursors read as none), the "Next" row and the review's
 listed answers and its "not answered all questions" warning. Options not numbered 1, 2, 3 ..., no hint row under a
-question, or the prompt box up read as no form. The form key (`f` and 16 hex) is a keyed hash of the tab labels:
+question, anything under the hint (rule 1507), or the prompt box up read as no form. The form key (`f` and 16 hex) is a keyed hash of the tab labels:
 the same on every page of one form. Form keys are written with the tab's cursor-key mode (`ESC [ B` or `ESC O B`).
 Held by `a_form_page_is_read_whole` and `form_keys_are_plain_keys` (`form_widget/tests.rs`). Source: Max, 2026-12-06.
 
@@ -6576,7 +6576,7 @@ Max, 2026-12-06.
 `review`, its digest over the tab row to its last choice (the listed answers among them). `tabs.answer` `kind`
 `review` takes `action` (`submit`, `cancel`) and `form`: refused when the form key differs, when the review lists a
 question the hooks did not report (or the report is mixed or gone), with no single "Submit answers" or "Cancel" row,
-and for `submit` while the review says not every question was answered. The cursor is moved onto that row, then
+and for `submit` unless the review reads as complete (rule 1508). The cursor is moved onto that row, then
 Enter. "Chat about this" is never reached. Held by `the_review_is_submitted_or_cancelled_by_its_own_rows`,
 `the_review_is_a_prompt_with_its_answers_in_the_digest` (`live_prompt.rs`) and the two form tests in
 `mods_tests/plugin_answer.rs`. Source: Max, 2026-12-06.
@@ -6589,7 +6589,7 @@ new id (rule 1440); the review keeps the last one's id with its own digest. A ma
 
 1505. **A form answer is planned from one reading, logged whole before its first key, and checked after every key.**
 The plan's keys, what was given, the digest and the rows are one `answer` line in the actions log before the first key
-(no line, no key), and the prompt is remembered as answered (a second call is `not_found`). The call's thread asks for
+(no line, no key); the digest is checked on the same rows the keys are planned from. The prompt is remembered as answered (a second call is `not_found`). The call's thread asks for
 each next step every 120 ms; the window checks the plugin, the tab and Claude again, that nobody typed since the last
 key, and that the screen shows the key's result (`check_step`): the screen from before waits (at most 12 looks a key,
 12 s in all), anything else stops with nothing more pressed (`not_found`, "stopped after N of M keys", an
@@ -6605,3 +6605,36 @@ its description says what is not supported (notes on an option, a typed answer o
 "Chat about this"). Flare's `tabs.answer` takes `labels`, `text`, `action` and `form` with the same limits. Held by
 `form_answers_are_checked_before_flare` (`relay.rs`), `the_tools_and_their_annotations` (`mcp.rs`) and
 `form_answers_are_checked_on_the_calls_thread` (`plugin_answer.rs`). Source: Max, 2026-12-06.
+
+Review of PR #377 (2026-12-06): a form frame printed above a live permission box, a review that does not parse, a
+typed answer into a row that takes no text, an unreadable screen after the last key, and runs nobody stepped.
+
+1507. **A question counts only while its widget is the lowest thing on screen.** `question_widget::lowest_hint`: under
+the hint row ("Enter to select ... Esc to cancel") stand only the rest of its own words (at most 2 wrapped rows) and
+blank rows. Anything else (a permission box Claude asks after printing rows that look like a form page, any output)
+and `extract_question` (the hub), `live_prompt` (`tabs.list`, `tabs.answer`) and `read_form` (the planner) read no
+question, so no digit, typed answer or tick is written. A form question whose options say Yes and No still reads. Held
+by `a_form_page_counts_only_as_the_lowest_thing_on_screen` (`form_widget/tests.rs`) and
+`a_form_frame_over_a_permission_box_gets_no_key` (`mods_tests/plugin_answer.rs`). Source: review of PR #377.
+
+1508. **A review is complete only on a positive reading.** `complete` needs no "not answered all questions" warning,
+every tab `☒`, one listed answer for each tab and no empty answer. A review whose warning is worded otherwise, or whose
+answers do not parse, is incomplete: `tabs.list` offers only `cancel`, and `submit` is refused. Held by
+`a_review_is_complete_only_when_read_so` (`form_widget/tests.rs`). Source: review of PR #377.
+
+1509. **A typed answer's first character goes alone.** The plan types the first character, waits until the row shows
+exactly it (and the page and cursor unchanged), then types the rest. A text that starts with a digit or a space is
+refused before any key (off the row a digit picks an option). `PluginInput::Type` writes nothing over 500 characters.
+Held by `a_typed_answer_starts_with_one_checked_character` (`form_widget/tests.rs`) and
+`a_typed_answer_stops_when_the_row_takes_no_text` (`mods_tests/plugin_answer.rs`). Source: review of PR #377.
+
+1510. **The last key's result is read positively.** A step that leaves the page is done on another readable page, or
+when no form reads and Claude's prompt box is up or the tab no longer asks. An unreadable screen waits, then stops
+with "the result of the last key is unknown". Held by `a_step_stops_on_any_screen_but_the_expected_one`. Source:
+review of PR #377.
+
+1511. **A stopped or abandoned form run is always logged with the keys it pressed.** `pressed` counts the keys written
+(a key that could not be written does not count). A run past its time, in a closed tab or of a plugin that is off is
+taken out and logged `answer-stopped` at the next `tabs.answer`, `tabs.send` or `tabs.input`, and when the plugin is
+turned off. A run is stopped when someone else typed into the tab, when its time is up, and after 12 looks with no
+result. Held by `a_form_run_stops_on_typing_time_and_waits` (`mods_tests/plugin_answer.rs`). Source: review of PR #377.

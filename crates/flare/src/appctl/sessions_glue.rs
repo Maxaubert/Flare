@@ -278,6 +278,8 @@ impl AppCtl {
     /// A plugin stopped: its share of the sessions starts afresh, and a tab nobody listens to is no longer followed.
     pub(super) fn sessions_plugin_off(&mut self, plugin: &str) {
         self.sessions.forget_plugin(plugin);
+        // A form answer it was typing stops here, logged (rule 1511).
+        self.sweep_form_runs(Some(plugin));
     }
 
     /// `session.read` on the UI thread: where the tab's Claude session is filed (the call's thread reads it).
@@ -311,6 +313,7 @@ impl AppCtl {
         enter: bool,
         generation: u64,
     ) -> Result<Value, CtlError> {
+        self.sweep_form_runs(None);
         if !self.is_shell_tab(&tab) {
             return Err(CtlError::new(code::NO_TAB, "that tab is closed"));
         }

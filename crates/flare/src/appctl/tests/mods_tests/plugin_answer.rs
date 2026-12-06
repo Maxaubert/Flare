@@ -539,6 +539,8 @@ struct FormSim {
     wrong_space: bool,
     /// Down moves the cursor two rows.
     wrong_down: bool,
+    /// The Type something row takes no typing: a key goes to the page (a digit picks an option).
+    no_text_entry: bool,
     /// How much of the tab's written bytes the stand-in has read.
     seen: usize,
 }
@@ -698,7 +700,7 @@ impl FormSim {
             let b = new[i];
             i += 1;
             changed = true;
-            if self.on_text_row() && b != b'\r' {
+            if self.on_text_row() && !self.no_text_entry && b != b'\r' {
                 self.typed.push(b as char);
                 continue;
             }
@@ -714,6 +716,11 @@ impl FormSim {
                 b'1'..=b'2' if self.page == 0 => {
                     self.color = Some(["Red", "Blue"][usize::from(b - b'1')].into());
                     self.page = 1;
+                    self.cursor = 1;
+                }
+                b'1'..=b'2' if self.page == 2 => {
+                    self.name = Some(["Bridge test", "Form test"][usize::from(b - b'1')].into());
+                    self.page = 3;
                     self.cursor = 1;
                 }
                 b'\r' if self.on_text_row() && !self.typed.is_empty() => {
@@ -1193,7 +1200,7 @@ fn a_typed_answer_stops_when_the_cursor_misses_its_row() {
         v["error"]["message"]
             .as_str()
             .unwrap()
-            .contains("stopped after 1 of 4"),
+            .contains("stopped after 1 of 5"),
         "{v}"
     );
     assert_eq!(
@@ -1203,4 +1210,266 @@ fn a_typed_answer_stops_when_the_cursor_misses_its_row() {
     );
     assert!(sim.borrow().typed.is_empty(), "nothing was typed");
     assert_eq!(sim.borrow().name, None);
+}
+
+/// A permission box as Claude Code draws it, under whatever was printed above.
+fn permission_box_rows() -> Vec<String> {
+    [
+        "╭──────────────────────────────────────────╮",
+        "│ Bash command                             │",
+        "│   rm -rf build                           │",
+        "│ Do you want to proceed?                  │",
+        "│ ❯ 1. Yes                                 │",
+        "│   2. Yes, and don't ask again            │",
+        "│   3. No                                  │",
+        "╰──────────────────────────────────────────╯",
+    ]
+    .iter()
+    .map(|s| (*s).to_string())
+    .collect()
+}
+
+/// A run of the form answer `plan`, put in the tab as if its first key was pressed `ago` before now.
+fn insert_run(
+    f: &Fx,
+    tab: &str,
+    plan: flare_agent::form_widget::FormPlan,
+    ago: Duration,
+    left: Duration,
+) {
+    let generation = bridge_generation(f);
+    let mut c = f.ctl.borrow_mut();
+    let m = c.mods.as_mut().unwrap();
+    let now = std::time::Instant::now();
+    m.form_runs.insert(
+        tab.to_string(),
+        crate::plugin_answer::FormRun {
+            run: 77,
+            plugin: "bridge".into(),
+            generation,
+            what: "test run".into(),
+            digest: "d".into(),
+            plan,
+            next: 0,
+            waits: 0,
+            last_key: now - ago,
+            deadline: now + left,
+        },
+    );
+}
+
+/// Rules 1447 and 1507: rows that look like a form page with a live permission box under them get no key of any form
+/// answer (a digit, a typed answer, ticks): the question is not the lowest thing on screen, so nothing is written.
+#[test]
+fn a_form_frame_over_a_permission_box_gets_no_key() {
+    let (f, slot, a, sim) = form_tab();
+    let mut n = 4000;
+    let color = listed_page(&f, &slot, &mut n, &a, "choice", Some(Q_COLOR));
+    let mut rows = sim.borrow().rows();
+    rows.extend(permission_box_rows());
+    f.say("C:\\a", &paint(&rows));
+    look(&f);
+    let base = written(&f, "C:\\a");
+    for (k, p) in [
+        json!({"index": 2}),
+        json!({"label": "Blue"}),
+        json!({"text": "Dot run one"}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut full =
+            json!({"tab": a, "id": color["id"], "digest": color["digest"], "kind": "choice"});
+        for (key, val) in p.as_object().unwrap() {
+            full[key] = val.clone();
+        }
+        let v = form_call(&f, &slot, &sim, 1 + k as u64, full);
+        assert!(v["error"].is_object(), "{p}: {v}");
+    }
+    assert_eq!(written(&f, "C:\\a"), base, "no key on the colour page");
+    // The Features page (several answers) with the box under it.
+    {
+        let mut s = sim.borrow_mut();
+        s.page = 1;
+        s.cursor = 1;
+        s.color = Some("Blue".into());
+    }
+    f.say("C:\\a", &paint(&sim.borrow().rows()));
+    let feats = listed_page(&f, &slot, &mut n, &a, "choice", Some(Q_FEATURES));
+    let mut rows = sim.borrow().rows();
+    rows.extend(permission_box_rows());
+    f.say("C:\\a", &paint(&rows));
+    look(&f);
+    let base = written(&f, "C:\\a");
+    let v = form_call(
+        &f,
+        &slot,
+        &sim,
+        10,
+        json!({"tab": a, "id": feats["id"], "digest": feats["digest"], "kind": "choice", "labels": ["Free text"]}),
+    );
+    assert!(v["error"].is_object(), "{v}");
+    assert_eq!(written(&f, "C:\\a"), base, "no key on the features page");
+    // The rows read as no question and no form: the live prompt is the permission box, if any.
+    let rows = f.ctl.borrow().handle_of(&a).unwrap().question_rows();
+    assert_eq!(flare_agent::form_widget::read_form(&rows), None);
+    assert!(
+        flare_agent::live_prompt::live_prompt(&rows)
+            .is_none_or(|p| p.kind != flare_agent::live_prompt::PromptKind::Choice)
+    );
+}
+
+/// Rule 1509: a typed answer whose row takes no typing stops after its first character (never a digit), and a text
+/// that starts with a digit or a space is refused before any key.
+#[test]
+fn a_typed_answer_stops_when_the_row_takes_no_text() {
+    let (f, slot, a, sim) = form_tab();
+    {
+        let mut s = sim.borrow_mut();
+        s.page = 2;
+        s.cursor = 1;
+        s.color = Some("Blue".into());
+        s.ticks[0] = true;
+        s.no_text_entry = true;
+    }
+    f.say("C:\\a", &paint(&sim.borrow().rows()));
+    let mut n = 5000;
+    let q = listed_page(&f, &slot, &mut n, &a, "choice", Some(Q_NAME));
+    let base = written(&f, "C:\\a");
+    for (k, text) in ["1 run", " Dot"].into_iter().enumerate() {
+        let v = form_call(
+            &f,
+            &slot,
+            &sim,
+            1 + k as u64,
+            json!({"tab": a, "id": q["id"], "digest": q["digest"], "kind": "choice", "text": text}),
+        );
+        assert_eq!(code_of_reply(&v), "bad_params", "{text:?}: {v}");
+    }
+    assert_eq!(written(&f, "C:\\a"), base, "nothing was pressed");
+    let v = form_call(
+        &f,
+        &slot,
+        &sim,
+        3,
+        json!({"tab": a, "id": q["id"], "digest": q["digest"], "kind": "choice", "text": "Dot 2"}),
+    );
+    assert_eq!(code_of_reply(&v), "not_found", "{v}");
+    assert!(
+        v["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("stopped after 3 of 5"),
+        "{v}"
+    );
+    assert_eq!(
+        &written(&f, "C:\\a")[base.len()..],
+        b"\x1b[B\x1b[BD",
+        "only the first character"
+    );
+    assert_eq!(sim.borrow().name, None, "no option was picked");
+    assert!(
+        log_lines(&f)
+            .iter()
+            .any(|l| l["action"] == "answer-stopped" && l["pressed"] == 3),
+        "the stop is logged with the keys pressed"
+    );
+}
+
+/// Rules 1505 and 1511: a run stops, logged with the keys it pressed, when someone else typed into the tab after its
+/// last key, when its time is up, and when the screen never shows its key's result; a run nobody steps any more is
+/// swept out and logged at the next answer, send or input.
+#[test]
+fn a_form_run_stops_on_typing_time_and_waits() {
+    let (f, slot, a, sim) = form_tab();
+    {
+        let mut s = sim.borrow_mut();
+        s.page = 3;
+        s.cursor = 1;
+        s.color = Some("Red".into());
+        s.ticks[0] = true;
+        s.name = Some("Run".into());
+    }
+    f.say("C:\\a", &paint(&sim.borrow().rows()));
+    let mut n = 6000;
+    listed_page(&f, &slot, &mut n, &a, "review", None);
+    let review = || {
+        let rows = f.ctl.borrow().handle_of(&a).unwrap().question_rows();
+        let s = flare_agent::form_widget::read_form(&rows).expect("the review");
+        flare_agent::form_widget::plan_review(&s, flare_agent::form_widget::ReviewAction::Cancel)
+            .unwrap()
+    };
+    let step = |why: &str| {
+        let e = f
+            .ctl
+            .borrow_mut()
+            .ctl_tab_answer_step("bridge".into(), a.clone(), 77)
+            .unwrap_err();
+        assert!(e.message.contains(why), "{}", e.message);
+        assert!(e.message.contains("stopped after 1 of 2"), "{}", e.message);
+    };
+    // Someone else typed after the run's last key.
+    insert_run(
+        &f,
+        &a,
+        review(),
+        Duration::from_secs(5),
+        Duration::from_secs(30),
+    );
+    assert!(
+        f.ctl
+            .borrow()
+            .handle_of(&a)
+            .unwrap()
+            .plugin_input(flare_term::handle::PluginInput::Paste("x"))
+    );
+    step("someone else typed");
+    // Its time is up.
+    insert_run(&f, &a, review(), Duration::ZERO, Duration::ZERO);
+    std::thread::sleep(Duration::from_millis(5)); // sync-ok: test code only
+    step("took too long");
+    // The screen never shows the Down's result: it waits, then stops.
+    insert_run(&f, &a, review(), Duration::ZERO, Duration::from_secs(30));
+    for _ in 0..crate::plugin_answer::FORM_WAITS {
+        let v = f
+            .ctl
+            .borrow_mut()
+            .ctl_tab_answer_step("bridge".into(), a.clone(), 77)
+            .unwrap();
+        assert_eq!(v["running"], 77);
+    }
+    step("did not show the result of key 1");
+    let stopped = log_lines(&f)
+        .iter()
+        .filter(|l| l["action"] == "answer-stopped" && l["pressed"] == 1)
+        .count();
+    assert_eq!(stopped, 3, "each stop is in the actions log");
+    // A run past its time that nobody steps: the next input sweeps it out, logged.
+    insert_run(&f, &a, review(), Duration::ZERO, Duration::ZERO);
+    std::thread::sleep(Duration::from_millis(5)); // sync-ok: test code only
+    let generation = bridge_generation(&f);
+    let _ =
+        f.ctl
+            .borrow_mut()
+            .ctl_tab_input("bridge".into(), a.clone(), "y".into(), false, generation);
+    assert!(f.ctl.borrow().mods.as_ref().unwrap().form_runs.is_empty());
+    assert_eq!(
+        log_lines(&f)
+            .iter()
+            .filter(|l| l["action"] == "answer-stopped")
+            .count(),
+        4,
+        "the swept run is logged"
+    );
+    // A plugin turned off takes its run with it, logged.
+    insert_run(&f, &a, review(), Duration::ZERO, Duration::from_secs(30));
+    f.ctl.borrow_mut().sessions_plugin_off("bridge");
+    assert!(f.ctl.borrow().mods.as_ref().unwrap().form_runs.is_empty());
+    assert_eq!(
+        log_lines(&f)
+            .iter()
+            .filter(|l| l["action"] == "answer-stopped")
+            .count(),
+        5
+    );
 }

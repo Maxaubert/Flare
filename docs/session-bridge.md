@@ -30,13 +30,16 @@ Phase 0 showed that ChatGPT does **not** ask before it calls a write tool. So Fl
   passed on. A box with no top border on screen, or taller than 120 rows, cannot be answered.
 - **Only reported options.** An AskUserQuestion answer must be one of the options the hooks reported, and the options on
   screen must match them. A digit is pressed only while the cursor is on one of them.
-- **Forms, one page at a time, each key checked** (2026-12-06, rules 1500 to 1506). A form shows one question at a
+- **Forms, one page at a time, each key checked** (2026-12-06, rules 1500 to 1511). A form shows one question at a
   time under its tab row, then a review. `list_sessions` says which page shows (`index` of `total`, the `tabs`, the
   `form` key). A question with several answers takes the options to tick: Flare moves the cursor with Down or Up,
   ticks with Space, then moves on with Right. It never unticks, and refuses the answer when an option is ticked that
   was not asked for. A question with one answer can take a typed answer in its "Type something" row (one line, at most
-  500 characters, the rules of a message), Enter only once the row shows exactly that text. The review takes its own
-  Submit (only when every question is answered) or Cancel, for the same form only. Flare plans all keys from one
+  500 characters, the rules of a message, not starting with a digit or a space). Its first character goes alone and must
+  show in the row before the rest is typed; Enter only once the row shows exactly that text. The review takes its own
+  Submit (only when it reads as complete: every question answered and listed) or Cancel, for the same form only. A
+  page counts only while the widget is the lowest thing on screen: with anything under it, such as a permission box,
+  nothing is pressed. Flare plans all keys from one
   reading of the screen, logs the plan before the first key, and checks the screen after every key: anything but the
   expected screen stops the answer with nothing more pressed. While an answer runs, the tab takes no other answer,
   message or input from a plugin. Not supported: notes on an option, a typed answer on a question with several

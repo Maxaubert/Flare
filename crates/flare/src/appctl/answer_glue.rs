@@ -101,6 +101,7 @@ impl AppCtl {
         answer: AnswerReq,
         generation: u64,
     ) -> Result<Value, CtlError> {
+        self.sweep_form_runs(None);
         let what = format!("{} {} to {id}", answer.kind(), answer.describe());
         let plan = match self.tab_answer_checked(&plugin, &tab, &id, &digest, &answer, generation) {
             Ok(p) => p,
@@ -272,31 +273,44 @@ impl AppCtl {
             }
             return Err(e);
         }
+        // Every stop below comes after step `next`'s key was written: `next + 1` keys pressed.
+        let pressed = r.next + 1;
         if Instant::now() > r.deadline {
-            return Err(self.stop_form_run(&tab, &r, "it took too long"));
+            return Err(self.stop_form_run(&tab, &r, "it took too long", pressed));
         }
         if let Err(e) = self
             .answer_scope(&plugin, &tab, r.generation)
             .and_then(|()| self.claude_here(&tab))
         {
-            return Err(self.stop_form_run(&tab, &r, &e.message));
+            return Err(self.stop_form_run(&tab, &r, &e.message, pressed));
         }
         let Some(h) = self.handle_of(&tab) else {
-            return Err(self.stop_form_run(&tab, &r, "that tab's shell is not running"));
+            return Err(self.stop_form_run(&tab, &r, "that tab's shell is not running", pressed));
         };
         if h.last_typed().is_some_and(|t| t > r.last_key) {
-            return Err(self.stop_form_run(&tab, &r, "someone else typed into the tab"));
+            return Err(self.stop_form_run(&tab, &r, "someone else typed into the tab", pressed));
         }
-        let now = read_form(&h.question_rows());
-        match check_step(&r.plan, r.next, now.as_ref()) {
+        let rows = h.question_rows();
+        let now = read_form(&rows);
+        // The form is over only on a positive reading (rule 1510): Claude's prompt box is up, or the tab asks no more.
+        let gone = now.is_none()
+            && (prompt_text(&rows).is_some()
+                || !self.hub.indicator().question_ids().contains(tab.as_str()));
+        match check_step(&r.plan, r.next, now.as_ref(), gone) {
             StepCheck::Wait => {
                 r.waits += 1;
                 if r.waits > FORM_WAITS {
-                    let why = format!("the screen did not show the result of key {}", r.next + 1);
-                    return Err(self.stop_form_run(&tab, &r, &why));
+                    let why = if r.next + 1 == r.plan.steps.len() {
+                        "the result of the last key is unknown (the screen showed neither the form nor Claude's \
+                         prompt box)"
+                            .to_string()
+                    } else {
+                        format!("the screen did not show the result of key {}", r.next + 1)
+                    };
+                    return Err(self.stop_form_run(&tab, &r, &why, pressed));
                 }
             }
-            StepCheck::Wrong(why) => return Err(self.stop_form_run(&tab, &r, &why)),
+            StepCheck::Wrong(why) => return Err(self.stop_form_run(&tab, &r, &why, pressed)),
             StepCheck::Done => {
                 r.next += 1;
                 r.waits = 0;
@@ -319,7 +333,14 @@ impl AppCtl {
                 }
                 let input = r.plan.steps[r.next].input.clone();
                 if !self.press_form_input(&tab, &input) {
-                    return Err(self.stop_form_run(&tab, &r, "the key could not be written"));
+                    // Keys 1 to `next` were written; this one was not.
+                    let pressed = r.next;
+                    return Err(self.stop_form_run(
+                        &tab,
+                        &r,
+                        "the key could not be written",
+                        pressed,
+                    ));
                 }
                 r.last_key = Instant::now();
             }
@@ -330,9 +351,42 @@ impl AppCtl {
         Ok(json!({"running": run}))
     }
 
-    /// A form answer stops (the run was taken out already): logged as refused with how far it got.
-    fn stop_form_run(&self, tab: &str, r: &FormRun, why: &str) -> CtlError {
-        let pressed = r.next + 1;
+    /// Form answers that can go no further, taken out and logged as stopped (rule 1511): past their time (the call's
+    /// thread stopped asking for steps), in a tab that closed, or of a plugin that is off or is `off` now. Called from
+    /// the window's entry points, so a dead run never stays without its "answer-stopped" line.
+    pub(super) fn sweep_form_runs(&mut self, off: Option<&str>) {
+        let Some(m) = self.mods.as_ref() else {
+            return;
+        };
+        let now = Instant::now();
+        let dead: Vec<(String, &'static str)> = m
+            .form_runs
+            .iter()
+            .filter_map(|(tab, r)| {
+                let why = if off == Some(r.plugin.as_str())
+                    || self.plugin_still_on(&r.plugin, r.generation).is_err()
+                {
+                    "the plugin was turned off"
+                } else if !self.is_shell_tab(tab) {
+                    "that tab is closed"
+                } else if now > r.deadline {
+                    "it took too long"
+                } else {
+                    return None;
+                };
+                Some((tab.clone(), why))
+            })
+            .collect();
+        for (tab, why) in dead {
+            let Some(r) = self.mods.as_mut().and_then(|m| m.form_runs.remove(&tab)) else {
+                continue;
+            };
+            let _ = self.stop_form_run(&tab, &r, why, r.next + 1);
+        }
+    }
+
+    /// A form answer stops (the run was taken out already): logged as refused with how far it got, `pressed` keys.
+    fn stop_form_run(&self, tab: &str, r: &FormRun, why: &str, pressed: usize) -> CtlError {
         let e = CtlError::new(
             code::NOT_FOUND,
             format!(
@@ -361,6 +415,7 @@ impl AppCtl {
         text: String,
         generation: u64,
     ) -> Result<Value, CtlError> {
+        self.sweep_form_runs(None);
         if let Err(e) = self.tab_send_checked(&plugin, &tab, generation) {
             let r = Err(e);
             let _ = self.log_plugin_action(&plugin, &tab, "send", &text, &Value::Null, &r);
@@ -482,7 +537,9 @@ impl AppCtl {
         let h = self
             .handle_of(tab)
             .ok_or_else(|| refuse(code::UNAVAILABLE, "that tab's shell is not running"))?;
-        let live = live_prompt(&h.question_rows()).ok_or_else(|| {
+        // One reading of the screen: the digest is checked and the keys planned on the same rows.
+        let rows = h.question_rows();
+        let live = live_prompt(&rows).ok_or_else(|| {
             refuse(
                 code::NOT_FOUND,
                 "the screen shows no prompt that can be answered now",
@@ -525,7 +582,7 @@ impl AppCtl {
         }
         let bad = |why: String| CtlError::new(code::BAD_PARAMS, why);
         let form = || {
-            read_form(&h.question_rows()).ok_or_else(|| {
+            read_form(&rows).ok_or_else(|| {
                 refuse(
                     code::NOT_FOUND,
                     "the form on screen cannot be read whole, so nothing was pressed",

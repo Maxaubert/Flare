@@ -61,8 +61,13 @@ fn apply(s: &FormScreen, input: &FormInput, text_row: u8) -> FormScreen {
             o.tick = o.tick.map(|t| !t);
         }
         FormInput::Text(t) => {
+            // Typing replaces the row's stand-in words, then adds to what it holds.
             let o = &mut s.options[usize::from(pos) - 1];
-            o.label = t.clone();
+            if norm(&o.label) == "type something" {
+                o.label = t.clone();
+            } else {
+                o.label.push_str(t);
+            }
         }
         FormInput::Key(FormKey::Right | FormKey::Enter) => {
             s.page = FormPage::Question("The next question?".into());
@@ -77,13 +82,13 @@ fn run_all(plan: &FormPlan) -> FormScreen {
     let mut s = plan.start.clone();
     for (k, step) in plan.steps.iter().enumerate() {
         assert_eq!(
-            check_step(plan, k, Some(&s)),
+            check_step(plan, k, Some(&s), false),
             StepCheck::Wait,
             "step {k} before its key"
         );
         s = apply(&s, &step.input, tr);
         assert_eq!(
-            check_step(plan, k, Some(&s)),
+            check_step(plan, k, Some(&s), false),
             StepCheck::Done,
             "step {k}: {step:?}"
         );
@@ -170,7 +175,7 @@ fn several_answers_tick_exactly_the_asked_options() {
     assert!(matches!(end.page, FormPage::Question(ref q) if q == "The next question?"));
     // The page after the two ticks (the derived screen) is what the last Space expects.
     let two = read_form(&derived("derived-features-two-ticked")).unwrap();
-    assert_eq!(check_step(&plan, 3, Some(&two)), StepCheck::Done);
+    assert_eq!(check_step(&plan, 3, Some(&two), false), StepCheck::Done);
     // Measured: Windows already ticked, Windows asked: no Space, only Right.
     let on = read_form(&measured("run3-03-space-on-windows")).unwrap();
     let rep = words(&["Windows", "Linux", "macOS"]);
@@ -232,7 +237,7 @@ fn a_step_stops_on_any_screen_but_the_expected_one() {
     let plan = plan_multi(&s, &features(), &words(&["Multi select"])).unwrap();
     assert_eq!(plan.keys(), ["Down", "Space", "Right"]);
     let tr = plan.text_row.unwrap();
-    assert_eq!(check_step(&plan, 0, Some(&s)), StepCheck::Wait);
+    assert_eq!(check_step(&plan, 0, Some(&s), false), StepCheck::Wait);
     // Down moved two rows: wrong.
     let two = apply(
         &apply(&s, &FormInput::Key(FormKey::Down), tr),
@@ -240,30 +245,36 @@ fn a_step_stops_on_any_screen_but_the_expected_one() {
         tr,
     );
     assert!(matches!(
-        check_step(&plan, 0, Some(&two)),
+        check_step(&plan, 0, Some(&two), false),
         StepCheck::Wrong(_)
     ));
     let one = apply(&s, &FormInput::Key(FormKey::Down), tr);
-    assert_eq!(check_step(&plan, 0, Some(&one)), StepCheck::Done);
+    assert_eq!(check_step(&plan, 0, Some(&one), false), StepCheck::Done);
     // Space ticked another row (the cursor was elsewhere): wrong, and nothing more would be pressed.
     let mut other = one.clone();
     other.options[0].tick = Some(true);
     assert!(
-        matches!(check_step(&plan, 1, Some(&other)), StepCheck::Wrong(w) if w.contains("check boxes"))
+        matches!(check_step(&plan, 1, Some(&other), false), StepCheck::Wrong(w) if w.contains("check boxes"))
     );
     // The form moved on before the Space: wrong. No form read at all: wrong.
     let mut moved = one.clone();
     moved.page = FormPage::Question("Another?".into());
     assert!(matches!(
-        check_step(&plan, 1, Some(&moved)),
+        check_step(&plan, 1, Some(&moved), false),
         StepCheck::Wrong(_)
     ));
-    assert!(matches!(check_step(&plan, 1, None), StepCheck::Wrong(_)));
-    // Right: the same page waits, another page or none is done.
+    assert!(matches!(
+        check_step(&plan, 1, None, false),
+        StepCheck::Wrong(_)
+    ));
+    // Right: the same page waits, another page is done; no form read is done only when the form is known to be gone
+    // (rule 1510), else it waits.
     let ticked = apply(&one, &FormInput::Key(FormKey::Space), tr);
-    assert_eq!(check_step(&plan, 1, Some(&ticked)), StepCheck::Done);
-    assert_eq!(check_step(&plan, 2, Some(&ticked)), StepCheck::Wait);
-    assert_eq!(check_step(&plan, 2, None), StepCheck::Done);
+    assert_eq!(check_step(&plan, 1, Some(&ticked), false), StepCheck::Done);
+    assert_eq!(check_step(&plan, 2, Some(&ticked), false), StepCheck::Wait);
+    assert_eq!(check_step(&plan, 2, Some(&moved), false), StepCheck::Done);
+    assert_eq!(check_step(&plan, 2, None, false), StepCheck::Wait);
+    assert_eq!(check_step(&plan, 2, None, true), StepCheck::Done);
 }
 
 /// Rule 1502: a typed answer goes only into the "Type something" row of a question that takes one answer, and its
@@ -275,18 +286,18 @@ fn a_typed_answer_goes_into_the_type_something_row_only() {
     let plan = plan_text(&s, &rep, "Dot run one").unwrap();
     assert_eq!(
         plan.keys(),
-        ["Down", "Down", "type \"Dot run one\"", "Enter"]
+        ["Down", "Down", "type \"D\"", "type \"ot run one\"", "Enter"]
     );
     run_all(&plan);
     let typed = read_form(&derived("derived-name-typed")).unwrap();
-    assert_eq!(check_step(&plan, 2, Some(&typed)), StepCheck::Done);
+    assert_eq!(check_step(&plan, 3, Some(&typed), false), StepCheck::Done);
     // Part of the text shown: wait; other words: wrong.
     let mut part = typed.clone();
     part.options[2].label = "Dot run".into();
-    assert_eq!(check_step(&plan, 2, Some(&part)), StepCheck::Wait);
+    assert_eq!(check_step(&plan, 3, Some(&part), false), StepCheck::Wait);
     part.options[2].label = "Dot rum one".into();
     assert!(matches!(
-        check_step(&plan, 2, Some(&part)),
+        check_step(&plan, 3, Some(&part), false),
         StepCheck::Wrong(_)
     ));
     // The measured typed row holds a draft already: refused. A page with check boxes: refused. Bad text: refused.
@@ -315,7 +326,7 @@ fn a_typed_answer_goes_into_the_type_something_row_only() {
     let mut wrapped = typed.clone();
     wrapped.options[2].label = "Dot run".into();
     wrapped.options[2].more = vec!["one".into()];
-    assert_eq!(check_step(&plan, 2, Some(&wrapped)), StepCheck::Done);
+    assert_eq!(check_step(&plan, 3, Some(&wrapped), false), StepCheck::Done);
 }
 
 /// Rule 1503: the review is answered with its own Submit or Cancel row only, and a submit only when every question
@@ -365,4 +376,195 @@ fn form_keys_are_plain_keys() {
     assert_eq!(FormKey::Right.bytes(false), b"\x1b[C");
     assert_eq!(FormKey::Space.bytes(true), b" ");
     assert_eq!(FormKey::Enter.bytes(false), b"\r");
+}
+
+/// A permission box as Claude Code draws it.
+fn permission_box() -> Vec<String> {
+    words(&[
+        "╭──────────────────────────────────────────╮",
+        "│ Bash command                             │",
+        "│   rm -rf build                           │",
+        "│ Do you want to proceed?                  │",
+        "│ ❯ 1. Yes                                 │",
+        "│   2. Yes, and don't ask again            │",
+        "│   3. No                                  │",
+        "╰──────────────────────────────────────────╯",
+    ])
+}
+
+/// Rule 1507: rows that look like a form page with anything under the hint (a permission box Claude asks after
+/// printing them, any other output) read as no question and no form, for the planner, the live prompt and the hub
+/// alike. Blank rows and the hint's own wrapped words under it are fine, and a form whose options say Yes and No reads.
+#[test]
+fn a_form_page_counts_only_as_the_lowest_thing_on_screen() {
+    for name in [
+        "derived-features-two-ticked",
+        "derived-features-multi",
+        "derived-name-question",
+        "derived-name-typed",
+    ] {
+        let rows = derived(name);
+        assert!(read_form(&rows).is_some(), "{name} reads");
+        let mut padded = rows.clone();
+        padded.extend(["".to_string(), "   ".to_string()]);
+        assert!(
+            read_form(&padded).is_some(),
+            "{name} with blank rows under it reads"
+        );
+        for under in [
+            permission_box(),
+            words(&["● Bash(rm -rf build)"]),
+            words(&["  1. Yes"]),
+        ] {
+            let mut r = rows.clone();
+            r.extend(under.iter().cloned());
+            assert_eq!(read_form(&r), None, "{name} with {under:?} under it");
+            assert_eq!(
+                crate::question_widget::extract_question(&r),
+                None,
+                "{name}: the hub"
+            );
+            assert!(
+                crate::live_prompt::live_prompt(&r)
+                    .is_none_or(|p| p.kind != crate::live_prompt::PromptKind::Choice),
+                "{name}: the live prompt"
+            );
+        }
+    }
+    // Every measured question screen still reads.
+    let all: serde_json::Value = serde_json::from_str(include_str!(
+        "../../tests/fixtures/question_widget_screens.json"
+    ))
+    .unwrap();
+    for (name, rows) in all.as_object().unwrap() {
+        let rows: Vec<String> = rows
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap().to_string())
+            .collect();
+        let tab = rows.iter().rposition(|r| TAB_ROW.is_match(r));
+        let asks = tab.is_some_and(|t| {
+            rows[t..]
+                .iter()
+                .any(|r| r.trim_start().starts_with("Enter to select"))
+                && !rows[t..].iter().any(|r| r.contains("Review your answers"))
+        });
+        if asks {
+            assert!(
+                crate::question_widget::extract_question(&rows).is_some(),
+                "{name} still reads"
+            );
+        }
+    }
+    // A form question whose options are Yes and No reads.
+    let mut yes_no = derived("derived-name-question");
+    for r in &mut yes_no {
+        *r = r.replace("Bridge test", "Yes").replace("Form test", "No");
+    }
+    let s = read_form(&yes_no).expect("a yes/no form question");
+    assert_eq!(s.options[0].label, "Yes");
+}
+
+/// Rule 1508: a review is complete only on a positive reading: no warning, every tab answered, an answer listed for
+/// each. A reworded warning or a review that does not parse leaves it incomplete, and a submit is refused.
+#[test]
+fn a_review_is_complete_only_when_read_so() {
+    let rows = derived("derived-review-complete");
+    let without = |drop: &str| -> Vec<String> {
+        rows.iter().filter(|r| !r.contains(drop)).cloned().collect()
+    };
+    let mut cases = vec![
+        // An answer row missing (a reworded or moved warning hides nothing else).
+        without("→ Blue"),
+        // No answers parse at all.
+        rows.iter()
+            .filter(|r| !r.contains('●') && !r.trim_start().starts_with('→'))
+            .cloned()
+            .collect::<Vec<_>>(),
+    ];
+    // A tab not answered, with no warning (reworded).
+    cases.push(rows.iter().map(|r| r.replace("☒ Name", "☐ Name")).collect());
+    // An empty answer.
+    cases.push(
+        rows.iter()
+            .map(|r| {
+                if r.contains("→ Dot run one") {
+                    "   → ".to_string()
+                } else {
+                    r.clone()
+                }
+            })
+            .collect(),
+    );
+    for (i, c) in cases.iter().enumerate() {
+        let s = read_form(c).unwrap_or_else(|| panic!("case {i} reads"));
+        assert!(
+            matches!(
+                s.page,
+                FormPage::Review {
+                    complete: false,
+                    ..
+                }
+            ),
+            "case {i}"
+        );
+        assert!(
+            plan_review(&s, ReviewAction::Submit).is_err(),
+            "case {i}: no submit"
+        );
+        assert!(
+            plan_review(&s, ReviewAction::Cancel).is_ok(),
+            "case {i}: cancel stays"
+        );
+    }
+}
+
+/// Rule 1509: a typed answer's first character goes alone and must show in the row before the rest is typed; a text
+/// that starts with a digit or a space is refused before any key.
+#[test]
+fn a_typed_answer_starts_with_one_checked_character() {
+    let s = read_form(&derived("derived-name-question")).unwrap();
+    let rep = words(&["Bridge test", "Form test"]);
+    for bad in ["1 run", "2", " Dot", "9 lives"] {
+        let e = plan_text(&s, &rep, bad).unwrap_err();
+        assert!(e.contains("digit"), "{bad:?}: {e}");
+    }
+    assert_eq!(
+        plan_text(&s, &rep, "Z").unwrap().keys(),
+        ["Down", "Down", "type \"Z\"", "Enter"]
+    );
+    let plan = plan_text(&s, &rep, "Dot 2").unwrap();
+    assert_eq!(
+        plan.keys(),
+        ["Down", "Down", "type \"D\"", "type \"ot 2\"", "Enter"]
+    );
+    // The row did not take the first character (the widget is not in text entry): it waits, and nothing more is
+    // typed; other words in the row are wrong.
+    let on_row = apply(
+        &apply(&s, &FormInput::Key(FormKey::Down), 3),
+        &FormInput::Key(FormKey::Down),
+        3,
+    );
+    assert_eq!(check_step(&plan, 2, Some(&on_row), false), StepCheck::Wait);
+    let mut other = on_row.clone();
+    other.options[2].label = "X".into();
+    assert!(matches!(
+        check_step(&plan, 2, Some(&other), false),
+        StepCheck::Wrong(_)
+    ));
+    let first = apply(&on_row, &FormInput::Text("D".into()), 3);
+    assert_eq!(check_step(&plan, 2, Some(&first), false), StepCheck::Done);
+    run_all(&plan);
+}
+
+/// Rule 1501: the cursor on "Chat about this" (under the typed row) is refused before any key, not taken for Next.
+#[test]
+fn several_answers_refuse_a_cursor_under_the_typed_row() {
+    let mut s = read_form(&derived("derived-features-multi")).unwrap();
+    s.cursor = Some(FormCursor::Option(6));
+    let e = plan_multi(&s, &features(), &words(&["Free text"])).unwrap_err();
+    assert!(e.contains("not on an option"), "{e}");
+    s.cursor = Some(FormCursor::Next);
+    assert!(plan_multi(&s, &features(), &words(&["Free text"])).is_ok());
 }

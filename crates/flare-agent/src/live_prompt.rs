@@ -39,8 +39,6 @@ static OPTION_ROW: LazyLock<Regex> =
 /// The widget's tab row, as `question_widget` reads it.
 static TAB_ROW: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^\s*←.*✔\s*Submit\s*→\s*$").expect("TAB_ROW"));
-/// The widget's last line.
-static HINT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*Enter to select").expect("HINT"));
 /// A check box in front of an option: the question takes several answers.
 static CHECKBOX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\[.\]").expect("CHECKBOX"));
 
@@ -202,7 +200,8 @@ pub fn live_prompt(rows: &[String]) -> Option<LivePrompt> {
     }
     if let Some(ShownQuestion::Text(text)) = extract_question(rows) {
         let tab = rows.iter().rposition(|r| TAB_ROW.is_match(r))?;
-        let hint = tab + rows[tab..].iter().position(|r| HINT.is_match(r))?;
+        // Only while the widget is the lowest thing on the rows (rule 1507): no key goes to a box under it.
+        let hint = crate::question_widget::lowest_hint(rows, tab)?;
         let block = &rows[tab..=hint];
         let options = numbered(block.iter().filter_map(|r| option_of(r)).collect())?;
         let (digest, read) = digest_of(PromptKind::Choice, block);

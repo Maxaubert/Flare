@@ -51,7 +51,7 @@ pub enum PluginInput<'a> {
     /// one key per step, after it read the form's page on screen.
     Key(flare_agent::form_widget::FormKey),
     /// The words of a typed answer, typed as keys (never a paste) into the form's "Type something" row the app found
-    /// the cursor on. A text with any control character writes nothing.
+    /// the cursor on. A text with any control character, or longer than a typed answer may be, writes nothing.
     Type(&'a str),
 }
 
@@ -868,7 +868,11 @@ impl TermHandle {
                 self.sh.mark_typed();
             }
             PluginInput::Type(text) => {
-                if text.is_empty() || text.chars().any(char::is_control) || self.is_remote() {
+                if text.is_empty()
+                    || text.chars().count() > flare_agent::form_widget::TEXT_MAX
+                    || text.chars().any(char::is_control)
+                    || self.is_remote()
+                {
                     return false;
                 }
                 self.sh.finish_reveal();

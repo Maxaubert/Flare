@@ -507,8 +507,8 @@ plugin without `sessions`, never for the agent (rule S3):
   another form), `tabs` (`[{label, answered}]`, `answered` when its box is `☒`). On a `choice` the hooks matched:
   `index` and `total` (which of how many questions, 1-based, kept only when `total` equals the tabs on screen); with
   `multi` true `ticked` (the options ticked now); with `multi` false `typed_answer` (true when its "Type something" row
-  is on screen and empty). On a `review`: `review_answers` (`[{question, answer}]` as listed), `complete` (false while
-  the review says not every question was answered) and `actions` (`submit` only when complete, and `cancel`).
+  is on screen and empty). On a `review`: `review_answers` (`[{question, answer}]` as listed), `complete` (true only when no
+  warning shows, every tab is answered and one non-empty answer is listed for each, rule 1508) and `actions` (`submit` only when complete, and `cancel`).
 
 ### tabs.badge.set, tabs.badge.clear, tabs.progress.set, tabs.progress.clear (plugins phase 1)
 
@@ -608,24 +608,29 @@ Claude Code's own rows ("Type something.", "Chat about this") are never picked b
 (several answers) takes `labels` instead, and a digit is pressed only while the cursor stands on a reported option (on
 the "Type something" row a digit would be typed into it: `busy`). `unknown` cannot be answered.
 
-Form answers (session bridge forms 2026-12-06, rules 1500 to 1506): `labels`, `text` and `review` pass every check
+Form answers (session bridge forms 2026-12-06, rules 1500 to 1511): `labels`, `text` and `review` pass every check
 above (the digest, the id, answered once, the quiet second), then Flare reads the form's page and plans every key from
 that one reading (`flare_agent::form_widget`), each with what the screen must show after it:
 - `labels`: each option to tick is reached with Down or Up and ticked with Space; one already ticked gets no key; an
   option or the "Type something" row ticked on screen that was not named refuses the whole answer (Flare never unticks);
   a name that is not one reported option is refused. Then Right moves to the next page.
-- `text`: the cursor is moved onto the empty "Type something" row, the text typed as keys (never a paste), and Enter
-  pressed once that row shows exactly the text (wrapped rows joined). Refused on a question with check boxes or when
-  the row already holds words.
+- `text`: the cursor is moved onto the empty "Type something" row, the first character typed alone as a key, the rest
+  only once the row shows exactly it, and Enter pressed once that row shows exactly the text (wrapped rows joined).
+  Refused on a question with check boxes, when the row already holds words, and for a text that starts with a digit or
+  a space (rule 1509).
 - `review`: only on the review of the same form (`form` matches, every question listed is one the hooks reported), the
-  cursor moved onto the review's own "Submit answers" or "Cancel" row, then Enter. `submit` is refused while the review
-  says not every question was answered. "Chat about this" is never reached.
+  cursor moved onto the review's own "Submit answers" or "Cancel" row, then Enter. `submit` is refused unless the review reads
+  as complete. "Chat about this" is never reached.
 The whole plan (its keys in words, what was given, the digest, the rows) is one `answer` line in the actions log before
 the first key, and the prompt is remembered as answered. The call's thread then looks every 120 ms: the tab, the
 plugin and Claude are checked again, nobody else typed since the last key, and the screen shows that key's result
 before the next key is pressed. The screen from before the key is waited on (at most about 1.5 s a key, 12 s in all);
 anything else stops the answer (`not_found`, "stopped after N of M keys"), nothing more is pressed, and an
-`answer-stopped` line goes to the refused log. A finished answer is an `answer-done` line. While an answer runs the tab
+`answer-stopped` line with `pressed` goes to the actions log and the refused log. The last key is done only on another
+readable page, or with Claude's prompt box up or the tab no longer asking; an unreadable screen ends as "result
+unknown". A run nobody steps any more is logged `answer-stopped` at the next answer, send or input, or when the plugin
+is turned off (rule 1511). A finished answer is an `answer-done` line. A question or form page counts only while its
+widget is the lowest thing on screen: rows under its hint (such as a permission box) give no prompt (rule 1507). While an answer runs the tab
 takes no other `tabs.answer`, `tabs.send` or `tabs.input` from a plugin (`busy`). Notes on an option, a typed answer on a
 question with check boxes and "Chat about this" are not supported.
 

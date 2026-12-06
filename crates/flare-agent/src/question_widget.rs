@@ -49,17 +49,47 @@ static HINT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*Enter to select
 static REVIEW: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^\s*Review your answers\s*$").expect("REVIEW"));
 
+/// The hint's words, whitespace left out: "Enter to select ... Esc to cancel", wrapped over rows or not.
+static HINT_WHOLE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^Entertoselect\S*Esctocancel$").expect("HINT_WHOLE"));
+/// The most rows the hint wraps onto under its first.
+const HINT_WRAP_ROWS: usize = 2;
+
+/// The row of the question widget's hint ("Enter to select ...") under the tab row `tab`, only when the widget is the
+/// lowest thing on the rows (rule 1507): under the hint stand only the rest of its own words, wrapped (at most
+/// [`HINT_WRAP_ROWS`] rows, ending "Esc to cancel"), and blank rows. Anything else under it (a permission box Claude
+/// asks after printing rows that look like a form, any other output) and there is no question to answer here.
+pub(crate) fn lowest_hint(rows: &[String], tab: usize) -> Option<usize> {
+    let hint = tab + rows.get(tab..)?.iter().position(|r| HINT.is_match(r))?;
+    let last = rows.iter().rposition(|r| !r.trim().is_empty())?;
+    if last < hint || last - hint > HINT_WRAP_ROWS {
+        return None;
+    }
+    let tail = &rows[hint..=last];
+    if tail
+        .iter()
+        .any(|r| r.trim().is_empty() || OPTION.is_match(r) || TAB_ROW.is_match(r))
+    {
+        return None;
+    }
+    let words: String = tail
+        .iter()
+        .flat_map(|r| r.chars())
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    HINT_WHOLE.is_match(&words).then_some(hint)
+}
+
 /// The question the widget shows on these screen rows (top to bottom), or None when no question widget
-/// is on them. The LAST tab row is the live widget: a resize can leave a stale frame of it above.
+/// is on them. The LAST tab row is the live widget: a resize can leave a stale frame of it above. A question counts
+/// only while the widget is the lowest thing on the rows ([`lowest_hint`]).
 pub fn extract_question(rows: &[String]) -> Option<ShownQuestion> {
     let tab = rows.iter().rposition(|r| TAB_ROW.is_match(r))?;
     let rest = &rows[tab + 1..];
     if rest.iter().any(|r| REVIEW.is_match(r)) {
         return Some(ShownQuestion::Review);
     }
-    if !rest.iter().any(|r| HINT.is_match(r)) {
-        return None;
-    }
+    lowest_hint(rows, tab)?;
     let mut lines: Vec<String> = Vec::new();
     for row in rest {
         if OPTION.is_match(row) {

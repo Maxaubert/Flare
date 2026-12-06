@@ -41,7 +41,6 @@ pub const MAX_STEPS: usize = 40;
 
 static TAB_ROW: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^\s*←.*✔\s*Submit\s*→\s*$").expect("TAB_ROW"));
-static HINT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*Enter to select").expect("HINT"));
 static OPTION_ROW: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^\s*(❯\s*)?([0-9]{1,2})\.(?:\s+(.*?))?\s*$").expect("OPTION_ROW")
 });
@@ -190,7 +189,8 @@ pub fn read_form(rows: &[String]) -> Option<FormScreen> {
     let tabs = tab_labels(&rows[tab])?;
     let (page, block) = match shown {
         ShownQuestion::Text(t) => {
-            let hint = tab + rows[tab..].iter().position(|r| HINT.is_match(r))?;
+            // The widget must be the lowest thing on the rows (rule 1507).
+            let hint = crate::question_widget::lowest_hint(rows, tab)?;
             (FormPage::Question(t), &rows[tab + 1..hint])
         }
         ShownQuestion::Review => {
@@ -212,7 +212,14 @@ pub fn read_form(rows: &[String]) -> Option<FormScreen> {
                     question.push_str(r.trim());
                 }
             }
-            let complete = !block.iter().any(|r| NOT_ALL.is_match(r));
+            // Complete only on a positive reading (rule 1508): no warning, every tab answered, one non-empty answer
+            // listed for each. A review that does not parse so, or whose warning is worded otherwise, is not.
+            let complete = !block.iter().any(|r| NOT_ALL.is_match(r))
+                && tabs.iter().all(|t| t.answered)
+                && answers.len() == tabs.len()
+                && answers
+                    .iter()
+                    .all(|(q, a)| !q.trim().is_empty() && !a.trim().is_empty());
             (FormPage::Review { answers, complete }, block)
         }
     };
@@ -513,10 +520,11 @@ pub fn plan_multi(
     let Some(c) = s.cursor else {
         return Err("the cursor is not on an option, so nothing was pressed".into());
     };
-    let mut at = position(c, text_row);
-    if at > text_row + 1 {
+    // On an option, the typed row or Next; a row under the typed one ("Chat about this") is refused before any key.
+    if matches!(c, FormCursor::Option(n) if n > text_row) {
         return Err("the cursor is not on an option, so nothing was pressed".into());
     }
+    let mut at = position(c, text_row);
     let mut ticks = s.ticks();
     let mut steps = Vec::new();
     for &n in &want {
@@ -563,6 +571,17 @@ pub fn plan_text(s: &FormScreen, reported: &[String], text: &str) -> Result<Form
             "a typed answer is one line of 1 to {TEXT_MAX} characters"
         ));
     }
+    if text
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_whitespace() || c.is_ascii_digit())
+    {
+        return Err(
+            "a typed answer may not start with a space or a digit (a digit off the Type something row picks an \
+             option), so nothing was pressed"
+                .into(),
+        );
+    }
     let text_row = question_rows(s, reported, false)?;
     let row = &s.options[usize::from(text_row) - 1];
     if norm(&row.label) != "type something" || !row.more.is_empty() {
@@ -579,14 +598,24 @@ pub fn plan_text(s: &FormScreen, reported: &[String], text: &str) -> Result<Form
     let ticks = s.ticks();
     let mut steps = Vec::new();
     moves(&mut steps, c, text_row, text_row, &ticks);
-    steps.push(FormStep {
-        input: FormInput::Text(text.to_string()),
-        expect: Expect::At {
-            cursor: FormCursor::Option(text_row),
-            ticks: ticks.clone(),
-            typed: Some(text.to_string()),
-        },
-    });
+    // The first character goes alone, and the rest only once the row shows exactly it (rule 1509): should the row not
+    // take text, one character is all that lands, and it is never a digit (a digit off the row picks an option).
+    let mut chars = text.chars();
+    let first: String = chars.next().into_iter().collect();
+    let rest: String = chars.collect();
+    for (input, typed) in [(first.clone(), first), (rest, text.to_string())] {
+        if input.is_empty() {
+            continue;
+        }
+        steps.push(FormStep {
+            input: FormInput::Text(input),
+            expect: Expect::At {
+                cursor: FormCursor::Option(text_row),
+                ticks: ticks.clone(),
+                typed: Some(typed),
+            },
+        });
+    }
     steps.push(FormStep {
         input: FormInput::Key(FormKey::Enter),
         expect: Expect::Left,
@@ -702,15 +731,17 @@ fn describe(c: Option<FormCursor>) -> String {
     }
 }
 
-/// How step `k` of `plan` went, by the page now on screen (None: no form page could be read).
-pub fn check_step(plan: &FormPlan, k: usize, now: Option<&FormScreen>) -> StepCheck {
+/// How step `k` of `plan` went, by the page now on screen (None: no form page could be read). `gone`: the form is
+/// over for a reason the caller read positively (Claude's prompt box is up, or the tab no longer asks). A step that
+/// leaves the page is done only on another readable page or with `gone`; an unreadable screen waits (rule 1510).
+pub fn check_step(plan: &FormPlan, k: usize, now: Option<&FormScreen>, gone: bool) -> StepCheck {
     let Some(step) = plan.steps.get(k) else {
         return StepCheck::Wrong("no such step".into());
     };
     let same_page = now.is_some_and(|s| s.shape(plan.text_row) == plan.start.shape(plan.text_row));
     match &step.expect {
         Expect::Left => {
-            if same_page {
+            if same_page || (now.is_none() && !gone) {
                 StepCheck::Wait
             } else {
                 StepCheck::Done
