@@ -292,10 +292,9 @@ impl AppCtl {
         }
         let rows = h.question_rows();
         let now = read_form(&rows);
-        // The form is over only on a positive reading (rule 1510): Claude's prompt box is up, or the tab asks no more.
-        let gone = now.is_none()
-            && (prompt_text(&rows).is_some()
-                || !self.hub.indicator().question_ids().contains(tab.as_str()));
+        // The form is over only on a positive reading (rule 1510): Claude's prompt box is up under the transcript. Not
+        // `prompt_text` (any two rules: a question page has them too), nor the indicator (another hook can move it).
+        let gone = now.is_none() && flare_agent::question::prompt_box_up(&rows);
         match check_step(&r.plan, r.next, now.as_ref(), gone) {
             StepCheck::Wait => {
                 r.waits += 1;

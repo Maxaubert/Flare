@@ -1150,6 +1150,9 @@ fn a_form_answer_is_refused_or_stopped_on_any_mismatch() {
         .ctl_tab_input("bridge".into(), a.clone(), "x".into(), false, generation)
         .unwrap_err();
     assert_eq!(e.code, code::BUSY);
+    // The Enter a plugin's earlier `tabs.input` asked for is not pressed either.
+    f.ctl.borrow_mut().plugin_enter("bridge", &a, generation);
+    assert_eq!(written(&f, "C:\\a"), base, "no scheduled Enter");
     let v = form_call(
         &f,
         &slot,
@@ -1472,4 +1475,103 @@ fn a_form_run_stops_on_typing_time_and_waits() {
             .count(),
         5
     );
+}
+
+/// Rule 1510: the last key's result is read positively. A form page that does not read (its options out of order) is
+/// no proof the form is over, though it has two rules like a prompt box: the run waits, then stops with "result
+/// unknown". Claude's prompt box up is done.
+#[test]
+fn the_last_key_is_done_only_when_the_form_is_known_gone() {
+    let (f, slot, a, sim) = form_tab();
+    {
+        let mut s = sim.borrow_mut();
+        s.page = 3;
+        s.cursor = 1;
+        s.color = Some("Red".into());
+        s.ticks[0] = true;
+        s.name = Some("Run".into());
+    }
+    f.say("C:\\a", &paint(&sim.borrow().rows()));
+    let mut n = 7000;
+    listed_page(&f, &slot, &mut n, &a, "review", None);
+    let submit = || {
+        let rows = f.ctl.borrow().handle_of(&a).unwrap().question_rows();
+        let s = flare_agent::form_widget::read_form(&rows).expect("the review");
+        flare_agent::form_widget::plan_review(&s, flare_agent::form_widget::ReviewAction::Submit)
+            .unwrap()
+    };
+    let plan = submit();
+    assert_eq!(plan.keys(), ["Enter"]);
+    // After the Enter: a question page that does not read whole.
+    let mut broken = FormSim {
+        cursor: 1,
+        ..FormSim::default()
+    }
+    .rows();
+    for r in &mut broken {
+        *r = r.replace("2. Blue", "5. Blue");
+    }
+    f.say("C:\\a", &paint(&broken));
+    f.pump_until("the broken page read", |f| {
+        look(f);
+        let rows = f.ctl.borrow().handle_of(&a).unwrap().question_rows();
+        rows.iter().any(|r| r.contains("5. Blue"))
+    });
+    let rows = f.ctl.borrow().handle_of(&a).unwrap().question_rows();
+    assert_eq!(flare_agent::form_widget::read_form(&rows), None);
+    assert!(
+        flare_agent::question::prompt_text(&rows).is_some(),
+        "two rules, as a prompt box has"
+    );
+    assert!(!flare_agent::question::prompt_box_up(&rows));
+    insert_run(&f, &a, plan, Duration::ZERO, Duration::from_secs(30));
+    for _ in 0..crate::plugin_answer::FORM_WAITS {
+        let v = f
+            .ctl
+            .borrow_mut()
+            .ctl_tab_answer_step("bridge".into(), a.clone(), 77)
+            .unwrap();
+        assert_eq!(v["running"], 77);
+    }
+    let e = f
+        .ctl
+        .borrow_mut()
+        .ctl_tab_answer_step("bridge".into(), a.clone(), 77)
+        .unwrap_err();
+    assert!(
+        e.message.contains("result of the last key is unknown"),
+        "{}",
+        e.message
+    );
+    assert!(e.message.contains("stopped after 1 of 1"), "{}", e.message);
+    // Claude's prompt box up: done.
+    let mut back = FormSim {
+        cursor: 1,
+        page: 3,
+        ticks: [true, false, false, false, false],
+        color: Some("Red".into()),
+        name: Some("Run".into()),
+        ..FormSim::default()
+    };
+    f.say("C:\\a", &paint(&back.rows()));
+    f.pump_until("the review again", |f| {
+        look(f);
+        let rows = f.ctl.borrow().handle_of(&a).unwrap().question_rows();
+        flare_agent::form_widget::read_form(&rows).is_some()
+    });
+    let plan = submit();
+    back.done = true;
+    f.say("C:\\a", &paint(&back.rows()));
+    f.pump_until("the prompt box", |f| {
+        look(f);
+        let rows = f.ctl.borrow().handle_of(&a).unwrap().question_rows();
+        flare_agent::question::prompt_box_up(&rows)
+    });
+    insert_run(&f, &a, plan, Duration::ZERO, Duration::from_secs(30));
+    let v = f
+        .ctl
+        .borrow_mut()
+        .ctl_tab_answer_step("bridge".into(), a.clone(), 77)
+        .unwrap();
+    assert_eq!(v["answered"], true, "{v}");
 }

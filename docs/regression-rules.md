@@ -6629,12 +6629,16 @@ Held by `a_typed_answer_starts_with_one_checked_character` (`form_widget/tests.r
 `a_typed_answer_stops_when_the_row_takes_no_text` (`mods_tests/plugin_answer.rs`). Source: review of PR #377.
 
 1510. **The last key's result is read positively.** A step that leaves the page is done on another readable page, or
-when no form reads and Claude's prompt box is up or the tab no longer asks. An unreadable screen waits, then stops
-with "the result of the last key is unknown". Held by `a_step_stops_on_any_screen_but_the_expected_one`. Source:
-review of PR #377.
+when no form reads and Claude's prompt box is up (`question::prompt_box_up`: a rule, a `❯` row, a rule; not
+`prompt_text`, which any two rules satisfy, a question page too; not the indicator, which another hook can move). An
+unreadable screen waits, then stops with "the result of the last key is unknown". Held by
+`a_step_stops_on_any_screen_but_the_expected_one` (`form_widget/tests.rs`) and
+`the_last_key_is_done_only_when_the_form_is_known_gone` (`mods_tests/plugin_answer.rs`). Source: review of PR #377.
 
 1511. **A stopped or abandoned form run is always logged with the keys it pressed.** `pressed` counts the keys written
 (a key that could not be written does not count). A run past its time, in a closed tab or of a plugin that is off is
 taken out and logged `answer-stopped` at the next `tabs.answer`, `tabs.send` or `tabs.input`, and when the plugin is
 turned off. A run is stopped when someone else typed into the tab, when its time is up, and after 12 looks with no
-result. Held by `a_form_run_stops_on_typing_time_and_waits` (`mods_tests/plugin_answer.rs`). Source: review of PR #377.
+result. While a run is in the tab, the Enter of an earlier `tabs.input` is not pressed. Held by
+`a_form_run_stops_on_typing_time_and_waits` and `a_form_answer_is_refused_or_stopped_on_any_mismatch`
+(`mods_tests/plugin_answer.rs`). Source: review of PR #377.

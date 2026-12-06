@@ -103,6 +103,12 @@ pub fn prompt_draft(rows: &[String]) -> Option<bool> {
     }))
 }
 
+/// Claude's prompt box is up: a rule, a `❯` row under it, and a rule a few rows below. Unlike [`prompt_text`] (any two
+/// rules), never true for a question widget's page (rule 1510).
+pub fn prompt_box_up(rows: &[String]) -> bool {
+    input_box_up(rows)
+}
+
 /// The text in Claude's prompt box (its rows between the two rules, the `❯` mark and blank rows dropped, joined by
 /// one space): `None` when no box is on the screen, `Some("")` for an empty one. The "Claude sessions" rows press the
 /// Enter after `/exit` only once the box shows exactly that (rule 1381).

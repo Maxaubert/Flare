@@ -627,8 +627,7 @@ plugin and Claude are checked again, nobody else typed since the last key, and t
 before the next key is pressed. The screen from before the key is waited on (at most about 1.5 s a key, 12 s in all);
 anything else stops the answer (`not_found`, "stopped after N of M keys"), nothing more is pressed, and an
 `answer-stopped` line with `pressed` goes to the actions log and the refused log. The last key is done only on another
-readable page, or with Claude's prompt box up or the tab no longer asking; an unreadable screen ends as "result
-unknown". A run nobody steps any more is logged `answer-stopped` at the next answer, send or input, or when the plugin
+readable page, or with Claude's prompt box up; an unreadable screen ends as "result unknown". A run nobody steps any more is logged `answer-stopped` at the next answer, send or input, or when the plugin
 is turned off (rule 1511). A finished answer is an `answer-done` line. A question or form page counts only while its
 widget is the lowest thing on screen: rows under its hint (such as a permission box) give no prompt (rule 1507). While an answer runs the tab
 takes no other `tabs.answer`, `tabs.send` or `tabs.input` from a plugin (`busy`). Notes on an option, a typed answer on a
