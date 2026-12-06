@@ -329,6 +329,10 @@ How to read it:
 Each line: id, name, background, foreground, cursor, accent, palette (curated = the sixteen are copied
 verbatim from termTheme.ts; derived = from deriveAnsi(bg, fg)).
 
+Flare parts from this list on purpose in one place (2026-12-06, rule 1490): slots that do not read as their name
+are moved by `tools/oracle/named_ansi.json` (11 presets, 30 slots; black and white stay as Prism Terminal
+drew them). Parity with Prism Terminal is checked with that layer off (`ORACLE_PT_ONLY=1`, `tools/oracle/README.md`).
+
 - [x] pt-default, PT Default, #171717 #dedacf #bbbbbb accent #fe8f34, curated. (M4: presets_data_equals_the_oracle)
 - [x] prism, Prism, #0b0b0f #e7e7ee #7c7cf0 accent #5b5bd6, derived. (M4: presets_data_equals_the_oracle)
 - [x] pitch, Pitch, #000000 #efe7da #ec9448 accent #ec9448, derived. (M4: presets_data_equals_the_oracle)

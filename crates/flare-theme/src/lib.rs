@@ -14,6 +14,7 @@ pub mod knob;
 pub mod links;
 pub mod look;
 pub mod marks;
+pub mod named;
 pub mod num;
 pub mod oklab;
 pub mod order;

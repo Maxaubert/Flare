@@ -59,6 +59,7 @@ mod start;
 mod strip;
 mod temp_helper;
 mod term;
+mod term_green;
 mod thumb;
 mod update_chip;
 mod update_flows;
