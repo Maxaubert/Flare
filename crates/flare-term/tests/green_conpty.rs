@@ -5,7 +5,8 @@
 mod common;
 
 use alacritty_terminal::index::{Column, Line, Point};
-use alacritty_terminal::vte::ansi::{Color, NamedColor, Rgb};
+use alacritty_terminal::term::cell::Flags;
+use alacritty_terminal::vte::ansi::{Color, Rgb};
 use common::{Rig, temp_dir_named};
 
 /// The foreground of the first cell on the screen whose text starts with `tag`.
@@ -110,17 +111,19 @@ fn every_green_form_reaches_the_grid_as_green() {
             rig.screen()
         );
     }
-    // Never the yellow slots, whatever the path.
-    for (tag, _) in want {
-        let fg = fg_of(&rig, tag).expect("found above");
-        assert!(!is_index(fg, 3) && !is_index(fg, 11), "{tag} is yellow");
-        assert!(
-            !matches!(
-                fg,
-                Color::Named(NamedColor::Yellow | NamedColor::BrightYellow)
-            ),
-            "{tag} is yellow"
-        );
-    }
+    // Bold 32 keeps its BOLD flag: the painter brightens a bold low-eight colour (xterm's rule), so this
+    // is the form that draws as bright green.
+    let bold = {
+        let e = rig.emu.lock();
+        (0..e.rows()).find_map(|r| {
+            let line = i32::try_from(r).unwrap_or(0);
+            let col = e.row_text(line).find("GC")?;
+            Some(e.term().grid()[Point::new(Line(line), Column(col))].flags)
+        })
+    };
+    assert!(
+        bold.is_some_and(|f| f.contains(Flags::BOLD)),
+        "GC lost its bold: {bold:?}"
+    );
     println!("{seen:#?}");
 }

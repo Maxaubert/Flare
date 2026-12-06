@@ -2,23 +2,27 @@
 //! (SGR 32/92, bold, dim, 42/102, 38;5;n, 48;5;n, 38;2, 48;2) goes through the real emulator, the look's
 //! grid palette and the scene the painters draw, under several accents. Nothing in the cell path may
 //! follow the accent: a slot is the theme's own colour, a cube index is xterm's, a truecolour is itself.
-//! (2026-12-06: green "drawn yellow" under a yellow accent was the theme's own bright green,
-//! `ddf88f` from Prism Terminal, which SGR 92, bold 32 and 38;5;10 all draw; no path read the accent.)
+//! Link cells take the link ink (from the ground and text, never the accent).
+//! (2026-12-06: green "drawn yellow like my accent" matched the Volt preset, whose own green `c6f41f` and
+//! bright green `e2ff5c` sit about two degrees of hue from its accent `d8ff26`; no path read the accent.
+//! `a_preset_green_reads_apart_from_its_accent` holds that class.)
 
 use crate::chrome_apply::{apply_to_host, grid_palette};
 use crate::host::{GridHost, GridPainter, GridSource};
 use flare_render::color::{Palette, Rgba, indexed};
+use flare_render::decor::{Decor, RowSpan, build_scene_decor};
 use flare_render::grid::Grid;
-use flare_render::metrics::{FontUnits, cell_metrics, cell_origin};
-use flare_render::scene::build_scene;
+use flare_render::metrics::{CellMetrics, FontUnits, cell_metrics, cell_origin};
+use flare_render::scene::{Scene, build_scene};
 use flare_term::emulator::Emulator;
+use flare_theme::agent_colours::marks_apart;
 use flare_theme::ansi::idx;
 use flare_theme::edges::DEFAULT_WINDOW_EDGES;
 use flare_theme::look::{AppliedLook, LookInput, apply_look};
 use flare_theme::preset::presets;
-use flare_theme::resolve::CustomPalette;
+use flare_theme::resolve::{CustomPalette, on_ground, resolve_preset, resolve_saved_theme};
 
-/// What the program asked for, as the expected colour on a palette.
+/// What the program asked for, as the expected colour.
 #[derive(Clone, Copy)]
 enum Want {
     /// One of the theme's sixteen.
@@ -79,21 +83,25 @@ const FORMS: &[(&str, &str, bool, Want)] = &[
     ),
 ];
 
-/// The accents the look is tried under: the theme's own (None), yellows, orange, green, blue, magenta.
-/// Colours here are written without their `#` (the colour literal scan reads this file); `hash` adds it.
+/// The accents the look is tried under: the theme's own (None), yellows (Volt's lime among them), orange,
+/// green, blue, magenta. Colours here are written without their `#` (the colour literal scan reads this
+/// file); `hash` adds it.
 const ACCENTS: &[Option<&str>] = &[
     None,
     Some("facc15"),
     Some("f5c518"),
+    Some("d8ff26"),
     Some("fe8f34"),
     Some("22c55e"),
     Some("3b82f6"),
     Some("d946ef"),
 ];
 
-/// Max's saved Custom theme (read 2026-12-06 from his settings): Prism Terminal's sixteen on `121212`,
-/// worn on the `171717` window background, its own accent `fe8f34`.
-fn max_custom() -> CustomPalette {
+/// The grounds the look is tried on: the theme's own, and a picked dark one.
+const GROUNDS: [Option<&str>; 2] = [None, Some("171717")];
+
+/// A saved Custom palette as an import brings it: its own sixteen on `121212`, its own orange accent.
+fn custom_palette() -> CustomPalette {
     let ansi = [
         "646464", "ff615a", "b1e969", "ebd99c", "5da9f6", "e86aff", "82fff7", "dedacf", "6b6b6b",
         "f58c80", "ddf88f", "eee5b2", "a5c7ff", "ddaaff", "b7fff9", "ffffff",
@@ -110,6 +118,10 @@ fn max_custom() -> CustomPalette {
 
 fn hash(hex: &str) -> String {
     format!("#{hex}")
+}
+
+fn rgb(hex: &str) -> Rgba {
+    Rgba::from_hex(&hash(hex)).expect("a bare hex")
 }
 
 /// The look; `background` and `accent` are bare hex.
@@ -132,6 +144,21 @@ fn look(
     })
 }
 
+/// The theme's own sixteen on a ground, read from the theme layer (not from the grid palette the scene
+/// draws with): the colour a slot form must be drawn as.
+fn theme_slots(theme_id: &str, custom: Option<&CustomPalette>, ground: Option<&str>) -> [Rgba; 16] {
+    let ground = ground.map(hash);
+    let t = on_ground(
+        &resolve_saved_theme(theme_id, custom, ground.as_deref()),
+        ground.as_deref(),
+    );
+    std::array::from_fn(|i| {
+        t.ansi_at(i)
+            .and_then(Rgba::from_hex)
+            .unwrap_or_else(|| panic!("{theme_id}: slot {i} missing"))
+    })
+}
+
 /// The bytes a script prints: one tagged line per form, the caret hidden, then `extra` lines.
 fn script(extra: &[(&str, &str)]) -> Vec<u8> {
     let mut s = String::from("\x1b[?25l");
@@ -151,18 +178,16 @@ fn grid_of(cols: usize, rows: usize, extra: &[(&str, &str)]) -> Grid {
     e.snapshot()
 }
 
-fn want_on(p: &Palette, w: Want) -> Rgba {
+fn want_on(slots: &[Rgba; 16], p: &Palette, w: Want) -> Rgba {
     match w {
-        Want::Slot(i) => p.ansi[i],
+        Want::Slot(i) => slots[i],
         Want::Cube(i) => indexed(p, i),
         Want::Rgb(r, g, b) => Rgba::rgb(r, g, b),
         Want::Free => unreachable!("a free form has no fixed colour"),
     }
 }
 
-/// What the scene draws for each form: the glyph colour of a foreground form (its second cell holds the
-/// label's first letter), the cell fill of a background form.
-fn drawn(grid: &Grid, p: &Palette) -> Vec<Rgba> {
+fn metrics() -> CellMetrics {
     let units = FontUnits {
         units_per_em: 2048.0,
         ascent: 1900.0,
@@ -170,17 +195,24 @@ fn drawn(grid: &Grid, p: &Palette) -> Vec<Rgba> {
         leading: 0.0,
         advance: 1200.0,
     };
-    let m = cell_metrics(&units, 1.0);
-    let (w, h) = (
+    cell_metrics(&units, 1.0)
+}
+
+fn size_of(grid: &Grid, m: &CellMetrics) -> (u32, u32) {
+    (
         2 * m.padding + grid.cols() as u32 * m.cell_w,
         2 * m.padding + grid.rows() as u32 * m.cell_h,
-    );
-    let scene = build_scene(grid, p, &m, w, h);
+    )
+}
+
+/// What a scene draws for each form: the glyph colour of a foreground form (its second cell holds the
+/// label's first letter), the cell fill of a background form.
+fn read_forms(scene: &Scene, m: &CellMetrics) -> Vec<Rgba> {
     FORMS
         .iter()
         .enumerate()
         .map(|(row, (label, _, bg, _))| {
-            let (x, y) = cell_origin(1, row, &m);
+            let (x, y) = cell_origin(1, row, m);
             if *bg {
                 scene
                     .rects
@@ -200,9 +232,16 @@ fn drawn(grid: &Grid, p: &Palette) -> Vec<Rgba> {
         .collect()
 }
 
+fn drawn(grid: &Grid, p: &Palette) -> Vec<Rgba> {
+    let m = metrics();
+    let (w, h) = size_of(grid, &m);
+    read_forms(&build_scene(grid, p, &m, w, h), &m)
+}
+
 fn assert_true_and_accent_free(name: &str, theme_id: &str, custom: Option<&CustomPalette>) {
     let grid = grid_of(30, FORMS.len() + 1, &[]);
-    for background in [None, Some("171717")] {
+    for background in GROUNDS {
+        let slots = theme_slots(theme_id, custom, background);
         // One baseline per ground: nothing the program drew moves with the accent.
         let mut first: Option<Vec<Rgba>> = None;
         for accent in ACCENTS {
@@ -215,7 +254,7 @@ fn assert_true_and_accent_free(name: &str, theme_id: &str, custom: Option<&Custo
                 }
                 assert_eq!(
                     *c,
-                    want_on(&p, *want),
+                    want_on(&slots, &p, *want),
                     "{name} {label} under accent {accent:?} on {background:?}"
                 );
             }
@@ -231,21 +270,19 @@ fn assert_true_and_accent_free(name: &str, theme_id: &str, custom: Option<&Custo
 }
 
 #[test]
-fn every_green_form_is_drawn_as_asked_under_every_accent_on_maxs_theme() {
-    let custom = max_custom();
+fn every_green_form_is_drawn_as_asked_under_every_accent_on_a_custom_palette() {
+    let custom = custom_palette();
     assert_true_and_accent_free("custom", "custom", Some(&custom));
-    // His saved greens are drawn exactly, on the ground he wears, whatever the accent.
+    // The palette's own greens are drawn exactly on a dark picked ground, whatever the accent.
     let grid = grid_of(30, FORMS.len() + 1, &[]);
     for accent in ACCENTS {
         let p = grid_palette(&look("custom", Some(&custom), Some("171717"), *accent));
         let got = drawn(&grid, &p);
-        let green = Rgba::rgb(0xb1, 0xe9, 0x69);
-        let bright = Rgba::rgb(0xdd, 0xf8, 0x8f);
         for ((label, _, _, want), c) in FORMS.iter().zip(&got) {
             match want {
-                Want::Slot(idx::GREEN) => assert_eq!(*c, green, "{label} under {accent:?}"),
+                Want::Slot(idx::GREEN) => assert_eq!(*c, rgb("b1e969"), "{label} under {accent:?}"),
                 Want::Slot(idx::BRIGHT_GREEN) => {
-                    assert_eq!(*c, bright, "{label} under {accent:?}")
+                    assert_eq!(*c, rgb("ddf88f"), "{label} under {accent:?}")
                 }
                 _ => {}
             }
@@ -260,6 +297,146 @@ fn every_green_form_is_drawn_as_asked_under_every_accent_on_every_preset() {
     }
 }
 
+/// The case behind rule 1490: Volt on the dark picked ground with its own accent. Its greens are drawn as
+/// the preset's literal values, and they sit beside the accent because the preset put them there.
+#[test]
+fn volt_draws_its_own_greens_beside_its_lime_accent() {
+    let grid = grid_of(30, FORMS.len() + 1, &[]);
+    let l = look("volt", None, Some("171717"), None);
+    let got = drawn(&grid, &grid_palette(&l));
+    for ((label, _, _, want), c) in FORMS.iter().zip(&got) {
+        match want {
+            Want::Slot(idx::GREEN) => assert_eq!(*c, rgb("c6f41f"), "{label}"),
+            Want::Slot(idx::BRIGHT_GREEN) => assert_eq!(*c, rgb("e2ff5c"), "{label}"),
+            _ => {}
+        }
+    }
+    let volt = presets().iter().find(|p| p.id == "volt").expect("volt");
+    assert_eq!(volt.accent, Some(hash("d8ff26").as_str()));
+}
+
+/// A preset's greens that read as its accent (`marks_apart` fails). Only an accent that is a colour and is
+/// not itself a green counts: a grey accent never reads as a colour, and a theme whose accent is green
+/// (Moss, Sage, Monokai) chose to match its greens. Green against yellow is not held: curated themes such as
+/// Gruvbox keep an olive green beside their yellow by design.
+fn green_reads_as_accent(p: &flare_theme::preset::Preset) -> Vec<String> {
+    let Some(accent) = p.accent else {
+        return Vec::new();
+    };
+    let hsl = flare_theme::colour::rgb_to_hsl(
+        &flare_theme::colour::parse_colour(accent).expect("an accent colour"),
+    );
+    let grey = hsl.s / 100.0 < 0.25;
+    let green_accent = (75.0..=170.0).contains(&hsl.h);
+    if grey || green_accent {
+        return Vec::new();
+    }
+    let t = resolve_preset(p);
+    [("green", idx::GREEN), ("bright green", idx::BRIGHT_GREEN)]
+        .into_iter()
+        .filter_map(|(what, i)| {
+            let slot = t.ansi_at(i).expect("sixteen");
+            (!marks_apart(slot, accent)).then(|| format!("{} {what} ({slot} vs {accent})", p.id))
+        })
+        .collect()
+}
+
+/// A preset's greens must not read as its accent, or a green a program prints looks like the accent
+/// (rule 1490). The presets that fail today are listed and must match exactly, so a new close preset fails
+/// here and a fixed one forces its line out of the list. Volt's greens are its own design (generated from
+/// the oracle) and wait on Max's decision.
+#[test]
+fn a_preset_green_reads_apart_from_its_accent() {
+    const KNOWN_CLOSE: &[&str] = &["volt green", "volt bright green"];
+    let close: Vec<String> = presets().iter().flat_map(green_reads_as_accent).collect();
+    let names: Vec<&str> = close
+        .iter()
+        .map(|c| c.split(" (").next().unwrap_or_default())
+        .collect();
+    assert_eq!(names, KNOWN_CLOSE, "close pairs: {close:#?}");
+}
+/// A link span over a green cell: the decoration draws the link ink there (from the ground and the text,
+/// never the accent), and every other green stays as the program asked.
+#[test]
+fn a_green_link_takes_the_link_ink_and_other_greens_stay_green_under_every_accent() {
+    let base = grid_of(30, FORMS.len() + 1, &[]);
+    let m = metrics();
+    let (w, h) = size_of(&base, &m);
+    let link_row = 1; // "fg 92"
+    for background in GROUNDS {
+        let slots = theme_slots("volt", None, background);
+        let mut links: Option<Rgba> = None;
+        for accent in ACCENTS {
+            let l = look("volt", None, background, *accent);
+            let p = grid_palette(&l);
+            crate::term_ui::set_worn_link(&l.link_colour);
+            crate::term_ui::set_worn_find(&l.find);
+            let ink = crate::term_ui::effective_ink(None).expect("a worn ink");
+            let decor = Decor {
+                links: vec![RowSpan {
+                    row: link_row,
+                    col: 1,
+                    width: 6,
+                }],
+                ink: Some(ink),
+                ..Decor::default()
+            };
+            let mut grid = base.clone();
+            let got = read_forms(&build_scene_decor(&mut grid, &p, &m, w, h, &decor, 1), &m);
+            for (row, ((label, _, _, want), c)) in FORMS.iter().zip(&got).enumerate() {
+                if row == link_row {
+                    assert_eq!(*c, Rgba::rgb(ink.link.r, ink.link.g, ink.link.b), "{label}");
+                } else if !matches!(want, Want::Free) {
+                    assert_eq!(*c, want_on(&slots, &p, *want), "{label} under {accent:?}");
+                }
+            }
+            match links {
+                None => links = Some(ink.link),
+                Some(first) => {
+                    assert_eq!(first, ink.link, "the accent {accent:?} moved the link ink")
+                }
+            }
+        }
+    }
+}
+
+/// An OSC 4 palette change from a program is not applied: green is still drawn as the theme's slot.
+#[test]
+fn an_osc_4_green_change_is_not_drawn() {
+    let mut e = Emulator::new(10, 2);
+    e.feed(
+        b"\x1b]4;2;rgb:ff/00/00\x07\x1b]4;10;rgb:ff/00/00\x1b\\\x1b[?25l\x1b[32mG\x1b[92mB\x1b[0m",
+    );
+    let grid = e.snapshot();
+    let l = look("volt", None, Some("171717"), None);
+    let p = grid_palette(&l);
+    let m = metrics();
+    let (w, h) = size_of(&grid, &m);
+    let scene = build_scene(&grid, &p, &m, w, h);
+    let slots = theme_slots("volt", None, Some("171717"));
+    for (col, slot) in [(0, idx::GREEN), (1, idx::BRIGHT_GREEN)] {
+        let (x, y) = cell_origin(col, 0, &m);
+        let g = scene
+            .glyphs
+            .iter()
+            .find(|g| g.pen_x == x && g.baseline_y == y + m.baseline as i32)
+            .expect("a glyph");
+        assert_eq!(g.color, slots[slot], "column {col}");
+    }
+}
+
+/// The styled remote snapshot (rule 1213) re-encodes green as asked: 32 stays 32, 92 stays 92, and the
+/// indexed 38;5;2 and 38;5;10 become the same colours as 32 and 92.
+#[test]
+fn the_styled_snapshot_keeps_each_green() {
+    let mut e = Emulator::new(20, 2);
+    e.feed(b"\x1b[32mA\x1b[92mB\x1b[38;5;2mC\x1b[38;5;10mD\x1b[1;32mE\x1b[0m");
+    assert_eq!(
+        e.row_styled(0),
+        "\x1b[0;32mA\x1b[0;92mB\x1b[0;32mC\x1b[0;92mD\x1b[0;1;32mE\x1b[0m"
+    );
+}
+
 /// A live source: the emulator's grid after the script.
 struct Fed(Grid);
 
@@ -270,16 +447,16 @@ impl GridSource for Fed {
     }
 }
 
-/// `FLARE_GREEN_SHOT=<dir>`: the real painter, the real font, Max's theme under a yellow accent and under
-/// his own, drawn to `<dir>/term-green-<accent>.png`. Off by default (CI has no shot folder).
+/// `FLARE_GREEN_SHOT=<dir>`: the real painter, the real font, Volt on the dark picked ground under its own
+/// lime accent and under a yellow one, drawn to `<dir>/term-green-<accent>.png`. Off by default (CI has no
+/// shot folder).
 #[test]
-fn shot_of_every_green_form_under_a_yellow_accent() {
+fn shot_of_every_green_form_on_volt() {
     let Ok(dir) = std::env::var("FLARE_GREEN_SHOT") else {
         return;
     };
-    let custom = max_custom();
-    for (name, accent) in [("yellow", Some("facc15")), ("own", None)] {
-        let l = look("custom", Some(&custom), Some("171717"), accent);
+    for (name, accent) in [("own", None), ("yellow", Some("facc15"))] {
+        let l = look("volt", None, Some("171717"), accent);
         let mut host = GridHost::new(
             Box::new(flare_render::raster::Rasterizer::new(
                 flare_render::raster::DEFAULT_FAMILIES,
@@ -288,12 +465,12 @@ fn shot_of_every_green_form_under_a_yellow_accent() {
             GridPainter::Cpu,
         );
         apply_to_host(&mut host, &l);
-        // Beside the greens, for comparison: the theme's yellows and the two accents as truecolour.
+        // Beside the greens, for comparison: the theme's yellows and the accents as truecolour.
         let extra = [
             ("ref yellow 33", "33"),
             ("ref yellow 93", "93"),
+            ("ref accent d8ff26", "38;2;216;255;38"),
             ("ref accent facc15", "38;2;250;204;21"),
-            ("ref accent fe8f34", "38;2;254;143;52"),
         ];
         let height = 40 + 30 * (FORMS.len() + extra.len()) as u32;
         host.resize(520, height, 1.5);
