@@ -6375,6 +6375,7 @@ four strips and the pointer every frame into one DIB each (at most 6 paint threa
 settled for 0.12 s); the device panel paints the same strips into Slint images. Held by the `agent_glow`,
 `agent_cursor` and `agent_label` tests in `flare-surfaces`, the `agent_cursor` tests in `flare-win`,
 `the_glow_rings_the_page_for_the_agents_whole_turn_and_grows_while_a_call_runs`,
+`the_prompt_hook_brings_the_glow_in_and_the_stop_hook_takes_it_out`,
 `a_turn_the_hooks_keep_on_outlasts_a_minute_with_no_browser_call`,
 `the_agents_browser_state_pulses_the_glow_and_a_hooks_state_call_does_not`,
 `the_pointer_comes_in_from_the_right_edge_glides_to_a_click_and_ripples_on_the_press` (`web_tests.rs`),
