@@ -397,8 +397,16 @@ fn agent_on(ctx: &mut Ctx, app: &mut App, dpi: u32, at: &str) -> Result<(), Stri
     // The glow and the pointer stay for the agent's turn (Flare Browser's look, Max 2026-12-08): with no hooks here,
     // the browser calls started it, and it ends a minute after the last one. A moment after the call they are still
     // up, the glow back at rest.
-    std::thread::sleep(std::time::Duration::from_millis(2_000));
+    let rested = ctx.until("the glow to shrink back after the call", 6_000, &mut || {
+        state(app)["cursor"]["border"]["level"]
+            .as_u64()
+            .is_some_and(|l| l < 60)
+    });
     let st = &state(app)["cursor"];
+    ctx.ok(
+        rested,
+        format!("{at}: the glow rests between calls ({})", st["border"]),
+    );
     ctx.ok(
         st["shown"] == json!(true)
             && st["border"]["shown"] == json!(true)
