@@ -581,6 +581,10 @@ impl AppCtl {
             crate::ctl_app::CtlOp::BrowserNavigate { tab, to } => self.browser_navigate(&tab, to),
             _ => Err(CtlError::new(code::INTERNAL, "not a browser call")),
         };
+        // An instant browser call is part of the agent's turn: the glow pulses (Flare Browser's `PULSE_S`).
+        if let Ok((tab, _)) = &r {
+            self.web.agent_pulse(tab);
+        }
         match r {
             Err(e) => {
                 let _ = reply.send(Err(e));

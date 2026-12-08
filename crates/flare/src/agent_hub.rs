@@ -1069,6 +1069,16 @@ impl AgentHub {
         self.ind.working_ids().contains(tab)
     }
 
+    /// The tabs whose agent is in a turn: from the prompt to the stop (its hooks), working or asking the person. The
+    /// browser and device panels' glow follows it.
+    pub fn turn_ids(&self) -> HashSet<String> {
+        self.ind
+            .working_ids()
+            .union(self.ind.question_ids())
+            .cloned()
+            .collect()
+    }
+
     pub fn working_for(&self, tab: &str) -> Option<u64> {
         self.ind.working_for(tab, self.now())
     }

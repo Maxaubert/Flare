@@ -19,22 +19,24 @@
 //!
 //! The agent (stage 4): a call to look at the page or use it is a [`Job`] (`flare_surfaces::agent_job`),
 //! a state machine that says which DevTools Protocol calls to make. The browser answers each as a
-//! `WebEvent::Cdp` through the window's queue and the job goes on from there; nothing waits. While a
-//! job runs, and for a moment after (the hold), the page wears the agent's glow and cursor. The person's own key or click in
-//! the page ends the job (`interrupted`): the keys are heard in the key hook, a click by looking at the
+//! `WebEvent::Cdp` through the window's queue and the job goes on from there; nothing waits. The person's own key or
+//! click in the page ends the job (`interrupted`): the keys are heard in the key hook, a click by looking at the
 //! real mouse buttons on a timer (no hook is installed).
 //!
-//! The agent's cursor: a pointer action says where it lands before its events go, and an orange arrow
-//! (`flare_win::agent_cursor`, a window of Flare's own above the page, never in it) glides there,
-//! ripples on each press, stays while the hold does and fades after. It never jumps: after its fade the
-//! next action on the same page starts it where it rested. While the agent uses the page, from its first
-//! call until its hold ends, an orange glow comes in from the page's edges (four more such
-//! windows, one per edge band) and fades with the arrow; it is off the page while the splitter is held. Both are drawn only over the page in front and live: a takeover, a closed
-//! panel, a tab behind, a Flare menu over the page (the still) or a minimised window takes them away at
-//! once. The agent tick places them again each turn, so they follow the window and the splitter.
+//! The glow and the pointer are Flare Browser's (Max, 2026-12-08: "match Flare Browser's look exactly",
+//! `flare_surfaces::agent_glow`). The glow shows for the agent's whole turn in the tab that owns the page: from the
+//! prompt to the stop (the tab's hook phase, [`WebCtl::set_turns`]), or from a browser call with no turn on until a
+//! minute passes without one. It grows while a call runs and shrinks back between calls; navigate and open pulse it.
+//! It comes in from the right edge, spins, and fades out when the turn ends. A pointer action says where it lands
+//! before its events go, and the agent's pointer (a window of Flare's own above the page, never in it) glides there
+//! in 0.32 s and ripples on each press; it stays for the turn. The glow is drawn in four windows, one per edge strip,
+//! painted again every frame. Both are drawn only over the page in front and live: a closed panel, a tab behind, a
+//! Flare menu over the page (the still), a held splitter or a minimised window takes them off the screen (the turn
+//! goes on), and the person's own input ends them at once. The agent tick moves them on each frame, so they follow
+//! the window and the splitter.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::mpsc::Sender;
 use std::time::Instant;
@@ -42,7 +44,8 @@ use std::time::Instant;
 use flare_ctl::{CancelFlag, CtlError, code};
 use flare_diag::agent_diag::DiagValue;
 use flare_diag::web_diag::{WebDiag, WebLine};
-use flare_surfaces::agent_cursor::{AgentBorder, AgentCursor};
+use flare_surfaces::agent_cursor::AgentCursor;
+use flare_surfaces::agent_glow::{self, Glow, Look, Pic};
 use flare_surfaces::agent_job::{
     Fail, GLIDE_MAX_MS, Ids, Job, JobError, Op as AgentOp, Out as JobOut, Page, RefMap,
 };
@@ -55,8 +58,7 @@ use flare_tabs::keymap::{ChordId, KeyContext, chord_of};
 use flare_term::keys::KeyEvent;
 use flare_web::{KeyFilter, KeyPress, Nav, NoteKind, Sink, WebBackend, WebEvent, WebNote};
 use flare_win::agent_cursor::{
-    CursorArt, CursorBitmap, CursorShell, EdgeGlow, GlowShell, RecordBorder, RecordCursor,
-    edge_glow,
+    CursorBitmap, CursorShell, GlowShell, RecordBorder, RecordCursor, label_bubble,
 };
 use serde_json::{Value, json};
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
@@ -88,9 +90,19 @@ const AGENT_TIMER: &str = "web.agent";
 /// How often that timer looks (the person's mouse, a wait, a deadline, the hold). It runs only while
 /// a call is on a page or a hold is on, and is about one frame, so a quick click is seen.
 const AGENT_TICK_MS: u64 = 16;
-/// How long the agent counts as using the page after its call ends: the glow and the cursor stay
-/// this long, then fade. It was the ribbon's hold; the panel header and its ribbon went (Max 2026-10-27).
+/// How long the agent counts as using the page after its call ends (`web.state`'s words). It was the ribbon's hold;
+/// the panel header and its ribbon went (Max 2026-10-27). The glow and the pointer follow the turn instead.
 pub const AGENT_HOLD_MS: u64 = 1_500;
+
+/// One tab's turn glow: the model and the look of its last frame (None once it is gone).
+#[derive(Debug)]
+struct TurnGlow {
+    glow: Glow,
+    look: Option<Look>,
+}
+
+/// The pointer's art for (the scale's bits, the tag): the arrow and the label's bubble.
+type PointerArt = (u32, String, (Pic, i32), Option<(Pic, i32)>);
 /// How long a page the agent used while it was not on screen keeps painting after the call ends: what the
 /// page does in its next frames (a menu opening, a switch flipping, a banner leaving) happens before the
 /// agent looks again (issue #120).
@@ -672,29 +684,31 @@ pub struct WebCtl {
     /// window's size changes, so it moves into the panel once, at the window's new size, not first into a panel
     /// laid out for the full-screen window (the tab, and the size it covered).
     hold: Option<(String, (u32, u32))>,
-    /// The agent's cursor: its state, the shell that draws it (a recording one until the real window is
+    /// The agent's pointer: its state, the shell that draws it (a recording one until the real window is
     /// handed in), the tab and the name it is drawn for.
     cursor: AgentCursor,
     cursor_shell: Box<dyn CursorShell>,
     cursor_tab: Option<String>,
     cursor_label: String,
-    /// The art for (scale in hundredths, tag), and its bitmap with no ripple.
-    cursor_art: Option<(u32, String, CursorArt, CursorBitmap)>,
-    /// What was last drawn: the tip on the screen, the opacity and whether ripples were in it.
-    cursor_last: Option<(i32, i32, u8, bool)>,
+    /// The pointer's art for (the scale's bits, the tag): the arrow and the label's bubble, made once per scale.
+    pointer_art: Option<PointerArt>,
+    /// The pointer's whole picture for the art and the ripples' steps (60 a ripple), and where its tip is in it.
+    pointer_pic: Option<(Vec<u32>, Pic, (i32, i32))>,
+    /// What was last drawn: the tip on the screen, the part of the picture shown and the ripples' steps.
+    cursor_last: Option<((i32, i32), (i32, i32, i32, i32), Vec<u32>)>,
     /// The tip in client pixels, while drawn (the e2e reads it).
     cursor_client: Option<(i32, i32)>,
-    /// Which document of its tab the cursor last pointed on (`TabWeb::doc`): a spot it rested at on an
-    /// earlier page is forgotten.
-    cursor_doc: u64,
-    /// The glow round the page while the agent uses it: its state, its shell, its tab, its edge bands for
-    /// (page width, height, scale in hundredths), and what was last drawn (top left on the screen, size,
-    /// opacity) and where in client pixels.
-    border: AgentBorder,
+    /// The glow of each tab's agent turn (Flare Browser's model): from the prompt to the stop (the hooks), or from a
+    /// browser call with no turn on to [`agent_glow::IDLE_END_S`] without one; grown while a call runs.
+    glows: HashMap<String, TurnGlow>,
+    /// The tabs whose agent is in a turn, as the hooks last said ([`WebCtl::set_turns`]).
+    turns: HashSet<String>,
+    /// The glow's shell, the tab it is drawn for, whether it was handed a frame since its last hide, whether it
+    /// shows, and the page's rectangle in client pixels while it does.
     border_shell: Box<dyn GlowShell>,
     border_tab: Option<String>,
-    border_bmp: Option<((i32, i32, u32), EdgeGlow)>,
-    border_last: Option<((i32, i32, i32, i32), u8)>,
+    border_up: bool,
+    border_shown: bool,
     border_client: Option<PhysRect>,
     /// Windows' animation effects switch, read once per agent call (tests pin it).
     motion: Rc<dyn Fn() -> bool>,
@@ -993,15 +1007,16 @@ impl WebCtl {
             cursor_shell: Box::new(RecordCursor),
             cursor_tab: None,
             cursor_label: String::new(),
-            cursor_art: None,
+            pointer_art: None,
+            pointer_pic: None,
             cursor_last: None,
             cursor_client: None,
-            cursor_doc: 0,
-            border: AgentBorder::default(),
-            border_shell: Box::new(RecordBorder),
+            glows: HashMap::new(),
+            turns: HashSet::new(),
+            border_shell: Box::new(RecordBorder::default()),
             border_tab: None,
-            border_bmp: None,
-            border_last: None,
+            border_up: false,
+            border_shown: false,
             border_client: None,
             motion: Rc::new(crate::e2e::animations_enabled),
             scale: 1.0,
@@ -1023,7 +1038,8 @@ impl WebCtl {
     pub fn set_border_shell(&mut self, shell: Box<dyn GlowShell>) {
         self.border_shell.hide();
         self.border_shell = shell;
-        self.border_last = None;
+        self.border_up = false;
+        self.border_shown = false;
         self.update_cursor();
     }
 
@@ -1175,7 +1191,7 @@ impl WebCtl {
         self.keys.agent_keys.set(false);
         self.cursor.hide();
         self.cursor_off();
-        self.border.hide();
+        self.glows.clear();
         self.border_off();
         self.arrows_off();
         self.backgrounds.clear();
@@ -1493,6 +1509,15 @@ impl WebCtl {
                 ..TabWeb::default()
             },
         );
+        // A page opened while the tab's agent is in a turn wears the turn's glow at once.
+        if self.turns.contains(tab) && !self.glows.contains_key(tab) {
+            let reduced = !(self.motion)();
+            let mut glow = Glow::new(reduced);
+            glow.turn_start(Self::glow_now(self.now_ms()));
+            self.glows
+                .insert(tab.to_string(), TurnGlow { glow, look: None });
+            self.ensure_agent_timer();
+        }
         match self.backend() {
             Some(b) => match app {
                 Some(a) => b.open_app(tab, a, rect, visible),
@@ -1635,8 +1660,8 @@ impl WebCtl {
             self.cursor.hide();
             self.cursor_off();
         }
+        self.glows.remove(tab);
         if self.border_tab.as_deref() == Some(tab) {
-            self.border.hide();
             self.border_off();
         }
         if let Some(p) = t.probe {
@@ -2374,7 +2399,6 @@ impl WebCtl {
         let on_screen = self.cursor_on(tab);
         let still = !(self.motion)();
         self.cursor.set_still(still);
-        self.border.set_still(still);
         let Some(t) = self.tabs.get_mut(tab) else {
             // The tab has a web panel (the caller checked) but its page is not made: its tab is behind.
             say("the page is not ready yet; try again in a moment");
@@ -2436,6 +2460,8 @@ impl WebCtl {
         t.hold = None;
         flush_button_edges();
         self.refresh_key_flags();
+        // The call is part of a turn (one starts if none is on), and the glow grows while it runs.
+        self.glow_request(tab, now, false);
         self.ensure_agent_timer();
         // A page that is not on screen paints while the agent works on it (issue #120).
         self.update_parked();
@@ -2450,19 +2476,14 @@ impl WebCtl {
         let point = self
             .tabs
             .get_mut(tab)
-            .and_then(|t| t.agent.as_mut().map(|a| (a, t.doc)))
-            .and_then(|(a, doc)| a.job.take_point().map(|p| (p, a.label.clone(), doc)));
-        if let Some((p, label, doc)) = point {
+            .and_then(|t| t.agent.as_mut())
+            .and_then(|a| a.job.take_point().map(|p| (p, a.label.clone())));
+        if let Some((p, label)) = point {
             let mut glide = 0;
             if self.cursor_on(tab) {
                 if self.cursor_tab.as_deref() != Some(tab) {
                     self.cursor.hide();
                 }
-                // A spot it rested at on the page before a navigation is no place to glide from.
-                if self.cursor_doc != doc && !self.cursor.shown() {
-                    self.cursor.forget();
-                }
-                self.cursor_doc = doc;
                 self.cursor_tab = Some(tab.to_string());
                 self.cursor_label = label;
                 glide = self.cursor.point(p, now);
@@ -2515,22 +2536,113 @@ impl WebCtl {
             self.cursor_shell.hide();
         }
         self.cursor_client = None;
-        if !self.cursor.shown() && !self.cursor.remembers() {
+        if !self.cursor.shown() {
             self.cursor_tab = None;
         }
     }
 
-    /// The border's window comes off the screen (its state is the caller's).
+    /// The glow's windows come off the screen (the turn's state stays).
     fn border_off(&mut self) {
-        if self.border_last.take().is_some() {
+        if std::mem::take(&mut self.border_up) {
             self.border_shell.hide();
         }
+        self.border_shown = false;
         self.border_client = None;
-        if !self.border.shown() {
-            self.border_tab = None;
-            // The glow's bands are not kept while nothing draws them.
-            self.border_bmp = None;
+        self.border_tab = None;
+    }
+
+    /// Seconds on the agent's clock, the glow's.
+    fn glow_now(now_ms: u64) -> f64 {
+        now_ms as f64 / 1000.0
+    }
+
+    /// A browser call on the tab's page (`instant`: one answered at once, navigate or open): the tab's turn is on (one
+    /// starts if none is), and the glow grows while it runs, or pulses for a moment.
+    fn glow_request(&mut self, tab: &str, now: u64, instant: bool) {
+        let reduced = !(self.motion)();
+        let busy = self.tabs.get(tab).is_some_and(|t| t.agent.is_some());
+        let s = Self::glow_now(now);
+        let g = self
+            .glows
+            .entry(tab.to_string())
+            .or_insert_with(|| TurnGlow {
+                glow: Glow::new(reduced),
+                look: None,
+            });
+        g.glow.set_reduced(reduced);
+        g.glow.request(s, instant);
+        g.look = g.glow.frame(s, busy);
+    }
+
+    /// `browser.open` or `browser.navigate` reached the tab's page: the glow pulses (a turn starts if none is on).
+    pub fn agent_pulse(&mut self, tab: &str) {
+        let now = self.now_ms();
+        self.glow_request(tab, now, true);
+        self.ensure_agent_timer();
+        self.update_cursor();
+    }
+
+    /// The tabs whose agent is in a turn, as the hooks say (the prompt to the stop): a tab that comes into the set
+    /// starts its glow (when it has a page), one that leaves it ends its glow. Only the changes count, so a glow
+    /// ended early (a minute with no call, the person's input) is not started again until the next turn.
+    pub fn set_turns(&mut self, turns: &HashSet<String>) {
+        if *turns == self.turns {
+            return;
         }
+        let now = self.now_ms();
+        let s = Self::glow_now(now);
+        let reduced = !(self.motion)();
+        let mut started = false;
+        for tab in turns.difference(&self.turns) {
+            if !self.tabs.contains_key(tab) {
+                continue;
+            }
+            let g = self.glows.entry(tab.clone()).or_insert_with(|| TurnGlow {
+                glow: Glow::new(reduced),
+                look: None,
+            });
+            g.glow.set_reduced(reduced);
+            g.glow.turn_start(s);
+            started = true;
+        }
+        for tab in self.turns.difference(turns) {
+            if let Some(g) = self.glows.get_mut(tab) {
+                g.glow.turn_stop(s, "stop");
+            }
+        }
+        self.turns = turns.clone();
+        self.step_glows(now);
+        if started || self.glows.values().any(|g| g.glow.visible()) {
+            self.ensure_agent_timer();
+        }
+        self.update_cursor();
+    }
+
+    /// One frame of every tab's glow: each moves on (grown while its tab's call runs); a glow that is gone is let go,
+    /// and the pointer goes with its turn.
+    fn step_glows(&mut self, now: u64) {
+        let s = Self::glow_now(now);
+        let mut gone = Vec::new();
+        for (tab, g) in self.glows.iter_mut() {
+            let busy = self.tabs.get(tab).is_some_and(|t| t.agent.is_some());
+            g.look = g.glow.frame(s, busy);
+            if g.look.is_none() {
+                gone.push(tab.clone());
+            }
+        }
+        for tab in gone {
+            self.glows.remove(&tab);
+        }
+        if let Some(t) = &self.cursor_tab
+            && !self.glows.get(t).is_some_and(|g| g.glow.on())
+        {
+            self.cursor.hide();
+        }
+    }
+
+    /// The tab's glow ends at once with no fade (the person's input took the page).
+    fn glow_clear(&mut self, tab: &str) {
+        self.glows.remove(tab);
     }
 
     /// Is the agent using the tab's page: a call on it, or the hold after one.
@@ -2540,146 +2652,147 @@ impl WebCtl {
         })
     }
 
-    /// Draws the border round the page in front while the agent uses it, fading once it does not; a
-    /// frame that is the same as the last is not drawn again, and a fade only changes the opacity.
+    /// Draws the glow round the page in front for its tab's turn, a new frame of it each tick (Flare Browser's
+    /// look); off the screen while the page is not live in front or the splitter is held.
     fn update_border(&mut self, now: u64) {
         let place = match (&self.shown_tab, &self.bounds) {
             (Some(t), Some((bt, r))) if t == bt && self.cursor_on(t) => Some((t.clone(), *r)),
             _ => None,
         };
         let Some((tab, rect)) = place else {
-            self.border.hide();
             self.border_off();
             return;
         };
-        if self.border_tab.as_deref() != Some(tab.as_str()) {
-            self.border.hide();
-        }
-        if self.agent_active(&tab, now) {
-            self.border.show();
-            self.border_tab = Some(tab);
-        } else {
-            self.border.fade(now);
-        }
-        let Some(a) = self.border.frame(now) else {
+        let Some(look) = self.glows.get(&tab).and_then(|g| g.look) else {
             self.border_off();
             return;
         };
         if self.splitting {
-            // The person is moving the splitter: a glow rebuilt for every step would cost the drag its frames.
-            // It is back, at the page's new size, once the splitter is let go.
-            if self.border_last.take().is_some() {
-                self.border_shell.hide();
-            }
-            self.border_client = None;
+            // The person is moving the splitter: a glow painted for every step would cost the drag its frames. It is
+            // back, at the page's new size, once the splitter is let go and the size settles.
+            self.border_off();
             return;
-        }
-        let alpha = (a * 255.0).round().clamp(0.0, 255.0) as u8;
-        let scale_key = (self.scale.clamp(0.5, 4.0) * 100.0).round() as u32;
-        let size = (rect.w, rect.h, scale_key);
-        if self.border_bmp.as_ref().is_none_or(|(k, _)| *k != size) {
-            let bmp = edge_glow(
-                rect.w.max(0) as u32,
-                rect.h.max(0) as u32,
-                f64::from(scale_key) / 100.0,
-            );
-            self.border_bmp = Some((size, bmp));
-            self.border_last = None;
         }
         let (ox, oy) = self.hwnd.map_or((0, 0), client_origin);
-        let key = (ox + rect.x, oy + rect.y, rect.w, rect.h);
-        self.border_client = Some(rect);
-        match self.border_last {
-            Some((k, was)) if k == key && was == alpha => return,
-            Some((k, _)) if k == key && self.border_shell.set_alpha(alpha) => {
-                self.border_last = Some((key, alpha));
-                return;
-            }
-            _ => {}
-        }
-        let Some((_, bmp)) = self.border_bmp.as_ref() else {
-            return;
-        };
-        let shown = self.border_shell.show_at(key.0, key.1, bmp, alpha);
-        self.border_last = shown.then_some((key, alpha));
+        self.border_up = true;
+        let shown = self.border_shell.frame(
+            (ox + rect.x, oy + rect.y),
+            (rect.w, rect.h),
+            self.scale,
+            &look,
+            Self::glow_now(now),
+        );
+        self.border_shown = shown;
+        self.border_client = shown.then_some(rect);
+        self.border_tab = Some(tab);
     }
 
-    /// Draws the cursor as it is now, where the page is now; a frame that is the same as the last is not
-    /// drawn again. It fades once its tab has neither a call nor a hold.
+    /// Draws the pointer as it is now, where the page is now, cut to the page; a frame that is the same as the last is
+    /// not drawn again. It shows while its tab's turn is on.
     fn update_cursor(&mut self) {
         let now = self.now_ms();
         self.update_arrows();
         self.update_border(now);
         let place = match &self.cursor_tab {
-            Some(t) if self.cursor_on(t) => self.bounds.as_ref().map(|(t, r)| (t.clone(), *r)),
+            Some(t) if self.cursor_on(t) && self.glows.get(t).is_some_and(|g| g.glow.on()) => {
+                self.bounds.as_ref().map(|(t, r)| (t.clone(), *r))
+            }
             _ => None,
         };
-        let Some((tab, rect)) = place else {
-            self.cursor.hide();
+        let Some((_, rect)) = place else {
             self.cursor_off();
             return;
         };
-        if !self.agent_active(&tab, now) {
-            self.cursor.fade(now);
-        }
         let Some(f) = self.cursor.frame(now) else {
             self.cursor_off();
             return;
         };
         // CSS pixels of the viewport onto the page's rectangle (its zoom included), then onto the screen.
-        let cx = rect.x + (f.at.x * f64::from(rect.w) / f.at.vp_w.max(1.0)).round() as i32;
-        let cy = rect.y + (f.at.y * f64::from(rect.h) / f.at.vp_h.max(1.0)).round() as i32;
-        let (ox, oy) = self.hwnd.map_or((0, 0), client_origin);
-        let (sx, sy) = (ox + cx, oy + cy);
-        let alpha = (f.alpha * 255.0).round().clamp(0.0, 255.0) as u8;
-        let scale_key = (self.scale.clamp(0.5, 4.0) * 100.0).round() as u32;
+        let dx = (f.at.x * f64::from(rect.w) / f.at.vp_w.max(1.0)).round() as i32;
+        let dy = (f.at.y * f64::from(rect.h) / f.at.vp_h.max(1.0)).round() as i32;
+        let (cx, cy) = (rect.x + dx, rect.y + dy);
+        self.cursor_client = Some((cx, cy));
+        let scale = self.scale;
         let tag = cursor_tag(&self.cursor_label);
         if self
-            .cursor_art
+            .pointer_art
             .as_ref()
-            .is_none_or(|(k, t, _, _)| *k != scale_key || *t != tag)
+            .is_none_or(|(b, t, _, _)| *b != scale.to_bits() || *t != tag)
         {
-            let art = CursorArt::new(f64::from(scale_key) / 100.0, &tag);
-            let plain = art.frame(&[]);
-            self.cursor_art = Some((scale_key, tag, art, plain));
-            self.cursor_last = self.cursor_last.map(|_| (i32::MIN, 0, 0, true));
+            let arrow = agent_glow::arrow(scale);
+            let chip = label_bubble(scale, &tag);
+            self.pointer_art = Some((scale.to_bits(), tag, arrow, chip));
+            self.pointer_pic = None;
+            self.cursor_last = None;
         }
-        let rippling = !f.ripples.is_empty();
-        let key = (sx, sy, alpha, rippling);
-        self.cursor_client = Some((cx, cy));
-        if self.cursor_last == Some(key) && !rippling {
-            return;
+        // The ripples in 60 steps each: as smooth as the frames, and an unchanged step is not drawn again.
+        let steps: Vec<u32> = f
+            .ripples
+            .iter()
+            .map(|k| (k.clamp(0.0, 1.0) * 60.0).round() as u32)
+            .collect();
+        if self
+            .pointer_pic
+            .as_ref()
+            .is_none_or(|(s, _, _)| *s != steps)
+        {
+            let Some((_, _, arrow, chip)) = self.pointer_art.as_ref() else {
+                return;
+            };
+            let ks: Vec<f64> = steps.iter().map(|s| f64::from(*s) / 60.0).collect();
+            let (pic, tip) = agent_glow::pointer_pic_with(scale, arrow, chip.as_ref(), &ks);
+            self.pointer_pic = Some((steps.clone(), pic, tip));
         }
-        let Some((_, _, art, plain)) = self.cursor_art.as_ref() else {
+        let Some((_, pic, tip)) = self.pointer_pic.as_ref() else {
             return;
         };
-        let shown = if rippling {
-            self.cursor_shell
-                .show_at(sx, sy, &art.frame(&f.ripples), alpha)
-        } else {
-            self.cursor_shell.show_at(sx, sy, plain, alpha)
+        // The picture's corner from the page's corner, and the part of it inside the page (the pointer near an edge
+        // would show over the terminal panel or outside the window).
+        let rel = (dx - tip.0, dy - tip.1);
+        let Some(crop) = agent_glow::clip_to_area(rel, (pic.w, pic.h), (rect.w, rect.h)) else {
+            if self.cursor_last.take().is_some() {
+                self.cursor_shell.hide();
+            }
+            return;
         };
+        let (ox, oy) = self.hwnd.map_or((0, 0), client_origin);
+        let (sx, sy) = (ox + cx, oy + cy);
+        let key = ((sx, sy), crop, steps);
+        if self.cursor_last.as_ref() == Some(&key) {
+            return;
+        }
+        let part = pic.crop(crop.0, crop.1, crop.2, crop.3);
+        let bmp = CursorBitmap::from_pic(part, (tip.0 - crop.0, tip.1 - crop.1));
+        let shown = self.cursor_shell.show_at(sx, sy, &bmp, 255);
         self.cursor_last = shown.then_some(key);
     }
 
-    /// The agent's cursor as the e2e reads it: drawn or not, its tip in client pixels, its tag, how many
-    /// presses rippled, whether a spot is kept for the next glide, and the border round the page (drawn
-    /// or not, its rectangle in client pixels, its opacity).
+    /// The agent's pointer as the e2e reads it: drawn or not, its tip in client pixels, its tag, how many presses it
+    /// showed and points it went to, and the glow round the page (drawn or not, its rectangle in client pixels, its
+    /// opacity and level 0..255, whether the turn is on, how many turns began and why the last one ended).
     pub fn cursor_probe(&self) -> Value {
         let rec = flare_win::agent_cursor::recorded();
         let brec = flare_win::agent_cursor::recorded_border();
+        let tab = self.shown_tab.as_deref().unwrap_or_default();
+        let g = self.glows.get(tab);
+        let byte = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
         json!({
             "shown": self.cursor_last.is_some(),
             "client": self.cursor_client.map(|(x, y)| json!([x, y])),
             "tag": self.cursor_tab.as_ref().map(|_| cursor_tag(&self.cursor_label)),
             "presses": self.cursor.presses(),
-            "remembers": self.cursor.remembers(),
+            "moves": self.cursor.moves(),
             "recorded": {"shown": rec.shown, "x": rec.x, "y": rec.y, "alpha": rec.alpha, "draws": rec.draws},
             "border": {
-                "shown": self.border_last.is_some(),
+                "shown": self.border_shown,
                 "client": self.border_client.map(|r| json!([r.x, r.y, r.w, r.h])),
-                "alpha": self.border_last.map(|(_, a)| a),
-                "recorded": {"shown": brec.shown, "w": brec.w, "h": brec.h, "alpha": brec.alpha, "draws": brec.draws},
+                "alpha": g.and_then(|g| g.look).map(|l| byte(l.opacity)),
+                "level": g.and_then(|g| g.look).map(|l| byte(l.level)),
+                "on": g.is_some_and(|g| g.glow.on()),
+                "turns": g.map_or(0, |g| g.glow.turns()),
+                "ended": g.map(|g| g.glow.ended()),
+                "recorded": {"shown": brec.shown, "w": brec.w, "h": brec.h, "alpha": brec.alpha, "level": brec.level, "draws": brec.draws},
+                "windows": self.border_shell.facts(),
             },
         })
     }
@@ -2717,9 +2830,7 @@ impl WebCtl {
             if self.cursor_tab.as_deref() == Some(tab) {
                 self.cursor.hide();
             }
-            if self.border_tab.as_deref() == Some(tab) {
-                self.border.hide();
-            }
+            self.glows.remove(tab);
         } else {
             t.hold = Some((a.label.clone(), now + AGENT_HOLD_MS));
         }
@@ -2746,14 +2857,13 @@ impl WebCtl {
         } else if let Some(t) = self.tabs.get_mut(&tab) {
             t.hold = None;
         }
-        // The person's own input takes the cursor, the border and the agent's arrow away at once, and ends the hold.
+        // The person's own input takes the pointer, the glow and the agent's arrow away at once, and ends the hold. The
+        // glow comes back with the agent's next call (or its next turn).
         self.arrows_user_input(&tab);
         if self.cursor_tab.as_deref() == Some(tab.as_str()) {
             self.cursor.hide();
         }
-        if self.border_tab.as_deref() == Some(tab.as_str()) {
-            self.border.hide();
-        }
+        self.glow_clear(&tab);
         self.update_cursor();
     }
 
@@ -2815,12 +2925,13 @@ impl WebCtl {
         }
         self.arrows_tick(now);
         self.update_parked();
+        self.step_glows(now);
         self.update_cursor();
         self.agent_busy()
             || self.arrows_busy()
             || self.tabs.values().any(|t| t.hold.is_some() || t.parked)
-            || self.cursor.shown()
-            || self.border.shown()
+            || self.cursor.needs_tick(now)
+            || !self.glows.is_empty()
     }
 
     /// A DevTools call answered.

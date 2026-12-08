@@ -2200,9 +2200,10 @@ fn the_person_taking_over_a_click_lets_go_of_the_button() {
     );
 }
 
-// ---- the agent's cursor ----
+// ---- the agent's pointer and the turn's glow (Flare Browser's look, Max 2026-12-08) ----
 
-use flare_surfaces::agent_cursor::{FADE_MS, GLIDE_MAX_MS, Point, glide_ms};
+use flare_surfaces::agent_cursor::GLIDE_MAX_MS;
+use flare_surfaces::agent_glow::{FADE_OUT_S, IDLE_END_S, RESET_S};
 use flare_win::agent_cursor::{recorded, recorded_border};
 
 /// A look of the shop, done.
@@ -2213,7 +2214,7 @@ fn looked(f: &Fx, slot: &Slot, id: &str) {
     rx.try_recv().unwrap().unwrap();
 }
 
-/// Where the cursor's tip is in client pixels, while it is drawn.
+/// Where the pointer's tip is in client pixels, while it is drawn.
 fn cursor_at(f: &Fx) -> Option<(i64, i64)> {
     let p = f.ctl.borrow().web.cursor_probe();
     let c = &p["client"];
@@ -2229,8 +2230,32 @@ fn on_page(f: &Fx, x: f64, y: f64) -> (i64, i64) {
     )
 }
 
+/// Where the pointer comes in from: the page's right edge, half way down.
+fn edge(f: &Fx) -> (i64, i64) {
+    on_page(f, 599.0, 200.0)
+}
+
+/// The hooks say which tabs are in a turn.
+fn turns(f: &Fx, tabs: &[&str]) {
+    let set: std::collections::HashSet<String> = tabs.iter().map(|t| t.to_string()).collect();
+    f.ctl.borrow_mut().web.set_turns(&set);
+    f.pump();
+}
+
+/// How long a leaving glow takes to go, in ms.
+fn glow_gone_ms() -> u64 {
+    (FADE_OUT_S.max(RESET_S) * 1000.0).ceil() as u64 + 20
+}
+
+/// The agent ticks every frame for `ms` (the glow's level eases frame by frame).
+fn frames(f: &Fx, ms: u64) {
+    for _ in 0..ms / 16 {
+        agent_turn(f, 16);
+    }
+}
+
 #[test]
-fn the_cursor_shows_where_a_click_lands_before_it_presses_and_ripples_on_the_press() {
+fn the_pointer_comes_in_from_the_right_edge_glides_to_a_click_and_ripples_on_the_press() {
     let (f, _h, _) = live(Opts::default());
     let slot = with_fake(&f);
     let id = up(&f, &slot);
@@ -2239,9 +2264,9 @@ fn the_cursor_shows_where_a_click_lands_before_it_presses_and_ripples_on_the_pre
     assert_eq!(cursor_at(&f), None, "a look moves nothing");
     let rx = click_ref(&f, &id, "e1");
     f.pump();
-    // The point is known and the arrow is there; nothing is pressed yet.
+    // The point is known and the pointer comes in from the edge; nothing is pressed yet.
     assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
-    assert_eq!(cursor_at(&f), Some(on_page(&f, 140.0, 110.0)));
+    assert_eq!(cursor_at(&f), Some(edge(&f)));
     assert!(recorded().shown, "the shell was told");
     let pressed = |slot: &Slot| {
         cdp_calls(slot)
@@ -2255,21 +2280,23 @@ fn the_cursor_shows_where_a_click_lands_before_it_presses_and_ripples_on_the_pre
     agent_turn(&f, GLIDE_MAX_MS);
     assert!(rx.try_recv().unwrap().is_ok());
     assert_eq!(pressed(&slot), 1);
-    assert_eq!(f.ctl.borrow().web.cursor_probe()["presses"], 1);
-    // It stays while the hold lasts, then fades and is gone.
-    agent_turn(&f, crate::web_ctl::AGENT_HOLD_MS / 2);
     assert_eq!(cursor_at(&f), Some(on_page(&f, 140.0, 110.0)));
-    agent_turn(&f, crate::web_ctl::AGENT_HOLD_MS);
-    agent_turn(&f, FADE_MS / 2);
-    let a = recorded().alpha;
-    assert!(a > 0 && a < 255, "fading ({a})");
-    agent_turn(&f, FADE_MS);
+    assert_eq!(f.ctl.borrow().web.cursor_probe()["presses"], 1);
+    // It stays for the turn, long after the call.
+    agent_turn(&f, 5_000);
+    assert_eq!(cursor_at(&f), Some(on_page(&f, 140.0, 110.0)));
+    // A minute with no call ends the turn: the pointer goes, the glow fades out.
+    agent_turn(&f, (IDLE_END_S * 1000.0) as u64 + 100);
     assert_eq!(cursor_at(&f), None);
-    assert!(!recorded().shown, "gone after the hold");
+    assert!(!recorded().shown, "gone with the turn");
+    let p = f.ctl.borrow().web.cursor_probe();
+    assert_eq!(p["border"]["ended"], "idle");
+    agent_turn(&f, glow_gone_ms());
+    assert!(!border(&f).0, "the glow is gone");
 }
 
 #[test]
-fn the_next_action_glides_from_where_the_cursor_was() {
+fn the_next_action_glides_from_where_the_pointer_was() {
     let (f, _h, _) = live(Opts::default());
     let slot = with_fake(&f);
     let id = up(&f, &slot);
@@ -2279,29 +2306,15 @@ fn the_next_action_glides_from_where_the_cursor_was() {
     f.pump();
     agent_turn(&f, GLIDE_MAX_MS);
     rx.try_recv().unwrap().unwrap();
-    // Typing into the field: the arrow starts at the button and arrives at the field.
-    let rx = ask(
-        &f,
-        agent_op(
-            &id,
-            AgentOp::Type {
-                text: "3".into(),
-                target: Some("e2".into()),
-            },
-        ),
-        Duration::from_secs(5),
-    );
+    // Typing into the field: the pointer starts at the button and arrives at the field in Flare Browser's 0.32 s.
+    let rx = type_into_field(&f, &id);
     f.pump();
     assert_eq!(
         cursor_at(&f),
         Some(on_page(&f, 140.0, 110.0)),
         "it starts where it was"
     );
-    // The typing waits as long as the glide takes, which is the distance's, not the longest (the
-    // agent's clock also runs in real time, so only the halves are checked).
-    let ms = glide_ms(css(140.0, 110.0), css(200.0, 160.0));
-    assert!(ms < GLIDE_MAX_MS, "{ms}");
-    agent_turn(&f, ms / 2);
+    agent_turn(&f, GLIDE_MAX_MS / 2);
     assert!(
         matches!(rx.try_recv(), Err(TryRecvError::Empty)),
         "still gliding"
@@ -2311,7 +2324,7 @@ fn the_next_action_glides_from_where_the_cursor_was() {
         mid != on_page(&f, 140.0, 110.0) && mid != on_page(&f, 200.0, 160.0),
         "{mid:?}"
     );
-    agent_turn(&f, ms - ms / 2);
+    agent_turn(&f, GLIDE_MAX_MS - GLIDE_MAX_MS / 2);
     assert_eq!(rx.try_recv().unwrap().unwrap()["typed"], 1);
     assert_eq!(cursor_at(&f), Some(on_page(&f, 200.0, 160.0)));
     assert_eq!(
@@ -2319,27 +2332,6 @@ fn the_next_action_glides_from_where_the_cursor_was() {
         1,
         "typing presses nothing"
     );
-}
-
-/// A point of the shop's 600 x 400 viewport.
-fn css(x: f64, y: f64) -> Point {
-    Point {
-        x,
-        y,
-        vp_w: 600.0,
-        vp_h: 400.0,
-    }
-}
-
-/// A click on the shop's button by ref, its glide and the hold over and the arrow faded.
-fn click_and_fade(f: &Fx, id: &str) {
-    let rx = click_ref(f, id, "e1");
-    f.pump();
-    agent_turn(f, GLIDE_MAX_MS);
-    rx.try_recv().unwrap().unwrap();
-    agent_turn(f, crate::web_ctl::AGENT_HOLD_MS);
-    agent_turn(f, FADE_MS);
-    assert_eq!(cursor_at(f), None, "faded");
 }
 
 fn type_into_field(f: &Fx, id: &str) -> Receiver<Result<Value, flare_ctl::CtlError>> {
@@ -2357,64 +2349,33 @@ fn type_into_field(f: &Fx, id: &str) -> Receiver<Result<Value, flare_ctl::CtlErr
 }
 
 #[test]
-fn after_the_fade_the_next_action_glides_on_from_where_the_arrow_rested() {
+fn a_takeover_ends_the_glow_and_the_next_call_comes_in_from_the_edge_again() {
     let (f, _h, _) = live(Opts::default());
     let slot = with_fake(&f);
     let id = up(&f, &slot);
     f.h.advance(0);
     looked(&f, &slot, &id);
-    click_and_fade(&f, &id);
-    assert_eq!(f.ctl.borrow().web.cursor_probe()["remembers"], true);
-    // Seconds later the next action: the arrow is back at the button, not at the field, and glides.
-    agent_turn(&f, 3_000);
     let rx = type_into_field(&f, &id);
     f.pump();
-    assert_eq!(
-        cursor_at(&f),
-        Some(on_page(&f, 140.0, 110.0)),
-        "no jump: it starts where it rested"
-    );
-    let ms = glide_ms(css(140.0, 110.0), css(200.0, 160.0));
-    agent_turn(&f, ms / 2);
-    assert!(
-        matches!(rx.try_recv(), Err(TryRecvError::Empty)),
-        "still gliding"
-    );
-    agent_turn(&f, ms - ms / 2);
-    assert_eq!(rx.try_recv().unwrap().unwrap()["typed"], 1);
-    assert_eq!(cursor_at(&f), Some(on_page(&f, 200.0, 160.0)));
-}
-
-#[test]
-fn a_new_page_or_a_takeover_forgets_where_the_arrow_rested() {
-    let (f, _h, _) = live(Opts::default());
-    let slot = with_fake(&f);
-    let id = up(&f, &slot);
-    f.h.advance(0);
-    looked(&f, &slot, &id);
-    click_and_fade(&f, &id);
-    // The page loads something new: the next action appears at its target.
-    finish(&fake(&slot), &id, TWO, true);
-    f.pump();
-    looked(&f, &slot, &id);
-    let rx = type_into_field(&f, &id);
-    f.pump();
-    assert_eq!(cursor_at(&f), Some(on_page(&f, 200.0, 160.0)), "appears");
     agent_turn(&f, GLIDE_MAX_MS);
     rx.try_recv().unwrap().unwrap();
-    // The person takes over while it holds: gone, and nothing is remembered.
+    assert_eq!(cursor_at(&f), Some(on_page(&f, 200.0, 160.0)));
+    // The person takes over: the pointer and the glow are gone at once, no fade.
     f.ctl.borrow_mut().web_user_input();
     f.pump();
     assert_eq!(cursor_at(&f), None);
-    assert_eq!(f.ctl.borrow().web.cursor_probe()["remembers"], false);
+    assert!(!border(&f).0);
+    assert!(!recorded_border().shown);
+    // The next call starts a turn again: the pointer comes in from the edge.
     let rx = click_ref(&f, &id, "e1");
     f.pump();
-    assert_eq!(cursor_at(&f), Some(on_page(&f, 140.0, 110.0)), "appears");
+    assert_eq!(cursor_at(&f), Some(edge(&f)), "comes in again");
+    assert!(border(&f).0);
     agent_turn(&f, GLIDE_MAX_MS);
     rx.try_recv().unwrap().unwrap();
 }
 
-/// The border as the probe reports it: drawn, its rectangle in client pixels and its opacity.
+/// The glow as the probe reports it: drawn, its rectangle in client pixels and its opacity (0..255).
 fn border(f: &Fx) -> (bool, Value, Value) {
     let p = f.ctl.borrow().web.cursor_probe();
     let b = &p["border"];
@@ -2425,17 +2386,27 @@ fn border(f: &Fx) -> (bool, Value, Value) {
     )
 }
 
+/// The glow's level as the probe reports it (0..255).
+fn level(f: &Fx) -> u64 {
+    f.ctl.borrow().web.cursor_probe()["border"]["level"]
+        .as_u64()
+        .unwrap_or(0)
+}
+
 #[test]
-fn a_light_orange_border_rings_the_page_while_the_agent_uses_it_and_fades_with_the_arrow() {
+fn the_glow_rings_the_page_for_the_agents_whole_turn_and_grows_while_a_call_runs() {
     let (f, _h, _) = live(Opts::default());
     let slot = with_fake(&f);
     let id = up(&f, &slot);
     f.h.advance(0);
-    assert!(!border(&f).0, "no agent, no border");
-    // The page does not answer the look: the call runs, and the border is up from its start.
-    let rx = look(&f, &id);
+    assert!(border(&f).0, "the agent's open started a turn");
+    // The person takes the page: the glow ends at once.
+    f.ctl.borrow_mut().web_user_input();
     f.pump();
-    let (shown, rect, alpha) = border(&f);
+    assert!(!border(&f).0, "no turn, no glow");
+    // The prompt: the hooks say the tab is in a turn, and the glow comes in round the page's own rectangle.
+    turns(&f, &[id.as_str()]);
+    let (shown, rect, _) = border(&f);
     assert!(shown);
     let r = drawn(&f);
     assert_eq!(
@@ -2443,46 +2414,66 @@ fn a_light_orange_border_rings_the_page_while_the_agent_uses_it_and_fades_with_t
         json!([r.x, r.y, r.w, r.h]),
         "the page's own rectangle"
     );
-    assert_eq!(alpha, 255);
     let rec = recorded_border();
     assert!(rec.shown);
     assert_eq!((rec.w, rec.h), (r.w as u32, r.h as u32));
-    // The person takes over: gone at once, no fade.
+    frames(&f, 400);
+    assert_eq!(border(&f).2, 255, "faded in");
+    assert!(level(&f) < 5, "no call: it rests");
+    // A call runs (a click, its pointer gliding): it grows, and shrinks back once the call is over.
+    looked(&f, &slot, &id);
+    frames(&f, 1_200);
+    let rx = click_ref(&f, &id, "e1");
+    f.pump();
+    frames(&f, 288);
+    assert!(level(&f) > 200, "a call grows it ({})", level(&f));
+    frames(&f, 64);
+    rx.try_recv().unwrap().unwrap();
+    frames(&f, 1_200);
+    assert!(level(&f) < 20, "and it shrinks back ({})", level(&f));
+    assert!(border(&f).0, "the turn goes on");
+    // Navigate and open pulse it.
+    f.ctl.borrow_mut().web.agent_pulse(&id);
+    frames(&f, 300);
+    assert!(level(&f) > 150, "a pulse ({})", level(&f));
+    // The stop hook: the glow fades out and is gone.
+    turns(&f, &[]);
+    agent_turn(&f, 16);
+    let a = border(&f).2.as_u64().unwrap();
+    assert!(a < 255, "fading ({a})");
+    assert_eq!(f.ctl.borrow().web.cursor_probe()["border"]["ended"], "stop");
+    agent_turn(&f, glow_gone_ms());
+    assert!(!border(&f).0);
+    assert!(!recorded_border().shown);
+    assert_eq!(
+        f.ctl.borrow().web.cursor_probe()["border"]["turns"],
+        0,
+        "let go"
+    );
+    // The next prompt brings it back.
+    turns(&f, &[id.as_str()]);
+    assert!(border(&f).0);
+}
+
+#[test]
+fn a_turn_ended_early_is_not_started_again_until_the_next_prompt() {
+    let (f, _h, _) = live(Opts::default());
+    let slot = with_fake(&f);
+    let id = up(&f, &slot);
+    f.h.advance(0);
+    turns(&f, &[id.as_str()]);
+    assert!(border(&f).0);
+    // The person takes the page: the glow ends; the hooks still say the turn is on, which starts nothing again.
     f.ctl.borrow_mut().web_user_input();
     f.pump();
-    assert_eq!(rx.try_recv().unwrap().unwrap_err().code, code::INTERRUPTED);
     assert!(!border(&f).0);
-    assert!(!recorded_border().shown);
-    // A finished click: up through the hold, then it fades with the arrow and is gone.
-    looked(&f, &slot, &id);
-    let rx = click_ref(&f, &id, "e1");
-    f.pump();
-    agent_turn(&f, GLIDE_MAX_MS);
-    rx.try_recv().unwrap().unwrap();
-    agent_turn(&f, crate::web_ctl::AGENT_HOLD_MS - 100);
-    assert_eq!(border(&f).2, 255, "the hold lasts");
-    // The hold ends: the border and the arrow start to fade together.
-    agent_turn(&f, 100);
-    let draws = recorded_border().draws;
-    agent_turn(&f, FADE_MS / 2);
-    let a = border(&f).2.as_u64().unwrap();
-    assert!(a > 0 && a < 255, "fading ({a})");
-    assert!(cursor_at(&f).is_some(), "with the arrow");
-    assert_eq!(
-        recorded_border().draws,
-        draws,
-        "a fade changes only the opacity"
-    );
-    agent_turn(&f, FADE_MS);
-    assert!(!border(&f).0);
-    assert!(!recorded_border().shown);
-    assert_eq!(cursor_at(&f), None);
-    // The next action brings it back whole.
-    let rx = click_ref(&f, &id, "e1");
-    f.pump();
-    assert_eq!(border(&f).2, 255);
-    agent_turn(&f, GLIDE_MAX_MS);
-    rx.try_recv().unwrap().unwrap();
+    turns(&f, &[id.as_str()]);
+    agent_turn(&f, 16);
+    assert!(!border(&f).0, "the same turn");
+    // The next prompt (the turn ended, a new one began) brings it back.
+    turns(&f, &[]);
+    turns(&f, &[id.as_str()]);
+    assert!(border(&f).0);
 }
 
 /// Every rectangle sent to the page, oldest first.
@@ -2763,15 +2754,18 @@ fn a_held_splitter_takes_the_glow_away_while_the_page_holds_its_width_and_it_com
         assert!(!border(&f).0);
         assert_eq!(recorded_border().draws, draws, "step {step}");
     }
-    // Let go: the glow is back, once, at the page's new size.
+    // Let go: the glow is back at the page's new size, once the size has settled.
     c.invoke_end_splitter();
     f.h.advance(0);
     f.pump();
+    assert!(!border(&f).0, "the new size settles first");
+    agent_turn(&f, 16);
+    agent_turn(&f, 200);
     let (shown, rect, _) = border(&f);
     let r = drawn(&f);
     assert!(shown, "back after the drag");
     assert_eq!(rect, json!([r.x, r.y, r.w, r.h]));
-    assert_eq!(recorded_border().draws, draws + 1);
+    assert!(recorded_border().draws > draws);
     assert_eq!(
         (recorded_border().w, recorded_border().h),
         (r.w as u32, r.h as u32)
@@ -2821,9 +2815,13 @@ fn with_animation_effects_off_nothing_glides_or_fades() {
         Some(on_page(&f, 200.0, 160.0)),
         "placed at once"
     );
-    // After the hold: the arrow and the border go at once, with no fade.
-    agent_turn(&f, crate::web_ctl::AGENT_HOLD_MS);
+    // The glow neither spins nor sweeps in; the turn's end takes the pointer at once and the glow fades plainly.
+    agent_turn(&f, 16);
+    assert!(border(&f).0);
+    turns(&f, &[id.as_str()]);
+    turns(&f, &[]);
     assert_eq!(cursor_at(&f), None);
+    agent_turn(&f, glow_gone_ms());
     assert!(!border(&f).0);
 }
 
