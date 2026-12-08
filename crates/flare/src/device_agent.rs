@@ -161,6 +161,8 @@ pub(super) struct Agent {
     painter: flare_surfaces::agent_glow::Painter,
     glow_size: (i32, i32, u32),
     glow_settling: bool,
+    /// The four strips' paint, kept from frame to frame (only resized when the size changes).
+    glow_bufs: [Vec<u8>; 4],
     /// The pointer's art (arrow and bubble) for (the scale's bits, the tag), and its last picture.
     pointer_art: Option<crate::web_ctl::PointerArt>,
     pointer_img: Option<PointerImage>,
@@ -194,6 +196,7 @@ impl Default for Agent {
             painter: flare_surfaces::agent_glow::Painter::default(),
             glow_size: (0, 0, 0),
             glow_settling: false,
+            glow_bufs: Default::default(),
             pointer_art: None,
             pointer_img: None,
             ticking: false,
@@ -1453,11 +1456,12 @@ impl DeviceCtl {
             Step::Paint => {}
         }
         let st = self.agent.painter.strips();
-        let mut bufs: [Vec<u8>; 4] = Default::default();
+        let mut bufs = std::mem::take(&mut self.agent.glow_bufs);
         let mut ready = [false; 4];
         for (i, s) in st.iter().enumerate() {
             let n = (s.w.max(0) as usize) * (s.h.max(0) as usize) * 4;
-            bufs[i] = vec![0; n];
+            bufs[i].clear();
+            bufs[i].resize(n, 0);
             ready[i] = n > 0;
         }
         let [a, b, c, d] = &mut bufs;
@@ -1482,6 +1486,7 @@ impl DeviceCtl {
                 h: px(s.h),
             })
             .collect();
+        self.agent.glow_bufs = bufs;
         app.set_panel_device_glow_strips(ModelRc::from(std::rc::Rc::new(VecModel::from(strips))));
     }
 
