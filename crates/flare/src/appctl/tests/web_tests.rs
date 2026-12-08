@@ -1160,7 +1160,11 @@ fn the_panel_reports_the_url_and_no_path() {
     );
     let v = ask(
         &f,
-        CtlOp::PanelState { tab: id, cwd: None },
+        CtlOp::PanelState {
+            tab: id,
+            cwd: None,
+            tool: false,
+        },
         Duration::from_secs(5),
     )
     .try_recv()
@@ -2454,6 +2458,43 @@ fn the_glow_rings_the_page_for_the_agents_whole_turn_and_grows_while_a_call_runs
     assert!(border(&f).0);
 }
 
+/// `browser_state` is an instant call of the agent's turn, like navigate and open: the glow pulses. The hooks' own
+/// `panel.state` (no `tool`) leaves it resting.
+#[test]
+fn the_agents_browser_state_pulses_the_glow_and_a_hooks_state_call_does_not() {
+    let (f, _h, _) = live(Opts::default());
+    let slot = with_fake(&f);
+    let id = up(&f, &slot);
+    f.h.advance(0);
+    turns(&f, &[id.as_str()]);
+    frames(&f, 1_500);
+    assert!(level(&f) < 5, "no call: it rests ({})", level(&f));
+    let state = |tool: bool| {
+        ask(
+            &f,
+            CtlOp::PanelState {
+                tab: id.clone(),
+                cwd: None,
+                tool,
+            },
+            Duration::from_secs(5),
+        )
+        .try_recv()
+        .unwrap()
+        .unwrap()
+    };
+    state(false);
+    frames(&f, 300);
+    assert!(
+        level(&f) < 5,
+        "a hook's call: still resting ({})",
+        level(&f)
+    );
+    state(true);
+    frames(&f, 300);
+    assert!(level(&f) > 150, "the tool's call pulses ({})", level(&f));
+}
+
 #[test]
 fn a_turn_the_hooks_keep_on_outlasts_a_minute_with_no_browser_call() {
     let (f, _h, _) = live(Opts::default());
@@ -3221,6 +3262,7 @@ fn the_page_cannot_rename_the_panel_or_move_its_address() {
         CtlOp::PanelState {
             tab: id.clone(),
             cwd: None,
+            tool: false,
         },
         Duration::from_secs(5),
     );
@@ -4147,6 +4189,7 @@ fn the_agents_input_calls_wait_for_the_person_while_a_popup_is_open() {
         CtlOp::PanelState {
             tab: id.clone(),
             cwd: None,
+            tool: false,
         },
         Duration::from_secs(5),
     )
@@ -4162,6 +4205,7 @@ fn the_agents_input_calls_wait_for_the_person_while_a_popup_is_open() {
         CtlOp::PanelState {
             tab: id.clone(),
             cwd: None,
+            tool: false,
         },
         Duration::from_secs(5),
     )

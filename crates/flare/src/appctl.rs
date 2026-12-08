@@ -4533,10 +4533,15 @@ impl AppCtl {
             // The window routes this one through `ctl_panel_context`, which also reads a page's selection; here it is
             // answered at once with what is known without the page, and only for a prompt the person sent.
             CtlOp::PanelContext { tab, cwd } => self.panel_context_once(&tab, cwd),
-            CtlOp::PanelState { tab, cwd } => {
+            CtlOp::PanelState { tab, cwd, tool } => {
                 // A hidden session's hooks ask too (rule 1302): its agent folder is kept, its panel is never open.
                 if self.session_tab_folder(&tab).is_none() {
                     return Err(no_tab());
+                }
+                // The agent's `browser_state` is an instant browser call of its turn: the page's glow pulses, as for
+                // navigate and open (Flare Browser's `PULSE_S`). A hook's call (no `tool`) never does.
+                if tool && self.web.has_tab(&tab) {
+                    self.web.agent_pulse(&tab);
                 }
                 // The agent's hooks name the folder its session works in: a relative file link is read from it.
                 if let Some(cwd) = cwd
@@ -8241,6 +8246,7 @@ mod tests {
             crate::ctl_app::CtlOp::PanelState {
                 tab: id.clone(),
                 cwd: Some(agent_dir.clone()),
+                tool: false,
             },
         )
         .unwrap();
@@ -9949,6 +9955,7 @@ two",
                 crate::ctl_app::CtlOp::PanelState {
                     tab: id.clone(),
                     cwd: None,
+                    tool: false,
                 },
             )
             .unwrap()
@@ -10021,6 +10028,7 @@ two",
                 crate::ctl_app::CtlOp::PanelState {
                     tab: tab.into(),
                     cwd: None,
+                    tool: false,
                 },
                 crate::ctl_app::CtlOp::PanelClose { tab: tab.into() },
                 crate::ctl_app::CtlOp::TabCwd { tab: tab.into() },
@@ -10126,6 +10134,7 @@ two",
             crate::ctl_app::CtlOp::PanelState {
                 tab: id.clone(),
                 cwd: None,
+                tool: false,
             },
         )
         .unwrap();

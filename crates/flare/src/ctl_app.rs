@@ -88,9 +88,12 @@ pub enum CtlOp {
     },
     /// `panel.state`. `cwd` is the folder the agent's Claude session works in, which its prompt and worktree hooks
     /// send along (changes after review, 2026-11-11): vetted on the call thread, and only from the agent.
+    /// `tool` is true when the agent's `browser_state` tool asked (`"tool": true`, never a hook's call): the call is
+    /// part of the agent's turn, so the page's glow pulses as it does for navigate and open.
     PanelState {
         tab: String,
         cwd: Option<String>,
+        tool: bool,
     },
     /// `panel.state` with `"context": true`, which the agent's own prompt hook asks (rule 1268): the same answer with
     /// `context`, what the person marked in the panel. Answered when the page's selection is read, or without it after
@@ -3261,19 +3264,20 @@ impl AppDispatcher {
             Method::PanelState => {
                 // Only the agent's own hooks name its folder; anything odd is ignored, never an error, so a
                 // hook never fails over it.
-                let (cwd, context) = match ctx.grant {
+                let (cwd, context, tool) = match ctx.grant {
                     Grant::Agent { .. } => (
                         agent_folder(&params),
                         params.get("context").and_then(Value::as_bool) == Some(true),
+                        params.get("tool").and_then(Value::as_bool) == Some(true),
                     ),
-                    _ => (None, false),
+                    _ => (None, false, false),
                 };
                 let tab = Self::tab_of_call(ctx)?;
                 // What the person marked in the panel goes to the tab's own agent only (rule 1268).
                 if context {
                     self.ask(CtlOp::PanelContext { tab, cwd })
                 } else {
-                    self.ask(CtlOp::PanelState { tab, cwd })
+                    self.ask(CtlOp::PanelState { tab, cwd, tool })
                 }
             }
             Method::PanelClose => self.ask(CtlOp::PanelClose {
@@ -5318,6 +5322,41 @@ mod tests {
         let seen = seen.lock().unwrap().clone();
         assert_eq!(seen[0], "context");
         assert!(seen[1..].iter().all(|s| *s == "state"), "{seen:?}");
+    }
+
+    /// The agent's `browser_state` tool (`"tool": true`) is a call of its turn and pulses the glow; a hook's call (no
+    /// `tool`), a plugin's or the app's own never is.
+    #[test]
+    fn only_the_agents_browser_state_tool_is_a_turn_call() {
+        let seen: Arc<Mutex<Vec<bool>>> = Arc::new(Mutex::new(Vec::new()));
+        let got = seen.clone();
+        let r = rig(
+            move |op| {
+                if let CtlOp::PanelState { tool, .. } = op {
+                    got.lock().unwrap().push(*tool);
+                }
+                Ok(json!({"open": false}))
+            },
+            false,
+            FILES,
+        );
+        let tool = json!({"tool": true});
+        r.d.call(&agent_in_tab(), Method::PanelState, tool.clone())
+            .unwrap();
+        r.d.call(&agent_in_tab(), Method::PanelState, json!({}))
+            .unwrap();
+        r.d.call(&agent_in_tab(), Method::PanelState, json!({"tool": 1}))
+            .unwrap();
+        let _ = r.d.call(
+            &plugin(Some("tab-1"), &[Permission::Tabs]),
+            Method::PanelState,
+            tool.clone(),
+        );
+        let _ =
+            r.d.call(&ctx(Some("tab-1"), Grant::Ui), Method::PanelState, tool);
+        let seen = seen.lock().unwrap().clone();
+        assert!(seen[0], "{seen:?}");
+        assert!(seen[1..].iter().all(|t| !*t), "{seen:?}");
     }
 
     #[test]
