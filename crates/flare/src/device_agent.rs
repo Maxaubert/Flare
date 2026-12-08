@@ -294,6 +294,27 @@ impl DeviceCtl {
             send(&call.reply, Err(e));
             return;
         }
+        // A call with no touch on the tab's own panel is part of the agent's turn too: the glow grows a moment (a
+        // touch call's glow is the job's, `agent_act`).
+        let instant = match &call.req {
+            AgentReq::Look { .. } | AgentReq::Ui | AgentReq::Install { .. } => Some(false),
+            AgentReq::Launch { .. } | AgentReq::State | AgentReq::Boot { .. } => Some(true),
+            AgentReq::List | AgentReq::Shutdown | AgentReq::Act(_) => None,
+        };
+        if let Some(instant) = instant
+            && self.indicators_drawn(&call.tab)
+            && self.agent.ind_tab.as_deref().is_none_or(|t| t == call.tab)
+        {
+            let now = self.now();
+            if self.agent.ind_tab.is_none() {
+                self.agent.ind.hide();
+                self.agent.ind_tab = Some(call.tab.clone());
+            }
+            self.agent.label = call.label.clone();
+            self.agent.ind.set_still(!(self.agent.motion)());
+            self.agent.ind.request(now, instant);
+            self.ensure_agent_tick();
+        }
         match call.req.clone() {
             AgentReq::State => {
                 let v = self.agent_state(&call.tab);
@@ -945,6 +966,14 @@ impl DeviceCtl {
             self.agent.ind_tab = None;
         }
         self.agent_seed_turn();
+        if self
+            .agent
+            .ind_tab
+            .as_ref()
+            .is_some_and(|t| self.agent.turns.contains(t))
+        {
+            self.agent.ind.keep_on(now);
+        }
         let more = !self.agent.jobs.is_empty() || self.agent.ind.needs_tick(now);
         if !more && self.agent.ticking {
             self.agent.ticking = false;
@@ -1199,10 +1228,10 @@ impl DeviceCtl {
             self.finish_job(tab, Err(Job::interrupted()));
             self.agent.took_over.insert(tab.to_string());
         }
-        // Rule 1321: the person's touch hides the indicators at once, the turn's glow too (it is back with the agent's
-        // next call or its next turn).
+        // Rule 1321: the person's touch hides the pointer, the trail and the badge at once. The turn's glow stays
+        // (Flare Browser's: only the turn's end takes it, Max 2026-12-08).
         if self.agent.ind_tab.as_deref() == Some(tab) {
-            self.agent.ind.hide();
+            self.agent.ind.hide_pointer();
         }
         running
     }

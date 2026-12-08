@@ -114,6 +114,26 @@ impl Indicators {
         self.cursor.hide();
     }
 
+    /// The hooks still say the turn is on: it does not end for a minute with no device call (the idle end is for a
+    /// turn no hook tells of).
+    pub fn keep_on(&mut self, now_ms: u64) {
+        if let Some(g) = &mut self.glow
+            && g.on()
+        {
+            g.turn_start(secs(now_ms));
+        }
+    }
+
+    /// The person's own touch: the pointer, the trail and the badge go at once; the turn's glow stays (Flare
+    /// Browser's: only the turn's end takes it), and the pointer comes in again with the agent's next call.
+    pub fn hide_pointer(&mut self) {
+        self.cursor.hide();
+        self.busy = false;
+        self.trail.clear();
+        self.badge = None;
+        self.badge_until = None;
+    }
+
     /// The turn is on (not leaving).
     pub fn on(&self) -> bool {
         self.glow.as_ref().is_some_and(Glow::on)
@@ -127,9 +147,10 @@ impl Indicators {
         self.badge_until = None;
     }
 
-    /// A call answered at once (a boot, a launch): the glow pulses.
-    pub fn pulse(&mut self, now_ms: u64) {
-        self.glow_mut().request(secs(now_ms), true);
+    /// A call with no touch (a look, a launch, the state): the turn is on (one starts if none is), and the glow grows
+    /// a moment (`instant`: one answered at once pulses a little longer).
+    pub fn request(&mut self, now_ms: u64, instant: bool) {
+        self.glow_mut().request(secs(now_ms), instant);
     }
 
     /// The next touch lands at `(x, y)`: the pointer glides there. Returns how long the job holds the touch for the
@@ -179,8 +200,8 @@ impl Indicators {
         }
     }
 
-    /// Gone at once, all of it, the turn's glow too (the person took over, the panel closed, the tab went behind, the
-    /// window was minimised). The glow is back with the agent's next call or its next turn.
+    /// Gone at once, all of it, the turn's glow too (the panel closed, the tab went behind, the window was minimised).
+    /// The glow is back when the panel is drawn again in the turn, or with the agent's next call.
     pub fn hide(&mut self) {
         self.cursor.hide();
         self.glow = None;
@@ -349,6 +370,25 @@ mod tests {
         let end = (IDLE_END_S * 1000.0) as u64 + 100;
         i.frame(end);
         assert!(!i.on(), "idle end");
+    }
+
+    #[test]
+    fn a_turn_the_hooks_keep_on_outlasts_the_idle_end_and_a_touch_keeps_the_glow() {
+        let mut i = ind();
+        i.turn_start(0);
+        let end = (IDLE_END_S * 1000.0) as u64 * 2;
+        for t in (0..=end).step_by(1_000) {
+            i.keep_on(t);
+            i.frame(t);
+        }
+        assert!(i.on(), "the hooks say the turn is on");
+        // The person's touch: the pointer goes, the glow stays.
+        i.job_started(end);
+        i.move_to(10.0, 10.0, end);
+        assert!(i.frame(end).dot.is_some());
+        i.hide_pointer();
+        let f = i.frame(end + 16);
+        assert!(f.dot.is_none() && f.glow.is_some());
     }
 
     #[test]

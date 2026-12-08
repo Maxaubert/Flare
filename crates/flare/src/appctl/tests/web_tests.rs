@@ -2349,7 +2349,7 @@ fn type_into_field(f: &Fx, id: &str) -> Receiver<Result<Value, flare_ctl::CtlErr
 }
 
 #[test]
-fn a_takeover_ends_the_glow_and_the_next_call_comes_in_from_the_edge_again() {
+fn a_takeover_takes_the_pointer_and_the_next_call_comes_in_from_the_edge_again() {
     let (f, _h, _) = live(Opts::default());
     let slot = with_fake(&f);
     let id = up(&f, &slot);
@@ -2360,17 +2360,16 @@ fn a_takeover_ends_the_glow_and_the_next_call_comes_in_from_the_edge_again() {
     agent_turn(&f, GLIDE_MAX_MS);
     rx.try_recv().unwrap().unwrap();
     assert_eq!(cursor_at(&f), Some(on_page(&f, 200.0, 160.0)));
-    // The person takes over: the pointer and the glow are gone at once, no fade.
+    // The person takes over: the pointer is gone at once; the turn's glow stays (Flare Browser's).
     f.ctl.borrow_mut().web_user_input();
     f.pump();
     assert_eq!(cursor_at(&f), None);
-    assert!(!border(&f).0);
-    assert!(!recorded_border().shown);
-    // The next call starts a turn again: the pointer comes in from the edge.
+    assert!(!recorded().shown);
+    assert!(border(&f).0, "the turn goes on");
+    // The next call: the pointer comes in from the edge again.
     let rx = click_ref(&f, &id, "e1");
     f.pump();
     assert_eq!(cursor_at(&f), Some(edge(&f)), "comes in again");
-    assert!(border(&f).0);
     agent_turn(&f, GLIDE_MAX_MS);
     rx.try_recv().unwrap().unwrap();
 }
@@ -2400,9 +2399,9 @@ fn the_glow_rings_the_page_for_the_agents_whole_turn_and_grows_while_a_call_runs
     let id = up(&f, &slot);
     f.h.advance(0);
     assert!(border(&f).0, "the agent's open started a turn");
-    // The person takes the page: the glow ends at once.
-    f.ctl.borrow_mut().web_user_input();
-    f.pump();
+    // A minute with no call ends it (no hook told of it).
+    agent_turn(&f, (IDLE_END_S * 1000.0) as u64 + 100);
+    agent_turn(&f, glow_gone_ms());
     assert!(!border(&f).0, "no turn, no glow");
     // The prompt: the hooks say the tab is in a turn, and the glow comes in round the page's own rectangle.
     turns(&f, &[id.as_str()]);
@@ -2456,24 +2455,26 @@ fn the_glow_rings_the_page_for_the_agents_whole_turn_and_grows_while_a_call_runs
 }
 
 #[test]
-fn a_turn_ended_early_is_not_started_again_until_the_next_prompt() {
+fn a_turn_the_hooks_keep_on_outlasts_a_minute_with_no_browser_call() {
     let (f, _h, _) = live(Opts::default());
     let slot = with_fake(&f);
     let id = up(&f, &slot);
     f.h.advance(0);
     turns(&f, &[id.as_str()]);
-    assert!(border(&f).0);
-    // The person takes the page: the glow ends; the hooks still say the turn is on, which starts nothing again.
-    f.ctl.borrow_mut().web_user_input();
-    f.pump();
-    assert!(!border(&f).0);
-    turns(&f, &[id.as_str()]);
-    agent_turn(&f, 16);
-    assert!(!border(&f).0, "the same turn");
-    // The next prompt (the turn ended, a new one began) brings it back.
+    // The agent codes for minutes: no browser call, the hooks still say the turn is on.
+    for _ in 0..3 {
+        agent_turn(&f, 50_000);
+    }
+    assert!(border(&f).0, "still on");
+    assert_eq!(f.ctl.borrow().web.cursor_probe()["border"]["on"], true);
+    // A turn no hook tells of (a browser call with none on) ends after a minute without a call.
     turns(&f, &[]);
-    turns(&f, &[id.as_str()]);
+    agent_turn(&f, glow_gone_ms());
+    assert!(!border(&f).0);
+    f.ctl.borrow_mut().web.agent_pulse(&id);
     assert!(border(&f).0);
+    agent_turn(&f, (IDLE_END_S * 1000.0) as u64 + 100);
+    assert_eq!(f.ctl.borrow().web.cursor_probe()["border"]["ended"], "idle");
 }
 
 /// Every rectangle sent to the page, oldest first.

@@ -32,7 +32,8 @@
 //! in 0.32 s and ripples on each press; it stays for the turn. The glow is drawn in four windows, one per edge strip,
 //! painted again every frame. Both are drawn only over the page in front and live: a closed panel, a tab behind, a
 //! Flare menu over the page (the still), a held splitter or a minimised window takes them off the screen (the turn
-//! goes on), and the person's own input ends them at once. The agent tick moves them on each frame, so they follow
+//! goes on), and the person's own input takes the pointer at once (the glow stays for the turn). A turn the hooks say
+//! is on does not end for want of browser calls. The agent tick moves them on each frame, so they follow
 //! the window and the splitter.
 
 use std::cell::{Cell, RefCell};
@@ -2627,6 +2628,11 @@ impl WebCtl {
         let s = Self::glow_now(now);
         let mut gone = Vec::new();
         for (tab, g) in self.glows.iter_mut() {
+            // A turn the hooks still say is on does not end for a minute with no browser call (the agent may code for
+            // longer); the idle end is for a turn no hook tells of.
+            if self.turns.contains(tab) && g.glow.on() {
+                g.glow.turn_start(s);
+            }
             let busy = self.tabs.get(tab).is_some_and(|t| t.agent.is_some());
             g.look = g.glow.frame(s, busy);
             if g.look.is_none() {
@@ -2641,11 +2647,6 @@ impl WebCtl {
         {
             self.cursor.hide();
         }
-    }
-
-    /// The tab's glow ends at once with no fade (the person's input took the page).
-    fn glow_clear(&mut self, tab: &str) {
-        self.glows.remove(tab);
     }
 
     /// Is the agent using the tab's page: a call on it, or the hold after one.
@@ -2833,7 +2834,6 @@ impl WebCtl {
             if self.cursor_tab.as_deref() == Some(tab) {
                 self.cursor.hide();
             }
-            self.glows.remove(tab);
         } else {
             t.hold = Some((a.label.clone(), now + AGENT_HOLD_MS));
         }
@@ -2860,13 +2860,13 @@ impl WebCtl {
         } else if let Some(t) = self.tabs.get_mut(&tab) {
             t.hold = None;
         }
-        // The person's own input takes the pointer, the glow and the agent's arrow away at once, and ends the hold. The
-        // glow comes back with the agent's next call (or its next turn).
+        // The person's own input takes the pointer and the agent's arrow away at once, and ends the hold. The turn's
+        // glow stays (Flare Browser's: only the turn's end takes it), back at rest now that no call runs; the pointer
+        // comes in again with the agent's next call.
         self.arrows_user_input(&tab);
         if self.cursor_tab.as_deref() == Some(tab.as_str()) {
             self.cursor.hide();
         }
-        self.glow_clear(&tab);
         self.update_cursor();
     }
 

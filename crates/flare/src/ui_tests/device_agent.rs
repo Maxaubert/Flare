@@ -1,6 +1,6 @@
 //! The agent on the device panel (issue #248, PR 5), headless: the agent's pointer glides to a tap and ripples, a swipe
 //! leaves a fading trail, typing wears the keyboard badge, the person's press ends the call `interrupted` and hides
-//! the dot at once, the indicators are never in the look's picture, a cancel ends the job and the glow, and still mode
+//! the pointer at once (the turn's glow stays), the indicators are never in the look's picture, a cancel ends the job and the glow, and still mode
 //! answers input calls `unavailable` with its reason (rules 1320, 1321). The controller runs over the fake source and
 //! the software renderer, on a clock the test turns.
 
@@ -384,7 +384,10 @@ fn the_persons_press_ends_the_agent_call_interrupted_and_hides_the_dot() {
     assert_eq!(e.code, "interrupted");
     assert!(e.message.contains("took over"), "{}", e.message);
     assert_eq!(r.dot(), None, "the dot is hidden at once");
-    assert_eq!(r.h.comp.get_panel_device_glow(), 0.0, "and the glow");
+    assert!(
+        r.h.comp.get_panel_device_glow() > 0.0,
+        "the turn's glow stays"
+    );
     // The agent's finger was let go of before the person's press went down.
     let t = r.touches();
     let ends = t.iter().filter(|t| t.0 == Phase::End).count();
@@ -395,7 +398,7 @@ fn the_persons_press_ends_the_agent_call_interrupted_and_hides_the_dot() {
 }
 
 /// Rule 1321: the person's touch hides the indicators at once even after the agent's call answered, while the dot and
-/// the glow still hold; it is no takeover (no call was running).
+/// the glow still show; it is no takeover (no call was running). The turn's glow stays (Flare Browser's).
 #[test]
 fn the_persons_press_during_the_hold_hides_the_dot_at_once() {
     let mut r = Rig::new();
@@ -407,7 +410,10 @@ fn the_persons_press_during_the_hold_hides_the_dot_at_once() {
     r.dev.page_pointer(&r.h.comp, 0, bw / 2.0, bh / 2.0, 0, 0);
     r.show();
     assert_eq!(r.dot(), None, "the dot is hidden at once");
-    assert_eq!(r.h.comp.get_panel_device_glow(), 0.0, "and the glow");
+    assert!(
+        r.h.comp.get_panel_device_glow() > 0.0,
+        "the turn's glow stays"
+    );
     assert_eq!(r.dev.probe()["takeovers"], 0, "no call was running");
     assert_eq!(r.dev.agent_state("t1")["took_over_last"], false);
 }
