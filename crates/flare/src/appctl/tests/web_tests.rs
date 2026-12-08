@@ -2458,6 +2458,31 @@ fn the_glow_rings_the_page_for_the_agents_whole_turn_and_grows_while_a_call_runs
     assert!(border(&f).0);
 }
 
+/// The whole path from the hooks: Claude's working signal in the tab's terminal (the prompt hook) puts the tab in the
+/// hub's turns, the window's sync hands them to the page, and the glow comes in; the done signal (the stop hook) ends it.
+#[test]
+fn the_prompt_hook_brings_the_glow_in_and_the_stop_hook_takes_it_out() {
+    let (f, _h, _) = live(Opts::default());
+    let slot = with_fake(&f);
+    let id = up(&f, &slot);
+    f.h.advance(0);
+    // The open started a turn of its own; a minute with no call ends it.
+    agent_turn(&f, (IDLE_END_S * 1000.0) as u64 + 100);
+    agent_turn(&f, glow_gone_ms());
+    assert!(!border(&f).0, "no turn, no glow");
+    assert_eq!(f.claude_in("C:\\a"), id);
+    f.say("C:\\a", OSC_WORKING);
+    f.pump_until("the hooks' turn", |f| f.ctl.borrow().hub.working(&id));
+    f.pump_until("the glow", |f| border(f).0);
+    assert_eq!(f.ctl.borrow().web.cursor_probe()["border"]["on"], true);
+    f.say("C:\\a", OSC_DONE);
+    f.pump_until("the stop", |f| {
+        f.ctl.borrow().web.cursor_probe()["border"]["ended"] == "stop"
+    });
+    agent_turn(&f, glow_gone_ms());
+    assert!(!border(&f).0, "the stop took it out");
+}
+
 /// `browser_state` is an instant call of the agent's turn, like navigate and open: the glow pulses. The hooks' own
 /// `panel.state` (no `tool`) leaves it resting.
 #[test]
