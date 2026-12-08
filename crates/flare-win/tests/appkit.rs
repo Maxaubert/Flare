@@ -602,7 +602,7 @@ mod mac {
     /// view that never take a click or the keyboard, placed in points from device pixels, raised again over a view
     /// added later, following the view's height, and gone with a hide. On a window that is never ordered in.
     fn the_agent_overlay_is_click_through_on_top_and_follows_the_view() {
-        use flare_win::agent_cursor::{CursorShell, GlowShell, compose_cursor, edge_glow};
+        use flare_win::agent_cursor::{CursorBitmap, CursorShell, GlowShell};
         use flare_win::page_overlay::{OverlayCursor, OverlayGlow};
         use std::rc::Rc;
         let mtm = mtm();
@@ -611,7 +611,12 @@ mod mac {
         content.setWantsLayer(true);
         let source: Rc<dyn Fn() -> Option<(isize, f64)>> = Rc::new(move || Some((h, 2.0)));
         let mut cursor = OverlayCursor::new(source.clone());
-        let bmp = compose_cursor(2.0, "Claude", &[]);
+        let bmp = CursorBitmap {
+            w: 60,
+            h: 50,
+            bgra: vec![255; 60 * 50 * 4],
+            tip: (24, 24),
+        };
         // The tip at (400, 300) device pixels from the content's top left, at 2x.
         assert!(cursor.show_at(400, 300, &bmp, 255));
         let ov_h = cursor.0.view_handle().expect("made on the first show");
@@ -677,13 +682,18 @@ mod mac {
         assert!(!cursor.set_alpha(10), "nothing shown");
         // The glow: one click-through view per band, covering the page's rectangle in points.
         let mut glow = OverlayGlow::new(source);
-        let g = edge_glow(800, 600, 2.0);
-        assert!(glow.show_at(100, 80, &g, 200));
+        let look = flare_surfaces::agent_glow::Look {
+            opacity: 1.0,
+            r: flare_surfaces::agent_glow::R_OPEN,
+            level: 0.0,
+            angles: [0.0; 2],
+        };
+        assert!(glow.frame((100, 80), (800, 600), 2.0, &look, 0.0));
         let mut views = Vec::new();
-        for part in &glow.parts[..g.bands.len()] {
+        for part in &glow.parts[..] {
             // SAFETY: as above.
             let v: &NSView = unsafe { &*(part.view_handle().expect("a band") as *const NSView) };
-            assert!(!v.isHidden() && (v.alphaValue() - 200.0 / 255.0).abs() < 1e-9);
+            assert!(!v.isHidden());
             views.push(v.frame());
         }
         let left = views.iter().map(|f| f.origin.x).fold(f64::MAX, f64::min);

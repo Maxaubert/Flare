@@ -9,6 +9,7 @@ publish = false
 flare-theme = { path = "../flare-theme" }
 flare-settings = { path = "../flare-settings" }
 flare-shells = { path = "../flare-shells" }
+flare-surfaces = { path = "../flare-surfaces" }
 serde_json.workspace = true
 log.workspace = true
 rfd.workspace = true

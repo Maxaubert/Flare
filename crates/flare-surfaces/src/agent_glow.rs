@@ -910,6 +910,13 @@ impl Painter {
         self.drawn = Some((*key, *look, place));
     }
 
+    /// The frame counts as shown at `place` with nothing painted (a stand-in that keeps no pixels).
+    pub fn mark_shown(&mut self, look: &Look, place: (i32, i32)) {
+        if let Some((key, ..)) = &self.maps {
+            self.drawn = Some((*key, *look, place));
+        }
+    }
+
     /// The next frame is painted whatever it is (the strips were hidden, or a buffer was lost).
     pub fn forget_drawn(&mut self) {
         self.drawn = None;
