@@ -586,6 +586,7 @@ fn a_hidden_tabs_agent_cannot_open_a_panel_or_front_the_window() {
             title: None,
         },
         CtlOp::BrowserOpen {
+            agent: true,
             tab: id.clone(),
             url: "https://example.com/".into(),
         },
@@ -614,6 +615,7 @@ fn a_hidden_tabs_agent_cannot_open_a_panel_or_front_the_window() {
         CtlOp::PanelState {
             tab: id.clone(),
             cwd: Some("C:\\there\\sub".into()),
+            tool: false,
         },
     )
     .expect("its hooks' panel.state");

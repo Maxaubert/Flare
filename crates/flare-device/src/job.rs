@@ -543,13 +543,13 @@ mod tests {
             Out::Idle,
             "nothing before the window says how long the glide is"
         );
-        j.glide_for(400, 0);
-        assert_eq!(j.on_tick(399, 5), Out::Idle, "the dot is still gliding");
-        let first = sent(j.on_tick(400, 5));
+        j.glide_for(300, 0);
+        assert_eq!(j.on_tick(299, 5), Out::Idle, "the dot is still gliding");
+        let first = sent(j.on_tick(300, 5));
         assert_eq!(first, vec![touch(Phase::Start, (120.0, 210.0))]);
-        assert_eq!(j.on_tick(400 + TAP_MS - 1, 5), Out::Idle);
+        assert_eq!(j.on_tick(300 + TAP_MS - 1, 5), Out::Idle);
         assert_eq!(
-            sent(j.on_tick(400 + TAP_MS, 5)),
+            sent(j.on_tick(300 + TAP_MS, 5)),
             vec![touch(Phase::End, (120.0, 210.0))]
         );
         // Now it waits for the screen to change.

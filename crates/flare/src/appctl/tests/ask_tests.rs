@@ -63,6 +63,7 @@ fn page(f: &Fx, slot: &Slot, tab: &str) {
         .borrow_mut()
         .on_msg(UiMsg::Ctl(CtlRequestBox(CtlRequest {
             op: CtlOp::BrowserOpen {
+                agent: true,
                 tab: tab.into(),
                 url: PAGE.into(),
             },

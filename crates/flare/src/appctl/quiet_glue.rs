@@ -89,6 +89,7 @@ impl AppCtl {
         self.ctl_op(CtlOp::PanelState {
             tab: tab.to_string(),
             cwd,
+            tool: false,
         })
     }
 
@@ -115,6 +116,7 @@ impl AppCtl {
         let mut v = self.ctl_op(CtlOp::PanelState {
             tab: tab.to_string(),
             cwd,
+            tool: false,
         })?;
         if v.get("open").and_then(Value::as_bool) != Some(true) {
             return Ok(v);

@@ -1437,6 +1437,8 @@ impl DeviceCtl {
         if self.shown.is_none() {
             self.press = None;
         }
+        // A panel come to the front while its tab's agent is in a turn wears the turn's glow.
+        self.agent_seed_turn();
         // The list is read once a device panel exists (on a worker for the simulator).
         let now = self.now();
         if !list.is_empty()
