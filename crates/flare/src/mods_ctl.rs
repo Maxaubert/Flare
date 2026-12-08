@@ -49,6 +49,10 @@ pub const PING_EVERY: Duration = Duration::from_secs(10);
 /// A background page is started again at most this many times in [`RESTART_WINDOW`]; the next death stops it.
 pub const MAX_RESTARTS: usize = 3;
 pub const RESTART_WINDOW: Duration = Duration::from_secs(5 * 60);
+/// A ping round that comes more than this past [`PING_EVERY`] after the one before shows the window's own thread
+/// stalled: the pages' answers may still wait in its queue, so that round judges no page (2026-12-08: a two-minute
+/// run of 5 to 54 s stalls stopped two healthy plugins).
+pub const ROUND_LATE: Duration = Duration::from_secs(2);
 /// The sentence Settings shows for a background page that ended too often.
 pub const STOPPED_CRASHED: &str = "Stopped: its background page ended again after 3 restarts in 5 minutes. Turn it off and on to start it again.";
 /// The sentence for a plugin past the cap of background pages (only a switch file edited by hand gets there).
@@ -237,6 +241,8 @@ pub struct ModCtl {
     restarts: HashMap<String, Vec<Instant>>,
     /// Source of ping ids.
     ping_seq: u64,
+    /// When the last ping round ran, to tell a stalled window from a hung page.
+    last_round: Option<Instant>,
     /// Messages dropped because a plugin was over its budget (the tests and the probe read it).
     pub dropped: u64,
     /// Safe mode's record of this run (`plugin_safe`), told once a plugin is on; None writes nothing (tests, e2e).
@@ -269,6 +275,7 @@ impl ModCtl {
             bg: HashMap::new(),
             restarts: HashMap::new(),
             ping_seq: 0,
+            last_round: None,
             dropped: 0,
             run_record: None,
             record_told: false,
@@ -593,13 +600,29 @@ impl ModCtl {
     /// The ping timer: every running background page that is ready is pinged, unless the ping sent before is still
     /// unanswered after [`PING_EVERY`] (then the page counts as dead and is in `silent`). A page still loading
     /// [`PING_EVERY`] after it began is silent too (a script that never lets it finish).
+    ///
+    /// A round that comes late ([`ROUND_LATE`]) follows a stall of the window's own thread, which held the pages'
+    /// answers too: it judges no page and starts their waits again from `now` (an answer still in the queue counts).
     pub fn ping_round(&mut self, now: Instant) -> PingRound {
         let mut round = PingRound::default();
+        let stalled = self
+            .last_round
+            .replace(now)
+            .is_some_and(|last| now.saturating_duration_since(last) > PING_EVERY + ROUND_LATE);
         for id in self.backgrounds() {
             let ready = self.is_ready(Slot::background(&id));
             let Some(run) = self.bg.get_mut(&id) else {
                 continue;
             };
+            if stalled {
+                if let Some((_, sent)) = run.ping.as_mut() {
+                    *sent = now;
+                }
+                if let Some(since) = run.loading.as_mut() {
+                    *since = now;
+                }
+                continue;
+            }
             match run.ping {
                 Some((_, sent)) if now.saturating_duration_since(sent) >= PING_EVERY => {
                     round.silent.push(id);
