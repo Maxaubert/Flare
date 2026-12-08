@@ -102,7 +102,10 @@ struct TurnGlow {
 }
 
 /// The pointer's art for (the scale's bits, the tag): the arrow and the label's bubble.
-type PointerArt = (u32, String, (Pic, i32), Option<(Pic, i32)>);
+pub(crate) type PointerArt = (u32, String, (Pic, i32), Option<(Pic, i32)>);
+
+/// What the pointer last drew: the tip on the screen, the part of its picture shown and the ripples' steps.
+type CursorDrawn = ((i32, i32), (i32, i32, i32, i32), Vec<u32>);
 /// How long a page the agent used while it was not on screen keeps painting after the call ends: what the
 /// page does in its next frames (a menu opening, a switch flipping, a banner leaving) happens before the
 /// agent looks again (issue #120).
@@ -695,7 +698,7 @@ pub struct WebCtl {
     /// The pointer's whole picture for the art and the ripples' steps (60 a ripple), and where its tip is in it.
     pointer_pic: Option<(Vec<u32>, Pic, (i32, i32))>,
     /// What was last drawn: the tip on the screen, the part of the picture shown and the ripples' steps.
-    cursor_last: Option<((i32, i32), (i32, i32, i32, i32), Vec<u32>)>,
+    cursor_last: Option<CursorDrawn>,
     /// The tip in client pixels, while drawn (the e2e reads it).
     cursor_client: Option<(i32, i32)>,
     /// The glow of each tab's agent turn (Flare Browser's model): from the prompt to the stop (the hooks), or from a

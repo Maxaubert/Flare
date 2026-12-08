@@ -353,7 +353,7 @@ fn agent_on(ctx: &mut Ctx, app: &mut App, dpi: u32, at: &str) -> Result<(), Stri
         t == "clicked 1",
         format!("{at}: the page says it was clicked ({t:?})"),
     );
-    // ---- the agent's cursor: at the button's middle while the hold lasts, then gone ----
+    // ---- the agent's pointer: at the button's middle once the click went ----
     let sc = state(app);
     let cur = &sc["cursor"];
     let (ex, ey) = element(&v, "button", "Press me")
@@ -385,31 +385,32 @@ fn agent_on(ctx: &mut Ctx, app: &mut App, dpi: u32, at: &str) -> Result<(), Stri
         cur["presses"].as_u64().is_some_and(|n| n >= 1),
         format!("{at}: and the press rippled ({})", cur["presses"]),
     );
-    // The light orange border rings the page's own rectangle while the agent uses it.
+    // The turn's glow rings the page's own rectangle.
     let bd = &cur["border"];
     let page = json!([b["x"], b["y"], b["w"], b["h"]]);
     ctx.ok(
         bd["shown"] == json!(true)
             && bd["recorded"]["shown"] == json!(true)
             && bd["client"] == page,
-        format!("{at}: the agent's border rings the page while the hold lasts ({bd}, page {page})"),
+        format!("{at}: the agent's glow rings the page ({bd}, page {page})"),
     );
-    let gone = ctx.until("the cursor to go after the hold", 6_000, &mut || {
-        let c = &state(app)["cursor"];
-        c["shown"] == json!(false)
-            && c["recorded"]["shown"] == json!(false)
-            && c["border"]["shown"] == json!(false)
-            && c["border"]["recorded"]["shown"] == json!(false)
-    });
+    // The glow and the pointer stay for the agent's turn (Flare Browser's look, Max 2026-12-08): with no hooks here,
+    // the browser calls started it, and it ends a minute after the last one. A moment after the call they are still
+    // up, the glow back at rest.
+    std::thread::sleep(std::time::Duration::from_millis(2_000));
+    let st = &state(app)["cursor"];
     ctx.ok(
-        gone,
-        format!("{at}: the cursor and the border fade out after the hold"),
+        st["shown"] == json!(true)
+            && st["border"]["shown"] == json!(true)
+            && st["border"]["on"] == json!(true),
+        format!("{at}: the pointer and the glow stay for the turn ({st})"),
     );
-    // It never jumps: where it rested is kept for the next action on the same page.
-    let rest = state(app)["cursor"]["remembers"].clone();
     ctx.ok(
-        rest == json!(true),
-        format!("{at}: the cursor remembers where it rested ({rest})"),
+        st["border"]["level"].as_u64().is_some_and(|l| l < 60),
+        format!(
+            "{at}: the glow shrinks back between calls ({})",
+            st["border"]["level"]
+        ),
     );
     // ---- click by point at the element's own centre (css pixels, whatever the display scale) ----
     let v2 = c

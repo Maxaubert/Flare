@@ -27,7 +27,7 @@ use flare_ctl::{CancelFlag, CtlError, code};
 use flare_device::indicator::{IndicatorFrame, Indicators};
 use flare_device::job::{DeviceOp, Fail, Input, Job, JobError, Out, Press};
 use flare_device::tree::{RefMap, UiNode, filter_tree};
-use flare_surfaces::agent_glow::{self, Pic, Step};
+use flare_surfaces::agent_glow::{self, Step};
 use serde_json::{Value, json};
 use slint::{ModelRc, VecModel};
 
@@ -162,7 +162,7 @@ pub(super) struct Agent {
     glow_size: (i32, i32, u32),
     glow_settling: bool,
     /// The pointer's art (arrow and bubble) for (the scale's bits, the tag), and its last picture.
-    pointer_art: Option<(u32, String, (Pic, i32), Option<(Pic, i32)>)>,
+    pointer_art: Option<crate::web_ctl::PointerArt>,
     pointer_img: Option<PointerImage>,
     pub(super) ticking: bool,
     pub(super) effects: Vec<Effect>,
@@ -211,7 +211,7 @@ impl Default for Agent {
 fn bgra_image(px: &[u8], w: i32, h: i32) -> slint::Image {
     let (w, h) = (w.max(0) as u32, h.max(0) as u32);
     let mut buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(w, h);
-    for (o, p) in buf.make_mut_slice().iter_mut().zip(px.chunks_exact(4)) {
+    for (o, p) in buf.make_mut_slice().iter_mut().zip(px.as_chunks::<4>().0) {
         *o = slint::Rgba8Pixel::new(p[2], p[1], p[0], p[3]);
     }
     slint::Image::from_rgba8_premultiplied(buf)
