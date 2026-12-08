@@ -11,7 +11,9 @@
 //! back, a failed store keeps the defaults).
 
 pub mod agent_cursor;
+pub mod agent_glow;
 pub mod agent_job;
+pub mod agent_label;
 pub mod agent_web;
 pub mod app;
 pub mod audio;
