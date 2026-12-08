@@ -99,8 +99,8 @@ fn over(under: [f32; 4], colour: (u8, u8, u8), a: f32) -> [f32; 4] {
 }
 
 /// The pointer's label: the agent's name (`label`, cut to [`agent_label::LABEL_CHARS`]) in Flare Browser's dark
-/// tooltip bubble (fill `#241d33`, ink `#f7f0ff`, hairline `#bc82f3`), at the window's `scale` (the label is drawn at
-/// 1x, [`flare_surfaces::agent_glow::label_scale`]). The bubble framed with its shadow, and the shadow's margin round
+/// tooltip bubble ([`agent_label::FILL`], [`agent_label::INK`], [`agent_label::HAIRLINE`]), at the window's `scale`
+/// (the label is drawn at 1x, [`flare_surfaces::agent_glow::label_scale`]). The bubble framed with its shadow, and the shadow's margin round
 /// the box. None for an empty name or when the system could not draw it.
 pub fn label_bubble(scale: f32, label: &str) -> Option<(Pic, i32)> {
     let text = agent_label::label_text(label);
