@@ -1224,7 +1224,8 @@ impl GlowShell for GlowWindow {
                 self.hide_parts();
                 return false;
             }
-            Step::Unchanged if self.parts.iter().any(CursorWindow::visible) => {
+            // Only when every strip is up (Flare Browser's): a strip whose DIB or present failed is tried again.
+            Step::Unchanged if self.parts.iter().all(CursorWindow::visible) => {
                 self.skipped += 1;
                 return true;
             }

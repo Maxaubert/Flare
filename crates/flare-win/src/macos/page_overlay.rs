@@ -322,7 +322,8 @@ impl GlowShell for OverlayGlow {
                 self.hide_parts();
                 return false;
             }
-            Step::Unchanged if self.parts.iter().any(Sprite::is_shown) => return true,
+            // Only when every strip is up (Flare Browser's): a strip that failed is tried again.
+            Step::Unchanged if self.parts.iter().all(Sprite::is_shown) => return true,
             Step::Unchanged | Step::Paint => {}
         }
         let st = self.painter.strips();
