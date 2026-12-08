@@ -2695,6 +2695,12 @@ impl WebCtl {
     /// not drawn again. It shows while its tab's turn is on.
     fn update_cursor(&mut self) {
         let now = self.now_ms();
+        // A glow that rested while its page was out of sight moves again once the page is back in front, caught up
+        // to the clock first (a turn that ended meanwhile is not drawn for one frame).
+        if self.glow_needs_tick() && !crate::timer_registry::running(AGENT_TIMER) {
+            self.step_glows(now);
+            self.ensure_agent_timer();
+        }
         self.update_arrows();
         self.update_border(now);
         let place = match &self.cursor_tab {
@@ -2934,7 +2940,23 @@ impl WebCtl {
             || self.arrows_busy()
             || self.tabs.values().any(|t| t.hold.is_some() || t.parked)
             || self.cursor.needs_tick(now)
-            || !self.glows.is_empty()
+            || self.glow_needs_tick()
+    }
+
+    /// Does a glow need the timer: the one of the page in front while it can be drawn (live, the window not
+    /// minimised, the splitter not held), or one still fading out. A glow out of sight rests: its model works the
+    /// frame out from the clock, so it catches up when its page is back in front (`update_cursor` starts the timer
+    /// again then). A long turn with Flare minimised or the page behind no longer wakes the UI thread every frame.
+    fn glow_needs_tick(&self) -> bool {
+        let front = self
+            .shown_tab
+            .as_deref()
+            .is_some_and(|t| !self.splitting && self.cursor_on(t) && self.glows.contains_key(t));
+        front
+            || self
+                .glows
+                .values()
+                .any(|g| !g.glow.on() && g.glow.visible())
     }
 
     /// A DevTools call answered.

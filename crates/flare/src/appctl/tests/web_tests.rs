@@ -2852,6 +2852,41 @@ fn a_held_splitter_takes_the_glow_away_while_the_page_holds_its_width_and_it_com
     );
 }
 
+/// A turn's glow that cannot be drawn (here the splitter is held) lets the agent timer rest: a long turn with the page
+/// out of sight or Flare minimised does not wake the UI thread every frame. The timer runs again once the page is back.
+#[test]
+fn a_glow_out_of_sight_lets_the_agent_timer_rest_and_it_runs_again_when_the_page_is_back() {
+    let running = || crate::timer_registry::running("web.agent");
+    let (f, _h, _) = live(Opts::default());
+    let slot = with_fake(&f);
+    let id = up(&f, &slot);
+    f.h.advance(0);
+    turns(&f, &[id.as_str()]);
+    frames(&f, 400);
+    assert!(border(&f).0);
+    assert!(running(), "the glow in sight moves every frame");
+    let c = &f.h.comp;
+    c.set_panel_drag_w(c.get_panel_slot_w());
+    c.set_panel_splitting(true);
+    f.h.advance(0);
+    f.pump();
+    agent_turn(&f, 16);
+    assert!(!border(&f).0);
+    assert!(!running(), "out of sight, the glow rests");
+    assert_eq!(
+        f.ctl.borrow().web.cursor_probe()["border"]["on"],
+        true,
+        "the turn goes on"
+    );
+    c.invoke_end_splitter();
+    f.h.advance(0);
+    f.pump();
+    agent_turn(&f, 16);
+    agent_turn(&f, 200);
+    assert!(border(&f).0, "back after the drag");
+    assert!(running(), "and moving again");
+}
+
 #[test]
 fn a_menu_over_the_page_takes_the_border_away_and_it_comes_back_after() {
     let (f, _h, _) = live(Opts::default());
