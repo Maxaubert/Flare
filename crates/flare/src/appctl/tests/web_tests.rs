@@ -52,6 +52,7 @@ fn ask(f: &Fx, op: CtlOp, wait: Duration) -> Receiver<Result<Value, flare_ctl::C
 
 fn open_op(tab: &str, url: &str) -> CtlOp {
     CtlOp::BrowserOpen {
+        agent: true,
         tab: tab.into(),
         url: url.into(),
     }
@@ -455,6 +456,7 @@ fn a_load_that_finishes_before_the_calls_own_navigation_is_not_its_answer() {
     let rx = ask(
         &f,
         CtlOp::BrowserNavigate {
+            agent: true,
             tab: id.clone(),
             to: NavTo::Url(PAGE.into()),
         },
@@ -575,6 +577,7 @@ fn a_second_call_replaces_the_first_and_the_first_is_told() {
     let second = ask(
         &f,
         CtlOp::BrowserNavigate {
+            agent: true,
             tab: id.clone(),
             to: NavTo::Url(TWO.into()),
         },
@@ -595,6 +598,7 @@ fn navigate_sends_the_page_on_and_back_needs_history() {
     let rx = ask(
         &f,
         CtlOp::BrowserNavigate {
+            agent: true,
             tab: id.clone(),
             to: NavTo::Url(TWO.into()),
         },
@@ -612,6 +616,7 @@ fn navigate_sends_the_page_on_and_back_needs_history() {
     let r = ask(
         &f,
         CtlOp::BrowserNavigate {
+            agent: true,
             tab: id.clone(),
             to: NavTo::Back,
         },
@@ -627,6 +632,7 @@ fn navigate_sends_the_page_on_and_back_needs_history() {
     let r = ask(
         &f,
         CtlOp::BrowserNavigate {
+            agent: true,
             tab: id.clone(),
             to: NavTo::Back,
         },
@@ -652,6 +658,7 @@ fn navigate_with_no_web_panel_is_unavailable() {
     let r = ask(
         &f,
         CtlOp::BrowserNavigate {
+            agent: true,
             tab: id,
             to: NavTo::Reload,
         },
@@ -1194,6 +1201,7 @@ fn quitting_closes_every_web_view_before_the_window_goes() {
     let rx = ask(
         &f,
         CtlOp::BrowserNavigate {
+            agent: true,
             tab: a.clone(),
             to: NavTo::Url(TWO.into()),
         },
@@ -1392,6 +1400,7 @@ fn a_page_whose_renderer_died_starts_again_for_the_next_open() {
     let rx = ask(
         &f,
         CtlOp::BrowserNavigate {
+            agent: true,
             tab: id,
             to: NavTo::Reload,
         },
@@ -1418,6 +1427,7 @@ fn a_navigate_to_a_fragment_of_the_same_page_answers() {
     let rx = ask(
         &f,
         CtlOp::BrowserNavigate {
+            agent: true,
             tab: id.clone(),
             to: NavTo::Url(target.clone()),
         },
@@ -1449,6 +1459,7 @@ fn back_over_a_same_document_history_entry_answers_at_once() {
     let rx = ask(
         &f,
         CtlOp::BrowserNavigate {
+            agent: true,
             tab: id.clone(),
             to: NavTo::Back,
         },
@@ -1490,6 +1501,7 @@ fn a_pages_own_replace_state_does_not_answer_a_back_that_has_not_happened() {
     let rx = ask(
         &f,
         CtlOp::BrowserNavigate {
+            agent: true,
             tab: id.clone(),
             to: NavTo::Back,
         },
@@ -1512,6 +1524,7 @@ fn a_stale_load_in_the_queue_does_not_become_the_calls_navigation() {
     let rx = ask(
         &f,
         CtlOp::BrowserNavigate {
+            agent: true,
             tab: id.clone(),
             to: NavTo::Url(PAGE.into()),
         },
@@ -3313,6 +3326,7 @@ fn the_address_field_and_the_channel_cannot_send_a_mini_app_anywhere() {
     let nav = ask(
         &f,
         CtlOp::BrowserNavigate {
+            agent: true,
             tab: id.clone(),
             to: NavTo::Url("https://example.com/".into()),
         },
@@ -4179,6 +4193,7 @@ fn the_agents_input_calls_wait_for_the_person_while_a_popup_is_open() {
         ask(
             &f,
             CtlOp::BrowserNavigate {
+                agent: true,
                 tab: id.clone(),
                 to: NavTo::Url(TWO.into()),
             },
