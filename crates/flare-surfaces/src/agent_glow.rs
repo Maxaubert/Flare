@@ -635,6 +635,14 @@ impl Tables {
         }
     }
 
+    /// The same tables writing RGBA in place of BGRA (red and blue swapped), for a shell that takes RGBA pixels.
+    pub fn rgba(mut self) -> Self {
+        for c in self.color.iter_mut().flatten() {
+            c.swap(0, 2);
+        }
+        self
+    }
+
     /// How far in any ring is still visible, device px.
     #[cfg(test)]
     pub fn reach(&self) -> usize {
@@ -835,9 +843,20 @@ pub struct Painter {
     pending: Option<(MapKey, f64)>,
     /// The last frame shown: its size key, its look and where the area's corner was (screen px).
     drawn: Option<(MapKey, Look, (i32, i32))>,
+    /// Paints RGBA in place of BGRA ([`Painter::rgba`]).
+    rgba: bool,
 }
 
 impl Painter {
+    /// A painter whose buffers take premultiplied RGBA (the device panel's Slint images), so no pass swaps the
+    /// channels after the paint.
+    pub fn rgba() -> Self {
+        Painter {
+            rgba: true,
+            ..Painter::default()
+        }
+    }
+
     /// The frame for `look` over a `w` by `h` area at `scale`, its corner at `place` (screen px), at `now` (s).
     pub fn begin(
         &mut self,
@@ -892,7 +911,8 @@ impl Painter {
         )
     }
 
-    /// Paints `look` at `scale` into the strips' buffers (premultiplied BGRA, each `w * h * 4` of its strip);
+    /// Paints `look` at `scale` into the strips' buffers (premultiplied BGRA, RGBA for [`Painter::rgba`], each
+    /// `w * h * 4` of its strip);
     /// `ready[i]` false skips strip `i`. Then the frame counts as shown at `place`.
     pub fn paint(
         &mut self,
@@ -906,6 +926,7 @@ impl Painter {
             return;
         };
         let tables = Tables::new(look, scale);
+        let tables = if self.rgba { tables.rgba() } else { tables };
         paint_all(&tables, key.0, key.1, st, maps, outs, ready);
         self.drawn = Some((*key, *look, place));
     }
@@ -2073,6 +2094,35 @@ mod tests {
         assert_eq!(p.begin(440, 300, 1.0, &look, (5, 6), 2.0), Step::Unchanged);
         p.forget_drawn();
         assert_eq!(p.begin(440, 300, 1.0, &look, (5, 6), 2.0), Step::Paint);
+    }
+
+    /// The RGBA painter (the device panel's images) gives the BGRA painter's pixels with red and blue swapped.
+    #[test]
+    fn the_rgba_painter_swaps_red_and_blue() {
+        let look = opaque_look(0.5);
+        let run = |mut p: Painter| {
+            assert_eq!(p.begin(300, 200, 1.0, &look, (0, 0), 0.0), Step::Paint);
+            let mut bufs: Vec<Vec<u8>> = p
+                .strips()
+                .iter()
+                .map(|s| vec![0u8; (s.w * s.h * 4) as usize])
+                .collect();
+            let [a, b, c, d] = &mut bufs[..] else {
+                panic!("four strips")
+            };
+            p.paint(1.0, &look, (0, 0), [a, b, c, d], [true; 4]);
+            bufs
+        };
+        let (bgra, rgba) = (run(Painter::default()), run(Painter::rgba()));
+        let mut lit = 0;
+        for (x, y) in bgra.iter().zip(&rgba) {
+            assert_eq!(x.len(), y.len());
+            for (p, q) in x.as_chunks::<4>().0.iter().zip(y.as_chunks::<4>().0) {
+                assert_eq!([p[2], p[1], p[0], p[3]], *q);
+                lit += usize::from(p[0] != p[2]);
+            }
+        }
+        assert!(lit > 0, "the colours differ in red and blue somewhere");
     }
 
     #[test]

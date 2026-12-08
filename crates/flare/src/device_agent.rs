@@ -161,8 +161,6 @@ pub(super) struct Agent {
     painter: flare_surfaces::agent_glow::Painter,
     glow_size: (i32, i32, u32),
     glow_settling: bool,
-    /// The four strips' paint, kept from frame to frame (only resized when the size changes).
-    glow_bufs: [Vec<u8>; 4],
     /// The pointer's art (arrow and bubble) for (the scale's bits, the tag), and its last picture.
     pointer_art: Option<crate::web_ctl::PointerArt>,
     pointer_img: Option<PointerImage>,
@@ -193,10 +191,10 @@ impl Default for Agent {
             ind_tab: None,
             label: String::new(),
             turns: HashSet::new(),
-            painter: flare_surfaces::agent_glow::Painter::default(),
+            // The device panel's images take RGBA: the painter writes it.
+            painter: flare_surfaces::agent_glow::Painter::rgba(),
             glow_size: (0, 0, 0),
             glow_settling: false,
-            glow_bufs: Default::default(),
             pointer_art: None,
             pointer_img: None,
             ticking: false,
@@ -1455,38 +1453,42 @@ impl DeviceCtl {
             Step::Unchanged => return,
             Step::Paint => {}
         }
+        // The painter writes RGBA straight into the images' own pixel buffers: no copy and no channel swap per frame.
+        // Each painted frame still makes four new buffers, and Slint uploads them as new textures: an image handed to
+        // Slint is shared with it, so its buffer cannot be written again. This is the accepted cost of a moving glow,
+        // and only while it moves (an unchanged frame is not painted, a glow out of sight is dropped).
         let st = self.agent.painter.strips();
-        let mut bufs = std::mem::take(&mut self.agent.glow_bufs);
-        let mut ready = [false; 4];
-        for (i, s) in st.iter().enumerate() {
-            let n = (s.w.max(0) as usize) * (s.h.max(0) as usize) * 4;
-            bufs[i].clear();
-            bufs[i].resize(n, 0);
-            ready[i] = n > 0;
-        }
+        let mut bufs = st.map(|s| {
+            slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(s.w.max(0) as u32, s.h.max(0) as u32)
+        });
+        let ready = st.map(|s| s.w > 0 && s.h > 0);
         let [a, b, c, d] = &mut bufs;
         self.agent.painter.paint(
             scale,
             look,
             (0, 0),
-            [&mut a[..], &mut b[..], &mut c[..], &mut d[..]],
+            [
+                a.make_mut_bytes(),
+                b.make_mut_bytes(),
+                c.make_mut_bytes(),
+                d.make_mut_bytes(),
+            ],
             ready,
         );
         let px = |v: i32| v as f32 / scale;
         let strips: Vec<DeviceGlowStrip> = st
-            .iter()
-            .zip(bufs.iter())
+            .into_iter()
+            .zip(bufs)
             .zip(ready)
             .filter(|(_, r)| *r)
             .map(|((s, buf), _)| DeviceGlowStrip {
-                img: bgra_image(buf, s.w, s.h),
+                img: slint::Image::from_rgba8_premultiplied(buf),
                 x: px(s.x),
                 y: px(s.y),
                 w: px(s.w),
                 h: px(s.h),
             })
             .collect();
-        self.agent.glow_bufs = bufs;
         app.set_panel_device_glow_strips(ModelRc::from(std::rc::Rc::new(VecModel::from(strips))));
     }
 
