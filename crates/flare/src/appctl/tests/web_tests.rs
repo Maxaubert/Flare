@@ -2420,8 +2420,13 @@ fn the_glow_rings_the_page_for_the_agents_whole_turn_and_grows_while_a_call_runs
     agent_turn(&f, (IDLE_END_S * 1000.0) as u64 + 100);
     agent_turn(&f, glow_gone_ms());
     assert!(!border(&f).0, "no turn, no glow");
-    // The prompt: the hooks say the tab is in a turn, and the glow comes in round the page's own rectangle.
+    // The prompt: the hooks say the tab is in a turn, and the page stays dark (Max, 2026-12-09) until the turn acts on
+    // it.
     turns(&f, &[id.as_str()]);
+    frames(&f, 400);
+    assert!(!border(&f).0, "the prompt alone is dark");
+    // The turn's first call (a look) brings the glow in round the page's own rectangle.
+    looked(&f, &slot, &id);
     let (shown, rect, _) = border(&f);
     assert!(shown);
     let r = drawn(&f);
@@ -2433,12 +2438,10 @@ fn the_glow_rings_the_page_for_the_agents_whole_turn_and_grows_while_a_call_runs
     let rec = recorded_border();
     assert!(rec.shown);
     assert_eq!((rec.w, rec.h), (r.w as u32, r.h as u32));
-    frames(&f, 400);
+    frames(&f, 1_200);
     assert_eq!(border(&f).2, 255, "faded in");
     assert!(level(&f) < 5, "no call: it rests");
     // A call runs (a click, its pointer gliding): it grows, and shrinks back once the call is over.
-    looked(&f, &slot, &id);
-    frames(&f, 1_200);
     let rx = click_ref(&f, &id, "e1");
     f.pump();
     frames(&f, 288);
@@ -2466,15 +2469,19 @@ fn the_glow_rings_the_page_for_the_agents_whole_turn_and_grows_while_a_call_runs
         0,
         "let go"
     );
-    // The next prompt brings it back.
+    // The next prompt is dark again: the turn has to act on the page to bring it back.
     turns(&f, &[id.as_str()]);
-    assert!(border(&f).0);
+    frames(&f, 400);
+    assert!(!border(&f).0, "dark at the next prompt");
+    f.ctl.borrow_mut().web.agent_pulse(&id);
+    assert!(border(&f).0, "back with the turn's first call");
 }
 
 /// The whole path from the hooks: Claude's working signal in the tab's terminal (the prompt hook) puts the tab in the
-/// hub's turns, the window's sync hands them to the page, and the glow comes in; the done signal (the stop hook) ends it.
+/// hub's turns and the window's sync hands them to the page, which stays dark (Max, 2026-12-09); the turn's first
+/// browser call brings the glow in, and the done signal (the stop hook) ends it.
 #[test]
-fn the_prompt_hook_brings_the_glow_in_and_the_stop_hook_takes_it_out() {
+fn the_prompt_hook_starts_a_dark_turn_and_the_stop_hook_takes_the_glow_out() {
     let (f, _h, _) = live(Opts::default());
     let slot = with_fake(&f);
     let id = up(&f, &slot);
@@ -2486,6 +2493,9 @@ fn the_prompt_hook_brings_the_glow_in_and_the_stop_hook_takes_it_out() {
     assert_eq!(f.claude_in("C:\\a"), id);
     f.say("C:\\a", OSC_WORKING);
     f.pump_until("the hooks' turn", |f| f.ctl.borrow().hub.working(&id));
+    frames(&f, 400);
+    assert!(!border(&f).0, "the prompt alone is dark");
+    f.ctl.borrow_mut().web.agent_pulse(&id);
     f.pump_until("the glow", |f| border(f).0);
     assert_eq!(f.ctl.borrow().web.cursor_probe()["border"]["on"], true);
     f.say("C:\\a", OSC_DONE);
@@ -2523,12 +2533,9 @@ fn the_agents_browser_state_pulses_the_glow_and_a_hooks_state_call_does_not() {
     };
     state(false);
     frames(&f, 300);
-    assert!(
-        level(&f) < 5,
-        "a hook's call: still resting ({})",
-        level(&f)
-    );
+    assert!(!border(&f).0, "a hook's call does not light the turn");
     state(true);
+    assert!(border(&f).0, "the tool's call is the turn's first action");
     frames(&f, 300);
     assert!(level(&f) > 150, "the tool's call pulses ({})", level(&f));
 }
@@ -2540,7 +2547,8 @@ fn a_turn_the_hooks_keep_on_outlasts_a_minute_with_no_browser_call() {
     let id = up(&f, &slot);
     f.h.advance(0);
     turns(&f, &[id.as_str()]);
-    // The agent codes for minutes: no browser call, the hooks still say the turn is on.
+    f.ctl.borrow_mut().web.agent_pulse(&id);
+    // The agent codes for minutes after its browser call: no more of them, the hooks still say the turn is on.
     for _ in 0..3 {
         agent_turn(&f, 50_000);
     }
@@ -2862,6 +2870,7 @@ fn a_glow_out_of_sight_lets_the_agent_timer_rest_and_it_runs_again_when_the_page
     let id = up(&f, &slot);
     f.h.advance(0);
     turns(&f, &[id.as_str()]);
+    f.ctl.borrow_mut().web.agent_pulse(&id);
     frames(&f, 400);
     assert!(border(&f).0);
     assert!(running(), "the glow in sight moves every frame");
@@ -2917,6 +2926,7 @@ fn with_animation_effects_off_nothing_glides_or_fades() {
         .web
         .set_motion(std::rc::Rc::new(|| false));
     f.h.advance(0);
+    turns(&f, &[id.as_str()]);
     looked(&f, &slot, &id);
     let rx = click_ref(&f, &id, "e1");
     f.pump();
@@ -2933,7 +2943,6 @@ fn with_animation_effects_off_nothing_glides_or_fades() {
     // The glow neither spins nor sweeps in; the turn's end takes the pointer at once and the glow fades plainly.
     agent_turn(&f, 16);
     assert!(border(&f).0);
-    turns(&f, &[id.as_str()]);
     turns(&f, &[]);
     assert_eq!(cursor_at(&f), None);
     agent_turn(&f, glow_gone_ms());

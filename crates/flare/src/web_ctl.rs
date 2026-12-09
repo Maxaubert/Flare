@@ -24,9 +24,10 @@
 //! real mouse buttons on a timer (no hook is installed).
 //!
 //! The glow and the pointer are Flare Browser's (Max, 2026-12-08: "match Flare Browser's look exactly",
-//! `flare_surfaces::agent_glow`). The glow shows for the agent's whole turn in the tab that owns the page: from the
-//! prompt to the stop (the tab's hook phase, [`WebCtl::set_turns`]), or from a browser call with no turn on until a
-//! minute passes without one. It grows while a call runs and shrinks back between calls; navigate and open pulse it.
+//! `flare_surfaces::agent_glow`). The glow shows in the tab that owns the page from the turn's first browser call on
+//! that page to the turn's stop (Max, 2026-12-09: each turn starts dark and has to act on the page again; the turn is
+//! the tab's hook phase, [`WebCtl::set_turns`]), or from a browser call with no turn on until a minute passes without
+//! one. It grows while a call runs and shrinks back between calls; navigate and open pulse it.
 //! It comes in from the right edge, spins, and fades out when the turn ends. A pointer action says where it lands
 //! before its events go, and the agent's pointer (a window of Flare's own above the page, never in it) glides there
 //! in 0.32 s and ripples on each press; it stays for the turn. The glow is drawn in four windows, one per edge strip,
@@ -46,7 +47,7 @@ use flare_ctl::{CancelFlag, CtlError, code};
 use flare_diag::agent_diag::DiagValue;
 use flare_diag::web_diag::{WebDiag, WebLine};
 use flare_surfaces::agent_cursor::AgentCursor;
-use flare_surfaces::agent_glow::{self, Glow, Look, Pic};
+use flare_surfaces::agent_glow::{self, Glow, Look, Pic, TurnGate};
 use flare_surfaces::agent_job::{
     Fail, GLIDE_MAX_MS, Ids, Job, JobError, Op as AgentOp, Out as JobOut, Page, RefMap,
 };
@@ -702,11 +703,13 @@ pub struct WebCtl {
     cursor_last: Option<CursorDrawn>,
     /// The tip in client pixels, while drawn (the e2e reads it).
     cursor_client: Option<(i32, i32)>,
-    /// The glow of each tab's agent turn (Flare Browser's model): from the prompt to the stop (the hooks), or from a
-    /// browser call with no turn on to [`agent_glow::IDLE_END_S`] without one; grown while a call runs.
+    /// The glow of each tab's agent turn (Flare Browser's model): from the turn's first browser call to the stop (the
+    /// hooks), or from a browser call with no turn on to [`agent_glow::IDLE_END_S`] without one; grown while a call
+    /// runs.
     glows: HashMap<String, TurnGlow>,
-    /// The tabs whose agent is in a turn, as the hooks last said ([`WebCtl::set_turns`]).
-    turns: HashSet<String>,
+    /// The tabs whose agent is in a turn, as the hooks last said ([`WebCtl::set_turns`]), and whether each turn has
+    /// acted on its page yet (Max, 2026-12-09: dark until it does).
+    gate: TurnGate,
     /// The glow's shell, the tab it is drawn for, whether it was handed a frame since its last hide, whether it
     /// shows, and the page's rectangle in client pixels while it does.
     border_shell: Box<dyn GlowShell>,
@@ -1016,7 +1019,7 @@ impl WebCtl {
             cursor_last: None,
             cursor_client: None,
             glows: HashMap::new(),
-            turns: HashSet::new(),
+            gate: TurnGate::default(),
             border_shell: Box::new(RecordBorder::default()),
             border_tab: None,
             border_up: false,
@@ -1513,15 +1516,7 @@ impl WebCtl {
                 ..TabWeb::default()
             },
         );
-        // A page opened while the tab's agent is in a turn wears the turn's glow at once.
-        if self.turns.contains(tab) && !self.glows.contains_key(tab) {
-            let reduced = !(self.motion)();
-            let mut glow = Glow::new(reduced);
-            glow.turn_start(Self::glow_now(self.now_ms()));
-            self.glows
-                .insert(tab.to_string(), TurnGlow { glow, look: None });
-            self.ensure_agent_timer();
-        }
+        // A page opened in a turn is dark until the agent acts on it (its own open pulses the glow, `agent_pulse`).
         match self.backend() {
             Some(b) => match app {
                 Some(a) => b.open_app(tab, a, rect, visible),
@@ -1665,6 +1660,7 @@ impl WebCtl {
             self.cursor_off();
         }
         self.glows.remove(tab);
+        self.gate.forget(tab);
         if self.border_tab.as_deref() == Some(tab) {
             self.border_off();
         }
@@ -2560,9 +2556,11 @@ impl WebCtl {
         now_ms as f64 / 1000.0
     }
 
-    /// A browser call on the tab's page (`instant`: one answered at once, navigate or open): the tab's turn is on (one
-    /// starts if none is), and the glow grows while it runs, or pulses for a moment.
+    /// A browser call on the tab's page (`instant`: one answered at once, navigate or open): the glow comes in (the
+    /// turn's first call lights it, Max 2026-12-09; with no turn on, one starts), and it grows while the call runs, or
+    /// pulses for a moment.
     fn glow_request(&mut self, tab: &str, now: u64, instant: bool) {
+        self.gate.act(tab);
         let reduced = !(self.motion)();
         let busy = self.tabs.get(tab).is_some_and(|t| t.agent.is_some());
         let s = Self::glow_now(now);
@@ -2586,37 +2584,28 @@ impl WebCtl {
         self.update_cursor();
     }
 
-    /// The tabs whose agent is in a turn, as the hooks say (the prompt to the stop): a tab that comes into the set
-    /// starts its glow (when it has a page), one that leaves it ends its glow. Only the changes count, so a glow
-    /// ended early (a minute with no call, the person's input) is not started again until the next turn.
+    /// The tabs whose agent is in a turn, as the hooks say (the prompt to the stop). Max, 2026-12-09: a turn starts
+    /// dark (a glow still on from a call with no turn leaves), its first browser call on the page lights the glow
+    /// ([`WebCtl::glow_request`]), and the stop takes it out. Only the changes count.
     pub fn set_turns(&mut self, turns: &HashSet<String>) {
-        if *turns == self.turns {
+        let change = self.gate.set(turns);
+        if change == Default::default() {
             return;
         }
         let now = self.now_ms();
         let s = Self::glow_now(now);
-        let reduced = !(self.motion)();
-        let mut started = false;
-        for tab in turns.difference(&self.turns) {
-            if !self.tabs.contains_key(tab) {
-                continue;
+        for tab in &change.began {
+            if let Some(g) = self.glows.get_mut(tab) {
+                g.glow.turn_stop(s, "turn");
             }
-            let g = self.glows.entry(tab.clone()).or_insert_with(|| TurnGlow {
-                glow: Glow::new(reduced),
-                look: None,
-            });
-            g.glow.set_reduced(reduced);
-            g.glow.turn_start(s);
-            started = true;
         }
-        for tab in self.turns.difference(turns) {
+        for tab in &change.ended {
             if let Some(g) = self.glows.get_mut(tab) {
                 g.glow.turn_stop(s, "stop");
             }
         }
-        self.turns = turns.clone();
         self.step_glows(now);
-        if started || self.glows.values().any(|g| g.glow.visible()) {
+        if self.glows.values().any(|g| g.glow.visible()) {
             self.ensure_agent_timer();
         }
         self.update_cursor();
@@ -2630,7 +2619,7 @@ impl WebCtl {
         for (tab, g) in self.glows.iter_mut() {
             // A turn the hooks still say is on does not end for a minute with no browser call (the agent may code for
             // longer); the idle end is for a turn no hook tells of.
-            if self.turns.contains(tab) && g.glow.on() {
+            if self.gate.in_turn(tab) && g.glow.on() {
                 g.glow.turn_start(s);
             }
             let busy = self.tabs.get(tab).is_some_and(|t| t.agent.is_some());

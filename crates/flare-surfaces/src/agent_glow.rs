@@ -26,9 +26,16 @@
 //!   `level += (target - level) * (1 - exp(-dt * (target > level ? 22 : 9)))`.
 //!
 //! Max on how it moves (verbatim): "i want the thing to go out when its working and shrink when its in between
-//! working". So the glow shows for Claude's whole turn: from the person's prompt (the prompt hook) until the turn
-//! ends (the stop hook, or [`IDLE_END_S`] without any request). While a browser action runs the target is 1 and the
-//! rings grow outward; between actions it is 0 and they shrink back to the thin band at rest, still shown.
+//! working". While a browser action runs the target is 1 and the rings grow outward; between actions it is 0 and they
+//! shrink back to the thin band at rest, still shown.
+//!
+//! When it shows, Max (2026-12-09, verbatim): "on each message it dosent highlight the browser unitl it does one
+//! action on it, the glow stps when teh message repsoene is odne, and it resets on each turn, so every time it has to
+//! proove that it still sues the browser , i think taht sytsem ocudl work for boht the flare browser and flare withnteh
+//! brower". So a turn (the person's prompt, the prompt hook) starts dark, with no glow carried over from the turn
+//! before; the turn's first browser action on the page brings the glow in; it stays until the turn ends (the stop
+//! hook), then fades out. [`TurnGate`] keeps that per tab. A request with no turn the hooks tell of still lights it,
+//! and it ends after [`IDLE_END_S`] without one.
 //!
 //! Not done: the "wake squeeze" (`.content` scaled to 0.975 for 0.11 s at the start). The content is the page's own
 //! view, a window of the engine: scaling it would mean resizing the page (it would lay itself out again) or hiding it
@@ -268,7 +275,7 @@ pub struct Glow {
     peak: f64,
     /// Turns begun.
     turns: u64,
-    /// Why the last turn ended: "stop", "idle", "off".
+    /// Why the last turn ended: "stop", "turn", "idle", "off".
     ended: &'static str,
 }
 
@@ -354,7 +361,8 @@ impl Glow {
         }
     }
 
-    /// The person sent a prompt (or a request came with no turn on): the glow comes in. A turn already on goes on.
+    /// The glow comes in (a request, or a panel back in sight in a turn that has acted, [`TurnGate::lit`]). A glow
+    /// already on goes on, and its minute without a request starts again.
     pub fn turn_start(&mut self, now: f64) {
         self.last_request = now;
         if self.on() {
@@ -371,7 +379,8 @@ impl Glow {
         self.ended = "";
     }
 
-    /// The turn ended (`why`: "stop" for the stop hook, "idle", "off" for the switch): the glow leaves.
+    /// The turn ended (`why`: "stop" for the stop hook, "turn" for a new turn's prompt, "idle", "off" for the
+    /// switch): the glow leaves.
     pub fn turn_stop(&mut self, now: f64, why: &'static str) {
         if !self.on() {
             return;
@@ -456,6 +465,61 @@ impl Glow {
             level: self.level,
             angles,
         })
+    }
+}
+
+/// Which tabs' glow may show, by Max's rule of 2026-12-09 (see the module's header): per agent turn the hooks tell
+/// of, dark from the prompt until the turn's first action on the panel, then on until the stop. The panel keeps its
+/// [`Glow`] (the look); this keeps whether the turn has earned it, which outlives a glow dropped while the panel is out
+/// of sight.
+#[derive(Debug, Default, Clone)]
+pub struct TurnGate {
+    /// The tabs whose agent is in a turn, as the hooks last said.
+    turns: std::collections::HashSet<String>,
+    /// The tabs whose agent acted on its panel since its turn began (or with no turn on).
+    acted: std::collections::HashSet<String>,
+}
+
+/// What a new set of turns changed: the tabs whose turn began (a prompt) and ended (a stop).
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct TurnChange {
+    pub began: Vec<String>,
+    pub ended: Vec<String>,
+}
+
+impl TurnGate {
+    /// The tabs in a turn, as the hooks say now. A tab whose turn began or ended starts dark again: it has to act on
+    /// its panel to light the glow. Only the changes count.
+    pub fn set(&mut self, turns: &std::collections::HashSet<String>) -> TurnChange {
+        let mut began: Vec<String> = turns.difference(&self.turns).cloned().collect();
+        let mut ended: Vec<String> = self.turns.difference(turns).cloned().collect();
+        began.sort();
+        ended.sort();
+        for t in began.iter().chain(&ended) {
+            self.acted.remove(t);
+        }
+        self.turns = turns.clone();
+        TurnChange { began, ended }
+    }
+
+    /// The agent acted on the tab's panel (a browser or device call): its glow shows from now to its turn's end.
+    pub fn act(&mut self, tab: &str) {
+        self.acted.insert(tab.to_string());
+    }
+
+    /// The tab's agent is in a turn the hooks tell of.
+    pub fn in_turn(&self, tab: &str) -> bool {
+        self.turns.contains(tab)
+    }
+
+    /// The tab's turn has had an action, so its glow shows (a panel back in sight wears it again).
+    pub fn lit(&self, tab: &str) -> bool {
+        self.turns.contains(tab) && self.acted.contains(tab)
+    }
+
+    /// The tab is gone: it is forgotten.
+    pub fn forget(&mut self, tab: &str) {
+        self.acted.remove(tab);
     }
 }
 
@@ -1475,6 +1539,85 @@ mod tests {
         g.request(10.0, false);
         assert_eq!(g.target(10.1), 1.0);
         assert_eq!(g.target(10.0 + HOLD_S + 0.01), 0.0);
+    }
+
+    fn set_of(tabs: &[&str]) -> std::collections::HashSet<String> {
+        tabs.iter().map(|t| t.to_string()).collect()
+    }
+
+    /// Max, 2026-12-09: each turn starts dark, the first action lights it, it stays to the turn's end, and the next
+    /// turn has to act again.
+    #[test]
+    fn a_turn_starts_dark_and_its_first_action_lights_it_to_the_end() {
+        let mut g = TurnGate::default();
+        // The prompt: in a turn, dark.
+        let c = g.set(&set_of(&["t1"]));
+        assert_eq!(c.began, ["t1"]);
+        assert!(c.ended.is_empty());
+        assert!(g.in_turn("t1") && !g.lit("t1"), "a turn starts dark");
+        // The same set again changes nothing.
+        assert_eq!(g.set(&set_of(&["t1"])), TurnChange::default());
+        assert!(!g.lit("t1"));
+        // The first action lights it; more actions and the hooks saying the same keep it lit.
+        g.act("t1");
+        assert!(g.lit("t1"));
+        g.act("t1");
+        assert_eq!(g.set(&set_of(&["t1"])), TurnChange::default());
+        assert!(g.lit("t1"), "it stays for the turn");
+        // Another tab's turn is its own.
+        g.set(&set_of(&["t1", "t2"]));
+        assert!(g.lit("t1") && !g.lit("t2"));
+        // The stop: off.
+        let c = g.set(&set_of(&["t2"]));
+        assert_eq!(c.ended, ["t1"]);
+        assert!(!g.in_turn("t1") && !g.lit("t1"));
+        // The next prompt starts dark again: no glow carried over.
+        let c = g.set(&set_of(&["t1", "t2"]));
+        assert_eq!(c.began, ["t1"]);
+        assert!(!g.lit("t1"), "it has to act again");
+        g.act("t1");
+        assert!(g.lit("t1"));
+    }
+
+    /// An action with no turn the hooks tell of is not a turn's: it does not light a turn that begins later.
+    #[test]
+    fn an_action_with_no_turn_does_not_light_the_next_turn() {
+        let mut g = TurnGate::default();
+        g.act("t1");
+        assert!(!g.in_turn("t1") && !g.lit("t1"));
+        g.set(&set_of(&["t1"]));
+        assert!(!g.lit("t1"), "the prompt starts dark");
+        g.act("t1");
+        g.forget("t1");
+        assert!(!g.lit("t1"), "a forgotten tab is dark");
+    }
+
+    /// The panel's glow under the gate: dark at the prompt, in at the first request, held on past the idle end while
+    /// the hooks say the turn is on, out at the stop, dark at the next prompt.
+    #[test]
+    fn the_glow_follows_the_gate_through_two_turns() {
+        let mut gate = TurnGate::default();
+        let mut g = Glow::new(false);
+        gate.set(&set_of(&["t1"]));
+        assert!(g.frame(0.0, false).is_none(), "dark at the prompt");
+        gate.act("t1");
+        g.request(1.0, false);
+        assert!(g.on());
+        let mut t = 1.0;
+        while t < 1.0 + IDLE_END_S * 2.0 {
+            t += 1.0;
+            if gate.lit("t1") && g.on() {
+                g.turn_start(t);
+            }
+            g.frame(t, false);
+        }
+        assert!(g.on(), "held on for the turn");
+        gate.set(&set_of(&[]));
+        g.turn_stop(t, "stop");
+        assert!(g.frame(t + 1.0, false).is_none(), "out at the stop");
+        gate.set(&set_of(&["t1"]));
+        assert!(!gate.lit("t1"));
+        assert!(g.frame(t + 2.0, false).is_none(), "dark at the next prompt");
     }
 
     /// Review of PR 25: the corner is the exact blur of the inset frame. Far from a corner it is the one-edge

@@ -214,7 +214,8 @@ fn the_pointer_comes_in_glides_to_the_tap_and_ripples() {
     assert_eq!(r.h.comp.get_panel_device_glow_strips().iter().count(), 0);
 }
 
-/// The hooks' turn: the front panel's glow follows the prompt and the stop, with no call at all.
+/// The hooks' turn (Max, 2026-12-09): the prompt leaves the front panel dark, the turn's first device call lights the
+/// glow, it stays past a minute with no call while the turn is on, the stop fades it, and the next prompt is dark again.
 #[test]
 fn the_glow_follows_the_agents_turn() {
     let mut r = Rig::new();
@@ -222,11 +223,24 @@ fn the_glow_follows_the_agents_turn() {
     let on: std::collections::HashSet<String> = ["t1".to_string()].into();
     r.dev.agent_set_turns(&on);
     r.at(300);
+    assert_eq!(
+        r.h.comp.get_panel_device_glow(),
+        0.0,
+        "the prompt alone is dark"
+    );
+    let (rx, _) = r.call(AgentReq::State);
+    answer(&mut r, &rx, 2_000).expect("the state answers");
+    r.at(300);
     assert!(
         r.h.comp.get_panel_device_glow() > 0.9,
-        "the prompt brings it in"
+        "the turn's first call brings it in"
     );
-    assert_eq!(r.dot(), None, "no pointer before a call");
+    assert_eq!(r.dot(), None, "no pointer before a touch");
+    r.at(61_000);
+    assert!(
+        r.h.comp.get_panel_device_glow() > 0.9,
+        "the turn is on: it stays"
+    );
     r.dev.agent_set_turns(&Default::default());
     r.at(16);
     let g = r.h.comp.get_panel_device_glow();
@@ -234,6 +248,10 @@ fn the_glow_follows_the_agents_turn() {
     r.at(500);
     assert_eq!(r.h.comp.get_panel_device_glow(), 0.0);
     assert!(!r.dev.agent_tick(), "nothing left to tick");
+    // The next turn starts dark: it has to act again.
+    r.dev.agent_set_turns(&on);
+    r.at(300);
+    assert_eq!(r.h.comp.get_panel_device_glow(), 0.0, "dark again");
 }
 
 #[test]

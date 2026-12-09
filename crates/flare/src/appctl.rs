@@ -2289,7 +2289,8 @@ impl AppCtl {
             .chain(self.model.hidden().iter().map(|h| &h.tab))
             .map(|t| t.id.clone())
             .collect();
-        // The browser and device panels' glow follows each tab's turn (the prompt to the stop hook).
+        // The browser and device panels' glow follows each tab's turn (the prompt to the stop hook): dark until the
+        // turn's first action on the panel (Max, 2026-12-09).
         let turns = self.hub.turn_ids();
         self.web.set_turns(&turns);
         self.device.agent_set_turns(&turns);

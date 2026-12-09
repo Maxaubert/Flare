@@ -1288,19 +1288,21 @@ MCP tools and how a look is written for the model).
   `the_next_action_glides_from_where_the_pointer_was`,
   `a_takeover_takes_the_pointer_and_the_next_call_comes_in_from_the_edge_again` and the e2e `agentBrowser` (at the
   button's middle at 100 and 225 percent).
-- **The agent's glow.** Flare Browser's turn glow (rule 1393). For each turn of the agent in the tab that owns the page,
-  from the prompt to the stop (the tab's hook phase), a soft rainbow haze (a conic gradient of `#bc82f3, #f5b9ea,
-  #8d9fff, #ff6778, #ffba71, #c686ff` in two blurred rings that spin, 3.6 s backwards and 6.5 s forwards) comes in from
-  the right edge's middle round the page's edges and fades in. It grows while a browser call runs and shrinks back
-  between calls; navigate, open and `browser_state` pulse it. A browser call with no turn on starts one, which ends a
-  minute after the last call; a turn the hooks keep on never ends that way. At the stop it fades out in 0.38 s. The
+- **The agent's glow.** Flare Browser's turn glow (rule 1393). Each turn of the agent in the tab that owns the page (the
+  tab's hook phase, from the prompt to the stop) starts dark. The turn's first browser call on the page brings in a
+  soft rainbow haze (a conic gradient of `#bc82f3, #f5b9ea, #8d9fff, #ff6778, #ffba71, #c686ff` in two blurred rings
+  that spin, 3.6 s backwards and 6.5 s forwards) from the right edge's middle round the page's edges, fading in, and it
+  stays until the stop. The next turn is dark again until it acts on the page (Max, 2026-12-09: "every time it has to
+  proove that it still sues the browser"). It grows while a browser call runs and shrinks back between calls; navigate,
+  open and `browser_state` pulse it. A browser call with no turn on lights it too, and it ends a minute after the last
+  call; a turn the hooks keep on never ends that way. At the stop it fades out in 0.38 s. The
   person's own input ends the call and takes the pointer, but the glow stays for the turn. It is four windows of Flare's
   own above the page, one per edge strip, transparent to every click, painted every frame into one DIB each (at most 6
   threads, an unchanged frame skipped, a new size settled for 0.12 s). A menu over the page, a tab behind, a closed
   panel, a minimised window or a held splitter takes it off the page (the turn goes on). With animation effects off it
   neither spins nor sweeps and only fades. Held by
   `the_glow_rings_the_page_for_the_agents_whole_turn_and_grows_while_a_call_runs`,
-  `the_prompt_hook_brings_the_glow_in_and_the_stop_hook_takes_it_out`,
+  `the_prompt_hook_starts_a_dark_turn_and_the_stop_hook_takes_the_glow_out`,
   `a_turn_the_hooks_keep_on_outlasts_a_minute_with_no_browser_call`,
   `the_agents_browser_state_pulses_the_glow_and_a_hooks_state_call_does_not`,
   `a_menu_over_the_page_takes_the_border_away_and_it_comes_back_after`,
@@ -3174,7 +3176,8 @@ simulator in that tab's device panel, while the person watches and can take over
   between `BEGIN DEVICE CONTENT` and `END DEVICE CONTENT` (rule 1315).
 - **Acting.** A tap, a swipe, typing and a button or key go to the device as a finger would: the agent's pointer (the
   browser panel's, rule 1393) glides to the point first, ripples on the tap, leaves a trail on a swipe, and a "Typing..."
-  badge shows while it types, with the turn's glow round the picture; none of it is ever in the screenshot (rule 1321).
+  badge shows while it types, with the turn's glow round the picture (from the turn's first device call to its stop,
+  rule 1393); none of it is ever in the screenshot (rule 1321).
   Each call answers once the screen changed, or after 300 ms.
 - **Takeover.** The person's press, key or scroll in the panel ends the agent's call at once with `interrupted` and
   hides the dot; the agent is told to look again (rule 1320).

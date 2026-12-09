@@ -4,9 +4,10 @@
 //!
 //! The pointer and the glow are the web panel's (Flare Browser's look, Max 2026-12-08): the pointer is
 //! [`flare_surfaces::agent_cursor`] (a 0.32 s glide, ripples, "animations off"), its viewport the device's screen in
-//! points (current orientation); the glow is [`flare_surfaces::agent_glow::Glow`], on for the agent's whole turn (the
-//! prompt to the stop, or from a device call with no turn on until a minute passes without one), grown while a call
-//! runs. The pointer shows while the turn is on. This file adds only the trail and the badge.
+//! points (current orientation); the glow is [`flare_surfaces::agent_glow::Glow`], on from the turn's first device call
+//! to the stop (Max, 2026-12-09: each turn starts dark; the caller keeps that with
+//! [`flare_surfaces::agent_glow::TurnGate`]), or from a device call with no turn on until a minute passes without one,
+//! grown while a call runs. The pointer shows while the glow is on. This file adds only the trail and the badge.
 
 use std::collections::VecDeque;
 
@@ -101,8 +102,17 @@ impl Indicators {
         self.glow.get_or_insert_with(|| Glow::new(still))
     }
 
-    /// The agent's turn began (its prompt): the glow comes in.
-    pub fn turn_start(&mut self, now_ms: u64) {
+    /// The agent's turn began (its prompt): dark until the turn's first call (Max, 2026-12-09), so a glow still on
+    /// from before (a call with no turn) leaves, and the pointer with it.
+    pub fn prompt(&mut self, now_ms: u64) {
+        if let Some(g) = &mut self.glow {
+            g.turn_stop(secs(now_ms), "turn");
+        }
+        self.cursor.hide();
+    }
+
+    /// The turn has already acted on the device and its panel is drawn again: the glow comes back in, at rest.
+    pub fn light(&mut self, now_ms: u64) {
         self.glow_mut().turn_start(secs(now_ms));
     }
 
@@ -344,7 +354,10 @@ mod tests {
     #[test]
     fn the_glow_grows_while_a_call_runs_and_ends_after_a_minute_without_one() {
         let mut i = ind();
-        i.turn_start(0);
+        i.prompt(0);
+        assert!(!i.on(), "the prompt is dark");
+        assert!(i.frame(0).glow.is_none());
+        i.light(0);
         assert!(i.on());
         i.frame(0);
         let rest = i.frame(2_000).glow.unwrap().level;
@@ -375,7 +388,8 @@ mod tests {
     #[test]
     fn a_turn_the_hooks_keep_on_outlasts_the_idle_end_and_a_touch_keeps_the_glow() {
         let mut i = ind();
-        i.turn_start(0);
+        i.prompt(0);
+        i.request(0, true);
         let end = (IDLE_END_S * 1000.0) as u64 * 2;
         for t in (0..=end).step_by(1_000) {
             i.keep_on(t);
@@ -389,6 +403,22 @@ mod tests {
         i.hide_pointer();
         let f = i.frame(end + 16);
         assert!(f.dot.is_none() && f.glow.is_some());
+    }
+
+    /// Max, 2026-12-09: a glow on from a call with no turn is not carried into a turn that begins; the turn starts
+    /// dark, pointer and all.
+    #[test]
+    fn a_prompt_takes_a_glow_from_before_out() {
+        let mut i = ind();
+        i.job_started(0);
+        i.move_to(10.0, 10.0, 0);
+        i.job_ended(100);
+        assert!(i.on() && i.frame(100).dot.is_some());
+        i.prompt(1_000);
+        let f = i.frame(1_000);
+        assert!(!i.on() && f.dot.is_none(), "dark at the prompt");
+        assert!(i.frame(1_000 + gone_ms()).glow.is_none());
+        assert!(i.is_hidden());
     }
 
     #[test]
