@@ -2270,6 +2270,7 @@ dependencies = [
  "flare-proc",
  "flare-settings",
  "flare-shells",
+ "flare-surfaces",
  "flare-theme",
  "libc",
  "log",

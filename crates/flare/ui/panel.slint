@@ -704,6 +704,15 @@ export struct DeviceTrailPoint {
     a: float,
 }
 
+// One strip of the agent's turn glow over the device picture: its painted pixels and where it sits in the picture.
+export struct DeviceGlowStrip {
+    img: image,
+    x: length,
+    y: length,
+    w: length,
+    h: length,
+}
+
 // A row of the device panel's More menu (Shake, Volume, Choose device, Shut down).
 component DeviceMenuRow inherits Rectangle {
     in property <string> text;
@@ -859,19 +868,22 @@ export component PanelSlot inherits Rectangle {
     in property <string> device-foot;
     // The header's device buttons (a device the tab drives is on show).
     in property <bool> device-controls;
-    // The agent's touch indicators over the picture (rule 1321, device panel PR 5), pushed by the controller on its
-    // tick (nothing here moves on its own): the finger dot in device points with its opacity, its ripples (each one's
-    // progress 0 to 1), a long press's filled dot, the agent's name beside it, the swipe trail, the keyboard badge
-    // and the edge glow's opacity (0 for none). Drawn by Slint over the picture, so never in `device_look`.
+    // The agent's indicators over the picture (rule 1321, device panel PR 5; Flare Browser's look, Max 2026-12-08),
+    // pushed by the controller on its tick (nothing here moves on its own): the pointer's tip in device points, the
+    // pointer's picture (the arrow, its ripples and the agent's name, painted by the controller) and where it sits in
+    // the picture, the swipe trail, the keyboard badge, the turn's glow as four painted strips along the picture's
+    // edges and its opacity (0 for none). Drawn by Slint over the picture, so never in `device_look`.
     in property <bool> device-dot;
     in property <float> device-dot-x;
     in property <float> device-dot-y;
-    in property <float> device-dot-alpha;
-    in property <bool> device-dot-held;
-    in property <[float]> device-ripples;
-    in property <string> device-tag;
+    in property <image> device-agent-pic;
+    in property <length> device-agent-pic-x;
+    in property <length> device-agent-pic-y;
+    in property <length> device-agent-pic-w;
+    in property <length> device-agent-pic-h;
     in property <[DeviceTrailPoint]> device-trail;
     in property <string> device-badge;
+    in property <[DeviceGlowStrip]> device-glow-strips;
     in property <float> device-glow;
     // Where the dot's middle and the badge are drawn in the window (the tests and the e2e read them).
     out property <length> device-dot-wx: device-box.absolute-position.x + (device-box.width - root.device-pic-w) / 2 + root.device-dot-x * root.device-fit * 1px;
@@ -1421,8 +1433,8 @@ export component PanelSlot inherits Rectangle {
                     if root.device-dim: Rectangle {
                         background: black.with-alpha(0.55);
                     }
-                    // The agent's indicators (rule 1321): the trail, the ripples, the finger dot and its name, then
-                    // the edge glow. Device points times the fit are window lengths inside the picture.
+                    // The agent's indicators (rule 1321): the trail, the turn's glow, then the pointer. Device points
+                    // times the fit are window lengths inside the picture.
                     for p in root.device-trail: Rectangle {
                         x: (p.x * root.device-fit - 3) * 1px;
                         y: (p.y * root.device-fit - 3) * 1px;
@@ -1431,57 +1443,23 @@ export component PanelSlot inherits Rectangle {
                         border-radius: 3px;
                         background: Theme.agent-touch.with-alpha(0.6 * p.a);
                     }
-                    for r in root.device-dot ? root.device-ripples : []: Rectangle {
-                        property <float> d: (44 + 44 * r) * root.device-fit;
-                        x: (root.device-dot-x * root.device-fit - self.d / 2) * 1px;
-                        y: (root.device-dot-y * root.device-fit - self.d / 2) * 1px;
-                        width: self.d * 1px;
-                        height: self.d * 1px;
-                        border-radius: self.d / 2 * 1px;
-                        border-width: max(1px, 2 * root.device-fit * 1px);
-                        border-color: Theme.agent-touch.with-alpha(0.8 * (1 - r) * root.device-dot-alpha);
+                    // The turn's glow (Flare Browser's look), painted by the controller: four strips along the edges.
+                    for s in root.device-glow-strips: Image {
+                        x: s.x;
+                        y: s.y;
+                        width: s.w;
+                        height: s.h;
+                        source: s.img;
+                        image-fit: fill;
                     }
-                    if root.device-dot: Rectangle {
-                        property <float> d: 44 * root.device-fit;
-                        x: (root.device-dot-x * root.device-fit - self.d / 2) * 1px;
-                        y: (root.device-dot-y * root.device-fit - self.d / 2) * 1px;
-                        width: self.d * 1px;
-                        height: self.d * 1px;
-                        border-radius: self.d / 2 * 1px;
-                        background: Theme.agent-touch.with-alpha((root.device-dot-held ? 0.7 : 0.35) * root.device-dot-alpha);
-                        border-width: max(1px, 2 * root.device-fit * 1px);
-                        border-color: Theme.agent-touch.with-alpha(0.8 * root.device-dot-alpha);
-                    }
-                    if root.device-dot && root.device-tag != "": Rectangle {
-                        x: (root.device-dot-x * root.device-fit + 22 * root.device-fit + 4) * 1px;
-                        y: (root.device-dot-y * root.device-fit - 9) * 1px;
-                        width: tag-text.preferred-width + 12px;
-                        height: 18px;
-                        border-radius: 9px;
-                        background: Theme.agent-touch.with-alpha(0.9 * root.device-dot-alpha);
-                        tag-text := Text {
-                            x: 6px;
-                            height: parent.height;
-                            vertical-alignment: center;
-                            text: root.device-tag;
-                            font-family: Theme.font-ui;
-                            font-size: 11px;
-                            color: white.with-alpha(root.device-dot-alpha);
-                        }
-                    }
-                    if root.device-glow > 0: Rectangle {
-                        border-radius: parent.border-radius;
-                        border-width: 3px;
-                        border-color: Theme.agent-touch.with-alpha(0.9 * root.device-glow);
-                    }
-                    if root.device-glow > 0: Rectangle {
-                        x: 3px;
-                        y: 3px;
-                        width: parent.width - 6px;
-                        height: parent.height - 6px;
-                        border-radius: max(0px, parent.border-radius - 3px);
-                        border-width: 6px;
-                        border-color: Theme.agent-touch.with-alpha(0.3 * root.device-glow);
+                    // The agent's pointer: the arrow, its ripples and its name in one picture (cut by the clip).
+                    if root.device-dot: Image {
+                        x: root.device-agent-pic-x;
+                        y: root.device-agent-pic-y;
+                        width: root.device-agent-pic-w;
+                        height: root.device-agent-pic-h;
+                        source: root.device-agent-pic;
+                        image-fit: fill;
                     }
                 }
                 // The keyboard badge: a pill under the finger dot, or at the bottom centre with no dot.

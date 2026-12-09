@@ -570,17 +570,27 @@ impl AppCtl {
             } => url.clone(),
             _ => String::new(),
         };
-        let r = match op {
-            crate::ctl_app::CtlOp::BrowserOpen { tab, url } => {
+        let (r, agent) = match op {
+            crate::ctl_app::CtlOp::BrowserOpen { tab, url, agent } => {
                 let r = self.browser_open(&tab, &url);
                 if r.is_ok() {
                     self.mark_agent_panel(&tab);
                 }
-                r
+                (r, agent)
             }
-            crate::ctl_app::CtlOp::BrowserNavigate { tab, to } => self.browser_navigate(&tab, to),
-            _ => Err(CtlError::new(code::INTERNAL, "not a browser call")),
+            crate::ctl_app::CtlOp::BrowserNavigate { tab, to, agent } => {
+                (self.browser_navigate(&tab, to), agent)
+            }
+            _ => (
+                Err(CtlError::new(code::INTERNAL, "not a browser call")),
+                false,
+            ),
         };
+        // The agent's instant browser call is part of its turn: the glow pulses (Flare Browser's `PULSE_S`). A mod's
+        // or a plugin's open or navigate is not the agent working, and leaves the glow as it is.
+        if agent && let Ok((tab, _)) = &r {
+            self.web.agent_pulse(tab);
+        }
         match r {
             Err(e) => {
                 let _ = reply.send(Err(e));

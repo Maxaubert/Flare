@@ -1273,35 +1273,48 @@ MCP tools and how a look is written for the model).
   using this page"). Held by `the_page_is_in_use_while_the_call_runs_and_the_person_taking_over_ends_the_call`,
   `the_hold_lasts_after_a_call_that_finished_until_the_person_acts`, `the_words_name_who_is_using_the_page` and the e2e (in use
   during a 2.5 s call, still right after, over within 6 s, the browser window's rectangle unchanged throughout).
-- **The agent's cursor.** While an agent clicks, types into a ref or scrolls over a ref on the page in front, an orange arrow
-  (`#fe8f34`, white rim) with a tag naming the agent ("Claude", "Codex", else "Agent") glides there before the events go
-  (350 ms plus 0.5 ms a CSS pixel, at most 700 ms, ease-in-out; the events wait exactly that long), ripples on each press, stays
-  while the hold lasts and fades in 200 ms after. It never jumps: after its fade the next action on the same page shows it
-  where it rested and glides on. Only the first action on a page, one after a navigation or a change of the page's size, and one
-  after a takeover or the page going out of sight show it at the target (held 180 ms so it is seen before the press). It is a
-  window of Flare's own above the page, never in it: the page cannot see or hide it and it is in no look. A takeover, a closed
+- **The agent's pointer.** Flare Browser's (2026-12-08, Max: "match Flare Browser's look exactly", rule 1393). While an
+  agent clicks, types into a ref or scrolls over a ref on the page in front, a purple arrow (Flare Browser's 7-point
+  pointer at 2x, a `#bc82f3` to `#8d9fff` gradient, a white rim and a soft shadow) with the agent's name in a small dark
+  bubble under it ("Claude", "Codex", else "Agent"; fill `#241d33`, ink `#f7f0ff`, hairline `#bc82f3`, 1x) glides there
+  before the events go (0.32 s on `cubic-bezier(.25,.8,.3,1)`; the events wait that long) and a `#bc82f3` ring ripples
+  when a press's glide ends. The first point of a page, one after a navigation, a new viewport or a takeover comes in
+  from the middle of the page's right edge. It stays for the agent's turn and is cut to the page. It is a window of
+  Flare's own above the page, never in it: the page cannot see or hide it and it is in no look. A takeover, a closed
   panel, a tab behind, a menu over the page or a minimised window takes it away at once; it follows the window and the
-  splitter. A page that is not live in front has no cursor and no glide. With Windows' animation effects off nothing glides or
-  fades: the arrow is placed at once. Held by the `agent_cursor` tests (`flare-surfaces`, `flare-win`),
-  `a_click_finds_its_point_then_waits_for_the_glide_then_presses`,
-  `the_events_wait_for_the_glide_the_window_says_not_the_longest`,
-  `the_cursor_shows_where_a_click_lands_before_it_presses_and_ripples_on_the_press`,
-  `after_the_fade_the_next_action_glides_on_from_where_the_arrow_rested`,
-  `a_new_page_or_a_takeover_forgets_where_the_arrow_rested`, `with_animation_effects_off_nothing_glides_or_fades`,
-  `the_person_taking_over_takes_the_cursor_away_at_once`,
-  `a_menu_over_the_page_or_a_tab_in_front_hides_the_cursor_and_a_hidden_page_does_not_wait` and the e2e `agentBrowser` (at the
-  button's middle at 100 and 225 percent, gone after the hold, its spot remembered).
-- **The agent's glow.** While an agent uses the page in front, from its first call until the hold ends, a soft
-  orange glow comes in from the page's edges (2026-10-27, Max: it was a 2 px ring): the cursor's orange at 50 % right at
-  each edge, fading to clear 32 CSS px in (eased, scaled with the DPI), corners blended with no seam. It fades with the
-  arrow in 200 ms and comes back with the next call. It is four windows of Flare's own above the page, one per edge band
-  (the browser is a child window Slint cannot draw over), transparent to every click; the bands are rebuilt only when the
-  page's size or scale changes (about 1.2 ms for a 4K page). A takeover, a menu over the page, a tab behind or a closed
-  panel takes it away at once; while the person holds the panel's splitter it is off the page and comes back at the new
-  size when they let go. Held by `a_light_orange_border_rings_the_page_while_the_agent_uses_it_and_fades_with_the_arrow`,
+  splitter. With animation effects off it is placed at once and shows no ripple. Held by the `agent_cursor` and
+  `agent_glow` tests (`flare-surfaces`), the `agent_cursor` tests (`flare-win`),
+  `the_pointer_comes_in_from_the_right_edge_glides_to_a_click_and_ripples_on_the_press`,
+  `the_next_action_glides_from_where_the_pointer_was`,
+  `a_takeover_takes_the_pointer_and_the_next_call_comes_in_from_the_edge_again` and the e2e `agentBrowser` (at the
+  button's middle at 100 and 225 percent).
+- **The agent's glow.** Flare Browser's turn glow (rule 1393). Each turn of the agent in the tab that owns the page (the
+  tab's hook phase, from the prompt to the stop) starts dark. The turn's first browser call on the page brings in a
+  soft rainbow haze (a conic gradient of `#bc82f3, #f5b9ea, #8d9fff, #ff6778, #ffba71, #c686ff` in two blurred rings
+  that spin, 3.6 s backwards and 6.5 s forwards) from the right edge's middle round the page's edges, fading in, and it
+  stays until the stop. The next turn is dark again until it acts on the page (Max, 2026-12-09: "every time it has to
+  proove that it still sues the browser"). A turn is counted by its hooks (each prompt and stop moves a count), so a
+  stop and a queued prompt read at once still start the next turn dark. A turn that leaves the working set with no stop
+  said (an answered question before the work shows again) keeps its glow for 1.5 s; one that left while asking comes
+  back lit if it returns later in the same turn. An interrupt (no stop) fades after those 1.5 s, and the next turn is
+  dark. It grows while a browser call runs and shrinks
+  back between calls; navigate and open pulse it, and `browser_state` (a look at the panel, no action) pulses it only
+  once it is on. A browser call with no turn on lights it too, and it ends a minute after the last call; a turn the
+  hooks keep on never ends that way. Closing the panel forgets the turn's actions: opened again in the same turn, it is
+  dark until the agent acts on it. At the stop it fades out in 0.38 s. The
+  person's own input ends the call and takes the pointer, but the glow stays for the turn. It is four windows of Flare's
+  own above the page, one per edge strip, transparent to every click, painted every frame into one DIB each (at most 6
+  threads, an unchanged frame skipped, a new size settled for 0.12 s). A menu over the page, a tab behind, a closed
+  panel, a minimised window or a held splitter takes it off the page (the turn goes on). With animation effects off it
+  neither spins nor sweeps and only fades. Held by
+  `the_glow_rings_the_page_from_the_turns_first_call_and_grows_while_a_call_runs`,
+  `a_stop_and_a_queued_prompt_at_once_still_end_the_glow`, `a_hooked_turn_out_of_the_set_is_held_and_then_ends`,
+  `the_prompt_hook_starts_a_dark_turn_and_the_stop_hook_takes_the_glow_out`,
+  `a_turn_the_hooks_keep_on_outlasts_a_minute_with_no_browser_call`,
+  `the_agents_browser_state_pulses_a_lit_glow_but_never_lights_a_dark_page`,
   `a_menu_over_the_page_takes_the_border_away_and_it_comes_back_after`,
-  `a_held_splitter_takes_the_glow_away_while_the_page_holds_its_width_and_it_comes_back_after`, the `glow` tests in
-  `flare-win` and the e2e `agentBrowser` (the page's own rectangle while the hold lasts, gone after).
+  `a_held_splitter_takes_the_glow_away_while_the_page_holds_its_width_and_it_comes_back_after`, the `agent_glow` tests
+  and the e2e `agentBrowser` (the page's own rectangle, still up and at rest after the call).
 - **The panel drag follows the pointer and the page does not reflow.** Dragging the splitter of a web panel moves the page's
   left edge once per step (one callback for its whole rectangle, not one per side), never rebuilds the agent's glow, and is
   not a takeover of a page the agent is using (2026-10-27, Max: it was laggy and went in steps). The page keeps its width while
@@ -3168,9 +3181,10 @@ simulator in that tab's device panel, while the person watches and can take over
 - **Looking.** `device_look` answers a screenshot at point size and the screen's elements (the accessibility tree,
   filtered, at most 300) with refs `d1, d2, ...`, in device points; the text comes first and the device's words sit
   between `BEGIN DEVICE CONTENT` and `END DEVICE CONTENT` (rule 1315).
-- **Acting.** A tap, a swipe, typing and a button or key go to the device as a finger would: the agent's finger dot
-  glides to the point first (the agent cursor's timing), ripples on the tap, leaves a trail on a swipe, and a "Typing..."
-  badge shows while it types, with the orange glow round the picture; none of it is ever in the screenshot (rule 1321).
+- **Acting.** A tap, a swipe, typing and a button or key go to the device as a finger would: the agent's pointer (the
+  browser panel's, rule 1393) glides to the point first, ripples on the tap, leaves a trail on a swipe, and a "Typing..."
+  badge shows while it types, with the turn's glow round the picture (from the turn's first device call to its stop,
+  rule 1393); none of it is ever in the screenshot (rule 1321).
   Each call answers once the screen changed, or after 300 ms.
 - **Takeover.** The person's press, key or scroll in the panel ends the agent's call at once with `interrupted` and
   hides the dot; the agent is told to look again (rule 1320).

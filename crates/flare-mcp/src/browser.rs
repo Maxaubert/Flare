@@ -715,7 +715,7 @@ pub fn call(
         }
         "browser_state" => done(
             channel
-                .call(Method::PanelState, json!({}))
+                .call(Method::PanelState, json!({"tool": true}))
                 .map(|v| render_state(&v)),
         ),
         _ => return None,
@@ -920,7 +920,7 @@ mod tests {
         ch.answers.push_back(Ok(json!({"open": false})));
         let r = run("browser_state", json!({}), &mut ch);
         assert!(!r.is_error);
-        assert_eq!(ch.calls, vec![(Method::PanelState, json!({}))]);
+        assert_eq!(ch.calls, vec![(Method::PanelState, json!({"tool": true}))]);
         assert!(text(&r).starts_with("No panel is open"));
 
         let mut ch = Fake::default();

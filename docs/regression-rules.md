@@ -483,7 +483,7 @@ address a navigation answers with are page text too: they sit between the marker
 (`a_hostile_title_or_address_after_a_navigation_stays_inside_the_markers`, `an_eval_result_cannot_fake_the_end_with_a_line_separator`,
 `hidden_characters_of_every_kind_are_dropped` in `flare-ctl` `text.rs`, and the e2e `mcpBrowser`).
 196. **The person keeps control of the page.** A key of theirs in the page, or a mouse button pressed over it, ends the agent's running
-call with `interrupted`, ends the hold (glow and cursor go) and forgets the refs; the mouse is read every 16 ms and a press that came and went between two reads still
+call with `interrupted`, ends the hold (the pointer goes; since rule 1393 the turn's glow stays until the turn ends) and forgets the refs; the mouse is read every 16 ms and a press that came and went between two reads still
 counts (`GetAsyncKeyState`'s "pressed since" bit, cleared when the call starts), and the page taking the window's keyboard focus while a
 call runs is a takeover too (`the_person_focusing_the_page_while_a_call_runs_takes_over`); the agent's own key presses are neither the person's nor the app's
 chords (an agent pressing Ctrl+Shift+P closes nothing); a click in another window that covers the page is not a takeover. No keyboard
@@ -3017,7 +3017,8 @@ by Flare's window (`CursorWindow`, `GlowWindow`, `ArrowWindow`); on the Mac `win
 recording stand-ins `WebCtl` starts with drew nothing, and the tag's name had no ink (no GDI). Now the Mac gives
 `WebCtl` its own shells (`flare_win::page_overlay`): each picture is an `OverlayView` (a view class of its own) in
 the window's content view, raised over every other subview on each frame, its layer's contents the same premultiplied
-BGRA bitmap Windows draws (`compose_cursor`, `edge_glow`, `compose_arrow`, at the window's backing scale), placed in
+BGRA bitmap Windows draws (since rule 1393 the shared `flare_surfaces::agent_glow` glow strips and pointer picture,
+painted every frame; `compose_arrow` for the arrows; at the window's backing scale), placed in
 points from the device pixels `WebCtl` gives (the content view's top left is the origin, the Mac has no HWND), faded
 by its alpha value and hidden when `WebCtl` hides it, so the glide, the ripple, the hold, the fade, Reduce motion and
 the band layout are the shared code's. The view answers nil to `hitTest:` and refuses first responder (both
@@ -3027,8 +3028,8 @@ draws an arrow on stays off on the Mac (rule 1124). Not under `--e2e`, where the
 `crates/flare-win/src/macos/page_overlay.rs`, `crates/flare/src/window.rs`. Held by
 `agent_overlay_is_click_through_on_top_and_follows_the_view` (`crates/flare-win/tests/appkit.rs`, a window never
 shown), the `page_overlay` unit tests (device pixels to points, flipped or not; the glow's bands tiling the page's
-rectangle; an empty picture or no view refused; the tag's ink) and `the_tag_is_an_orange_pill_with_the_name_readable_on_it`
-(now also on macOS). Source: Max on his Mac (2026-11-11).
+rectangle; an empty picture or no view refused; the tag's ink) and `the_label_is_a_small_dark_bubble_with_the_agent_s_name`
+(was `the_tag_is_an_orange_pill_with_the_name_readable_on_it` before rule 1393; also on macOS). Source: Max on his Mac (2026-11-11).
 1160. **macOS: the page drawn in the web panel has its own keys; only the app's chords and the second Escape come back
 to Flare, and Cmd+Shift+O and a click move the keys.** On Windows WebView2's own window takes every key and its
 accelerator hook hands the app's chords back (`app_takes`); on the Mac the page is a picture in Slint's `page-keys`
@@ -5504,6 +5505,9 @@ counts a takeover (`device_state` says `took_over_last`); `flare-mcp` tells the 
 
 1321. **The agent's touches show as a finger dot, a tap ripple, a swipe trail and a keyboard badge, with the edge glow;
 drawn by Slint over the picture, never in `device_look`, and gone at once on takeover, close, tab behind or minimise.**
+(Changed by rule 1393, 2026-12-08: the dot, its ring ripple and the glow are now Flare Browser's pointer and turn glow,
+the glow follows the agent's turn and stays on the person's touch; the trail and the badge are as below. The text below
+is the rule as first written.)
 Max, 2026-11-16 (issue #248, "Touch indicators"). Device panel PR 5: `flare_device::indicator::Indicators` (pure, clock
 injected) is the web panel's agent cursor and border in device points: a 44 pt disc in `#fe8f34` at 35% with a 2 pt
 ring at 80% and the agent's name beside it (`web_ctl::cursor_tag`), gliding to each touch with the agent cursor's timing
@@ -6350,3 +6354,54 @@ idle sleep stays the keep-awake's (rules 296, 1302); under `--e2e` a counter sta
 options checked on macOS only) and `the_host_holds_app_nap_off_while_a_remote_viewer_follows_a_tab`
 (`ui_tests/agent_flows/remote_flows.rs`). Source: Max, 2026-11-28 ("when i type since it uses ssh, theres a big
 delay"; step 1 approved: measure and quick wins, no push protocol).
+
+1393. **The agent's glow and pointer in the browser panel and the device panel are Flare Browser's, and the glow lasts
+the agent's turn from its first action on the panel.** Max, 2026-12-08 ("match Flare Browser's look exactly"). The look is `flare_surfaces::agent_glow`, a
+copy of Flare Browser's `glow.rs` with its tests: a conic rainbow (`#bc82f3, #f5b9ea, #8d9fff, #ff6778, #ffba71,
+#c686ff`) in two blurred hazes that spin (3.6 s backwards, 6.5 s forwards), grow with the level (attack 22/s, release
+9/s), come in from the right edge's middle (a conic mask over 0.62 s), fade in 0.18 s and out 0.38 s, and with
+animation effects off neither spin nor sweep. The pointer is the purple gradient 7-point arrow at `POINTER_SIZE` 2.0
+with a white rim and a soft shadow, the agent's name (`web_ctl::cursor_tag`, so Codex keeps its name) in a dark bubble
+(`#241d33`, ink `#f7f0ff`, hairline `#bc82f3`, 1x, `agent_label`), a `#bc82f3` ring ripple after each press's glide, a
+0.32 s glide on `cubic-bezier(.25,.8,.3,1)`, the first point coming in from the right edge, cut to the page. The
+`browser_point` arrows keep orange (agent) and blue (person). Timing (changed 2026-12-09, Max, verbatim: "on each
+message it dosent highlight the browser unitl it does one action on it, the glow stps when teh message repsoene is
+odne, and it resets on each turn, so every time it has to proove that it still sues the browser"): each turn of the
+agent in the tab that owns the panel (`AgentHub::turn_ids`, the hook phase, acted on only when it changes) starts dark,
+with no glow carried over from before (a glow still on from a call with no turn leaves, `ended` "turn"); the turn's
+first browser or device call on that panel brings the glow in, and it stays until the stop, then fades out
+(`flare_surfaces::agent_glow::TurnGate` keeps "in a turn" and "acted this turn" per tab, so a device panel back in
+sight wears the glow again only if its turn has acted). A turn is told by the hooks' count of turn edges
+(`AgentHub::turn_count`: UserPromptSubmit, Stop and StopFailure each move it), so a stop and a queued prompt read in
+one batch still end the glow and start the next turn dark. A hooked turn that leaves the working set with the same
+count (an answered question before the work shows again, an interrupt) is held for `TURN_HOLD_MS` (1.5 s): back in
+time, nothing changes; not back, the glow fades. Back later with the same count, it is lit again at once only if it
+left while asking the person (an answer, then a long tool); any other late return (an interrupt, then the next prompt's
+spinner before its hook) is a new turn, dark. An action at
+most `ACT_EARLY_MS` (300 ms) before the prompt that starts a turn belongs to that turn. Closing the panel forgets the
+turn's actions: a panel opened again in the same turn is dark until the agent acts on it. A browser or device call with
+no turn on lights it too, and it ends after 60 s with no call; a turn the hooks keep on never ends as idle. It grows
+while a call runs and shrinks between; navigate, open and the device panel's launch and boot pulse it. The agent's
+`browser_state` (`panel.state` with `"tool": true`, never a hook's call) and `device_state` only look at the panel:
+they pulse a glow that is on and never light a dark one. The
+person's own input ends the call and takes the pointer; the glow stays for the turn (Flare Browser's behaviour). It is
+hidden while the page is not live and in front, the splitter is held or the window is minimised. Windows paints the
+four strips and the pointer every frame into one DIB each (at most 6 paint threads, unchanged frames skipped, a new size
+settled for 0.12 s); the device panel paints the same strips into Slint images. Held by the `agent_glow`,
+`agent_cursor` and `agent_label` tests in `flare-surfaces`, the `agent_cursor` tests in `flare-win`,
+`the_glow_rings_the_page_from_the_turns_first_call_and_grows_while_a_call_runs`,
+`the_prompt_hook_starts_a_dark_turn_and_the_stop_hook_takes_the_glow_out`,
+`a_turn_the_hooks_keep_on_outlasts_a_minute_with_no_browser_call`,
+`the_agents_browser_state_pulses_a_lit_glow_but_never_lights_a_dark_page`,
+`a_stop_and_a_queued_prompt_at_once_still_end_the_glow`, `a_hooked_turn_out_of_the_set_is_held_and_then_ends`,
+`the_pointer_comes_in_from_the_right_edge_glides_to_a_click_and_ripples_on_the_press` (`web_tests.rs`),
+`a_turn_starts_dark_and_its_first_action_lights_it_to_the_end`, `an_action_with_no_turn_does_not_light_the_next_turn`,
+`a_hooked_turn_lights_at_its_first_action_and_ends_at_once_at_the_stop`,
+`a_stop_and_the_next_prompt_at_once_still_start_the_next_turn_dark`, `an_answered_question_keeps_the_turns_glow`,
+`an_interrupted_turn_ends_after_the_hold`, `the_glow_follows_the_gate_through_two_turns` (`agent_glow.rs`),
+`a_prompt_takes_a_glow_from_before_out` (`indicator.rs`),
+`only_the_agents_browser_state_tool_is_a_turn_call` (`ctl_app.rs`), `the_pointer_comes_in_glides_to_the_tap_and_ripples`,
+`the_glow_follows_the_agents_turn`, `a_stop_and_the_next_prompt_at_once_start_the_device_dark`,
+`an_action_out_of_sight_lights_the_panel_back_in_the_same_turn_only` (`ui_tests/device_agent.rs`), the `indicator.rs`
+tests and the e2e `agentBrowser`.
+Source: Max, 2026-12-08; the timing, Max, 2026-12-09.

@@ -88,9 +88,12 @@ pub enum CtlOp {
     },
     /// `panel.state`. `cwd` is the folder the agent's Claude session works in, which its prompt and worktree hooks
     /// send along (changes after review, 2026-11-11): vetted on the call thread, and only from the agent.
+    /// `tool` is true when the agent's `browser_state` tool asked (`"tool": true`, never a hook's call): the call is
+    /// part of the agent's turn, so the page's glow pulses as it does for navigate and open.
     PanelState {
         tab: String,
         cwd: Option<String>,
+        tool: bool,
     },
     /// `panel.state` with `"context": true`, which the agent's own prompt hook asks (rule 1268): the same answer with
     /// `context`, what the person marked in the panel. Answered when the page's selection is read, or without it after
@@ -140,11 +143,15 @@ pub enum CtlOp {
     BrowserOpen {
         tab: String,
         url: String,
+        /// The agent asked (its grant): the call is part of its turn and pulses the page's glow. A mod's or a
+        /// plugin's open never does.
+        agent: bool,
     },
-    /// `browser.navigate`. Answered when the page has loaded.
+    /// `browser.navigate`. Answered when the page has loaded. `agent` as for `BrowserOpen`.
     BrowserNavigate {
         tab: String,
         to: NavTo,
+        agent: bool,
     },
     /// `browser.look`, `click`, `type`, `press`, `scroll`, `wait` and `eval` (stage 4): the agent uses
     /// the tab's web panel. Answered by the browser's message when the work is done, or when the
@@ -3261,19 +3268,20 @@ impl AppDispatcher {
             Method::PanelState => {
                 // Only the agent's own hooks name its folder; anything odd is ignored, never an error, so a
                 // hook never fails over it.
-                let (cwd, context) = match ctx.grant {
+                let (cwd, context, tool) = match ctx.grant {
                     Grant::Agent { .. } => (
                         agent_folder(&params),
                         params.get("context").and_then(Value::as_bool) == Some(true),
+                        params.get("tool").and_then(Value::as_bool) == Some(true),
                     ),
-                    _ => (None, false),
+                    _ => (None, false, false),
                 };
                 let tab = Self::tab_of_call(ctx)?;
                 // What the person marked in the panel goes to the tab's own agent only (rule 1268).
                 if context {
                     self.ask(CtlOp::PanelContext { tab, cwd })
                 } else {
-                    self.ask(CtlOp::PanelState { tab, cwd })
+                    self.ask(CtlOp::PanelState { tab, cwd, tool })
                 }
             }
             Method::PanelClose => self.ask(CtlOp::PanelClose {
@@ -3323,7 +3331,11 @@ impl AppDispatcher {
                             None => "about:blank".to_string(),
                         };
                         self.ask_until(
-                            CtlOp::BrowserOpen { tab, url },
+                            CtlOp::BrowserOpen {
+                                tab,
+                                url,
+                                agent: matches!(ctx.grant, Grant::Agent { .. }),
+                            },
                             Instant::now() + BROWSER_WAIT,
                             &ctx.cancel,
                         )
@@ -3361,7 +3373,11 @@ impl AppDispatcher {
                     .ok_or_else(|| CtlError::new(code::BAD_PARAMS, "url is required"))?;
                 let url = web_url(url)?;
                 self.ask_until(
-                    CtlOp::BrowserOpen { tab, url },
+                    CtlOp::BrowserOpen {
+                        tab,
+                        url,
+                        agent: matches!(ctx.grant, Grant::Agent { .. }),
+                    },
                     Instant::now() + BROWSER_WAIT,
                     &ctx.cancel,
                 )
@@ -3389,7 +3405,11 @@ impl AppDispatcher {
                     }
                 };
                 self.ask_until(
-                    CtlOp::BrowserNavigate { tab, to },
+                    CtlOp::BrowserNavigate {
+                        tab,
+                        to,
+                        agent: matches!(ctx.grant, Grant::Agent { .. }),
+                    },
                     Instant::now() + BROWSER_WAIT,
                     &ctx.cancel,
                 )
@@ -3773,10 +3793,10 @@ mod tests {
         let r = rig(
             move |op| {
                 match op {
-                    CtlOp::BrowserOpen { tab, url } => {
+                    CtlOp::BrowserOpen { tab, url, .. } => {
                         a.lock().unwrap().push(format!("open {tab} {url}"));
                     }
-                    CtlOp::BrowserNavigate { tab, to } => {
+                    CtlOp::BrowserNavigate { tab, to, .. } => {
                         a.lock().unwrap().push(format!("navigate {tab} {to:?}"));
                     }
                     _ => {}
@@ -5318,6 +5338,91 @@ mod tests {
         let seen = seen.lock().unwrap().clone();
         assert_eq!(seen[0], "context");
         assert!(seen[1..].iter().all(|s| *s == "state"), "{seen:?}");
+    }
+
+    /// The agent's `browser_state` tool (`"tool": true`) is a call of its turn and pulses the glow; a hook's call (no
+    /// `tool`), a plugin's or the app's own never is.
+    #[test]
+    fn only_the_agents_browser_state_tool_is_a_turn_call() {
+        let seen: Arc<Mutex<Vec<bool>>> = Arc::new(Mutex::new(Vec::new()));
+        let got = seen.clone();
+        let r = rig(
+            move |op| {
+                if let CtlOp::PanelState { tool, .. } = op {
+                    got.lock().unwrap().push(*tool);
+                }
+                Ok(json!({"open": false}))
+            },
+            false,
+            FILES,
+        );
+        let tool = json!({"tool": true});
+        r.d.call(&agent_in_tab(), Method::PanelState, tool.clone())
+            .unwrap();
+        r.d.call(&agent_in_tab(), Method::PanelState, json!({}))
+            .unwrap();
+        r.d.call(&agent_in_tab(), Method::PanelState, json!({"tool": 1}))
+            .unwrap();
+        let _ = r.d.call(
+            &plugin(Some("tab-1"), &[Permission::Tabs]),
+            Method::PanelState,
+            tool.clone(),
+        );
+        let _ =
+            r.d.call(&ctx(Some("tab-1"), Grant::Ui), Method::PanelState, tool);
+        let seen = seen.lock().unwrap().clone();
+        assert!(seen[0], "{seen:?}");
+        assert!(seen[1..].iter().all(|t| !*t), "{seen:?}");
+    }
+
+    /// Only the agent's own open and navigate (`browser.*` or `panel.open` web) are calls of its turn (they pulse the
+    /// page's glow); a plugin's `browser.open` or `browser.navigate` is not.
+    #[test]
+    fn only_the_agents_open_and_navigate_are_turn_calls() {
+        let seen: Arc<Mutex<Vec<(&'static str, bool)>>> = Arc::new(Mutex::new(Vec::new()));
+        let got = seen.clone();
+        let r = rig(
+            move |op| {
+                match op {
+                    CtlOp::BrowserOpen { agent, .. } => got.lock().unwrap().push(("open", *agent)),
+                    CtlOp::BrowserNavigate { agent, .. } => {
+                        got.lock().unwrap().push(("navigate", *agent));
+                    }
+                    _ => {}
+                }
+                Ok(json!({"url": "x"}))
+            },
+            false,
+            FILES,
+        );
+        let open = json!({"url": "https://a.example/"});
+        let nav = json!({"action": "reload"});
+        let web = json!({"kind": "web", "url": "https://a.example/"});
+        r.d.call(&agent_in_tab(), Method::BrowserOpen, open.clone())
+            .unwrap();
+        r.d.call(&agent_in_tab(), Method::BrowserNavigate, nav.clone())
+            .unwrap();
+        r.d.call(&agent_in_tab(), Method::PanelOpen, web.clone())
+            .unwrap();
+        let p = plugin(Some("tab-1"), &[Permission::Browser, Permission::Panel]);
+        r.d.call(&p, Method::BrowserOpen, open).unwrap();
+        r.d.call(&p, Method::BrowserNavigate, nav).unwrap();
+        // A plugin's `panel.open` web never reaches the page at all: a mod opens only its own panel.
+        assert_eq!(
+            code_of(r.d.call(&p, Method::PanelOpen, web)),
+            code::FORBIDDEN
+        );
+        let seen = seen.lock().unwrap().clone();
+        assert_eq!(
+            seen,
+            [
+                ("open", true),
+                ("navigate", true),
+                ("open", true),
+                ("open", false),
+                ("navigate", false),
+            ]
+        );
     }
 
     #[test]

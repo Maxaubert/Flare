@@ -23,7 +23,7 @@ use flare_agent::question_watch::{QuestionWatch, RowSource};
 use flare_agent::question_widget::ShownQuestion;
 use flare_agent::resume::valid_resume;
 use flare_agent::reveal::agent_of_resume;
-use flare_agent::signal::{is_session_id, parse_agent_signal};
+use flare_agent::signal::{HookState, is_session_id, parse_agent_signal};
 use flare_agent::sonara::post_question_shown;
 use flare_agent::tab_look::Switches;
 use flare_diag::agent_diag::{AgentDiag, DiagSink, DiagValue, MarkSets};
@@ -260,6 +260,9 @@ pub struct AgentHub {
     /// Hidden sessions this machine runs for another machine (rule 1302): tracked as any tab (`remote.status` reads
     /// their marks and question), but they never ring, count or take dictation here (rule 1304).
     hidden: HashSet<String>,
+    /// Each tab's count of turn edges its hooks said (UserPromptSubmit, Stop, StopFailure): the panels' glow resets on
+    /// each one (Max, 2026-12-09), even when the stop and the next prompt land in one batch.
+    turn_counts: HashMap<String, u64>,
     diag: AgentDiag,
     poll: Option<Box<dyn PollCtl>>,
     tx: Sender<PollMsg>,
@@ -292,6 +295,7 @@ impl AgentHub {
             remote_question: HashMap::new(),
             remote_kind: HashMap::new(),
             hidden: HashSet::new(),
+            turn_counts: HashMap::new(),
             diag,
             poll: None,
             tx,
@@ -507,6 +511,17 @@ impl AgentHub {
                 }
                 HostEvent::Osc777 { id, data } => {
                     if let Some(signal) = parse_agent_signal(data) {
+                        // A turn's edge: its prompt (the only working signal that names the session) or its end. The
+                        // marks may not move (a stop and a queued prompt in one batch), so it is a change of its own.
+                        let edge = match signal.state {
+                            HookState::Working => signal.session.is_some(),
+                            HookState::Done | HookState::Failed => true,
+                            HookState::Question => false,
+                        };
+                        if edge {
+                            *self.turn_counts.entry(id.clone()).or_default() += 1;
+                            self.changed = true;
+                        }
                         if let Some(session) = &signal.session {
                             self.last_sessions.insert(id.clone(), session.clone());
                             let old = self.sessions.insert(id.clone(), session.clone());
@@ -784,6 +799,7 @@ impl AgentHub {
         self.remote_question.remove(tab);
         self.remote_kind.remove(tab);
         self.hidden.remove(tab);
+        self.turn_counts.remove(tab);
         self.ind.forget(tab);
         self.arms.remove(tab);
         if let Some(mut w) = self.watches.remove(tab) {
@@ -1067,6 +1083,59 @@ impl AgentHub {
 
     pub fn working(&self, tab: &str) -> bool {
         self.ind.working_ids().contains(tab)
+    }
+
+    /// The tabs whose agent is in a turn: from the prompt to the stop (its hooks), working or asking the person. The
+    /// browser and device panels' glow follows it.
+    /// Each tab carries its hooks' turn count when its agent has hooks ([`AgentHub::turn_count`]), so a stop and the
+    /// next prompt in one batch still read as a new turn. A hooked tab out of a turn is listed too (`on` false), so
+    /// its stop's new count is seen as it leaves.
+    pub fn turn_ids(&self) -> flare_surfaces::agent_glow::Turns {
+        use flare_surfaces::agent_glow::Turn;
+        let on: HashSet<&String> = self
+            .ind
+            .working_ids()
+            .union(self.ind.question_ids())
+            .collect();
+        let count = |t: &str| {
+            self.ind
+                .is_hooked(t)
+                .then(|| self.turn_counts.get(t).copied().unwrap_or(0))
+        };
+        let mut turns: flare_surfaces::agent_glow::Turns = self
+            .turn_counts
+            .keys()
+            .filter(|t| !on.contains(t))
+            .filter_map(|t| {
+                let count = count(t.as_str())?;
+                Some((
+                    t.clone(),
+                    Turn {
+                        on: false,
+                        count: Some(count),
+                        asking: false,
+                    },
+                ))
+            })
+            .collect();
+        for t in on {
+            let count = count(t.as_str());
+            let asking = self.ind.question_ids().contains(t);
+            turns.insert(
+                t.clone(),
+                Turn {
+                    on: true,
+                    count,
+                    asking,
+                },
+            );
+        }
+        turns
+    }
+
+    /// How many turn edges (a prompt hook, a stop or failure hook) the tab's hooks have said.
+    pub fn turn_count(&self, tab: &str) -> u64 {
+        self.turn_counts.get(tab).copied().unwrap_or(0)
     }
 
     pub fn working_for(&self, tab: &str) -> Option<u64> {
@@ -1735,6 +1804,49 @@ mod tests {
         assert_eq!(a.state.as_deref(), Some("done"));
     }
 
+    /// Rule 1393 (review of PR 379): each prompt, stop and failure hook moves the tab's turn count, a tool's working
+    /// hook and a question do not, and a stop with the next prompt in one batch is a change though no mark moves. The
+    /// turns the panels get carry the count, and a hooked tab out of a turn is listed with it.
+    #[test]
+    fn the_hooks_turn_edges_move_the_turn_count() {
+        let mut r = Rig::new();
+        r.open("a", None);
+        r.title("a", CLAUDE_TITLE);
+        r.print("a", &osc_session("working", SID));
+        r.pump_until("a working", |h| h.working("a"));
+        assert_eq!(r.hub.turn_count("a"), 1);
+        r.print("a", &osc("working"));
+        r.print("a", &osc("question"));
+        assert_eq!(
+            r.hub.turn_count("a"),
+            1,
+            "a tool's hook and a question are no edge"
+        );
+        let t = r.hub.turn_ids();
+        assert_eq!(t["a"].count, Some(1));
+        assert!(t["a"].on);
+        let _ = r.hub.take_changed();
+        r.print(
+            "a",
+            &[osc_session("done", SID), osc_session("working", SID)].concat(),
+        );
+        assert_eq!(r.hub.turn_count("a"), 3);
+        assert!(
+            r.hub.take_changed(),
+            "a change though the tab stays working"
+        );
+        assert_eq!(r.hub.turn_ids()["a"].count, Some(3));
+        r.print("a", &osc_session("done", SID));
+        r.pump_until("a done", |h| !h.working("a"));
+        let t = r.hub.turn_ids();
+        assert_eq!(
+            t["a"].count,
+            Some(4),
+            "the stop's count is seen as the tab leaves"
+        );
+        assert!(!t["a"].on);
+    }
+
     /// Rule 1286, 2026-11-19: a session the hooks name is a change the window saves, also when no mark moves with it.
     /// Claude's title shows the work about 25 ms before the turn's UserPromptSubmit hook names the session, so the
     /// mark is already "working" when the id lands; the window syncs `tabs.json` only on `take_changed`, so the tab
@@ -1750,8 +1862,12 @@ mod tests {
         r.print("a", &osc_session("working", SID));
         assert!(r.hub.indicator().working_ids().contains("a"));
         assert!(r.hub.take_changed(), "the session named is a change");
+        // The same session again is the next prompt of it: no new session, but a new turn, which the panels' glow
+        // needs to hear of (rule 1393).
+        let n = r.hub.turn_count("a");
         r.print("a", &osc_session("working", SID));
-        assert!(!r.hub.take_changed(), "the same session again is none");
+        assert_eq!(r.hub.turn_count("a"), n + 1);
+        assert!(r.hub.take_changed(), "the next prompt is a turn edge");
         let next = "11111111-2222-4333-8444-555555555555";
         r.print("a", &osc_session("working", next));
         assert!(r.hub.take_changed(), "another session is a change");

@@ -16,7 +16,8 @@
 //!
 //! Every call refuses (false) off the main thread, with no content view, or for an empty bitmap.
 
-use crate::agent_cursor::{CursorBitmap, CursorShell, EdgeGlow, GlowShell};
+use crate::agent_cursor::{CursorBitmap, CursorShell, GlowShell};
+use flare_surfaces::agent_glow::{Look, Painter, Step};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send};
@@ -283,53 +284,92 @@ impl CursorShell for OverlayCursor {
     }
 }
 
-/// The glow round the page: one [`Sprite`] per edge band, as Windows has one window per band.
+/// The glow round the page: one [`Sprite`] per edge strip, as Windows has one window per strip, painted by the same
+/// [`Painter`] into a buffer per strip on every frame the look changes.
 pub struct OverlayGlow {
     pub parts: Vec<Sprite>,
-    used: usize,
+    painter: Painter,
+    bufs: [Vec<u8>; 4],
 }
 
 impl OverlayGlow {
     pub fn new(source: ViewSource) -> Self {
         Self {
             parts: (0..4).map(|_| Sprite::new(source.clone())).collect(),
-            used: 0,
+            painter: Painter::default(),
+            bufs: Default::default(),
+        }
+    }
+
+    fn hide_parts(&mut self) {
+        for part in &mut self.parts {
+            part.hide();
         }
     }
 }
 
 impl GlowShell for OverlayGlow {
-    fn show_at(&mut self, x: i32, y: i32, glow: &EdgeGlow, alpha: u8) -> bool {
-        if glow.bands.is_empty() {
-            return false;
-        }
-        self.used = glow.bands.len().min(self.parts.len());
-        let mut ok = true;
-        for (i, part) in self.parts.iter_mut().enumerate() {
-            match glow.bands.get(i) {
-                Some(((bx, by), bmp)) => ok &= part.show((x + bx, y + by), bmp, alpha),
-                None => part.hide(),
+    fn frame(
+        &mut self,
+        at: (i32, i32),
+        size: (i32, i32),
+        scale: f32,
+        look: &Look,
+        now: f64,
+    ) -> bool {
+        match self.painter.begin(size.0, size.1, scale, look, at, now) {
+            Step::Settling => {
+                self.hide_parts();
+                return false;
             }
+            // Only when every strip is up (Flare Browser's): a strip that failed is tried again.
+            Step::Unchanged if self.parts.iter().all(Sprite::is_shown) => return true,
+            Step::Unchanged | Step::Paint => {}
         }
-        ok
-    }
-
-    fn set_alpha(&mut self, alpha: u8) -> bool {
-        if self.used == 0 {
-            return false;
+        let st = self.painter.strips();
+        let mut ready = [false; 4];
+        for (i, (s, buf)) in st.iter().zip(self.bufs.iter_mut()).enumerate() {
+            let n = (s.w.max(0) as usize) * (s.h.max(0) as usize) * 4;
+            buf.resize(n, 0);
+            ready[i] = n > 0;
         }
-        let mut ok = true;
-        for part in &mut self.parts[..self.used] {
-            ok &= part.set_alpha(alpha);
+        let [a, b, c, d] = &mut self.bufs;
+        self.painter.paint(
+            scale,
+            look,
+            at,
+            [&mut a[..], &mut b[..], &mut c[..], &mut d[..]],
+            ready,
+        );
+        let mut shown = false;
+        for (i, part) in self.parts.iter_mut().enumerate() {
+            let s = st[i];
+            if !ready[i] {
+                part.hide();
+                continue;
+            }
+            let bmp = CursorBitmap {
+                w: s.w as u32,
+                h: s.h as u32,
+                bgra: std::mem::take(&mut self.bufs[i]),
+                tip: (0, 0),
+            };
+            if part.show((at.0 + s.x, at.1 + s.y), &bmp, 255) {
+                shown = true;
+            } else {
+                part.hide();
+            }
+            self.bufs[i] = bmp.bgra;
         }
-        ok
+        if !shown {
+            self.painter.forget_drawn();
+        }
+        shown
     }
 
     fn hide(&mut self) {
-        self.used = 0;
-        for part in &mut self.parts {
-            part.hide();
-        }
+        self.hide_parts();
+        self.painter.forget_drawn();
     }
 }
 
@@ -424,12 +464,17 @@ mod tests {
     fn the_glow_s_bands_tile_the_page_s_rectangle_in_points() {
         // A page of 800 x 600 device pixels at (100, 80) at 2x: its bands, placed as the sprites place them, cover
         // exactly the page's 400 x 300 points from (50, 40).
-        let g = crate::agent_cursor::edge_glow(800, 600, 2.0);
-        let frames: Vec<NSRect> = g
-            .bands
+        let frames: Vec<NSRect> = flare_surfaces::agent_glow::strips(800, 600, 2.0)
             .iter()
-            .map(|((bx, by), b)| {
-                sprite_frame((100 + bx, 80 + by), b.tip, (b.w, b.h), 2.0, 900.0, true)
+            .map(|s| {
+                sprite_frame(
+                    (100 + s.x, 80 + s.y),
+                    (0, 0),
+                    (s.w as u32, s.h as u32),
+                    2.0,
+                    900.0,
+                    true,
+                )
             })
             .collect();
         let min_x = frames.iter().map(|f| f.origin.x).fold(f64::MAX, f64::min);
@@ -477,7 +522,12 @@ mod tests {
 
     #[test]
     fn a_shell_with_no_view_or_an_empty_picture_refuses() {
-        let bmp = crate::agent_cursor::compose_cursor(1.0, "", &[]);
+        let bmp = CursorBitmap {
+            w: 8,
+            h: 8,
+            bgra: vec![255; 8 * 8 * 4],
+            tip: (0, 0),
+        };
         let empty = CursorBitmap {
             w: 0,
             h: 0,
@@ -491,7 +541,13 @@ mod tests {
         let mut none = OverlayCursor::new(Rc::new(|| None));
         assert!(!none.show_at(10, 10, &bmp, 255));
         let mut g = OverlayGlow::new(Rc::new(|| None));
-        assert!(!g.show_at(0, 0, &crate::agent_cursor::edge_glow(0, 0, 1.0), 255));
-        assert!(!g.set_alpha(5));
+        let look = Look {
+            opacity: 1.0,
+            r: flare_surfaces::agent_glow::R_OPEN,
+            level: 0.0,
+            angles: [0.0; 2],
+        };
+        assert!(!g.frame((0, 0), (800, 600), 2.0, &look, 0.0));
+        assert!(!g.frame((0, 0), (0, 0), 1.0, &look, 0.0));
     }
 }
