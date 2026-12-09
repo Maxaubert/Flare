@@ -27,7 +27,7 @@ use flare_ctl::{CancelFlag, CtlError, code};
 use flare_device::indicator::{IndicatorFrame, Indicators};
 use flare_device::job::{DeviceOp, Fail, Input, Job, JobError, Out, Press};
 use flare_device::tree::{RefMap, UiNode, filter_tree};
-use flare_surfaces::agent_glow::{self, Step};
+use flare_surfaces::agent_glow::{self, Step, TurnGate, Turns};
 use serde_json::{Value, json};
 use slint::{ModelRc, VecModel};
 
@@ -154,8 +154,9 @@ pub(super) struct Agent {
     /// The tab the indicators belong to (drawn only while it is the front device panel).
     ind_tab: Option<String>,
     label: String,
-    /// The tabs whose agent is in a turn, as the hooks last said (`agent_set_turns`).
-    turns: HashSet<String>,
+    /// The tabs whose agent is in a turn, as the hooks last said (`agent_set_turns`), and whether each turn has acted
+    /// on its device yet (Max, 2026-12-09: dark until it does).
+    gate: TurnGate,
     /// The glow's painting over the picture (Flare Browser's), and the size it was last pushed for (px and the scale's
     /// bits); a frame still settling a new size is pushed again.
     painter: flare_surfaces::agent_glow::Painter,
@@ -190,7 +191,7 @@ impl Default for Agent {
             ind: Indicators::default(),
             ind_tab: None,
             label: String::new(),
-            turns: HashSet::new(),
+            gate: TurnGate::default(),
             // The device panel's images take RGBA: the painter writes it.
             painter: flare_surfaces::agent_glow::Painter::rgba(),
             glow_size: (0, 0, 0),
@@ -302,7 +303,19 @@ impl DeviceCtl {
             AgentReq::Launch { .. } | AgentReq::State | AgentReq::Boot { .. } => Some(true),
             AgentReq::List | AgentReq::Shutdown | AgentReq::Act(_) => None,
         };
+        // `device_state` only looks: it pulses a glow already on but never lights a dark one (Max, 2026-12-09: the
+        // turn has to act on the device).
+        let glance = matches!(call.req, AgentReq::State);
+        let glow_on =
+            self.agent.ind_tab.as_deref() == Some(call.tab.as_str()) && self.agent.ind.on();
+        // The turn has acted on its device (Max, 2026-12-09), counted even while the panel is out of sight, so the
+        // glow is there when it comes back.
+        if instant.is_some() && !glance {
+            let now = self.now();
+            self.agent.gate.act(&call.tab, now);
+        }
         if let Some(instant) = instant
+            && (!glance || glow_on)
             && self.indicators_drawn(&call.tab)
             && self.agent.ind_tab.as_deref().is_none_or(|t| t == call.tab)
         {
@@ -889,6 +902,7 @@ impl DeviceCtl {
         }
         self.agent.took_over.remove(&call.tab);
         let now = self.now();
+        self.agent.gate.act(&call.tab, now);
         let drawn = self.indicators_drawn(&call.tab);
         if drawn {
             if self.agent.ind_tab.as_deref() != Some(call.tab.as_str()) {
@@ -966,12 +980,18 @@ impl DeviceCtl {
             self.agent.ind.hide();
             self.agent.ind_tab = None;
         }
+        // A turn held after it left the hub's set with no stop said ends when its hold runs out.
+        for t in self.agent.gate.expire(now) {
+            if self.agent.ind_tab.as_deref() == Some(t.as_str()) {
+                self.agent.ind.turn_stop(now);
+            }
+        }
         self.agent_seed_turn();
         if self
             .agent
             .ind_tab
             .as_ref()
-            .is_some_and(|t| self.agent.turns.contains(t))
+            .is_some_and(|t| self.agent.gate.in_turn(t, now))
         {
             self.agent.ind.keep_on(now);
         }
@@ -1249,6 +1269,7 @@ impl DeviceCtl {
             );
         }
         self.agent.refs.remove(tab);
+        self.agent.gate.forget(tab);
         if self.agent.ind_tab.as_deref() == Some(tab) {
             self.agent.ind.hide();
             self.agent.ind_tab = None;
@@ -1261,31 +1282,33 @@ impl DeviceCtl {
         self.agent.ind_tab = None;
     }
 
-    /// The tabs whose agent is in a turn, as the hooks say (the prompt to the stop). The front panel's tab coming into
-    /// the set starts its glow, its tab leaving the set ends it. Only the changes count, so a glow ended early (a
-    /// minute with no call, the person's touch) is not started again until the next turn.
-    pub fn agent_set_turns(&mut self, turns: &HashSet<String>) {
-        if *turns == self.agent.turns {
+    /// The tabs whose agent is in a turn, as the hooks say (the prompt to the stop). Max, 2026-12-09: a turn starts
+    /// dark (the front panel's glow from before leaves), its first device call lights the glow, and the stop takes it
+    /// out. Only the changes count.
+    pub fn agent_set_turns(&mut self, turns: &Turns) {
+        let now = self.now();
+        let change = self.agent.gate.set(now, turns);
+        if change == Default::default() {
             return;
         }
-        let now = self.now();
         if let Some(t) = self.agent.ind_tab.clone() {
-            if self.agent.turns.contains(&t) && !turns.contains(&t) {
+            if change.began.contains(&t) && self.agent.gate.lit(&t, now) {
+                // The turn has already acted (it is back after a gap, or its call came just before the prompt).
+                self.agent.ind.light(now);
+            } else if change.ended.contains(&t) {
                 self.agent.ind.turn_stop(now);
-            } else if !self.agent.turns.contains(&t) && turns.contains(&t) {
-                self.agent.ind.set_still(!(self.agent.motion)());
-                self.agent.ind.turn_start(now);
+            } else if change.began.contains(&t) {
+                self.agent.ind.prompt(now);
             }
         }
-        self.agent.turns = turns.clone();
         self.agent_seed_turn();
         if self.agent.ind.needs_tick(now) {
             self.ensure_agent_tick();
         }
     }
 
-    /// The front panel's tab is in a turn and shows no indicators yet (it came to the front, or its turn began):
-    /// they belong to it now and its glow comes in.
+    /// The front panel's tab is in a turn that has acted on its device and shows no indicators yet (it came to the
+    /// front again): they belong to it now and its glow comes back.
     pub(super) fn agent_seed_turn(&mut self) {
         if self.agent.ind_tab.is_some() {
             return;
@@ -1293,16 +1316,16 @@ impl DeviceCtl {
         let Some(tab) = self.shown.clone() else {
             return;
         };
-        if !self.agent.turns.contains(&tab) || !self.indicators_drawn(&tab) {
+        let now = self.now();
+        if !self.agent.gate.lit(&tab, now) || !self.indicators_drawn(&tab) {
             return;
         }
-        let now = self.now();
         self.agent.ind.hide();
         if let Some(screen) = self.target_of(&tab).and_then(|t| self.screen_pt(&t)) {
             self.agent.ind.set_screen(screen);
         }
         self.agent.ind.set_still(!(self.agent.motion)());
-        self.agent.ind.turn_start(now);
+        self.agent.ind.light(now);
         self.agent.ind_tab = Some(tab);
         self.ensure_agent_tick();
     }

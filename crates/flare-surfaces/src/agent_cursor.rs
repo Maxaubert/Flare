@@ -7,7 +7,8 @@
 //! 2026-12-08: "match Flare Browser's look exactly"): it never jumps, it glides from where it is to each next target
 //! in [`GLIDE_MS`] on `cubic-bezier(.25, .8, .3, 1)` ([`crate::agent_glow::open_ease`]), and a first point comes in
 //! from the middle of the right edge, where the glow comes in. A press shows a ring ripple once the glide is over. It
-//! stays for the whole turn (the glow's), and goes at once when the turn ends or the person takes over. With
+//! stays while the glow does (from the turn's first action on the panel to the turn's end), and goes at once when the
+//! turn ends or the person takes over. With
 //! animation effects off nothing glides and nothing ripples: the pointer is placed at once.
 
 use crate::agent_glow::open_ease;
