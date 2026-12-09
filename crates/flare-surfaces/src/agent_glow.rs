@@ -468,19 +468,52 @@ impl Glow {
     }
 }
 
-/// Which tabs' glow may show, by Max's rule of 2026-12-09 (see the module's header): per agent turn the hooks tell
-/// of, dark from the prompt until the turn's first action on the panel, then on until the stop. The panel keeps its
-/// [`Glow`] (the look); this keeps whether the turn has earned it, which outlives a glow dropped while the panel is out
-/// of sight.
-#[derive(Debug, Default, Clone)]
-pub struct TurnGate {
-    /// The tabs whose agent is in a turn, as the hooks last said.
-    turns: std::collections::HashSet<String>,
-    /// The tabs whose agent acted on its panel since its turn began (or with no turn on).
-    acted: std::collections::HashSet<String>,
+/// One tab's turn as the agent hub tells it (`AgentHub::turn_ids`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Turn {
+    /// The agent is in a turn (working or asking the person).
+    pub on: bool,
+    /// The hooks' count of turn edges (the prompt, the stop) when the agent has hooks. `None`: a turn read from the
+    /// title or a remote host, which only its coming and going marks.
+    pub count: Option<u64>,
 }
 
-/// What a new set of turns changed: the tabs whose turn began (a prompt) and ended (a stop).
+/// The tabs in a turn, and the hooked tabs out of one (so a stop's new count is seen as the tab leaves).
+pub type Turns = std::collections::HashMap<String, Turn>;
+
+/// How long a hooked turn that leaves the hub's set with no stop said (the person answered a question and the work
+/// does not show yet, the output went quiet, an interrupt) still counts as on, ms. A stop moves the count, so a real
+/// end is at once.
+pub const TURN_HOLD_MS: u64 = 1_500;
+
+/// An action this soon before the prompt that starts a turn belongs to that turn, ms: the call was handled before
+/// the prompt's signal was read.
+pub const ACT_EARLY_MS: u64 = 300;
+
+/// Which tabs' glow may show, by Max's rule of 2026-12-09 (see the module's header): per agent turn, dark from the
+/// prompt until the turn's first action on the panel, then on until the stop. The panel keeps its [`Glow`] (the
+/// look); this keeps whether the turn has earned it, which outlives a glow dropped while the panel is out of sight.
+///
+/// A turn is told by the hooks' count where there is one: a new count is a new turn even when the tab never left the
+/// set (a stop and a queued prompt read in one batch), and the same count is the same turn even when the tab was out
+/// of the set for a while (an answered question). A tab with no count has a new turn each time it comes into the set.
+#[derive(Debug, Default, Clone)]
+pub struct TurnGate {
+    /// The tabs in a turn, as the hub last said, each with its count.
+    turns: std::collections::HashMap<String, Option<u64>>,
+    /// Hooked tabs that left the set with no stop said: since when (ms), and their count. Held on for
+    /// [`TURN_HOLD_MS`].
+    held: std::collections::HashMap<String, (u64, Option<u64>)>,
+    /// Each tab's turn number (the gate's own), one more at each new turn.
+    epoch: std::collections::HashMap<String, u64>,
+    /// The hooks' count each tab's turn number stands for.
+    count_of: std::collections::HashMap<String, Option<u64>>,
+    /// The turn number each tab last acted in, and when (ms).
+    acted: std::collections::HashMap<String, (u64, u64)>,
+}
+
+/// What a new set of turns changed: the tabs whose turn began (a prompt, or a turn back after a hold) and ended (a
+/// stop). A tab can be in both (its stop and next prompt at once): the end comes first.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct TurnChange {
     pub began: Vec<String>,
@@ -488,36 +521,137 @@ pub struct TurnChange {
 }
 
 impl TurnGate {
-    /// The tabs in a turn, as the hooks say now. A tab whose turn began or ended starts dark again: it has to act on
-    /// its panel to light the glow. Only the changes count.
-    pub fn set(&mut self, turns: &std::collections::HashSet<String>) -> TurnChange {
-        let mut began: Vec<String> = turns.difference(&self.turns).cloned().collect();
-        let mut ended: Vec<String> = self.turns.difference(turns).cloned().collect();
-        began.sort();
-        ended.sort();
-        for t in began.iter().chain(&ended) {
-            self.acted.remove(t);
+    /// The tabs in a turn, as the hub says at `now` (ms). A tab whose turn began or ended starts dark again: it has to
+    /// act on its panel to light the glow. Only the changes count. A tab that began in a turn that has already acted
+    /// (its turn back after a long gap, or a call handled just before the prompt) is [`TurnGate::lit`] at once.
+    pub fn set(&mut self, now: u64, turns: &Turns) -> TurnChange {
+        let mut c = TurnChange::default();
+        let on = |t: &str| turns.get(t).filter(|x| x.on);
+        // The count a tab out of a turn has now (None when the hub tells nothing of it).
+        let out_count = |t: &str| turns.get(t).and_then(|x| x.count);
+        let left: Vec<(String, Option<u64>)> = self
+            .turns
+            .iter()
+            .filter(|(t, _)| on(t.as_str()).is_none())
+            .map(|(t, n)| (t.clone(), *n))
+            .collect();
+        for (tab, count) in left {
+            self.turns.remove(&tab);
+            // Out with no stop said (the same count): held a moment. A stop (a new count) or no count: ended.
+            if count.is_some() && out_count(tab.as_str()) == count {
+                self.held.insert(tab, (now, count));
+            } else {
+                c.ended.push(tab);
+            }
         }
-        self.turns = turns.clone();
-        TurnChange { began, ended }
+        // A held turn whose stop is said while it is out ends at once.
+        let stopped: Vec<String> = self
+            .held
+            .iter()
+            .filter(|(t, (_, n))| on(t.as_str()).is_none() && out_count(t.as_str()) != *n)
+            .map(|(t, _)| t.clone())
+            .collect();
+        for t in stopped {
+            self.held.remove(&t);
+            c.ended.push(t);
+        }
+        for (tab, count) in turns
+            .iter()
+            .filter(|(_, x)| x.on)
+            .map(|(t, x)| (t, x.count))
+        {
+            let was = match self.turns.get(tab) {
+                Some(n) => Some(*n),
+                None => self.held.remove(tab).map(|(_, n)| n),
+            };
+            match was {
+                // The same turn: unchanged, or back within its hold.
+                Some(n) if n == count => {}
+                // A new count with the tab still on: the stop and the next prompt at once.
+                Some(_) => {
+                    c.ended.push(tab.clone());
+                    self.begin(tab, count, now, false);
+                    c.began.push(tab.clone());
+                }
+                None => {
+                    // A hooked turn back after its hold ran out is still the same turn; anything else is new.
+                    let same = count.is_some() && self.count_of.get(tab) == Some(&count);
+                    if !same {
+                        self.begin(tab, count, now, true);
+                    }
+                    c.began.push(tab.clone());
+                }
+            }
+            self.turns.insert(tab.clone(), count);
+        }
+        c.ended.extend(self.expire(now));
+        c.began.sort();
+        c.ended.sort();
+        c.ended.dedup();
+        c
     }
 
-    /// The agent acted on the tab's panel (a browser or device call): its glow shows from now to its turn's end.
-    pub fn act(&mut self, tab: &str) {
-        self.acted.insert(tab.to_string());
+    /// A new turn for `tab`: the actions of the last one do not count, unless the tab was in none (`from_out`) and
+    /// acted within [`ACT_EARLY_MS`].
+    fn begin(&mut self, tab: &str, count: Option<u64>, now: u64, from_out: bool) {
+        let e = self.epoch.entry(tab.to_string()).or_default();
+        let old = *e;
+        *e += 1;
+        let new = *e;
+        self.count_of.insert(tab.to_string(), count);
+        if from_out
+            && let Some(a) = self.acted.get_mut(tab)
+            && a.0 == old
+            && now.saturating_sub(a.1) <= ACT_EARLY_MS
+        {
+            a.0 = new;
+        }
     }
 
-    /// The tab's agent is in a turn the hooks tell of.
-    pub fn in_turn(&self, tab: &str) -> bool {
-        self.turns.contains(tab)
+    /// The held turns whose hold ran out by `now`: they end. The panels call it each frame, so the glow goes when the
+    /// hold does.
+    pub fn expire(&mut self, now: u64) -> Vec<String> {
+        let mut gone: Vec<String> = self
+            .held
+            .iter()
+            .filter(|(_, (since, _))| now.saturating_sub(*since) >= TURN_HOLD_MS)
+            .map(|(t, _)| t.clone())
+            .collect();
+        for t in &gone {
+            self.held.remove(t);
+        }
+        gone.sort();
+        gone
+    }
+
+    /// The agent acted on the tab's panel (a browser or device call) at `now` (ms): its glow shows from now to its
+    /// turn's end.
+    pub fn act(&mut self, tab: &str, now: u64) {
+        let e = self.epoch.get(tab).copied().unwrap_or(0);
+        self.acted.insert(tab.to_string(), (e, now));
+    }
+
+    /// The tab's agent is in a turn at `now` (ms): the hub says so, or it left the set less than [`TURN_HOLD_MS`] ago
+    /// with no stop said.
+    pub fn in_turn(&self, tab: &str, now: u64) -> bool {
+        self.turns.contains_key(tab)
+            || self
+                .held
+                .get(tab)
+                .is_some_and(|(since, _)| now.saturating_sub(*since) < TURN_HOLD_MS)
     }
 
     /// The tab's turn has had an action, so its glow shows (a panel back in sight wears it again).
-    pub fn lit(&self, tab: &str) -> bool {
-        self.turns.contains(tab) && self.acted.contains(tab)
+    pub fn lit(&self, tab: &str, now: u64) -> bool {
+        self.in_turn(tab, now)
+            && self
+                .acted
+                .get(tab)
+                .is_some_and(|(e, _)| Some(e) == self.epoch.get(tab))
     }
 
-    /// The tab is gone: it is forgotten.
+    /// The tab's panel closed: its actions are forgotten, so a panel opened again in the same turn is dark until the
+    /// agent acts on it again.
     pub fn forget(&mut self, tab: &str) {
         self.acted.remove(tab);
     }
@@ -1541,82 +1675,213 @@ mod tests {
         assert_eq!(g.target(10.0 + HOLD_S + 0.01), 0.0);
     }
 
-    fn set_of(tabs: &[&str]) -> std::collections::HashSet<String> {
-        tabs.iter().map(|t| t.to_string()).collect()
+    /// Tabs in a turn with no hooks' count (a title's or a remote host's turn).
+    fn plain(tabs: &[&str]) -> Turns {
+        let on = Turn {
+            on: true,
+            count: None,
+        };
+        tabs.iter().map(|t| (t.to_string(), on)).collect()
+    }
+
+    /// Tabs in a turn with their hooks' count.
+    fn hooked(tabs: &[(&str, u64)]) -> Turns {
+        tabs.iter()
+            .map(|(t, n)| {
+                let on = Turn {
+                    on: true,
+                    count: Some(*n),
+                };
+                (t.to_string(), on)
+            })
+            .collect()
+    }
+
+    /// Hooked tabs out of a turn, with their hooks' count.
+    fn out(tabs: &[(&str, u64)]) -> Turns {
+        tabs.iter()
+            .map(|(t, n)| {
+                let off = Turn {
+                    on: false,
+                    count: Some(*n),
+                };
+                (t.to_string(), off)
+            })
+            .collect()
     }
 
     /// Max, 2026-12-09: each turn starts dark, the first action lights it, it stays to the turn's end, and the next
-    /// turn has to act again.
+    /// turn has to act again. A turn with no count is told by the tab coming into the set and leaving it.
     #[test]
     fn a_turn_starts_dark_and_its_first_action_lights_it_to_the_end() {
         let mut g = TurnGate::default();
         // The prompt: in a turn, dark.
-        let c = g.set(&set_of(&["t1"]));
+        let c = g.set(0, &plain(&["t1"]));
         assert_eq!(c.began, ["t1"]);
         assert!(c.ended.is_empty());
-        assert!(g.in_turn("t1") && !g.lit("t1"), "a turn starts dark");
+        assert!(g.in_turn("t1", 0) && !g.lit("t1", 0), "a turn starts dark");
         // The same set again changes nothing.
-        assert_eq!(g.set(&set_of(&["t1"])), TurnChange::default());
-        assert!(!g.lit("t1"));
-        // The first action lights it; more actions and the hooks saying the same keep it lit.
-        g.act("t1");
-        assert!(g.lit("t1"));
-        g.act("t1");
-        assert_eq!(g.set(&set_of(&["t1"])), TurnChange::default());
-        assert!(g.lit("t1"), "it stays for the turn");
+        assert_eq!(g.set(1_000, &plain(&["t1"])), TurnChange::default());
+        assert!(!g.lit("t1", 1_000));
+        // The first action lights it; more actions and the hub saying the same keep it lit.
+        g.act("t1", 2_000);
+        assert!(g.lit("t1", 2_000));
+        g.act("t1", 3_000);
+        assert_eq!(g.set(60_000, &plain(&["t1"])), TurnChange::default());
+        assert!(g.lit("t1", 60_000), "it stays for the turn");
         // Another tab's turn is its own.
-        g.set(&set_of(&["t1", "t2"]));
-        assert!(g.lit("t1") && !g.lit("t2"));
-        // The stop: off.
-        let c = g.set(&set_of(&["t2"]));
+        g.set(61_000, &plain(&["t1", "t2"]));
+        assert!(g.lit("t1", 61_000) && !g.lit("t2", 61_000));
+        // The end: off at once (no count, no hold).
+        let c = g.set(62_000, &plain(&["t2"]));
         assert_eq!(c.ended, ["t1"]);
-        assert!(!g.in_turn("t1") && !g.lit("t1"));
+        assert!(!g.in_turn("t1", 62_000) && !g.lit("t1", 62_000));
         // The next prompt starts dark again: no glow carried over.
-        let c = g.set(&set_of(&["t1", "t2"]));
+        let c = g.set(70_000, &plain(&["t1", "t2"]));
         assert_eq!(c.began, ["t1"]);
-        assert!(!g.lit("t1"), "it has to act again");
-        g.act("t1");
-        assert!(g.lit("t1"));
+        assert!(!g.lit("t1", 70_000), "it has to act again");
+        g.act("t1", 71_000);
+        assert!(g.lit("t1", 71_000));
     }
 
-    /// An action with no turn the hooks tell of is not a turn's: it does not light a turn that begins later.
+    /// The same rule through the hooks' count: dark at the prompt, on at the first action, on to the stop, off at the
+    /// stop (the count moves, so no hold), dark again at the next prompt.
+    #[test]
+    fn a_hooked_turn_lights_at_its_first_action_and_ends_at_once_at_the_stop() {
+        let mut g = TurnGate::default();
+        let c = g.set(0, &hooked(&[("t1", 1)]));
+        assert_eq!(c.began, ["t1"]);
+        assert!(!g.lit("t1", 0), "dark at the prompt");
+        g.act("t1", 5_000);
+        assert!(g.lit("t1", 5_000), "on at the first action");
+        assert_eq!(g.set(9_000, &hooked(&[("t1", 1)])), TurnChange::default());
+        assert!(g.lit("t1", 90_000), "on for the whole turn");
+        // The stop takes the tab out of the set and moves the count: it ends at once, with no hold.
+        let c = g.set(100_000, &out(&[("t1", 2)]));
+        assert_eq!(c.ended, ["t1"]);
+        assert!(!g.in_turn("t1", 100_000) && !g.lit("t1", 100_000));
+        assert!(g.expire(100_000 + TURN_HOLD_MS).is_empty());
+        // The next prompt: a new count, dark.
+        let c = g.set(200_000, &hooked(&[("t1", 3)]));
+        assert_eq!(c.began, ["t1"]);
+        assert!(!g.lit("t1", 200_000), "the next turn has to act again");
+        g.act("t1", 201_000);
+        assert!(g.lit("t1", 201_000));
+    }
+
+    /// Review of PR 379: a stop and the next prompt read in one batch leave the tab in the set, but the count moved:
+    /// the turn ended and a new one began, dark.
+    #[test]
+    fn a_stop_and_the_next_prompt_at_once_still_start_the_next_turn_dark() {
+        let mut g = TurnGate::default();
+        g.set(0, &hooked(&[("t1", 1)]));
+        g.act("t1", 1_000);
+        assert!(g.lit("t1", 1_000));
+        let c = g.set(2_000, &hooked(&[("t1", 3)]));
+        assert_eq!(c.ended, ["t1"]);
+        assert_eq!(c.began, ["t1"]);
+        assert!(g.in_turn("t1", 2_000) && !g.lit("t1", 2_000));
+        // The stop alone with the tab still on (the spinner still up): the count moves, the glow goes.
+        g.act("t1", 3_000);
+        let c = g.set(4_000, &hooked(&[("t1", 4)]));
+        assert_eq!(c.ended, ["t1"]);
+        assert!(!g.lit("t1", 4_000));
+    }
+
+    /// Review of PR 379: the person answers a question and the work does not show at once (no working signal yet).
+    /// The turn is the same (the count did not move): a short gap is held, and a long one lights again as soon as the
+    /// turn is back, with no new action.
+    #[test]
+    fn an_answered_question_keeps_the_turns_glow() {
+        let mut g = TurnGate::default();
+        g.set(0, &hooked(&[("t1", 1)]));
+        g.act("t1", 1_000);
+        // The question is up: still in the set (asking is part of the turn).
+        assert_eq!(g.set(2_000, &hooked(&[("t1", 1)])), TurnChange::default());
+        // Answered: out of the set for a moment (the count did not move), then working again.
+        assert_eq!(g.set(3_000, &out(&[("t1", 1)])), TurnChange::default());
+        assert!(g.lit("t1", 3_500), "held while the work does not show");
+        assert_eq!(g.set(3_800, &hooked(&[("t1", 1)])), TurnChange::default());
+        assert!(g.lit("t1", 3_800));
+        assert!(g.expire(10_000).is_empty(), "back before the hold ran out");
+        // A longer gap: the hold runs out and the glow goes, then the same turn is back and lit again.
+        g.set(10_000, &out(&[("t1", 1)]));
+        assert_eq!(g.expire(10_000 + TURN_HOLD_MS), ["t1"]);
+        assert!(!g.lit("t1", 10_000 + TURN_HOLD_MS));
+        let c = g.set(20_000, &hooked(&[("t1", 1)]));
+        assert_eq!(c.began, ["t1"]);
+        assert!(g.lit("t1", 20_000), "the same turn, it has acted");
+        // Held, and then the stop is said while the tab is out: it ends at once.
+        g.set(30_000, &out(&[("t1", 1)]));
+        let c = g.set(30_200, &out(&[("t1", 2)]));
+        assert_eq!(c.ended, ["t1"]);
+        assert!(!g.in_turn("t1", 30_200));
+    }
+
+    /// Review of PR 379: an interrupt says no stop. The tab leaves the set; after the hold the turn ends, and the next
+    /// prompt (a new count) starts dark.
+    #[test]
+    fn an_interrupted_turn_ends_after_the_hold() {
+        let mut g = TurnGate::default();
+        g.set(0, &hooked(&[("t1", 1)]));
+        g.act("t1", 1_000);
+        g.set(2_000, &out(&[("t1", 1)]));
+        assert!(g.in_turn("t1", 2_000 + TURN_HOLD_MS - 1));
+        assert!(!g.in_turn("t1", 2_000 + TURN_HOLD_MS));
+        assert!(!g.lit("t1", 2_000 + TURN_HOLD_MS));
+        // `set` reports the end too when no frame took it first.
+        let c = g.set(2_000 + TURN_HOLD_MS, &out(&[("t1", 1)]));
+        assert_eq!(c.ended, ["t1"]);
+        let c = g.set(9_000, &hooked(&[("t1", 2)]));
+        assert_eq!(c.began, ["t1"]);
+        assert!(!g.lit("t1", 9_000));
+    }
+
+    /// An action with no turn on is not a turn's: it does not light a turn that begins later. Only one handled just
+    /// before the prompt's signal was read (within [`ACT_EARLY_MS`]) is the new turn's.
     #[test]
     fn an_action_with_no_turn_does_not_light_the_next_turn() {
         let mut g = TurnGate::default();
-        g.act("t1");
-        assert!(!g.in_turn("t1") && !g.lit("t1"));
-        g.set(&set_of(&["t1"]));
-        assert!(!g.lit("t1"), "the prompt starts dark");
-        g.act("t1");
-        g.forget("t1");
-        assert!(!g.lit("t1"), "a forgotten tab is dark");
+        g.act("t1", 0);
+        assert!(!g.in_turn("t1", 0) && !g.lit("t1", 0));
+        g.set(5_000, &hooked(&[("t1", 1)]));
+        assert!(!g.lit("t1", 5_000), "the prompt starts dark");
+        // The race: the call was handled a moment before the prompt that starts its turn.
+        let mut g = TurnGate::default();
+        g.act("t2", 10_000);
+        g.set(10_000 + ACT_EARLY_MS, &hooked(&[("t2", 1)]));
+        assert!(g.lit("t2", 10_000 + ACT_EARLY_MS), "the turn's own call");
+        // A forgotten tab (its panel closed) is dark.
+        g.forget("t2");
+        assert!(!g.lit("t2", 10_000 + ACT_EARLY_MS));
     }
 
     /// The panel's glow under the gate: dark at the prompt, in at the first request, held on past the idle end while
-    /// the hooks say the turn is on, out at the stop, dark at the next prompt.
+    /// the hub says the turn is on, out at the stop, dark at the next prompt.
     #[test]
     fn the_glow_follows_the_gate_through_two_turns() {
         let mut gate = TurnGate::default();
         let mut g = Glow::new(false);
-        gate.set(&set_of(&["t1"]));
+        gate.set(0, &hooked(&[("t1", 1)]));
         assert!(g.frame(0.0, false).is_none(), "dark at the prompt");
-        gate.act("t1");
+        gate.act("t1", 1_000);
         g.request(1.0, false);
         assert!(g.on());
         let mut t = 1.0;
         while t < 1.0 + IDLE_END_S * 2.0 {
             t += 1.0;
-            if gate.lit("t1") && g.on() {
+            if gate.lit("t1", (t * 1000.0) as u64) && g.on() {
                 g.turn_start(t);
             }
             g.frame(t, false);
         }
         assert!(g.on(), "held on for the turn");
-        gate.set(&set_of(&[]));
+        let c = gate.set((t * 1000.0) as u64, &hooked(&[("t1", 2)]));
+        assert_eq!(c.ended, ["t1"]);
         g.turn_stop(t, "stop");
         assert!(g.frame(t + 1.0, false).is_none(), "out at the stop");
-        gate.set(&set_of(&["t1"]));
-        assert!(!gate.lit("t1"));
+        gate.set(((t + 2.0) * 1000.0) as u64, &hooked(&[("t1", 3)]));
+        assert!(!gate.lit("t1", ((t + 2.0) * 1000.0) as u64));
         assert!(g.frame(t + 2.0, false).is_none(), "dark at the next prompt");
     }
 

@@ -38,7 +38,7 @@
 //! the window and the splitter.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::mpsc::Sender;
 use std::time::Instant;
@@ -47,7 +47,7 @@ use flare_ctl::{CancelFlag, CtlError, code};
 use flare_diag::agent_diag::DiagValue;
 use flare_diag::web_diag::{WebDiag, WebLine};
 use flare_surfaces::agent_cursor::AgentCursor;
-use flare_surfaces::agent_glow::{self, Glow, Look, Pic, TurnGate};
+use flare_surfaces::agent_glow::{self, Glow, Look, Pic, TurnGate, Turns};
 use flare_surfaces::agent_job::{
     Fail, GLIDE_MAX_MS, Ids, Job, JobError, Op as AgentOp, Out as JobOut, Page, RefMap,
 };
@@ -2560,7 +2560,7 @@ impl WebCtl {
     /// turn's first call lights it, Max 2026-12-09; with no turn on, one starts), and it grows while the call runs, or
     /// pulses for a moment.
     fn glow_request(&mut self, tab: &str, now: u64, instant: bool) {
-        self.gate.act(tab);
+        self.gate.act(tab, now);
         let reduced = !(self.motion)();
         let busy = self.tabs.get(tab).is_some_and(|t| t.agent.is_some());
         let s = Self::glow_now(now);
@@ -2584,24 +2584,40 @@ impl WebCtl {
         self.update_cursor();
     }
 
-    /// The tabs whose agent is in a turn, as the hooks say (the prompt to the stop). Max, 2026-12-09: a turn starts
+    /// `browser_state` from the agent: a look at the panel, not an action on the page. It pulses a glow already on
+    /// and never lights a dark one (Max, 2026-12-09: the turn has to act on the page).
+    pub fn agent_glance(&mut self, tab: &str) {
+        if self.glows.get(tab).is_some_and(|g| g.glow.on()) {
+            self.agent_pulse(tab);
+        }
+    }
+
+    /// The tabs whose agent is in a turn, as the hub says (the prompt to the stop). Max, 2026-12-09: a turn starts
     /// dark (a glow still on from a call with no turn leaves), its first browser call on the page lights the glow
     /// ([`WebCtl::glow_request`]), and the stop takes it out. Only the changes count.
-    pub fn set_turns(&mut self, turns: &HashSet<String>) {
-        let change = self.gate.set(turns);
+    pub fn set_turns(&mut self, turns: &Turns) {
+        let now = self.now_ms();
+        let change = self.gate.set(now, turns);
         if change == Default::default() {
             return;
         }
-        let now = self.now_ms();
         let s = Self::glow_now(now);
-        for tab in &change.began {
-            if let Some(g) = self.glows.get_mut(tab) {
-                g.glow.turn_stop(s, "turn");
-            }
-        }
         for tab in &change.ended {
             if let Some(g) = self.glows.get_mut(tab) {
                 g.glow.turn_stop(s, "stop");
+            }
+        }
+        let reduced = !(self.motion)();
+        for tab in &change.began {
+            if self.gate.lit(tab, now) {
+                // The turn has already acted (it is back after a gap, or its call came just before the prompt).
+                let g = self.glows.entry(tab.clone()).or_insert_with(|| TurnGlow {
+                    glow: Glow::new(reduced),
+                    look: None,
+                });
+                g.glow.turn_start(s);
+            } else if let Some(g) = self.glows.get_mut(tab) {
+                g.glow.turn_stop(s, "turn");
             }
         }
         self.step_glows(now);
@@ -2615,11 +2631,17 @@ impl WebCtl {
     /// and the pointer goes with its turn.
     fn step_glows(&mut self, now: u64) {
         let s = Self::glow_now(now);
+        // A turn held after it left the hub's set with no stop said ends when its hold runs out.
+        for tab in self.gate.expire(now) {
+            if let Some(g) = self.glows.get_mut(&tab) {
+                g.glow.turn_stop(s, "stop");
+            }
+        }
         let mut gone = Vec::new();
         for (tab, g) in self.glows.iter_mut() {
             // A turn the hooks still say is on does not end for a minute with no browser call (the agent may code for
             // longer); the idle end is for a turn no hook tells of.
-            if self.gate.in_turn(tab) && g.glow.on() {
+            if self.gate.in_turn(tab, now) && g.glow.on() {
                 g.glow.turn_start(s);
             }
             let busy = self.tabs.get(tab).is_some_and(|t| t.agent.is_some());

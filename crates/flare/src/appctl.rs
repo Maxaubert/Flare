@@ -4539,10 +4539,11 @@ impl AppCtl {
                 if self.session_tab_folder(&tab).is_none() {
                     return Err(no_tab());
                 }
-                // The agent's `browser_state` is an instant browser call of its turn: the page's glow pulses, as for
-                // navigate and open (Flare Browser's `PULSE_S`). A hook's call (no `tool`) never does.
+                // The agent's `browser_state` only looks at the panel: it pulses a glow already on (Flare Browser's
+                // `PULSE_S`) but does not light a dark one, since the turn has to act on the page (Max, 2026-12-09).
+                // A hook's call (no `tool`) never pulses.
                 if tool && self.web.has_tab(&tab) {
-                    self.web.agent_pulse(&tab);
+                    self.web.agent_glance(&tab);
                 }
                 // The agent's hooks name the folder its session works in: a relative file link is read from it.
                 if let Some(cwd) = cwd

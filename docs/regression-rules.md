@@ -6371,22 +6371,35 @@ agent in the tab that owns the panel (`AgentHub::turn_ids`, the hook phase, acte
 with no glow carried over from before (a glow still on from a call with no turn leaves, `ended` "turn"); the turn's
 first browser or device call on that panel brings the glow in, and it stays until the stop, then fades out
 (`flare_surfaces::agent_glow::TurnGate` keeps "in a turn" and "acted this turn" per tab, so a device panel back in
-sight wears the glow again only if its turn has acted). A browser or device call with no turn on lights it too, and it
-ends after 60 s with no call; a turn the hooks keep on never ends as idle. It grows while a call runs and shrinks between; navigate, open and the agent's `browser_state`
-(`panel.state` with `"tool": true`, never a hook's call) pulse it, as do the device panel's launch, state and boot. The
+sight wears the glow again only if its turn has acted). A turn is told by the hooks' count of turn edges
+(`AgentHub::turn_count`: UserPromptSubmit, Stop and StopFailure each move it), so a stop and a queued prompt read in
+one batch still end the glow and start the next turn dark. A hooked turn that leaves the working set with the same
+count (an answered question before the work shows again, an interrupt) is held for `TURN_HOLD_MS` (1.5 s): back in
+time, nothing changes; back later in the same count, it is lit again at once; not back, the glow fades. An action at
+most `ACT_EARLY_MS` (300 ms) before the prompt that starts a turn belongs to that turn. Closing the panel forgets the
+turn's actions: a panel opened again in the same turn is dark until the agent acts on it. A browser or device call with
+no turn on lights it too, and it ends after 60 s with no call; a turn the hooks keep on never ends as idle. It grows
+while a call runs and shrinks between; navigate, open and the device panel's launch and boot pulse it. The agent's
+`browser_state` (`panel.state` with `"tool": true`, never a hook's call) and `device_state` only look at the panel:
+they pulse a glow that is on and never light a dark one. The
 person's own input ends the call and takes the pointer; the glow stays for the turn (Flare Browser's behaviour). It is
 hidden while the page is not live and in front, the splitter is held or the window is minimised. Windows paints the
 four strips and the pointer every frame into one DIB each (at most 6 paint threads, unchanged frames skipped, a new size
 settled for 0.12 s); the device panel paints the same strips into Slint images. Held by the `agent_glow`,
 `agent_cursor` and `agent_label` tests in `flare-surfaces`, the `agent_cursor` tests in `flare-win`,
-`the_glow_rings_the_page_for_the_agents_whole_turn_and_grows_while_a_call_runs`,
+`the_glow_rings_the_page_from_the_turns_first_call_and_grows_while_a_call_runs`,
 `the_prompt_hook_starts_a_dark_turn_and_the_stop_hook_takes_the_glow_out`,
 `a_turn_the_hooks_keep_on_outlasts_a_minute_with_no_browser_call`,
-`the_agents_browser_state_pulses_the_glow_and_a_hooks_state_call_does_not`,
+`the_agents_browser_state_pulses_a_lit_glow_but_never_lights_a_dark_page`,
+`a_stop_and_a_queued_prompt_at_once_still_end_the_glow`, `a_hooked_turn_out_of_the_set_is_held_and_then_ends`,
 `the_pointer_comes_in_from_the_right_edge_glides_to_a_click_and_ripples_on_the_press` (`web_tests.rs`),
 `a_turn_starts_dark_and_its_first_action_lights_it_to_the_end`, `an_action_with_no_turn_does_not_light_the_next_turn`,
-`the_glow_follows_the_gate_through_two_turns` (`agent_glow.rs`), `a_prompt_takes_a_glow_from_before_out`
-(`indicator.rs`),
+`a_hooked_turn_lights_at_its_first_action_and_ends_at_once_at_the_stop`,
+`a_stop_and_the_next_prompt_at_once_still_start_the_next_turn_dark`, `an_answered_question_keeps_the_turns_glow`,
+`an_interrupted_turn_ends_after_the_hold`, `the_glow_follows_the_gate_through_two_turns` (`agent_glow.rs`),
+`a_prompt_takes_a_glow_from_before_out` (`indicator.rs`),
 `only_the_agents_browser_state_tool_is_a_turn_call` (`ctl_app.rs`), `the_pointer_comes_in_glides_to_the_tap_and_ripples`,
-`the_glow_follows_the_agents_turn` (`ui_tests/device_agent.rs`), the `indicator.rs` tests and the e2e `agentBrowser`.
+`the_glow_follows_the_agents_turn`, `a_stop_and_the_next_prompt_at_once_start_the_device_dark`,
+`an_action_out_of_sight_lights_the_panel_back_in_the_same_turn_only` (`ui_tests/device_agent.rs`), the `indicator.rs`
+tests and the e2e `agentBrowser`.
 Source: Max, 2026-12-08; the timing, Max, 2026-12-09.

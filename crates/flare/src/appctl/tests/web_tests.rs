@@ -2220,7 +2220,7 @@ fn the_person_taking_over_a_click_lets_go_of_the_button() {
 // ---- the agent's pointer and the turn's glow (Flare Browser's look, Max 2026-12-08) ----
 
 use flare_surfaces::agent_cursor::GLIDE_MAX_MS;
-use flare_surfaces::agent_glow::{FADE_OUT_S, IDLE_END_S, RESET_S};
+use flare_surfaces::agent_glow::{FADE_OUT_S, IDLE_END_S, RESET_S, TURN_HOLD_MS, Turn, Turns};
 use flare_win::agent_cursor::{recorded, recorded_border};
 
 /// A look of the shop, done.
@@ -2252,9 +2252,29 @@ fn edge(f: &Fx) -> (i64, i64) {
     on_page(f, 599.0, 200.0)
 }
 
-/// The hooks say which tabs are in a turn.
+/// The hub says which tabs are in a turn (a turn with no hooks' count: its coming and going mark it).
 fn turns(f: &Fx, tabs: &[&str]) {
-    let set: std::collections::HashSet<String> = tabs.iter().map(|t| t.to_string()).collect();
+    let on = Turn {
+        on: true,
+        count: None,
+    };
+    let set: Turns = tabs.iter().map(|t| (t.to_string(), on)).collect();
+    f.ctl.borrow_mut().web.set_turns(&set);
+    f.pump();
+}
+
+/// The hub says the tabs' hooked turns: each tab, whether it is in a turn, and its hooks' count.
+fn hooked_turns(f: &Fx, tabs: &[(&str, bool, u64)]) {
+    let set: Turns = tabs
+        .iter()
+        .map(|(t, on, n)| {
+            let turn = Turn {
+                on: *on,
+                count: Some(*n),
+            };
+            (t.to_string(), turn)
+        })
+        .collect();
     f.ctl.borrow_mut().web.set_turns(&set);
     f.pump();
 }
@@ -2410,7 +2430,7 @@ fn level(f: &Fx) -> u64 {
 }
 
 #[test]
-fn the_glow_rings_the_page_for_the_agents_whole_turn_and_grows_while_a_call_runs() {
+fn the_glow_rings_the_page_from_the_turns_first_call_and_grows_while_a_call_runs() {
     let (f, _h, _) = live(Opts::default());
     let slot = with_fake(&f);
     let id = up(&f, &slot);
@@ -2506,17 +2526,21 @@ fn the_prompt_hook_starts_a_dark_turn_and_the_stop_hook_takes_the_glow_out() {
     assert!(!border(&f).0, "the stop took it out");
 }
 
-/// `browser_state` is an instant call of the agent's turn, like navigate and open: the glow pulses. The hooks' own
-/// `panel.state` (no `tool`) leaves it resting.
+/// `browser_state` only looks at the panel: it pulses a glow the turn already lit and never lights a dark page (Max,
+/// 2026-12-09: the turn has to act on the page). The hooks' own `panel.state` (no `tool`) does neither.
 #[test]
-fn the_agents_browser_state_pulses_the_glow_and_a_hooks_state_call_does_not() {
+fn the_agents_browser_state_pulses_a_lit_glow_but_never_lights_a_dark_page() {
     let (f, _h, _) = live(Opts::default());
     let slot = with_fake(&f);
     let id = up(&f, &slot);
     f.h.advance(0);
+    // The agent's open (no turn on) lit the page; the prompt a while later takes that glow out.
+    agent_turn(&f, 1_000);
+    assert!(border(&f).0, "the open with no turn on");
     turns(&f, &[id.as_str()]);
-    frames(&f, 1_500);
-    assert!(level(&f) < 5, "no call: it rests ({})", level(&f));
+    assert_eq!(f.ctl.borrow().web.cursor_probe()["border"]["ended"], "turn");
+    agent_turn(&f, glow_gone_ms());
+    assert!(!border(&f).0, "the prompt starts dark");
     let state = |tool: bool| {
         ask(
             &f,
@@ -2535,9 +2559,91 @@ fn the_agents_browser_state_pulses_the_glow_and_a_hooks_state_call_does_not() {
     frames(&f, 300);
     assert!(!border(&f).0, "a hook's call does not light the turn");
     state(true);
-    assert!(border(&f).0, "the tool's call is the turn's first action");
+    frames(&f, 300);
+    assert!(!border(&f).0, "browser_state is no action on the page");
+    // The turn's first action lights it; then browser_state pulses it.
+    looked(&f, &slot, &id);
+    assert!(border(&f).0);
+    frames(&f, 1_500);
+    assert!(level(&f) < 5, "no call: it rests ({})", level(&f));
+    state(true);
     frames(&f, 300);
     assert!(level(&f) > 150, "the tool's call pulses ({})", level(&f));
+}
+
+/// Review of PR 379, through the hub: a stop and the next prompt (the prompt hook names the session) read in one
+/// batch leave the tab working, but the turn count moved: the glow ends, and the next turn is dark until it acts.
+#[test]
+fn a_stop_and_a_queued_prompt_at_once_still_end_the_glow() {
+    const PROMPT: &str =
+        "\x1b]777;flare-agent;state=working;session=0b7c3d2e-1f4a-4b5c-8d6e-7f8091a2b3c4\x07";
+    let (f, _h, _) = live(Opts::default());
+    let slot = with_fake(&f);
+    let id = up(&f, &slot);
+    f.h.advance(0);
+    agent_turn(&f, (IDLE_END_S * 1000.0) as u64 + 100);
+    agent_turn(&f, glow_gone_ms());
+    assert_eq!(f.claude_in("C:\\a"), id);
+    f.say("C:\\a", PROMPT);
+    f.pump_until("the hooks' turn", |f| f.ctl.borrow().hub.working(&id));
+    let n = f.ctl.borrow().hub.turn_count(&id);
+    assert!(n >= 1, "the prompt is a turn edge");
+    f.ctl.borrow_mut().web.agent_pulse(&id);
+    f.pump_until("the glow", |f| border(f).0);
+    f.say("C:\\a", &format!("{OSC_DONE}{PROMPT}"));
+    f.pump_until("the stop and the prompt", |f| {
+        f.ctl.borrow().hub.turn_count(&id) == n + 2
+    });
+    assert!(f.ctl.borrow().hub.working(&id), "the next turn is on");
+    assert_eq!(f.ctl.borrow().web.cursor_probe()["border"]["ended"], "stop");
+    agent_turn(&f, glow_gone_ms());
+    assert!(!border(&f).0, "the next turn is dark");
+    looked(&f, &slot, &id);
+    assert!(border(&f).0, "lit by its own action");
+}
+
+/// Review of PR 379: a hooked turn that leaves the set with no stop said (an answered question before the work shows
+/// again) keeps its glow; one that stays out past the hold (an interrupt) fades; the stop said while out ends it at
+/// once.
+#[test]
+fn a_hooked_turn_out_of_the_set_is_held_and_then_ends() {
+    let (f, _h, _) = live(Opts::default());
+    let slot = with_fake(&f);
+    let id = up(&f, &slot);
+    f.h.advance(0);
+    agent_turn(&f, 1_000);
+    hooked_turns(&f, &[(id.as_str(), true, 1)]);
+    looked(&f, &slot, &id);
+    frames(&f, 400);
+    assert!(border(&f).0);
+    // Answered: out a moment, back with the same count. The glow never left.
+    hooked_turns(&f, &[(id.as_str(), false, 1)]);
+    frames(&f, 800);
+    assert_eq!(f.ctl.borrow().web.cursor_probe()["border"]["on"], true);
+    hooked_turns(&f, &[(id.as_str(), true, 1)]);
+    frames(&f, TURN_HOLD_MS + 200);
+    assert_eq!(
+        f.ctl.borrow().web.cursor_probe()["border"]["on"],
+        true,
+        "held"
+    );
+    // An interrupt: out, no stop said. The glow ends with the hold.
+    hooked_turns(&f, &[(id.as_str(), false, 1)]);
+    frames(&f, TURN_HOLD_MS + 32);
+    assert_eq!(f.ctl.borrow().web.cursor_probe()["border"]["ended"], "stop");
+    agent_turn(&f, glow_gone_ms());
+    assert!(!border(&f).0, "the interrupted turn is dark");
+    // The next prompt is dark; its action lights it; its stop, said while out, ends it at once.
+    hooked_turns(&f, &[(id.as_str(), true, 2)]);
+    frames(&f, 400);
+    assert!(!border(&f).0);
+    looked(&f, &slot, &id);
+    assert!(border(&f).0);
+    hooked_turns(&f, &[(id.as_str(), false, 3)]);
+    agent_turn(&f, 16);
+    assert_eq!(f.ctl.borrow().web.cursor_probe()["border"]["ended"], "stop");
+    agent_turn(&f, glow_gone_ms());
+    assert!(!border(&f).0);
 }
 
 #[test]

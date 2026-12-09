@@ -214,14 +214,29 @@ fn the_pointer_comes_in_glides_to_the_tap_and_ripples() {
     assert_eq!(r.h.comp.get_panel_device_glow_strips().iter().count(), 0);
 }
 
-/// The hooks' turn (Max, 2026-12-09): the prompt leaves the front panel dark, the turn's first device call lights the
-/// glow, it stays past a minute with no call while the turn is on, the stop fades it, and the next prompt is dark again.
+/// `t1` in a turn, with the hooks' count `n`.
+fn turn(n: u64) -> flare_surfaces::agent_glow::Turns {
+    let on = flare_surfaces::agent_glow::Turn {
+        on: true,
+        count: Some(n),
+    };
+    [("t1".to_string(), on)].into()
+}
+
+/// A look at the device screen: an action of the turn.
+fn look(r: &mut Rig) {
+    let (rx, _) = r.call(AgentReq::Look { tree: false });
+    answer(r, &rx, 2_000).expect("the look answers");
+}
+
+/// The hooks' turn (Max, 2026-12-09): the prompt leaves the front panel dark, `device_state` (only a look at the
+/// panel) leaves it dark, the turn's first action lights the glow, it stays past a minute with no call while the turn
+/// is on, the stop fades it, and the next prompt is dark again.
 #[test]
 fn the_glow_follows_the_agents_turn() {
     let mut r = Rig::new();
     assert_eq!(r.h.comp.get_panel_device_glow(), 0.0, "no turn, no glow");
-    let on: std::collections::HashSet<String> = ["t1".to_string()].into();
-    r.dev.agent_set_turns(&on);
+    r.dev.agent_set_turns(&turn(1));
     r.at(300);
     assert_eq!(
         r.h.comp.get_panel_device_glow(),
@@ -231,9 +246,16 @@ fn the_glow_follows_the_agents_turn() {
     let (rx, _) = r.call(AgentReq::State);
     answer(&mut r, &rx, 2_000).expect("the state answers");
     r.at(300);
+    assert_eq!(
+        r.h.comp.get_panel_device_glow(),
+        0.0,
+        "device_state is no action"
+    );
+    look(&mut r);
+    r.at(300);
     assert!(
         r.h.comp.get_panel_device_glow() > 0.9,
-        "the turn's first call brings it in"
+        "the turn's first action brings it in"
     );
     assert_eq!(r.dot(), None, "no pointer before a touch");
     r.at(61_000);
@@ -241,6 +263,7 @@ fn the_glow_follows_the_agents_turn() {
         r.h.comp.get_panel_device_glow() > 0.9,
         "the turn is on: it stays"
     );
+    // The stop: out of the set, the count moved on.
     r.dev.agent_set_turns(&Default::default());
     r.at(16);
     let g = r.h.comp.get_panel_device_glow();
@@ -249,9 +272,64 @@ fn the_glow_follows_the_agents_turn() {
     assert_eq!(r.h.comp.get_panel_device_glow(), 0.0);
     assert!(!r.dev.agent_tick(), "nothing left to tick");
     // The next turn starts dark: it has to act again.
-    r.dev.agent_set_turns(&on);
+    r.dev.agent_set_turns(&turn(3));
     r.at(300);
     assert_eq!(r.h.comp.get_panel_device_glow(), 0.0, "dark again");
+}
+
+/// Review of PR 379: a stop and the next prompt read at once (the tab never leaves the set) still end the glow, and
+/// the next turn is dark until it acts.
+#[test]
+fn a_stop_and_the_next_prompt_at_once_start_the_device_dark() {
+    let mut r = Rig::new();
+    r.dev.agent_set_turns(&turn(1));
+    look(&mut r);
+    r.at(300);
+    assert!(r.h.comp.get_panel_device_glow() > 0.9);
+    r.dev.agent_set_turns(&turn(3));
+    r.at(600);
+    assert_eq!(
+        r.h.comp.get_panel_device_glow(),
+        0.0,
+        "the next turn is dark"
+    );
+    look(&mut r);
+    r.at(300);
+    assert!(
+        r.h.comp.get_panel_device_glow() > 0.9,
+        "lit by its own action"
+    );
+}
+
+/// Review of PR 379: an action made while the panel is out of sight counts for the turn: the panel back in the same
+/// turn wears the glow, and a panel back after the turn ended is dark.
+#[test]
+fn an_action_out_of_sight_lights_the_panel_back_in_the_same_turn_only() {
+    let mut r = Rig::new();
+    r.dev.agent_set_turns(&turn(1));
+    r.dev.set_minimised(true);
+    look(&mut r);
+    r.at(300);
+    r.dev.set_minimised(false);
+    // The tick after the window is back seeds the glow; it fades in from there.
+    r.at(16);
+    r.at(300);
+    assert!(
+        r.h.comp.get_panel_device_glow() > 0.9,
+        "back in sight in the turn that acted"
+    );
+    // Out of sight again, and the turn ends there.
+    r.dev.set_minimised(true);
+    r.at(16);
+    r.dev.agent_set_turns(&Default::default());
+    r.at(500);
+    r.dev.set_minimised(false);
+    r.at(600);
+    assert_eq!(
+        r.h.comp.get_panel_device_glow(),
+        0.0,
+        "back after the turn ended: dark"
+    );
 }
 
 #[test]

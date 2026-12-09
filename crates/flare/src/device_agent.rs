@@ -27,7 +27,7 @@ use flare_ctl::{CancelFlag, CtlError, code};
 use flare_device::indicator::{IndicatorFrame, Indicators};
 use flare_device::job::{DeviceOp, Fail, Input, Job, JobError, Out, Press};
 use flare_device::tree::{RefMap, UiNode, filter_tree};
-use flare_surfaces::agent_glow::{self, Step, TurnGate};
+use flare_surfaces::agent_glow::{self, Step, TurnGate, Turns};
 use serde_json::{Value, json};
 use slint::{ModelRc, VecModel};
 
@@ -303,12 +303,19 @@ impl DeviceCtl {
             AgentReq::Launch { .. } | AgentReq::State | AgentReq::Boot { .. } => Some(true),
             AgentReq::List | AgentReq::Shutdown | AgentReq::Act(_) => None,
         };
+        // `device_state` only looks: it pulses a glow already on but never lights a dark one (Max, 2026-12-09: the
+        // turn has to act on the device).
+        let glance = matches!(call.req, AgentReq::State);
+        let glow_on =
+            self.agent.ind_tab.as_deref() == Some(call.tab.as_str()) && self.agent.ind.on();
         // The turn has acted on its device (Max, 2026-12-09), counted even while the panel is out of sight, so the
         // glow is there when it comes back.
-        if instant.is_some() {
-            self.agent.gate.act(&call.tab);
+        if instant.is_some() && !glance {
+            let now = self.now();
+            self.agent.gate.act(&call.tab, now);
         }
         if let Some(instant) = instant
+            && (!glance || glow_on)
             && self.indicators_drawn(&call.tab)
             && self.agent.ind_tab.as_deref().is_none_or(|t| t == call.tab)
         {
@@ -895,7 +902,7 @@ impl DeviceCtl {
         }
         self.agent.took_over.remove(&call.tab);
         let now = self.now();
-        self.agent.gate.act(&call.tab);
+        self.agent.gate.act(&call.tab, now);
         let drawn = self.indicators_drawn(&call.tab);
         if drawn {
             if self.agent.ind_tab.as_deref() != Some(call.tab.as_str()) {
@@ -973,12 +980,18 @@ impl DeviceCtl {
             self.agent.ind.hide();
             self.agent.ind_tab = None;
         }
+        // A turn held after it left the hub's set with no stop said ends when its hold runs out.
+        for t in self.agent.gate.expire(now) {
+            if self.agent.ind_tab.as_deref() == Some(t.as_str()) {
+                self.agent.ind.turn_stop(now);
+            }
+        }
         self.agent_seed_turn();
         if self
             .agent
             .ind_tab
             .as_ref()
-            .is_some_and(|t| self.agent.gate.in_turn(t))
+            .is_some_and(|t| self.agent.gate.in_turn(t, now))
         {
             self.agent.ind.keep_on(now);
         }
@@ -1272,14 +1285,17 @@ impl DeviceCtl {
     /// The tabs whose agent is in a turn, as the hooks say (the prompt to the stop). Max, 2026-12-09: a turn starts
     /// dark (the front panel's glow from before leaves), its first device call lights the glow, and the stop takes it
     /// out. Only the changes count.
-    pub fn agent_set_turns(&mut self, turns: &HashSet<String>) {
-        let change = self.agent.gate.set(turns);
+    pub fn agent_set_turns(&mut self, turns: &Turns) {
+        let now = self.now();
+        let change = self.agent.gate.set(now, turns);
         if change == Default::default() {
             return;
         }
-        let now = self.now();
         if let Some(t) = self.agent.ind_tab.clone() {
-            if change.ended.contains(&t) {
+            if change.began.contains(&t) && self.agent.gate.lit(&t, now) {
+                // The turn has already acted (it is back after a gap, or its call came just before the prompt).
+                self.agent.ind.light(now);
+            } else if change.ended.contains(&t) {
                 self.agent.ind.turn_stop(now);
             } else if change.began.contains(&t) {
                 self.agent.ind.prompt(now);
@@ -1300,10 +1316,10 @@ impl DeviceCtl {
         let Some(tab) = self.shown.clone() else {
             return;
         };
-        if !self.agent.gate.lit(&tab) || !self.indicators_drawn(&tab) {
+        let now = self.now();
+        if !self.agent.gate.lit(&tab, now) || !self.indicators_drawn(&tab) {
             return;
         }
-        let now = self.now();
         self.agent.ind.hide();
         if let Some(screen) = self.target_of(&tab).and_then(|t| self.screen_pt(&t)) {
             self.agent.ind.set_screen(screen);
