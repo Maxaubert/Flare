@@ -2257,6 +2257,7 @@ fn turns(f: &Fx, tabs: &[&str]) {
     let on = Turn {
         on: true,
         count: None,
+        asking: false,
     };
     let set: Turns = tabs.iter().map(|t| (t.to_string(), on)).collect();
     f.ctl.borrow_mut().web.set_turns(&set);
@@ -2271,6 +2272,7 @@ fn hooked_turns(f: &Fx, tabs: &[(&str, bool, u64)]) {
             let turn = Turn {
                 on: *on,
                 count: Some(*n),
+                asking: false,
             };
             (t.to_string(), turn)
         })

@@ -476,6 +476,9 @@ pub struct Turn {
     /// The hooks' count of turn edges (the prompt, the stop) when the agent has hooks. `None`: a turn read from the
     /// title or a remote host, which only its coming and going marks.
     pub count: Option<u64>,
+    /// The agent is asking the person (a question box is up). A turn that leaves while asking may come back lit
+    /// after its hold ran out (the answer, then a long tool); any other exit with no stop (an interrupt) may not.
+    pub asking: bool,
 }
 
 /// The tabs in a turn, and the hooked tabs out of one (so a stop's new count is seen as the tab leaves).
@@ -495,19 +498,21 @@ pub const ACT_EARLY_MS: u64 = 300;
 /// look); this keeps whether the turn has earned it, which outlives a glow dropped while the panel is out of sight.
 ///
 /// A turn is told by the hooks' count where there is one: a new count is a new turn even when the tab never left the
-/// set (a stop and a queued prompt read in one batch), and the same count is the same turn even when the tab was out
-/// of the set for a while (an answered question). A tab with no count has a new turn each time it comes into the set.
+/// set (a stop and a queued prompt read in one batch), and the same count is the same turn while the tab is out of the
+/// set for less than [`TURN_HOLD_MS`], or for longer when it left while asking the person (an answered question, then
+/// a long tool). Any other return after the hold (an interrupt, then the next prompt's spinner before its hook) is a
+/// new turn, dark. A tab with no count has a new turn each time it comes into the set.
 #[derive(Debug, Default, Clone)]
 pub struct TurnGate {
-    /// The tabs in a turn, as the hub last said, each with its count.
-    turns: std::collections::HashMap<String, Option<u64>>,
-    /// Hooked tabs that left the set with no stop said: since when (ms), and their count. Held on for
-    /// [`TURN_HOLD_MS`].
-    held: std::collections::HashMap<String, (u64, Option<u64>)>,
+    /// The tabs in a turn, as the hub last said, each with its count and whether it is asking the person.
+    turns: std::collections::HashMap<String, (Option<u64>, bool)>,
+    /// Hooked tabs that left the set with no stop said: since when (ms), their count, and whether they were asking.
+    /// Held on for [`TURN_HOLD_MS`].
+    held: std::collections::HashMap<String, (u64, Option<u64>, bool)>,
     /// Each tab's turn number (the gate's own), one more at each new turn.
     epoch: std::collections::HashMap<String, u64>,
-    /// The hooks' count each tab's turn number stands for.
-    count_of: std::collections::HashMap<String, Option<u64>>,
+    /// Hooked turns whose hold ran out after they left while asking: the count they may come back with, lit.
+    resumable: std::collections::HashMap<String, Option<u64>>,
     /// The turn number each tab last acted in, and when (ms).
     acted: std::collections::HashMap<String, (u64, u64)>,
 }
@@ -529,40 +534,42 @@ impl TurnGate {
         let on = |t: &str| turns.get(t).filter(|x| x.on);
         // The count a tab out of a turn has now (None when the hub tells nothing of it).
         let out_count = |t: &str| turns.get(t).and_then(|x| x.count);
-        let left: Vec<(String, Option<u64>)> = self
+        let left: Vec<(String, (Option<u64>, bool))> = self
             .turns
             .iter()
             .filter(|(t, _)| on(t.as_str()).is_none())
             .map(|(t, n)| (t.clone(), *n))
             .collect();
-        for (tab, count) in left {
+        for (tab, (count, asking)) in left {
             self.turns.remove(&tab);
             // Out with no stop said (the same count): held a moment. A stop (a new count) or no count: ended.
             if count.is_some() && out_count(tab.as_str()) == count {
-                self.held.insert(tab, (now, count));
+                self.held.insert(tab, (now, count, asking));
             } else {
                 c.ended.push(tab);
             }
         }
-        // A held turn whose stop is said while it is out ends at once.
+        // A held or resumable turn whose stop is said while it is out ends at once.
         let stopped: Vec<String> = self
             .held
             .iter()
-            .filter(|(t, (_, n))| on(t.as_str()).is_none() && out_count(t.as_str()) != *n)
+            .filter(|(t, (_, n, _))| on(t.as_str()).is_none() && out_count(t.as_str()) != *n)
             .map(|(t, _)| t.clone())
             .collect();
         for t in stopped {
             self.held.remove(&t);
             c.ended.push(t);
         }
-        for (tab, count) in turns
+        self.resumable
+            .retain(|t, n| on(t.as_str()).is_some() || out_count(t.as_str()) == *n);
+        for (tab, count, asking) in turns
             .iter()
             .filter(|(_, x)| x.on)
-            .map(|(t, x)| (t, x.count))
+            .map(|(t, x)| (t, x.count, x.asking))
         {
             let was = match self.turns.get(tab) {
-                Some(n) => Some(*n),
-                None => self.held.remove(tab).map(|(_, n)| n),
+                Some((n, _)) => Some(*n),
+                None => self.held.remove(tab).map(|(_, n, _)| n),
             };
             match was {
                 // The same turn: unchanged, or back within its hold.
@@ -570,19 +577,20 @@ impl TurnGate {
                 // A new count with the tab still on: the stop and the next prompt at once.
                 Some(_) => {
                     c.ended.push(tab.clone());
-                    self.begin(tab, count, now, false);
+                    self.begin(tab, now, false);
                     c.began.push(tab.clone());
                 }
                 None => {
-                    // A hooked turn back after its hold ran out is still the same turn; anything else is new.
-                    let same = count.is_some() && self.count_of.get(tab) == Some(&count);
+                    // A hooked turn back after its hold ran out, which left while asking, is still the same turn;
+                    // anything else is new.
+                    let same = count.is_some() && self.resumable.remove(tab) == Some(count);
                     if !same {
-                        self.begin(tab, count, now, true);
+                        self.begin(tab, now, true);
                     }
                     c.began.push(tab.clone());
                 }
             }
-            self.turns.insert(tab.clone(), count);
+            self.turns.insert(tab.clone(), (count, asking));
         }
         c.ended.extend(self.expire(now));
         c.began.sort();
@@ -593,12 +601,12 @@ impl TurnGate {
 
     /// A new turn for `tab`: the actions of the last one do not count, unless the tab was in none (`from_out`) and
     /// acted within [`ACT_EARLY_MS`].
-    fn begin(&mut self, tab: &str, count: Option<u64>, now: u64, from_out: bool) {
+    fn begin(&mut self, tab: &str, now: u64, from_out: bool) {
         let e = self.epoch.entry(tab.to_string()).or_default();
         let old = *e;
         *e += 1;
         let new = *e;
-        self.count_of.insert(tab.to_string(), count);
+        self.resumable.remove(tab);
         if from_out
             && let Some(a) = self.acted.get_mut(tab)
             && a.0 == old
@@ -609,16 +617,18 @@ impl TurnGate {
     }
 
     /// The held turns whose hold ran out by `now`: they end. The panels call it each frame, so the glow goes when the
-    /// hold does.
+    /// hold does. One that left while asking may still come back lit with its count.
     pub fn expire(&mut self, now: u64) -> Vec<String> {
         let mut gone: Vec<String> = self
             .held
             .iter()
-            .filter(|(_, (since, _))| now.saturating_sub(*since) >= TURN_HOLD_MS)
+            .filter(|(_, (since, _, _))| now.saturating_sub(*since) >= TURN_HOLD_MS)
             .map(|(t, _)| t.clone())
             .collect();
         for t in &gone {
-            self.held.remove(t);
+            if let Some((_, count, true)) = self.held.remove(t) {
+                self.resumable.insert(t.clone(), count);
+            }
         }
         gone.sort();
         gone
@@ -638,7 +648,7 @@ impl TurnGate {
             || self
                 .held
                 .get(tab)
-                .is_some_and(|(since, _)| now.saturating_sub(*since) < TURN_HOLD_MS)
+                .is_some_and(|(since, _, _)| now.saturating_sub(*since) < TURN_HOLD_MS)
     }
 
     /// The tab's turn has had an action, so its glow shows (a panel back in sight wears it again).
@@ -1680,8 +1690,23 @@ mod tests {
         let on = Turn {
             on: true,
             count: None,
+            asking: false,
         };
         tabs.iter().map(|t| (t.to_string(), on)).collect()
+    }
+
+    /// Hooked tabs in a turn, asking the person.
+    fn asking(tabs: &[(&str, u64)]) -> Turns {
+        tabs.iter()
+            .map(|(t, n)| {
+                let on = Turn {
+                    on: true,
+                    count: Some(*n),
+                    asking: true,
+                };
+                (t.to_string(), on)
+            })
+            .collect()
     }
 
     /// Tabs in a turn with their hooks' count.
@@ -1691,6 +1716,7 @@ mod tests {
                 let on = Turn {
                     on: true,
                     count: Some(*n),
+                    asking: false,
                 };
                 (t.to_string(), on)
             })
@@ -1704,6 +1730,7 @@ mod tests {
                 let off = Turn {
                     on: false,
                     count: Some(*n),
+                    asking: false,
                 };
                 (t.to_string(), off)
             })
@@ -1797,14 +1824,16 @@ mod tests {
         g.set(0, &hooked(&[("t1", 1)]));
         g.act("t1", 1_000);
         // The question is up: still in the set (asking is part of the turn).
-        assert_eq!(g.set(2_000, &hooked(&[("t1", 1)])), TurnChange::default());
+        assert_eq!(g.set(2_000, &asking(&[("t1", 1)])), TurnChange::default());
         // Answered: out of the set for a moment (the count did not move), then working again.
         assert_eq!(g.set(3_000, &out(&[("t1", 1)])), TurnChange::default());
         assert!(g.lit("t1", 3_500), "held while the work does not show");
         assert_eq!(g.set(3_800, &hooked(&[("t1", 1)])), TurnChange::default());
         assert!(g.lit("t1", 3_800));
         assert!(g.expire(10_000).is_empty(), "back before the hold ran out");
-        // A longer gap: the hold runs out and the glow goes, then the same turn is back and lit again.
+        // A longer gap after another question: the hold runs out and the glow goes, then the same turn is back and
+        // lit again.
+        g.set(9_000, &asking(&[("t1", 1)]));
         g.set(10_000, &out(&[("t1", 1)]));
         assert_eq!(g.expire(10_000 + TURN_HOLD_MS), ["t1"]);
         assert!(!g.lit("t1", 10_000 + TURN_HOLD_MS));
@@ -1835,6 +1864,14 @@ mod tests {
         let c = g.set(9_000, &hooked(&[("t1", 2)]));
         assert_eq!(c.began, ["t1"]);
         assert!(!g.lit("t1", 9_000));
+        // The next prompt's spinner can show before its hook moves the count: back in the set with the old count
+        // after the hold, not asking when it left, is a new turn, dark.
+        g.act("t1", 10_000);
+        g.set(11_000, &out(&[("t1", 2)]));
+        g.expire(11_000 + TURN_HOLD_MS);
+        let c = g.set(20_000, &hooked(&[("t1", 2)]));
+        assert_eq!(c.began, ["t1"]);
+        assert!(!g.lit("t1", 20_000), "an interrupted turn is not resumed");
     }
 
     /// An action with no turn on is not a turn's: it does not light a turn that begins later. Only one handled just

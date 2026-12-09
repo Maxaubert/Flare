@@ -6375,7 +6375,9 @@ sight wears the glow again only if its turn has acted). A turn is told by the ho
 (`AgentHub::turn_count`: UserPromptSubmit, Stop and StopFailure each move it), so a stop and a queued prompt read in
 one batch still end the glow and start the next turn dark. A hooked turn that leaves the working set with the same
 count (an answered question before the work shows again, an interrupt) is held for `TURN_HOLD_MS` (1.5 s): back in
-time, nothing changes; back later in the same count, it is lit again at once; not back, the glow fades. An action at
+time, nothing changes; not back, the glow fades. Back later with the same count, it is lit again at once only if it
+left while asking the person (an answer, then a long tool); any other late return (an interrupt, then the next prompt's
+spinner before its hook) is a new turn, dark. An action at
 most `ACT_EARLY_MS` (300 ms) before the prompt that starts a turn belongs to that turn. Closing the panel forgets the
 turn's actions: a panel opened again in the same turn is dark until the agent acts on it. A browser or device call with
 no turn on lights it too, and it ends after 60 s with no call; a turn the hooks keep on never ends as idle. It grows

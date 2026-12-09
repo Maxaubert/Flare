@@ -219,6 +219,7 @@ fn turn(n: u64) -> flare_surfaces::agent_glow::Turns {
     let on = flare_surfaces::agent_glow::Turn {
         on: true,
         count: Some(n),
+        asking: false,
     };
     [("t1".to_string(), on)].into()
 }

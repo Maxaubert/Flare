@@ -1113,13 +1113,22 @@ impl AgentHub {
                     Turn {
                         on: false,
                         count: Some(count),
+                        asking: false,
                     },
                 ))
             })
             .collect();
         for t in on {
             let count = count(t.as_str());
-            turns.insert(t.clone(), Turn { on: true, count });
+            let asking = self.ind.question_ids().contains(t);
+            turns.insert(
+                t.clone(),
+                Turn {
+                    on: true,
+                    count,
+                    asking,
+                },
+            );
         }
         turns
     }

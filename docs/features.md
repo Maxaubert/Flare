@@ -1295,8 +1295,9 @@ MCP tools and how a look is written for the model).
   stays until the stop. The next turn is dark again until it acts on the page (Max, 2026-12-09: "every time it has to
   proove that it still sues the browser"). A turn is counted by its hooks (each prompt and stop moves a count), so a
   stop and a queued prompt read at once still start the next turn dark. A turn that leaves the working set with no stop
-  said (an answered question before the work shows again) keeps its glow for 1.5 s, and comes back lit if it returns
-  later in the same turn; an interrupt (no stop) fades after those 1.5 s. It grows while a browser call runs and shrinks
+  said (an answered question before the work shows again) keeps its glow for 1.5 s; one that left while asking comes
+  back lit if it returns later in the same turn. An interrupt (no stop) fades after those 1.5 s, and the next turn is
+  dark. It grows while a browser call runs and shrinks
   back between calls; navigate and open pulse it, and `browser_state` (a look at the panel, no action) pulses it only
   once it is on. A browser call with no turn on lights it too, and it ends a minute after the last call; a turn the
   hooks keep on never ends that way. Closing the panel forgets the turn's actions: opened again in the same turn, it is
