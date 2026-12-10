@@ -271,7 +271,7 @@ mod tests {
         // The device panel's row is drawn on macOS only.
         assert_eq!(
             n,
-            52 + usize::from(crate::page::agents::device_section_drawn())
+            55 + usize::from(crate::page::agents::device_section_drawn())
         );
         assert!(
             settings_index(&IndexEnv {
@@ -356,7 +356,7 @@ mod tests {
                 .find(|e| e.id == "quickview-on")
                 .unwrap_or_else(|| panic!("{q} misses the quick view row"));
             assert_eq!(hit.page, "agents", "{q}");
-            assert_eq!(hit.section, "Claude Code", "{q}");
+            assert_eq!(hit.section, "Quick view", "{q}");
         }
     }
 

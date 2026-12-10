@@ -209,6 +209,7 @@ pub fn creds_file() -> Option<PathBuf> {
 
 /// When the credentials file last changed (none without one, as on a Mac that keeps the login in the keychain).
 pub fn creds_stamp() -> Option<SystemTime> {
+    // sync-ok: the account source's worker, never the UI thread
     std::fs::metadata(creds_file()?)
         .and_then(|m| m.modified())
         .ok()
@@ -221,12 +222,14 @@ fn read_creds() -> Option<String> {
     {
         return Some(s);
     }
+    // sync-ok: the account source's worker, never the UI thread
     std::fs::read_to_string(creds_file()?).ok()
 }
 
 /// `security find-generic-password -s "Claude Code-credentials" -w` (macOS; not tested on this PC). Its error output
 /// is dropped unread.
 fn keychain_creds() -> Option<String> {
+    // sync-ok: the account source's worker, never the UI thread
     let out = std::process::Command::new("/usr/bin/security")
         .args([
             "find-generic-password",
@@ -236,7 +239,7 @@ fn keychain_creds() -> Option<String> {
         ])
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .output()
+        .output() // sync-ok: the account source's worker, never the UI thread
         .ok()?;
     if !out.status.success() {
         return None;

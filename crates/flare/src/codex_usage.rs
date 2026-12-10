@@ -74,6 +74,7 @@ pub enum CodexLogin {
 /// Whether Codex is found under `home`: a ChatGPT login, else a session record with limits. An API-key-only file with
 /// no such record hides the tab (API keys have no plan windows).
 pub fn codex_found(home: &Path) -> Option<CodexLogin> {
+    // sync-ok: the quick view's worker or the start's look, never the UI thread
     if let Ok(text) = std::fs::read_to_string(home.join("auth.json"))
         && has_chatgpt_login(&text)
     {
@@ -94,6 +95,7 @@ fn has_chatgpt_login(auth: &str) -> bool {
 
 /// When `auth.json` last changed (a new login cuts a login wait short).
 pub fn auth_stamp(home: &Path) -> Option<SystemTime> {
+    // sync-ok: the quick view's worker or the start's look, never the UI thread
     std::fs::metadata(home.join("auth.json"))
         .and_then(|m| m.modified())
         .ok()
@@ -339,6 +341,7 @@ fn session_files(home: &Path) -> Vec<PathBuf> {
     let mut dirs = vec![home.join("sessions")];
     let mut seen = 0;
     while let Some(d) = dirs.pop() {
+        // sync-ok: the quick view's worker or the start's look, never the UI thread
         let Ok(rd) = std::fs::read_dir(&d) else {
             continue;
         };
@@ -360,7 +363,7 @@ fn session_files(home: &Path) -> Vec<PathBuf> {
             }
         }
     }
-    found.sort_by(|a, b| b.0.cmp(&a.0));
+    found.sort_by_key(|f| std::cmp::Reverse(f.0));
     found
         .into_iter()
         .take(JSONL_FILES)
@@ -370,6 +373,7 @@ fn session_files(home: &Path) -> Vec<PathBuf> {
 
 /// The last [`JSONL_TAIL`] bytes of a file, from the first whole line.
 fn tail(p: &Path) -> Option<String> {
+    // sync-ok: the quick view's worker or the start's look, never the UI thread
     let mut f = std::fs::File::open(p).ok()?;
     let len = f.metadata().ok()?.len();
     let from = len.saturating_sub(JSONL_TAIL);
@@ -490,6 +494,7 @@ pub fn fetch_with(
 
 /// The real try under `home`.
 pub fn fetch_live(home: &Path, now_unix: i64) -> Result<CodexReading, Failure> {
+    // sync-ok: the quick view's worker or the start's look, never the UI thread
     let auth = std::fs::read_to_string(home.join("auth.json")).ok();
     fetch_with(
         auth,
@@ -520,6 +525,7 @@ fn http_get(
         req = req.header("chatgpt-account-id", a.0.as_str());
     }
     let mut resp = req.call().map_err(|_| Failure::Network)?;
+    // sync-ok: the quick view's worker or the start's look, never the UI thread
     let status = resp.status().as_u16();
     if status != 200 {
         return Ok((status, String::new()));
@@ -528,7 +534,7 @@ fn http_get(
         .body_mut()
         .with_config()
         .limit(BODY_MAX)
-        .read_to_string()
+        .read_to_string() // sync-ok: the quick view's worker or the start's look, never the UI thread
         .map_err(|_| Failure::Network)?;
     Ok((status, body))
 }

@@ -69,8 +69,12 @@ pub fn current_id(id: &str) -> &str {
 pub const PROVIDER_KEY: &str = "flare.quickview.provider";
 /// The AIs hidden in Settings (a JSON list of `claude`, `codex`, `agy`; unknown values kept).
 pub const HIDDEN_AIS_KEY: &str = "flare.quickview.hidden_ais";
-/// The AIs, in the strip's order.
-pub const AIS: [&str; 3] = ["claude", "codex", "agy"];
+/// The AIs, in the strip's order: the ids of `flare_agent::kinds::RESUMABLE_AGENTS` (this crate cannot depend on it;
+/// the flare crate's `the_settings_ais_are_the_agent_list` pins the two together).
+pub const AIS: [&str; 3] = [AI_CLAUDE, AI_CODEX, AI_AGY];
+const AI_CLAUDE: &str = "claude";
+const AI_CODEX: &str = "codex";
+const AI_AGY: &str = "agy";
 
 /// The AI the card last showed, if it is one of [`AIS`] (junk reads as none: the first shown AI).
 pub fn quickview_provider(s: &PrefStore) -> Option<String> {
@@ -95,6 +99,59 @@ pub fn hidden_ais(s: &PrefStore) -> Vec<String> {
 
 pub fn set_hidden_ais(s: &PrefStore, list: &[String]) {
     s.set(HIDDEN_AIS_KEY, &json!(list).to_string());
+}
+
+/// The AIs the window found on this computer (written by the window after its look at start, read by Settings).
+pub const FOUND_AIS_KEY: &str = "flare.quickview.found_ais";
+
+/// The AIs found on this computer; `None` before the window first looked.
+pub fn found_ais(s: &PrefStore) -> Option<Vec<String>> {
+    s.get(FOUND_AIS_KEY)
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .map(|v| {
+            id_list(Some(&v))
+                .into_iter()
+                .filter(|a| AIS.contains(&a.as_str()))
+                .collect()
+        })
+}
+
+pub fn set_found_ais(s: &PrefStore, list: &[&str]) {
+    let now = json!(list).to_string();
+    if s.get(FOUND_AIS_KEY).as_deref() != Some(now.as_str()) {
+        s.set(FOUND_AIS_KEY, &now);
+    }
+}
+
+/// The AIs whose tab shows (rule 1469): found and not hidden, in the strip's order; Claude alone when none is left.
+pub fn shown_ais(found: &[String], hidden: &[String]) -> Vec<&'static str> {
+    let shown: Vec<&'static str> = AIS
+        .into_iter()
+        .filter(|a| found.iter().any(|f| f == a) && !hidden.iter().any(|h| h == a))
+        .collect();
+    if shown.is_empty() {
+        vec!["claude"]
+    } else {
+        shown
+    }
+}
+
+/// Shows or hides one AI's tab. Hiding the last tab shown is refused (false); so is an id that is no AI.
+pub fn set_ai_shown(s: &PrefStore, ai: &str, on: bool) -> bool {
+    if !AIS.contains(&ai) {
+        return false;
+    }
+    let found = found_ais(s).unwrap_or_else(|| AIS.iter().map(|a| a.to_string()).collect());
+    let mut hidden = hidden_ais(s);
+    if !on && shown_ais(&found, &hidden) == [ai] {
+        return false;
+    }
+    hidden.retain(|h| h != ai);
+    if !on {
+        hidden.push(ai.to_string());
+    }
+    set_hidden_ais(s, &hidden);
+    true
 }
 /// The Performance section before anybody chose: CPU, RAM and GPU ticked. CPU temp is listed but not ticked (it shows
 /// only where a hardware monitor reads it, rule 1460; Max, 2026-12-05). An item a machine cannot read is left out by

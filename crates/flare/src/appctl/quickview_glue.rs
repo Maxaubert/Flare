@@ -467,7 +467,7 @@ impl AppCtl {
     /// alone when none is left, so the card looks as it did before the tabs.
     pub(crate) fn quick_ais(&self) -> Vec<AgentKind> {
         let hidden = hidden_ais(&self.prefs);
-        let shown: Vec<AgentKind> = [AgentKind::Claude, AgentKind::Codex, AgentKind::Agy]
+        let shown: Vec<AgentKind> = flare_agent::kinds::RESUMABLE_AGENTS
             .into_iter()
             .filter(|a| self.quick.found.contains(a) && !hidden.iter().any(|h| h == a.as_str()))
             .collect();
@@ -507,13 +507,21 @@ impl AppCtl {
                 self.quick.found.push(a);
             }
         }
+        self.quick_keep_found();
         self.quick_redraw();
     }
 
     pub(super) fn quick_saw(&mut self, ai: AgentKind) {
         if !self.quick.found.contains(&ai) {
             self.quick.found.push(ai);
+            self.quick_keep_found();
         }
+    }
+
+    /// Settings reads what was found (its AI switches grey an AI not found here).
+    fn quick_keep_found(&self) {
+        let names: Vec<&str> = self.quick.found.iter().map(|a| a.as_str()).collect();
+        flare_settings::quick_view::set_found_ais(&self.prefs, &names);
     }
 
     /// One agy status line reading (rule 1463: never Claude's): its quota and plan, and the time, which keeps
@@ -550,6 +558,7 @@ impl AppCtl {
         self.quick.agy_note = match a.result {
             Ok(r) if r.api_key => {
                 self.quick.found.retain(|x| *x != AgentKind::Agy);
+                self.quick_keep_found();
                 None
             }
             Ok(r) => {

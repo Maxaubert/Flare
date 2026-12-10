@@ -228,8 +228,8 @@ fn the_index_has_31_rows_on_this_pc() {
     let device = usize::from(flare_settings::page::agents::device_section_drawn());
     assert_eq!(
         n,
-        49 + device,
-        "the 40 rows of the other pages (no Mark colours with Ring, Computer sharing, Add a machine, the app icon, the two caret rows, and Usage in the sidebar among them; the account row is gone since 2026-12-04; no See-through row since 2026-11-28) and the 9 dictation rows"
+        52 + device,
+        "the 43 rows of the other pages (no Mark colours with Ring, Computer sharing, Add a machine, the app icon, the two caret rows, Usage in the sidebar and its three AIs among them; the account row is gone since 2026-12-04; no See-through row since 2026-11-28) and the 9 dictation rows"
     );
     assert!(n >= 30, "PT's own gate says at least 30");
 }

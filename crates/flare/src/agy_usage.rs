@@ -90,6 +90,7 @@ pub fn agy_found(home: &Path, program: Option<&Path>) -> bool {
     if !agy_dir(home).is_dir() && program.is_none() {
         return false;
     }
+    // sync-ok: agy runs on the quick view's worker, never the UI thread
     let api_key = std::fs::read_to_string(settings_file(home))
         .ok()
         .and_then(|t| serde_json::from_str::<Value>(&t).ok())
@@ -243,6 +244,7 @@ fn api_key_mode(code: Option<i32>, out: &str) -> bool {
 /// Runs `program args` with no window, stdin and stderr closed, killed after [`RUN_MAX`]: its exit code and up to
 /// 256 KiB of stdout.
 pub fn run(program: &Path, args: &[&str]) -> Result<(Option<i32>, String), Failure> {
+    // sync-ok: agy runs on the quick view's worker, never the UI thread
     let mut cmd = Command::new(program);
     cmd.args(args)
         .stdin(Stdio::null())
@@ -270,15 +272,19 @@ pub fn run(program: &Path, args: &[&str]) -> Result<(Option<i32>, String), Failu
     let code = loop {
         match child.try_wait() {
             Ok(Some(st)) => break st.code(),
+            // sync-ok: agy runs on the quick view's worker, never the UI thread
             Ok(None) if Instant::now() < until => std::thread::sleep(Duration::from_millis(50)),
             _ => {
                 let _ = child.kill();
+                // sync-ok: agy runs on the quick view's worker, never the UI thread
                 let _ = child.wait();
+                // sync-ok: agy runs on the quick view's worker, never the UI thread
                 let _ = reader.join();
                 return Err(Failure::Network);
             }
         }
     };
+    // sync-ok: agy runs on the quick view's worker, never the UI thread
     let out = reader.join().unwrap_or_default();
     Ok((code, String::from_utf8_lossy(&out).into_owned()))
 }

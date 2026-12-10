@@ -86,6 +86,7 @@ pub fn wrap(exe: &Path, state: &Path, original: &str, windows: bool) -> String {
 
 fn read_json(p: &Path) -> Result<Option<Value>, ()> {
     match std::fs::read_to_string(p) {
+        // sync-ok: the hook runs on a worker or at uninstall
         Ok(t) => serde_json::from_str::<Value>(&t)
             .ok()
             .filter(Value::is_object)
@@ -99,14 +100,15 @@ fn read_json(p: &Path) -> Result<Option<Value>, ()> {
 /// Writes `text` to `path` through a temp file beside it and a rename; mode 0600 on Unix.
 pub fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
     let tmp = path.with_extension("json.flare-tmp");
-    std::fs::write(&tmp, text)?;
+    std::fs::write(&tmp, text)?; // sync-ok: the hook runs on a worker or at uninstall
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?; // sync-ok: the hook runs on a worker or at uninstall
     }
     std::fs::rename(&tmp, path).inspect_err(|_| {
-        let _ = std::fs::remove_file(&tmp);
+        // sync-ok: the hook runs on a worker or at uninstall
+        let _ = std::fs::remove_file(&tmp); // sync-ok: the hook runs on a worker or at uninstall
     })
 }
 
@@ -163,7 +165,7 @@ pub fn install(
         }
         Some(c) if !c.trim().is_empty() => c.clone(),
         _ => {
-            let _ = std::fs::remove_file(state);
+            let _ = std::fs::remove_file(state); // sync-ok: the hook runs on a worker or at uninstall
             return Ok(Outcome::NoOriginal);
         }
     };
@@ -182,7 +184,7 @@ pub fn install(
         _ => current.clone().unwrap_or(Value::Null),
     };
     if let Some(parent) = state.parent() {
-        std::fs::create_dir_all(parent)?;
+        std::fs::create_dir_all(parent)?; // sync-ok: the hook runs on a worker or at uninstall
     }
     write_atomic(
         state,
@@ -202,7 +204,7 @@ pub fn install(
 /// Flare's; then drops the state file. A file that does not parse is never touched.
 pub fn restore(settings: &Path, state: &Path) -> std::io::Result<Outcome> {
     let Ok(Some(mut doc)) = read_json(settings) else {
-        let _ = std::fs::remove_file(state);
+        let _ = std::fs::remove_file(state); // sync-ok: the hook runs on a worker or at uninstall
         return Ok(if settings.is_file() {
             Outcome::Unreadable
         } else {
@@ -218,7 +220,7 @@ pub fn restore(settings: &Path, state: &Path) -> std::io::Result<Outcome> {
         .and_then(Value::as_str)
         .map(str::to_string);
     let Some(cmd) = cmd.filter(|c| is_ours(c)) else {
-        let _ = std::fs::remove_file(state);
+        let _ = std::fs::remove_file(state); // sync-ok: the hook runs on a worker or at uninstall
         return Ok(Outcome::NotOurs);
     };
     let original = stored_original(state).unwrap_or_else(|| {
@@ -236,7 +238,7 @@ pub fn restore(settings: &Path, state: &Path) -> std::io::Result<Outcome> {
         obj.insert("statusLine".into(), original);
     }
     write_atomic(settings, &pretty(&doc))?;
-    let _ = std::fs::remove_file(state);
+    let _ = std::fs::remove_file(state); // sync-ok: the hook runs on a worker or at uninstall
     Ok(Outcome::Restored)
 }
 

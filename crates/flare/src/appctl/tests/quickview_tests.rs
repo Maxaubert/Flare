@@ -819,6 +819,16 @@ fn a_failed_try_says_why_and_a_late_answer_is_dropped() {
 
 // ---- the AI tabs (provider tabs, rules 1462 to 1469) ----
 
+/// The settings crate's AI ids are the agent list's, in its order.
+#[test]
+fn the_settings_ais_are_the_agent_list() {
+    let ids: Vec<&str> = flare_agent::kinds::RESUMABLE_AGENTS
+        .iter()
+        .map(|a| a.as_str())
+        .collect();
+    assert_eq!(ids, flare_settings::quick_view::AIS);
+}
+
 fn ais(f: &Fx) -> Vec<(String, bool)> {
     f.h.comp
         .get_quick_ais()
@@ -833,16 +843,17 @@ fn ais(f: &Fx) -> Vec<(String, bool)> {
 fn the_strip_shows_found_ais_and_a_pick_switches_the_source() {
     use crate::usage_feed::AgentKind;
     let f = live_side();
+    let claude = AgentKind::Claude.as_str().to_string();
     assert_eq!(
         ais(&f),
-        vec![("claude".to_string(), true)],
+        vec![(claude.clone(), true)],
         "one AI: no strip to draw"
     );
     assert!(api_running(&f));
     f.ctl.borrow_mut().quick_found(vec![AgentKind::Codex]);
     assert_eq!(
         ais(&f),
-        vec![("claude".to_string(), true), ("codex".to_string(), false)]
+        vec![(claude.clone(), true), ("codex".to_string(), false)]
     );
     let rows = f.h.comp.get_quick_rows();
     let strip = rows
@@ -865,7 +876,7 @@ fn the_strip_shows_found_ais_and_a_pick_switches_the_source() {
     // Hidden in Settings: the strip goes, the card shows Claude again.
     flare_settings::quick_view::set_hidden_ais(&f.prefs, &["codex".to_string()]);
     f.ctl.borrow_mut().refresh();
-    assert_eq!(ais(&f), vec![("claude".to_string(), true)]);
+    assert_eq!(ais(&f), vec![(claude.clone(), true)]);
     assert!(api_running(&f));
     assert!(!f.ctl.borrow().quick.codex.running());
 }
@@ -875,6 +886,7 @@ fn the_strip_shows_found_ais_and_a_pick_switches_the_source() {
 fn an_agy_line_fills_agys_tab_only() {
     use crate::usage_feed::{AgentKind, AiUsage, NamedLimit, Window};
     let f = live_side();
+    let claude = AgentKind::Claude.as_str().to_string();
     let now = unix_now();
     let id = f.ctl.borrow().front_id().unwrap();
     report(
@@ -903,7 +915,7 @@ fn an_agy_line_fills_agys_tab_only() {
     });
     assert_eq!(
         ais(&f),
-        vec![("claude".to_string(), true), ("agy".to_string(), false)]
+        vec![(claude.clone(), true), ("agy".to_string(), false)]
     );
     let c = f.ctl.borrow().usage.ai(AgentKind::Claude, now);
     assert_eq!(c.main(Window::Weekly).and_then(|l| l.used), Some(20.0));
