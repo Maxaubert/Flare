@@ -92,10 +92,13 @@ form of shared items:
   5-hour and Weekly rows, each following its shared tick. Unticking 5-hour hides both groups' 5-hour rows.
 - A bucket outside the two known windows (for example, a new per-model weekly bucket) is drawn under its group with
   the bucket's own name. No code change is needed.
+- On Codex (implemented 2026-12-10), each extra model limit draws under a heading with its `limit_name`, as its own
+  "5-hour" and "Weekly" rows, the same form as agy's groups.
 
 ### "n/a" against "–" against hidden
 
-- **"n/a" (dim, italic, no ticks, no warn colour):** the AI never reports this item. Today only agy Credits.
+- **"n/a" (dim, no ticks, no warn colour):** the AI never reports this item. None today: agy Credits now come from
+  `/credits` (A5, see "Results of step 0"); the state stays in the code for a future item.
   - Reason: Max wants the options shared. A dim "n/a" row on the card shows that the tick is shared and that this AI
     lacks the item. If the row were hidden, the tabs would differ in height, and the missing row would look like a
     bug.
@@ -103,8 +106,8 @@ form of shared items:
 - **"–":** the AI reports the item but there is no reading yet. This is rule 1402, unchanged.
 - **Nothing drawn:** Model limits with an empty list (for example, a Codex plan with no extra model limits today). The
   item is a list, and a list with no entries draws no rows. It is not "n/a", because the AI can report it.
-- If a tab would draw no usage rows at all (for example, only Credits ticked on agy, which shows "n/a"), the card
-  still draws that row. The locked-last-item rule (1404) is unchanged, and the card can always be clicked.
+- If a tab would draw no usage rows at all, the card still draws a row: an "n/a" row is drawn, and Model limits alone
+  with an empty list draws one dim "Models –" row (see "Card with nothing to draw"). The locked-last-item rule (1404) is unchanged, and the card can always be clicked.
 
 ### Values and colours
 
@@ -356,6 +359,9 @@ there). So switching the quick view off, or hiding agy, stays in force after a r
 - A new row, "AIs in the quick view". It has one checkbox per AI found on this computer, with a short note ("Signed
   in", "ChatGPT login found", "Installed, limits via agy"). Unticking hides that tab. The last ticked AI cannot be
   unticked.
+  - Built (2026-12-10) as one switch row per AI (Settings rows are switches), always drawn so Find never leads to a
+    missing row: an AI not found here is greyed with "Not found on this computer.". The window writes what it found
+    to `flare.quickview.found_ais` for Settings to read.
   - Unticking Antigravity also restores agy's status line (see above). Ticking it again installs the helper.
 - Pref: `flare.quickview.hidden_ais` (a list of `claude`, `codex`, `agy`; default empty). Unknown values are kept.
 - Find words: usage, quick view, limits, codex, chatgpt, antigravity, agy.

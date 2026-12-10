@@ -1,5 +1,5 @@
-//! The sidebar quick view's settings (issue #354, rules 1403 to 1407 and 1412 to 1417): the switch in Settings >
-//! Agents > Claude Code, and the card's sections (quick view v2): each section's style (Bars or Dials), its items in
+//! The sidebar quick view's settings (issue #354, rules 1403 to 1407, 1412 to 1417 and 1462 to 1469): the switch in
+//! Settings > Agents > Quick view, the AI tabs (the last AI shown, the hidden ones, the found ones), and the card's sections (quick view v2): each section's style (Bars or Dials), its items in
 //! their order, and which of them are ticked; the sections themselves in their order.
 //!
 //! `flare.quickview.sections` is JSON: `[{"id":"usage","style":"bars","items":[...],"on":[...]}, ...]`. An id this

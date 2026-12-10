@@ -3497,7 +3497,7 @@ Claude Code status line does not have to carry them." Spec: `docs/superpowers/sp
   and `.look` are migrated when it is missing and never rewritten).
 - **The fade.** A tab row cut by the list's foot (the card, the plugin sections, the foot) fades out by its opacity as
   it scrolls under (rule 1420).
-- **The switch.** Settings > Agents > Claude Code > Usage in the sidebar, on by default, greyed with horizontal tabs.
+- **The switch.** Settings > Agents > Quick view > Usage in the sidebar (under Claude Code until 2026-12-10), on by default, greyed with horizontal tabs.
   Find finds it by "usage", "quick view" and "limits".
 - **Tests.** `quick_items.rs`, `quick_drag.rs`, `pc_stats.rs` (and its `#[ignore]` timing test),
   `appctl/tests/quickview_tests.rs`, `ui_tests/quick_view.rs`, the Agents
@@ -3506,3 +3506,27 @@ Claude Code status line does not have to carry them." Spec: `docs/superpowers/sp
   `docs/screenshots/quickview/` (`FLARE_QUICKVIEW_SHOTS=<folder> cargo test -p flare --bin flare screenshots_of_the_card`).
 - **Not yet.** Items from plugins (a later spec). CPU temperature (no public, driver-free way on either system); GPU,
   VRAM and disk activity on macOS; Flare's own memory and the CPU clock.
+
+## The quick view's AI tabs, 2026-12-10
+
+Rules 1462 to 1469, issue #354. Max, 2026-12-10: tabs for Claude, Codex and Antigravity in the quick view, "share
+options". Spec: `docs/superpowers/specs/2026-12-10-quick-view-provider-tabs-design.md` (mockup variant 1, the icon
+strip). User doc: `docs/quick-view.md`.
+
+- **The strip.** One logo per AI found on this computer and not hidden, at the top of the usage section (22 px, 8 px
+  under it) and under the popover's title. Coloured when selected, dim otherwise; a tooltip names it. A press selects
+  that AI and never opens the popover; the strip is one Tab stop, Left and Right move. One AI: no strip.
+- **Shared items.** Weekly, Model limits, 5-hour, Plan, Credits, Agents working (`ai.*`; the `claude.*` ids are
+  migrated). One tick list and one order for every AI; each AI draws its own numbers. Model limits groups and agy's
+  Gemini group draw under headings. "n/a" (dim) for an item an AI never reports, "–" for no reading yet.
+- **Sources.** Claude: the account source as before, plus the plan from the login and the credits from the same answer.
+  Codex: `chatgpt.com/backend-api/wham/usage` with Codex's own login, else its session files. agy: `agy usage --json`
+  and `/credits` on a worker, and Flare's status line helper in front of the user's own agy status line (installed
+  only when one exists; restored on hide, switch off and uninstall). Each source runs only while its tab shows.
+- **Settings.** Agents > Quick view: Usage in the sidebar (moved from Claude Code) and one switch per AI. Prefs:
+  `flare.quickview.provider`, `flare.quickview.hidden_ais`, `flare.quickview.found_ais` (written by the window).
+- **Tests.** `quick_items.rs`, `usage_feed.rs`, `usage_api.rs`, `codex_usage.rs`, `agy_usage.rs`,
+  `appctl/tests/quickview_tests.rs`, `ctl_app.rs`, `flare-agent` `agy_hook.rs`, `flare-mcp` `agy_status_line.rs`, and
+  the Agents page tests in `flare-settings`.
+- **Not yet.** Following the focused terminal tab, an "All" tab, UI tests of the strip's keys and tooltips, new
+  screenshots, and the headless e2e with fake readings for all three AIs.

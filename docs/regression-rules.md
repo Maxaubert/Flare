@@ -6622,3 +6622,80 @@ posts keep their order; a change during a drag waits for the commit (`caps_later
 (`pc_stats.rs`) and `cpu_temp_leaves_when_its_source_goes_and_comes_back_when_found`
 (`appctl/tests/quickview_tests.rs`). Not held by a test: the 3 s connect bound, the LHM give-up on a timeout and the
 HWiNFO reopen (they need a live WMI provider or shared memory). Source: review of PR #364, 2026-12-05.
+
+1462. **One tick list and one order for every AI; each AI draws its own numbers under it.** The usage section's items
+are shared (`ai.weekly`, `ai.models`, `ai.five_hour`, `ai.plan`, `ai.credits`, `ai.agents`; the old `claude.*` ids are
+migrated by `RENAMED`), so a tick made on one AI's tab is the tick on every tab. An item an AI never reports reads a dim
+"n/a" with no ticks and tone 0 (none today: agy's Credits come from `/credits`); an item with no reading yet reads "–".
+Model limits draw every non-main group under a heading (Claude's Fable row, Codex's `additional_rate_limits` by name,
+agy's "Other models in agy"); agy's 5-hour and Weekly are the Gemini group under "Gemini models in agy", each following
+its shared tick. In Dials a heading starts its own row. With only Model limits ticked and none to draw, one "Models –"
+row keeps the card clickable (rule 1404). Held by `agy_groups_draw_under_their_headings`,
+`the_shared_ticks_draw_each_ais_numbers`, `an_item_never_reported_reads_na` and
+`an_empty_model_list_alone_still_draws_a_row` (`quick_items.rs`), and the renamed-id tests in `flare-settings`
+`quick_view.rs`. Source: Max, 2026-12-10 ("share options"), spec
+`docs/superpowers/specs/2026-12-10-quick-view-provider-tabs-design.md`.
+
+1463. **Two AIs never mix.** Claude keeps its own fields; Codex and agy each keep an `AiUsage`, and a reading for one
+never lands on another (`UsageState::take` refuses Claude). The agy status line helper reports with `provider: "agy"`
+and goes to `CtlOp::AgyReport`, never to Claude's limits; an unknown provider is refused. Agents working counts only
+tabs whose agent is the selected AI (a tab whose agent is not named yet counts as Claude's). Held by `two_ais_never_mix`,
+`a_reading_keeps_what_it_lacks_and_a_missing_reset_never_expires` (`usage_feed.rs`),
+`an_agy_report_never_lands_on_claude` (`ctl_app.rs`), `an_agy_line_fills_agys_tab_only` (`quickview_tests.rs`) and
+`agents_working_leaves_out_questions_failures_and_hidden_sessions` (`quick_items.rs`). Source: the spec, 2026-12-10.
+
+1464. **Codex's login is read, never refreshed, and its token goes only to `chatgpt.com`.** `auth.json` (under
+`$CODEX_HOME`, else `~/.codex`) is read-only; the token's own `exp` is checked first and an expired token is never
+sent (the session files answer instead, and the foot says "Open Codex to refresh its login."). The request carries only
+`Authorization` and `ChatGPT-Account-Id` (and `User-Agent: flare`), follows no redirect, times out at 10 s, and the
+token and account id print as hidden in every `Debug`. It runs only while the card shows Codex, at the Claude pacer's
+pace and backoff. Held by `an_expired_token_is_never_sent`, `the_token_never_appears_in_any_debug_or_error`,
+`a_request_carries_only_the_two_headers`, `codex_home_follows_the_variable`, `the_jsonl_reads_the_newest_record`,
+`the_fixture_reads_every_shared_item` and `nulls_unlimited_and_junk` (`codex_usage.rs`), and
+`the_strip_shows_found_ais_and_a_pick_switches_the_source` (`quickview_tests.rs`). Source: the spec, 2026-12-10.
+
+1465. **`agy usage` runs only while the agy tab shows and its status line is quiet, with no window, killed after 20
+s.** It runs on the poller's worker at most every 5 min (never twice within 60 s), at once on selection only when the
+newest reading is over 2 min old, and not at all while the helper reported within 5 min. Windows: `CREATE_NO_WINDOW`,
+stdin and stderr null, stdout capped at 256 KiB. `/credits` runs right after it only while Credits is ticked. A Gemini
+API key (exit 2 or its message) hides the tab. Held by `a_run_returns_its_output_and_the_code`,
+`credits_run_only_when_asked`, `a_gemini_api_key_hides_the_tab`, `the_fixture_reads_groups_by_id` and
+`amounts_unknown_groups_and_junk` (`agy_usage.rs`), and `an_agy_line_fills_agys_tab_only` (`quickview_tests.rs`, the
+quiet poller). Not held by a test: the 20 s kill against a real hung agy. Source: the spec, 2026-12-10.
+
+1466. **The agy hook keeps every other key of agy's settings, is written atomically, and never touches a file that does
+not parse.** Install reads `~/.gemini/antigravity-cli/settings.json` with `preserve_order`, changes only `statusLine`,
+writes a temp file beside it and renames it (0600 on Unix), and keeps the user's original object in
+`<profile>/agy-statusline.json`. A missing folder, a missing file, a file that does not parse or no original command
+installs nothing (the A4 fallback). Running install twice changes nothing; a moved Flare rewrites only the program path;
+a line the user changed after the install is theirs. Held by `install_wraps_and_keeps_every_other_key_in_order`,
+`no_original_no_folder_and_a_broken_file`, `enabled_false_is_kept_and_restored` and
+`a_moved_program_and_a_changed_line` (`flare-agent` `agy_hook.rs`). Source: the spec, 2026-12-10.
+
+1467. **The agy helper is invisible to the user's own status line.** `flare-mcp --agy-status-line <state>` passes
+agy's stdin to the original command byte for byte, prints the original's output unchanged, cuts a slow original at 4.4
+s, exits 0, and sends Flare only `quota` and `plan_tier` (never email, folder, transcript or anything else), not twice
+within 2 s. If the helper is gone, the `call "<exe>" ... 2>nul || <original>` form runs the original with stdin intact
+(checked with real `cmd /c`, A6). Held by `only_quota_and_plan_leave`, `the_same_report_is_not_sent_twice_in_two_seconds`,
+`the_original_is_read_from_the_state_file`, `the_original_output_passes_through`, `a_slow_original_is_cut_at_its_budget`
+(`flare-mcp` `agy_status_line.rs`) and `the_fallback_runs_the_original_when_flare_is_gone` (`agy_hook.rs`). Source:
+the spec, 2026-12-10.
+
+1468. **Hiding agy, switching the quick view off, or uninstalling Flare puts the user's exact original `statusLine`
+back.** Restore writes the stored object back (or removes `statusLine` when there was none), only while the line is
+still Flare's, then deletes the state file; the window applies install or restore on a worker once per change of
+(agy found, quick view on, agy not hidden), never under `cfg(test)` or `--e2e`; Velopack's `before_uninstall` calls the
+same restore. Held by `enabled_false_is_kept_and_restored`, `restore_without_the_state_file` and `the_marker`
+(`agy_hook.rs`). Not held by a test: the window's worker and the uninstall hook (they edit the real home). Source: the
+spec, 2026-12-10.
+
+1469. **A tab shows only for an AI found on this computer and not hidden in Settings; with one AI there is no strip.**
+The start's look (a worker) finds Claude by its login file or folder, Codex by a ChatGPT login or a session record with
+limits, agy by its folder or program without a Gemini API key; a reading adds its AI. Settings > Agents > Quick view has
+one switch per AI, greyed when not found, and the last tab shown cannot be hidden. With none left, Claude shows alone
+(the card as before the tabs). A press on a logo selects that AI and never opens the popover; the choice is kept in
+`flare.quickview.provider`. Held by `the_strip_shows_found_ais_and_a_pick_switches_the_source`,
+`the_settings_ais_are_the_agent_list` (`quickview_tests.rs`), `the_ais_in_the_quick_view_hide_their_tabs_but_never_the_last`
+(`flare-settings` `page/agents.rs`), `detection_on_a_temp_home` (`codex_usage.rs`, `agy_usage.rs`) and
+`a_gemini_api_key_hides_the_tab`. Not held by a test: the strip's Left and Right keys and its tooltips (UI tests to
+come). Source: Max, 2026-12-10 (variant 1, icon strip).
