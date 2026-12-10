@@ -1,6 +1,6 @@
 # Quick view: one card, three AIs (provider tabs)
 
-Status: written 2026-12-10, waiting for Max's approval (spec and plan together). Plan:
+Status: approved by Max 2026-12-10 (spec and plan together); step 0 results below ("Results of step 0"). Plan:
 `docs/superpowers/plans/2026-12-10-quick-view-provider-tabs.md`. Issue: #354. Branch `feat/quickview-tabs`, a new PR on
 top of #364 (`feat/quickview-v2`).
 Research: `Documents\Claude\research\flare\2026-12-08-quickview-provider-tabs.md` (data sources, code map, file:line refs).
@@ -69,7 +69,7 @@ Max asked for one set of options for all AIs. Here it is. One tick list in `flar
 | `ai.weekly` | Weekly | `seven_day` (API, status line) | `rate_limit.secondary_window` (10080 min) | group `gemini`, bucket `gemini-weekly` |
 | `ai.models` | Model limits | `limits[]` with `kind` `weekly_scoped`, by `scope.model.display_name` (Fable today) | `additional_rate_limits[]`, by `limit_name` | every non-Gemini group ("Other models in agy"), with its 5-hour and Weekly |
 | `ai.plan` | Plan | `.credentials.json` `claudeAiOauth.subscriptionType` and `rateLimitTier` ("Max 20x") | `plan_type` ("Plus") | status line `plan_tier` ("Pro") |
-| `ai.credits` | Credits | `extra_usage` and `spend` ("Off", or used of the limit) | `credits` (`balance`, `unlimited`, `has_credits`) | "n/a" until assumption A5 holds |
+| `ai.credits` | Credits | `extra_usage` and `spend` ("Off", or used of the limit) | `credits` (`balance`, `unlimited`, `has_credits`) | `agy -p "/credits"` `remaining_credits` ("N left"; A5 holds) |
 | `ai.agents` | Agents | Claude agents working (AgentHub) | Codex agents working | agy agents working |
 
 ### Why "Model limits" is shared and not a Claude extra
@@ -205,9 +205,9 @@ The newest reading per AI wins, whatever its source (rule 1408 behaviour, now pe
   - The tooltip on an "Other" row names the group as agy gives it ("Claude and GPT models").
 - **Plan:** `plan_tier`, from the status line only. It is optional, and `agy usage` lacks it. It is kept in memory
   until Flare quits. It reads "–" until an agy session has run once in a Flare tab.
-- **Credits:** "n/a". The status line JSON has no credits field, and `agy usage --json` has none. agy has a `/credits`
-  command with a print-mode JSON form (changelog), but its schema is unconfirmed (assumption A5). If A5 confirms a
-  balance, Credits reads "N left" and stops being "n/a". The plan's step 0 covers this.
+- **Credits:** from `agy -p "/credits" --output-format json`, `command.data.remaining_credits` (A5 holds, see
+  "Results of step 0"): "N left". It runs right after `agy usage --json` and only while Credits is ticked. Before
+  its first answer it reads "–". So no item is "n/a" today; the "n/a" state stays in the code for a future item.
 - **Tab shown when:** `~/.gemini/antigravity-cli/` exists or `agy` is found, and `settings.json` does not set
   `modelProvider` to `"gemini"`.
 
@@ -273,8 +273,9 @@ there). So switching the quick view off, or hiding agy, stays in force after a r
      with a quote, so `cmd` leaves every quote alone. This also holds if agy wraps the whole line in quotes itself. A6
      tests both cases.
    - The `padding`, `enabled` and `stack_with_default` values are the original's.
-   - With no original, the command is the same first part with no `||` (Windows: `call "<flare-mcp>"
-     --agy-status-line`), and `stack_with_default` is `true`, so agy's built-in line still shows (assumption A4).
+   - With no original, **no hook is installed** (A4 is unverified, so the spec's fallback is taken, 2026-12-10). agy
+     data then comes from `agy usage` only. If A4 is confirmed later, the plain form with `stack_with_default: true`
+     can be added.
    - The marker is the `--agy-status-line` flag after a quoted path to a `flare-mcp` program, with or without `call`.
 5. A user with `enabled: false` keeps it. Flare's helper then never runs, and agy data comes from `agy usage` only.
 
@@ -300,7 +301,7 @@ there). So switching the quick view off, or hiding agy, stays in force after a r
 
 - **The user changes the status line after the install** (`/statusline delete`, or a new script): the command is no
   longer Flare's. At the next start, Flare treats the new value as the original and wraps it again (step 3).
-  - After `/statusline delete`, there is no original: Flare installs the plain form with `stack_with_default`.
+  - After `/statusline delete`, there is no original: Flare installs nothing (A4 fallback) and drops its state file.
   - The user can stop that for good by hiding the agy tab in Settings.
 - **The exe path moves on update** (`current` and `staged` layout): the start check rewrites the path only.
 - **Restore** puts back the stored original object exactly (or removes `statusLine` if there was none), then deletes
@@ -402,6 +403,25 @@ there). So switching the quick view off, or hiding agy, stays in force after a r
   fallback (stale but setup-free) and the spec says so in `docs/quick-view.md`.
 - A8. Codex jsonl records with a `limit_id` other than `codex` carry the extra model limits. All local records are
   `codex`. If this does not hold, the jsonl fallback leaves Model limits empty.
+
+### Results of step 0 (2026-12-10)
+
+| | Result |
+|---|---|
+| A1 | **Not run, unverified.** The build session was not allowed to call `wham/usage` with a real login. The fixture `crates/flare/tests/fixtures/codex_wham_usage.json` is synthetic, written from the field names above (Codex's OpenAPI models). The jsonl fallback and the 401/403 path cover a changed shape. Run the `#[ignore]` test once, with Max's yes, before the merge. |
+| A2 | **Not run, unverified.** It needs an agy session in a Flare tab and an edit of the real `settings.json`, which this session was not allowed to make. If the `FLARE_*` variables do not reach the helper, the helper still runs the original and agy data comes from `agy usage` only (no harm). Check before the merge. |
+| A3 | Unchanged: only the disabled shape is seen. The parser reads "On" for an enabled shape it cannot read. |
+| A4 | **Not run, unverified** (needs an agy session). The spec's fallback is taken: with no original command, Flare installs **no** hook, and agy data comes from `agy usage` only. So a user with no status line of their own sees no change in agy at all. |
+| A5 | **Holds.** `agy -p "/credits" --output-format json` was run once (agy 1.5.28, exit 0, 3.0 s, 379 bytes, no email). Shape: `{conversation_id, status, response: "<text>", duration_seconds, num_turns, usage{...}, command: {name, data: {remaining_credits: <integer>, upgrade_uri: "<url>"}}}`. Flare reads only `command.data.remaining_credits` and shows "N left". It runs like `agy usage --json` (worker, no window, 20 s kill, 256 KiB), right after it, and only while Credits is ticked. |
+| A6 | **Holds on Windows.** Checked with real `cmd /c`: `call "<dir with a space>\gone\flare-mcp.exe" --agy-status-line 2>nul \|\| powershell -NoProfile -File "<dir with a space>\sl.ps1"` runs the original with its stdin intact, both bare and wrapped in quotes; with the program present and failing, the original also runs with stdin intact. `sh -c` is covered by a unit test on Unix. No `.cmd` shim is needed. |
+| A7 | **Holds.** Codex's `cli_auth_credentials_store` defaults to `file` (`auth.json` under `CODEX_HOME`); `keyring` and `auto` are opt-in (developers.openai.com/codex/auth and the config sample, read 2026-12-10). Keyring users get the jsonl fallback. |
+| A8 | **Unverified.** No local session has a `limit_id` other than `codex`. The jsonl reader still turns such records into Model limits, so it works if they appear. |
+
+### Card with nothing to draw (added 2026-12-10)
+
+Model limits is a list. If it is empty (Codex with no extra limits, Claude with no Fable entry) and it is the only
+usage item ticked, the usage section would draw nothing, and with Performance empty too the card would vanish (rule
+1404). In that case the card draws one dim "Model limits" row reading "–", so the card can always be clicked.
 
 ## Rules (proposed; highest on the branch is 1461, so check again before the PR)
 
