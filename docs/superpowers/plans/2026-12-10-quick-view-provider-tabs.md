@@ -15,13 +15,18 @@ The PR is built and installed on this PC before the merge question. Rules **1462
 2. A2 and A6, on Windows and on the Mac (`ssh mac`), with a test status line script for agy that dumps the names (not
    the values) of the env vars and the JSON keys:
    - Does agy's status line process get the `FLARE_*` variables?
-   - Does `"missing.exe" --x 2>nul || <cmd>` run `<cmd>` with stdin intact?
+   - Does `call "missing.exe" --x 2>nul || <cmd>` run `<cmd>` with stdin intact?
+   - Does the `call` form keep the quotes of an original with a quoted `-File` path and of a Flare path with a space,
+     both bare and wrapped in quotes? If not, use the `.cmd` shim from the spec.
    - Back up Max's `settings.json` first and restore it after.
 3. A4: set `stack_with_default: true` with an empty-output command in a temp agy profile. Is there a blank line? If
    yes, follow the spec's fallback (no hook for users with no original command).
-4. A5: only with Max's OK, run `agy -p "/credits" --output-format json` once and record its key names. Without the OK,
+4. A7: read Codex's config docs or source for the default of `cli_auth_credentials_store`, and record it in the spec.
+   A8: after the Codex fixture, check whether a session with an extra model limit writes a jsonl record with another
+   `limit_id`. Mark it unverified if no such session is at hand.
+5. A5: only with Max's OK, run `agy -p "/credits" --output-format json` once and record its key names. Without the OK,
    agy Credits stays "n/a".
-5. Stop and tell Max if A1 or A2 fails. The other assumptions have fallbacks in the spec.
+6. Stop and tell Max if A1 or A2 fails. The other assumptions have fallbacks in the spec.
 
 ## Step 1: per-AI data model (`crates/flare/src/usage_feed.rs`)
 
@@ -40,7 +45,7 @@ The PR is built and installed on this PC before the merge question. Rules **1462
 
 ## Step 3: Codex source (new `crates/flare/src/codex_usage.rs`)
 
-- Home (`CODEX_HOME`, else `~/.codex`), `auth.json` read, `id_token` `exp` decoded locally, and the token type with a
+- Home (`CODEX_HOME`, else `~/.codex`), `auth.json` read, the `access_token`'s own `exp` decoded locally, and the token type with a
   hidden `Debug` (as `usage_api::Token`).
 - `wham/usage` request with the same `http_get` guard, no redirects, 10 s, 256 KiB. Parse into `AiUsage`.
 - jsonl fallback: newest files first, read up to 2 MiB from the end, newest `token_count`. Records with a different
@@ -49,19 +54,19 @@ The PR is built and installed on this PC before the merge question. Rules **1462
   Claude's behaviour stays the same (its tests unchanged).
 - Detection: `codex_found() -> Option<CodexLogin {ChatGpt, JsonlOnly}>`.
 - Tests: rule 1464 (expired means no call; the token never appears in a Debug or an error; a loopback request has only
-  the two headers), the fixture, the jsonl cases, `CODEX_HOME`, API-key mode hides the tab.
+  the two headers), the fixture, the jsonl cases, `CODEX_HOME`, detection on `tokens.access_token` (with and without `auth_mode`), an API-key-only file hides the tab.
 
 ## Step 4: agy source and hook (new `crates/flare/src/agy_usage.rs`, `crates/flare-mcp/src/agy_status_line.rs`)
 
 - `agy usage --json` runner: find the program, `CREATE_NO_WINDOW`, 20 s kill, 256 KiB cap, exit 2 means API-key mode.
   Parse the groups and buckets by id.
 - The pace from the spec (tab shown, no push for 5 min, 2 min freshness, 5 min interval, 60 s floor).
-- Hook install and restore (in `flare-agent`, beside `plugin.rs`, so it is pure and tested):
+- Hook install and restore (in `flare-agent`, beside `plugin.rs`, so it is pure and tested), gated as the spec says:
   - read, wrap, write atomically, with the state file `<Flare data>/agy-statusline.json`;
   - the path refresh, re-wrapping a changed line, and the `enabled: false` case.
 - Restore is called from Settings (agy hidden, quick view off) and from `ship_ctl.rs` `before_uninstall`.
 - `flare-mcp --agy-status-line`: read stdin, send `usage.report {provider: "agy"}` (quota and `plan_tier` only),
-  chain the original with the same stdin and a 4.5 s budget, copy stdout, exit 0.
+  chain the original with the same stdin and a 4.4 s budget (all within 4.7 s), copy stdout, exit 0.
 - Tests: rules 1465 to 1468, every case in the spec's Testing list for the hook and the helper, with a real
   `cmd /c` and `sh -c` for the `||` fallback.
 
@@ -73,7 +78,8 @@ The PR is built and installed on this PC before the merge question. Rules **1462
 ## Step 6: items (`crates/flare/src/quick_items.rs`, `crates/flare-settings/src/quick_view.rs`)
 
 - `ITEMS` usage ids become `ai.five_hour`, `ai.weekly`, `ai.models`, `ai.plan`, `ai.credits`, `ai.agents`.
-  - `USAGE_ITEMS` and `USAGE_ON` change to match (ticked: Weekly, Model limits).
+  - `USAGE_ITEMS` and `USAGE_ON` change to match: order Weekly, Model limits, 5-hour, Plan, Credits, Agents; ticked
+    Weekly and Model limits.
   - `claude.*` maps to `ai.*` on read. `claude.context` stays retired.
 - `readable` and `section_of` stop treating "not `pc.`" as Claude. `section_title` reads "USAGE".
 - `Facts` gets the selected AI's `AiUsage`. `item()` expands `ai.models`, and agy's 5-hour and Weekly, into group
@@ -136,6 +142,8 @@ The PR is built and installed on this PC before the merge question. Rules **1462
 - "Model limits" is a shared item, not a Claude extra, because Codex and agy have equivalents (spec, "Why").
 - "n/a" shows on the card as a dim row, not hidden.
 - Ticks are shared, and there is no per-AI list.
+- The Windows hook line starts with `call`, so that `cmd /c` keeps every quote.
+- Install is gated on the quick view switch and the agy tab. At start, a failed gate runs Restore.
 - The helper always exits 0, so a failing user script no longer counts toward agy's 30-failure cutoff.
 - With one AI found there is no strip.
 - Codex API-key users and agy Gemini-API-key users get no tab.

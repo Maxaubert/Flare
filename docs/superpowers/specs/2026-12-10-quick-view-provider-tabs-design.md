@@ -78,8 +78,10 @@ The brief allowed Claude's Fable/Opus weekly limit as a Claude-only item "if no 
 equivalent does exist:
 - Codex's usage answer has `additional_rate_limits[]`, each `{limit_name, metered_feature, rate_limit}`
   (`codex-backend-openapi-models/src/models/additional_rate_limit_details.rs`, read 2026-12-10).
-- Its session jsonl records carry `limit_id` and `limit_name` (seen on this PC: `limit_id` = `codex`), so other
-  limits arrive as other records.
+- Its session jsonl records carry `limit_id` and `limit_name`. All 343 records on this PC have `limit_id` =
+  `codex` (checked 2026-12-10). So whether other limits arrive in jsonl as records with another `limit_id` is
+  unverified (A8). If they do not, the jsonl fallback has no model limits, and Codex Model limits come from
+  `wham/usage` only.
 - agy's limits are per model group (Gemini models; Claude and GPT models).
 
 So all three AIs have per-model limits. One shared item, "Model limits", covers them. With this, **no item is
@@ -147,8 +149,9 @@ The newest reading per AI wins, whatever its source (rule 1408 behaviour, now pe
 ### Codex
 
 - **Home:** `$CODEX_HOME`, else `~/.codex` (Windows `%USERPROFILE%\.codex`). Nothing else is searched.
-- **Login:** `auth.json`, read-only. Keys used: `auth_mode`, `tokens.access_token`, `tokens.account_id`. The
-  `id_token` is used only to read its `exp`, decoded locally with no signature check.
+- **Login:** `auth.json`, read-only. Keys used: `auth_mode`, `tokens.access_token`, `tokens.account_id`. The expiry
+  is the `exp` claim of the `access_token` itself, decoded locally with no signature check. If it cannot be decoded,
+  the token is sent, and a 401 counts as expired.
   - `refresh_token` and `OPENAI_API_KEY` are never read into memory beyond the parse.
   - Key names checked on this PC 2026-12-10: `auth_mode`, `OPENAI_API_KEY`, `tokens{id_token, access_token,
     refresh_token, account_id}`, `last_refresh`.
@@ -170,11 +173,13 @@ The newest reading per AI wins, whatever its source (rule 1408 behaviour, now pe
   403. In those cases the popover foot says "Open Codex to refresh its login." Flare never refreshes the token.
 - **Pace:** the existing `Pacer` per AI: every 120 s while the Codex tab shows, 60 s floor, 10 min after 429 or 5xx,
   and on a 401 or 403 the next change of `auth.json` or 5 min.
-- **Tab shown when:** the home folder has `auth.json` with `auth_mode` `chatgpt`, or (no `auth.json`) a jsonl record
-  with `rate_limits` exists. The second case covers users whose login lives in the OS keyring.
-  `auth_mode` `apikey` hides the tab: API keys have no plan windows.
+- **Tab shown when:** `auth.json` has a non-empty `tokens.access_token` (a ChatGPT login), whatever `auth_mode` says.
+  An older file may have no `auth_mode`. The tab also shows when there is no token but a jsonl record with
+  `rate_limits` exists, which covers users whose login lives in the OS keyring. A file with only `OPENAI_API_KEY`
+  (API-key login) and no jsonl limits hides the tab: API keys have no plan windows.
 - **Works for all users:** any ChatGPT-login Codex user, on Windows and macOS, with the default or a custom
-  `CODEX_HOME`, has `auth.json` (the Codex default store) and needs no setup.
+  `CODEX_HOME`, needs no setup. That depends on A7: Codex keeps its login in `auth.json` by default. A keyring user
+  still gets the jsonl fallback.
 
 ### Antigravity (`agy`)
 
@@ -246,7 +251,12 @@ agy facts used (agy docs `cli__statusline.md`, `settings.md`):
 
 ### Install (at Flare start, on a worker, and when the agy tab is turned back on in Settings)
 
-1. Read `settings.json`. If it is missing, make `{}`. If it does not parse, do nothing and log one line (never touch a
+Install runs only when all of these hold: agy is found (see "Tab shown when"), the quick view switch is on, and agy is
+not hidden in Settings. If any of them fails at start, Flare runs Restore instead (it does nothing when the hook is not
+there). So switching the quick view off, or hiding agy, stays in force after a restart.
+
+1. Read `settings.json`. If it is missing, make `{}`, but only if the `~/.gemini/antigravity-cli/` folder already
+   exists. Flare never creates agy's folder. If the file does not parse, do nothing and log one line (never touch a
    file agy itself would call corrupt).
 2. If `statusLine.command` is already Flare's (it starts with the Flare marker, see below), only refresh the exe path
    if it moved. Done.
@@ -254,12 +264,18 @@ agy facts used (agy docs `cli__statusline.md`, `settings.md`):
    `<Flare data>/agy-statusline.json`, as `{original, installed_command}`. It is never stored in agy's file.
 4. Write the new `statusLine`. Every other key, and the key order, stays the same (`serde_json` `preserve_order`).
    Write through a temp file and rename. Keep the 0600 mode on Unix.
-   - With an original command, the new command is
-     `"<flare-mcp>" --agy-status-line 2>nul || <original command>`. Use `2>/dev/null` on macOS.
+   - With an original command, the new command on Windows is
+     `call "<flare-mcp>" --agy-status-line 2>nul || <original command>`. On macOS it is
+     `"<flare-mcp>" --agy-status-line 2>/dev/null || <original command>`.
+   - Why `call` on Windows: `cmd /c` strips the first and the last quote of the line when the line starts with a quote
+     and has more than two quotes. A user's original often has quotes of its own (for example a quoted `-File` path),
+     and the Flare path can have spaces (a user name with a space). Starting with `call` means the line does not start
+     with a quote, so `cmd` leaves every quote alone. This also holds if agy wraps the whole line in quotes itself. A6
+     tests both cases.
    - The `padding`, `enabled` and `stack_with_default` values are the original's.
-   - With no original, the command is `"<flare-mcp>" --agy-status-line` and `stack_with_default` is `true`, so agy's
-     built-in line still shows (assumption A4).
-   - The marker is the `--agy-status-line` flag on a command that starts with a quoted path to a `flare-mcp` program.
+   - With no original, the command is the same first part with no `||` (Windows: `call "<flare-mcp>"
+     --agy-status-line`), and `stack_with_default` is `true`, so agy's built-in line still shows (assumption A4).
+   - The marker is the `--agy-status-line` flag after a quoted path to a `flare-mcp` program, with or without `call`.
 5. A user with `enabled: false` keeps it. Flare's helper then never runs, and agy data comes from `agy usage` only.
 
 ### The helper (`flare-mcp --agy-status-line`)
@@ -268,7 +284,11 @@ agy facts used (agy docs `cli__statusline.md`, `settings.md`):
 - If `FLARE_TAB_TOKEN` and `FLARE_CTL_PID` are set, it sends `usage.report {provider: "agy", quota, plan_tier}` with
   the same 250 ms budget and 2 s throttle as `--status-line` (rule 1400). Outside Flare it skips this.
 - If the stored original command exists, it runs it through `cmd /c` or `sh -c`, with the same stdin bytes and the
-  same environment. It copies its stdout to stdout unchanged, and waits at most 4.5 s (under agy's 5 s kill).
+  same environment. It copies its stdout to stdout unchanged.
+- Time budget: the send takes at most 250 ms, and the original is given at most 4.4 s. The helper's start and exit fit
+  in the rest, so the whole run ends within 4.7 s, under agy's 5 s kill. An original that runs longer is stopped, and
+  whatever it printed so far is shown. The original starts at once, and the send to Flare runs beside it, so the
+  user's line is not delayed by the send.
 - It always exits 0 and never prints anything of its own.
   - Because of this, a user's own script that fails is no longer counted toward agy's 30-failure cutoff. Its stdout
     is still shown. This is the one behaviour change, and it is listed here on purpose.
@@ -322,7 +342,7 @@ agy facts used (agy docs `cli__statusline.md`, `settings.md`):
 | "All" tab | None |
 | Tab names | Fixed: Claude, Codex, Antigravity (tooltips); no rename setting |
 | Order of tabs | Claude, Codex, Antigravity |
-| Shared item order | 5-hour, Weekly, Model limits, Plan, Credits, Agents |
+| Shared item order | Weekly, Model limits, 5-hour, Plan, Credits, Agents (today's order, with Fable as Model limits; Plan and Credits join before Agents) |
 | Ticked by default | Weekly, Model limits (as today: Weekly and Fable) |
 | A single AI found | No strip |
 | Codex API-key users | No Codex tab |
@@ -372,7 +392,16 @@ agy facts used (agy docs `cli__statusline.md`, `settings.md`):
 - A5. `agy -p "/credits" --output-format json` gives a machine-readable balance. Running it needs Max's OK (it is a
   second agy run). If it gives none, agy Credits stays "n/a".
 - A6. The `||` fallback: with the `flare-mcp` path missing, `cmd /c` and `sh -c` run the original with its stdin
-  intact.
+  intact. Also, on Windows, the `call` form keeps the quotes of an original like
+  `powershell -NoProfile -File "C:\Users\A B\statusline.ps1"` and of a Flare path with a space, both when agy passes the
+  line bare and when it wraps the line in quotes. If `call` fails, the fallback is to write a small `.cmd` shim next to
+  the state file and put only its path, with no quotes, in `statusLine.command`. The shim then holds the two
+  commands.
+- A7. Codex stores its login in `auth.json` by default (`cli_auth_credentials_store` not set). This is not yet
+  confirmed from Codex docs or source. If the default is the keyring on some platform, those users get the jsonl
+  fallback (stale but setup-free) and the spec says so in `docs/quick-view.md`.
+- A8. Codex jsonl records with a `limit_id` other than `codex` carry the extra model limits. All local records are
+  `codex`. If this does not hold, the jsonl fallback leaves Model limits empty.
 
 ## Rules (proposed; highest on the branch is 1461, so check again before the PR)
 
@@ -383,7 +412,7 @@ agy facts used (agy docs `cli__statusline.md`, `settings.md`):
 | 1464 | Codex: `auth.json` is read-only; the token is never refreshed, written, logged or put in a `Debug`; it is sent only to `chatgpt.com/backend-api/wham/usage`; an expired token is not sent. |
 | 1465 | `agy usage` runs only while the agy tab shows, at most every 60 s, with no window, killed after 20 s. |
 | 1466 | The agy hook keeps every other key of agy's settings; it is written atomically; a file that does not parse is never touched. |
-| 1467 | The agy helper prints only the user's original output, always exits 0 within 4.5 s, never forwards `email`, and the `||` fallback runs the original when Flare's program is gone. |
+| 1467 | The agy helper prints only the user's original output, always exits 0 within 4.7 s (the original gets 4.4 s), never forwards `email`, and the `||` fallback runs the original when Flare's program is gone. |
 | 1468 | Hiding agy, switching the quick view off, or uninstalling Flare restores the user's exact original `statusLine`. |
 | 1469 | A tab shows only for an AI found on this computer and not hidden in Settings; with one AI, there is no strip. |
 
@@ -402,7 +431,7 @@ agy facts used (agy docs `cli__statusline.md`, `settings.md`):
   - Key order kept; install run twice is a no-op; the path moves; the user changes the line after the install.
   - Restore after each of these.
   - The `||` fallback with a missing exe (real `cmd /c` and `sh -c`).
-- Helper: original stdout passed through byte for byte; a slow original is cut at 4.5 s; exit 0; silent with no
+- Helper: original stdout passed through byte for byte; a slow original is cut at 4.4 s and the run ends within 4.7 s; the `call` form with a quoted original and a Flare path with spaces; exit 0; silent with no
   `FLARE_*`.
 - Items: migration of `claude.*` ids; the shared tick across tabs; "n/a" rows; agy groups under their headings; the
   last-row rule with only "n/a" ticked.
