@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod agent_hub;
+mod agy_usage;
 mod app_ask;
 mod app_facts;
 mod app_icon;
@@ -15,6 +16,7 @@ mod claude_sessions;
 mod cli_install;
 mod cli_open;
 mod clip_flow;
+mod codex_usage;
 mod config;
 mod convo_ctl;
 mod cpu_temp;

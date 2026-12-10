@@ -27,22 +27,74 @@ pub const USAGE: &str = "usage";
 /// The Performance section's id.
 pub const PERF: &str = "perf";
 
-/// The usage section before anybody chose: the weekly and Fable limits ticked (rule 1419); the 5-hour limit unticked
-/// (most plans have none).
+/// The usage section before anybody chose (provider tabs, rule 1462: one list for every AI): Weekly and Model limits
+/// ticked (as Weekly and Fable were, rule 1419); the 5-hour limit unticked (most plans have none); Plan and Credits
+/// before Agents.
 /// No per-session number is offered: the card is app-wide (rule 1418).
-pub const USAGE_ITEMS: [&str; 4] = [
-    "claude.weekly",
-    "claude.fable",
-    "claude.five_hour",
-    "claude.agents",
+pub const USAGE_ITEMS: [&str; 6] = [
+    "ai.weekly",
+    "ai.models",
+    "ai.five_hour",
+    "ai.plan",
+    "ai.credits",
+    "ai.agents",
 ];
-pub const USAGE_ON: [&str; 2] = ["claude.weekly", "claude.fable"];
+pub const USAGE_ON: [&str; 2] = ["ai.weekly", "ai.models"];
 /// Ids an earlier build offered and this one dropped for good: a stored list loses them silently (never kept as an
 /// unknown id, never counted as ticked). `claude.context` went on 2026-11-30: context is per session, not app-wide.
 pub const RETIRED: [&str; 1] = ["claude.context"];
 
 fn retired(id: &str) -> bool {
     RETIRED.contains(&id)
+}
+
+/// The usage ids before the provider tabs (2026-12-10) and the shared ids they became; read on every load, written
+/// only when the person next changes the list (rule 1462).
+pub const RENAMED: [(&str, &str); 4] = [
+    ("claude.five_hour", "ai.five_hour"),
+    ("claude.weekly", "ai.weekly"),
+    ("claude.fable", "ai.models"),
+    ("claude.agents", "ai.agents"),
+];
+
+/// An id as this build names it.
+pub fn current_id(id: &str) -> &str {
+    RENAMED
+        .iter()
+        .find(|(old, _)| *old == id)
+        .map_or(id, |(_, new)| new)
+}
+
+/// The AI the card last showed (`claude`, `codex` or `agy`).
+pub const PROVIDER_KEY: &str = "flare.quickview.provider";
+/// The AIs hidden in Settings (a JSON list of `claude`, `codex`, `agy`; unknown values kept).
+pub const HIDDEN_AIS_KEY: &str = "flare.quickview.hidden_ais";
+/// The AIs, in the strip's order.
+pub const AIS: [&str; 3] = ["claude", "codex", "agy"];
+
+/// The AI the card last showed, if it is one of [`AIS`] (junk reads as none: the first shown AI).
+pub fn quickview_provider(s: &PrefStore) -> Option<String> {
+    s.get(PROVIDER_KEY)
+        .map(|p| p.trim().to_string())
+        .filter(|p| AIS.contains(&p.as_str()))
+}
+
+pub fn set_quickview_provider(s: &PrefStore, ai: &str) {
+    if AIS.contains(&ai) {
+        s.set(PROVIDER_KEY, ai);
+    }
+}
+
+/// The AIs hidden in Settings. Junk reads as none hidden.
+pub fn hidden_ais(s: &PrefStore) -> Vec<String> {
+    s.get(HIDDEN_AIS_KEY)
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .map(|v| id_list(Some(&v)))
+        .unwrap_or_default()
+}
+
+pub fn set_hidden_ais(s: &PrefStore, list: &[String]) {
+    s.set(HIDDEN_AIS_KEY, &json!(list).to_string());
 }
 /// The Performance section before anybody chose: CPU, RAM and GPU ticked. CPU temp is listed but not ticked (it shows
 /// only where a hardware monitor reads it, rule 1460; Max, 2026-12-05). An item a machine cannot read is left out by
@@ -128,7 +180,8 @@ pub fn default_sections() -> Vec<QuickSection> {
     ]
 }
 
-/// The section an item id belongs to by its prefix: `pc.` is Performance, anything else the usage section.
+/// The section an item id belongs to by its prefix: `pc.` is Performance; `ai.` (and anything else) the usage
+/// section, which every AI shares.
 pub fn section_of(id: &str) -> &'static str {
     if id.starts_with("pc.") { PERF } else { USAGE }
 }
@@ -156,6 +209,7 @@ fn id_list(v: Option<&Value>) -> Vec<String> {
         .filter_map(Value::as_str)
         .map(str::trim)
         .filter(|id| !id.is_empty() && !retired(id))
+        .map(current_id)
     {
         if !out.iter().any(|o| o == id) {
             out.push(id.to_string());
@@ -228,6 +282,7 @@ pub fn migrate(items: Option<&str>, look: Option<&str>) -> Vec<QuickSection> {
         .split(',')
         .map(str::trim)
         .filter(|id| !id.is_empty() && !retired(id))
+        .map(current_id)
     {
         if !ticked.iter().any(|o| o == id) {
             ticked.push(id.to_string());
@@ -293,14 +348,16 @@ mod tests {
         assert_eq!(
             list[0].items,
             vec![
-                "claude.weekly",
-                "claude.fable",
-                "claude.five_hour",
-                "claude.agents"
+                "ai.weekly",
+                "ai.models",
+                "ai.five_hour",
+                "ai.plan",
+                "ai.credits",
+                "ai.agents"
             ]
         );
-        assert_eq!(list[0].on, vec!["claude.weekly", "claude.fable"]);
-        assert!(!list[0].is_on("claude.five_hour"), "5-hour is off");
+        assert_eq!(list[0].on, vec!["ai.weekly", "ai.models"]);
+        assert!(!list[0].is_on("ai.five_hour"), "5-hour is off");
         assert_eq!(list[1].id, PERF);
         assert_eq!(list[1].style, SectionStyle::Dials);
         assert_eq!(list[1].on, vec!["pc.cpu", "pc.ram", "pc.gpu"]);
@@ -330,7 +387,7 @@ mod tests {
             QuickSection {
                 id: USAGE.into(),
                 style: SectionStyle::Dials,
-                items: strings(&["claude.weekly"]),
+                items: strings(&["ai.weekly"]),
                 on: vec![],
             },
         ];
@@ -381,18 +438,17 @@ mod tests {
             ["pc.ram", "pc.cpu", "pc.cores", "pc.gpu"]
         );
         assert_eq!(list[1].id, USAGE);
-        assert_eq!(
-            list[1].on,
-            vec!["claude.weekly", "plugin.ci", "claude.five_hour"]
-        );
+        assert_eq!(list[1].on, vec!["ai.weekly", "plugin.ci", "ai.five_hour"]);
         assert_eq!(
             list[1].items,
             vec![
-                "claude.weekly",
+                "ai.weekly",
                 "plugin.ci",
-                "claude.five_hour",
-                "claude.fable",
-                "claude.agents"
+                "ai.five_hour",
+                "ai.models",
+                "ai.plan",
+                "ai.credits",
+                "ai.agents"
             ]
         );
         assert!(list.iter().all(|q| q.style == SectionStyle::Dials));
@@ -417,7 +473,7 @@ mod tests {
             r#"[{"id":"usage","style":"bars","items":["claude.context","claude.weekly","claude.agents"],"on":["claude.context"]},{"id":"perf","style":"dials","items":["pc.cpu"],"on":["pc.cpu"]}]"#,
         );
         let list = quickview_sections(&s);
-        assert_eq!(list[0].items, vec!["claude.weekly", "claude.agents"]);
+        assert_eq!(list[0].items, vec!["ai.weekly", "ai.agents"]);
         assert!(list[0].on.is_empty(), "nothing usage is ticked any more");
         assert_eq!(list[1].on, vec!["pc.cpu"]);
         // The only ticked item anywhere: nothing is ticked at all.
@@ -427,7 +483,7 @@ mod tests {
         );
         let list = quickview_sections(&s);
         assert!(list.iter().all(|q| q.on.is_empty()));
-        assert!(list[0].items == vec!["claude.weekly"]);
+        assert!(list[0].items == vec!["ai.weekly"]);
         // v1's list.
         let s = PrefStore::memory();
         s.set(ITEMS_KEY, "claude.context,pc.cpu");
@@ -435,6 +491,55 @@ mod tests {
         assert_eq!(list[0].id, PERF, "the first ticked item left is CPU");
         assert!(list[1].on.is_empty());
         assert!(!list[1].items.iter().any(|i| i == "claude.context"));
+    }
+
+    /// Rule 1462: the ids before the provider tabs read as the shared ids, ticks and order kept.
+    #[test]
+    fn claude_ids_migrate_to_the_shared_ids() {
+        let s = PrefStore::memory();
+        s.set(
+            SECTIONS_KEY,
+            r#"[{"id":"usage","style":"dials","items":["claude.agents","claude.fable","claude.weekly","claude.five_hour"],"on":["claude.fable","claude.agents"]},{"id":"perf","items":["pc.cpu"],"on":[]}]"#,
+        );
+        let list = quickview_sections(&s);
+        assert_eq!(
+            list[0].items,
+            vec!["ai.agents", "ai.models", "ai.weekly", "ai.five_hour"]
+        );
+        assert_eq!(list[0].on, vec!["ai.models", "ai.agents"]);
+        assert_eq!(list[0].style, SectionStyle::Dials);
+        assert!(
+            s.get(SECTIONS_KEY).unwrap().contains("claude.fable"),
+            "not rewritten on read"
+        );
+        assert_eq!(current_id("pc.cpu"), "pc.cpu");
+    }
+
+    #[test]
+    fn the_provider_and_hidden_ais_read_junk_as_none() {
+        let s = PrefStore::memory();
+        assert_eq!(quickview_provider(&s), None);
+        set_quickview_provider(&s, "codex");
+        assert_eq!(quickview_provider(&s).as_deref(), Some("codex"));
+        set_quickview_provider(&s, "gemini");
+        assert_eq!(
+            quickview_provider(&s).as_deref(),
+            Some("codex"),
+            "not one of the AIs: not stored"
+        );
+        s.set(PROVIDER_KEY, "junk");
+        assert_eq!(quickview_provider(&s), None);
+        assert!(hidden_ais(&s).is_empty());
+        set_hidden_ais(&s, &["agy".to_string(), "future".to_string()]);
+        assert_eq!(
+            hidden_ais(&s),
+            vec!["agy", "future"],
+            "unknown values are kept"
+        );
+        for junk in ["", "{", "5", "{\"a\":1}"] {
+            s.set(HIDDEN_AIS_KEY, junk);
+            assert!(hidden_ais(&s).is_empty(), "{junk}");
+        }
     }
 
     #[test]

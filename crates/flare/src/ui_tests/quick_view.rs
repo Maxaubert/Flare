@@ -17,7 +17,7 @@ use crate::quick_drag::{Drag, Slot};
 use crate::quick_items::{self as qi, AccountNote, Facts};
 use crate::ui_harness::{Frame, Harness, SCALES};
 use crate::usage_api::Failure;
-use crate::usage_feed::Limit;
+use crate::usage_feed::{AiUsage, NamedLimit, Window};
 use crate::{
     AppWindow, PluginRow, QuickPick, QuickRow, QuickViewPopoverPreview, TabRow, TabSidebarPreview,
 };
@@ -44,18 +44,22 @@ fn all_caps() -> Caps {
 fn facts() -> Facts {
     Facts {
         now_unix: NOW,
-        five_hour: Some(Limit {
-            used: 62.0,
-            resets_at: NOW + 7800,
-        }),
-        weekly: Some(Limit {
-            used: 84.0,
-            resets_at: NOW + 3 * 86_400,
-        }),
-        fable: Some(Limit {
-            used: 16.0,
-            resets_at: NOW + 3 * 86_400,
-        }),
+        usage: AiUsage {
+            limits: vec![
+                NamedLimit::pct(None, Window::FiveHour, "5-hour", 62.0, Some(NOW + 7800)),
+                NamedLimit::pct(None, Window::Weekly, "Weekly", 84.0, Some(NOW + 3 * 86_400)),
+                NamedLimit::pct(
+                    Some("fable"),
+                    Window::Weekly,
+                    "Fable",
+                    16.0,
+                    Some(NOW + 3 * 86_400),
+                ),
+            ],
+            plan: Some("Max 20x".into()),
+            credits: Some("Off".into()),
+            at: Some(NOW - 180),
+        },
         agents: (2, 5),
         pc: PcReading {
             ram: Some((21 << 30, 64 << 30)),
@@ -75,6 +79,7 @@ fn facts() -> Facts {
             uptime: Some(3 * 86_400 + 4 * 3600),
         },
         limits_at: Some(NOW - 180),
+        ..Facts::default()
     }
 }
 
@@ -104,17 +109,21 @@ fn card(list: &[QuickSection]) -> (Vec<QuickRow>, f32) {
         .iter()
         .map(|r| QuickRow {
             id: r.item.id.into(),
-            label: r.item.label.into(),
+            label: r.item.label.as_str().into(),
             value: r.item.value.as_str().into(),
             dial: r.item.dial.as_str().into(),
             ticks: qi::ticks_on(r.item.fraction),
             tone: r.item.tone,
             arc: qi::arc_path(r.item.fraction).into(),
             kind: match r.item.kind {
+                _ if r.item.na => 2,
                 qi::Kind::Cores => 1,
                 qi::Kind::Text => 2,
+                qi::Kind::Heading => 3,
+                qi::Kind::Strip => 4,
                 _ => 0,
             },
+            na: r.item.na,
             style: i32::from(r.style == SectionStyle::Dials),
             col: r.col,
             y: r.y,
@@ -130,17 +139,12 @@ fn card(list: &[QuickSection]) -> (Vec<QuickRow>, f32) {
 /// 62 % neutral.
 fn three_bars() -> Vec<QuickSection> {
     let list = sections(
-        &["claude.five_hour", "claude.weekly", "claude.agents"],
+        &["ai.five_hour", "ai.weekly", "ai.agents"],
         SectionStyle::Bars,
         &[],
         SectionStyle::Dials,
     );
-    qi::reorder_items(
-        &list,
-        USAGE,
-        &["claude.agents", "claude.weekly", "claude.five_hour"],
-    )
-    .unwrap()
+    qi::reorder_items(&list, USAGE, &["ai.agents", "ai.weekly", "ai.five_hour"]).unwrap()
 }
 
 fn tab_rows(n: usize) -> Vec<TabRow> {
@@ -209,7 +213,7 @@ fn the_card_sits_above_the_foot_and_the_tab_list_keeps_the_rest() {
 #[test]
 fn a_tall_card_keeps_half_and_the_tab_list_still_scrolls() {
     let ten = sections(
-        &["claude.weekly", "claude.five_hour", "claude.agents"],
+        &["ai.weekly", "ai.five_hour", "ai.agents"],
         SectionStyle::Bars,
         &[
             "pc.cpu",
@@ -301,7 +305,7 @@ fn the_plugin_sections_keep_their_45_percent_with_the_card() {
     for list in [
         three_bars(),
         sections(
-            &["claude.weekly", "claude.five_hour", "claude.agents"],
+            &["ai.weekly", "ai.five_hour", "ai.agents"],
             SectionStyle::Bars,
             &[
                 "pc.cpu",
@@ -400,13 +404,13 @@ fn each_section_draws_in_its_own_style_with_a_rule_between() {
     rev.reverse();
     rev[0].style = SectionStyle::Bars;
     rev[1].style = SectionStyle::Dials;
-    rev[1].on.push("claude.five_hour".into());
+    rev[1].on.push("ai.five_hour".into());
     let (rows, _) = card(&rev);
     assert_eq!(rows[0].id.as_str(), "pc.cpu");
     assert_eq!((rows[0].style, rows[0].col), (0, -1));
     let usage: Vec<(i32, i32)> = rows
         .iter()
-        .filter(|r| r.id.starts_with("claude."))
+        .filter(|r| r.id.starts_with("ai."))
         .map(|r| (r.style, r.col))
         .collect();
     assert_eq!(usage, vec![(1, 0), (1, 1), (1, 2)]);
@@ -636,7 +640,7 @@ fn pop_with(
     let limits_at = limits.then_some(NOW - 180);
     let ticked = qi::shown_ids(list, &all_caps())
         .iter()
-        .any(|id| matches!(*id, "claude.five_hour" | "claude.weekly"));
+        .any(|id| matches!(*id, "ai.five_hour" | "ai.weekly"));
     let foot = qi::foot(limits_at, account, ticked, &qi::local_fields);
     let h = Harness::new(scale, 640, 760, move || {
         let c = QuickViewPopoverPreview::new().expect("the preview builds");
@@ -757,15 +761,15 @@ fn the_keys_walk_the_items_tick_and_move() {
     p.h.key_text(&down);
     assert_eq!(p.h.comp.get_hi(), 1, "the first item, past the heading");
     p.h.key_text(" ");
-    assert_eq!(p.take(), vec!["toggle claude.weekly"]);
+    assert_eq!(p.take(), vec!["toggle ai.weekly"]);
     p.h.key_alt(&down);
-    assert_eq!(p.take(), vec!["key claude.weekly 1 false"]);
-    for _ in 0..4 {
+    assert_eq!(p.take(), vec!["key ai.weekly 1 false"]);
+    for _ in 0..6 {
         p.h.key_text(&down);
     }
-    assert_eq!(p.h.comp.get_hi(), 6, "over the Performance heading to CPU");
+    assert_eq!(p.h.comp.get_hi(), 8, "over the Performance heading to CPU");
     p.h.key_text(&up);
-    assert_eq!(p.h.comp.get_hi(), 4, "back over it to Agents working");
+    assert_eq!(p.h.comp.get_hi(), 6, "back over it to Agents working");
     let alt_shift_up = || {
         let alt = SharedString::from(char::from(Key::Alt));
         let shift = SharedString::from(char::from(Key::Shift));
@@ -779,7 +783,7 @@ fn the_keys_walk_the_items_tick_and_move() {
         w.dispatch_event(slint::platform::WindowEvent::KeyReleased { text: alt });
     };
     alt_shift_up();
-    assert_eq!(p.take(), vec!["key claude.agents -1 true"]);
+    assert_eq!(p.take(), vec!["key ai.agents -1 true"]);
     for _ in 0..30 {
         p.h.key_text(&down);
     }
@@ -795,9 +799,9 @@ fn the_keys_walk_the_items_tick_and_move() {
 #[test]
 fn a_press_on_a_row_ticks_it_and_each_heading_picks_its_style() {
     let p = pop(1.0);
-    let (x, y) = p.row_mid("claude.agents");
+    let (x, y) = p.row_mid("ai.agents");
     p.h.click(x + 120.0, y);
-    assert_eq!(p.take(), vec!["toggle claude.agents"]);
+    assert_eq!(p.take(), vec!["toggle ai.agents"]);
     // Dials on the usage heading, Bars on Performance's: the right half of each switch.
     let right = p.h.comp.get_card_x() + 360.0 - 12.0;
     let (_, uy) = p.row_mid(USAGE);
@@ -815,17 +819,11 @@ fn a_press_on_a_row_ticks_it_and_each_heading_picks_its_style() {
 #[test]
 fn a_grip_drag_reports_start_moves_and_release() {
     let p = pop(1.0);
-    let (x, y) = p.row_mid("claude.weekly");
+    let (x, y) = p.row_mid("ai.weekly");
     p.h.drag((x + 3.0, y), (x + 3.0, y + 45.0), 3);
     assert_eq!(
         p.take(),
-        vec![
-            "start claude.weekly 1",
-            "move 15",
-            "move 30",
-            "move 45",
-            "end"
-        ]
+        vec!["start ai.weekly 1", "move 15", "move 30", "move 45", "end"]
     );
     let (x, y) = p.row_mid(USAGE);
     p.h.drag((x + 3.0, y), (x + 3.0, y + 200.0), 2);
@@ -852,7 +850,7 @@ fn mid_drag_the_rows_are_drawn_moved_aside() {
         &defaults(),
         true,
         AccountNote::Fine,
-        Some(("claude.weekly", false, 40.0)),
+        Some(("ai.weekly", false, 40.0)),
     );
     p.h.advance(400);
     let picks = p.h.comp.get_picks();
@@ -862,10 +860,10 @@ fn mid_drag_the_rows_are_drawn_moved_aside() {
             .find(|p| p.id == id)
             .unwrap()
     };
-    assert!(get("claude.weekly").lifted);
-    assert_eq!(get("claude.fable").shift, -qi::PICK_H);
-    assert_eq!(get("claude.five_hour").shift, 0.0);
-    assert_eq!(get("claude.agents").shift, 0.0);
+    assert!(get("ai.weekly").lifted);
+    assert_eq!(get("ai.models").shift, -qi::PICK_H);
+    assert_eq!(get("ai.five_hour").shift, 0.0);
+    assert_eq!(get("ai.agents").shift, 0.0);
     // Fable's name is drawn a row higher: in Weekly's old place.
     let f = p.h.render();
     let x = p.h.phys(p.h.comp.get_card_x() + 12.0 + 40.0);
@@ -878,7 +876,7 @@ fn mid_drag_the_rows_are_drawn_moved_aside() {
             |q| u32::from(q[0]) > 150,
         )
     };
-    let fable_slot = get("claude.fable").y;
+    let fable_slot = get("ai.models").y;
     assert!(at(fable_slot - qi::PICK_H) > 0, "Fable's text moved up");
 }
 
@@ -889,7 +887,7 @@ fn mid_drag_the_rows_are_drawn_moved_aside() {
 fn the_commit_draws_the_new_order_with_no_jump() {
     for s in [1.0_f32, 1.5] {
         let list = defaults();
-        let (models, list_h, lift) = pick_models(&list, Some(("claude.weekly", false, 40.0)));
+        let (models, list_h, lift) = pick_models(&list, Some(("ai.weekly", false, 40.0)));
         let model = Rc::new(VecModel::from(models));
         let m = Rc::clone(&model);
         let h = Harness::new(s, 640, 760, move || {
@@ -916,12 +914,8 @@ fn the_commit_draws_the_new_order_with_no_jump() {
         h.advance(400);
         h.render();
         // The commit, in one go: the new order, no offsets, no drag.
-        let done = qi::reorder_items(
-            &list,
-            USAGE,
-            &["claude.five_hour", "claude.weekly", "claude.agents"],
-        )
-        .unwrap();
+        let done =
+            qi::reorder_items(&list, USAGE, &["ai.five_hour", "ai.weekly", "ai.agents"]).unwrap();
         let (fresh, _, _) = pick_models(&done, None);
         for (i, r) in fresh.iter().enumerate() {
             slint::Model::set_row_data(&*model, i, r.clone());
@@ -974,7 +968,7 @@ fn the_foot_shows_only_on_a_problem_or_no_reading() {
     );
     // No limit ticked: no foot even with no reading.
     let no_limits = sections(
-        &["claude.agents"],
+        &["ai.agents"],
         SectionStyle::Bars,
         &["pc.cpu"],
         SectionStyle::Dials,
@@ -1091,7 +1085,7 @@ fn screenshots_of_the_card_and_the_popover() {
             &list,
             true,
             AccountNote::Fine,
-            Some(("claude.weekly", false, 40.0)),
+            Some(("ai.weekly", false, 40.0)),
         );
         p.h.advance(400);
         save(p.h.render(), "popover-drag-item");
@@ -1155,13 +1149,13 @@ fn screenshots_of_the_card_and_the_popover() {
 fn the_dials_and_the_box_tick_draw_at_full_size_at_every_scale() {
     let dials = qi::reorder_items(
         &sections(
-            &["claude.five_hour", "claude.weekly", "claude.agents"],
+            &["ai.five_hour", "ai.weekly", "ai.agents"],
             SectionStyle::Dials,
             &[],
             SectionStyle::Dials,
         ),
         USAGE,
-        &["claude.five_hour", "claude.weekly", "claude.agents"],
+        &["ai.five_hour", "ai.weekly", "ai.agents"],
     )
     .unwrap();
     for s in SCALES {

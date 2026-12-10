@@ -2,7 +2,8 @@
 //! With `--hook-context` it is Claude Code's prompt hook instead, and with `--hook-context --session-start` its
 //! session start hook, and with `--hook-context --folder` the hook that only tells Flare the session's folder
 //! (`flare_mcp::hook`). With `--status-line` it is the feed a status line script pipes Claude Code's JSON into, for the
-//! sidebar quick view (`flare_mcp::status_line`).
+//! sidebar quick view (`flare_mcp::status_line`), and with `--agy-status-line <state>` agy's status line with Flare's
+//! helper in front (`flare_mcp::agy_status_line`).
 
 use std::io::{self, BufReader};
 
