@@ -3,7 +3,7 @@
 // a grip on its right edge. Every edge between surfaces is a whole device pixel (Px).
 import { Theme, Px, Motion } from "theme.slint";
 import { Glyphs } from "glyphs.slint";
-import { TabRow, PluginRow, QuickRow } from "types.slint";
+import { TabRow, PluginRow, QuickRow, QuickAi } from "types.slint";
 import { MarkRing, MarkBar, AgentIcon } from "tabmark.slint";
 import { LoadingRing } from "tabs.slint";
 import { DecorPill, PluginChip } from "decor.slint";
@@ -297,6 +297,10 @@ export component TabSidebar inherits Rectangle {
     in property <bool> quick-shown;
     in property <string> quick-label;
     in property <bool> quick-open;
+    in property <[QuickAi]> quick-ais;
+    in property <int> quick-ai-sel: -1;
+    in property <length> quick-strip-y;
+    callback quick-ai-picked(string);
     property <bool> quick-on: root.quick-shown && !root.collapsed && root.quick-rows.length > 0;
     out property <bool> quick-visible: root.quick-on;
     out property <length> quick-x: quick.absolute-position.x;
@@ -523,7 +527,12 @@ export component TabSidebar inherits Rectangle {
                     max-h: Px.snap(max(40px, (root.height - 50px - 51px - 12px - sec-box.height) / 2));
                     open: root.quick-open;
                     label: root.quick-label;
+                    ais: root.quick-ais;
+                    ai-sel: root.quick-ai-sel;
+                    strip-y: root.quick-strip-y;
                     clicked => { root.quick-clicked(); }
+                    ai-picked(id) => { root.quick-ai-picked(id); }
+                    tip(t, x, y, w, h) => { root.tip(t, x, y, w, h); }
                 }
             }
 
@@ -749,6 +758,10 @@ export component TabSidebarPreview inherits Window {
     in property <bool> quick-shown;
     in property <string> quick-label;
     in property <bool> quick-open;
+    in property <[QuickAi]> quick-ais;
+    in property <int> quick-ai-sel: -1;
+    in property <length> quick-strip-y;
+    callback quick-ai-picked(string);
     out property <bool> quick-visible: sb.quick-visible;
     out property <length> quick-x: sb.quick-x;
     out property <length> quick-y: sb.quick-y;
@@ -812,6 +825,10 @@ export component TabSidebarPreview inherits Window {
         quick-shown: root.quick-shown;
         quick-label: root.quick-label;
         quick-open: root.quick-open;
+        quick-ais: root.quick-ais;
+        quick-ai-sel: root.quick-ai-sel;
+        quick-strip-y: root.quick-strip-y;
+        quick-ai-picked(id) => { root.quick-ai-picked(id); }
         quick-clicked => { root.quick-clicked(); }
         hover-action(id, n) => { root.hover-action(id, n); }
         plugin-fold(s) => { root.plugin-fold(s); }

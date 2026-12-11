@@ -2,6 +2,7 @@
 //! only what the close question and the restore use; M6 fills the rest).
 
 pub mod activity;
+pub mod agy_hook;
 pub mod arm;
 pub mod background;
 pub mod badge;
