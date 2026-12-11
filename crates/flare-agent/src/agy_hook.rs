@@ -68,8 +68,13 @@ pub fn is_ours(cmd: &str) -> bool {
             || (head.starts_with('\'') && head.ends_with('\'')));
     let path = if quoted {
         &head[1..head.len() - 1]
-    } else if !head.is_empty() && !head.contains(char::is_whitespace) && !head.contains(['"', '\''])
+    } else if !head.is_empty()
+        && !head.contains(char::is_whitespace)
+        && !head.contains('"')
+        && !head.starts_with('\'')
     {
+        // A `'` inside stays: `cmd` reads it as a plain character, and [`cmd_clean`] lets it into the line (a profile
+        // such as `C:\Users\O'Brien`), so the line Flare wrote there must still read as Flare's.
         head
     } else {
         return false;
@@ -681,6 +686,16 @@ mod tests {
         assert!(is_ours(r"C:\x\flare-mcp.exe --agy-status-line"));
         assert!(!is_ours(r"call C:\x\my-tool.exe --agy-status-line"));
         assert!(!is_ours(r"call C:\A B\flare-mcp.exe --agy-status-line"));
+        // A `'` in a bare path (a user named O'Brien): `cmd_clean` lets it in, so it must read as Flare's.
+        let obrien = Path::new(r"C:\Users\O'Brien\AppData\Local\Programs\Flare\flare-mcp.exe");
+        let line = wrap(
+            Path::new(&cmd_path(obrien).unwrap()),
+            Path::new(r"C:\Users\O'Brien\AppData\Roaming\Flare\agy-statusline.json"),
+            "node sl.js",
+            true,
+        );
+        assert!(is_ours(&line), "{line}");
+        assert_eq!(original_in(&line), Some("node sl.js"));
         assert!(!is_ours("powershell -File sl.ps1"));
         assert_eq!(
             original_in(r#"call "f" --agy-status-line "s" 2>nul || a || b"#),
