@@ -474,3 +474,112 @@ const CENTRES_SEARCH_SMALL: [(f32, f32); 8] = [
     (176.82, 142.81),
     (212.16, 171.71),
 ];
+
+/// Rule 1520: the colours the tick box and the hint tones are drawn in (the dark theme's defaults).
+const ACCENT: [u8; 4] = [0xfe, 0x8f, 0x34, 0xff];
+const ON_ACCENT: [u8; 4] = [0x0b, 0x0b, 0x0f, 0xff];
+const TRACK: [u8; 4] = [0x5e, 0x5c, 0x59, 0xff];
+const ERROR_EDGE: [u8; 4] = [0xe5, 0x48, 0x4d, 0xff];
+
+fn checked(label: &str, check: i32) -> MenuRow {
+    let mut r = row(label);
+    r.check = check;
+    r
+}
+
+/// The device-pixel box of row `i`'s 13 px icon slot (11 px in from the panel's inner edge).
+fn slot(h: &Harness<MenusPreview>, s: f32, px: f32, py: f32, i: usize) -> (u32, u32, u32, u32) {
+    let hair = s.floor().max(1.0) / s;
+    let top = py + hair + i as f32 * (28.0 + hair);
+    (
+        h.phys(px + hair + 10.0),
+        h.phys(top + 6.0),
+        h.phys(px + hair + 25.0),
+        h.phys(top + 22.0),
+    )
+}
+
+fn has(f: &Frame, r: (u32, u32, u32, u32), c: [u8; 4], tol: u8) -> usize {
+    f.count_where(r.0, r.1, r.2, r.3, |p| Frame::near(p, c, tol))
+}
+
+#[test]
+fn menu_tick_box_draws_each_state_at_every_scale() {
+    for s in SCALES {
+        let rows = vec![
+            checked("Empty", 1),
+            checked("Ticked", 2),
+            checked("Half", 3),
+            checked("Working", 4),
+            checked("Failed", 5),
+            // No label, so nothing but a box could draw in the slot.
+            row(""),
+        ];
+        let (h, px, py, _) = menu(s, rows);
+        let f = h.render();
+        let at = |i| slot(&h, s, px, py, i);
+        // Empty: a track border, no accent.
+        assert!(has(&f, at(0), TRACK, 24) > 0, "empty border at {s}");
+        assert_eq!(has(&f, at(0), ACCENT, 24), 0, "empty has no fill at {s}");
+        // Ticked: an accent fill with an on-accent tick in it.
+        let fill = has(&f, at(1), ACCENT, 24);
+        assert!(fill as f32 > 60.0 * s * s, "ticked fill {fill} at {s}");
+        assert!(has(&f, at(1), ON_ACCENT, 40) > 0, "the tick at {s}");
+        // Half: an accent fill too, with a bar (less on-accent than the tick needs, but some).
+        assert!(has(&f, at(2), ACCENT, 24) as f32 > 60.0 * s * s, "half at {s}");
+        assert!(has(&f, at(2), ON_ACCENT, 40) > 0, "the bar at {s}");
+        // Working: the loading ring (something drawn, no box fill).
+        let ground = f.px(at(3).0, at(3).1);
+        let ring = f.count_where(at(3).0, at(3).1, at(3).2, at(3).3, |p| !Frame::near(p, ground, 16));
+        assert!(ring > 0, "the ring at {s}");
+        // Failed: the error edge.
+        assert!(has(&f, at(4), ERROR_EDGE, 30) > 0, "failed edge at {s}");
+        // A plain row has no box.
+        assert_eq!(has(&f, at(5), TRACK, 24), 0, "plain at {s}");
+    }
+}
+
+/// The hue of a hint's ink, read from its antialiased pixels (each a blend of the ink over the dark ground).
+fn orange(p: [u8; 4]) -> bool {
+    p[0] as i32 > p[1] as i32 + 20 && p[1] as i32 > p[2] as i32 + 20
+}
+
+fn pink(p: [u8; 4]) -> bool {
+    p[0] as i32 > p[1] as i32 + 30 && (p[1] as i32 - p[2] as i32).abs() <= 8
+}
+
+fn grey(p: [u8; 4]) -> bool {
+    p[0] > 50 && (p[0] as i32 - p[1] as i32).abs() <= 6 && (p[1] as i32 - p[2] as i32).abs() <= 6
+}
+
+#[test]
+fn menu_hint_tones_use_their_ink() {
+    for s in [1.0_f32, 2.0] {
+        let mut rows = Vec::new();
+        for (tone, hint) in [(0, "Plain words"), (1, "Turning on"), (2, "Failed")] {
+            let mut r = row("A");
+            r.hint = hint.into();
+            r.hint_tone = tone;
+            rows.push(r);
+        }
+        let (h, px, py, pw) = menu(s, rows);
+        let f = h.render();
+        let hair = s.floor().max(1.0) / s;
+        let count = |i: usize, test: fn([u8; 4]) -> bool| {
+            let top = py + hair + i as f32 * (28.0 + hair);
+            f.count_where(
+                h.phys(px + pw - 75.0),
+                h.phys(top + 6.0),
+                h.phys(px + pw - 4.0),
+                h.phys(top + 22.0),
+                test,
+            )
+        };
+        assert!(count(0, grey) > 0, "plain is dim at {s}");
+        assert_eq!(count(0, orange) + count(0, pink), 0, "plain at {s}");
+        assert!(count(1, orange) > 0, "progress is accent at {s}");
+        assert_eq!(count(1, pink), 0, "progress at {s}");
+        assert!(count(2, pink) > 0, "failed is the error ink at {s}");
+        assert_eq!(count(2, orange), 0, "failed at {s}");
+    }
+}

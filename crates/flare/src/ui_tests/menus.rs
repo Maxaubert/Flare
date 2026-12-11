@@ -945,23 +945,271 @@ fn a_flyout_row_is_flyout_only_unless_it_brings_its_own_pick() {
     assert_eq!(h.comp.get_menu_dismissed(), 1);
 }
 
+/// Two levels (rule 1526): row 0 "Open with" opens Notepad (3) and "Remote Control" (4); row 4 opens "All sessions"
+/// (5), "Tab a" (6) and "Deep" (7), a flyout row at level 2 whose child (8) must never show.
+fn nested_rows() -> Vec<MenuRow> {
+    let mut rows = flyout_rows();
+    rows.truncate(4); // Open with, Two, Three, Notepad
+    let mut rc = row("Remote Control");
+    rc.parent = 0;
+    rc.flyout = true;
+    rc.hint = "1 of 2".into();
+    let mut all = row("All sessions");
+    all.parent = 4;
+    all.keep_open = true;
+    all.check = 3;
+    let mut a = row("Tab a");
+    a.parent = 4;
+    a.keep_open = true;
+    a.check = 2;
+    let mut deep = row("Deep");
+    deep.parent = 4;
+    deep.flyout = true;
+    let mut deeper = row("Deeper");
+    deeper.parent = 7;
+    rows.extend([rc, all, a, deep, deeper]);
+    rows
+}
+
+/// The middle of second-flyout row `i`.
+fn fly2_row(h: &Harness<MenusPreview>, scale: f32, i: usize) -> (f32, f32) {
+    let hr = hair(scale);
+    (
+        h.comp.get_fly2_x() + 20.0,
+        h.comp.get_fly2_y() + hr + i as f32 * (28.0 + hr) + 14.0,
+    )
+}
+
+fn hover_at(h: &Harness<MenusPreview>, (x, y): (f32, f32)) {
+    h.move_to(x, y);
+    h.advance(0);
+}
+
+/// Opens `nested_rows` at (x, y) and walks to the second flyout.
+fn open_nested(h: &Harness<MenusPreview>, scale: f32, x: f32, y: f32) {
+    open_menu(h, nested_rows(), x, y);
+    let _ = h.render();
+    hover_row(h, scale, 0);
+    let _ = h.render();
+    hover_at(h, fly_row(h, scale, 1));
+    let _ = h.render();
+}
+
 #[test]
-fn there_is_one_flyout_level_only() {
+fn there_are_two_flyout_levels_and_never_three() {
     let scale = 1.0;
     let h = harness(scale);
-    let mut rows = flyout_rows();
-    rows[3].flyout = true; // a child that claims a flyout of its own
+    open_nested(&h, scale, 20.0, 20.0);
+    assert!(h.comp.get_fly_open() && h.comp.get_fly2_open());
+    assert_eq!((h.comp.get_open_sub(), h.comp.get_open_sub2()), (0, 4));
+    // "Deep" claims a flyout of its own: nothing opens, and nothing replaces the second level.
+    hover_at(&h, fly2_row(&h, scale, 2));
+    h.advance(600);
+    assert_eq!((h.comp.get_open_sub(), h.comp.get_open_sub2()), (0, 4));
+    // A flyout row at level 1 opens only its flyout: a click there picks nothing.
+    let (fx, fy) = fly_row(&h, scale, 1);
+    h.click(fx, fy);
+    assert_eq!(h.comp.get_picked_index(), -1);
+    assert!(h.comp.get_fly2_open());
+}
+
+#[test]
+fn the_second_flyout_sits_beside_the_first_overlapping_6_px() {
+    for scale in [1.0_f32, 2.25] {
+        let h = Harness::new(scale, 700, 300, || MenusPreview::new().unwrap());
+        open_nested(&h, scale, 20.0, 20.0);
+        assert!(h.comp.get_fly2_open(), "open at {scale}");
+        let tol = 1.0 / scale + 0.01;
+        let (fx, fw) = (h.comp.get_fly_x(), h.comp.get_fly_w());
+        assert!(
+            (h.comp.get_fly2_x() - (fx + fw - 6.0)).abs() <= tol,
+            "6 px over the first at {scale}: {} vs {}",
+            h.comp.get_fly2_x(),
+            fx + fw - 6.0
+        );
+        // Its first row meets its parent row's top (row 1 of the first flyout).
+        let parent_top = h.comp.get_fly_y() + hair(scale) + 28.0 + hair(scale);
+        assert!(
+            (h.comp.get_fly2_y() + hair(scale) - parent_top).abs() <= tol,
+            "level with its row at {scale}"
+        );
+        // Three rows (the level-2 "Deeper" never shows), hairlines between and around.
+        let want_h = 3.0 * 28.0 + 4.0 * hair(scale);
+        assert!((h.comp.get_fly2_h() - want_h).abs() < 0.01, "{}", h.comp.get_fly2_h());
+    }
+}
+
+#[test]
+fn the_second_flyout_flips_left_at_the_right_edge() {
+    for scale in [1.0_f32, 2.25] {
+        let h = Harness::new(scale, 700, 300, || MenusPreview::new().unwrap());
+        open_nested(&h, scale, 330.0, 20.0);
+        assert!(h.comp.get_fly2_open());
+        let (fx, fw) = (h.comp.get_fly_x(), h.comp.get_fly_w());
+        let w2 = h.comp.get_fly2_w();
+        assert!(fx + fw - 6.0 + w2 > 700.0 - 8.0, "no room on the right");
+        let tol = 1.0 / scale + 0.01;
+        assert!(
+            (h.comp.get_fly2_x() - (fx - w2 + 6.0)).abs() <= tol,
+            "flipped left at {scale}"
+        );
+        assert!(h.comp.get_fly2_x() >= 8.0 - 0.01);
+    }
+}
+
+#[test]
+fn the_second_flyout_stacks_when_no_side_fits() {
+    let scale = 1.0;
+    let h = harness(scale);
+    open_nested(&h, scale, 8.0, 20.0);
+    assert!(h.comp.get_fly2_open());
+    // Its parent row, row 1 of the first flyout.
+    let row_top = h.comp.get_fly_y() + hair(scale) + 28.0 + hair(scale);
+    let row_foot = row_top + 28.0;
+    let (y2, h2) = (h.comp.get_fly2_y(), h.comp.get_fly2_h());
+    assert!(
+        y2 >= row_foot - 0.01 || y2 + h2 <= row_top + 0.01,
+        "it never lies on its row: {y2}..{} vs {row_top}..{row_foot}",
+        y2 + h2
+    );
+    assert!(h.comp.get_fly2_x() >= 8.0 - 0.01);
+    assert!(h.comp.get_fly2_x() + h.comp.get_fly2_w() <= 400.0 - 8.0 + 0.01);
+}
+
+#[test]
+fn the_second_flyout_caps_and_scrolls() {
+    let scale = 1.0;
+    let h = harness(scale);
+    let mut rows = nested_rows();
+    for n in 0..20 {
+        let mut c = row(&format!("Session {n}"));
+        c.parent = 4;
+        rows.push(c);
+    }
     open_menu(&h, rows, 20.0, 20.0);
     hover_row(&h, scale, 0);
-    let (fx, fy) = fly_row(&h, scale, 0);
-    h.move_to(fx, fy);
+    hover_at(&h, fly_row(&h, scale, 1));
+    let _ = h.render();
+    assert!(h.comp.get_fly2_open());
+    assert!(h.comp.get_fly2_h() <= 300.0 - 16.0 + 0.01);
+    assert!(h.comp.get_fly2_y() >= 8.0 - 0.01);
+    assert!(h.comp.get_fly2_y() + h.comp.get_fly2_h() <= 300.0 - 8.0 + 0.01);
+}
+
+#[test]
+fn leaving_a_level_one_row_closes_level_two_after_the_grace_period() {
+    let scale = 1.0;
+    let h = Harness::new(scale, 700, 300, || MenusPreview::new().unwrap());
+    open_nested(&h, scale, 20.0, 20.0);
+    assert!(h.comp.get_fly2_open());
+    // Notepad, a plain row of the first flyout.
+    hover_at(&h, fly_row(&h, scale, 0));
+    h.advance(150);
+    assert!(h.comp.get_fly2_open(), "inside the grace period");
+    // Reaching the second flyout cancels the close.
+    hover_at(&h, fly2_row(&h, scale, 0));
     h.advance(600);
+    assert!(h.comp.get_fly2_open(), "the pointer in it keeps it up");
+    hover_at(&h, fly_row(&h, scale, 0));
+    h.advance(350);
+    assert!(!h.comp.get_fly2_open(), "closed after the grace period");
     assert!(h.comp.get_fly_open(), "the first level stays");
-    assert_eq!(
-        h.comp.get_open_sub(),
-        0,
-        "no second level replaces or nests it"
+    // A plain row of the panel closes both after the grace period.
+    hover_at(&h, fly_row(&h, scale, 1));
+    assert!(h.comp.get_fly2_open());
+    hover_row(&h, scale, 1);
+    h.advance(350);
+    assert!(!h.comp.get_fly_open() && !h.comp.get_fly2_open());
+}
+
+#[test]
+fn a_keep_open_row_in_the_second_flyout_leaves_all_three_panels_up() {
+    for scale in [1.0_f32, 2.25] {
+        let h = Harness::new(scale, 700, 300, || MenusPreview::new().unwrap());
+        open_nested(&h, scale, 20.0, 20.0);
+        let (x, y) = fly2_row(&h, scale, 1);
+        h.click(x, y);
+        assert_eq!(h.comp.get_picked_index(), 6, "Tab a by its flat index");
+        assert_eq!(h.comp.get_menu_dismissed(), 0);
+        assert!(h.comp.get_menu_open() && h.comp.get_fly_open() && h.comp.get_fly2_open());
+        // A second click works at once.
+        h.comp.set_picked_index(-1);
+        h.click(x, y);
+        assert_eq!(h.comp.get_picked_index(), 6);
+        assert!(h.comp.get_fly2_open());
+    }
+}
+
+#[test]
+fn escape_closes_both_levels() {
+    let scale = 1.0;
+    let h = Harness::new(scale, 700, 300, || MenusPreview::new().unwrap());
+    open_nested(&h, scale, 20.0, 20.0);
+    assert!(h.comp.get_fly2_open());
+    h.key_text(slint::SharedString::from(slint::platform::Key::Escape).as_str());
+    assert_eq!(h.comp.get_menu_dismissed(), 1);
+    assert!(!h.comp.get_menu_open());
+    open_menu(&h, nested_rows(), 20.0, 20.0);
+    assert!(!h.comp.get_fly_open() && !h.comp.get_fly2_open());
+    assert_eq!(h.comp.get_open_sub2(), -1);
+}
+
+#[test]
+fn rows_set_in_place_keep_both_flyouts_open() {
+    let scale = 1.0;
+    let h = Harness::new(scale, 700, 300, || MenusPreview::new().unwrap());
+    open_nested(&h, scale, 20.0, 20.0);
+    let model = h.comp.get_menu_rows();
+    let mut a = model.row_data(6).expect("row 6");
+    a.check = 4;
+    a.hint = "Turning on".into();
+    a.hint_tone = 1;
+    a.disabled = true;
+    model.set_row_data(6, a);
+    let mut rc = model.row_data(4).expect("row 4");
+    rc.hint = "2 of 2".into();
+    model.set_row_data(4, rc);
+    h.advance(0);
+    let _ = h.render();
+    assert!(h.comp.get_fly_open() && h.comp.get_fly2_open());
+    assert_eq!((h.comp.get_open_sub(), h.comp.get_open_sub2()), (0, 4));
+}
+
+#[test]
+fn a_nested_flyout_row_shows_its_hint_and_chevron() {
+    let scale = 2.0;
+    let h = Harness::new(scale, 700, 300, || MenusPreview::new().unwrap());
+    open_nested(&h, scale, 20.0, 20.0);
+    let f = h.render();
+    let (fx, fw) = (h.comp.get_fly_x(), h.comp.get_fly_w());
+    // Against the row's own ground (a lit row is not the panel's colour), read in its right padding.
+    let band = |i: usize, from: f32, to: f32| {
+        let (_, cy) = fly_row(&h, scale, i);
+        let bg = f.px(h.phys(fx + fw - 4.0), h.phys(cy));
+        f.count_where(
+            h.phys(fx + fw - from),
+            h.phys(cy - 6.0),
+            h.phys(fx + fw - to),
+            h.phys(cy + 6.0),
+            |p| !Frame::near(p, bg, 24),
+        )
+    };
+    // The chevron sits in the last 22 px; the hint before it.
+    assert!(band(1, 24.0, 8.0) > 0, "the Remote Control row has its chevron");
+    assert_eq!(band(0, 24.0, 8.0), 0, "Notepad has none");
+    assert!(band(1, 80.0, 26.0) > 0, "and its hint");
+    // A flyout row of the second level draws no chevron.
+    let (x2, w2) = (h.comp.get_fly2_x(), h.comp.get_fly2_w());
+    let (_, cy) = fly2_row(&h, scale, 2);
+    let bg = f.px(h.phys(x2 + w2 - 4.0), h.phys(cy));
+    let n = f.count_where(
+        h.phys(x2 + w2 - 24.0),
+        h.phys(cy - 6.0),
+        h.phys(x2 + w2 - 8.0),
+        h.phys(cy + 6.0),
+        |p| !Frame::near(p, bg, 24),
     );
+    assert_eq!(n, 0, "Deep has no chevron");
 }
 
 #[test]
