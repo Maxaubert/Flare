@@ -145,8 +145,8 @@ also keeps the last outcome for a short while, so "Failed" can show after a job 
 - The words are exactly "Turning on", "Turning off", "Waits until idle", "Failed". "Failed" is red (Theme error
   ink); the other three use the accent ink, as in the mockup.
 - The spinner is the existing `LoadingRing`, which already stands still when motion is reduced.
-- "Unknown" shows no word: Max wants words only for progress or trouble, and a greyed row already says "not now". This
-  is open question Q2.
+- "Unknown" shows no word: Max wants words only for progress or trouble, and a greyed row already says "not now". Max
+  confirmed it (Q2).
 - Max's Q3 answer allows a tick to move Remote Control to this tab ("not started here", "Another connection took
   over"). Those screens were not measured, so this change does not read them and does not act on them: an open issue
   for a later measurement.
@@ -157,8 +157,8 @@ also keeps the last outcome for a short while, so "Failed" can show after a job 
 
 - M: every listed session (unknown ones too, so M matches the session rows Max sees).
 - N: sessions whose reading is `Active` and that have no untick job under way.
-- The "All sessions" box compares N against the rows that can act. Open question Q4 asks whether M should skip
-  unknown rows instead.
+- The "All sessions" box compares N against the rows that can act. Max chose this (Q4): M counts
+  every listed session; the box and its click use only the rows that can act.
 
 ### 4.5 Where the state comes from (hook first, screen second)
 
