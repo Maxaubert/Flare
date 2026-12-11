@@ -1066,18 +1066,20 @@ fn three_ais(sel: usize) -> Vec<crate::QuickAi> {
 
 /// The sidebar with the strip at the top of the usage section, as the glue sets it.
 fn side_with_strip(ais: Vec<crate::QuickAi>) -> (Harness<TabSidebarPreview>, f32) {
-    side_with_strip_at(1.0, &three_bars(), ais)
+    side_with_strip_at(1.0, &three_bars(), ais, facts())
 }
 
-/// The sidebar at this scale with these sections and the strip for these AIs; and the strip's top in the card.
+/// The sidebar at this scale with these sections, these facts and the strip for these AIs; and the strip's top in the
+/// card.
 fn side_with_strip_at(
     scale: f32,
     list: &[QuickSection],
     ais: Vec<crate::QuickAi>,
+    f: Facts,
 ) -> (Harness<TabSidebarPreview>, f32) {
     let f = Facts {
         strip: ais.len() > 1,
-        ..facts()
+        ..f
     };
     let (models, h) = card_with(list, &f);
     let strip_y = models.iter().find(|r| r.kind == 4).map_or(0.0, |r| r.y);
@@ -1096,6 +1098,71 @@ fn side_with_strip_at(
     });
     hh.advance(0);
     (hh, strip_y)
+}
+
+/// The facts as this AI's reading gives them: Claude's are `facts()`; Codex has a 5-hour, a Weekly and one model
+/// limit; agy reports what is left, its Gemini group and one other group under their headings.
+fn facts_for(ai: crate::usage_feed::AgentKind) -> Facts {
+    use crate::usage_feed::AgentKind;
+    let mut f = facts();
+    f.ai = ai;
+    match ai {
+        AgentKind::Claude => {}
+        AgentKind::Codex => {
+            f.usage = AiUsage {
+                limits: vec![
+                    NamedLimit::pct(None, Window::FiveHour, "5-hour", 12.0, Some(NOW + 3600)),
+                    NamedLimit::pct(None, Window::Weekly, "Weekly", 41.0, Some(NOW + 4 * 86_400)),
+                    NamedLimit {
+                        group_name: "GPT-5.3-Codex-Spark".into(),
+                        ..NamedLimit::pct(
+                            Some("codex_bengalfox"),
+                            Window::Weekly,
+                            "Weekly",
+                            8.0,
+                            Some(NOW + 4 * 86_400),
+                        )
+                    },
+                ],
+                plan: Some("Plus".into()),
+                credits: None,
+                at: Some(NOW - 60),
+            };
+        }
+        AgentKind::Agy => {
+            let lim = |g: Option<&str>, w: Window, used: f32| NamedLimit {
+                as_left: true,
+                group_name: if g.is_some() {
+                    "Claude and GPT models".into()
+                } else {
+                    String::new()
+                },
+                ..NamedLimit::pct(
+                    g,
+                    w,
+                    if w == Window::FiveHour {
+                        "5-hour"
+                    } else {
+                        "Weekly"
+                    },
+                    used,
+                    Some(NOW + 2 * 3600),
+                )
+            };
+            f.usage = AiUsage {
+                limits: vec![
+                    lim(None, Window::FiveHour, 30.0),
+                    lim(None, Window::Weekly, 15.0),
+                    lim(Some("3p"), Window::FiveHour, 60.0),
+                    lim(Some("3p"), Window::Weekly, 10.0),
+                ],
+                plan: Some("Pro".into()),
+                credits: Some("250 left".into()),
+                at: Some(NOW - 60),
+            };
+        }
+    }
+    f
 }
 
 /// A logo's middle in the window: the strip is the card's width less 10 px each side, three cells sharing it.
@@ -1176,6 +1243,17 @@ fn the_popover_strip_picks_and_moves_the_list_down() {
     let y = c.get_card_y() + 12.0 + 24.0 + 6.0 + 11.0;
     p.h.click(x, y);
     assert_eq!(p.take(), vec!["ai agy"]);
+    // After a logo press the popover's keys still work: Right picks the AI after the selected Claude, Down walks to
+    // the first item, Space ticks it, Escape closes.
+    p.h.key_text(&char::from(Key::RightArrow).to_string());
+    p.h.key_text(&char::from(Key::DownArrow).to_string());
+    p.h.key_text(" ");
+    p.h.key_text(&char::from(Key::Escape).to_string());
+    let said = p.take();
+    assert_eq!(said.len(), 3, "a pick, a tick and the close: {said:?}");
+    assert_eq!(said[0], format!("ai {}", three_ais(0)[1].id));
+    assert!(said[1].starts_with("toggle "), "{said:?}");
+    assert_eq!(said[2], "dismissed");
 }
 // ---- screenshots (FLARE_QUICKVIEW_SHOTS) ----
 
@@ -1224,16 +1302,26 @@ fn screenshots_of_the_card_and_the_popover() {
             &[],
             SectionStyle::Dials,
         );
+        // Each AI with its own numbers: Weekly, Model limits, 5-hour and Plan in Bars (agy's groups under their
+        // headings, the rule before Plan).
+        let bars = sections(
+            &["ai.weekly", "ai.models", "ai.five_hour", "ai.plan"],
+            SectionStyle::Bars,
+            &[],
+            SectionStyle::Dials,
+        );
         for (k, a) in flare_agent::kinds::RESUMABLE_AGENTS.iter().enumerate() {
             let ai = a.as_str();
             save(
-                side_with_strip_at(s, &three_bars(), three_ais(k))
+                side_with_strip_at(s, &bars, three_ais(k), facts_for(*a))
                     .0
                     .render(),
                 &format!("tabs-{ai}-bars"),
             );
             save(
-                side_with_strip_at(s, &dials, three_ais(k)).0.render(),
+                side_with_strip_at(s, &dials, three_ais(k), facts_for(*a))
+                    .0
+                    .render(),
                 &format!("tabs-{ai}-dials"),
             );
         }

@@ -593,6 +593,13 @@ export component QuickViewPopover inherits Rectangle {
                 root.toggle(root.picks[root.hi].id);
                 return accept;
             }
+            // Left and Right pick the AI beside the selected one, as on the strip (a pick gives the focus back here).
+            if (e.text == Key.LeftArrow || e.text == Key.RightArrow) && root.ais.length > 1 {
+                let step = e.text == Key.RightArrow ? 1 : -1;
+                let next = Math.mod(max(0, root.ai-sel) + step + root.ais.length, root.ais.length);
+                root.ai-picked(root.ais[next].id);
+                return accept;
+            }
             return reject;
         }
     }
@@ -641,7 +648,11 @@ export component QuickViewPopover inherits Rectangle {
             items: root.ais;
             tabs: true;
             selected: root.ai-sel;
-            picked(id) => { root.ai-picked(id); }
+            // The focus goes back to the list, so Escape, the arrows and Space keep working after a pick.
+            picked(id) => {
+                root.ai-picked(id);
+                fs.focus();
+            }
             tip(t, x, y, w, h) => { root.tip(t, x, y, w, h); }
         }
 

@@ -471,3 +471,8 @@ usage item ticked, the usage section would draw nothing, and with Performance em
 - The "States" rows "not signed in" and "not started" are history: such an AI gets no tab.
 - The mockup's other nine variants, "All", tab names and "Follow the focused tab" are not built.
 - The mockup shows Codex with no Model limits row (an empty list draws nothing), and Claude's model limit as "Fable".
+- The logos are inline paths in `AiLogos` (`quick_view.slint`), not SVG files in `crates/flare/ui/icons/` as the plan
+  said: the same shapes, one fill each, and no file to load.
+- The headless e2e on the hidden desktop (fake readings for all three AIs, switch tabs) is not built yet: the
+  in-process glue tests (`appctl/tests/quickview_tests.rs`) and the component tests switch tabs instead.
+- Screenshots: `docs/screenshots/quickview/tabs-*` (each AI in Bars and Dials, and the popover, at 100 and 150 %).

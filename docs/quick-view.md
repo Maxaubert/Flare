@@ -19,7 +19,8 @@ drawn as bars or as half dials. Click the card (or focus it with Tab and press E
 - Drag an item by its grip to move it inside its section (it cannot leave it), or drag a section's grip to put
   Performance above or below Usage. The other rows slide aside while you drag. Keys: Alt+Up and Alt+Down move the
   item, Alt+Shift+Up and Alt+Shift+Down move its section.
-- The popover has the same strip of logos under its title. It switches the card's AI too.
+- The popover has the same strip of logos under its title. It switches the card's AI too. Left and Right pick
+  the AI beside the selected one, on the strip and in the popover.
 
 **Usage** has the same items, in the same order, for every AI, with one set of ticks: a tick you make on one AI's tab
 is the tick on every tab.

@@ -6697,5 +6697,6 @@ one switch per AI, greyed when not found, and the last tab shown cannot be hidde
 `flare.quickview.provider`. Held by `the_strip_shows_found_ais_and_a_pick_switches_the_source`,
 `the_settings_ais_are_the_agent_list` (`quickview_tests.rs`), `the_ais_in_the_quick_view_hide_their_tabs_but_never_the_last`
 (`flare-settings` `page/agents.rs`), `detection_on_a_temp_home` (`codex_usage.rs`, `agy_usage.rs`) and
-`a_gemini_api_key_hides_the_tab`. Not held by a test: the strip's Left and Right keys and its tooltips (UI tests to
-come). Source: Max, 2026-12-10 (variant 1, icon strip).
+`a_gemini_api_key_hides_the_tab`, `codex_alone_shows_codex_with_no_strip` (`quickview_tests.rs`),
+`a_logo_press_picks_its_ai_and_never_opens_the_popover` (with Left and Right), `one_ai_draws_no_strip` and
+`the_popover_strip_picks_and_moves_the_list_down` (`ui_tests/quick_view.rs`). Not held by a test: the tooltips. Source: Max, 2026-12-10 (variant 1, icon strip).
