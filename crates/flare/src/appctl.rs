@@ -6462,6 +6462,7 @@ mod tests {
     mod arrow_tests;
     mod ask_tests;
     mod claude_sessions_tests;
+    mod remote_control_tests;
     // Rule 1118: a timer steps the slide without an OS window and on a Mac under --e2e only.
     #[test]
     fn a_timer_steps_the_slide_without_frames_and_in_a_mac_e2e_run() {
