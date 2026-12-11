@@ -133,6 +133,50 @@ impl NamedLimit {
     }
 }
 
+/// A window's place in a group: 5-hour, then Weekly, then any other (rule 1462, "one order everywhere").
+pub fn window_rank(w: Window) -> u8 {
+    match w {
+        Window::FiveHour => 0,
+        Window::Weekly => 1,
+        Window::Other => 2,
+    }
+}
+
+/// `limits` in the one order every AI draws (rule 1462, Max 2026-12-11): the main limits first, then each model group
+/// in the order it first appears; inside each, 5-hour, then Weekly, then any other window by its name.
+pub fn ordered<'a>(limits: impl IntoIterator<Item = &'a NamedLimit>) -> Vec<&'a NamedLimit> {
+    let mut v: Vec<&NamedLimit> = limits.into_iter().collect();
+    let mut groups: Vec<&Option<String>> = Vec::new();
+    for l in &v {
+        if l.group.is_some() && !groups.contains(&&l.group) {
+            groups.push(&l.group);
+        }
+    }
+    v.sort_by(|a, b| {
+        let key = |l: &NamedLimit| {
+            (
+                groups
+                    .iter()
+                    .position(|g| **g == l.group)
+                    .map_or(0, |i| i + 1),
+                window_rank(l.window),
+            )
+        };
+        key(a)
+            .cmp(&key(b))
+            .then_with(|| match (a.window, b.window) {
+                (Window::Other, Window::Other) => a.name.cmp(&b.name),
+                _ => std::cmp::Ordering::Equal,
+            })
+    });
+    v
+}
+
+/// Puts `limits` in the [`ordered`] order.
+pub fn order(limits: &mut Vec<NamedLimit>) {
+    *limits = ordered(limits.iter()).into_iter().cloned().collect();
+}
+
 /// One AI's numbers in the shared shape: its limits, plan and credits, and when they came.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct AiUsage {
@@ -296,6 +340,7 @@ impl UsageState {
                     l.group_name = old.group_name.clone();
                 }
             }
+            order(&mut limits);
             kept.limits = limits;
             kept.at = Some(at);
         } else if kept.at.is_none() {
@@ -583,6 +628,52 @@ mod tests {
             m.group_name, "Claude and GPT models",
             "the name is kept from the last reading"
         );
+    }
+
+    /// Rule 1462, one order everywhere: main limits first, then each group as it first appears; inside each, 5-hour,
+    /// Weekly, then other windows by name. A Codex or agy reading is kept in that order.
+    #[test]
+    fn one_order_for_every_ai() {
+        let l = |g: Option<&str>, w: Window, n: &str| NamedLimit::pct(g, w, n, 1.0, None);
+        let mut v = vec![
+            l(Some("b"), Window::Other, "Monthly"),
+            l(Some("b"), Window::Weekly, "Weekly"),
+            l(None, Window::Weekly, "Weekly"),
+            l(Some("a"), Window::FiveHour, "5-hour"),
+            l(Some("b"), Window::Other, "Daily"),
+            l(None, Window::FiveHour, "5-hour"),
+            l(Some("b"), Window::FiveHour, "5-hour"),
+        ];
+        let want = [
+            (None, "5-hour"),
+            (None, "Weekly"),
+            (Some("b"), "5-hour"),
+            (Some("b"), "Weekly"),
+            (Some("b"), "Daily"),
+            (Some("b"), "Monthly"),
+            (Some("a"), "5-hour"),
+        ];
+        let got = |v: &[NamedLimit]| -> Vec<(Option<String>, String)> {
+            v.iter()
+                .map(|l| (l.group.clone(), l.name.clone()))
+                .collect()
+        };
+        let want: Vec<(Option<String>, String)> = want
+            .iter()
+            .map(|(g, n)| (g.map(str::to_string), n.to_string()))
+            .collect();
+        let mut s = UsageState::default();
+        s.take(
+            AgentKind::Codex,
+            AiUsage {
+                limits: v.clone(),
+                ..AiUsage::default()
+            },
+            NOW,
+        );
+        assert_eq!(got(&s.ai(AgentKind::Codex, NOW).limits), want);
+        order(&mut v);
+        assert_eq!(got(&v), want);
     }
 
     /// A reading with no limits (a plan-only agy report) never makes the kept limits look newer; a reading's own

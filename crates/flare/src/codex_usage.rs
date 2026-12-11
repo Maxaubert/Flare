@@ -306,6 +306,8 @@ pub fn parse_wham(body: &str) -> Result<AiUsage, Failure> {
             );
         }
     }
+    // A primary window that is a week long (a plan with no 5-hour limit) still draws after any 5-hour (rule 1462).
+    crate::usage_feed::order(&mut limits);
     Ok(AiUsage {
         limits,
         plan: plan_text(o.get("plan_type")),
@@ -344,6 +346,7 @@ fn jsonl_limits(rl: &Value, at: Option<i64>) -> Option<(String, AiUsage)> {
         rl.get("secondary")
             .and_then(|w| one_window(w, group, Window::Weekly, gname, at)),
     );
+    crate::usage_feed::order(&mut limits);
     Some((
         id,
         AiUsage {

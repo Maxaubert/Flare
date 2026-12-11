@@ -6629,8 +6629,13 @@ migrated by `RENAMED`), so a tick made on one AI's tab is the tick on every tab.
 "n/a" with no ticks and tone 0 (none today: agy's Credits come from `/credits`); an item with no reading yet reads "–".
 Model limits draw every non-main group under a heading (Claude's Fable row, Codex's `additional_rate_limits` by name,
 agy's "Other models in agy"); agy's 5-hour and Weekly are the Gemini group under "Gemini models in agy", each following
-its shared tick. In Dials a heading starts its own row. With only Model limits ticked and none to draw, one "Models –"
+its shared tick. One order everywhere (Max, 2026-12-11): the card draws the main limits first, 5-hour then Weekly
+whatever the ticks' order, then the model groups (each group 5-hour, Weekly, then other windows by name, `usage_feed::ordered`;
+Codex and agy readings are kept in that order), then the words in the ticks' order, after a hairline when a heading came
+before them, so a main row never lands under a model heading. In Dials a heading starts its own row. With only Model limits ticked and none to draw, one "Models –"
 row keeps the card clickable (rule 1404). Held by `agy_groups_draw_under_their_headings`,
+`codex_main_rows_come_first_and_every_group_is_5_hour_then_weekly` (`quick_items.rs`), `one_order_for_every_ai`
+(`usage_feed.rs`),
 `the_shared_ticks_draw_each_ais_numbers`, `an_item_never_reported_reads_na` and
 `an_empty_model_list_alone_still_draws_a_row` (`quick_items.rs`), and the renamed-id tests in `flare-settings`
 `quick_view.rs`. Source: Max, 2026-12-10 ("share options"), spec

@@ -358,23 +358,24 @@ fn the_ticks_light_in_5_percent_steps_and_turn_warn_at_80() {
         let mid = |k: f32| h.phys(x0 + k * pitch + (pitch - 2.0) / 2.0);
         let y_of = |row: f32| h.phys(h.comp.get_quick_y() + 10.0 + row * 28.0 + 10.0);
         let at = |k: f32, row: f32| f.px(mid(k), y_of(row));
-        // Agents first (the section's order): 40 % lights 8.
+        // One order everywhere (rule 1462): 5-hour, Weekly, then Agents, whatever the ticks' order. Agents' 40 %
+        // lights 8.
         assert!(
-            Frame::near(at(7.0, 0.0), SOFT, 8),
+            Frame::near(at(7.0, 2.0), SOFT, 8),
             "scale {s}: tick 8 of 40 % {:?}",
-            at(7.0, 0.0)
+            at(7.0, 2.0)
         );
         assert!(
-            !Frame::near(at(8.0, 0.0), SOFT, 40),
+            !Frame::near(at(8.0, 2.0), SOFT, 40),
             "scale {s}: tick 9 of 40 % is unlit"
         );
         assert!(
-            Frame::near(at(11.0, 2.0), SOFT, 8),
+            Frame::near(at(11.0, 0.0), SOFT, 8),
             "scale {s}: tick 12 of 62 % {:?}",
-            at(11.0, 2.0)
+            at(11.0, 0.0)
         );
         assert!(
-            !Frame::near(at(12.0, 2.0), SOFT, 40),
+            !Frame::near(at(12.0, 0.0), SOFT, 40),
             "scale {s}: tick 13 of 62 % is unlit"
         );
         assert!(

@@ -373,7 +373,7 @@ there). So switching the quick view off, or hiding agy, stays in force after a r
 | "All" tab | None |
 | Tab names | Fixed: Claude, Codex, Antigravity (tooltips); no rename setting |
 | Order of tabs | Claude, Codex, Antigravity |
-| Shared item order | Weekly, Model limits, 5-hour, Plan, Credits, Agents (today's order, with Fable as Model limits; Plan and Credits join before Agents) |
+| Shared item order | Weekly, Model limits, 5-hour, Plan, Credits, Agents in the tick list (today's order, with Fable as Model limits; Plan and Credits join before Agents). The card draws one fixed order for every AI (Max, 2026-12-11, review finding 11, "one order everywhere"): main limits 5-hour then Weekly, then the model groups under their headings (each 5-hour, Weekly, then any other window by name), then Plan, Credits and Agents in the tick order, after a hairline when a heading came before them. Dragging moves only those last three on the card. |
 | Ticked by default | Weekly, Model limits (as today: Weekly and Fable) |
 | A single AI found | No strip |
 | Codex API-key users | No Codex tab |

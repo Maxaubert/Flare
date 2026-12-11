@@ -34,6 +34,11 @@ is the tick on every tab.
 | Credits | your extra usage ("Off", "$12.50 of $50") | your credit balance | "N left" from `/credits` |
 | Agents working | Claude tabs | Codex tabs | agy tabs |
 
+The card draws the rows in one order for every AI (Max, 2026-12-11): first the main limits, 5-hour then Weekly; then
+the model limits, each group under its heading and again 5-hour then Weekly (then any other window); then Plan,
+Credits and Agents working in the order you set. So dragging moves only those last three; the limit rows keep their
+fixed order, and a main row never sits under a model heading.
+
 agy's rows sit under two headings: "Gemini models in agy" and "Other models in agy". Codex's extra model limits sit
 under their own name. "–" means no reading yet. "n/a" (dim) would mean the AI never reports that item; no item is
 "n/a" today.

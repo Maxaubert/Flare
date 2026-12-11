@@ -471,7 +471,11 @@ pub fn item(d: &'static ItemDef, f: &Facts, tz: &dyn Fn(i64) -> [i32; 7]) -> Ite
         "ai.five_hour" => limit(f.usage.main(Window::FiveHour)),
         "ai.weekly" => limit(f.usage.main(Window::Weekly)),
         // The popover's one row for the list: its first limit (the card draws each).
-        "ai.models" => limit(f.usage.models().next()),
+        "ai.models" => limit(
+            crate::usage_feed::ordered(f.usage.models())
+                .first()
+                .copied(),
+        ),
         "ai.plan" => text(f.usage.plan.as_ref()),
         "ai.credits" => text(f.usage.credits.as_ref()),
         "ai.agents" => {
@@ -647,10 +651,13 @@ struct Entry {
     rule: bool,
 }
 
-/// The usage section's rows for the selected AI, from the shared ticks in their order (rule 1462). Model limits expand
-/// to one row per limit (a named group under its own heading). On agy, the 5-hour and Weekly items are the Gemini
-/// group, under "Gemini models in agy"; Model limits are the other groups, under "Other models in agy", each window
-/// following its shared tick; a hairline then comes before the words (Plan, Credits, Agents).
+/// The usage section's rows for the selected AI, in one order for every AI (rule 1462, Max 2026-12-11: "one order
+/// everywhere"): the main limits first, 5-hour then Weekly, whatever the ticks' order; then the Model limits, a named
+/// group under its own heading, each group 5-hour, then Weekly, then any other window; then the words (Plan, Credits,
+/// Agents) in the ticks' order. On agy, the 5-hour and Weekly items are the Gemini group, under "Gemini models in agy";
+/// Model limits are the other groups, under "Other models in agy", each window following its shared tick. A hairline
+/// comes before the words when a heading came before them (on agy, whenever anything came before them), so no row
+/// reads as under a model heading that is not its own.
 fn usage_entries(
     s: &QuickSection,
     caps: &Caps,
@@ -659,60 +666,66 @@ fn usage_entries(
 ) -> Vec<Entry> {
     let ticked = shown_in(s, caps);
     let on = |id: &str| ticked.iter().any(|d| d.id == id);
+    let agy = f.ai == AgentKind::Agy;
     let mut out: Vec<Entry> = Vec::new();
     let push = |out: &mut Vec<Entry>, item: Item| out.push(Entry { item, rule: false });
     let models_def = def("ai.models").unwrap_or(&ITEMS[1]);
-    if f.ai == AgentKind::Agy {
-        let main: Vec<&&ItemDef> = ticked
-            .iter()
-            .filter(|d| matches!(d.id, "ai.weekly" | "ai.five_hour"))
-            .collect();
-        if !main.is_empty() {
+    let main: Vec<&&ItemDef> = ["ai.five_hour", "ai.weekly"]
+        .iter()
+        .filter_map(|id| ticked.iter().find(|d| d.id == *id))
+        .collect();
+    if !main.is_empty() {
+        if agy {
             push(&mut out, heading(AGY_MAIN));
-            for d in main {
-                push(&mut out, item(d, f, tz));
-            }
         }
-        if on("ai.models") {
-            let window_on = |w: Window| match w {
+        for d in main {
+            push(&mut out, item(d, f, tz));
+        }
+    }
+    if on("ai.models") {
+        let window_on = |w: Window| {
+            !agy || match w {
                 Window::FiveHour => on("ai.five_hour"),
                 Window::Weekly => on("ai.weekly"),
                 Window::Other => true,
-            };
-            let rows: Vec<&NamedLimit> = f.usage.models().filter(|l| window_on(l.window)).collect();
+            }
+        };
+        let rows: Vec<&NamedLimit> = crate::usage_feed::ordered(f.usage.models())
+            .into_iter()
+            .filter(|l| window_on(l.window))
+            .collect();
+        if agy {
             if !rows.is_empty() {
                 push(&mut out, heading(AGY_OTHER));
-                for l in rows {
-                    push(&mut out, limit_item(models_def, l, f, tz));
+            }
+            for l in rows {
+                push(&mut out, limit_item(models_def, l, f, tz));
+            }
+        } else {
+            let mut group: Option<&Option<String>> = None;
+            for l in rows {
+                if !l.group_name.is_empty() && group != Some(&l.group) {
+                    push(&mut out, heading(&l.group_name));
                 }
+                group = Some(&l.group);
+                push(&mut out, limit_item(models_def, l, f, tz));
             }
         }
-        let had = !out.is_empty();
-        for (k, d) in ticked
-            .iter()
-            .filter(|d| !matches!(d.id, "ai.weekly" | "ai.five_hour" | "ai.models"))
-            .enumerate()
-        {
-            out.push(Entry {
-                item: item(d, f, tz),
-                rule: had && k == 0,
-            });
-        }
-        return out;
     }
-    for d in &ticked {
-        if d.id != "ai.models" {
-            push(&mut out, item(d, f, tz));
-            continue;
-        }
-        let mut group: Option<&Option<String>> = None;
-        for l in f.usage.models() {
-            if !l.group_name.is_empty() && group != Some(&l.group) {
-                push(&mut out, heading(&l.group_name));
-            }
-            group = Some(&l.group);
-            push(&mut out, limit_item(models_def, l, f, tz));
-        }
+    let had = if agy {
+        !out.is_empty()
+    } else {
+        out.iter().any(|e| e.item.kind == Kind::Heading)
+    };
+    for (k, d) in ticked
+        .iter()
+        .filter(|d| !matches!(d.id, "ai.weekly" | "ai.five_hour" | "ai.models"))
+        .enumerate()
+    {
+        out.push(Entry {
+            item: item(d, f, tz),
+            rule: had && k == 0,
+        });
     }
     out
 }
@@ -1383,8 +1396,9 @@ mod tests {
                 ("pc.vram", 0, 64.0),
                 ("pc.cores", -1, 118.0),
                 ("pc.net", -1, 160.0),
-                ("ai.weekly", 0, 199.0),
-                ("ai.five_hour", 1, 199.0),
+                // One order everywhere (rule 1462): 5-hour, then Weekly, whatever the ticks' order.
+                ("ai.five_hour", 0, 199.0),
+                ("ai.weekly", 1, 199.0),
             ]
         );
         assert_eq!(h, 199.0 + DIAL_H + CARD_PAD);
@@ -1775,7 +1789,8 @@ mod tests {
     }
 
     /// Rule 1462: agy's 5-hour and Weekly are the Gemini group under its heading, Model limits the other groups under
-    /// theirs, each window following its shared tick; a hairline comes before the words.
+    /// theirs, each window following its shared tick; a hairline comes before the words. One order everywhere: inside
+    /// every group 5-hour comes before Weekly, though the ticks put Weekly first.
     #[test]
     fn agy_groups_draw_under_their_headings() {
         let f = agy_facts();
@@ -1795,8 +1810,8 @@ mod tests {
             got,
             vec![
                 (AGY_MAIN.to_string(), "", 10.0, false),
-                ("Weekly".into(), "15%", 30.0, false),
-                ("5-hour".into(), "30%", 58.0, false),
+                ("5-hour".into(), "30%", 30.0, false),
+                ("Weekly".into(), "15%", 58.0, false),
                 (AGY_OTHER.to_string(), "", 86.0, false),
                 ("5-hour".into(), "60%", 106.0, false),
                 ("Weekly".into(), "10%", 134.0, false),
@@ -1807,9 +1822,9 @@ mod tests {
         assert_eq!(h, 221.0 + CARD_PAD);
         // The popover says what is left.
         assert!(
-            rows[1].item.detail.starts_with("85% left"),
+            rows[2].item.detail.starts_with("85% left"),
             "{}",
-            rows[1].item.detail
+            rows[2].item.detail
         );
         // Unticking 5-hour hides both groups' 5-hour rows.
         let list = usage_list(&["ai.weekly", "ai.models"]);
@@ -1896,6 +1911,50 @@ mod tests {
             ),
             "Quick view, Codex: weekly 33 %, 5-hour 4 %, plan Plus. Opens the choices."
         );
+    }
+
+    /// Rule 1462, one order everywhere (Max, 2026-12-11): on Codex too the main rows come first, 5-hour then Weekly,
+    /// whatever the ticks' order, so the main 5-hour row never lands under a model heading; then each model group under
+    /// its heading, 5-hour then Weekly even when the answer gave Weekly first; then the words, after a hairline.
+    #[test]
+    fn codex_main_rows_come_first_and_every_group_is_5_hour_then_weekly() {
+        let list = usage_list(&["ai.weekly", "ai.models", "ai.five_hour", "ai.plan"]);
+        let mut f = facts();
+        f.ai = AgentKind::Codex;
+        let model = |w: Window, name: &str, used: f32| NamedLimit {
+            group_name: "Spark".into(),
+            ..NamedLimit::pct(Some("spark"), w, name, used, Some(NOW + 99))
+        };
+        f.usage = AiUsage {
+            limits: vec![
+                NamedLimit::pct(None, Window::Weekly, "Weekly", 33.0, Some(NOW + 999)),
+                NamedLimit::pct(None, Window::FiveHour, "5-hour", 18.0, Some(NOW + 99)),
+                model(Window::Weekly, "Weekly", 7.0),
+                model(Window::FiveHour, "5-hour", 4.0),
+            ],
+            plan: Some("Plus".into()),
+            credits: None,
+            at: Some(NOW),
+        };
+        let (rows, _) = card_layout(&list, &all_caps(), &f, &utc);
+        let got: Vec<(String, String, bool)> = rows
+            .iter()
+            .map(|r| (r.item.label.clone(), r.item.value.clone(), r.rule))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("5-hour".into(), "18%".into(), false),
+                ("Weekly".into(), "33%".into(), false),
+                ("Spark".into(), String::new(), false),
+                ("5-hour".into(), "4%".into(), false),
+                ("Weekly".into(), "7%".into(), false),
+                ("Plan".into(), "Plus".into(), true),
+            ]
+        );
+        // The popover's Model limits value is the first row drawn.
+        let models = def("ai.models").unwrap();
+        assert_eq!(item(models, &f, &utc).value, "4%");
     }
 
     /// The card is never empty: only Model limits ticked with none to draw shows one "–" row (rule 1404).

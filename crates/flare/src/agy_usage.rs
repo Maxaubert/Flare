@@ -165,20 +165,11 @@ fn bucket(id: &str, b: &Value, group_name: &str, name: Option<&str>) -> Option<N
     })
 }
 
-/// Main group first, in id order within a group (5-hour before Weekly).
-fn sort(limits: &mut [NamedLimit]) {
-    let rank = |w: Window| match w {
-        Window::FiveHour => 0,
-        Window::Weekly => 1,
-        Window::Other => 2,
-    };
-    limits.sort_by(|a, b| {
-        (a.group.is_some(), a.group.clone(), rank(a.window)).cmp(&(
-            b.group.is_some(),
-            b.group.clone(),
-            rank(b.window),
-        ))
-    });
+/// The one order every AI draws (rule 1462): the main group first, then each other group by its key (agy's own order
+/// of groups is a map's, so its key keeps it fixed); inside each, 5-hour, then Weekly, then any other window.
+fn sort(limits: &mut Vec<NamedLimit>) {
+    limits.sort_by(|a, b| (a.group.is_some(), &a.group).cmp(&(b.group.is_some(), &b.group)));
+    crate::usage_feed::order(limits);
 }
 
 /// The `quota` a status line report carries (bucket id to `{remaining_fraction | remaining_amount, reset_time,

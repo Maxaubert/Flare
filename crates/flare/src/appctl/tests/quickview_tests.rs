@@ -220,8 +220,8 @@ fn a_limit_whose_reset_passed_shows_the_dash() {
     );
     assert_eq!(
         values(&f)[..2],
-        ["50%", "\u{2013}"],
-        "Weekly, then 5-hour (the section's order)"
+        ["\u{2013}", "50%"],
+        "5-hour, then Weekly (one order everywhere, rule 1462)"
     );
     let rows = f.h.comp.get_quick_rows();
     let five = (0..rows.row_count())
