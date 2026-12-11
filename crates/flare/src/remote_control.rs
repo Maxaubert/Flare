@@ -572,9 +572,7 @@ impl RcRunner {
                         self.finish(&id, Outcome::Done, Some(&f));
                     } else if job.want == Want::On && first_use_dialog(&f.rows) {
                         self.finish(&id, Outcome::Dialog, Some(&f));
-                    } else if job.want == Want::On && live == RcState::Failed {
-                        self.finish(&id, Outcome::GaveUp, Some(&f));
-                    } else if now >= until {
+                    } else if now >= until || (job.want == Want::On && live == RcState::Failed) {
                         self.finish(&id, Outcome::GaveUp, Some(&f));
                     }
                 }

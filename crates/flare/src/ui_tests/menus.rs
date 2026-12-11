@@ -1185,6 +1185,11 @@ fn a_nested_flyout_row_shows_its_hint_and_chevron() {
     let h = Harness::new(scale, 700, 300, || MenusPreview::new().unwrap());
     open_nested(&h, scale, 20.0, 20.0);
     let f = h.render();
+    // A headless picture of both flyouts for a PR, only when asked (software renderer, no window).
+    if let Ok(dir) = std::env::var("FLARE_SAVE_MENU_PNG") {
+        f.save_png(&std::path::Path::new(&dir).join("menu-two-flyouts-200.png"))
+            .unwrap();
+    }
     let (fx, fw) = (h.comp.get_fly_x(), h.comp.get_fly_w());
     // Against the row's own ground (a lit row is not the panel's colour), read in its right padding.
     let band = |i: usize, from: f32, to: f32| {

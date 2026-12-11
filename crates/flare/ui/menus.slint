@@ -120,9 +120,13 @@ component MenuItem inherits Rectangle {
                 border-width: (root.item.check == 2 || root.item.check == 3) ? 0px : 1.25px;
                 border-color: root.item.check == 5 ? SettingsFixed.error-edge : Theme.track;
                 background: (root.item.check == 2 || root.item.check == 3) ? Theme.accent : transparent;
+                // Slint fits a stroked path into its box less one stroke: the box is grown by one stroke and moved back
+                // by half (the icon pattern).
                 if root.item.check == 2: Path {
-                    width: 13px;
-                    height: 13px;
+                    x: -0.8px;
+                    y: -0.8px;
+                    width: 13px + 1.6px;
+                    height: 13px + 1.6px;
                     viewbox-width: 13;
                     viewbox-height: 13;
                     commands: "M3.2 6.8 L5.6 9.1 L9.9 4.2";

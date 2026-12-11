@@ -44,12 +44,11 @@ impl AppCtl {
                 let i = self.model.state.tabs.iter().position(|t| &t.id == id)?;
                 let f = self.rc_facts(id);
                 let live = f.tab.local && f.tab.claude;
-                Some(RcSession {
+                live.then(|| RcSession {
                     id: id.clone(),
                     title: labels.get(i).cloned().unwrap_or_default(),
-                    view: self.rc_run.row_view(id, live.then_some(&f)),
+                    view: self.rc_run.row_view(id, Some(&f)),
                 })
-                .filter(|_| live)
             })
             .collect()
     }

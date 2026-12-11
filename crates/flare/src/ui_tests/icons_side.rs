@@ -588,3 +588,38 @@ fn menu_hint_tones_use_their_ink() {
         assert_eq!(count(2, orange), 0, "failed at {s}");
     }
 }
+
+/// The tick of a ticked box (rule 1520), as drawn in `menus.slint`.
+const TICK: &str = "M3.2 6.8 L5.6 9.1 L9.9 4.2";
+
+fn draw_menu_tick(s: f32) -> Drawn {
+    let (h, px, py, _) = menu(s, vec![checked("", 2)]);
+    let f = h.render();
+    let hair = s.floor().max(1.0) / s;
+    // The 13 px box sits 11 px in from the panel's inner edge, centred on the 28 px row.
+    let r = region_around(
+        &f,
+        (px + hair + 11.0 + 6.5) * s,
+        (py + hair + 14.0) * s,
+        5.0 * s,
+    );
+    // The box's own accent fill, read above the tick (the region's corners may reach past its rounding).
+    let bg = f.px(
+        ((px + hair + 11.0 + 6.5) * s) as u32,
+        ((py + hair + 14.0 - 4.5) * s) as u32,
+    );
+    let on = [
+        f32::from(ON_ACCENT[0]),
+        f32::from(ON_ACCENT[1]),
+        f32::from(ON_ACCENT[2]),
+    ];
+    let got = ink_edges(&f, r, &Ink::new(bg, on)).expect("the tick is drawn");
+    (got, expected_extent_px(TICK, 13.0, 13.0, 1.6, s))
+}
+
+#[test]
+fn menu_tick_draws_at_full_size_at_every_scale() {
+    for s in SCALES {
+        assert_size("menu tick", s, draw_menu_tick(s));
+    }
+}

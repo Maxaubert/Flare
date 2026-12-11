@@ -6158,8 +6158,8 @@ Each row has a tick box in the icon slot and a word only for progress or trouble
 until idle", "Failed"). No icon on tabs and none in the rows. The rows a menu has are fixed when it opens. Held by
 `the_remote_control_row_counts_on_and_listed_sessions`, `only_local_claude_tabs_are_listed`,
 `no_claude_session_means_no_remote_control_row`, `the_rc_paths_round_trip`,
-`the_flyout_lists_each_claude_tab_with_its_box`, `menu_tick_box_draws_each_state_at_every_scale` and
-`menu_hint_tones_use_their_ink`. Source: Max, 2026-12-11.
+`the_flyout_lists_each_claude_tab_with_its_box`, `menu_tick_box_draws_each_state_at_every_scale`,
+`menu_tick_draws_at_full_size_at_every_scale` and `menu_hint_tones_use_their_ink`. Source: Max, 2026-12-11.
 
 1521. **The state is read hook first, screen second, and an unread state types nothing.** In order: the fullscreen
 header (its three logo rows at the top, the last ending ` · /rc` or ` · /rc connecting…`, or whole with no `/rc` text
