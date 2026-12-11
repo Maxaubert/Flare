@@ -136,6 +136,28 @@ fn a_stopped_frame_timer_is_started_again_and_the_heal_is_noted() {
     );
 }
 
+/// The frame timer still runs but its callbacks stopped (a timer starved under load): no frame for a whole beat.
+/// The watchdog starts it again, says so in the log, and the marks turn again.
+#[test]
+fn a_starved_frame_timer_is_started_again_and_the_heal_is_noted() {
+    let f = working();
+    // Two beats with frames, so the watchdog has seen the timer run.
+    for _ in 0..2 {
+        f.step(WATCHDOG_MS);
+    }
+    assert!(f.ctl.borrow().mark_heals().is_empty());
+    f.ctl.borrow_mut().starve_mark_timer_for_test();
+    assert!(f.clock_running(), "the timer runs but draws nothing");
+    assert!(
+        f.turns_within(3 * WATCHDOG_MS + 500),
+        "the watchdog restarts a timer that drew no frame for a beat"
+    );
+    assert_eq!(
+        f.ctl.borrow().mark_heals().last().copied(),
+        Some(ClockHeal::Stalled)
+    );
+}
+
 /// The watchdog costs nothing while nothing moves: it runs only while a mark would move, and a clock in step is
 /// never "healed".
 #[test]

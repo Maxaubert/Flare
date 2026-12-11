@@ -6367,11 +6367,15 @@ the frame timer, seeing the window down, tells the controller instead of pausing
 asked) and never while nothing moves; each beat reads the window and the switch again and decides with the pure
 `mark_motion::clock_heal`: a held minimised state the window no longer has, the switch back on, a stopped timer, or a
 timer that ran a whole beat and drew no frame is put right. A clock that should stand (nothing moves, the window is
-down, the switch is off, the motion settings) is never woken. Each heal writes a `mark-clock-heal` crumb to the log
+down, the switch is off, the motion settings) is never woken. The beat also runs while an agent works with the window
+minimised or the switch off (only the beat, never the 16 ms frame timer), so a missed restore or the switch coming
+back on is heard. On Linux Wayland winit has no minimised answer, so the old Slint state is read there and the
+watchdog, not the live read, heals a missed minimise: `why=window` crumbs are expected in Wayland logs. Each heal writes a `mark-clock-heal` crumb to the log
 with only names and switches (`why`, `running`, `minimised`, `heldMinimised`, `animations`; rule 167), so a future
 stop can be read from the log. Held by `a_minimise_the_controller_never_heard_does_not_freeze_the_marks`,
 `a_restore_the_controller_never_heard_does_not_hold_the_marks`, `the_effects_switch_coming_back_on_restarts_the_marks`,
 `a_stopped_frame_timer_is_started_again_and_the_heal_is_noted`,
+`a_starved_frame_timer_is_started_again_and_the_heal_is_noted`,
 `the_watchdog_runs_only_while_something_would_move_and_leaves_a_good_clock_alone` (`appctl/tests/mark_heal_tests.rs`),
 `the_watchdog_leaves_a_right_clock_alone` and `the_watchdog_names_each_stuck_clock` (`flare-agent` `mark_motion.rs`).
 Source: Max, 2026-12-11 ("agent animations have stopped once again ... the animations need to restart on their own").

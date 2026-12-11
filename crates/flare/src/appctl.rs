@@ -14,7 +14,7 @@
 #![allow(dead_code)] // the window (Task 30b) is the caller
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
@@ -387,12 +387,14 @@ struct MarkClock {
     ran_last_beat: bool,
     /// The effects switch as `update_clock` last read it.
     animations: bool,
-    /// The last heals (the log has each as a `mark-clock-heal` crumb).
-    heals: VecDeque<ClockHeal>,
+    /// The heals made so far, for the tests (the log has each as a `mark-clock-heal` crumb).
+    #[cfg(test)]
+    heals: Vec<ClockHeal>,
+    /// Test only: the frame timer keeps running but its callbacks draw nothing (a starved timer). Cleared when the
+    /// timer is started again, as a fresh timer would tick.
+    #[cfg(test)]
+    starve: Rc<Cell<bool>>,
 }
-
-/// How many heals the clock remembers.
-const MARK_HEALS_KEPT: usize = 16;
 
 impl MarkClock {
     fn new() -> Self {
@@ -405,7 +407,10 @@ impl MarkClock {
             seen_frames: 0,
             ran_last_beat: false,
             animations: true,
-            heals: VecDeque::new(),
+            #[cfg(test)]
+            heals: Vec::new(),
+            #[cfg(test)]
+            starve: Rc::new(Cell::new(false)),
         }
     }
 }
@@ -2617,7 +2622,13 @@ impl AppCtl {
     /// The heals the watchdog made, oldest first (rule 1528).
     #[cfg(test)]
     pub(crate) fn mark_heals(&self) -> Vec<ClockHeal> {
-        self.clock.heals.iter().copied().collect()
+        self.clock.heals.clone()
+    }
+
+    /// Keeps the frame timer running but starves its callbacks until it is started again (rule 1528).
+    #[cfg(test)]
+    pub(crate) fn starve_mark_timer_for_test(&mut self) {
+        self.clock.starve.set(true);
     }
 
     /// Whether the mark clock's watchdog runs (only while a mark would move, rule 1528).
@@ -2665,11 +2676,20 @@ impl AppCtl {
             let clock = Rc::clone(&self.deps.clock);
             let skeleton = Rc::clone(&self.skeleton);
             let frames = Rc::clone(&self.clock.frames);
+            #[cfg(test)]
+            let starve = {
+                self.clock.starve.set(false);
+                Rc::clone(&self.clock.starve)
+            };
             self.clock.timer.start(
                 slint::TimerMode::Repeated,
                 Duration::from_millis(MARK_FRAME_MS),
                 move || {
                     let Some(app) = weak.upgrade() else { return };
+                    #[cfg(test)]
+                    if starve.get() {
+                        return;
+                    }
                     let now = clock();
                     if crate::window::is_minimised(app.window()) {
                         // Rule 1528: the window went down and no event told the controller. It alone pauses
@@ -2777,10 +2797,8 @@ impl AppCtl {
     /// The crumb that says the watchdog had to put the clock right: only names and switches (rule 167).
     fn note_mark_heal(&mut self, why: ClockHeal, check: &ClockCheck) {
         use serde_json::Value;
-        if self.clock.heals.len() == MARK_HEALS_KEPT {
-            self.clock.heals.pop_front();
-        }
-        self.clock.heals.push_back(why);
+        #[cfg(test)]
+        self.clock.heals.push(why);
         crate::diag_ctl::crumb(
             "mark-clock-heal",
             &[
