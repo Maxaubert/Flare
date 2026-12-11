@@ -3,13 +3,17 @@
 //! Flare tab, and the user's own line keeps working exactly as before.
 //!
 //! This is the first time Flare edits another app's settings, so every step is here, pure over paths, and tested:
-//! - [`install`] wraps the user's command: `call "<flare-mcp>" --agy-status-line "<state>" 2>nul || (<original>)`
-//!   (Windows; `call` keeps every quote under `cmd /c`, assumption A6) or `'<flare-mcp>' --agy-status-line '<state>'
-//!   2>/dev/null || { <original>` + newline + `}` (`sh -c`). The group keeps a compound original (`a && b`, `a; b`,
-//!   `a & b`) whole behind the `||`, so the helper's exit 0 skips all of it. If the program is gone, or the helper has
-//!   no state file and exits 1, the shell's `||` runs the original with its stdin intact. An original that the group
-//!   cannot hold (an unquoted `(` or `)` under `cmd`, a trailing `\` under `sh`) is never wrapped ([`wrappable`]). The
-//!   original `statusLine` object is kept in Flare's own state file, never in agy's file.
+//! - [`install`] wraps the user's command: `call <flare-mcp> --agy-status-line <state> 2>nul || (<original>)`
+//!   (Windows) or `'<flare-mcp>' --agy-status-line '<state>' 2>/dev/null || { <original>` + newline + `}` (`sh -c`).
+//!   The group keeps a compound original (`a && b`, `a; b`, `a & b`) whole behind the `||`, so the helper's exit 0
+//!   skips all of it. If the program is gone, or the helper has no state file and exits 1, the shell's `||` runs the
+//!   original with its stdin intact. An original that the group cannot hold (an unquoted `(` or `)` under `cmd`, a
+//!   trailing `\` under `sh`) is never wrapped ([`wrappable`]). The original `statusLine` object is kept in Flare's own
+//!   state file, never in agy's file.
+//! - The Windows line has no double quote at all (A2, run 2026-12-11 against agy 1.5.29): agy runs the line through
+//!   `cmd.exe` but first turns every `"` into `\"`, so any quoted path breaks the whole line. The two paths go in as
+//!   they are when they hold no space or `cmd` special character, else in their 8.3 short form ([`cmd_path`]); with no
+//!   clean form, and for an original with a `"` of its own (already broken under agy), nothing is installed.
 //! - With no command of the user's (none, or `/statusline delete`), nothing is installed (assumption A4 is unverified,
 //!   so the spec's fallback holds).
 //! - Every other key, and the key order, stays; the file is written through a temp file and a rename (mode 0600 on
@@ -23,7 +27,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
 
-/// The helper's flag; with a quoted `flare-mcp` path before it, it marks a command as Flare's.
+/// The helper's flag; with a path to a `flare-mcp` program before it, it marks a command as Flare's.
 pub const FLAG: &str = "--agy-status-line";
 
 /// What [`install`] or [`restore`] did.
@@ -43,21 +47,38 @@ pub enum Outcome {
     Restored,
     /// Nothing of Flare's was there.
     NotOurs,
-    /// The user's command cannot be grouped safely behind `||`: nothing written (a hook of Flare's was taken out).
+    /// The user's command cannot be grouped safely behind `||`, or (Windows) a path has no form that stands bare in the
+    /// line: nothing written (a hook of Flare's was taken out).
     NotWrappable,
     /// agy changed the file between Flare's read and its write: nothing written, the next try reads again.
     Changed,
 }
 
-/// Whether `cmd` is Flare's: the flag after a quoted path to a `flare-mcp` program, with or without `call`.
+/// Whether `cmd` is Flare's: the flag after one path (quoted, or a bare token with no space) whose file name starts
+/// with `flare-mcp`, with or without `call`. The quoted Windows form is what Flare wrote before A2; it still reads as
+/// Flare's, so install rewrites it and restore takes it out.
 pub fn is_ours(cmd: &str) -> bool {
     let Some(at) = cmd.find(FLAG) else {
         return false;
     };
     let head = cmd[..at].trim_end();
     let head = head.strip_prefix("call ").unwrap_or(head).trim();
-    (head.starts_with('"') || head.starts_with('\''))
-        && head.to_ascii_lowercase().contains("flare-mcp")
+    let quoted = head.len() >= 2
+        && ((head.starts_with('"') && head.ends_with('"'))
+            || (head.starts_with('\'') && head.ends_with('\'')));
+    let path = if quoted {
+        &head[1..head.len() - 1]
+    } else if !head.is_empty() && !head.contains(char::is_whitespace) && !head.contains(['"', '\''])
+    {
+        head
+    } else {
+        return false;
+    };
+    path.rsplit(['\\', '/'])
+        .next()
+        .unwrap_or(path)
+        .to_ascii_lowercase()
+        .starts_with("flare-mcp")
 }
 
 /// The user's command inside a Flare command (after its `||`), if any, without the group [`wrap`] puts around it. An
@@ -98,47 +119,107 @@ fn has_bare_paren(s: &str) -> bool {
     false
 }
 
-/// Whether `original` can sit in the group [`wrap`] makes: under `cmd`, no bare `(` or `)` (one would end the group
-/// early), no unclosed `"` and no trailing `^` (either would swallow the closing `)`); under `sh`, no trailing `\`
-/// (it would join the closing `}`). One that cannot is never wrapped.
+/// Whether `original` can sit in the group [`wrap`] makes: under `cmd`, no `"` (agy turns each into `\"` before `cmd`
+/// sees it, so such a line never worked under agy; A2), no bare `(` or `)` (one would end the group early), no line
+/// break and no trailing `^` (it would swallow the closing `)`); under `sh`, no trailing `\` (it would join the
+/// closing `}`). One that cannot is never wrapped.
 pub fn wrappable(original: &str, windows: bool) -> bool {
     let o = original.trim();
     !o.is_empty()
         && if windows {
-            !has_bare_paren(o)
-                && !o.contains(['\r', '\n'])
-                && o.matches('"').count().is_multiple_of(2)
-                && !o.ends_with('^')
+            !o.contains('"') && !has_bare_paren(o) && !o.contains(['\r', '\n']) && !o.ends_with('^')
         } else {
             !o.ends_with('\\')
         }
 }
 
-fn quote(p: &Path, windows: bool) -> String {
+/// Whether `s` can stand bare in a `cmd` line that agy hands over: no whitespace, no quote and nothing `cmd` reads
+/// (`& | < > ^ ( ) % !`), and none of the separators `, ; =`.
+fn cmd_clean(s: &str) -> bool {
+    !s.is_empty()
+        && !s
+            .chars()
+            .any(|c| c.is_whitespace() || "\"&|<>^()%!,;=".contains(c))
+}
+
+/// The 8.3 short form of an existing path (Windows; `None` elsewhere, for a missing path, or with short names off).
+#[cfg(windows)]
+fn short_path(p: &Path) -> Option<PathBuf> {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
+    let w: Vec<u16> = p.as_os_str().encode_wide().chain(Some(0)).collect();
+    // SAFETY: `w` is a live NUL-terminated wide string; a null buffer of size 0 asks for the length.
+    let need = unsafe { GetShortPathNameW(w.as_ptr(), std::ptr::null_mut(), 0) };
+    if need == 0 {
+        return None;
+    }
+    let mut out = vec![0u16; need as usize];
+    // SAFETY: `out` has `need` units, the size passed.
+    let got = unsafe { GetShortPathNameW(w.as_ptr(), out.as_mut_ptr(), need) };
+    if got == 0 || got >= need {
+        return None;
+    }
+    out.truncate(got as usize);
+    Some(PathBuf::from(std::ffi::OsString::from_wide(&out)))
+}
+
+#[cfg(not(windows))]
+fn short_path(_: &Path) -> Option<PathBuf> {
+    None
+}
+
+/// `p` as it can stand in the Windows line with no quotes (A2): itself when [`cmd_clean`], else the 8.3 short form of
+/// its nearest existing folder with the rest (which must be clean, the file name kept long so the marker holds)
+/// appended. `None`: no clean form (short names off on that volume, say), so no hook.
+pub fn cmd_path(p: &Path) -> Option<String> {
+    let s = p.to_str()?;
+    if cmd_clean(s) {
+        return Some(s.to_string());
+    }
+    let mut base = p;
+    let mut rest: Vec<&std::ffi::OsStr> = Vec::new();
+    while !base.exists() {
+        rest.push(base.file_name()?);
+        base = base.parent()?;
+    }
+    if base == p {
+        rest.push(p.file_name()?);
+        base = p.parent()?;
+    }
+    let mut out = short_path(base)?;
+    for part in rest.iter().rev() {
+        out.push(part);
+    }
+    let s = out.to_str()?;
+    cmd_clean(s).then(|| s.to_string())
+}
+
+fn token(p: &Path, windows: bool) -> String {
     let s = p.to_string_lossy();
     if windows {
-        format!("\"{s}\"")
+        s.into_owned()
     } else {
         format!("'{}'", s.replace('\'', "'\\''"))
     }
 }
 
-/// The command Flare writes for `original` (check [`wrappable`] first). The original is grouped, so `||` skips all of
-/// it when the helper ran it: `(..)` under `cmd` (no spaces inside, or `echo` would print them), `{ ..` + newline +
-/// `}` under `sh` (the newline ends a trailing `#` comment before the `}`).
+/// The command Flare writes for `original` (check [`wrappable`] first; on Windows, pass paths from [`cmd_path`], since
+/// the line has no quotes). The original is grouped, so `||` skips all of it when the helper ran it: `(..)` under
+/// `cmd` (no spaces inside, or `echo` would print them), `{ ..` + newline + `}` under `sh` (the newline ends a trailing
+/// `#` comment before the `}`).
 pub fn wrap(exe: &Path, state: &Path, original: &str, windows: bool) -> String {
     let original = original.trim();
     if windows {
         format!(
             "call {} {FLAG} {} 2>nul || ({original})",
-            quote(exe, true),
-            quote(state, true)
+            token(exe, true),
+            token(state, true)
         )
     } else {
         format!(
             "{} {FLAG} {} 2>/dev/null || {{ {original}\n}}",
-            quote(exe, false),
-            quote(state, false)
+            token(exe, false),
+            token(state, false)
         )
     }
 }
@@ -267,15 +348,23 @@ pub fn install(
             return Ok(Outcome::NoOriginal);
         }
     };
-    if !wrappable(&original_cmd, windows) {
+    // On Windows both paths must stand bare in the line (A2); with no clean form there is no hook.
+    let paths = if windows {
+        cmd_path(exe)
+            .zip(cmd_path(state))
+            .map(|(e, s)| (PathBuf::from(e), PathBuf::from(s)))
+    } else {
+        Some((exe.to_path_buf(), state.to_path_buf()))
+    };
+    let Some((exe_in, state_in)) = paths.filter(|_| wrappable(&original_cmd, windows)) else {
         if cmd.as_deref().is_some_and(is_ours) {
             restore(settings, state)?;
         } else {
             let _ = std::fs::remove_file(state); // sync-ok: the hook runs on a worker or at uninstall
         }
         return Ok(Outcome::NotWrappable);
-    }
-    let new_cmd = wrap(exe, state, &original_cmd, windows);
+    };
+    let new_cmd = wrap(&exe_in, &state_in, &original_cmd, windows);
     if cmd.as_deref() == Some(new_cmd.as_str()) && stored_original(state).is_some() {
         return Ok(Outcome::Unchanged);
     }
@@ -387,8 +476,9 @@ mod tests {
         fn state(&self) -> PathBuf {
             state_file(&self.dir.join("flare"))
         }
+        /// A clean path (no space): it stands bare in the Windows line as it is.
         fn exe(&self) -> PathBuf {
-            self.dir.join("A B").join("flare-mcp.exe")
+            self.dir.join("bin").join("flare-mcp.exe")
         }
         fn read(&self) -> String {
             std::fs::read_to_string(self.settings()).unwrap()
@@ -405,7 +495,7 @@ mod tests {
   "theme": "dark",
   "statusLine": {
     "type": "command",
-    "command": "powershell -NoProfile -File \"C:\\Users\\A B\\statusline.ps1\"",
+    "command": "powershell -NoProfile -ExecutionPolicy Bypass -File C:\\Users\\A\\statusline.ps1",
     "padding": 1
   },
   "zeta": [1, 2]
@@ -429,8 +519,14 @@ mod tests {
             ["type", "command", "padding"]
         );
         let cmd = sl["command"].as_str().unwrap();
-        assert!(cmd.starts_with("call \"") && is_ours(cmd), "{cmd}");
-        assert!(cmd.ends_with(r#"|| (powershell -NoProfile -File "C:\Users\A B\statusline.ps1")"#));
+        assert!(cmd.starts_with("call ") && is_ours(cmd), "{cmd}");
+        assert!(
+            !cmd.contains('"'),
+            "A2: no quote in the Windows line: {cmd}"
+        );
+        assert!(cmd.ends_with(
+            r"|| (powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\A\statusline.ps1)"
+        ));
         assert_eq!(v["zeta"], json!([1, 2]));
         assert!(
             !h.read().contains("original"),
@@ -438,7 +534,7 @@ mod tests {
         );
         assert_eq!(
             stored_command(&h.state()).as_deref(),
-            Some(r#"powershell -NoProfile -File "C:\Users\A B\statusline.ps1""#)
+            Some(r"powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\A\statusline.ps1")
         );
         // Twice is a no-op.
         let before = h.read();
@@ -578,6 +674,13 @@ mod tests {
             "'/Applications/Flare.app/flare-mcp' --agy-status-line '/s' 2>/dev/null || x"
         ));
         assert!(!is_ours("my-script --agy-status-line"));
+        // The bare Windows form (A2), and the quoted one Flare wrote before it.
+        assert!(is_ours(
+            r"call C:\PROGRA~1\Flare\flare-mcp.exe --agy-status-line C:\x\s.json 2>nul || (x)"
+        ));
+        assert!(is_ours(r"C:\x\flare-mcp.exe --agy-status-line"));
+        assert!(!is_ours(r"call C:\x\my-tool.exe --agy-status-line"));
+        assert!(!is_ours(r"call C:\A B\flare-mcp.exe --agy-status-line"));
         assert!(!is_ours("powershell -File sl.ps1"));
         assert_eq!(
             original_in(r#"call "f" --agy-status-line "s" 2>nul || a || b"#),
@@ -617,12 +720,17 @@ mod tests {
         String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n")
     }
 
+    /// What agy hands to `cmd` (A2, agy 1.5.29): the line with every `"` turned into `\"`.
+    fn agy_escaped(line: &str) -> String {
+        line.replace('"', "\\\"")
+    }
+
     /// A6: the `||` fallback with the program gone runs the original with its stdin intact (a real `cmd /c` / `sh -c`).
     #[test]
     fn the_fallback_runs_the_original_when_flare_is_gone() {
         let h = Home::new("fallback");
         let windows = cfg!(windows);
-        let original = if windows { "findstr \"^\"" } else { "cat" };
+        let original = if windows { "sort" } else { "cat" };
         let line = wrap(&h.exe(), &h.state(), original, windows);
         assert_eq!(shell(&line, b"{\"x\":1}\n").trim(), "{\"x\":1}");
     }
@@ -634,7 +742,7 @@ mod tests {
         let h = Home::new("compound");
         let windows = cfg!(windows);
         let originals: &[&str] = if windows {
-            &["findstr \"^\" && echo TWO", "findstr \"^\" & echo TWO"]
+            &["sort && echo TWO", "sort & echo TWO"]
         } else {
             &[
                 "cat && echo TWO",
@@ -644,7 +752,7 @@ mod tests {
             ]
         };
         // A stand-in helper that prints HELPER and exits 0 without reading stdin.
-        let helper = h.dir.join("A B").join(if windows {
+        let helper = h.dir.join("bin").join(if windows {
             "flare-mcp.cmd"
         } else {
             "flare-mcp"
@@ -671,6 +779,26 @@ mod tests {
                 "HELPER",
                 "helper present: {o}"
             );
+            if windows {
+                // A2: agy hands every `"` to `cmd` as `\"`; a line with none runs the same either way.
+                assert!(!gone.contains('"') && !present.contains('"'), "{present}");
+                assert_eq!(shell(&agy_escaped(&gone), b"IN\n"), "IN\nTWO\n");
+                assert_eq!(shell(&agy_escaped(&present), b"IN\n").trim(), "HELPER");
+            }
+        }
+        if windows {
+            // The control: the quoted form Flare wrote before A2 does not run its helper once agy escaped it.
+            let old = format!(
+                "call \"{}\" {FLAG} \"{}\" 2>nul || (echo FALLBACK)",
+                helper.display(),
+                h.state().display()
+            );
+            assert_eq!(shell(&old, b"").trim(), "HELPER", "the old line, bare");
+            assert_ne!(
+                shell(&agy_escaped(&old), b"").trim(),
+                "HELPER",
+                "the old line, as agy hands it over"
+            );
         }
     }
 
@@ -678,7 +806,13 @@ mod tests {
     fn what_cannot_be_grouped_is_never_wrapped() {
         assert!(!wrappable("echo (x)", true));
         assert!(!wrappable("if 1==1 (echo a) else (echo b)", true));
-        assert!(wrappable(r#"powershell -Command "& { (Get-Date) }""#, true));
+        // A2: agy escapes every `"`, so an original with one never worked under agy; it is left alone.
+        assert!(!wrappable(
+            r#"powershell -Command "& { (Get-Date) }""#,
+            true
+        ));
+        assert!(!wrappable(r#"powershell -File "C:\A B\sl.ps1""#, true));
+        assert!(wrappable(r#"sh "a b.sh""#, false));
         assert!(wrappable("echo ^(x^)", true));
         assert!(!wrappable("a\nb", true));
         assert!(!wrappable(r#"echo "open"#, true));
@@ -750,7 +884,7 @@ mod tests {
         assert_eq!(v["statusLine"]["enabled"], json!(false));
         assert_eq!(
             v["statusLine"]["command"],
-            json!(r#"powershell -NoProfile -File "C:\Users\A B\statusline.ps1""#)
+            json!(r"powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\A\statusline.ps1")
         );
     }
 
@@ -767,5 +901,140 @@ mod tests {
         let read = Some("two".to_string());
         assert!(write_if(&h.settings(), "mine", Some(&read)).unwrap());
         assert_eq!(h.read(), "mine");
+    }
+
+    /// A2: Flare's line from before A2 (quoted paths) is Flare's: install rewrites it with no quotes and keeps the
+    /// stored original; an original with a `"` of its own is never wrapped, and the user's file stays as it was.
+    #[test]
+    fn the_quoted_line_from_before_a2_is_rewritten_and_quoted_originals_are_left_alone() {
+        let h = Home::new("a2");
+        let old = format!(
+            r#"call "{}" {FLAG} "{}" 2>nul || (node sl.js)"#,
+            h.exe().display(),
+            h.state().display()
+        );
+        std::fs::write(
+            h.settings(),
+            json!({"statusLine": {"command": old, "padding": 2}}).to_string(),
+        )
+        .unwrap();
+        assert!(is_ours(&old));
+        assert_eq!(
+            install(&h.settings(), &h.state(), &h.exe(), true).unwrap(),
+            Outcome::Installed
+        );
+        let v: Value = serde_json::from_str(&h.read()).unwrap();
+        let cmd = v["statusLine"]["command"].as_str().unwrap();
+        assert!(!cmd.contains('"') && is_ours(cmd), "{cmd}");
+        assert!(cmd.ends_with("|| (node sl.js)"), "{cmd}");
+        assert_eq!(stored_command(&h.state()).as_deref(), Some("node sl.js"));
+        restore(&h.settings(), &h.state()).unwrap();
+        let v: Value = serde_json::from_str(&h.read()).unwrap();
+        assert_eq!(
+            v["statusLine"],
+            json!({"command": "node sl.js", "padding": 2})
+        );
+
+        let quoted = r#"{"statusLine":{"command":"powershell -File \"C:\\A B\\sl.ps1\""}}"#;
+        std::fs::write(h.settings(), quoted).unwrap();
+        assert_eq!(
+            install(&h.settings(), &h.state(), &h.exe(), true).unwrap(),
+            Outcome::NotWrappable
+        );
+        assert_eq!(h.read(), quoted);
+        assert!(!h.state().exists());
+    }
+
+    /// A2: a path with a space and no 8.3 form to stand in for it (here a folder that does not exist yet, so it has
+    /// none) means no hook; the user's file stays as it was.
+    #[test]
+    fn a_path_with_no_clean_form_installs_nothing() {
+        let h = Home::new("noclean");
+        std::fs::write(h.settings(), USER).unwrap();
+        let exe = h.dir.join("not here").join("flare-mcp.exe");
+        assert_eq!(cmd_path(&exe), None);
+        assert_eq!(
+            install(&h.settings(), &h.state(), &exe, true).unwrap(),
+            Outcome::NotWrappable
+        );
+        assert_eq!(h.read(), USER);
+        assert!(!h.state().exists() && !backup_file(&h.settings()).exists());
+        // A clean path stands as it is; a `cmd` character or a separator does not.
+        assert_eq!(
+            cmd_path(Path::new(r"C:\Flare\flare-mcp.exe")).as_deref(),
+            Some(r"C:\Flare\flare-mcp.exe")
+        );
+        for bad in [
+            "a&b", "a(b)", "a%b", "a!b", "a^b", "a,b", "a;b", "a=b", "a b",
+        ] {
+            assert!(!cmd_clean(bad), "{bad}");
+        }
+        // The pre-A2 install with that path in place is taken out.
+        let ours = wrap(&h.exe(), &h.state(), "node x.js", true);
+        std::fs::write(
+            h.settings(),
+            json!({"statusLine": {"command": ours}}).to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            install(&h.settings(), &h.state(), &exe, true).unwrap(),
+            Outcome::NotWrappable
+        );
+        let v: Value = serde_json::from_str(&h.read()).unwrap();
+        assert_eq!(v["statusLine"]["command"], json!("node x.js"));
+    }
+
+    /// A2: a Flare and a profile in folders with a space go into the line in their 8.3 short form (the file names
+    /// kept), and the line runs the helper under a real `cmd /c`, bare and as agy hands it over. Skipped when the
+    /// volume has 8.3 names off.
+    #[cfg(windows)]
+    #[test]
+    fn folders_with_a_space_go_in_as_short_paths() {
+        let h = Home::new("short");
+        let bin = h.dir.join("Flare App");
+        let prof = h.dir.join("My Profile");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(&prof).unwrap();
+        let helper = bin.join("flare-mcp.cmd");
+        std::fs::write(&helper, "@echo HELPER\r\n@exit /b 0\r\n").unwrap();
+        let state = state_file(&prof);
+        match short_path(&bin) {
+            Some(s) if cmd_clean(&s.to_string_lossy()) => {}
+            _ => {
+                eprintln!("8.3 names are off on this volume: skipped");
+                return;
+            }
+        }
+        let exe_in = cmd_path(&helper).expect("a short form");
+        let state_in = cmd_path(&state).expect("a short form for a file not written yet");
+        assert!(
+            exe_in.ends_with(r"\flare-mcp.cmd") && cmd_clean(&exe_in),
+            "{exe_in}"
+        );
+        assert!(
+            state_in.ends_with(r"\agy-statusline.json") && cmd_clean(&state_in),
+            "{state_in}"
+        );
+        std::fs::write(h.settings(), USER).unwrap();
+        assert_eq!(
+            install(&h.settings(), &state, &helper, true).unwrap(),
+            Outcome::Installed
+        );
+        let v: Value = serde_json::from_str(&h.read()).unwrap();
+        let cmd = v["statusLine"]["command"].as_str().unwrap().to_string();
+        assert!(!cmd.contains('"') && is_ours(&cmd), "{cmd}");
+        assert!(cmd.contains(&exe_in) && cmd.contains(&state_in), "{cmd}");
+        assert_eq!(shell(&cmd, b"IN\n").trim(), "HELPER");
+        assert_eq!(shell(&agy_escaped(&cmd), b"IN\n").trim(), "HELPER");
+        // Twice is still a no-op.
+        assert_eq!(
+            install(&h.settings(), &state, &helper, true).unwrap(),
+            Outcome::Unchanged
+        );
+        restore(&h.settings(), &state).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&h.read()).unwrap(),
+            serde_json::from_str::<Value>(USER).unwrap()
+        );
     }
 }

@@ -162,13 +162,18 @@ command**. With no status line of your own, Flare changes nothing in agy.
 What it writes (Windows; macOS and Linux use the `sh` form):
 
 ```text
-call "C:\...\flare-mcp.exe" --agy-status-line "C:\...\Flare\agy-statusline.json" 2>nul || (<your original command>)
+call C:\...\flare-mcp.exe --agy-status-line C:\...\Flare\agy-statusline.json 2>nul || (<your original command>)
 ```
+
+The Windows line has no double quotes: agy turns every `"` into `\"` before `cmd` runs the line, which breaks any
+quoted path (checked against agy 1.5.29, 2026-12-11). A path with a space goes in as its 8.3 short form
+(`C:\PROGRA~1\...`). If no such form exists, Flare installs nothing. A command of your own that has a `"` never worked
+under agy for the same reason, so Flare leaves it alone too.
 
 On macOS and Linux it is `'.../flare-mcp' --agy-status-line '.../agy-statusline.json' 2>/dev/null || { <your original
 command>`, a line break, and `}`. The brackets keep a command like `cd x && ./sl.sh` whole, so it never runs twice.
-A command the brackets cannot hold safely (on Windows, a `(` or `)` outside quotes) is left alone: Flare installs
-nothing for it.
+A command the brackets cannot hold safely (on Windows, a `(` or `)` not escaped with `^`, or a `"`) is left alone:
+Flare installs nothing for it.
 
 - The helper passes agy's data to your own command unchanged, prints your command's output unchanged, and exits 0.
   It sends Flare only the quota and the plan, never your email, folder or conversation.

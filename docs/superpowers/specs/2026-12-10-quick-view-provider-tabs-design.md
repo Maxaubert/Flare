@@ -253,9 +253,10 @@ command the user already has keeps working unchanged.
 
 agy facts used (agy docs `cli__statusline.md`, `settings.md`):
 - agy runs `statusLine.command` with `cmd /c` (Windows) or `sh -c`, with the session JSON on stdin, and shows the
-  command's stdout. This comes from agy's docs; it is not checked against a real agy run yet (A2, see "Results of step
-  0"). If agy used another shell (PowerShell, say), `call` and `||` would not parse and the user's line would break
-  until a restore; the backup below is the way back.
+  command's stdout. On Windows this was checked against agy 1.5.29 on 2026-12-11 (A2, see "Results of step 0"): the
+  parent of the line is `cmd.exe`, stdin carries the JSON and then closes, and the `FLARE_*` variables reach the
+  helper. agy also turns every `"` in the line into `\"` before `cmd` sees it, so **the Windows line has no double
+  quote at all** (see step 4).
 - agy runs it at most every 300 ms, kills a run after 5 s, and turns the status line off after 30 failures in a row.
 - Keys: `command`, `type`, `padding`, `enabled`, `stack_with_default` (shows the custom line below the built-in one).
 - agy rewrites `settings.json` in one step, keeps only non-default keys, and sets mode 0600.
@@ -276,29 +277,33 @@ there). So switching the quick view off, or hiding agy, stays in force after a r
 4. Write the new `statusLine`. Every other key, and the key order, stays the same (`serde_json` `preserve_order`).
    Write through a temp file and rename. Keep the 0600 mode on Unix.
    - With an original command, the new command on Windows is
-     `call "<flare-mcp>" --agy-status-line "<state>" 2>nul || (<original command>)`. On macOS it is
+     `call <flare-mcp> --agy-status-line <state> 2>nul || (<original command>)`, with no quotes (A2). On macOS it is
      `'<flare-mcp>' --agy-status-line '<state>' 2>/dev/null || { <original command>` + newline + `}`.
    - The original is grouped (review, 2026-12-11). In `cmd` and `sh`, `&&` and `||` have the same precedence and `;`
      or `&` binds more loosely, so an ungrouped `cd x && ./sl.sh` would run `./sl.sh` a second time after the helper.
      Under `cmd` the group has no spaces inside (`echo` would print them); under `sh` the newline ends a trailing `#`
      comment before the `}`.
-   - An original the group cannot hold is never wrapped: under `cmd` one with a `(` or `)` outside double quotes and not
-     escaped with `^`, or a line break; under `sh` one that ends with `\`. Flare installs nothing for it (and takes out a
-     hook of its own that is there).
+   - An original the group cannot hold is never wrapped: under `cmd` one with a `"` (agy escapes it, so that line was
+     already broken under agy before Flare), a `(` or `)` not escaped with `^`, or a line break; under `sh` one that
+     ends with `\`. Flare installs nothing for it (and takes out a hook of its own that is there).
+   - The no-quotes rule (A2, 2026-12-11): on Windows the two paths go in as they are when they hold no whitespace and
+     none of `" & | < > ^ ( ) % ! , ; =`. Otherwise Flare uses the 8.3 short form of the nearest existing folder, with
+     the rest of the path (the file name kept long, so the marker holds) after it, and checks that the result is
+     clean. With no clean form (8.3 names off on that volume, say), Flare installs nothing, as for an original it
+     cannot wrap; agy data then comes from `agy usage` only.
    - Before Flare's first write, agy's file as the user had it is copied once to `settings.json.flare-bak` beside it.
      A later install never replaces that copy.
    - Install and restore write only if the file did not change since Flare read it; otherwise Flare reads it again
      and tries once more.
-   - Why `call` on Windows: `cmd /c` strips the first and the last quote of the line when the line starts with a quote
-     and has more than two quotes. A user's original often has quotes of its own (for example a quoted `-File` path),
-     and the Flare path can have spaces (a user name with a space). Starting with `call` means the line does not start
-     with a quote, so `cmd` leaves every quote alone. This also holds if agy wraps the whole line in quotes itself. A6
-     tests both cases.
+   - `call` stays at the start of the Windows line: it is the shape A2 ran under real agy. It was first chosen to
+     keep quotes whole under `cmd /c`; with no quotes left it does no harm.
    - The `padding`, `enabled` and `stack_with_default` values are the original's.
    - With no original, **no hook is installed** (A4 is unverified, so the spec's fallback is taken, 2026-12-10). agy
      data then comes from `agy usage` only. If A4 is confirmed later, the plain form with `stack_with_default: true`
      can be added.
-   - The marker is the `--agy-status-line` flag after a quoted path to a `flare-mcp` program, with or without `call`.
+   - The marker is the `--agy-status-line` flag after one path (bare, or quoted as Flare wrote it before A2) whose
+     file name starts with `flare-mcp`, with or without `call`. A quoted line from before A2 is Flare's, so install
+     rewrites it with no quotes and restore takes it out.
 5. A user with `enabled: false` keeps it. Flare's helper then never runs, and agy data comes from `agy usage` only.
 
 ### The helper (`flare-mcp --agy-status-line`)
@@ -442,11 +447,11 @@ there). So switching the quick view off, or hiding agy, stays in force after a r
 | | Result |
 |---|---|
 | A1 | **Not run, unverified.** The build session was not allowed to call `wham/usage` with a real login. The fixture `crates/flare/tests/fixtures/codex_wham_usage.json` is synthetic, written from the field names above (Codex's OpenAPI models). The jsonl fallback and the 401/403 path cover a changed shape. Run the `#[ignore]` test once, with Max's yes, before the merge. |
-| A2 | **Not run, unverified.** It needs an agy session in a Flare tab and an edit of the real `settings.json`, which this session was not allowed to make. If the `FLARE_*` variables do not reach the helper, the helper still runs the original and agy data comes from `agy usage` only (no harm). Still open: which shell agy really uses and whether stdin closes. **Blocks the merge; needs Max's yes** (review, 2026-12-11). A dev build (debug assertions on) never installs or restores the hook, so no dev run edits the real file; a release build keeps `settings.json.flare-bak` before its first write. |
+| A2 | **Run on Windows, 2026-12-11** (agy 1.5.29, by the main session; `settings.json` put back byte for byte afterwards). agy runs `statusLine.command` through `cmd.exe` (process parents: `cmd.exe` under `agy.exe`). It turns every `"` in the line into `\"` first: a line with a quoted path (`call "C:\Program Files\Python314\python.exe" ...`) failed with `'\"C:\Program Files\Python314\python.exe\"' is not recognized` (agy's log, `statusline_runner.go:272`). A line with no quotes worked: the helper got agy's JSON on stdin (702 to 1168 bytes; keys `cwd`, `session_id`, `conversation_id`, `transcript_path`, `model{id, display_name, effort, ...}`, `workspace`, ...), stdin closed (EOF), and `FLARE_TAB_TOKEN`, `FLARE_CTL_PID`, `FLARE_MCP_EXE`, `FLARE_CTL_PIPE` and `FLARE_TAB_ID` all reached it. When the helper exited 1, the `( )` group ran (with empty stdin, since the helper had read it). The status line runs several times a second at start. Max's own line is unquoted (`powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\...\statusline.ps1`) and works today. So the Windows line has no quotes (step 4). Not run on the Mac. A dev build (debug assertions on) never installs or restores the hook; a release build keeps `settings.json.flare-bak` before its first write. |
 | A3 | Unchanged: only the disabled shape is seen. The parser reads "On" for an enabled shape it cannot read. |
-| A4 | **Not run, unverified** (needs an agy session; blocks the merge with A2). The spec's fallback is taken: with no original command, Flare installs **no** hook, and agy data comes from `agy usage` only. So a user with no status line of their own sees no change in agy at all. |
+| A4 | **Not run, unverified** (Max's setup has an original, so A2's run could not check it). The spec's fallback is taken: with no original command, Flare installs **no** hook, and agy data comes from `agy usage` only. So a user with no status line of their own sees no change in agy at all. |
 | A5 | **Holds.** `agy -p "/credits" --output-format json` was run once (agy 1.5.28, exit 0, 3.0 s, 379 bytes, no email). Shape: `{conversation_id, status, response: "<text>", duration_seconds, num_turns, usage{...}, command: {name, data: {remaining_credits: <integer>, upgrade_uri: "<url>"}}}`. Flare reads only `command.data.remaining_credits` and shows "N left". It runs like `agy usage --json` (worker, no window, 20 s kill, 256 KiB), right after it, only while Credits is ticked, and at most once in 30 minutes. The answer has a `conversation_id`, so each run may leave a conversation in agy's history; whether it does, and whether it costs anything, is unverified and needs Max's yes to check (review, 2026-12-11). |
-| A6 | **Holds on Windows.** Checked with real `cmd /c`: `call "<dir with a space>\gone\flare-mcp.exe" --agy-status-line 2>nul \|\| powershell -NoProfile -File "<dir with a space>\sl.ps1"` runs the original with its stdin intact, both bare and wrapped in quotes; with the program present and failing, the original also runs with stdin intact. `sh -c` is covered by a unit test on Unix. No `.cmd` shim is needed. |
+| A6 | **Holds on Windows.** Checked with real `cmd /c`: with the `flare-mcp` path gone, or the program present and failing, the `\|\|` group runs the original with its stdin intact. Since A2 the Windows line has no quotes, and the tests also run it as agy hands it over (every `"` turned into `\"`); the quoted form from before A2 fails that way, which a control test shows. `sh -c` is covered by a unit test on Unix. No `.cmd` shim is needed. |
 | A7 | **Holds.** Codex's `cli_auth_credentials_store` defaults to `file` (`auth.json` under `CODEX_HOME`); `keyring` and `auto` are opt-in (developers.openai.com/codex/auth and the config sample, read 2026-12-10). Keyring users get the jsonl fallback. |
 | A8 | **Unverified.** No local session has a `limit_id` other than `codex`. The jsonl reader still turns such records into Model limits, so it works if they appear. |
 
@@ -484,7 +489,7 @@ usage item ticked, the usage section would draw nothing, and with Performance em
   - Key order kept; install run twice is a no-op; the path moves; the user changes the line after the install.
   - Restore after each of these.
   - The `||` fallback with a missing exe (real `cmd /c` and `sh -c`).
-- Helper: original stdout passed through byte for byte; a slow original is cut at 4.4 s and the run ends within 4.7 s; the `call` form with a quoted original and a Flare path with spaces; exit 0; silent with no
+- Helper: original stdout passed through byte for byte; a slow original is cut at 4.4 s and the run ends within 4.7 s; the `call` form with no quotes, as agy hands it over (every `"` turned into `\"`), with a Flare and a profile folder with a space (8.3 short paths); exit 0; silent with no
   `FLARE_*`.
 - Items: migration of `claude.*` ids; the shared tick across tabs; "n/a" rows; agy groups under their headings; the
   last-row rule with only "n/a" ticked.

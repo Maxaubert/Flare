@@ -6670,13 +6670,19 @@ quiet poller). Not held by a test: the 20 s kill against a real hung agy. Source
 not parse.** Install reads `~/.gemini/antigravity-cli/settings.json` with `preserve_order`, changes only `statusLine`,
 writes a temp file beside it and renames it (0600 on Unix), and keeps the user's original object in
 `<profile>/agy-statusline.json`. A missing folder, a missing file, a file that does not parse or no original command
-installs nothing (the A4 fallback), and so does an original the group cannot hold (a bare `(` or `)` under `cmd`).
+installs nothing (the A4 fallback), and so does an original the group cannot hold (a bare `(` or `)` under `cmd`, or
+on Windows a `"`). The Windows line has no double quote at all (A2, agy 1.5.29, 2026-12-11: agy turns every `"` into
+`\"` before `cmd` sees it): each path stands bare when it holds no whitespace and none of `" & | < > ^ ( ) % ! , ; =`,
+else as the 8.3 short form of its nearest existing folder plus the rest; with no clean form nothing is installed. A
+quoted line from before A2 still reads as Flare's and is rewritten.
 Before the first write the file is copied once to `settings.json.flare-bak`; a write happens only if the file did not
 change since the read. Running install twice changes nothing; a moved Flare rewrites only the program path; a line the
 user changed after the install is theirs. A dev build never installs or restores. Held by
 `install_wraps_and_keeps_every_other_key_in_order`, `no_original_no_folder_and_a_broken_file`,
 `enabled_false_is_kept_and_restored`, `a_moved_program_and_a_changed_line`, `what_cannot_be_grouped_is_never_wrapped`,
-`the_first_write_keeps_a_backup`, `a_file_changed_since_the_read_is_not_overwritten` (`flare-agent` `agy_hook.rs`) and
+`the_first_write_keeps_a_backup`, `a_file_changed_since_the_read_is_not_overwritten`,
+`the_quoted_line_from_before_a2_is_rewritten_and_quoted_originals_are_left_alone`,
+`a_path_with_no_clean_form_installs_nothing`, `folders_with_a_space_go_in_as_short_paths` (`flare-agent` `agy_hook.rs`) and
 `the_agy_hook_follows_its_switches` (`quickview_tests.rs`). Source: the spec, 2026-12-10.
 
 1467. **The agy helper is invisible to the user's own status line.** `flare-mcp --agy-status-line <state>` passes
@@ -6685,8 +6691,9 @@ s, exits 0, and sends Flare only `quota` and `plan_tier` (never email, folder, t
 within 2 s. The original is grouped behind `||` (`(..)` under `cmd`, `{ ..` newline `}` under `sh`), so a compound
 original (`a && b`, `a & b`, `a; b`) runs once. If the helper is gone, or finds no original in its state file (it then
 exits 1 before reading stdin), the line's own group runs the original with stdin intact (real `cmd /c` and `sh -c`,
-A6). Held also by `a_compound_original_is_grouped` (`agy_hook.rs`) and `the_real_helper_runs_a_compound_original_once`
-(`flare-mcp` `tests/agy_status_line.rs`, the real binary). Held by `only_quota_and_plan_leave`, `the_same_report_is_not_sent_twice_in_two_seconds`,
+A6), also as agy hands the line over (every `"` turned into `\"`, A2; a control shows the old quoted form fails that
+way). Held also by `a_compound_original_is_grouped` (`agy_hook.rs`), `the_real_helper_runs_a_compound_original_once`
+and `a_state_in_a_folder_with_a_space_reaches_the_helper` (`flare-mcp` `tests/agy_status_line.rs`, the real binary). Held by `only_quota_and_plan_leave`, `the_same_report_is_not_sent_twice_in_two_seconds`,
 `the_original_is_read_from_the_state_file`, `the_original_output_passes_through`, `a_slow_original_is_cut_at_its_budget`
 (`flare-mcp` `agy_status_line.rs`) and `the_fallback_runs_the_original_when_flare_is_gone` (`agy_hook.rs`). Source:
 the spec, 2026-12-10.
