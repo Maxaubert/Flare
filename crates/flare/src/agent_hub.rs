@@ -23,7 +23,7 @@ use flare_agent::question_watch::{QuestionWatch, RowSource};
 use flare_agent::question_widget::ShownQuestion;
 use flare_agent::resume::valid_resume;
 use flare_agent::reveal::agent_of_resume;
-use flare_agent::signal::{is_session_id, parse_agent_signal};
+use flare_agent::signal::{is_session_id, parse_agent_signal, parse_bridge};
 use flare_agent::sonara::post_question_shown;
 use flare_agent::tab_look::Switches;
 use flare_diag::agent_diag::{AgentDiag, DiagSink, DiagValue, MarkSets};
@@ -232,6 +232,10 @@ pub struct AgentHub {
     /// Each tab's last Claude session, kept after the agent leaves (rule 1381: "Start Claude" resumes it). Gone with
     /// the tab.
     last_sessions: HashMap<String, String>,
+    /// Each tab's last Remote Control report from its turn hooks (rule 1521): the session it came with, on or off, and
+    /// its number (every report gets the next one, so a newer report is told from an older without a clock).
+    bridge: HashMap<String, (Option<String>, bool, u64)>,
+    bridge_seq: u64,
     /// Tabs whose shell reported its prompt (OSC 9;9 or OSC 7) after the last key typed there (rule 1381).
     prompt_fresh: HashSet<String>,
     /// How many prompt reports each tab's shell has made (rule 1381: an end is done at the next one).
@@ -281,6 +285,8 @@ impl AgentHub {
             folders: HashMap::new(),
             sessions: HashMap::new(),
             last_sessions: HashMap::new(),
+            bridge: HashMap::new(),
+            bridge_seq: 0,
             prompt_fresh: HashSet::new(),
             prompts_seen: HashMap::new(),
             agent_folders: HashMap::new(),
@@ -506,6 +512,12 @@ impl AgentHub {
                     self.apply_arm(id, step);
                 }
                 HostEvent::Osc777 { id, data } => {
+                    if let Some(on) = parse_bridge(data) {
+                        self.bridge_seq += 1;
+                        let session = parse_agent_signal(data).and_then(|s| s.session);
+                        self.bridge
+                            .insert(id.clone(), (session, on, self.bridge_seq));
+                    }
                     if let Some(signal) = parse_agent_signal(data) {
                         if let Some(session) = &signal.session {
                             self.last_sessions.insert(id.clone(), session.clone());
@@ -794,6 +806,7 @@ impl AgentHub {
         self.folders.remove(tab);
         self.sessions.remove(tab);
         self.last_sessions.remove(tab);
+        self.bridge.remove(tab);
         self.prompt_fresh.remove(tab);
         self.prompts_seen.remove(tab);
         self.agent_folders.remove(tab);
@@ -995,6 +1008,15 @@ impl AgentHub {
             return None;
         }
         self.sessions.get(tab).map(String::as_str)
+    }
+
+    /// The tab's last Remote Control report from its turn hooks (rule 1521): connected or not, and the report's number.
+    /// Only a report made in the Claude session the tab is in now counts (none once the agent left or another session
+    /// took its place).
+    pub fn rc_hook(&self, tab: &str) -> Option<(bool, u64)> {
+        let now = self.claude_session(tab)?;
+        let (session, on, seq) = self.bridge.get(tab)?;
+        (session.as_deref() == Some(now)).then_some((*on, *seq))
     }
 
     /// The tab's last Claude session (rule 1381): the one its agent is in, or the one it was in before it left. None
@@ -1664,6 +1686,41 @@ mod tests {
         // A restored tab's resume id is its last session too.
         r.open("b", Some(SID));
         assert_eq!(r.hub.last_claude_session("b"), Some(SID));
+    }
+
+    /// Rule 1521: a turn hook's Remote Control flag is the tab's report, numbered so a newer one is told apart; it
+    /// counts only in the session it came from, and goes with the agent and the tab.
+    #[test]
+    fn the_hook_reports_remote_control_for_its_own_session_only() {
+        const OTHER: &str = "c55e954e-a9cf-4ba9-a3c0-99ec6795d1d9";
+        let mut r = Rig::new();
+        r.open("a", None);
+        let rc = |state: &str, session: &str, on: u8| {
+            format!("\x1b]777;flare-agent;state={state};session={session};rc={on}\x07").into_bytes()
+        };
+        assert_eq!(r.hub.rc_hook("a"), None);
+        r.print("a", &rc("working", SID, 1));
+        r.title("a", "\u{2733} Claude Code");
+        let (on, first) = r.hub.rc_hook("a").expect("a report");
+        assert!(on);
+        r.print("a", &rc("done", SID, 0));
+        let (on, second) = r.hub.rc_hook("a").expect("a report");
+        assert!(!on && second > first, "the newer report");
+        // A hook with no flag (a question) leaves the report as it was.
+        r.print("a", b"\x1b]777;flare-agent;state=question\x07");
+        assert_eq!(r.hub.rc_hook("a"), Some((false, second)));
+        // Another session in the tab: its own report only.
+        r.print("a", &osc_session("working", OTHER));
+        assert_eq!(r.hub.rc_hook("a"), None, "the old session's report is not this one's");
+        r.print("a", &rc("done", OTHER, 1));
+        assert_eq!(r.hub.rc_hook("a").map(|x| x.0), Some(true));
+        // The agent leaves: no report.
+        r.title("a", "");
+        r.ev(HostEvent::Cwd {
+            id: "a".into(),
+            path: "C:\\proj".into(),
+        });
+        assert_eq!(r.hub.rc_hook("a"), None);
     }
 
     /// Rule 1381: a tab is at its prompt after a prompt report, and no longer once a key is typed there; each report
