@@ -150,7 +150,17 @@ impl QuickState {
             },
             {
                 let credits = Arc::clone(&agy_credits);
-                Arc::new(move |_| crate::agy_usage::fetch_live(credits.load(Ordering::Relaxed)))
+                // `agy -p "/credits"` is a full headless agy start: at most once in 30 min (A5).
+                let credits_at = Arc::new(std::sync::atomic::AtomicI64::new(i64::MIN));
+                Arc::new(move |now| {
+                    let last = credits_at.load(Ordering::Relaxed);
+                    let due = credits.load(Ordering::Relaxed)
+                        && crate::agy_usage::credits_due((last != i64::MIN).then_some(last), now);
+                    if due {
+                        credits_at.store(now, Ordering::Relaxed);
+                    }
+                    crate::agy_usage::fetch_live(due)
+                })
             },
             Arc::new(|| None),
             !quiet,
@@ -228,6 +238,24 @@ fn look_for_ais() -> Vec<AgentKind> {
         found.push(AgentKind::Agy);
     }
     found
+}
+
+/// What the agy hook should become, or `None` to leave it (rules 1466 to 1468): in (`true`) while the quick view is
+/// on, agy is found and agy is not hidden; out (`false`) otherwise, but only once the start's look has answered (an
+/// agy not looked for yet is never restored). A dev build never puts it in. `applied` is the last state applied.
+pub(crate) fn hook_wanted(
+    on: bool,
+    found: bool,
+    hidden: bool,
+    looked: bool,
+    applied: Option<bool>,
+    dev: bool,
+) -> Option<bool> {
+    let want = on && found && !hidden && !dev;
+    if applied == Some(want) || (applied.is_none() && !want && !looked) {
+        return None;
+    }
+    Some(want)
 }
 
 /// Puts Flare's agy status line helper in, or takes it out (rules 1466 to 1468). BLOCKING (file reads and writes): a
@@ -526,12 +554,14 @@ impl AppCtl {
     }
 
     /// One agy status line reading (rule 1463: never Claude's): its quota and plan, and the time, which keeps
-    /// `agy usage` quiet for 5 min.
+    /// `agy usage` quiet for 5 min only when the line gave limits (a plan-only line leaves `agy usage` on).
     pub(crate) fn quick_agy_line(&mut self, usage: AiUsage) {
         let now = crate::usage_feed::unix_now();
         self.quick_saw(AgentKind::Agy);
-        self.quick.agy_line_at = Some(now);
-        self.quick.agy_note = None;
+        if !usage.limits.is_empty() {
+            self.quick.agy_line_at = Some(now);
+            self.quick.agy_note = None;
+        }
         self.usage.take(AgentKind::Agy, usage, now);
         self.quick_redraw();
     }
@@ -596,22 +626,24 @@ impl AppCtl {
     }
 
     /// The agy hook follows its switches (rules 1466 to 1468): in while agy is found, the quick view is on and agy is
-    /// not hidden; out otherwise. Applied on a worker, once per change; never in tests or `--e2e`.
+    /// not hidden; out otherwise. Applied on a worker, once per change; never in tests or `--e2e`, and a dev build
+    /// (debug assertions on) only ever takes it out, so it never edits the real agy settings.
     fn quick_hook(&mut self) {
         if self.quick.quiet {
             return;
         }
-        let want = quickview_on(&self.prefs)
-            && self.quick.found.contains(&AgentKind::Agy)
-            && !hidden_ais(&self.prefs)
+        let Some(want) = hook_wanted(
+            quickview_on(&self.prefs),
+            self.quick.found.contains(&AgentKind::Agy),
+            hidden_ais(&self.prefs)
                 .iter()
-                .any(|h| h == AgentKind::Agy.as_str());
-        // Before the look answers, nothing is restored for an agy not looked for yet.
-        if self.quick.hook_applied == Some(want)
-            || (self.quick.hook_applied.is_none() && !want && !self.quick_looked())
-        {
+                .any(|h| h == AgentKind::Agy.as_str()),
+            self.quick_looked(),
+            self.quick.hook_applied,
+            cfg!(debug_assertions),
+        ) else {
             return;
-        }
+        };
         self.quick.hook_applied = Some(want);
         let spawned = std::thread::Builder::new()
             .name("flare-agy-hook".into())

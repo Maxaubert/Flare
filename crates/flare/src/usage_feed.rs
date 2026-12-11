@@ -98,8 +98,12 @@ pub struct NamedLimit {
     pub name: String,
     /// Percent used, 0 to 100. `None`: no reading (its reset passed, rule 1402), or only an amount was given.
     pub used: Option<f32>,
-    /// When it resets (Unix seconds). `None`: the AI gave no time (an unused agy bucket); it never expires by time.
+    /// When it resets (Unix seconds). `None`: the AI gave no time (an unused agy bucket); it never expires by time,
+    /// unless [`NamedLimit::expires_at`] says so.
     pub resets_at: Option<i64>,
+    /// With no reset time, when the reading can no longer be current (Unix seconds): a Codex session record's time
+    /// plus its window. Never shown; it only ends the reading like a passed reset does.
+    pub expires_at: Option<i64>,
     /// An amount left, for a bucket that gives no fraction ("12 left").
     pub left: Option<f64>,
     /// The AI reports what is left (agy): the popover says "70 % left".
@@ -122,6 +126,7 @@ impl NamedLimit {
             name: name.to_string(),
             used: Some(used.clamp(0.0, 100.0)),
             resets_at,
+            expires_at: None,
             left: None,
             as_left: false,
         }
@@ -153,11 +158,12 @@ impl AiUsage {
         self.limits.iter().filter(|l| l.group.is_some())
     }
 
-    /// The same numbers as of `now_unix`: a limit whose reset has passed reads as no reading (rule 1402).
+    /// The same numbers as of `now_unix`: a limit whose reset (or, with none, its expiry) has passed reads as no
+    /// reading (rule 1402).
     pub fn live(&self, now_unix: i64) -> AiUsage {
         let mut out = self.clone();
         for l in &mut out.limits {
-            if l.resets_at.is_some_and(|t| t <= now_unix) {
+            if l.resets_at.or(l.expires_at).is_some_and(|t| t <= now_unix) {
                 l.used = None;
                 l.left = None;
             }
@@ -265,15 +271,19 @@ impl UsageState {
     }
 
     /// One reading of Codex or agy at `now_unix` (a Claude reading goes through [`UsageState::report`] and
-    /// [`UsageState::account`]). Its limits replace the AI's kept ones when it has any; a missing plan or credits
-    /// keeps the last (the agy status line has no credits, `agy usage` no plan). True when the card may change.
+    /// [`UsageState::account`]). Its limits replace the AI's kept ones when it has any, and are as old as the reading's
+    /// own `at` (a Codex session record's time) or else `now_unix`; a reading older than the kept limits leaves them.
+    /// A reading with no limits never makes the kept ones look newer. A missing plan or credits keeps the last (the agy
+    /// status line has no credits, `agy usage` no plan). True when the card may change.
     pub fn take(&mut self, ai: AgentKind, u: AiUsage, now_unix: i64) -> bool {
         if ai == AgentKind::Claude {
             return false;
         }
         let kept = self.others.entry(ai).or_default();
         let before = kept.clone();
-        if !u.limits.is_empty() {
+        let at = u.at.unwrap_or(now_unix);
+        let older = kept.at.is_some_and(|k| at < k) && !kept.limits.is_empty();
+        if !u.limits.is_empty() && !older {
             // A group whose name this reading lacks (the agy status line gives only ids) keeps the last name.
             let mut limits = u.limits;
             for l in &mut limits {
@@ -287,6 +297,10 @@ impl UsageState {
                 }
             }
             kept.limits = limits;
+            kept.at = Some(at);
+        } else if kept.at.is_none() {
+            // Asked, with no limits to show yet: the card stops saying "Asking".
+            kept.at = Some(at);
         }
         if u.plan.is_some() {
             kept.plan = u.plan;
@@ -294,7 +308,6 @@ impl UsageState {
         if u.credits.is_some() {
             kept.credits = u.credits;
         }
-        kept.at = Some(now_unix);
         *kept != before
     }
 
@@ -570,5 +583,58 @@ mod tests {
             m.group_name, "Claude and GPT models",
             "the name is kept from the last reading"
         );
+    }
+
+    /// A reading with no limits (a plan-only agy report) never makes the kept limits look newer; a reading's own
+    /// time (a Codex session record) is its age, and one older than the kept limits leaves them.
+    #[test]
+    fn only_new_limits_move_the_time() {
+        let mut s = UsageState::default();
+        s.take(AgentKind::Agy, codex(10.0), NOW);
+        let plan_only = AiUsage {
+            plan: Some("Pro".into()),
+            ..AiUsage::default()
+        };
+        assert!(s.take(AgentKind::Agy, plan_only, NOW + 600));
+        let a = s.ai(AgentKind::Agy, NOW + 600);
+        assert_eq!((a.at, a.plan.as_deref()), (Some(NOW), Some("Pro")));
+        // Asked with nothing to show yet: a time, so the card stops asking.
+        let mut t = UsageState::default();
+        t.take(AgentKind::Agy, AiUsage::default(), NOW);
+        assert_eq!(t.ai(AgentKind::Agy, NOW).at, Some(NOW));
+        // A session record from 3 days ago is 3 days old, and an older one never replaces newer limits.
+        let mut c = UsageState::default();
+        let mut old = codex(50.0);
+        old.at = Some(NOW - 3 * 86_400);
+        c.take(AgentKind::Codex, old, NOW);
+        assert_eq!(c.ai(AgentKind::Codex, NOW).at, Some(NOW - 3 * 86_400));
+        c.take(AgentKind::Codex, codex(5.0), NOW);
+        let mut older = codex(70.0);
+        older.at = Some(NOW - 86_400);
+        c.take(AgentKind::Codex, older, NOW + 1);
+        let u = c.ai(AgentKind::Codex, NOW + 1);
+        assert_eq!(
+            (u.at, u.main(Window::Weekly).and_then(|l| l.used)),
+            (Some(NOW), Some(5.0))
+        );
+        // With no reset, a limit ends at its expiry.
+        let mut e = UsageState::default();
+        e.take(
+            AgentKind::Codex,
+            AiUsage {
+                limits: vec![NamedLimit {
+                    expires_at: Some(NOW + 50),
+                    ..NamedLimit::pct(None, Window::FiveHour, "5-hour", 9.0, None)
+                }],
+                ..AiUsage::default()
+            },
+            NOW,
+        );
+        let live = |t| {
+            e.ai(AgentKind::Codex, t)
+                .main(Window::FiveHour)
+                .and_then(|l| l.used)
+        };
+        assert_eq!((live(NOW + 49), live(NOW + 50)), (Some(9.0), None));
     }
 }

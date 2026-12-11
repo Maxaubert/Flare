@@ -192,8 +192,16 @@ fn window_name(w: Window, secs: Option<i64>) -> String {
     }
 }
 
-/// One `{used_percent, reset_at | resets_at, limit_window_seconds | window_minutes}` as a limit.
-fn one_window(v: &Value, group: Option<&str>, fallback: Window, gname: &str) -> Option<NamedLimit> {
+/// One `{used_percent, reset_at | resets_at | resets_in_seconds, limit_window_seconds | window_minutes}` as a limit.
+/// `base` is a session record's own time (Unix seconds): `resets_in_seconds` counts from it, and a record with no reset
+/// at all expires one window after it (an old record never stays on the card).
+fn one_window(
+    v: &Value,
+    group: Option<&str>,
+    fallback: Window,
+    gname: &str,
+    base: Option<i64>,
+) -> Option<NamedLimit> {
     if !v.is_object() {
         return None;
     }
@@ -209,9 +217,20 @@ fn one_window(v: &Value, group: Option<&str>, fallback: Window, gname: &str) -> 
     let resets_at = v
         .get("reset_at")
         .or_else(|| v.get("resets_at"))
-        .and_then(when);
+        .and_then(when)
+        .or_else(|| {
+            let after = v.get("resets_in_seconds").and_then(when)?;
+            Some(base?.saturating_add(after.max(0)))
+        });
     let window = window_of(secs, fallback);
     let mut l = NamedLimit::pct(group, window, &window_name(window, secs), used, resets_at);
+    if resets_at.is_none() {
+        let span = secs.filter(|s| *s > 0).unwrap_or(match window {
+            Window::FiveHour => 18_000,
+            _ => 604_800,
+        });
+        l.expires_at = base.map(|b| b.saturating_add(span));
+    }
     // A model limit's rows read "5-hour" and "Weekly" under a heading with the limit's name.
     l.group_name = gname.to_string();
     Some(l)
@@ -254,11 +273,11 @@ pub fn parse_wham(body: &str) -> Result<AiUsage, Failure> {
     if let Some(rl) = o.get("rate_limit") {
         limits.extend(
             rl.get("primary_window")
-                .and_then(|w| one_window(w, None, Window::FiveHour, "")),
+                .and_then(|w| one_window(w, None, Window::FiveHour, "", None)),
         );
         limits.extend(
             rl.get("secondary_window")
-                .and_then(|w| one_window(w, None, Window::Weekly, "")),
+                .and_then(|w| one_window(w, None, Window::Weekly, "", None)),
         );
     }
     for extra in o
@@ -283,7 +302,7 @@ pub fn parse_wham(body: &str) -> Result<AiUsage, Failure> {
         ] {
             limits.extend(
                 rl.get(key)
-                    .and_then(|w| one_window(w, Some(name), fb, name)),
+                    .and_then(|w| one_window(w, Some(name), fb, name, None)),
             );
         }
     }
@@ -296,8 +315,9 @@ pub fn parse_wham(body: &str) -> Result<AiUsage, Failure> {
 }
 
 /// One session record's `rate_limits` as a reading: `primary` and `secondary` are the main limits when its
-/// `limit_id` is `codex` (or missing), and Model limits under the `limit_name` otherwise.
-fn jsonl_limits(rl: &Value) -> Option<(String, AiUsage)> {
+/// `limit_id` is `codex` (or missing), and Model limits under the `limit_name` otherwise. `at` is the record's own
+/// time, which the reading carries as its age.
+fn jsonl_limits(rl: &Value, at: Option<i64>) -> Option<(String, AiUsage)> {
     if !rl.is_object() {
         return None;
     }
@@ -318,11 +338,11 @@ fn jsonl_limits(rl: &Value) -> Option<(String, AiUsage)> {
     let mut limits = Vec::new();
     limits.extend(
         rl.get("primary")
-            .and_then(|w| one_window(w, group, Window::FiveHour, gname)),
+            .and_then(|w| one_window(w, group, Window::FiveHour, gname, at)),
     );
     limits.extend(
         rl.get("secondary")
-            .and_then(|w| one_window(w, group, Window::Weekly, gname)),
+            .and_then(|w| one_window(w, group, Window::Weekly, gname, at)),
     );
     Some((
         id,
@@ -330,7 +350,7 @@ fn jsonl_limits(rl: &Value) -> Option<(String, AiUsage)> {
             limits,
             plan: plan_text(rl.get("plan_type")),
             credits: rl.get("credits").and_then(credits_text),
-            at: None,
+            at,
         },
     ))
 }
@@ -406,7 +426,11 @@ pub fn jsonl_from_text(text: &str) -> Option<AiUsage> {
         {
             continue;
         }
-        let Some((id, u)) = v.pointer("/payload/rate_limits").and_then(jsonl_limits) else {
+        let at = v.get("timestamp").and_then(when);
+        let Some((id, u)) = v
+            .pointer("/payload/rate_limits")
+            .and_then(|rl| jsonl_limits(rl, at))
+        else {
             continue;
         };
         if id == "codex" {
@@ -427,11 +451,21 @@ pub fn jsonl_from_text(text: &str) -> Option<AiUsage> {
     Some(out)
 }
 
-/// The newest jsonl reading under `home`, if any. `now_unix` 0 skips nothing (detection).
+/// The newest jsonl reading under `home`, if any, as old as its record (or, with no record time, its file). `now_unix`
+/// 0 skips nothing (detection).
 pub fn jsonl_reading(home: &Path, _now_unix: i64) -> Option<AiUsage> {
-    session_files(home)
-        .iter()
-        .find_map(|p| tail(p).as_deref().and_then(jsonl_from_text))
+    session_files(home).iter().find_map(|p| {
+        let mut u = tail(p).as_deref().and_then(jsonl_from_text)?;
+        if u.at.is_none() {
+            // sync-ok: the quick view's worker or the start's look, never the UI thread
+            u.at = std::fs::metadata(p)
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs() as i64);
+        }
+        Some(u)
+    })
 }
 
 /// One Codex reading, and whether it came from the jsonl fallback because of the login.
@@ -735,6 +769,39 @@ mod tests {
             NOW + 100,
             NOW + 9000
         )
+    }
+
+    /// An older record gives `resets_in_seconds` (counted from its own `timestamp`), or no reset at all: it still ends,
+    /// one window after the record, and the reading is as old as the record.
+    #[test]
+    fn a_relative_reset_and_a_record_with_none() {
+        const ISO: &str = "2026-12-01T10:00:00Z";
+        let ts = crate::usage_api::iso_unix(ISO).unwrap();
+        let line = format!(
+            r#"{{"timestamp":"{}","type":"event_msg","payload":{{"type":"token_count","rate_limits":{{"primary":{{"used_percent":30,"window_minutes":300,"resets_in_seconds":600}},"secondary":{{"used_percent":40,"window_minutes":10080}}}}}}}}"#,
+            ISO
+        );
+        let u = jsonl_from_text(&line).unwrap();
+        assert_eq!(u.at, Some(ts));
+        let five = u.main(Window::FiveHour).unwrap();
+        assert_eq!((five.resets_at, five.expires_at), (Some(ts + 600), None));
+        let week = u.main(Window::Weekly).unwrap();
+        assert_eq!(
+            (week.resets_at, week.expires_at),
+            (None, Some(ts + 604_800))
+        );
+        assert_eq!(
+            u.live(ts + 604_799)
+                .main(Window::Weekly)
+                .and_then(|l| l.used),
+            Some(40.0)
+        );
+        assert_eq!(
+            u.live(ts + 604_800)
+                .main(Window::Weekly)
+                .and_then(|l| l.used),
+            None
+        );
     }
 
     /// The jsonl fallback: the newest record wins, a cut last line is skipped, other ids are Model limits.

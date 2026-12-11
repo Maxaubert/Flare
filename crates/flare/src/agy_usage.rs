@@ -4,8 +4,11 @@
 //! Two sources. A: Flare's status line helper (`flare-mcp --agy-status-line`) sends `usage.report {provider: "agy",
 //! quota, plan_tier}` while agy runs in a Flare tab ([`quota_limits`]). B: `agy usage --json`, run here on a worker,
 //! only while the agy tab shows and A has sent nothing for 5 minutes ([`fetch_live`]), and right after it, only while
-//! Credits is ticked, `agy -p "/credits" --output-format json` (assumption A5, 2026-12-10). Both run with no console
-//! window, are killed after 20 s, and are read up to 256 KiB; stderr is dropped unread.
+//! Credits is ticked and at most once in [`CREDITS_EVERY_S`], `agy -p "/credits" --output-format json` (assumption A5,
+//! 2026-12-10; a full headless agy start, so it is rare). While A reports, B is quiet, so the credits are not refreshed
+//! then and show their last value. Both run with no console window, are killed (with every process they started, on
+//! Windows through a job object) after 20 s, and are read up to 256 KiB; stderr is dropped unread. A process they
+//! leave behind that still holds stdout is not waited for past [`READ_GRACE`].
 //!
 //! Group keys come from bucket ids, never names: the id before its last `-` is the group (`gemini`, `3p`), after it
 //! the window (`5h`, `weekly`). Group `gemini` is the main group; any other is a Model limits group. agy reports what
@@ -31,6 +34,10 @@ pub const EVERY_S: i64 = 300;
 pub const LINE_FRESH_S: i64 = 300;
 /// Selecting the tab asks `agy usage` at once when the newest reading is older than this.
 pub const STALE_S: i64 = 120;
+/// `agy -p "/credits"` runs at most this often (30 min), and only while Credits is ticked.
+pub const CREDITS_EVERY_S: i64 = 1800;
+/// After the program ends, its output is waited for this long at most (a process it started may hold the pipe).
+pub const READ_GRACE: Duration = Duration::from_secs(2);
 /// The main group's key.
 pub const MAIN_GROUP: &str = "gemini";
 
@@ -152,6 +159,7 @@ fn bucket(id: &str, b: &Value, group_name: &str, name: Option<&str>) -> Option<N
             .get("reset_time")
             .and_then(Value::as_str)
             .and_then(iso_unix),
+        expires_at: None,
         left: if frac.is_none() { amount } else { None },
         as_left: true,
     })
@@ -236,14 +244,32 @@ pub fn parse_credits(text: &str) -> Option<String> {
     Some(format!("{n} left"))
 }
 
-/// Whether the text says the account uses a Gemini API key (where `agy usage` is not available).
-fn api_key_mode(code: Option<i32>, out: &str) -> bool {
-    code == Some(2) || out.contains("sign in with a Gemini API key")
+/// Whether the text says the account uses a Gemini API key (where `agy usage` is not available). The exit code alone
+/// never decides it: 2 is also a CLI parser's "bad arguments" (an agy that does not know `usage --json`).
+fn api_key_mode(out: &str) -> bool {
+    out.contains("sign in with a Gemini API key")
+}
+
+/// Whether `agy -p "/credits"` is due at `now` after a run at `last` (`None`: never).
+pub fn credits_due(last: Option<i64>, now: i64) -> bool {
+    last.is_none_or(|t| now - t >= CREDITS_EVERY_S || now < t)
 }
 
 /// Runs `program args` with no window, stdin and stderr closed, killed after [`RUN_MAX`]: its exit code and up to
 /// 256 KiB of stdout.
 pub fn run(program: &Path, args: &[&str]) -> Result<(Option<i32>, String), Failure> {
+    run_for(program, args, RUN_MAX)
+}
+
+/// [`run`] with its own budget. On a timeout the program and, on Windows, every process it started (a job object) are
+/// killed. The output is never waited for past [`READ_GRACE`] after the program ends: a process it left behind with
+/// stdout open would block the read for good, so that reader thread is left to end with it.
+pub fn run_for(
+    program: &Path,
+    args: &[&str],
+    max: Duration,
+) -> Result<(Option<i32>, String), Failure> {
+    use std::sync::{Arc, Mutex, PoisonError};
     // sync-ok: agy runs on the quick view's worker, never the UI thread
     let mut cmd = Command::new(program);
     cmd.args(args)
@@ -257,36 +283,107 @@ pub fn run(program: &Path, args: &[&str]) -> Result<(Option<i32>, String), Failu
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
     let mut child = cmd.spawn().map_err(|_| Failure::NoLogin)?;
+    #[cfg(windows)]
+    let tree = tree::Tree::of(&child);
     let mut stdout = child.stdout.take().ok_or(Failure::Unexpected)?;
-    let reader = std::thread::Builder::new()
-        .name("flare-agy-out".into())
-        .spawn(move || {
-            let mut buf = Vec::new();
-            let _ = (&mut stdout).take(OUT_MAX).read_to_end(&mut buf);
-            // Drain the rest so the child never blocks on a full pipe.
-            let _ = std::io::copy(&mut stdout, &mut std::io::sink());
-            buf
-        })
-        .map_err(|_| Failure::Unexpected)?;
-    let until = Instant::now() + RUN_MAX;
+    let got = Arc::new(Mutex::new(Vec::new()));
+    let reader = {
+        let got = Arc::clone(&got);
+        std::thread::Builder::new()
+            .name("flare-agy-out".into())
+            .spawn(move || {
+                let mut buf = [0u8; 8192];
+                // Read to the end, keeping the first 256 KiB, so the child never blocks on a full pipe.
+                while let Ok(n) = stdout.read(&mut buf) {
+                    if n == 0 {
+                        break;
+                    }
+                    let mut g = got.lock().unwrap_or_else(PoisonError::into_inner);
+                    let room = (OUT_MAX as usize).saturating_sub(g.len()).min(n);
+                    g.extend_from_slice(&buf[..room]);
+                }
+            })
+            .map_err(|_| Failure::Unexpected)?
+    };
+    let until = Instant::now() + max;
     let code = loop {
         match child.try_wait() {
             Ok(Some(st)) => break st.code(),
             // sync-ok: agy runs on the quick view's worker, never the UI thread
             Ok(None) if Instant::now() < until => std::thread::sleep(Duration::from_millis(50)),
             _ => {
+                #[cfg(windows)]
+                if let Some(t) = &tree {
+                    t.kill_all();
+                }
                 let _ = child.kill();
                 // sync-ok: agy runs on the quick view's worker, never the UI thread
                 let _ = child.wait();
-                // sync-ok: agy runs on the quick view's worker, never the UI thread
-                let _ = reader.join();
+                wait_until_done(&reader, READ_GRACE);
                 return Err(Failure::Network);
             }
         }
     };
-    // sync-ok: agy runs on the quick view's worker, never the UI thread
-    let out = reader.join().unwrap_or_default();
+    wait_until_done(&reader, READ_GRACE);
+    let out = got.lock().unwrap_or_else(PoisonError::into_inner).clone();
     Ok((code, String::from_utf8_lossy(&out).into_owned()))
+}
+
+/// Waits for `h` to end, for at most `max`; a thread still running then is left behind.
+fn wait_until_done(h: &std::thread::JoinHandle<()>, max: Duration) {
+    let start = Instant::now();
+    while !h.is_finished() && start.elapsed() < max {
+        // sync-ok: agy runs on the quick view's worker, never the UI thread
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// The job object that holds agy and every process it starts, so a timeout ends the whole tree. It has no
+/// kill-on-close: a server agy leaves running after a normal exit is not Flare's to end.
+#[cfg(windows)]
+mod tree {
+    use std::os::windows::io::AsRawHandle;
+    use std::process::Child;
+
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, TerminateJobObject,
+    };
+
+    pub struct Tree(HANDLE);
+
+    impl Tree {
+        /// A new job holding `child` (processes it starts from now on join it); `None` if Windows refuses (the run
+        /// goes on without it).
+        pub fn of(child: &Child) -> Option<Tree> {
+            // SAFETY: null attributes and a null name make an unnamed job with the default security.
+            let h = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+            if h.is_null() {
+                return None;
+            }
+            let t = Tree(h);
+            // SAFETY: both handles are live: the job just made, the process owned by `child`.
+            let ok = unsafe { AssignProcessToJobObject(t.0, child.as_raw_handle().cast()) };
+            (ok != 0).then_some(t)
+        }
+
+        /// Ends every process in the job.
+        pub fn kill_all(&self) {
+            // SAFETY: `self.0` is the live job this value owns.
+            unsafe {
+                TerminateJobObject(self.0, 1);
+            }
+        }
+    }
+
+    impl Drop for Tree {
+        fn drop(&mut self) {
+            // SAFETY: the handle is owned by this value and closed once.
+            unsafe {
+                CloseHandle(self.0);
+            }
+        }
+    }
 }
 
 /// One agy reading from `agy usage` (and the credits).
@@ -305,7 +402,7 @@ pub fn fetch_with(
     mut exec: impl FnMut(&[&str]) -> Result<(Option<i32>, String), Failure>,
 ) -> Result<AgyReading, Failure> {
     let (code, out) = exec(&["usage", "--json"])?;
-    if api_key_mode(code, &out) {
+    if api_key_mode(&out) {
         return Ok(AgyReading {
             usage: AiUsage::default(),
             api_key: true,
@@ -442,8 +539,14 @@ mod tests {
 
     #[test]
     fn a_gemini_api_key_hides_the_tab() {
-        let r = fetch_with(true, |_| Ok((Some(2), String::new()))).unwrap();
-        assert!(r.api_key);
+        // Exit 2 alone is a parser's "bad arguments" (an older agy), not API-key mode: a failure, the tab stays.
+        assert_eq!(
+            fetch_with(true, |_| Ok((
+                Some(2),
+                "error: unexpected argument '--json'".into()
+            ))),
+            Err(Failure::Unexpected)
+        );
         let r = fetch_with(true, |_| {
             Ok((
                 Some(1),
@@ -475,6 +578,66 @@ mod tests {
         std::fs::write(settings_file(&home), r#"{"modelProvider":"google"}"#).unwrap();
         assert!(agy_found(&home, Some(Path::new("agy"))));
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn credits_are_asked_at_most_every_30_minutes() {
+        assert!(credits_due(None, 1000));
+        assert!(!credits_due(Some(1000), 1000 + CREDITS_EVERY_S - 1));
+        assert!(credits_due(Some(1000), 1000 + CREDITS_EVERY_S));
+        assert!(credits_due(Some(5000), 1000), "a clock set back");
+    }
+
+    /// A process the program leaves behind with stdout open (a server agy starts) never holds the run: the output is
+    /// waited for at most READ_GRACE after the program ends. The leftover ends by itself within seconds.
+    #[test]
+    fn a_leftover_holding_stdout_does_not_hang_the_run() {
+        #[cfg(windows)]
+        let (program, args) = (
+            Path::new(r"C:\Windows\System32\cmd.exe"),
+            [
+                "/c",
+                "start /b powershell -NoProfile -Command Start-Sleep 5 & echo hi",
+            ],
+        );
+        #[cfg(not(windows))]
+        let (program, args) = (Path::new("/bin/sh"), ["-c", "sleep 5 & echo hi"]);
+        if !program.is_file() {
+            return;
+        }
+        let start = Instant::now();
+        let (code, out) = run_for(program, &args, Duration::from_secs(15)).unwrap();
+        assert!(
+            start.elapsed() < READ_GRACE + Duration::from_millis(2500),
+            "{:?}",
+            start.elapsed()
+        );
+        assert_eq!((code, out.trim()), (Some(0), "hi"));
+    }
+
+    /// A run past its budget is killed with what it started, and the call comes back.
+    #[test]
+    fn a_hung_run_is_killed_with_its_children() {
+        #[cfg(windows)]
+        let (program, args) = (
+            Path::new(r"C:\Windows\System32\cmd.exe"),
+            ["/c", "powershell -NoProfile -Command Start-Sleep 6"],
+        );
+        #[cfg(not(windows))]
+        let (program, args) = (Path::new("/bin/sh"), ["-c", "sleep 6; echo late"]);
+        if !program.is_file() {
+            return;
+        }
+        let start = Instant::now();
+        assert_eq!(
+            run_for(program, &args, Duration::from_millis(800)),
+            Err(Failure::Network)
+        );
+        assert!(
+            start.elapsed() < Duration::from_millis(800) + READ_GRACE + Duration::from_millis(1500),
+            "{:?}",
+            start.elapsed()
+        );
     }
 
     /// Rule 1465: a run that hangs is killed after its budget, with no window (a real process, PowerShell sleeping).

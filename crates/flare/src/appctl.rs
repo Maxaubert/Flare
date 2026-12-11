@@ -4836,6 +4836,17 @@ impl AppCtl {
                 if self.session_tab_folder(&tab).is_none() {
                     return Err(no_tab());
                 }
+                // Only a tab running agy (or one whose agent is not known yet) feeds the agy tab: a Claude or Codex
+                // tab's status line never does, and never keeps `agy usage` quiet.
+                if matches!(
+                    self.hub.agent_kind(&tab),
+                    Some(
+                        flare_agent::kinds::DetectedAgent::Claude
+                            | flare_agent::kinds::DetectedAgent::Codex
+                    )
+                ) {
+                    return Ok(json!({}));
+                }
                 self.quick_agy_line(usage);
                 Ok(json!({}))
             }

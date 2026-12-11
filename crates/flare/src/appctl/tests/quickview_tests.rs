@@ -955,3 +955,51 @@ fn codex_alone_shows_codex_with_no_strip() {
         Some(vec!["codex".to_string()])
     );
 }
+
+/// Rules 1466 to 1468: the agy hook goes in only while the quick view is on, agy is found and not hidden, and never
+/// from a dev build; it comes out when any of that stops (unticking agy among them), but never before the start's
+/// look for an agy not applied yet; each state is applied once.
+#[test]
+fn the_agy_hook_follows_its_switches() {
+    use crate::appctl::quickview_glue::hook_wanted;
+    // (on, found, hidden, looked, applied, dev)
+    assert_eq!(
+        hook_wanted(true, true, false, true, None, false),
+        Some(true)
+    );
+    assert_eq!(
+        hook_wanted(true, true, false, true, Some(true), false),
+        None,
+        "once"
+    );
+    assert_eq!(
+        hook_wanted(true, true, true, true, Some(true), false),
+        Some(false),
+        "agy unticked (hidden): restored"
+    );
+    assert_eq!(
+        hook_wanted(false, true, false, true, Some(true), false),
+        Some(false),
+        "switch off"
+    );
+    assert_eq!(
+        hook_wanted(true, false, false, true, Some(true), false),
+        Some(false),
+        "agy gone"
+    );
+    assert_eq!(
+        hook_wanted(true, false, false, false, None, false),
+        None,
+        "nothing restored before the look"
+    );
+    assert_eq!(
+        hook_wanted(true, false, false, true, None, false),
+        Some(false),
+        "after the look"
+    );
+    assert_eq!(
+        hook_wanted(true, true, false, true, None, true),
+        Some(false),
+        "a dev build never installs, only takes it out"
+    );
+}
