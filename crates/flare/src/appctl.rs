@@ -697,6 +697,10 @@ pub struct AppCtl {
     claude_run: crate::claude_sessions::Runner,
     /// The Remote Control rows' ticks and unticks under way (rules 1522 to 1524).
     rc_run: crate::remote_control::RcRunner,
+    /// When the open tab menu's Remote Control rows were last written, and whether newer terminal output waits for a
+    /// write (the rows follow the screens at most every `RC_MENU_MS`).
+    rc_menu_at: Option<u64>,
+    rc_menu_dirty: bool,
     /// The busy Claude sessions question while it is on the dialog (rule 1382).
     claude_ask: Option<claude_glue::ClaudeAsk>,
     /// What opens an app link after Open: a recorder until startup hands in the shell (rule 252).
@@ -1248,6 +1252,8 @@ impl AppCtl {
             app_asks: crate::app_ask::AppAsks::default(),
             claude_run: crate::claude_sessions::Runner::default(),
             rc_run: crate::remote_control::RcRunner::default(),
+            rc_menu_at: None,
+            rc_menu_dirty: false,
             claude_ask: None,
             app_launcher: Rc::new(crate::app_ask::RecordingLauncher::default()),
             plugin_ask: None,

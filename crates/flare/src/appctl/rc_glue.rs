@@ -2,13 +2,16 @@
 //! tab, the picks, the runner stepped beside the "Claude sessions" runner, the keys typed, and the rows of an open menu
 //! updated in place. The decisions are `crate::remote_control`'s.
 
-use flare_term::handle::SessionKey;
 use slint::Model;
 
 use super::{AppCtl, menu_row};
 use crate::claude_sessions::{RcPick, RcSession, TabFacts, rc_listed, rc_refresh};
 use crate::menus_ui::MenuKind;
-use crate::remote_control::{RcAct, RcFacts, RcKey, Want, all_target};
+use crate::remote_control::{RcAct, RcFacts, Want, all_target};
+
+/// The open menu's Remote Control rows follow plain terminal output at most this often (each write reads every listed
+/// Claude tab's screen on the UI thread). A pick, a key typed or a job let go writes them at once.
+pub(super) const RC_MENU_MS: u64 = 100;
 
 impl AppCtl {
     /// What the Remote Control runner knows of one tab, read now. The screen is read for a local Claude tab only.
@@ -27,12 +30,16 @@ impl AppCtl {
         let h = self.handle_of(&tab.id);
         let rows = h.as_ref().map(|h| h.screen_rows()).unwrap_or_default();
         let cols = h.as_ref().map_or(0, |h| h.size().0);
+        let alt_screen = h.as_ref().is_some_and(|h| h.mode().alt_screen);
         let hook = self.hub.rc_hook(&tab.id);
+        let session = self.hub.claude_session(&tab.id).map(str::to_string);
         RcFacts {
             tab,
             rows,
             cols,
             hook,
+            session,
+            alt_screen,
         }
     }
 
@@ -119,17 +126,20 @@ impl AppCtl {
     /// Writes the open tab menu's Remote Control rows as they are now, on the existing model, row by row (rule 1527):
     /// no row is added, dropped or moved, so both flyouts stay up under the pointer.
     pub(super) fn rc_update_menu_rows(&mut self) {
+        self.rc_menu_at = Some(self.now());
+        self.rc_menu_dirty = false;
         let ids = self.rc_menu_ids();
         if ids.is_empty() {
             return;
         }
         let sessions = self.rc_sessions_of(&ids);
+        let listed = ids.len();
         let Some(m) = self.menu.as_mut() else {
             return;
         };
         let mut changed = Vec::new();
         for (i, (row, path)) in m.rows.iter_mut().enumerate() {
-            if let Some(fresh) = rc_refresh(row, path, &sessions)
+            if let Some(fresh) = rc_refresh(row, path, &sessions, listed)
                 && fresh != *row
             {
                 *row = fresh;
@@ -154,26 +164,49 @@ impl AppCtl {
 
     /// Moves the Remote Control jobs on with the tabs as they are now, and the open menu's rows with them.
     pub(super) fn rc_step(&mut self) {
+        // What was learnt in a session a tab has left goes (a new Claude in the same tab starts with nothing).
+        let hub = &self.hub;
+        self.rc_run
+            .sweep(&|id| hub.claude_session(id).map(str::to_string));
+        let mut moved = false;
         if self.rc_run.active() {
             let now = self.now();
             let mut run = std::mem::take(&mut self.rc_run);
             let acts = run.step(now, &|id| Some(self.rc_facts(id)));
             self.rc_run = run;
+            moved = !acts.is_empty();
             self.rc_acts(acts);
-            self.rc_note_done();
+            moved |= self.rc_note_done();
             self.kick();
         }
-        self.rc_update_menu_rows();
+        let now = self.now();
+        let stale = self.rc_menu_at.is_none_or(|at| now >= at + RC_MENU_MS);
+        if moved || stale {
+            self.rc_update_menu_rows();
+        } else if !self.rc_menu_ids().is_empty() {
+            // Written at the next due time (`rc_next_due`), so the last output before a quiet spell still shows.
+            self.rc_menu_dirty = true;
+            self.kick();
+        }
     }
 
-    /// When the Remote Control runner is due on its own.
+    /// When the Remote Control runner, or a write of the open menu's rows, is due on its own.
     pub(super) fn rc_next_due(&self) -> Option<u64> {
-        self.rc_run.next_due(self.now())
+        let menu = self
+            .rc_menu_dirty
+            .then(|| self.rc_menu_at.map_or(0, |at| at + RC_MENU_MS));
+        [self.rc_run.next_due(self.now()), menu]
+            .into_iter()
+            .flatten()
+            .min()
     }
 
-    /// Every finished job writes one crumb: tab, on or off, outcome (rule 1524). The bridge id is never logged.
-    fn rc_note_done(&mut self) {
-        for (tab, want, why) in self.rc_run.take_done() {
+    /// Every finished job writes one crumb: tab, on or off, outcome (rule 1524). The bridge id is never logged. True
+    /// when a job was let go.
+    fn rc_note_done(&mut self) -> bool {
+        let done = self.rc_run.take_done();
+        let any = !done.is_empty();
+        for (tab, want, why) in done {
             crate::diag_ctl::crumb(
                 "claude-remote-control",
                 &[
@@ -186,27 +219,38 @@ impl AppCtl {
                 ],
             );
         }
+        any
     }
 
     /// Types the runner's keys, each through the session intent, never as free text (rule 2's exception).
     fn rc_acts(&mut self, acts: Vec<RcAct>) {
         for RcAct { tab, key } in acts {
             if let Some(h) = self.handle_of(&tab) {
-                h.session_key(match key {
-                    RcKey::Command => SessionKey::RemoteControl,
-                    RcKey::Enter => SessionKey::Enter,
-                    RcKey::Up => SessionKey::PanelUp,
-                });
+                h.session_key(key.session_key());
             }
         }
     }
 
-    /// An "End all" takes these tabs: their Remote Control jobs go first, with no key (rule 1524).
-    pub(super) fn rc_cancel(&mut self, ids: &[String]) {
+    /// An "End all" takes these tabs (rule 1524): a Remote Control job that only waits goes first, with no key. A tab
+    /// whose job is typing or walking the status panel is left out of the End (its box holds the command, or the panel
+    /// is up) and written to the log; the tabs End may take are returned.
+    pub(super) fn rc_cancel(&mut self, ids: &[String]) -> Vec<String> {
+        let mut take = Vec::new();
         for id in ids {
-            self.rc_run.cancel(id);
+            if self.rc_run.cancel_queued(id) {
+                crate::diag_ctl::crumb(
+                    "claude-session-end",
+                    &[
+                        ("tab", serde_json::Value::from(id.as_str())),
+                        ("outcome", serde_json::Value::from("skipped-remote-control")),
+                    ],
+                );
+            } else {
+                take.push(id.clone());
+            }
         }
         self.rc_note_done();
+        take
     }
 
     /// A tab closed: the runner forgets it.

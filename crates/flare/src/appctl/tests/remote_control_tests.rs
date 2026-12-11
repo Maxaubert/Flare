@@ -42,7 +42,11 @@ fn draw(f: &Fx, cwd: &str, header: Option<&str>, body: &[&str], text: Option<&st
         rows.push(RULE.into());
         rows.push("  auto mode on".into());
     }
-    f.say(cwd, &format!("\x1b[2J\x1b[H{}", rows.join("\r\n")));
+    // Claude's fullscreen view is on the alternate screen (plan step 0's captures enter it with `ESC [ ? 1049 h`).
+    f.say(
+        cwd,
+        &format!("\x1b[?1049h\x1b[2J\x1b[H{}", rows.join("\r\n")),
+    );
     let id = id_of(f, cwd);
     let norm = |r: &str| r.replace('\u{a0}', " ").trim_end().to_string();
     let want: Vec<String> = rows.iter().map(|r| norm(r)).collect();
@@ -251,7 +255,7 @@ fn an_unknown_tab_is_greyed_and_gets_nothing() {
     assert_eq!(written(&f, "C:\\a"), "");
 }
 
-/// Spec 8.3: with the header gone, the turn hook's report is the state; the job's own result wins over an older one.
+/// Spec 4.5: with the header gone, the turn hook's report is the state; the job's own result wins over an older one.
 #[test]
 fn the_hook_report_reads_when_the_header_is_gone() {
     let f = fx();
@@ -354,4 +358,211 @@ fn end_all_cancels_a_queued_remote_control_job() {
     );
     f.say("C:\\a", OSC_DONE);
     f.pump_until("the exit", |f| written(f, "C:\\a") == "/exit");
+}
+
+/// The rows of plan step 0's fixture screen `name` (Claude 2.1.345, fullscreen, 140 x 40), drawn as they were.
+fn fixture(name: &str) -> Vec<String> {
+    let all: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../flare-agent/tests/fixtures/remote_control_screens.json"
+    ))
+    .expect("fixture");
+    all[name]
+        .as_array()
+        .unwrap_or_else(|| panic!("case {name}"))
+        .iter()
+        .map(|v| v.as_str().expect("row").to_string())
+        .collect()
+}
+
+/// Draws the measured screen `name` on the alternate screen and waits until the tab shows it.
+fn draw_fixture(f: &Fx, cwd: &str, name: &str) {
+    let rows = fixture(name);
+    f.say(
+        cwd,
+        &format!("\x1b[?1049h\x1b[2J\x1b[H{}", rows.join("\r\n")),
+    );
+    let id = id_of(f, cwd);
+    let norm = |r: &str| r.replace('\u{a0}', " ").trim_end().to_string();
+    let want: Vec<String> = rows.iter().map(|r| norm(r)).collect();
+    f.pump_until(name, |f| {
+        let c = f.ctl.borrow();
+        let h = c.handle_of(&id).expect("a handle");
+        let got: Vec<String> = h.screen_rows().iter().map(|r| norm(r)).collect();
+        got == want
+    });
+}
+
+/// Rule 1523 on the measured screens themselves: the untick's keys, each only after the fixture screen it was sent on.
+#[test]
+fn an_untick_walks_the_fixture_screens() {
+    let f = fx();
+    open(&f, &["C:\\a"]);
+    let a = claude(&f, "C:\\a", Some(" · /rc"));
+    draw_fixture(&f, "C:\\a", "r2ActiveAfterReply");
+    pick(&f, &a, "a");
+    assert_eq!(written(&f, "C:\\a"), "/remote-control");
+    draw_fixture(&f, "C:\\a", "r2SlashMenuConnected");
+    later(&f, ENTER_AFTER_MS);
+    assert_eq!(written(&f, "C:\\a"), "/remote-control\r");
+    later(&f, KEY_GAP_MS);
+    assert_eq!(written(&f, "C:\\a"), "/remote-control\r", "no panel yet");
+    draw_fixture(&f, "C:\\a", "r2PanelOnContinue");
+    later(&f, KEY_GAP_MS);
+    assert_eq!(written(&f, "C:\\a"), "/remote-control\r\x1b[A");
+    later(&f, KEY_GAP_MS);
+    assert_eq!(
+        written(&f, "C:\\a"),
+        "/remote-control\r\x1b[A",
+        "not redrawn"
+    );
+    draw_fixture(&f, "C:\\a", "r2PanelOnShowQr");
+    later(&f, KEY_GAP_MS);
+    assert_eq!(written(&f, "C:\\a"), "/remote-control\r\x1b[A\x1b[A");
+    draw_fixture(&f, "C:\\a", "r2PanelOnDisconnect");
+    later(&f, KEY_GAP_MS);
+    assert_eq!(written(&f, "C:\\a"), "/remote-control\r\x1b[A\x1b[A\r");
+    draw_fixture(&f, "C:\\a", "r2AfterDisconnect");
+    assert_eq!(row_of(&f, "a").2, 1, "unticked in place");
+    assert!(!f.ctl.borrow().rc_running(&a));
+}
+
+/// Rule 1522 on the measured screens: a tick types the command, then the Enter on the off slash row.
+#[test]
+fn a_tick_walks_the_fixture_screens() {
+    let f = fx();
+    open(&f, &["C:\\a"]);
+    let a = claude(&f, "C:\\a", Some(""));
+    draw_fixture(&f, "C:\\a", "r2OffAfterReply");
+    pick(&f, &a, "a");
+    assert_eq!(written(&f, "C:\\a"), "/remote-control");
+    draw_fixture(&f, "C:\\a", "r2SlashMenuOff");
+    later(&f, ENTER_AFTER_MS);
+    assert_eq!(written(&f, "C:\\a"), "/remote-control\r");
+    draw_fixture(&f, "C:\\a", "r2AfterReconnect");
+    assert_eq!(row_of(&f, "a").2, 2, "ticked in place");
+    assert!(!f.ctl.borrow().rc_running(&a));
+}
+
+/// Only 140 columns were measured: in a narrower tab the row is greyed, and a click or "All sessions" types nothing.
+#[test]
+fn a_narrow_tab_gets_no_key() {
+    for cols in [100, 70] {
+        let f = fx();
+        f.ctl.borrow_mut().on_grid_dims(cols, 40);
+        f.open_tabs(&["C:\\a", "C:\\b"]);
+        let a = claude(&f, "C:\\a", Some(" · /rc"));
+        claude(&f, "C:\\b", Some(""));
+        f.ctl.borrow_mut().open_tab_menu(&a, 10.0, 10.0);
+        let r = row_of(&f, "a");
+        assert_eq!((r.2, r.3), (2, true), "{cols}: ticked, greyed");
+        assert!(row_of(&f, RC_ALL).3, "{cols}: nothing for All sessions");
+        pick(&f, &a, "a");
+        pick(&f, &a, "b");
+        pick(&f, &a, RC_ALL);
+        later(&f, 5_000);
+        assert_eq!(written(&f, "C:\\a"), "", "{cols}");
+        assert_eq!(written(&f, "C:\\b"), "", "{cols}");
+    }
+}
+
+/// Rule 1524: "End all" leaves a tab whose Remote Control job has typed the command or is in the status panel (End
+/// would find a draft, or no box), and ends the others.
+#[test]
+fn end_all_leaves_a_tab_whose_remote_control_job_is_typing() {
+    for in_panel in [false, true] {
+        let f = fx();
+        open(&f, &["C:\\a", "C:\\b"]);
+        let a = claude(&f, "C:\\a", Some(" · /rc"));
+        claude(&f, "C:\\b", Some(""));
+        pick(&f, &a, "a");
+        assert_eq!(written(&f, "C:\\a"), "/remote-control");
+        let mut sent = "/remote-control".to_string();
+        if in_panel {
+            draw(
+                &f,
+                "C:\\a",
+                Some(" · /rc"),
+                &[SLASH_DISCONNECT],
+                Some("/remote-control"),
+            );
+            later(&f, ENTER_AFTER_MS);
+            draw_panel(&f, "C:\\a", 2);
+            sent.push('\r');
+            assert_eq!(written(&f, "C:\\a"), sent);
+        }
+        f.ctl.borrow_mut().close_menu();
+        pick(&f, &a, "End all Claude sessions");
+        assert!(!f.h.comp.get_dialog_open(), "nobody is busy");
+        f.pump_until("b ends", |f| written(f, "C:\\b") == "/exit");
+        later(&f, 50);
+        assert_eq!(written(&f, "C:\\a"), sent, "in_panel {in_panel}: no /exit");
+        assert!(f.ctl.borrow().rc_running(&a), "the job goes on");
+    }
+}
+
+/// Rules 1524 and 1527: a tab that closes while the menu is open keeps its greyed row, still counted in M; its row and
+/// "All sessions" then type nothing into any tab.
+#[test]
+fn a_tab_closed_under_the_open_menu_gets_nothing() {
+    let f = fx();
+    open(&f, &["C:\\a", "C:\\b"]);
+    let a = claude(&f, "C:\\a", None);
+    claude(&f, "C:\\b", Some(""));
+    f.ctl.borrow_mut().open_tab_menu(&a, 10.0, 10.0);
+    assert_eq!(row_of(&f, RC_HEAD).1, "0 of 2");
+    assert!(!row_of(&f, "b").3, "b may be ticked");
+    f.made_with("C:\\b")[0].exit(0);
+    f.pump_until("b closes", |f| f.rows() == 1);
+    assert!(f.h.comp.get_menu_open(), "the menu stays up");
+    later(&f, 200);
+    assert!(row_of(&f, "b").3, "b greyed");
+    assert_eq!(row_of(&f, RC_HEAD).1, "0 of 2", "M counts the rows shown");
+    assert_eq!(row_of(&f, RC_ALL).1, "0 of 2 on");
+    pick(&f, &a, "b");
+    pick(&f, &a, RC_ALL);
+    later(&f, 5_000);
+    assert_eq!(written(&f, "C:\\a"), "");
+    assert!(!f.ctl.borrow().rc_running(&a));
+}
+
+/// Rule 1527 through the real window: a click on a session row in the second flyout (the component's own pick) acts,
+/// and the menu and both flyouts stay up.
+#[test]
+fn a_click_on_a_session_row_keeps_both_flyouts_open() {
+    let f = fx();
+    open(&f, &["C:\\a", "C:\\b"]);
+    let a = claude(&f, "C:\\a", Some(" · /rc"));
+    claude(&f, "C:\\b", Some(""));
+    f.ctl.borrow_mut().open_tab_menu(&a, 10.0, 10.0);
+    f.h.advance(0);
+    let m = f.h.comp.get_menu_rows();
+    let all: Vec<_> = (0..m.row_count()).map(|i| m.row_data(i).unwrap()).collect();
+    let head = all
+        .iter()
+        .position(|r| r.label == RC_HEAD)
+        .expect("the row");
+    f.h.comp.set_menu_open_sub(all[head].parent);
+    f.h.comp
+        .set_menu_open_sub2(i32::try_from(head).expect("an index"));
+    f.h.advance(0);
+    let _ = f.h.render();
+    assert!(f.h.comp.get_menu_fly2_open());
+    // The second flyout's rows: "All sessions", then a, then b, 28 px each with a hairline between.
+    let kids: Vec<usize> = (0..all.len())
+        .filter(|&i| all[i].parent == i32::try_from(head).unwrap())
+        .collect();
+    let b = kids
+        .iter()
+        .position(|&i| all[i].label == "b")
+        .expect("b in the flyout");
+    let hair = 1.0;
+    let x = f.h.comp.get_menu_fly2_x() + 20.0;
+    let y = f.h.comp.get_menu_fly2_y() + hair + b as f32 * (28.0 + hair) + 14.0;
+    f.h.click(x, y);
+    f.h.advance(0);
+    f.pump();
+    assert_eq!(written(&f, "C:\\b"), "/remote-control", "the click acted");
+    assert!(f.h.comp.get_menu_open(), "the menu stays up");
+    assert!(f.h.comp.get_menu_fly2_open(), "both flyouts stay up");
+    assert_eq!(row_of(&f, "b").1, "Turning on");
 }

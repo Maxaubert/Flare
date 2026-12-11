@@ -139,8 +139,9 @@ impl AppCtl {
     }
 
     fn claude_run_end(&mut self, ids: &[String], interrupt: bool) {
-        // One job a tab (rule 1524): a Remote Control job there goes first, with no key.
-        self.rc_cancel(ids);
+        // One job a tab (rule 1524): a Remote Control job that waits goes first, with no key; a tab whose job is typing
+        // or in the status panel is left out of the End.
+        let ids = self.rc_cancel(ids);
         let facts: Vec<TabFacts> = ids.iter().map(|id| self.claude_facts(id)).collect();
         let now = self.now();
         let acts = self.claude_run.end(&facts, interrupt, now);

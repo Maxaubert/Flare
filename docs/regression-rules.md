@@ -6162,10 +6162,11 @@ until idle", "Failed"). No icon on tabs and none in the rows. The rows a menu ha
 `menu_tick_draws_at_full_size_at_every_scale` and `menu_hint_tones_use_their_ink`. Source: Max, 2026-12-11.
 
 1521. **The state is read hook first, screen second, and an unread state types nothing.** In order: the fullscreen
-header (its three logo rows at the top, the last ending ` · /rc` or ` · /rc connecting…`, or whole with no `/rc` text
-and room for the longest suffix, which is `Off`); the selected `/remote-control` slash row or the status panel; the
-result row right under a transcript `❯ /remote-control` with nothing after it; the runner's own measured result until
-a newer hook report; the turn hooks' report (`rc=1` or `rc=0` from UserPromptSubmit and Stop: whether
+header, read only on the alternate screen (its three logo rows at the top, the last ending ` · /rc` or
+` · /rc connecting…`, or whole with no `/rc` text and room for the longest suffix, which is `Off`); the selected
+`/remote-control` slash row or the status panel; the result row right under a transcript `❯ /remote-control` with
+nothing after it; the runner's own measured result until a newer hook report, in the Claude session it was read in
+only; the turn hooks' report (`rc=1` or `rc=0` from UserPromptSubmit and Stop: whether
 `CLAUDE_CODE_BRIDGE_SESSION_ID` is set, never its value, counted only for the tab's current Claude session). With none,
 the row is greyed, disabled, with no word (Max's Q2). Text inside the conversation never counts. Held by
 `each_measured_state_reads_as_itself`, `no_header_or_footer_reads_unknown`, `off_needs_the_row_that_would_carry_rc`,
@@ -6174,10 +6175,13 @@ the row is greyed, disabled, with no word (Max's Q2). Text inside the conversati
 `unknown_state_types_nothing`, `the_bridge_flag_is_read_only_from_a_turns_signal`,
 `the_turn_hooks_say_remote_control_on_or_off_never_its_id`, `the_hook_reports_remote_control_for_its_own_session_only`,
 `the_screen_rows_are_the_live_screen_only`, `an_unknown_tab_is_greyed_and_gets_nothing` and
-`the_hook_report_reads_when_the_header_is_gone`. Source: Max, 2026-12-11 (hook first, screen second).
+`the_hook_report_reads_when_the_header_is_gone`, `a_header_off_the_alternate_screen_is_no_reading`,
+`a_result_counts_only_in_its_own_session` and `a_failure_goes_with_its_session`. Source: Max, 2026-12-11 (hook first,
+screen second).
 
 1522. **A tick types `/remote-control` and a separate Enter only into an idle Claude read off, with an empty box.**
-The Enter comes 300 ms later and only once the box shows exactly `/remote-control` and the selected slash row reads
+Never into a tab narrower than the 140 columns step 0 measured (the row is greyed), and never once the shell reported
+its prompt (a stale Claude mark). The Enter comes 300 ms later and only once the box shows exactly `/remote-control` and the selected slash row reads
 "Control this session from your phone or claude.ai/code" (given up after 2 s more with no Enter). A question box, a
 draft, no box, or a state that changed while it waited types nothing ("Failed" for a draft, no box or an unread
 state). The connect is watched for 30 s. A slash row that reads "Disconnect Remote Control" (on after all) gets the
@@ -6186,32 +6190,42 @@ Enter and then Enter on `❯ Continue` only, which changes nothing. Claude's fir
 `the_enter_waits_for_the_echo`, `a_question_after_the_command_holds_the_enter_back`,
 `a_draft_or_no_box_types_nothing_and_shows_failed`, `the_state_changed_while_queued_so_nothing_is_typed`,
 `the_connect_is_watched_until_active_or_failed_or_timeout`,
-`the_connected_panel_after_a_tick_is_closed_with_the_measured_key`, `the_first_use_dialog_gets_no_key` and
-`a_tick_types_the_command_then_enter_after_the_echo`. Source: Max, 2026-12-11.
+`the_connected_panel_after_a_tick_is_closed_with_the_measured_key`, `the_first_use_dialog_gets_no_key`,
+`a_tick_types_the_command_then_enter_after_the_echo`, `a_tick_walks_the_fixture_screens`, `a_narrow_tab_types_nothing`,
+`a_narrow_tab_gets_no_key`, `a_stale_claude_mark_with_the_shell_prompt_types_nothing` and
+`a_reply_that_quotes_the_first_use_words_is_no_dialog`. Source: Max, 2026-12-11.
 
 1523. **An untick walks the measured panel one screen-checked key at a time.** `/remote-control`, then Enter only with
 the slash row "Disconnect Remote Control", then Up (`ESC [ A`) with `❯ Continue` up, Up with `❯ Show QR code` up, and
 Enter with `❯ Disconnect this session` up; each key only once its own screen shows exactly as measured (the whole
-panel: edge, title, text, the three choices in order, the footer), at least 120 ms apart. Any other screen: no more
-keys, except Enter on a measured `❯ Continue` (the exit that changes nothing), and the row shows "Failed". A slash row
-that reads "Control this session..." (off already) never gets its Enter: it would connect. The disconnect is watched
+panel: edge, title, text, the three choices in order, the footer), at least 120 ms apart. Any other screen in time: no
+more keys at all, and the row shows "Failed" (after an Up the screen may still show `❯ Continue` while the Up is on its
+way, so an exit Enter could land on another choice; the panel may stay up for Max). A slash row that reads "Control
+this session..." (off already) never gets its Enter: it would connect, and the command stays in the box (crumb
+outcome `left-in-box`). The disconnect is watched
 for 10 s. No `n`, Escape or Backspace is ever sent. Held by `an_untick_presses_each_panel_key_only_after_its_screen`,
 `a_panel_that_does_not_match_gets_no_disconnect_key`, `an_untick_never_presses_enter_on_the_connect_row`,
 `the_untick_is_watched_until_off`, `the_panel_steps_match_only_the_measured_screens`,
-`the_slash_row_names_its_direction`, `the_fixture_keys_are_the_measured_ones` and `an_untick_walks_the_measured_panel`.
+`the_slash_row_names_its_direction`, `the_fixture_keys_are_the_measured_ones`, `the_keys_written_are_the_measured_bytes`,
+`an_untick_walks_the_measured_panel` and `an_untick_walks_the_fixture_screens`.
 Source: Max, 2026-12-11 (Q6: untick only with fixed, screen-checked keys); step 0 round 2.
 
 1524. **One job a tab; a busy session waits with no interrupt; a click cancels a waiting job.** A busy Claude shows
 "Waits until idle" for as long as the tab lives (Max's Q5); a click on that row cancels it with no key. A second click
-while a job types never types a second `/remote-control`. "End all" cancels a tab's Remote Control job first, and no
-Remote Control job starts in a tab whose `/exit` is under way. A tab that closes or stops running Claude drops its job.
+while a job types never types a second `/remote-control`. "End all" cancels a tab's Remote Control job that only waits;
+a tab whose job has typed the command or is in the status panel is left out of the End (crumb `claude-session-end`,
+outcome `skipped-remote-control`). No Remote Control job starts in a tab whose `/exit` is under way. A tab that closes
+or stops running Claude drops its job; a closed tab's row stays greyed in an open menu, typed into by nothing.
 Each finished job writes one `claude-remote-control` crumb (tab, on or off, outcome), never the bridge id. Held by
 `a_busy_session_waits_until_idle_with_no_interrupt`, `a_second_click_cancels_a_queued_job_and_types_nothing`,
-`a_second_click_never_types_twice`, `a_closed_tab_drops_its_job`, `a_busy_tab_shows_waits_until_idle_and_acts_when_idle`
-and `end_all_cancels_a_queued_remote_control_job`. Source: Max, 2026-12-11.
+`a_second_click_never_types_twice`, `a_closed_tab_drops_its_job`, `a_busy_tab_shows_waits_until_idle_and_acts_when_idle`,
+`end_all_cancels_a_queued_remote_control_job`, `end_all_takes_only_a_waiting_job`,
+`end_all_leaves_a_tab_whose_remote_control_job_is_typing` and `a_tab_closed_under_the_open_menu_gets_nothing`. Source:
+Max, 2026-12-11.
 
 1525. **"All sessions".** Its box is ticked when every row that can act is on, half when some row is on, empty when
-none is; its hint is "N of M on" with the "Remote Control" row's numbers (M counts every listed session, Max's Q4). A
+none is; its hint is "N of M on" with the "Remote Control" row's numbers (M counts every listed session, Max's Q4, a
+closed tab's greyed row in an open menu included). A
 click ticks every acting row that is off, or unticks them all when every acting row is on. Greyed rows and rows with a
 job are never touched; with no acting row it is disabled. No confirm. Held by
 `all_sessions_ticks_the_off_ones_or_unticks_when_all_are_on`, `all_sessions_never_touches_greyed_rows` and
@@ -6229,10 +6243,12 @@ draws no chevron. Escape, a press outside, a blur and every open reset both. Hel
 
 1527. **Keep-open rows act and leave every open panel up; rows update in place.** A Remote Control row's pick does not
 take the menu: it acts, and the open menu's Remote Control rows are written row by row on the existing model (label,
-hint, tone, box, disabled only), on every pick, every drained batch and every timer step while the menu is open. A tab
-that closes or leaves Claude keeps its row, greyed. The End and Start counts refresh on the next open. Held by
-`a_keep_open_row_in_the_second_flyout_leaves_all_three_panels_up`, `rows_set_in_place_keep_both_flyouts_open`,
-`a_refresh_changes_the_rows_in_place` and `a_tick_types_the_command_then_enter_after_the_echo`. Source: spec 3.4.
+hint, tone, box, disabled only), at once on every pick, key typed or job let go, and for plain terminal output at
+most every 100 ms (a timer writes the last of it). A tab that closes or leaves Claude keeps its row, greyed. The End and
+Start counts refresh on the next open. Held by `a_keep_open_row_in_the_second_flyout_leaves_all_three_panels_up`,
+`rows_set_in_place_keep_both_flyouts_open`, `a_refresh_changes_the_rows_in_place`,
+`a_tick_types_the_command_then_enter_after_the_echo` and `a_click_on_a_session_row_keeps_both_flyouts_open` (the real
+window's own pick). Source: spec 3.4.
 
 
 ## Panel launcher and "Open in" (2026-11-24)

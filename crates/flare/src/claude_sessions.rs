@@ -248,10 +248,12 @@ pub fn rc_head_path() -> String {
     format!("{ROW}rc")
 }
 
-/// The words of the "Remote Control" row's hint and the "All sessions" row's hint.
-fn rc_hints(sessions: &[RcSession]) -> (Check, String, String) {
+/// The words of the "Remote Control" row's hint and the "All sessions" row's hint. `listed`: the session rows the menu
+/// shows (spec 4.4: M counts every row Max sees, a closed tab's greyed row included).
+fn rc_hints(sessions: &[RcSession], listed: usize) -> (Check, String, String) {
     let views: Vec<RowView> = sessions.iter().map(|s| s.view).collect();
-    let (check, n, m) = all_view(&views);
+    let (check, n, _) = all_view(&views);
+    let m = listed.max(n);
     (check, format!("{n} of {m}"), format!("{n} of {m} on"))
 }
 
@@ -259,7 +261,7 @@ fn rc_hints(sessions: &[RcSession]) -> (Check, String, String) {
 /// and one row per session (rule 1520). Every row of that flyout keeps the menu open (rule 1527).
 pub fn rc_rows(sessions: &[RcSession], parent: i32, at: usize) -> Vec<(MenuRowData, String)> {
     let mut rows = Vec::new();
-    let (check, head_hint, all_hint) = rc_hints(sessions);
+    let (check, head_hint, all_hint) = rc_hints(sessions, sessions.len());
     let mut head = MenuRowData::labelled(RC_HEAD);
     head.flyout = true;
     head.hint = head_hint;
@@ -292,16 +294,22 @@ fn rc_session_row(s: &RcSession, parent: i32) -> MenuRowData {
 }
 
 /// The Remote Control rows as they are now, for rows already in an open menu (rule 1527: only label, hint, tone, box
-/// and disabled change; no row is added, dropped or moved). `row` is the row as it stands, `path` its path.
-pub fn rc_refresh(row: &MenuRowData, path: &str, sessions: &[RcSession]) -> Option<MenuRowData> {
+/// and disabled change; no row is added, dropped or moved). `row` is the row as it stands, `path` its path, `listed`
+/// the number of session rows the menu shows (a closed tab's row stays, and still counts in M).
+pub fn rc_refresh(
+    row: &MenuRowData,
+    path: &str,
+    sessions: &[RcSession],
+    listed: usize,
+) -> Option<MenuRowData> {
     let mut r = row.clone();
     if path == rc_head_path() {
-        r.hint = rc_hints(sessions).1;
+        r.hint = rc_hints(sessions, listed).1;
         return Some(r);
     }
     match RcPick::of_path(path)? {
         RcPick::All => {
-            let (check, _, hint) = rc_hints(sessions);
+            let (check, _, hint) = rc_hints(sessions, listed);
             let views: Vec<RowView> = sessions.iter().map(|s| s.view).collect();
             r.check = check;
             r.hint = hint;
@@ -884,19 +892,24 @@ mod tests {
         let rc = vec![session("a", view(Check::Empty, false, true))];
         let rows = rc_rows(&rc, 1, 4);
         let now = vec![session("a", view(Check::Ticked, true, true))];
-        let head = rc_refresh(&rows[0].0, &rows[0].1, &now).expect("head");
+        let head = rc_refresh(&rows[0].0, &rows[0].1, &now, 1).expect("head");
         assert_eq!(
             (head.hint.as_str(), head.parent, head.flyout),
             ("1 of 1", 1, true)
         );
-        let all = rc_refresh(&rows[1].0, &rows[1].1, &now).expect("all");
+        let all = rc_refresh(&rows[1].0, &rows[1].1, &now, 1).expect("all");
         assert_eq!((all.check, all.hint.as_str()), (Check::Ticked, "1 of 1 on"));
-        let a = rc_refresh(&rows[2].0, &rows[2].1, &now).expect("a");
+        let a = rc_refresh(&rows[2].0, &rows[2].1, &now, 1).expect("a");
         assert_eq!((a.check, a.parent, a.keep_open), (Check::Ticked, 4, true));
-        let gone = rc_refresh(&rows[2].0, &rows[2].1, &[]).expect("gone");
+        let gone = rc_refresh(&rows[2].0, &rows[2].1, &[], 1).expect("gone");
         assert!(gone.disabled && gone.label == "tab a");
+        // Spec 4.4: the closed tab's row stays, so it still counts in M.
+        let head = rc_refresh(&rows[0].0, &rows[0].1, &[], 1).expect("head");
+        assert_eq!(head.hint, "0 of 1");
+        let all = rc_refresh(&rows[1].0, &rows[1].1, &[], 1).expect("all");
+        assert_eq!(all.hint, "0 of 1 on");
         assert_eq!(
-            rc_refresh(&rows[0].0, "", &now),
+            rc_refresh(&rows[0].0, "", &now, 1),
             None,
             "not a Remote Control row"
         );

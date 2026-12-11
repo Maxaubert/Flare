@@ -213,12 +213,34 @@ pub fn last_result(rows: &[String]) -> Option<bool> {
         .map(|_| true)
 }
 
-/// Claude's first-use question for Remote Control ("Enable Remote Control" over "Never mind"; from Claude's binary,
-/// NOT MEASURED): the runner presses nothing while it is up.
+/// Claude's first-use question for Remote Control (the words "Enable Remote Control" and "Never mind" are from Claude's
+/// binary; the layout is NOT MEASURED): two choice rows next to each other, each the whole row (after an optional
+/// `❯ ` marker and an optional `1. ` number), one of them selected. A reply that quotes the words is prose, not two
+/// such rows. Only the job's outcome rests on it: the runner presses no key in the Watch phase either way.
 pub fn first_use_dialog(rows: &[String]) -> bool {
     let rows = rows_norm(rows);
-    let has = |w: &str| rows.iter().any(|r| r.contains(w));
-    has("Enable Remote Control") && has("Never mind")
+    let lines: Vec<&str> = rows
+        .iter()
+        .map(|r| r.trim())
+        .filter(|r| !r.is_empty())
+        .collect();
+    /// The row's words and whether it is selected, when it is a choice row.
+    fn choice(row: &str) -> (bool, &str) {
+        let (picked, rest) = match row.strip_prefix('❯') {
+            Some(rest) => (true, rest.trim_start()),
+            None => (false, row),
+        };
+        let rest = match rest.split_once(". ") {
+            Some((n, words)) if !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()) => words,
+            _ => rest,
+        };
+        (picked, rest)
+    }
+    lines.windows(2).any(|w| {
+        let (a_on, a) = choice(w[0]);
+        let (b_on, b) = choice(w[1]);
+        a == "Enable Remote Control" && b == "Never mind" && (a_on != b_on)
+    })
 }
 
 #[cfg(test)]
@@ -408,6 +430,26 @@ mod tests {
         rows[31] = "  ❯ Enable Remote Control".into();
         rows[32] = "    Never mind".into();
         assert!(first_use_dialog(&rows));
+        // Numbered choices, the second selected.
+        rows[31] = "    1. Enable Remote Control".into();
+        rows[32] = "  ❯ 2. Never mind".into();
+        assert!(first_use_dialog(&rows));
+    }
+
+    /// The first-use question is anchored on its two choice rows, never on the words alone (NOT MEASURED layout).
+    #[test]
+    fn a_reply_that_quotes_the_first_use_words_is_no_dialog() {
+        let mut rows = case("r2OffAfterReply");
+        rows[17] = "● Pick Enable Remote Control, or Never mind to skip it.".into();
+        assert!(!first_use_dialog(&rows));
+        // Both words on rows of their own, but apart, or with no choice selected.
+        rows[17] = "  Enable Remote Control".into();
+        rows[18] = "  something else".into();
+        rows[19] = "  ❯ Never mind".into();
+        assert!(!first_use_dialog(&rows));
+        rows[18] = "  Never mind".into();
+        rows[19] = String::new();
+        assert!(!first_use_dialog(&rows), "no choice selected");
     }
 
     /// The fixture's own key list is what the runner holds: the text, Enter and Up, each after its measured screen.

@@ -63,6 +63,21 @@ pub enum SessionKey<'a> {
     },
 }
 
+impl SessionKey<'_> {
+    /// The bytes of a fixed key (all but `Start`, whose line is made for its shell). The one table `session_key`
+    /// writes from, so a test can hold it against the keys plan step 0 measured.
+    pub fn fixed_bytes(&self) -> Option<&'static [u8]> {
+        match self {
+            SessionKey::Exit => Some(b"/exit"),
+            SessionKey::Enter => Some(b"\r"),
+            SessionKey::Interrupt => Some(b"\x1b"),
+            SessionKey::RemoteControl => Some(b"/remote-control"),
+            SessionKey::PanelUp => Some(b"\x1b[A"),
+            SessionKey::Start { .. } => None,
+        }
+    }
+}
+
 /// What a remote viewer typed on a host tab (remote sessions PR 2, rule 279): the second typed path beside the plugin's,
 /// never raw bytes. A key goes through the same encoder a local key does, with this tab's modes; a text holds no
 /// control character (one that does is dropped); a paste is sanitised and goes the way a local paste goes.
@@ -854,11 +869,6 @@ impl TermHandle {
         }
         let line;
         let bytes: &[u8] = match key {
-            SessionKey::Exit => b"/exit",
-            SessionKey::Enter => b"\r",
-            SessionKey::Interrupt => b"\x1b",
-            SessionKey::RemoteControl => b"/remote-control",
-            SessionKey::PanelUp => b"\x1b[A",
             SessionKey::Start { shell, resume } => {
                 let resume = resume.filter(|r| flare_agent::signal::is_session_id(r));
                 let Some(l) = flare_shells::resume::typed_start_line(shell, resume) else {
@@ -867,6 +877,7 @@ impl TermHandle {
                 line = format!("{l}\r");
                 line.as_bytes()
             }
+            fixed => fixed.fixed_bytes().unwrap_or_default(),
         };
         self.sh.finish_reveal();
         self.sh.snap_to_bottom();

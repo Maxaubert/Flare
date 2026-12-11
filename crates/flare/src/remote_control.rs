@@ -9,8 +9,9 @@
 //! Safety (rule 1522, 1523): a key is pressed only when the screen shows exactly what plan step 0 measured for that
 //! moment. The Enter after the command needs the box to read exactly `/remote-control` AND the selected slash row to
 //! name the wanted direction. Inside the status panel, Up is pressed only with `❯ Continue` or `❯ Show QR code` up, and
-//! the Enter that disconnects only with `❯ Disconnect this session` up. On any other screen nothing is pressed (the one
-//! exit is Enter on `❯ Continue`, which changes nothing) and the row shows "Failed".
+//! the Enter that disconnects only with `❯ Disconnect this session` up. On any other screen nothing is pressed and the
+//! row shows "Failed": a key may still be on its way to Claude then, so no exit key follows it (the status panel may
+//! stay up for the person). Nothing is typed into a tab narrower than the measured [`MIN_COLS`], whose rows may wrap.
 
 use std::collections::BTreeMap;
 
@@ -30,6 +31,10 @@ pub struct RcFacts {
     pub cols: usize,
     /// The last report of the tab's turn hooks (`AgentHub::rc_hook`): connected or not, and its number.
     pub hook: Option<(bool, u64)>,
+    /// The Claude session the tab's agent is in now (`AgentHub::claude_session`; none once the agent left).
+    pub session: Option<String>,
+    /// The emulator is on the alternate screen: Claude's fullscreen view, the only place its header was measured.
+    pub alt_screen: bool,
 }
 
 /// Which way a job turns Remote Control.
@@ -48,6 +53,18 @@ pub enum RcKey {
     Enter,
     /// `ESC [ A`.
     Up,
+}
+
+impl RcKey {
+    /// The session intent that types it.
+    pub fn session_key(self) -> flare_term::handle::SessionKey<'static> {
+        use flare_term::handle::SessionKey;
+        match self {
+            RcKey::Command => SessionKey::RemoteControl,
+            RcKey::Enter => SessionKey::Enter,
+            RcKey::Up => SessionKey::PanelUp,
+        }
+    }
 }
 
 /// One key for one tab.
@@ -69,6 +86,9 @@ pub const KEY_GAP_MS: u64 = 120;
 pub const CONNECT_WAIT_MS: u64 = 30_000;
 /// An untick has this long to read off.
 pub const OFF_WAIT_MS: u64 = 10_000;
+/// The width plan step 0 measured at (140 x 40). In a narrower tab the slash row (92 columns) and the panel's text row
+/// (about 118) may wrap and match nothing, so no job types there: the row is greyed.
+pub const MIN_COLS: usize = 140;
 
 /// How the runner walks the status panel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -109,16 +129,23 @@ pub enum Outcome {
     Done,
     /// It was so already: nothing was changed.
     Already,
-    /// The person cancelled it while it waited.
+    /// The person cancelled it while it waited, or an "End all" took the tab while it waited.
     Cancelled,
+    /// The tab is narrower than [`MIN_COLS`]: nothing typed.
+    Narrow,
     /// Claude's prompt box held unsent text: nothing typed.
     KeptDraft,
     /// No prompt box on the screen: nothing typed.
     NoPrompt,
     /// The state could not be read when it was time to act: nothing typed.
     Unsure,
-    /// A screen did not match the measured one in time (the command may stand in the box).
+    /// `/remote-control` was typed but its Enter was not pressed: the command may stand in Claude's box, where the
+    /// person's next Enter would run it.
+    LeftInBox,
+    /// A panel screen or the result did not show as measured in time (the status panel may still be up).
     GaveUp,
+    /// The shell reported its prompt after the command was typed: Claude had exited and the text is at the shell.
+    LeftAtShell,
     /// Claude's first-use question came up: left for the person.
     Dialog,
     /// The tab closed or stopped running Claude.
@@ -132,6 +159,9 @@ impl Outcome {
             Outcome::Done => "done",
             Outcome::Already => "already",
             Outcome::Cancelled => "cancelled",
+            Outcome::Narrow => "too-narrow",
+            Outcome::LeftInBox => "left-in-box",
+            Outcome::LeftAtShell => "left-at-shell",
             Outcome::KeptDraft => "kept-draft",
             Outcome::NoPrompt => "no-prompt",
             Outcome::Unsure => "unsure",
@@ -148,6 +178,8 @@ impl Outcome {
             Outcome::KeptDraft
                 | Outcome::NoPrompt
                 | Outcome::Unsure
+                | Outcome::Narrow
+                | Outcome::LeftInBox
                 | Outcome::GaveUp
                 | Outcome::Dialog
         )
@@ -217,28 +249,38 @@ pub struct RowView {
     pub acts: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Known {
+    on: bool,
+    seq: Option<u64>,
+    session: String,
+}
+
 /// The tick and untick runner, one job a tab, and what it learnt.
 #[derive(Debug, Default)]
 pub struct RcRunner {
     jobs: BTreeMap<String, Job>,
-    /// A job's measured result: on or off, and the hook report number it was read at. It stands until a newer hook
-    /// report (typing `/remote-control` fires no hook, so the hook is stale until the next real prompt).
-    known: BTreeMap<String, (bool, Option<u64>)>,
-    /// The tabs whose last job failed, with the reading then: "Failed" until the next click or a new reading.
-    failed: BTreeMap<String, RcState>,
+    /// A job's measured result: on or off, the hook report number it was read at, and the Claude session it was read
+    /// in. It stands until a newer hook report (typing `/remote-control` fires no hook, so the hook is stale until the
+    /// next real prompt) and only in that session.
+    known: BTreeMap<String, Known>,
+    /// The tabs whose last job failed, with the reading and the session then: "Failed" until the next click, a new
+    /// reading or another session.
+    failed: BTreeMap<String, (RcState, Option<String>)>,
     done: Vec<(String, Want, Outcome)>,
 }
 
 impl RcRunner {
-    /// The state a row goes by (spec 8.3: the screen while it shows the state, then the hook, then nothing).
-    /// In order: the live fullscreen header; the slash row or the status panel, whose words name the state; the
-    /// result row of a `/remote-control` that is the last thing in the transcript; this runner's own measured result
-    /// while no newer hook report came; the last hook report. With none of them, `Unknown`.
+    /// The state a row goes by (spec 4.5: the screen while it shows the state, then the hook, then nothing).
+    /// In order: the live fullscreen header (on the alternate screen only); the slash row or the status panel, whose
+    /// words name the state; the result row of a `/remote-control` that is the last thing in the transcript; this
+    /// runner's own measured result while no newer hook report came, in the same Claude session; the last hook
+    /// report. With none of them, `Unknown`.
     pub fn reading(&self, id: &str, f: &RcFacts) -> RcState {
         if !f.tab.local || !f.tab.claude {
             return RcState::Unknown;
         }
-        let live = rc_state(&f.rows, f.cols);
+        let live = header(f);
         if live != RcState::Unknown {
             return live;
         }
@@ -253,10 +295,11 @@ impl RcRunner {
         if let Some(on) = last_result(&f.rows) {
             return on_off(on);
         }
-        if let Some((on, seq)) = self.known.get(id)
-            && *seq == f.hook.map(|h| h.1)
+        if let Some(k) = self.known.get(id)
+            && k.seq == f.hook.map(|h| h.1)
+            && f.session.as_deref() == Some(k.session.as_str())
         {
-            return on_off(*on);
+            return on_off(k.on);
         }
         match f.hook {
             Some((on, _)) => on_off(on),
@@ -307,8 +350,13 @@ impl RcRunner {
                 acts: false,
             };
         }
-        let can = matches!(reading, RcState::Active | RcState::Off);
-        if self.failed.get(id).is_some_and(|r| *r == reading) {
+        let wide = f.cols >= MIN_COLS;
+        let can = matches!(reading, RcState::Active | RcState::Off) && wide;
+        if self
+            .failed
+            .get(id)
+            .is_some_and(|(r, s)| *r == reading && *s == f.session)
+        {
             return RowView {
                 check: Check::Failed,
                 word: FAILED,
@@ -319,16 +367,17 @@ impl RcRunner {
             };
         }
         match reading {
+            // A tab narrower than the measured width shows its state, greyed: nothing is typed there.
             RcState::Active => RowView {
                 check: Check::Ticked,
-                enabled: true,
+                enabled: wide,
                 on: true,
-                acts: true,
+                acts: wide,
                 ..gone
             },
             RcState::Off => RowView {
-                enabled: true,
-                acts: true,
+                enabled: wide,
+                acts: wide,
                 ..gone
             },
             RcState::Connecting | RcState::Reconnecting => RowView {
@@ -370,7 +419,7 @@ impl RcRunner {
     /// Starts a job that turns `id` `want`, when its reading allows it (Off for on, Active for off) and no job runs
     /// there. An idle tab is typed into at once (the returned keys).
     pub fn start(&mut self, id: &str, want: Want, f: &RcFacts, now: u64) -> Vec<RcAct> {
-        if self.jobs.contains_key(id) || !f.tab.local || !f.tab.claude {
+        if self.jobs.contains_key(id) || !f.tab.local || !f.tab.claude || f.cols < MIN_COLS {
             return Vec::new();
         }
         let fits = match want {
@@ -392,11 +441,31 @@ impl RcRunner {
         self.step_ids(now, vec![id.to_string()], &|_| Some(one.clone()))
     }
 
-    /// Drops `id`'s job, whatever its phase, with no key (an "End all" took the tab, or the tab closed).
-    pub fn cancel(&mut self, id: &str) {
-        if let Some(j) = self.jobs.remove(id) {
-            self.done.push((id.to_string(), j.want, Outcome::Cancelled));
+    /// An "End all" takes `id`: a job that only waits goes, with no key. True when a job past waiting still runs there
+    /// (its command is typed or its panel is up): End must leave that tab alone, or it would find the command as a
+    /// draft or the status panel in place of the box.
+    pub fn cancel_queued(&mut self, id: &str) -> bool {
+        match self.jobs.get(id) {
+            Some(j) if j.phase == Phase::Queued => {
+                let want = j.want;
+                self.jobs.remove(id);
+                self.done.push((id.to_string(), want, Outcome::Cancelled));
+                false
+            }
+            Some(_) => true,
+            None => false,
         }
+    }
+
+    /// Lets go of what was learnt in a session the tab is no longer in: `session_of` gives the Claude session each tab
+    /// is in now (None once its agent left or the tab closed).
+    pub fn sweep(&mut self, session_of: &dyn Fn(&str) -> Option<String>) {
+        self.known
+            .retain(|id, k| session_of(id).as_deref() == Some(k.session.as_str()));
+        self.failed.retain(|id, (_, s)| {
+            let now = session_of(id);
+            now.is_some() && now == *s
+        });
     }
 
     /// Moves every job on, with each tab's facts as they are now.
@@ -428,6 +497,16 @@ impl RcRunner {
             };
             match job.phase {
                 Phase::Queued => {
+                    // The shell's prompt is back: the agent mark is stale, Claude has exited (as the End runner reads
+                    // it). Its last frame may still show an empty box above the shell prompt.
+                    if f.tab.at_prompt {
+                        self.finish(&id, Outcome::Gone, None);
+                        continue;
+                    }
+                    if f.cols < MIN_COLS {
+                        self.finish(&id, Outcome::Narrow, Some(&f));
+                        continue;
+                    }
                     if f.tab.busy {
                         continue;
                     }
@@ -465,12 +544,17 @@ impl RcRunner {
                     );
                 }
                 Phase::Typed { at, until } => {
+                    if f.tab.at_prompt {
+                        self.finish(&id, Outcome::LeftAtShell, None);
+                        continue;
+                    }
                     if now < at {
                         continue;
                     }
-                    // Checked again: a question that came up since would take the Enter as its answer.
-                    if f.tab.busy {
-                        self.finish(&id, Outcome::GaveUp, Some(&f));
+                    // Checked again: a question that came up since would take the Enter as its answer, and a tab made
+                    // narrower since may have wrapped the rows the walk needs.
+                    if f.tab.busy || f.cols < MIN_COLS {
+                        self.finish(&id, Outcome::LeftInBox, Some(&f));
                         continue;
                     }
                     let echoed =
@@ -498,12 +582,12 @@ impl RcRunner {
                         // Off already: its Enter would connect. Nothing more is pressed; the command stays in the box
                         // for the person.
                         (Want::Off, Some(SlashRow::Connect)) => {
-                            self.known.insert(id.clone(), (false, f.hook.map(|h| h.1)));
-                            self.finish(&id, Outcome::GaveUp, Some(&f));
+                            self.remember(&id, false, &f);
+                            self.finish(&id, Outcome::LeftInBox, Some(&f));
                         }
                         (_, None) => {
                             if now >= until {
-                                self.finish(&id, Outcome::GaveUp, Some(&f));
+                                self.finish(&id, Outcome::LeftInBox, Some(&f));
                             }
                         }
                     }
@@ -519,11 +603,10 @@ impl RcRunner {
                     }
                     let up = panel_step(&f.rows);
                     if up != Some(expect) {
+                        // No exit key: the screen did not show what a key would act on, and after an Up that key may
+                        // still be on its way (an Enter then would land on an unmeasured choice). The panel may stay
+                        // up for the person.
                         if now >= until {
-                            // The one measured exit that changes nothing.
-                            if up == Some(PanelStep::OnContinue) {
-                                press(&mut acts, RcKey::Enter);
-                            }
                             self.finish(&id, Outcome::GaveUp, Some(&f));
                         }
                         continue;
@@ -537,7 +620,7 @@ impl RcRunner {
                     match (walk, expect) {
                         (Walk::Close, _) => {
                             press(&mut acts, RcKey::Enter);
-                            self.known.insert(id.clone(), (true, f.hook.map(|h| h.1)));
+                            self.remember(&id, true, &f);
                             self.finish(&id, Outcome::Already, Some(&f));
                         }
                         (Walk::Disconnect, PanelStep::OnContinue) => {
@@ -560,15 +643,14 @@ impl RcRunner {
                     }
                 }
                 Phase::Watch { until } => {
-                    let live = rc_state(&f.rows, f.cols);
+                    let live = header(&f);
                     let result = last_result(&f.rows);
                     let reached = match job.want {
                         Want::On => live == RcState::Active || result == Some(true),
                         Want::Off => live == RcState::Off || result == Some(false),
                     };
                     if reached {
-                        self.known
-                            .insert(id.clone(), (job.want == Want::On, f.hook.map(|h| h.1)));
+                        self.remember(&id, job.want == Want::On, &f);
                         self.finish(&id, Outcome::Done, Some(&f));
                     } else if job.want == Want::On && first_use_dialog(&f.rows) {
                         self.finish(&id, Outcome::Dialog, Some(&f));
@@ -579,6 +661,20 @@ impl RcRunner {
             }
         }
         acts
+    }
+
+    /// A measured result, kept for the session it was read in (none known: nothing kept).
+    fn remember(&mut self, id: &str, on: bool, f: &RcFacts) {
+        if let Some(session) = f.session.clone() {
+            self.known.insert(
+                id.to_string(),
+                Known {
+                    on,
+                    seq: f.hook.map(|h| h.1),
+                    session,
+                },
+            );
+        }
     }
 
     fn set_phase(&mut self, id: &str, phase: Phase) {
@@ -595,7 +691,8 @@ impl RcRunner {
             && let Some(f) = f
         {
             let reading = self.reading(id, f);
-            self.failed.insert(id.to_string(), reading);
+            self.failed
+                .insert(id.to_string(), (reading, f.session.clone()));
         }
         self.done.push((id.to_string(), j.want, why));
     }
@@ -622,11 +719,23 @@ impl RcRunner {
         std::mem::take(&mut self.done)
     }
 
-    /// A tab closed: everything about it goes.
+    /// A tab closed: everything about it goes, its job in any phase (no key is typed into a closed tab).
     pub fn forget(&mut self, id: &str) {
-        self.cancel(id);
+        if let Some(j) = self.jobs.remove(id) {
+            self.done.push((id.to_string(), j.want, Outcome::Cancelled));
+        }
         self.known.remove(id);
         self.failed.remove(id);
+    }
+}
+
+/// The fullscreen header's state: read on the alternate screen only. In Claude's normal view the header is printed
+/// once into the scrollback and keeps the state it had then (NOT MEASURED there), so it is no reading.
+fn header(f: &RcFacts) -> RcState {
+    if f.alt_screen {
+        rc_state(&f.rows, f.cols)
+    } else {
+        RcState::Unknown
     }
 }
 
@@ -703,8 +812,12 @@ mod tests {
             rows: fixture(screen),
             cols: 140,
             hook: None,
+            session: Some(SESSION.into()),
+            alt_screen: true,
         }
     }
+
+    const SESSION: &str = "5a1d0c2e-1111-4222-8333-94445555a666";
 
     fn key(tab: &str, key: RcKey) -> RcAct {
         RcAct {
@@ -804,7 +917,7 @@ mod tests {
         assert!(w.step(&mut r, ENTER_AFTER_MS + ECHO_WAIT_MS).is_empty());
         assert_eq!(
             r.take_done(),
-            [("a".to_string(), Want::On, Outcome::GaveUp)]
+            [("a".to_string(), Want::On, Outcome::LeftInBox)]
         );
         assert_eq!(r.row_view("a", Some(&w.get("a"))).word, FAILED);
     }
@@ -818,7 +931,7 @@ mod tests {
         w.screen("a", "r2SlashMenuOff", Some("/remote-control"));
         w.set("a", |t| t.tab.busy = true);
         assert!(w.step(&mut r, ENTER_AFTER_MS).is_empty());
-        assert_eq!(r.take_done()[0].2, Outcome::GaveUp);
+        assert_eq!(r.take_done()[0].2, Outcome::LeftInBox);
     }
 
     /// Rule 1524: a busy session waits until idle, however long, with no key; then it is typed into.
@@ -1004,11 +1117,12 @@ mod tests {
         assert_eq!(r.row_view("a", Some(&w.get("a"))).check, Check::Empty);
     }
 
-    /// Rule 1523: a panel that does not match gets no disconnect key; on "Continue" it is closed with Enter, else
-    /// nothing is pressed.
+    /// Rule 1523: a panel that does not match gets no key at all. After an Up the screen may still show "Continue"
+    /// while the Up is on its way: an Enter then would land on "Show QR code", so nothing is pressed (the panel may
+    /// stay up for the person).
     #[test]
     fn a_panel_that_does_not_match_gets_no_disconnect_key() {
-        for (odd_row, close) in [
+        for (odd_row, after_up) in [
             (
                 Some("  ↑/↓ to navigate · enter to select · esc to close"),
                 false,
@@ -1027,19 +1141,14 @@ mod tests {
             }
             let t = ENTER_AFTER_MS + KEY_GAP_MS;
             let first = w.step(&mut r, t);
-            if close {
+            if after_up {
                 assert_eq!(first, [key("a", RcKey::Up)]);
                 w.screen("a", "r2PanelOnContinue", None);
             } else {
                 assert!(first.is_empty());
             }
             let end = w.step(&mut r, t + PANEL_WAIT_MS);
-            assert!(!end.contains(&key("a", RcKey::Up)));
-            assert_eq!(
-                end.is_empty(),
-                !close,
-                "Enter only on the measured Continue"
-            );
+            assert!(end.is_empty(), "no exit key: {end:?}");
             assert_eq!(r.take_done()[0].2, Outcome::GaveUp);
         }
     }
@@ -1054,7 +1163,8 @@ mod tests {
         assert_eq!(w.click(&mut r, "a", 0), [key("a", RcKey::Command)]);
         w.screen("a", "r2SlashMenuOff", Some("/remote-control"));
         assert!(w.step(&mut r, ENTER_AFTER_MS).is_empty());
-        assert_eq!(r.take_done()[0].2, Outcome::GaveUp);
+        assert_eq!(r.take_done()[0].2, Outcome::LeftInBox);
+        assert_eq!(Outcome::LeftInBox.word(), "left-in-box");
     }
 
     /// Rule 1523: the untick is watched until off, or given up at the limit.
@@ -1124,7 +1234,7 @@ mod tests {
         }
     }
 
-    /// Spec 8.3: the screen first, then the newest of this runner's result and the hook.
+    /// Spec 4.5: the screen first, then the newest of this runner's result and the hook.
     #[test]
     fn the_reading_takes_the_screen_then_the_newest_report() {
         let r = RcRunner::default();
@@ -1159,5 +1269,184 @@ mod tests {
         assert_eq!(all_view(&[off, grey]), (Check::Empty, 0, 2));
         assert_eq!(all_target(&[grey]), None);
         assert_eq!(all_view(&[grey]), (Check::Empty, 0, 1));
+    }
+
+    /// Only 140 columns were measured: a narrower tab is greyed (its state still shows), a click and "All sessions"
+    /// type nothing, and a job queued before the tab narrowed ends with no key.
+    #[test]
+    fn a_narrow_tab_types_nothing() {
+        for cols in [100, 70] {
+            for screen in ["r2OffAfterReply", "r2ActiveAfterReply"] {
+                let mut a = claude("a", screen);
+                a.cols = cols;
+                let w = World::new(vec![a]);
+                let mut r = RcRunner::default();
+                let v = r.row_view("a", Some(&w.get("a")));
+                assert!(!v.enabled && !v.acts, "{cols} {screen}: greyed");
+                assert_eq!(
+                    v.check,
+                    if screen == "r2ActiveAfterReply" {
+                        Check::Ticked
+                    } else {
+                        Check::Empty
+                    }
+                );
+                assert!(w.click(&mut r, "a", 0).is_empty());
+                assert!(r.start("a", Want::On, &w.get("a"), 0).is_empty());
+                assert!(r.start("a", Want::Off, &w.get("a"), 0).is_empty());
+                assert!(!r.active());
+            }
+            // Queued while wide and busy, narrowed before idle: no key, "Failed".
+            let w = World::new(vec![claude("b", "r2OffAfterReply")]);
+            w.set("b", |t| t.tab.busy = true);
+            let mut r = RcRunner::default();
+            assert!(w.click(&mut r, "b", 0).is_empty());
+            w.set("b", |t| {
+                t.tab.busy = false;
+                t.cols = cols;
+            });
+            assert!(w.step(&mut r, 10).is_empty());
+            assert_eq!(r.take_done()[0].2, Outcome::Narrow);
+            // Narrowed after the command: no Enter.
+            let w = World::new(vec![claude("c", "r2ActiveAfterReply")]);
+            let mut r = RcRunner::default();
+            assert_eq!(w.click(&mut r, "c", 0), [key("c", RcKey::Command)]);
+            w.screen("c", "r2SlashMenuConnected", Some("/remote-control"));
+            w.set("c", |t| t.cols = cols);
+            assert!(w.step(&mut r, ENTER_AFTER_MS).is_empty());
+            assert_eq!(r.take_done()[0].2, Outcome::LeftInBox);
+        }
+    }
+
+    /// A stale Claude mark: the shell reported its prompt (Claude exited, its last frame still on the screen). Nothing
+    /// is typed, as the End runner does; after the command, no Enter.
+    #[test]
+    fn a_stale_claude_mark_with_the_shell_prompt_types_nothing() {
+        let w = World::new(vec![claude("a", "r2OffAfterReply")]);
+        w.set("a", |t| t.tab.busy = true);
+        let mut r = RcRunner::default();
+        w.click(&mut r, "a", 0);
+        w.set("a", |t| {
+            t.tab.busy = false;
+            t.tab.at_prompt = true;
+        });
+        assert!(w.step(&mut r, 10).is_empty());
+        assert_eq!(r.take_done()[0].2, Outcome::Gone);
+        let w = World::new(vec![claude("b", "r2OffAfterReply")]);
+        assert_eq!(w.click(&mut r, "b", 0), [key("b", RcKey::Command)]);
+        w.screen("b", "r2SlashMenuOff", Some("/remote-control"));
+        w.set("b", |t| t.tab.at_prompt = true);
+        assert!(w.step(&mut r, ENTER_AFTER_MS).is_empty());
+        assert_eq!(r.take_done()[0].2, Outcome::LeftAtShell);
+    }
+
+    /// Rule 1524: an "End all" drops a job that only waits; a job that typed already stays, and End leaves that tab.
+    #[test]
+    fn end_all_takes_only_a_waiting_job() {
+        let w = World::new(vec![
+            claude("a", "r2OffAfterReply"),
+            claude("b", "r2OffAfterReply"),
+        ]);
+        w.set("a", |t| t.tab.busy = true);
+        let mut r = RcRunner::default();
+        assert!(w.click(&mut r, "a", 0).is_empty());
+        assert_eq!(w.click(&mut r, "b", 0), [key("b", RcKey::Command)]);
+        assert!(!r.cancel_queued("a"), "End may take a");
+        assert!(!r.has_job("a"));
+        assert!(r.cancel_queued("b"), "End leaves b");
+        assert!(r.has_job("b"));
+        assert!(!r.cancel_queued("c"));
+        assert_eq!(
+            r.take_done(),
+            [("a".to_string(), Want::On, Outcome::Cancelled)]
+        );
+    }
+
+    /// A measured result counts only in the Claude session it was read in, and goes when the agent leaves.
+    #[test]
+    fn a_result_counts_only_in_its_own_session() {
+        let mut a = claude("a", "fsAfter120Lines");
+        a.hook = Some((false, 3));
+        let w = World::new(vec![a]);
+        let mut r = RcRunner::default();
+        w.click(&mut r, "a", 0);
+        w.screen("a", "fsSlashMenuConnected", Some("/remote-control"));
+        w.step(&mut r, ENTER_AFTER_MS);
+        w.screen("a", "fsPanelConnected", None);
+        w.step(&mut r, ENTER_AFTER_MS + KEY_GAP_MS);
+        w.screen("a", "fsAfterPanelContinue", Some(""));
+        assert_eq!(r.reading("a", &w.get("a")), RcState::Active);
+        // Claude exited and a new one started in the tab: no report yet, so no reading.
+        w.set("a", |t| {
+            t.hook = None;
+            t.session = Some("another".into());
+        });
+        let mut old = w.get("a");
+        assert_eq!(r.reading("a", &old), RcState::Unknown);
+        // The same seq by chance in a new session: still not the old result.
+        old.hook = Some((false, 3));
+        assert_eq!(r.reading("a", &old), RcState::Off);
+        // The sweep lets it go once the agent left.
+        r.sweep(&|_| None);
+        w.set("a", |t| {
+            t.session = Some(SESSION.into());
+            t.hook = Some((false, 3));
+        });
+        assert_eq!(r.reading("a", &w.get("a")), RcState::Off, "forgotten");
+    }
+
+    /// A failure stands only in its own session.
+    #[test]
+    fn a_failure_goes_with_its_session() {
+        let mut a = claude("a", "r2OffAfterReply");
+        a.tab.prompt_box = Some("draft".into());
+        let w = World::new(vec![a]);
+        let mut r = RcRunner::default();
+        w.click(&mut r, "a", 0);
+        assert_eq!(r.row_view("a", Some(&w.get("a"))).check, Check::Failed);
+        w.set("a", |t| t.session = Some("another".into()));
+        assert_eq!(r.row_view("a", Some(&w.get("a"))).check, Check::Empty);
+        r.sweep(&|_| Some("another".into()));
+        w.set("a", |t| t.session = Some(SESSION.into()));
+        assert_eq!(r.row_view("a", Some(&w.get("a"))).check, Check::Empty);
+    }
+
+    /// Claude's normal view prints the header once into the transcript, with the state it had then: off the alternate
+    /// screen the header is no reading, and the hook decides.
+    #[test]
+    fn a_header_off_the_alternate_screen_is_no_reading() {
+        let r = RcRunner::default();
+        let mut f = claude("a", "fsActiveIdle");
+        f.alt_screen = false;
+        assert_eq!(r.reading("a", &f), RcState::Unknown, "a stale ` · /rc`");
+        f.hook = Some((false, 2));
+        assert_eq!(r.reading("a", &f), RcState::Off, "the hook wins");
+        let mut f = claude("a", "r2OffAfterReply");
+        f.alt_screen = false;
+        f.hook = Some((true, 2));
+        assert_eq!(r.reading("a", &f), RcState::Active);
+    }
+
+    /// The bytes written for each runner key are the ones plan step 0 sent (fixture `r2Keys`).
+    #[test]
+    fn the_keys_written_are_the_measured_bytes() {
+        let all: serde_json::Value = serde_json::from_str(include_str!(
+            "../../flare-agent/tests/fixtures/remote_control_screens.json"
+        ))
+        .expect("fixture");
+        let keys = all["r2Keys"].as_array().expect("r2Keys");
+        assert!(!keys.is_empty());
+        for k in keys {
+            let send = k["send"].as_str().expect("send");
+            let key = match send {
+                "/remote-control" => RcKey::Command,
+                "Enter" => RcKey::Enter,
+                "Up" => RcKey::Up,
+                other => panic!("a key the runner does not hold: {other}"),
+            };
+            let bytes = key.session_key().fixed_bytes().expect("a fixed key");
+            let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+            assert_eq!(hex, k["hex"].as_str().expect("hex"), "{send}");
+        }
     }
 }

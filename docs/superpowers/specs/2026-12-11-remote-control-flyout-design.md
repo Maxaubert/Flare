@@ -1,6 +1,8 @@
 # Remote Control in the "Claude sessions" flyout: design
 
 Date: 2026-12-11. Status: approved by Max (2026-12-11, with answers Q2 to Q6), built after plan step 0 (two rounds).
+Pending: the reading order in 4.5 (screen text before the hook) is the builder's wording of Max's "hook first, screen
+second" and waits for his confirmation.
 Plan: `docs/superpowers/plans/2026-12-11-remote-control-flyout.md`.
 Mockup: `docs/superpowers/specs/2026-12-11-remote-control-flyout.html`, variant 3 ("Tick boxes plus an All sessions row").
 Research: `C:\Users\Admin\Documents\Claude\research\flare\2026-12-11-remote-control-all-tabs.md`.
@@ -121,11 +123,18 @@ Rules for the reader:
 - The normal-mode footer was not measured, so it is not read: in normal mode the row goes by the hook.
 - A header is `Off` only when its row is whole: no ellipsis, and the tab is wide enough for the longest suffix beside
   it (70 columns were not measured).
+- The header is read only while the tab is on the alternate screen (Claude's fullscreen view; step 0's captures enter
+  it with `ESC [ ? 1049 h`). In the normal view the header is printed once into the transcript and keeps the state it
+  had then, so it is no reading there.
+- Nothing is typed into a tab narrower than the 140 columns step 0 measured at: the slash row (92 columns) and the
+  panel's text row (about 118) may wrap there and match nothing. Such a row shows its state, greyed.
 
 ### 4.2 What Flare remembers
 
 Per tab, the Remote Control runner keeps at most one job: a tick (turn on) or an untick (turn off), with its phase. It
-also keeps the last outcome for a short while, so "Failed" can show after a job ends. Nothing is saved to disk.
+also keeps a failed job's reading, so "Failed" shows after the job ends until the next click on the row, a new
+reading, or another Claude session in the tab; and a job's measured result, for the Claude session it was read in
+only. Both go when the tab's agent leaves. Nothing is saved to disk.
 
 ### 4.3 What a row shows
 
@@ -155,7 +164,8 @@ also keeps the last outcome for a short while, so "Failed" can show after a job 
 
 ### 4.4 Counts
 
-- M: every listed session (unknown ones too, so M matches the session rows Max sees).
+- M: every listed session (unknown ones too, so M matches the session rows Max sees). In an open menu a closed tab's
+  greyed row stays, so it still counts in M until the menu closes.
 - N: sessions whose reading is `Active` and that have no untick job under way.
 - The "All sessions" box compares N against the rows that can act. Max chose this (Q4): M counts
   every listed session; the box and its click use only the rows that can act.
@@ -168,11 +178,11 @@ add `rc=1` or `rc=0` to their OSC 777 line: whether `CLAUDE_CODE_BRIDGE_SESSION_
 Disconnect, set again after a reconnect, unset at SessionStart (still connecting, so SessionStart reports nothing).
 Typing `/remote-control` fires no hook, so the hook is stale after any `/remote-control` until the next real prompt.
 
-The reading, in order: the live header; the selected slash row or the status panel (their words name the state); the
+The reading, in order: the live header (on the alternate screen only); the selected slash row or the status panel (their words name the state); the
 result row of a `/remote-control` that is the last thing in the transcript; the runner's own measured result while no
-newer hook report came (reports are numbered per tab, no clock is compared); the last hook report of the tab's current
+newer hook report came, in the same Claude session (reports are numbered per tab, no clock is compared); the last hook report of the tab's current
 Claude session. With none of them, `Unknown`. The rule that screen text which is newer wins over an older hook report
-is the builder's wording of Max's choice; Max should confirm it.
+is the builder's wording of Max's choice; Max should confirm it (PENDING).
 
 ## 5. What a tick does (turn on)
 
@@ -210,10 +220,12 @@ Only for a row that reads `Active`. It drives Claude's status panel, one measure
    before the Enter; then Up (`1b5b41`) with `  ❯ Continue` shown, Up with `  ❯ Show QR code` shown, Enter (`0d`) with
    `  ❯ Disconnect this session` shown. No confirm step; the result row is `Remote Control disconnected.` and the
    session survives. The runner holds that key sequence as a fixed list. Before each key it checks that the screen shows the exact measured panel text for that
-   step (as the `/exit` echo check). If the screen does not match in time, it presses Enter only if `❯ Continue` is
-   selected (the measured exit that changes nothing), else nothing, and the row shows "Failed". No `n`, Escape or
+   step (as the `/exit` echo check). If the screen does not match in time, it presses nothing more, and the row shows
+   "Failed". (An exit Enter on `❯ Continue` is not pressed either: after an Up the screen may still show `❯ Continue`
+   while the Up is on its way, and the Enter would then land on `Show QR code`. The panel may stay up for Max.) No `n`, Escape or
    Backspace is ever sent: none was measured. A slash row that reads "Control this session..." (off already) never
-   gets its Enter (it would connect); the command then stays in the box for Max, and the row shows "Failed".
+   gets its Enter (it would connect); the command then stays in the box for Max, and the row shows "Failed" (log
+   crumb outcome `left-in-box`: Max's next Enter in that tab would run it).
 5. **Watch for off**, up to 10 s: the reading turns `Off` (done, empty box) or stays something else ("Failed").
 
 Step 0 round 2 showed Disconnect can be reached with fixed, screen-checked keys and no confirm step (Q6), so untick is
@@ -229,8 +241,11 @@ built.
 - Never into a busy session. Never while a question is up (an Enter would answer it). Never into a draft. Never where
   no prompt box is on screen.
 - One job per tab. A second click never types a second `/remote-control`. An "End all Claude sessions" job and a
-  Remote Control job never run in the same tab at once: the end cancels a queued Remote Control job, and a Remote
-  Control job is not started in a tab whose `/exit` is under way.
+  Remote Control job never run in the same tab at once: the end cancels a queued Remote Control job, leaves out a tab
+  whose Remote Control job has typed already or is in the status panel (crumb `claude-session-end`, outcome
+  `skipped-remote-control`), and a Remote Control job is not started in a tab whose `/exit` is under way.
+- Never into a tab narrower than the measured 140 columns, and never once the shell reported its prompt (the Claude
+  mark is stale; the End runner reads it the same way).
 - A remote tab is refused by `session_key` already; it is also not listed.
 - Every finished job writes one log crumb (`claude-remote-control`: tab, on or off, outcome). The bridge session id is
   never logged.
