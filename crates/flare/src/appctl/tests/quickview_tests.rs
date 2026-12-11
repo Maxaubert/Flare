@@ -999,7 +999,12 @@ fn the_agy_hook_follows_its_switches() {
     );
     assert_eq!(
         hook_wanted(true, true, false, true, None, true),
-        Some(false),
-        "a dev build never installs, only takes it out"
+        None,
+        "a dev build never installs"
+    );
+    assert_eq!(
+        hook_wanted(false, true, false, true, None, true),
+        None,
+        "and never takes out an installed Flare's hook"
     );
 }

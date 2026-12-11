@@ -40,7 +40,8 @@ fn shell(line: &str, input: &[u8]) -> String {
         .stderr(Stdio::null())
         .spawn() // sync-ok: test
         .unwrap();
-    child.stdin.take().unwrap().write_all(input).unwrap();
+    // A helper with no state exits before it reads stdin: a write error then is fine.
+    let _ = child.stdin.take().unwrap().write_all(input);
     let out = child.wait_with_output().unwrap(); // sync-ok: test
     String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n")
 }

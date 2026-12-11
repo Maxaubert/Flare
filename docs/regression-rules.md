@@ -6673,7 +6673,7 @@ writes a temp file beside it and renames it (0600 on Unix), and keeps the user's
 installs nothing (the A4 fallback), and so does an original the group cannot hold (a bare `(` or `)` under `cmd`).
 Before the first write the file is copied once to `settings.json.flare-bak`; a write happens only if the file did not
 change since the read. Running install twice changes nothing; a moved Flare rewrites only the program path; a line the
-user changed after the install is theirs. A dev build never installs. Held by
+user changed after the install is theirs. A dev build never installs or restores. Held by
 `install_wraps_and_keeps_every_other_key_in_order`, `no_original_no_folder_and_a_broken_file`,
 `enabled_false_is_kept_and_restored`, `a_moved_program_and_a_changed_line`, `what_cannot_be_grouped_is_never_wrapped`,
 `the_first_write_keeps_a_backup`, `a_file_changed_since_the_read_is_not_overwritten` (`flare-agent` `agy_hook.rs`) and

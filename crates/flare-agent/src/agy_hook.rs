@@ -99,12 +99,16 @@ fn has_bare_paren(s: &str) -> bool {
 }
 
 /// Whether `original` can sit in the group [`wrap`] makes: under `cmd`, no bare `(` or `)` (one would end the group
-/// early); under `sh`, no trailing `\` (it would join the closing `}`). One that cannot is never wrapped.
+/// early), no unclosed `"` and no trailing `^` (either would swallow the closing `)`); under `sh`, no trailing `\`
+/// (it would join the closing `}`). One that cannot is never wrapped.
 pub fn wrappable(original: &str, windows: bool) -> bool {
     let o = original.trim();
     !o.is_empty()
         && if windows {
-            !has_bare_paren(o) && !o.contains(['\r', '\n'])
+            !has_bare_paren(o)
+                && !o.contains(['\r', '\n'])
+                && o.matches('"').count().is_multiple_of(2)
+                && !o.ends_with('^')
         } else {
             !o.ends_with('\\')
         }
@@ -607,7 +611,8 @@ mod tests {
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
-        child.stdin.take().unwrap().write_all(input).unwrap();
+        // A helper that never reads stdin may close it first: that write error is fine.
+        let _ = child.stdin.take().unwrap().write_all(input);
         let out = child.wait_with_output().unwrap();
         String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n")
     }
@@ -676,6 +681,8 @@ mod tests {
         assert!(wrappable(r#"powershell -Command "& { (Get-Date) }""#, true));
         assert!(wrappable("echo ^(x^)", true));
         assert!(!wrappable("a\nb", true));
+        assert!(!wrappable(r#"echo "open"#, true));
+        assert!(!wrappable("echo a^", true));
         assert!(wrappable("(echo a) && echo b", false));
         assert!(!wrappable("echo a \\", false));
         assert!(!wrappable("  ", false));

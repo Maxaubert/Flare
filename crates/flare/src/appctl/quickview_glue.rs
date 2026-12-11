@@ -242,7 +242,8 @@ fn look_for_ais() -> Vec<AgentKind> {
 
 /// What the agy hook should become, or `None` to leave it (rules 1466 to 1468): in (`true`) while the quick view is
 /// on, agy is found and agy is not hidden; out (`false`) otherwise, but only once the start's look has answered (an
-/// agy not looked for yet is never restored). A dev build never puts it in. `applied` is the last state applied.
+/// agy not looked for yet is never restored). A dev build (`dev`) never touches it at all: it neither puts it in nor
+/// takes out the one an installed Flare put there. `applied` is the last state applied.
 pub(crate) fn hook_wanted(
     on: bool,
     found: bool,
@@ -251,7 +252,10 @@ pub(crate) fn hook_wanted(
     applied: Option<bool>,
     dev: bool,
 ) -> Option<bool> {
-    let want = on && found && !hidden && !dev;
+    if dev {
+        return None;
+    }
+    let want = on && found && !hidden;
     if applied == Some(want) || (applied.is_none() && !want && !looked) {
         return None;
     }
@@ -270,21 +274,34 @@ fn apply_agy_hook(install: bool) {
         std::env::var("APPDATA").ok().as_deref(),
     );
     let state = flare_agent::agy_hook::state_file(&profile);
-    let done = if install {
-        let exe = std::env::current_exe()
-            .ok()
-            .and_then(|e| crate::ctl_app::mcp_exe_beside(&e));
-        match exe {
-            Some(exe) => flare_agent::agy_hook::install(
-                &settings,
-                &state,
-                std::path::Path::new(&exe),
-                cfg!(windows),
-            ),
-            None => return,
+    let exe = std::env::current_exe()
+        .ok()
+        .and_then(|e| crate::ctl_app::mcp_exe_beside(&e));
+    let once = || {
+        if install {
+            match &exe {
+                Some(exe) => flare_agent::agy_hook::install(
+                    &settings,
+                    &state,
+                    std::path::Path::new(exe),
+                    cfg!(windows),
+                )
+                .map(Some),
+                None => Ok(None),
+            }
+        } else {
+            flare_agent::agy_hook::restore(&settings, &state).map(Some)
         }
-    } else {
-        flare_agent::agy_hook::restore(&settings, &state)
+    };
+    // agy wrote the file between the read and the write: read it again, once.
+    let done = match once() {
+        Ok(Some(flare_agent::agy_hook::Outcome::Changed)) => once(),
+        other => other,
+    };
+    let done = match done {
+        Ok(Some(o)) => Ok(o),
+        Ok(None) => return,
+        Err(e) => Err(e),
     };
     match done {
         Ok(o) => log::info!("agy status line hook: {o:?}"),
@@ -626,8 +643,8 @@ impl AppCtl {
     }
 
     /// The agy hook follows its switches (rules 1466 to 1468): in while agy is found, the quick view is on and agy is
-    /// not hidden; out otherwise. Applied on a worker, once per change; never in tests or `--e2e`, and a dev build
-    /// (debug assertions on) only ever takes it out, so it never edits the real agy settings.
+    /// not hidden; out otherwise. Applied on a worker, once per change; never in tests, `--e2e` or a dev build (debug
+    /// assertions on), so no dev run edits the real agy settings.
     fn quick_hook(&mut self) {
         if self.quick.quiet {
             return;

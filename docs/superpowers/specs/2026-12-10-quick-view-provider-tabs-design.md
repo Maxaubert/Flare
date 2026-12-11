@@ -287,8 +287,8 @@ there). So switching the quick view off, or hiding agy, stays in force after a r
      hook of its own that is there).
    - Before Flare's first write, agy's file as the user had it is copied once to `settings.json.flare-bak` beside it.
      A later install never replaces that copy.
-   - Install and restore write only if the file did not change since Flare read it; otherwise the next try reads
-     again.
+   - Install and restore write only if the file did not change since Flare read it; otherwise Flare reads it again
+     and tries once more.
    - Why `call` on Windows: `cmd /c` strips the first and the last quote of the line when the line starts with a quote
      and has more than two quotes. A user's original often has quotes of its own (for example a quoted `-File` path),
      and the Flare path can have spaces (a user name with a space). Starting with `call` means the line does not start
@@ -442,7 +442,7 @@ there). So switching the quick view off, or hiding agy, stays in force after a r
 | | Result |
 |---|---|
 | A1 | **Not run, unverified.** The build session was not allowed to call `wham/usage` with a real login. The fixture `crates/flare/tests/fixtures/codex_wham_usage.json` is synthetic, written from the field names above (Codex's OpenAPI models). The jsonl fallback and the 401/403 path cover a changed shape. Run the `#[ignore]` test once, with Max's yes, before the merge. |
-| A2 | **Not run, unverified.** It needs an agy session in a Flare tab and an edit of the real `settings.json`, which this session was not allowed to make. If the `FLARE_*` variables do not reach the helper, the helper still runs the original and agy data comes from `agy usage` only (no harm). Still open: which shell agy really uses and whether stdin closes. **Blocks the merge; needs Max's yes** (review, 2026-12-11). Until then a dev build (debug assertions on) never installs the hook, only takes it out, so no dev run edits the real file; a release build keeps `settings.json.flare-bak` before its first write. |
+| A2 | **Not run, unverified.** It needs an agy session in a Flare tab and an edit of the real `settings.json`, which this session was not allowed to make. If the `FLARE_*` variables do not reach the helper, the helper still runs the original and agy data comes from `agy usage` only (no harm). Still open: which shell agy really uses and whether stdin closes. **Blocks the merge; needs Max's yes** (review, 2026-12-11). A dev build (debug assertions on) never installs or restores the hook, so no dev run edits the real file; a release build keeps `settings.json.flare-bak` before its first write. |
 | A3 | Unchanged: only the disabled shape is seen. The parser reads "On" for an enabled shape it cannot read. |
 | A4 | **Not run, unverified** (needs an agy session; blocks the merge with A2). The spec's fallback is taken: with no original command, Flare installs **no** hook, and agy data comes from `agy usage` only. So a user with no status line of their own sees no change in agy at all. |
 | A5 | **Holds.** `agy -p "/credits" --output-format json` was run once (agy 1.5.28, exit 0, 3.0 s, 379 bytes, no email). Shape: `{conversation_id, status, response: "<text>", duration_seconds, num_turns, usage{...}, command: {name, data: {remaining_credits: <integer>, upgrade_uri: "<url>"}}}`. Flare reads only `command.data.remaining_credits` and shows "N left". It runs like `agy usage --json` (worker, no window, 20 s kill, 256 KiB), right after it, only while Credits is ticked, and at most once in 30 minutes. The answer has a `conversation_id`, so each run may leave a conversation in agy's history; whether it does, and whether it costs anything, is unverified and needs Max's yes to check (review, 2026-12-11). |

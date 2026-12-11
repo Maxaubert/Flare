@@ -633,11 +633,13 @@ mod tests {
             run_for(program, &args, Duration::from_millis(800)),
             Err(Failure::Network)
         );
-        assert!(
-            start.elapsed() < Duration::from_millis(800) + READ_GRACE + Duration::from_millis(1500),
-            "{:?}",
-            start.elapsed()
-        );
+        // On Windows the job ends the grandchild too, so the pipe closes at once and READ_GRACE is never used up.
+        let bound = if cfg!(windows) {
+            Duration::from_millis(800) + READ_GRACE - Duration::from_millis(500)
+        } else {
+            Duration::from_millis(800) + READ_GRACE + Duration::from_millis(1500)
+        };
+        assert!(start.elapsed() < bound, "{:?}", start.elapsed());
     }
 
     /// Rule 1465: a run that hangs is killed after its budget, with no window (a real process, PowerShell sleeping).

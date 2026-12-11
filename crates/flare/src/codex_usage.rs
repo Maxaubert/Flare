@@ -411,7 +411,13 @@ fn tail(p: &Path) -> Option<String> {
 
 /// The newest `token_count` reading in a file's text: the main record (`limit_id` codex) and, newest per id, the
 /// others as Model limits. A cut last line is skipped.
+#[cfg(test)]
 pub fn jsonl_from_text(text: &str) -> Option<AiUsage> {
+    jsonl_from_text_at(text, None)
+}
+
+/// [`jsonl_from_text`], with `file_at` (the file's time) standing in for a record with no readable `timestamp`.
+pub fn jsonl_from_text_at(text: &str, file_at: Option<i64>) -> Option<AiUsage> {
     let mut main: Option<AiUsage> = None;
     let mut others: Vec<(String, AiUsage)> = Vec::new();
     for line in text.lines().rev() {
@@ -426,7 +432,7 @@ pub fn jsonl_from_text(text: &str) -> Option<AiUsage> {
         {
             continue;
         }
-        let at = v.get("timestamp").and_then(when);
+        let at = v.get("timestamp").and_then(when).or(file_at);
         let Some((id, u)) = v
             .pointer("/payload/rate_limits")
             .and_then(|rl| jsonl_limits(rl, at))
@@ -455,16 +461,13 @@ pub fn jsonl_from_text(text: &str) -> Option<AiUsage> {
 /// 0 skips nothing (detection).
 pub fn jsonl_reading(home: &Path, _now_unix: i64) -> Option<AiUsage> {
     session_files(home).iter().find_map(|p| {
-        let mut u = tail(p).as_deref().and_then(jsonl_from_text)?;
-        if u.at.is_none() {
-            // sync-ok: the quick view's worker or the start's look, never the UI thread
-            u.at = std::fs::metadata(p)
-                .and_then(|m| m.modified())
-                .ok()
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|d| d.as_secs() as i64);
-        }
-        Some(u)
+        // sync-ok: the quick view's worker or the start's look, never the UI thread
+        let file_at = std::fs::metadata(p)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs() as i64);
+        jsonl_from_text_at(&tail(p)?, file_at)
     })
 }
 
@@ -775,7 +778,8 @@ mod tests {
     /// one window after the record, and the reading is as old as the record.
     #[test]
     fn a_relative_reset_and_a_record_with_none() {
-        const ISO: &str = "2026-12-01T10:00:00Z";
+        // Codex writes fractions of a second; they are dropped.
+        const ISO: &str = "2026-12-01T10:00:00.123Z";
         let ts = crate::usage_api::iso_unix(ISO).unwrap();
         let line = format!(
             r#"{{"timestamp":"{}","type":"event_msg","payload":{{"type":"token_count","rate_limits":{{"primary":{{"used_percent":30,"window_minutes":300,"resets_in_seconds":600}},"secondary":{{"used_percent":40,"window_minutes":10080}}}}}}}}"#,
@@ -802,6 +806,11 @@ mod tests {
                 .and_then(|l| l.used),
             None
         );
+        // A record with no readable time takes its file's time.
+        let no_time = line.replace(ISO, "t");
+        let u = jsonl_from_text_at(&no_time, Some(ts + 5)).unwrap();
+        assert_eq!(u.at, Some(ts + 5));
+        assert_eq!(u.main(Window::FiveHour).unwrap().resets_at, Some(ts + 605));
     }
 
     /// The jsonl fallback: the newest record wins, a cut last line is skipped, other ids are Model limits.

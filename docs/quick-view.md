@@ -175,7 +175,7 @@ nothing for it.
 - If Flare is moved or removed, or its state file is gone, the `|| (<your original command>)` part still runs your own
   command, as before.
 - Before its first change, Flare copies agy's settings file once to `settings.json.flare-bak` beside it.
-- Development builds of Flare never put the helper in; they only take it out.
+- Development builds of Flare never touch agy's settings: they neither put the helper in nor take it out.
 - Your original `statusLine` object is kept in Flare's profile, in `agy-statusline.json`. Every other key of agy's
   settings stays as it was, in its order. The file is written in one step (a temp file, then a rename).
 - If you change your status line after that (a new command, or `/statusline delete`), Flare respects it.
