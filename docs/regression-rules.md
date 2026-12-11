@@ -220,7 +220,7 @@ The M6 rules are numbered 162 to 169 (the M6 plan's rules (a) to (h), in order).
 162. **A hooked session is never scored from output, and its screen is read only to hold or settle.** Claude Code's hooks are the signal for a session they reach; output scoring and the screen would double-count or invent work. Native: `Indicator` routes a hooked tab past the scorer; the screen is read for a held question and for the settle check only. Held by `a_hooked_session_is_never_scored_and_its_screen_is_not_read_for_output`. Source: core/renderer/lib/useAgentIndicator.ts onTermData; docs/superpowers/plans/2026-10-17-flare-m6.md Task 18.
 163. **Flare accepts only `flare-agent`.** The OSC 777 signal of another program, Prism Terminal's own `prism-agent` among them, is refused, and every other OSC 777 user is left alone, so no foreign program can light a Flare tab. Native: `flare-agent` `signal.rs` checks the first part against `flare-agent` only. Held by `prism_agent_is_not_accepted` and `leaves_other_osc_777_users_alone`. Source: core/renderer/lib/agentHookSignal.ts.
 164. **A resume id is validated at the lookup, the host and the session manager.** Only a Claude session id or the markers `codex:last`, `agy:last` and `claude:new` (rule 1286) may reach a command line (a marker becomes `codex resume --last`, `agy -c` or plain `claude`, never text of its own), and cmd receives only the hex and `-` of a valid id through `FLARE_RESUME_ID`. Native: `valid_resume` in `flare-agent` `resume.rs`, called by the Claude lookup, `tab_host.rs` and `flare-term` `session.rs`. Held by `an_invalid_resume_id_is_no_resume`, `a_bad_resume_id_never_reaches_a_command_line` and `a_bad_resume_id_never_reaches_a_command_line_from_the_lookup`. Source: core/main/agentResume.ts validResume; core/main/terminal.ts withResume.
-165. **The mark clock runs only while something moves, never while minimised, and stops with Windows' animation effects.** A timer that ticks for a still tab wakes the CPU for nothing, and a motion that runs behind a hidden window costs power. Native: `AppCtl` owns one 16 ms timer that is stopped unless a mark moves, the window is shown and the effects switch is on; `MarkMotion` is the only animation source. Held by `the_clock_runs_only_while_something_moves` and `animation_effects_off_stills_every_mark`. Source: core/renderer/styles/marks.css; core/renderer/styles/marks.test.ts.
+165. **The mark clock runs only while something moves, never while minimised, and stops with Windows' animation effects.** A timer that ticks for a still tab wakes the CPU for nothing, and a motion that runs behind a hidden window costs power. Native: `AppCtl` owns one 16 ms timer that is stopped unless a mark moves, the window is shown and the effects switch is on; `MarkMotion` is the only animation source. Held by `the_clock_runs_only_while_something_moves` and `animation_effects_off_stills_every_mark`. One exception (rule 1528): while a mark would move, a 1.5 s watchdog beat checks that the clock is right. Source: core/renderer/styles/marks.css; core/renderer/styles/marks.test.ts.
 166. **Sonara is contacted on 127.0.0.1 only, off the UI thread.** The question post is a hand-written HTTP request to loopback, on a worker, with a 1500 ms timeout, and a failure is quiet. Native: `sonara.rs` connects only to 127.0.0.1; `agent_hub.rs` posts from a worker. Held by `only_loopback_is_ever_contacted` and `sonara_is_never_called_on_the_ui_thread`. Source: core/main/sonaraLink.ts. (This refines rule 66 for the native port.)
 167. **The diagnostics hold no title, screen or conversation text.** A log line carries the four agent kinds (hook, title, mark, restore), counts and states, never free text. Native: `flare-diag` `agent_diag.rs` writes only the kinds and their folds; the sink takes no text. Held by `no_free_text_reaches_the_sink` and `diagnostics_get_the_four_kinds_and_no_text`, and in the app by `the_log_has_the_marks_the_rules_and_no_text`. Source: core/renderer/lib/agentDiag.ts.
 168. **The indicator follows the measured timelines.** Each recorded hook timeline (a Yes, an Esc, auto mode with an ask rule, two prompts in a row, a subagent asking while its sibling works, the classifier denying) replays through `hook_step` and through the whole indicator, and must end in the measured state. Native: `tests/timelines.rs` is the TypeScript `replay`, not a simplification. Held by `timeline_a_a_yes`, `timeline_b_an_esc`, `timeline_c_auto_mode_with_an_ask_rule`, `timeline_d_two_prompts_in_a_row`, `timeline_e_auto_mode_with_a_hook_that_asks`, `timeline_g2_a_subagent_asks_while_its_sibling_works` and `timeline_c3_the_classifier_denies`. Source: core/renderer/lib/agentHookState.timelines.test.ts.
@@ -6350,3 +6350,32 @@ idle sleep stays the keep-awake's (rules 296, 1302); under `--e2e` a counter sta
 options checked on macOS only) and `the_host_holds_app_nap_off_while_a_remote_viewer_follows_a_tab`
 (`ui_tests/agent_flows/remote_flows.rs`). Source: Max, 2026-11-28 ("when i type since it uses ssh, theres a big
 delay"; step 1 approved: measure and quick wins, no push protocol).
+
+## The agent marks come back on their own (2026-12-11)
+
+1528. **The mark clock heals itself: a mark that should move always moves again, with no Flare restart.** Under
+load (Max builds games, and the PC runs out of resources) the agent icons and marks stood still until Flare
+restarted. The paths found: Slint updates its minimised state only after the window hook has seen the resize, so the
+geometry event of a minimise or a restore read the old state and the controller missed it; the frame timer then
+paused the marks itself and nothing ever lifted that pause (the clock read one instant forever), or the controller
+held "minimised" after a restore and every refresh kept the timer stopped; Windows' "Animation effects" switch was
+read only on a refresh, so a switch that went off and back on left the marks still; and nothing restarted a frame
+timer that stopped. Native: `window::is_minimised` reads winit's live answer (`IsIconic`, `isMiniaturized`) on every
+platform; `AppCtl::on_minimised` is the only writer of `MarksPause` and resyncs it on every call, not only on a change;
+the frame timer, seeing the window down, tells the controller instead of pausing alone. A watchdog
+(`WATCHDOG_MS`, 1500 ms) runs only while a mark would move (`needs_clock`, before the window and the switch are
+asked) and never while nothing moves; each beat reads the window and the switch again and decides with the pure
+`mark_motion::clock_heal`: a held minimised state the window no longer has, the switch back on, a stopped timer, or a
+timer that ran a whole beat and drew no frame is put right. A clock that should stand (nothing moves, the window is
+down, the switch is off, the motion settings) is never woken. The beat also runs while an agent works with the window
+minimised or the switch off (only the beat, never the 16 ms frame timer), so a missed restore or the switch coming
+back on is heard. On Linux Wayland winit has no minimised answer, so the old Slint state is read there and the
+watchdog, not the live read, heals a missed minimise: `why=window` crumbs are expected in Wayland logs. Each heal writes a `mark-clock-heal` crumb to the log
+with only names and switches (`why`, `running`, `minimised`, `heldMinimised`, `animations`; rule 167), so a future
+stop can be read from the log. Held by `a_minimise_the_controller_never_heard_does_not_freeze_the_marks`,
+`a_restore_the_controller_never_heard_does_not_hold_the_marks`, `the_effects_switch_coming_back_on_restarts_the_marks`,
+`a_stopped_frame_timer_is_started_again_and_the_heal_is_noted`,
+`a_starved_frame_timer_is_started_again_and_the_heal_is_noted`,
+`the_watchdog_runs_only_while_something_would_move_and_leaves_a_good_clock_alone` (`appctl/tests/mark_heal_tests.rs`),
+`the_watchdog_leaves_a_right_clock_alone` and `the_watchdog_names_each_stuck_clock` (`flare-agent` `mark_motion.rs`).
+Source: Max, 2026-12-11 ("agent animations have stopped once again ... the animations need to restart on their own").

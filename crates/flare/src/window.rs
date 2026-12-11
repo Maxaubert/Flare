@@ -693,16 +693,16 @@ pub fn minimised_from(slint_says: bool, system_says: Option<bool>) -> bool {
     system_says.unwrap_or(slint_says)
 }
 
-/// Whether the window is minimised (see `minimised_from`): on macOS winit's `is_minimized`, read live
-/// from the native window (`isMiniaturized`), else Slint's own state.
+/// Whether the window is minimised (see `minimised_from`): winit's `is_minimized`, read live from the native
+/// window (`IsIconic` on Windows, `isMiniaturized` on macOS), else Slint's own state (a window with no winit
+/// window, as in the tests).
+///
+/// Rule 1528: Windows read Slint's state alone, and Slint updates it only after the window hook has seen the
+/// resize, so the geometry event of a minimise read "not minimised" and the one of a restore read "minimised".
+/// The controller missed the change and the agent marks stood still after a restore.
 pub fn is_minimised(window: &slint::Window) -> bool {
     use slint::winit_030::WinitWindowAccessor;
-    // Windows keeps Slint's state, which its minimise resize keeps right.
-    let system = if cfg!(target_os = "macos") {
-        window.with_winit_window(|w| w.is_minimized()).flatten()
-    } else {
-        None
-    };
+    let system = window.with_winit_window(|w| w.is_minimized()).flatten();
     minimised_from(window.is_minimized(), system)
 }
 
