@@ -88,7 +88,8 @@ pub(crate) struct QuickState {
     pub(crate) agy_line_at: Option<i64>,
     /// Credits is ticked: `agy usage` also asks `/credits`.
     agy_credits: Arc<AtomicBool>,
-    /// The AIs found on this computer (the start's look; a reading adds its AI). Claude until the look answers.
+    /// The AIs found on this computer (the start's look; a reading adds its AI). Empty until then: the card shows Claude
+    /// alone while none is found.
     pub(crate) found: Vec<AgentKind>,
     /// The agy hook's state last applied (Some(true) installed or kept, Some(false) restored); none: not yet.
     hook_applied: Option<bool>,
@@ -189,7 +190,7 @@ impl QuickState {
             agy_note: None,
             agy_line_at: None,
             agy_credits,
-            found: vec![AgentKind::Claude],
+            found: Vec::new(),
             hook_applied: None,
             looked: false,
             quiet,

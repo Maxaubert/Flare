@@ -6,7 +6,7 @@
 // from the glue (`quick_items.rs`, `quick_drag.rs`), so any item draws the same way. Mockup:
 // docs/superpowers/specs/2026-11-30-quick-view-v2.html (the approved v2), and for the parts it keeps,
 // 2026-11-30-quick-view-cards.html (Blocks 04 "Fine ticks", Dials 01 "Classic").
-import { Theme, Px, Motion } from "theme.slint";
+import { Theme, Px, Motion, AiInk } from "theme.slint";
 import { Glyphs } from "glyphs.slint";
 import { QuickRow, QuickPick, QuickAi } from "types.slint";
 
@@ -31,9 +31,9 @@ global AiLogos {
             : "M2.5 21.5C2.5 10 6.6 2.5 12 2.5S21.5 10 21.5 21.5h-4.7c0-8.3-2-13.3-4.8-13.3S7.2 13.2 7.2 21.5Z";
     }
     pure public function fill(logo: int) -> brush {
-        return logo == 0 ? #d97757
+        return logo == 0 ? AiInk.claude
             : logo == 1 ? Theme.text
-            : @linear-gradient(90deg, #4285f4 0%, #34a853 38%, #fbbc04 68%, #ea4335 100%);
+            : @linear-gradient(90deg, AiInk.agy-blue 0%, AiInk.agy-green 38%, AiInk.agy-yellow 68%, AiInk.agy-red 100%);
     }
 }
 
@@ -54,6 +54,21 @@ export component QuickSegmented inherits Rectangle {
     height: 22px;
     border-radius: 6px;
     background: Theme.secondary;
+    // Under the cells, so their presses reach them; a press on a logo gives it the focus for the keys.
+    fs := FocusScope {
+        enabled: root.tabs;
+        key-pressed(e) => {
+            if e.text == Key.LeftArrow || e.text == Key.RightArrow {
+                let step = e.text == Key.RightArrow ? 1 : -1;
+                let next = Math.mod(max(0, root.selected) + step + root.n, root.n);
+                if next < root.items.length {
+                    root.picked(root.items[next].id);
+                }
+                return accept;
+            }
+            return reject;
+        }
+    }
     for it[k] in root.items: Rectangle {
         x: Px.snap(2px + k * (root.w + 2px));
         y: 2px;
@@ -94,7 +109,12 @@ export component QuickSegmented inherits Rectangle {
             fill: it.on ? AiLogos.fill(it.logo) : Theme.dim;
         }
         seg-ta := TouchArea {
-            clicked => { root.picked(it.id); }
+            clicked => {
+                if root.tabs {
+                    fs.focus();
+                }
+                root.picked(it.id);
+            }
             changed has-hover => {
                 if it.logo >= 0 {
                     if self.has-hover {
@@ -104,19 +124,6 @@ export component QuickSegmented inherits Rectangle {
                     }
                 }
             }
-        }
-    }
-    if root.tabs: FocusScope {
-        key-pressed(e) => {
-            if e.text == Key.LeftArrow || e.text == Key.RightArrow {
-                let step = e.text == Key.RightArrow ? 1 : -1;
-                let next = Math.mod(max(0, root.selected) + step + root.n, root.n);
-                if next < root.items.length {
-                    root.picked(root.items[next].id);
-                }
-                return accept;
-            }
-            return reject;
         }
     }
 }
@@ -392,6 +399,9 @@ export component QuickViewCard inherits Rectangle {
             height: max(fl.height, root.content-h);
             pointer-event(e) => {
                 if e.kind == PointerEventKind.down {
+                    // The card's focus scope takes no press (it would keep presses from the strip's logos), so a
+                    // press focuses the card here, as a click: no ring.
+                    fs.focus();
                     root.kb-focus = false;
                 }
                 if e.kind == PointerEventKind.up && e.button == PointerEventButton.left && self.has-hover {
@@ -412,6 +422,8 @@ export component QuickViewCard inherits Rectangle {
         }
     }
     fs := FocusScope {
+        // A press focuses the card from `ta` (above): taking it here would keep it from the strip's logos.
+        focus-on-click: false;
         // Slint 1.18 says why focus came: only keyboard focus draws the ring. A window coming back keeps what was.
         focus-gained(reason) => {
             if reason != FocusReason.window-activation {

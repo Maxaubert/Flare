@@ -850,7 +850,10 @@ fn the_strip_shows_found_ais_and_a_pick_switches_the_source() {
         "one AI: no strip to draw"
     );
     assert!(api_running(&f));
-    f.ctl.borrow_mut().quick_found(vec![AgentKind::Codex]);
+    // Claude and Codex: the first two of the one agent list.
+    f.ctl
+        .borrow_mut()
+        .quick_found(flare_agent::kinds::RESUMABLE_AGENTS[..2].to_vec());
     assert_eq!(
         ais(&f),
         vec![(claude.clone(), true), ("codex".to_string(), false)]
@@ -928,4 +931,27 @@ fn an_agy_line_fills_agys_tab_only() {
     assert!(!card.iter().any(|(_, v)| v == "20%"), "never Claude's");
     // A fresh status line keeps `agy usage` quiet (rule 1465).
     assert!(!f.ctl.borrow().quick.agy.running());
+}
+
+/// Rule 1469: a computer with Codex only: no strip, no Claude tab, and the card shows Codex from the start; Settings
+/// reads what was found.
+#[test]
+fn codex_alone_shows_codex_with_no_strip() {
+    use crate::usage_feed::AgentKind;
+    let f = live_side();
+    f.ctl.borrow_mut().quick_found(vec![AgentKind::Codex]);
+    assert_eq!(ais(&f), vec![("codex".to_string(), true)]);
+    assert_eq!(f.ctl.borrow().quick_ai(), AgentKind::Codex);
+    assert!(!api_running(&f), "Claude's account is not asked");
+    assert!(f.ctl.borrow().quick.codex.running());
+    let rows = f.h.comp.get_quick_rows();
+    assert!(rows.iter().all(|r| r.kind != 4), "no strip");
+    assert!(
+        f.h.comp.get_quick_label().starts_with("Quick view:"),
+        "one AI: the name is not read"
+    );
+    assert_eq!(
+        flare_settings::quick_view::found_ais(&f.prefs),
+        Some(vec!["codex".to_string()])
+    );
 }

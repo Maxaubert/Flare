@@ -104,7 +104,12 @@ fn sections(
 
 /// The card's rows as the glue makes them, and their height.
 fn card(list: &[QuickSection]) -> (Vec<QuickRow>, f32) {
-    let (rows, h) = qi::card_layout(list, &all_caps(), &facts(), &qi::local_fields);
+    card_with(list, &facts())
+}
+
+/// The card's rows for these facts, and their height.
+fn card_with(list: &[QuickSection], f: &Facts) -> (Vec<QuickRow>, f32) {
+    let (rows, h) = qi::card_layout(list, &all_caps(), f, &qi::local_fields);
     let models = rows
         .iter()
         .map(|r| QuickRow {
@@ -663,6 +668,9 @@ fn pop_with(
         .on_dismissed(move || s.borrow_mut().push("dismissed".into()));
     let s = Rc::clone(&said);
     h.comp
+        .on_ai_picked(move |id| s.borrow_mut().push(format!("ai {id}")));
+    let s = Rc::clone(&said);
+    h.comp
         .on_toggle(move |id| s.borrow_mut().push(format!("toggle {id}")));
     let s = Rc::clone(&said);
     h.comp
@@ -1039,6 +1047,136 @@ fn a_second_press_on_the_card_closes_the_popover_and_does_not_open_it_again() {
     assert!(!c.get_overlay_open());
 }
 
+// ---- the AI strip (provider tabs, rule 1469) ----
+
+/// The strip's three AIs (Claude, Codex, Antigravity, the one agent list's order and the logos'), the one at `sel`
+/// selected.
+fn three_ais(sel: usize) -> Vec<crate::QuickAi> {
+    flare_agent::kinds::RESUMABLE_AGENTS
+        .iter()
+        .enumerate()
+        .map(|(k, a)| crate::QuickAi {
+            id: a.as_str().into(),
+            name: a.display_name().into(),
+            logo: k as i32,
+            on: k == sel,
+        })
+        .collect()
+}
+
+/// The sidebar with the strip at the top of the usage section, as the glue sets it.
+fn side_with_strip(ais: Vec<crate::QuickAi>) -> (Harness<TabSidebarPreview>, f32) {
+    side_with_strip_at(1.0, &three_bars(), ais)
+}
+
+/// The sidebar at this scale with these sections and the strip for these AIs; and the strip's top in the card.
+fn side_with_strip_at(
+    scale: f32,
+    list: &[QuickSection],
+    ais: Vec<crate::QuickAi>,
+) -> (Harness<TabSidebarPreview>, f32) {
+    let f = Facts {
+        strip: ais.len() > 1,
+        ..facts()
+    };
+    let (models, h) = card_with(list, &f);
+    let strip_y = models.iter().find(|r| r.kind == 4).map_or(0.0, |r| r.y);
+    let sel = ais.iter().position(|a| a.on).map_or(-1, |k| k as i32);
+    let hh = Harness::new(scale, 700, 500, move || {
+        let c = TabSidebarPreview::new().expect("the preview builds");
+        c.set_rows(ModelRc::new(VecModel::from(tab_rows(3))));
+        c.set_quick_rows(ModelRc::new(VecModel::from(models)));
+        c.set_quick_content_h(h);
+        c.set_quick_shown(true);
+        c.set_quick_label("Quick view".into());
+        c.set_quick_ais(ModelRc::new(VecModel::from(ais)));
+        c.set_quick_ai_sel(sel);
+        c.set_quick_strip_y(strip_y);
+        c
+    });
+    hh.advance(0);
+    (hh, strip_y)
+}
+
+/// A logo's middle in the window: the strip is the card's width less 10 px each side, three cells sharing it.
+fn logo_mid(h: &Harness<TabSidebarPreview>, strip_y: f32, k: usize) -> (f32, f32) {
+    let c = &h.comp;
+    let w = (c.get_quick_w() - 20.0 - 2.0 - 3.0 * 2.0) / 3.0;
+    (
+        c.get_quick_x() + 10.0 + 2.0 + k as f32 * (w + 2.0) + w / 2.0,
+        c.get_quick_y() + strip_y + 11.0,
+    )
+}
+
+/// Rule 1469: a press on a logo picks its AI and never opens the popover; a press on a row still does; Left and Right
+/// on the strip move and pick.
+#[test]
+fn a_logo_press_picks_its_ai_and_never_opens_the_popover() {
+    let (h, strip_y) = side_with_strip(three_ais(0));
+    assert!(strip_y > 0.0, "the strip has its place");
+    let picked = Rc::new(RefCell::new(Vec::<String>::new()));
+    let p = Rc::clone(&picked);
+    h.comp
+        .on_quick_ai_picked(move |id| p.borrow_mut().push(id.to_string()));
+    let n = Rc::new(RefCell::new(0));
+    let k = Rc::clone(&n);
+    h.comp.on_quick_clicked(move || *k.borrow_mut() += 1);
+    let (x, y) = logo_mid(&h, strip_y, 1);
+    h.click(x, y);
+    assert_eq!(*picked.borrow(), vec!["codex"]);
+    assert_eq!(*n.borrow(), 0, "the popover is not asked for");
+    let (x, y) = logo_mid(&h, strip_y, 2);
+    h.click(x, y);
+    assert_eq!(picked.borrow().last().map(String::as_str), Some("agy"));
+    // Below the strip, the card still opens the popover.
+    h.click(110.0, h.comp.get_quick_y() + h.comp.get_quick_h() - 12.0);
+    assert_eq!(*n.borrow(), 1);
+    // The keys: the strip took the focus with the press; Right from the selected Claude picks Codex, Left wraps to
+    // Antigravity.
+    let (x, y) = logo_mid(&h, strip_y, 0);
+    h.click(x, y);
+    picked.borrow_mut().clear();
+    h.key_text(&char::from(Key::RightArrow).to_string());
+    h.key_text(&char::from(Key::LeftArrow).to_string());
+    let ids: Vec<String> = three_ais(0)[1..].iter().map(|a| a.id.to_string()).collect();
+    assert_eq!(*picked.borrow(), ids, "Codex, then Antigravity");
+}
+
+/// Rule 1469: with one AI there is no strip; a press where it would be opens the popover.
+#[test]
+fn one_ai_draws_no_strip() {
+    let mut one = three_ais(0);
+    one.truncate(1);
+    let (h, strip_y) = side_with_strip(one);
+    assert_eq!(strip_y, 0.0, "no place for a strip");
+    let picked = Rc::new(RefCell::new(0));
+    let p = Rc::clone(&picked);
+    h.comp.on_quick_ai_picked(move |_| *p.borrow_mut() += 1);
+    let n = Rc::new(RefCell::new(0));
+    let k = Rc::clone(&n);
+    h.comp.on_quick_clicked(move || *k.borrow_mut() += 1);
+    h.click(110.0, h.comp.get_quick_y() + 16.0);
+    assert_eq!((*picked.borrow(), *n.borrow()), (0, 1));
+}
+
+/// The popover's strip under its title picks too, and moves the list down by its room.
+#[test]
+fn the_popover_strip_picks_and_moves_the_list_down() {
+    let p = pop(1.0);
+    // The card grows up from its foot, so the list's place is read from the card's top.
+    let y0 = p.h.comp.get_list_y() - p.h.comp.get_card_y();
+    p.h.comp.set_ais(ModelRc::new(VecModel::from(three_ais(0))));
+    p.h.comp.set_ai_sel(0);
+    p.h.advance(0);
+    let y1 = p.h.comp.get_list_y() - p.h.comp.get_card_y();
+    assert!(near(y1, y0 + 30.0, 0.5), "the strip's 30 px: {y0} to {y1}");
+    let c = &p.h.comp;
+    let w = (360.0 - 24.0 - 2.0 - 3.0 * 2.0) / 3.0;
+    let x = c.get_card_x() + 12.0 + 2.0 + 2.0 * (w + 2.0) + w / 2.0;
+    let y = c.get_card_y() + 12.0 + 24.0 + 6.0 + 11.0;
+    p.h.click(x, y);
+    assert_eq!(p.take(), vec!["ai agy"]);
+}
 // ---- screenshots (FLARE_QUICKVIEW_SHOTS) ----
 
 #[test]
@@ -1079,6 +1217,31 @@ fn screenshots_of_the_card_and_the_popover() {
         save(side(s, 1, &temps).render(), "card-temps-dials");
         temps[1].style = SectionStyle::Bars;
         save(side(s, 1, &temps).render(), "card-temps-bars");
+        // The AI strip (provider tabs, mockup variant 1): each AI selected, in Bars and in Dials; and the popover's.
+        let dials = sections(
+            &["ai.five_hour", "ai.weekly", "ai.agents"],
+            SectionStyle::Dials,
+            &[],
+            SectionStyle::Dials,
+        );
+        for (k, a) in flare_agent::kinds::RESUMABLE_AGENTS.iter().enumerate() {
+            let ai = a.as_str();
+            save(
+                side_with_strip_at(s, &three_bars(), three_ais(k))
+                    .0
+                    .render(),
+                &format!("tabs-{ai}-bars"),
+            );
+            save(
+                side_with_strip_at(s, &dials, three_ais(k)).0.render(),
+                &format!("tabs-{ai}-dials"),
+            );
+        }
+        let p = pop(s);
+        p.h.comp.set_ais(ModelRc::new(VecModel::from(three_ais(1))));
+        p.h.comp.set_ai_sel(1);
+        p.h.advance(0);
+        save(p.h.render(), "tabs-popover");
         save(pop(s).h.render(), "popover");
         let p = pop_with(
             s,
