@@ -60,7 +60,7 @@ What to record:
    safely, for example by a bad `ANTHROPIC_BASE_URL` only in that process; else record "not caught"), off, not started
    here (resume the same session id in a second hidden pty).
 2. Whether the header stays on screen after a reply longer than one screen (ask Haiku for 120 numbered lines).
-   **If it scrolls away, stop and ask Max about the hook env fallback (spec 8.3).**
+   **If it scrolls away, stop and ask Max about the hook env fallback (spec 8.3; Max chose hook first, screen second, now spec 4.5).**
 3. Normal-mode footer for the same states, at 140 and 70 columns.
 4. After `/remote-control` + Enter in an OFF session: the screens until it connects. Whether a first-use dialog shows.
 5. After `/remote-control` + Enter in a CONNECTED session: the panel's exact rows, which row is selected, every key

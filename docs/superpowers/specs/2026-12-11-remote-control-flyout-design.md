@@ -33,7 +33,7 @@ Max rejected a tab dot or any per-tab indicator earlier. This design adds nothin
   new rows reuse that pattern: fixed bytes only, an idle Claude only, an empty prompt box only, the Enter only after
   the echo.
 - The hook env var `CLAUDE_CODE_BRIDGE_SESSION_ID` is set in a turn's hooks while Remote Control is connected. Flare's
-  turn hooks report it (yes or no, never the value): see 4.4.
+  turn hooks report it (yes or no, never the value): see 4.5.
 
 Plan step 0 measured the screens in two rounds (fixture `crates/flare-agent/tests/fixtures/remote_control_screens.json`,
 research note section "Step 0 result" and "Step 0 round 2 result"). Reconnecting, failed, "not started here", the
@@ -117,24 +117,10 @@ Rules for the reader:
   absence of text alone is never "off". This is the gate that keeps Flare from typing into a connected session.
 - The exact strings come from Step 0 fixtures, not from guesses. Each string has a fixture case and a test.
 - Step 0 showed that the fullscreen header scrolls off the screen after a long reply. Max chose hook first, screen
-  second (4.4), so the screen reader is not the only source.
+  second (4.5), so the screen reader is not the only source.
 - The normal-mode footer was not measured, so it is not read: in normal mode the row goes by the hook.
 - A header is `Off` only when its row is whole: no ellipsis, and the tab is wide enough for the longest suffix beside
   it (70 columns were not measured).
-
-### 4.4 Where the state comes from (hook first, screen second)
-
-Max, 2026-12-11, after step 0 showed the fullscreen header scrolls away. Flare's turn hooks (UserPromptSubmit and Stop)
-add `rc=1` or `rc=0` to their OSC 777 line: whether `CLAUDE_CODE_BRIDGE_SESSION_ID` is set (only `if defined` /
-`[ -n ]` look at it; the value is never printed). Step 0 round 2 measured it: set while connected, unset after
-Disconnect, set again after a reconnect, unset at SessionStart (still connecting, so SessionStart reports nothing).
-Typing `/remote-control` fires no hook, so the hook is stale after any `/remote-control` until the next real prompt.
-
-The reading, in order: the live header; the selected slash row or the status panel (their words name the state); the
-result row of a `/remote-control` that is the last thing in the transcript; the runner's own measured result while no
-newer hook report came (reports are numbered per tab, no clock is compared); the last hook report of the tab's current
-Claude session. With none of them, `Unknown`. The rule that screen text which is newer wins over an older hook report
-is the builder's wording of Max's choice; Max should confirm it.
 
 ### 4.2 What Flare remembers
 
@@ -174,15 +160,29 @@ also keeps the last outcome for a short while, so "Failed" can show after a job 
 - The "All sessions" box compares N against the rows that can act. Open question Q4 asks whether M should skip
   unknown rows instead.
 
+### 4.5 Where the state comes from (hook first, screen second)
+
+Max, 2026-12-11, after step 0 showed the fullscreen header scrolls away. Flare's turn hooks (UserPromptSubmit and Stop)
+add `rc=1` or `rc=0` to their OSC 777 line: whether `CLAUDE_CODE_BRIDGE_SESSION_ID` is set (only `if defined` /
+`[ -n ]` look at it; the value is never printed). Step 0 round 2 measured it: set while connected, unset after
+Disconnect, set again after a reconnect, unset at SessionStart (still connecting, so SessionStart reports nothing).
+Typing `/remote-control` fires no hook, so the hook is stale after any `/remote-control` until the next real prompt.
+
+The reading, in order: the live header; the selected slash row or the status panel (their words name the state); the
+result row of a `/remote-control` that is the last thing in the transcript; the runner's own measured result while no
+newer hook report came (reports are numbered per tab, no clock is compared); the last hook report of the tab's current
+Claude session. With none of them, `Unknown`. The rule that screen text which is newer wins over an older hook report
+is the builder's wording of Max's choice; Max should confirm it.
+
 ## 5. What a tick does (turn on)
 
-Only for a row that reads `Off`, `NotHere` or `Failed`. Steps, all through the pure runner:
+Only for a row that reads `Off` (a row whose last job failed retries from the same reading). `NotHere` and a
+screen `Failed` were not measured and are never acted on. Steps, all through the pure runner:
 
 1. **Wait for idle.** A busy Claude (working, or a question up) gets "Waits until idle". No interrupt, ever: Remote
    Control is never worth stopping work for. The wait has no time limit while the tab lives; a click on the row
    cancels it (Q5).
-2. **Check again when idle.** Still Claude, still not busy, prompt box on screen and empty, reading still `Off`,
-   `NotHere` or `Failed`. A reading of `Active` or `Connecting` ends the job with nothing typed. A draft or no box ends
+2. **Check again when idle.** Still Claude, still not busy, prompt box on screen and empty, reading still `Off`. A reading of `Active` or `Connecting` ends the job with nothing typed. A draft or no box ends
    it with nothing typed, and the row shows "Failed" (the tab is Max's to look at; a log crumb says why).
 3. **Type** `/remote-control` (the full name, so the slash menu's first match is the command itself) through
    `SessionKey::RemoteControl`.
@@ -221,7 +221,7 @@ built.
 
 ## 7. Safety rules
 
-- Flare types into a session only when its state is known. Tick needs a positive `Off`, `NotHere` or `Failed` reading.
+- Flare types into a session only when its state is known. Tick needs a positive `Off` reading.
   Untick needs a positive `Active` reading. `Unknown` means nothing is typed.
 - Only fixed bytes are typed, through `TermHandle::session_key` and new `SessionKey` variants. Rule 2 gets a new
   exception that names them. No caller text ever reaches the pty.
@@ -240,9 +240,8 @@ built.
 1. No icon, dot or badge on tabs, and no icon in menu rows (Max).
 2. No change to how Flare starts Claude (`--remote-control` in the start line). `remoteControlAtStartup` covers new
    sessions on this PC.
-3. The state source moved to 4.4 (it is in this change).
-4. No session link ("open on claude.ai") row. Could come later.
-5. No control of remote tabs through their host Flare.
+3. No session link ("open on claude.ai") row. Could come later.
+4. No control of remote tabs through their host Flare.
 
 ## 9. Menu component changes this needs
 
