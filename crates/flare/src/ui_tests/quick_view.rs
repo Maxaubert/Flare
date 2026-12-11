@@ -1303,7 +1303,7 @@ fn screenshots_of_the_card_and_the_popover() {
             SectionStyle::Dials,
         );
         // Each AI with its own numbers: Weekly, Model limits, 5-hour and Plan in Bars (agy's groups under their
-        // headings, the rule before Plan).
+        // headings; its card is taller than its half of the sidebar, so Plan is scrolled out of view).
         let bars = sections(
             &["ai.weekly", "ai.models", "ai.five_hour", "ai.plan"],
             SectionStyle::Bars,
