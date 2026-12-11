@@ -14,7 +14,7 @@
 #![allow(dead_code)] // the window (Task 30b) is the caller
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
@@ -25,7 +25,10 @@ use flare_agent::close::holds_window_close;
 use flare_agent::icon_motion::{ICON_STILL, IconPhase, MotionPicks, icon_phase};
 use flare_agent::keys::AgentView;
 use flare_agent::kinds::{AgentKind, DetectedAgent};
-use flare_agent::mark_motion::{MarkPhase, MarksPause, STILL, mark_phase, needs_clock, pulse_at};
+use flare_agent::mark_motion::{
+    ClockCheck, ClockHeal, MarkPhase, MarksPause, STILL, WATCHDOG_MS, clock_heal, mark_phase,
+    needs_clock, pulse_at,
+};
 use flare_agent::resume::valid_resume;
 use flare_agent::reveal::agent_of_resume;
 use flare_agent::tab_look::{Switches, TabSets};
@@ -374,7 +377,22 @@ struct MarkClock {
     /// The pause clock's reading when the marks started moving; `None` while nothing moves, so a
     /// restart after a pure stop begins at phase zero and a restore after minimising goes on.
     start: Option<u64>,
+    /// Rule 1528: the slow check that puts a stuck clock right. It runs only while a mark would move, whatever
+    /// the window and the effects switch say, so a missed restore or a switch back on is still heard.
+    watchdog: slint::Timer,
+    /// Frames the timer drew: the watchdog's sign of life.
+    frames: Rc<Cell<u64>>,
+    /// `frames` at the watchdog's last beat, and whether the frame timer ran then.
+    seen_frames: u64,
+    ran_last_beat: bool,
+    /// The effects switch as `update_clock` last read it.
+    animations: bool,
+    /// The last heals (the log has each as a `mark-clock-heal` crumb).
+    heals: VecDeque<ClockHeal>,
 }
+
+/// How many heals the clock remembers.
+const MARK_HEALS_KEPT: usize = 16;
 
 impl MarkClock {
     fn new() -> Self {
@@ -382,6 +400,12 @@ impl MarkClock {
             timer: slint::Timer::default(),
             pause: Rc::new(RefCell::new(MarksPause::new())),
             start: None,
+            watchdog: slint::Timer::default(),
+            frames: Rc::new(Cell::new(0)),
+            seen_frames: 0,
+            ran_last_beat: false,
+            animations: true,
+            heals: VecDeque::new(),
         }
     }
 }
@@ -2557,15 +2581,24 @@ impl AppCtl {
 
     /// The window was minimised or restored: nothing moves while it is down, and the marks go on
     /// from where they stood.
+    ///
+    /// Rule 1528: this is the only writer of the marks' pause, so the pause and `minimised` never disagree, and the
+    /// pause follows every call, not only a change: a pause left behind can never freeze the marks.
     pub fn on_minimised(&mut self, minimised: bool) {
+        let pause_behind = self.clock.pause.borrow().paused() != minimised;
+        if pause_behind {
+            let now = self.now();
+            self.clock.pause.borrow_mut().set_minimized(minimised, now);
+        }
         if minimised == self.minimised {
+            if pause_behind {
+                self.update_clock();
+            }
             return;
         }
         self.minimised = minimised;
         self.device.set_minimised(minimised);
         self.refresh();
-        let now = self.now();
-        self.clock.pause.borrow_mut().set_minimized(minimised, now);
         self.update_clock();
         self.sync_chip();
     }
@@ -2573,6 +2606,24 @@ impl AppCtl {
     /// Whether a minimised window holds the marks (what `marks.state` reports as `paused`).
     pub fn marks_paused(&self) -> bool {
         self.minimised
+    }
+
+    /// Stops the frame timer behind the controller's back (a timer lost under load, rule 1528).
+    #[cfg(test)]
+    pub(crate) fn stop_mark_timer_for_test(&mut self) {
+        self.clock.timer.stop();
+    }
+
+    /// The heals the watchdog made, oldest first (rule 1528).
+    #[cfg(test)]
+    pub(crate) fn mark_heals(&self) -> Vec<ClockHeal> {
+        self.clock.heals.iter().copied().collect()
+    }
+
+    /// Whether the mark clock's watchdog runs (only while a mark would move, rule 1528).
+    #[cfg(test)]
+    pub(crate) fn mark_watchdog_running(&self) -> bool {
+        self.clock.watchdog.running()
     }
 
     /// Whether the mark clock's timer is running (it must not while no mark moves).
@@ -2584,15 +2635,13 @@ impl AppCtl {
     /// and Windows' animation effects on. Otherwise the timer is stopped and the marks stand still.
     fn update_clock(&mut self) {
         let Some(app) = self.app() else { return };
-        let states: Vec<MarkState> = self
-            .view
-            .rows
-            .iter()
-            .filter_map(|r| mark_state_of(r.mark_state))
-            .collect();
-        let loading = self.view.rows.iter().any(|r| r.loading) || self.skeleton.get();
-        let sw = switches_of(&self.prefs);
-        let need = needs_clock(&states, sw.indicator, sw.rainbow, loading) && (self.animations)();
+        let moving = self.marks_would_move();
+        self.arm_mark_watchdog(moving);
+        let need = moving && {
+            let on = (self.animations)();
+            self.clock.animations = on;
+            on
+        };
         if !need {
             self.clock.timer.stop();
             self.clock.start = None;
@@ -2611,9 +2660,11 @@ impl AppCtl {
             .get_or_insert_with(|| self.clock.pause.borrow().clock(now));
         if !self.clock.timer.running() {
             let weak = app.as_weak();
+            let me = self.me.clone();
             let pause = Rc::clone(&self.clock.pause);
             let clock = Rc::clone(&self.deps.clock);
             let skeleton = Rc::clone(&self.skeleton);
+            let frames = Rc::clone(&self.clock.frames);
             self.clock.timer.start(
                 slint::TimerMode::Repeated,
                 Duration::from_millis(MARK_FRAME_MS),
@@ -2621,9 +2672,16 @@ impl AppCtl {
                     let Some(app) = weak.upgrade() else { return };
                     let now = clock();
                     if crate::window::is_minimised(app.window()) {
-                        pause.borrow_mut().set_minimized(true, now);
+                        // Rule 1528: the window went down and no event told the controller. It alone pauses
+                        // the marks (it used to be paused here and never lifted: frozen until a restart).
+                        if let Some(rc) = me.upgrade()
+                            && let Ok(mut c) = rc.try_borrow_mut()
+                        {
+                            c.on_minimised(true);
+                        }
                         return;
                     }
+                    frames.set(frames.get().wrapping_add(1));
                     crate::diag_ctl::timed("mark_frame", || {
                         Self::mark_frame(&app, &pause.borrow(), now, start, skeleton.get());
                     });
@@ -2636,6 +2694,102 @@ impl AppCtl {
             now,
             start,
             self.skeleton.get(),
+        );
+    }
+
+    /// Whether a mark would move now, before the window and the effects switch are asked.
+    fn marks_would_move(&self) -> bool {
+        let states: Vec<MarkState> = self
+            .view
+            .rows
+            .iter()
+            .filter_map(|r| mark_state_of(r.mark_state))
+            .collect();
+        let loading = self.view.rows.iter().any(|r| r.loading) || self.skeleton.get();
+        let sw = switches_of(&self.prefs);
+        needs_clock(&states, sw.indicator, sw.rainbow, loading)
+    }
+
+    /// Rule 1528: the watchdog runs while a mark would move (one beat every `WATCHDOG_MS`), and not at all
+    /// otherwise, so an idle Flare still wakes for nothing.
+    fn arm_mark_watchdog(&mut self, moving: bool) {
+        if !moving {
+            self.clock.watchdog.stop();
+            self.clock.ran_last_beat = false;
+            return;
+        }
+        if self.clock.watchdog.running() {
+            return;
+        }
+        self.clock.seen_frames = self.clock.frames.get();
+        self.clock.ran_last_beat = false;
+        let me = self.me.clone();
+        self.clock.watchdog.start(
+            slint::TimerMode::Repeated,
+            Duration::from_millis(WATCHDOG_MS),
+            move || {
+                // A busy controller is asked again at the next beat; the beat itself never stops.
+                if let Some(rc) = me.upgrade()
+                    && let Ok(mut c) = rc.try_borrow_mut()
+                {
+                    crate::diag_ctl::timed("mark_watchdog", || c.mark_watchdog_beat());
+                }
+            },
+        );
+    }
+
+    /// One beat of the watchdog (rule 1528): the window and the effects switch are read again, and a clock that
+    /// should run but stands (a missed restore, the switch back on, a stopped or starved timer) is started again.
+    fn mark_watchdog_beat(&mut self) {
+        let Some(app) = self.app() else { return };
+        let check = ClockCheck {
+            need: self.marks_would_move(),
+            animations: (self.animations)(),
+            held_animations: self.clock.animations,
+            live_minimised: crate::window::is_minimised(app.window()),
+            held_minimised: self.minimised,
+            running: self.clock.timer.running(),
+            ran_last_beat: self.clock.ran_last_beat,
+            framed: self.clock.frames.get() != self.clock.seen_frames,
+        };
+        match clock_heal(check) {
+            Some(why) => {
+                self.note_mark_heal(why, &check);
+                match why {
+                    ClockHeal::Window => self.on_minimised(check.live_minimised),
+                    ClockHeal::Stalled => {
+                        self.clock.timer.stop();
+                        self.update_clock();
+                    }
+                    ClockHeal::Switch | ClockHeal::Stopped => self.update_clock(),
+                }
+            }
+            // The switch went off with no refresh to hear it: the marks stand still now (no heal, no crumb).
+            None if check.need && !check.animations && self.clock.timer.running() => {
+                self.update_clock()
+            }
+            None => {}
+        }
+        self.clock.seen_frames = self.clock.frames.get();
+        self.clock.ran_last_beat = self.clock.timer.running();
+    }
+
+    /// The crumb that says the watchdog had to put the clock right: only names and switches (rule 167).
+    fn note_mark_heal(&mut self, why: ClockHeal, check: &ClockCheck) {
+        use serde_json::Value;
+        if self.clock.heals.len() == MARK_HEALS_KEPT {
+            self.clock.heals.pop_front();
+        }
+        self.clock.heals.push_back(why);
+        crate::diag_ctl::crumb(
+            "mark-clock-heal",
+            &[
+                ("why", Value::from(why.name())),
+                ("running", Value::from(check.running)),
+                ("minimised", Value::from(check.live_minimised)),
+                ("heldMinimised", Value::from(check.held_minimised)),
+                ("animations", Value::from(check.animations)),
+            ],
         );
     }
 
@@ -6455,6 +6609,7 @@ mod tests {
     mod device_input_tests;
     mod key_release_tests;
     mod launcher_tests;
+    mod mark_heal_tests;
     mod md_tests;
     mod mods_tests;
     mod page_keys_tests;

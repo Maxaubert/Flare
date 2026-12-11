@@ -1,0 +1,179 @@
+//! Rule 1528: the agent marks come back on their own. Each test makes one way the mark clock got stuck under load
+//! (Max, 2026-12-11: "agent animations have stopped once again ... the animations need to restart on their own")
+//! and drives the real frame timer and the watchdog through the harness's Slint clock, never `mark_frame_now`.
+
+use flare_agent::mark_motion::{ClockHeal, WATCHDOG_MS};
+
+use super::*;
+
+/// A tab whose agent is working, with the mark clock running at controller time 1000.
+fn working() -> Fx {
+    let f = fx();
+    f.open_tabs(&["C:\\a"]);
+    f.clock.set(1000);
+    f.say("C:\\a", OSC_WORKING);
+    f.pump_until("working", |f| f.row(0).mark_state == 1);
+    assert!(f.clock_running());
+    f.settle();
+    f
+}
+
+impl Fx {
+    /// Waits until the controller's own tick has nothing pending and stopped, as it does in Flare a moment after an
+    /// agent starts: its `on_minimised` call would otherwise hide every stuck path below.
+    fn settle(&self) {
+        for _ in 0..100 {
+            if !self.ctl.borrow().timer_running() {
+                return;
+            }
+            self.step(100);
+        }
+        panic!("the controller's tick never went idle");
+    }
+
+    /// Moves both clocks (the controller's and Slint's, which runs the timers) on by `ms`.
+    fn step(&self, ms: u64) {
+        self.clock.set(self.clock.get() + ms);
+        self.h.advance(ms);
+    }
+
+    /// Whether the spinner turns within `ms`: two frames in a row that differ, with the frame timer running.
+    /// Steps of 130 ms never land on a whole turn twice in a row.
+    fn turns_within(&self, ms: u64) -> bool {
+        let mut last = self.motion().1;
+        let mut waited = 0;
+        while waited < ms {
+            self.step(130);
+            waited += 130;
+            let now = self.motion().1;
+            if self.clock_running() && !self.motion().0 && now != last {
+                return true;
+            }
+            last = now;
+        }
+        false
+    }
+}
+
+/// The lead: the frame timer saw the window go down and paused the marks, but the controller never heard the
+/// minimise (Slint updates its minimised state after the window hook ran, so a geometry event reads the old
+/// one). After the restore the pause was never lifted and the clock read the same instant forever.
+#[test]
+fn a_minimise_the_controller_never_heard_does_not_freeze_the_marks() {
+    let f = working();
+    f.h.comp.window().set_minimized(true);
+    assert!(crate::window::is_minimised(f.h.comp.window()));
+    f.step(20);
+    f.step(20);
+    f.h.comp.window().set_minimized(false);
+    assert!(
+        f.turns_within(2 * WATCHDOG_MS + 500),
+        "the marks move again after a restore nobody told the controller about"
+    );
+}
+
+/// The other half: the controller heard the minimise but not the restore. The frame timer stood stopped and every
+/// refresh kept it stopped.
+#[test]
+fn a_restore_the_controller_never_heard_does_not_hold_the_marks() {
+    let f = working();
+    f.ctl.borrow_mut().on_minimised(true);
+    assert!(!f.clock_running());
+    // The window itself is up (it never went down in the harness): only the controller's belief is wrong.
+    assert!(!crate::window::is_minimised(f.h.comp.window()));
+    f.ctl.borrow_mut().refresh();
+    assert!(
+        f.turns_within(2 * WATCHDOG_MS + 500),
+        "the watchdog reads the window again and the marks move"
+    );
+    assert!(!f.ctl.borrow().marks_paused());
+}
+
+/// Windows' "Animation effects" switch went off (a game, a booster, a low-resource moment) and came back on with
+/// no refresh to read it again: the marks stood still until something else refreshed.
+#[test]
+fn the_effects_switch_coming_back_on_restarts_the_marks() {
+    let f = working();
+    let on = Rc::new(Cell::new(true));
+    let src = Rc::clone(&on);
+    f.ctl
+        .borrow_mut()
+        .set_animations_source(Rc::new(move || src.get()));
+    on.set(false);
+    f.ctl.borrow_mut().refresh();
+    assert!(!f.clock_running(), "switch off: the marks stand still");
+    assert!(f.motion().0);
+    // Still off: the watchdog leaves it standing.
+    for _ in 0..3 {
+        f.step(WATCHDOG_MS);
+    }
+    assert!(
+        !f.clock_running(),
+        "the watchdog never wakes a clock that should stand"
+    );
+    assert!(f.motion().0);
+    on.set(true);
+    assert!(
+        f.turns_within(2 * WATCHDOG_MS + 500),
+        "the switch is read again without a refresh"
+    );
+}
+
+/// The frame timer stopped (or was never restarted) while the marks should move: the watchdog starts it again and
+/// says so in the log.
+#[test]
+fn a_stopped_frame_timer_is_started_again_and_the_heal_is_noted() {
+    let f = working();
+    f.ctl.borrow_mut().stop_mark_timer_for_test();
+    assert!(!f.clock_running());
+    assert!(
+        f.turns_within(2 * WATCHDOG_MS + 500),
+        "the watchdog restarts the frame timer"
+    );
+    assert_eq!(
+        f.ctl.borrow().mark_heals().last().copied(),
+        Some(ClockHeal::Stopped)
+    );
+}
+
+/// The watchdog costs nothing while nothing moves: it runs only while a mark would move, and a clock in step is
+/// never "healed".
+#[test]
+fn the_watchdog_runs_only_while_something_would_move_and_leaves_a_good_clock_alone() {
+    let f = fx();
+    f.open_tabs(&["C:\\a"]);
+    assert!(!f.ctl.borrow().mark_watchdog_running(), "idle: no watchdog");
+    f.clock.set(1000);
+    f.say("C:\\a", OSC_WORKING);
+    f.pump_until("working", |f| f.row(0).mark_state == 1);
+    assert!(f.ctl.borrow().mark_watchdog_running());
+    for _ in 0..200 {
+        f.step(16);
+    }
+    for _ in 0..4 {
+        f.step(WATCHDOG_MS);
+    }
+    assert!(f.clock_running());
+    assert!(
+        f.ctl.borrow().mark_heals().is_empty(),
+        "a ticking clock is left alone: {:?}",
+        f.ctl.borrow().mark_heals()
+    );
+    // Minimised for real: the watchdog keeps watching (a restore must be heard) but the marks stand.
+    f.ctl.borrow_mut().on_minimised(true);
+    f.h.comp.window().set_minimized(true);
+    for _ in 0..3 {
+        f.step(WATCHDOG_MS);
+    }
+    assert!(!f.clock_running(), "a minimised window moves no mark");
+    assert!(f.ctl.borrow().mark_heals().is_empty());
+    f.h.comp.window().set_minimized(false);
+    f.ctl.borrow_mut().on_minimised(false);
+    f.say("C:\\a", OSC_DONE);
+    f.pump_until("finished", |f| f.row(0).mark_state == 3);
+    assert!(!f.clock_running());
+    assert!(
+        !f.ctl.borrow().mark_watchdog_running(),
+        "nothing moves: the watchdog stops too"
+    );
+}
