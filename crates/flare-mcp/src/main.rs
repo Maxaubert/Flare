@@ -12,6 +12,13 @@ fn main() {
         flare_mcp::status_line::status_line_main();
         return;
     }
+    if std::env::args().nth(1).as_deref() == Some(flare_mcp::agy_status_line::AGY_STATUS_LINE_FLAG)
+    {
+        let state = std::env::args().nth(2);
+        std::process::exit(flare_mcp::agy_status_line::agy_status_line_main(
+            state.as_deref(),
+        ));
+    }
     if std::env::args().nth(1).as_deref() == Some(flare_mcp::hook::HOOK_FLAG) {
         match std::env::args().nth(2).as_deref() {
             Some(flare_mcp::hook::SESSION_START_FLAG) => flare_mcp::hook::session_start_main(),

@@ -3,15 +3,21 @@
 //! Flare tab, and the user's own line keeps working exactly as before.
 //!
 //! This is the first time Flare edits another app's settings, so every step is here, pure over paths, and tested:
-//! - [`install`] wraps the user's command: `call "<flare-mcp>" --agy-status-line "<state>" 2>nul || <original>`
+//! - [`install`] wraps the user's command: `call "<flare-mcp>" --agy-status-line "<state>" 2>nul || (<original>)`
 //!   (Windows; `call` keeps every quote under `cmd /c`, assumption A6) or `'<flare-mcp>' --agy-status-line '<state>'
-//!   2>/dev/null || <original>` (`sh -c`). If the program is gone, the shell's `||` runs the original with its stdin
-//!   intact. The original `statusLine` object is kept in Flare's own state file, never in agy's file.
+//!   2>/dev/null || { <original>` + newline + `}` (`sh -c`). The group keeps a compound original (`a && b`, `a; b`,
+//!   `a & b`) whole behind the `||`, so the helper's exit 0 skips all of it. If the program is gone, or the helper has
+//!   no state file and exits 1, the shell's `||` runs the original with its stdin intact. An original that the group
+//!   cannot hold (an unquoted `(` or `)` under `cmd`, a trailing `\` under `sh`) is never wrapped ([`wrappable`]). The
+//!   original `statusLine` object is kept in Flare's own state file, never in agy's file.
 //! - With no command of the user's (none, or `/statusline delete`), nothing is installed (assumption A4 is unverified,
 //!   so the spec's fallback holds).
 //! - Every other key, and the key order, stays; the file is written through a temp file and a rename (mode 0600 on
-//!   Unix, as agy writes it); a file that does not parse is never touched.
-//! - [`restore`] puts the original back exactly, only while the command is still Flare's, then drops the state file.
+//!   Unix, as agy writes it), and only when it did not change since it was read; a file that does not parse is never
+//!   touched. Before Flare's first write, the file as the user had it is copied once to `settings.json.flare-bak`
+//!   (never overwritten).
+//! - [`restore`] puts the original command back, only while the command is still Flare's, and keeps every other
+//!   `statusLine` key as it is now (the user may have changed them through agy); then it drops the state file.
 
 use std::path::{Path, PathBuf};
 
@@ -37,6 +43,10 @@ pub enum Outcome {
     Restored,
     /// Nothing of Flare's was there.
     NotOurs,
+    /// The user's command cannot be grouped safely behind `||`: nothing written (a hook of Flare's was taken out).
+    NotWrappable,
+    /// agy changed the file between Flare's read and its write: nothing written, the next try reads again.
+    Changed,
 }
 
 /// Whether `cmd` is Flare's: the flag after a quoted path to a `flare-mcp` program, with or without `call`.
@@ -50,12 +60,54 @@ pub fn is_ours(cmd: &str) -> bool {
         && head.to_ascii_lowercase().contains("flare-mcp")
 }
 
-/// The user's command inside a Flare command (after its `||`), if any.
+/// The user's command inside a Flare command (after its `||`), if any, without the group [`wrap`] puts around it. An
+/// older line with no group reads as it is.
 pub fn original_in(cmd: &str) -> Option<&str> {
     let at = cmd.find(FLAG)?;
     let rest = &cmd[at..];
     let k = rest.find(" || ")?;
-    Some(rest[k + 4..].trim()).filter(|s| !s.is_empty())
+    let tail = rest[k + 4..].trim();
+    let inner = if let Some(i) = tail.strip_prefix("{ ").and_then(|t| t.strip_suffix("\n}")) {
+        i
+    } else if let Some(i) = tail
+        .strip_prefix('(')
+        .and_then(|t| t.strip_suffix(')'))
+        .filter(|i| !has_bare_paren(i))
+    {
+        i
+    } else {
+        tail
+    };
+    Some(inner.trim()).filter(|s| !s.is_empty())
+}
+
+/// Whether `s` has a `(` or `)` outside double quotes and not escaped with `^` (what ends a `cmd` group early).
+fn has_bare_paren(s: &str) -> bool {
+    let mut quoted = false;
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => quoted = !quoted,
+            '^' if !quoted => {
+                chars.next();
+            }
+            '(' | ')' if !quoted => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Whether `original` can sit in the group [`wrap`] makes: under `cmd`, no bare `(` or `)` (one would end the group
+/// early); under `sh`, no trailing `\` (it would join the closing `}`). One that cannot is never wrapped.
+pub fn wrappable(original: &str, windows: bool) -> bool {
+    let o = original.trim();
+    !o.is_empty()
+        && if windows {
+            !has_bare_paren(o) && !o.contains(['\r', '\n'])
+        } else {
+            !o.ends_with('\\')
+        }
 }
 
 fn quote(p: &Path, windows: bool) -> String {
@@ -67,17 +119,20 @@ fn quote(p: &Path, windows: bool) -> String {
     }
 }
 
-/// The command Flare writes for `original`.
+/// The command Flare writes for `original` (check [`wrappable`] first). The original is grouped, so `||` skips all of
+/// it when the helper ran it: `(..)` under `cmd` (no spaces inside, or `echo` would print them), `{ ..` + newline +
+/// `}` under `sh` (the newline ends a trailing `#` comment before the `}`).
 pub fn wrap(exe: &Path, state: &Path, original: &str, windows: bool) -> String {
+    let original = original.trim();
     if windows {
         format!(
-            "call {} {FLAG} {} 2>nul || {original}",
+            "call {} {FLAG} {} 2>nul || ({original})",
             quote(exe, true),
             quote(state, true)
         )
     } else {
         format!(
-            "{} {FLAG} {} 2>/dev/null || {original}",
+            "{} {FLAG} {} 2>/dev/null || {{ {original}\n}}",
             quote(exe, false),
             quote(state, false)
         )
@@ -99,6 +154,22 @@ fn read_json(p: &Path) -> Result<Option<Value>, ()> {
 
 /// Writes `text` to `path` through a temp file beside it and a rename; mode 0600 on Unix.
 pub fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
+    write_if(path, text, None).map(|_| ())
+}
+
+/// The file's text now; `None` when it does not exist.
+fn text_now(path: &Path) -> std::io::Result<Option<String>> {
+    match std::fs::read_to_string(path) {
+        // sync-ok: the hook runs on a worker or at uninstall
+        Ok(t) => Ok(Some(t)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Like [`write_atomic`], but when `read` is `Some(before)`, only if the file still holds `before` (`None` inside:
+/// it did not exist) just before the rename. False: it changed, and nothing was written.
+fn write_if(path: &Path, text: &str, read: Option<&Option<String>>) -> std::io::Result<bool> {
     let tmp = path.with_extension("json.flare-tmp");
     std::fs::write(&tmp, text)?; // sync-ok: the hook runs on a worker or at uninstall
     #[cfg(unix)]
@@ -106,10 +177,32 @@ pub fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?; // sync-ok: the hook runs on a worker or at uninstall
     }
-    std::fs::rename(&tmp, path).inspect_err(|_| {
-        // sync-ok: the hook runs on a worker or at uninstall
+    if let Some(before) = read
+        && text_now(path).ok().as_ref() != Some(before)
+    {
         let _ = std::fs::remove_file(&tmp); // sync-ok: the hook runs on a worker or at uninstall
-    })
+        return Ok(false);
+    }
+    std::fs::rename(&tmp, path)
+        .inspect_err(|_| {
+            // sync-ok: the hook runs on a worker or at uninstall
+            let _ = std::fs::remove_file(&tmp); // sync-ok: the hook runs on a worker or at uninstall
+        })
+        .map(|()| true)
+}
+
+/// The one-time copy of agy's file as the user had it, beside it: `settings.json.flare-bak`.
+pub fn backup_file(settings: &Path) -> PathBuf {
+    settings.with_extension("json.flare-bak")
+}
+
+/// Copies `text` (agy's file before Flare's first write) to [`backup_file`] once; an existing copy is never replaced.
+fn keep_backup(settings: &Path, text: Option<&str>) -> std::io::Result<()> {
+    let bak = backup_file(settings);
+    match (text, bak.exists()) {
+        (Some(t), false) => write_atomic(&bak, t),
+        _ => Ok(()),
+    }
 }
 
 fn pretty(v: &Value) -> String {
@@ -142,6 +235,7 @@ pub fn install(
     if !settings.parent().is_some_and(Path::is_dir) {
         return Ok(Outcome::NoAgy);
     }
+    let before = text_now(settings)?;
     let Ok(doc) = read_json(settings) else {
         return Ok(Outcome::Unreadable);
     };
@@ -169,6 +263,14 @@ pub fn install(
             return Ok(Outcome::NoOriginal);
         }
     };
+    if !wrappable(&original_cmd, windows) {
+        if cmd.as_deref().is_some_and(is_ours) {
+            restore(settings, state)?;
+        } else {
+            let _ = std::fs::remove_file(state); // sync-ok: the hook runs on a worker or at uninstall
+        }
+        return Ok(Outcome::NotWrappable);
+    }
     let new_cmd = wrap(exe, state, &original_cmd, windows);
     if cmd.as_deref() == Some(new_cmd.as_str()) && stored_original(state).is_some() {
         return Ok(Outcome::Unchanged);
@@ -183,6 +285,9 @@ pub fn install(
         }
         _ => current.clone().unwrap_or(Value::Null),
     };
+    if !cmd.as_deref().is_some_and(is_ours) {
+        keep_backup(settings, before.as_deref())?;
+    }
     if let Some(parent) = state.parent() {
         std::fs::create_dir_all(parent)?; // sync-ok: the hook runs on a worker or at uninstall
     }
@@ -196,13 +301,18 @@ pub fn install(
     if let Some(sl) = sl.as_object_mut() {
         sl.insert("command".into(), Value::String(new_cmd));
     }
-    write_atomic(settings, &pretty(&doc))?;
+    if !write_if(settings, &pretty(&doc), Some(&before))? {
+        return Ok(Outcome::Changed);
+    }
     Ok(Outcome::Installed)
 }
 
-/// Puts the user's original `statusLine` back (or removes it if there was none), only if the command is still
-/// Flare's; then drops the state file. A file that does not parse is never touched.
+/// Puts the user's original command back (or removes `statusLine` if there was none), only if the command is still
+/// Flare's. The `statusLine` object as it is now stays (other keys the user changed through agy are kept); only its
+/// `command` changes. Then the state file goes. A file that does not parse is never touched; a file that changed
+/// between the read and the write is left as it is ([`Outcome::Changed`]).
 pub fn restore(settings: &Path, state: &Path) -> std::io::Result<Outcome> {
+    let before = text_now(settings)?;
     let Ok(Some(mut doc)) = read_json(settings) else {
         let _ = std::fs::remove_file(state); // sync-ok: the hook runs on a worker or at uninstall
         return Ok(if settings.is_file() {
@@ -223,21 +333,24 @@ pub fn restore(settings: &Path, state: &Path) -> std::io::Result<Outcome> {
         let _ = std::fs::remove_file(state); // sync-ok: the hook runs on a worker or at uninstall
         return Ok(Outcome::NotOurs);
     };
-    let original = stored_original(state).unwrap_or_else(|| {
-        // No state file (deleted): the original command after `||`, in the line's own object.
-        let mut o = obj.get("statusLine").cloned().unwrap_or_else(|| json!({}));
-        match original_in(&cmd) {
-            Some(c) => o["command"] = Value::String(c.to_string()),
-            None => o = Value::Null,
+    // The stored original's command; with no state file (deleted), the one after `||` in the line.
+    let original: Option<String> = match stored_original(state) {
+        Some(o) => o.get("command").and_then(Value::as_str).map(str::to_string),
+        None => original_in(&cmd).map(str::to_string),
+    };
+    match original {
+        Some(c) => {
+            if let Some(sl) = obj.get_mut("statusLine").and_then(Value::as_object_mut) {
+                sl.insert("command".into(), Value::String(c));
+            }
         }
-        o
-    });
-    if original.is_null() {
-        obj.shift_remove("statusLine");
-    } else {
-        obj.insert("statusLine".into(), original);
+        None => {
+            obj.shift_remove("statusLine");
+        }
     }
-    write_atomic(settings, &pretty(&doc))?;
+    if !write_if(settings, &pretty(&doc), Some(&before))? {
+        return Ok(Outcome::Changed);
+    }
     let _ = std::fs::remove_file(state); // sync-ok: the hook runs on a worker or at uninstall
     Ok(Outcome::Restored)
 }
@@ -313,7 +426,7 @@ mod tests {
         );
         let cmd = sl["command"].as_str().unwrap();
         assert!(cmd.starts_with("call \"") && is_ours(cmd), "{cmd}");
-        assert!(cmd.ends_with(r#"|| powershell -NoProfile -File "C:\Users\A B\statusline.ps1""#));
+        assert!(cmd.ends_with(r#"|| (powershell -NoProfile -File "C:\Users\A B\statusline.ps1")"#));
         assert_eq!(v["zeta"], json!([1, 2]));
         assert!(
             !h.read().contains("original"),
@@ -391,7 +504,7 @@ mod tests {
         assert_eq!(v["statusLine"]["stack_with_default"], json!(true));
         let cmd = v["statusLine"]["command"].as_str().unwrap();
         assert!(
-            cmd.starts_with('\'') && cmd.ends_with("2>/dev/null || sh ~/sl.sh"),
+            cmd.starts_with('\'') && cmd.ends_with("2>/dev/null || { sh ~/sl.sh\n}"),
             "{cmd}"
         );
         restore(&h.settings(), &h.state()).unwrap();
@@ -469,15 +582,10 @@ mod tests {
         assert_eq!(original_in(r#"call "f" --agy-status-line"#), None);
     }
 
-    /// A6: the `||` fallback with the program gone runs the original with its stdin intact (a real `cmd /c` / `sh -c`).
-    #[test]
-    fn the_fallback_runs_the_original_when_flare_is_gone() {
+    /// Runs `line` through the real shell (`cmd /c` with no window, or `sh -c`) with `input` on stdin: its stdout.
+    fn shell(line: &str, input: &[u8]) -> String {
         use std::io::Write;
         use std::process::{Command, Stdio};
-        let h = Home::new("fallback");
-        let windows = cfg!(windows);
-        let original = if windows { "findstr \"^\"" } else { "cat" };
-        let line = wrap(&h.exe(), &h.state(), original, windows);
         #[cfg(windows)]
         let mut child = {
             use std::os::windows::process::CommandExt;
@@ -493,19 +601,164 @@ mod tests {
         };
         #[cfg(not(windows))]
         let mut child = Command::new("sh")
-            .args(["-c", &line])
+            .args(["-c", line])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(b"{\"x\":1}\n")
-            .unwrap();
+        child.stdin.take().unwrap().write_all(input).unwrap();
         let out = child.wait_with_output().unwrap();
-        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "{\"x\":1}");
+        String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n")
+    }
+
+    /// A6: the `||` fallback with the program gone runs the original with its stdin intact (a real `cmd /c` / `sh -c`).
+    #[test]
+    fn the_fallback_runs_the_original_when_flare_is_gone() {
+        let h = Home::new("fallback");
+        let windows = cfg!(windows);
+        let original = if windows { "findstr \"^\"" } else { "cat" };
+        let line = wrap(&h.exe(), &h.state(), original, windows);
+        assert_eq!(shell(&line, b"{\"x\":1}\n").trim(), "{\"x\":1}");
+    }
+
+    /// Compound originals (`&&`, `&`, `;`, a `#` comment) stay whole behind `||`: with the helper gone they run once
+    /// with stdin; with a helper that exits 0 none of them runs (a real `cmd /c` / `sh -c`).
+    #[test]
+    fn a_compound_original_is_grouped() {
+        let h = Home::new("compound");
+        let windows = cfg!(windows);
+        let originals: &[&str] = if windows {
+            &["findstr \"^\" && echo TWO", "findstr \"^\" & echo TWO"]
+        } else {
+            &[
+                "cat && echo TWO",
+                "cat; echo TWO",
+                "cat || true; echo TWO",
+                "cat; echo TWO # note",
+            ]
+        };
+        // A stand-in helper that prints HELPER and exits 0 without reading stdin.
+        let helper = h.dir.join("A B").join(if windows {
+            "flare-mcp.cmd"
+        } else {
+            "flare-mcp"
+        });
+        std::fs::create_dir_all(helper.parent().unwrap()).unwrap();
+        if windows {
+            std::fs::write(&helper, "@echo HELPER\r\n@exit /b 0\r\n").unwrap();
+        } else {
+            std::fs::write(&helper, "#!/bin/sh\necho HELPER\nexit 0\n").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        }
+        for o in originals {
+            assert!(wrappable(o, windows), "{o}");
+            let gone = wrap(&h.exe(), &h.state(), o, windows);
+            assert_eq!(original_in(&gone), Some(*o), "round trip");
+            assert_eq!(shell(&gone, b"IN\n"), "IN\nTWO\n", "helper gone: {o}");
+            let present = wrap(&helper, &h.state(), o, windows);
+            assert_eq!(
+                shell(&present, b"IN\n").trim(),
+                "HELPER",
+                "helper present: {o}"
+            );
+        }
+    }
+
+    #[test]
+    fn what_cannot_be_grouped_is_never_wrapped() {
+        assert!(!wrappable("echo (x)", true));
+        assert!(!wrappable("if 1==1 (echo a) else (echo b)", true));
+        assert!(wrappable(r#"powershell -Command "& { (Get-Date) }""#, true));
+        assert!(wrappable("echo ^(x^)", true));
+        assert!(!wrappable("a\nb", true));
+        assert!(wrappable("(echo a) && echo b", false));
+        assert!(!wrappable("echo a \\", false));
+        assert!(!wrappable("  ", false));
+        // An older line with no group still reads; a line whose tail is not a whole group reads as it is.
+        assert_eq!(
+            original_in(r#"call "f" --agy-status-line "s" 2>nul || a && b"#),
+            Some("a && b")
+        );
+        assert_eq!(
+            original_in(r#"call "f" --agy-status-line "s" 2>nul || (a) && (b)"#),
+            Some("(a) && (b)")
+        );
+        let h = Home::new("nowrap");
+        std::fs::write(
+            h.settings(),
+            r#"{"statusLine":{"command":"if 1==1 (echo a)"}}"#,
+        )
+        .unwrap();
+        let before = h.read();
+        assert_eq!(
+            install(&h.settings(), &h.state(), &h.exe(), true).unwrap(),
+            Outcome::NotWrappable
+        );
+        assert_eq!(h.read(), before);
+        assert!(!h.state().exists() && !backup_file(&h.settings()).exists());
+    }
+
+    /// Before Flare's first write the file is copied once; a later install never replaces the copy.
+    #[test]
+    fn the_first_write_keeps_a_backup() {
+        let h = Home::new("bak");
+        std::fs::write(h.settings(), USER).unwrap();
+        install(&h.settings(), &h.state(), &h.exe(), true).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(backup_file(&h.settings())).unwrap(),
+            USER
+        );
+        let moved = h.dir.join("staged").join("flare-mcp.exe");
+        install(&h.settings(), &h.state(), &moved, true).unwrap();
+        restore(&h.settings(), &h.state()).unwrap();
+        std::fs::write(h.settings(), r#"{"statusLine":{"command":"node x.js"}}"#).unwrap();
+        install(&h.settings(), &h.state(), &h.exe(), true).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(backup_file(&h.settings())).unwrap(),
+            USER
+        );
+    }
+
+    /// Restore keeps what the user changed through agy beside the command (padding, enabled).
+    #[test]
+    fn restore_keeps_other_keys_changed_since() {
+        let h = Home::new("keys");
+        std::fs::write(h.settings(), USER).unwrap();
+        install(&h.settings(), &h.state(), &h.exe(), true).unwrap();
+        let mut v: Value = serde_json::from_str(&h.read()).unwrap();
+        v["statusLine"]["padding"] = json!(3);
+        v["statusLine"]["enabled"] = json!(false);
+        std::fs::write(h.settings(), v.to_string()).unwrap();
+        assert_eq!(
+            restore(&h.settings(), &h.state()).unwrap(),
+            Outcome::Restored
+        );
+        let v: Value = serde_json::from_str(&h.read()).unwrap();
+        assert_eq!(v["statusLine"]["padding"], json!(3));
+        assert_eq!(v["statusLine"]["enabled"], json!(false));
+        assert_eq!(
+            v["statusLine"]["command"],
+            json!(r#"powershell -NoProfile -File "C:\Users\A B\statusline.ps1""#)
+        );
+    }
+
+    /// A file that changed between the read and the write is left as it is.
+    #[test]
+    fn a_file_changed_since_the_read_is_not_overwritten() {
+        let h = Home::new("race");
+        std::fs::write(h.settings(), "one").unwrap();
+        let read = Some("one".to_string());
+        std::fs::write(h.settings(), "two").unwrap();
+        assert!(!write_if(&h.settings(), "mine", Some(&read)).unwrap());
+        assert_eq!(h.read(), "two");
+        assert!(!h.settings().with_extension("json.flare-tmp").exists());
+        let read = Some("two".to_string());
+        assert!(write_if(&h.settings(), "mine", Some(&read)).unwrap());
+        assert_eq!(h.read(), "mine");
     }
 }

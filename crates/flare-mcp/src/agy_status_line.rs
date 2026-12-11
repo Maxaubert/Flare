@@ -10,8 +10,10 @@
 //!   tab, within 250 ms, and not again within 2 s for the same numbers. Only `quota` and `plan_tier` leave this
 //!   process: never `email`, `cwd`, a transcript path or anything else.
 //!
-//! It never prints anything of its own and always exits 0, so a failing user script no longer counts toward agy's
-//! 30-failure cutoff (the one behaviour change, listed in the spec on purpose).
+//! It never prints anything of its own. With the original in hand it always exits 0, so a failing user script no
+//! longer counts toward agy's 30-failure cutoff (the one behaviour change, listed in the spec on purpose). With no
+//! original in the state file (the file is gone or was reset), it exits 1 before it reads stdin, so the line's own
+//! `|| (<original>)` runs the user's command with stdin intact.
 
 use std::io::{Read, Write};
 use std::path::Path;
@@ -189,8 +191,12 @@ pub fn send(input: &str, tab_token: &str, channel: &mut dyn Channel, dir: &Path,
     true
 }
 
-/// The helper as `main` runs it: the original's stdout on stdout, the report beside it, exit 0.
-pub fn agy_status_line_main(state: Option<&str>) {
+/// The helper as `main` runs it: the original's stdout on stdout, the report beside it; the exit code to use (0, or 1
+/// with stdin unread when the state file has no original, so the shell's `||` runs it).
+pub fn agy_status_line_main(state: Option<&str>) -> i32 {
+    let Some(cmd) = state.and_then(|s| original_command(Path::new(s))) else {
+        return 1;
+    };
     let mut input = Vec::new();
     let _ = std::io::stdin()
         .take(status_line::STDIN_MAX)
@@ -214,18 +220,17 @@ pub fn agy_status_line_main(state: Option<&str>) {
                 .ok()
         });
     let start = Instant::now();
-    if let Some(cmd) = state.and_then(|s| original_command(Path::new(s))) {
-        let out = run_original(&cmd, &input, ORIGINAL_BUDGET);
-        let mut stdout = std::io::stdout();
-        let _ = stdout.write_all(&out);
-        let _ = stdout.flush();
-    }
+    let out = run_original(&cmd, &input, ORIGINAL_BUDGET);
+    let mut stdout = std::io::stdout();
+    let _ = stdout.write_all(&out);
+    let _ = stdout.flush();
     // The send has its own 250 ms budget; it never holds the exit past it.
     if let Some(h) = sender {
         while !h.is_finished() && start.elapsed() < status_line::STATUS_BUDGET {
             std::thread::sleep(Duration::from_millis(5));
         }
     }
+    0
 }
 
 #[cfg(test)]
