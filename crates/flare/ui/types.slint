@@ -76,7 +76,12 @@ export struct MenuRow { label: string, hint: string, icon: string, filled-icon: 
                         flyout: bool, flyout-pick: bool, parent: int,
                         // A plugin's brand logo in place of the icon (its item in the tab menu): path data, filled in
                         // logo-fill on a white rounded tile.
-                        logo: string, logo-fill: color }
+                        logo: string, logo-fill: color,
+                        // A tick box in the icon slot (rule 1520): 0 none, 1 empty, 2 ticked, 3 half, 4 working (a
+                        // spinner), 5 failed (an error border).
+                        check: int,
+                        // The hint's ink: 0 plain (dim), 1 progress (accent), 2 error.
+                        hint-tone: int }
 
 export struct OverflowRow { id: string, label: string, folder: string, needs: bool, loading: bool, settings: bool,
                             mark-state: int, mark-color: color, agent: int }

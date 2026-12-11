@@ -82,7 +82,8 @@ impl AppCtl {
     pub(super) fn claude_menu_rows(&self, tab: &str, rows: &mut Vec<(MenuRowData, String)>) {
         let all = self.claude_all_facts();
         let this = all.iter().find(|t| t.id == tab && t.local);
-        rows.extend(menu_rows(this, &all, rows.len()));
+        let rc = self.rc_sessions(&all);
+        rows.extend(menu_rows(this, &all, &rc, rows.len()));
     }
 
     /// A pick in a tab's menu that is one of the "Claude sessions" rows: handled (true).
@@ -138,6 +139,9 @@ impl AppCtl {
     }
 
     fn claude_run_end(&mut self, ids: &[String], interrupt: bool) {
+        // One job a tab (rule 1524): a Remote Control job that waits goes first, with no key; a tab whose job is typing
+        // or in the status panel is left out of the End.
+        let ids = self.rc_cancel(ids);
         let facts: Vec<TabFacts> = ids.iter().map(|id| self.claude_facts(id)).collect();
         let now = self.now();
         let acts = self.claude_run.end(&facts, interrupt, now);

@@ -742,6 +742,11 @@ impl Emulator {
         (start..=last).map(|l| self.row_text(l)).collect()
     }
 
+    /// The live screen's rows only, top to bottom, whatever the viewport shows (trailing blanks trimmed).
+    pub fn screen_rows(&self) -> Vec<String> {
+        (0..self.rows() as i32).map(|l| self.row_text(l)).collect()
+    }
+
     /// The question watch's rows: the live screen and a screen of scrollback above it, whatever
     /// the viewport shows.
     pub fn watch_rows(&self) -> Vec<String> {
@@ -2584,6 +2589,28 @@ mod tests {
         assert_eq!(w.last().map(String::as_str), Some("line25"));
         e.scroll_view(5);
         assert_eq!(e.watch_rows(), w);
+    }
+
+    /// Rule 1521: the Remote Control reader's rows are the live screen only, top to bottom, whatever the view shows:
+    /// after scrolling, after a clear, and on the alternate screen.
+    #[test]
+    fn the_screen_rows_are_the_live_screen_only() {
+        let mut e = Emulator::new(20, 10);
+        lines(&mut e, 25);
+        let s = e.screen_rows();
+        assert_eq!(s.len(), 10);
+        assert_eq!(s.last().map(String::as_str), Some("line25"));
+        assert_eq!(s.first().map(String::as_str), Some("line16"));
+        e.scroll_view(5);
+        assert_eq!(e.screen_rows(), s, "the view's scroll changes nothing");
+        e.feed(b"\x1b[2J\x1b[H");
+        assert!(e.screen_rows().iter().all(String::is_empty), "cleared");
+        e.feed(b"\x1b[?1049h\x1b[Htop\xc2\xa0 ");
+        let alt = e.screen_rows();
+        assert_eq!(alt.len(), 10);
+        assert_eq!(alt[0], "top", "a trailing no-break space is trimmed too");
+        e.feed(b"\x1b[?1049l");
+        assert_ne!(e.screen_rows()[0], "top");
     }
 
     #[test]

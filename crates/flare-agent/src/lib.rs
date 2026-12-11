@@ -21,6 +21,7 @@ pub mod poll;
 pub mod question;
 pub mod question_watch;
 pub mod question_widget;
+pub mod remote_control;
 pub mod resume;
 pub mod reveal;
 pub mod signal;

@@ -9,7 +9,7 @@ builds it; `docs/parity.md` holds the matching checklist lines.
 ## What reaches a shell
 
 1. **Input to a shell is inert until the user acts.** Strip every ESC and C0 control except TAB, LF, CR (plus DEL and C1 CSI) before any paste; quote each dropped path with a per-shell function (PowerShell single quotes with doubling, bash escape, cmd double quotes); start Windows tools by absolute System32 path. Native: pure functions `sanitize_paste` and `quote_path` in `flare-shells`, `Command::new` with absolute paths only, one unit test per quoting rule. Source: regression-rules.md inert-input (#1, #5); core/renderer/lib/termPaste.ts; core/main/sysTools.ts.
-2. **The only commands written into a shell are the agent resume, dictated text, and (open decision O1) the idle-prompt cd line.** The resume is the shell's startup command, built from argv Flare owns, with the id validated and carried in `FLARE_RESUME_ID`; dictation is one bracketed paste with a trailing space, never Enter. Exception (M8, N30; rule 182): dictation from another app types into a RUNNING Claude prompt and presses Enter, through the checked send only; inside the Flare window dictation only pastes at the cursor and never presses Enter; words for a copy whose window was in front are only pasted. Exception (plugins phase 5, 2026-10-26): a plugin that holds `input`, which the person approved in Settings as full control, types into a tab it may see (its own, any with `tabs`, one a click gave it) through `tabs.input`: one paste the way the person's paste goes (bracketed when the program asked; a control character other than tab and line breaks is refused, not stripped; at most 4 KB; 2 a second per tab) and, when asked, one Enter 300 ms later; the tab, the plugin's generation and its `input` are checked again before each write. The agent never has it (rule 188). Exception (rule 1381, 2026-11-28): the tab menu's "Claude sessions" rows, picked by the person, type only fixed words: `/exit` and a separate Enter into an idle Claude, Escape into a busy one after the person's End now, and the start line `claude [--resume <id>]` at a shell's prompt. Native: no generic "send text to shell" path in the tab code; the pty write API takes typed intents (the plugin's is `TermHandle::plugin_input` with `PluginInput::Paste` or `PluginInput::Enter`, called only by `AppCtl::ctl_tab_input` and `AppCtl::plugin_enter`; the session rows' is `TermHandle::session_key` with `SessionKey`, called only by the session runner in `appctl/claude_glue.rs`). Held for the plugin exception by `tabs_input_types_as_a_paste_with_its_checks_and_the_enter_comes_after`, `the_enter_is_not_pressed_once_the_plugin_is_off_and_a_closed_tab_takes_nothing` and `typing_is_refused_when_empty_too_long_or_holding_a_control_character`. Source: core/main/terminal.ts withResume; core/main/agentResume.ts validResume; core/renderer/lib/dictation.ts finishStop; core/shared/termCwd.ts cdCommand.
+2. **The only commands written into a shell are the agent resume, dictated text, and (open decision O1) the idle-prompt cd line.** The resume is the shell's startup command, built from argv Flare owns, with the id validated and carried in `FLARE_RESUME_ID`; dictation is one bracketed paste with a trailing space, never Enter. Exception (M8, N30; rule 182): dictation from another app types into a RUNNING Claude prompt and presses Enter, through the checked send only; inside the Flare window dictation only pastes at the cursor and never presses Enter; words for a copy whose window was in front are only pasted. Exception (plugins phase 5, 2026-10-26): a plugin that holds `input`, which the person approved in Settings as full control, types into a tab it may see (its own, any with `tabs`, one a click gave it) through `tabs.input`: one paste the way the person's paste goes (bracketed when the program asked; a control character other than tab and line breaks is refused, not stripped; at most 4 KB; 2 a second per tab) and, when asked, one Enter 300 ms later; the tab, the plugin's generation and its `input` are checked again before each write. The agent never has it (rule 188). Exception (rule 1381, 2026-11-28): the tab menu's "Claude sessions" rows, picked by the person, type only fixed words: `/exit` and a separate Enter into an idle Claude, Escape into a busy one after the person's End now, and the start line `claude [--resume <id>]` at a shell's prompt. Exception (rules 1522 and 1523, 2026-12-11): the Remote Control rows type only `/remote-control`, a separate Enter, and the Up arrow of `SessionKey::PanelUp` inside Claude's measured status panel, each after its screen check. Native: no generic "send text to shell" path in the tab code; the pty write API takes typed intents (the plugin's is `TermHandle::plugin_input` with `PluginInput::Paste` or `PluginInput::Enter`, called only by `AppCtl::ctl_tab_input` and `AppCtl::plugin_enter`; the session rows' is `TermHandle::session_key` with `SessionKey`, called only by the session runners in `appctl/claude_glue.rs` and `appctl/rc_glue.rs`). Held for the plugin exception by `tabs_input_types_as_a_paste_with_its_checks_and_the_enter_comes_after`, `the_enter_is_not_pressed_once_the_plugin_is_off_and_a_closed_tab_takes_nothing` and `typing_is_refused_when_empty_too_long_or_holding_a_control_character`. Source: core/main/terminal.ts withResume; core/main/agentResume.ts validResume; core/renderer/lib/dictation.ts finishStop; core/shared/termCwd.ts cdCommand.
 3. **The resume id travels in the environment, and every shell of a kind has the same command line.** Defender judges each new command line inside CreateProcess (700 ms each in Prism Terminal, 3 ms when repeated). Native: set `FLARE_RESUME_ID`, clear it in the startup line before the agent starts, keep each shell kind's command line constant, spawn on a worker, measure a cold restored Claude tab on the release build. Source: regression-rules.md same-command-line (#180); core/main/terminal.ts.
 4. **A claude resume is the newest interactive session of that folder; nothing is guessed.** `--continue` once resumed the wrong conversation. Native: read each transcript's first 4096 bytes, drop a queue-operation first line or a non-cli entrypoint, no session means a plain shell; the lookup runs on a worker, 16 stats at a time. Since rule 1286 this is only the fallback for a Claude tab that saved no session of its own (a file from before the `session` key, or the hooks off); a tab with no session left now comes back as a new blank Claude, and a tab that saved one never takes another. Source: core/main/agentResume.ts; two-apps.md IT RESUMES ONLY YOUR OWN CONVERSATIONS (#87).
 5. **One Ctrl+V is one paste; one image key per agent.** The native paste and the app's paste both ran once. Native: the key handler consumes Ctrl+V and returns handled; the image key is a single lookup by agent kind (ESC v for Claude, ^V otherwise); a test asserts one pty write per key. Source: two-apps.md ONE CTRL+V IS ONE PASTE; core/renderer/lib/termPaste.ts imagePasteKey (#170).
@@ -6107,7 +6107,7 @@ the same key. No entitlement is needed: Flare is hardened, not sandboxed. Held b
 1380. **The "Claude sessions" rows act only on tabs they can act on, and are left out with none.** A tab's menu has
 "End Claude session" while Claude Code (not Codex or agy) runs there, "Start Claude" while the shell waits at its
 prompt with no agent, and the "Claude sessions" flyout with "End all Claude sessions (N)" and "Start Claude in all
-tabs (N)". There is no restart row (Max, 2026-11-28). A tab counts only as a local shell tab of this window with a live
+tabs (N)", then "Remote Control" (rule 1520). There is no restart row (Max, 2026-11-28). A tab counts only as a local shell tab of this window with a live
 shell (never a remote or hidden one). Start needs the poll to have looked and a prompt report after the last key typed.
 A row with N = 0 is left out, the flyout with both. No tab is ever closed and no shell process is touched. Held by
 `each_row_touches_only_its_own_tabs`, `the_rows_show_counts_and_nothing_acts_on_zero_tabs`,
@@ -6143,6 +6143,112 @@ third button exists only for this question; downloads and app-link questions wai
 `wait_ends_each_busy_claude_when_it_next_goes_idle`, `end_now_interrupts_first_and_gives_up_on_a_turn_that_never_rests`,
 `a_busy_claude_asks_and_cancel_does_nothing`, `wait_ends_the_busy_claude_once_it_rests`,
 `end_now_interrupts_then_ends` and `a_third_button_is_the_default_and_tab_walks_the_row`. Source: Max, 2026-11-28.
+
+
+## Remote Control in the Claude sessions flyout (2026-12-11)
+
+Spec `docs/superpowers/specs/2026-12-11-remote-control-flyout-design.md`, mockup variant 3 picked by Max on 2026-12-11.
+Every screen string is MEASURED (plan step 0, Claude Code 2.1.345, fixture
+`crates/flare-agent/tests/fixtures/remote_control_screens.json`).
+
+1520. **The "Remote Control" row and its flyout.** The "Claude sessions" flyout ends in "Remote Control" with the hint
+"N of M" (N on, M listed) whenever a Claude session is listed. It opens a second flyout: "All sessions", then one row
+per local Claude tab of this window (the tabs "End all" counts, in strip order, labelled as the strip labels them).
+Each row has a tick box in the icon slot and a word only for progress or trouble ("Turning on", "Turning off", "Waits
+until idle", "Failed"). No icon on tabs and none in the rows. The rows a menu has are fixed when it opens. Held by
+`the_remote_control_row_counts_on_and_listed_sessions`, `only_local_claude_tabs_are_listed`,
+`no_claude_session_means_no_remote_control_row`, `the_rc_paths_round_trip`,
+`the_flyout_lists_each_claude_tab_with_its_box`, `menu_tick_box_draws_each_state_at_every_scale`,
+`menu_tick_draws_at_full_size_at_every_scale` and `menu_hint_tones_use_their_ink`. Source: Max, 2026-12-11.
+
+1521. **The state is read hook first, screen second, and an unread state types nothing.** In order: the fullscreen
+header, read only on the alternate screen (its three logo rows at the top, the last ending ` · /rc` or
+` · /rc connecting…`, or whole with no `/rc` text and room for the longest suffix, which is `Off`); the selected
+`/remote-control` slash row or the status panel; the result row right under a transcript `❯ /remote-control` with
+nothing after it; the runner's own measured result until a newer hook report, in the Claude session it was read in
+only; the turn hooks' report (`rc=1` or `rc=0` from UserPromptSubmit and Stop: whether
+`CLAUDE_CODE_BRIDGE_SESSION_ID` is set, never its value, counted only for the tab's current Claude session). With none,
+the row is greyed, disabled, with no word (Max's Q2). Text inside the conversation never counts. Held by
+`each_measured_state_reads_as_itself`, `no_header_or_footer_reads_unknown`, `off_needs_the_row_that_would_carry_rc`,
+`a_narrow_tab_reads_unknown_not_off`, `a_reply_that_mentions_rc_active_is_not_the_state`,
+`the_result_row_counts_only_right_under_its_echo`, `the_reading_takes_the_screen_then_the_newest_report`,
+`unknown_state_types_nothing`, `the_bridge_flag_is_read_only_from_a_turns_signal`,
+`the_turn_hooks_say_remote_control_on_or_off_never_its_id`, `the_hook_reports_remote_control_for_its_own_session_only`,
+`the_screen_rows_are_the_live_screen_only`, `an_unknown_tab_is_greyed_and_gets_nothing` and
+`the_hook_report_reads_when_the_header_is_gone`, `a_header_off_the_alternate_screen_is_no_reading`,
+`a_result_counts_only_in_its_own_session` and `a_failure_goes_with_its_session`. Source: Max, 2026-12-11 (hook first,
+screen second).
+
+1522. **A tick types `/remote-control` and a separate Enter only into an idle Claude read off, with an empty box.**
+Never into a tab narrower than the 140 columns step 0 measured (the row is greyed), and never once the shell reported
+its prompt (a stale Claude mark). The Enter comes 300 ms later and only once the box shows exactly `/remote-control` and the selected slash row reads
+"Control this session from your phone or claude.ai/code" (given up after 2 s more with no Enter). A question box, a
+draft, no box, or a state that changed while it waited types nothing ("Failed" for a draft, no box or an unread
+state). The connect is watched for 30 s. A slash row that reads "Disconnect Remote Control" (on after all) gets the
+Enter and then Enter on `❯ Continue` only, which changes nothing. Claude's first-use question gets no key. Held by
+`a_tick_types_only_into_a_known_off_session`, `an_active_session_is_never_typed_into_by_a_tick`,
+`the_enter_waits_for_the_echo`, `a_question_after_the_command_holds_the_enter_back`,
+`a_draft_or_no_box_types_nothing_and_shows_failed`, `the_state_changed_while_queued_so_nothing_is_typed`,
+`the_connect_is_watched_until_active_or_failed_or_timeout`,
+`the_connected_panel_after_a_tick_is_closed_with_the_measured_key`, `the_first_use_dialog_gets_no_key`,
+`a_tick_types_the_command_then_enter_after_the_echo`, `a_tick_walks_the_fixture_screens`, `a_narrow_tab_types_nothing`,
+`a_narrow_tab_gets_no_key`, `a_stale_claude_mark_with_the_shell_prompt_types_nothing` and
+`a_reply_that_quotes_the_first_use_words_is_no_dialog`. Source: Max, 2026-12-11.
+
+1523. **An untick walks the measured panel one screen-checked key at a time.** `/remote-control`, then Enter only with
+the slash row "Disconnect Remote Control", then Up (`ESC [ A`) with `❯ Continue` up, Up with `❯ Show QR code` up, and
+Enter with `❯ Disconnect this session` up; each key only once its own screen shows exactly as measured (the whole
+panel: edge, title, text, the three choices in order, the footer), at least 120 ms apart. Any other screen in time: no
+more keys at all, and the row shows "Failed" (after an Up the screen may still show `❯ Continue` while the Up is on its
+way, so an exit Enter could land on another choice; the panel may stay up for Max). A slash row that reads "Control
+this session..." (off already) never gets its Enter: it would connect, and the command stays in the box (crumb
+outcome `left-in-box`). The disconnect is watched
+for 10 s. No `n`, Escape or Backspace is ever sent. Held by `an_untick_presses_each_panel_key_only_after_its_screen`,
+`a_panel_that_does_not_match_gets_no_disconnect_key`, `an_untick_never_presses_enter_on_the_connect_row`,
+`the_untick_is_watched_until_off`, `the_panel_steps_match_only_the_measured_screens`,
+`the_slash_row_names_its_direction`, `the_fixture_keys_are_the_measured_ones`, `the_keys_written_are_the_measured_bytes`,
+`an_untick_walks_the_measured_panel` and `an_untick_walks_the_fixture_screens`.
+Source: Max, 2026-12-11 (Q6: untick only with fixed, screen-checked keys); step 0 round 2.
+
+1524. **One job a tab; a busy session waits with no interrupt; a click cancels a waiting job.** A busy Claude shows
+"Waits until idle" for as long as the tab lives (Max's Q5); a click on that row cancels it with no key. A second click
+while a job types never types a second `/remote-control`. "End all" cancels a tab's Remote Control job that only waits;
+a tab whose job has typed the command or is in the status panel is left out of the End (crumb `claude-session-end`,
+outcome `skipped-remote-control`). No Remote Control job starts in a tab whose `/exit` is under way. A tab that closes
+or stops running Claude drops its job; a closed tab's row stays greyed in an open menu, typed into by nothing.
+Each finished job writes one `claude-remote-control` crumb (tab, on or off, outcome), never the bridge id. Held by
+`a_busy_session_waits_until_idle_with_no_interrupt`, `a_second_click_cancels_a_queued_job_and_types_nothing`,
+`a_second_click_never_types_twice`, `a_closed_tab_drops_its_job`, `a_busy_tab_shows_waits_until_idle_and_acts_when_idle`,
+`end_all_cancels_a_queued_remote_control_job`, `end_all_takes_only_a_waiting_job`,
+`end_all_leaves_a_tab_whose_remote_control_job_is_typing` and `a_tab_closed_under_the_open_menu_gets_nothing`. Source:
+Max, 2026-12-11.
+
+1525. **"All sessions".** Its box is ticked when every row that can act is on, half when some row is on, empty when
+none is; its hint is "N of M on" with the "Remote Control" row's numbers (M counts every listed session, Max's Q4, a
+closed tab's greyed row in an open menu included). A
+click ticks every acting row that is off, or unticks them all when every acting row is on. Greyed rows and rows with a
+job are never touched; with no acting row it is disabled. No confirm. Held by
+`all_sessions_ticks_the_off_ones_or_unticks_when_all_are_on`, `all_sessions_never_touches_greyed_rows` and
+`all_sessions_ticks_every_off_tab_once`. Source: Max, 2026-12-11.
+
+1526. **A context menu has at most two flyout levels.** The second flyout hangs from a flyout row of the first by the
+same rules (6 px overlap, flips left at the right edge, under or over its row when no side fits as rule 1331, capped
+and scrolling as rule 1333), and the 300 ms grace period covers each level: leaving a first-level row closes the
+second after it, leaving to a plain panel row closes both. A flyout row inside the second level opens nothing and
+draws no chevron. Escape, a press outside, a blur and every open reset both. Held by
+`there_are_two_flyout_levels_and_never_three`, `the_second_flyout_sits_beside_the_first_overlapping_6_px`,
+`the_second_flyout_flips_left_at_the_right_edge`, `the_second_flyout_stacks_when_no_side_fits`,
+`the_second_flyout_caps_and_scrolls`, `leaving_a_level_one_row_closes_level_two_after_the_grace_period`,
+`escape_closes_both_levels` and `a_nested_flyout_row_shows_its_hint_and_chevron`. Source: spec section 9.
+
+1527. **Keep-open rows act and leave every open panel up; rows update in place.** A Remote Control row's pick does not
+take the menu: it acts, and the open menu's Remote Control rows are written row by row on the existing model (label,
+hint, tone, box, disabled only), at once on every pick, key typed or job let go, and for plain terminal output at
+most every 100 ms (a timer writes the last of it). A tab that closes or leaves Claude keeps its row, greyed. The End and
+Start counts refresh on the next open. Held by `a_keep_open_row_in_the_second_flyout_leaves_all_three_panels_up`,
+`rows_set_in_place_keep_both_flyouts_open`, `a_refresh_changes_the_rows_in_place`,
+`a_tick_types_the_command_then_enter_after_the_echo` and `a_click_on_a_session_row_keeps_both_flyouts_open` (the real
+window's own pick). Source: spec 3.4.
 
 
 ## Panel launcher and "Open in" (2026-11-24)

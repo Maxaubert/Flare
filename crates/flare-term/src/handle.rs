@@ -48,15 +48,34 @@ pub enum PluginInput<'a> {
 /// idle Claude the way the person's `/exit` does (its Enter is a separate `Enter`, a moment later); `Interrupt` is
 /// Claude's own Escape ("esc to interrupt"); `Start` types the start line of
 /// `flare_shells::resume::typed_start_line` and its Enter at a shell's prompt, the id checked again here.
+/// `RemoteControl` and `PanelUp` are the Remote Control rows' (rules 1522 and 1523): the command `/remote-control`, and
+/// the Up arrow (`ESC [ A`, MEASURED in plan step 0) that walks Claude's status panel one choice up.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SessionKey<'a> {
     Exit,
     Enter,
     Interrupt,
+    RemoteControl,
+    PanelUp,
     Start {
         shell: &'a str,
         resume: Option<&'a str>,
     },
+}
+
+impl SessionKey<'_> {
+    /// The bytes of a fixed key (all but `Start`, whose line is made for its shell). The one table `session_key`
+    /// writes from, so a test can hold it against the keys plan step 0 measured.
+    pub fn fixed_bytes(&self) -> Option<&'static [u8]> {
+        match self {
+            SessionKey::Exit => Some(b"/exit"),
+            SessionKey::Enter => Some(b"\r"),
+            SessionKey::Interrupt => Some(b"\x1b"),
+            SessionKey::RemoteControl => Some(b"/remote-control"),
+            SessionKey::PanelUp => Some(b"\x1b[A"),
+            SessionKey::Start { .. } => None,
+        }
+    }
 }
 
 /// What a remote viewer typed on a host tab (remote sessions PR 2, rule 279): the second typed path beside the plugin's,
@@ -850,9 +869,6 @@ impl TermHandle {
         }
         let line;
         let bytes: &[u8] = match key {
-            SessionKey::Exit => b"/exit",
-            SessionKey::Enter => b"\r",
-            SessionKey::Interrupt => b"\x1b",
             SessionKey::Start { shell, resume } => {
                 let resume = resume.filter(|r| flare_agent::signal::is_session_id(r));
                 let Some(l) = flare_shells::resume::typed_start_line(shell, resume) else {
@@ -861,6 +877,7 @@ impl TermHandle {
                 line = format!("{l}\r");
                 line.as_bytes()
             }
+            fixed => fixed.fixed_bytes().unwrap_or_default(),
         };
         self.sh.finish_reveal();
         self.sh.snap_to_bottom();
@@ -928,6 +945,12 @@ impl TermHandle {
     /// empty prompt box is not a draft).
     pub fn typed_tail(&self, rows: usize) -> Vec<String> {
         self.emu.lock().typed_tail(rows)
+    }
+
+    /// The live screen's rows, top to bottom, whatever the viewport shows (trailing blanks trimmed): what the Remote
+    /// Control reader reads (the fullscreen header is the screen's top row, rule 1521).
+    pub fn screen_rows(&self) -> Vec<String> {
+        self.emu.lock().screen_rows()
     }
 
     /// The question watch's rows: the live screen and a screen of history above it.
@@ -1973,11 +1996,12 @@ mod tests {
         assert!(t.h.session_key(SessionKey::Exit));
         assert!(t.h.session_key(SessionKey::Enter));
         assert!(t.h.session_key(SessionKey::Interrupt));
-        wait_until("the keys", || t.fake().written() == b"/exit\r\x1b");
-        assert_eq!(
-            t.h.drain_events(),
-            vec![TermEvent::Typed, TermEvent::Typed, TermEvent::Typed]
-        );
+        assert!(t.h.session_key(SessionKey::RemoteControl));
+        assert!(t.h.session_key(SessionKey::PanelUp));
+        wait_until("the keys", || {
+            t.fake().written() == b"/exit\r\x1b/remote-control\x1b[A"
+        });
+        assert_eq!(t.h.drain_events(), vec![TermEvent::Typed; 5]);
         let id = "5a1d0c2e-1111-4222-8333-94445555a666";
         assert!(t.h.session_key(SessionKey::Start {
             shell: "pwsh",
@@ -1991,7 +2015,7 @@ mod tests {
             shell: "wsl-Arch",
             resume: None,
         }));
-        let want = format!("/exit\r\x1bclaude --resume {id}\rclaude\r");
+        let want = format!("/exit\r\x1b/remote-control\x1b[Aclaude --resume {id}\rclaude\r");
         wait_until("the lines", || t.fake().written() == want.as_bytes());
         std::thread::sleep(std::time::Duration::from_millis(50)); // sync-ok: test code only
         assert_eq!(

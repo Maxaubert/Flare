@@ -8,6 +8,7 @@
 use std::collections::BTreeMap;
 
 use crate::menus_ui::MenuRowData;
+use crate::remote_control::{Check, RowView, Tone, all_target, all_view};
 
 /// What the window knows of one tab, read fresh at every step.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -70,6 +71,11 @@ impl TabFacts {
 /// The tabs "End all Claude sessions" touches, in the order given (strip order).
 pub fn end_targets(tabs: &[TabFacts]) -> Vec<String> {
     ids(tabs, TabFacts::can_end)
+}
+
+/// The sessions the "Remote Control" flyout lists (rule 1520): the local Claude tabs, as "End all" counts them.
+pub fn rc_listed(tabs: &[TabFacts]) -> Vec<String> {
+    end_targets(tabs)
 }
 
 /// The tabs "Start Claude in all tabs" touches.
@@ -136,9 +142,13 @@ pub const GROUP: &str = "Claude sessions";
 /// that have something to act on, each with its count. A row with nothing to act on is left out, and the flyout too
 /// when both are. `this` is None for a tab that is no shell tab (Settings). `first_index` is the index the first
 /// returned row will have in the whole menu (the flyout's children name their parent by index).
+///
+/// `rc`: the Remote Control sessions (rule 1520), in strip order: with any, the flyout ends in the "Remote Control" row
+/// and its own flyout ([`rc_rows`]).
 pub fn menu_rows(
     this: Option<&TabFacts>,
     all: &[TabFacts],
+    rc: &[RcSession],
     first_index: usize,
 ) -> Vec<(MenuRowData, String)> {
     let mut rows = Vec::new();
@@ -189,8 +199,143 @@ pub fn menu_rows(
             r.parent = parent;
             rows.push((r, path));
         }
+        if !rc.is_empty() {
+            let at = first_index + rows.len();
+            rows.extend(rc_rows(rc, parent, at));
+        }
     }
     rows
+}
+
+/// One session of the "Remote Control" flyout: its tab, its title as the strip shows it, and its row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RcSession {
+    pub id: String,
+    pub title: String,
+    pub view: RowView,
+}
+
+pub const RC_HEAD: &str = "Remote Control";
+pub const RC_ALL: &str = "All sessions";
+
+/// A Remote Control row's pick ([`ROW`] then `rc-all`, or `rc:` and the tab id).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RcPick {
+    All,
+    Tab(String),
+}
+
+impl RcPick {
+    pub fn path(&self) -> String {
+        match self {
+            RcPick::All => format!("{ROW}rc-all"),
+            RcPick::Tab(id) => format!("{ROW}rc:{id}"),
+        }
+    }
+
+    pub fn of_path(path: &str) -> Option<RcPick> {
+        let w = path.strip_prefix(ROW)?;
+        if w == "rc-all" {
+            return Some(RcPick::All);
+        }
+        let id = w.strip_prefix("rc:")?;
+        (!id.is_empty()).then(|| RcPick::Tab(id.to_string()))
+    }
+}
+
+/// The path of the "Remote Control" row itself (it only opens its flyout).
+pub fn rc_head_path() -> String {
+    format!("{ROW}rc")
+}
+
+/// The words of the "Remote Control" row's hint and the "All sessions" row's hint. `listed`: the session rows the menu
+/// shows (spec 4.4: M counts every row Max sees, a closed tab's greyed row included).
+fn rc_hints(sessions: &[RcSession], listed: usize) -> (Check, String, String) {
+    let views: Vec<RowView> = sessions.iter().map(|s| s.view).collect();
+    let (check, n, _) = all_view(&views);
+    let m = listed.max(n);
+    (check, format!("{n} of {m}"), format!("{n} of {m} on"))
+}
+
+/// The "Remote Control" row (a flyout row under `parent`, at index `at` of the menu), then its flyout: "All sessions"
+/// and one row per session (rule 1520). Every row of that flyout keeps the menu open (rule 1527).
+pub fn rc_rows(sessions: &[RcSession], parent: i32, at: usize) -> Vec<(MenuRowData, String)> {
+    let mut rows = Vec::new();
+    let (check, head_hint, all_hint) = rc_hints(sessions, sessions.len());
+    let mut head = MenuRowData::labelled(RC_HEAD);
+    head.flyout = true;
+    head.hint = head_hint;
+    head.parent = parent;
+    rows.push((head, rc_head_path()));
+    let me = i32::try_from(at).unwrap_or(i32::MAX);
+    let views: Vec<RowView> = sessions.iter().map(|s| s.view).collect();
+    let mut all = MenuRowData::labelled(RC_ALL);
+    all.parent = me;
+    all.keep_open = true;
+    all.check = check;
+    all.hint = all_hint;
+    all.disabled = all_target(&views).is_none();
+    rows.push((all, RcPick::All.path()));
+    for s in sessions {
+        rows.push((rc_session_row(s, me), RcPick::Tab(s.id.clone()).path()));
+    }
+    rows
+}
+
+fn rc_session_row(s: &RcSession, parent: i32) -> MenuRowData {
+    let mut r = MenuRowData::labelled(&s.title);
+    r.parent = parent;
+    r.keep_open = true;
+    r.check = s.view.check;
+    r.hint = s.view.word.to_string();
+    r.hint_tone = s.view.tone;
+    r.disabled = !s.view.enabled;
+    r
+}
+
+/// The Remote Control rows as they are now, for rows already in an open menu (rule 1527: only label, hint, tone, box
+/// and disabled change; no row is added, dropped or moved). `row` is the row as it stands, `path` its path, `listed`
+/// the number of session rows the menu shows (a closed tab's row stays, and still counts in M).
+pub fn rc_refresh(
+    row: &MenuRowData,
+    path: &str,
+    sessions: &[RcSession],
+    listed: usize,
+) -> Option<MenuRowData> {
+    let mut r = row.clone();
+    if path == rc_head_path() {
+        r.hint = rc_hints(sessions, listed).1;
+        return Some(r);
+    }
+    match RcPick::of_path(path)? {
+        RcPick::All => {
+            let (check, _, hint) = rc_hints(sessions, listed);
+            let views: Vec<RowView> = sessions.iter().map(|s| s.view).collect();
+            r.check = check;
+            r.hint = hint;
+            r.disabled = all_target(&views).is_none();
+        }
+        RcPick::Tab(id) => match sessions.iter().find(|s| s.id == id) {
+            Some(s) => {
+                let fresh = rc_session_row(s, row.parent);
+                r.label = fresh.label;
+                r.check = fresh.check;
+                r.hint = fresh.hint;
+                r.hint_tone = fresh.hint_tone;
+                r.disabled = fresh.disabled;
+            }
+            // The tab closed or Claude left while the menu is open: greyed, as it was.
+            None => {
+                r.disabled = true;
+                r.hint = String::new();
+                r.hint_tone = Tone::Plain;
+                if r.check == Check::Working {
+                    r.check = Check::Empty;
+                }
+            }
+        },
+    }
+    Some(r)
 }
 
 /// The busy question's words (rule 1382): title, body, the primary (interrupt first) and the alternative (wait).
@@ -477,6 +622,11 @@ impl Runner {
         !self.jobs.is_empty()
     }
 
+    /// An end is under way in `id`.
+    pub fn has(&self, id: &str) -> bool {
+        self.jobs.contains_key(id)
+    }
+
     /// The tabs under way.
     #[cfg(test)]
     pub fn tabs(&self) -> Vec<String> {
@@ -583,7 +733,7 @@ mod tests {
     #[test]
     fn the_rows_show_counts_and_nothing_acts_on_zero_tabs() {
         let tabs = vec![claude("a"), claude("b"), shell("c")];
-        let rows = menu_rows(Some(&tabs[0]), &tabs, 2);
+        let rows = menu_rows(Some(&tabs[0]), &tabs, &[], 2);
         assert_eq!(
             labels(&rows),
             [
@@ -602,21 +752,167 @@ mod tests {
         assert_eq!(Pick::of_path(&rows[0].1), Some(Pick::EndTab));
         assert_eq!(Pick::of_path(&rows[3].1), Some(Pick::StartAll));
         // A plain shell's own menu: Start Claude.
-        let rows = menu_rows(Some(&tabs[2]), &tabs, 2);
+        let rows = menu_rows(Some(&tabs[2]), &tabs, &[], 2);
         assert_eq!(labels(&rows)[0], START_TAB);
         // Only plain shells: the end row is left out.
         let shells = vec![shell("c"), shell("d")];
         assert_eq!(
-            labels(&menu_rows(None, &shells, 1)),
+            labels(&menu_rows(None, &shells, &[], 1)),
             [GROUP, "Start Claude in all tabs (2)"]
         );
-        assert!(menu_rows(None, &shells, 1)[0].0.group, "its own group");
+        assert!(menu_rows(None, &shells, &[], 1)[0].0.group, "its own group");
         // Nothing to act on anywhere: no row at all.
         let mut busy_shell = shell("e");
         busy_shell.at_prompt = false;
-        assert!(menu_rows(Some(&busy_shell), &[busy_shell.clone()], 2).is_empty());
+        assert!(menu_rows(Some(&busy_shell), &[busy_shell.clone()], &[], 2).is_empty());
         assert_eq!(Pick::of_path("C:\\claude:end-all"), None);
         assert_eq!(Pick::of_path(&format!("{ROW}nope")), None);
+    }
+
+    fn view(check: Check, on: bool, enabled: bool) -> RowView {
+        RowView {
+            check,
+            word: "",
+            tone: Tone::Plain,
+            enabled,
+            on,
+            acts: enabled,
+        }
+    }
+
+    fn session(id: &str, v: RowView) -> RcSession {
+        RcSession {
+            id: id.into(),
+            title: format!("tab {id}"),
+            view: v,
+        }
+    }
+
+    /// Rule 1520: the "Remote Control" row ends the flyout with "N of M", and its own flyout lists "All sessions" and
+    /// each session, every row keeping the menu open, with no icon.
+    #[test]
+    fn the_remote_control_row_counts_on_and_listed_sessions() {
+        let tabs = vec![claude("a"), claude("b"), claude("c"), shell("d")];
+        let rc = vec![
+            session("a", view(Check::Ticked, true, true)),
+            session("b", view(Check::Empty, false, true)),
+            session("c", view(Check::Empty, false, false)),
+        ];
+        let rows = menu_rows(Some(&tabs[0]), &tabs, &rc, 2);
+        assert_eq!(
+            labels(&rows),
+            [
+                END_TAB,
+                GROUP,
+                "End all Claude sessions (3)",
+                "Start Claude in all tabs (1)",
+                RC_HEAD,
+                RC_ALL,
+                "tab a",
+                "tab b",
+                "tab c"
+            ]
+        );
+        let head = &rows[4].0;
+        assert!(
+            head.flyout && head.parent == 3,
+            "the last child of the flyout at index 3"
+        );
+        assert_eq!(head.hint, "1 of 3");
+        assert_eq!(rows[4].1, rc_head_path());
+        assert!(
+            rows[5..].iter().all(|(r, _)| r.parent == 6),
+            "under the row at index 6"
+        );
+        assert!(
+            rows[5..]
+                .iter()
+                .all(|(r, _)| r.keep_open && r.icon.is_empty())
+        );
+        assert_eq!(rows[5].0.hint, "1 of 3 on");
+        assert_eq!(rows[5].0.check, Check::Half);
+        assert_eq!(
+            rows[6..].iter().map(|(r, _)| r.check).collect::<Vec<_>>(),
+            [Check::Ticked, Check::Empty, Check::Empty]
+        );
+        assert!(rows[8].0.disabled, "the greyed session");
+        assert!(
+            rows[..5]
+                .iter()
+                .all(|(r, _)| !r.keep_open && r.check == Check::None)
+        );
+    }
+
+    /// Rule 1520: only the local Claude tabs are listed (End all's tabs): no Codex, plain shell, remote or other tab.
+    #[test]
+    fn only_local_claude_tabs_are_listed() {
+        let mut remote = claude("remote");
+        remote.local = false;
+        let mut codex = shell("codex");
+        codex.other_agent = true;
+        assert_eq!(rc_listed(&[claude("a"), remote, codex, shell("s")]), ["a"]);
+    }
+
+    /// Rule 1525: "All sessions" is disabled when no row can act, and its box follows the acting rows only.
+    #[test]
+    fn all_sessions_never_touches_greyed_rows() {
+        let rc = vec![
+            session("a", view(Check::Ticked, true, true)),
+            session("b", view(Check::Empty, false, false)),
+        ];
+        let rows = rc_rows(&rc, 1, 4);
+        assert_eq!(rows[1].0.check, Check::Ticked, "every acting row is on");
+        assert!(!rows[1].0.disabled);
+        let grey = vec![session("b", view(Check::Empty, false, false))];
+        assert!(rc_rows(&grey, 1, 4)[1].0.disabled);
+    }
+
+    /// Rule 1520: the Remote Control paths name their row, and no other path reads as one.
+    #[test]
+    fn the_rc_paths_round_trip() {
+        assert_eq!(RcPick::of_path(&RcPick::All.path()), Some(RcPick::All));
+        let t = RcPick::Tab("tab-7".into());
+        assert_eq!(RcPick::of_path(&t.path()), Some(t));
+        assert_eq!(RcPick::of_path(&rc_head_path()), None);
+        assert_eq!(RcPick::of_path(&format!("{ROW}rc:")), None);
+        assert_eq!(RcPick::of_path("rc:tab-7"), None);
+        assert_eq!(Pick::of_path(&RcPick::All.path()), None);
+    }
+
+    /// Rule 1520: no Claude session listed, no "Remote Control" row.
+    #[test]
+    fn no_claude_session_means_no_remote_control_row() {
+        let shells = vec![shell("c"), shell("d")];
+        assert!(!labels(&menu_rows(None, &shells, &[], 1)).contains(&RC_HEAD.to_string()));
+    }
+
+    /// Rule 1527: a refresh changes only the words, box and disabled of an existing row; a closed tab greys its row.
+    #[test]
+    fn a_refresh_changes_the_rows_in_place() {
+        let rc = vec![session("a", view(Check::Empty, false, true))];
+        let rows = rc_rows(&rc, 1, 4);
+        let now = vec![session("a", view(Check::Ticked, true, true))];
+        let head = rc_refresh(&rows[0].0, &rows[0].1, &now, 1).expect("head");
+        assert_eq!(
+            (head.hint.as_str(), head.parent, head.flyout),
+            ("1 of 1", 1, true)
+        );
+        let all = rc_refresh(&rows[1].0, &rows[1].1, &now, 1).expect("all");
+        assert_eq!((all.check, all.hint.as_str()), (Check::Ticked, "1 of 1 on"));
+        let a = rc_refresh(&rows[2].0, &rows[2].1, &now, 1).expect("a");
+        assert_eq!((a.check, a.parent, a.keep_open), (Check::Ticked, 4, true));
+        let gone = rc_refresh(&rows[2].0, &rows[2].1, &[], 1).expect("gone");
+        assert!(gone.disabled && gone.label == "tab a");
+        // Spec 4.4: the closed tab's row stays, so it still counts in M.
+        let head = rc_refresh(&rows[0].0, &rows[0].1, &[], 1).expect("head");
+        assert_eq!(head.hint, "0 of 1");
+        let all = rc_refresh(&rows[1].0, &rows[1].1, &[], 1).expect("all");
+        assert_eq!(all.hint, "0 of 1 on");
+        assert_eq!(
+            rc_refresh(&rows[0].0, "", &now, 1),
+            None,
+            "not a Remote Control row"
+        );
     }
 
     #[test]

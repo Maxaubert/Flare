@@ -989,6 +989,12 @@ export component AppWindow inherits Window {
     out property <length> menu-panel-y: menu.panel-y;
     out property <length> menu-w: menu.panel-w;
     out property <length> menu-h: menu.panel-h;
+    // The menu's flyout levels (rule 1526), for the tests: which rows they hang from, and the second level's place.
+    in-out property <int> menu-open-sub <=> menu.open-sub;
+    in-out property <int> menu-open-sub2 <=> menu.open-sub2;
+    out property <bool> menu-fly2-open: menu.fly2-open;
+    out property <length> menu-fly2-x: menu.fly2-x;
+    out property <length> menu-fly2-y: menu.fly2-y;
     // A Settings row's action menu's panel (rule 1281), for the tests.
     out property <length> row-menu-panel-x: row-menu.panel-x;
     out property <length> row-menu-panel-y: row-menu.panel-y;

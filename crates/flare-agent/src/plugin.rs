@@ -1394,6 +1394,101 @@ mod tests {
         assert!(stdout.contains(&format!("session={SESSION}")), "{stdout}");
     }
 
+    /// Rule 1521: a turn's hook says whether Remote Control is connected (rc=1 or rc=0), never the bridge id, and a
+    /// hook without +sid says nothing of it.
+    #[cfg(windows)]
+    #[test]
+    fn the_turn_hooks_say_remote_control_on_or_off_never_its_id() {
+        use crate::signal::parse_bridge;
+        use std::os::windows::process::CommandExt;
+        use std::process::{Command, Stdio};
+
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let system = system_directory().expect("system directory");
+        install_plugin(&plugin_root(), tmp.path(), &system).expect("install"); // sync-ok: test fixture on a temp folder
+        let hook = tmp.path().join("hook.cmd");
+        let cmd = system_cmd_path(&system).expect("cmd path");
+        let bridge = "cse_0123456789abcdefSECRET&calc";
+        let run = |args: &[&str], value: Option<&str>| {
+            let mut c = Command::new(&cmd); // sync-ok: test fixture on a temp folder
+            c.args(["/d", "/c", "call"])
+                .arg(&hook)
+                .args(args)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .env("CLAUDE_CODE_SESSION_ID", SESSION)
+                .env_remove("CLAUDE_CODE_BRIDGE_SESSION_ID")
+                .creation_flags(CREATE_NO_WINDOW);
+            if let Some(v) = value {
+                c.env("CLAUDE_CODE_BRIDGE_SESSION_ID", v);
+            }
+            let out = c.output().expect("cmd.exe runs the hook");
+            let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+            let line: serde_json::Value = serde_json::from_str(stdout.trim()).expect("json");
+            let seq = line["terminalSequence"].as_str().expect("seq").to_string();
+            seq[6..seq.len() - 1].to_string()
+        };
+        let on = run(&["done", "+sid"], Some(bridge));
+        assert_eq!(parse_bridge(&on), Some(true), "{on}");
+        assert!(!on.contains("SECRET") && !on.contains("cse_"), "{on}");
+        assert_eq!(parse_bridge(&run(&["working", "+sid"], None)), Some(false));
+        assert_eq!(
+            parse_bridge(&run(&["working", "+sid"], Some(""))),
+            Some(false)
+        );
+        assert_eq!(parse_bridge(&run(&["question"], Some(bridge))), None);
+        assert_eq!(
+            parse_bridge(&run(&["failed", "rate_limit"], Some(bridge))),
+            None
+        );
+    }
+
+    /// Rule 1521 on macOS: as the Windows test, through `/bin/sh` and `hook.sh`.
+    #[cfg(not(windows))]
+    #[test]
+    fn the_turn_hooks_say_remote_control_on_or_off_never_its_id_on_macos() {
+        use crate::signal::parse_bridge;
+        use std::process::{Command, Stdio};
+        let tmp = tempfile::tempdir().expect("tempdir");
+        install_plugin(
+            &plugin_root(),
+            tmp.path(),
+            &system_directory().expect("bin"),
+        )
+        .expect("install");
+        let hook = tmp.path().join("hook.sh");
+        let bridge = "cse_0123456789abcdefSECRET$(id)";
+        let run = |args: &[&str], value: Option<&str>| {
+            let mut c = Command::new("/bin/sh"); // sync-ok: test fixture
+            c.arg(&hook)
+                .args(args)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .env("CLAUDE_CODE_SESSION_ID", SESSION)
+                .env_remove("CLAUDE_CODE_BRIDGE_SESSION_ID");
+            if let Some(v) = value {
+                c.env("CLAUDE_CODE_BRIDGE_SESSION_ID", v);
+            }
+            let out = c.output().expect("/bin/sh runs the hook");
+            let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+            let line: serde_json::Value = serde_json::from_str(stdout.trim()).expect("json");
+            let seq = line["terminalSequence"].as_str().expect("seq").to_string();
+            seq[6..seq.len() - 1].to_string()
+        };
+        let on = run(&["done", "+sid"], Some(bridge));
+        assert_eq!(parse_bridge(&on), Some(true), "{on}");
+        assert!(!on.contains("SECRET") && !on.contains("cse_"), "{on}");
+        assert_eq!(parse_bridge(&run(&["working", "+sid"], None)), Some(false));
+        assert_eq!(
+            parse_bridge(&run(&["working", "+sid"], Some(""))),
+            Some(false)
+        );
+        assert_eq!(parse_bridge(&run(&["question"], Some(bridge))), None);
+    }
+
     /// A stand-in for the system folder the hooks' program comes from: `<tmp>\Windows\System32` on
     /// Windows, `<tmp>/usr/bin` on macOS (any absolute folder of that name is taken, as any drive's
     /// `System32` is on Windows).

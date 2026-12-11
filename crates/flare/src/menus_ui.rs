@@ -155,6 +155,12 @@ pub struct MenuRowData {
     /// A plugin's brand logo drawn in place of the icon (its item in the tab menu, 2026-11-08): the path, filled in the
     /// colour (`#rrggbb`) on a white rounded tile.
     pub logo: Option<(String, String)>,
+    /// A pick acts and leaves the menu and its flyouts up (the Remote Control rows, rule 1527).
+    pub keep_open: bool,
+    /// A tick box in the icon slot (the Remote Control rows, rule 1520).
+    pub check: crate::remote_control::Check,
+    /// The ink of the hint: plain, progress (accent) or error.
+    pub hint_tone: crate::remote_control::Tone,
 }
 
 impl MenuRowData {
@@ -174,6 +180,9 @@ impl MenuRowData {
             parent: -1,
             icon_cmd: String::new(),
             logo: None,
+            keep_open: false,
+            check: crate::remote_control::Check::None,
+            hint_tone: crate::remote_control::Tone::Plain,
         }
     }
 

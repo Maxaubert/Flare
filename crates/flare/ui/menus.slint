@@ -1,7 +1,7 @@
 // Context menus and the + overflow list (Task 23). PT ContextMenu.tsx, tabMenus.tsx,
 // TabOverflowList.tsx. Both fill the window; a press outside the panel dismisses.
 import { MenuRow, OverflowRow } from "types.slint";
-import { Theme, Px } from "theme.slint";
+import { Theme, Px, SettingsFixed } from "theme.slint";
 import { Glyphs } from "glyphs.slint";
 import { Tip } from "tip.slint";
 import { MarkRing, AgentIcon } from "tabmark.slint";
@@ -12,6 +12,8 @@ component MenuItem inherits Rectangle {
     in property <MenuRow> item;
     in property <int> index;
     in property <bool> expanded;
+    // The row opens a flyout here (a flyout row of the panel or of the first flyout; never of the second, rule 1526).
+    in property <bool> nests: root.item.flyout && root.item.parent < 0;
     callback picked(int);
     callback trailing(int);
     // The pointer came onto the row: its index and its top edge in window coordinates.
@@ -97,6 +99,53 @@ component MenuItem inherits Rectangle {
                 opacity: 0.8;
             }
         }
+        // A tick box in the 13 px icon slot (rule 1520), so its label lines up with the plain rows': empty (track
+        // border), ticked (accent fill, on-accent tick), half (a bar), working (the loading ring), failed (error edge).
+        if root.item.check != 0: Rectangle {
+            width: 13px;
+            accessible-role: checkbox;
+            accessible-label: root.item.label;
+            accessible-checkable: true;
+            accessible-checked: root.item.check == 2;
+            if root.item.check == 4: LoadingRing {
+                width: 13px;
+                height: 13px;
+                y: (parent.height - 13px) / 2;
+            }
+            if root.item.check != 4: Rectangle {
+                width: 13px;
+                height: 13px;
+                y: Px.snap((parent.height - 13px) / 2);
+                border-radius: 3px;
+                border-width: (root.item.check == 2 || root.item.check == 3) ? 0px : 1.25px;
+                border-color: root.item.check == 5 ? SettingsFixed.error-edge : Theme.track;
+                background: (root.item.check == 2 || root.item.check == 3) ? Theme.accent : transparent;
+                // Slint fits a stroked path into its box less one stroke: the box is grown by one stroke and moved back
+                // by half (the icon pattern).
+                if root.item.check == 2: Path {
+                    x: -0.8px;
+                    y: -0.8px;
+                    width: 13px + 1.6px;
+                    height: 13px + 1.6px;
+                    viewbox-width: 13;
+                    viewbox-height: 13;
+                    commands: "M3.2 6.8 L5.6 9.1 L9.9 4.2";
+                    fill: transparent;
+                    stroke: Theme.on-accent;
+                    stroke-width: 1.6px;
+                    stroke-line-cap: round;
+                    stroke-line-join: round;
+                }
+                if root.item.check == 3: Rectangle {
+                    x: 3px;
+                    y: Px.snap((parent.height - 1.6px) / 2);
+                    width: 7px;
+                    height: 1.6px;
+                    border-radius: 0.8px;
+                    background: Theme.on-accent;
+                }
+            }
+        }
         Text {
             text: root.item.label;
             vertical-alignment: center;
@@ -115,7 +164,8 @@ component MenuItem inherits Rectangle {
             font-family: Theme.font-ui;
             font-size: 10.5px;
             letter-spacing: 0.4px;
-            color: Theme.dim2;
+            // Progress words in the accent ink, "Failed" in the error ink (rule 1520).
+            color: root.item.hint-tone == 1 ? Theme.accent-ink : root.item.hint-tone == 2 ? (Theme.light ? SettingsFixed.error-light : SettingsFixed.error-dark) : Theme.dim2;
         }
         if root.item.trailing-icon != "": Rectangle {
             width: 20px;
@@ -144,8 +194,8 @@ component MenuItem inherits Rectangle {
                 }
             }
         }
-        // A row with a flyout says so (PT's chevron, 11 px, 2.2 stroke, 70 percent).
-        if root.item.flyout && root.item.parent < 0: Rectangle {
+        // A row with a flyout says so (PT's chevron, 11 px, 2.2 stroke, 70 percent), after its hint.
+        if root.nests: Rectangle {
             width: 11px;
             Path {
                 width: 11px + 2.2 * 11px / 24;
@@ -202,16 +252,45 @@ export component ContextMenu inherits Rectangle {
     // Leaving a flyout row starts a grace period: the diagonal path into the flyout crosses the
     // rows below, so closing on the first touch would flicker the menu shut.
     property <bool> close-pending;
+    // The second flyout level (rule 1526): the rows whose `parent` is `open-sub2`, a flyout row of the first flyout.
+    // Never a third: a flyout row inside it opens nothing. -1 while none is up.
+    in-out property <int> open-sub2: -1;
+    out property <bool> fly2-open: root.fly-open && root.open-sub2 >= 0;
+    out property <length> fly2-x: fly2.x;
+    out property <length> fly2-y: fly2.y;
+    out property <length> fly2-w: fly2.width;
+    out property <length> fly2-h: fly2.height;
+    property <length> sub2-anchor;
+    property <bool> close2-pending;
 
     visible: root.open;
 
+    // The row's level: 0 on the panel, 1 in the first flyout, 2 in the second.
+    pure function level(i: int) -> int {
+        if root.rows[i].parent < 0 { return 0; }
+        return root.rows[root.rows[i].parent].parent < 0 ? 1 : 2;
+    }
     function row-hovered(i: int, y: length) {
-        if root.rows[i].parent >= 0 {
+        if root.level(i) == 2 {
             root.close-pending = false;
+            root.close2-pending = false;
+        } else if root.level(i) == 1 {
+            root.close-pending = false;
+            if root.rows[i].flyout {
+                root.close2-pending = false;
+                if root.open-sub2 != i {
+                    root.open-sub2 = i;
+                    root.sub2-anchor = y - root.absolute-position.y;
+                }
+            } else if root.open-sub2 >= 0 {
+                root.close2-pending = true;
+            }
         } else if root.rows[i].flyout {
             root.close-pending = false;
             if root.open-sub != i {
                 root.open-sub = i;
+                root.open-sub2 = -1;
+                root.close2-pending = false;
                 root.sub-anchor = y - root.absolute-position.y;
             }
         } else if root.open-sub >= 0 {
@@ -219,8 +298,8 @@ export component ContextMenu inherits Rectangle {
         }
     }
     function pick(n: int) {
-        // A flyout row without a pick of its own only opens its flyout (by hover).
-        if root.rows[n].parent < 0 && root.rows[n].flyout && !root.rows[n].flyout-pick {
+        // A flyout row without a pick of its own only opens its flyout (by hover), at either level.
+        if root.level(n) < 2 && root.rows[n].flyout && !(root.level(n) == 0 && root.rows[n].flyout-pick) {
             return;
         }
         root.picked(n);
@@ -232,7 +311,17 @@ export component ContextMenu inherits Rectangle {
         running: root.close-pending && root.open;
         triggered => {
             root.close-pending = false;
+            root.close2-pending = false;
             root.open-sub = -1;
+            root.open-sub2 = -1;
+        }
+    }
+    Timer {
+        interval: 300ms;
+        running: root.close2-pending && root.open;
+        triggered => {
+            root.close2-pending = false;
+            root.open-sub2 = -1;
         }
     }
 
@@ -265,12 +354,16 @@ export component ContextMenu inherits Rectangle {
     // shows `open` as false, so `changed open` alone would leave the old flyout and focus behind.
     public function shown() {
         root.open-sub = -1;
+        root.open-sub2 = -1;
         root.close-pending = false;
+        root.close2-pending = false;
         fs.focus();
     }
     changed open => {
         root.open-sub = -1;
+        root.open-sub2 = -1;
         root.close-pending = false;
+        root.close2-pending = false;
         if root.open { fs.focus(); }
     }
 
@@ -403,6 +496,8 @@ export component ContextMenu inherits Rectangle {
                     if r.parent == root.open-sub && root.open-sub >= 0 && (i == 0 || root.rows[i - 1].parent != r.parent): MenuItem {
                         item: r;
                         index: i;
+                        nests: r.flyout;
+                        expanded: root.open-sub2 == i;
                         picked(n) => { root.pick(n); }
                         hovered(n, y) => { root.row-hovered(n, y); }
                     }
@@ -411,6 +506,74 @@ export component ContextMenu inherits Rectangle {
                         MenuItem {
                             item: r;
                             index: i;
+                            nests: r.flyout;
+                            expanded: root.open-sub2 == i;
+                            picked(n) => { root.pick(n); }
+                            hovered(n, y) => { root.row-hovered(n, y); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // The second flyout (rule 1526): placed from the first by the same rules (6 px overlap, flip left, stacked under or
+    // over its row when no side fits, capped and scrolling). A flyout row in it opens nothing.
+    fly2 := Rectangle {
+        visible: root.fly2-open;
+        width: Px.snap(min(max(176px, f2col.preferred-width + 2 * Px.hair()), 300px));
+        height: min(f2col.preferred-height, root.height - 16px);
+        property <length> right-x: fly.x + fly.width - 6px;
+        property <length> left-x: fly.x - self.width + 6px;
+        property <bool> fits-right: self.right-x + self.width <= root.width - 8px;
+        property <bool> stacked: !self.fits-right && self.left-x < 8px;
+        property <length> row-foot: root.sub2-anchor + 28px;
+        x: Px.snap(self.fits-right ? self.right-x
+            : !self.stacked ? self.left-x
+            : max(8px, min(fly.x, root.width - self.width - 8px)));
+        y: Px.snap(!self.stacked ? max(8px, min(root.sub2-anchor - Px.hair(), root.height - self.height - 8px))
+            : self.row-foot + self.height <= root.height - 8px ? self.row-foot
+            : root.sub2-anchor - self.height >= 8px ? root.sub2-anchor - self.height
+            : max(8px, min(root.sub2-anchor - Px.hair(), root.height - self.height - 8px)));
+        background: Theme.side-flat;
+        border-radius: 2px;
+        border-width: Px.hair();
+        border-color: Theme.divider;
+        drop-shadow-offset-y: 10px;
+        drop-shadow-blur: 28px;
+        drop-shadow-color: #00000080;
+        clip: true;
+        TouchArea {
+            pointer-event(e) => {
+                if e.kind == PointerEventKind.move {
+                    root.close-pending = false;
+                    root.close2-pending = false;
+                }
+            }
+        }
+        Flickable {
+            width: parent.width;
+            height: parent.height;
+            interactive: f2col.preferred-height > parent.height;
+            mouse-drag-pan-enabled: false;
+            content-height: f2col.preferred-height;
+            f2col := VerticalLayout {
+                width: fly2.width;
+                padding: Px.hair();
+                for r[i] in root.rows: VerticalLayout {
+                    if r.parent == root.open-sub2 && root.open-sub2 >= 0 && (i == 0 || root.rows[i - 1].parent != r.parent): MenuItem {
+                        item: r;
+                        index: i;
+                        nests: false;
+                        picked(n) => { root.pick(n); }
+                        hovered(n, y) => { root.row-hovered(n, y); }
+                    }
+                    if r.parent == root.open-sub2 && root.open-sub2 >= 0 && i > 0 && root.rows[i - 1].parent == r.parent: VerticalLayout {
+                        Rectangle { height: Px.hair(); background: Theme.divider; }
+                        MenuItem {
+                            item: r;
+                            index: i;
+                            nests: false;
                             picked(n) => { root.pick(n); }
                             hovered(n, y) => { root.row-hovered(n, y); }
                         }
@@ -696,6 +859,12 @@ export component MenusPreview inherits Window {
     out property <length> fly-y: menu.fly-y;
     out property <length> fly-w: menu.fly-w;
     out property <length> fly-h: menu.fly-h;
+    out property <bool> fly2-open: menu.fly2-open;
+    out property <int> open-sub2: menu.open-sub2;
+    out property <length> fly2-x: menu.fly2-x;
+    out property <length> fly2-y: menu.fly2-y;
+    out property <length> fly2-w: menu.fly2-w;
+    out property <length> fly2-h: menu.fly2-h;
 
     in-out property <bool> ov-open;
     in-out property <[OverflowRow]> ov-rows;

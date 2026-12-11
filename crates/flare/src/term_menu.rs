@@ -166,6 +166,7 @@ pub fn to_menu_row(r: &TermMenuRow) -> MenuRowData {
         parent: -1,
         icon_cmd: String::new(),
         logo: None,
+        ..MenuRowData::plain("")
     }
 }
 
