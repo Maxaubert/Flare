@@ -25,7 +25,7 @@ Everything else happens **only when you ask for it**:
 
 ## What it adds to Claude Code
 
-Flare adds a small local plugin, `flare-status`, to the Claude Code sessions started in its tabs, so the tab can show what the agent is doing: working, waiting on you, finished or failed. The plugin's hooks print one fixed line (`OSC 777;flare-agent`) into that tab's own terminal; they send nothing over the network, read nothing, and write no file. It is passed through an environment variable of the tab's shell, never written into your Claude Code settings. Settings > Appearance > "Exact status from Claude Code" turns it off for every terminal opened afterwards.
+Flare adds a small local plugin, `flare-status`, to the Claude Code sessions started in its tabs, so the tab can show what the agent is doing: working, waiting on you, finished or failed. The plugin's hooks print one fixed line (`OSC 777;flare-agent`) into that tab's own terminal; they send nothing over the network, read nothing, and write no file. The hooks at the start and end of a turn also say whether Claude Code's Remote Control is connected in that session (yes or no, never its id), so the tab menu's Remote Control rows can show it. It is passed through an environment variable of the tab's shell, never written into your Claude Code settings. Settings > Appearance > "Exact status from Claude Code" turns it off for every terminal opened afterwards.
 
 ## What programs in a tab can do
 

@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Flare: Remote Control inside Claude sessions, 4 takes</title>
+<style>
+:root{--ground:#171717;--secondary:#0d0d0d;--text:#dedacf;--soft:#c2bfb5;--dim:#929089;--dim2:#716f6a;
+--line:#ffffff17;--divider:#ffffff12;--hover:#ffffff0f;--control:#1e1e1d;--pressed:#3d3c39;--accent:#fe8f34;
+--accent-hi:#f6a25b;--on-accent:#0b0b0f;--track:#5e5c59;--flat:#1f1f1e;--ok:#52c27a;--err:#ff8a8d}
+*{box-sizing:border-box}
+body{margin:0;background:#0b0b0b;color:var(--text);font:13px/1.4 "Segoe UI",system-ui,sans-serif}
+header{max-width:1000px;margin:0 auto;padding:22px 20px 6px}
+h1{font:600 17px "Segoe UI";margin:0 0 6px}
+.intro{color:var(--soft);font-size:12.5px;margin:0 0 4px;max-width:900px}
+.intro b{color:var(--text)}
+.picks{position:sticky;top:0;z-index:50;background:#0b0b0bee;border-bottom:1px solid var(--line);padding:10px 20px}
+.picks .in{max-width:1000px;margin:0 auto;display:flex;align-items:center;gap:10px;font-size:12.5px}
+.picks output{font:600 12.5px "Cascadia Mono",Consolas,monospace;color:var(--accent-hi)}
+.btn{height:28px;padding:0 12px;border-radius:3px;background:var(--control);border:1px solid var(--divider);color:var(--text);font:600 12px "Segoe UI";cursor:pointer}
+.btn:hover{background:#2a2a29}
+.var{max-width:1000px;margin:26px auto 0;padding:0 20px}
+.vhead{display:flex;align-items:center;gap:10px;margin:0 0 4px}
+.num{width:24px;height:24px;border-radius:12px;background:var(--pressed);display:grid;place-items:center;font:600 12px "Segoe UI";flex:none}
+.var.picked .num{background:var(--accent);color:var(--on-accent)}
+.vt{font:600 13.5px "Segoe UI"}
+.vhead .btn{margin-left:auto}
+.desc{font-size:12px;color:var(--soft);margin:0 0 8px 34px}
+.stage{position:relative;height:400px;min-width:860px;background:var(--ground);border:1px solid #2a2a29;border-radius:8px;overflow:hidden}
+.strip{height:34px;background:var(--secondary);display:flex;border-bottom:1px solid var(--divider)}
+.stab{width:120px;display:flex;align-items:center;padding:0 12px;color:var(--dim);font-size:12px;border-right:1px solid var(--divider)}
+.stab.act{color:var(--text);background:#1d1d1c}
+.menu{position:absolute;background:var(--flat);border:1px solid var(--divider);border-radius:2px;box-shadow:0 10px 28px #00000080;padding:1px;min-width:210px}
+.mrow{height:28px;display:flex;align-items:center;gap:8px;padding:0 11px;font-size:12px;color:var(--soft);white-space:nowrap;cursor:default}
+.mrow:hover,.mrow.exp{background:var(--hover);color:var(--text)}
+.mrow .sp{flex:1;min-width:18px}
+.mrow .hint{font-size:11px;color:var(--dim2)}
+.mrow .chev{width:11px;height:11px;fill:none;stroke:currentColor;stroke-width:2.2;opacity:.7}
+.msep{height:1px;background:var(--divider)}
+.box{width:14px;height:14px;border-radius:3px;border:1.5px solid var(--track);display:grid;place-items:center;flex:none}
+.box.on{background:var(--accent);border-color:var(--accent)}
+.box.on::after{content:"";width:7px;height:4px;border-left:2px solid var(--on-accent);border-bottom:2px solid var(--on-accent);transform:translateY(-1px) rotate(-45deg)}
+.box.wait{border-color:var(--accent-hi);border-top-color:transparent;border-radius:50%;animation:sp .9s linear infinite}
+.box.fail{border-color:var(--err)}
+.box.half{background:var(--accent);border-color:var(--accent)} .box.half::after{content:"";width:7px;height:2px;background:var(--on-accent)}
+@keyframes sp{to{transform:rotate(360deg)}}
+.st{font-size:11px}.st.on{color:var(--ok)}.st.wait{color:var(--accent-hi)}.st.fail{color:var(--err)}.st.off{color:var(--dim2)}
+.fold{color:var(--dim2);font-size:11px}
+.mnote{padding:5px 11px 6px;font-size:11px;color:var(--dim);white-space:normal;max-width:260px;line-height:1.35}
+@media (prefers-reduced-motion: reduce){*{animation:none!important}}
+</style></head><body>
+<header>
+<h1>Remote Control inside "Claude sessions": 4 takes</h1>
+<p class="intro">Right-click a tab, open <b>Claude sessions</b>, then <b>Remote Control</b>. It lists every Claude session with a tick box. Tick a session to turn Remote Control on, untick it to turn it off. No icon on the tabs and no icon in the menu.</p>
+<p class="intro">Click the rows to tick and untick. A tick goes through <b>turning on</b> for a moment. The <b>sonara</b> session is busy, so it waits until it is idle. <b>docs</b> failed once. The menu stays open while you tick, so you can tick several.</p>
+</header>
+<div class="picks"><div class="in"><span>Your pick:</span><output id="out">none</output><button class="btn" id="copy" style="margin-left:auto">Copy pick</button></div></div>
+<main id="root"></main>
+<script>
+const BASE=[{n:'Flare',f:'~/Github/Flare',s:'on'},{n:'Prism',f:'~/Github/Prism',s:'off'},{n:'sonara',f:'~/Github/sonara',s:'off',busy:1},
+{n:'api',f:'~/Github-loftspace/api',s:'on'},{n:'docs',f:'~/Github/docs',s:'fail'}];
+const WORD={on:'On',off:'Off',wait:'Turning on',fail:'Failed',queue:'Waits until idle',off_wait:'Turning off'};
+const VARS=[
+{n:1,t:'Tick boxes, words only for trouble',d:'A ticked box means on, an empty box means off. A word shows only while something is happening or went wrong: "Turning on", "Waits until idle", "Failed".',all:0,words:'trouble',sort:0},
+{n:2,t:'Tick boxes and a state word on every row',d:'Every row ends in its state: On (green), Off, Turning on, Waits until idle, Failed. Easiest to read, a bit busier.',all:0,words:'all',sort:0},
+{n:3,t:'Tick boxes plus an "All sessions" row',d:'Like 1, with an "All sessions" row at the top that ticks or unticks every one at once. A half box means some are on. "3 of 5 on" next to it.',all:1,words:'trouble',sort:0},
+{n:4,t:'Like 3, with the folder under each name',d:'Like 3, but each row also shows the session\'s folder, which helps when two tabs have the same name. Rows are taller.',all:1,words:'trouble',sort:0,folder:1},
+];
+const S={};let picked=null;
+const chev='<svg class="chev" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>';
+function word(r,v){const k=r.busy&&r.s==='wait'?'queue':r.s;
+ if(v.words==='all'||['wait','fail','queue','off_wait'].includes(k))return `<span class="st ${k==='queue'?'wait':k==='off_wait'?'wait':k}">${WORD[k]}</span>`;return ''}
+function box(r){return `<span class="box ${r.s==='on'?'on':r.s==='wait'||r.s==='off_wait'?'wait':r.s==='fail'?'fail':''}"></span>`}
+function render(v){const st=S[v.n];const el=document.querySelector(`#v${v.n} .stage`);
+ const on=st.filter(r=>r.s==='on').length;
+ let rows='';
+ if(v.all){const cls=on===st.length?'on':on?'half':'';rows+=`<div class="mrow" data-a="all"><span class="box ${cls}"></span>All sessions<span class="sp"></span><span class="hint">${on} of ${st.length} on</span></div><div class="msep"></div>`}
+ st.forEach((r,i)=>{rows+=`<div class="mrow" data-i="${i}" style="${v.folder?'height:38px':''}">${box(r)}<span>${v.folder?`<div>${r.n}</div><div class="fold">${r.f}</div>`:r.n}</span><span class="sp"></span>${word(r,v)}</div>`});
+ el.innerHTML=`<div class="strip"><div class="stab">Flare</div><div class="stab act">Prism</div><div class="stab">sonara</div><div class="stab">api</div><div class="stab">docs</div><div class="stab">pwsh</div></div>
+ <div class="menu" style="left:130px;top:40px"><div class="mrow">Rename</div><div class="mrow">Duplicate</div><div class="msep"></div><div class="mrow exp">Claude sessions<span class="sp"></span>${chev}</div><div class="msep"></div><div class="mrow">Close tab</div></div>
+ <div class="menu" style="left:341px;top:98px"><div class="mrow">Start Claude in all tabs (1)</div><div class="mrow">End all Claude sessions</div><div class="msep"></div><div class="mrow exp">Remote Control<span class="sp"></span><span class="hint">${on} of ${st.length}</span>${chev}</div></div>
+ <div class="menu" style="left:553px;top:156px;min-width:${v.words==='all'?250:230}px">${rows}</div>`;
+ el.querySelectorAll('[data-i]').forEach(x=>x.onclick=()=>tick(v,+x.dataset.i));
+ const a=el.querySelector('[data-a=all]');if(a)a.onclick=()=>{const tgt=on===st.length?'off':'on';st.forEach((r,i)=>{if((tgt==='on')!==(r.s==='on'))tick(v,i)})};
+}
+function tick(v,i){const r=S[v.n][i];
+ if(r.s==='on'){r.s='off_wait';render(v);setTimeout(()=>{r.s='off';render(v)},900)}
+ else if(r.s==='off'||r.s==='fail'){r.s='wait';render(v);setTimeout(()=>{r.s=r.busy?'wait':'on';render(v);if(r.busy)setTimeout(()=>{r.s='on';render(v)},2500)},1100)}}
+document.getElementById('root').innerHTML=VARS.map(v=>`<section class="var" id="v${v.n}"><div class="vhead"><span class="num">${v.n}</span><span class="vt">${v.t}</span><button class="btn">Pick</button></div><p class="desc">${v.d}</p><div class="stage" style="height:${v.folder?460:400}px"></div></section>`).join('');
+VARS.forEach(v=>{S[v.n]=BASE.map(r=>({...r}));render(v);
+ document.querySelector(`#v${v.n} .btn`).onclick=()=>{picked=v.n;document.querySelectorAll('.var').forEach(s=>s.classList.toggle('picked',s.id==='v'+v.n));document.getElementById('out').textContent=`Remote Control flyout: ${v.n}`}});
+document.getElementById('copy').onclick=()=>navigator.clipboard.writeText(document.getElementById('out').textContent);
+</script></body></html>

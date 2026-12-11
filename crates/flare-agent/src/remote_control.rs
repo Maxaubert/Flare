@@ -73,8 +73,7 @@ const PANEL_CONTINUE: &str = "Continue";
 const PANEL_FOOTER: &str = "↑/↓ to navigate · enter to select · n to close";
 
 const RESULT_OFF: &str = "Remote Control disconnected.";
-const RESULT_ON: &str =
-    "/remote-control is active · Continue here, on your phone, or at https://claude.ai/code/session_";
+const RESULT_ON: &str = "/remote-control is active · Continue here, on your phone, or at https://claude.ai/code/session_";
 
 /// One row as the matchers read it: a no-break space is a space, trailing blanks dropped.
 fn norm(row: &str) -> String {
@@ -361,7 +360,11 @@ mod tests {
             slash_row(&emulated(&case("r2SlashMenuOff"))),
             Some(SlashRow::Connect)
         );
-        for name in ["r2ActiveAfterReply", "r2AfterDisconnect", "fsPanelConnected"] {
+        for name in [
+            "r2ActiveAfterReply",
+            "r2AfterDisconnect",
+            "fsPanelConnected",
+        ] {
             assert_eq!(slash_row(&case(name)), None, "{name}");
         }
         let mut other = case("r2SlashMenuOff");

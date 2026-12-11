@@ -526,11 +526,16 @@ fn menu_tick_box_draws_each_state_at_every_scale() {
         assert!(fill as f32 > 60.0 * s * s, "ticked fill {fill} at {s}");
         assert!(has(&f, at(1), ON_ACCENT, 40) > 0, "the tick at {s}");
         // Half: an accent fill too, with a bar (less on-accent than the tick needs, but some).
-        assert!(has(&f, at(2), ACCENT, 24) as f32 > 60.0 * s * s, "half at {s}");
+        assert!(
+            has(&f, at(2), ACCENT, 24) as f32 > 60.0 * s * s,
+            "half at {s}"
+        );
         assert!(has(&f, at(2), ON_ACCENT, 40) > 0, "the bar at {s}");
         // Working: the loading ring (something drawn, no box fill).
         let ground = f.px(at(3).0, at(3).1);
-        let ring = f.count_where(at(3).0, at(3).1, at(3).2, at(3).3, |p| !Frame::near(p, ground, 16));
+        let ring = f.count_where(at(3).0, at(3).1, at(3).2, at(3).3, |p| {
+            !Frame::near(p, ground, 16)
+        });
         assert!(ring > 0, "the ring at {s}");
         // Failed: the error edge.
         assert!(has(&f, at(4), ERROR_EDGE, 30) > 0, "failed edge at {s}");

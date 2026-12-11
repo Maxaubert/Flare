@@ -1035,7 +1035,11 @@ fn the_second_flyout_sits_beside_the_first_overlapping_6_px() {
         );
         // Three rows (the level-2 "Deeper" never shows), hairlines between and around.
         let want_h = 3.0 * 28.0 + 4.0 * hair(scale);
-        assert!((h.comp.get_fly2_h() - want_h).abs() < 0.01, "{}", h.comp.get_fly2_h());
+        assert!(
+            (h.comp.get_fly2_h() - want_h).abs() < 0.01,
+            "{}",
+            h.comp.get_fly2_h()
+        );
     }
 }
 
@@ -1195,7 +1199,10 @@ fn a_nested_flyout_row_shows_its_hint_and_chevron() {
         )
     };
     // The chevron sits in the last 22 px; the hint before it.
-    assert!(band(1, 24.0, 8.0) > 0, "the Remote Control row has its chevron");
+    assert!(
+        band(1, 24.0, 8.0) > 0,
+        "the Remote Control row has its chevron"
+    );
     assert_eq!(band(0, 24.0, 8.0), 0, "Notepad has none");
     assert!(band(1, 80.0, 26.0) > 0, "and its hint");
     // A flyout row of the second level draws no chevron.

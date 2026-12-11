@@ -1711,7 +1711,11 @@ mod tests {
         assert_eq!(r.hub.rc_hook("a"), Some((false, second)));
         // Another session in the tab: its own report only.
         r.print("a", &osc_session("working", OTHER));
-        assert_eq!(r.hub.rc_hook("a"), None, "the old session's report is not this one's");
+        assert_eq!(
+            r.hub.rc_hook("a"),
+            None,
+            "the old session's report is not this one's"
+        );
         r.print("a", &rc("done", OTHER, 1));
         assert_eq!(r.hub.rc_hook("a").map(|x| x.0), Some(true));
         // The agent leaves: no report.

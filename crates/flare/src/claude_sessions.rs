@@ -806,11 +806,21 @@ mod tests {
             ]
         );
         let head = &rows[4].0;
-        assert!(head.flyout && head.parent == 3, "the last child of the flyout at index 3");
+        assert!(
+            head.flyout && head.parent == 3,
+            "the last child of the flyout at index 3"
+        );
         assert_eq!(head.hint, "1 of 3");
         assert_eq!(rows[4].1, rc_head_path());
-        assert!(rows[5..].iter().all(|(r, _)| r.parent == 6), "under the row at index 6");
-        assert!(rows[5..].iter().all(|(r, _)| r.keep_open && r.icon.is_empty()));
+        assert!(
+            rows[5..].iter().all(|(r, _)| r.parent == 6),
+            "under the row at index 6"
+        );
+        assert!(
+            rows[5..]
+                .iter()
+                .all(|(r, _)| r.keep_open && r.icon.is_empty())
+        );
         assert_eq!(rows[5].0.hint, "1 of 3 on");
         assert_eq!(rows[5].0.check, Check::Half);
         assert_eq!(
@@ -818,7 +828,11 @@ mod tests {
             [Check::Ticked, Check::Empty, Check::Empty]
         );
         assert!(rows[8].0.disabled, "the greyed session");
-        assert!(rows[..5].iter().all(|(r, _)| !r.keep_open && r.check == Check::None));
+        assert!(
+            rows[..5]
+                .iter()
+                .all(|(r, _)| !r.keep_open && r.check == Check::None)
+        );
     }
 
     /// Rule 1520: only the local Claude tabs are listed (End all's tabs): no Codex, plain shell, remote or other tab.
@@ -871,14 +885,21 @@ mod tests {
         let rows = rc_rows(&rc, 1, 4);
         let now = vec![session("a", view(Check::Ticked, true, true))];
         let head = rc_refresh(&rows[0].0, &rows[0].1, &now).expect("head");
-        assert_eq!((head.hint.as_str(), head.parent, head.flyout), ("1 of 1", 1, true));
+        assert_eq!(
+            (head.hint.as_str(), head.parent, head.flyout),
+            ("1 of 1", 1, true)
+        );
         let all = rc_refresh(&rows[1].0, &rows[1].1, &now).expect("all");
         assert_eq!((all.check, all.hint.as_str()), (Check::Ticked, "1 of 1 on"));
         let a = rc_refresh(&rows[2].0, &rows[2].1, &now).expect("a");
         assert_eq!((a.check, a.parent, a.keep_open), (Check::Ticked, 4, true));
         let gone = rc_refresh(&rows[2].0, &rows[2].1, &[]).expect("gone");
         assert!(gone.disabled && gone.label == "tab a");
-        assert_eq!(rc_refresh(&rows[0].0, "", &now), None, "not a Remote Control row");
+        assert_eq!(
+            rc_refresh(&rows[0].0, "", &now),
+            None,
+            "not a Remote Control row"
+        );
     }
 
     #[test]

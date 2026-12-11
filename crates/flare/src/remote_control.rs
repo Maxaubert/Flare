@@ -473,8 +473,8 @@ impl RcRunner {
                         self.finish(&id, Outcome::GaveUp, Some(&f));
                         continue;
                     }
-                    let echoed = f.tab.prompt_box.as_deref()
-                        == Some(flare_agent::remote_control::COMMAND);
+                    let echoed =
+                        f.tab.prompt_box.as_deref() == Some(flare_agent::remote_control::COMMAND);
                     let row = if echoed { slash_row(&f.rows) } else { None };
                     match (job.want, row) {
                         (Want::On, Some(SlashRow::Connect)) => {
@@ -759,17 +759,11 @@ mod tests {
         assert_eq!(r.row_view("a", Some(&w.get("a"))).word, TURNING_ON);
         w.screen("a", "r2SlashMenuOff", Some("/remote-control"));
         assert!(w.step(&mut r, ENTER_AFTER_MS - 1).is_empty());
-        assert_eq!(
-            w.step(&mut r, ENTER_AFTER_MS),
-            [key("a", RcKey::Enter)]
-        );
+        assert_eq!(w.step(&mut r, ENTER_AFTER_MS), [key("a", RcKey::Enter)]);
         assert!(w.step(&mut r, 1_000).is_empty(), "still connecting");
         w.screen("a", "r2AfterReconnect", Some(""));
         assert!(w.step(&mut r, 2_000).is_empty());
-        assert_eq!(
-            r.take_done(),
-            [("a".to_string(), Want::On, Outcome::Done)]
-        );
+        assert_eq!(r.take_done(), [("a".to_string(), Want::On, Outcome::Done)]);
         assert_eq!(r.row_view("a", Some(&w.get("a"))).check, Check::Ticked);
     }
 
@@ -841,10 +835,7 @@ mod tests {
         assert!(w.step(&mut r, 3_600_000).is_empty());
         assert_eq!(r.next_due(3_600_000), None, "no deadline of its own");
         w.set("a", |t| t.tab.busy = false);
-        assert_eq!(
-            w.step(&mut r, 3_600_100),
-            [key("a", RcKey::Command)]
-        );
+        assert_eq!(w.step(&mut r, 3_600_100), [key("a", RcKey::Command)]);
     }
 
     /// Rule 1524: a click on a waiting row cancels it, and nothing is ever typed for it.
@@ -888,7 +879,10 @@ mod tests {
         assert!(done.contains(&("a".into(), Want::On, Outcome::KeptDraft)));
         assert!(done.contains(&("b".into(), Want::On, Outcome::NoPrompt)));
         let v = r.row_view("a", Some(&w.get("a")));
-        assert_eq!((v.check, v.word, v.tone), (Check::Failed, FAILED, Tone::Error));
+        assert_eq!(
+            (v.check, v.word, v.tone),
+            (Check::Failed, FAILED, Tone::Error)
+        );
         assert!(v.enabled, "a click retries");
         // The reading changed (Max turned it on by hand): the failure is gone.
         w.screen("a", "fsActiveIdle", Some(""));
@@ -927,10 +921,7 @@ mod tests {
         w.screen("a", "fsConnecting", Some(""));
         assert!(w.step(&mut r, 5_000).is_empty());
         assert!(r.has_job("a"));
-        assert_eq!(
-            r.next_due(5_000),
-            Some(ENTER_AFTER_MS + CONNECT_WAIT_MS)
-        );
+        assert_eq!(r.next_due(5_000), Some(ENTER_AFTER_MS + CONNECT_WAIT_MS));
         w.step(&mut r, ENTER_AFTER_MS + CONNECT_WAIT_MS);
         assert_eq!(r.take_done()[0].2, Outcome::GaveUp);
     }
@@ -946,10 +937,7 @@ mod tests {
         let mut r = RcRunner::default();
         assert_eq!(w.click(&mut r, "a", 0), [key("a", RcKey::Command)]);
         w.screen("a", "fsSlashMenuConnected", Some("/remote-control"));
-        assert_eq!(
-            w.step(&mut r, ENTER_AFTER_MS),
-            [key("a", RcKey::Enter)]
-        );
+        assert_eq!(w.step(&mut r, ENTER_AFTER_MS), [key("a", RcKey::Enter)]);
         w.screen("a", "fsPanelConnected", None);
         assert_eq!(
             w.step(&mut r, ENTER_AFTER_MS + KEY_GAP_MS),
@@ -1005,16 +993,16 @@ mod tests {
         w.screen("a", "r2PanelOnShowQr", None);
         assert_eq!(w.step(&mut r, t), [key("a", RcKey::Up)]);
         t += KEY_GAP_MS;
-        assert!(w.step(&mut r, t).is_empty(), "Show QR code is not Disconnect");
+        assert!(
+            w.step(&mut r, t).is_empty(),
+            "Show QR code is not Disconnect"
+        );
         w.screen("a", "r2PanelOnDisconnect", None);
         assert_eq!(w.step(&mut r, t), [key("a", RcKey::Enter)]);
         // Watched until off.
         w.screen("a", "r2AfterDisconnect", Some(""));
         assert!(w.step(&mut r, t + 100).is_empty());
-        assert_eq!(
-            r.take_done(),
-            [("a".to_string(), Want::Off, Outcome::Done)]
-        );
+        assert_eq!(r.take_done(), [("a".to_string(), Want::Off, Outcome::Done)]);
         assert_eq!(r.row_view("a", Some(&w.get("a"))).check, Check::Empty);
     }
 
@@ -1023,7 +1011,10 @@ mod tests {
     #[test]
     fn a_panel_that_does_not_match_gets_no_disconnect_key() {
         for (odd_row, close) in [
-            (Some("  ↑/↓ to navigate · enter to select · esc to close"), false),
+            (
+                Some("  ↑/↓ to navigate · enter to select · esc to close"),
+                false,
+            ),
             (None, true),
         ] {
             let w = World::new(vec![claude("a", "r2ActiveAfterReply")]);
@@ -1046,7 +1037,11 @@ mod tests {
             }
             let end = w.step(&mut r, t + PANEL_WAIT_MS);
             assert!(!end.contains(&key("a", RcKey::Up)));
-            assert_eq!(end.is_empty(), !close, "Enter only on the measured Continue");
+            assert_eq!(
+                end.is_empty(),
+                !close,
+                "Enter only on the measured Continue"
+            );
             assert_eq!(r.take_done()[0].2, Outcome::GaveUp);
         }
     }
@@ -1073,7 +1068,11 @@ mod tests {
         w.screen("a", "r2SlashMenuConnected", Some("/remote-control"));
         let mut t = ENTER_AFTER_MS;
         w.step(&mut r, t);
-        for screen in ["r2PanelOnContinue", "r2PanelOnShowQr", "r2PanelOnDisconnect"] {
+        for screen in [
+            "r2PanelOnContinue",
+            "r2PanelOnShowQr",
+            "r2PanelOnDisconnect",
+        ] {
             t += KEY_GAP_MS;
             w.screen("a", screen, None);
             assert_eq!(w.step(&mut r, t).len(), 1);

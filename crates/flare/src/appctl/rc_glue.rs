@@ -140,7 +140,10 @@ impl AppCtl {
         if changed.is_empty() {
             return;
         }
-        let rows: Vec<_> = changed.iter().map(|&i| (i, menu_row(&m.rows[i].0))).collect();
+        let rows: Vec<_> = changed
+            .iter()
+            .map(|&i| (i, menu_row(&m.rows[i].0)))
+            .collect();
         let Some(app) = self.app() else { return };
         let model = app.get_menu_rows();
         for (i, r) in rows {

@@ -167,7 +167,10 @@ fn the_flyout_lists_each_claude_tab_with_its_box() {
     assert_eq!(row_of(&f, RC_ALL).2, 3, "half");
     assert_eq!(row_of(&f, "a").2, 2, "ticked");
     assert_eq!(row_of(&f, "b").2, 1, "empty");
-    assert!(all[head + 1..].iter().all(|r| r.4), "every row keeps the menu open");
+    assert!(
+        all[head + 1..].iter().all(|r| r.4),
+        "every row keeps the menu open"
+    );
     assert!(!all[..head + 1].iter().any(|r| r.4));
 }
 
@@ -186,10 +189,22 @@ fn a_tick_types_the_command_then_enter_after_the_echo() {
     // No echo yet: no Enter, however late.
     later(&f, ENTER_AFTER_MS);
     assert_eq!(written(&f, "C:\\a"), "/remote-control");
-    draw(&f, "C:\\a", Some(""), &[SLASH_CONNECT], Some("/remote-control"));
+    draw(
+        &f,
+        "C:\\a",
+        Some(""),
+        &[SLASH_CONNECT],
+        Some("/remote-control"),
+    );
     later(&f, 10);
     assert_eq!(written(&f, "C:\\a"), "/remote-control\r");
-    draw(&f, "C:\\a", Some(" · /rc"), &["  /remote-control is active · Continue here"], Some(""));
+    draw(
+        &f,
+        "C:\\a",
+        Some(" · /rc"),
+        &["  /remote-control is active · Continue here"],
+        Some(""),
+    );
     assert_eq!(row_of(&f, "a").2, 2, "ticked in place");
     assert_eq!(row_of(&f, "a").1, "");
     assert!(f.h.comp.get_menu_open());
@@ -213,7 +228,11 @@ fn all_sessions_ticks_every_off_tab_once() {
     pick(&f, &a, RC_ALL);
     assert_eq!(written(&f, "C:\\b"), "/remote-control");
     assert_eq!(written(&f, "C:\\c"), "/remote-control");
-    assert_eq!(written(&f, "C:\\a"), "/remote-control", "an untick for the on tab");
+    assert_eq!(
+        written(&f, "C:\\a"),
+        "/remote-control",
+        "an untick for the on tab"
+    );
 }
 
 /// Rule 1521: a tab whose state cannot be read (no header, no hook report) is greyed and gets nothing.
@@ -275,7 +294,13 @@ fn an_untick_walks_the_measured_panel() {
     pick(&f, &a, "a");
     assert_eq!(written(&f, "C:\\a"), "/remote-control");
     assert_eq!(row_of(&f, "a").1, "Turning off");
-    draw(&f, "C:\\a", Some(" · /rc"), &[SLASH_DISCONNECT], Some("/remote-control"));
+    draw(
+        &f,
+        "C:\\a",
+        Some(" · /rc"),
+        &[SLASH_DISCONNECT],
+        Some("/remote-control"),
+    );
     later(&f, ENTER_AFTER_MS);
     assert_eq!(written(&f, "C:\\a"), "/remote-control\r");
     draw_panel(&f, "C:\\a", 2);
@@ -298,7 +323,10 @@ fn an_untick_walks_the_measured_panel() {
         &f,
         "C:\\a",
         Some(""),
-        &["❯ /remote-control", "  ⎿ \u{a0}Remote Control disconnected."],
+        &[
+            "❯ /remote-control",
+            "  ⎿ \u{a0}Remote Control disconnected.",
+        ],
         Some(""),
     );
     assert_eq!(row_of(&f, "a").2, 1, "unticked in place");
@@ -320,7 +348,10 @@ fn end_all_cancels_a_queued_remote_control_job() {
     assert!(f.h.comp.get_dialog_open(), "the busy question");
     f.h.comp.invoke_dialog_alt();
     f.pump();
-    assert!(!f.ctl.borrow().rc_running(&a), "the Remote Control job went");
+    assert!(
+        !f.ctl.borrow().rc_running(&a),
+        "the Remote Control job went"
+    );
     f.say("C:\\a", OSC_DONE);
     f.pump_until("the exit", |f| written(f, "C:\\a") == "/exit");
 }

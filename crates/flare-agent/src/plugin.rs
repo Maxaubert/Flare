@@ -1434,9 +1434,15 @@ mod tests {
         assert_eq!(parse_bridge(&on), Some(true), "{on}");
         assert!(!on.contains("SECRET") && !on.contains("cse_"), "{on}");
         assert_eq!(parse_bridge(&run(&["working", "+sid"], None)), Some(false));
-        assert_eq!(parse_bridge(&run(&["working", "+sid"], Some(""))), Some(false));
+        assert_eq!(
+            parse_bridge(&run(&["working", "+sid"], Some(""))),
+            Some(false)
+        );
         assert_eq!(parse_bridge(&run(&["question"], Some(bridge))), None);
-        assert_eq!(parse_bridge(&run(&["failed", "rate_limit"], Some(bridge))), None);
+        assert_eq!(
+            parse_bridge(&run(&["failed", "rate_limit"], Some(bridge))),
+            None
+        );
     }
 
     /// Rule 1521 on macOS: as the Windows test, through `/bin/sh` and `hook.sh`.
@@ -1476,7 +1482,10 @@ mod tests {
         assert_eq!(parse_bridge(&on), Some(true), "{on}");
         assert!(!on.contains("SECRET") && !on.contains("cse_"), "{on}");
         assert_eq!(parse_bridge(&run(&["working", "+sid"], None)), Some(false));
-        assert_eq!(parse_bridge(&run(&["working", "+sid"], Some(""))), Some(false));
+        assert_eq!(
+            parse_bridge(&run(&["working", "+sid"], Some(""))),
+            Some(false)
+        );
         assert_eq!(parse_bridge(&run(&["question"], Some(bridge))), None);
     }
 
