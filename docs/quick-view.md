@@ -142,7 +142,10 @@ Two sources. The newest reading wins.
 
 - **`agy usage --json`:** while the card shows agy and no agy session has reported for 5 minutes, Flare runs your own
   `agy usage --json` at most every 5 minutes (never twice in a minute), with no window, and stops it after 20 seconds.
-  While Credits is ticked it also runs `agy -p "/credits" --output-format json` and reads `remaining_credits`. The
+  While Credits is ticked it also runs `agy -p "/credits" --output-format json` and reads `remaining_credits`, at
+  most once in 30 minutes (it starts agy in full). While an agy session feeds the tab, `agy usage` is quiet, so the
+  credits keep their last value then. If `agy` leaves a process running, Flare waits for its output 2 seconds at most;
+  after 20 seconds it ends `agy` and (on Windows) every process it started. The
   program is `agy` on your PATH, else `%LOCALAPPDATA%\agy\bin\agy.exe` (Windows) or `~/.local/bin/agy` (macOS).
 - **The status line helper:** live while an agy session runs in a Flare tab. See below.
 
@@ -159,17 +162,26 @@ command**. With no status line of your own, Flare changes nothing in agy.
 What it writes (Windows; macOS and Linux use the `sh` form):
 
 ```text
-call "C:\...\flare-mcp.exe" --agy-status-line "C:\...\Flare\agy-statusline.json" 2>nul || <your original command>
+call "C:\...\flare-mcp.exe" --agy-status-line "C:\...\Flare\agy-statusline.json" 2>nul || (<your original command>)
 ```
 
-- The helper passes agy's data to your own command unchanged, prints your command's output unchanged, and always exits
-  0. It sends Flare only the quota and the plan, never your email, folder or conversation.
-- If Flare is moved or removed, the `|| <your original command>` part still runs your own command, as before.
+On macOS and Linux it is `'.../flare-mcp' --agy-status-line '.../agy-statusline.json' 2>/dev/null || { <your original
+command>`, a line break, and `}`. The brackets keep a command like `cd x && ./sl.sh` whole, so it never runs twice.
+A command the brackets cannot hold safely (on Windows, a `(` or `)` outside quotes) is left alone: Flare installs
+nothing for it.
+
+- The helper passes agy's data to your own command unchanged, prints your command's output unchanged, and exits 0.
+  It sends Flare only the quota and the plan, never your email, folder or conversation.
+- If Flare is moved or removed, or its state file is gone, the `|| (<your original command>)` part still runs your own
+  command, as before.
+- Before its first change, Flare copies agy's settings file once to `settings.json.flare-bak` beside it.
+- Development builds of Flare never put the helper in; they only take it out.
 - Your original `statusLine` object is kept in Flare's profile, in `agy-statusline.json`. Every other key of agy's
   settings stays as it was, in its order. The file is written in one step (a temp file, then a rename).
 - If you change your status line after that (a new command, or `/statusline delete`), Flare respects it.
 
-**To undo it**, do any one of these. Each puts your exact original `statusLine` back and deletes Flare's state file:
+**To undo it**, do any one of these. Each puts your original command back (other `statusLine` keys you changed since
+stay as you set them) and deletes Flare's state file:
 
 - Settings > Agents > Quick view: turn **Antigravity** off.
 - Settings > Agents > Quick view: turn **Usage in the sidebar** off.

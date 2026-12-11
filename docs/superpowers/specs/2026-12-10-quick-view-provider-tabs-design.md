@@ -199,7 +199,11 @@ The newest reading per AI wins, whatever its source (rule 1408 behaviour, now pe
   - Runs only while the agy tab shows and source A has sent nothing for 5 min: at once when the tab is selected (if
     the newest reading is over 2 min old), then every 5 min. Never twice within 60 s.
   - Windows: `CREATE_NO_WINDOW`. Timeout 20 s, then the process is killed. stdout at most 256 KiB, stderr dropped.
-  - Exit code 2 or "isn't available when you sign in with a Gemini API key": API-key mode. The tab hides.
+  - "isn't available when you sign in with a Gemini API key" in its output: API-key mode. The tab hides. Exit code 2
+    alone does not count (review, 2026-12-11): it is also a CLI parser's "bad arguments", so an agy that does not know
+    `usage --json` shows a failure instead of hiding the tab.
+  - After the program ends, its output is waited for 2 s at most (a server it started may hold the pipe). On a
+    timeout, Windows ends the whole process tree through a job object.
   - The program is `agy` from PATH, else `%LOCALAPPDATA%\agy\bin\agy.exe` (Windows) or `~/.local/bin/agy` (macOS).
 - **Group keys:** taken from the bucket id, never from names. The id prefix before the last `-` is the group
   (`gemini`, `3p`, and any new one). The suffix, or `window` in `agy usage`, is the window (`5h`, `weekly`). Group
@@ -209,8 +213,10 @@ The newest reading per AI wins, whatever its source (rule 1408 behaviour, now pe
 - **Plan:** `plan_tier`, from the status line only. It is optional, and `agy usage` lacks it. It is kept in memory
   until Flare quits. It reads "–" until an agy session has run once in a Flare tab.
 - **Credits:** from `agy -p "/credits" --output-format json`, `command.data.remaining_credits` (A5 holds, see
-  "Results of step 0"): "N left". It runs right after `agy usage --json` and only while Credits is ticked. Before
-  its first answer it reads "–". So no item is "n/a" today; the "n/a" state stays in the code for a future item.
+  "Results of step 0"): "N left". It runs right after `agy usage --json`, only while Credits is ticked, and at most
+  once in 30 minutes (it is a full headless agy start, review 2026-12-11). While the status line feeds the tab,
+  `agy usage` is quiet, so the credits are not refreshed then and keep their last value. Before its first answer it
+  reads "–". So no item is "n/a" today; the "n/a" state stays in the code for a future item.
 - **Tab shown when:** `~/.gemini/antigravity-cli/` exists or `agy` is found, and `settings.json` does not set
   `modelProvider` to `"gemini"`.
 
@@ -247,7 +253,9 @@ command the user already has keeps working unchanged.
 
 agy facts used (agy docs `cli__statusline.md`, `settings.md`):
 - agy runs `statusLine.command` with `cmd /c` (Windows) or `sh -c`, with the session JSON on stdin, and shows the
-  command's stdout.
+  command's stdout. This comes from agy's docs; it is not checked against a real agy run yet (A2, see "Results of step
+  0"). If agy used another shell (PowerShell, say), `call` and `||` would not parse and the user's line would break
+  until a restore; the backup below is the way back.
 - agy runs it at most every 300 ms, kills a run after 5 s, and turns the status line off after 30 failures in a row.
 - Keys: `command`, `type`, `padding`, `enabled`, `stack_with_default` (shows the custom line below the built-in one).
 - agy rewrites `settings.json` in one step, keeps only non-default keys, and sets mode 0600.
@@ -268,8 +276,19 @@ there). So switching the quick view off, or hiding agy, stays in force after a r
 4. Write the new `statusLine`. Every other key, and the key order, stays the same (`serde_json` `preserve_order`).
    Write through a temp file and rename. Keep the 0600 mode on Unix.
    - With an original command, the new command on Windows is
-     `call "<flare-mcp>" --agy-status-line 2>nul || <original command>`. On macOS it is
-     `"<flare-mcp>" --agy-status-line 2>/dev/null || <original command>`.
+     `call "<flare-mcp>" --agy-status-line "<state>" 2>nul || (<original command>)`. On macOS it is
+     `'<flare-mcp>' --agy-status-line '<state>' 2>/dev/null || { <original command>` + newline + `}`.
+   - The original is grouped (review, 2026-12-11). In `cmd` and `sh`, `&&` and `||` have the same precedence and `;`
+     or `&` binds more loosely, so an ungrouped `cd x && ./sl.sh` would run `./sl.sh` a second time after the helper.
+     Under `cmd` the group has no spaces inside (`echo` would print them); under `sh` the newline ends a trailing `#`
+     comment before the `}`.
+   - An original the group cannot hold is never wrapped: under `cmd` one with a `(` or `)` outside double quotes and not
+     escaped with `^`, or a line break; under `sh` one that ends with `\`. Flare installs nothing for it (and takes out a
+     hook of its own that is there).
+   - Before Flare's first write, agy's file as the user had it is copied once to `settings.json.flare-bak` beside it.
+     A later install never replaces that copy.
+   - Install and restore write only if the file did not change since Flare read it; otherwise the next try reads
+     again.
    - Why `call` on Windows: `cmd /c` strips the first and the last quote of the line when the line starts with a quote
      and has more than two quotes. A user's original often has quotes of its own (for example a quoted `-File` path),
      and the Flare path can have spaces (a user name with a space). Starting with `call` means the line does not start
@@ -293,7 +312,9 @@ there). So switching the quick view off, or hiding agy, stays in force after a r
   in the rest, so the whole run ends within 4.7 s, under agy's 5 s kill. An original that runs longer is stopped, and
   whatever it printed so far is shown. The original starts at once, and the send to Flare runs beside it, so the
   user's line is not delayed by the send.
-- It always exits 0 and never prints anything of its own.
+- With the original in hand it always exits 0 and never prints anything of its own. With no original in the state
+  file (the profile was reset, or another profile rewrote the line), it exits 1 before it reads stdin, so the line's
+  own `|| (<original>)` runs the user's command with stdin intact (review, 2026-12-11).
   - Because of this, a user's own script that fails is no longer counted toward agy's 30-failure cutoff. Its stdout
     is still shown. This is the one behaviour change, and it is listed here on purpose.
 - If the `flare-mcp` program is gone (Flare moved, deleted or not installed), the shell fails to start it, stdin is
@@ -307,8 +328,9 @@ there). So switching the quick view off, or hiding agy, stays in force after a r
   - After `/statusline delete`, there is no original: Flare installs nothing (A4 fallback) and drops its state file.
   - The user can stop that for good by hiding the agy tab in Settings.
 - **The exe path moves on update** (`current` and `staged` layout): the start check rewrites the path only.
-- **Restore** puts back the stored original object exactly (or removes `statusLine` if there was none), then deletes
-  the state file. It runs when:
+- **Restore** puts back the stored original command, keeps every other `statusLine` key as it is now (the user may
+  have changed `padding`, `enabled` or `stack_with_default` through agy since the install), or removes `statusLine` if
+  there was none, then deletes the state file. It runs when:
   - the agy tab is hidden in Settings,
   - the quick view is switched off in Settings,
   - Velopack's `before_uninstall` hook runs (`crates/flare/src/ship_ctl.rs:74`, beside `uninstall_hook`).
@@ -409,16 +431,21 @@ there). So switching the quick view off, or hiding agy, stays in force after a r
   fallback (stale but setup-free) and the spec says so in `docs/quick-view.md`.
 - A8. Codex jsonl records with a `limit_id` other than `codex` carry the extra model limits. All local records are
   `codex`. If this does not hold, the jsonl fallback leaves Model limits empty.
+- Codex session records (review, 2026-12-11): an older record may give `resets_in_seconds` instead of `resets_at`.
+  Flare counts it from the record's own `timestamp`. A record with no reset at all expires one window after its
+  `timestamp` (never shown as a reset time). A jsonl reading is as old as its record (else its file's time), not as
+  old as the moment Flare read it, and an older reading never replaces newer limits. Unverified against real records,
+  like A8.
 
 ### Results of step 0 (2026-12-10)
 
 | | Result |
 |---|---|
 | A1 | **Not run, unverified.** The build session was not allowed to call `wham/usage` with a real login. The fixture `crates/flare/tests/fixtures/codex_wham_usage.json` is synthetic, written from the field names above (Codex's OpenAPI models). The jsonl fallback and the 401/403 path cover a changed shape. Run the `#[ignore]` test once, with Max's yes, before the merge. |
-| A2 | **Not run, unverified.** It needs an agy session in a Flare tab and an edit of the real `settings.json`, which this session was not allowed to make. If the `FLARE_*` variables do not reach the helper, the helper still runs the original and agy data comes from `agy usage` only (no harm). Check before the merge. |
+| A2 | **Not run, unverified.** It needs an agy session in a Flare tab and an edit of the real `settings.json`, which this session was not allowed to make. If the `FLARE_*` variables do not reach the helper, the helper still runs the original and agy data comes from `agy usage` only (no harm). Still open: which shell agy really uses and whether stdin closes. **Blocks the merge; needs Max's yes** (review, 2026-12-11). Until then a dev build (debug assertions on) never installs the hook, only takes it out, so no dev run edits the real file; a release build keeps `settings.json.flare-bak` before its first write. |
 | A3 | Unchanged: only the disabled shape is seen. The parser reads "On" for an enabled shape it cannot read. |
-| A4 | **Not run, unverified** (needs an agy session). The spec's fallback is taken: with no original command, Flare installs **no** hook, and agy data comes from `agy usage` only. So a user with no status line of their own sees no change in agy at all. |
-| A5 | **Holds.** `agy -p "/credits" --output-format json` was run once (agy 1.5.28, exit 0, 3.0 s, 379 bytes, no email). Shape: `{conversation_id, status, response: "<text>", duration_seconds, num_turns, usage{...}, command: {name, data: {remaining_credits: <integer>, upgrade_uri: "<url>"}}}`. Flare reads only `command.data.remaining_credits` and shows "N left". It runs like `agy usage --json` (worker, no window, 20 s kill, 256 KiB), right after it, and only while Credits is ticked. |
+| A4 | **Not run, unverified** (needs an agy session; blocks the merge with A2). The spec's fallback is taken: with no original command, Flare installs **no** hook, and agy data comes from `agy usage` only. So a user with no status line of their own sees no change in agy at all. |
+| A5 | **Holds.** `agy -p "/credits" --output-format json` was run once (agy 1.5.28, exit 0, 3.0 s, 379 bytes, no email). Shape: `{conversation_id, status, response: "<text>", duration_seconds, num_turns, usage{...}, command: {name, data: {remaining_credits: <integer>, upgrade_uri: "<url>"}}}`. Flare reads only `command.data.remaining_credits` and shows "N left". It runs like `agy usage --json` (worker, no window, 20 s kill, 256 KiB), right after it, only while Credits is ticked, and at most once in 30 minutes. The answer has a `conversation_id`, so each run may leave a conversation in agy's history; whether it does, and whether it costs anything, is unverified and needs Max's yes to check (review, 2026-12-11). |
 | A6 | **Holds on Windows.** Checked with real `cmd /c`: `call "<dir with a space>\gone\flare-mcp.exe" --agy-status-line 2>nul \|\| powershell -NoProfile -File "<dir with a space>\sl.ps1"` runs the original with its stdin intact, both bare and wrapped in quotes; with the program present and failing, the original also runs with stdin intact. `sh -c` is covered by a unit test on Unix. No `.cmd` shim is needed. |
 | A7 | **Holds.** Codex's `cli_auth_credentials_store` defaults to `file` (`auth.json` under `CODEX_HOME`); `keyring` and `auto` are opt-in (developers.openai.com/codex/auth and the config sample, read 2026-12-10). Keyring users get the jsonl fallback. |
 | A8 | **Unverified.** No local session has a `limit_id` other than `codex`. The jsonl reader still turns such records into Model limits, so it works if they appear. |

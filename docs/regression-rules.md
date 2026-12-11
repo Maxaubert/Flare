@@ -6657,8 +6657,11 @@ pace and backoff. Held by `an_expired_token_is_never_sent`, `the_token_never_app
 1465. **`agy usage` runs only while the agy tab shows and its status line is quiet, with no window, killed after 20
 s.** It runs on the poller's worker at most every 5 min (never twice within 60 s), at once on selection only when the
 newest reading is over 2 min old, and not at all while the helper reported within 5 min. Windows: `CREATE_NO_WINDOW`,
-stdin and stderr null, stdout capped at 256 KiB. `/credits` runs right after it only while Credits is ticked. A Gemini
-API key (exit 2 or its message) hides the tab. Held by `a_run_returns_its_output_and_the_code`,
+stdin and stderr null, stdout capped at 256 KiB. `/credits` runs right after it only while Credits is ticked, at most once in 30 min.
+A Gemini API key (its message; exit 2 alone is a failure, not API-key mode) hides the tab. The output is waited for at
+most 2 s after the program ends (a leftover child may hold the pipe); a timeout ends the whole tree (a job object on
+Windows). Held by `a_run_returns_its_output_and_the_code`, `a_leftover_holding_stdout_does_not_hang_the_run`,
+`a_hung_run_is_killed_with_its_children`, `credits_are_asked_at_most_every_30_minutes`,
 `credits_run_only_when_asked`, `a_gemini_api_key_hides_the_tab`, `the_fixture_reads_groups_by_id` and
 `amounts_unknown_groups_and_junk` (`agy_usage.rs`), and `an_agy_line_fills_agys_tab_only` (`quickview_tests.rs`, the
 quiet poller). Not held by a test: the 20 s kill against a real hung agy. Source: the spec, 2026-12-10.
@@ -6667,26 +6670,34 @@ quiet poller). Not held by a test: the 20 s kill against a real hung agy. Source
 not parse.** Install reads `~/.gemini/antigravity-cli/settings.json` with `preserve_order`, changes only `statusLine`,
 writes a temp file beside it and renames it (0600 on Unix), and keeps the user's original object in
 `<profile>/agy-statusline.json`. A missing folder, a missing file, a file that does not parse or no original command
-installs nothing (the A4 fallback). Running install twice changes nothing; a moved Flare rewrites only the program path;
-a line the user changed after the install is theirs. Held by `install_wraps_and_keeps_every_other_key_in_order`,
-`no_original_no_folder_and_a_broken_file`, `enabled_false_is_kept_and_restored` and
-`a_moved_program_and_a_changed_line` (`flare-agent` `agy_hook.rs`). Source: the spec, 2026-12-10.
+installs nothing (the A4 fallback), and so does an original the group cannot hold (a bare `(` or `)` under `cmd`).
+Before the first write the file is copied once to `settings.json.flare-bak`; a write happens only if the file did not
+change since the read. Running install twice changes nothing; a moved Flare rewrites only the program path; a line the
+user changed after the install is theirs. A dev build never installs. Held by
+`install_wraps_and_keeps_every_other_key_in_order`, `no_original_no_folder_and_a_broken_file`,
+`enabled_false_is_kept_and_restored`, `a_moved_program_and_a_changed_line`, `what_cannot_be_grouped_is_never_wrapped`,
+`the_first_write_keeps_a_backup`, `a_file_changed_since_the_read_is_not_overwritten` (`flare-agent` `agy_hook.rs`) and
+`the_agy_hook_follows_its_switches` (`quickview_tests.rs`). Source: the spec, 2026-12-10.
 
 1467. **The agy helper is invisible to the user's own status line.** `flare-mcp --agy-status-line <state>` passes
 agy's stdin to the original command byte for byte, prints the original's output unchanged, cuts a slow original at 4.4
 s, exits 0, and sends Flare only `quota` and `plan_tier` (never email, folder, transcript or anything else), not twice
-within 2 s. If the helper is gone, the `call "<exe>" ... 2>nul || <original>` form runs the original with stdin intact
-(checked with real `cmd /c`, A6). Held by `only_quota_and_plan_leave`, `the_same_report_is_not_sent_twice_in_two_seconds`,
+within 2 s. The original is grouped behind `||` (`(..)` under `cmd`, `{ ..` newline `}` under `sh`), so a compound
+original (`a && b`, `a & b`, `a; b`) runs once. If the helper is gone, or finds no original in its state file (it then
+exits 1 before reading stdin), the line's own group runs the original with stdin intact (real `cmd /c` and `sh -c`,
+A6). Held also by `a_compound_original_is_grouped` (`agy_hook.rs`) and `the_real_helper_runs_a_compound_original_once`
+(`flare-mcp` `tests/agy_status_line.rs`, the real binary). Held by `only_quota_and_plan_leave`, `the_same_report_is_not_sent_twice_in_two_seconds`,
 `the_original_is_read_from_the_state_file`, `the_original_output_passes_through`, `a_slow_original_is_cut_at_its_budget`
 (`flare-mcp` `agy_status_line.rs`) and `the_fallback_runs_the_original_when_flare_is_gone` (`agy_hook.rs`). Source:
 the spec, 2026-12-10.
 
 1468. **Hiding agy, switching the quick view off, or uninstalling Flare puts the user's exact original `statusLine`
-back.** Restore writes the stored object back (or removes `statusLine` when there was none), only while the line is
-still Flare's, then deletes the state file; the window applies install or restore on a worker once per change of
+back.** Restore puts the stored command back into the `statusLine` object as it is now (other keys the user changed
+since stay), or removes `statusLine` when there was none, only while the line is still Flare's, then deletes the state
+file; the window applies install or restore on a worker once per change of
 (agy found, quick view on, agy not hidden), never under `cfg(test)` or `--e2e`; Velopack's `before_uninstall` calls the
-same restore. Held by `enabled_false_is_kept_and_restored`, `restore_without_the_state_file` and `the_marker`
-(`agy_hook.rs`). Not held by a test: the window's worker and the uninstall hook (they edit the real home). Source: the
+same restore. Held by `enabled_false_is_kept_and_restored`, `restore_without_the_state_file`, `restore_keeps_other_keys_changed_since`
+and `the_marker` (`agy_hook.rs`), and `the_agy_hook_follows_its_switches` (`quickview_tests.rs`, the gate). Not held by a test: the window's worker and the uninstall hook (they edit the real home). Source: the
 spec, 2026-12-10.
 
 1469. **A tab shows only for an AI found on this computer and not hidden in Settings; with one AI there is no strip.**
@@ -6700,3 +6711,13 @@ one switch per AI, greyed when not found, and the last tab shown cannot be hidde
 `a_gemini_api_key_hides_the_tab`, `codex_alone_shows_codex_with_no_strip` (`quickview_tests.rs`),
 `a_logo_press_picks_its_ai_and_never_opens_the_popover` (with Left and Right), `one_ai_draws_no_strip` and
 `the_popover_strip_picks_and_moves_the_list_down` (`ui_tests/quick_view.rs`). Not held by a test: the tooltips. Source: Max, 2026-12-10 (variant 1, icon strip).
+
+1470. **A Codex or agy reading is as old as its data, and old data leaves the card.** A reading's limits carry the
+reading's own time (a Codex session record's `timestamp`, else its file's time; a live answer's time otherwise); a
+reading with no limits (a plan-only agy line, an `agy usage` answer with every bucket disabled) never makes the kept
+limits look newer, and a reading older than the kept limits never replaces them. A Codex record's `resets_in_seconds`
+counts from its `timestamp`; a record with no reset expires one window after its `timestamp` (never shown as a reset).
+A plan-only agy line never keeps `agy usage` quiet, and an agy `usage.report` from a tab running Claude or Codex is
+ignored. Held by `only_new_limits_move_the_time` (`usage_feed.rs`) and `a_relative_reset_and_a_record_with_none`
+(`codex_usage.rs`). Not held by a test: the tab-kind check in the window's `AgyReport` (it needs a live agent in the
+hub). Source: review of PR #386, 2026-12-11.
