@@ -8,7 +8,8 @@ use flare_term::handle::SessionKey;
 
 use super::AppCtl;
 use crate::claude_sessions::{
-    Act, Outcome, Pick, Press, Runner, TabFacts, ask_words, busy_among, end_targets, menu_rows,
+    Act, Outcome, Pick, Press, Runner, TabFacts, ask_words, busy_among, compact_row, end_targets,
+    menu_rows,
 };
 use crate::menus_ui::MenuRowData;
 
@@ -65,6 +66,7 @@ impl AppCtl {
             shell: h.shell_id(),
             session: self.hub.last_claude_session(id).map(str::to_string),
             prompts: self.hub.prompts_seen(id),
+            context: claude.then(|| self.usage.context_of(id)).flatten(),
         }
     }
 
@@ -82,7 +84,18 @@ impl AppCtl {
     pub(super) fn claude_menu_rows(&self, tab: &str, rows: &mut Vec<(MenuRowData, String)>) {
         let all = self.claude_all_facts();
         let this = all.iter().find(|t| t.id == tab && t.local);
+        // "Compact" right above "End Claude session" (rule 1531): it opens the group in its place.
+        let compact = compact_row(this);
+        let end_at = rows.len() + 1;
+        let compacts = compact.is_some();
+        rows.extend(compact);
         rows.extend(menu_rows(this, &all, rows.len()));
+        if compacts
+            && let Some((r, path)) = rows.get_mut(end_at)
+            && Pick::of_path(path) == Some(Pick::EndTab)
+        {
+            r.group = false;
+        }
     }
 
     /// A pick in a tab's menu that is one of the "Claude sessions" rows: handled (true).
@@ -92,6 +105,7 @@ impl AppCtl {
         };
         let all = self.claude_all_facts();
         match pick {
+            Pick::CompactTab => self.claude_compact(tab),
             Pick::EndTab => {
                 let ids: Vec<String> = all
                     .iter()
@@ -135,6 +149,17 @@ impl AppCtl {
         }
         self.claude_ask = Some(ClaudeAsk { tabs: ids });
         self.show_claude_ask();
+    }
+
+    /// Types "/compact" in `tab` (rule 1531), with its facts read now: the row may have been drawn before Claude
+    /// started a turn. Nothing while it works, asks, holds a draft or shows no prompt box.
+    fn claude_compact(&mut self, tab: &str) {
+        let facts = self.claude_facts(tab);
+        let now = self.now();
+        let acts = self.claude_run.compact(&facts, now);
+        self.claude_acts(acts);
+        self.claude_note_done();
+        self.kick();
     }
 
     fn claude_run_end(&mut self, ids: &[String], interrupt: bool) {
@@ -225,16 +250,29 @@ impl AppCtl {
 
     /// The tabs the runner let go are written to the log (a kept or given-up tab is the person's to look at).
     fn claude_note_done(&mut self) {
-        for (tab, why) in self.claude_run.take_done() {
+        let ends = self.claude_run.take_done().into_iter();
+        let compacts = self.claude_run.take_compacts_done();
+        for (tab, why) in &compacts {
+            // Sent: the kept percent is from before the compact; the row shows none until the next report.
+            if *why == Outcome::Sent {
+                self.usage
+                    .context(tab, crate::usage_feed::ContextNews::Forget);
+            }
+        }
+        let all = ends
+            .map(|d| ("claude-session-end", d))
+            .chain(compacts.into_iter().map(|d| ("claude-session-compact", d)));
+        for (name, (tab, why)) in all {
             let word = match why {
                 Outcome::Done => "done",
                 Outcome::KeptDraft => "kept-draft",
                 Outcome::NoPrompt => "no-prompt",
                 Outcome::GaveUp => "gave-up",
                 Outcome::Gone => "gone",
+                Outcome::Sent => "sent",
             };
             crate::diag_ctl::crumb(
-                "claude-session-end",
+                name,
                 &[
                     ("tab", serde_json::Value::from(tab)),
                     ("outcome", serde_json::Value::from(word)),
@@ -251,6 +289,7 @@ impl AppCtl {
                     if let Some(h) = self.handle_of(&tab) {
                         h.session_key(match key {
                             Press::Exit => SessionKey::Exit,
+                            Press::Compact => SessionKey::Compact,
                             Press::Enter => SessionKey::Enter,
                             Press::Interrupt => SessionKey::Interrupt,
                         });

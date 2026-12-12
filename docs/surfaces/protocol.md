@@ -1217,7 +1217,7 @@ away: look again), `unavailable` (no Xcode, no device in the panel, still pictur
 the tab), `retry` (the touch connection dropped), `forbidden` (shutdown or install outside the rules). An input call
 ends early with what it held down let go of. `panel.open` refuses `kind: device` from every caller, naming `device_boot`.
 
-### usage.report (2026-11-30, issue #354, rules 1400 to 1402 and 1418)
+### usage.report (2026-11-30, issue #354, rules 1400 to 1402, 1418 and 1531)
 
 The numbers a Claude Code status line passes on, for the sidebar quick view. `flare-mcp --status-line` sends it (see
 `docs/quick-view.md`); nothing else does. Only a connection with a tab token reaches it, and the tab is that token's tab,
@@ -1226,12 +1226,13 @@ never a value in the call. Listed in `capabilities` always.
 Params, every one optional: `five_hour` and `weekly` (`{used, resets_at}`: `used` a percentage, clamped to 0 to 100;
 `resets_at` Unix seconds, dropped when more than 8 days ahead or more than an hour back). A field that is missing,
 null or not a number is dropped and the kept value stays. Unknown params are ignored, so a newer `flare-mcp` can send
-more to an older Flare. Until 2026-11-30 it also took `context` (the session's context percent); that was removed
-(rule 1418: the quick view shows no per-session numbers), and an older `flare-mcp` that still sends it gets `{}` as
-before, the value ignored.
+more to an older Flare. `context` (since 2026-12-12, rule 1531): the tab's context in use, a percentage clamped to 0 to
+100, for that tab's menu row "Compact" only; `null` forgets the tab's last one (Claude Code gives null before the first
+answer and just after a compact); missing or not a number keeps it. It never reaches the quick view (rule 1418). (From
+2026-11-30 to 2026-12-12 `context` was ignored.)
 
-Result, at once: `{}`. `no_tab` when the token's tab is gone. Flare keeps the newest limits for the whole app, in
-memory only. Timeout: 15 s (`flare-mcp` waits 250 ms).
+Result, at once: `{}`. `no_tab` when the token's tab is gone. Flare keeps the newest limits for the whole app and each
+tab's context for that tab, in memory only. Timeout: 15 s (`flare-mcp` waits 250 ms).
 
 ### install.staged (2026-11-20, rule 1326)
 

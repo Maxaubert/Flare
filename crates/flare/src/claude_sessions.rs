@@ -35,6 +35,9 @@ pub struct TabFacts {
     pub session: Option<String>,
     /// How many prompt reports the shell has made.
     pub prompts: u64,
+    /// How full Claude's context is, 0 to 100 (100: it compacts next), from the tab's own status line (rule 1531).
+    /// None: not known (no report yet, or the last said null, as just after a compact).
+    pub context: Option<u8>,
 }
 
 impl TabFacts {
@@ -95,6 +98,7 @@ pub fn busy_among(ids: &[String], tabs: &[TabFacts]) -> Vec<String> {
 /// What a row of the tab menu does; its path carries it ([`ROW`] then the word).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pick {
+    CompactTab,
     EndTab,
     StartTab,
     EndAll,
@@ -107,6 +111,7 @@ pub const ROW: &str = "\u{0}claude:";
 impl Pick {
     fn word(self) -> &'static str {
         match self {
+            Pick::CompactTab => "compact-tab",
             Pick::EndTab => "end-tab",
             Pick::StartTab => "start-tab",
             Pick::EndAll => "end-all",
@@ -121,15 +126,41 @@ impl Pick {
     /// The pick a row's path names, for a "Claude sessions" row.
     pub fn of_path(path: &str) -> Option<Pick> {
         let w = path.strip_prefix(ROW)?;
-        [Pick::EndTab, Pick::StartTab, Pick::EndAll, Pick::StartAll]
-            .into_iter()
-            .find(|p| p.word() == w)
+        [
+            Pick::CompactTab,
+            Pick::EndTab,
+            Pick::StartTab,
+            Pick::EndAll,
+            Pick::StartAll,
+        ]
+        .into_iter()
+        .find(|p| p.word() == w)
     }
 }
 
+pub const COMPACT_TAB: &str = "Compact";
+/// The Compact row's hint while Claude works or asks (rule 1531).
+pub const COMPACT_LATER: &str = "After this turn";
 pub const END_TAB: &str = "End Claude session";
 pub const START_TAB: &str = "Start Claude";
 pub const GROUP: &str = "Claude sessions";
+
+/// This tab's "Compact" row (rule 1531; Max, 2026-12-12: "the top compact and on the right side it says a percentage
+/// which is the context"): for a local Claude tab only (never Codex, agy or a plain shell), to go right above its
+/// "End Claude session" row. The hint is the context in use ("62%"), empty while not known; while Claude works or a
+/// question is up the row is greyed with "After this turn". It acts on this tab only: there is no "Compact all".
+pub fn compact_row(this: Option<&TabFacts>) -> Option<(MenuRowData, String)> {
+    let t = this.filter(|t| t.can_end())?;
+    let mut r = MenuRowData::labelled(COMPACT_TAB);
+    r.group = true;
+    if t.busy {
+        r.disabled = true;
+        r.hint = COMPACT_LATER.to_string();
+    } else if let Some(c) = t.context {
+        r.hint = format!("{c}%");
+    }
+    Some((r, Pick::CompactTab.path()))
+}
 
 /// The tab menu's rows (rule 1380), to go after its own: this tab's row ("End Claude session" while Claude runs here,
 /// "Start Claude" while the shell waits at its prompt with no agent), then the "Claude sessions" flyout with the rows
@@ -220,6 +251,7 @@ pub fn ask_words(busy: usize) -> AskWords {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Press {
     Exit,
+    Compact,
     Enter,
     Interrupt,
 }
@@ -262,9 +294,36 @@ enum Phase {
     Leaving { after: u64, until: u64 },
 }
 
+/// The command a job types.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Cmd {
+    /// "/exit", then waits for the shell's prompt (the "End" rows).
+    Exit,
+    /// "/compact", and done once its Enter is pressed (the "Compact" row, rule 1531). Never waits for idle and never
+    /// interrupts.
+    Compact,
+}
+
+impl Cmd {
+    fn word(self) -> &'static str {
+        match self {
+            Cmd::Exit => "/exit",
+            Cmd::Compact => "/compact",
+        }
+    }
+
+    fn press(self) -> Press {
+        match self {
+            Cmd::Exit => Press::Exit,
+            Cmd::Compact => Press::Compact,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Job {
     phase: Phase,
+    cmd: Cmd,
 }
 
 /// What became of a tab the runner let go.
@@ -280,6 +339,8 @@ pub enum Outcome {
     GaveUp,
     /// The tab closed or stopped being a local shell.
     Gone,
+    /// "/compact" and its Enter went in (rule 1531).
+    Sent,
 }
 
 /// The ends under way, one job a tab.
@@ -288,6 +349,8 @@ pub struct Runner {
     jobs: BTreeMap<String, Job>,
     /// Every tab let go since the last take, and why.
     done: Vec<(String, Outcome)>,
+    /// The same for the "Compact" jobs (rule 1531).
+    compacts_done: Vec<(String, Outcome)>,
 }
 
 impl Runner {
@@ -322,11 +385,40 @@ impl Runner {
                     until: None,
                 }
             };
-            self.jobs.insert(t.id.clone(), Job { phase });
+            self.jobs.insert(
+                t.id.clone(),
+                Job {
+                    phase,
+                    cmd: Cmd::Exit,
+                },
+            );
         }
         let facts = |id: &str| tabs.iter().find(|t| t.id == id).cloned();
         acts.extend(self.step_ids(now, fresh, &facts));
         acts
+    }
+
+    /// Types "/compact" in `tab` (rule 1531), only if Claude is idle there with an empty prompt box: never waits for a
+    /// turn to end and never interrupts one. The Enter follows only once the box reads exactly "/compact"; anything else
+    /// gives up. Nothing for a tab that already has a job (an End under way) or is no local Claude tab.
+    pub fn compact(&mut self, tab: &TabFacts, now: u64) -> Vec<Act> {
+        if !tab.can_end() || self.jobs.contains_key(&tab.id) {
+            return Vec::new();
+        }
+        self.jobs.insert(
+            tab.id.clone(),
+            Job {
+                phase: Phase::Idle {
+                    not_before: now,
+                    until: Some(now),
+                },
+                cmd: Cmd::Compact,
+            },
+        );
+        let t = tab.clone();
+        self.step_ids(now, vec![tab.id.clone()], &move |id| {
+            (id == t.id).then(|| t.clone())
+        })
     }
 
     /// Starts Claude in `tabs` that can take it now (no job: nothing waits after the line).
@@ -378,9 +470,14 @@ impl Runner {
                         continue;
                     }
                     // The shell reported its prompt after the last key: it is in front, not Claude (a stale
-                    // agent mark), so nothing is typed. Claude is gone (the person ended it): the end is done.
+                    // agent mark), so nothing is typed. Claude is gone (the person ended it): the end is done, and
+                    // there is nothing to compact.
                     if !f.claude || f.at_prompt {
-                        self.finish(&id, Outcome::Done);
+                        let why = match job.cmd {
+                            Cmd::Exit => Outcome::Done,
+                            Cmd::Compact => Outcome::GaveUp,
+                        };
+                        self.finish(&id, why);
                         continue;
                     }
                     if f.busy {
@@ -404,7 +501,7 @@ impl Runner {
                     }
                     acts.push(Act::Press {
                         tab: id.clone(),
-                        key: Press::Exit,
+                        key: job.cmd.press(),
                     });
                     self.set_phase(
                         &id,
@@ -423,9 +520,9 @@ impl Runner {
                         self.finish(&id, Outcome::GaveUp);
                         continue;
                     }
-                    // Only once the box shows "/exit" and nothing else: the Enter must not send words the person
-                    // typed meanwhile, nor reach anything but Claude's prompt.
-                    if f.prompt_box.as_deref() != Some("/exit") {
+                    // Only once the box shows the command and nothing else: the Enter must not send words the
+                    // person typed meanwhile, nor reach anything but Claude's prompt.
+                    if f.prompt_box.as_deref() != Some(job.cmd.word()) {
                         if now >= until {
                             self.finish(&id, Outcome::GaveUp);
                         }
@@ -435,6 +532,11 @@ impl Runner {
                         tab: id.clone(),
                         key: Press::Enter,
                     });
+                    if job.cmd == Cmd::Compact {
+                        // The shell stays behind Claude: nothing to wait for.
+                        self.finish(&id, Outcome::Sent);
+                        continue;
+                    }
                     look = true;
                     self.set_phase(
                         &id,
@@ -467,8 +569,10 @@ impl Runner {
     }
 
     fn finish(&mut self, id: &str, why: Outcome) {
-        if self.jobs.remove(id).is_some() {
-            self.done.push((id.to_string(), why));
+        match self.jobs.remove(id).map(|j| j.cmd) {
+            Some(Cmd::Exit) => self.done.push((id.to_string(), why)),
+            Some(Cmd::Compact) => self.compacts_done.push((id.to_string(), why)),
+            None => {}
         }
     }
 
@@ -501,6 +605,11 @@ impl Runner {
     /// The tabs let go since the last take, and why.
     pub fn take_done(&mut self) -> Vec<(String, Outcome)> {
         std::mem::take(&mut self.done)
+    }
+
+    /// The "Compact" jobs let go since the last take, and why (rule 1531).
+    pub fn take_compacts_done(&mut self) -> Vec<(String, Outcome)> {
+        std::mem::take(&mut self.compacts_done)
     }
 }
 
@@ -619,6 +728,38 @@ mod tests {
         assert_eq!(Pick::of_path(&format!("{ROW}nope")), None);
     }
 
+    /// Rule 1531: a local Claude tab's menu gets "Compact" with its context as the hint ("62%"), none while not known,
+    /// greyed with "After this turn" while it works or asks; no other tab gets one (a Codex or agy tab, a plain shell, a
+    /// remote one, no shell tab).
+    #[test]
+    fn the_compact_row_shows_the_tabs_own_context() {
+        let mut a = claude("a");
+        a.context = Some(62);
+        let (r, path) = compact_row(Some(&a)).unwrap();
+        assert_eq!((r.label.as_str(), r.hint.as_str()), (COMPACT_TAB, "62%"));
+        assert!(r.group && !r.disabled && !r.flyout);
+        assert_eq!(Pick::of_path(&path), Some(Pick::CompactTab));
+        let (r, _) = compact_row(Some(&claude("b"))).unwrap();
+        assert_eq!(
+            (r.hint.as_str(), r.disabled),
+            ("", false),
+            "not known: no %"
+        );
+        a.busy = true;
+        let (r, _) = compact_row(Some(&a)).unwrap();
+        assert_eq!((r.hint.as_str(), r.disabled), (COMPACT_LATER, true));
+        let mut codex = shell("codex");
+        codex.other_agent = true;
+        codex.at_prompt = false;
+        let mut remote = claude("remote");
+        remote.local = false;
+        for t in [&codex, &shell("c"), &remote] {
+            assert_eq!(compact_row(Some(t)), None, "{}", t.id);
+        }
+        assert_eq!(compact_row(None), None);
+        assert!(!COMPACT_LATER.contains('\u{2014}'));
+    }
+
     #[test]
     fn the_question_counts_the_busy_sessions() {
         assert_eq!(ask_words(1).title, "1 session is working");
@@ -652,6 +793,7 @@ mod tests {
                 if let Act::Press { tab, key } = a {
                     match key {
                         Press::Exit => self.set(tab, |t| t.prompt_box = Some("/exit".into())),
+                        Press::Compact => self.set(tab, |t| t.prompt_box = Some("/compact".into())),
                         Press::Enter => self.set(tab, |t| t.prompt_box = Some(String::new())),
                         Press::Interrupt => {}
                     }
@@ -955,5 +1097,69 @@ mod tests {
             done.contains(&("c".to_string(), Outcome::GaveUp)),
             "{done:?}"
         );
+    }
+
+    /// Rule 1531: "/compact" is typed only into an idle Claude's empty box; its Enter only once the box reads exactly
+    /// "/compact"; then the job is done at once (no wait for the shell). Its outcome is kept apart from the ends'.
+    #[test]
+    fn compact_types_its_command_and_its_enter_once_echoed() {
+        let w = World::new(vec![claude("a")]);
+        let mut r = Runner::default();
+        let acts = r.compact(&w.all()[0], 0);
+        assert_eq!(acts, [press("a", Press::Compact)]);
+        w.echo(&acts);
+        assert!(w.step(&mut r, ENTER_AFTER_MS - 1).is_empty());
+        assert_eq!(
+            w.step(&mut r, ENTER_AFTER_MS),
+            [press("a", Press::Enter)],
+            "no LookSoon: the shell stays behind Claude"
+        );
+        assert!(!r.active());
+        assert!(r.take_done().is_empty(), "no end was under way");
+        assert_eq!(r.take_compacts_done(), [("a".to_string(), Outcome::Sent)]);
+    }
+
+    /// Rule 1531: Compact never waits and never interrupts: a busy tab, a draft, no box, the shell in front or another
+    /// agent types nothing; a box that changed before the Enter gives up; a tab with an End under way is left alone.
+    #[test]
+    fn compact_gives_up_rather_than_wait_or_send_a_draft() {
+        let mut busy = claude("busy");
+        busy.busy = true;
+        let mut draft = claude("draft");
+        draft.prompt_box = Some("half a thought".into());
+        let mut nobox = claude("nobox");
+        nobox.prompt_box = None;
+        let mut front = claude("front");
+        front.at_prompt = true;
+        let mut codex = shell("codex");
+        codex.other_agent = true;
+        let mut r = Runner::default();
+        for t in [&busy, &draft, &nobox, &front, &codex] {
+            assert!(r.compact(t, 0).is_empty(), "{}", t.id);
+        }
+        assert!(!r.active());
+        assert_eq!(
+            r.take_compacts_done(),
+            [
+                ("busy".to_string(), Outcome::GaveUp),
+                ("draft".to_string(), Outcome::KeptDraft),
+                ("nobox".to_string(), Outcome::NoPrompt),
+                ("front".to_string(), Outcome::GaveUp),
+            ]
+        );
+        // The person typed a key before the Enter: the box is not "/compact", so no Enter.
+        let w = World::new(vec![claude("a")]);
+        let acts = r.compact(&w.all()[0], 0);
+        w.echo(&acts);
+        w.set("a", |t| t.prompt_box = Some("/compactx".into()));
+        assert!(w.step(&mut r, ENTER_AFTER_MS).is_empty());
+        assert!(w.step(&mut r, ENTER_AFTER_MS + ECHO_WAIT_MS).is_empty());
+        assert_eq!(r.take_compacts_done(), [("a".to_string(), Outcome::GaveUp)]);
+        // An End typing "/exit" in a tab: Compact leaves it alone.
+        let w = World::new(vec![claude("e")]);
+        w.end(&mut r, false, 0);
+        assert!(r.compact(&w.all()[0], 1).is_empty());
+        assert_eq!(r.tabs(), ["e"]);
+        assert!(r.take_compacts_done().is_empty());
     }
 }
