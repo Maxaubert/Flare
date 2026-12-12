@@ -2091,6 +2091,7 @@ dependencies = [
 name = "flare-mcp"
 version = "0.1.0"
 dependencies = [
+ "flare-agent",
  "flare-ctl",
  "serde_json",
 ]

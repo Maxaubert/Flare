@@ -1,0 +1,617 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Quick view: provider tabs, 10 variants (#354)</title>
+<style>
+  :root {
+    --side: #0d0d0d; --term: #1b1b1b; --tabrow: #ffffff08; --tabic: #ffffff0a;
+    --sel: #2a2118; --sel-ic: #33281c;
+    --text: #dedacf; --text-soft: #c2bfb5; --dim: #929089; --dim2: #716f6a; --side-dim: #959390;
+    --warn: #f0a934; --danger: #ef4444; --accent: #fe8f34; --accent-hi: #f6a25b;
+    --off: rgba(222, 218, 207, .08); --divider: #ffffff12;
+    --secondary: #ffffff0d; --hover: #ffffff0c; --hover-hi: #ffffff1c; --flat: #1f1f1e;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: #262626; color: var(--text);
+    font: 13px/1.35 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; }
+  button { font: inherit; color: inherit; background: none; border: 0; padding: 0; margin: 0; cursor: pointer; }
+  button:focus-visible { outline: 1.5px solid var(--accent-hi); outline-offset: 1px; }
+  ::selection { background: #e07a2f55; }
+  .page { padding: 26px 30px 60px; display: grid; gap: 22px; }
+  h1 { font-size: 18px; font-weight: 600; margin: 0; color: #f4f1ea; }
+  .lead { color: #a9a69e; margin: 4px 0 0; max-width: 110ch; }
+  .lead b { color: var(--text); font-weight: 600; }
+  .bar { display: flex; flex-wrap: wrap; gap: 10px 22px; align-items: center; position: sticky; top: 0; z-index: 50;
+    background: #262626f2; padding: 10px 0; border-bottom: 1px solid #333; }
+  .bar label { color: var(--dim); font-size: 12px; margin-right: 6px; }
+  .pseg { display: inline-flex; background: #161616; border-radius: 6px; padding: 2px; gap: 2px; vertical-align: middle; }
+  .pseg button { padding: 3px 10px; border-radius: 4px; font-size: 12px; color: var(--dim); }
+  .pseg button.on { background: #333; color: var(--text); }
+  .copy { padding: 5px 12px; border-radius: 6px; background: var(--accent); color: #1a1208; font-weight: 600; font-size: 12px; }
+  #picksOut { font-size: 12px; color: var(--text); font-variant-numeric: tabular-nums; }
+  .grid { display: flex; flex-wrap: wrap; gap: 34px 34px; }
+  .v { display: grid; gap: 8px; align-content: start; width: 560px; }
+  .v h2 { margin: 0; font-size: 13.5px; font-weight: 600; color: #f4f1ea; display: flex; align-items: center; gap: 8px; }
+  .v h2 .n { color: var(--dim2); font-weight: 400; font-variant-numeric: tabular-nums; }
+  .v h2 .pick { margin-left: auto; font-size: 12px; font-weight: 400; padding: 3px 10px; border-radius: 5px;
+    box-shadow: inset 0 0 0 1px #444; color: var(--dim); }
+  .v h2 .pick.on { background: var(--accent); color: #1a1208; box-shadow: none; font-weight: 600; }
+  .v p { margin: 0; color: #a3a097; font-size: 12px; min-height: 32px; }
+  .v.picked .wins { box-shadow: 0 0 0 1.5px var(--accent); border-radius: 9px; }
+  .wins { display: flex; gap: 16px; align-items: flex-end; }
+  .wcap { font-size: 11px; color: var(--dim2); margin-bottom: 4px; }
+
+  /* window: sidebar + a slice of terminal */
+  .win { display: flex; height: 600px; border-radius: 8px; overflow: hidden; background: var(--term); }
+  .sb { flex: none; background: var(--side); display: flex; flex-direction: column; position: relative; }
+  .term { flex: 1; padding: 10px 8px; font: 11px/1.5 "Cascadia Mono", Consolas, monospace; color: #6d6c67; overflow: hidden; white-space: nowrap; }
+  .search { margin: 10px 8px 0; height: 32px; flex: none; border-radius: 6px; background: #ffffff0d; display: flex; align-items: center;
+    gap: 8px; padding: 0 10px; color: var(--dim); font-size: 13px; }
+  .search svg { width: 13px; height: 13px; flex: none; }
+  .tabs { flex: 1; min-height: 0; overflow: hidden; padding: 8px 8px 0; display: flex; flex-direction: column; gap: 8px; }
+  .trow { height: 46px; flex: none; border-radius: 6px; background: var(--tabrow); display: grid; grid-template-columns: 46px 1fr;
+    align-items: center; overflow: hidden; text-align: left; position: relative; }
+  .trow .ic { height: 100%; display: grid; place-items: center; background: var(--tabic); position: relative; }
+  .trow .ic svg.g { width: 14px; height: 14px; }
+  .trow .ic .badge { position: absolute; right: 5px; bottom: 5px; width: 13px; height: 13px; border-radius: 4px; background: #111;
+    display: grid; place-items: center; }
+  .trow .ic .badge svg { width: 9px; height: 9px; }
+  .trow .t { padding: 0 10px; min-width: 0; }
+  .trow .t b { display: block; font-weight: 400; font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .trow .t span { display: block; color: var(--dim); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .trow.on { background: var(--sel); } .trow.on .ic { background: var(--sel-ic); }
+  .foot { flex: none; padding: 4px 8px 8px; position: relative; }
+  .nt { flex: none; border-top: 1px solid var(--divider); padding: 8px; display: flex; }
+  .nt div { height: 34px; border: 1px solid #ffffff14; display: flex; align-items: center; justify-content: center; font-size: 13px; background: #ffffff05; }
+  .nt .a { flex: 1; border-radius: 6px 0 0 6px; gap: 8px; } .nt .b svg { width: 10px; height: 10px; } .nt .b { width: 40px; border-radius: 0 6px 6px 0; border-left: 0; color: var(--dim); }
+
+  /* the card, as quick_view.slint draws it */
+  .card { background: rgba(222, 218, 207, .03); border-radius: 8px; padding: 10px; display: flex; flex-direction: column; gap: 8px;
+    position: relative; cursor: pointer; }
+  .card:hover { background: rgba(222, 218, 207, .06); box-shadow: inset 0 0 0 1px var(--divider); }
+  .hair { height: 1px; background: var(--divider); margin: 1px 0; flex: none; }
+  .r { display: grid; grid-template-columns: 46px 1fr 32px; gap: 6px; align-items: center; height: 20px; font-size: 12px; }
+  .r .k { color: var(--side-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .r b { text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .r.w { grid-template-columns: 46px 1fr; } .r.w b { overflow: hidden; text-overflow: ellipsis; }
+  .r.w b.soft { color: var(--dim); font-weight: 400; }
+  .r.w b.na { color: var(--dim2); font-weight: 400; font-style: italic; }
+  .grp.sep { height: 1px; background: var(--divider); margin: 0; }
+  .hot { color: var(--warn); } .bad { color: var(--danger); }
+  .tk { display: flex; gap: 2px; height: 12px; }
+  .tk i { flex: 1; border-radius: 1px; background: var(--off); }
+  .tk i.on { background: var(--text-soft); }
+  .tbar { display: block; height: 12px; border-radius: 2px; background: var(--off); position: relative; overflow: hidden; }
+  .tbar i { position: absolute; inset: 0 auto 0 0; background: var(--text-soft); border-radius: 2px; }
+  .grp { font-size: 10.5px; color: var(--dim2); height: 14px; line-height: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-bottom: -2px; }
+  .age { font-size: 10.5px; color: var(--warn); height: 14px; line-height: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: flex; gap: 4px; align-items: center; }
+  .age svg { width: 10px; height: 10px; flex: none; }
+  .stale .tk i.on, .stale .tbar i, .stale .dial .arc { opacity: .4; }
+  .stale .r b, .stale .dial b { color: var(--dim); }
+  .dials { display: flex; flex-wrap: wrap; row-gap: 8px; }
+  .dial { position: relative; flex: none; }
+  .dial svg { position: absolute; top: 0; display: block; overflow: visible; }
+  .dial b { position: absolute; left: 0; right: 0; height: 17px; line-height: 17px; text-align: center; font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .dial span { position: absolute; left: 0; right: 0; height: 14px; line-height: 14px; text-align: center; font-size: 10.5px; color: var(--dim2);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .note { font-size: 11.5px; color: var(--dim); display: grid; gap: 3px; line-height: 1.3; }
+  .note .nh { display: flex; gap: 6px; align-items: center; color: var(--text-soft); }
+  .note .nh svg { width: 12px; height: 12px; flex: none; }
+  .note a { color: var(--accent-ink, #f6a25b); text-decoration: none; }
+  .note a:hover { text-decoration: underline; }
+  .lg { display: block; flex: none; }
+
+  /* shared segmented switch (the Bars | Dials segment of the popover: 22 px tall, 2 px inset, 4 px inner radius) */
+  .seg { display: flex; background: var(--secondary); border-radius: 6px; padding: 2px; gap: 2px; height: 22px; flex: none; }
+  .segb { flex: 1 1 0; min-width: 0; height: 18px; border-radius: 4px; display: flex; align-items: center; justify-content: center; gap: 4px;
+    color: var(--dim); font-size: 11.5px; position: relative; white-space: nowrap; }
+  .segb:hover { background: var(--hover); }
+  .segb.on { background: var(--hover-hi); color: var(--text); }
+  .segb.ico { flex: 0 0 22px; }
+  .segb.grow { flex: 1 1 auto; }
+  .segb .nm { overflow: hidden; text-overflow: ellipsis; }
+  .segb.out { opacity: .45; }
+  .segb.follow::after { content: ""; position: absolute; left: 50%; bottom: -1px; width: 8px; margin-left: -4px; height: 2px; border-radius: 1px; background: var(--accent); }
+
+  /* tooltips: icon-only controls only */
+  .tt::before { content: attr(data-tip); position: absolute; left: 50%; bottom: calc(100% + 6px); transform: translateX(-50%);
+    background: var(--flat); color: var(--text); font-size: 11.5px; font-weight: 400; padding: 3px 7px; border-radius: 4px; white-space: nowrap;
+    box-shadow: 0 4px 10px #0008, 0 0 0 1px #2e2e2e; pointer-events: none; display: none; z-index: 30; letter-spacing: 0; text-transform: none; }
+  .tt:hover::before, .tt:focus-visible::before, .tt.showtip::before { display: block; }
+
+  /* 3: words in a heading line */
+  .hdt { display: flex; align-items: center; gap: 10px; height: 20px; flex: none; }
+  .hdt button { font-size: 11.5px; font-weight: 600; letter-spacing: .2px; color: var(--dim2); height: 20px; position: relative; text-transform: uppercase; }
+  .hdt button.on { color: var(--text); }
+  .hdt button.on::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 2px; border-radius: 1px; background: var(--pc); }
+  .hdt button:hover { color: var(--text-soft); }
+  .hdt .lgb { width: 18px; display: grid; place-items: center; }
+  .hdt .lgb.on::after { display: none; }
+  /* 4: dropdown */
+  .dd { display: flex; align-items: center; gap: 6px; height: 20px; flex: none; position: relative; }
+  .ddb { display: flex; align-items: center; gap: 6px; height: 22px; margin: -1px -6px; padding: 0 6px; border-radius: 5px; font-size: 11.5px; font-weight: 600;
+    letter-spacing: .2px; color: var(--side-dim); text-transform: uppercase; min-width: 0; white-space: nowrap; }
+  .ddb:hover, .ddb.open { background: var(--hover-hi); color: var(--text); }
+  .ddb svg.ch { width: 10px; height: 10px; flex: none; }
+  .menu { position: absolute; left: -6px; bottom: calc(100% + 6px); width: 196px; background: var(--flat); border-radius: 8px; padding: 4px;
+    box-shadow: 0 12px 32px #000b, 0 0 0 1px #2e2e2e; z-index: 40; cursor: default; }
+  .menu button { display: flex; width: 100%; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 4px; font-size: 12.5px; text-align: left; }
+  .menu button:hover { background: #ffffff12; }
+  .menu .ck { width: 12px; color: var(--text); font-size: 11px; }
+  .menu .vv { margin-left: auto; color: var(--dim2); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+  .menu .mh { font-size: 10.5px; color: var(--dim2); padding: 4px 8px 2px; }
+  /* 5: cycle with dots */
+  .cyc { display: flex; align-items: center; gap: 6px; height: 18px; flex: none; }
+  .cyc .cn { display: flex; align-items: center; gap: 5px; font-size: 11px; color: var(--side-dim); min-width: 0; white-space: nowrap; }
+  .cyc .cn:hover { color: var(--text); }
+  .cyc .dots { margin-left: auto; display: flex; gap: 2px; }
+  .cyc .dots button { width: 14px; height: 14px; display: grid; place-items: center; position: relative; }
+  .cyc .dots i { width: 6px; height: 6px; border-radius: 50%; background: #ffffff26; }
+  .cyc .dots button.on i { background: var(--text); }
+  /* 6: stacked rows */
+  .stk { display: flex; flex-direction: column; gap: 8px; }
+  .srow { text-align: left; width: 100%; border-radius: 4px; }
+  .srow:hover { background: var(--hover); }
+  .srow .k { display: flex; align-items: center; gap: 4px; color: var(--side-dim); min-width: 0; overflow: hidden; }
+  .srow .k .nm { overflow: hidden; text-overflow: ellipsis; }
+  .shd { display: flex; align-items: center; gap: 5px; height: 18px; font-size: 11px; color: var(--text); font-weight: 600; text-transform: uppercase; letter-spacing: .2px; }
+  .shd svg.ch { width: 10px; height: 10px; margin-left: auto; color: var(--dim2); }
+  .sopen { display: flex; flex-direction: column; gap: 8px; padding: 6px; margin: 0 -6px; border-radius: 6px; background: #ffffff06; }
+  /* 7: All */
+  .allk { display: flex; align-items: center; gap: 4px; min-width: 0; }
+  .allk .nm { overflow: hidden; text-overflow: ellipsis; }
+  /* 8: coloured edge rail */
+  .card.edge { padding-left: 14px; }
+  .rail { position: absolute; left: 0; top: 8px; bottom: 8px; width: 9px; display: flex; flex-direction: column; gap: 5px; z-index: 5; padding-left: 3px; }
+  .rail button { flex: 1; width: 3px; border-radius: 2px; background: #ffffff38; position: relative; display: grid; place-items: center; overflow: visible; }
+  .rail button.on { background: var(--pc); }
+  .rail button .lg { opacity: 0; }
+  .rail:hover { width: 24px; }
+  .rail:hover button { width: 20px; background: #2a2a29; border-radius: 4px; }
+  .rail:hover button.on { background: #3a3a38; box-shadow: inset 3px 0 0 var(--pc); }
+  .rail:hover button .lg { opacity: 1; }
+  .rail .tt::before { left: calc(100% + 8px); bottom: auto; top: 50%; transform: translateY(-50%); }
+  /* 9: auto-follow */
+  .hint { font-size: 10.5px; color: var(--dim2); height: 14px; line-height: 14px; display: flex; align-items: center; gap: 4px; margin-top: -3px; white-space: nowrap; overflow: hidden; }
+  .hint .lnk { color: var(--accent-hi); }
+  .hint svg { width: 10px; height: 10px; flex: none; }
+  /* 10: pager */
+  .pgh { display: flex; align-items: center; height: 20px; flex: none; gap: 2px; }
+  .pgh .arr { width: 20px; height: 20px; border-radius: 4px; display: grid; place-items: center; color: var(--dim); flex: none; }
+  .pgh .arr:hover { background: var(--hover-hi); color: var(--text); }
+  .pgh .arr svg { width: 10px; height: 10px; }
+  .pgh .mid { flex: 1; min-width: 0; display: flex; align-items: center; justify-content: center; gap: 5px; font-size: 11.5px; font-weight: 600;
+    letter-spacing: .2px; color: var(--side-dim); text-transform: uppercase; white-space: nowrap; overflow: hidden; }
+  .pgh .pd { display: flex; gap: 3px; margin-left: 4px; }
+  .pgh .pd i { width: 4px; height: 4px; border-radius: 50%; background: #ffffff26; }
+  .pgh .pd i.on { background: var(--text); }
+  .vp { overflow: hidden; margin: 0 -10px; touch-action: pan-y; }
+  .track { display: flex; align-items: flex-start; }
+  .page1 { flex: none; padding: 0 10px; display: flex; flex-direction: column; gap: 8px; }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .segb, .hdt button, .ddb, .rail, .rail button, .cyc .dots i, .srow, .tt::before { transition: background-color .12s, color .12s, opacity .12s, width .12s; }
+    .track.anim { transition: transform .22s cubic-bezier(.2, .7, .2, 1); }
+    .vp { transition: height .22s cubic-bezier(.2, .7, .2, 1); }
+  }
+
+  /* states row */
+  .states { display: grid; grid-template-columns: 160px repeat(4, auto); gap: 14px 18px; align-items: end; justify-content: start; }
+  .states .sh { font-size: 11px; color: var(--dim2); }
+  .states .sl { font-size: 12px; color: var(--text-soft); align-self: center; }
+  .mini { background: var(--side); border-radius: 8px; padding: 8px; }
+
+  /* settings */
+  .set { width: 760px; background: var(--side); border-radius: 8px; padding: 22px 26px; display: grid; gap: 10px; }
+  .set h3 { margin: 0 0 4px; font-size: 20px; font-weight: 600; color: #f4f1ea; }
+  .set .sh2 { font-size: 12px; color: var(--dim); margin-top: 6px; }
+  .sgrp { background: #141414; border-radius: 8px; overflow: hidden; }
+  .sr { display: grid; grid-template-columns: minmax(240px, 1fr) auto; align-items: center; gap: 14px; padding: 12px 14px; }
+  .sr + .sr { border-top: 1px solid #1d1d1d; }
+  .sr b { display: block; font-weight: 400; font-size: 13px; }
+  .sr span.d { display: block; color: var(--dim2); font-size: 12px; }
+  .sr .ctl { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
+  .ck2 { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-soft); padding: 3px 6px; border-radius: 4px; }
+  .ck2:hover { background: #ffffff0c; }
+  .box { width: 14px; height: 14px; border-radius: 3px; box-shadow: inset 0 0 0 1px #ffffff4d; display: grid; place-items: center; flex: none; }
+  .box.on { background: var(--text); box-shadow: none; }
+  .box.on::after { content: ""; width: 7px; height: 4px; border: solid #1f1f1e; border-width: 0 0 1.6px 1.6px; transform: rotate(-45deg) translate(1px, -1px); }
+  .nmin { display: inline-flex; align-items: center; gap: 6px; background: #1c1c1c; border-radius: 5px; padding: 0 8px; height: 26px; box-shadow: inset 0 0 0 1px #2a2a2a; }
+  .nmin input { background: none; border: 0; color: var(--text); font: inherit; font-size: 12px; width: 78px; outline: none; }
+  .sel { background: #1c1c1c; color: var(--text); border: 0; border-radius: 5px; height: 26px; padding: 0 8px; font: inherit; font-size: 12px; box-shadow: inset 0 0 0 1px #2a2a2a; }
+  .sw { width: 28px; height: 16px; border-radius: 8px; background: #3a3a38; position: relative; flex: none; }
+  .sw::after { content: ""; position: absolute; top: 2px; left: 2px; width: 12px; height: 12px; border-radius: 50%; background: #9a978f; }
+  .sw.on { background: var(--accent); } .sw.on::after { left: 14px; background: #fff; }
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <linearGradient id="agyG" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#4285f4"/><stop offset=".38" stop-color="#34a853"/><stop offset=".68" stop-color="#fbbc04"/><stop offset="1" stop-color="#ea4335"/>
+    </linearGradient>
+  </defs>
+</svg>
+<div class="page">
+  <div>
+    <h1>Quick view: one card, three AIs (10 variants)</h1>
+    <p class="lead">Each variant shows the sidebar card with a switch between <b>Claude</b>, <b>Codex</b> and <b>Antigravity</b> (agy). Each is shown at the <b>150 px</b> minimum sidebar (card 134 px, 114 px inside) and a <b>260 px</b> wide one. Click to switch. Both widths of a variant share one choice. At 150 px the bars become one solid bar, as <code>QuickTicks</code> does when 20 ticks do not fit. The PC section (CPU, RAM, GPU, CPU °C) is the same on every tab. Numbers are fake.</p>
+    <p class="lead"><b>Picked 2026-12-10: variant 1, icon strip.</b> Every AI shows the same items, in the same order: <b>5-hour</b>, <b>Weekly</b>, <b>Model limits</b> (Claude's Fable limit, Codex's extra model limits, agy's "Other models in agy" group), <b>Plan</b>, <b>Credits</b> (Claude calls it extra usage) and <b>Agents</b>. An item an AI cannot report shows a dim <i>n/a</i>; a "–" means no reading yet. On agy, 5-hour and Weekly are the "Gemini models in agy" group.</p>
+    <p class="lead">Antigravity reports what is <b>left</b>. The card shows what is <b>used</b>, like Claude and Codex: 70 % left shows as 30 % used. Hover a bar row for its reset time. Icon-only controls have a tooltip. Labelled chips do not.</p>
+  </div>
+  <div class="bar">
+    <span><label>Usage style</label><span class="pseg" id="gStyle"><button data-g="bars" class="on">Bars</button><button data-g="dials">Dials</button></span></span>
+    <span><label>State</label><span class="pseg" id="gState"><button data-g="normal" class="on">All signed in</button><button data-g="signedout">Codex and agy not set up</button><button data-g="stale">Codex and agy stale</button></span></span>
+    <span style="margin-left:auto;display:flex;gap:10px;align-items:center"><span id="picksOut">Quick view tabs: none picked</span><button class="copy" id="copyBtn">Copy picks</button></span>
+  </div>
+  <div class="grid" id="variants"></div>
+
+  <div>
+    <h1>States</h1>
+    <p class="lead">Variant 1 (icon strip) in each state, in Bars and Dials, at both widths. Stale data dims the bars and shows its age in the warning colour. <b>Superseded 2026-12-10:</b> an AI that is not set up gets no tab at all, so the "not signed in" and "not started" rows below are history.</p>
+  </div>
+  <div class="states" id="states"></div>
+
+  <div>
+    <h1>Settings: Quick view</h1>
+    <p class="lead">A new group that covers all three AIs. Today the quick view row sits under "Claude Code"; it moves here. The controls work.</p>
+  </div>
+  <div id="settings"></div>
+</div>
+
+<script>
+// ---------- logos ----------
+const PATH = {
+  claude: 'm4.7144 15.9555 4.7174-2.6471.079-.2307-.079-.1275h-.2307l-.7893-.0486-2.6956-.0729-2.3375-.0971-2.2646-.1214-.5707-.1215-.5343-.7042.0546-.3522.4797-.3218.686.0608 1.5179.1032 2.2767.1578 1.6514.0972 2.4468.255h.3886l.0546-.1579-.1336-.0971-.1032-.0972L6.973 9.8356l-2.55-1.6879-1.3356-.9714-.7225-.4918-.3643-.4614-.1578-1.0078.6557-.7225.8803.0607.2246.0607.8925.686 1.9064 1.4754 2.4893 1.8336.3643.3035.1457-.1032.0182-.0728-.164-.2733-1.3539-2.4467-1.445-2.4893-.6435-1.032-.17-.6194c-.0607-.255-.1032-.4674-.1032-.7285L6.287.1335 6.6997 0l.9957.1336.419.3642.6192 1.4147 1.0018 2.2282 1.5543 3.0296.4553.8985.2429.8318.091.255h.1579v-.1457l.1275-1.706.2368-2.0947.2307-2.6957.0789-.7589.3764-.9107.7468-.4918.5828.2793.4797.686-.0668.4433-.2853 1.8517-.5586 2.9021-.3643 1.9429h.2125l.2429-.2429.9835-1.3053 1.6514-2.0643.7286-.8196.85-.9046.5464-.4311h1.0321l.759 1.1293-.34 1.1657-1.0625 1.3478-.8804 1.1414-1.2628 1.7-.7893 1.36.0729.1093.1882-.0183 2.8535-.607 1.5421-.2794 1.8396-.3157.8318.3886.091.3946-.3278.8075-1.967.4857-2.3072.4614-3.4364.8136-.0425.0304.0486.0607 1.5482.1457.6618.0364h1.621l3.0175.2247.7892.522.4736.6376-.079.4857-1.2142.6193-1.6393-.3886-3.825-.9107-1.3113-.3279h-.1822v.1093l1.0929 1.0686 2.0035 1.8092 2.5075 2.3314.1275.5768-.3218.4554-.34-.0486-2.2039-1.6575-.85-.7468-1.9246-1.621h-.1275v.17l.4432.6496 2.3436 3.5214.1214 1.0807-.17.3521-.6071.2125-.6679-.1214-1.3721-1.9246L14.38 17.959l-1.1414-1.9428-.1397.079-.674 7.2552-.3156.3703-.7286.2793-.6071-.4614-.3218-.7468.3218-1.4753.3886-1.9246.3157-1.53.2853-1.9004.17-.6314-.0121-.0425-.1397.0182-1.4328 1.9672-2.1796 2.9446-1.7243 1.8456-.4128.164-.7164-.3704.0667-.6618.4008-.5889 2.386-3.0357 1.4389-1.882.929-1.0868-.0062-.1579h-.0546l-6.3385 4.1164-1.1293.1457-.4857-.4554.0608-.7467.2307-.2429 1.9064-1.3114Z',
+  codex: 'M22.2819 9.8211a5.9847 5.9847 0 0 0-.5157-4.9108 6.0462 6.0462 0 0 0-6.5098-2.9A6.0651 6.0651 0 0 0 4.9807 4.1818a5.9847 5.9847 0 0 0-3.9977 2.9 6.0462 6.0462 0 0 0 .7427 7.0966 5.98 5.98 0 0 0 .511 4.9107 6.051 6.051 0 0 0 6.5146 2.9001A5.9847 5.9847 0 0 0 13.2599 24a6.0557 6.0557 0 0 0 5.7718-4.2058 5.9894 5.9894 0 0 0 3.9977-2.9001 6.0557 6.0557 0 0 0-.7475-7.0729zm-9.022 12.6081a4.4755 4.4755 0 0 1-2.8764-1.0408l.1419-.0804 4.7783-2.7582a.7948.7948 0 0 0 .3927-.6813v-6.7369l2.02 1.1686a.071.071 0 0 1 .038.052v5.5826a4.504 4.504 0 0 1-4.4945 4.4944zm-9.6607-4.1254a4.4708 4.4708 0 0 1-.5346-3.0137l.142.0852 4.783 2.7582a.7712.7712 0 0 0 .7806 0l5.8428-3.3685v2.3324a.0804.0804 0 0 1-.0332.0615L9.74 19.9502a4.4992 4.4992 0 0 1-6.1408-1.6464zM2.3408 7.8956a4.485 4.485 0 0 1 2.3655-1.9728V11.6a.7664.7664 0 0 0 .3879.6765l5.8144 3.3543-2.0201 1.1685a.0757.0757 0 0 1-.071 0l-4.8303-2.7865A4.504 4.504 0 0 1 2.3408 7.872zm16.5963 3.8558L13.1038 8.364 15.1192 7.2a.0757.0757 0 0 1 .071 0l4.8303 2.7913a4.4944 4.4944 0 0 1-.6765 8.1042v-5.6772a.79.79 0 0 0-.407-.667zm2.0107-3.0231l-.142-.0852-4.7735-2.7818a.7759.7759 0 0 0-.7854 0L9.409 9.2297V6.8974a.0662.0662 0 0 1 .0284-.0615l4.8303-2.7866a4.4992 4.4992 0 0 1 6.6802 4.66zM8.3065 12.863l-2.02-1.1638a.0804.0804 0 0 1-.038-.0567V6.0742a4.4992 4.4992 0 0 1 7.3757-3.4537l-.142.0805L8.704 5.459a.7948.7948 0 0 0-.3927.6813zm1.0976-2.3654l2.602-1.4998 2.6069 1.4998v2.9994l-2.5974 1.4997-2.6067-1.4997Z',
+  agy: 'M2.5 21.5C2.5 10 6.6 2.5 12 2.5S21.5 10 21.5 21.5h-4.7c0-8.3-2-13.3-4.8-13.3S7.2 13.2 7.2 21.5Z',
+};
+const FILL = { claude: '#d97757', codex: '#dedacf', agy: 'url(#agyG)' };
+const logo = (id, s = 12, mono = false) =>
+  `<svg class="lg" width="${s}" height="${s}" viewBox="0 0 24 24" aria-hidden="true"><path fill="${mono ? 'currentColor' : FILL[id]}" d="${PATH[id]}"/></svg>`;
+const G = {
+  term: '<svg class="g" viewBox="0 0 16 16" fill="none" stroke="#dedacf" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m3 4 4 4-4 4M8.5 12h5"/></svg>',
+  search: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3"/></svg>',
+  down: '<svg class="ch" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m2.5 4 2.5 2.5L7.5 4"/></svg>',
+  right: '<svg class="ch" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 2.5 6.5 5 4 7.5"/></svg>',
+  left: '<svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2.5 3.5 5 6 7.5"/></svg>',
+  rightA: '<svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 2.5 6.5 5 4 7.5"/></svg>',
+  target: '<svg class="lg" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="5.5"/><circle cx="8" cy="8" r="1.6" fill="currentColor" stroke="none"/></svg>',
+  link: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="8" cy="8" r="5.5"/><circle cx="8" cy="8" r="1.6" fill="currentColor" stroke="none"/></svg>',
+  pin: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2h4l-.5 4 2.5 2.5H4L6.5 6zM8 8.5V14"/></svg>',
+  clock: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="8" cy="8" r="6"/><path d="M8 4.5V8l2.3 1.5"/></svg>',
+  grid: '<svg class="lg" width="11" height="11" viewBox="0 0 16 16" fill="currentColor"><rect x="1.5" y="1.5" width="5.5" height="5.5" rx="1.2"/><rect x="9" y="1.5" width="5.5" height="5.5" rx="1.2"/><rect x="1.5" y="9" width="5.5" height="5.5" rx="1.2"/><rect x="9" y="9" width="5.5" height="5.5" rx="1.2"/></svg>',
+};
+
+// ---------- data ----------
+const ORDER = ['claude', 'codex', 'agy'];
+const P = {
+  claude: { name: 'Claude', short: 'Claude', pc: '#d97757', worst: 42,
+    // The shared item set (the default order is Weekly, Model limits, 5-hour, Plan, Credits, Agents; shown here in reading order).
+    rows: [
+      { l: '5-hour', v: 42, rs: 'Resets in 2 h 10 m' },
+      { l: 'Weekly', v: 61, rs: 'Resets Fri 09:00' },
+      { l: 'Fable', v: 16, rs: 'Model limit: Fable weekly. Resets Fri 09:00' },
+      { l: 'Plan', w: 'Max 20x' },
+      { l: 'Credits', w: 'Off', soft: true, rs: 'Extra usage is off for this account' },
+      { l: 'Agents', w: '2 working' } ] },
+  codex: { name: 'Codex', short: 'Codex', pc: '#10a37f', worst: 18,
+    rows: [
+      { l: '5-hour', v: 18, rs: 'Resets in 3 h 40 m' },
+      { l: 'Weekly', v: 33, rs: 'Resets Tue 14:00' },
+      { l: 'Plan', w: 'Plus' },
+      { l: 'Credits', w: '120 left' },
+      { l: 'Agents', w: '1 working' } ] },
+  agy: { name: 'Antigravity', short: 'agy', pc: '#4f8df5', worst: 60,
+    rows: [
+      { g: 'Gemini models in agy' },
+      { l: '5-hour', v: 30, rs: '70 % left, shown as 30 % used. Resets in 1 h 05 m' },
+      { l: 'Weekly', v: 15, rs: '85 % left, shown as 15 % used. Resets Mon' },
+      { g: 'Other models in agy' },
+      { l: '5-hour', v: 60, rs: 'Model limits: Claude and GPT models. 40 % left, shown as 60 % used. Resets in 4 h 20 m' },
+      { l: 'Weekly', v: 10, rs: 'Model limits: Claude and GPT models. 90 % left, shown as 10 % used. Resets Mon' },
+      { hr: true },
+      { l: 'Plan', w: 'Pro' },
+      { l: 'Credits', w: 'n/a', na: true, rs: 'agy does not report its AI credits to other apps' },
+      { l: 'Agents', w: 'none' } ] },
+};
+const PC = [{ l: 'CPU', v: 23 }, { l: 'RAM', v: 33 }, { l: 'GPU', v: 47 }, { l: 'CPU °C', v: 64 }];
+const TABS = [
+  { t: 'Flare', p: '~\\Github\\Flare', a: 'claude' },
+  { t: 'api', p: '~\\work\\api', a: 'codex' },
+  { t: 'site', p: '~\\work\\site', a: 'agy' },
+];
+const W = { narrow: 150, wide: 260 };
+const Gs = { style: 'bars', state: 'normal' };
+const isOut = id => Gs.state === 'signedout' && id !== 'claude';
+const isStale = id => Gs.state === 'stale' && id !== 'claude';
+
+// ---------- card pieces, sized as quick_view.slint ----------
+const tone = v => v >= 95 ? 'bad' : v >= 80 ? 'hot' : '';
+function ticks(v, w) {
+  const on = Math.round(v / 5), pitch = (w + 2) / 20;
+  if (pitch < 3) return `<span class="tbar"><i style="width:${on * 5}%"></i></span>`;
+  let s = ''; for (let k = 0; k < 20; k++) s += k < on ? '<i class="on"></i>' : '<i></i>';
+  return `<span class="tk">${s}</span>`;
+}
+const barRow = (r, inner, label) => `<div class="r" title="${r.rs || ''}"><span class="k">${label || r.l}</span>${ticks(r.v, inner - 90)}<b class="${tone(r.v)}">${r.v}${r.unit ?? '%'}</b></div>`;
+// One AI per row (variants 6 and 7): its worst 5-hour limit. Narrow: logo only, so the bar keeps room.
+function provRow(id, inner) {
+  const narrow = inner < 150, kw = narrow ? 14 : 60, out = isOut(id), v = P[id].worst;
+  return `<div class="r" style="grid-template-columns:${kw}px 1fr 32px" title="${P[id].name}: worst 5-hour limit${out ? ' (not set up)' : ''}"><span class="k allk">${logo(id, 11)}${narrow ? '' : `<span class="nm">${P[id].short}</span>`}</span>${out ? '<span class="tbar"></span>' : ticks(v, inner - kw - 44)}<b class="${out ? '' : tone(v)}" style="${out ? 'color:var(--dim2);font-weight:400' : ''}">${out ? 'off' : v + '%'}</b></div>`;
+}
+const wordRow = (l, w, soft, rs, na) => `<div class="r w"${rs ? ` title="${rs}"` : ''}><span class="k">${l}</span><b class="${na ? 'na' : soft ? 'soft' : ''}">${w}</b></div>`;
+function dial(r, inner) {
+  const cell = inner / 3, dw = Math.min(54, cell), k = dw / 54, h = dw * 30 / 54;
+  return `<div class="dial" style="width:${cell}px;height:${h + 15}px" title="${r.rs || ''}">
+    <svg width="${dw}" height="${h}" viewBox="0 0 54 30" style="left:${(cell - dw) / 2}px">
+      <path d="M7 27A20 20 0 0 1 47 27" stroke="rgba(222,218,207,.08)" stroke-width="4" fill="none" stroke-linecap="round"/>
+      <path class="arc" d="M7 27A20 20 0 0 1 47 27" stroke="${r.v >= 95 ? '#ef4444' : r.v >= 80 ? '#f0a934' : '#c2bfb5'}" stroke-width="4" fill="none" stroke-linecap="round" pathLength="100" stroke-dasharray="${r.v} 100"/></svg>
+    <b class="${tone(r.v)}" style="top:${h - 16 * k}px">${r.v}</b><span style="top:${h + 1}px">${r.d || r.l}</span></div>`;
+}
+function usage(id, inner, style = Gs.style) {
+  const p = P[id];
+  if (isOut(id)) {
+    const n = id === 'codex'
+      ? `<div class="note"><span class="nh">${logo(id, 12)}Sign in to Codex</span><span>Then its limits show here. <a href="#" onclick="return false">How</a></span></div>`
+      : `<div class="note"><span class="nh">${logo(id, 12)}Start agy once</span><span>Its limits show while it runs. <a href="#" onclick="return false">How</a></span></div>`;
+    return n + wordRow('Agents', p.rows.at(-1).w, true);
+  }
+  let out = '', dials = [];
+  const flush = () => { if (dials.length) { out += `<div class="dials">${dials.join('')}</div>`; dials = []; } };
+  for (const r of p.rows) {
+    if (r.g) { flush(); out += `<div class="grp">${r.g}</div>`; continue; }
+    if (r.hr) { flush(); out += `<div class="grp sep"></div>`; continue; }
+    if (r.w) { flush(); out += wordRow(r.l, r.w, r.w === 'none' || r.soft, r.rs, r.na); continue; }
+    if (style === 'dials') dials.push(dial(r, inner)); else out += barRow(r, inner);
+  }
+  flush();
+  if (isStale(id)) out = `<div class="stk stale" style="gap:8px">${out}<div class="age">${G.clock}updated 14 min ago</div></div>`;
+  return out;
+}
+function pcSection(inner) { return `<div class="dials">${PC.map(r => dial(r, inner)).join('')}</div>`; }
+const innerOf = sw => sw - 16 - 20;
+
+// ---------- the 10 variants ----------
+// Each returns the card's HTML for one width. vs holds the variant's live state; i is its index.
+const segBtn = (i, id, on, inner, opts = {}) => {
+  const showName = opts.names && (opts.names === 'all' || on);
+  const cls = ['segb', on ? 'on' : '', isOut(id) ? 'out' : '', showName ? (on ? 'grow' : '') : (opts.fixed ? 'ico' : ''), showName ? '' : 'tt', opts.follow ? 'follow' : ''].join(' ');
+  return `<button class="${cls}" role="tab" aria-selected="${on}" data-act="sel" data-p="${id}" ${showName ? '' : `data-tip="${P[id].name}${isOut(id) ? ' (not set up)' : ''}"`} aria-label="${P[id].name}">${logo(id, 12, !on)}${showName ? `<span class="nm">${P[id].short}</span>` : ''}</button>`;
+};
+const V = [
+  { name: 'Icon strip', desc: 'Three logos in a segmented strip at the top, the same control as Bars | Dials. Fits 150 px easily. Tooltips name each AI.',
+    card(vs, sw) { const inner = innerOf(sw);
+      return `<div class="seg" role="tablist">${ORDER.map(id => segBtn(this.i, id, vs.sel === id, inner)).join('')}</div>${usage(vs.sel, inner)}`; } },
+  { name: 'Logo and name chips', desc: 'Logo plus short name in each chip. At 150 px only the selected chip keeps its name; the other two shrink to logos with tooltips.',
+    card(vs, sw) { const inner = innerOf(sw), narrow = sw < 200;
+      return `<div class="seg" role="tablist">${ORDER.map(id => segBtn(this.i, id, vs.sel === id, inner, { names: narrow ? 'sel' : 'all', fixed: narrow })).join('')}</div>${usage(vs.sel, inner)}`; } },
+  { name: 'Words in a heading', desc: 'A heading line with the AI names as words, underlined in the AI colour. The card has no heading today, so this adds a 20 px row. At 150 px the others become logos.',
+    card(vs, sw) { const inner = innerOf(sw), narrow = sw < 200;
+      const b = ORDER.map(id => {
+        const on = vs.sel === id;
+        if (narrow && !on) return `<button class="lgb tt" data-act="sel" data-p="${id}" data-tip="${P[id].name}" role="tab" aria-label="${P[id].name}" style="color:var(--dim2)">${logo(id, 12, true)}</button>`;
+        return `<button class="${on ? 'on' : ''}" style="--pc:${P[id].pc}" data-act="sel" data-p="${id}" role="tab" aria-selected="${on}">${P[id].short}</button>`;
+      });
+      if (narrow) { const k = ORDER.indexOf(vs.sel); const sel = b.splice(k, 1)[0]; b.unshift(sel, '<span style="flex:1"></span>'); }
+      return `<div class="hdt" role="tablist">${b.join('')}</div>${usage(vs.sel, inner)}`; } },
+  { name: 'Heading dropdown', desc: 'A heading "CLAUDE USAGE" with a small arrow. A click opens a menu of the three AIs, each with its worst 5-hour limit. Adds a 20 px row.',
+    card(vs, sw) { const inner = innerOf(sw), narrow = sw < 200, p = P[vs.sel];
+      const menu = vs.open ? `<div class="menu" role="menu"><div class="mh">Show usage for</div>${ORDER.map(id => `<button role="menuitemradio" aria-checked="${vs.sel === id}" data-act="pick" data-p="${id}"><span class="ck">${vs.sel === id ? '&#10003;' : ''}</span>${logo(id, 12)}${P[id].name}<span class="vv">${isOut(id) ? 'not set up' : P[id].worst + ' %'}</span></button>`).join('')}</div>` : '';
+      return `<div class="dd"><button class="ddb ${vs.open ? 'open' : ''}" data-act="dd" aria-haspopup="menu" aria-expanded="${!!vs.open}">${logo(vs.sel, 12)}${narrow ? p.short : p.short + ' usage'}${G.down}</button>${menu}</div>${usage(vs.sel, inner)}`; } },
+  { name: 'Cycle with dots', desc: 'No new row on top. The usage section ends with the AI name and three dots. Click the name (or scroll on it) for the next AI, or click a dot. The rest of the card still opens the popover.',
+    card(vs, sw) { const inner = innerOf(sw);
+      return `${usage(vs.sel, inner)}<div class="cyc"><button class="cn" data-act="next" title="">${logo(vs.sel, 11)}<span>${P[vs.sel].short}</span></button><span class="dots" role="tablist">${ORDER.map(id => `<button class="tt ${vs.sel === id ? 'on' : ''}" data-act="sel" data-p="${id}" data-tip="${P[id].name}" role="tab" aria-label="${P[id].name}" aria-selected="${vs.sel === id}"><i></i></button>`).join('')}</span></div>`; } },
+  { name: 'Stacked, one open', desc: 'All three AIs as compact rows with their worst 5-hour limit. The selected one opens in full. Click a row to open it. Tallest card.',
+    card(vs, sw) { const inner = innerOf(sw);
+      return `<div class="stk">${ORDER.map(id => {
+        if (vs.sel === id) return `<div class="sopen"><div class="shd">${logo(id, 11)}<span>${P[id].short}</span>${G.down}</div>${usage(id, inner)}</div>`;
+        return `<button class="srow" data-act="sel" data-p="${id}">${provRow(id, inner)}</button>`;
+      }).join('')}</div>`; } },
+  { name: 'All tab first', desc: 'A grid icon for "All", then the three logos. All shows the worst 5-hour limit of each AI and the total agents. A logo shows that AI in full.',
+    card(vs, sw) { const inner = innerOf(sw);
+      const all = `<button class="segb tt ${vs.sel === 'all' ? 'on' : ''}" role="tab" data-act="sel" data-p="all" data-tip="All AIs" aria-label="All">${G.grid}</button>`;
+      let body;
+      if (vs.sel === 'all') {
+        body = `<div class="grp">Worst 5-hour limit</div>${ORDER.map(id => provRow(id, inner)).join('')}
+          ${wordRow('Agents', '3 working')}`;
+      } else body = usage(vs.sel, inner);
+      return `<div class="seg" role="tablist">${all}${ORDER.map(id => segBtn(this.i, id, vs.sel === id, inner)).join('')}</div>${body}`; },
+    init: { sel: 'all' } },
+  { name: 'Coloured edge', desc: 'A thin edge on the left in the AI colour, split in three. Hover it and it widens to show the logos; click one. Quiet, but harder to find.',
+    edge: true,
+    card(vs, sw) { const inner = innerOf(sw) - 4;
+      return `<div class="rail" role="tablist">${ORDER.map(id => `<button class="tt ${vs.sel === id ? 'on' : ''}" style="--pc:${P[id].pc}" data-act="sel" data-p="${id}" data-tip="${P[id].name}" role="tab" aria-label="${P[id].name}" aria-selected="${vs.sel === id}">${logo(id, 11)}</button>`).join('')}</div>${usage(vs.sel, inner)}`; } },
+  { name: 'Follows the focused tab', desc: 'The icon strip plus an Auto button (target). On Auto, the card shows the AI that runs in the focused terminal tab: click the tabs above. Click a logo to pin it.',
+    card(vs, sw) { const inner = innerOf(sw), narrow = sw < 200;
+      const sel = vs.auto ? TABS[vs.focus].a : vs.sel;
+      const auto = `<button class="segb ico tt ${vs.auto ? 'on' : ''}" role="tab" data-act="auto" data-tip="Follow the focused tab" aria-label="Follow the focused tab" aria-pressed="${vs.auto}" style="${vs.auto ? 'color:var(--accent-hi)' : ''}">${G.target}</button>`;
+      const hint = vs.auto
+        ? `<div class="hint"><span class="lnk">${G.link}</span>${narrow ? 'Follows tab' : 'Follows the focused tab'}: ${TABS[vs.focus].t}</div>`
+        : `<div class="hint">${G.pin}${narrow ? 'Pinned' : 'Pinned. Click the target to follow'}</div>`;
+      return `<div class="seg" role="tablist">${auto}${ORDER.map(id => segBtn(this.i, id, sel === id, inner, { follow: vs.auto && sel === id })).join('')}</div>${hint}${usage(sel, inner)}`; },
+    init: { auto: true }, badges: true },
+  { name: 'Swipe pager', desc: 'Arrows and the AI name in a heading; the usage slides sideways. Drag or scroll sideways on it too. Small dots show the place. Adds a 20 px row.',
+    card(vs, sw) { const inner = innerOf(sw), narrow = sw < 200, k = ORDER.indexOf(vs.sel);
+      const pages = ORDER.map(id => `<div class="page1" style="width:${inner + 20}px" data-pid="${id}">${usage(id, inner)}</div>`).join('');
+      return `<div class="pgh"><button class="arr tt" data-act="prev" data-tip="Previous AI" aria-label="Previous AI">${G.left}</button>
+        <span class="mid">${logo(vs.sel, 11)}<span>${narrow ? P[vs.sel].short : P[vs.sel].short + ' usage'}</span><span class="pd">${ORDER.map(id => `<i class="${vs.sel === id ? 'on' : ''}"></i>`).join('')}</span></span>
+        <button class="arr tt" data-act="next" data-tip="Next AI" aria-label="Next AI">${G.rightA}</button></div>
+        <div class="vp" data-k="${k}" data-prev="${vs.prev ?? k}"><div class="track" style="width:${(inner + 20) * 3}px">${pages}</div></div>`; },
+    pager: true },
+];
+V.forEach((v, i) => v.i = i);
+const VS = V.map(v => Object.assign({ sel: 'claude', focus: 0 }, v.init || {}));
+
+// ---------- frames ----------
+function sidebar(i, sw) {
+  const v = V[i], vs = VS[i];
+  const tabs = TABS.map((t, k) => `<button class="trow ${vs.focus === k ? 'on' : ''}" data-act="focus" data-k="${k}"><span class="ic">${G.term}${v.badges ? `<span class="badge">${logo(t.a, 9)}</span>` : ''}</span><span class="t"><b>${t.t}</b><span>${t.p}</span></span></button>`).join('');
+  const card = `<div class="card ${v.edge ? 'edge' : ''}" data-w="${sw}">${v.card(vs, sw)}<div class="hair"></div>${pcSection(innerOf(sw) - (v.edge ? 4 : 0))}</div>`;
+  return `<div class="win"><div class="sb" style="width:${sw}px"><div class="search">${G.search}<span>Find a tab</span></div><div class="tabs">${tabs}</div><div class="foot">${card}</div><div class="nt"><div class="a">+ <span>New tab</span></div><div class="b">${G.down}</div></div></div>
+    <div class="term">${['PS ~\\Github\\Flare&gt;', '', '&gt; claude', '', ''].map(x => `<div>${x}&nbsp;</div>`).join('')}</div></div>`;
+}
+function renderVariant(i) {
+  const el = document.querySelector(`.v[data-v="${i}"] .wins`);
+  el.innerHTML = [W.narrow, W.wide].map(sw => `<div><div class="wcap">${sw} px sidebar</div><div style="width:${sw + 56}px">${sidebar(i, sw)}</div></div>`).join('');
+  if (V[i].pager) settlePager(el);
+}
+function settlePager(el) {
+  el.querySelectorAll('.vp').forEach(vp => {
+    const k = +vp.dataset.k, prev = +vp.dataset.prev, tr = vp.firstElementChild, w = tr.firstElementChild.offsetWidth;
+    const pg = tr.children[k];
+    tr.style.transform = `translateX(${-prev * w}px)`;
+    vp.style.height = tr.children[prev].offsetHeight + 'px';
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      tr.classList.add('anim'); tr.style.transform = `translateX(${-k * w}px)`; vp.style.height = pg.offsetHeight + 'px';
+    }));
+    // drag to swipe
+    let x0 = null, dx = 0;
+    vp.addEventListener('pointerdown', e => { x0 = e.clientX; dx = 0; tr.classList.remove('anim'); vp.setPointerCapture(e.pointerId); });
+    vp.addEventListener('pointermove', e => { if (x0 === null) return; dx = e.clientX - x0; tr.style.transform = `translateX(${-k * w + dx}px)`; });
+    const end = () => { if (x0 === null) return; x0 = null; tr.classList.add('anim');
+      if (Math.abs(dx) > 30) step(+vp.closest('.v').dataset.v, dx < 0 ? 1 : -1, true); else tr.style.transform = `translateX(${-k * w}px)`; };
+    vp.addEventListener('pointerup', end); vp.addEventListener('pointercancel', end);
+    let wl = 0;
+    vp.addEventListener('wheel', e => { if (Math.abs(e.deltaX) < Math.abs(e.deltaY)) return; e.preventDefault(); if (Date.now() - wl < 350) return; wl = Date.now(); step(+vp.closest('.v').dataset.v, e.deltaX > 0 ? 1 : -1, true); }, { passive: false });
+  });
+}
+function step(i, d, wrapPager) {
+  const vs = VS[i], k = ORDER.indexOf(vs.sel);
+  vs.prev = k;
+  let n = k + d;
+  if (V[i].pager) n = Math.max(0, Math.min(2, n)); else n = (n + 3) % 3;
+  vs.sel = ORDER[n]; renderVariant(i);
+}
+
+// ---------- page ----------
+const host = document.getElementById('variants');
+const picks = new Set();
+V.forEach((v, i) => host.insertAdjacentHTML('beforeend', `<div class="v" data-v="${i}"><h2><span class="n">${String(i + 1).padStart(2, '0')}</span>${v.name}<button class="pick" data-pick="${i + 1}">Pick</button></h2><p>${v.desc}</p><div class="wins"></div></div>`));
+V.forEach((v, i) => renderVariant(i));
+
+host.addEventListener('click', e => {
+  const pk = e.target.closest('[data-pick]');
+  if (pk) { const n = +pk.dataset.pick; picks.has(n) ? picks.delete(n) : picks.add(n);
+    pk.classList.toggle('on', picks.has(n)); pk.textContent = picks.has(n) ? 'Picked' : 'Pick'; pk.closest('.v').classList.toggle('picked', picks.has(n)); showPicks(); return; }
+  const a = e.target.closest('[data-act]'); if (!a) return;
+  const i = +a.closest('.v').dataset.v, vs = VS[i];
+  const act = a.dataset.act;
+  if (act === 'sel') { vs.prev = ORDER.indexOf(vs.sel); vs.sel = a.dataset.p; if (V[i].badges) vs.auto = false; }
+  else if (act === 'pick') { vs.sel = a.dataset.p; vs.open = false; }
+  else if (act === 'dd') { vs.open = !vs.open; }
+  else if (act === 'next') return step(i, 1);
+  else if (act === 'prev') return step(i, -1);
+  else if (act === 'auto') { vs.auto = !vs.auto; if (!vs.auto) vs.sel = TABS[vs.focus].a; }
+  else if (act === 'focus') { vs.focus = +a.dataset.k; }
+  renderVariant(i);
+  const again = document.querySelector(`.v[data-v="${i}"] [data-act="${act}"]${a.dataset.p ? `[data-p="${a.dataset.p}"]` : ''}`);
+  if (again && e.detail === 0) again.focus();
+});
+host.addEventListener('wheel', e => {
+  const cn = e.target.closest('.cyc'); if (!cn) return;
+  e.preventDefault(); step(+cn.closest('.v').dataset.v, e.deltaY > 0 ? 1 : -1);
+}, { passive: false });
+document.addEventListener('click', e => {
+  if (e.target.closest('.dd')) return;
+  VS.forEach((vs, i) => { if (vs.open) { vs.open = false; renderVariant(i); } });
+});
+document.addEventListener('keydown', e => {
+  const t = document.activeElement; if (!t) return;
+  if (e.key === 'Escape') VS.forEach((vs, i) => { if (vs.open) { vs.open = false; renderVariant(i); } });
+  const list = t.closest('[role="tablist"]'); if (!list || !['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) return;
+  const btns = [...list.querySelectorAll('button')]; const k = btns.indexOf(t.closest('button'));
+  const n = btns[(k + (e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1 : -1) + btns.length) % btns.length];
+  e.preventDefault(); n.focus(); n.click();
+});
+
+function showPicks() {
+  const txt = 'Quick view tabs: ' + ([...picks].sort((a, b) => a - b).join(', ') || 'none picked');
+  document.getElementById('picksOut').textContent = txt; return txt;
+}
+document.getElementById('copyBtn').addEventListener('click', async () => {
+  const txt = showPicks();
+  try { await navigator.clipboard.writeText(txt); document.getElementById('picksOut').textContent = txt + '  (copied)'; }
+  catch { const ta = Object.assign(document.createElement('textarea'), { value: txt }); document.body.appendChild(ta); ta.select();
+    try { document.execCommand('copy'); document.getElementById('picksOut').textContent = txt + '  (copied)'; } catch {} ta.remove(); }
+});
+function segPick(id, key, after) {
+  document.getElementById(id).addEventListener('click', e => {
+    const b = e.target.closest('button'); if (!b) return;
+    [...b.parentNode.children].forEach(x => x.classList.toggle('on', x === b)); Gs[key] = b.dataset.g;
+    V.forEach((v, i) => renderVariant(i)); renderStates();
+  });
+}
+segPick('gStyle', 'style'); segPick('gState', 'state');
+
+// ---------- states row (variant 1, fixed) ----------
+function stateCard(id, state, style, sw) {
+  const keep = { ...Gs }; Gs.state = state; Gs.style = style;
+  const inner = innerOf(sw);
+  const html = `<div class="mini" style="width:${sw}px"><div class="card" data-w="${sw}"><div class="seg">${ORDER.map(x => segBtn(0, x, x === id, inner)).join('')}</div>${usage(id, inner, style)}<div class="hair"></div>${pcSection(inner)}</div></div>`;
+  Object.assign(Gs, keep); return html;
+}
+function renderStates() {
+  const rows = [['Codex, not signed in', 'codex', 'signedout'], ['agy, not started', 'agy', 'signedout'], ['Codex, stale', 'codex', 'stale'], ['agy, stale', 'agy', 'stale']];
+  let s = '<span></span><span class="sh">Bars, 150 px</span><span class="sh">Dials, 150 px</span><span class="sh">Bars, 260 px</span><span class="sh">Dials, 260 px</span>';
+  for (const [l, id, st] of rows) s += `<span class="sl">${l}</span>` + [['bars', 150], ['dials', 150], ['bars', 260], ['dials', 260]].map(([sty, sw]) => stateCard(id, st, sty, sw)).join('');
+  document.getElementById('states').innerHTML = s;
+}
+renderStates();
+
+// ---------- settings ----------
+// Decided 2026-12-10: only AIs found on this computer get a tab, a tick hides one; the card opens on the last used
+// tab; following the focused terminal tab is left out for now. No "All" tab, no tab names.
+const SET = { pickOn: { claude: true, codex: true, agy: true } };
+const FOUND = { claude: 'Signed in', codex: 'ChatGPT login found', agy: 'Installed, limits via agy' };
+function renderSettings() {
+  const boxes = ORDER.map(id => `<button class="ck2" data-s="pickOn" data-k="${id}" aria-pressed="${SET.pickOn[id]}"><span class="box ${SET.pickOn[id] ? 'on' : ''}"></span>${logo(id, 12)}${P[id].name}<span style="margin-left:6px;color:var(--dim2)">${FOUND[id]}</span></button>`).join('');
+  document.getElementById('settings').innerHTML = `<div class="set"><h3>Agents</h3><div class="sh2">Quick view</div><div class="sgrp">
+    <div class="sr"><div><b>Usage in the sidebar</b><span class="d">Limits and PC stats at the foot of the sidebar.</span></div><div class="ctl"><span class="sw on"></span></div></div>
+    <div class="sr"><div><b>AIs in the quick view</b><span class="d">Only AIs found on this computer are listed. Untick one to hide its tab. Hiding Antigravity also takes Flare's line out of agy's status line settings.</span></div>
+      <div class="ctl" style="flex-direction:column;align-items:flex-start">${boxes}</div></div>
+  </div></div>`;
+}
+document.getElementById('settings').addEventListener('click', e => {
+  const b = e.target.closest('[data-s]'); if (!b) return;
+  if (b.dataset.s === 'pickOn') {
+    const on = Object.values(SET.pickOn).filter(Boolean).length;
+    if (!(SET.pickOn[b.dataset.k] && on === 1)) SET.pickOn[b.dataset.k] = !SET.pickOn[b.dataset.k];
+  }
+  renderSettings();
+});
+renderSettings();
+
+// ---------- ?check: find anything that spills out of a card ----------
+function overflowCheck() {
+  const bad = [];
+  document.querySelectorAll('.card').forEach(c => {
+    const cr = c.getBoundingClientRect(), tag = `${c.closest('.v')?.dataset.v ?? 'state'} w${c.dataset.w}`;
+    const name = el => `<${el.tagName.toLowerCase()} class="${el.className.baseVal ?? el.className}">`;
+    c.querySelectorAll('*').forEach(el => {
+      if (el.closest('.menu, .rail') || (el.closest('.track') && !el.closest('.page1')?.dataset.pid?.includes(VS[9].sel))) return;
+      if (el.matches('.sopen, .vp, .track, .page1, .ddb')) return;
+      const r = el.getBoundingClientRect(); if (!r.width) return;
+      if (r.right > cr.right - 10 + 0.6 || r.left < cr.left + 9.4) bad.push(`${tag}: ${name(el)} out by ${Math.round(Math.max(r.right - cr.right + 10, cr.left + 10 - r.left))}`);
+      if (getComputedStyle(el).textOverflow === 'ellipsis' && el.scrollWidth > el.clientWidth + 1) bad.push(`${tag}: elided ${name(el)} "${el.textContent.trim().slice(0, 30)}"`);
+    });
+  });
+  return bad;
+}
+if (location.search.includes('check')) {
+  const all = new Set();
+  for (const style of ['bars', 'dials']) for (const state of ['normal', 'signedout', 'stale']) {
+    Gs.style = style; Gs.state = state;
+    for (const sel of ['claude', 'codex', 'agy', 'all']) {
+      VS.forEach((vs, i) => { if (sel === 'all' && i !== 6) return; vs.sel = sel; vs.auto = false; vs.prev = ORDER.indexOf(sel); renderVariant(i); });
+      overflowCheck().forEach(x => all.add(`${style}/${state}/${sel} ${x}`));
+    }
+  }
+  renderStates(); overflowCheck().forEach(x => all.add('states ' + x));
+  console.log('OVERFLOW COUNT ' + all.size);
+  [...all].slice(0, 60).forEach(x => console.warn('OVERFLOW ' + x));
+}
+</script>
+</body>
+</html>

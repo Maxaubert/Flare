@@ -447,7 +447,7 @@ pub const DIAGNOSTICS_OPTIONS: [RowDef; 3] = [
 ];
 
 /// This app's own rows, in draw order (section by section, as the pages draw them).
-pub const APP_OPTIONS: [RowDef; 25] = [
+pub const APP_OPTIONS: [RowDef; 28] = [
     RowDef {
         id: "tab-layout",
         label: "Tab position",
@@ -703,7 +703,7 @@ pub const APP_OPTIONS: [RowDef; 25] = [
         id: "quickview-on",
         label: "Usage in the sidebar",
         sub: "Limits, CPU, RAM and more under the tabs.",
-        section: "claude",
+        section: "quickview",
         page: "agents",
         icon: "quickview",
         keywords: "usage quick view limits rate limit five hour weekly ram cpu gpu performance status line card",
@@ -712,6 +712,45 @@ pub const APP_OPTIONS: [RowDef; 25] = [
             "flare.quickview.items",
             "flare.quickview.look",
         ],
+        kind: RowKind::Switch,
+        source: Source::App,
+        only_nvidia: false,
+    },
+    RowDef {
+        id: "quickview-ai-claude",
+        label: "Claude",
+        sub: "Its tab in the quick view.",
+        section: "quickview",
+        page: "agents",
+        icon: "quickview",
+        keywords: "ais in the quick view usage limits claude anthropic tab",
+        keys: &["flare.quickview.hidden_ais"],
+        kind: RowKind::Switch,
+        source: Source::App,
+        only_nvidia: false,
+    },
+    RowDef {
+        id: "quickview-ai-codex",
+        label: "Codex",
+        sub: "Its tab in the quick view.",
+        section: "quickview",
+        page: "agents",
+        icon: "quickview",
+        keywords: "ais in the quick view usage limits codex chatgpt openai tab",
+        keys: &["flare.quickview.hidden_ais"],
+        kind: RowKind::Switch,
+        source: Source::App,
+        only_nvidia: false,
+    },
+    RowDef {
+        id: "quickview-ai-agy",
+        label: "Antigravity",
+        sub: "Its tab in the quick view.",
+        section: "quickview",
+        page: "agents",
+        icon: "quickview",
+        keywords: "ais in the quick view usage limits antigravity agy gemini google tab status line",
+        keys: &["flare.quickview.hidden_ais"],
         kind: RowKind::Switch,
         source: Source::App,
         only_nvidia: false,
@@ -791,7 +830,7 @@ pub const APP_OPTIONS: [RowDef; 25] = [
 ];
 
 /// The row ids in draw order (Appendix C, the `#` column), with Flare's own rows where their pages draw them.
-pub const ROW_ORDER: [&str; 54] = [
+pub const ROW_ORDER: [&str; 57] = [
     "tab-layout",
     "tab-switch",
     "window-edges",
@@ -825,6 +864,9 @@ pub const ROW_ORDER: [&str; 54] = [
     "taskbar-badge",
     "agent-hooks",
     "quickview-on",
+    "quickview-ai-claude",
+    "quickview-ai-codex",
+    "quickview-ai-agy",
     "agent-color",
     "agent-done-color",
     "agent-question-color",
@@ -910,14 +952,14 @@ mod tests {
     #[test]
     fn the_tables_name_the_46_rows_in_row_order() {
         let ids: Vec<&str> = table_order().iter().map(|r| r.id).collect();
-        assert_eq!(ids.len(), 54);
+        assert_eq!(ids.len(), 57);
         let mut sorted_tables = ids.clone();
         sorted_tables.sort_unstable();
         let mut sorted_order: Vec<&str> = ROW_ORDER.to_vec();
         sorted_order.sort_unstable();
         assert_eq!(sorted_tables, sorted_order);
         let distinct: BTreeSet<&str> = ROW_ORDER.iter().copied().collect();
-        assert_eq!(distinct.len(), 54);
+        assert_eq!(distinct.len(), 57);
         let drawn: Vec<&str> = all_rows().map(|r| r.id).collect();
         assert_eq!(drawn, ROW_ORDER.to_vec());
     }
@@ -1048,6 +1090,9 @@ mod tests {
                 "dev-preview=flare.window.devPreview",
                 "taskbar-badge=flare.window.taskbarBadge",
                 "quickview-on=flare.quickview.on+flare.quickview.items+flare.quickview.look",
+                "quickview-ai-claude=flare.quickview.hidden_ais",
+                "quickview-ai-codex=flare.quickview.hidden_ais",
+                "quickview-ai-agy=flare.quickview.hidden_ais",
                 "notify-ask=flare.window.notifyAsk",
                 "device-shutdown=flare.device.shutdown_on_quit",
                 "machines-sharing=flare.machines.sharing",
@@ -1055,7 +1100,7 @@ mod tests {
                 "app-version=",
             ]
         );
-        assert_eq!(app.len(), 25);
+        assert_eq!(app.len(), 28);
     }
 
     #[test]
@@ -1164,6 +1209,7 @@ mod tests {
                     "marks",
                     "notify",
                     "claude",
+                    "quickview",
                     "device",
                     "this-computer",
                     "machines",

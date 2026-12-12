@@ -15,6 +15,7 @@
 //! Run with `--hook-context` it is not a server but Claude Code's `UserPromptSubmit` hook (`hook`): it tells the
 //! agent which web page the user has open in the browser panel beside its tab.
 
+pub mod agy_status_line;
 mod browser;
 mod device;
 pub mod hook;

@@ -6622,3 +6622,142 @@ posts keep their order; a change during a drag waits for the commit (`caps_later
 (`pc_stats.rs`) and `cpu_temp_leaves_when_its_source_goes_and_comes_back_when_found`
 (`appctl/tests/quickview_tests.rs`). Not held by a test: the 3 s connect bound, the LHM give-up on a timeout and the
 HWiNFO reopen (they need a live WMI provider or shared memory). Source: review of PR #364, 2026-12-05.
+
+1462. **One tick list and one order for every AI; each AI draws its own numbers under it.** The usage section's items
+are shared (`ai.weekly`, `ai.models`, `ai.five_hour`, `ai.plan`, `ai.credits`, `ai.agents`; the old `claude.*` ids are
+migrated by `RENAMED`), so a tick made on one AI's tab is the tick on every tab. An item an AI never reports reads a dim
+"n/a" with no ticks and tone 0 (none today: agy's Credits come from `/credits`); an item with no reading yet reads "–".
+Model limits draw every non-main group under a heading (Claude's Fable row, Codex's `additional_rate_limits` by name);
+agy has none since rule 1530. One order everywhere (Max, 2026-12-11): the card draws the main limits first, 5-hour then Weekly
+whatever the ticks' order, then the model groups (each group 5-hour, Weekly, then other windows by name, `usage_feed::ordered`;
+Codex and agy readings are kept in that order), then the words in the ticks' order, after a hairline when a heading came
+before them, so a main row never lands under a model heading. In Dials a heading starts its own row. With only Model limits ticked and none to draw, one "Models –"
+row keeps the card clickable (rule 1404). Held by `agy_draws_one_weekly_and_is_never_taller`,
+`codex_main_rows_come_first_and_every_group_is_5_hour_then_weekly` (`quick_items.rs`), `one_order_for_every_ai`
+(`usage_feed.rs`),
+`the_shared_ticks_draw_each_ais_numbers`, `an_item_never_reported_reads_na` and
+`an_empty_model_list_alone_still_draws_a_row` (`quick_items.rs`), and the renamed-id tests in `flare-settings`
+`quick_view.rs`. Source: Max, 2026-12-10 ("share options"), spec
+`docs/superpowers/specs/2026-12-10-quick-view-provider-tabs-design.md`.
+
+1463. **Two AIs never mix.** Claude keeps its own fields; Codex and agy each keep an `AiUsage`, and a reading for one
+never lands on another (`UsageState::take` refuses Claude). The agy status line helper reports with `provider: "agy"`
+and goes to `CtlOp::AgyReport`, never to Claude's limits; an unknown provider is refused. Agents working counts only
+tabs whose agent is the selected AI (a tab whose agent is not named yet counts as Claude's). Held by `two_ais_never_mix`,
+`a_reading_keeps_what_it_lacks_and_a_missing_reset_never_expires` (`usage_feed.rs`),
+`an_agy_report_never_lands_on_claude` (`ctl_app.rs`), `an_agy_line_fills_agys_tab_only` (`quickview_tests.rs`) and
+`agents_working_leaves_out_questions_failures_and_hidden_sessions` (`quick_items.rs`). Source: the spec, 2026-12-10.
+
+1464. **Codex's login is read, never refreshed, and its token goes only to `chatgpt.com`.** `auth.json` (under
+`$CODEX_HOME`, else `~/.codex`) is read-only; the token's own `exp` is checked first and an expired token is never
+sent (the session files answer instead, and the foot says "Open Codex to refresh its login."). The request carries only
+`Authorization` and `ChatGPT-Account-Id` (and `User-Agent: flare`), follows no redirect, times out at 10 s, and the
+token and account id print as hidden in every `Debug`. It runs only while the card shows Codex, at the Claude pacer's
+pace and backoff. Held by `an_expired_token_is_never_sent`, `the_token_never_appears_in_any_debug_or_error`,
+`a_request_carries_only_the_two_headers`, `codex_home_follows_the_variable`, `the_jsonl_reads_the_newest_record`,
+`the_fixture_reads_every_shared_item` and `nulls_unlimited_and_junk` (`codex_usage.rs`), and
+`the_strip_shows_found_ais_and_a_pick_switches_the_source` (`quickview_tests.rs`). Source: the spec, 2026-12-10.
+
+1465. **`agy usage` runs only while the agy tab shows and its status line is quiet, with no window, killed after 20
+s.** It runs on the poller's worker at most every 5 min (never twice within 60 s), at once on selection only when the
+newest reading is over 2 min old, and not at all while the helper reported within 5 min. Windows: `CREATE_NO_WINDOW`,
+stdin and stderr null, stdout capped at 256 KiB. `/credits` runs right after it only while Credits is ticked, at most once in 30 min.
+A Gemini API key (its message; exit 2 alone is a failure, not API-key mode) hides the tab. The output is waited for at
+most 2 s after the program ends (a leftover child may hold the pipe); a timeout ends the whole tree (a job object on
+Windows). Held by `a_run_returns_its_output_and_the_code`, `a_leftover_holding_stdout_does_not_hang_the_run`,
+`a_hung_run_is_killed_with_its_children`, `credits_are_asked_at_most_every_30_minutes`,
+`credits_run_only_when_asked`, `a_gemini_api_key_hides_the_tab`, `the_fixture_reads_groups_by_id` and
+`amounts_unknown_groups_and_junk` (`agy_usage.rs`), and `an_agy_line_fills_agys_tab_only` (`quickview_tests.rs`, the
+quiet poller). Not held by a test: the 20 s kill against a real hung agy. Source: the spec, 2026-12-10.
+
+1466. **The agy hook keeps every other key of agy's settings, is written atomically, and never touches a file that does
+not parse.** Install reads `~/.gemini/antigravity-cli/settings.json` with `preserve_order`, changes only `statusLine`,
+writes a temp file beside it and renames it (0600 on Unix), and keeps the user's original object in
+`<profile>/agy-statusline.json`. A missing folder, a missing file, a file that does not parse or no original command
+installs nothing (the A4 fallback), and so does an original the group cannot hold (a bare `(` or `)` under `cmd`, or
+on Windows a `"`). The Windows line has no double quote at all (A2, agy 1.5.29, 2026-12-11: agy turns every `"` into
+`\"` before `cmd` sees it): each path stands bare when it holds no whitespace and none of `" & | < > ^ ( ) % ! , ; =`,
+else as the 8.3 short form of its nearest existing folder plus the rest; with no clean form nothing is installed. A
+quoted line from before A2 still reads as Flare's and is rewritten.
+Before the first write the file is copied once to `settings.json.flare-bak`; a write happens only if the file did not
+change since the read. Running install twice changes nothing; a moved Flare rewrites only the program path; a line the
+user changed after the install is theirs. A dev build never installs or restores. Held by
+`install_wraps_and_keeps_every_other_key_in_order`, `no_original_no_folder_and_a_broken_file`,
+`enabled_false_is_kept_and_restored`, `a_moved_program_and_a_changed_line`, `what_cannot_be_grouped_is_never_wrapped`,
+`the_first_write_keeps_a_backup`, `a_file_changed_since_the_read_is_not_overwritten`,
+`the_quoted_line_from_before_a2_is_rewritten_and_quoted_originals_are_left_alone`,
+`a_path_with_no_clean_form_installs_nothing`, `folders_with_a_space_go_in_as_short_paths` (`flare-agent` `agy_hook.rs`) and
+`the_agy_hook_follows_its_switches` (`quickview_tests.rs`). Source: the spec, 2026-12-10.
+
+1467. **The agy helper is invisible to the user's own status line.** `flare-mcp --agy-status-line <state>` passes
+agy's stdin to the original command byte for byte, prints the original's output unchanged, cuts a slow original at 4.4
+s, exits 0, and sends Flare only `quota` and `plan_tier` (never email, folder, transcript or anything else), not twice
+within 2 s. The original is grouped behind `||` (`(..)` under `cmd`, `{ ..` newline `}` under `sh`), so a compound
+original (`a && b`, `a & b`, `a; b`) runs once. If the helper is gone, or finds no original in its state file (it then
+exits 1 before reading stdin), the line's own group runs the original with stdin intact (real `cmd /c` and `sh -c`,
+A6), also as agy hands the line over (every `"` turned into `\"`, A2; a control shows the old quoted form fails that
+way). Held also by `a_compound_original_is_grouped` (`agy_hook.rs`), `the_real_helper_runs_a_compound_original_once`
+and `a_state_in_a_folder_with_a_space_reaches_the_helper` (`flare-mcp` `tests/agy_status_line.rs`, the real binary). Held by `only_quota_and_plan_leave`, `the_same_report_is_not_sent_twice_in_two_seconds`,
+`the_original_is_read_from_the_state_file`, `the_original_output_passes_through`, `a_slow_original_is_cut_at_its_budget`
+(`flare-mcp` `agy_status_line.rs`) and `the_fallback_runs_the_original_when_flare_is_gone` (`agy_hook.rs`). Source:
+the spec, 2026-12-10.
+
+1468. **Hiding agy, switching the quick view off, or uninstalling Flare puts the user's exact original `statusLine`
+back.** Restore puts the stored command back into the `statusLine` object as it is now (other keys the user changed
+since stay), or removes `statusLine` when there was none, only while the line is still Flare's, then deletes the state
+file; the window applies install or restore on a worker once per change of
+(agy found, quick view on, agy not hidden), never under `cfg(test)` or `--e2e`; Velopack's `before_uninstall` calls the
+same restore. Held by `enabled_false_is_kept_and_restored`, `restore_without_the_state_file`, `restore_keeps_other_keys_changed_since`
+and `the_marker` (`agy_hook.rs`), and `the_agy_hook_follows_its_switches` (`quickview_tests.rs`, the gate). Not held by a test: the window's worker and the uninstall hook (they edit the real home). Source: the
+spec, 2026-12-10.
+
+1469. **A tab shows only for an AI found on this computer and not hidden in Settings; with one AI there is no strip.**
+The start's look (a worker) finds Claude by its login file or folder, Codex by a ChatGPT login or a session record with
+limits, agy by its folder or program without a Gemini API key; a reading adds its AI. Settings > Agents > Quick view has
+one switch per AI, greyed when not found, and the last tab shown cannot be hidden. With none left, Claude shows alone
+(the card as before the tabs). A press on a logo selects that AI and never opens the popover; the choice is kept in
+`flare.quickview.provider`. Held by `the_strip_shows_found_ais_and_a_pick_switches_the_source`,
+`the_settings_ais_are_the_agent_list` (`quickview_tests.rs`), `the_ais_in_the_quick_view_hide_their_tabs_but_never_the_last`
+(`flare-settings` `page/agents.rs`), `detection_on_a_temp_home` (`codex_usage.rs`, `agy_usage.rs`) and
+`a_gemini_api_key_hides_the_tab`, `codex_alone_shows_codex_with_no_strip` (`quickview_tests.rs`),
+`a_logo_press_picks_its_ai_and_never_opens_the_popover` (with Left and Right), `one_ai_draws_no_strip` and
+`the_popover_strip_picks_and_moves_the_list_down` (`ui_tests/quick_view.rs`). Not held by a test: the tooltips. Source: Max, 2026-12-10 (variant 1, icon strip).
+
+1470. **A Codex or agy reading is as old as its data, and old data leaves the card.** A reading's limits carry the
+reading's own time (a Codex session record's `timestamp`, else its file's time; a live answer's time otherwise); a
+reading with no limits (a plan-only agy line, an `agy usage` answer with every bucket disabled) never makes the kept
+limits look newer, and a reading older than the kept limits never replaces them. A Codex record's `resets_in_seconds`
+counts from its `timestamp`; a record with no reset expires one window after its `timestamp` (never shown as a reset).
+A plan-only agy line never keeps `agy usage` quiet, and an agy `usage.report` from a tab running Claude or Codex is
+ignored. Held by `only_new_limits_move_the_time` (`usage_feed.rs`) and `a_relative_reset_and_a_record_with_none`
+(`codex_usage.rs`). Not held by a test: the tab-kind check in the window's `AgyReport` (it needs a live agent in the
+hub). Source: review of PR #386, 2026-12-11.
+
+1529. **The Plan row shows the plan whenever it can be known, apart from the limits.** Claude's plan comes from
+Claude Code's login (`subscriptionType`, `rateLimitTier`) on every try of the account source: a try that fails (busy,
+refused, no connection, an expired token) still brings the plan, with no limits, no credits and no limits time, and the
+foot still says why the try failed. agy's plan is the status line's `plan_tier`, which agy sends only a few runs after
+its quota (probe of agy 1.5.29, 2026-12-12; `agy usage` and `/credits` have none). Every AI's last plan is kept by name
+only in `flare.quickview.plans` and shown before this run's first reading, so a restart or a failed try never blanks
+it. Only a truly gone Claude login forgets Claude's plan (no credentials file, or a whole JSON with no token); a file
+that could not be read or is half-written during a token refresh does not. Only agy's API-key mode forgets agy's plan;
+"agy was not found" does not, since it can be a brief spawn failure. With Plan ticked and no plan, the foot
+says why: "Claude Code's login names no plan." (after a try) or "Start agy in a Flare tab once to read its plan.".
+Held by `a_failed_try_still_gives_the_plan` and `only_a_gone_login_forgets_the_plan` (`usage_api.rs`),
+`plans_are_kept_per_ai` (`flare-settings` `quick_view.rs`), `claude_says_why_there_is_no_plan` (`quick_items.rs`) and
+`the_plan_shows_when_the_limits_fail_and_is_kept` (`quickview_tests.rs`). `a_plan_that_comes_late_is_still_sent`
+(`flare-mcp` `agy_status_line.rs`) is a characterization test: it documents agy's late `plan_tier`, which the helper
+already forwarded. Not
+held by a test: agy's real status line (it needs a signed-in agy). Source: Max, 2026-12-12 ("it's not telling me what
+plan I'm on for Claude and agy").
+
+1530. **agy draws only its Gemini group: one Weekly, no headings, never taller than another AI's card.** agy reports a
+Gemini group (`gemini-5h`, `gemini-weekly`) and a "Claude and GPT models" group (`3p-*`). `agy_usage::bucket` keeps
+only the main group (`MAIN_GROUP`, "gemini") from both sources (`agy usage --json` and the status line's `quota`), so
+agy has no Model limits, and `quick_items::usage_entries` has no agy branch: no "Gemini models in agy" or "Other
+models in agy" heading and no agy-only hairline before the words. With the default ticks (Weekly, Model limits) agy's
+card is one Weekly row, 40 px; before, it was two headings and two Weekly rows, 108 px. 5-hour still follows its shared
+tick. Held by `the_fixture_reads_only_the_gemini_group` and `the_status_line_quota_reads_only_buckets`
+(`agy_usage.rs`), `agy_draws_one_weekly_and_is_never_taller` (`quick_items.rs`) and
+`agys_card_is_as_tall_as_anothers_with_the_same_rows` (`ui_tests/quick_view.rs`). Source: Max, 2026-12-12 ("make agy
+in the quick view just show weekly, one weekly, drop the other one, and right now it's taller than the others").

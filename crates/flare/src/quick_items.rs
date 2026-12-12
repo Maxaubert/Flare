@@ -14,7 +14,7 @@ use flare_settings::quick_view::{
 
 use crate::pc_stats::{Caps, PcReading};
 use crate::usage_api::Failure;
-use crate::usage_feed::Limit;
+use crate::usage_feed::{AgentKind, AiUsage, NamedLimit, Window};
 
 /// The ticks of a row: each one is 5 %.
 pub const TICKS: i32 = 20;
@@ -40,6 +40,10 @@ pub enum Kind {
     Text,
     /// A battery: a gauge whose tone warns when low, not when full.
     Battery,
+    /// A group's heading on the card (a Codex model group's name): 14 px of dim words, no value.
+    Heading,
+    /// The AI strip's place on the card (provider tabs): drawn by the card itself, never as a row.
+    Strip,
 }
 
 /// One item of the table.
@@ -74,29 +78,22 @@ const fn def_of(
 /// Every item, each section's in its default order. CPU temperature comes from a hardware monitor the user runs
 /// (LibreHardwareMonitor or HWiNFO), else the board's ACPI zone; Windows has no driver-free reader of its own, and macOS
 /// only private interfaces, so on most machines without a monitor it is left out (rules 1417 and 1460).
-pub const ITEMS: [ItemDef; 16] = [
+///
+/// The usage items are shared by every AI (provider tabs, rule 1462): one list, one order, one set of ticks; each AI
+/// fills them from its own numbers.
+pub const ITEMS: [ItemDef; 18] = [
+    def_of("ai.weekly", USAGE, "Weekly limit", "Weekly", Kind::Percent),
+    def_of("ai.models", USAGE, "Model limits", "Models", Kind::Percent),
     def_of(
-        "claude.weekly",
-        USAGE,
-        "Weekly limit",
-        "Weekly",
-        Kind::Percent,
-    ),
-    def_of("claude.fable", USAGE, "Fable limit", "Fable", Kind::Percent),
-    def_of(
-        "claude.five_hour",
+        "ai.five_hour",
         USAGE,
         "5-hour limit",
         "5-hour",
         Kind::Percent,
     ),
-    def_of(
-        "claude.agents",
-        USAGE,
-        "Agents working",
-        "Agents",
-        Kind::Count,
-    ),
+    def_of("ai.plan", USAGE, "Plan", "Plan", Kind::Text),
+    def_of("ai.credits", USAGE, "Credits", "Credits", Kind::Text),
+    def_of("ai.agents", USAGE, "Agents working", "Agents", Kind::Count),
     def_of("pc.cpu", PERF, "CPU", "CPU", Kind::Percent),
     def_of("pc.cores", PERF, "CPU cores", "Cores", Kind::Cores),
     def_of("pc.ram", PERF, "RAM", "RAM", Kind::Percent),
@@ -116,15 +113,19 @@ pub fn def(id: &str) -> Option<&'static ItemDef> {
     ITEMS.iter().find(|d| d.id == id)
 }
 
-/// Whether this machine can read the item (rule 1417): the Claude items always; a PC item as the probe found.
+/// Whether this machine can read the item (rule 1417): the shared usage items always (each AI fills them, rule 1462);
+/// a PC item as the probe found.
 pub fn readable(id: &str, caps: &Caps) -> bool {
-    def(id).is_some_and(|d| d.section != PERF || caps.has(d.id))
+    def(id).is_some_and(|d| match d.section {
+        PERF => caps.has(d.id),
+        _ => true,
+    })
 }
 
 /// The heading of a known section, `None` for one this Flare does not know.
 pub fn section_title(id: &str) -> Option<&'static str> {
     match id {
-        USAGE => Some("CLAUDE USAGE"),
+        USAGE => Some("USAGE"),
         PERF => Some("PERFORMANCE"),
         _ => None,
     }
@@ -266,15 +267,17 @@ pub fn restyle(list: &[QuickSection], sec: &str, style: SectionStyle) -> Vec<Qui
 }
 
 /// Agents working and agent tabs, as the tab marks read them: a tab with a question or a failure never counts as
-/// working (the sets overlap, see `agent_hub::tab_state`), and a hidden session (rule 1302) is not counted at all.
+/// working (the sets overlap, see `agent_hub::tab_state`), and a hidden session (rule 1302) is not counted at all. Only
+/// tabs whose agent is the selected AI count (`mine`, rule 1463).
 pub fn agents_count(
     agents: &std::collections::HashSet<String>,
     working: &std::collections::HashSet<String>,
     question: &std::collections::HashSet<String>,
     failed: &std::collections::HashSet<String>,
     hidden: &dyn Fn(&str) -> bool,
+    mine: &dyn Fn(&str) -> bool,
 ) -> (usize, usize) {
-    let shown: Vec<&String> = agents.iter().filter(|id| !hidden(id)).collect();
+    let shown: Vec<&String> = agents.iter().filter(|id| !hidden(id) && mine(id)).collect();
     let busy = shown
         .iter()
         .filter(|id| working.contains(**id) && !question.contains(**id) && !failed.contains(**id))
@@ -283,21 +286,48 @@ pub fn agents_count(
 }
 
 /// What the items read now, gathered by the window.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Facts {
     pub now_unix: i64,
-    /// Live limits (`UsageState::five_hour(now)`): `None` before a reading and once its reset passed.
-    pub five_hour: Option<Limit>,
-    pub weekly: Option<Limit>,
-    /// The Fable weekly limit, from the account only (rule 1419).
-    pub fable: Option<Limit>,
-    /// (working, agent tabs), hidden sessions left out.
+    /// The AI the usage section shows (provider tabs).
+    pub ai: AgentKind,
+    /// That AI's numbers as of `now_unix` (`UsageState::ai`): a limit whose reset passed reads as no reading.
+    pub usage: AiUsage,
+    /// The strip of AIs shows at the top of the usage section (more than one AI is shown, rule 1469).
+    pub strip: bool,
+    /// Usage items this AI never reports: drawn "n/a" (rule 1462). None today (agy's credits come from `/credits`).
+    pub na: Vec<&'static str>,
+    /// (working, agent tabs) of this AI, hidden sessions left out.
     pub agents: (usize, usize),
     /// The PC's numbers (none while the sampler is off).
     pub pc: PcReading,
     /// When the newest limits reading came.
     pub limits_at: Option<i64>,
 }
+
+impl Default for Facts {
+    fn default() -> Self {
+        Facts {
+            now_unix: 0,
+            ai: AgentKind::Claude,
+            usage: AiUsage::default(),
+            strip: false,
+            na: Vec::new(),
+            agents: (0, 0),
+            pc: PcReading::default(),
+            limits_at: None,
+        }
+    }
+}
+
+/// What the card shows for an item an AI never reports.
+pub const NA: &str = "n/a";
+/// A heading row and the room under it.
+pub const HEADING_H: f32 = 14.0;
+pub const HEADING_GAP: f32 = 6.0;
+/// The strip: 22 px, and 8 px under it.
+pub const STRIP_ROW_H: f32 = 22.0;
+pub const STRIP_GAP: f32 = 8.0;
 
 /// The tone of a value: 0 neutral, 1 warn, 2 danger.
 pub fn tone(fraction: Option<f32>) -> i32 {
@@ -320,8 +350,11 @@ pub fn ticks_on(fraction: Option<f32>) -> i32 {
 pub struct Item {
     pub id: &'static str,
     pub name: &'static str,
-    pub label: &'static str,
+    /// The card's label: the item's, or a limit's own ("Fable", a group's "5-hour"), or a heading's words.
+    pub label: String,
     pub kind: Kind,
+    /// This AI never reports the item: dim "n/a", no ticks, tone 0 (rule 1462).
+    pub na: bool,
     /// The card's value: "62%", "2/5", "71°", the words of a text item, or the dash.
     pub value: String,
     /// The dial's value: "62", "2/5", "71", or the dash.
@@ -386,13 +419,28 @@ pub fn uptime_text(s: u64) -> String {
 
 /// An item read from the facts; `tz` turns a reset time into local fields (`[y, mo, d, h, mi, s, ms]`).
 pub fn item(d: &'static ItemDef, f: &Facts, tz: &dyn Fn(i64) -> [i32; 7]) -> Item {
+    if f.na.contains(&d.id) {
+        return Item {
+            id: d.id,
+            name: d.name,
+            label: d.label.to_string(),
+            kind: d.kind,
+            na: true,
+            value: NA.into(),
+            dial: NA.into(),
+            detail: NA.into(),
+            fraction: None,
+            tone: 0,
+            cores: Vec::new(),
+        };
+    }
     let none = || (None, NONE.to_string(), NONE.to_string());
-    let limit = |l: Option<Limit>| match l {
-        Some(l) => {
-            let v = pct_text(l.used);
-            let detail = format!("{v} \u{b7} {}", reset_text(l.resets_at, f.now_unix, tz));
-            (Some(l.used / 100.0), v, detail)
-        }
+    let limit = |l: Option<&NamedLimit>| match l {
+        Some(l) => limit_parts(l, f.now_unix, tz),
+        None => none(),
+    };
+    let text = |t: Option<&String>| match t {
+        Some(t) => (None, t.clone(), t.clone()),
         None => none(),
     };
     let share = |used: u64, total: u64| -> (Option<f32>, String, String) {
@@ -417,10 +465,17 @@ pub fn item(d: &'static ItemDef, f: &Facts, tz: &dyn Fn(i64) -> [i32; 7]) -> Ite
     let p = &f.pc;
     let mut cores = Vec::new();
     let (fraction, value, detail) = match d.id {
-        "claude.five_hour" => limit(f.five_hour),
-        "claude.weekly" => limit(f.weekly),
-        "claude.fable" => limit(f.fable),
-        "claude.agents" => {
+        "ai.five_hour" => limit(f.usage.main(Window::FiveHour)),
+        "ai.weekly" => limit(f.usage.main(Window::Weekly)),
+        // The popover's one row for the list: its first limit (the card draws each).
+        "ai.models" => limit(
+            crate::usage_feed::ordered(f.usage.models())
+                .first()
+                .copied(),
+        ),
+        "ai.plan" => text(f.usage.plan.as_ref()),
+        "ai.credits" => text(f.usage.credits.as_ref()),
+        "ai.agents" => {
             let (w, n) = f.agents;
             let frac = if n > 0 { w as f32 / n as f32 } else { 0.0 };
             (Some(frac), format!("{w}/{n}"), format!("{w} of {n}"))
@@ -481,7 +536,7 @@ pub fn item(d: &'static ItemDef, f: &Facts, tz: &dyn Fn(i64) -> [i32; 7]) -> Ite
     let fraction = fraction.map(|x| x.clamp(0.0, 1.0));
     let tone = match d.kind {
         // The count of agents is not a limit: it never turns warn (5 of 5 working is good news).
-        Kind::Count | Kind::Text | Kind::Cores => 0,
+        Kind::Count | Kind::Text | Kind::Cores | Kind::Heading | Kind::Strip => 0,
         // A battery warns when low and not charging: 20 % and under, danger at 10 %.
         Kind::Battery => match (fraction, p.battery) {
             (Some(x), Some((_, false))) if x <= 0.10 + 1e-4 => 2,
@@ -497,8 +552,9 @@ pub fn item(d: &'static ItemDef, f: &Facts, tz: &dyn Fn(i64) -> [i32; 7]) -> Ite
     Item {
         id: d.id,
         name: d.name,
-        label: d.label,
+        label: d.label.to_string(),
         kind: d.kind,
+        na: false,
         dial,
         value,
         detail,
@@ -506,6 +562,137 @@ pub fn item(d: &'static ItemDef, f: &Facts, tz: &dyn Fn(i64) -> [i32; 7]) -> Ite
         tone,
         cores,
     }
+}
+
+/// One limit's fraction, card value and popover detail: "62%" and "62% · 14:40"; agy's reads "70% left · 14:40" in
+/// the popover; an amount with no fraction reads "12 left"; no reading reads the dash.
+fn limit_parts(
+    l: &NamedLimit,
+    now_unix: i64,
+    tz: &dyn Fn(i64) -> [i32; 7],
+) -> (Option<f32>, String, String) {
+    let reset = l
+        .resets_at
+        .map(|t| format!(" \u{b7} {}", reset_text(t, now_unix, tz)))
+        .unwrap_or_default();
+    match (l.used, l.left) {
+        (Some(u), _) => {
+            let v = pct_text(u);
+            let shown = if l.as_left {
+                format!("{}% left", (100.0 - u).round() as i64)
+            } else {
+                v.clone()
+            };
+            (Some(u / 100.0), v, format!("{shown}{reset}"))
+        }
+        (None, Some(n)) => {
+            let t = format!("{} left", n.trunc() as i64);
+            (None, t.clone(), format!("{t}{reset}"))
+        }
+        (None, None) => (None, NONE.to_string(), NONE.to_string()),
+    }
+}
+
+/// One card row of a limit, under the shared item `d` ("ai.models").
+fn limit_item(
+    d: &'static ItemDef,
+    l: &NamedLimit,
+    f: &Facts,
+    tz: &dyn Fn(i64) -> [i32; 7],
+) -> Item {
+    let (fraction, value, detail) = limit_parts(l, f.now_unix, tz);
+    let kind = if l.used.is_none() && l.left.is_some() {
+        Kind::Text
+    } else {
+        Kind::Percent
+    };
+    let fraction = fraction.map(|x| x.clamp(0.0, 1.0));
+    Item {
+        id: d.id,
+        name: d.name,
+        label: l.name.clone(),
+        kind,
+        na: false,
+        dial: value.trim_end_matches('%').to_string(),
+        value,
+        detail,
+        fraction,
+        tone: if kind == Kind::Percent {
+            tone(fraction)
+        } else {
+            0
+        },
+        cores: Vec::new(),
+    }
+}
+
+fn heading(words: &str) -> Item {
+    Item {
+        id: "ai.heading",
+        name: "",
+        label: words.to_string(),
+        kind: Kind::Heading,
+        na: false,
+        value: String::new(),
+        dial: String::new(),
+        detail: String::new(),
+        fraction: None,
+        tone: 0,
+        cores: Vec::new(),
+    }
+}
+
+/// One thing the usage section draws, in order, and whether a hairline goes above it.
+struct Entry {
+    item: Item,
+    rule: bool,
+}
+
+/// The usage section's rows for the selected AI, in one order for every AI (rule 1462, Max 2026-12-11: "one order
+/// everywhere"): the main limits first, 5-hour then Weekly, whatever the ticks' order; then the Model limits, a named
+/// group under its own heading, each group 5-hour, then Weekly, then any other window; then the words (Plan, Credits,
+/// Agents) in the ticks' order. A hairline comes before the words when a heading came before them, so no row reads as
+/// under a model heading that is not its own. agy goes the same way as every AI (rule 1530): it reports only its
+/// Gemini group, so it draws no headings and no Model limits, and its card is never taller for being agy.
+fn usage_entries(
+    s: &QuickSection,
+    caps: &Caps,
+    f: &Facts,
+    tz: &dyn Fn(i64) -> [i32; 7],
+) -> Vec<Entry> {
+    let ticked = shown_in(s, caps);
+    let on = |id: &str| ticked.iter().any(|d| d.id == id);
+    let mut out: Vec<Entry> = Vec::new();
+    let push = |out: &mut Vec<Entry>, item: Item| out.push(Entry { item, rule: false });
+    let models_def = def("ai.models").unwrap_or(&ITEMS[1]);
+    for d in ["ai.five_hour", "ai.weekly"]
+        .iter()
+        .filter_map(|id| ticked.iter().find(|d| d.id == *id))
+    {
+        push(&mut out, item(d, f, tz));
+    }
+    if on("ai.models") {
+        let mut group: Option<&Option<String>> = None;
+        for l in crate::usage_feed::ordered(f.usage.models()) {
+            if !l.group_name.is_empty() && group != Some(&l.group) {
+                push(&mut out, heading(&l.group_name));
+            }
+            group = Some(&l.group);
+            push(&mut out, limit_item(models_def, l, f, tz));
+        }
+    }
+    let had = out.iter().any(|e| e.item.kind == Kind::Heading);
+    for (k, d) in ticked
+        .iter()
+        .filter(|d| !matches!(d.id, "ai.weekly" | "ai.five_hour" | "ai.models"))
+        .enumerate()
+    {
+        out.push(Entry {
+            item: item(d, f, tz),
+            rule: had && k == 0,
+        });
+    }
+    out
 }
 
 // ---- the card ----
@@ -541,7 +728,9 @@ pub struct CardRow {
 }
 
 /// The card's rows, section by section in the list's order, each in its own style; and the card's height. A section
-/// with nothing to draw takes no room.
+/// with nothing to draw takes no room. The usage section draws the selected AI (provider tabs): the strip of AIs at
+/// its top when more than one shows (a [`Kind::Strip`] row the glue takes out), group headings, and a hairline before
+/// the words when a heading came before them.
 pub fn card_layout(
     list: &[QuickSection],
     caps: &Caps,
@@ -552,95 +741,190 @@ pub fn card_layout(
     let mut y = CARD_PAD;
     let mut first = true;
     for s in list.iter().filter(|s| section_title(&s.id).is_some()) {
-        let defs = shown_in(s, caps);
-        if defs.is_empty() {
+        let mut entries: Vec<Entry> = if s.id == USAGE {
+            usage_entries(s, caps, f, tz)
+        } else {
+            shown_in(s, caps)
+                .into_iter()
+                .map(|d| Entry {
+                    item: item(d, f, tz),
+                    rule: false,
+                })
+                .collect()
+        };
+        if entries.is_empty() {
             continue;
         }
         if !first {
             y += SECTION_GAP + 1.0 + SECTION_GAP;
         }
-        let mut rule = !first;
+        let mut section_rule = !first;
         first = false;
-        match s.style {
-            SectionStyle::Bars => {
-                for (k, d) in defs.iter().enumerate() {
-                    if k > 0 {
-                        y += BAR_GAP;
-                    }
-                    rows.push(CardRow {
-                        item: item(d, f, tz),
-                        style: s.style,
-                        col: -1,
-                        y,
-                        h: BAR_H,
-                        rule,
-                    });
-                    rule = false;
-                    y += BAR_H;
-                }
-            }
-            SectionStyle::Dials => {
-                // Cells fill three to a row first, in the list's order; the strips and text items, which take a
-                // row of their own, come after them, so a wide item never leaves a dial alone on its row.
-                let is_wide = |d: &ItemDef| matches!(d.kind, Kind::Cores | Kind::Text);
-                let defs: Vec<&'static ItemDef> = defs
-                    .iter()
-                    .filter(|d| !is_wide(d))
-                    .chain(defs.iter().filter(|d| is_wide(d)))
-                    .copied()
-                    .collect();
-                let mut col = 0;
-                let mut row_open = false;
-                for d in defs {
-                    let wide = matches!(d.kind, Kind::Cores | Kind::Text);
-                    if wide || col == DIALS_PER_ROW {
-                        if row_open {
-                            y += DIAL_H + DIAL_GAP;
-                        }
-                        row_open = false;
-                        col = 0;
-                    }
-                    if wide {
-                        let h = if d.kind == Kind::Cores {
-                            STRIP_H
-                        } else {
-                            BAR_H
-                        };
-                        rows.push(CardRow {
-                            item: item(d, f, tz),
-                            style: s.style,
-                            col: -1,
-                            y,
-                            h,
-                            rule,
-                        });
-                        y += h + DIAL_GAP;
-                    } else {
-                        rows.push(CardRow {
-                            item: item(d, f, tz),
-                            style: s.style,
-                            col,
-                            y,
-                            h: DIAL_H,
-                            rule,
-                        });
-                        col += 1;
-                        row_open = true;
-                    }
-                    rule = false;
-                }
-                if row_open {
-                    y += DIAL_H;
-                } else {
-                    y -= DIAL_GAP;
-                }
+        if s.id == USAGE && f.strip {
+            rows.push(CardRow {
+                item: Item {
+                    kind: Kind::Strip,
+                    ..heading("")
+                },
+                style: s.style,
+                col: -1,
+                y,
+                h: STRIP_ROW_H,
+                rule: section_rule,
+            });
+            section_rule = false;
+            y += STRIP_ROW_H + STRIP_GAP;
+        }
+        // Segments: a heading or a hairline starts a new one; dials wrap inside a segment.
+        let mut segs: Vec<(Option<Item>, bool, Vec<Item>)> = Vec::new();
+        for e in entries.drain(..) {
+            if e.item.kind == Kind::Heading {
+                segs.push((Some(e.item), e.rule, Vec::new()));
+            } else if e.rule || segs.is_empty() {
+                segs.push((None, e.rule, vec![e.item]));
+            } else if let Some(last) = segs.last_mut() {
+                last.2.push(e.item);
             }
         }
+        for (k, (head, rule, items)) in segs.into_iter().enumerate() {
+            if k > 0 {
+                y += if rule {
+                    SECTION_GAP + 1.0 + SECTION_GAP
+                } else {
+                    BAR_GAP
+                };
+            }
+            let mut first_rule = section_rule || rule;
+            section_rule = false;
+            if let Some(h) = head {
+                rows.push(CardRow {
+                    item: h,
+                    style: s.style,
+                    col: -1,
+                    y,
+                    h: HEADING_H,
+                    rule: first_rule,
+                });
+                first_rule = false;
+                y += HEADING_H;
+                if items.is_empty() {
+                    continue;
+                }
+                y += HEADING_GAP;
+            }
+            y = lay_items(&mut rows, items, s.style, y, first_rule);
+        }
     }
-    if rows.is_empty() {
-        return (rows, 0.0);
+    if rows.iter().all(|r| r.item.kind == Kind::Strip) {
+        // Only Model limits ticked and none to draw (an empty list): one dim "–" row, so the card can always be
+        // clicked (rule 1404).
+        if let Some(s) = list.iter().find(|s| s.id == USAGE)
+            && s.is_on("ai.models")
+            && let Some(d) = def("ai.models")
+        {
+            let mut i = item(d, f, tz);
+            i.value = NONE.into();
+            i.dial = NONE.into();
+            i.fraction = None;
+            i.tone = 0;
+            i.label = d.label.to_string();
+            let y = rows.last().map_or(CARD_PAD, |r| r.y + r.h + STRIP_GAP);
+            rows.push(CardRow {
+                item: i,
+                style: s.style,
+                col: -1,
+                y,
+                h: BAR_H,
+                rule: false,
+            });
+            return (rows, y + BAR_H + CARD_PAD);
+        }
+        return (Vec::new(), 0.0);
     }
     (rows, y + CARD_PAD)
+}
+
+/// Lays `items` out from `y` in `style`; the first row carries `rule`. Returns the bottom.
+fn lay_items(
+    rows: &mut Vec<CardRow>,
+    items: Vec<Item>,
+    style: SectionStyle,
+    mut y: f32,
+    mut rule: bool,
+) -> f32 {
+    match style {
+        SectionStyle::Bars => {
+            for (k, it) in items.into_iter().enumerate() {
+                if k > 0 {
+                    y += BAR_GAP;
+                }
+                rows.push(CardRow {
+                    item: it,
+                    style,
+                    col: -1,
+                    y,
+                    h: BAR_H,
+                    rule,
+                });
+                rule = false;
+                y += BAR_H;
+            }
+            y
+        }
+        SectionStyle::Dials => {
+            // Cells fill three to a row first, in the list's order; the strips and text items, which take a row of
+            // their own, come after them, so a wide item never leaves a dial alone on its row.
+            let is_wide = |i: &Item| matches!(i.kind, Kind::Cores | Kind::Text) || i.na;
+            let (narrow, wide): (Vec<Item>, Vec<Item>) =
+                items.into_iter().partition(|i| !is_wide(i));
+            let mut col = 0;
+            let mut row_open = false;
+            for it in narrow.into_iter().chain(wide) {
+                let w = is_wide(&it);
+                if w || col == DIALS_PER_ROW {
+                    if row_open {
+                        y += DIAL_H + DIAL_GAP;
+                    }
+                    row_open = false;
+                    col = 0;
+                }
+                if w {
+                    let h = if it.kind == Kind::Cores {
+                        STRIP_H
+                    } else {
+                        BAR_H
+                    };
+                    rows.push(CardRow {
+                        item: it,
+                        style,
+                        col: -1,
+                        y,
+                        h,
+                        rule,
+                    });
+                    y += h + DIAL_GAP;
+                } else {
+                    rows.push(CardRow {
+                        item: it,
+                        style,
+                        col,
+                        y,
+                        h: DIAL_H,
+                        rule,
+                    });
+                    col += 1;
+                    row_open = true;
+                }
+                rule = false;
+            }
+            if row_open {
+                y += DIAL_H;
+            } else {
+                y -= DIAL_GAP;
+            }
+            y
+        }
+    }
 }
 
 // ---- the popover ----
@@ -808,6 +1092,31 @@ pub fn foot(
     }
 }
 
+/// Claude's foot: [`foot`], and when Plan is ticked with no plan after a try (`plan_wanted`), the reason there is
+/// none (rule 1529): a login with no plan in it (an API key, or a login from before plans). A failure's own line wins:
+/// "Not signed in to Claude Code." already says why.
+pub fn claude_foot(
+    limits_at: Option<i64>,
+    account: AccountNote,
+    limits_ticked: bool,
+    plan_wanted: bool,
+    tz: &dyn Fn(i64) -> [i32; 7],
+) -> Foot {
+    let mut f = foot(limits_at, account, limits_ticked, tz);
+    if plan_wanted && account != AccountNote::Asking {
+        let problem = account_problem(account, tz);
+        if matches!(account, AccountNote::Failed(Failure::NoLogin, _)) {
+            f.problem = problem;
+        } else if f.problem.is_empty() {
+            f.problem = CLAUDE_NO_PLAN.to_string();
+        }
+    }
+    f
+}
+
+/// The foot's line when Claude Code's login names no plan.
+pub const CLAUDE_NO_PLAN: &str = "Claude Code's login names no plan.";
+
 /// Why the account gave no reading on its last try; "" while asking or fine. The time of the next try is local
 /// `HH:MM` through `tz` (as the reset times).
 pub fn account_problem(account: AccountNote, tz: &dyn Fn(i64) -> [i32; 7]) -> String {
@@ -826,10 +1135,33 @@ pub fn account_problem(account: AccountNote, tz: &dyn Fn(i64) -> [i32; 7]) -> St
     }
 }
 
-/// The card's accessible name: "Quick view: weekly 84 %, CPU 12 %. Opens the choices."
-pub fn accessible(items: &[Item]) -> String {
+/// The foot's problem line for Codex or agy (rule 1416, provider tabs): what the selected AI's source lacks. `note`
+/// is how its last try went (`None`: fine or not tried); `plan_wanted` says Plan is ticked and has no reading.
+pub fn other_problem(ai: AgentKind, note: Option<Failure>, plan_wanted: bool) -> String {
+    match (ai, note) {
+        (AgentKind::Codex, Some(Failure::NoLogin | Failure::Expired | Failure::Refused)) => {
+            "Open Codex to refresh its login.".into()
+        }
+        (AgentKind::Codex, Some(Failure::Busy)) => "ChatGPT is busy, trying again later.".into(),
+        (AgentKind::Codex, Some(Failure::Network)) => "No connection, trying again later.".into(),
+        (AgentKind::Codex, Some(Failure::Unexpected)) => {
+            "Unexpected answer, trying again later.".into()
+        }
+        (AgentKind::Agy, Some(Failure::NoLogin)) => "agy was not found.".into(),
+        (AgentKind::Agy, Some(_)) => "agy gave no limits, trying again later.".into(),
+        (AgentKind::Agy, None) if plan_wanted => {
+            "Start agy in a Flare tab once to read its plan.".into()
+        }
+        _ => String::new(),
+    }
+}
+
+/// The card's accessible name: "Quick view: weekly 84 %, CPU 12 %. Opens the choices."; with the strip, the AI first:
+/// "Quick view, Codex: 5-hour 18 %, ...".
+pub fn accessible(items: &[Item], ai: Option<&str>) -> String {
     let parts: Vec<String> = items
         .iter()
+        .filter(|i| !matches!(i.kind, Kind::Heading | Kind::Strip))
         .map(|i| {
             // A temperature reads its name ("CPU temp 58 °C"), not its label ("CPU °C 58 °C").
             let mut label = if i.kind == Kind::Temp {
@@ -837,11 +1169,15 @@ pub fn accessible(items: &[Item]) -> String {
             } else {
                 i.label.to_string()
             };
-            // "Weekly" reads "weekly"; "RAM", "CPU" and the model name "Fable" stay as they are.
-            if label != "Fable" && label.chars().nth(1).is_some_and(char::is_lowercase) {
+            // "Weekly" reads "weekly"; "RAM", "CPU" and a model's name ("Fable") stay as they are.
+            if ITEMS.iter().any(|d| d.label == label)
+                && label.chars().nth(1).is_some_and(char::is_lowercase)
+            {
                 label = label[..1].to_lowercase() + &label[1..];
             }
-            let value = if i.value == NONE || i.detail == NONE {
+            let value = if i.na {
+                "not reported".to_string()
+            } else if i.value == NONE || i.detail == NONE {
                 "no reading".to_string()
             } else if let Some(p) = i.value.strip_suffix('%') {
                 format!("{p} %")
@@ -851,7 +1187,10 @@ pub fn accessible(items: &[Item]) -> String {
             format!("{label} {value}")
         })
         .collect();
-    format!("Quick view: {}. Opens the choices.", parts.join(", "))
+    match ai {
+        Some(ai) => format!("Quick view, {ai}: {}. Opens the choices.", parts.join(", ")),
+        None => format!("Quick view: {}. Opens the choices.", parts.join(", ")),
+    }
 }
 
 /// The dial's arc in the 54 by 30 box (centre 27, 27, radius 20): from the left end over the top, `fraction` of the
@@ -950,18 +1289,25 @@ mod tests {
     fn facts() -> Facts {
         Facts {
             now_unix: NOW,
-            five_hour: Some(Limit {
-                used: 62.0,
-                resets_at: NOW + 7800,
-            }),
-            weekly: Some(Limit {
-                used: 84.0,
-                resets_at: NOW + 3 * 86_400,
-            }),
-            fable: Some(Limit {
-                used: 16.0,
-                resets_at: NOW + 3 * 86_400,
-            }),
+            ai: AgentKind::Claude,
+            usage: AiUsage {
+                limits: vec![
+                    NamedLimit::pct(None, Window::FiveHour, "5-hour", 62.0, Some(NOW + 7800)),
+                    NamedLimit::pct(None, Window::Weekly, "Weekly", 84.0, Some(NOW + 3 * 86_400)),
+                    NamedLimit::pct(
+                        Some("fable"),
+                        Window::Weekly,
+                        "Fable",
+                        16.0,
+                        Some(NOW + 3 * 86_400),
+                    ),
+                ],
+                plan: Some("Max 20x".into()),
+                credits: Some("Off".into()),
+                at: Some(NOW - 180),
+            },
+            strip: false,
+            na: Vec::new(),
             agents: (2, 5),
             pc: PcReading {
                 ram: Some((21 << 30, 64 << 30)),
@@ -998,8 +1344,8 @@ mod tests {
         assert_eq!(
             got,
             vec![
-                ("claude.weekly", -1, 10.0, false),
-                ("claude.fable", -1, 38.0, false),
+                ("ai.weekly", -1, 10.0, false),
+                ("ai.models", -1, 38.0, false),
                 ("pc.cpu", 0, 77.0, true),
                 ("pc.ram", 1, 77.0, false),
                 ("pc.gpu", 2, 77.0, false),
@@ -1007,7 +1353,10 @@ mod tests {
         );
         assert_eq!(h, 77.0 + DIAL_H + CARD_PAD);
         assert_eq!(
-            accessible(&rows.iter().map(|r| r.item.clone()).collect::<Vec<_>>()),
+            accessible(
+                &rows.iter().map(|r| r.item.clone()).collect::<Vec<_>>(),
+                None
+            ),
             "Quick view: weekly 84 %, Fable 16 %, CPU 23 %, RAM 33 %, GPU 47 %. Opens the choices."
         );
         // It is still offered in the popover, unticked.
@@ -1026,7 +1375,7 @@ mod tests {
             "pc.cpu", "pc.cores", "pc.ram", "pc.gpu", "pc.vram", "pc.net",
         ]);
         list[1].style = SectionStyle::Dials;
-        list[1].on = ids(&["claude.weekly", "claude.five_hour"]);
+        list[1].on = ids(&["ai.weekly", "ai.five_hour"]);
         let (rows, h) = card_layout(&list, &all_caps(), &facts(), &utc);
         let got: Vec<(&str, i32, f32)> = rows.iter().map(|r| (r.item.id, r.col, r.y)).collect();
         assert_eq!(
@@ -1039,18 +1388,16 @@ mod tests {
                 ("pc.vram", 0, 64.0),
                 ("pc.cores", -1, 118.0),
                 ("pc.net", -1, 160.0),
-                ("claude.weekly", 0, 199.0),
-                ("claude.five_hour", 1, 199.0),
+                // One order everywhere (rule 1462): 5-hour, then Weekly, whatever the ticks' order.
+                ("ai.five_hour", 0, 199.0),
+                ("ai.weekly", 1, 199.0),
             ]
         );
         assert_eq!(h, 199.0 + DIAL_H + CARD_PAD);
         // Nothing ticked in Performance: only usage, no rule.
         list[0].on.clear();
         let (rows, _) = card_layout(&list, &all_caps(), &facts(), &utc);
-        assert!(
-            rows.iter()
-                .all(|r| !r.rule && r.item.id.starts_with("claude."))
-        );
+        assert!(rows.iter().all(|r| !r.rule && r.item.id.starts_with("ai.")));
     }
 
     #[test]
@@ -1072,7 +1419,7 @@ mod tests {
             now_unix: NOW,
             ..Facts::default()
         };
-        for d in ITEMS.iter().filter(|d| d.id != "claude.agents") {
+        for d in ITEMS.iter().filter(|d| d.id != "ai.agents") {
             let i = item(d, &f, &utc);
             assert_eq!((i.detail.as_str(), i.fraction), (NONE, None), "{}", d.id);
         }
@@ -1084,9 +1431,9 @@ mod tests {
         // NOW is 2026-11-30 00:53:20 UTC, a Monday.
         assert_eq!(utc(NOW * 1000)[..5], [2026, 11, 30, 0, 53]);
         let d = |id: &str| val(id).detail;
-        assert_eq!(d("claude.five_hour"), "62% \u{b7} 03:03");
-        assert_eq!(d("claude.weekly"), "84% \u{b7} Thu 00:53");
-        assert_eq!(d("claude.agents"), "2 of 5");
+        assert_eq!(d("ai.five_hour"), "62% \u{b7} 03:03");
+        assert_eq!(d("ai.weekly"), "84% \u{b7} Thu 00:53");
+        assert_eq!(d("ai.agents"), "2 of 5");
         assert_eq!(d("pc.ram"), "21 / 64 GB");
         assert_eq!(d("pc.vram"), "9.3 / 16 GB");
         assert_eq!(d("pc.disk"), "812 / 1000 GB");
@@ -1104,8 +1451,8 @@ mod tests {
         assert_eq!(val("pc.cpu_temp").dial, "58");
         assert_eq!(val("pc.cpu_temp").label, "CPU \u{b0}C");
         assert_eq!(val("pc.cpu_temp").fraction, Some(0.58));
-        assert_eq!(val("claude.agents").value, "2/5");
-        assert_eq!(val("claude.agents").tone, 0, "agents never warn");
+        assert_eq!(val("ai.agents").value, "2/5");
+        assert_eq!(val("ai.agents").tone, 0, "agents never warn");
         assert_eq!(val("pc.disk").tone, 1, "81 % is warn");
         assert_eq!(val("pc.cores").cores, vec![0.12, 0.9, 0.08]);
         assert_eq!(val("pc.battery").tone, 0, "charging, 76 %");
@@ -1175,10 +1522,7 @@ mod tests {
         only_gpu[0].on.clear();
         only_gpu[1].on = ids(&["pc.gpu"]);
         let forced = in_force(&only_gpu, &caps);
-        assert_eq!(
-            shown_ids(&forced, &caps),
-            vec!["claude.weekly", "claude.fable"]
-        );
+        assert_eq!(shown_ids(&forced, &caps), vec!["ai.weekly", "ai.models"]);
         assert_eq!(flip(&forced, &caps, "pc.gpu"), None, "not listed here");
     }
 
@@ -1196,7 +1540,7 @@ mod tests {
                 .collect()
         };
         let before = rows(&list);
-        for id in ["claude.weekly", "claude.fable", "pc.cpu", "pc.ram"] {
+        for id in ["ai.weekly", "ai.models", "pc.cpu", "pc.ram"] {
             list = flip(&list, &caps, id).unwrap();
         }
         assert_eq!(rows(&list), before, "no row moved");
@@ -1204,8 +1548,8 @@ mod tests {
         assert_eq!(flip(&list, &caps, "pc.gpu"), None, "the last one stays");
         let (p, _) = picks(&list, &caps, &facts(), &utc);
         assert!(p.iter().find(|p| p.id() == "pc.gpu").unwrap().locked);
-        let back = flip(&list, &caps, "claude.five_hour").unwrap();
-        assert!(back[0].is_on("claude.five_hour"));
+        let back = flip(&list, &caps, "ai.five_hour").unwrap();
+        assert!(back[0].is_on("ai.five_hour"));
         assert_eq!(rows(&back), before);
     }
 
@@ -1220,27 +1564,26 @@ mod tests {
             .filter(|p| p.item.is_none())
             .map(|p| (p.name.as_str(), p.y))
             .collect();
-        let usage_h = HEAD_H + 4.0 * PICK_H + SECTION_FOOT;
+        let usage_h = HEAD_H + 6.0 * PICK_H + SECTION_FOOT;
         assert_eq!(
             heads,
-            vec![
-                ("CLAUDE USAGE", 0.0),
-                ("PERFORMANCE", usage_h + SECTION_SPACE)
-            ]
+            vec![("USAGE", 0.0), ("PERFORMANCE", usage_h + SECTION_SPACE)]
         );
         let first: Vec<(&str, bool)> = p
             .iter()
             .skip(1)
-            .take(4)
+            .take(6)
             .map(|p| (p.id(), p.ticked))
             .collect();
         assert_eq!(
             first,
             vec![
-                ("claude.weekly", true),
-                ("claude.fable", true),
-                ("claude.five_hour", false),
-                ("claude.agents", false),
+                ("ai.weekly", true),
+                ("ai.models", true),
+                ("ai.five_hour", false),
+                ("ai.plan", false),
+                ("ai.credits", false),
+                ("ai.agents", false),
             ]
         );
         let perf_items = p.iter().filter(|p| p.sec == 1 && p.item.is_some()).count();
@@ -1255,17 +1598,19 @@ mod tests {
     #[test]
     fn reorders_stay_inside_their_section() {
         let mut list = default_sections();
-        list[0].items = ids(&["claude.agents", "plugin.ci", "claude.weekly", "pc.cpu"]);
-        list[0].on = ids(&["pc.cpu", "claude.weekly"]);
+        list[0].items = ids(&["ai.agents", "plugin.ci", "ai.weekly", "pc.cpu"]);
+        list[0].on = ids(&["pc.cpu", "ai.weekly"]);
         let n = normalize(&list);
         assert_eq!(
             n[0].items,
             vec![
-                "claude.agents",
+                "ai.agents",
                 "plugin.ci",
-                "claude.weekly",
-                "claude.fable",
-                "claude.five_hour"
+                "ai.weekly",
+                "ai.models",
+                "ai.five_hour",
+                "ai.plan",
+                "ai.credits"
             ],
             "CPU went home; the missing usage items joined"
         );
@@ -1274,21 +1619,25 @@ mod tests {
             &n,
             USAGE,
             &[
-                "claude.weekly",
-                "claude.fable",
-                "claude.five_hour",
-                "claude.agents",
+                "ai.weekly",
+                "ai.models",
+                "ai.five_hour",
+                "ai.plan",
+                "ai.credits",
+                "ai.agents",
             ],
         )
         .unwrap();
         assert_eq!(
             r[0].items,
             vec![
-                "claude.weekly",
+                "ai.weekly",
                 "plugin.ci",
-                "claude.fable",
-                "claude.five_hour",
-                "claude.agents"
+                "ai.models",
+                "ai.five_hour",
+                "ai.plan",
+                "ai.credits",
+                "ai.agents"
             ]
         );
         assert_eq!(r[1], n[1], "the other section is untouched");
@@ -1329,9 +1678,10 @@ mod tests {
         let failed = set(&["c"]);
         let hidden = |id: &str| id == "h";
         assert_eq!(
-            agents_count(&agents, &working, &question, &failed, &hidden),
-            (1, 4),
-            "a works; b asks, c failed, h is hidden, x is no agent tab"
+            agents_count(&agents, &working, &question, &failed, &hidden, &|id| id
+                != "d"),
+            (1, 3),
+            "a works; b asks, c failed, h is hidden, x is no agent tab, d is another AI's (rule 1463)"
         );
     }
 
@@ -1386,5 +1736,281 @@ mod tests {
         let b = local_fields((NOW + 86_400) * 1000);
         assert_eq!((a[3], a[4]), (b[3], b[4]));
         assert_ne!(a[..3], b[..3]);
+    }
+    /// agy as its source gives it (rule 1530): the Gemini group only, no group, no heading.
+    fn agy_facts() -> Facts {
+        let mut f = facts();
+        f.ai = AgentKind::Agy;
+        let lim = |w, label, used| NamedLimit {
+            as_left: true,
+            ..NamedLimit::pct(None, w, label, used, None)
+        };
+        f.usage = AiUsage {
+            limits: vec![
+                lim(Window::FiveHour, "5-hour", 30.0),
+                lim(Window::Weekly, "Weekly", 15.0),
+            ],
+            plan: Some("Pro".into()),
+            credits: Some("250 left".into()),
+            at: Some(NOW),
+        };
+        f
+    }
+
+    fn usage_list(on: &[&str]) -> Vec<QuickSection> {
+        let mut list = in_force(&default_sections(), &all_caps());
+        list[0].on = ids(on);
+        list[1].on.clear();
+        list
+    }
+
+    /// Rule 1530 (Max 2026-12-12: "just show weekly, one weekly, drop the other one ... it's taller than the
+    /// others"): agy draws its one Weekly with no heading and no hairline before the words, so its card is exactly as
+    /// tall as another AI's with the same rows. 5-hour still follows its shared tick, before Weekly (rule 1462).
+    #[test]
+    fn agy_draws_one_weekly_and_is_never_taller() {
+        let f = agy_facts();
+        // The default ticks: one Weekly row, nothing for Model limits.
+        let list = usage_list(&["ai.weekly", "ai.models"]);
+        let (rows, h) = card_layout(&list, &all_caps(), &f, &utc);
+        let got: Vec<(String, &str, f32, bool)> = rows
+            .iter()
+            .map(|r| (r.item.label.clone(), r.item.value.as_str(), r.y, r.rule))
+            .collect();
+        assert_eq!(got, vec![("Weekly".to_string(), "15%", CARD_PAD, false)]);
+        assert_eq!(h, CARD_PAD + BAR_H + CARD_PAD);
+        assert!(rows.iter().all(|r| r.item.kind != Kind::Heading));
+        // Everything ticked: 5-hour, Weekly, then the words 8 px apart, no hairline.
+        let list = usage_list(&[
+            "ai.weekly",
+            "ai.models",
+            "ai.five_hour",
+            "ai.plan",
+            "ai.credits",
+        ]);
+        let (rows, h) = card_layout(&list, &all_caps(), &f, &utc);
+        let got: Vec<(String, &str, f32, bool)> = rows
+            .iter()
+            .map(|r| (r.item.label.clone(), r.item.value.as_str(), r.y, r.rule))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("5-hour".into(), "30%", 10.0, false),
+                ("Weekly".into(), "15%", 38.0, false),
+                ("Plan".into(), "Pro", 66.0, false),
+                ("Credits".into(), "250 left", 94.0, false),
+            ]
+        );
+        assert_eq!(h, 114.0 + CARD_PAD);
+        // The popover says what is left.
+        assert!(
+            rows[1].item.detail.starts_with("85% left"),
+            "{}",
+            rows[1].item.detail
+        );
+        // The same rows on Codex take the same height.
+        let mut codex = f.clone();
+        codex.ai = AgentKind::Codex;
+        for l in &mut codex.usage.limits {
+            l.as_left = false;
+        }
+        assert_eq!(card_layout(&list, &all_caps(), &codex, &utc).1, h);
+        // Only Model limits ticked: agy has none, so the one "Models –" row keeps the card clickable (rule 1404).
+        let list = usage_list(&["ai.models"]);
+        let (rows, h) = card_layout(&list, &all_caps(), &f, &utc);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].item.value, NONE);
+        assert_eq!(h, CARD_PAD + BAR_H + CARD_PAD);
+    }
+
+    /// Rule 1462: one tick list for every AI: the same ticks draw each AI's own numbers; Codex's model limits sit under
+    /// their own heading; the strip takes its room at the top of the usage section.
+    #[test]
+    fn the_shared_ticks_draw_each_ais_numbers() {
+        let list = usage_list(&["ai.weekly", "ai.models", "ai.plan"]);
+        let mut f = facts();
+        f.strip = true;
+        let (rows, _) = card_layout(&list, &all_caps(), &f, &utc);
+        let got: Vec<(Kind, String, f32)> = rows
+            .iter()
+            .map(|r| (r.item.kind, r.item.label.clone(), r.y))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                (Kind::Strip, String::new(), 10.0),
+                (Kind::Percent, "Weekly".into(), 40.0),
+                (Kind::Percent, "Fable".into(), 68.0),
+                (Kind::Text, "Plan".into(), 96.0),
+            ]
+        );
+        f.ai = AgentKind::Codex;
+        f.usage = AiUsage {
+            limits: vec![
+                NamedLimit::pct(None, Window::Weekly, "Weekly", 33.0, Some(NOW + 999)),
+                NamedLimit {
+                    group_name: "Spark".into(),
+                    ..NamedLimit::pct(
+                        Some("spark"),
+                        Window::FiveHour,
+                        "5-hour",
+                        4.0,
+                        Some(NOW + 99),
+                    )
+                },
+            ],
+            plan: Some("Plus".into()),
+            credits: None,
+            at: Some(NOW),
+        };
+        let (rows, _) = card_layout(&list, &all_caps(), &f, &utc);
+        let got: Vec<(String, String)> = rows
+            .iter()
+            .map(|r| (r.item.label.clone(), r.item.value.clone()))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                (String::new(), String::new()),
+                ("Weekly".into(), "33%".into()),
+                ("Spark".into(), String::new()),
+                ("5-hour".into(), "4%".into()),
+                ("Plan".into(), "Plus".into()),
+            ]
+        );
+        assert_eq!(
+            accessible(
+                &rows.iter().map(|r| r.item.clone()).collect::<Vec<_>>(),
+                Some("Codex")
+            ),
+            "Quick view, Codex: weekly 33 %, 5-hour 4 %, plan Plus. Opens the choices."
+        );
+    }
+
+    /// Rule 1462, one order everywhere (Max, 2026-12-11): on Codex too the main rows come first, 5-hour then Weekly,
+    /// whatever the ticks' order, so the main 5-hour row never lands under a model heading; then each model group under
+    /// its heading, 5-hour then Weekly even when the answer gave Weekly first; then the words, after a hairline.
+    #[test]
+    fn codex_main_rows_come_first_and_every_group_is_5_hour_then_weekly() {
+        let list = usage_list(&["ai.weekly", "ai.models", "ai.five_hour", "ai.plan"]);
+        let mut f = facts();
+        f.ai = AgentKind::Codex;
+        let model = |w: Window, name: &str, used: f32| NamedLimit {
+            group_name: "Spark".into(),
+            ..NamedLimit::pct(Some("spark"), w, name, used, Some(NOW + 99))
+        };
+        f.usage = AiUsage {
+            limits: vec![
+                NamedLimit::pct(None, Window::Weekly, "Weekly", 33.0, Some(NOW + 999)),
+                NamedLimit::pct(None, Window::FiveHour, "5-hour", 18.0, Some(NOW + 99)),
+                model(Window::Weekly, "Weekly", 7.0),
+                model(Window::FiveHour, "5-hour", 4.0),
+            ],
+            plan: Some("Plus".into()),
+            credits: None,
+            at: Some(NOW),
+        };
+        let (rows, _) = card_layout(&list, &all_caps(), &f, &utc);
+        let got: Vec<(String, String, bool)> = rows
+            .iter()
+            .map(|r| (r.item.label.clone(), r.item.value.clone(), r.rule))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("5-hour".into(), "18%".into(), false),
+                ("Weekly".into(), "33%".into(), false),
+                ("Spark".into(), String::new(), false),
+                ("5-hour".into(), "4%".into(), false),
+                ("Weekly".into(), "7%".into(), false),
+                ("Plan".into(), "Plus".into(), true),
+            ]
+        );
+        // The popover's Model limits value is the first row drawn.
+        let models = def("ai.models").unwrap();
+        assert_eq!(item(models, &f, &utc).value, "4%");
+        // In Dials, a heading starts its own row of dials (held by agy's test before rule 1530).
+        let mut list = usage_list(&["ai.weekly", "ai.models", "ai.five_hour"]);
+        list[0].style = SectionStyle::Dials;
+        let (rows, _) = card_layout(&list, &all_caps(), &f, &utc);
+        let got: Vec<(i32, f32)> = rows.iter().map(|r| (r.col, r.y)).collect();
+        assert_eq!(
+            got,
+            vec![(0, 10.0), (1, 10.0), (-1, 64.0), (0, 84.0), (1, 84.0)]
+        );
+    }
+
+    /// The card is never empty: only Model limits ticked with none to draw shows one "–" row (rule 1404).
+    #[test]
+    fn an_empty_model_list_alone_still_draws_a_row() {
+        let list = usage_list(&["ai.models"]);
+        let mut f = facts();
+        f.ai = AgentKind::Codex;
+        f.usage = AiUsage::default();
+        let (rows, h) = card_layout(&list, &all_caps(), &f, &utc);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            (rows[0].item.label.as_str(), rows[0].item.value.as_str()),
+            ("Models", NONE)
+        );
+        assert!(h > 0.0);
+        // With other rows there, an empty list draws nothing.
+        let list = usage_list(&["ai.models", "ai.weekly"]);
+        let (rows, _) = card_layout(&list, &all_caps(), &f, &utc);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].item.id, "ai.weekly");
+    }
+
+    /// Rule 1462: "n/a" is dim, with no ticks and no warn colour, and the popover says so.
+    #[test]
+    fn an_item_never_reported_reads_na() {
+        let mut f = agy_facts();
+        f.na = vec!["ai.credits"];
+        let i = item(def("ai.credits").unwrap(), &f, &utc);
+        assert!(i.na);
+        assert_eq!((i.value.as_str(), i.fraction, i.tone), (NA, None, 0));
+        let list = usage_list(&["ai.credits"]);
+        let (rows, _) = card_layout(&list, &all_caps(), &f, &utc);
+        assert_eq!(rows.len(), 1, "an n/a row alone is still drawn");
+        assert_eq!(
+            other_problem(AgentKind::Codex, Some(Failure::Expired), false),
+            "Open Codex to refresh its login."
+        );
+        assert_eq!(
+            other_problem(AgentKind::Agy, None, true),
+            "Start agy in a Flare tab once to read its plan."
+        );
+        assert_eq!(
+            other_problem(AgentKind::Claude, Some(Failure::Busy), true),
+            ""
+        );
+    }
+
+    /// Rule 1529: Claude's foot names a missing plan only after a try, and a sign-in problem wins.
+    #[test]
+    fn claude_says_why_there_is_no_plan() {
+        let f = claude_foot(None, AccountNote::Asking, false, true, &utc);
+        assert_eq!(f.problem, "", "still asking");
+        let f = claude_foot(Some(1), AccountNote::Fine, false, true, &utc);
+        assert_eq!(f.problem, CLAUDE_NO_PLAN);
+        let f = claude_foot(Some(1), AccountNote::Fine, true, false, &utc);
+        assert_eq!(f.problem, "", "the plan is known or not ticked");
+        let f = claude_foot(
+            None,
+            AccountNote::Failed(Failure::NoLogin, 0),
+            false,
+            true,
+            &utc,
+        );
+        assert_eq!(f.problem, "Not signed in to Claude Code.");
+        let f = claude_foot(
+            None,
+            AccountNote::Failed(Failure::Busy, 0),
+            true,
+            true,
+            &utc,
+        );
+        assert!(f.problem.starts_with("Anthropic is busy"), "{}", f.problem);
     }
 }

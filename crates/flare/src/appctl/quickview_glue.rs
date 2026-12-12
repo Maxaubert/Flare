@@ -11,17 +11,25 @@
 use std::rc::Rc;
 use std::time::Duration;
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use flare_agent::kinds::DetectedAgent;
 use flare_settings::quick_view::{
-    QuickSection, SectionStyle, quickview_on, quickview_sections, set_quickview_sections,
+    QuickSection, SectionStyle, hidden_ais, quickview_on, quickview_provider, quickview_sections,
+    set_quickview_provider, set_quickview_sections,
 };
 use slint::{Model, ModelRc, VecModel};
 
 use super::AppCtl;
+use crate::agy_usage::AgyReading;
+use crate::codex_usage::CodexReading;
 use crate::pc_stats::{Caps, PcReading, PcSampler, bit};
 use crate::quick_drag::{Drag, GLIDE_MS, Slot};
 use crate::quick_items::{self as qi, AccountNote, CardRow, Facts, Foot, Pick};
-use crate::usage_api::{ApiAnswer, ApiPoller, FRESH_S, Failure};
-use crate::{AppWindow, QuickPick, QuickRow};
+use crate::usage_api::{ApiAnswer, ApiPoller, ClaudeReading, FRESH_S, Failure};
+use crate::usage_feed::{AgentKind, AiUsage};
+use crate::{AppWindow, QuickAi, QuickPick, QuickRow};
 
 /// Where "How to set it up" leads: the feed's setup page, in the tab's browser panel.
 pub(crate) const SETUP_URL: &str =
@@ -65,10 +73,30 @@ pub(crate) struct QuickState {
     /// A probe's answer that came during a drag, applied at its commit.
     caps_later: Option<Caps>,
     pub(crate) sampler: PcSampler,
-    /// The account source's worker (rules 1408 to 1411): running only while its switch is on and the card shows.
-    pub(crate) api: ApiPoller,
+    /// The account source's worker (rules 1408 to 1411): running only while the card shows Claude.
+    pub(crate) api: ApiPoller<ClaudeReading>,
     /// How the account's last try ended since its switch went on (none: no try has ended yet).
     pub(crate) api_last: Option<Result<(), (Failure, i64)>>,
+    /// Codex's source (`wham/usage`, else its session files): running only while the card shows Codex (rule 1464).
+    pub(crate) codex: ApiPoller<CodexReading>,
+    /// Why Codex's last try gave no live reading (an expired login read from the files counts); none: fine.
+    pub(crate) codex_note: Option<Failure>,
+    /// `agy usage --json`: running only while the card shows agy and its status line is quiet (rule 1465).
+    pub(crate) agy: ApiPoller<AgyReading>,
+    pub(crate) agy_note: Option<Failure>,
+    /// When agy's status line last reported (Unix seconds).
+    pub(crate) agy_line_at: Option<i64>,
+    /// Credits is ticked: `agy usage` also asks `/credits`.
+    agy_credits: Arc<AtomicBool>,
+    /// The AIs found on this computer (the start's look; a reading adds its AI). Empty until then: the card shows Claude
+    /// alone while none is found.
+    pub(crate) found: Vec<AgentKind>,
+    /// The agy hook's state last applied (Some(true) installed or kept, Some(false) restored); none: not yet.
+    hook_applied: Option<bool>,
+    /// The start's look for AIs has answered.
+    looked: bool,
+    /// No worker for Codex, agy, the look or the hook: tests and `--e2e` (which runs with the real home).
+    quiet: bool,
     timer: slint::Timer,
     /// The glide's end: the order is committed when it fires.
     glide: slint::Timer,
@@ -93,10 +121,60 @@ struct Pushed {
     list_h: f32,
     offsets: Vec<(f32, bool)>,
     foot: Foot,
+    ais: Vec<AgentKind>,
+    ai: AgentKind,
 }
 
 impl QuickState {
-    pub(crate) fn new(post: super::Post) -> Self {
+    pub(crate) fn new(post: super::Post, e2e: bool) -> Self {
+        let quiet = cfg!(test) || e2e;
+        let agy_credits = Arc::new(AtomicBool::new(false));
+        let codex = ApiPoller::with(
+            {
+                let post = Arc::clone(&post);
+                Arc::new(move |a| post(super::UiMsg::CodexApi(a)))
+            },
+            Arc::new(|now| {
+                let home = crate::codex_usage::codex_home().ok_or(Failure::NoLogin)?;
+                crate::codex_usage::fetch_live(&home, now)
+            }),
+            Arc::new(|| {
+                crate::codex_usage::codex_home().and_then(|h| crate::codex_usage::auth_stamp(&h))
+            }),
+            !quiet,
+        );
+        let agy = ApiPoller::paced(
+            {
+                let post = Arc::clone(&post);
+                Arc::new(move |a| post(super::UiMsg::AgyApi(a)))
+            },
+            {
+                let credits = Arc::clone(&agy_credits);
+                // `agy -p "/credits"` is a full headless agy start: at most once in 30 min (A5).
+                let credits_at = Arc::new(std::sync::atomic::AtomicI64::new(i64::MIN));
+                Arc::new(move |now| {
+                    let last = credits_at.load(Ordering::Relaxed);
+                    let due = credits.load(Ordering::Relaxed)
+                        && crate::agy_usage::credits_due((last != i64::MIN).then_some(last), now);
+                    if due {
+                        credits_at.store(now, Ordering::Relaxed);
+                    }
+                    crate::agy_usage::fetch_live(due)
+                })
+            },
+            Arc::new(|| None),
+            !quiet,
+            crate::agy_usage::EVERY_S,
+        );
+        if !quiet {
+            let post = Arc::clone(&post);
+            let spawned = std::thread::Builder::new()
+                .name("flare-quick-look".into())
+                .spawn(move || post(super::UiMsg::QuickFound(look_for_ais())));
+            if let Err(e) = spawned {
+                log::warn!("the quick view's look for AIs did not start: {e}");
+            }
+        }
         Self {
             open: false,
             pc: PcReading::default(),
@@ -116,6 +194,16 @@ impl QuickState {
                 post(super::UiMsg::UsageApi(a))
             })),
             api_last: None,
+            codex,
+            codex_note: None,
+            agy,
+            agy_note: None,
+            agy_line_at: None,
+            agy_credits,
+            found: Vec::new(),
+            hook_applied: None,
+            looked: false,
+            quiet,
             timer: slint::Timer::default(),
             glide: slint::Timer::default(),
             pushed: None,
@@ -128,21 +216,132 @@ impl QuickState {
     }
 }
 
+/// The AIs found on this computer (rule 1469), in the strip's order. BLOCKING (file reads, a PATH look): the start's
+/// worker only. Claude: its login file, or its folder (a status line user); Codex: a ChatGPT login or a session record
+/// with limits; agy: its folder or program, with no Gemini API key.
+fn look_for_ais() -> Vec<AgentKind> {
+    let home = flare_agent::resume::claude_home();
+    let mut found = Vec::new();
+    let claude = crate::usage_api::creds_file().is_some_and(|f| f.is_file())
+        || home.as_deref().is_some_and(|h| h.join(".claude").is_dir());
+    if claude {
+        found.push(AgentKind::Claude);
+    }
+    if crate::codex_usage::codex_home()
+        .is_some_and(|h| crate::codex_usage::codex_found(&h).is_some())
+    {
+        found.push(AgentKind::Codex);
+    }
+    if let Some(h) = home.as_deref()
+        && crate::agy_usage::agy_found(h, crate::agy_usage::agy_program_here().as_deref())
+    {
+        found.push(AgentKind::Agy);
+    }
+    found
+}
+
+/// What the agy hook should become, or `None` to leave it (rules 1466 to 1468): in (`true`) while the quick view is
+/// on, agy is found and agy is not hidden; out (`false`) otherwise, but only once the start's look has answered (an
+/// agy not looked for yet is never restored). A dev build (`dev`) never touches it at all: it neither puts it in nor
+/// takes out the one an installed Flare put there. `applied` is the last state applied.
+pub(crate) fn hook_wanted(
+    on: bool,
+    found: bool,
+    hidden: bool,
+    looked: bool,
+    applied: Option<bool>,
+    dev: bool,
+) -> Option<bool> {
+    if dev {
+        return None;
+    }
+    let want = on && found && !hidden;
+    if applied == Some(want) || (applied.is_none() && !want && !looked) {
+        return None;
+    }
+    Some(want)
+}
+
+/// Puts Flare's agy status line helper in, or takes it out (rules 1466 to 1468). BLOCKING (file reads and writes): a
+/// worker only. The state file lives in this Flare's profile folder; the helper is `flare-mcp` beside this exe.
+fn apply_agy_hook(install: bool) {
+    let Some(home) = flare_agent::resume::claude_home() else {
+        return;
+    };
+    let settings = crate::agy_usage::settings_file(&home);
+    let profile = crate::startup::profile_dir(
+        crate::startup::effective_user_data_dir(None).as_deref(),
+        std::env::var("APPDATA").ok().as_deref(),
+    );
+    let state = flare_agent::agy_hook::state_file(&profile);
+    let exe = std::env::current_exe()
+        .ok()
+        .and_then(|e| crate::ctl_app::mcp_exe_beside(&e));
+    let once = || {
+        if install {
+            match &exe {
+                Some(exe) => flare_agent::agy_hook::install(
+                    &settings,
+                    &state,
+                    std::path::Path::new(exe),
+                    cfg!(windows),
+                )
+                .map(Some),
+                None => Ok(None),
+            }
+        } else {
+            flare_agent::agy_hook::restore(&settings, &state).map(Some)
+        }
+    };
+    // agy wrote the file between the read and the write: read it again, once.
+    let done = match once() {
+        Ok(Some(flare_agent::agy_hook::Outcome::Changed)) => once(),
+        other => other,
+    };
+    let done = match done {
+        Ok(Some(o)) => Ok(o),
+        Ok(None) => return,
+        Err(e) => Err(e),
+    };
+    match done {
+        Ok(o) => log::info!("agy status line hook: {o:?}"),
+        Err(e) => log::warn!("agy status line hook: {e}"),
+    }
+}
+
+/// Takes Flare's agy helper out at uninstall (rule 1468). BLOCKING: the uninstall hook only.
+pub(crate) fn restore_agy_hook_now() {
+    apply_agy_hook(false);
+}
+
+/// The logo's number in the strip.
+fn logo_of(ai: AgentKind) -> i32 {
+    match ai {
+        AgentKind::Claude => 0,
+        AgentKind::Codex => 1,
+        AgentKind::Agy => 2,
+    }
+}
+
 fn row_model(r: &CardRow) -> QuickRow {
     let i = &r.item;
     QuickRow {
         id: i.id.into(),
-        label: i.label.into(),
+        label: i.label.as_str().into(),
         value: i.value.as_str().into(),
         dial: i.dial.as_str().into(),
         ticks: qi::ticks_on(i.fraction),
         tone: i.tone,
         arc: qi::arc_path(i.fraction).into(),
         kind: match i.kind {
+            _ if i.na => 2,
             qi::Kind::Cores => 1,
             qi::Kind::Text => 2,
+            qi::Kind::Heading => 3,
+            qi::Kind::Strip => 4,
             _ => 0,
         },
+        na: i.na,
         style: i32::from(r.style == SectionStyle::Dials),
         col: r.col,
         y: r.y,
@@ -172,6 +371,7 @@ pub(crate) fn pick_model(p: &Pick, shift: f32, lifted: bool) -> QuickPick {
         h: p.h,
         shift,
         lifted,
+        na: p.item.as_ref().is_some_and(|i| i.na),
     }
 }
 
@@ -274,23 +474,225 @@ impl AppCtl {
     /// number is read (rule 1418).
     fn quick_facts(&self) -> Facts {
         let now = crate::usage_feed::unix_now();
+        let ai = self.quick_ai();
         let ind = self.hub.indicator();
+        // A tab whose agent is not named yet counts as Claude's (only Claude's hooks start before a name).
         let agents = qi::agents_count(
             ind.agent_ids(),
             ind.working_ids(),
             ind.question_ids(),
             ind.failed_ids(),
             &|id| self.model.is_hidden(id),
+            &|id| {
+                self.hub
+                    .agent_kind(id)
+                    .map_or(ai == AgentKind::Claude, |k| {
+                        DetectedAgent::resumable(k) == Some(ai)
+                    })
+            },
         );
+        let mut usage = self.usage.ai(ai, now);
+        // Rule 1529: before this run's first reading of the plan, the one last read (kept across restarts).
+        if usage.plan.is_none() {
+            usage.plan = flare_settings::quick_view::remembered_plan(&self.prefs, ai.as_str());
+        }
+        let limits_at = if ai == AgentKind::Claude {
+            self.usage.limits_at()
+        } else {
+            usage.at
+        };
         Facts {
             now_unix: now,
-            five_hour: self.usage.five_hour(now),
-            weekly: self.usage.weekly(now),
-            fable: self.usage.fable(now),
+            ai,
+            usage,
+            strip: self.quick_ais().len() > 1,
+            na: Vec::new(),
             agents,
             pc: self.quick.pc.clone(),
-            limits_at: self.usage.limits_at(),
+            limits_at,
         }
+    }
+
+    /// The AIs the strip shows (rule 1469): those found here and not hidden in Settings, in the fixed order; Claude
+    /// alone when none is left, so the card looks as it did before the tabs.
+    pub(crate) fn quick_ais(&self) -> Vec<AgentKind> {
+        let hidden = hidden_ais(&self.prefs);
+        let shown: Vec<AgentKind> = flare_agent::kinds::RESUMABLE_AGENTS
+            .into_iter()
+            .filter(|a| self.quick.found.contains(a) && !hidden.iter().any(|h| h == a.as_str()))
+            .collect();
+        if shown.is_empty() {
+            vec![AgentKind::Claude]
+        } else {
+            shown
+        }
+    }
+
+    /// The AI the card shows: the last one picked, else the first shown.
+    pub(crate) fn quick_ai(&self) -> AgentKind {
+        let shown = self.quick_ais();
+        quickview_provider(&self.prefs)
+            .and_then(|p| AgentKind::parse(&p))
+            .filter(|a| shown.contains(a))
+            .unwrap_or(shown[0])
+    }
+
+    /// A press on a logo in the strip (the card's or the popover's), or Left and Right on it.
+    pub(crate) fn quick_ai_picked(&mut self, id: &str) {
+        let Some(ai) = AgentKind::parse(id).filter(|a| self.quick_ais().contains(a)) else {
+            return;
+        };
+        self.clear_tip();
+        if ai != self.quick_ai() {
+            set_quickview_provider(&self.prefs, ai.as_str());
+        }
+        self.quick_redraw();
+    }
+
+    /// The start's look for AIs answered (a reading may have added one already).
+    pub(super) fn quick_found(&mut self, found: Vec<AgentKind>) {
+        self.quick.looked = true;
+        for a in found {
+            if !self.quick.found.contains(&a) {
+                self.quick.found.push(a);
+            }
+        }
+        self.quick_keep_found();
+        self.quick_redraw();
+    }
+
+    pub(super) fn quick_saw(&mut self, ai: AgentKind) {
+        if !self.quick.found.contains(&ai) {
+            self.quick.found.push(ai);
+            self.quick_keep_found();
+        }
+    }
+
+    /// Settings reads what was found (its AI switches grey an AI not found here).
+    fn quick_keep_found(&self) {
+        let names: Vec<&str> = self.quick.found.iter().map(|a| a.as_str()).collect();
+        flare_settings::quick_view::set_found_ais(&self.prefs, &names);
+    }
+
+    /// One agy status line reading (rule 1463: never Claude's): its quota and plan, and the time, which keeps
+    /// `agy usage` quiet for 5 min only when the line gave limits (a plan-only line leaves `agy usage` on).
+    pub(crate) fn quick_agy_line(&mut self, usage: AiUsage) {
+        let now = crate::usage_feed::unix_now();
+        self.quick_saw(AgentKind::Agy);
+        if !usage.limits.is_empty() {
+            self.quick.agy_line_at = Some(now);
+            self.quick.agy_note = None;
+        }
+        self.usage.take(AgentKind::Agy, usage, now);
+        self.quick_keep_plan(AgentKind::Agy, false);
+        self.quick_redraw();
+    }
+
+    /// Keeps `ai`'s plan as read this run for the next start (rule 1529); `forget` drops the kept one (Claude signed
+    /// out, agy in API-key mode). A plan not read this run leaves the kept one as it is.
+    fn quick_keep_plan(&self, ai: AgentKind, forget: bool) {
+        let plan = self.usage.ai(ai, crate::usage_feed::unix_now()).plan;
+        if forget {
+            flare_settings::quick_view::remember_plan(&self.prefs, ai.as_str(), None);
+        } else if let Some(p) = plan {
+            flare_settings::quick_view::remember_plan(&self.prefs, ai.as_str(), Some(&p));
+        }
+    }
+
+    /// One try's answer from Codex's source; one that comes after it stopped is dropped.
+    pub(super) fn quick_codex(&mut self, a: ApiAnswer<CodexReading>) {
+        if !self.quick.codex.running() {
+            return;
+        }
+        self.quick.codex_note = match a.result {
+            Ok(r) => {
+                self.usage.take(AgentKind::Codex, r.usage, a.at_unix);
+                self.quick_keep_plan(AgentKind::Codex, false);
+                r.login
+            }
+            Err(f) => Some(f),
+        };
+        self.quick_redraw();
+    }
+
+    /// One try's answer from `agy usage`. API-key mode hides the tab (agy has no limits to give then).
+    pub(super) fn quick_agy(&mut self, a: ApiAnswer<AgyReading>) {
+        if !self.quick.agy.running() {
+            return;
+        }
+        self.quick.agy_note = match a.result {
+            Ok(r) if r.api_key => {
+                self.quick.found.retain(|x| *x != AgentKind::Agy);
+                self.quick_keep_found();
+                self.quick_keep_plan(AgentKind::Agy, true);
+                None
+            }
+            Ok(r) => {
+                self.usage.take(AgentKind::Agy, r.usage, a.at_unix);
+                self.quick_keep_plan(AgentKind::Agy, false);
+                None
+            }
+            // Rule 1529: a failed try never forgets agy's kept plan. "Not found" can be a brief spawn failure, and
+            // the plan comes back only from a whole agy session in a Flare tab.
+            Err(f) => Some(f),
+        };
+        self.quick_redraw();
+    }
+
+    /// Starts the selected AI's source and stops the others (rules 1408, 1464, 1465). agy's runs only while its
+    /// status line is quiet, at once only on a reading over 2 min old.
+    fn quick_sources(&mut self, shown: bool, ai: AgentKind, facts: &Facts, ticked: &[&str]) {
+        let now = facts.now_unix;
+        self.quick.api.set_running(shown && ai == AgentKind::Claude);
+        self.quick
+            .codex
+            .set_running(shown && ai == AgentKind::Codex);
+        let line_fresh = self
+            .quick
+            .agy_line_at
+            .is_some_and(|at| now - at < crate::agy_usage::LINE_FRESH_S);
+        let stale = facts
+            .usage
+            .at
+            .is_none_or(|at| now - at > crate::agy_usage::STALE_S);
+        self.quick
+            .agy_credits
+            .store(ticked.contains(&"ai.credits"), Ordering::Relaxed);
+        self.quick
+            .agy
+            .set_running_then(shown && ai == AgentKind::Agy && !line_fresh, stale);
+    }
+
+    /// The agy hook follows its switches (rules 1466 to 1468): in while agy is found, the quick view is on and agy is
+    /// not hidden; out otherwise. Applied on a worker, once per change; never in tests, `--e2e` or a dev build (debug
+    /// assertions on), so no dev run edits the real agy settings.
+    fn quick_hook(&mut self) {
+        if self.quick.quiet {
+            return;
+        }
+        let Some(want) = hook_wanted(
+            quickview_on(&self.prefs),
+            self.quick.found.contains(&AgentKind::Agy),
+            hidden_ais(&self.prefs)
+                .iter()
+                .any(|h| h == AgentKind::Agy.as_str()),
+            self.quick_looked(),
+            self.quick.hook_applied,
+            cfg!(debug_assertions),
+        ) else {
+            return;
+        };
+        self.quick.hook_applied = Some(want);
+        let spawned = std::thread::Builder::new()
+            .name("flare-agy-hook".into())
+            .spawn(move || apply_agy_hook(want));
+        if let Err(e) = spawned {
+            log::warn!("the agy status line hook did not start: {e}");
+        }
+    }
+
+    fn quick_looked(&self) -> bool {
+        self.quick.looked
     }
 
     /// The sections in force (the defaults' ticks join when nothing ticked can be drawn here).
@@ -343,16 +745,45 @@ impl AppCtl {
         let shown_ids = qi::shown_ids(&list, &caps);
         let limits_ticked = shown_ids
             .iter()
-            .any(|id| matches!(*id, "claude.five_hour" | "claude.weekly" | "claude.fable"));
+            .any(|id| matches!(*id, "ai.five_hour" | "ai.weekly" | "ai.models"));
+        let ais = self.quick_ais();
+        let ai = facts.ai;
+        let plan_wanted = shown_ids.contains(&"ai.plan") && facts.usage.plan.is_none();
+        // The foot speaks for the selected AI (rule 1416).
+        let foot = match ai {
+            AgentKind::Claude => {
+                qi::claude_foot(facts.limits_at, account, limits_ticked, plan_wanted, &tz)
+            }
+            _ => {
+                let note = if ai == AgentKind::Codex {
+                    self.quick.codex_note
+                } else {
+                    self.quick.agy_note
+                };
+                let problem = qi::other_problem(ai, note, plan_wanted);
+                let missing = if limits_ticked && facts.limits_at.is_none() && note.is_none() {
+                    format!("Asking {}.", ai.display_name())
+                } else {
+                    String::new()
+                };
+                qi::Foot {
+                    missing,
+                    problem,
+                    link: false,
+                }
+            }
+        };
         let view = Pushed {
             shown,
             content_h,
             open: self.quick.open,
             offsets: offsets(&picks, self.quick.drag.as_ref()),
-            foot: qi::foot(facts.limits_at, account, limits_ticked, &tz),
+            foot,
             rows,
             picks,
             list_h,
+            ais: ais.clone(),
+            ai,
         };
         // Rule 1407: the PC is read only for the items on screen: the card's, or all the popover lists.
         let mut wants = 0;
@@ -373,8 +804,9 @@ impl AppCtl {
         if wants == 0 {
             self.quick.pc = PcReading::default();
         }
-        // Rule 1408: the account is asked while the card shows (always on since 2026-12-04, no switch).
-        self.quick.api.set_running(shown);
+        // Rule 1408: the selected AI's source is asked while the card shows.
+        self.quick_sources(shown, ai, &facts, &shown_ids);
+        self.quick_hook();
         self.quick_timer(shown);
         if self.quick.pushed.as_ref() == Some(&view) {
             return;
@@ -386,7 +818,31 @@ impl AppCtl {
         );
         app.set_quick_content_h(view.content_h);
         let items: Vec<qi::Item> = view.rows.iter().map(|r| r.item.clone()).collect();
-        app.set_quick_label(qi::accessible(&items).into());
+        let named = (view.ais.len() > 1).then(|| ai.display_name());
+        app.set_quick_label(qi::accessible(&items, named).into());
+        let strip_y = view
+            .rows
+            .iter()
+            .find(|r| r.item.kind == qi::Kind::Strip)
+            .map_or(0.0, |r| r.y);
+        app.set_quick_strip_y(strip_y);
+        let ai_models: Vec<QuickAi> = view
+            .ais
+            .iter()
+            .map(|a| QuickAi {
+                id: a.as_str().into(),
+                name: a.display_name().into(),
+                logo: logo_of(*a),
+                on: *a == ai,
+            })
+            .collect();
+        app.set_quick_ais(ModelRc::new(VecModel::from(ai_models)));
+        app.set_quick_ai_sel(
+            view.ais
+                .iter()
+                .position(|a| *a == ai)
+                .map_or(-1, |k| k as i32),
+        );
         app.set_quick_shown(view.shown);
         app.set_quick_open(view.open);
         let models: Vec<QuickPick> = view
@@ -456,16 +912,37 @@ impl AppCtl {
 
     /// One try's answer from the account source; one that comes after it stopped is dropped. A reading goes into the
     /// limits like a status line's (rule 1411).
-    pub(super) fn quick_api(&mut self, a: ApiAnswer) {
+    pub(super) fn quick_api(&mut self, a: ApiAnswer<ClaudeReading>) {
         if !self.quick.api.running() {
             return;
         }
         self.quick.api_last = Some(match a.result {
+            // Rule 1529: a failed try still brings the plan from the login, and only the plan.
+            Ok(ClaudeReading {
+                failed: Some(f),
+                plan,
+                ..
+            }) => {
+                self.usage.claude_extras(plan, None);
+                self.quick_keep_plan(AgentKind::Claude, false);
+                Err((f, a.retry_unix))
+            }
             Ok(r) => {
-                self.usage.account(r, a.at_unix);
+                self.quick_saw(AgentKind::Claude);
+                self.usage.account(r.report, a.at_unix);
+                self.usage.claude_extras(r.plan, r.credits);
+                self.quick_keep_plan(AgentKind::Claude, false);
                 Ok(())
             }
-            Err(f) => Err((f, a.retry_unix)),
+            Err(f) => {
+                // Only a truly gone login comes here as NoLogin (`only_a_gone_login_signs_out`): forget the plan in
+                // this run and for the next start alike.
+                if f == Failure::NoLogin {
+                    self.usage.claude_signed_out();
+                    self.quick_keep_plan(AgentKind::Claude, true);
+                }
+                Err((f, a.retry_unix))
+            }
         });
         self.quick_redraw();
     }
@@ -481,6 +958,10 @@ impl AppCtl {
         let now = crate::usage_feed::unix_now();
         if self.quick.open && self.usage.limits_at().is_none_or(|at| now - at > FRESH_S) {
             self.quick.api.poke();
+        }
+        let codex_at = self.usage.ai(AgentKind::Codex, now).at;
+        if self.quick.open && codex_at.is_none_or(|at| now - at > FRESH_S) {
+            self.quick.codex.poke();
         }
         self.quick_redraw();
     }

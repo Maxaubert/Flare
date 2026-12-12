@@ -76,7 +76,148 @@ pub enum LimitsFrom {
     Account,
 }
 
-/// What the window keeps: the newest limits, with the Unix time they came and where from.
+/// Which window of time a limit counts over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Window {
+    FiveHour,
+    Weekly,
+    /// Any other window (a new bucket): drawn with its own name.
+    Other,
+}
+
+/// One limit of an AI, in the shared shape every AI maps into (provider tabs, rules 1462 and 1463).
+#[derive(Clone, Debug, PartialEq)]
+pub struct NamedLimit {
+    /// `None`: the AI's main limits (the 5-hour and Weekly items). `Some(key)`: a Model limits group, keyed by the
+    /// AI's own id (Claude "fable", a Codex `limit_name`, an agy bucket prefix such as `3p`), never by a name.
+    pub group: Option<String>,
+    /// The group's name as the AI gives it ("Claude and GPT models"); empty for the main limits.
+    pub group_name: String,
+    pub window: Window,
+    /// The row's label ("Fable", "5-hour", "Weekly", a bucket's own name).
+    pub name: String,
+    /// Percent used, 0 to 100. `None`: no reading (its reset passed, rule 1402), or only an amount was given.
+    pub used: Option<f32>,
+    /// When it resets (Unix seconds). `None`: the AI gave no time (an unused agy bucket); it never expires by time,
+    /// unless [`NamedLimit::expires_at`] says so.
+    pub resets_at: Option<i64>,
+    /// With no reset time, when the reading can no longer be current (Unix seconds): a Codex session record's time
+    /// plus its window. Never shown; it only ends the reading like a passed reset does.
+    pub expires_at: Option<i64>,
+    /// An amount left, for a bucket that gives no fraction ("12 left").
+    pub left: Option<f64>,
+    /// The AI reports what is left (agy): the popover says "70 % left".
+    pub as_left: bool,
+}
+
+impl NamedLimit {
+    /// A main or model limit with a percent and an optional reset.
+    pub fn pct(
+        group: Option<&str>,
+        window: Window,
+        name: &str,
+        used: f32,
+        resets_at: Option<i64>,
+    ) -> Self {
+        NamedLimit {
+            group: group.map(str::to_string),
+            group_name: String::new(),
+            window,
+            name: name.to_string(),
+            used: Some(used.clamp(0.0, 100.0)),
+            resets_at,
+            expires_at: None,
+            left: None,
+            as_left: false,
+        }
+    }
+}
+
+/// A window's place in a group: 5-hour, then Weekly, then any other (rule 1462, "one order everywhere").
+pub fn window_rank(w: Window) -> u8 {
+    match w {
+        Window::FiveHour => 0,
+        Window::Weekly => 1,
+        Window::Other => 2,
+    }
+}
+
+/// `limits` in the one order every AI draws (rule 1462, Max 2026-12-11): the main limits first, then each model group
+/// in the order it first appears; inside each, 5-hour, then Weekly, then any other window by its name.
+pub fn ordered<'a>(limits: impl IntoIterator<Item = &'a NamedLimit>) -> Vec<&'a NamedLimit> {
+    let mut v: Vec<&NamedLimit> = limits.into_iter().collect();
+    let mut groups: Vec<&Option<String>> = Vec::new();
+    for l in &v {
+        if l.group.is_some() && !groups.contains(&&l.group) {
+            groups.push(&l.group);
+        }
+    }
+    v.sort_by(|a, b| {
+        let key = |l: &NamedLimit| {
+            (
+                groups
+                    .iter()
+                    .position(|g| **g == l.group)
+                    .map_or(0, |i| i + 1),
+                window_rank(l.window),
+            )
+        };
+        key(a)
+            .cmp(&key(b))
+            .then_with(|| match (a.window, b.window) {
+                (Window::Other, Window::Other) => a.name.cmp(&b.name),
+                _ => std::cmp::Ordering::Equal,
+            })
+    });
+    v
+}
+
+/// Puts `limits` in the [`ordered`] order.
+pub fn order(limits: &mut Vec<NamedLimit>) {
+    *limits = ordered(limits.iter()).into_iter().cloned().collect();
+}
+
+/// One AI's numbers in the shared shape: its limits, plan and credits, and when they came.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AiUsage {
+    pub limits: Vec<NamedLimit>,
+    /// "Max 20x", "Plus", "Pro".
+    pub plan: Option<String>,
+    /// "Off", "120 left", "Unlimited".
+    pub credits: Option<String>,
+    /// When the newest reading came (Unix seconds).
+    pub at: Option<i64>,
+}
+
+impl AiUsage {
+    /// The main limit of `window`, if any.
+    pub fn main(&self, window: Window) -> Option<&NamedLimit> {
+        self.limits
+            .iter()
+            .find(|l| l.group.is_none() && l.window == window)
+    }
+
+    /// The Model limits, in their order.
+    pub fn models(&self) -> impl Iterator<Item = &NamedLimit> {
+        self.limits.iter().filter(|l| l.group.is_some())
+    }
+
+    /// The same numbers as of `now_unix`: a limit whose reset (or, with none, its expiry) has passed reads as no
+    /// reading (rule 1402).
+    pub fn live(&self, now_unix: i64) -> AiUsage {
+        let mut out = self.clone();
+        for l in &mut out.limits {
+            if l.resets_at.or(l.expires_at).is_some_and(|t| t <= now_unix) {
+                l.used = None;
+                l.left = None;
+            }
+        }
+        out
+    }
+}
+
+/// What the window keeps: the newest limits, with the Unix time they came and where from. Claude's limits keep their
+/// own fields (rules 1408 to 1411, 1419); Codex and agy keep an [`AiUsage`] each, so two AIs never mix (rule 1463).
 #[derive(Debug, Default)]
 pub struct UsageState {
     five_hour: Option<Limit>,
@@ -84,7 +225,12 @@ pub struct UsageState {
     fable: Option<Limit>,
     limits_at: Option<i64>,
     limits_from: LimitsFrom,
+    claude_plan: Option<String>,
+    claude_credits: Option<String>,
+    others: std::collections::HashMap<AgentKind, AiUsage>,
 }
+
+pub use flare_agent::kinds::AgentKind;
 
 impl UsageState {
     /// Takes one status line report at `now_unix`. True when something the quick view shows changed.
@@ -123,17 +269,20 @@ impl UsageState {
     }
 
     /// The 5-hour limit as of `now_unix`: `None` before any reading and once its reset time has passed.
+    #[cfg(test)]
     pub fn five_hour(&self, now_unix: i64) -> Option<Limit> {
         live(self.five_hour, now_unix)
     }
 
     /// The weekly limit as of `now_unix`, like [`UsageState::five_hour`].
+    #[cfg(test)]
     pub fn weekly(&self, now_unix: i64) -> Option<Limit> {
         live(self.weekly, now_unix)
     }
 
     /// The Fable weekly limit as of `now_unix`, like [`UsageState::five_hour`]; only the account sets it, and a status
     /// line reading leaves it as it is.
+    #[cfg(test)]
     pub fn fable(&self, now_unix: i64) -> Option<Limit> {
         live(self.fable, now_unix)
     }
@@ -153,6 +302,104 @@ impl UsageState {
     )]
     pub fn limits_from(&self) -> LimitsFrom {
         self.limits_from
+    }
+
+    /// Claude Code's login is gone: its plan is no longer known (rule 1529).
+    pub fn claude_signed_out(&mut self) {
+        self.claude_plan = None;
+    }
+
+    /// Claude's plan (from its login) and credits (from the account's answer); a `None` keeps the last.
+    pub fn claude_extras(&mut self, plan: Option<String>, credits: Option<String>) {
+        if plan.is_some() {
+            self.claude_plan = plan;
+        }
+        if credits.is_some() {
+            self.claude_credits = credits;
+        }
+    }
+
+    /// One reading of Codex or agy at `now_unix` (a Claude reading goes through [`UsageState::report`] and
+    /// [`UsageState::account`]). Its limits replace the AI's kept ones when it has any, and are as old as the reading's
+    /// own `at` (a Codex session record's time) or else `now_unix`; a reading older than the kept limits leaves them.
+    /// A reading with no limits never makes the kept ones look newer. A missing plan or credits keeps the last (the agy
+    /// status line has no credits, `agy usage` no plan). True when the card may change.
+    pub fn take(&mut self, ai: AgentKind, u: AiUsage, now_unix: i64) -> bool {
+        if ai == AgentKind::Claude {
+            return false;
+        }
+        let kept = self.others.entry(ai).or_default();
+        let before = kept.clone();
+        let at = u.at.unwrap_or(now_unix);
+        let older = kept.at.is_some_and(|k| at < k) && !kept.limits.is_empty();
+        if !u.limits.is_empty() && !older {
+            // A group whose name this reading lacks (the agy status line gives only ids) keeps the last name.
+            let mut limits = u.limits;
+            for l in &mut limits {
+                if l.group_name.is_empty()
+                    && let Some(old) = kept
+                        .limits
+                        .iter()
+                        .find(|o| o.group == l.group && !o.group_name.is_empty())
+                {
+                    l.group_name = old.group_name.clone();
+                }
+            }
+            order(&mut limits);
+            kept.limits = limits;
+            kept.at = Some(at);
+        } else if kept.at.is_none() {
+            // Asked, with no limits to show yet: the card stops saying "Asking".
+            kept.at = Some(at);
+        }
+        if u.plan.is_some() {
+            kept.plan = u.plan;
+        }
+        if u.credits.is_some() {
+            kept.credits = u.credits;
+        }
+        *kept != before
+    }
+
+    /// One AI's numbers as of `now_unix`, in the shared shape: Claude's from its own fields (Fable as a Model limit),
+    /// the others' as kept. Never another AI's (rule 1463).
+    pub fn ai(&self, ai: AgentKind, now_unix: i64) -> AiUsage {
+        match ai {
+            AgentKind::Claude => {
+                let mut limits = Vec::new();
+                let mut push = |group: Option<&str>, window, name: &str, l: Option<Limit>| {
+                    if let Some(l) = live(l, now_unix) {
+                        limits.push(NamedLimit::pct(
+                            group,
+                            window,
+                            name,
+                            l.used,
+                            Some(l.resets_at),
+                        ));
+                    }
+                };
+                push(None, Window::FiveHour, "5-hour", self.five_hour);
+                push(None, Window::Weekly, "Weekly", self.weekly);
+                // Claude's Fable row is always there, "–" before the account's first answer (as before the tabs).
+                let fable = live(self.fable, now_unix);
+                limits.push(NamedLimit {
+                    used: fable.map(|l| l.used),
+                    resets_at: fable.map(|l| l.resets_at),
+                    ..NamedLimit::pct(Some("fable"), Window::Weekly, "Fable", 0.0, None)
+                });
+                AiUsage {
+                    limits,
+                    plan: self.claude_plan.clone(),
+                    credits: self.claude_credits.clone(),
+                    at: self.limits_at,
+                }
+            }
+            other => self
+                .others
+                .get(&other)
+                .map(|u| u.live(now_unix))
+                .unwrap_or_default(),
+        }
     }
 }
 
@@ -305,5 +552,185 @@ mod tests {
         s.account(Report::default(), NOW + 30);
         assert_eq!(s.limits_from(), LimitsFrom::Account);
         assert_eq!(s.weekly(NOW + 31).map(|l| l.used), Some(42.0));
+    }
+
+    fn codex(used: f32) -> AiUsage {
+        AiUsage {
+            limits: vec![NamedLimit::pct(
+                None,
+                Window::Weekly,
+                "Weekly",
+                used,
+                Some(NOW + 999),
+            )],
+            plan: Some("Plus".into()),
+            credits: None,
+            at: None,
+        }
+    }
+
+    /// Rule 1463: each AI keeps its own numbers; a reading of one never shows on another.
+    #[test]
+    fn two_ais_never_mix() {
+        let mut s = UsageState::default();
+        s.report(
+            Report::from_params(&json!({"weekly": {"used": 40, "resets_at": NOW + 99}}), NOW),
+            NOW,
+        );
+        assert!(s.take(AgentKind::Codex, codex(33.0), NOW));
+        assert!(
+            !s.take(AgentKind::Claude, codex(99.0), NOW),
+            "Claude never takes another AI's shape"
+        );
+        let c = s.ai(AgentKind::Codex, NOW);
+        assert_eq!(c.main(Window::Weekly).and_then(|l| l.used), Some(33.0));
+        assert_eq!(c.plan.as_deref(), Some("Plus"));
+        let cl = s.ai(AgentKind::Claude, NOW);
+        assert_eq!(cl.main(Window::Weekly).and_then(|l| l.used), Some(40.0));
+        assert_eq!(cl.plan, None);
+        assert_eq!(
+            s.ai(AgentKind::Agy, NOW),
+            AiUsage::default(),
+            "agy has nothing"
+        );
+        // Claude's Fable row is there before any reading, as "–".
+        let fable: Vec<_> = cl.models().collect();
+        assert_eq!((fable.len(), fable[0].used), (1, None));
+    }
+
+    /// A missing plan or credits keeps the last; limits with no reset never expire by time; a passed one reads "–".
+    #[test]
+    fn a_reading_keeps_what_it_lacks_and_a_missing_reset_never_expires() {
+        let mut s = UsageState::default();
+        let mut first = codex(10.0);
+        first.credits = Some("120 left".into());
+        first.limits.push(NamedLimit {
+            group_name: "Claude and GPT models".into(),
+            ..NamedLimit::pct(Some("3p"), Window::FiveHour, "5-hour", 0.0, None)
+        });
+        s.take(AgentKind::Agy, first, NOW);
+        let mut next = codex(20.0);
+        next.plan = None;
+        next.limits.push(NamedLimit::pct(
+            Some("3p"),
+            Window::FiveHour,
+            "5-hour",
+            5.0,
+            None,
+        ));
+        s.take(AgentKind::Agy, next, NOW + 5);
+        let a = s.ai(AgentKind::Agy, NOW + 10 * 86_400);
+        assert_eq!(a.plan.as_deref(), Some("Plus"));
+        assert_eq!(a.credits.as_deref(), Some("120 left"));
+        assert_eq!(
+            a.main(Window::Weekly).and_then(|l| l.used),
+            None,
+            "its reset passed"
+        );
+        let m = a.models().next().unwrap();
+        assert_eq!(m.used, Some(5.0), "no reset: never expires");
+        assert_eq!(
+            m.group_name, "Claude and GPT models",
+            "the name is kept from the last reading"
+        );
+    }
+
+    /// Rule 1462, one order everywhere: main limits first, then each group as it first appears; inside each, 5-hour,
+    /// Weekly, then other windows by name. A Codex or agy reading is kept in that order.
+    #[test]
+    fn one_order_for_every_ai() {
+        let l = |g: Option<&str>, w: Window, n: &str| NamedLimit::pct(g, w, n, 1.0, None);
+        let mut v = vec![
+            l(Some("b"), Window::Other, "Monthly"),
+            l(Some("b"), Window::Weekly, "Weekly"),
+            l(None, Window::Weekly, "Weekly"),
+            l(Some("a"), Window::FiveHour, "5-hour"),
+            l(Some("b"), Window::Other, "Daily"),
+            l(None, Window::FiveHour, "5-hour"),
+            l(Some("b"), Window::FiveHour, "5-hour"),
+        ];
+        let want = [
+            (None, "5-hour"),
+            (None, "Weekly"),
+            (Some("b"), "5-hour"),
+            (Some("b"), "Weekly"),
+            (Some("b"), "Daily"),
+            (Some("b"), "Monthly"),
+            (Some("a"), "5-hour"),
+        ];
+        let got = |v: &[NamedLimit]| -> Vec<(Option<String>, String)> {
+            v.iter()
+                .map(|l| (l.group.clone(), l.name.clone()))
+                .collect()
+        };
+        let want: Vec<(Option<String>, String)> = want
+            .iter()
+            .map(|(g, n)| (g.map(str::to_string), n.to_string()))
+            .collect();
+        let mut s = UsageState::default();
+        s.take(
+            AgentKind::Codex,
+            AiUsage {
+                limits: v.clone(),
+                ..AiUsage::default()
+            },
+            NOW,
+        );
+        assert_eq!(got(&s.ai(AgentKind::Codex, NOW).limits), want);
+        order(&mut v);
+        assert_eq!(got(&v), want);
+    }
+
+    /// A reading with no limits (a plan-only agy report) never makes the kept limits look newer; a reading's own
+    /// time (a Codex session record) is its age, and one older than the kept limits leaves them.
+    #[test]
+    fn only_new_limits_move_the_time() {
+        let mut s = UsageState::default();
+        s.take(AgentKind::Agy, codex(10.0), NOW);
+        let plan_only = AiUsage {
+            plan: Some("Pro".into()),
+            ..AiUsage::default()
+        };
+        assert!(s.take(AgentKind::Agy, plan_only, NOW + 600));
+        let a = s.ai(AgentKind::Agy, NOW + 600);
+        assert_eq!((a.at, a.plan.as_deref()), (Some(NOW), Some("Pro")));
+        // Asked with nothing to show yet: a time, so the card stops asking.
+        let mut t = UsageState::default();
+        t.take(AgentKind::Agy, AiUsage::default(), NOW);
+        assert_eq!(t.ai(AgentKind::Agy, NOW).at, Some(NOW));
+        // A session record from 3 days ago is 3 days old, and an older one never replaces newer limits.
+        let mut c = UsageState::default();
+        let mut old = codex(50.0);
+        old.at = Some(NOW - 3 * 86_400);
+        c.take(AgentKind::Codex, old, NOW);
+        assert_eq!(c.ai(AgentKind::Codex, NOW).at, Some(NOW - 3 * 86_400));
+        c.take(AgentKind::Codex, codex(5.0), NOW);
+        let mut older = codex(70.0);
+        older.at = Some(NOW - 86_400);
+        c.take(AgentKind::Codex, older, NOW + 1);
+        let u = c.ai(AgentKind::Codex, NOW + 1);
+        assert_eq!(
+            (u.at, u.main(Window::Weekly).and_then(|l| l.used)),
+            (Some(NOW), Some(5.0))
+        );
+        // With no reset, a limit ends at its expiry.
+        let mut e = UsageState::default();
+        e.take(
+            AgentKind::Codex,
+            AiUsage {
+                limits: vec![NamedLimit {
+                    expires_at: Some(NOW + 50),
+                    ..NamedLimit::pct(None, Window::FiveHour, "5-hour", 9.0, None)
+                }],
+                ..AiUsage::default()
+            },
+            NOW,
+        );
+        let live = |t| {
+            e.ai(AgentKind::Codex, t)
+                .main(Window::FiveHour)
+                .and_then(|l| l.used)
+        };
+        assert_eq!((live(NOW + 49), live(NOW + 50)), (Some(9.0), None));
     }
 }

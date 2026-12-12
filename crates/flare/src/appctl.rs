@@ -207,7 +207,13 @@ pub enum UiMsg {
     /// What this machine can read for the quick view (the probe, once per run).
     PcCaps(crate::pc_stats::Caps),
     /// One try's answer from the quick view's account source (rules 1408 to 1411).
-    UsageApi(crate::usage_api::ApiAnswer),
+    UsageApi(crate::usage_api::ApiAnswer<crate::usage_api::ClaudeReading>),
+    /// One try's answer from Codex's source (provider tabs, rule 1464).
+    CodexApi(crate::usage_api::ApiAnswer<crate::codex_usage::CodexReading>),
+    /// One try's answer from `agy usage` (rule 1465).
+    AgyApi(crate::usage_api::ApiAnswer<crate::agy_usage::AgyReading>),
+    /// The AIs found on this computer (the start's look, rule 1469).
+    QuickFound(Vec<crate::usage_feed::AgentKind>),
 }
 
 mod app_keys_glue;
@@ -1126,7 +1132,7 @@ impl AppCtl {
             let clock = Rc::clone(&deps.clock);
             Rc::new(move || clock() as f64)
         };
-        let quick = quickview_glue::QuickState::new(Arc::clone(&deps.post));
+        let quick = quickview_glue::QuickState::new(Arc::clone(&deps.post), deps.e2e);
         let ctl = AppCtl {
             weak: app.as_weak(),
             me: Weak::new(),
@@ -1530,6 +1536,8 @@ impl AppCtl {
             |c, id: SharedString, d: i32, s: bool| c.quick_key_move(&id, d, s)
         );
         bind!(app, rc, on_quick_link_clicked, |c| c.quick_link_clicked());
+        bind!(app, rc, on_quick_ai_picked, |c, id: SharedString| c
+            .quick_ai_picked(&id));
         bind!(app, rc, on_plugins_clicked, |c| c.plugins_clicked());
         bind!(app, rc, on_plugins_dismissed, |c| c.plugins_dismissed());
         bind!(app, rc, on_plugin_top_clicked, |c, i: i32| c
@@ -4818,8 +4826,28 @@ impl AppCtl {
                 }
                 // The quick view is drawn again only when a number it shows changed.
                 if self.usage.report(report, crate::usage_feed::unix_now()) {
+                    self.quick_saw(crate::usage_feed::AgentKind::Claude);
                     self.quick_redraw();
                 }
+                Ok(json!({}))
+            }
+            // agy's status line helper (provider tabs): agy's own numbers, never Claude's (rule 1463).
+            CtlOp::AgyReport { tab, usage } => {
+                if self.session_tab_folder(&tab).is_none() {
+                    return Err(no_tab());
+                }
+                // Only a tab running agy (or one whose agent is not known yet) feeds the agy tab: a Claude or Codex
+                // tab's status line never does, and never keeps `agy usage` quiet.
+                if matches!(
+                    self.hub.agent_kind(&tab),
+                    Some(
+                        flare_agent::kinds::DetectedAgent::Claude
+                            | flare_agent::kinds::DetectedAgent::Codex
+                    )
+                ) {
+                    return Ok(json!({}));
+                }
+                self.quick_agy_line(usage);
                 Ok(json!({}))
             }
             // Answered by the browser's message, never here (see `ctl_browser`), or by the person (`ask_glue`).
@@ -6007,6 +6035,9 @@ impl AppCtl {
             UiMsg::Pc(r) => self.quick_pc(r),
             UiMsg::PcCaps(caps) => self.quick_caps(caps),
             UiMsg::UsageApi(a) => self.quick_api(a),
+            UiMsg::CodexApi(a) => self.quick_codex(a),
+            UiMsg::AgyApi(a) => self.quick_agy(a),
+            UiMsg::QuickFound(f) => self.quick_found(f),
             UiMsg::StarterFolders(list) => self.starters = list,
             UiMsg::Machines(list) => self.set_machines(list),
             UiMsg::HostConvo(read) => self.on_host_convo(read),

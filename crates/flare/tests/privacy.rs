@@ -22,6 +22,11 @@ pub const INVENTORY: &[(&str, &str)] = &[
     ("flare/src/appctl.rs", "Links"),
     // The device panel's Get Xcode: the App Store page, opened in the browser only on a click.
     ("flare/src/device_ctl.rs", "Links"),
+    // The quick view's usage limits: Claude's account source, Codex's, and the setup page's address (opened only on
+    // a click).
+    ("flare/src/usage_api.rs", "Usage limits"),
+    ("flare/src/codex_usage.rs", "Usage limits"),
+    ("flare/src/appctl/quickview_glue.rs", "Links"),
     // The e2e scenarios: address literals typed into a terminal, shown in a fixture row or offered by
     // the fake update feed. The harness never requests them (its only server is the loopback stand-in).
     ("e2e/src/scenarios/input_b.rs", "Links"),
