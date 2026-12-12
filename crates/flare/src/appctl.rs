@@ -3308,6 +3308,8 @@ impl AppCtl {
         self.panels.forget(id);
         self.agent_panel_seen.remove(id);
         self.convo.forget(id);
+        self.usage
+            .context(id, crate::usage_feed::ContextNews::Forget);
         self.dev_forget(id);
         self.s7.notifier.forget(id);
         self.web.close_tab(id);
@@ -4599,6 +4601,10 @@ impl AppCtl {
         let mut changed = false;
         for (tab, _why) in self.hub.take_decor_gone() {
             changed |= self.decor.clear_source(&tab, &DecorSource::Agent);
+            // The context percent was that session's (rule 1531): a new session or a later Claude in this tab must
+            // not show it before its own status line reports.
+            self.usage
+                .context(&tab, crate::usage_feed::ContextNews::Forget);
         }
         changed
     }
@@ -5041,10 +5047,17 @@ impl AppCtl {
             CtlOp::InstallStaged { sig, check } => Ok(self.staged_arm(&sig, check)),
             // The sidebar quick view's numbers (rules 1400 to 1402). A hidden session's status line reports too: its
             // limits are the account's.
-            CtlOp::UsageReport { tab, report } => {
+            CtlOp::UsageReport {
+                tab,
+                report,
+                context,
+            } => {
                 if self.session_tab_folder(&tab).is_none() {
                     return Err(no_tab());
                 }
+                // The tab's own context, for its menu's "Compact" row only (rule 1531): the quick view is not drawn
+                // for it (rule 1418).
+                self.usage.context(&tab, context);
                 // The quick view is drawn again only when a number it shows changed.
                 if self.usage.report(report, crate::usage_feed::unix_now()) {
                     self.quick_saw(crate::usage_feed::AgentKind::Claude);

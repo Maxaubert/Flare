@@ -1,8 +1,9 @@
 //! `flare-mcp --status-line`: the feed of the sidebar quick view (issue #354, rule 1400). A Claude Code status line
 //! script pipes the JSON Claude Code gave it on stdin to this program, once per status line run. It takes only the
 //! account's 5-hour and weekly limits (`rate_limits.five_hour`, `rate_limits.seven_day`: `used_percentage`,
-//! `resets_at`), and sends them to the Flare tab it runs in as one `usage.report`. Nothing else of the input leaves
-//! this process: the session's context is per session, and the quick view is app-wide (rule 1418).
+//! `resets_at`), and the share of the context window in use (`context_window.used_percentage`, for the tab menu's
+//! "Compact" row, rule 1531), and sends them to the Flare tab it runs in as one `usage.report`. Nothing else of the
+//! input leaves this process. The context is the tab's own and never reaches the app-wide quick view (rule 1418).
 //!
 //! A status line runs often and must never get slower or print more because of this: outside Flare (no tab token) it
 //! returns at once, it prints nothing on any path, it always exits 0, and the whole run is capped at
@@ -33,7 +34,9 @@ pub const STATUS_BUDGET: Duration = Duration::from_millis(300);
 pub const SAME_SKIP_S: i64 = 2;
 
 /// The `usage.report` params in a status line's JSON, or `None` when it has nothing for Flare. Percentages are
-/// clamped to 0 to 100; a field that is missing, null or not a number is left out (Flare then keeps what it had).
+/// clamped to 0 to 100; a limit that is missing, null or not a number is left out (Flare then keeps what it had).
+/// `context` (rule 1531) is the percent in use, or `null` when Claude Code gives null (before the first answer and
+/// just after a compact: Flare then forgets the tab's last one); with no `context_window` at all it is left out.
 pub fn report_params(input: &str) -> Option<Value> {
     let v: Value = serde_json::from_str(input).ok()?;
     let mut out = Map::new();
@@ -46,6 +49,18 @@ pub fn report_params(input: &str) -> Option<Value> {
         let at = l.get("resets_at").and_then(unix_secs);
         if let (Some(used), Some(resets_at)) = (used, at) {
             out.insert(to.into(), json!({"used": used, "resets_at": resets_at}));
+        }
+    }
+    if let Some(c) = v.get("context_window").filter(|c| c.is_object()) {
+        match c.get("used_percentage") {
+            Some(Value::Null) | None => {
+                out.insert("context".into(), Value::Null);
+            }
+            Some(n) => {
+                if let Some(used) = pct(n) {
+                    out.insert("context".into(), json!(used));
+                }
+            }
         }
     }
     (!out.is_empty()).then_some(Value::Object(out))
@@ -168,14 +183,17 @@ mod tests {
         dir
     }
 
+    /// Rules 1400 and 1531: only the limits and the context's percent go to Flare, clamped; never the window's size,
+    /// the session, its paths or its model.
     #[test]
-    fn only_the_limits_go_to_flare_clamped() {
+    fn only_the_limits_and_the_context_go_to_flare_clamped() {
         let p = report_params(SAMPLE).unwrap();
         assert_eq!(
             p,
             json!({
                 "five_hour": {"used": 62.5, "resets_at": 1796015356},
-                "weekly": {"used": 100.0, "resets_at": 1796518800}
+                "weekly": {"used": 100.0, "resets_at": 1796518800},
+                "context": 41.0
             })
         );
         let text = p.to_string();
@@ -185,7 +203,8 @@ mod tests {
             "secret",
             "cwd",
             "model",
-            "context",
+            "context_window",
+            "200000",
         ] {
             assert!(!text.contains(secret), "{secret} leaked: {text}");
         }
@@ -206,12 +225,35 @@ mod tests {
             r#"{"model": {}}"#,
             r#"{"rate_limits": {"five_hour": {"used_percentage": "62", "resets_at": 1}}}"#,
             r#"{"rate_limits": {"five_hour": {"used_percentage": 62}}}"#,
-            r#"{"context_window": {"used_percentage": null}}"#,
-            // The context alone is nothing for Flare any more (rule 1418).
-            r#"{"context_window": {"used_percentage": 41}}"#,
+            r#"{"context_window": {"used_percentage": "41"}}"#,
+            r#"{"context_window": null}"#,
         ] {
             assert_eq!(report_params(nothing), None, "{nothing}");
         }
+    }
+
+    /// Rule 1531: the context alone is a report; a null one (before the first answer, just after a compact) is sent as
+    /// null so Flare forgets the old percent; an odd one is clamped.
+    #[test]
+    fn the_context_alone_goes_and_a_null_one_says_forget() {
+        assert_eq!(
+            report_params(r#"{"context_window": {"used_percentage": 41}}"#),
+            Some(json!({"context": 41.0}))
+        );
+        assert_eq!(
+            report_params(
+                r#"{"context_window": {"used_percentage": null, "context_window_size": 200000}}"#
+            ),
+            Some(json!({"context": null}))
+        );
+        assert_eq!(
+            report_params(r#"{"context_window": {"context_window_size": 200000}}"#),
+            Some(json!({"context": null}))
+        );
+        assert_eq!(
+            report_params(r#"{"context_window": {"used_percentage": 130}}"#),
+            Some(json!({"context": 100.0}))
+        );
     }
 
     #[test]

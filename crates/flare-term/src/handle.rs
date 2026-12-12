@@ -58,10 +58,12 @@ pub enum PluginInput<'a> {
 /// What the tab menu's "Claude sessions" rows type (rules 2 and 1381): fixed words, never caller text. `Exit` ends an
 /// idle Claude the way the person's `/exit` does (its Enter is a separate `Enter`, a moment later); `Interrupt` is
 /// Claude's own Escape ("esc to interrupt"); `Start` types the start line of
-/// `flare_shells::resume::typed_start_line` and its Enter at a shell's prompt, the id checked again here.
+/// `flare_shells::resume::typed_start_line` and its Enter at a shell's prompt, the id checked again here. `Compact` is
+/// the tab menu's "Compact" row (rule 1531): `/compact`, its Enter a separate `Enter` as for `Exit`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SessionKey<'a> {
     Exit,
+    Compact,
     Enter,
     Interrupt,
     Start {
@@ -894,6 +896,7 @@ impl TermHandle {
         let line;
         let bytes: &[u8] = match key {
             SessionKey::Exit => b"/exit",
+            SessionKey::Compact => b"/compact",
             SessionKey::Enter => b"\r",
             SessionKey::Interrupt => b"\x1b",
             SessionKey::Start { shell, resume } => {
@@ -2061,6 +2064,10 @@ mod tests {
             want,
             "nothing for the unknown shell"
         );
+        // Rule 1531: the Compact row's command, with no Enter of its own.
+        assert!(t.h.session_key(SessionKey::Compact));
+        let want = format!("{want}/compact");
+        wait_until("/compact", || t.fake().written() == want.as_bytes());
     }
 
     #[test]

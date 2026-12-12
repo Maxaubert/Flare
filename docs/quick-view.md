@@ -79,7 +79,7 @@ monitor stops (or HWiNFO's numbers stop changing for a minute), CPU temp leaves 
 board's sensor. Flare itself needs no admin rights to read it; installing or removing the helper asks once.
 
 The card shows only numbers that are the same in every tab. A session's own numbers, such as its context, are not
-offered (rule 1418).
+offered (rule 1418). A Claude tab's context shows in that tab's right-click menu instead, beside **Compact** (rule 1531).
 
 By default the card shows Weekly and Model limits as bars, and CPU, RAM and GPU as dials. Percent values turn amber at
 80 % and red at 95 %; a temperature at 80 °C and 95 °C; a battery when it runs low. It shows only with vertical tabs and
@@ -137,8 +137,9 @@ input=$(cat)
 # ... the rest of your script, which prints the status line ...
 ```
 
-It sends only the 5-hour and weekly limits (percent used and reset time) to the Flare tab it runs in, over Flare's
-local control channel. It prints nothing, always exits 0, and stops after 300 ms at most.
+It sends only the 5-hour and weekly limits (percent used and reset time) and the share of the context window in use
+(`context_window.used_percentage`) to the Flare tab it runs in, over Flare's local control channel. The context shows
+only in that tab's right-click menu, beside **Compact** (rule 1531), never on the card. It prints nothing, always exits 0, and stops after 300 ms at most.
 
 ## Codex
 

@@ -4,8 +4,8 @@
 //!
 //! The limits are the account's, so the newest reading from any tab, or from the account itself (`usage_api`, rules
 //! 1408 to 1411), wins. A limit whose reset time has passed is no longer shown: it reads as unknown until a new
-//! reading. No per-session number is kept (rule 1418): a `context` from an older flare-mcp is ignored like any
-//! unknown key.
+//! reading. The quick view keeps no per-session number (rule 1418). The report's `context` ([`ContextNews`]) is the
+//! tab's own: it is kept per tab, apart from the limits, for the tab menu's "Compact" row only (rule 1531).
 
 use serde_json::Value;
 
@@ -34,7 +34,7 @@ pub struct Report {
 impl Report {
     /// The report in `params` (`{five_hour?: {used, resets_at}, weekly?: {..}}`), with every number checked:
     /// percentages clamped to 0 to 100, non-numbers dropped, reset times outside the window around `now_unix`
-    /// dropped. Unknown keys (an older flare-mcp's `context` among them) are ignored.
+    /// dropped. Unknown keys are ignored; `context` is read apart ([`ContextNews::from_params`]).
     pub fn from_params(params: &Value, now_unix: i64) -> Report {
         Report {
             five_hour: params.get("five_hour").and_then(|v| limit(v, now_unix)),
@@ -46,6 +46,29 @@ impl Report {
     #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.five_hour.is_none() && self.weekly.is_none() && self.fable.is_none()
+    }
+}
+
+/// What a report says of its tab's context (rule 1531).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum ContextNews {
+    /// No `context` (an older flare-mcp, or a status line with no `context_window`), or not a number: keep the last.
+    #[default]
+    Keep,
+    /// `context: null`: not known now (before the first answer, or just after a compact): forget the last.
+    Forget,
+    /// The percent in use, 0 to 100 (100: Claude compacts next).
+    Used(f32),
+}
+
+impl ContextNews {
+    /// The `context` in `params`.
+    pub fn from_params(params: &Value) -> ContextNews {
+        match params.get("context") {
+            None => ContextNews::Keep,
+            Some(Value::Null) => ContextNews::Forget,
+            Some(v) => pct(v).map_or(ContextNews::Keep, ContextNews::Used),
+        }
     }
 }
 
@@ -228,6 +251,8 @@ pub struct UsageState {
     claude_plan: Option<String>,
     claude_credits: Option<String>,
     others: std::collections::HashMap<AgentKind, AiUsage>,
+    /// Each tab's context in use (rule 1531), by tab id: never drawn on the quick view (rule 1418).
+    contexts: std::collections::HashMap<String, f32>,
 }
 
 pub use flare_agent::kinds::AgentKind;
@@ -242,6 +267,22 @@ impl UsageState {
             self.limits_from = LimitsFrom::StatusLine;
         }
         changed | self.take_limits(r)
+    }
+
+    /// Takes what a report of `tab` says of its context (rule 1531). True when the kept percent changed.
+    pub fn context(&mut self, tab: &str, news: ContextNews) -> bool {
+        match news {
+            ContextNews::Keep => false,
+            ContextNews::Forget => self.contexts.remove(tab).is_some(),
+            ContextNews::Used(c) => self.contexts.insert(tab.to_string(), c) != Some(c),
+        }
+    }
+
+    /// `tab`'s context in use as a whole percent, while known (rule 1531).
+    pub fn context_of(&self, tab: &str) -> Option<u8> {
+        self.contexts
+            .get(tab)
+            .map(|c| c.round().clamp(0.0, 100.0) as u8)
     }
 
     /// Takes one reading from the Claude account at `now_unix` (rule 1411): its limits replace the kept ones like a
@@ -443,10 +484,12 @@ mod tests {
         assert_eq!(r.weekly.map(|l| l.used), Some(100.0));
     }
 
-    /// Rule 1418: an older flare-mcp's `context` is ignored, never an error; a report with only it is empty.
+    /// Rules 1418 and 1531: a `context` is never a limits reading (the quick view stays app-wide); it is kept per tab
+    /// for the tab menu only.
     #[test]
-    fn an_old_context_is_ignored() {
-        let r = Report::from_params(&json!({"context": 41}), NOW);
+    fn a_context_is_no_limits_reading() {
+        let params = json!({"context": 41});
+        let r = Report::from_params(&params, NOW);
         assert!(r.is_empty());
         let mut s = UsageState::default();
         assert!(!s.report(r, NOW));
@@ -455,6 +498,32 @@ mod tests {
             None,
             "a context alone is not a limits reading"
         );
+        assert!(s.context("a", ContextNews::from_params(&params)));
+        assert_eq!((s.context_of("a"), s.context_of("b")), (Some(41), None));
+        assert_eq!(s.limits_at(), None);
+    }
+
+    /// Rule 1531: a number replaces the tab's percent (clamped, rounded), null forgets it (after a compact), no key or
+    /// a non-number keeps it.
+    #[test]
+    fn a_tabs_context_is_kept_until_null_says_forget() {
+        let news = |v: serde_json::Value| ContextNews::from_params(&v);
+        assert_eq!(news(json!({})), ContextNews::Keep);
+        assert_eq!(news(json!({"context": "41"})), ContextNews::Keep);
+        assert_eq!(news(json!({"context": null})), ContextNews::Forget);
+        assert_eq!(news(json!({"context": 130})), ContextNews::Used(100.0));
+        let mut s = UsageState::default();
+        assert!(s.context("a", news(json!({"context": 96.4}))));
+        assert!(!s.context("a", news(json!({"context": 96.4}))), "the same");
+        assert!(!s.context("a", news(json!({}))));
+        assert_eq!(s.context_of("a"), Some(96));
+        assert!(s.context("a", news(json!({"context": null}))));
+        assert_eq!(
+            s.context_of("a"),
+            None,
+            "no stale high percent after a compact"
+        );
+        assert!(!s.context("a", ContextNews::Forget));
     }
 
     #[test]
