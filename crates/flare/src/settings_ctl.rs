@@ -612,6 +612,15 @@ pub fn to_slint_section(s: &SectionModel, l: &SectionLayout, ctx: &RowCtx<'_>) -
                     block_row("machine-head", SlintBlock::MachineHead, y, rl.h)
                 }
                 BlockModel::Machine(m) => to_slint_machine(m, y, rl.h),
+                BlockModel::Tick(t) => SetRow {
+                    label: t.label.as_str().into(),
+                    note: t.head.as_str().into(),
+                    on: t.on,
+                    off: t.off,
+                    value: t.sample.as_str().into(),
+                    num: t.tone,
+                    ..block_row(t.id, SlintBlock::Tick, y, rl.h)
+                },
             };
             if section_flash > 0.0 {
                 row.flash = section_flash;

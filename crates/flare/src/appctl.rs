@@ -202,6 +202,8 @@ pub enum UiMsg {
     Device(DeviceMsg),
     /// The panel launcher's workers (2026-11-24): a picked file the panel cannot show, a default app's name.
     Launcher(launcher_glue::LauncherMsg),
+    /// The git marks worker read something new (rule 1532): every folder it reads, with its branch and pull request.
+    Git(crate::git_watch::Snapshot),
 }
 
 mod app_keys_glue;
@@ -209,6 +211,7 @@ mod ask_glue;
 mod bar_glue;
 mod claude_glue;
 mod device_glue;
+mod git_glue;
 mod install_glue;
 mod launcher_glue;
 mod mods_glue;
@@ -595,6 +598,8 @@ pub struct AppCtl {
     decor: Decors,
     /// How each agent's icon moves while it works: the plugins' picks (`agents.motion.*`, owner 2026-10-26).
     pub(crate) motions: MotionPicks,
+    /// The git marks in the sidebar (rule 1532): the worker, while the switch is on, and what it read.
+    git: git_glue::GitMarks,
     /// The tabs as the plugins last heard of them (plugins phase 3): the next refresh tells them what changed.
     /// None while no page listens.
     plugin_seen: Option<Vec<crate::appctl::mods_glue::TabFact>>,
@@ -1194,6 +1199,7 @@ impl AppCtl {
             hub_known: HashSet::new(),
             decor: Decors::default(),
             motions: MotionPicks::new(),
+            git: git_glue::GitMarks::default(),
             plugin_seen: None,
             handles,
             marks,
@@ -2066,6 +2072,8 @@ impl AppCtl {
         }
         self.plugin_hover_rows(&mut view.rows);
         crate::tabs_ui::wear_motions(&mut view.rows, &self.motions);
+        let working = self.hub.indicator().working_ids().clone();
+        self.wear_git(&mut view.rows, &working);
 
         sync_rows(&self.rows_model, &view.rows);
         self.push_plugins(&app);
@@ -5951,6 +5959,7 @@ impl AppCtl {
             UiMsg::RemoteFolder(m) => self.rfolder_answered(m),
             UiMsg::Device(m) => self.device_msg(m),
             UiMsg::Launcher(m) => self.launcher_msg(m),
+            UiMsg::Git(snap) => self.git_msg(snap),
             UiMsg::StarterFolders(list) => self.starters = list,
             UiMsg::Machines(list) => self.set_machines(list),
             UiMsg::HostConvo(read) => self.on_host_convo(read),

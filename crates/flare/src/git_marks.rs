@@ -307,7 +307,10 @@ pub fn parse_graphql(json: &str, n: usize) -> Result<Vec<Option<PrInfo>>, GhErro
     if limited {
         return Err(GhError::RateLimited);
     }
-    let data = v.get("data").filter(|d| d.is_object()).ok_or(GhError::Bad)?;
+    let data = v
+        .get("data")
+        .filter(|d| d.is_object())
+        .ok_or(GhError::Bad)?;
     Ok((0..n)
         .map(|i| {
             let nodes = data[format!("p{i}")]["pullRequests"]["nodes"].as_array()?;
@@ -422,7 +425,9 @@ mod tests {
     fn porcelain_of_no_repo_is_none() {
         assert_eq!(parse_status_v2(""), None);
         assert_eq!(
-            parse_status_v2("fatal: not a git repository (or any of the parent directories): .git\n"),
+            parse_status_v2(
+                "fatal: not a git repository (or any of the parent directories): .git\n"
+            ),
             None
         );
         // An initial commit still is a repo.
@@ -666,7 +671,10 @@ mod tests {
             })
         );
         // p1: only a fork's PR and a merged one: the merged one.
-        assert_eq!(prs[1].map(|p| (p.number, p.state)), Some((19, PrState::Merged)));
+        assert_eq!(
+            prs[1].map(|p| (p.number, p.state)),
+            Some((19, PrState::Merged))
+        );
         // p2: no PR at all.
         assert_eq!(prs[2], None);
         // p3: the repo was not found (null).
@@ -676,7 +684,10 @@ mod tests {
     #[test]
     fn a_bad_or_limited_answer_is_an_error() {
         assert_eq!(parse_graphql("not json", 1), Err(GhError::Bad));
-        assert_eq!(parse_graphql("{\"message\":\"Bad credentials\"}", 1), Err(GhError::Bad));
+        assert_eq!(
+            parse_graphql("{\"message\":\"Bad credentials\"}", 1),
+            Err(GhError::Bad)
+        );
         assert_eq!(
             parse_graphql(
                 "{\"data\":null,\"errors\":[{\"type\":\"RATE_LIMITED\",\"message\":\"API rate limit exceeded\"}]}",

@@ -3,7 +3,7 @@
 // `SetRow` carry snapped y/h); nothing here measures a row to size it. Row `y` is inside the panel,
 // below its 1 hairline border, so the view adds `Px.hair()` the way the frame's Results list does.
 // For the non-row blocks: `about` reads `label` (name), `sub` (line one) and `note` (line two).
-import { Theme, Px, SettingsInk, SettingsShape, SettingsFixed } from "../theme.slint";
+import { Theme, Px, SettingsInk, SettingsShape, SettingsFixed, GitInk } from "../theme.slint";
 import { RailItem, SetHit, SetOption, SetRow, SetSection, SetKind, BlockKind, WallCard, EditorWell, RowLook, SheetTile, MachineAddLook, SharingAskLook, PairCodeLook, KeySheetRow } from "types.slint";
 import { PluginLook } from "../plugin_look.slint";
 import { MenuRow } from "../types.slint";
@@ -12,7 +12,7 @@ import { PluginSheet } from "plugin_sheet.slint";
 import { HotkeySheet } from "hotkey_sheet.slint";
 import { SetFrame } from "frame.slint";
 import { SetRowFrame, SetBlockFrame, SetPanel, SetSectionHeading } from "row.slint";
-import { SetSwitch, SetSegmented, SetSaveButton, SetRowButton, SetResetLink, SetTextField } from "controls.slint";
+import { SetSwitch, SetSegmented, SetSaveButton, SetRowButton, SetResetLink, SetTextField, SetTickLine } from "controls.slint";
 import { SetSlider } from "slider.slint";
 import { SetSelect, SelectMenu } from "select.slint";
 import { ColourField, ColourPopover } from "colour.slint";
@@ -629,6 +629,18 @@ export component SettingsView inherits Rectangle {
                         pressed(b) => { SettingsBridge.row-button(row.id, b); }
                         tip(t, x, y, w, h) => { SettingsBridge.tip(t, x, y, w, h); }
                         look(l) => { SettingsBridge.row-look(l); }
+                    }
+                    // A tick list's line (rule 1532): its press is the row's switch, as a switch row's is.
+                    if row.block == BlockKind.tick: SetTickLine {
+                        width: parent.width;
+                        height: parent.height;
+                        label: row.label;
+                        head: row.note;
+                        on: row.on;
+                        off: row.off;
+                        sample: row.value;
+                        sample-ink: row.num == 1 ? GitInk.failed : row.num == 2 ? GitInk.merged : Theme.dim;
+                        toggled(v) => { SettingsBridge.row-switch(row.id, v); }
                     }
                     if row.block == BlockKind.machine-head: SetMachineHead {
                         width: parent.width;

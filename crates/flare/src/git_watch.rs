@@ -92,8 +92,18 @@ impl Runner for ProcRunner {
                 String::from_utf8_lossy(&s).into_owned()
             })
         };
-        let out = drain(child.stdout.take().map(|o| Box::new(o) as Box<dyn Read + Send>));
-        let err = drain(child.stderr.take().map(|o| Box::new(o) as Box<dyn Read + Send>));
+        let out = drain(
+            child
+                .stdout
+                .take()
+                .map(|o| Box::new(o) as Box<dyn Read + Send>),
+        );
+        let err = drain(
+            child
+                .stderr
+                .take()
+                .map(|o| Box::new(o) as Box<dyn Read + Send>),
+        );
         let start = Instant::now();
         let status = loop {
             match child.try_wait() {
@@ -230,7 +240,10 @@ pub struct GitWatch {
 
 impl GitWatch {
     /// Starts the worker. `post` hands each new snapshot to the UI thread.
-    pub fn start(runner: Arc<dyn Runner>, post: Arc<dyn Fn(Snapshot) + Send + Sync>) -> Option<Self> {
+    pub fn start(
+        runner: Arc<dyn Runner>,
+        post: Arc<dyn Fn(Snapshot) + Send + Sync>,
+    ) -> Option<Self> {
         let (tx, rx) = channel();
         std::thread::Builder::new()
             .name("flare-git-marks".into())
@@ -357,7 +370,10 @@ impl Worker {
             .iter()
             .map(|s| (*s).to_string())
             .collect();
-            let local = match self.runner.run("git", &args, Some(&st.dirs.top), GIT_TIMEOUT) {
+            let local = match self
+                .runner
+                .run("git", &args, Some(&st.dirs.top), GIT_TIMEOUT)
+            {
                 RunOut::Ok(out) => parse_status_v2(&out),
                 _ => None,
             };
@@ -537,7 +553,10 @@ mod tests {
             std::fs::canonicalize(&d.common).unwrap(),
             std::fs::canonicalize(t.path().join("main/.git")).unwrap()
         );
-        assert_eq!(find_repo(&t.path().join("main")).unwrap().top, t.path().join("main"));
+        assert_eq!(
+            find_repo(&t.path().join("main")).unwrap().top,
+            t.path().join("main")
+        );
     }
 
     #[test]

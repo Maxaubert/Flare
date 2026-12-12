@@ -293,7 +293,11 @@ fn sidebar_section(prefs: &PrefStore) -> super::SectionModel {
             off: !on,
             sample: sample.to_string(),
             tone,
-            head: if i == 0 { "Show".to_string() } else { String::new() },
+            head: if i == 0 {
+                "Show".to_string()
+            } else {
+                String::new()
+            },
         }));
     }
     super::section("sidebar", blocks)

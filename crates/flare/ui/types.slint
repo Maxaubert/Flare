@@ -47,6 +47,15 @@ export struct TabRow {
     hov2-tip: string,
     hov2-on: bool,
     hov2-off: bool,
+    // Git marks (rule 1532): plain text after the name on line 1 of a sidebar row, "" for none. The commits to push
+    // (an up arrow and the count) and to pull (a down arrow and the count), the pull request's number ("#386"), its
+    // ink (0 dim, 1 red: checks failed, 2 purple: merged) and its rank in the drop order (git_marks::RANK_*; push is 3,
+    // pull 2).
+    git-push: string,
+    git-pull: string,
+    git-pr: string,
+    git-pr-tone: int,
+    git-pr-rank: int,
 }
 
 // One row of the plugins' sidebar sections (plugins phase 4), the sidebar's and the Plugins dropdown's alike:

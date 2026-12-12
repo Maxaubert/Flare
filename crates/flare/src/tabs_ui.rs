@@ -74,6 +74,8 @@ pub struct RowData {
     /// The plugins' hover buttons the tab draws while hovered (plugins phase 4; none until the window sets them),
     /// at most [`crate::plugin_ui::HOVER_MAX`].
     pub hover: Vec<crate::plugin_ui::Button>,
+    /// The git marks after the name in the sidebar (rule 1532; none until the window sets them).
+    pub git: crate::git_marks::RowMarks,
 }
 
 /// What a row carries of its decor, as the flat fields of the Slint row.
@@ -308,6 +310,7 @@ pub fn build_view(inp: &ViewInput) -> View {
             mark_rainbow: look.mark.colour == Some(MarkColour::Rainbow),
             chips: RowChips::default(),
             hover: Vec::new(),
+            git: Default::default(),
         });
     }
 
@@ -505,6 +508,11 @@ pub fn to_slint_row(row: &RowData) -> crate::TabRow {
         hov2_tip: hover_of(row, 1).map_or("", |b| b.tip.as_str()).into(),
         hov2_on: hover_of(row, 1).is_some_and(|b| b.checked),
         hov2_off: hover_of(row, 1).is_some_and(|b| !b.enabled),
+        git_push: row.git.push.as_str().into(),
+        git_pull: row.git.pull.as_str().into(),
+        git_pr: row.git.pr.as_str().into(),
+        git_pr_tone: row.git.pr_tone,
+        git_pr_rank: row.git.pr_rank,
     }
 }
 
@@ -1289,6 +1297,7 @@ mod tests {
             mark_rainbow: false,
             chips: RowChips::default(),
             hover: Vec::new(),
+            git: Default::default(),
         }
     }
 
