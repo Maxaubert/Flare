@@ -4428,6 +4428,10 @@ impl AppCtl {
         let mut changed = false;
         for (tab, _why) in self.hub.take_decor_gone() {
             changed |= self.decor.clear_source(&tab, &DecorSource::Agent);
+            // The context percent was that session's (rule 1531): a new session or a later Claude in this tab must
+            // not show it before its own status line reports.
+            self.usage
+                .context(&tab, crate::usage_feed::ContextNews::Forget);
         }
         changed
     }

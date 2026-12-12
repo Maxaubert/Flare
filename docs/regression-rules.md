@@ -6770,14 +6770,14 @@ get none, and there is no "Compact all" and nothing in the "Claude sessions" fly
 use as a whole percent ("62%"), empty while not known; while Claude works or a question is up the row is disabled with
 "After this turn". The percent comes from `flare-mcp --status-line` (`context_window.used_percentage`, clamped, sent as
 `context`; `null` when Claude Code gives null, which forgets the kept one, so no stale high percent shows after a
-compact), kept per tab in `UsageState` in memory and dropped when the tab goes. It is never a limits reading and never
+compact), kept per tab in `UsageState` in memory and dropped when the tab goes, when Claude leaves it and when its session changes (`clear_agent_decor`), so a later Claude there shows none until its own status line reports. It is never a limits reading and never
 reaches the quick view (rule 1418 still holds for the card). A pick reads the tab's facts again and types `/compact`
 only into an idle Claude's empty prompt box, its Enter only once the box reads exactly `/compact` (within 2 s), and
 forgets the kept percent once the Enter is pressed; busy, a draft, no box, the shell in front, or a tab with an End under
 way types nothing (`Runner::compact`, outcomes logged as `claude-session-compact`). Held by
 `the_compact_row_shows_the_tabs_own_context`, `compact_types_its_command_and_its_enter_once_echoed`,
 `compact_gives_up_rather_than_wait_or_send_a_draft` (`claude_sessions.rs`), `compact_shows_the_tabs_own_context`,
-`compact_types_in_its_tab_only_and_waits_for_no_turn` (`appctl/tests/claude_sessions_tests.rs`),
+`compact_types_in_its_tab_only_and_waits_for_no_turn`, `compact_forgets_the_context_when_claude_leaves` (`appctl/tests/claude_sessions_tests.rs`),
 `a_context_is_no_limits_reading`, `a_tabs_context_is_kept_until_null_says_forget` (`usage_feed.rs`),
 `only_the_limits_and_the_context_go_to_flare_clamped`, `the_context_alone_goes_and_a_null_one_says_forget`
 (`flare-mcp` `status_line.rs`), `the_status_line_feed_reports_to_its_tab_and_prints_nothing` (`tests/stdio.rs`) and

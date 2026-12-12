@@ -461,3 +461,21 @@ fn compact_types_in_its_tab_only_and_waits_for_no_turn() {
     rests(&f, "C:\\b");
     assert_eq!(compact_of(&f, &b), Some((String::new(), false)));
 }
+
+/// Rule 1531 (review): the percent is the session's: when Claude leaves the tab it is forgotten, so a later Claude
+/// there shows none until its own status line reports.
+#[test]
+fn compact_forgets_the_context_when_claude_leaves() {
+    let f = fx();
+    f.open_tabs(&["C:\\a"]);
+    let a = idle_claude(&f, "C:\\a");
+    context_report(&f, &a, Some(88.0));
+    assert_eq!(f.ctl.borrow().usage.context_of(&a), Some(88));
+    f.agent_exits(&a);
+    f.say("C:\\a", "\x1b]0;\x07");
+    prompt(&f, "C:\\a");
+    f.pump_until("a free", |f| !f.ctl.borrow().hub.agent_here(&a));
+    f.pump_until("forgotten", |f| {
+        f.ctl.borrow().usage.context_of(&a).is_none()
+    });
+}
