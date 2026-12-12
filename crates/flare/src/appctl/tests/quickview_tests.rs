@@ -1008,3 +1008,66 @@ fn the_agy_hook_follows_its_switches() {
         "and never takes out an installed Flare's hook"
     );
 }
+
+/// Rule 1529: a failed try still shows Claude's plan from its login (Max, 2026-12-12: "it's not telling me what plan
+/// I'm on"), the failure still speaks in the foot and no limits time is stamped; the plan is kept for the next start,
+/// and a kept plan shows before any reading.
+#[test]
+fn the_plan_shows_when_the_limits_fail_and_is_kept() {
+    use crate::usage_api::{ApiAnswer, ClaudeReading, Failure};
+    use flare_settings::quick_view::{remember_plan, remembered_plan};
+    let f = live_side();
+    let mut l = default_sections();
+    l[0].on = ids_of(&["ai.weekly", "ai.plan"]);
+    set_quickview_sections(&f.prefs, &l);
+    f.ctl.borrow_mut().refresh();
+    let plan_row = |f: &Fx| {
+        card(f)
+            .into_iter()
+            .find(|(id, _)| id == "ai.plan")
+            .map(|(_, v)| v)
+    };
+    assert_ne!(plan_row(&f).as_deref(), Some("Max 20x"));
+    let retry = unix_now() + 600;
+    f.ctl.borrow_mut().on_msg(UiMsg::UsageApi(ApiAnswer {
+        at_unix: unix_now(),
+        result: Ok(ClaudeReading {
+            plan: Some("Max 20x".into()),
+            failed: Some(Failure::Busy),
+            ..ClaudeReading::default()
+        }),
+        retry_unix: retry,
+    }));
+    assert_eq!(plan_row(&f).as_deref(), Some("Max 20x"));
+    assert!(
+        f.h.comp
+            .get_quick_problem()
+            .as_str()
+            .starts_with("Anthropic is busy"),
+        "the failure still says why"
+    );
+    assert_eq!(f.ctl.borrow().usage.limits_at(), None, "no limits reading");
+    assert_eq!(
+        remembered_plan(&f.prefs, "claude").as_deref(),
+        Some("Max 20x")
+    );
+
+    // A new start with a kept plan: shown before any answer, no "no plan" line.
+    let g = live_side();
+    remember_plan(&g.prefs, "claude", Some("Max 5x"));
+    remember_plan(&g.prefs, "agy", Some("Google AI Pro"));
+    set_quickview_sections(&g.prefs, &l);
+    g.ctl.borrow_mut().refresh();
+    assert_eq!(plan_row(&g).as_deref(), Some("Max 5x"));
+    // agy found by a line with no plan (the first lines come before agy reads its plan).
+    g.ctl
+        .borrow_mut()
+        .quick_agy_line(crate::usage_feed::AiUsage::default());
+    g.ctl.borrow_mut().quick_ai_picked("agy");
+    assert_eq!(plan_row(&g).as_deref(), Some("Google AI Pro"));
+    assert_eq!(
+        g.h.comp.get_quick_problem().as_str(),
+        "",
+        "the kept plan needs no hint"
+    );
+}

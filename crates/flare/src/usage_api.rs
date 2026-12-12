@@ -390,18 +390,27 @@ pub fn fetch_live(now_unix: i64) -> Result<Report, Failure> {
     fetch_with(read_creds(), now_unix, |t| http_get(URL, t))
 }
 
-/// One Claude reading: the limits, plus the plan (from the login) and the credits (from the same answer).
+/// One Claude reading: the limits, plus the plan (from the login) and the credits (from the same answer). `failed`
+/// set means the try failed but the plan was still read from the login (rule 1529): the limits and credits are empty
+/// then, and the pacer waits as for that failure ([`Reading::wait_as`]).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ClaudeReading {
     pub report: Report,
     pub plan: Option<String>,
     pub credits: Option<String>,
+    pub failed: Option<Failure>,
 }
 
-impl Reading for ClaudeReading {}
+impl Reading for ClaudeReading {
+    fn wait_as(&self) -> Option<Failure> {
+        self.failed
+    }
+}
 
 /// [`fetch_with`], also reading the plan from the credentials and the credits from the answer. The plan is read even
-/// when the token has expired (no request is made then, and the plan is not posted either: a failure carries none).
+/// when the try fails (an expired token, a refusal, a busy or unreachable endpoint): a failure with a plan comes back
+/// as a reading with `failed` set, so the plan never waits on the limits (rule 1529). A failure with no plan in the
+/// login stays an error.
 pub fn fetch_full_with(
     creds: Option<String>,
     now_unix: i64,
@@ -409,18 +418,27 @@ pub fn fetch_full_with(
 ) -> Result<ClaudeReading, Failure> {
     let plan = creds.as_deref().and_then(plan_from);
     let mut credits = None;
-    let report = fetch_with(creds, now_unix, |t| {
+    let got = fetch_with(creds, now_unix, |t| {
         let got = get(t)?;
         if got.0 == 200 {
             credits = parse_credits(&got.1);
         }
         Ok(got)
-    })?;
-    Ok(ClaudeReading {
-        report,
-        plan,
-        credits,
-    })
+    });
+    match got {
+        Ok(report) => Ok(ClaudeReading {
+            report,
+            plan,
+            credits,
+            failed: None,
+        }),
+        Err(f) if plan.is_some() => Ok(ClaudeReading {
+            plan,
+            failed: Some(f),
+            ..ClaudeReading::default()
+        }),
+        Err(f) => Err(f),
+    }
 }
 
 /// The real try with the plan and credits (the window's poller).
@@ -1264,7 +1282,65 @@ mod tests {
         .unwrap();
         assert_eq!(r.plan.as_deref(), Some("Max 20x"));
         assert_eq!(r.credits.as_deref(), Some("Off"));
+        assert_eq!(r.failed, None);
         assert!(!format!("{r:?}").contains("SECRET"));
+    }
+
+    /// Rule 1529: a failed try still gives the plan from the login (Max, 2026-12-12: "it's not telling me what plan
+    /// I'm on"), with no limits or credits, and the pacer waits as for the failure. No plan in the login: an error.
+    #[test]
+    fn a_failed_try_still_gives_the_plan() {
+        let c = |sub: &str, tier: &str, exp: i64| {
+            format!(
+                r#"{{"claudeAiOauth":{{"accessToken":"SECRET","expiresAt":{exp},"subscriptionType":"{sub}","rateLimitTier":"{tier}"}}}}"#
+            )
+        };
+        let later = (NOW + 3600) * 1000;
+        for (status, want) in [
+            (429, Failure::Busy),
+            (401, Failure::Refused),
+            (500, Failure::Busy),
+            (418, Failure::Unexpected),
+        ] {
+            let r = fetch_full_with(Some(c("max", "default_claude_max_20x", later)), NOW, |_| {
+                Ok((status, String::new()))
+            })
+            .unwrap();
+            assert_eq!(r.plan.as_deref(), Some("Max 20x"), "{status}");
+            assert_eq!(r.failed, Some(want), "{status}");
+            assert_eq!(r.wait_as(), Some(want));
+            assert_eq!(r.report, Report::default());
+            assert_eq!(r.credits, None);
+            assert!(!format!("{r:?}").contains("SECRET"));
+        }
+        let r = fetch_full_with(Some(c("pro", "default_claude_pro", later)), NOW, |_| {
+            Err(Failure::Network)
+        })
+        .unwrap();
+        assert_eq!(
+            (r.plan.as_deref(), r.failed),
+            (Some("Pro"), Some(Failure::Network))
+        );
+        // An expired token: no request at all, and still the plan.
+        let r = fetch_full_with(
+            Some(c("max", "default_claude_max_5x", (NOW - 60) * 1000)),
+            NOW,
+            |_| panic!("an expired token is never sent"),
+        )
+        .unwrap();
+        assert_eq!(
+            (r.plan.as_deref(), r.failed),
+            (Some("Max 5x"), Some(Failure::Expired))
+        );
+        // No plan in the login: the failure as before.
+        assert_eq!(
+            fetch_full_with(Some(c("", "", later)), NOW, |_| Ok((429, String::new()))),
+            Err(Failure::Busy)
+        );
+        assert_eq!(
+            fetch_full_with(None, NOW, |_| Ok((200, String::new()))),
+            Err(Failure::NoLogin)
+        );
     }
 
     /// Provider tabs: Claude's credits: disabled "Off", enabled "used of limit", unreadable "On", junk none (A3).

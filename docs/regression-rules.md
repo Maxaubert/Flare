@@ -6733,3 +6733,17 @@ A plan-only agy line never keeps `agy usage` quiet, and an agy `usage.report` fr
 ignored. Held by `only_new_limits_move_the_time` (`usage_feed.rs`) and `a_relative_reset_and_a_record_with_none`
 (`codex_usage.rs`). Not held by a test: the tab-kind check in the window's `AgyReport` (it needs a live agent in the
 hub). Source: review of PR #386, 2026-12-11.
+
+1529. **The Plan row shows the plan whenever it can be known, apart from the limits.** Claude's plan comes from
+Claude Code's login (`subscriptionType`, `rateLimitTier`) on every try of the account source: a try that fails (busy,
+refused, no connection, an expired token) still brings the plan, with no limits, no credits and no limits time, and the
+foot still says why the try failed. agy's plan is the status line's `plan_tier`, which agy sends only a few runs after
+its quota (probe of agy 1.5.29, 2026-12-12; `agy usage` and `/credits` have none). Every AI's last plan is kept by name
+only in `flare.quickview.plans` and shown before this run's first reading, so a restart or a failed try never blanks
+it; signing out of Claude, agy not found or agy in API-key mode forgets it. With Plan ticked and no plan, the foot
+says why: "Claude Code's login names no plan." (after a try) or "Start agy in a Flare tab once to read its plan.".
+Held by `a_failed_try_still_gives_the_plan` (`usage_api.rs`), `plans_are_kept_per_ai` (`flare-settings`
+`quick_view.rs`), `claude_says_why_there_is_no_plan` (`quick_items.rs`), `a_plan_that_comes_late_is_still_sent`
+(`flare-mcp` `agy_status_line.rs`) and `the_plan_shows_when_the_limits_fail_and_is_kept` (`quickview_tests.rs`). Not
+held by a test: agy's real status line (it needs a signed-in agy). Source: Max, 2026-12-12 ("it's not telling me what
+plan I'm on for Claude and agy").

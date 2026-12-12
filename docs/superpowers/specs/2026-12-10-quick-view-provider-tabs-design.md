@@ -210,8 +210,9 @@ The newest reading per AI wins, whatever its source (rule 1408 behaviour, now pe
   `gemini` is the main group, and every other group is a Model limits group.
   - Headings: "Gemini models in agy" and "Other models in agy" (Max's wording).
   - The tooltip on an "Other" row names the group as agy gives it ("Claude and GPT models").
-- **Plan:** `plan_tier`, from the status line only. It is optional, and `agy usage` lacks it. It is kept in memory
-  until Flare quits. It reads "–" until an agy session has run once in a Flare tab.
+- **Plan:** `plan_tier`, from the status line only. It is optional, and `agy usage` lacks it. It is kept in
+  `flare.quickview.plans` (the name only), so it shows across restarts (rule 1529, 2026-12-12; it was kept in memory
+  until Flare quit). It reads "–" until an agy session has run once in a Flare tab.
 - **Credits:** from `agy -p "/credits" --output-format json`, `command.data.remaining_credits` (A5 holds, see
   "Results of step 0"): "N left". It runs right after `agy usage --json`, only while Credits is ticked, and at most
   once in 30 minutes (it is a full headless agy start, review 2026-12-11). While the status line feeds the tab,
@@ -359,8 +360,8 @@ there). So switching the quick view off, or hiding agy, stays in force after a r
   - The usage list is the shared items, with that AI's live values. "n/a" rows are dim, with the line "<AI> does not
     report this."
   - Ticks and order are shared. A tick made on any tab is the tick on every tab.
-  - The foot (rule 1416) speaks for the selected AI: "Open Codex to refresh its login.", "Start agy once to read its
-    plan.", or the account problem for Claude.
+  - The foot (rule 1416) speaks for the selected AI: "Open Codex to refresh its login.", "Start agy in a Flare tab once
+    to read its plan.", or the account problem for Claude.
 - **Agents:** `agents_count` (`quick_items.rs:270`) counts only terminal tabs whose agent is the selected AI.
 - **Screen reader name:** "Quick view, Codex: 5-hour 18 %, weekly 33 %, plan Plus. Opens the choices."
 

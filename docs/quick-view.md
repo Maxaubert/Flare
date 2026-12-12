@@ -90,7 +90,7 @@ Two sources. The newest reading wins, whichever source it came from.
   `claudeAiOauth.accessToken` in `~/.claude/.credentials.json` (or under `CLAUDE_CONFIG_DIR`); on macOS the login
   keychain item "Claude Code-credentials" first. From the answer Flare reads the 5-hour, weekly and Fable limits and
   your extra usage (Credits). The plan (`subscriptionType`, `rateLimitTier`) is read from the same credentials file; no
-  extra request is made for it.
+  extra request is made for it, and it shows even when the request fails (rule 1529).
 - **The status line feed** (optional): Claude Code gives its numbers to a status line command. Pipe them on to Flare
   with one line (below). It is live only while a Claude Code session runs in a Flare tab.
 
@@ -180,6 +180,9 @@ command>`, a line break, and `}`. The brackets keep a command like `cd x && ./sl
 A command the brackets cannot hold safely (on Windows, a `(` or `)` not escaped with `^`, or a `"`) is left alone:
 Flare installs nothing for it.
 
+- agy names its plan (`plan_tier`, for example "Google AI Pro") a few status line runs after it starts; `agy usage`
+  and `agy /credits` do not name it (checked 2026-12-12, agy 1.5.29). So the Plan row needs one agy session in a Flare
+  tab; after that Flare keeps the plan name (only the name) in `flare.quickview.plans` and shows it across restarts.
 - The helper passes agy's data to your own command unchanged, prints your command's output unchanged, and exits 0.
   It sends Flare only the quota and the plan, never your email, folder or conversation.
 - If Flare is moved or removed, or its state file is gone, the `|| (<your original command>)` part still runs your own

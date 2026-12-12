@@ -279,6 +279,33 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Rule 1529: agy names its plan (`plan_tier`, "Google AI Pro") only a few lines after its quota (probe of agy's
+    /// real status line JSON, 2026-12-12, keys as agy sent them). The later line with the plan goes to Flare within
+    /// the 2 s, as its numbers differ.
+    #[test]
+    fn a_plan_that_comes_late_is_still_sent() {
+        let early = r#"{"cwd":"C:\\x","session_id":"","model":{"id":"m"},"version":"1","product":"agy",
+            "quota":{"gemini-5h":{"remaining_fraction":1,"reset_time":"2026-12-12T12:12:16Z","reset_in_seconds":60},
+            "gemini-weekly":{"remaining_fraction":0.07}},"agent_state":"idle","sandbox":{"enabled":false},
+            "terminal_width":140}"#;
+        let late = early.replace(
+            r#""terminal_width""#,
+            r#""plan_tier":"Google AI Pro","terminal_width""#,
+        );
+        assert_eq!(report_params(early).unwrap().get("plan_tier"), None);
+        assert_eq!(
+            report_params(&late).unwrap()["plan_tier"],
+            json!("Google AI Pro")
+        );
+        let dir = std::env::temp_dir().join(format!("flare-mcp-agy-late-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut ch = Record(Vec::new());
+        assert!(send(early, "tok", &mut ch, &dir, 1000));
+        assert!(send(&late, "tok", &mut ch, &dir, 1001));
+        assert_eq!(ch.0[1].1["plan_tier"], json!("Google AI Pro"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn the_original_is_read_from_the_state_file() {
         let dir = std::env::temp_dir().join(format!("flare-mcp-agy-state-{}", std::process::id()));

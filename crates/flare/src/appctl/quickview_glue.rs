@@ -491,7 +491,11 @@ impl AppCtl {
                     })
             },
         );
-        let usage = self.usage.ai(ai, now);
+        let mut usage = self.usage.ai(ai, now);
+        // Rule 1529: before this run's first reading of the plan, the one last read (kept across restarts).
+        if usage.plan.is_none() {
+            usage.plan = flare_settings::quick_view::remembered_plan(&self.prefs, ai.as_str());
+        }
         let limits_at = if ai == AgentKind::Claude {
             self.usage.limits_at()
         } else {
@@ -580,7 +584,19 @@ impl AppCtl {
             self.quick.agy_note = None;
         }
         self.usage.take(AgentKind::Agy, usage, now);
+        self.quick_keep_plan(AgentKind::Agy, false);
         self.quick_redraw();
+    }
+
+    /// Keeps `ai`'s plan as read this run for the next start (rule 1529); `forget` drops the kept one (signed out, not
+    /// found, API-key mode). A plan not read this run leaves the kept one as it is.
+    fn quick_keep_plan(&self, ai: AgentKind, forget: bool) {
+        let plan = self.usage.ai(ai, crate::usage_feed::unix_now()).plan;
+        if forget {
+            flare_settings::quick_view::remember_plan(&self.prefs, ai.as_str(), None);
+        } else if let Some(p) = plan {
+            flare_settings::quick_view::remember_plan(&self.prefs, ai.as_str(), Some(&p));
+        }
     }
 
     /// One try's answer from Codex's source; one that comes after it stopped is dropped.
@@ -591,6 +607,7 @@ impl AppCtl {
         self.quick.codex_note = match a.result {
             Ok(r) => {
                 self.usage.take(AgentKind::Codex, r.usage, a.at_unix);
+                self.quick_keep_plan(AgentKind::Codex, false);
                 r.login
             }
             Err(f) => Some(f),
@@ -607,13 +624,20 @@ impl AppCtl {
             Ok(r) if r.api_key => {
                 self.quick.found.retain(|x| *x != AgentKind::Agy);
                 self.quick_keep_found();
+                self.quick_keep_plan(AgentKind::Agy, true);
                 None
             }
             Ok(r) => {
                 self.usage.take(AgentKind::Agy, r.usage, a.at_unix);
+                self.quick_keep_plan(AgentKind::Agy, false);
                 None
             }
-            Err(f) => Some(f),
+            Err(f) => {
+                if f == Failure::NoLogin {
+                    self.quick_keep_plan(AgentKind::Agy, true);
+                }
+                Some(f)
+            }
         };
         self.quick_redraw();
     }
@@ -727,16 +751,18 @@ impl AppCtl {
             .any(|id| matches!(*id, "ai.five_hour" | "ai.weekly" | "ai.models"));
         let ais = self.quick_ais();
         let ai = facts.ai;
+        let plan_wanted = shown_ids.contains(&"ai.plan") && facts.usage.plan.is_none();
         // The foot speaks for the selected AI (rule 1416).
         let foot = match ai {
-            AgentKind::Claude => qi::foot(facts.limits_at, account, limits_ticked, &tz),
+            AgentKind::Claude => {
+                qi::claude_foot(facts.limits_at, account, limits_ticked, plan_wanted, &tz)
+            }
             _ => {
                 let note = if ai == AgentKind::Codex {
                     self.quick.codex_note
                 } else {
                     self.quick.agy_note
                 };
-                let plan_wanted = shown_ids.contains(&"ai.plan") && facts.usage.plan.is_none();
                 let problem = qi::other_problem(ai, note, plan_wanted);
                 let missing = if limits_ticked && facts.limits_at.is_none() && note.is_none() {
                     format!("Asking {}.", ai.display_name())
@@ -894,13 +920,29 @@ impl AppCtl {
             return;
         }
         self.quick.api_last = Some(match a.result {
+            // Rule 1529: a failed try still brings the plan from the login, and only the plan.
+            Ok(ClaudeReading {
+                failed: Some(f),
+                plan,
+                ..
+            }) => {
+                self.usage.claude_extras(plan, None);
+                self.quick_keep_plan(AgentKind::Claude, false);
+                Err((f, a.retry_unix))
+            }
             Ok(r) => {
                 self.quick_saw(AgentKind::Claude);
                 self.usage.account(r.report, a.at_unix);
                 self.usage.claude_extras(r.plan, r.credits);
+                self.quick_keep_plan(AgentKind::Claude, false);
                 Ok(())
             }
-            Err(f) => Err((f, a.retry_unix)),
+            Err(f) => {
+                if f == Failure::NoLogin {
+                    self.quick_keep_plan(AgentKind::Claude, true);
+                }
+                Err((f, a.retry_unix))
+            }
         });
         self.quick_redraw();
     }
