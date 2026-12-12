@@ -304,6 +304,11 @@ impl UsageState {
         self.limits_from
     }
 
+    /// Claude Code's login is gone: its plan is no longer known (rule 1529).
+    pub fn claude_signed_out(&mut self) {
+        self.claude_plan = None;
+    }
+
     /// Claude's plan (from its login) and credits (from the account's answer); a `None` keeps the last.
     pub fn claude_extras(&mut self, plan: Option<String>, credits: Option<String>) {
         if plan.is_some() {

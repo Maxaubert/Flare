@@ -7295,3 +7295,21 @@ stop can be read from the log. Held by `a_minimise_the_controller_never_heard_do
 `the_watchdog_runs_only_while_something_would_move_and_leaves_a_good_clock_alone` (`appctl/tests/mark_heal_tests.rs`),
 `the_watchdog_leaves_a_right_clock_alone` and `the_watchdog_names_each_stuck_clock` (`flare-agent` `mark_motion.rs`).
 Source: Max, 2026-12-11 ("agent animations have stopped once again ... the animations need to restart on their own").
+
+1529. **The Plan row shows the plan whenever it can be known, apart from the limits.** Claude's plan comes from
+Claude Code's login (`subscriptionType`, `rateLimitTier`) on every try of the account source: a try that fails (busy,
+refused, no connection, an expired token) still brings the plan, with no limits, no credits and no limits time, and the
+foot still says why the try failed. agy's plan is the status line's `plan_tier`, which agy sends only a few runs after
+its quota (probe of agy 1.5.29, 2026-12-12; `agy usage` and `/credits` have none). Every AI's last plan is kept by name
+only in `flare.quickview.plans` and shown before this run's first reading, so a restart or a failed try never blanks
+it. Only a truly gone Claude login forgets Claude's plan (no credentials file, or a whole JSON with no token); a file
+that could not be read or is half-written during a token refresh does not. Only agy's API-key mode forgets agy's plan;
+"agy was not found" does not, since it can be a brief spawn failure. With Plan ticked and no plan, the foot
+says why: "Claude Code's login names no plan." (after a try) or "Start agy in a Flare tab once to read its plan.".
+Held by `a_failed_try_still_gives_the_plan` and `only_a_gone_login_forgets_the_plan` (`usage_api.rs`),
+`plans_are_kept_per_ai` (`flare-settings` `quick_view.rs`), `claude_says_why_there_is_no_plan` (`quick_items.rs`) and
+`the_plan_shows_when_the_limits_fail_and_is_kept` (`quickview_tests.rs`). `a_plan_that_comes_late_is_still_sent`
+(`flare-mcp` `agy_status_line.rs`) is a characterization test: it documents agy's late `plan_tier`, which the helper
+already forwarded. Not
+held by a test: agy's real status line (it needs a signed-in agy). Source: Max, 2026-12-12 ("it's not telling me what
+plan I'm on for Claude and agy").

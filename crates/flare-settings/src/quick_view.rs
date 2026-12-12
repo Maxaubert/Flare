@@ -123,6 +123,54 @@ pub fn set_found_ais(s: &PrefStore, list: &[&str]) {
     }
 }
 
+/// The last plan each AI reported, so the Plan row shows it before a fresh reading and after a restart (rule 1529):
+/// JSON `{"claude":"Max 20x","agy":"Google AI Pro"}`. Plan names only, never anything from a login.
+pub const PLANS_KEY: &str = "flare.quickview.plans";
+/// The longest plan text kept.
+pub const PLAN_MAX: usize = 40;
+
+fn plans_map(s: &PrefStore) -> serde_json::Map<String, Value> {
+    s.get(PLANS_KEY)
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default()
+}
+
+fn plan_ok(p: &str) -> Option<&str> {
+    let p = p.trim();
+    (!p.is_empty() && p.chars().count() <= PLAN_MAX).then_some(p)
+}
+
+/// The plan `ai` last reported; `None` for none, an AI that is not one of [`AIS`] or junk.
+pub fn remembered_plan(s: &PrefStore, ai: &str) -> Option<String> {
+    if !AIS.contains(&ai) {
+        return None;
+    }
+    plans_map(s)
+        .get(ai)
+        .and_then(Value::as_str)
+        .and_then(plan_ok)
+        .map(str::to_string)
+}
+
+/// Keeps `plan` as `ai`'s plan (`None` forgets it). Written only when it changes; an AI that is not one of [`AIS`],
+/// an empty or an over-long plan is never written.
+pub fn remember_plan(s: &PrefStore, ai: &str, plan: Option<&str>) {
+    if !AIS.contains(&ai) {
+        return;
+    }
+    let plan = plan.and_then(plan_ok);
+    let mut map = plans_map(s);
+    if map.get(ai).and_then(Value::as_str) == plan {
+        return;
+    }
+    match plan {
+        Some(p) => map.insert(ai.to_string(), json!(p)),
+        None => map.remove(ai),
+    };
+    s.set(PLANS_KEY, &Value::Object(map).to_string());
+}
+
 /// The AIs whose tab shows (rule 1469): found and not hidden, in the strip's order; Claude alone when none is left.
 pub fn shown_ais(found: &[String], hidden: &[String]) -> Vec<&'static str> {
     let shown: Vec<&'static str> = AIS
@@ -393,6 +441,33 @@ pub fn set_quickview_sections(s: &PrefStore, list: &[QuickSection]) {
 mod tests {
     use super::*;
     use crate::tab_layout::set_tab_layout;
+
+    /// Rule 1529: a plan is kept per AI, forgotten on `None`, and junk or an unknown AI is never kept or read.
+    #[test]
+    fn plans_are_kept_per_ai() {
+        let s = PrefStore::memory();
+        assert_eq!(remembered_plan(&s, AI_CLAUDE), None);
+        remember_plan(&s, AI_CLAUDE, Some("Max 20x"));
+        remember_plan(&s, AI_AGY, Some(" Google AI Pro "));
+        assert_eq!(remembered_plan(&s, AI_CLAUDE).as_deref(), Some("Max 20x"));
+        assert_eq!(
+            remembered_plan(&s, AI_AGY).as_deref(),
+            Some("Google AI Pro")
+        );
+        assert_eq!(remembered_plan(&s, AI_CODEX), None);
+        remember_plan(&s, "other", Some("x"));
+        remember_plan(&s, AI_CODEX, Some(&"x".repeat(PLAN_MAX + 1)));
+        remember_plan(&s, AI_CODEX, Some("  "));
+        assert_eq!(remembered_plan(&s, AI_CODEX), None);
+        assert_eq!(remembered_plan(&s, "other"), None);
+        remember_plan(&s, AI_AGY, None);
+        assert_eq!(remembered_plan(&s, AI_AGY), None);
+        assert_eq!(remembered_plan(&s, AI_CLAUDE).as_deref(), Some("Max 20x"));
+        for junk in ["", "[]", "{", r#"{"claude":5}"#] {
+            s.set(PLANS_KEY, junk);
+            assert_eq!(remembered_plan(&s, AI_CLAUDE), None, "{junk}");
+        }
+    }
 
     #[test]
     fn the_defaults_are_on_usage_bars_above_performance_dials() {

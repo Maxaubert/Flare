@@ -1127,6 +1127,31 @@ pub fn foot(
     }
 }
 
+/// Claude's foot: [`foot`], and when Plan is ticked with no plan after a try (`plan_wanted`), the reason there is
+/// none (rule 1529): a login with no plan in it (an API key, or a login from before plans). A failure's own line wins:
+/// "Not signed in to Claude Code." already says why.
+pub fn claude_foot(
+    limits_at: Option<i64>,
+    account: AccountNote,
+    limits_ticked: bool,
+    plan_wanted: bool,
+    tz: &dyn Fn(i64) -> [i32; 7],
+) -> Foot {
+    let mut f = foot(limits_at, account, limits_ticked, tz);
+    if plan_wanted && account != AccountNote::Asking {
+        let problem = account_problem(account, tz);
+        if matches!(account, AccountNote::Failed(Failure::NoLogin, _)) {
+            f.problem = problem;
+        } else if f.problem.is_empty() {
+            f.problem = CLAUDE_NO_PLAN.to_string();
+        }
+    }
+    f
+}
+
+/// The foot's line when Claude Code's login names no plan.
+pub const CLAUDE_NO_PLAN: &str = "Claude Code's login names no plan.";
+
 /// Why the account gave no reading on its last try; "" while asking or fine. The time of the next try is local
 /// `HH:MM` through `tz` (as the reset times).
 pub fn account_problem(account: AccountNote, tz: &dyn Fn(i64) -> [i32; 7]) -> String {
@@ -1159,7 +1184,9 @@ pub fn other_problem(ai: AgentKind, note: Option<Failure>, plan_wanted: bool) ->
         }
         (AgentKind::Agy, Some(Failure::NoLogin)) => "agy was not found.".into(),
         (AgentKind::Agy, Some(_)) => "agy gave no limits, trying again later.".into(),
-        (AgentKind::Agy, None) if plan_wanted => "Start agy once to read its plan.".into(),
+        (AgentKind::Agy, None) if plan_wanted => {
+            "Start agy in a Flare tab once to read its plan.".into()
+        }
         _ => String::new(),
     }
 }
@@ -1995,11 +2022,38 @@ mod tests {
         );
         assert_eq!(
             other_problem(AgentKind::Agy, None, true),
-            "Start agy once to read its plan."
+            "Start agy in a Flare tab once to read its plan."
         );
         assert_eq!(
             other_problem(AgentKind::Claude, Some(Failure::Busy), true),
             ""
         );
+    }
+
+    /// Rule 1529: Claude's foot names a missing plan only after a try, and a sign-in problem wins.
+    #[test]
+    fn claude_says_why_there_is_no_plan() {
+        let f = claude_foot(None, AccountNote::Asking, false, true, &utc);
+        assert_eq!(f.problem, "", "still asking");
+        let f = claude_foot(Some(1), AccountNote::Fine, false, true, &utc);
+        assert_eq!(f.problem, CLAUDE_NO_PLAN);
+        let f = claude_foot(Some(1), AccountNote::Fine, true, false, &utc);
+        assert_eq!(f.problem, "", "the plan is known or not ticked");
+        let f = claude_foot(
+            None,
+            AccountNote::Failed(Failure::NoLogin, 0),
+            false,
+            true,
+            &utc,
+        );
+        assert_eq!(f.problem, "Not signed in to Claude Code.");
+        let f = claude_foot(
+            None,
+            AccountNote::Failed(Failure::Busy, 0),
+            true,
+            true,
+            &utc,
+        );
+        assert!(f.problem.starts_with("Anthropic is busy"), "{}", f.problem);
     }
 }
