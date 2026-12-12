@@ -40,7 +40,7 @@ pub enum Kind {
     Text,
     /// A battery: a gauge whose tone warns when low, not when full.
     Battery,
-    /// A group's heading on the card ("Gemini models in agy"): 14 px of dim words, no value.
+    /// A group's heading on the card (a Codex model group's name): 14 px of dim words, no value.
     Heading,
     /// The AI strip's place on the card (provider tabs): drawn by the card itself, never as a row.
     Strip,
@@ -322,9 +322,6 @@ impl Default for Facts {
 
 /// What the card shows for an item an AI never reports.
 pub const NA: &str = "n/a";
-/// The headings of agy's groups (Max's wording).
-pub const AGY_MAIN: &str = "Gemini models in agy";
-pub const AGY_OTHER: &str = "Other models in agy";
 /// A heading row and the room under it.
 pub const HEADING_H: f32 = 14.0;
 pub const HEADING_GAP: f32 = 6.0;
@@ -353,7 +350,7 @@ pub fn ticks_on(fraction: Option<f32>) -> i32 {
 pub struct Item {
     pub id: &'static str,
     pub name: &'static str,
-    /// The card's label: the item's, or a limit's own ("Fable", agy's "5-hour"), or a heading's words.
+    /// The card's label: the item's, or a limit's own ("Fable", a group's "5-hour"), or a heading's words.
     pub label: String,
     pub kind: Kind,
     /// This AI never reports the item: dim "n/a", no ticks, tone 0 (rule 1462).
@@ -596,7 +593,7 @@ fn limit_parts(
     }
 }
 
-/// One card row of a limit, under the shared item `d` ("ai.models", or agy's "ai.five_hour" for a group's 5-hour).
+/// One card row of a limit, under the shared item `d` ("ai.models").
 fn limit_item(
     d: &'static ItemDef,
     l: &NamedLimit,
@@ -654,10 +651,9 @@ struct Entry {
 /// The usage section's rows for the selected AI, in one order for every AI (rule 1462, Max 2026-12-11: "one order
 /// everywhere"): the main limits first, 5-hour then Weekly, whatever the ticks' order; then the Model limits, a named
 /// group under its own heading, each group 5-hour, then Weekly, then any other window; then the words (Plan, Credits,
-/// Agents) in the ticks' order. On agy, the 5-hour and Weekly items are the Gemini group, under "Gemini models in agy";
-/// Model limits are the other groups, under "Other models in agy", each window following its shared tick. A hairline
-/// comes before the words when a heading came before them (on agy, whenever anything came before them), so no row
-/// reads as under a model heading that is not its own.
+/// Agents) in the ticks' order. A hairline comes before the words when a heading came before them, so no row reads as
+/// under a model heading that is not its own. agy goes the same way as every AI (rule 1530): it reports only its
+/// Gemini group, so it draws no headings and no Model limits, and its card is never taller for being agy.
 fn usage_entries(
     s: &QuickSection,
     caps: &Caps,
@@ -666,57 +662,26 @@ fn usage_entries(
 ) -> Vec<Entry> {
     let ticked = shown_in(s, caps);
     let on = |id: &str| ticked.iter().any(|d| d.id == id);
-    let agy = f.ai == AgentKind::Agy;
     let mut out: Vec<Entry> = Vec::new();
     let push = |out: &mut Vec<Entry>, item: Item| out.push(Entry { item, rule: false });
     let models_def = def("ai.models").unwrap_or(&ITEMS[1]);
-    let main: Vec<&&ItemDef> = ["ai.five_hour", "ai.weekly"]
+    for d in ["ai.five_hour", "ai.weekly"]
         .iter()
         .filter_map(|id| ticked.iter().find(|d| d.id == *id))
-        .collect();
-    if !main.is_empty() {
-        if agy {
-            push(&mut out, heading(AGY_MAIN));
-        }
-        for d in main {
-            push(&mut out, item(d, f, tz));
-        }
+    {
+        push(&mut out, item(d, f, tz));
     }
     if on("ai.models") {
-        let window_on = |w: Window| {
-            !agy || match w {
-                Window::FiveHour => on("ai.five_hour"),
-                Window::Weekly => on("ai.weekly"),
-                Window::Other => true,
+        let mut group: Option<&Option<String>> = None;
+        for l in crate::usage_feed::ordered(f.usage.models()) {
+            if !l.group_name.is_empty() && group != Some(&l.group) {
+                push(&mut out, heading(&l.group_name));
             }
-        };
-        let rows: Vec<&NamedLimit> = crate::usage_feed::ordered(f.usage.models())
-            .into_iter()
-            .filter(|l| window_on(l.window))
-            .collect();
-        if agy {
-            if !rows.is_empty() {
-                push(&mut out, heading(AGY_OTHER));
-            }
-            for l in rows {
-                push(&mut out, limit_item(models_def, l, f, tz));
-            }
-        } else {
-            let mut group: Option<&Option<String>> = None;
-            for l in rows {
-                if !l.group_name.is_empty() && group != Some(&l.group) {
-                    push(&mut out, heading(&l.group_name));
-                }
-                group = Some(&l.group);
-                push(&mut out, limit_item(models_def, l, f, tz));
-            }
+            group = Some(&l.group);
+            push(&mut out, limit_item(models_def, l, f, tz));
         }
     }
-    let had = if agy {
-        !out.is_empty()
-    } else {
-        out.iter().any(|e| e.item.kind == Kind::Heading)
-    };
+    let had = out.iter().any(|e| e.item.kind == Kind::Heading);
     for (k, d) in ticked
         .iter()
         .filter(|d| !matches!(d.id, "ai.weekly" | "ai.five_hour" | "ai.models"))
@@ -765,7 +730,7 @@ pub struct CardRow {
 /// The card's rows, section by section in the list's order, each in its own style; and the card's height. A section
 /// with nothing to draw takes no room. The usage section draws the selected AI (provider tabs): the strip of AIs at
 /// its top when more than one shows (a [`Kind::Strip`] row the glue takes out), group headings, and a hairline before
-/// agy's words.
+/// the words when a heading came before them.
 pub fn card_layout(
     list: &[QuickSection],
     caps: &Caps,
@@ -1772,34 +1737,18 @@ mod tests {
         assert_eq!((a[3], a[4]), (b[3], b[4]));
         assert_ne!(a[..3], b[..3]);
     }
+    /// agy as its source gives it (rule 1530): the Gemini group only, no group, no heading.
     fn agy_facts() -> Facts {
         let mut f = facts();
         f.ai = AgentKind::Agy;
-        let lim = |g: Option<&str>, w, used| NamedLimit {
+        let lim = |w, label, used| NamedLimit {
             as_left: true,
-            group_name: if g.is_some() {
-                "Claude and GPT models".into()
-            } else {
-                String::new()
-            },
-            ..NamedLimit::pct(
-                g,
-                w,
-                if w == Window::FiveHour {
-                    "5-hour"
-                } else {
-                    "Weekly"
-                },
-                used,
-                None,
-            )
+            ..NamedLimit::pct(None, w, label, used, None)
         };
         f.usage = AiUsage {
             limits: vec![
-                lim(None, Window::FiveHour, 30.0),
-                lim(None, Window::Weekly, 15.0),
-                lim(Some("3p"), Window::FiveHour, 60.0),
-                lim(Some("3p"), Window::Weekly, 10.0),
+                lim(Window::FiveHour, "5-hour", 30.0),
+                lim(Window::Weekly, "Weekly", 15.0),
             ],
             plan: Some("Pro".into()),
             credits: Some("250 left".into()),
@@ -1815,12 +1764,23 @@ mod tests {
         list
     }
 
-    /// Rule 1462: agy's 5-hour and Weekly are the Gemini group under its heading, Model limits the other groups under
-    /// theirs, each window following its shared tick; a hairline comes before the words. One order everywhere: inside
-    /// every group 5-hour comes before Weekly, though the ticks put Weekly first.
+    /// Rule 1530 (Max 2026-12-12: "just show weekly, one weekly, drop the other one ... it's taller than the
+    /// others"): agy draws its one Weekly with no heading and no hairline before the words, so its card is exactly as
+    /// tall as another AI's with the same rows. 5-hour still follows its shared tick, before Weekly (rule 1462).
     #[test]
-    fn agy_groups_draw_under_their_headings() {
+    fn agy_draws_one_weekly_and_is_never_taller() {
         let f = agy_facts();
+        // The default ticks: one Weekly row, nothing for Model limits.
+        let list = usage_list(&["ai.weekly", "ai.models"]);
+        let (rows, h) = card_layout(&list, &all_caps(), &f, &utc);
+        let got: Vec<(String, &str, f32, bool)> = rows
+            .iter()
+            .map(|r| (r.item.label.clone(), r.item.value.as_str(), r.y, r.rule))
+            .collect();
+        assert_eq!(got, vec![("Weekly".to_string(), "15%", CARD_PAD, false)]);
+        assert_eq!(h, CARD_PAD + BAR_H + CARD_PAD);
+        assert!(rows.iter().all(|r| r.item.kind != Kind::Heading));
+        // Everything ticked: 5-hour, Weekly, then the words 8 px apart, no hairline.
         let list = usage_list(&[
             "ai.weekly",
             "ai.models",
@@ -1836,44 +1796,32 @@ mod tests {
         assert_eq!(
             got,
             vec![
-                (AGY_MAIN.to_string(), "", 10.0, false),
-                ("5-hour".into(), "30%", 30.0, false),
-                ("Weekly".into(), "15%", 58.0, false),
-                (AGY_OTHER.to_string(), "", 86.0, false),
-                ("5-hour".into(), "60%", 106.0, false),
-                ("Weekly".into(), "10%", 134.0, false),
-                ("Plan".into(), "Pro", 173.0, true),
-                ("Credits".into(), "250 left", 201.0, false),
+                ("5-hour".into(), "30%", 10.0, false),
+                ("Weekly".into(), "15%", 38.0, false),
+                ("Plan".into(), "Pro", 66.0, false),
+                ("Credits".into(), "250 left", 94.0, false),
             ]
         );
-        assert_eq!(h, 221.0 + CARD_PAD);
+        assert_eq!(h, 114.0 + CARD_PAD);
         // The popover says what is left.
         assert!(
-            rows[2].item.detail.starts_with("85% left"),
+            rows[1].item.detail.starts_with("85% left"),
             "{}",
-            rows[2].item.detail
+            rows[1].item.detail
         );
-        // Unticking 5-hour hides both groups' 5-hour rows.
-        let list = usage_list(&["ai.weekly", "ai.models"]);
-        let (rows, _) = card_layout(&list, &all_caps(), &f, &utc);
-        let labels: Vec<String> = rows.iter().map(|r| r.item.label.clone()).collect();
-        assert_eq!(labels, vec![AGY_MAIN, "Weekly", AGY_OTHER, "Weekly"]);
-        // In Dials, a heading starts its own row of dials.
-        let mut list = usage_list(&["ai.weekly", "ai.models", "ai.five_hour"]);
-        list[0].style = SectionStyle::Dials;
-        let (rows, _) = card_layout(&list, &all_caps(), &f, &utc);
-        let got: Vec<(i32, f32)> = rows.iter().map(|r| (r.col, r.y)).collect();
-        assert_eq!(
-            got,
-            vec![
-                (-1, 10.0),
-                (0, 30.0),
-                (1, 30.0),
-                (-1, 84.0),
-                (0, 104.0),
-                (1, 104.0)
-            ]
-        );
+        // The same rows on Codex take the same height.
+        let mut codex = f.clone();
+        codex.ai = AgentKind::Codex;
+        for l in &mut codex.usage.limits {
+            l.as_left = false;
+        }
+        assert_eq!(card_layout(&list, &all_caps(), &codex, &utc).1, h);
+        // Only Model limits ticked: agy has none, so the one "Models –" row keeps the card clickable (rule 1404).
+        let list = usage_list(&["ai.models"]);
+        let (rows, h) = card_layout(&list, &all_caps(), &f, &utc);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].item.value, NONE);
+        assert_eq!(h, CARD_PAD + BAR_H + CARD_PAD);
     }
 
     /// Rule 1462: one tick list for every AI: the same ticks draw each AI's own numbers; Codex's model limits sit under

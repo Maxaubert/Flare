@@ -28,7 +28,7 @@ is the tick on every tab.
 | Item | Claude | Codex | Antigravity |
 |---|---|---|---|
 | Weekly | the weekly limit | the weekly window | the Gemini models' weekly limit |
-| Model limits | Fable | each extra model limit, under its name | "Other models in agy" (Claude and GPT models) |
+| Model limits | Fable | each extra model limit, under its name | none (agy's "Claude and GPT models" limits are left out) |
 | 5-hour | the 5-hour limit | the 5-hour window | the Gemini models' 5-hour limit |
 | Plan | from your login ("Max 20x") | from the answer ("Plus") | from agy's status line ("–" until an agy session ran in a Flare tab) |
 | Credits | your extra usage ("Off", "$12.50 of $50") | your credit balance | "N left" from `/credits` |
@@ -39,8 +39,10 @@ the model limits, each group under its heading and again 5-hour then Weekly (the
 Credits and Agents working in the order you set. So dragging moves only those last three; the limit rows keep their
 fixed order, and a main row never sits under a model heading.
 
-agy's rows sit under two headings: "Gemini models in agy" and "Other models in agy". Codex's extra model limits sit
-under their own name. "–" means no reading yet. "n/a" (dim) would mean the AI never reports that item; no item is
+agy shows only its Gemini models' limits, with no heading, like the main rows of the other AIs: with the default ticks
+that is one Weekly row, so agy's card is no taller than the others' (Max, 2026-12-12: "just show weekly, one weekly,
+drop the other one"). Flare drops agy's other group ("Claude and GPT models") when it reads agy's answer. Codex's extra
+model limits sit under their own name. "–" means no reading yet. "n/a" (dim) would mean the AI never reports that item; no item is
 "n/a" today.
 
 **Performance**: CPU, CPU cores, RAM, GPU, VRAM, GPU temp, CPU temp, Disk (the system drive), Disk activity, Network,

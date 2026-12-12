@@ -11,8 +11,10 @@
 //! leave behind that still holds stdout is not waited for past [`READ_GRACE`].
 //!
 //! Group keys come from bucket ids, never names: the id before its last `-` is the group (`gemini`, `3p`), after it
-//! the window (`5h`, `weekly`). Group `gemini` is the main group; any other is a Model limits group. agy reports what
-//! is left; the card shows what is used.
+//! the window (`5h`, `weekly`). Only group `gemini`, the main group, is read; every other group (`3p`, "Claude and GPT
+//! models") is dropped at the source (Max 2026-12-12: "just show weekly, one weekly, drop the other one"; rule 1530),
+//! so agy draws its Weekly like every other AI, with no headings. agy reports what is left; the card shows what is
+//! used.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -120,13 +122,15 @@ fn group_of(id: &str) -> &str {
 }
 
 /// One bucket as a limit: `remaining_fraction` (0 to 1, clamped) as percent used, or `remaining_amount` as "N left".
-/// A bucket with neither, or `disabled`, is dropped.
+/// A bucket with neither, `disabled`, or outside the main group (rule 1530) is dropped.
 fn bucket(id: &str, b: &Value, group_name: &str, name: Option<&str>) -> Option<NamedLimit> {
     if id.is_empty() || id.len() > 64 || b.get("disabled").and_then(Value::as_bool) == Some(true) {
         return None;
     }
+    if group_of(id) != MAIN_GROUP {
+        return None;
+    }
     let window = window_of(id, b.get("window").and_then(Value::as_str));
-    let group = group_of(id);
     let frac = b
         .get("remaining_fraction")
         .and_then(Value::as_f64)
@@ -150,7 +154,7 @@ fn bucket(id: &str, b: &Value, group_name: &str, name: Option<&str>) -> Option<N
             .collect(),
     };
     Some(NamedLimit {
-        group: (group != MAIN_GROUP).then(|| group.to_string()),
+        group: None,
         group_name: group_name.chars().take(60).collect(),
         window,
         name: label,
@@ -165,10 +169,8 @@ fn bucket(id: &str, b: &Value, group_name: &str, name: Option<&str>) -> Option<N
     })
 }
 
-/// The one order every AI draws (rule 1462): the main group first, then each other group by its key (agy's own order
-/// of groups is a map's, so its key keeps it fixed); inside each, 5-hour, then Weekly, then any other window.
+/// The one order every AI draws (rule 1462): 5-hour, then Weekly, then any other window.
 fn sort(limits: &mut Vec<NamedLimit>) {
-    limits.sort_by(|a, b| (a.group.is_some(), &a.group).cmp(&(b.group.is_some(), &b.group)));
     crate::usage_feed::order(limits);
 }
 
@@ -424,8 +426,9 @@ mod tests {
 
     const FIXTURE: &str = include_str!("../tests/fixtures/agy_usage.json");
 
+    /// Rule 1530: only the Gemini group is read; "Claude and GPT models" (`3p`) is dropped, so agy draws one Weekly.
     #[test]
-    fn the_fixture_reads_groups_by_id() {
+    fn the_fixture_reads_only_the_gemini_group() {
         let u = parse_usage(FIXTURE).unwrap();
         let rows: Vec<(Option<&str>, Window, Option<f32>, bool)> = u
             .limits
@@ -444,19 +447,17 @@ mod tests {
             vec![
                 (None, Window::FiveHour, Some(30.0), true),
                 (None, Window::Weekly, Some(59.0), true),
-                (Some("3p"), Window::FiveHour, Some(0.0), false),
-                (Some("3p"), Window::Weekly, Some(0.0), false),
             ]
         );
-        assert_eq!(u.limits[2].group_name, "Claude and GPT models");
+        assert_eq!(u.models().count(), 0, "no Model limits on agy");
         assert!(u.limits.iter().all(|l| l.as_left));
         assert_eq!(u.plan, None, "agy usage has no plan");
     }
 
     #[test]
     fn amounts_unknown_groups_and_junk() {
-        let u = parse_usage(r#"{"command":{"data":{"groups":[{"name":"New","buckets":[{"id":"new-5h","window":"5h","remaining_amount":12},{"id":"new-month","window":"month","remaining_fraction":0.25,"name":"Monthly"},{"id":"x-5h","disabled":true,"remaining_fraction":1}]}]}}}"#).unwrap();
-        assert_eq!(u.limits.len(), 2);
+        let u = parse_usage(r#"{"command":{"data":{"groups":[{"name":"Gemini","buckets":[{"id":"gemini-5h","window":"5h","remaining_amount":12},{"id":"gemini-month","window":"month","remaining_fraction":0.25,"name":"Monthly"},{"id":"gemini-x","disabled":true,"remaining_fraction":1}]},{"name":"New","buckets":[{"id":"new-weekly","window":"weekly","remaining_fraction":0.5}]}]}}}"#).unwrap();
+        assert_eq!(u.limits.len(), 2, "another group is dropped");
         assert_eq!((u.limits[0].left, u.limits[0].used), (Some(12.0), None));
         assert_eq!(
             (u.limits[1].window, u.limits[1].name.as_str()),
@@ -472,16 +473,16 @@ mod tests {
     #[test]
     fn the_status_line_quota_reads_only_buckets() {
         let q = serde_json::json!({"gemini-5h": {"remaining_fraction": 0.7, "reset_time": "2026-12-10T12:00:00Z"},
-            "3p-weekly": {"remaining_fraction": 2.0}, "bad": 5});
+            "gemini-weekly": {"remaining_fraction": 2.0}, "3p-weekly": {"remaining_fraction": 0.5}, "bad": 5});
         let l = quota_limits(&q);
-        assert_eq!(l.len(), 2);
+        assert_eq!(l.len(), 2, "the 3p group is dropped (rule 1530)");
         assert_eq!(
             (l[0].group.as_deref(), l[0].used.map(f32::round)),
             (None, Some(30.0))
         );
         assert_eq!(
-            (l[1].group.as_deref(), l[1].used),
-            (Some("3p"), Some(0.0)),
+            (l[1].window, l[1].group.as_deref(), l[1].used),
+            (Window::Weekly, None, Some(0.0)),
             "clamped"
         );
         assert_eq!(

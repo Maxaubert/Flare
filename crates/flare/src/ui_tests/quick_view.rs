@@ -1102,7 +1102,7 @@ fn side_with_strip_at(
 }
 
 /// The facts as this AI's reading gives them: Claude's are `facts()`; Codex has a 5-hour, a Weekly and one model
-/// limit; agy reports what is left, its Gemini group and one other group under their headings.
+/// limit; agy reports what is left, its Gemini group only (rule 1530).
 fn facts_for(ai: crate::usage_feed::AgentKind) -> Facts {
     use crate::usage_feed::AgentKind;
     let mut f = facts();
@@ -1131,15 +1131,11 @@ fn facts_for(ai: crate::usage_feed::AgentKind) -> Facts {
             };
         }
         AgentKind::Agy => {
-            let lim = |g: Option<&str>, w: Window, used: f32| NamedLimit {
+            // Only the Gemini group: its source drops every other (rule 1530).
+            let lim = |w: Window, used: f32| NamedLimit {
                 as_left: true,
-                group_name: if g.is_some() {
-                    "Claude and GPT models".into()
-                } else {
-                    String::new()
-                },
                 ..NamedLimit::pct(
-                    g,
+                    None,
                     w,
                     if w == Window::FiveHour {
                         "5-hour"
@@ -1151,12 +1147,7 @@ fn facts_for(ai: crate::usage_feed::AgentKind) -> Facts {
                 )
             };
             f.usage = AiUsage {
-                limits: vec![
-                    lim(None, Window::FiveHour, 30.0),
-                    lim(None, Window::Weekly, 15.0),
-                    lim(Some("3p"), Window::FiveHour, 60.0),
-                    lim(Some("3p"), Window::Weekly, 10.0),
-                ],
+                limits: vec![lim(Window::FiveHour, 30.0), lim(Window::Weekly, 15.0)],
                 plan: Some("Pro".into()),
                 credits: Some("250 left".into()),
                 at: Some(NOW - 60),
@@ -1208,6 +1199,28 @@ fn a_logo_press_picks_its_ai_and_never_opens_the_popover() {
     h.key_text(&char::from(Key::LeftArrow).to_string());
     let ids: Vec<String> = three_ais(0)[1..].iter().map(|a| a.id.to_string()).collect();
     assert_eq!(*picked.borrow(), ids, "Codex, then Antigravity");
+}
+
+/// Rule 1530: with the default ticks agy draws one Weekly row, no headings, so its card is as tall as another AI's
+/// with the same rows (Max 2026-12-12: "right now it's taller than the others").
+#[test]
+fn agys_card_is_as_tall_as_anothers_with_the_same_rows() {
+    use crate::usage_feed::AgentKind;
+    let bars = sections(
+        &["ai.weekly", "ai.models"],
+        SectionStyle::Bars,
+        &[],
+        SectionStyle::Dials,
+    );
+    let agy = facts_for(AgentKind::Agy);
+    let (rows, _) = card_with(&bars, &agy);
+    assert_eq!(rows.iter().filter(|r| r.kind != 4).count(), 1, "one Weekly");
+    let mut codex = facts_for(AgentKind::Codex);
+    codex.usage.limits.retain(|l| l.group.is_none());
+    let (ha, _) = side_with_strip_at(1.0, &bars, three_ais(2), agy);
+    let (hc, _) = side_with_strip_at(1.0, &bars, three_ais(1), codex);
+    assert!(ha.comp.get_quick_h() > 0.0);
+    assert_eq!(ha.comp.get_quick_h(), hc.comp.get_quick_h());
 }
 
 /// Rule 1469: with one AI there is no strip; a press where it would be opens the popover.
@@ -1303,8 +1316,8 @@ fn screenshots_of_the_card_and_the_popover() {
             &[],
             SectionStyle::Dials,
         );
-        // Each AI with its own numbers: Weekly, Model limits, 5-hour and Plan in Bars (agy's groups under their
-        // headings; its card is taller than its half of the sidebar, so Plan is scrolled out of view).
+        // Each AI with its own numbers: Weekly, Model limits, 5-hour and Plan in Bars (agy: its Gemini group only, no
+        // headings, rule 1530).
         let bars = sections(
             &["ai.weekly", "ai.models", "ai.five_hour", "ai.plan"],
             SectionStyle::Bars,

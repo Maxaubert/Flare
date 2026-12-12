@@ -6627,13 +6627,12 @@ HWiNFO reopen (they need a live WMI provider or shared memory). Source: review o
 are shared (`ai.weekly`, `ai.models`, `ai.five_hour`, `ai.plan`, `ai.credits`, `ai.agents`; the old `claude.*` ids are
 migrated by `RENAMED`), so a tick made on one AI's tab is the tick on every tab. An item an AI never reports reads a dim
 "n/a" with no ticks and tone 0 (none today: agy's Credits come from `/credits`); an item with no reading yet reads "–".
-Model limits draw every non-main group under a heading (Claude's Fable row, Codex's `additional_rate_limits` by name,
-agy's "Other models in agy"); agy's 5-hour and Weekly are the Gemini group under "Gemini models in agy", each following
-its shared tick. One order everywhere (Max, 2026-12-11): the card draws the main limits first, 5-hour then Weekly
+Model limits draw every non-main group under a heading (Claude's Fable row, Codex's `additional_rate_limits` by name);
+agy has none since rule 1530. One order everywhere (Max, 2026-12-11): the card draws the main limits first, 5-hour then Weekly
 whatever the ticks' order, then the model groups (each group 5-hour, Weekly, then other windows by name, `usage_feed::ordered`;
 Codex and agy readings are kept in that order), then the words in the ticks' order, after a hairline when a heading came
 before them, so a main row never lands under a model heading. In Dials a heading starts its own row. With only Model limits ticked and none to draw, one "Models –"
-row keeps the card clickable (rule 1404). Held by `agy_groups_draw_under_their_headings`,
+row keeps the card clickable (rule 1404). Held by `agy_draws_one_weekly_and_is_never_taller`,
 `codex_main_rows_come_first_and_every_group_is_5_hour_then_weekly` (`quick_items.rs`), `one_order_for_every_ai`
 (`usage_feed.rs`),
 `the_shared_ticks_draw_each_ais_numbers`, `an_item_never_reported_reads_na` and
@@ -6751,3 +6750,14 @@ Held by `a_failed_try_still_gives_the_plan` and `only_a_gone_login_forgets_the_p
 already forwarded. Not
 held by a test: agy's real status line (it needs a signed-in agy). Source: Max, 2026-12-12 ("it's not telling me what
 plan I'm on for Claude and agy").
+
+1530. **agy draws only its Gemini group: one Weekly, no headings, never taller than another AI's card.** agy reports a
+Gemini group (`gemini-5h`, `gemini-weekly`) and a "Claude and GPT models" group (`3p-*`). `agy_usage::bucket` keeps
+only the main group (`MAIN_GROUP`, "gemini") from both sources (`agy usage --json` and the status line's `quota`), so
+agy has no Model limits, and `quick_items::usage_entries` has no agy branch: no "Gemini models in agy" or "Other
+models in agy" heading and no agy-only hairline before the words. With the default ticks (Weekly, Model limits) agy's
+card is one Weekly row, 40 px; before, it was two headings and two Weekly rows, 88 px. 5-hour still follows its shared
+tick. Held by `the_fixture_reads_only_the_gemini_group` and `the_status_line_quota_reads_only_buckets`
+(`agy_usage.rs`), `agy_draws_one_weekly_and_is_never_taller` (`quick_items.rs`) and
+`agys_card_is_as_tall_as_anothers_with_the_same_rows` (`ui_tests/quick_view.rs`). Source: Max, 2026-12-12 ("make agy
+in the quick view just show weekly, one weekly, drop the other one, and right now it's taller than the others").
