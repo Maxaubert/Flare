@@ -149,6 +149,23 @@ pub enum BlockModel {
     /// over the page (machine pairing PR 1, rule 1251), not a block.
     MachineHead,
     Machine(machines::MachineRow),
+    /// One line of a tick list (rule 1532, the Git info switch's "Show" list).
+    Tick(TickRow),
+}
+
+/// One line of a tick list (rule 1532): a tick box and its words, and at the right a sample of what it shows. `off`
+/// greys the line and takes no press (the switch above it is off). `head` is a small heading drawn above the first
+/// line ("Show"), "" for none.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TickRow {
+    pub id: &'static str,
+    pub label: String,
+    pub on: bool,
+    pub off: bool,
+    pub sample: String,
+    /// The sample's ink: 0 dim, 1 red, 2 purple.
+    pub tone: i32,
+    pub head: String,
 }
 
 /// The Save changes action in a section heading (Mark colours).

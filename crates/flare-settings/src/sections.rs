@@ -23,6 +23,8 @@ pub const SECTIONS: &[(&str, &str)] = &[
 /// This app's own sections (`appOptions.ts`, `APP_SECTIONS`). `about` has no heading.
 pub const APP_SECTIONS: &[(&str, &str)] = &[
     ("window", "Window"),
+    // Rule 1532: the Git info switch and its tick list, on the Appearance page under Window.
+    ("sidebar", "Sidebar"),
     ("opening", "Opening terminals"),
     ("keys", "Keys"),
     ("links", "Links"),

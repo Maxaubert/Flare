@@ -1,8 +1,9 @@
 //! Sidebar prefs (Task 3): the tab sidebar's mode (open or collapsed) and its width in logical pixels.
 //! Keys `flare.window.sidebar` ("open" | "collapsed", fallback open) and `flare.window.sidebarWidth`
-//! (a number, clamped to 150..=420, whole; junk reads the initial 220).
+//! (a number, clamped to 150..=420, whole; junk reads the initial 220). The Git info switch and its tick list
+//! (rule 1532): `flare.sidebar.git` (off unless "1") and one key a tick (on unless "0").
 
-use crate::kv::{PrefStore, Subscription, on_any_change};
+use crate::kv::{PrefStore, Subscription, bool_pref_get, bool_pref_set, on_any_change};
 
 const MODE_KEY: &str = "flare.window.sidebar";
 const WIDTH_KEY: &str = "flare.window.sidebarWidth";
@@ -68,6 +69,53 @@ pub fn sidebar_width(s: &PrefStore) -> i32 {
 
 pub fn set_sidebar_width(s: &PrefStore, px: f64) {
     s.set(WIDTH_KEY, &valid_sidebar_width_num(px).to_string());
+}
+
+/// The Git info switch: small marks next to each session's name. Off by default (owner, 2026-12-12).
+pub const GIT_KEY: &str = "flare.sidebar.git";
+
+/// The tick list under the switch: (row id, key, label). All ticked by default.
+pub const GIT_TICKS: [(&str, &str, &str); 5] = [
+    ("git-push", "flare.sidebar.git.push", "Commits to push"),
+    ("git-pull", "flare.sidebar.git.pull", "Commits to pull"),
+    ("git-pr", "flare.sidebar.git.pr", "Open PR number"),
+    (
+        "git-fail",
+        "flare.sidebar.git.fail",
+        "CI failed (PR number in red)",
+    ),
+    (
+        "git-merged",
+        "flare.sidebar.git.merged",
+        "PR merged (PR number in purple)",
+    ),
+];
+
+pub fn git_on(s: &PrefStore) -> bool {
+    bool_pref_get(s, GIT_KEY, false)
+}
+
+pub fn set_git_on(s: &PrefStore, on: bool) {
+    bool_pref_set(s, GIT_KEY, on);
+}
+
+/// Whether the tick with this row id is on (an unknown id is off).
+pub fn git_tick(s: &PrefStore, id: &str) -> bool {
+    GIT_TICKS
+        .iter()
+        .find(|(i, _, _)| *i == id)
+        .is_some_and(|(_, k, _)| bool_pref_get(s, k, true))
+}
+
+/// Sets the tick with this row id; false for an id that is no tick.
+pub fn set_git_tick(s: &PrefStore, id: &str, on: bool) -> bool {
+    match GIT_TICKS.iter().find(|(i, _, _)| *i == id) {
+        Some((_, k, _)) => {
+            bool_pref_set(s, k, on);
+            true
+        }
+        None => false,
+    }
 }
 
 pub fn toggle_sidebar_mode(s: &PrefStore) {
@@ -152,5 +200,21 @@ mod tests {
         assert_eq!(sidebar_mode(&s), SidebarMode::Collapsed);
         toggle_sidebar_mode(&s);
         assert_eq!(sidebar_mode(&s), SidebarMode::Open);
+    }
+
+    #[test]
+    fn git_info_is_off_and_every_tick_on_until_chosen() {
+        let s = PrefStore::memory();
+        assert!(!git_on(&s));
+        for (id, _, _) in GIT_TICKS {
+            assert!(git_tick(&s, id), "{id}");
+        }
+        set_git_on(&s, true);
+        assert!(git_on(&s));
+        assert!(set_git_tick(&s, "git-pull", false));
+        assert!(!git_tick(&s, "git-pull"));
+        assert_eq!(s.get("flare.sidebar.git.pull").as_deref(), Some("0"));
+        assert!(!set_git_tick(&s, "git-nope", true));
+        assert!(!git_tick(&s, "git-nope"));
     }
 }
