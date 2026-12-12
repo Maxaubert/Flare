@@ -427,6 +427,8 @@ pub enum CtlOp {
     UsageReport {
         tab: String,
         report: crate::usage_feed::Report,
+        /// The tab's own context in use (rule 1531), for its menu's "Compact" row; never the quick view's.
+        context: crate::usage_feed::ContextNews,
     },
     /// `usage.report` with `provider: "agy"` (provider tabs, rule 1463): agy's quota and plan from Flare's agy status
     /// line helper, vetted on the call thread. Never lands on Claude.
@@ -3308,7 +3310,12 @@ impl AppDispatcher {
                             &params,
                             crate::usage_feed::unix_now(),
                         );
-                        self.ask(CtlOp::UsageReport { tab, report })
+                        let context = crate::usage_feed::ContextNews::from_params(&params);
+                        self.ask(CtlOp::UsageReport {
+                            tab,
+                            report,
+                            context,
+                        })
                     }
                     Some("agy") => {
                         let usage = crate::usage_feed::AiUsage {
@@ -5335,13 +5342,22 @@ mod tests {
     /// `no_tab`.
     #[test]
     fn usage_report_is_vetted_and_only_a_tabs_own_token_sends_it() {
-        let seen: Arc<Mutex<Vec<(String, crate::usage_feed::Report)>>> =
-            Arc::new(Mutex::new(Vec::new()));
+        type Seen = (
+            String,
+            crate::usage_feed::Report,
+            crate::usage_feed::ContextNews,
+        );
+        let seen: Arc<Mutex<Vec<Seen>>> = Arc::new(Mutex::new(Vec::new()));
         let got = seen.clone();
         let r = rig(
             move |op| {
-                if let CtlOp::UsageReport { tab, report } = op {
-                    got.lock().unwrap().push((tab.clone(), *report));
+                if let CtlOp::UsageReport {
+                    tab,
+                    report,
+                    context,
+                } = op
+                {
+                    got.lock().unwrap().push((tab.clone(), *report, *context));
                 }
                 Ok(json!({}))
             },
@@ -5363,8 +5379,9 @@ mod tests {
             "the token's tab, never the call's"
         );
         assert_eq!(first.1.five_hour.map(|l| l.used), Some(100.0));
-        // An older flare-mcp's `context` is ignored, never an error (rule 1418).
         assert_eq!(first.1.weekly, None);
+        // The context is the tab's own, apart from the limits (rules 1418 and 1531).
+        assert_eq!(first.2, crate::usage_feed::ContextNews::Used(41.0));
         let ui = ctx(Some("tab-1"), Grant::Ui);
         assert_eq!(
             code_of(r.d.call(&ui, Method::UsageReport, json!({}))),

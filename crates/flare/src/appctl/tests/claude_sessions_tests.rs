@@ -5,7 +5,9 @@
 use slint::Model;
 
 use super::*;
-use crate::claude_sessions::{END_TAB, ENTER_AFTER_MS, GROUP, INTERRUPT_SETTLE_MS, START_TAB};
+use crate::claude_sessions::{
+    COMPACT_LATER, COMPACT_TAB, END_TAB, ENTER_AFTER_MS, GROUP, INTERRUPT_SETTLE_MS, START_TAB,
+};
 
 const SID: &str = "5a1d0c2e-1111-4222-8333-94445555a666";
 
@@ -333,4 +335,129 @@ fn the_enter_waits_for_the_echo() {
     later(&f, crate::claude_sessions::ECHO_WAIT_MS);
     assert_eq!(written(&f, "C:\\a"), "/exit", "never sends other words");
     assert!(f.ctl.borrow().claude_running().is_empty(), "given up");
+}
+
+/// `tab`'s status line reported its context (rule 1531): a number, or null (`None`).
+fn context_report(f: &Fx, tab: &str, used: Option<f64>) {
+    let params = serde_json::json!({ "context": used });
+    ctl_call(
+        f,
+        crate::ctl_app::CtlOp::UsageReport {
+            tab: tab.to_string(),
+            report: crate::usage_feed::Report::default(),
+            context: crate::usage_feed::ContextNews::from_params(&params),
+        },
+    )
+    .expect("the report is taken");
+}
+
+/// `tab`'s menu as (label, hint, disabled, group) rows.
+fn menu_full(f: &Fx, tab: &str) -> Vec<(String, String, bool, bool)> {
+    f.ctl.borrow_mut().open_tab_menu(tab, 10.0, 10.0);
+    let rows = f.h.comp.get_menu_rows();
+    let out = (0..rows.row_count())
+        .map(|i| {
+            let r = rows.row_data(i).unwrap();
+            (r.label.to_string(), r.hint.to_string(), r.disabled, r.group)
+        })
+        .collect();
+    f.ctl.borrow_mut().close_menu();
+    out
+}
+
+fn compact_of(f: &Fx, tab: &str) -> Option<(String, bool)> {
+    let rows = menu_full(f, tab);
+    let i = rows.iter().position(|r| r.0 == COMPACT_TAB)?;
+    assert_eq!(
+        rows[i + 1].0,
+        END_TAB,
+        "Compact sits right above End: {rows:?}"
+    );
+    assert!(
+        rows[i].3 && !rows[i + 1].3,
+        "Compact opens the group, End joins it"
+    );
+    Some((rows[i].1.clone(), rows[i].2))
+}
+
+/// Rule 1531: a Claude tab's menu shows "Compact" with its own context as the hint, none while not known, and a null
+/// report (just after a compact) forgets it; another tab's report never shows there; a plain shell and a Codex tab get
+/// no row; the quick view is not drawn for a context.
+#[test]
+fn compact_shows_the_tabs_own_context() {
+    let f = fx();
+    f.open_tabs(&["C:\\a", "C:\\b", "C:\\c", "C:\\d"]);
+    let a = idle_claude(&f, "C:\\a");
+    let b = idle_claude(&f, "C:\\b");
+    let c = plain_shell(&f, "C:\\c");
+    let d = id_of(&f, "C:\\d");
+    f.ctl
+        .borrow()
+        .hub
+        .queue_poll_answer(&d, true, Some(flare_agent::kinds::DetectedAgent::Codex));
+    f.ctl.borrow_mut().host_wake();
+    f.pump_until("codex", |f| {
+        f.ctl.borrow().hub.agent_kind(&d) == Some(flare_agent::kinds::DetectedAgent::Codex)
+    });
+    assert_eq!(
+        compact_of(&f, &a),
+        Some((String::new(), false)),
+        "not known yet"
+    );
+    context_report(&f, &a, Some(62.4));
+    context_report(&f, &d, Some(10.0));
+    assert_eq!(compact_of(&f, &a), Some(("62%".to_string(), false)));
+    assert_eq!(
+        compact_of(&f, &b),
+        Some((String::new(), false)),
+        "a's is a's own"
+    );
+    assert_eq!(compact_of(&f, &c), None, "a plain shell has none");
+    assert_eq!(
+        compact_of(&f, &d),
+        None,
+        "Codex: Flare cannot read its box yet"
+    );
+    assert!(
+        !menu_full(&f, &a)
+            .iter()
+            .any(|r| r.0.starts_with("Compact all")),
+        "no Compact all"
+    );
+    context_report(&f, &a, None);
+    assert_eq!(
+        compact_of(&f, &a),
+        Some((String::new(), false)),
+        "null forgets"
+    );
+}
+
+/// Rule 1531: picking Compact types "/compact" in that tab only, its Enter only once the box reads "/compact", and
+/// the kept percent is forgotten; while Claude works the row is greyed with "After this turn" and a pick types nothing.
+#[test]
+fn compact_types_in_its_tab_only_and_waits_for_no_turn() {
+    let f = fx();
+    f.open_tabs(&["C:\\a", "C:\\b"]);
+    let a = idle_claude(&f, "C:\\a");
+    let b = idle_claude(&f, "C:\\b");
+    context_report(&f, &a, Some(96.0));
+    pick(&f, &a, COMPACT_TAB);
+    f.pump_until("/compact", |f| written(f, "C:\\a") == "/compact");
+    later(&f, ENTER_AFTER_MS);
+    assert_eq!(written(&f, "C:\\a"), "/compact", "no Enter before the echo");
+    boxed(&f, "C:\\a", "/compact");
+    later(&f, 0);
+    f.pump_until("the Enter", |f| written(f, "C:\\a") == "/compact\r");
+    assert_eq!(written(&f, "C:\\b"), "", "the other tab gets nothing");
+    assert!(f.ctl.borrow().claude_running().is_empty(), "done at once");
+    assert_eq!(f.ctl.borrow().usage.context_of(&a), None, "no stale 96%");
+    // Working: greyed, and a pick (a menu drawn before the turn began) types nothing.
+    working(&f, "C:\\b");
+    assert_eq!(compact_of(&f, &b), Some((COMPACT_LATER.to_string(), true)));
+    pick(&f, &b, COMPACT_TAB);
+    later(&f, ENTER_AFTER_MS + 1000);
+    assert_eq!(written(&f, "C:\\b"), "");
+    assert!(!f.h.comp.get_dialog_open(), "no busy question for Compact");
+    rests(&f, "C:\\b");
+    assert_eq!(compact_of(&f, &b), Some((String::new(), false)));
 }

@@ -6353,11 +6353,11 @@ delay"; step 1 approved: measure and quick wins, no push protocol).
 
 ## The sidebar quick view's feed (2026-11-30)
 
-1400. **`flare-mcp --status-line` passes on only the limits, prints nothing, exits 0 and never holds the status
+1400. **`flare-mcp --status-line` passes on only the limits and the context, prints nothing, exits 0 and never holds the status
 line.** It reads at most 64 KiB of the status line's JSON and sends one `usage.report` with `rate_limits.five_hour`
 and `.seven_day` (`used_percentage`, `resets_at`, as `five_hour` and `weekly`), percentages clamped to 0 to 100; every
-other key (session id, transcript path, folders, model, costs, and since 2026-11-30 the context, rule 1418) stays in
-the process, and a JSON with nothing but the context sends nothing. Outside a Flare tab (no tab token) it returns at once; each connect or
+other key (session id, transcript path, folders, model, costs) stays in the process. Since 2026-12-12 it also sends
+`context_window.used_percentage` as `context` (null as null) for the tab menu's "Compact" row (rule 1531). Outside a Flare tab (no tab token) it returns at once; each connect or
 answer waits 250 ms and the whole run is capped at 300 ms; the same numbers within 2 s are not sent again (a note per
 tab under `%TEMP%\flare-mcp`, named by a hash, never the token). Held by the tests in `flare-mcp` `status_line.rs` and
 `the_status_line_feed_reports_to_its_tab_and_prints_nothing` (`tests/stdio.rs`). Source: issue #354, spec
@@ -6370,8 +6370,8 @@ Held by `only_the_agent_and_the_app_report_usage` (`flare-ctl` `grant.rs`),
 `usage_report_is_vetted_and_only_a_tabs_own_token_sends_it` (`ctl_app.rs`) and the namespace tests in `grant.rs`.
 
 1402. **Limits are the account's, and a passed reset reads as unknown.** The window keeps the newest 5-hour and weekly
-readings from any tab, in memory only (no per-tab number since 2026-11-30, rule 1418; a `context` from an older
-`flare-mcp` is ignored, never an error). A missing or null field keeps the last value; a limit whose `resets_at` has passed
+readings from any tab, in memory only. A report's `context` is kept per tab, apart, for the tab menu only (rule 1531),
+never as a limits reading. A missing or null field keeps the last value; a limit whose `resets_at` has passed
 reads as none until a new reading. Reset times more than 8 days ahead or an hour back are dropped. Held by the tests in
 `usage_feed.rs`.
 
@@ -6548,12 +6548,11 @@ research `Documents\Claude\research\flare\2026-11-30-quick-view-hardware-stats.m
 
 1418. **The quick view shows no per-session numbers.** The card is app-wide, so it offers only what is the same in
 every tab: the account's limits, the agents working and the PC. A session's own number (its context, its cost, its
-model) is not an item, is not read from the status line and is not kept. A stored pref that still names a dropped item
+model) is not an item on the card. (Since 2026-12-12 the status line's context is read and kept per tab for the tab
+menu's "Compact" row only, rule 1531; it never reaches the card.) A stored pref that still names a dropped item
 (`claude.context`, removed 2026-11-30) loses it silently when read (`RETIRED` in `flare-settings` `quick_view.rs`): it
 is neither kept as an unknown id nor counted as ticked, so a card whose only ticked item it was falls back as rule
-1404 says. Held by `a_stored_context_item_drops_silently` (`flare-settings`), `only_the_limits_go_to_flare_clamped`,
-`missing_null_and_odd_fields_are_left_out` (`flare-mcp` `status_line.rs`),
-`the_status_line_feed_reports_to_its_tab_and_prints_nothing` (`tests/stdio.rs`) and `an_old_context_is_ignored`
+1404 says. Held by `a_stored_context_item_drops_silently` (`flare-settings`) and `a_context_is_no_limits_reading`
 (`usage_feed.rs`). Source: Max, 2026-11-30 ("actaully dont have context as an optoin, it doesnt make sene just realized that, removee
 it, since thats per sesion").
 
@@ -6761,3 +6760,29 @@ tick. Held by `the_fixture_reads_only_the_gemini_group` and `the_status_line_quo
 (`agy_usage.rs`), `agy_draws_one_weekly_and_is_never_taller` (`quick_items.rs`) and
 `agys_card_is_as_tall_as_anothers_with_the_same_rows` (`ui_tests/quick_view.rs`). Source: Max, 2026-12-12 ("make agy
 in the quick view just show weekly, one weekly, drop the other one, and right now it's taller than the others").
+
+## Compact in the tab menu (2026-12-12)
+
+1531. **A Claude tab's menu has "Compact" with that tab's own context, and it never waits, interrupts or sends a
+draft.** Only a local Claude tab (`TabFacts::can_end`) gets the row (`claude_sessions::compact_row`), right above "End
+Claude session": it opens the group there and End joins it. Codex, agy, plain shells, remote tabs and non-shell tabs
+get none, and there is no "Compact all" and nothing in the "Claude sessions" flyout. The hint is the tab's context in
+use as a whole percent ("62%"), empty while not known; while Claude works or a question is up the row is disabled with
+"After this turn". The percent comes from `flare-mcp --status-line` (`context_window.used_percentage`, clamped, sent as
+`context`; `null` when Claude Code gives null, which forgets the kept one, so no stale high percent shows after a
+compact), kept per tab in `UsageState` in memory and dropped when the tab goes. It is never a limits reading and never
+reaches the quick view (rule 1418 still holds for the card). A pick reads the tab's facts again and types `/compact`
+only into an idle Claude's empty prompt box, its Enter only once the box reads exactly `/compact` (within 2 s), and
+forgets the kept percent once the Enter is pressed; busy, a draft, no box, the shell in front, or a tab with an End under
+way types nothing (`Runner::compact`, outcomes logged as `claude-session-compact`). Held by
+`the_compact_row_shows_the_tabs_own_context`, `compact_types_its_command_and_its_enter_once_echoed`,
+`compact_gives_up_rather_than_wait_or_send_a_draft` (`claude_sessions.rs`), `compact_shows_the_tabs_own_context`,
+`compact_types_in_its_tab_only_and_waits_for_no_turn` (`appctl/tests/claude_sessions_tests.rs`),
+`a_context_is_no_limits_reading`, `a_tabs_context_is_kept_until_null_says_forget` (`usage_feed.rs`),
+`only_the_limits_and_the_context_go_to_flare_clamped`, `the_context_alone_goes_and_a_null_one_says_forget`
+(`flare-mcp` `status_line.rs`), `the_status_line_feed_reports_to_its_tab_and_prints_nothing` (`tests/stdio.rs`) and
+`the_session_keys_write_only_their_fixed_words` (`flare-term` `handle.rs`). Not held by a test: a real Claude Code's
+autocomplete list under `/compact` (the Enter picks its top entry, which is `/compact` itself, as for `/exit`). Source:
+Max, 2026-12-12 ("i think i want context to only show in the right click menu next to the compact button it says the
+top compact and on the right side it says a percentage which is the context"; mockup
+`docs/mockups/2026-12-12-session-context.html`, no sidebar indicator).
