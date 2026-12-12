@@ -46,8 +46,8 @@ impl AppCtl {
 
     /// Puts the git marks on the rows (none while the switch is off) and keeps the worker on the folders shown.
     pub(super) fn wear_git(&mut self, rows: &mut [RowData], working: &HashSet<String>) {
-        if !flare_settings::sidebar::git_on(&self.prefs) {
-            // Off: no worker, nothing read, nothing kept.
+        // Off, or tabs along the top (no sidebar to show them): no worker, nothing read, nothing kept.
+        if !flare_settings::sidebar::git_on(&self.prefs) || !self.vertical() {
             if self.git.watch.is_some() || !self.git.snap.is_empty() {
                 self.git = GitMarks::default();
             }

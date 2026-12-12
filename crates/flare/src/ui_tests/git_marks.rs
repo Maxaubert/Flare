@@ -10,7 +10,7 @@ use crate::{TabRow, TabSidebarPreview};
 
 const SCALES: [f32; 3] = [1.0, 1.5, 2.0];
 
-/// GitInk.failed on a dark theme (#e5484d) and GitInk.merged (#b48cff), loosely.
+/// GitInk.failed and GitInk.merged on a dark theme, loosely.
 fn red(p: [u8; 4]) -> bool {
     p[0] > 170 && p[1] < 120 && p[2] < 120
 }

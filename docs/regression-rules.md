@@ -6354,7 +6354,7 @@ delay"; step 1 approved: measure and quick wins, no push protocol).
 ## Git marks in the sidebar (2026-12-12)
 
 1532. **Git marks read nothing while off, never take the name's room, and never show a window.** While Settings >
-Appearance > Sidebar > Git info is off (the default), no worker runs, no file is statted and no program starts. On, a
+Appearance > Sidebar > Git info is off (the default), or the tabs run along the top, no worker runs, no file is statted and no program starts. On, a
 session row shows plain marks after its name on line 1 ("↑N" to push, "↓N" to pull, "#N" its branch's pull request:
 dim when open, draft or closed, red when its checks failed, purple when merged), each only while its tick is on (a failed
 or merged number shows with "Open PR number" off). A mark shows only when it and every more urgent mark fit beside the

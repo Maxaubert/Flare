@@ -3487,7 +3487,8 @@ check the things you want to show". On the plain mockup: "ok yes this is good bu
   merged pull request keeps its number with "Open PR number" off. Keys: `flare.sidebar.git` and
   `flare.sidebar.git.{push,pull,pr,fail,merged}`. There is no Sidebar page in Settings, so the section sits on
   Appearance under Window (the mockup's rail showed a Sidebar page).
-- **Where the numbers come from.** Nothing at all is read while the switch is off. Each session's folder is its agent's
+- **Where the numbers come from.** Nothing at all is read while the switch is off, or while the tabs run along the top
+  (there is no sidebar to show them). Each session's folder is its agent's
   folder, else its shell's (as file links read them); remote tabs, network shares and folders outside git show
   nothing. One worker thread (`git_watch.rs`) finds each folder's repo by walking up to `.git` (a worktree's `.git`
   file too), reads each repo once however many sessions sit in it, and runs

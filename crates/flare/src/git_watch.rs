@@ -58,7 +58,7 @@ impl Runner for ProcRunner {
     fn run(&self, prog: &str, args: &[String], cwd: Option<&Path>, timeout: Duration) -> RunOut {
         use std::io::Read;
         use std::process::{Command, Stdio};
-        let mut cmd = Command::new(prog);
+        let mut cmd = Command::new(prog); // sync-ok: the git marks worker, never the UI thread
         cmd.args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -110,15 +110,15 @@ impl Runner for ProcRunner {
                 Ok(Some(s)) => break Some(s),
                 Ok(None) if start.elapsed() >= timeout => {
                     let _ = child.kill();
-                    let _ = child.wait();
+                    let _ = child.wait(); // sync-ok: the git marks worker, after a kill
                     break None;
                 }
-                Ok(None) => std::thread::sleep(Duration::from_millis(40)),
+                Ok(None) => std::thread::sleep(Duration::from_millis(40)), // sync-ok: the git marks worker
                 Err(_) => break None,
             }
         };
-        let out = out.join().unwrap_or_default();
-        let err = err.join().unwrap_or_default();
+        let out = out.join().unwrap_or_default(); // sync-ok: the git marks worker
+        let err = err.join().unwrap_or_default(); // sync-ok: the git marks worker
         match status {
             None => RunOut::TimedOut,
             Some(s) if s.success() => RunOut::Ok(out),
@@ -143,7 +143,7 @@ pub fn find_repo(folder: &Path) -> Option<RepoDirs> {
         let git_dir = if dot.is_dir() {
             dot
         } else if dot.is_file() {
-            let text = std::fs::read_to_string(&dot).ok()?;
+            let text = std::fs::read_to_string(&dot).ok()?; // sync-ok: the git marks worker
             let rel = text.lines().find_map(|l| l.strip_prefix("gitdir:"))?.trim();
             let p = PathBuf::from(rel);
             if p.is_absolute() { p } else { dir.join(p) }
@@ -153,6 +153,7 @@ pub fn find_repo(folder: &Path) -> Option<RepoDirs> {
         if !git_dir.join("HEAD").is_file() {
             return None;
         }
+        // sync-ok: the git marks worker
         let common = std::fs::read_to_string(git_dir.join("commondir"))
             .ok()
             .map(|c| {
@@ -185,6 +186,7 @@ fn stat_paths(r: &RepoDirs, local: Option<&LocalGit>) -> Vec<PathBuf> {
         r.common.join("FETCH_HEAD"),
         r.common.join("packed-refs"),
     ];
+    // sync-ok: the git marks worker
     if let Ok(head) = std::fs::read_to_string(r.git_dir.join("HEAD"))
         && let Some(rf) = head.trim().strip_prefix("ref: ")
     {
@@ -202,6 +204,7 @@ fn signature(paths: &[PathBuf]) -> Sig {
     paths
         .iter()
         .map(|p| {
+            // sync-ok: the git marks worker
             std::fs::metadata(p)
                 .ok()
                 .and_then(|m| Some((m.modified().ok()?, m.len())))
@@ -303,8 +306,10 @@ impl Worker {
     fn run(mut self, rx: &Receiver<Cmd>) {
         loop {
             let got = if self.want.folders.is_empty() {
+                // sync-ok: the git marks worker waits for work
                 rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
             } else {
+                // sync-ok: the git marks worker waits for the next stat
                 rx.recv_timeout(STAT_EVERY)
             };
             match got {
@@ -391,7 +396,7 @@ impl Worker {
         }
         if self.want.github && self.gh_next.is_none_or(|n| now >= n) {
             self.ask_github();
-            self.gh_next = Some(Instant::now() + self.backoff.wait());
+            self.gh_next = Some(now + self.backoff.delay());
         }
         self.publish();
     }
@@ -485,6 +490,7 @@ fn pr_key(dirs: &RepoDirs, l: &LocalGit) -> Option<PrKey> {
         Some((r, b)) => (r, b),
         None => ("origin", branch),
     };
+    // sync-ok: the git marks worker
     let config = std::fs::read_to_string(dirs.common.join("config")).ok()?;
     let (owner, repo) = github_repo(&remote_url(&config, remote)?)?;
     Some(PrKey {
@@ -646,7 +652,7 @@ mod tests {
         *fake.gh.lock().unwrap() = Some(RunOut::Failed("HTTP 429".into()));
         w.gh_next = Some(now);
         w.pass(now);
-        assert_eq!(w.backoff.wait(), crate::git_marks::GH_POLL * 2);
+        assert_eq!(w.backoff.delay(), crate::git_marks::GH_POLL * 2);
         // The PR seen before is kept through a failure.
         assert_eq!(snap[&a].pr.map(|p| p.number), Some(386));
     }
@@ -667,7 +673,7 @@ mod tests {
         let snap = got.lock().unwrap().last().cloned().unwrap();
         assert_eq!(snap[&a].pr, None);
         assert!(snap[&a].local.is_some());
-        assert_eq!(w.backoff.wait(), crate::git_marks::GH_MAX_WAIT);
+        assert_eq!(w.backoff.delay(), crate::git_marks::GH_MAX_WAIT);
     }
 
     #[test]

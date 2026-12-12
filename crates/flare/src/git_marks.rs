@@ -78,6 +78,7 @@ pub struct Ticks {
 }
 
 impl Ticks {
+    #[cfg(test)]
     pub const ALL: Ticks = Ticks {
         push: true,
         pull: true,
@@ -103,7 +104,10 @@ pub enum Tone {
 /// Which mark a narrow row drops first: the lowest rank goes first (an open pull request's number, then the pull, the
 /// push, a merged one, and last a failed one).
 pub const RANK_PR: i32 = 1;
+// Push and pull are fixed in `SideRow` (sidebar.slint); only the tests name them here.
+#[cfg(test)]
 pub const RANK_PULL: i32 = 2;
+#[cfg(test)]
 pub const RANK_PUSH: i32 = 3;
 pub const RANK_MERGED: i32 = 4;
 pub const RANK_FAILED: i32 = 5;
@@ -122,6 +126,7 @@ pub struct RowMarks {
     pub tip: String,
 }
 
+#[cfg(test)]
 impl RowMarks {
     pub fn is_empty(&self) -> bool {
         self.push.is_empty() && self.pull.is_empty() && self.pr.is_empty()
@@ -182,7 +187,9 @@ pub fn marks_for(local: Option<&LocalGit>, pr: Option<&PrInfo>, t: Ticks) -> Row
 
 /// Which marks a row keeps in `room` (css px beside the full name): a mark shows when it and every mark more urgent
 /// than it fit, each with the `gap` before it. So whole marks drop, least urgent first, and a count is never cut.
-/// `marks` are (width, rank) in drawing order. The sidebar does the same sum in `SideRow` (sidebar.slint).
+/// `marks` are (width, rank) in drawing order. The sidebar does the same sum in `SideRow` (sidebar.slint); this is its
+/// reference, held by the tests.
+#[cfg(test)]
 pub fn fit(marks: &[(f32, i32)], room: f32, gap: f32) -> Vec<bool> {
     marks
         .iter()
@@ -368,7 +375,7 @@ impl Backoff {
         self.fails = u32::MAX;
     }
 
-    pub fn wait(&self) -> Duration {
+    pub fn delay(&self) -> Duration {
         if self.fails == 0 {
             return GH_POLL;
         }
@@ -700,18 +707,18 @@ mod tests {
     #[test]
     fn backoff_doubles_to_the_cap_and_resets() {
         let mut b = Backoff::default();
-        assert_eq!(b.wait(), GH_POLL);
+        assert_eq!(b.delay(), GH_POLL);
         b.failed();
-        assert_eq!(b.wait(), GH_POLL * 2);
+        assert_eq!(b.delay(), GH_POLL * 2);
         b.failed();
-        assert_eq!(b.wait(), GH_POLL * 4);
+        assert_eq!(b.delay(), GH_POLL * 4);
         for _ in 0..20 {
             b.failed();
         }
-        assert_eq!(b.wait(), GH_MAX_WAIT);
+        assert_eq!(b.delay(), GH_MAX_WAIT);
         b.ok();
-        assert_eq!(b.wait(), GH_POLL);
+        assert_eq!(b.delay(), GH_POLL);
         b.unavailable();
-        assert_eq!(b.wait(), GH_MAX_WAIT);
+        assert_eq!(b.delay(), GH_MAX_WAIT);
     }
 }
