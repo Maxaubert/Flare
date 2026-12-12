@@ -379,7 +379,7 @@ pub const DIAGNOSTICS_OPTIONS: [RowDef; 3] = [
 ];
 
 /// This app's own rows, in draw order (section by section, as the pages draw them).
-pub const APP_OPTIONS: [RowDef; 30] = [
+pub const APP_OPTIONS: [RowDef; 31] = [
     RowDef {
         id: "tab-layout",
         label: "Tab position",
@@ -433,6 +433,27 @@ pub const APP_OPTIONS: [RowDef; 30] = [
         keywords: "dock taskbar logo look icon glass daybreak original alternate",
         keys: &["flare.window.appIcon"],
         kind: RowKind::Choice,
+        source: Source::App,
+        only_nvidia: false,
+    },
+    // The Git info switch (rule 1532), its own Sidebar section; the tick list under it stores the other five keys.
+    RowDef {
+        id: "git-info",
+        label: "Git info",
+        sub: "Show small marks next to each session name.",
+        section: "sidebar",
+        page: "appearance",
+        icon: "branch",
+        keywords: "git github branch push pull commits pr pull request ci checks merged sidebar",
+        keys: &[
+            "flare.sidebar.git",
+            "flare.sidebar.git.push",
+            "flare.sidebar.git.pull",
+            "flare.sidebar.git.pr",
+            "flare.sidebar.git.fail",
+            "flare.sidebar.git.merged",
+        ],
+        kind: RowKind::Switch,
         source: Source::App,
         only_nvidia: false,
     },
@@ -795,6 +816,7 @@ pub const ROW_ORDER: [&str; 54] = [
     "tab-switch",
     "window-edges",
     "app-icon",
+    "git-info",
     "term-theme",
     "window-background",
     "window-secondary",
@@ -1019,6 +1041,7 @@ mod tests {
                 "tab-switch=flare.window.tabSwitch",
                 "window-edges=flare.window.edges",
                 "app-icon=flare.window.appIcon",
+                "git-info=flare.sidebar.git+flare.sidebar.git.push+flare.sidebar.git.pull+flare.sidebar.git.pr+flare.sidebar.git.fail+flare.sidebar.git.merged",
                 "window-background=flare.window.background",
                 "window-secondary=flare.window.secondary",
                 "window-accent=flare.window.accent",
@@ -1047,7 +1070,7 @@ mod tests {
                 "app-version=",
             ]
         );
-        assert_eq!(app.len(), 30);
+        assert_eq!(app.len(), 31);
     }
 
     #[test]
@@ -1148,6 +1171,7 @@ mod tests {
             assert!(
                 [
                     "window",
+                    "sidebar",
                     "opening",
                     "keys",
                     "links",

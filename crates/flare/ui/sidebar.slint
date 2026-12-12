@@ -1,7 +1,7 @@
 // The tab sidebar (Task 21): PT TabSidebar.tsx. One card per tab, an icon band at its left,
 // the name over its folder, the ring or X at its end; a find box above, a New tab button below,
 // a grip on its right edge. Every edge between surfaces is a whole device pixel (Px).
-import { Theme, Px, Motion } from "theme.slint";
+import { Theme, Px, Motion, GitInk } from "theme.slint";
 import { Glyphs } from "glyphs.slint";
 import { TabRow, PluginRow, QuickRow, QuickAi } from "types.slint";
 import { MarkRing, MarkBar, AgentIcon } from "tabmark.slint";
@@ -15,6 +15,8 @@ component SideRow inherits Rectangle {
     in property <TabRow> tab;
     in property <int> index;
     in property <bool> carrying;
+    // The sidebar is collapsed (it slides over the terminal): no git marks (rule 1532).
+    in property <bool> collapsed;
     callback press(length /*pointer y, window*/);
     callback drag-moved(length);
     callback drag-released();
@@ -47,6 +49,22 @@ component SideRow inherits Rectangle {
     // Where the card's 8 px corner curve ends on the bar's bottom device row, rounded up to a whole device pixel.
     // The software renderer ignores a clip's border-radius, so the Bar starts and ends here instead of
     // being clipped by the corner: no bar pixel ever lies outside the rounded card, in either renderer.
+    // Git marks (rule 1532): each shows when it and every more urgent mark fit beside the WHOLE name (the name keeps
+    // priority), so whole marks drop, least urgent first, and a count is never cut. The same sum as git_marks::fit.
+    // Push ranks 3 and pull 2; the pull request's rank comes with it (1 open, 4 merged, 5 checks failed).
+    property <length> git-gap: 6px;
+    property <length> git-room: name-col.width - name-probe.preferred-width;
+    property <length> w-push: root.tab.git-push != "" ? push-probe.preferred-width + root.git-gap : 0px;
+    property <length> w-pull: root.tab.git-pull != "" ? pull-probe.preferred-width + root.git-gap : 0px;
+    property <length> w-pr: root.tab.git-pr != "" ? pr-probe.preferred-width + root.git-gap : 0px;
+    property <int> pr-rank: root.tab.git-pr-rank;
+    property <bool> git-on: !root.collapsed && !root.tab.settings;
+    out property <bool> push-shown: root.git-on && root.w-push > 0
+        && root.w-push + (root.pr-rank >= 3 ? root.w-pr : 0px) <= root.git-room;
+    out property <bool> pull-shown: root.git-on && root.w-pull > 0
+        && root.w-pull + root.w-push + (root.pr-rank >= 2 ? root.w-pr : 0px) <= root.git-room;
+    out property <bool> pr-shown: root.git-on && root.w-pr > 0
+        && root.w-pr + (root.pr-rank <= 3 ? root.w-push : 0px) + (root.pr-rank <= 2 ? root.w-pull : 0px) <= root.git-room;
     property <float> inset-css: 8 - Math.sqrt(64 - Math.pow(8 - 0.5 / Px.scale, 2));
     property <length> bar-inset: Math.ceil(root.inset-css * Px.scale) / Px.scale * 1px;
     height: 46px;
@@ -109,8 +127,37 @@ component SideRow inherits Rectangle {
             }
         }
 
+        // The git marks' measures (rule 1532): never drawn and never in a layout, so a mark's own width never decides
+        // whether it is laid out (that would loop).
+        Rectangle {
+            width: 0px;
+            height: 0px;
+            opacity: 0;
+            name-probe := Text {
+                text: root.tab.label;
+                font-size: 13px;
+                font-weight: root.tab.active ? 600 : 400;
+                font-family: Theme.font-ui;
+            }
+            push-probe := Text {
+                text: root.tab.git-push;
+                font-size: 11.5px;
+                font-family: Theme.font-ui;
+            }
+            pull-probe := Text {
+                text: root.tab.git-pull;
+                font-size: 11.5px;
+                font-family: Theme.font-ui;
+            }
+            pr-probe := Text {
+                text: root.tab.git-pr;
+                font-size: 11.5px;
+                font-family: Theme.font-ui;
+            }
+        }
+
         // The name over the folder it sits in.
-        VerticalLayout {
+        name-col := VerticalLayout {
             x: 56px;
             y: 0px;
             width: max(0px, card.width - 56px - 8px - root.end-w - 10px - (pill.width > 0 ? pill.width + 6px : 0px)
@@ -119,13 +166,41 @@ component SideRow inherits Rectangle {
             alignment: center;
             padding-top: 4px;
             padding-bottom: 4px;
-            Text {
-                text: root.tab.label;
-                color: Theme.side-text;
-                font-size: 13px;
-                font-weight: root.tab.active ? 600 : 400;
-                font-family: Theme.font-ui;
-                overflow: elide;
+            // The name, then the git marks right after it (take A of the approved mockup, rule 1532): plain text in
+            // the folder's dim ink, the pull request red when its checks failed and purple when merged.
+            HorizontalLayout {
+                alignment: start;
+                spacing: root.git-gap;
+                Text {
+                    text: root.tab.label;
+                    color: Theme.side-text;
+                    font-size: 13px;
+                    font-weight: root.tab.active ? 600 : 400;
+                    font-family: Theme.font-ui;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                if root.push-shown: Text {
+                    text: root.tab.git-push;
+                    color: Theme.side-dim;
+                    font-size: 11.5px;
+                    font-family: Theme.font-ui;
+                    vertical-alignment: center;
+                }
+                if root.pull-shown: Text {
+                    text: root.tab.git-pull;
+                    color: Theme.side-dim;
+                    font-size: 11.5px;
+                    font-family: Theme.font-ui;
+                    vertical-alignment: center;
+                }
+                if root.pr-shown: Text {
+                    text: root.tab.git-pr;
+                    color: root.tab.git-pr-tone == 1 ? GitInk.failed : root.tab.git-pr-tone == 2 ? GitInk.merged : Theme.side-dim;
+                    font-size: 11.5px;
+                    font-family: Theme.font-ui;
+                    vertical-alignment: center;
+                }
             }
             // A remote tab's machine (remote sessions PR 7, owner pick Vertical 4): its system's logo before the folder.
             if !root.tab.settings && root.tab.folder != "": HorizontalLayout {
@@ -470,6 +545,7 @@ export component TabSidebar inherits Rectangle {
                             ? clamp(1 + (flick.height - (self.y + flick.content-y + self.height)) / self.height, 0, 1)
                             : 1;
                         carrying: root.carrying;
+                        collapsed: root.collapsed;
                         press(y) => {
                             root.press(row.id, i, y, rows-col.absolute-position.y,
                                 flick.absolute-position.y, flick.absolute-position.y + flick.height);

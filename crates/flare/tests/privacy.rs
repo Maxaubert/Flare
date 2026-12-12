@@ -137,6 +137,8 @@ pub const INVENTORY: &[(&str, &str)] = &[
     // when the person presses Install and PawnIO is missing. The helper's pipe is local (a named pipe on this PC).
     ("flare-temp-helper/src/pins.rs", "CPU temperature helper"),
     ("flare/src/temp_helper.rs", "CPU temperature helper"),
+    // Rule 1532: the git marks read a remote's url (a string, no request); with a pull request tick on, `gh` asks GitHub.
+    ("flare/src/git_marks.rs", "Git info"),
 ];
 
 /// Tokens that mark a line as possibly reaching the network.

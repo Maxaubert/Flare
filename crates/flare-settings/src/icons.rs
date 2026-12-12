@@ -172,6 +172,11 @@ pub const FLARE_ICONS: &[(&str, &str)] = &[
         "share",
         "M3 4h11a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zM5 18h7M8.5 14v4M18 8h3a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1h-3a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z",
     ),
+    // The Git info row (rule 1532): a branch, two commits on a line and one off to the side.
+    (
+        "branch",
+        "M6 3v12M6 15a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM18 6a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM18 12a9 9 0 0 1-9 9",
+    ),
 ];
 
 /// The path data of a named icon, or `None` when the name is not in the set.

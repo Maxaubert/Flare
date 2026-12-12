@@ -623,6 +623,15 @@ pub fn to_slint_section(s: &SectionModel, l: &SectionLayout, ctx: &RowCtx<'_>) -
                     block_row("machine-head", SlintBlock::MachineHead, y, rl.h)
                 }
                 BlockModel::Machine(m) => to_slint_machine(m, y, rl.h),
+                BlockModel::Tick(t) => SetRow {
+                    label: t.label.as_str().into(),
+                    note: t.head.as_str().into(),
+                    on: t.on,
+                    off: t.off,
+                    value: t.sample.as_str().into(),
+                    num: t.tone,
+                    ..block_row(t.id, SlintBlock::Tick, y, rl.h)
+                },
             };
             if section_flash > 0.0 {
                 row.flash = section_flash;
@@ -3552,6 +3561,34 @@ mod tests {
         let keys = f.written.keys.lock().unwrap().clone();
         assert!(keys.iter().all(|k| !k.to_lowercase().contains("page")));
         assert!(keys.is_empty(), "choosing pages stored {keys:?}");
+    }
+
+    /// Rule 1532: the Git info switch ungreys its tick list, and a tick's press (a row id outside the row table) writes
+    /// its own key and redraws the line.
+    #[test]
+    fn the_git_info_switch_and_a_tick_write_their_keys_and_redraw() {
+        let f = fx();
+        f.page("appearance");
+        let tick = f.row("git-pr").expect("the tick list is drawn");
+        assert!(
+            tick.on && tick.off,
+            "ticked and greyed while the switch is off"
+        );
+        // A greyed tick takes no press.
+        f.b().invoke_row_switch("git-pr".into(), false);
+        assert_eq!(f.prefs.get("flare.sidebar.git.pr"), None);
+        f.b().invoke_row_switch("git-info".into(), true);
+        assert_eq!(f.prefs.get("flare.sidebar.git").as_deref(), Some("1"));
+        // The stored key posts the page's redraw.
+        f.pump();
+        assert!(!f.row("git-pr").unwrap().off);
+        f.b().invoke_row_switch("git-pr".into(), false);
+        assert_eq!(f.prefs.get("flare.sidebar.git.pr").as_deref(), Some("0"));
+        f.pump();
+        let tick = f.row("git-pr").unwrap();
+        assert!(!tick.on);
+        assert_eq!(tick.block, crate::BlockKind::Tick);
+        assert!(f.row("git-push").unwrap().on);
     }
 
     #[test]

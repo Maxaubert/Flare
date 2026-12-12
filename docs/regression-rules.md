@@ -7348,3 +7348,25 @@ autocomplete list under `/compact` (the Enter picks its top entry, which is `/co
 Max, 2026-12-12 ("i think i want context to only show in the right click menu next to the compact button it says the
 top compact and on the right side it says a percentage which is the context"; mockup
 `docs/mockups/2026-12-12-session-context.html`, no sidebar indicator).
+## Git marks in the sidebar (2026-12-12)
+
+1532. **Git marks read nothing while off, never take the name's room, and never show a window.** While Settings >
+Appearance > Sidebar > Git info is off (the default), or the tabs run along the top, no worker runs, no file is statted and no program starts. On, a
+session row shows plain marks after its name on line 1 ("↑N" to push, "↓N" to pull, "#N" its branch's pull request:
+dim when open, draft or closed, red when its checks failed, purple when merged), each only while its tick is on (a failed
+or merged number shows with "Open PR number" off). A mark shows only when it and every more urgent mark fit beside the
+whole name, so whole marks drop in the order open PR, pull, push, merged, failed, and a count is never cut
+(`git_marks::fit`, the same sum in `SideRow`); a collapsed sidebar shows none. The folder is the agent's, else the
+shell's (`link_folder`); a remote tab, a UNC or `\\?\` path, and a folder outside git show nothing. One worker reads
+each repo once, runs `git -c core.fsmonitor=false --no-optional-locks status --porcelain=v2 --branch -uno` only when a named repo file changed
+(stat only), a turn ended or a folder is new, and asks GitHub with one `gh api graphql` call (names as variables, fork
+PRs skipped) every 3 minutes and soon after a push, only while a pull request tick is on; failures back off to 30
+minutes and a missing or logged-out `gh` shows no PR marks and no error. Every program runs with `CREATE_NO_WINDOW`,
+below normal priority, stdin closed, `GH_PROMPT_DISABLED=1` and a kill of its whole tree at its timeout; the app's tests and `--e2e`
+run none. Held by the tests in `git_marks.rs`, `git_watch.rs`, `appctl/git_glue.rs`, `ui_tests/git_marks.rs`,
+`the_git_marks_reach_the_row_only_while_on_and_vertical` (`appctl.rs`),
+`the_git_info_switch_and_a_tick_write_their_keys_and_redraw` (`settings_ctl.rs`),
+`git_info_is_off_with_every_tick_on_and_greyed_until_switched_on` (`flare-settings` `page/appearance.rs`) and
+`git_info_is_off_and_every_tick_on_until_chosen` (`sidebar.rs`). Source: Max, 2026-12-12 ("show github stuff in the
+sidebar for each session", "a toggle to turn it on and a list you can check the things you want to show", "ok yes this
+is good build it").

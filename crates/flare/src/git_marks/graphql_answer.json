@@ -1,0 +1,27 @@
+{
+  "data": {
+    "p0": {
+      "pullRequests": {
+        "nodes": [
+          {"number": 386, "state": "OPEN", "isDraft": false, "isCrossRepository": false,
+           "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "FAILURE"}}}]}},
+          {"number": 301, "state": "MERGED", "isDraft": false, "isCrossRepository": false,
+           "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "SUCCESS"}}}]}}
+        ]
+      }
+    },
+    "p1": {
+      "pullRequests": {
+        "nodes": [
+          {"number": 77, "state": "OPEN", "isDraft": false, "isCrossRepository": true,
+           "commits": {"nodes": [{"commit": {"statusCheckRollup": null}}]}},
+          {"number": 19, "state": "MERGED", "isDraft": false, "isCrossRepository": false,
+           "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "SUCCESS"}}}]}}
+        ]
+      }
+    },
+    "p2": {"pullRequests": {"nodes": []}},
+    "p3": null
+  },
+  "errors": [{"type": "NOT_FOUND", "path": ["p3"], "message": "Could not resolve to a Repository with the name 'o/gone'."}]
+}

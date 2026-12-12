@@ -293,7 +293,8 @@ fn no_other_settings_file_uses_the_accent_except_the_wall_and_help_marks() {
         "select.slint",
         "slider.slint",
     ];
-    const CONTROLS_OK: [&str; 3] = ["SetSwitch", "SetSaveButton", "SetResetLink"];
+    // SetTickLine: a ticked box wears the accent as an ON switch does (rule 1532).
+    const CONTROLS_OK: [&str; 4] = ["SetSwitch", "SetSaveButton", "SetResetLink", "SetTickLine"];
     // Checked by their own tests: colour.slint (the picker) and row/frame (zero hits).
     const OWN_TEST: [&str; 3] = ["colour.slint", "row.slint", "frame.slint"];
     for (file, src) in settings_sources() {

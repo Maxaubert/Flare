@@ -177,6 +177,9 @@ pub const GPU_ROW_ID: &str = "gpu-pack";
 pub const MACHINE_HEAD_H: f64 = 34.0;
 pub const MACHINE_ROW_H: f64 = 50.0;
 pub const MACHINE_REASON_H: f64 = 18.0;
+/// A tick list's line (rule 1532), and the small heading above its first line.
+pub const TICK_ROW_H: f64 = 34.0;
+pub const TICK_HEAD_H: f64 = 22.0;
 
 /// The kind of a panel's block (Slint's `BlockKind` names the same ones).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -191,6 +194,8 @@ pub enum BlockKind {
     /// The Machines page's table heading and a machine (remote sessions PR 7).
     MachineHead,
     Machine,
+    /// A line of a tick list (rule 1532).
+    Tick,
 }
 
 /// One block of a panel. `id` is the row id for a row and "" for the other kinds.
@@ -308,6 +313,11 @@ fn child_of(
         BlockModel::Model(r) => (BlockKind::Model, r.id, MODEL_ROW_H),
         BlockModel::Gpu(_) => (BlockKind::Model, GPU_ROW_ID, MODEL_ROW_H),
         BlockModel::MachineHead => (BlockKind::MachineHead, "", MACHINE_HEAD_H),
+        BlockModel::Tick(t) => (
+            BlockKind::Tick,
+            t.id,
+            TICK_ROW_H + if t.head.is_empty() { 0.0 } else { TICK_HEAD_H },
+        ),
         BlockModel::Machine(r) => (
             BlockKind::Machine,
             "",
@@ -646,6 +656,7 @@ mod tests {
 
     #[test]
     fn at_all_eight_scales_rows_are_58_or_more_and_edges_are_whole_device_pixels() {
+        // A tick list's lines (rule 1532) are the one short block: 34, or 56 with its heading.
         for id in PAGES {
             for scale in SCALES {
                 let l = laid_out(id, 1000.0, scale);
@@ -658,8 +669,13 @@ mod tests {
                         for v in [r.y, r.h] {
                             assert!(is_whole(v, scale), "{id} at {scale}: {v} is not whole");
                         }
+                        let least = if r.block == BlockKind::Tick {
+                            TICK_ROW_H
+                        } else {
+                            58.0
+                        };
                         assert!(
-                            r.h >= 58.0 - 1e-9,
+                            r.h >= least - 1e-9,
                             "{id} at {scale}: block {:?} is {}",
                             r.block,
                             r.h

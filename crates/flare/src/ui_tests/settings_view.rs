@@ -439,3 +439,60 @@ fn a_lead_button_sits_left_of_the_switch_and_both_answer_their_clicks() {
         assert_eq!(take(&log), vec!["switch:keys:true".to_string()], "{s}");
     }
 }
+
+/// Rule 1532: the Git info switch's tick list. A tick line's press is its row's switch with the flipped value; a line
+/// greyed while the switch is off takes no press.
+#[test]
+fn a_tick_line_flips_its_row_and_a_greyed_one_takes_no_press() {
+    const TICK_H: f32 = 34.0;
+    const HEAD_H: f32 = 22.0;
+    let tick = |id: &str, y: f32, on: bool, off: bool, head: &str| SetRow {
+        id: id.into(),
+        label: id.into(),
+        note: head.into(),
+        block: BlockKind::Tick,
+        on,
+        off,
+        value: "#77".into(),
+        num: 1,
+        y,
+        h: TICK_H + if head.is_empty() { 0.0 } else { HEAD_H },
+        ..Default::default()
+    };
+    let rows = vec![
+        tick("git-push", 0.0, true, false, "Show"),
+        tick("git-pr", TICK_H + HEAD_H, false, false, ""),
+        tick("git-fail", 2.0 * TICK_H + HEAD_H, true, true, ""),
+    ];
+    for s in SCALES {
+        let h = Harness::new(s, 1000, 604, || {
+            SettingsPreview::new().expect("the preview builds")
+        });
+        let log: Log = Rc::new(RefCell::new(Vec::new()));
+        let b = h.comp.global::<SettingsBridge>();
+        b.set_page_title("Appearance".into());
+        b.set_content_h(900.0);
+        b.set_sections(ModelRc::new(VecModel::from(vec![SetSection {
+            id: "sidebar".into(),
+            title: "Sidebar".into(),
+            title_y: TITLE_Y,
+            panel_y: PANEL_Y,
+            panel_h: 3.0 * TICK_H + HEAD_H + 2.0,
+            rows: ModelRc::new(VecModel::from(rows.clone())),
+            ..Default::default()
+        }])));
+        let l = log.clone();
+        b.on_row_switch(move |id, on| l.borrow_mut().push(format!("switch:{id}:{on}")));
+        h.advance(0);
+        let (left, _, _) = edges(&h);
+        let line_mid = |i: usize| PANEL_Y + 1.0 + HEAD_H + TICK_H * i as f32 + TICK_H / 2.0;
+        h.click(left + 68.0, line_mid(0));
+        h.click(left + 200.0, line_mid(1));
+        h.click(left + 68.0, line_mid(2));
+        assert_eq!(
+            take(&log),
+            vec!["switch:git-push:false", "switch:git-pr:true"],
+            "scale {s}"
+        );
+    }
+}
