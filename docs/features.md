@@ -3492,19 +3492,26 @@ check the things you want to show". On the plain mockup: "ok yes this is good bu
   folder, else its shell's (as file links read them); remote tabs, network shares and folders outside git show
   nothing. One worker thread (`git_watch.rs`) finds each folder's repo by walking up to `.git` (a worktree's `.git`
   file too), reads each repo once however many sessions sit in it, and runs
-  `git --no-optional-locks status --porcelain=v2 --branch -uno` only when HEAD, the index, the branch's or the
+  `git -c core.fsmonitor=false --no-optional-locks status --porcelain=v2 --branch -uno` (a repo's own config never
+  makes Flare start a program) only when HEAD, the index, the branch's or the
   upstream's ref, `packed-refs` or `FETCH_HEAD` changed (a file stat every 3 s, no process), when an agent's turn
   ends, or when a folder is new. The counts are against the upstream as of the last fetch: Flare never fetches.
 - **GitHub.** Only while a pull request tick is on: one `gh api graphql` call for every branch of a github.com remote,
   every 3 minutes and about 20 s after a push is seen. Flare never holds the token; `gh` does. Pull requests from forks
   are skipped; open beats merged beats closed. A failure doubles the wait up to 30 minutes; `gh` missing or logged out
   waits 30 minutes and shows no pull request marks, with no error on screen. Every program runs with no window, below
-  normal priority, stdin closed, `GH_PROMPT_DISABLED=1`, and is killed if it hangs (20 s for git, 30 s for gh).
+  normal priority, stdin closed, `GH_PROMPT_DISABLED=1`, and is killed with everything it started (a kill-on-close job)
+  if it hangs (20 s for git, 30 s for gh). When one repo of many is not found, `gh` exits 1 with the answer on stdout;
+  the rest of that answer is still used.
 - **Tests.** `git_marks.rs` (porcelain v2: counts, no upstream, a gone upstream, detached, not a repo; the marks per
   state and tick; the drop order; GitHub remotes; the query's variables; the answer from
   `git_marks/graphql_answer.json`, whose shape was checked against one real read-only call; the back-off),
   `git_watch.rs` (worktrees, UNC paths, one git run per repo, no run while nothing changed, one GitHub call, back-off,
-  gh missing, a push asking again soon), `appctl/git_glue.rs`, `ui_tests/git_marks.rs` (red and purple after the name,
+  gh missing, a push asking again soon, a failed gh's JSON kept; `a_real_read_of_this_repo` is an ignored test run by
+  hand that reads this repo through the real git and gh), `appctl/git_glue.rs`,
+  `the_git_marks_reach_the_row_only_while_on_and_vertical` (`appctl.rs`),
+  `the_git_info_switch_and_a_tick_write_their_keys_and_redraw` (`settings_ctl.rs`),
+  `a_tick_line_flips_its_row_and_a_greyed_one_takes_no_press` (`ui_tests/settings_view.rs`), `ui_tests/git_marks.rs` (red and purple after the name,
   the failed number outlasting the push in a narrow row, nothing beside a full name, nothing when collapsed) and the
   Settings model tests in `flare-settings` (`page/appearance.rs`, `sidebar.rs`). No test reaches the network or
   starts git: the app's own tests and `--e2e` use a runner that runs nothing.

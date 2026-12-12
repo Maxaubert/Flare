@@ -82,6 +82,10 @@ impl Runner for ProcRunner {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return RunOut::Missing,
             Err(e) => return RunOut::Failed(e.to_string()),
         };
+        // Git for Windows' `git.exe` is a launcher that starts the real one: a kill-on-close job ends the whole tree
+        // when this call returns, so a hung program never outlives its timeout.
+        #[cfg(windows)]
+        let _tree = flare_proc::job::guard_child(&child).ok();
         // Both pipes drain on threads of their own, so a chatty program never blocks on a full pipe.
         let drain = |r: Option<Box<dyn Read + Send>>| {
             std::thread::spawn(move || {
@@ -122,9 +126,18 @@ impl Runner for ProcRunner {
         match status {
             None => RunOut::TimedOut,
             Some(s) if s.success() => RunOut::Ok(out),
-            // `gh api` prints the answer on stdout even when it fails (a GraphQL error): keep both.
-            Some(_) => RunOut::Failed(if err.trim().is_empty() { out } else { err }),
+            Some(_) => RunOut::Failed(failed_text(out, err)),
         }
+    }
+}
+
+/// What a failed program said: `gh api graphql` exits 1 with the whole answer on stdout when one repo of many is not
+/// found (checked with a real call, 2026-12-12), and the answer still holds the others; anything else is its error.
+fn failed_text(out: String, err: String) -> String {
+    if out.trim_start().starts_with('{') || err.trim().is_empty() {
+        out
+    } else {
+        err
     }
 }
 
@@ -364,7 +377,10 @@ impl Worker {
             if !force && st.sig.as_ref() == Some(&sig) {
                 continue;
             }
+            // `core.fsmonitor` off: a repo's own config never makes Flare start the program it names.
             let args: Vec<String> = [
+                "-c",
+                "core.fsmonitor=false",
                 "--no-optional-locks",
                 "status",
                 "--porcelain=v2",
@@ -549,6 +565,42 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_gh_keeps_its_json_answer_and_anything_else_its_error() {
+        let json = "{\"data\":{\"p0\":null}}".to_string();
+        let gh_err = "gh: Could not resolve to a Repository".to_string();
+        assert_eq!(failed_text(json.clone(), gh_err.clone()), json);
+        assert_eq!(failed_text("".into(), gh_err.clone()), gh_err);
+        assert_eq!(failed_text("plain".into(), String::new()), "plain");
+    }
+
+    /// One real read of this worktree through the real runner (git and gh as installed). Run by hand:
+    /// `cargo nextest run -p flare --run-ignored only -E 'test(a_real_read_of_this_repo)'`.
+    #[test]
+    #[ignore]
+    fn a_real_read_of_this_repo() {
+        let got = Arc::new(Mutex::new(Vec::new()));
+        let g = Arc::clone(&got);
+        let mut w = Worker::new(
+            Arc::new(ProcRunner),
+            Arc::new(move |s| g.lock().unwrap().push(s)),
+        );
+        let here = env!("CARGO_MANIFEST_DIR").to_string();
+        w.set_want(Want {
+            folders: [here.clone()].into(),
+            github: true,
+        });
+        w.pass(Instant::now());
+        let snap = got.lock().unwrap().last().cloned().expect("a snapshot");
+        eprintln!("{:#?}", snap[&here]);
+        assert!(
+            snap[&here]
+                .local
+                .as_ref()
+                .is_some_and(|l| l.branch.is_some())
+        );
+    }
+
+    #[test]
     fn a_worktree_finds_its_own_git_dir_and_the_common_one() {
         let t = tempfile::tempdir().unwrap();
         let wt = repo(t.path(), true);
@@ -654,7 +706,7 @@ mod tests {
         w.pass(now);
         assert_eq!(w.backoff.delay(), crate::git_marks::GH_POLL * 2);
         // The PR seen before is kept through a failure.
-        assert_eq!(snap[&a].pr.map(|p| p.number), Some(386));
+        assert_eq!(w.sent.as_ref().unwrap()[&a].pr.map(|p| p.number), Some(386));
     }
 
     #[test]

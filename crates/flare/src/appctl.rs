@@ -10358,6 +10358,74 @@ two",
     /// tooltip), and only the tab they were put on.
     #[test]
     fn a_badge_and_a_progress_from_the_channel_reach_the_drawn_row() {
+        a_badge_and_a_progress_from_the_channel_reach_the_drawn_row_body();
+    }
+
+    /// Rule 1532: what the git worker read reaches the row of the tab in that folder (marks and one tooltip line), only
+    /// while the switch is on and the tabs run down the side.
+    #[test]
+    fn the_git_marks_reach_the_row_only_while_on_and_vertical() {
+        use crate::git_marks::{LocalGit, PrInfo, PrState};
+        use crate::git_watch::FolderGit;
+        // The sidebar: the fixture's default is the strip along the top.
+        let f = fx_with_prefs(Opts::default(), |p| set_tab_layout(p, TabLayout::Vertical));
+        f.open_tabs(&["C:\\a", "C:\\b"]);
+        let snap = || {
+            let mut s = crate::git_watch::Snapshot::new();
+            s.insert(
+                "C:\\a".to_string(),
+                FolderGit {
+                    local: Some(LocalGit {
+                        branch: Some("feat/x".into()),
+                        upstream: Some("origin/feat/x".into()),
+                        ahead: 2,
+                        behind: 0,
+                        counted: true,
+                    }),
+                    pr: Some(PrInfo {
+                        number: 77,
+                        state: PrState::Open,
+                        draft: false,
+                        ci_failed: true,
+                    }),
+                },
+            );
+            s
+        };
+        // Off (the default): a snapshot is dropped and the row stays bare.
+        f.ctl.borrow_mut().on_msg(UiMsg::Git(snap()));
+        f.ctl.borrow_mut().refresh();
+        assert_eq!(f.row(0).git_push.as_str(), "");
+        flare_settings::sidebar::set_git_on(&f.prefs, true);
+        f.ctl.borrow_mut().refresh();
+        f.ctl.borrow_mut().on_msg(UiMsg::Git(snap()));
+        let r = f.row(0);
+        assert_eq!(
+            (r.git_push.as_str(), r.git_pr.as_str(), r.git_pr_tone),
+            ("\u{2191}2", "#77", 1)
+        );
+        assert!(
+            r.tip
+                .as_str()
+                .ends_with("\nfeat/x: 2 to push, PR #77 checks failed"),
+            "{}",
+            r.tip
+        );
+        // The other folder has nothing to say.
+        assert_eq!(f.row(1).git_push.as_str(), "");
+        assert_eq!(f.row(1).tip.as_str(), "C:\\b");
+        // A tick off hides its mark.
+        flare_settings::sidebar::set_git_tick(&f.prefs, "git-push", false);
+        f.ctl.borrow_mut().refresh();
+        assert_eq!(f.row(0).git_push.as_str(), "");
+        assert_eq!(f.row(0).git_pr.as_str(), "#77");
+        // Tabs along the top: everything goes.
+        set_tab_layout(&f.prefs, TabLayout::Horizontal);
+        f.ctl.borrow_mut().refresh();
+        assert_eq!(f.row(0).git_pr.as_str(), "");
+    }
+
+    fn a_badge_and_a_progress_from_the_channel_reach_the_drawn_row_body() {
         let f = fx();
         let ids = f.open_tabs(&["C:\\a", "C:\\b"]);
         let a = ids[0].clone();
