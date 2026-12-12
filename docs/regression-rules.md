@@ -6756,7 +6756,7 @@ Gemini group (`gemini-5h`, `gemini-weekly`) and a "Claude and GPT models" group 
 only the main group (`MAIN_GROUP`, "gemini") from both sources (`agy usage --json` and the status line's `quota`), so
 agy has no Model limits, and `quick_items::usage_entries` has no agy branch: no "Gemini models in agy" or "Other
 models in agy" heading and no agy-only hairline before the words. With the default ticks (Weekly, Model limits) agy's
-card is one Weekly row, 40 px; before, it was two headings and two Weekly rows, 88 px. 5-hour still follows its shared
+card is one Weekly row, 40 px; before, it was two headings and two Weekly rows, 108 px. 5-hour still follows its shared
 tick. Held by `the_fixture_reads_only_the_gemini_group` and `the_status_line_quota_reads_only_buckets`
 (`agy_usage.rs`), `agy_draws_one_weekly_and_is_never_taller` (`quick_items.rs`) and
 `agys_card_is_as_tall_as_anothers_with_the_same_rows` (`ui_tests/quick_view.rs`). Source: Max, 2026-12-12 ("make agy

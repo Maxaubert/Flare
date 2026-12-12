@@ -1930,6 +1930,15 @@ mod tests {
         // The popover's Model limits value is the first row drawn.
         let models = def("ai.models").unwrap();
         assert_eq!(item(models, &f, &utc).value, "4%");
+        // In Dials, a heading starts its own row of dials (held by agy's test before rule 1530).
+        let mut list = usage_list(&["ai.weekly", "ai.models", "ai.five_hour"]);
+        list[0].style = SectionStyle::Dials;
+        let (rows, _) = card_layout(&list, &all_caps(), &f, &utc);
+        let got: Vec<(i32, f32)> = rows.iter().map(|r| (r.col, r.y)).collect();
+        assert_eq!(
+            got,
+            vec![(0, 10.0), (1, 10.0), (-1, 64.0), (0, 84.0), (1, 84.0)]
+        );
     }
 
     /// The card is never empty: only Model limits ticked with none to draw shows one "–" row (rule 1404).
