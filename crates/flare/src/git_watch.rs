@@ -83,9 +83,10 @@ impl Runner for ProcRunner {
             Err(e) => return RunOut::Failed(e.to_string()),
         };
         // Git for Windows' `git.exe` is a launcher that starts the real one: a kill-on-close job ends the whole tree
-        // when this call returns, so a hung program never outlives its timeout.
+        // when it is dropped (at a timeout, before the pipes are read, or when this call returns), so a hung program
+        // never outlives its timeout.
         #[cfg(windows)]
-        let _tree = flare_proc::job::guard_child(&child).ok();
+        let mut tree = flare_proc::job::guard_child(&child).ok();
         // Both pipes drain on threads of their own, so a chatty program never blocks on a full pipe.
         let drain = |r: Option<Box<dyn Read + Send>>| {
             std::thread::spawn(move || {
@@ -113,6 +114,10 @@ impl Runner for ProcRunner {
             match child.try_wait() {
                 Ok(Some(s)) => break Some(s),
                 Ok(None) if start.elapsed() >= timeout => {
+                    // The launcher's child (the real git) holds the pipes too: end the whole tree first, or the
+                    // reads below would wait for it and the worker would hang for good.
+                    #[cfg(windows)]
+                    drop(tree.take());
                     let _ = child.kill();
                     let _ = child.wait(); // sync-ok: the git marks worker, after a kill
                     break None;
@@ -351,6 +356,11 @@ impl Worker {
     }
 
     fn pass(&mut self, now: Instant) {
+        let force = std::mem::take(&mut self.dirty);
+        // A turn ended: a folder that was in no repo may be one now (`git init`, a clone into it), so it looks again.
+        if force {
+            self.folder_repo.retain(|_, top| top.is_some());
+        }
         // Each new folder finds its repo once.
         for f in &self.want.folders {
             if !self.folder_repo.contains_key(f) {
@@ -370,7 +380,6 @@ impl Worker {
         let live: BTreeSet<PathBuf> = self.folder_repo.values().flatten().cloned().collect();
         self.repos.retain(|top, _| live.contains(top));
 
-        let force = std::mem::take(&mut self.dirty);
         let mut pushed = false;
         for st in self.repos.values_mut() {
             let sig = signature(&stat_paths(&st.dirs, st.local.as_ref()));
@@ -675,6 +684,35 @@ mod tests {
         w.dirty = true;
         w.pass(Instant::now());
         assert_eq!(fake.calls.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_folder_made_a_repo_is_found_after_a_turn_ends() {
+        let t = tempfile::tempdir().unwrap();
+        let plain = t.path().join("plain");
+        std::fs::create_dir_all(&plain).unwrap();
+        let fake = Arc::new(Fake::default());
+        *fake.git.lock().unwrap() = STATUS.to_string();
+        let (mut w, got) = worker(&fake);
+        let a = plain.display().to_string();
+        w.set_want(Want {
+            folders: [a.clone()].into(),
+            github: false,
+        });
+        w.pass(Instant::now());
+        // The temp folder may sit in a repo on some machines: only then can git have run.
+        let outside = find_repo(&plain).is_none();
+        if outside {
+            assert!(fake.calls.lock().unwrap().is_empty());
+        }
+        // `git init` in place, then the agent's turn ends.
+        let git = plain.join(".git");
+        std::fs::create_dir_all(&git).unwrap();
+        std::fs::write(git.join("HEAD"), "ref: refs/heads/feat/x\n").unwrap();
+        w.dirty = true;
+        w.pass(Instant::now());
+        let snap = got.lock().unwrap().last().cloned().unwrap();
+        assert_eq!(snap[&a].local.as_ref().map(|l| l.ahead), Some(2));
     }
 
     #[test]
