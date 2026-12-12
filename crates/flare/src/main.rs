@@ -35,6 +35,8 @@ mod e2e_hook;
 mod e2e_probes;
 mod font_ctl;
 mod frame_ctl;
+mod git_marks;
+mod git_watch;
 mod headless;
 mod help_ctl;
 mod hidden_start;

@@ -266,8 +266,41 @@ pub fn build(env: &PageEnv) -> PageModel {
     PageModel {
         id: "appearance",
         label: "Appearance",
-        sections: vec![window, theme],
+        sections: vec![window, sidebar_section(env.prefs), theme],
     }
+}
+
+/// What each tick's sample shows at its right (the mockup's marks) and its ink: 0 dim, 1 red, 2 purple.
+const GIT_SAMPLES: [(&str, i32); 5] = [
+    ("\u{2191}2", 0),
+    ("\u{2193}3", 0),
+    ("#386", 0),
+    ("#77", 1),
+    ("#19", 2),
+];
+
+/// The Sidebar section (rule 1532, the approved mockup 2026-12-12): the Git info switch, OFF by default, and under it
+/// the "Show" tick list, every tick on by default and the whole list greyed while the switch is off.
+fn sidebar_section(prefs: &PrefStore) -> super::SectionModel {
+    use crate::sidebar::{GIT_TICKS, git_on, git_tick};
+    let on = git_on(prefs);
+    let mut blocks = vec![BlockModel::Row(super::switch_row(def("git-info"), on))];
+    for (i, ((id, _, label), (sample, tone))) in GIT_TICKS.iter().zip(GIT_SAMPLES).enumerate() {
+        blocks.push(BlockModel::Tick(super::TickRow {
+            id,
+            label: (*label).to_string(),
+            on: git_tick(prefs, id),
+            off: !on,
+            sample: sample.to_string(),
+            tone,
+            head: if i == 0 {
+                "Show".to_string()
+            } else {
+                String::new()
+            },
+        }));
+    }
+    super::section("sidebar", blocks)
 }
 
 #[cfg(test)]
@@ -344,11 +377,11 @@ mod tests {
     }
 
     #[test]
-    fn the_window_section_comes_first_then_the_theme_section() {
+    fn the_window_section_comes_first_then_the_sidebar_then_the_theme_section() {
         let (prefs, look) = fresh();
         let p = page(&prefs, &look);
         let ids: Vec<&str> = p.sections.iter().map(|s| s.id).collect();
-        assert_eq!(ids, vec!["window", "theme"]);
+        assert_eq!(ids, vec!["window", "sidebar", "theme"]);
         let window: Vec<&str> = p.sections[0]
             .blocks
             .iter()
@@ -477,6 +510,58 @@ mod tests {
                 ("solid", "Solid"),
             ]
         );
+    }
+
+    fn ticks(p: &PageModel) -> Vec<&crate::page::TickRow> {
+        p.sections
+            .iter()
+            .find(|s| s.id == "sidebar")
+            .expect("a sidebar section")
+            .blocks
+            .iter()
+            .filter_map(|b| match b {
+                BlockModel::Tick(t) => Some(t),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn git_info_is_off_with_every_tick_on_and_greyed_until_switched_on() {
+        let (prefs, look) = fresh();
+        let p = page(&prefs, &look);
+        let ids: Vec<&str> = p.sections.iter().map(|s| s.id).collect();
+        assert_eq!(ids, vec!["window", "sidebar", "theme"]);
+        assert_eq!(p.sections[1].title, "Sidebar");
+        let r = row(&p, "git-info");
+        assert_eq!(r.control, Control::Switch { on: false });
+        assert!(r.tap);
+        let t = ticks(&p);
+        let labels: Vec<&str> = t.iter().map(|t| t.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            vec![
+                "Commits to push",
+                "Commits to pull",
+                "Open PR number",
+                "CI failed (PR number in red)",
+                "PR merged (PR number in purple)",
+            ]
+        );
+        assert!(t.iter().all(|t| t.on && t.off));
+        assert_eq!(t[0].head, "Show");
+        assert!(t[1..].iter().all(|t| t.head.is_empty()));
+        let tones: Vec<i32> = t.iter().map(|t| t.tone).collect();
+        assert_eq!(tones, vec![0, 0, 0, 1, 2]);
+
+        crate::sidebar::set_git_on(&prefs, true);
+        crate::sidebar::set_git_tick(&prefs, "git-pr", false);
+        let p = page(&prefs, &look);
+        assert_eq!(row(&p, "git-info").control, Control::Switch { on: true });
+        let t = ticks(&p);
+        assert!(t.iter().all(|t| !t.off));
+        let on: Vec<bool> = t.iter().map(|t| t.on).collect();
+        assert_eq!(on, vec![true, true, false, true, true]);
     }
 
     #[test]

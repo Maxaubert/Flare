@@ -447,7 +447,7 @@ pub const DIAGNOSTICS_OPTIONS: [RowDef; 3] = [
 ];
 
 /// This app's own rows, in draw order (section by section, as the pages draw them).
-pub const APP_OPTIONS: [RowDef; 24] = [
+pub const APP_OPTIONS: [RowDef; 25] = [
     RowDef {
         id: "tab-layout",
         label: "Tab position",
@@ -501,6 +501,27 @@ pub const APP_OPTIONS: [RowDef; 24] = [
         keywords: "dock taskbar logo look icon glass daybreak original alternate",
         keys: &["flare.window.appIcon"],
         kind: RowKind::Choice,
+        source: Source::App,
+        only_nvidia: false,
+    },
+    // The Git info switch (rule 1532), its own Sidebar section; the tick list under it stores the other five keys.
+    RowDef {
+        id: "git-info",
+        label: "Git info",
+        sub: "Show small marks next to each session name.",
+        section: "sidebar",
+        page: "appearance",
+        icon: "branch",
+        keywords: "git github branch push pull commits pr pull request ci checks merged sidebar",
+        keys: &[
+            "flare.sidebar.git",
+            "flare.sidebar.git.push",
+            "flare.sidebar.git.pull",
+            "flare.sidebar.git.pr",
+            "flare.sidebar.git.fail",
+            "flare.sidebar.git.merged",
+        ],
+        kind: RowKind::Switch,
         source: Source::App,
         only_nvidia: false,
     },
@@ -774,11 +795,12 @@ pub const APP_OPTIONS: [RowDef; 24] = [
 ];
 
 /// The row ids in draw order (Appendix C, the `#` column), with Flare's own rows where their pages draw them.
-pub const ROW_ORDER: [&str; 53] = [
+pub const ROW_ORDER: [&str; 54] = [
     "tab-layout",
     "tab-switch",
     "window-edges",
     "app-icon",
+    "git-info",
     "term-theme",
     "window-background",
     "window-secondary",
@@ -892,14 +914,14 @@ mod tests {
     #[test]
     fn the_tables_name_the_46_rows_in_row_order() {
         let ids: Vec<&str> = table_order().iter().map(|r| r.id).collect();
-        assert_eq!(ids.len(), 53);
+        assert_eq!(ids.len(), 54);
         let mut sorted_tables = ids.clone();
         sorted_tables.sort_unstable();
         let mut sorted_order: Vec<&str> = ROW_ORDER.to_vec();
         sorted_order.sort_unstable();
         assert_eq!(sorted_tables, sorted_order);
         let distinct: BTreeSet<&str> = ROW_ORDER.iter().copied().collect();
-        assert_eq!(distinct.len(), 53);
+        assert_eq!(distinct.len(), 54);
         let drawn: Vec<&str> = all_rows().map(|r| r.id).collect();
         assert_eq!(drawn, ROW_ORDER.to_vec());
     }
@@ -1014,6 +1036,7 @@ mod tests {
                 "tab-switch=flare.window.tabSwitch",
                 "window-edges=flare.window.edges",
                 "app-icon=flare.window.appIcon",
+                "git-info=flare.sidebar.git+flare.sidebar.git.push+flare.sidebar.git.pull+flare.sidebar.git.pr+flare.sidebar.git.fail+flare.sidebar.git.merged",
                 "window-background=flare.window.background",
                 "window-secondary=flare.window.secondary",
                 "window-accent=flare.window.accent",
@@ -1036,7 +1059,7 @@ mod tests {
                 "app-version=",
             ]
         );
-        assert_eq!(app.len(), 24);
+        assert_eq!(app.len(), 25);
     }
 
     #[test]
@@ -1138,6 +1161,7 @@ mod tests {
             assert!(
                 [
                     "window",
+                    "sidebar",
                     "opening",
                     "keys",
                     "links",

@@ -260,7 +260,7 @@ mod tests {
 
     #[test]
     fn the_index_has_46_rows_without_nvidia() {
-        // 37 rows outside dictation (Computer sharing, Add a machine, the app icon and the two caret rows among them),
+        // 38 rows outside dictation (Computer sharing, Add a machine, the app icon, Git info and the two caret rows among them),
         // 8 dictation rows and From any app (the GPU row needs NVIDIA). The See-through row went on 2026-11-28.
         let n = settings_index(&IndexEnv {
             nvidia: false,
@@ -271,7 +271,7 @@ mod tests {
         // The device panel's row is drawn on macOS only.
         assert_eq!(
             n,
-            51 + usize::from(crate::page::agents::device_section_drawn())
+            52 + usize::from(crate::page::agents::device_section_drawn())
         );
         assert!(
             settings_index(&IndexEnv {

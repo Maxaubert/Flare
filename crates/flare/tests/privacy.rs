@@ -128,6 +128,8 @@ pub const INVENTORY: &[(&str, &str)] = &[
     // Android plan PR A3 (rule 1369): the emu host reaches the agent helper inside the emulator through adb's forward,
     // a port on 127.0.0.1 only.
     ("flare-emu-host/src/agent.rs", "Android devices"),
+    // Rule 1532: the git marks read a remote's url (a string, no request); with a pull request tick on, `gh` asks GitHub.
+    ("flare/src/git_marks.rs", "Git info"),
 ];
 
 /// Tokens that mark a line as possibly reaching the network.

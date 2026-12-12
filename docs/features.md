@@ -3463,3 +3463,58 @@ wins); output is still polled, not pushed.
 - **Not yet.** Output pushed by the host (a protocol change, step 2), the pipe hops' sleeps, and Mac keys (word delete
   and word jumps as a Mac shell reads them). The App Nap hold is compiled for macOS (checked for `aarch64-apple-darwin`
   here) but not run on a Mac.
+
+## Git marks in the sidebar, 2026-12-12
+
+Max asked (2026-12-12): "show github stuff in the sidebar for each session ... next to the main title ... arrows or
+numbers saying things like theres things to pull, things arent pushed", then "keep it simpler", then "a bit more i
+wanna see things like prs", then "we'll build it into a feature in settings a toggle to turn it on and a list you can
+check the things you want to show". On the plain mockup: "ok yes this is good build it". Mockups:
+`docs/mockups/2026-12-12-session-git-plain.html` (take A was picked: the marks right after the name) and
+`docs/mockups/2026-12-12-session-git-settings.html` (the switch and the tick list). Regression rule 1532.
+
+- **What a row shows.** Plain text right after the session's name on line 1, 11.5 px, in the sidebar's dim ink:
+  "↑2" (2 commits to push), "↓3" (3 to pull), "#386" (the branch's open pull request), "#77" in red (that pull
+  request's checks failed), "#19" in purple (merged: the worktree can go). No icons and no dots, and nothing when there
+  is nothing to say. A draft or a closed pull request is a plain number. The row's tooltip gets one more line, such as
+  "feat/x: 2 to push, PR #386".
+- **The name comes first.** A mark shows only when it fits beside the whole name. When room is short, whole marks drop,
+  least urgent first: the open pull request's number, then the pull, the push, a merged one, and last a failed one. A
+  count is never cut. A collapsed sidebar shows no marks.
+- **Settings.** Appearance > Sidebar: the Git info switch ("Show small marks next to each session name"), OFF by
+  default, and under it the "Show" tick list: Commits to push, Commits to pull, Open PR number, CI failed (PR number in
+  red), PR merged (PR number in purple). All ticked by default; the list is greyed while the switch is off. A failed or
+  merged pull request keeps its number with "Open PR number" off. Keys: `flare.sidebar.git` and
+  `flare.sidebar.git.{push,pull,pr,fail,merged}`. There is no Sidebar page in Settings, so the section sits on
+  Appearance under Window (the mockup's rail showed a Sidebar page).
+- **Where the numbers come from.** Nothing at all is read while the switch is off, or while the tabs run along the top
+  (there is no sidebar to show them). Each session's folder is its agent's
+  folder, else its shell's (as file links read them); remote tabs, network shares and folders outside git show
+  nothing. One worker thread (`git_watch.rs`) finds each folder's repo by walking up to `.git` (a worktree's `.git`
+  file too), reads each repo once however many sessions sit in it, and runs
+  `git -c core.fsmonitor=false --no-optional-locks status --porcelain=v2 --branch -uno` (a repo's own config never
+  makes Flare start a program) only when HEAD, the index, the branch's or the
+  upstream's ref, `packed-refs` or `FETCH_HEAD` changed (a file stat every 3 s, no process), when an agent's turn
+  ends, or when a folder is new. The counts are against the upstream as of the last fetch: Flare never fetches.
+- **GitHub.** Only while a pull request tick is on: one `gh api graphql` call for every branch of a github.com remote,
+  every 3 minutes and about 20 s after a push is seen. Flare never holds the token; `gh` does. Pull requests from forks
+  are skipped; open beats merged beats closed. A failure doubles the wait up to 30 minutes; `gh` missing or logged out
+  waits 30 minutes and shows no pull request marks, with no error on screen. Every program runs with no window, below
+  normal priority, stdin closed, `GH_PROMPT_DISABLED=1`, and is killed with everything it started (a kill-on-close job)
+  if it hangs (20 s for git, 30 s for gh). When one repo of many is not found, `gh` exits 1 with the answer on stdout;
+  the rest of that answer is still used.
+- **Tests.** `git_marks.rs` (porcelain v2: counts, no upstream, a gone upstream, detached, not a repo; the marks per
+  state and tick; the drop order; GitHub remotes; the query's variables; the answer from
+  `git_marks/graphql_answer.json`, whose shape was checked against one real read-only call; the back-off),
+  `git_watch.rs` (worktrees, UNC paths, one git run per repo, no run while nothing changed, one GitHub call, back-off,
+  gh missing, a push asking again soon, a failed gh's JSON kept; `a_real_read_of_this_repo` is an ignored test run by
+  hand that reads this repo through the real git and gh), `appctl/git_glue.rs`,
+  `the_git_marks_reach_the_row_only_while_on_and_vertical` (`appctl.rs`),
+  `the_git_info_switch_and_a_tick_write_their_keys_and_redraw` (`settings_ctl.rs`),
+  `a_tick_line_flips_its_row_and_a_greyed_one_takes_no_press` (`ui_tests/settings_view.rs`), `ui_tests/git_marks.rs` (red and purple after the name,
+  the failed number outlasting the push in a narrow row, nothing beside a full name, nothing when collapsed) and the
+  Settings model tests in `flare-settings` (`page/appearance.rs`, `sidebar.rs`). No test reaches the network or
+  starts git: the app's own tests and `--e2e` use a runner that runs nothing.
+- **Not yet.** Slint has no tabular-figures switch; Segoe UI's digits are the same width already, other UI fonts may
+  not be. A branch whose pull request comes from a different branch name on the remote is found through its upstream
+  only.
