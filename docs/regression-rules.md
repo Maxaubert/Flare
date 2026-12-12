@@ -6740,10 +6740,14 @@ refused, no connection, an expired token) still brings the plan, with no limits,
 foot still says why the try failed. agy's plan is the status line's `plan_tier`, which agy sends only a few runs after
 its quota (probe of agy 1.5.29, 2026-12-12; `agy usage` and `/credits` have none). Every AI's last plan is kept by name
 only in `flare.quickview.plans` and shown before this run's first reading, so a restart or a failed try never blanks
-it; signing out of Claude, agy not found or agy in API-key mode forgets it. With Plan ticked and no plan, the foot
+it. Only a truly gone Claude login forgets Claude's plan (no credentials file, or a whole JSON with no token); a file
+that could not be read or is half-written during a token refresh does not. Only agy's API-key mode forgets agy's plan;
+"agy was not found" does not, since it can be a brief spawn failure. With Plan ticked and no plan, the foot
 says why: "Claude Code's login names no plan." (after a try) or "Start agy in a Flare tab once to read its plan.".
-Held by `a_failed_try_still_gives_the_plan` (`usage_api.rs`), `plans_are_kept_per_ai` (`flare-settings`
-`quick_view.rs`), `claude_says_why_there_is_no_plan` (`quick_items.rs`), `a_plan_that_comes_late_is_still_sent`
-(`flare-mcp` `agy_status_line.rs`) and `the_plan_shows_when_the_limits_fail_and_is_kept` (`quickview_tests.rs`). Not
+Held by `a_failed_try_still_gives_the_plan` and `only_a_gone_login_forgets_the_plan` (`usage_api.rs`),
+`plans_are_kept_per_ai` (`flare-settings` `quick_view.rs`), `claude_says_why_there_is_no_plan` (`quick_items.rs`) and
+`the_plan_shows_when_the_limits_fail_and_is_kept` (`quickview_tests.rs`). `a_plan_that_comes_late_is_still_sent`
+(`flare-mcp` `agy_status_line.rs`) is a characterization test: it documents agy's late `plan_tier`, which the helper
+already forwarded. Not
 held by a test: agy's real status line (it needs a signed-in agy). Source: Max, 2026-12-12 ("it's not telling me what
 plan I'm on for Claude and agy").

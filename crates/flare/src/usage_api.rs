@@ -443,7 +443,36 @@ pub fn fetch_full_with(
 
 /// The real try with the plan and credits (the window's poller).
 pub fn fetch_live_full(now_unix: i64) -> Result<ClaudeReading, Failure> {
-    fetch_full_with(read_creds(), now_unix, |t| http_get(URL, t))
+    let creds = read_creds();
+    let gone = login_gone(creds.as_deref(), || {
+        // sync-ok: the account source's worker, never the UI thread
+        creds_file().is_some_and(|p| p.exists())
+    });
+    only_a_gone_login_signs_out(fetch_full_with(creds, now_unix, |t| http_get(URL, t)), gone)
+}
+
+/// Whether the login is truly gone: no credentials text and no file (`file_there`), or a whole JSON with no token in
+/// it. A file that could not be read or is half-written (Claude Code rewrites it on every token refresh) is not.
+pub fn login_gone(creds: Option<&str>, file_there: impl FnOnce() -> bool) -> bool {
+    match creds {
+        None => !file_there(),
+        Some(t) => serde_json::from_str::<Value>(t).is_ok(),
+    }
+}
+
+/// A [`Failure::NoLogin`] while the login is not truly gone ([`login_gone`]) comes back as a failed reading with no
+/// plan, so the foot still says why but the kept plan is not forgotten (rule 1529). Every other answer is as it is.
+pub fn only_a_gone_login_signs_out(
+    got: Result<ClaudeReading, Failure>,
+    gone: bool,
+) -> Result<ClaudeReading, Failure> {
+    match got {
+        Err(Failure::NoLogin) if !gone => Ok(ClaudeReading {
+            failed: Some(Failure::NoLogin),
+            ..ClaudeReading::default()
+        }),
+        got => got,
+    }
 }
 
 /// One GET to `url` with the token in the Authorization header and nowhere else: no redirect is followed (the header
@@ -1288,6 +1317,30 @@ mod tests {
 
     /// Rule 1529: a failed try still gives the plan from the login (Max, 2026-12-12: "it's not telling me what plan
     /// I'm on"), with no limits or credits, and the pacer waits as for the failure. No plan in the login: an error.
+    #[test]
+    fn only_a_gone_login_forgets_the_plan() {
+        // Truly gone: no text and no file, or a whole JSON with no token in it.
+        assert!(login_gone(None, || false));
+        assert!(login_gone(Some("{}"), || panic!("not asked")));
+        // Not gone: a file that could not be read, or one half-written during a token refresh.
+        assert!(!login_gone(None, || true));
+        assert!(!login_gone(Some(r#"{"claudeAiOauth":{"accessTo"#), || true));
+        let soft = only_a_gone_login_signs_out(Err(Failure::NoLogin), false).unwrap();
+        assert_eq!(
+            (soft.failed, soft.plan.as_deref()),
+            (Some(Failure::NoLogin), None)
+        );
+        assert_eq!(soft.wait_as(), Some(Failure::NoLogin));
+        assert_eq!(
+            only_a_gone_login_signs_out(Err(Failure::NoLogin), true),
+            Err(Failure::NoLogin)
+        );
+        assert_eq!(
+            only_a_gone_login_signs_out(Err(Failure::Busy), false),
+            Err(Failure::Busy)
+        );
+    }
+
     #[test]
     fn a_failed_try_still_gives_the_plan() {
         let c = |sub: &str, tier: &str, exp: i64| {

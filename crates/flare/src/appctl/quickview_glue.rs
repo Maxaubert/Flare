@@ -588,8 +588,8 @@ impl AppCtl {
         self.quick_redraw();
     }
 
-    /// Keeps `ai`'s plan as read this run for the next start (rule 1529); `forget` drops the kept one (signed out, not
-    /// found, API-key mode). A plan not read this run leaves the kept one as it is.
+    /// Keeps `ai`'s plan as read this run for the next start (rule 1529); `forget` drops the kept one (Claude signed
+    /// out, agy in API-key mode). A plan not read this run leaves the kept one as it is.
     fn quick_keep_plan(&self, ai: AgentKind, forget: bool) {
         let plan = self.usage.ai(ai, crate::usage_feed::unix_now()).plan;
         if forget {
@@ -632,12 +632,9 @@ impl AppCtl {
                 self.quick_keep_plan(AgentKind::Agy, false);
                 None
             }
-            Err(f) => {
-                if f == Failure::NoLogin {
-                    self.quick_keep_plan(AgentKind::Agy, true);
-                }
-                Some(f)
-            }
+            // Rule 1529: a failed try never forgets agy's kept plan. "Not found" can be a brief spawn failure, and
+            // the plan comes back only from a whole agy session in a Flare tab.
+            Err(f) => Some(f),
         };
         self.quick_redraw();
     }
@@ -938,7 +935,10 @@ impl AppCtl {
                 Ok(())
             }
             Err(f) => {
+                // Only a truly gone login comes here as NoLogin (`only_a_gone_login_signs_out`): forget the plan in
+                // this run and for the next start alike.
                 if f == Failure::NoLogin {
+                    self.usage.claude_signed_out();
                     self.quick_keep_plan(AgentKind::Claude, true);
                 }
                 Err((f, a.retry_unix))

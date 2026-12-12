@@ -1070,4 +1070,40 @@ fn the_plan_shows_when_the_limits_fail_and_is_kept() {
         "",
         "the kept plan needs no hint"
     );
+    // agy not found (it can be a brief spawn failure): the kept plan stays.
+    assert!(g.ctl.borrow().quick.agy.running(), "agy's source is on");
+    g.ctl.borrow_mut().on_msg(UiMsg::AgyApi(ApiAnswer {
+        at_unix: unix_now(),
+        result: Err(Failure::NoLogin),
+        retry_unix: retry,
+    }));
+    assert_eq!(
+        remembered_plan(&g.prefs, "agy").as_deref(),
+        Some("Google AI Pro")
+    );
+
+    // A Claude login read badly (locked or half-written): the plan stays, the foot says why.
+    let claude_answer = |f: &Fx, result| {
+        f.ctl.borrow_mut().on_msg(UiMsg::UsageApi(ApiAnswer {
+            at_unix: unix_now(),
+            result,
+            retry_unix: retry,
+        }))
+    };
+    claude_answer(
+        &f,
+        Ok(ClaudeReading {
+            failed: Some(Failure::NoLogin),
+            ..ClaudeReading::default()
+        }),
+    );
+    assert_eq!(plan_row(&f).as_deref(), Some("Max 20x"));
+    assert_eq!(
+        remembered_plan(&f.prefs, "claude").as_deref(),
+        Some("Max 20x")
+    );
+    // Truly signed out: forgotten in this run and for the next start.
+    claude_answer(&f, Err(Failure::NoLogin));
+    assert_ne!(plan_row(&f).as_deref(), Some("Max 20x"));
+    assert_eq!(remembered_plan(&f.prefs, "claude"), None);
 }
