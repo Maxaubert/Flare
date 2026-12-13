@@ -10,10 +10,9 @@ use crate::accounts::{DEFAULT_ID, account_dir, multi, var_of};
 use crate::accounts_page::{AccountsMsg, Effect, Hub};
 use crate::{AppWindow, QuickAccount};
 
-/// An account's picture as the window draws it (a 128 px PNG Flare made; Slint caches it by path).
+/// An account's picture as the window draws it (a 128 px PNG Flare made, kept until a picture changes).
 fn picture(path: Option<&str>) -> (bool, slint::Image) {
-    // sync-ok: a 128 px picture of Flare's own, read once and cached by Slint
-    match path.and_then(|p| slint::Image::load_from_path(std::path::Path::new(p)).ok()) {
+    match path.and_then(crate::accounts_page::avatar_image) {
         Some(img) => (true, img),
         None => (false, slint::Image::default()),
     }
@@ -43,6 +42,7 @@ impl AppCtl {
             Effect::Nothing => {}
             Effect::Redraw => self.accounts_redraw(),
             Effect::Switched(ai) => self.account_switched(ai),
+            Effect::Loaded => self.accounts_loaded(),
             Effect::SignIn(ai, id) => self.open_sign_in(ai, &id),
         }
     }
@@ -80,6 +80,27 @@ impl AppCtl {
         self.accounts_redraw();
     }
 
+    /// The store was read at start (rule 1535): new tabs get the accounts in use. Only an AI whose account in use is
+    /// an extra one is switched (its numbers so far were the default account's); with the default accounts alone the
+    /// quick view and its sources are left exactly as they were.
+    fn accounts_loaded(&mut self) {
+        let Some(hub) = self.accounts.clone() else {
+            return;
+        };
+        let env = hub.borrow().tab_env();
+        self.deps.host.set_account_env(env);
+        let extra: Vec<&'static str> = crate::accounts::AIS
+            .into_iter()
+            .filter(|ai| multi(ai) && hub.borrow().store().active_id(ai) != DEFAULT_ID)
+            .collect();
+        if extra.is_empty() {
+            self.accounts_redraw();
+        }
+        for ai in extra {
+            self.account_switched(ai);
+        }
+    }
+
     /// An account's sign-in tab (rule 1537): a new tab in the home folder that runs the AI's own sign-in (`claude auth
     /// login`, `codex login`) with the account's folder in its variable. No agent, no reveal, no session: a plain shell
     /// that types one fixed line.
@@ -106,6 +127,19 @@ impl AppCtl {
         self.hub.on_spawned(&tab, home, None);
         self.refresh();
         self.focus_terminal();
+    }
+
+    /// The variables of a restored tab's own accounts (rule 1542). An account the store no longer has falls back to the
+    /// default (no variable); before the store is read, a well-formed id is trusted.
+    pub(super) fn restored_account_env(&self, picks: &[(String, String)]) -> Vec<(String, String)> {
+        let Some(hub) = &self.accounts else {
+            return Vec::new();
+        };
+        let h = hub.borrow();
+        let loaded = h.loaded();
+        crate::accounts::tab_env(&h.profile(), picks, &|ai, id| {
+            !loaded || h.store().of(ai).is_some_and(|x| x.find(id).is_some())
+        })
     }
 
     /// A status line report from tab `tab` counts only when the tab runs under the Claude account in use (rule 1536).

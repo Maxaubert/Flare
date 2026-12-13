@@ -681,12 +681,11 @@ pub fn to_slint_machine(m: &flare_settings::page::machines::MachineRow, y: f64, 
 /// the status's button, `on` in use, `code` the default avatar's letter, `art` the account's own picture, `testing`
 /// the inline remove question.
 pub fn to_slint_account(a: &flare_settings::page::accounts::AccountRow, y: f64, h: f64) -> SetRow {
-    // The account's own picture: a 128 px PNG Flare made (rule 1541); Slint caches it by path.
+    // The account's own picture: a 128 px PNG Flare made (rule 1541), kept until a picture changes.
     let art: Vec<slint::Image> = a
         .avatar
         .as_deref()
-        // sync-ok: a 128 px picture of Flare's own, read once and cached by Slint
-        .and_then(|p| slint::Image::load_from_path(std::path::Path::new(p)).ok())
+        .and_then(crate::accounts_page::avatar_image)
         .into_iter()
         .collect();
     SetRow {
@@ -697,7 +696,7 @@ pub fn to_slint_account(a: &flare_settings::page::accounts::AccountRow, y: f64, 
         state: a.status.word().into(),
         badge: a.status.text().into(),
         sub: a.checked.as_str().into(),
-        button_title: a.status.button().into(),
+        button_title: a.sign_in_button().into(),
         on: a.in_use,
         code: a.initial.as_str().into(),
         art: ModelRc::new(VecModel::from(art)),
@@ -1497,6 +1496,8 @@ impl SettingsCtl {
             Effect::SignIn(ai, id) => {
                 self.accounts_sign_in(ai, &id);
             }
+            // Only the window reads the store at start.
+            Effect::Loaded => self.rebuild(),
         }
     }
 

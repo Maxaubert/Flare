@@ -36,6 +36,50 @@ pub struct SavedTab {
     /// [`SESSION_NEW`] when its Claude never named one because nothing was sent. None: not known (a file from before
     /// the key, or a Flare whose hooks are off); the restore then hands it the folder's newest free session.
     pub session: Option<String>,
+    /// A local tab only (rule 1542): the extra accounts its shell ran under, as (ai, id) pairs (`claude`, `codex`; an
+    /// 8 hex character id). Empty: the default accounts, and the key is left out of the file.
+    pub accounts: Vec<(String, String)>,
+}
+
+/// The AIs whose account a tab can keep (rule 1542).
+pub const ACCOUNT_AIS: [&str; 2] = ["claude", "codex"];
+
+/// Whether `id` names an extra account: 8 lower-case hex characters (as `flare_settings::accounts::valid_id`).
+fn extra_account_id(id: &str) -> bool {
+    id.len() == 8 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// A saved tab's `accounts` object (rule 1542): `{"claude":"<id>","codex":"<id>"}`. Anything not shaped right is
+/// dropped alone: the tab then runs under the default account, never another.
+fn parse_accounts(v: Option<&Value>) -> Vec<(String, String)> {
+    let Some(o) = v.and_then(Value::as_object) else {
+        return Vec::new();
+    };
+    ACCOUNT_AIS
+        .iter()
+        .filter_map(|ai| {
+            let id = o.get(*ai)?.as_str()?;
+            extra_account_id(id).then(|| ((*ai).to_string(), id.to_string()))
+        })
+        .collect()
+}
+
+/// `,"accounts":{..}` for a local tab under an extra account; nothing for the default accounts (rule 1542).
+fn accounts_key(accounts: &[(String, String)]) -> String {
+    let kept: Vec<String> = ACCOUNT_AIS
+        .iter()
+        .filter_map(|ai| {
+            accounts
+                .iter()
+                .find(|(a, id)| a == ai && extra_account_id(id))
+                .map(|(a, id)| format!(r#""{a}":"{id}""#))
+        })
+        .collect();
+    if kept.is_empty() {
+        String::new()
+    } else {
+        format!(r#","accounts":{{{}}}"#, kept.join(","))
+    }
 }
 
 /// The `session` a saved tab may hold: a lower-case UUID or [`SESSION_NEW`]; anything else reads as None.
@@ -256,7 +300,14 @@ pub fn parse_tabs(raw: &str) -> SavedTabs {
                 .and_then(Value::as_str)
                 .and_then(saved_session)
                 .filter(|_| remote.is_none() && agent == Some(AgentKind::Claude));
+            // Only a local tab keeps its accounts (rule 1542): a remote one runs on its host.
+            let accounts = if remote.is_none() {
+                parse_accounts(e.get("accounts"))
+            } else {
+                Vec::new()
+            };
             Some(SavedTab {
+                accounts,
                 cwd: cwd.to_string(),
                 agent,
                 remote,
@@ -322,13 +373,18 @@ pub fn tabs_json(s: &SavedTabs) -> String {
                     .map(|s| format!(r#","session":{}"#, quote(&s)))
                     .unwrap_or_default();
                 format!(
-                    r#"{{"cwd":{},"agent":{}{}}}"#,
+                    r#"{{"cwd":{},"agent":{}{}{}}}"#,
                     quote(&t.cwd),
                     quote(a.as_str()),
-                    session
+                    session,
+                    accounts_key(&t.accounts)
                 )
             }
-            (None, None) => format!(r#"{{"cwd":{}}}"#, quote(&t.cwd)),
+            (None, None) => format!(
+                r#"{{"cwd":{}{}}}"#,
+                quote(&t.cwd),
+                accounts_key(&t.accounts)
+            ),
         })
         .chain(s.hidden.iter().take(MAX_HIDDEN).map(|h| {
             // Rule 1302: the agent and session keys as a local tab writes them, so an older Flare reads it as one.
@@ -365,6 +421,9 @@ pub fn tabs_json(s: &SavedTabs) -> String {
 /// A tab that comes back: where, what to resume, and the saved tab it came from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RestoredTab {
+    /// Rule 1542: Some for a saved tab, its own accounts (empty: the default ones); None for a new tab, which gets the
+    /// accounts in use now.
+    pub accounts: Option<Vec<(String, String)>>,
     pub cwd: String,
     pub resume: Option<String>,
     pub from: Option<usize>,
@@ -499,6 +558,7 @@ pub fn plan_restore_with(
         }
         let resume = resume_of(&t.cwd, t.agent.filter(|_| here), t.session.as_deref());
         tabs.push(RestoredTab {
+            accounts: here.then(|| t.accounts.clone()),
             cwd: t.cwd.clone(),
             resume,
             from: Some(i),
@@ -543,6 +603,7 @@ pub fn with_launch_folders(plan: &mut Restored, folders: &[String]) {
     }
     for f in folders {
         plan.tabs.push(RestoredTab {
+            accounts: None,
             cwd: f.clone(),
             resume: None,
             from: None,
@@ -664,6 +725,8 @@ pub fn peek_state(saved: &SavedTabs, new_id: &mut dyn FnMut() -> String) -> Boot
 /// A shell to start for a restored tab.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Spawn {
+    /// Rule 1542: as [`RestoredTab::accounts`].
+    pub accounts: Option<Vec<(String, String)>>,
     pub id: String,
     pub cwd: String,
     pub resume: Option<String>,
@@ -741,6 +804,7 @@ pub fn settle_restore_from(
         }
         by_at.push(Some(id.clone()));
         spawn.push(Spawn {
+            accounts: rt.accounts.clone(),
             id,
             cwd: rt.cwd.clone(),
             resume: rt.resume.clone(),
@@ -816,6 +880,7 @@ mod tests {
     }
     fn st(cwd: &str, agent: Option<AgentKind>) -> SavedTab {
         SavedTab {
+            accounts: Vec::new(),
             cwd: cwd.into(),
             agent,
             remote: None,
@@ -824,12 +889,57 @@ mod tests {
     }
     fn rt(cwd: &str, resume: Option<&str>, from: Option<usize>) -> RestoredTab {
         RestoredTab {
+            // A saved local tab keeps its own accounts (the default ones here); a launch folder gets those in use.
+            accounts: from.map(|_| Vec::new()),
             cwd: cwd.into(),
             resume: resume.map(String::from),
             from,
             remote: None,
         }
     }
+    /// Rule 1542: a local tab under an extra account keeps it in `tabs.json` and comes back under it; the default
+    /// accounts write no key at all (the file is as before), and a bad key reads as the default account.
+    #[test]
+    fn a_tabs_own_accounts_round_trip_and_the_default_writes_nothing() {
+        let mut a = st("C:\\a", Some(AgentKind::Claude));
+        a.accounts = vec![
+            ("claude".into(), "3fa9c2d1".into()),
+            ("codex".into(), "0badf00d".into()),
+        ];
+        let b = st("C:\\b", None);
+        let mut c = st("C:\\c", None);
+        c.accounts = vec![("claude".into(), "aaaaaaaa".into())];
+        let saved = SavedTabs {
+            tabs: vec![a.clone(), b.clone(), c.clone()],
+            active: 0,
+            hidden: Vec::new(),
+        };
+        let text = tabs_json(&saved);
+        assert!(
+            text.contains(r#""accounts":{"claude":"3fa9c2d1","codex":"0badf00d"}"#),
+            "{text}"
+        );
+        assert_eq!(text.matches("accounts").count(), 2, "{text}");
+        assert_eq!(parse_tabs(&text), saved);
+        let plain = SavedTabs {
+            tabs: vec![b.clone()],
+            active: 0,
+            hidden: Vec::new(),
+        };
+        assert!(!tabs_json(&plain).contains("accounts"));
+        for bad in [
+            r#"{"tabs":[{"cwd":"C:\\a","accounts":{"claude":"../../x"}}],"active":0}"#,
+            r#"{"tabs":[{"cwd":"C:\\a","accounts":{"agy":"3fa9c2d1"}}],"active":0}"#,
+            r#"{"tabs":[{"cwd":"C:\\a","accounts":{"claude":"default"}}],"active":0}"#,
+            r#"{"tabs":[{"cwd":"C:\\a","accounts":"claude"}],"active":0}"#,
+        ] {
+            assert!(parse_tabs(bad).tabs[0].accounts.is_empty(), "{bad}");
+        }
+        let plan = plan_restore(&saved, &|_| true, &no_sessions);
+        assert_eq!(plan.tabs[0].accounts.as_deref(), Some(&a.accounts[..]));
+        assert_eq!(plan.tabs[1].accounts.as_deref(), Some(&[][..]));
+    }
+
     fn no_sessions(_: &str) -> Vec<String> {
         vec![]
     }
@@ -1134,6 +1244,7 @@ mod tests {
 
     fn sst(cwd: &str, session: &str) -> SavedTab {
         SavedTab {
+            accounts: Vec::new(),
             session: Some(session.into()),
             ..st(cwd, Some(AgentKind::Claude))
         }
@@ -1189,6 +1300,7 @@ mod tests {
         // A session on a tab that is not Claude is never written.
         let codex = SavedTabs {
             tabs: vec![SavedTab {
+                accounts: Vec::new(),
                 session: Some(USED.into()),
                 ..st("C:\\d", Some(AgentKind::Codex))
             }],
@@ -1534,12 +1646,14 @@ mod tests {
             s.spawn,
             vec![
                 Spawn {
+                    accounts: Some(Vec::new()),
                     id: "t1".into(),
                     cwd: "C:\\a".into(),
                     resume: Some("sess-1".into()),
                     remote: None,
                 },
                 Spawn {
+                    accounts: Some(Vec::new()),
                     id: "t3".into(),
                     cwd: "C:\\c".into(),
                     resume: None,
@@ -1568,6 +1682,7 @@ mod tests {
         assert_eq!(
             s.spawn.last().unwrap(),
             &Spawn {
+                accounts: None,
                 id: "new".into(),
                 cwd: "D:\\handed".into(),
                 resume: None,
@@ -1688,6 +1803,7 @@ mod tests {
     fn a_strip_of_more_than_fifty_tabs_is_saved_and_read_whole() {
         let tabs: Vec<SavedTab> = (0..120)
             .map(|i| SavedTab {
+                accounts: Vec::new(),
                 cwd: format!(r"C:\w{i}"),
                 agent: None,
                 remote: None,
@@ -1783,6 +1899,7 @@ mod remote_tests {
 
     fn remote_tab(cwd: &str, host_tab: Option<&str>, seq: u64) -> SavedTab {
         SavedTab {
+            accounts: Vec::new(),
             cwd: cwd.into(),
             agent: None,
             remote: Some(SavedRemote {
@@ -1797,6 +1914,7 @@ mod remote_tests {
 
     fn local(cwd: &str) -> SavedTab {
         SavedTab {
+            accounts: Vec::new(),
             cwd: cwd.into(),
             agent: Some(AgentKind::Claude),
             remote: None,

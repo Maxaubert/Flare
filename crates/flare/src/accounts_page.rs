@@ -15,6 +15,45 @@ use crate::appctl::{Post, UiMsg};
 /// How long a status stays fresh while the page shows (rule 1536): a check older than this runs again.
 pub const RECHECK_S: i64 = 5 * 60;
 
+/// Bumped whenever an account's own picture changes: the window's copy of each picture is made again then. (Slint's
+/// own `load_from_path` keeps a picture by its path, and an account's picture always has the same path, so a second
+/// "Change avatar…" would show the first picture until Flare restarts.)
+static PICTURES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn pictures_changed() {
+    PICTURES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+}
+
+thread_local! {
+    static PICTURE_CACHE: std::cell::RefCell<(u64, HashMap<String, Option<slint::Image>>)> =
+        std::cell::RefCell::new((0, HashMap::new()));
+}
+
+/// An account's own picture as the window draws it (rule 1541): a 128 px PNG Flare made, read once per change of the
+/// pictures and kept (UI thread).
+pub fn avatar_image(path: &str) -> Option<slint::Image> {
+    let now = PICTURES.load(std::sync::atomic::Ordering::SeqCst);
+    PICTURE_CACHE.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.0 != now {
+            *c = (now, HashMap::new());
+        }
+        c.1.entry(path.to_string())
+            .or_insert_with(|| {
+                // sync-ok: a 128 px picture of Flare's own, read once per change of the pictures
+                let bytes = std::fs::read(path).ok()?;
+                let rgba = image::load_from_memory(&bytes).ok()?.to_rgba8();
+                let buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
+                    rgba.as_raw(),
+                    rgba.width(),
+                    rgba.height(),
+                );
+                Some(slint::Image::from_rgba8(buf))
+            })
+            .clone()
+    })
+}
+
 /// What a worker says.
 #[derive(Debug)]
 pub enum AccountsMsg {
@@ -65,6 +104,9 @@ pub enum Effect {
     Switched(&'static str),
     /// Open this account's sign-in tab (rule 1537).
     SignIn(&'static str, String),
+    /// The store was read at start: new tabs get the accounts in use, and only an AI whose account in use is an extra
+    /// one forgets the numbers read so far (with the default accounts alone, nothing changes).
+    Loaded,
     Nothing,
 }
 
@@ -87,6 +129,9 @@ pub struct AccountsHub {
     clock: Arc<dyn Fn() -> i64 + Send + Sync>,
     /// The agy program is on this PC (its row and note show).
     agy_here: bool,
+    /// The saves asked for so far, and the newest one written: two save workers never write an older store over a newer
+    /// one.
+    saves: Arc<(std::sync::atomic::AtomicU64, std::sync::Mutex<u64>)>,
 }
 
 pub type Hub = std::rc::Rc<std::cell::RefCell<AccountsHub>>;
@@ -108,6 +153,10 @@ impl AccountsHub {
                     .map_or(0, |d| d.as_secs() as i64)
             }),
             agy_here: false,
+            saves: Arc::new((
+                std::sync::atomic::AtomicU64::new(0),
+                std::sync::Mutex::new(0),
+            )),
         }
     }
 
@@ -299,9 +348,20 @@ impl AccountsHub {
 
     fn save(&self) {
         let a = self.store.clone();
+        let saves = Arc::clone(&self.saves);
+        let n = saves.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
         self.work("save", move |io, _| {
-            if let Err(e) = io.save(&a) {
-                log::warn!("accounts: accounts.json was not saved: {e}");
+            let mut written = saves
+                .1
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            // A newer store was written already: this one is stale.
+            if *written > n {
+                return;
+            }
+            match io.save(&a) {
+                Ok(()) => *written = n,
+                Err(e) => log::warn!("accounts: accounts.json was not saved: {e}"),
             }
         });
     }
@@ -321,6 +381,23 @@ impl AccountsHub {
             self.work("relink", move |io, _| io.relink(ai, &id));
         }
         Effect::Switched(ai)
+    }
+
+    /// Links the shared setup of these extra accounts again, on a worker (rule 1539): a tab starts under them.
+    pub fn relink_all(&self, picks: &[(String, String)]) {
+        let picks: Vec<(&'static str, String)> = picks
+            .iter()
+            .filter(|(_, id)| id != DEFAULT_ID)
+            .filter_map(|(ai, id)| Some((ai_static(ai)?, id.clone())))
+            .collect();
+        if picks.is_empty() {
+            return;
+        }
+        self.work("relink", move |io, _| {
+            for (ai, id) in &picks {
+                io.relink(ai, id);
+            }
+        });
     }
 
     /// "Add account" (rule 1537): a new account of `ai` with its own folder; its sign-in tab opens once the folder is
@@ -412,6 +489,7 @@ impl AccountsHub {
         if !self.store.set_avatar(ai, id, false) {
             return Effect::Nothing;
         }
+        pictures_changed();
         self.save();
         let id = id.to_string();
         self.work("avatar", move |io, _| io.drop_avatar(ai, &id));
@@ -431,7 +509,7 @@ impl AccountsHub {
                 self.agy_here = agy;
                 self.loaded = true;
                 self.publish_active_dirs();
-                Effect::Switched("claude")
+                Effect::Loaded
             }
             AccountsMsg::Read { ai, id, read } => {
                 if self.store.set_read(ai, &id, read.email, read.plan) {
@@ -470,6 +548,9 @@ impl AccountsHub {
                 Effect::Nothing
             }
             AccountsMsg::Avatar { ai, id, ok } => {
+                if ok {
+                    pictures_changed();
+                }
                 if ok && self.store.set_avatar(ai, &id, true) {
                     self.save();
                 }

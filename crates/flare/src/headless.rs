@@ -436,6 +436,7 @@ fn saved(cwds: &[String], active: usize) -> SavedTabs {
         tabs: cwds
             .iter()
             .map(|cwd| SavedTab {
+                accounts: Vec::new(),
                 cwd: cwd.clone(),
                 agent: None,
                 remote: None,
@@ -592,6 +593,7 @@ fn is_mark_scene(name: &str) -> bool {
 /// comes back (its saved agent resumes a session, so it shows the loading ring).
 fn mark_tab(folder: &str, agent: Option<AgentKind>) -> SavedTab {
     SavedTab {
+        accounts: Vec::new(),
         cwd: github(folder),
         agent,
         remote: None,

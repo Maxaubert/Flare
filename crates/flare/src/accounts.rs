@@ -117,6 +117,25 @@ pub fn tab_env(
         .collect()
 }
 
+/// The accounts a tab's variables name (rule 1542), as (ai, id): each variable of [`tab_env`] whose folder is an extra
+/// account's (`.../accounts/<ai>/<id>`). What `tabs.json` keeps, so a restored tab runs under them again.
+pub fn picks_of_env(env: &[(String, String)]) -> Vec<(String, String)> {
+    env.iter()
+        .filter_map(|(var, dir)| {
+            let ai = AIS
+                .into_iter()
+                .find(|ai| var_of(ai) == Some(var.as_str()))?;
+            let p = Path::new(dir);
+            let id = p.file_name()?.to_str()?;
+            let parent = p.parent()?;
+            let ok = parent.file_name()?.to_str()? == ai
+                && parent.parent()?.file_name()?.to_str()? == "accounts"
+                && dir_rel(ai, id).is_some();
+            ok.then(|| (ai.to_string(), id.to_string()))
+        })
+        .collect()
+}
+
 // ---- the active folders the usage sources read ----
 
 static ACTIVE: RwLock<[Option<PathBuf>; 2]> = RwLock::new([None, None]);
@@ -643,7 +662,11 @@ impl RealIo {
                         .map(PathBuf::from);
                     Some(claude_paths(self.home.as_deref()?, None, env.as_deref()).0)
                 }
-                "codex" => crate::codex_usage::codex_home(),
+                // The user's own Codex home, never the extra account in use (`codex_home` follows that one).
+                "codex" => crate::codex_usage::codex_home_of(
+                    std::env::var_os(CODEX_VAR).as_deref(),
+                    self.home.as_deref(),
+                ),
                 _ => None,
             }
         } else {
@@ -973,6 +996,52 @@ mod tests {
     fn b64(s: &str) -> String {
         use base64::Engine;
         base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(s)
+    }
+
+    /// Rule 1533: the default Codex account is always the user's own home, even while an extra one is in use (its
+    /// row, its status and "Open its folder" never read the extra account's `auth.json`). Fixture paths only: nothing
+    /// is read.
+    #[test]
+    fn the_default_codex_account_never_follows_the_extra_one_in_use() {
+        let home = PathBuf::from("fixture-home");
+        let io = RealIo {
+            profile: PathBuf::from("fixture-profile"),
+            home: Some(home.clone()),
+        };
+        let own =
+            crate::codex_usage::codex_home_of(std::env::var_os(CODEX_VAR).as_deref(), Some(&home));
+        let extra = account_dir(Path::new("fixture-profile"), "codex", "3fa9c2d1");
+        set_active_dir("codex", extra.clone());
+        let got = io.folder("codex", DEFAULT_ID);
+        let got_extra = io.folder("codex", "3fa9c2d1");
+        set_active_dir("codex", None);
+        assert_eq!(got, own);
+        assert_eq!(got_extra, extra);
+    }
+
+    /// Rule 1542: a tab's variables give back the accounts `tabs.json` keeps; a folder that is not an account's gives
+    /// none, and the default accounts (no variable) give none.
+    #[test]
+    fn a_tabs_variables_name_its_accounts_and_nothing_else() {
+        let profile = Path::new("fixture-profile");
+        let picks = vec![
+            ("claude".to_string(), "3fa9c2d1".to_string()),
+            ("codex".to_string(), "0badf00d".to_string()),
+        ];
+        let env = tab_env(profile, &picks, &|_, _| true);
+        assert_eq!(picks_of_env(&env), picks);
+        assert!(picks_of_env(&[]).is_empty());
+        for (var, dir) in [
+            (CLAUDE_VAR, "C:/Users/x/.claude"),
+            (CLAUDE_VAR, "fixture-profile/accounts/codex/3fa9c2d1"),
+            (CLAUDE_VAR, "fixture-profile/accounts/claude/../x"),
+            ("PATH", "fixture-profile/accounts/claude/3fa9c2d1"),
+        ] {
+            assert!(
+                picks_of_env(&[(var.to_string(), dir.to_string())]).is_empty(),
+                "{dir}"
+            );
+        }
     }
 
     #[test]

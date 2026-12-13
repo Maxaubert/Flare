@@ -77,6 +77,7 @@ mod tests {
 
     fn one(cwd: &str) -> SavedTab {
         SavedTab {
+            accounts: Vec::new(),
             cwd: cwd.into(),
             agent: None,
             remote: None,
@@ -160,6 +161,7 @@ mod tests {
             tabs: vec![
                 one("C:\\a"),
                 SavedTab {
+                    accounts: Vec::new(),
                     cwd: "C:\\b".into(),
                     agent: Some(AgentKind::Codex),
                     remote: None,

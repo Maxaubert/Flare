@@ -123,9 +123,20 @@ impl AccountRow {
 
     /// The ⋯ menu's choices for this row: the avatar's two, Sign in again, Open its folder, then Remove (an extra
     /// account only). agy keeps its login in Windows, not a folder: no Open its folder.
+    /// The status's button ("Sign in again", "Sign in"); none for agy, whose sign-in Flare never starts (rule 1533).
+    pub fn sign_in_button(&self) -> &'static str {
+        if self.ai == "agy" {
+            ""
+        } else {
+            self.status.button()
+        }
+    }
+
     pub fn menu(&self) -> Vec<&'static str> {
-        let mut out = vec![CHANGE_AVATAR, DEFAULT_AVATAR, SIGN_IN];
+        let mut out = vec![CHANGE_AVATAR, DEFAULT_AVATAR];
+        // agy keeps one login on this PC (rule 1533): Flare never starts its sign-in, so neither choice is offered.
         if self.ai != "agy" {
+            out.push(SIGN_IN);
             out.push(OPEN_FOLDER);
         }
         if !self.default {
@@ -269,8 +280,18 @@ mod tests {
         );
         assert_eq!(
             sample("agy", "default", true).menu(),
-            [CHANGE_AVATAR, DEFAULT_AVATAR, SIGN_IN]
+            [CHANGE_AVATAR, DEFAULT_AVATAR]
         );
+        let mut agy = sample("agy", "default", true);
+        agy.status = Status::SignedOut;
+        assert_eq!(
+            agy.sign_in_button(),
+            "",
+            "agy: Flare never starts its sign-in"
+        );
+        let mut claude = sample("claude", "default", true);
+        claude.status = Status::SignedOut;
+        assert_eq!(claude.sign_in_button(), "Sign in");
         let words: Vec<&str> = [CHANGE_AVATAR, DEFAULT_AVATAR, SIGN_IN, OPEN_FOLDER, REMOVE]
             .iter()
             .map(|c| choice_label(c))

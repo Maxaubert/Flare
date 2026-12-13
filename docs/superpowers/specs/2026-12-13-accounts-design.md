@@ -111,8 +111,8 @@ A past `expiresAt` alone is not "Login expired": that is only an old access toke
 - Running sessions keep theirs. A switch changes only new tabs.
 - The account env is part of the warm spare's key, and a spare is never adopted by a tab with account env (a spare
   warmed before a switch must not carry the old account).
-- `tabs.json` keeps each local tab's accounts (`"accounts":{"claude":"3fa9c2d1"}`, only the non-default ones, hidden
-  sessions too). A restored tab starts with the same accounts; an id that no longer exists falls back to the default.
+- `tabs.json` keeps each local strip tab's accounts (`"accounts":{"claude":"3fa9c2d1"}`, only the non-default ones;
+  hidden sessions are not kept yet and start under the accounts in use, rule 1542). A restored tab starts with the same accounts; an id that no longer exists falls back to the default.
 - A restored Claude tab under an extra account with no saved session of its own starts a new Claude instead of looking
   up "the folder's newest free session" (that lookup reads the default account's history, rule 4).
 

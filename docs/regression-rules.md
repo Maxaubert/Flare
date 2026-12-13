@@ -6807,7 +6807,7 @@ survive) and `remove_asks_then_removes_and_never_the_default` (`accounts_page.rs
 
 1539. **An extra account shares the user's setup, never the login or the history.** Claude: junctions for `hooks`,
 `skills`, `plugins`, `agents`, `commands`, `output-styles`; hard links for `settings.json`, `settings.local.json`,
-`CLAUDE.md`, `keybindings.json` (made again at start and on a switch, so a file the account's Claude rewrote by
+`CLAUDE.md`, `keybindings.json` (made again at start, on a switch and each time a tab starts under the account, so a file the account's Claude rewrote by
 rename is the user's again; a copy on another drive). Codex: `prompts`, `rules`, `skills`; `config.toml`,
 `AGENTS.md`. Nothing in `~/.claude` or `~/.codex` is ever written, moved or removed. Held by
 `the_shared_setup_links_back_and_main_is_never_touched` (`accounts.rs`). Source: Max, 2026-12-13 ("in settings add a new tab called accounts, here you can manage the account, change the avatar, you can see the status like is it logged in etc, you can delete or remove account, add new ones there too").
@@ -6822,3 +6822,13 @@ file picker at once (PNG or JPG); the picture is cropped to its centre square, r
 profile's `avatars` folder; the picked file is never changed. Held by
 `a_picture_is_cropped_to_its_centre_square_and_saved_as_png` (`accounts.rs`) and `a_picked_picture_becomes_the_avatar`
 (`accounts_page.rs`). Source: Max, 2026-12-13 ("in settings add a new tab called accounts, here you can manage the account, change the avatar, you can see the status like is it logged in etc, you can delete or remove account, add new ones there too").
+
+1542. **A restored tab runs under its own accounts, never the ones in use now.** `tabs.json` keeps each local tab's
+extra accounts as `"accounts":{"claude":"<id>","codex":"<id>"}`, and only those: a tab under the default accounts writes
+no key, so a file with one account per AI is exactly as before. A restored tab starts with its own accounts (no key:
+the default ones, with no variable) even when another account is in use; a launch folder is a new tab and gets the
+accounts in use. A key that is not an 8-hex id of Claude or Codex reads as the default account, and an id the store no
+longer has falls back to the default. With only the default accounts, the store's first read changes nothing in the
+quick view (no numbers forgotten, no poll restarted). Hidden sessions (rule 1302) still start under the accounts in use.
+Held by `a_tabs_own_accounts_round_trip_and_the_default_writes_nothing` (`flare-tabs` `restore.rs`) and
+`a_tabs_variables_name_its_accounts_and_nothing_else` (`accounts.rs`). Source: Max, 2026-12-13 ("it needs a drop down since we're gonna use it to have multiple accounts for a given ai so you can easily switch"), spec `docs/superpowers/specs/2026-12-13-accounts-design.md`.

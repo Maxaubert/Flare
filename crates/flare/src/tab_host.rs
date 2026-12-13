@@ -221,6 +221,11 @@ impl TabHost {
             .and_then(|e| e.iter().find(|(k, _)| k == var).map(|(_, v)| v.clone()))
     }
 
+    /// The account variables tab `id`'s shell started with (empty: the default accounts).
+    pub fn tab_env_of(&self, id: &str) -> Vec<(String, String)> {
+        self.tab_env.borrow().get(id).cloned().unwrap_or_default()
+    }
+
     /// The account variables a new shell gets now.
     pub fn account_env(&self) -> Vec<(String, String)> {
         self.account_env.borrow().clone()

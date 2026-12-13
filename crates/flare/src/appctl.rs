@@ -2858,7 +2858,17 @@ impl AppCtl {
                         .host
                         .spawn_hidden(&s.id, &s.cwd, s.resume.as_deref(), size);
                 }
-                None => self.deps.host.spawn(&s.id, &s.cwd, s.resume.as_deref()),
+                // Rule 1542: a saved tab runs under its own accounts again (none saved: the default ones), never the
+                // accounts in use now; a new tab (a launch folder) gets those.
+                None => match &s.accounts {
+                    Some(picks) => {
+                        let env = self.restored_account_env(picks);
+                        self.deps
+                            .host
+                            .spawn_with(&s.id, &s.cwd, s.resume.as_deref(), env);
+                    }
+                    None => self.deps.host.spawn(&s.id, &s.cwd, s.resume.as_deref()),
+                },
             }
             self.note_spawn(&s.id, &s.cwd, s.resume.is_some());
             self.hub.on_spawned(&s.id, &s.cwd, s.resume.as_deref());
@@ -2976,6 +2986,16 @@ impl AppCtl {
     /// A tab was added and its shell asked for: the `tab-open` crumb, and the clock of `shell-spawn`.
     fn note_spawn(&mut self, id: &str, cwd: &str, resume: bool) {
         crate::startup_trace::mark(crate::startup_trace::Phase::ShellSpawn);
+        // Rule 1542: the accounts the shell started under, for `tabs.json`.
+        let picks = crate::accounts::picks_of_env(&self.deps.host.tab_env_of(id));
+        // Rule 1539: an extra account's shared setup is linked again as its session starts (a file Claude rewrote
+        // whole is no longer the user's own until it is).
+        if !picks.is_empty()
+            && let Some(hub) = &self.accounts
+        {
+            hub.borrow().relink_all(&picks);
+        }
+        self.model.set_accounts(id, picks);
         crate::diag_ctl::crumb(
             "tab-open",
             &[
@@ -6617,6 +6637,8 @@ mod tests {
         plugin_dir: Option<String>,
         /// The places of saved tabs that are remote tabs on the machine `mac` (rule 1390).
         saved_remote: Vec<usize>,
+        /// The extra accounts each saved tab ran under, by place (rule 1542); missing places: the default ones.
+        saved_accounts: Vec<Vec<(&'static str, &'static str)>>,
     }
 
     struct Fx {
@@ -6645,6 +6667,15 @@ mod tests {
                     .iter()
                     .enumerate()
                     .map(|(i, (cwd, agent))| SavedTab {
+                        accounts: opts
+                            .saved_accounts
+                            .get(i)
+                            .map(|a| {
+                                a.iter()
+                                    .map(|(ai, id)| ((*ai).to_string(), (*id).to_string()))
+                                    .collect()
+                            })
+                            .unwrap_or_default(),
                         cwd: (*cwd).to_string(),
                         agent: *agent,
                         remote: opts.saved_remote.contains(&i).then(|| {
@@ -6911,6 +6942,51 @@ mod tests {
         );
         assert_eq!(c.model().agent_kind(&id), Some(AgentKind::Claude));
         assert_eq!(c.model().saved().tabs[0].agent, Some(AgentKind::Claude));
+    }
+
+    /// Rule 1542: a restored tab runs under the account it was saved with (its variable), a tab saved under the default
+    /// account gets none, and the next save keeps each tab's own. Fake accounts, a fake spawner: nothing is read or run.
+    #[test]
+    fn a_restored_tab_runs_under_its_own_account_and_keeps_it() {
+        let f = fx_with(Opts {
+            saved: vec![("C:\\a", None), ("C:\\b", None)],
+            saved_accounts: vec![vec![("claude", "3fa9c2d1")]],
+            active: 0,
+            ..Opts::default()
+        });
+        let post: Post = Arc::new(|_| {});
+        let hub = Rc::new(RefCell::new(crate::accounts_page::AccountsHub::new(
+            Arc::new(crate::accounts::FakeIo::sample(PathBuf::from("prof"))),
+            post,
+        )));
+        f.ctl.borrow_mut().set_accounts(hub);
+        f.start_restore_and_wait();
+        f.pump_until("both spawns", |f| f.sp.made().len() >= 2);
+        let made = f.sp.made();
+        let env_of = |cwd: &str| {
+            made.iter()
+                .find(|m| m.spec().cwd == cwd)
+                .map(|m| m.spec().env)
+                .expect("a spawn")
+        };
+        assert!(
+            env_of("C:\\a")
+                .iter()
+                .any(|(k, v)| k == "CLAUDE_CONFIG_DIR" && v.ends_with("3fa9c2d1")),
+            "the saved account"
+        );
+        assert!(
+            !env_of("C:\\b")
+                .iter()
+                .any(|(k, v)| k.eq_ignore_ascii_case("CLAUDE_CONFIG_DIR") && v.contains("3fa9c2d1")),
+            "the default account: no variable"
+        );
+        let saved = f.ctl.borrow().model().saved();
+        assert_eq!(
+            saved.tabs[0].accounts,
+            vec![("claude".to_string(), "3fa9c2d1".to_string())]
+        );
+        assert!(saved.tabs[1].accounts.is_empty());
     }
 
     #[test]
