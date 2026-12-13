@@ -2516,6 +2516,8 @@ mod tests {
             failed: None,
             host_sized: false,
             folder: None,
+            context: None,
+            compact: false,
         };
         let mut r = Rig::new();
         r.open("b", None);
@@ -2566,6 +2568,8 @@ mod tests {
             failed: None,
             host_sized: false,
             folder: None,
+            context: None,
+            compact: false,
         };
         let mut r = Rig::new();
         r.open("b", None);
@@ -2632,6 +2636,8 @@ mod tests {
             failed: None,
             host_sized: false,
             folder: None,
+            context: None,
+            compact: false,
         };
         let mut r = Rig::new();
         r.open("b", None);

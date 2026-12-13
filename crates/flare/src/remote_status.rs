@@ -51,7 +51,16 @@ pub fn status_of(answer: &Value, tab: &str) -> Option<HostStatus> {
         // say it (an older Flare) is read as the viewer sizing it: the terminal stays.
         host_sized: word("sized").as_deref() == Some("host"),
         folder: word("folder").filter(|f| host_folder(f)),
+        context: context_of(&t["context"]),
+        compact: t.get("context").is_some(),
     })
+}
+
+/// Pure (rule 1542): a host's `context` as a whole percent, 0 to 100; None for null or anything that is no number.
+fn context_of(v: &Value) -> Option<u8> {
+    v.as_f64()
+        .filter(|f| f.is_finite())
+        .map(|f| f.round().clamp(0.0, 100.0) as u8)
 }
 
 /// The longest folder a host's status may name, in characters; a longer one is no folder.
@@ -173,6 +182,8 @@ mod tests {
                 failed: None,
                 host_sized: false,
                 folder: Some("/Users/max/p".into()),
+                context: None,
+                compact: false,
             })
         );
         assert_eq!(
@@ -190,6 +201,31 @@ mod tests {
         assert!(!status_of(&sized, "c").unwrap().host_sized);
         assert_eq!(status_of(&json!({"tabs": [{"tab": "t1"}]}), "t1"), None);
         assert_eq!(status_of(&json!({}), "t1"), None);
+    }
+
+    /// Rule 1542: a host that says `context` (a number, or null while it knows none) answers `remote.compact`; its
+    /// percent is clamped and rounded. An older host says no `context` and gets no Compact row.
+    #[test]
+    fn a_status_answer_says_the_context_and_whether_the_host_compacts() {
+        let of = |c: Option<Value>| {
+            let mut tab = json!({"tab": "a", "state": "idle", "kind": "claude"});
+            if let Some(c) = c {
+                tab["context"] = c;
+            }
+            let s = status_of(&json!({ "tabs": [tab] }), "a").unwrap();
+            (s.compact, s.context)
+        };
+        assert_eq!(of(Some(json!(62.4))), (true, Some(62)));
+        assert_eq!(of(Some(json!(130))), (true, Some(100)));
+        assert_eq!(of(Some(Value::Null)), (true, None));
+        assert_eq!(of(Some(json!("62"))), (true, None));
+        assert_eq!(of(None), (false, None), "an older host");
+        // A changed context is news for the poll.
+        let mut poll = StatusPoll::new(Duration::from_secs(1));
+        let answer = |c: Value| json!({"tabs": [{"tab": "a", "state": "idle", "context": c}]});
+        assert!(poll.news(&answer(json!(10)), "a").is_some());
+        assert!(poll.news(&answer(json!(10)), "a").is_none());
+        assert!(poll.news(&answer(json!(11)), "a").is_some());
     }
 
     /// Rule 1279: the host's folder is read as it is, and a folder that is not a safe path is no folder.

@@ -503,6 +503,21 @@ mod tests {
         assert_eq!(s.limits_at(), None);
     }
 
+    /// Rule 1541: the plugin's context module reports the context alone. That never clears or ages the limits a status
+    /// line or the account gave before.
+    #[test]
+    fn a_context_alone_keeps_the_limits_read_before() {
+        let mut s = UsageState::default();
+        let full = json!({"five_hour": {"used": 62, "resets_at": NOW + 600}, "context": 41});
+        assert!(s.report(Report::from_params(&full, NOW), NOW));
+        let before = (s.five_hour(NOW), s.limits_at(), s.limits_from());
+        let alone = json!({"context": 14});
+        assert!(!s.report(Report::from_params(&alone, NOW + 30), NOW + 30));
+        assert!(s.context("a", ContextNews::from_params(&alone)));
+        assert_eq!((s.five_hour(NOW), s.limits_at(), s.limits_from()), before);
+        assert_eq!(s.context_of("a"), Some(14));
+    }
+
     /// Rule 1531: a number replaces the tab's percent (clamped, rounded), null forgets it (after a compact), no key or
     /// a non-number keeps it.
     #[test]

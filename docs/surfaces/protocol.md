@@ -383,7 +383,7 @@ so without `tabs` it can name none (`forbidden`) and with it, it must name one (
 | `mods.tools`, `mods.call` | yes | **no** | yes |
 | `shell.input`, `settings.set`, `mods.enable` | **no** | **no** | yes |
 | `remote.hello` (the `remote` grant's row: it is **no** in every other one, and for `bridge`) | **no** | **no** (no permission opens it) | yes |
-| `remote.open`, `remote.ls`, `remote.tabs`, `remote.attach`, `remote.detach`, `remote.input`, `remote.resize`, `remote.output`, `remote.snapshot`, `remote.close`, `remote.status`, `remote.convo`, `remote.fetch`, `remote.put` (the `remote` and `bridge` grants' rows: **no** in every other one) | **no** | **no** (no permission opens it) | yes |
+| `remote.open`, `remote.ls`, `remote.tabs`, `remote.attach`, `remote.detach`, `remote.input`, `remote.resize`, `remote.output`, `remote.snapshot`, `remote.close`, `remote.status`, `remote.convo`, `remote.fetch`, `remote.put`, `remote.compact` (the `remote` and `bridge` grants' rows: **no** in every other one) | **no** | **no** (no permission opens it) | yes |
 | `open.remote` (remote sessions PR 5; **no** for `remote` and `bridge`) | yes, with no prompt (owner decision); the tab it opens takes no typing from it (rule 299) | **no** (no permission opens it) | yes |
 | `device.list`, `device.boot`, `device.shutdown`, `device.look`, `device.ui`, `device.tap`, `device.swipe`, `device.type`, `device.press`, `device.launch`, `device.install`, `device.state` (device panel PR 5, rule 1322; **no** for `remote` and `bridge`) | yes (its own tab's device panel only) | **no** (no permission opens it, so plugins have no device access) | **no** (the person drives the panel directly) |
 | `install.staged` (2026-11-20; **no** for `remote` and `bridge`) | yes; it arms the install, which waits for every agent to be idle (rule 1326) | **no** (no permission opens it) | yes |
@@ -1081,6 +1081,13 @@ shell tab of the host. Shared limits are in `crates/flare-ctl/src/remote.rs`.
   screen for it, so the host never asks (2026-11-19, rule 1305; the viewer asks first while the host's status names an
   agent). It never joins the host's Ctrl+Shift+T list. Before 2026-11-19 it closed a strip tab the way a person's close
   does, asking in the host's window while an agent worked (rule 48).
+- `remote.compact {tab}` -> `{tab, result}` (2026-12-13, rule 1542). Compacts the hidden session's Claude the way its
+  own tab menu does: the host's runner types `/compact` only into an idle Claude's empty prompt box, and its Enter only
+  once the box reads exactly `/compact`. `result` is `ok` (typed), `busy` (a turn, a question, a draft, no prompt box,
+  or an End under way: nothing typed) or `not_claude`. It never waits for a turn and never interrupts one. `no_tab` for
+  a tab that is no hidden session. Rides the anchor connection with the typing, and is never sent twice. A host older
+  than 2026-12-13 has no such method (`unknown_method`); the viewer offers the row only to a host whose status says
+  `context`.
 - `remote.find {open_id}` -> `{tab}` (2026-11-19, rule 1307). The hidden session whose `remote.open` carried this
   `open_id`, by its tab id now: after the host's Flare restarted, every hidden session comes back under a new id, and its
   opener finds it again with the open id it saved. Only hidden sessions are searched, never a strip tab or a viewer tab.
@@ -1089,8 +1096,8 @@ shell tab of the host. Shared limits are in `crates/flare-ctl/src/remote.rs`.
   there); `unavailable` while the host has not restored its saved tabs yet (a passing refusal: ask again). It opens and
   follows nothing. A short call, sent once more after a broken pipe connection (it changes nothing). A host older than
   2026-11-19 has no such method (`unknown_method`).
-- `remote.status {}` -> `{tabs: [{tab, state, kind, session, folder, title, sized, working_for?, question_text?,
-  failed?}], seq}` (remote sessions PR 4, rule 294; `sized` PR 7, rule 1193). Every hidden session of the host (2026-11-19, rule 1303; before, every shell tab in strip order), as the host's own
+- `remote.status {}` -> `{tabs: [{tab, state, kind, session, folder, title, sized, context, working_for?,
+  question_text?, failed?}], seq}` (remote sessions PR 4, rule 294; `sized` PR 7, rule 1193). Every hidden session of the host (2026-11-19, rule 1303; before, every shell tab in strip order), as the host's own
   marks say it:
   `state` is one word, `question`, `failed`, `working`, `done` or `idle`, in that order of weight
   (`flare_ctl::remote::TabState`); `kind` the agent the host found (`claude`, `codex`, `agy`, or null); `session` its
@@ -1103,7 +1110,9 @@ shell tab of the host. Shared limits are in `crates/flare-ctl/src/remote.rs`.
   conversation view (rule 1193). `folder` is the tab's folder on the host: the viewer's tab takes it as its folder
   (title and folder line, read by the host's path rules) when it is a safe path (no control or invisible character,
   no UNC form, at most 1024 characters; anything else is ignored whole), so a tab opened in `~` shows the host's real
-  home within a poll (rule 1279). `seq` grows when the answer differs from the last one (while a tab works its
+  home within a poll (rule 1279). `context` (2026-12-13, rule 1542) is how full the tab's Claude context is, a whole
+  percent from 0 to 100 (100: Claude compacts next), or null while not known or with no Claude there. A host that sends
+  the key, null or not, answers `remote.compact`; an older host sends neither. `seq` grows when the answer differs from the last one (while a tab works its
   `working_for` does).
   Polled by the viewer every 1.5 s; a short call, sent once more after a broken pipe connection.
 - `remote.convo {tab, since?}` -> `{tab, entries: [{seq, role, text, tool?, at?}], reset, to}` (remote sessions PR 4,

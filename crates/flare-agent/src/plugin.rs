@@ -972,6 +972,39 @@ mod tests {
         );
     }
 
+    /// Rule 1541: `hooks.json` names the context module beside its classic hooks, and the install keeps both: the
+    /// `modules` list as written and the module file byte for byte, with or without the MCP program.
+    #[test]
+    fn the_context_module_is_named_and_installed_as_is() {
+        assert_eq!(
+            hooks_value()["modules"],
+            serde_json::json!(["./context.ts"])
+        );
+        let module = read_plugin_file("hooks/context.ts");
+        assert!(module.contains("on('session.measure'"));
+        assert!(module.contains("'--status-line'"));
+        let tmp = tempfile::tempdir().expect("tmp");
+        let system = fake_system32(tmp.path());
+        let exe = tmp.path().join(MCP_NAME);
+        for (name, mcp) in [("with", Some(exe.as_path())), ("without", None)] {
+            let dest = tmp.path().join(name);
+            install_plugin_with(&plugin_root(), &dest, &system, mcp).expect("install");
+            let text =
+                std::fs::read_to_string(dest.join("hooks").join("hooks.json")).expect("hooks"); // sync-ok: test fixture on a temp folder
+            let value: serde_json::Value = serde_json::from_str(&text).expect("json");
+            assert_eq!(
+                value["modules"],
+                serde_json::json!(["./context.ts"]),
+                "{name}"
+            );
+            assert_eq!(
+                std::fs::read_to_string(dest.join("hooks").join("context.ts")).expect("module"), // sync-ok: test fixture on a temp folder
+                module,
+                "{name}"
+            );
+        }
+    }
+
     #[test]
     fn hooks_json_has_25_entries() {
         assert_eq!(hook_entries(&hooks_value()).len(), 25);
@@ -986,6 +1019,7 @@ mod tests {
             "hooks/hooks.json",
             "commands/browser.md",
             "commands/device.md",
+            "hooks/context.ts",
         ] {
             let text = read_plugin_file(rel).to_lowercase();
             for name in ["\"prism-agent", "\"prism-terminal-status"] {

@@ -256,6 +256,33 @@ mod tests {
         );
     }
 
+    /// Rule 1541: the plugin's context module sends only `context_window`, with no `rate_limits`. Its whole number
+    /// and its null both go, and nothing is made up for the limits it does not carry.
+    #[test]
+    fn the_context_modules_minimal_json_goes_without_limits() {
+        assert_eq!(
+            report_params(r#"{"context_window":{"used_percentage":14}}"#),
+            Some(json!({"context": 14.0}))
+        );
+        assert_eq!(
+            report_params(r#"{"context_window":{"used_percentage":null}}"#),
+            Some(json!({"context": null}))
+        );
+        let mut channel = Record(Vec::new(), true);
+        let dir = scratch("module");
+        assert!(run_status_line(
+            r#"{"context_window":{"used_percentage":14}}"#,
+            "tok",
+            &mut channel,
+            &dir,
+            1_000
+        ));
+        assert_eq!(
+            channel.0,
+            vec![(Method::UsageReport, json!({"context": 14.0}))]
+        );
+    }
+
     #[test]
     fn the_same_numbers_are_not_sent_again_within_two_seconds() {
         let dir = scratch("same");

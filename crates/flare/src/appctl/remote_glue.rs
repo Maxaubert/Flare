@@ -384,6 +384,13 @@ impl AppCtl {
                 Ok(json!({"tab": tab, "closed": true}))
             }
             CtlOp::RemoteStatus => Ok(json!({"tabs": self.remote_status_tabs()})),
+            CtlOp::RemoteCompact { tab } => {
+                if !self.model.is_hidden(&tab) {
+                    return Err(closed());
+                }
+                let result = self.claude_compact_hidden(&tab);
+                Ok(json!({"tab": tab, "result": result}))
+            }
             CtlOp::RemoteFind { open_id } => {
                 // Rule 1307: until the saved tabs are back, a hidden session that will come back is not in the list
                 // yet; a passing refusal, so the opener asks again and never ends a session that is still coming.
@@ -469,6 +476,9 @@ impl AppCtl {
                     "folder": f.folder,
                     "title": f.title,
                     "sized": sized,
+                    // Rule 1542: the tab's context in use (0 to 100, null while not known). Its key also tells the
+                    // viewer this host answers `remote.compact`: an older host has neither.
+                    "context": (f.agent == Some("claude")).then(|| self.usage.context_of(id)).flatten(),
                 });
                 match TabState::parse(f.state) {
                     Some(TabState::Working) => {
@@ -669,6 +679,11 @@ impl AppCtl {
         for (id, st) in news {
             self.rconvo.heard(&id, st.host_sized, st.session.is_some());
             self.hub.on_remote_status(&id, &st);
+            if st.compact {
+                self.remote_compact.insert(id.clone(), st.context);
+            } else {
+                self.remote_compact.remove(&id);
+            }
             if let Some(folder) = st
                 .folder
                 .as_deref()

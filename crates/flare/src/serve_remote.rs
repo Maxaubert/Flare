@@ -101,6 +101,7 @@ fn on_anchor(m: Method) -> bool {
             | Method::RemoteInput
             | Method::RemoteResize
             | Method::RemoteClose
+            | Method::RemoteCompact
     )
 }
 

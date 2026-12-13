@@ -3749,6 +3749,71 @@ mod flow {
         );
     }
 
+    /// Rule 1542: a remote Claude tab gets "Compact" with the host's context only when its host answers
+    /// `remote.compact` (its status says `context`); an older host's tab and a Codex tab get none. A pick asks the
+    /// host through the tab's link and types nothing here; while the host says it works, the row is greyed.
+    #[test]
+    fn a_remote_claude_tabs_compact_row_asks_its_host() {
+        use flare_term::remote_pty::{Errand, HostStatus};
+        let w = Wx::new(1.0);
+        let (id, live) = remote_in_front(&w);
+        let compact_row = |w: &Wx| {
+            w.h.comp.invoke_tab_menu(id.as_str().into(), 10.0, 10.0);
+            let rows = w.h.comp.get_menu_rows();
+            (0..rows.row_count())
+                .filter_map(|i| rows.row_data(i).map(|r| (i, r)))
+                .find(|(_, r)| r.label == crate::claude_sessions::COMPACT_TAB)
+                .map(|(i, r)| (i, r.hint.to_string(), r.disabled))
+        };
+        let status = |state: &str, agent: &str, compact: bool| HostStatus {
+            state: state.into(),
+            agent: Some(agent.into()),
+            context: compact.then_some(41),
+            compact,
+            ..HostStatus::default()
+        };
+        let apply = |w: &Wx, s: HostStatus| {
+            live.set_status(s);
+            w.ctl.borrow_mut().on_msg(UiMsg::HostWake);
+            w.pump();
+        };
+        apply(&w, status("idle", "claude", false));
+        assert_eq!(compact_row(&w), None, "an older host: no row");
+        apply(&w, status("idle", "codex", true));
+        assert_eq!(compact_row(&w), None, "Codex: none");
+        apply(&w, status("idle", "claude", true));
+        let (i, hint, disabled) = compact_row(&w).expect("the row");
+        assert_eq!((hint.as_str(), disabled), ("41%", false));
+        let before = w.written();
+        w.h.comp.invoke_menu_picked(i as i32);
+        w.pump();
+        let got = errands_of(&w, &live);
+        assert_eq!(got.len(), 1);
+        assert!(
+            matches!(got[0], Errand::Compact { .. }),
+            "the host is asked"
+        );
+        for e in got {
+            if let Errand::Compact { done } = e {
+                done(Ok("ok".into()));
+            }
+        }
+        assert_eq!(w.written(), before, "nothing typed from this end");
+        let io = w.remote.made()[0].1.clone();
+        assert!(
+            io.take_outgoing(Duration::from_millis(50))
+                .intents
+                .is_empty(),
+            "nothing typed into the remote tab"
+        );
+        apply(&w, status("working", "claude", true));
+        let (_, hint, disabled) = compact_row(&w).expect("the row");
+        assert_eq!(
+            (hint.as_str(), disabled),
+            (crate::claude_sessions::COMPACT_LATER, true)
+        );
+    }
+
     /// The tab row's agent icon (0 a shell, 1 Claude, 2 Codex).
     fn row_agent(w: &Wx, id: &str) -> i32 {
         let rows = w.h.comp.get_tab_rows();

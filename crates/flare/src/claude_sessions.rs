@@ -38,6 +38,9 @@ pub struct TabFacts {
     /// How full Claude's context is, 0 to 100 (100: it compacts next), from the tab's own status line (rule 1531).
     /// None: not known (no report yet, or the last said null, as just after a compact).
     pub context: Option<u8>,
+    /// A remote tab whose host runs Claude there and answers `remote.compact` (rule 1542): it gets the Compact row, and
+    /// a pick asks the host. `busy` and `context` are then the host's. Every other field is unset.
+    pub remote_compact: bool,
 }
 
 impl TabFacts {
@@ -150,7 +153,7 @@ pub const GROUP: &str = "Claude sessions";
 /// "End Claude session" row. The hint is the context in use ("62%"), empty while not known; while Claude works or a
 /// question is up the row is greyed with "After this turn". It acts on this tab only: there is no "Compact all".
 pub fn compact_row(this: Option<&TabFacts>) -> Option<(MenuRowData, String)> {
-    let t = this.filter(|t| t.can_end())?;
+    let t = this.filter(|t| t.can_end() || t.remote_compact)?;
     let mut r = MenuRowData::labelled(COMPACT_TAB);
     r.group = true;
     if t.busy {
@@ -581,6 +584,15 @@ impl Runner {
         !self.jobs.is_empty()
     }
 
+    /// The tabs with a "Compact" job under way (rule 1542: a hidden session's is stepped with its own facts).
+    pub fn compact_tabs(&self) -> Vec<String> {
+        self.jobs
+            .iter()
+            .filter(|(_, j)| j.cmd == Cmd::Compact)
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
     /// The tabs under way.
     #[cfg(test)]
     pub fn tabs(&self) -> Vec<String> {
@@ -730,7 +742,7 @@ mod tests {
 
     /// Rule 1531: a local Claude tab's menu gets "Compact" with its context as the hint ("62%"), none while not known,
     /// greyed with "After this turn" while it works or asks; no other tab gets one (a Codex or agy tab, a plain shell, a
-    /// remote one, no shell tab).
+    /// remote one whose host does not answer `remote.compact`, no shell tab). Rule 1542 has the remote Claude tab.
     #[test]
     fn the_compact_row_shows_the_tabs_own_context() {
         let mut a = claude("a");
@@ -758,6 +770,36 @@ mod tests {
         }
         assert_eq!(compact_row(None), None);
         assert!(!COMPACT_LATER.contains('\u{2014}'));
+    }
+
+    /// Rule 1542: a remote Claude tab whose host answers `remote.compact` gets the row with the host's context and is
+    /// greyed while the host says it works or asks. It is never ended, started or typed into from this end: the runner
+    /// refuses it, and End and Start leave it out.
+    #[test]
+    fn a_remote_claude_tab_gets_compact_through_its_host_only() {
+        let mut r = TabFacts {
+            id: "r".into(),
+            remote_compact: true,
+            context: Some(41),
+            ..TabFacts::default()
+        };
+        let (row, path) = compact_row(Some(&r)).unwrap();
+        assert_eq!(
+            (row.label.as_str(), row.hint.as_str()),
+            (COMPACT_TAB, "41%")
+        );
+        assert_eq!(Pick::of_path(&path), Some(Pick::CompactTab));
+        r.busy = true;
+        let (row, _) = compact_row(Some(&r)).unwrap();
+        assert_eq!((row.hint.as_str(), row.disabled), (COMPACT_LATER, true));
+        r.busy = false;
+        assert!(!r.can_end() && !r.can_start_here());
+        let mut run = Runner::default();
+        assert!(run.compact(&r, 0).is_empty(), "nothing typed from this end");
+        assert!(!run.active());
+        assert!(end_targets(std::slice::from_ref(&r)).is_empty());
+        assert!(start_targets(std::slice::from_ref(&r)).is_empty());
+        assert!(menu_rows(Some(&r), std::slice::from_ref(&r), 2).is_empty());
     }
 
     #[test]
