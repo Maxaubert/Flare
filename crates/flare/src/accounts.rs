@@ -873,6 +873,8 @@ impl AccountsIo for RealIo {
             "codex" => {
                 // sync-ok: the accounts worker, never the UI thread
                 let auth = dir.as_ref().is_some_and(|d| d.join("auth.json").is_file());
+                // Codex prints "Logged in using ChatGPT" on stderr, not stdout (rule 1546).
+                opts.stderr = true;
                 match crate::agy_usage::run_with(&program, &["login", "status"], &opts, CHECK_MAX) {
                     Ok((_, out)) => codex_status_from(&out, auth),
                     Err(_) => Status::Unknown,

@@ -274,6 +274,8 @@ pub struct RunOpts {
     pub remove: Vec<&'static str>,
     /// Below-normal priority (a check is never in a hurry).
     pub low: bool,
+    /// Read stderr too, after stdout: `codex login status` prints its answer there (rule 1546).
+    pub stderr: bool,
 }
 
 /// [`run_for`] with environment edits and the priority of `opts`.
@@ -289,7 +291,11 @@ pub fn run_with(
     cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+        .stderr(if opts.stderr {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        });
     for k in &opts.remove {
         cmd.env_remove(k);
     }
@@ -311,25 +317,13 @@ pub fn run_with(
     let mut child = cmd.spawn().map_err(|_| Failure::NoLogin)?;
     #[cfg(windows)]
     let tree = tree::Tree::of(&child);
-    let mut stdout = child.stdout.take().ok_or(Failure::Unexpected)?;
+    let stdout = child.stdout.take().ok_or(Failure::Unexpected)?;
     let got = Arc::new(Mutex::new(Vec::new()));
-    let reader = {
-        let got = Arc::clone(&got);
-        std::thread::Builder::new()
-            .name("flare-agy-out".into())
-            .spawn(move || {
-                let mut buf = [0u8; 8192];
-                // Read to the end, keeping the first 256 KiB, so the child never blocks on a full pipe.
-                while let Ok(n) = stdout.read(&mut buf) {
-                    if n == 0 {
-                        break;
-                    }
-                    let mut g = got.lock().unwrap_or_else(PoisonError::into_inner);
-                    let room = (OUT_MAX as usize).saturating_sub(g.len()).min(n);
-                    g.extend_from_slice(&buf[..room]);
-                }
-            })
-            .map_err(|_| Failure::Unexpected)?
+    let reader = read_into(stdout, Arc::clone(&got), "flare-agy-out")?;
+    let err_got = Arc::new(Mutex::new(Vec::new()));
+    let err_reader = match child.stderr.take() {
+        Some(e) => Some(read_into(e, Arc::clone(&err_got), "flare-agy-err")?),
+        None => None,
     };
     let until = Instant::now() + max;
     let code = loop {
@@ -346,13 +340,51 @@ pub fn run_with(
                 // sync-ok: agy runs on the quick view's worker, never the UI thread
                 let _ = child.wait();
                 wait_until_done(&reader, READ_GRACE);
+                if let Some(r) = &err_reader {
+                    wait_until_done(r, READ_GRACE);
+                }
                 return Err(Failure::Network);
             }
         }
     };
     wait_until_done(&reader, READ_GRACE);
-    let out = got.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    if let Some(r) = &err_reader {
+        wait_until_done(r, READ_GRACE);
+    }
+    let mut out = got.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    let err = err_got.lock().unwrap_or_else(PoisonError::into_inner);
+    if !err.is_empty() {
+        if !out.is_empty() && !out.ends_with(b"\n") {
+            out.push(b'\n');
+        }
+        out.extend_from_slice(&err[..err.len().min(OUT_MAX as usize)]);
+    }
     Ok((code, String::from_utf8_lossy(&out).into_owned()))
+}
+
+/// Reads `from` to the end on a thread of its own, keeping the first [`OUT_MAX`] bytes, so the child never blocks on
+/// a full pipe.
+fn read_into(
+    mut from: impl Read + Send + 'static,
+    got: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+    name: &str,
+) -> Result<std::thread::JoinHandle<()>, Failure> {
+    std::thread::Builder::new()
+        .name(name.into())
+        .spawn(move || {
+            let mut buf = [0u8; 8192];
+            while let Ok(n) = from.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                let mut g = got
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let room = (OUT_MAX as usize).saturating_sub(g.len()).min(n);
+                g.extend_from_slice(&buf[..room]);
+            }
+        })
+        .map_err(|_| Failure::Unexpected)
 }
 
 /// Waits for `h` to end, for at most `max`; a thread still running then is left behind.
@@ -455,6 +487,22 @@ pub fn fetch_live(credits: bool) -> Result<AgyReading, Failure> {
 
 #[cfg(test)]
 mod tests {
+
+    #[cfg(windows)]
+    #[test]
+    fn a_run_reads_stderr_only_when_asked() {
+        let cmd = std::path::PathBuf::from(std::env::var_os("ComSpec").unwrap_or("cmd.exe".into()));
+        let args = ["/d", "/c", "echo Logged in using ChatGPT 1>&2"];
+        let quiet = RunOpts::default();
+        let (_, out) = run_with(&cmd, &args, &quiet, Duration::from_secs(10)).unwrap();
+        assert_eq!(out.trim(), "", "stderr is not read unless asked");
+        let both = RunOpts {
+            stderr: true,
+            ..Default::default()
+        };
+        let (_, out) = run_with(&cmd, &args, &both, Duration::from_secs(10)).unwrap();
+        assert_eq!(out.trim(), "Logged in using ChatGPT");
+    }
     use super::*;
 
     const FIXTURE: &str = include_str!("../tests/fixtures/agy_usage.json");
