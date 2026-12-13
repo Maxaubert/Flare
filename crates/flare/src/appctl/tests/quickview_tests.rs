@@ -123,18 +123,12 @@ fn the_defaults_show_usage_then_performance_and_a_reading_fills_them() {
     // Before the probe: GPU is ticked but not known to be readable, so it is left out.
     assert_eq!(
         card(&f).iter().map(|(i, _)| i.as_str()).collect::<Vec<_>>(),
-        vec!["claude.weekly", "claude.fable", "pc.cpu", "pc.ram"]
+        vec!["ai.weekly", "ai.models", "pc.cpu", "pc.ram"]
     );
     f.ctl.borrow_mut().on_msg(UiMsg::PcCaps(all_caps()));
     assert_eq!(
         card(&f).iter().map(|(i, _)| i.as_str()).collect::<Vec<_>>(),
-        vec![
-            "claude.weekly",
-            "claude.fable",
-            "pc.cpu",
-            "pc.ram",
-            "pc.gpu"
-        ],
+        vec!["ai.weekly", "ai.models", "pc.cpu", "pc.ram", "pc.gpu"],
         "the probe found the GPU; CPU temp is readable but not ticked by default (rule 1460)"
     );
     assert_eq!(values(&f)[..1], ["\u{2013}"], "no reading yet");
@@ -205,7 +199,7 @@ fn cpu_temp_leaves_when_its_source_goes_and_comes_back_when_found() {
 fn a_limit_whose_reset_passed_shows_the_dash() {
     let f = live_side();
     let mut l = default_sections();
-    l[0].on = ids_of(&["claude.five_hour", "claude.weekly"]);
+    l[0].on = ids_of(&["ai.five_hour", "ai.weekly"]);
     set_quickview_sections(&f.prefs, &l);
     let id = f.ctl.borrow().front_id().unwrap();
     let now = unix_now();
@@ -226,13 +220,13 @@ fn a_limit_whose_reset_passed_shows_the_dash() {
     );
     assert_eq!(
         values(&f)[..2],
-        ["50%", "\u{2013}"],
-        "Weekly, then 5-hour (the section's order)"
+        ["\u{2013}", "50%"],
+        "5-hour, then Weekly (one order everywhere, rule 1462)"
     );
     let rows = f.h.comp.get_quick_rows();
     let five = (0..rows.row_count())
         .filter_map(|i| rows.row_data(i))
-        .find(|r| r.id == "claude.five_hour")
+        .find(|r| r.id == "ai.five_hour")
         .unwrap();
     assert_eq!((five.value.as_str(), five.ticks), ("\u{2013}", 0));
 }
@@ -276,10 +270,10 @@ fn the_popover_writes_ticks_and_each_sections_style() {
     open_all(&f);
     let p = picks(&f);
     assert_eq!(p[0].id.as_str(), USAGE);
-    assert_eq!(p[0].name.as_str(), "CLAUDE USAGE");
+    assert_eq!(p[0].name.as_str(), "USAGE");
     assert_eq!(p.iter().filter(|p| p.kind == 0).count(), 2);
     let rows: Vec<String> = p.iter().map(|p| p.id.to_string()).collect();
-    for id in ["claude.weekly", "claude.fable", "pc.cpu", "pc.ram"] {
+    for id in ["ai.weekly", "ai.models", "pc.cpu", "pc.ram"] {
         f.ctl.borrow_mut().quick_toggle(id);
     }
     assert_eq!(qi_shown(&f), vec!["pc.gpu"]);
@@ -294,7 +288,7 @@ fn the_popover_writes_ticks_and_each_sections_style() {
         rows,
         "no row moved"
     );
-    f.ctl.borrow_mut().quick_toggle("claude.agents");
+    f.ctl.borrow_mut().quick_toggle("ai.agents");
     f.ctl.borrow_mut().quick_style_picked(USAGE, 1);
     f.ctl.borrow_mut().quick_style_picked(PERF, 0);
     let l = quickview_sections(&f.prefs);
@@ -308,10 +302,7 @@ fn the_popover_writes_ticks_and_each_sections_style() {
         .filter_map(|i| rows.row_data(i))
         .map(|r| (r.id.to_string(), r.style))
         .collect();
-    assert_eq!(
-        styles,
-        vec![("claude.agents".into(), 1), ("pc.gpu".into(), 0)]
-    );
+    assert_eq!(styles, vec![("ai.agents".into(), 1), ("pc.gpu".into(), 0)]);
     f.ctl.borrow_mut().quick_dismissed();
     assert!(!f.h.comp.get_quick_open());
 }
@@ -331,21 +322,25 @@ fn a_drag_never_flickers_between_two_slots() {
     let f = live_side();
     open_all(&f);
     let h = &f.h;
-    let (x, y) = grip(&f, "claude.weekly");
+    let (x, y) = grip(&f, "ai.weekly");
     h.move_to(x, y);
     h.press(x, y, PointerEventButton::Left);
     h.move_to(x, y + 1.0);
     assert_eq!(drag_to(&f), Some(0), "the drag began");
     // Down a pixel at a time to the section's foot and back up.
     let mut seen = vec![0];
-    for d in (1..=150).chain((0..=150).rev()) {
+    for d in (1..=210).chain((0..=210).rev()) {
         h.move_to(x, y + d as f32);
         let to = drag_to(&f).unwrap();
         if *seen.last().unwrap() != to {
             seen.push(to);
         }
     }
-    assert_eq!(seen, vec![0, 1, 2, 3, 2, 1, 0], "each slot once each way");
+    assert_eq!(
+        seen,
+        vec![0, 1, 2, 3, 4, 5, 4, 3, 2, 1, 0],
+        "each slot once each way"
+    );
     // Jitter ±3 px on each boundary (each row's midpoint, and the dead zone's edges).
     for b in 1..4 {
         for edge in [-6.0, 0.0, 6.0] {
@@ -379,15 +374,15 @@ fn an_item_never_leaves_its_section() {
     open_all(&f);
     let perf_before = quickview_sections(&f.prefs)[1].clone();
     let h = &f.h;
-    let (x, y) = grip(&f, "claude.weekly");
+    let (x, y) = grip(&f, "ai.weekly");
     h.move_to(x, y);
     h.press(x, y, PointerEventButton::Left);
     for d in [10.0, 100.0, 300.0, 500.0] {
         h.move_to(x, y + d);
     }
-    assert_eq!(drag_to(&f), Some(3), "the usage section's last slot");
+    assert_eq!(drag_to(&f), Some(5), "the usage section's last slot");
     assert!(
-        (f.h.comp.get_quick_drag_dy() - 90.0).abs() < 0.5,
+        (f.h.comp.get_quick_drag_dy() - 150.0).abs() < 0.5,
         "held at the section's foot: {}",
         f.h.comp.get_quick_drag_dy()
     );
@@ -404,16 +399,18 @@ fn an_item_never_leaves_its_section() {
     assert_eq!(
         l[0].items,
         ids_of(&[
-            "claude.fable",
-            "claude.five_hour",
-            "claude.agents",
-            "claude.weekly"
+            "ai.models",
+            "ai.five_hour",
+            "ai.plan",
+            "ai.credits",
+            "ai.agents",
+            "ai.weekly"
         ])
     );
     assert_eq!(l[1], perf_before);
     assert_eq!(
         items_of(&f, USAGE).last().map(String::as_str),
-        Some("claude.weekly")
+        Some("ai.weekly")
     );
 }
 
@@ -455,7 +452,7 @@ fn a_section_drag_swaps_the_sections_and_the_card_follows() {
     let rows = f.h.comp.get_quick_rows();
     let first_usage = (0..rows.row_count())
         .filter_map(|i| rows.row_data(i))
-        .find(|r| r.id.starts_with("claude."))
+        .find(|r| r.id.starts_with("ai."))
         .unwrap();
     assert!(first_usage.rule, "a rule between the two");
 }
@@ -528,7 +525,7 @@ fn the_release_commits_the_order_shown_with_no_jump() {
     let f = live_side();
     open_all(&f);
     let h = &f.h;
-    let (x, y) = grip(&f, "claude.weekly");
+    let (x, y) = grip(&f, "ai.weekly");
     h.move_to(x, y);
     h.press(x, y, PointerEventButton::Left);
     for d in [10.0, 20.0, 30.0, 40.0, 47.0] {
@@ -541,7 +538,7 @@ fn the_release_commits_the_order_shown_with_no_jump() {
         .filter(|p| !p.lifted)
         .map(|p| (p.id.to_string(), p.y + p.shift))
         .collect();
-    let weekly_from = pick(&f, "claude.weekly").y;
+    let weekly_from = pick(&f, "ai.weekly").y;
     h.release(x, y + 47.0, PointerEventButton::Left);
     assert_eq!(f.h.comp.get_quick_phase(), 2, "gliding");
     let settle = f.h.comp.get_quick_drag_dy();
@@ -557,17 +554,19 @@ fn the_release_commits_the_order_shown_with_no_jump() {
     assert_eq!(
         quickview_sections(&f.prefs)[0].items,
         ids_of(&[
-            "claude.fable",
-            "claude.weekly",
-            "claude.five_hour",
-            "claude.agents"
+            "ai.models",
+            "ai.weekly",
+            "ai.five_hour",
+            "ai.plan",
+            "ai.credits",
+            "ai.agents"
         ])
     );
     for (id, at) in shown {
         let p = pick(&f, &id);
         assert_eq!((p.y, p.shift), (at, 0.0), "{id} stays where it was drawn");
     }
-    assert_eq!(pick(&f, "claude.weekly").y, weekly_from + settle);
+    assert_eq!(pick(&f, "ai.weekly").y, weekly_from + settle);
 }
 
 /// Rule 1412: Alt+Down moves the highlighted item one place with the glide, the highlight following it; Alt+Shift+Up
@@ -582,28 +581,32 @@ fn the_keys_move_an_item_and_a_section_with_the_glide() {
     h.key_text(&down);
     h.key_alt(&down);
     assert_eq!(f.h.comp.get_quick_phase(), 2);
-    assert_eq!(pick(&f, "claude.fable").shift, -30.0, "Fable makes room");
+    assert_eq!(pick(&f, "ai.models").shift, -30.0, "Fable makes room");
     // A second Alt+Down before the glide ends: the first is committed, then the second runs.
     h.key_alt(&down);
     h.advance(GLIDE_MS + 10);
     assert_eq!(
         quickview_sections(&f.prefs)[0].items,
         ids_of(&[
-            "claude.fable",
-            "claude.five_hour",
-            "claude.weekly",
-            "claude.agents"
+            "ai.models",
+            "ai.five_hour",
+            "ai.weekly",
+            "ai.plan",
+            "ai.credits",
+            "ai.agents"
         ])
     );
     let hi = f.h.comp.get_quick_hi();
     assert_eq!(
         picks(&f)[hi as usize].id.as_str(),
-        "claude.weekly",
+        "ai.weekly",
         "the highlight followed"
     );
-    // Down past Agents to CPU (past the Performance heading), then Alt+Shift+Up: Performance moves above usage.
-    h.key_text(&down);
-    h.key_text(&down);
+    // Down past Plan, Credits and Agents to CPU (past the Performance heading), then Alt+Shift+Up: Performance moves
+    // above usage.
+    for _ in 0..4 {
+        h.key_text(&down);
+    }
     assert_eq!(
         picks(&f)[f.h.comp.get_quick_hi() as usize].id.as_str(),
         "pc.cpu"
@@ -700,7 +703,10 @@ fn answer(f: &Fx, result: Result<Report, crate::usage_api::Failure>, retry_unix:
         .borrow_mut()
         .on_msg(UiMsg::UsageApi(crate::usage_api::ApiAnswer {
             at_unix: unix_now(),
-            result,
+            result: result.map(|report| crate::usage_api::ClaudeReading {
+                report,
+                ..Default::default()
+            }),
             retry_unix,
         }));
 }
@@ -809,4 +815,295 @@ fn a_failed_try_says_why_and_a_late_answer_is_dropped() {
         None,
         "a late answer is dropped"
     );
+}
+
+// ---- the AI tabs (provider tabs, rules 1462 to 1469) ----
+
+/// The settings crate's AI ids are the agent list's, in its order.
+#[test]
+fn the_settings_ais_are_the_agent_list() {
+    let ids: Vec<&str> = flare_agent::kinds::RESUMABLE_AGENTS
+        .iter()
+        .map(|a| a.as_str())
+        .collect();
+    assert_eq!(ids, flare_settings::quick_view::AIS);
+}
+
+fn ais(f: &Fx) -> Vec<(String, bool)> {
+    f.h.comp
+        .get_quick_ais()
+        .iter()
+        .map(|a| (a.id.to_string(), a.on))
+        .collect()
+}
+
+/// Rule 1469: one AI found, no strip; a second found AI brings the strip, at the top of the usage section; a press
+/// on a logo selects that AI (remembered), starts only its source, and Settings can hide it again.
+#[test]
+fn the_strip_shows_found_ais_and_a_pick_switches_the_source() {
+    use crate::usage_feed::AgentKind;
+    let f = live_side();
+    let claude = AgentKind::Claude.as_str().to_string();
+    assert_eq!(
+        ais(&f),
+        vec![(claude.clone(), true)],
+        "one AI: no strip to draw"
+    );
+    assert!(api_running(&f));
+    // Claude and Codex: the first two of the one agent list.
+    f.ctl
+        .borrow_mut()
+        .quick_found(flare_agent::kinds::RESUMABLE_AGENTS[..2].to_vec());
+    assert_eq!(
+        ais(&f),
+        vec![(claude.clone(), true), ("codex".to_string(), false)]
+    );
+    let rows = f.h.comp.get_quick_rows();
+    let strip = rows
+        .iter()
+        .position(|r| r.kind == 4)
+        .expect("the strip's place");
+    assert_eq!(strip, 0, "at the top of the usage section");
+    assert_eq!(f.h.comp.get_quick_strip_y(), rows.row_data(0).unwrap().y);
+    f.ctl.borrow_mut().quick_ai_picked("codex");
+    assert_eq!(
+        flare_settings::quick_view::quickview_provider(&f.prefs).as_deref(),
+        Some("codex")
+    );
+    assert!(!api_running(&f), "Claude's source stops");
+    assert!(f.ctl.borrow().quick.codex.running(), "Codex's starts");
+    assert!(f.h.comp.get_quick_label().contains("Quick view, Codex:"));
+    // An AI not shown is never picked.
+    f.ctl.borrow_mut().quick_ai_picked("agy");
+    assert_eq!(f.ctl.borrow().quick_ai(), AgentKind::Codex);
+    // Hidden in Settings: the strip goes, the card shows Claude again.
+    flare_settings::quick_view::set_hidden_ais(&f.prefs, &["codex".to_string()]);
+    f.ctl.borrow_mut().refresh();
+    assert_eq!(ais(&f), vec![(claude.clone(), true)]);
+    assert!(api_running(&f));
+    assert!(!f.ctl.borrow().quick.codex.running());
+}
+
+/// Rule 1463: agy's status line fills agy's tab only; Claude's numbers stay as they were, and its tab joins the strip.
+#[test]
+fn an_agy_line_fills_agys_tab_only() {
+    use crate::usage_feed::{AgentKind, AiUsage, NamedLimit, Window};
+    let f = live_side();
+    let claude = AgentKind::Claude.as_str().to_string();
+    let now = unix_now();
+    let id = f.ctl.borrow().front_id().unwrap();
+    report(
+        &f,
+        &id,
+        Report {
+            fable: None,
+            five_hour: Some(Limit {
+                used: 10.0,
+                resets_at: now + 3600,
+            }),
+            weekly: Some(Limit {
+                used: 20.0,
+                resets_at: now + 86_400,
+            }),
+        },
+    );
+    f.ctl.borrow_mut().quick_agy_line(AiUsage {
+        limits: vec![NamedLimit {
+            as_left: true,
+            ..NamedLimit::pct(None, Window::Weekly, "Weekly", 70.0, Some(now + 86_400))
+        }],
+        plan: Some("Pro".into()),
+        credits: None,
+        at: None,
+    });
+    assert_eq!(
+        ais(&f),
+        vec![(claude.clone(), true), ("agy".to_string(), false)]
+    );
+    let c = f.ctl.borrow().usage.ai(AgentKind::Claude, now);
+    assert_eq!(c.main(Window::Weekly).and_then(|l| l.used), Some(20.0));
+    f.ctl.borrow_mut().quick_ai_picked("agy");
+    let card = card(&f);
+    assert!(
+        card.iter().any(|(id, v)| id == "ai.weekly" && v == "70%"),
+        "{card:?}"
+    );
+    assert!(!card.iter().any(|(_, v)| v == "20%"), "never Claude's");
+    // A fresh status line keeps `agy usage` quiet (rule 1465).
+    assert!(!f.ctl.borrow().quick.agy.running());
+}
+
+/// Rule 1469: a computer with Codex only: no strip, no Claude tab, and the card shows Codex from the start; Settings
+/// reads what was found.
+#[test]
+fn codex_alone_shows_codex_with_no_strip() {
+    use crate::usage_feed::AgentKind;
+    let f = live_side();
+    f.ctl.borrow_mut().quick_found(vec![AgentKind::Codex]);
+    assert_eq!(ais(&f), vec![("codex".to_string(), true)]);
+    assert_eq!(f.ctl.borrow().quick_ai(), AgentKind::Codex);
+    assert!(!api_running(&f), "Claude's account is not asked");
+    assert!(f.ctl.borrow().quick.codex.running());
+    let rows = f.h.comp.get_quick_rows();
+    assert!(rows.iter().all(|r| r.kind != 4), "no strip");
+    assert!(
+        f.h.comp.get_quick_label().starts_with("Quick view:"),
+        "one AI: the name is not read"
+    );
+    assert_eq!(
+        flare_settings::quick_view::found_ais(&f.prefs),
+        Some(vec!["codex".to_string()])
+    );
+}
+
+/// Rules 1466 to 1468: the agy hook goes in only while the quick view is on, agy is found and not hidden, and never
+/// from a dev build; it comes out when any of that stops (unticking agy among them), but never before the start's
+/// look for an agy not applied yet; each state is applied once.
+#[test]
+fn the_agy_hook_follows_its_switches() {
+    use crate::appctl::quickview_glue::hook_wanted;
+    // (on, found, hidden, looked, applied, dev)
+    assert_eq!(
+        hook_wanted(true, true, false, true, None, false),
+        Some(true)
+    );
+    assert_eq!(
+        hook_wanted(true, true, false, true, Some(true), false),
+        None,
+        "once"
+    );
+    assert_eq!(
+        hook_wanted(true, true, true, true, Some(true), false),
+        Some(false),
+        "agy unticked (hidden): restored"
+    );
+    assert_eq!(
+        hook_wanted(false, true, false, true, Some(true), false),
+        Some(false),
+        "switch off"
+    );
+    assert_eq!(
+        hook_wanted(true, false, false, true, Some(true), false),
+        Some(false),
+        "agy gone"
+    );
+    assert_eq!(
+        hook_wanted(true, false, false, false, None, false),
+        None,
+        "nothing restored before the look"
+    );
+    assert_eq!(
+        hook_wanted(true, false, false, true, None, false),
+        Some(false),
+        "after the look"
+    );
+    assert_eq!(
+        hook_wanted(true, true, false, true, None, true),
+        None,
+        "a dev build never installs"
+    );
+    assert_eq!(
+        hook_wanted(false, true, false, true, None, true),
+        None,
+        "and never takes out an installed Flare's hook"
+    );
+}
+
+/// Rule 1529: a failed try still shows Claude's plan from its login (Max, 2026-12-12: "it's not telling me what plan
+/// I'm on"), the failure still speaks in the foot and no limits time is stamped; the plan is kept for the next start,
+/// and a kept plan shows before any reading.
+#[test]
+fn the_plan_shows_when_the_limits_fail_and_is_kept() {
+    use crate::usage_api::{ApiAnswer, ClaudeReading, Failure};
+    use flare_settings::quick_view::{remember_plan, remembered_plan};
+    let f = live_side();
+    let mut l = default_sections();
+    l[0].on = ids_of(&["ai.weekly", "ai.plan"]);
+    set_quickview_sections(&f.prefs, &l);
+    f.ctl.borrow_mut().refresh();
+    let plan_row = |f: &Fx| {
+        card(f)
+            .into_iter()
+            .find(|(id, _)| id == "ai.plan")
+            .map(|(_, v)| v)
+    };
+    assert_ne!(plan_row(&f).as_deref(), Some("Max 20x"));
+    let retry = unix_now() + 600;
+    f.ctl.borrow_mut().on_msg(UiMsg::UsageApi(ApiAnswer {
+        at_unix: unix_now(),
+        result: Ok(ClaudeReading {
+            plan: Some("Max 20x".into()),
+            failed: Some(Failure::Busy),
+            ..ClaudeReading::default()
+        }),
+        retry_unix: retry,
+    }));
+    assert_eq!(plan_row(&f).as_deref(), Some("Max 20x"));
+    assert!(
+        f.h.comp
+            .get_quick_problem()
+            .as_str()
+            .starts_with("Anthropic is busy"),
+        "the failure still says why"
+    );
+    assert_eq!(f.ctl.borrow().usage.limits_at(), None, "no limits reading");
+    assert_eq!(
+        remembered_plan(&f.prefs, "claude").as_deref(),
+        Some("Max 20x")
+    );
+
+    // A new start with a kept plan: shown before any answer, no "no plan" line.
+    let g = live_side();
+    remember_plan(&g.prefs, "claude", Some("Max 5x"));
+    remember_plan(&g.prefs, "agy", Some("Google AI Pro"));
+    set_quickview_sections(&g.prefs, &l);
+    g.ctl.borrow_mut().refresh();
+    assert_eq!(plan_row(&g).as_deref(), Some("Max 5x"));
+    // agy found by a line with no plan (the first lines come before agy reads its plan).
+    g.ctl
+        .borrow_mut()
+        .quick_agy_line(crate::usage_feed::AiUsage::default());
+    g.ctl.borrow_mut().quick_ai_picked("agy");
+    assert_eq!(plan_row(&g).as_deref(), Some("Google AI Pro"));
+    assert_eq!(
+        g.h.comp.get_quick_problem().as_str(),
+        "",
+        "the kept plan needs no hint"
+    );
+    // agy not found (it can be a brief spawn failure): the kept plan stays.
+    assert!(g.ctl.borrow().quick.agy.running(), "agy's source is on");
+    g.ctl.borrow_mut().on_msg(UiMsg::AgyApi(ApiAnswer {
+        at_unix: unix_now(),
+        result: Err(Failure::NoLogin),
+        retry_unix: retry,
+    }));
+    assert_eq!(
+        remembered_plan(&g.prefs, "agy").as_deref(),
+        Some("Google AI Pro")
+    );
+
+    // A Claude login read badly (locked or half-written): the plan stays, the foot says why.
+    let claude_answer = |f: &Fx, result| {
+        f.ctl.borrow_mut().on_msg(UiMsg::UsageApi(ApiAnswer {
+            at_unix: unix_now(),
+            result,
+            retry_unix: retry,
+        }))
+    };
+    claude_answer(
+        &f,
+        Ok(ClaudeReading {
+            failed: Some(Failure::NoLogin),
+            ..ClaudeReading::default()
+        }),
+    );
+    assert_eq!(plan_row(&f).as_deref(), Some("Max 20x"));
+    assert_eq!(
+        remembered_plan(&f.prefs, "claude").as_deref(),
+        Some("Max 20x")
+    );
+    // Truly signed out: forgotten in this run and for the next start.
+    claude_answer(&f, Err(Failure::NoLogin));
+    assert_ne!(plan_row(&f).as_deref(), Some("Max 20x"));
+    assert_eq!(remembered_plan(&f.prefs, "claude"), None);
 }

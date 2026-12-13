@@ -1,5 +1,5 @@
-//! The sidebar quick view's settings (issue #354, rules 1403 to 1407 and 1412 to 1417): the switch in Settings >
-//! Agents > Claude Code, and the card's sections (quick view v2): each section's style (Bars or Dials), its items in
+//! The sidebar quick view's settings (issue #354, rules 1403 to 1407, 1412 to 1417 and 1462 to 1469): the switch in
+//! Settings > Agents > Quick view, the AI tabs (the last AI shown, the hidden ones, the found ones), and the card's sections (quick view v2): each section's style (Bars or Dials), its items in
 //! their order, and which of them are ticked; the sections themselves in their order.
 //!
 //! `flare.quickview.sections` is JSON: `[{"id":"usage","style":"bars","items":[...],"on":[...]}, ...]`. An id this
@@ -27,22 +27,179 @@ pub const USAGE: &str = "usage";
 /// The Performance section's id.
 pub const PERF: &str = "perf";
 
-/// The usage section before anybody chose: the weekly and Fable limits ticked (rule 1419); the 5-hour limit unticked
-/// (most plans have none).
+/// The usage section before anybody chose (provider tabs, rule 1462: one list for every AI): Weekly and Model limits
+/// ticked (as Weekly and Fable were, rule 1419); the 5-hour limit unticked (most plans have none); Plan and Credits
+/// before Agents.
 /// No per-session number is offered: the card is app-wide (rule 1418).
-pub const USAGE_ITEMS: [&str; 4] = [
-    "claude.weekly",
-    "claude.fable",
-    "claude.five_hour",
-    "claude.agents",
+pub const USAGE_ITEMS: [&str; 6] = [
+    "ai.weekly",
+    "ai.models",
+    "ai.five_hour",
+    "ai.plan",
+    "ai.credits",
+    "ai.agents",
 ];
-pub const USAGE_ON: [&str; 2] = ["claude.weekly", "claude.fable"];
+pub const USAGE_ON: [&str; 2] = ["ai.weekly", "ai.models"];
 /// Ids an earlier build offered and this one dropped for good: a stored list loses them silently (never kept as an
 /// unknown id, never counted as ticked). `claude.context` went on 2026-11-30: context is per session, not app-wide.
 pub const RETIRED: [&str; 1] = ["claude.context"];
 
 fn retired(id: &str) -> bool {
     RETIRED.contains(&id)
+}
+
+/// The usage ids before the provider tabs (2026-12-10) and the shared ids they became; read on every load, written
+/// only when the person next changes the list (rule 1462).
+pub const RENAMED: [(&str, &str); 4] = [
+    ("claude.five_hour", "ai.five_hour"),
+    ("claude.weekly", "ai.weekly"),
+    ("claude.fable", "ai.models"),
+    ("claude.agents", "ai.agents"),
+];
+
+/// An id as this build names it.
+pub fn current_id(id: &str) -> &str {
+    RENAMED
+        .iter()
+        .find(|(old, _)| *old == id)
+        .map_or(id, |(_, new)| new)
+}
+
+/// The AI the card last showed (`claude`, `codex` or `agy`).
+pub const PROVIDER_KEY: &str = "flare.quickview.provider";
+/// The AIs hidden in Settings (a JSON list of `claude`, `codex`, `agy`; unknown values kept).
+pub const HIDDEN_AIS_KEY: &str = "flare.quickview.hidden_ais";
+/// The AIs, in the strip's order: the ids of `flare_agent::kinds::RESUMABLE_AGENTS` (this crate cannot depend on it;
+/// the flare crate's `the_settings_ais_are_the_agent_list` pins the two together).
+pub const AIS: [&str; 3] = [AI_CLAUDE, AI_CODEX, AI_AGY];
+const AI_CLAUDE: &str = "claude";
+const AI_CODEX: &str = "codex";
+const AI_AGY: &str = "agy";
+
+/// The AI the card last showed, if it is one of [`AIS`] (junk reads as none: the first shown AI).
+pub fn quickview_provider(s: &PrefStore) -> Option<String> {
+    s.get(PROVIDER_KEY)
+        .map(|p| p.trim().to_string())
+        .filter(|p| AIS.contains(&p.as_str()))
+}
+
+pub fn set_quickview_provider(s: &PrefStore, ai: &str) {
+    if AIS.contains(&ai) {
+        s.set(PROVIDER_KEY, ai);
+    }
+}
+
+/// The AIs hidden in Settings. Junk reads as none hidden.
+pub fn hidden_ais(s: &PrefStore) -> Vec<String> {
+    s.get(HIDDEN_AIS_KEY)
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .map(|v| id_list(Some(&v)))
+        .unwrap_or_default()
+}
+
+pub fn set_hidden_ais(s: &PrefStore, list: &[String]) {
+    s.set(HIDDEN_AIS_KEY, &json!(list).to_string());
+}
+
+/// The AIs the window found on this computer (written by the window after its look at start, read by Settings).
+pub const FOUND_AIS_KEY: &str = "flare.quickview.found_ais";
+
+/// The AIs found on this computer; `None` before the window first looked.
+pub fn found_ais(s: &PrefStore) -> Option<Vec<String>> {
+    s.get(FOUND_AIS_KEY)
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .map(|v| {
+            id_list(Some(&v))
+                .into_iter()
+                .filter(|a| AIS.contains(&a.as_str()))
+                .collect()
+        })
+}
+
+pub fn set_found_ais(s: &PrefStore, list: &[&str]) {
+    let now = json!(list).to_string();
+    if s.get(FOUND_AIS_KEY).as_deref() != Some(now.as_str()) {
+        s.set(FOUND_AIS_KEY, &now);
+    }
+}
+
+/// The last plan each AI reported, so the Plan row shows it before a fresh reading and after a restart (rule 1529):
+/// JSON `{"claude":"Max 20x","agy":"Google AI Pro"}`. Plan names only, never anything from a login.
+pub const PLANS_KEY: &str = "flare.quickview.plans";
+/// The longest plan text kept.
+pub const PLAN_MAX: usize = 40;
+
+fn plans_map(s: &PrefStore) -> serde_json::Map<String, Value> {
+    s.get(PLANS_KEY)
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default()
+}
+
+fn plan_ok(p: &str) -> Option<&str> {
+    let p = p.trim();
+    (!p.is_empty() && p.chars().count() <= PLAN_MAX).then_some(p)
+}
+
+/// The plan `ai` last reported; `None` for none, an AI that is not one of [`AIS`] or junk.
+pub fn remembered_plan(s: &PrefStore, ai: &str) -> Option<String> {
+    if !AIS.contains(&ai) {
+        return None;
+    }
+    plans_map(s)
+        .get(ai)
+        .and_then(Value::as_str)
+        .and_then(plan_ok)
+        .map(str::to_string)
+}
+
+/// Keeps `plan` as `ai`'s plan (`None` forgets it). Written only when it changes; an AI that is not one of [`AIS`],
+/// an empty or an over-long plan is never written.
+pub fn remember_plan(s: &PrefStore, ai: &str, plan: Option<&str>) {
+    if !AIS.contains(&ai) {
+        return;
+    }
+    let plan = plan.and_then(plan_ok);
+    let mut map = plans_map(s);
+    if map.get(ai).and_then(Value::as_str) == plan {
+        return;
+    }
+    match plan {
+        Some(p) => map.insert(ai.to_string(), json!(p)),
+        None => map.remove(ai),
+    };
+    s.set(PLANS_KEY, &Value::Object(map).to_string());
+}
+
+/// The AIs whose tab shows (rule 1469): found and not hidden, in the strip's order; Claude alone when none is left.
+pub fn shown_ais(found: &[String], hidden: &[String]) -> Vec<&'static str> {
+    let shown: Vec<&'static str> = AIS
+        .into_iter()
+        .filter(|a| found.iter().any(|f| f == a) && !hidden.iter().any(|h| h == a))
+        .collect();
+    if shown.is_empty() {
+        vec!["claude"]
+    } else {
+        shown
+    }
+}
+
+/// Shows or hides one AI's tab. Hiding the last tab shown is refused (false); so is an id that is no AI.
+pub fn set_ai_shown(s: &PrefStore, ai: &str, on: bool) -> bool {
+    if !AIS.contains(&ai) {
+        return false;
+    }
+    let found = found_ais(s).unwrap_or_else(|| AIS.iter().map(|a| a.to_string()).collect());
+    let mut hidden = hidden_ais(s);
+    if !on && shown_ais(&found, &hidden) == [ai] {
+        return false;
+    }
+    hidden.retain(|h| h != ai);
+    if !on {
+        hidden.push(ai.to_string());
+    }
+    set_hidden_ais(s, &hidden);
+    true
 }
 /// The Performance section before anybody chose: CPU, RAM and GPU ticked. CPU temp is listed but not ticked (it shows
 /// only where a hardware monitor reads it, rule 1460; Max, 2026-12-05). An item a machine cannot read is left out by
@@ -128,7 +285,8 @@ pub fn default_sections() -> Vec<QuickSection> {
     ]
 }
 
-/// The section an item id belongs to by its prefix: `pc.` is Performance, anything else the usage section.
+/// The section an item id belongs to by its prefix: `pc.` is Performance; `ai.` (and anything else) the usage
+/// section, which every AI shares.
 pub fn section_of(id: &str) -> &'static str {
     if id.starts_with("pc.") { PERF } else { USAGE }
 }
@@ -156,6 +314,7 @@ fn id_list(v: Option<&Value>) -> Vec<String> {
         .filter_map(Value::as_str)
         .map(str::trim)
         .filter(|id| !id.is_empty() && !retired(id))
+        .map(current_id)
     {
         if !out.iter().any(|o| o == id) {
             out.push(id.to_string());
@@ -228,6 +387,7 @@ pub fn migrate(items: Option<&str>, look: Option<&str>) -> Vec<QuickSection> {
         .split(',')
         .map(str::trim)
         .filter(|id| !id.is_empty() && !retired(id))
+        .map(current_id)
     {
         if !ticked.iter().any(|o| o == id) {
             ticked.push(id.to_string());
@@ -282,6 +442,33 @@ mod tests {
     use super::*;
     use crate::tab_layout::set_tab_layout;
 
+    /// Rule 1529: a plan is kept per AI, forgotten on `None`, and junk or an unknown AI is never kept or read.
+    #[test]
+    fn plans_are_kept_per_ai() {
+        let s = PrefStore::memory();
+        assert_eq!(remembered_plan(&s, AI_CLAUDE), None);
+        remember_plan(&s, AI_CLAUDE, Some("Max 20x"));
+        remember_plan(&s, AI_AGY, Some(" Google AI Pro "));
+        assert_eq!(remembered_plan(&s, AI_CLAUDE).as_deref(), Some("Max 20x"));
+        assert_eq!(
+            remembered_plan(&s, AI_AGY).as_deref(),
+            Some("Google AI Pro")
+        );
+        assert_eq!(remembered_plan(&s, AI_CODEX), None);
+        remember_plan(&s, "other", Some("x"));
+        remember_plan(&s, AI_CODEX, Some(&"x".repeat(PLAN_MAX + 1)));
+        remember_plan(&s, AI_CODEX, Some("  "));
+        assert_eq!(remembered_plan(&s, AI_CODEX), None);
+        assert_eq!(remembered_plan(&s, "other"), None);
+        remember_plan(&s, AI_AGY, None);
+        assert_eq!(remembered_plan(&s, AI_AGY), None);
+        assert_eq!(remembered_plan(&s, AI_CLAUDE).as_deref(), Some("Max 20x"));
+        for junk in ["", "[]", "{", r#"{"claude":5}"#] {
+            s.set(PLANS_KEY, junk);
+            assert_eq!(remembered_plan(&s, AI_CLAUDE), None, "{junk}");
+        }
+    }
+
     #[test]
     fn the_defaults_are_on_usage_bars_above_performance_dials() {
         let s = PrefStore::memory();
@@ -293,14 +480,16 @@ mod tests {
         assert_eq!(
             list[0].items,
             vec![
-                "claude.weekly",
-                "claude.fable",
-                "claude.five_hour",
-                "claude.agents"
+                "ai.weekly",
+                "ai.models",
+                "ai.five_hour",
+                "ai.plan",
+                "ai.credits",
+                "ai.agents"
             ]
         );
-        assert_eq!(list[0].on, vec!["claude.weekly", "claude.fable"]);
-        assert!(!list[0].is_on("claude.five_hour"), "5-hour is off");
+        assert_eq!(list[0].on, vec!["ai.weekly", "ai.models"]);
+        assert!(!list[0].is_on("ai.five_hour"), "5-hour is off");
         assert_eq!(list[1].id, PERF);
         assert_eq!(list[1].style, SectionStyle::Dials);
         assert_eq!(list[1].on, vec!["pc.cpu", "pc.ram", "pc.gpu"]);
@@ -330,7 +519,7 @@ mod tests {
             QuickSection {
                 id: USAGE.into(),
                 style: SectionStyle::Dials,
-                items: strings(&["claude.weekly"]),
+                items: strings(&["ai.weekly"]),
                 on: vec![],
             },
         ];
@@ -381,18 +570,17 @@ mod tests {
             ["pc.ram", "pc.cpu", "pc.cores", "pc.gpu"]
         );
         assert_eq!(list[1].id, USAGE);
-        assert_eq!(
-            list[1].on,
-            vec!["claude.weekly", "plugin.ci", "claude.five_hour"]
-        );
+        assert_eq!(list[1].on, vec!["ai.weekly", "plugin.ci", "ai.five_hour"]);
         assert_eq!(
             list[1].items,
             vec![
-                "claude.weekly",
+                "ai.weekly",
                 "plugin.ci",
-                "claude.five_hour",
-                "claude.fable",
-                "claude.agents"
+                "ai.five_hour",
+                "ai.models",
+                "ai.plan",
+                "ai.credits",
+                "ai.agents"
             ]
         );
         assert!(list.iter().all(|q| q.style == SectionStyle::Dials));
@@ -417,7 +605,7 @@ mod tests {
             r#"[{"id":"usage","style":"bars","items":["claude.context","claude.weekly","claude.agents"],"on":["claude.context"]},{"id":"perf","style":"dials","items":["pc.cpu"],"on":["pc.cpu"]}]"#,
         );
         let list = quickview_sections(&s);
-        assert_eq!(list[0].items, vec!["claude.weekly", "claude.agents"]);
+        assert_eq!(list[0].items, vec!["ai.weekly", "ai.agents"]);
         assert!(list[0].on.is_empty(), "nothing usage is ticked any more");
         assert_eq!(list[1].on, vec!["pc.cpu"]);
         // The only ticked item anywhere: nothing is ticked at all.
@@ -427,7 +615,7 @@ mod tests {
         );
         let list = quickview_sections(&s);
         assert!(list.iter().all(|q| q.on.is_empty()));
-        assert!(list[0].items == vec!["claude.weekly"]);
+        assert!(list[0].items == vec!["ai.weekly"]);
         // v1's list.
         let s = PrefStore::memory();
         s.set(ITEMS_KEY, "claude.context,pc.cpu");
@@ -435,6 +623,55 @@ mod tests {
         assert_eq!(list[0].id, PERF, "the first ticked item left is CPU");
         assert!(list[1].on.is_empty());
         assert!(!list[1].items.iter().any(|i| i == "claude.context"));
+    }
+
+    /// Rule 1462: the ids before the provider tabs read as the shared ids, ticks and order kept.
+    #[test]
+    fn claude_ids_migrate_to_the_shared_ids() {
+        let s = PrefStore::memory();
+        s.set(
+            SECTIONS_KEY,
+            r#"[{"id":"usage","style":"dials","items":["claude.agents","claude.fable","claude.weekly","claude.five_hour"],"on":["claude.fable","claude.agents"]},{"id":"perf","items":["pc.cpu"],"on":[]}]"#,
+        );
+        let list = quickview_sections(&s);
+        assert_eq!(
+            list[0].items,
+            vec!["ai.agents", "ai.models", "ai.weekly", "ai.five_hour"]
+        );
+        assert_eq!(list[0].on, vec!["ai.models", "ai.agents"]);
+        assert_eq!(list[0].style, SectionStyle::Dials);
+        assert!(
+            s.get(SECTIONS_KEY).unwrap().contains("claude.fable"),
+            "not rewritten on read"
+        );
+        assert_eq!(current_id("pc.cpu"), "pc.cpu");
+    }
+
+    #[test]
+    fn the_provider_and_hidden_ais_read_junk_as_none() {
+        let s = PrefStore::memory();
+        assert_eq!(quickview_provider(&s), None);
+        set_quickview_provider(&s, "codex");
+        assert_eq!(quickview_provider(&s).as_deref(), Some("codex"));
+        set_quickview_provider(&s, "gemini");
+        assert_eq!(
+            quickview_provider(&s).as_deref(),
+            Some("codex"),
+            "not one of the AIs: not stored"
+        );
+        s.set(PROVIDER_KEY, "junk");
+        assert_eq!(quickview_provider(&s), None);
+        assert!(hidden_ais(&s).is_empty());
+        set_hidden_ais(&s, &["agy".to_string(), "future".to_string()]);
+        assert_eq!(
+            hidden_ais(&s),
+            vec!["agy", "future"],
+            "unknown values are kept"
+        );
+        for junk in ["", "{", "5", "{\"a\":1}"] {
+            s.set(HIDDEN_AIS_KEY, junk);
+            assert!(hidden_ais(&s).is_empty(), "{junk}");
+        }
     }
 
     #[test]

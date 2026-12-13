@@ -428,6 +428,12 @@ pub enum CtlOp {
         tab: String,
         report: crate::usage_feed::Report,
     },
+    /// `usage.report` with `provider: "agy"` (provider tabs, rule 1463): agy's quota and plan from Flare's agy status
+    /// line helper, vetted on the call thread. Never lands on Claude.
+    AgyReport {
+        tab: String,
+        usage: crate::usage_feed::AiUsage,
+    },
 }
 
 /// Where `browser.navigate` sends the page.
@@ -502,6 +508,7 @@ impl std::fmt::Debug for CtlRequestBox {
             CtlOp::OpenRemote { .. } => "CtlOp::OpenRemote",
             CtlOp::InstallStaged { .. } => "CtlOp::InstallStaged",
             CtlOp::UsageReport { .. } => "CtlOp::UsageReport",
+            CtlOp::AgyReport { .. } => "CtlOp::AgyReport",
         })
     }
 }
@@ -3294,9 +3301,31 @@ impl AppDispatcher {
                     ));
                 }
                 let tab = Self::tab_of_call(ctx)?;
-                let report =
-                    crate::usage_feed::Report::from_params(&params, crate::usage_feed::unix_now());
-                self.ask(CtlOp::UsageReport { tab, report })
+                // `provider` (provider tabs): missing means Claude, so an older flare-mcp keeps working.
+                match params.get("provider").and_then(Value::as_str) {
+                    None | Some("claude") => {
+                        let report = crate::usage_feed::Report::from_params(
+                            &params,
+                            crate::usage_feed::unix_now(),
+                        );
+                        self.ask(CtlOp::UsageReport { tab, report })
+                    }
+                    Some("agy") => {
+                        let usage = crate::usage_feed::AiUsage {
+                            limits: params
+                                .get("quota")
+                                .map(crate::agy_usage::quota_limits)
+                                .unwrap_or_default(),
+                            plan: crate::agy_usage::plan_tier(params.get("plan_tier")),
+                            credits: None,
+                            at: None,
+                        };
+                        self.ask(CtlOp::AgyReport { tab, usage })
+                    }
+                    // Codex has no status line feed: nothing to take.
+                    Some("codex") => Ok(json!({})),
+                    Some(_) => Err(CtlError::new(code::BAD_PARAMS, "unknown provider")),
+                }
             }
             Method::PanelClose => self.ask(CtlOp::PanelClose {
                 tab: Self::tab_of_call(ctx)?,
@@ -5347,6 +5376,52 @@ mod tests {
             code::NO_TAB
         );
         assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
+    /// Rule 1463: an agy report is its own op, never a Claude one; only the quota and the plan are taken.
+    #[test]
+    fn an_agy_report_never_lands_on_claude() {
+        let seen: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let got = seen.clone();
+        let r = rig(
+            move |op| {
+                got.lock().unwrap().push(match op {
+                    CtlOp::UsageReport { .. } => "claude".to_string(),
+                    CtlOp::AgyReport { usage, .. } => {
+                        format!("agy {} {:?}", usage.limits.len(), usage.plan.as_deref())
+                    }
+                    _ => "other".to_string(),
+                });
+                Ok(json!({}))
+            },
+            false,
+            FILES,
+        );
+        r.d.call(
+            &agent_in_tab(),
+            Method::UsageReport,
+            json!({"provider": "agy", "plan_tier": "Pro", "email": "a@b", "five_hour": {"used": 5, "resets_at": 1},
+                "quota": {"gemini-5h": {"remaining_fraction": 0.5}}}),
+        )
+        .unwrap();
+        r.d.call(
+            &agent_in_tab(),
+            Method::UsageReport,
+            json!({"provider": "codex"}),
+        )
+        .unwrap();
+        assert_eq!(
+            code_of(r.d.call(
+                &agent_in_tab(),
+                Method::UsageReport,
+                json!({"provider": "x"})
+            )),
+            code::BAD_PARAMS
+        );
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec!["agy 1 Some(\"Pro\")".to_string()]
+        );
     }
 
     /// Rule 1268: what the person marked in the panel (the quiet context) goes to the tab's own agent only. A plugin or

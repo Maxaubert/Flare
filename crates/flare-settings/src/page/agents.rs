@@ -17,7 +17,9 @@ use crate::agent_prefs::{
     device_shutdown_on_quit, notify_ask_on, taskbar_badge_on,
 };
 use crate::look::{AgentColourState, AgentIndicator};
-use crate::quick_view::{quickview_on, quickview_switch_open};
+use crate::quick_view::{
+    AIS, found_ais, hidden_ais, quickview_on, quickview_switch_open, shown_ais,
+};
 use crate::rows::{RowDef, row};
 use flare_theme::colour_contrast::AlphaRange;
 
@@ -37,7 +39,11 @@ const PAGE_ID: &str = "agents";
 
 /// The Agents page: marks, Claude Code, the mark colours (Bar only) and Notifications.
 pub fn build(env: &PageEnv<'_>) -> PageModel {
-    let mut sections = vec![marks_section(env), claude_section(env)];
+    let mut sections = vec![
+        marks_section(env),
+        claude_section(env),
+        quickview_section(env),
+    ];
     if mark_colours_drawn(env.look.agent_indicator()) {
         sections.push(colours_section(env));
     }
@@ -102,12 +108,55 @@ fn marks_section(env: &PageEnv<'_>) -> SectionModel {
 fn claude_section(env: &PageEnv<'_>) -> SectionModel {
     section(
         "claude",
-        vec![
-            BlockModel::Row(switch_row(def("agent-hooks"), agent_hooks_on(env.prefs))),
-            BlockModel::Row(quickview_row(env.prefs)),
-        ],
+        vec![BlockModel::Row(switch_row(
+            def("agent-hooks"),
+            agent_hooks_on(env.prefs),
+        ))],
     )
 }
+
+/// The Quick view section (provider tabs, issue #354): the switch, then one switch per AI. An AI not found on this
+/// computer is greyed and says so; the last tab shown cannot be hidden (rule 1469).
+fn quickview_section(env: &PageEnv<'_>) -> SectionModel {
+    let found = found_ais(env.prefs);
+    let hidden = hidden_ais(env.prefs);
+    let found_list: Vec<String> = found
+        .clone()
+        .unwrap_or_else(|| AIS.iter().map(|a| a.to_string()).collect());
+    let shown = shown_ais(&found_list, &hidden);
+    let mut blocks = vec![BlockModel::Row(quickview_row(env.prefs))];
+    for ai in AIS {
+        let here = found_list.iter().any(|f| f == ai);
+        let mut row = switch_row(def(ai_row_id(ai)), here && shown.contains(&ai));
+        row.sub = if here { ai_note(ai) } else { AI_NOT_FOUND }.to_string();
+        let last = shown == [ai];
+        row.off = !here || last;
+        row.tap &= here && !last;
+        blocks.push(BlockModel::Row(row));
+    }
+    section("quickview", blocks)
+}
+
+/// The row of an AI's switch.
+fn ai_row_id(ai: &str) -> &'static str {
+    match ai {
+        "codex" => "quickview-ai-codex",
+        "agy" => "quickview-ai-agy",
+        _ => "quickview-ai-claude",
+    }
+}
+
+/// Where an AI's numbers come from, in a few words.
+fn ai_note(ai: &str) -> &'static str {
+    match ai {
+        "codex" => "ChatGPT login found. Limits from your Codex login.",
+        "agy" => "Installed. Limits via agy; hiding it restores your agy status line.",
+        _ => "Signed in. Limits from your Claude login.",
+    }
+}
+
+/// An AI not found on this computer.
+pub const AI_NOT_FOUND: &str = "Not found on this computer.";
 
 /// The quick view's words with vertical tabs (the sidebar holds the card).
 pub const QUICKVIEW_SUB: &str =
@@ -292,7 +341,7 @@ mod tests {
         with_env(&prefs, &look, ["#ff0000", "#00ff00", "#0000ff"], |env| {
             let page = build(env);
             let ids: Vec<&str> = page.sections.iter().map(|s| s.id).collect();
-            let mut want = vec!["marks", "claude", "colours", "notify"];
+            let mut want = vec!["marks", "claude", "quickview", "colours", "notify"];
             if device_section_drawn() {
                 want.push("device");
             }
@@ -306,6 +355,9 @@ mod tests {
                 "taskbar-badge",
                 "agent-hooks",
                 "quickview-on",
+                "quickview-ai-claude",
+                "quickview-ai-codex",
+                "quickview-ai-agy",
                 "agent-color",
                 "agent-done-color",
                 "agent-question-color",
@@ -473,14 +525,14 @@ mod tests {
             let page = build(env);
             let claude = section_of(&page, "claude");
             assert_eq!(claude.title, "Claude Code");
-            assert_eq!(claude.blocks.len(), 2);
+            assert_eq!(claude.blocks.len(), 1);
             let row = the_row(&page, "agent-hooks");
             assert_eq!(row.label, def("agent-hooks").label);
             assert!(row.tap, "a press on the row flips the switch");
         });
     }
 
-    /// Rule 1404: "Usage in the sidebar" sits under "Exact status from Claude Code", on by default; with horizontal
+    /// Rule 1404: "Usage in the sidebar" opens the Quick view section (provider tabs), on by default; with horizontal
     /// tabs it is greyed, drawn off, cannot be pressed and says why, and the stored choice is kept.
     #[test]
     fn usage_in_the_sidebar_is_greyed_with_horizontal_tabs() {
@@ -489,7 +541,7 @@ mod tests {
         let look = LookStore::new(PrefStore::memory());
         with_env(&prefs, &look, ["", "", ""], |env| {
             let page = build(env);
-            let ids: Vec<&str> = section_of(&page, "claude")
+            let ids: Vec<&str> = section_of(&page, "quickview")
                 .blocks
                 .iter()
                 .filter_map(|b| match b {
@@ -497,7 +549,15 @@ mod tests {
                     _ => None,
                 })
                 .collect();
-            assert_eq!(ids, vec!["agent-hooks", "quickview-on"]);
+            assert_eq!(
+                ids,
+                vec![
+                    "quickview-on",
+                    "quickview-ai-claude",
+                    "quickview-ai-codex",
+                    "quickview-ai-agy"
+                ]
+            );
             let row = the_row(&page, "quickview-on");
             assert_eq!(row.label, "Usage in the sidebar");
             assert_eq!(row.sub, QUICKVIEW_SUB);
@@ -645,7 +705,7 @@ mod tests {
         fresh(|env| {
             let page = build(env);
             let ids: Vec<&str> = page.sections.iter().map(|s| s.id).collect();
-            let mut want = vec!["marks", "claude", "notify"];
+            let mut want = vec!["marks", "claude", "quickview", "notify"];
             if device_section_drawn() {
                 want.push("device");
             }
@@ -690,5 +750,38 @@ mod tests {
         assert!(!has_colours(&look), "back to Ring: hidden again");
         look.set_agent_indicator(AgentIndicator::Minimal);
         assert!(has_colours(&look), "Bar again: shown again");
+    }
+
+    /// Rule 1469: one switch per AI; an AI not found here is greyed and says so; the last tab shown cannot be hidden.
+    #[test]
+    fn the_ais_in_the_quick_view_hide_their_tabs_but_never_the_last() {
+        use crate::quick_view::{hidden_ais, set_ai_shown, set_found_ais};
+        let prefs = PrefStore::memory();
+        let look = LookStore::new(PrefStore::memory());
+        set_found_ais(&prefs, &[AIS[0], AIS[2]]);
+        with_env(&prefs, &look, ["", "", ""], |env| {
+            let page = build(env);
+            let codex = the_row(&page, "quickview-ai-codex");
+            assert_eq!(codex.sub, AI_NOT_FOUND);
+            assert!(codex.off && !codex.tap);
+            assert_eq!(codex.control, Control::Switch { on: false });
+            let agy = the_row(&page, "quickview-ai-agy");
+            assert!(agy.tap && !agy.off);
+            assert!(agy.sub.contains("restores your agy status line"));
+        });
+        assert!(set_ai_shown(&prefs, "claude", false));
+        assert_eq!(hidden_ais(&prefs), vec!["claude"]);
+        assert!(
+            !set_ai_shown(&prefs, "agy", false),
+            "the last tab shown stays"
+        );
+        with_env(&prefs, &look, ["", "", ""], |env| {
+            let agy = the_row(&build(env), "quickview-ai-agy").clone();
+            assert!(agy.off && !agy.tap, "locked");
+            assert_eq!(agy.control, Control::Switch { on: true });
+        });
+        assert!(set_ai_shown(&prefs, "claude", true));
+        assert!(hidden_ais(&prefs).is_empty());
+        assert!(!set_ai_shown(&prefs, "nope", false));
     }
 }

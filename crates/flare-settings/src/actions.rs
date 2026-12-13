@@ -199,6 +199,10 @@ fn switch(ctx: &Ctx, row: &str, on: bool) -> Vec<Effect> {
             quick_view::set_quickview_on(p, on)
         }
         "quickview-on" => {}
+        // The AIs in the quick view (provider tabs, rule 1469): the last tab shown cannot be hidden.
+        "quickview-ai-claude" | "quickview-ai-codex" | "quickview-ai-agy" => {
+            quick_view::set_ai_shown(p, &row["quickview-ai-".len()..], on);
+        }
         "taskbar-badge" => agent_prefs::set_taskbar_badge_on(p, on),
         "agent-guard" => agent_prefs::set_agent_guard(p, on),
         "agent-keys" => term_prefs::set_agent_keys(p, on),
@@ -732,6 +736,8 @@ mod tests {
                 || def.id == "explorer-verb"
                 || def.id == "diag-verbose"
                 || def.id == "machines-sharing"
+                // The AIs in the quick view write one list (`set_ai_shown`), tested in `quick_view`.
+                || def.id.starts_with("quickview-ai-")
             {
                 continue;
             }

@@ -17,7 +17,7 @@ use crate::quick_drag::{Drag, Slot};
 use crate::quick_items::{self as qi, AccountNote, Facts};
 use crate::ui_harness::{Frame, Harness, SCALES};
 use crate::usage_api::Failure;
-use crate::usage_feed::Limit;
+use crate::usage_feed::{AiUsage, NamedLimit, Window};
 use crate::{
     AppWindow, PluginRow, QuickPick, QuickRow, QuickViewPopoverPreview, TabRow, TabSidebarPreview,
 };
@@ -44,18 +44,22 @@ fn all_caps() -> Caps {
 fn facts() -> Facts {
     Facts {
         now_unix: NOW,
-        five_hour: Some(Limit {
-            used: 62.0,
-            resets_at: NOW + 7800,
-        }),
-        weekly: Some(Limit {
-            used: 84.0,
-            resets_at: NOW + 3 * 86_400,
-        }),
-        fable: Some(Limit {
-            used: 16.0,
-            resets_at: NOW + 3 * 86_400,
-        }),
+        usage: AiUsage {
+            limits: vec![
+                NamedLimit::pct(None, Window::FiveHour, "5-hour", 62.0, Some(NOW + 7800)),
+                NamedLimit::pct(None, Window::Weekly, "Weekly", 84.0, Some(NOW + 3 * 86_400)),
+                NamedLimit::pct(
+                    Some("fable"),
+                    Window::Weekly,
+                    "Fable",
+                    16.0,
+                    Some(NOW + 3 * 86_400),
+                ),
+            ],
+            plan: Some("Max 20x".into()),
+            credits: Some("Off".into()),
+            at: Some(NOW - 180),
+        },
         agents: (2, 5),
         pc: PcReading {
             ram: Some((21 << 30, 64 << 30)),
@@ -75,6 +79,7 @@ fn facts() -> Facts {
             uptime: Some(3 * 86_400 + 4 * 3600),
         },
         limits_at: Some(NOW - 180),
+        ..Facts::default()
     }
 }
 
@@ -99,22 +104,31 @@ fn sections(
 
 /// The card's rows as the glue makes them, and their height.
 fn card(list: &[QuickSection]) -> (Vec<QuickRow>, f32) {
-    let (rows, h) = qi::card_layout(list, &all_caps(), &facts(), &qi::local_fields);
+    card_with(list, &facts())
+}
+
+/// The card's rows for these facts, and their height.
+fn card_with(list: &[QuickSection], f: &Facts) -> (Vec<QuickRow>, f32) {
+    let (rows, h) = qi::card_layout(list, &all_caps(), f, &qi::local_fields);
     let models = rows
         .iter()
         .map(|r| QuickRow {
             id: r.item.id.into(),
-            label: r.item.label.into(),
+            label: r.item.label.as_str().into(),
             value: r.item.value.as_str().into(),
             dial: r.item.dial.as_str().into(),
             ticks: qi::ticks_on(r.item.fraction),
             tone: r.item.tone,
             arc: qi::arc_path(r.item.fraction).into(),
             kind: match r.item.kind {
+                _ if r.item.na => 2,
                 qi::Kind::Cores => 1,
                 qi::Kind::Text => 2,
+                qi::Kind::Heading => 3,
+                qi::Kind::Strip => 4,
                 _ => 0,
             },
+            na: r.item.na,
             style: i32::from(r.style == SectionStyle::Dials),
             col: r.col,
             y: r.y,
@@ -130,17 +144,12 @@ fn card(list: &[QuickSection]) -> (Vec<QuickRow>, f32) {
 /// 62 % neutral.
 fn three_bars() -> Vec<QuickSection> {
     let list = sections(
-        &["claude.five_hour", "claude.weekly", "claude.agents"],
+        &["ai.five_hour", "ai.weekly", "ai.agents"],
         SectionStyle::Bars,
         &[],
         SectionStyle::Dials,
     );
-    qi::reorder_items(
-        &list,
-        USAGE,
-        &["claude.agents", "claude.weekly", "claude.five_hour"],
-    )
-    .unwrap()
+    qi::reorder_items(&list, USAGE, &["ai.agents", "ai.weekly", "ai.five_hour"]).unwrap()
 }
 
 fn tab_rows(n: usize) -> Vec<TabRow> {
@@ -209,7 +218,7 @@ fn the_card_sits_above_the_foot_and_the_tab_list_keeps_the_rest() {
 #[test]
 fn a_tall_card_keeps_half_and_the_tab_list_still_scrolls() {
     let ten = sections(
-        &["claude.weekly", "claude.five_hour", "claude.agents"],
+        &["ai.weekly", "ai.five_hour", "ai.agents"],
         SectionStyle::Bars,
         &[
             "pc.cpu",
@@ -301,7 +310,7 @@ fn the_plugin_sections_keep_their_45_percent_with_the_card() {
     for list in [
         three_bars(),
         sections(
-            &["claude.weekly", "claude.five_hour", "claude.agents"],
+            &["ai.weekly", "ai.five_hour", "ai.agents"],
             SectionStyle::Bars,
             &[
                 "pc.cpu",
@@ -349,23 +358,24 @@ fn the_ticks_light_in_5_percent_steps_and_turn_warn_at_80() {
         let mid = |k: f32| h.phys(x0 + k * pitch + (pitch - 2.0) / 2.0);
         let y_of = |row: f32| h.phys(h.comp.get_quick_y() + 10.0 + row * 28.0 + 10.0);
         let at = |k: f32, row: f32| f.px(mid(k), y_of(row));
-        // Agents first (the section's order): 40 % lights 8.
+        // One order everywhere (rule 1462): 5-hour, Weekly, then Agents, whatever the ticks' order. Agents' 40 %
+        // lights 8.
         assert!(
-            Frame::near(at(7.0, 0.0), SOFT, 8),
+            Frame::near(at(7.0, 2.0), SOFT, 8),
             "scale {s}: tick 8 of 40 % {:?}",
-            at(7.0, 0.0)
+            at(7.0, 2.0)
         );
         assert!(
-            !Frame::near(at(8.0, 0.0), SOFT, 40),
+            !Frame::near(at(8.0, 2.0), SOFT, 40),
             "scale {s}: tick 9 of 40 % is unlit"
         );
         assert!(
-            Frame::near(at(11.0, 2.0), SOFT, 8),
+            Frame::near(at(11.0, 0.0), SOFT, 8),
             "scale {s}: tick 12 of 62 % {:?}",
-            at(11.0, 2.0)
+            at(11.0, 0.0)
         );
         assert!(
-            !Frame::near(at(12.0, 2.0), SOFT, 40),
+            !Frame::near(at(12.0, 0.0), SOFT, 40),
             "scale {s}: tick 13 of 62 % is unlit"
         );
         assert!(
@@ -400,13 +410,13 @@ fn each_section_draws_in_its_own_style_with_a_rule_between() {
     rev.reverse();
     rev[0].style = SectionStyle::Bars;
     rev[1].style = SectionStyle::Dials;
-    rev[1].on.push("claude.five_hour".into());
+    rev[1].on.push("ai.five_hour".into());
     let (rows, _) = card(&rev);
     assert_eq!(rows[0].id.as_str(), "pc.cpu");
     assert_eq!((rows[0].style, rows[0].col), (0, -1));
     let usage: Vec<(i32, i32)> = rows
         .iter()
-        .filter(|r| r.id.starts_with("claude."))
+        .filter(|r| r.id.starts_with("ai."))
         .map(|r| (r.style, r.col))
         .collect();
     assert_eq!(usage, vec![(1, 0), (1, 1), (1, 2)]);
@@ -636,7 +646,7 @@ fn pop_with(
     let limits_at = limits.then_some(NOW - 180);
     let ticked = qi::shown_ids(list, &all_caps())
         .iter()
-        .any(|id| matches!(*id, "claude.five_hour" | "claude.weekly"));
+        .any(|id| matches!(*id, "ai.five_hour" | "ai.weekly"));
     let foot = qi::foot(limits_at, account, ticked, &qi::local_fields);
     let h = Harness::new(scale, 640, 760, move || {
         let c = QuickViewPopoverPreview::new().expect("the preview builds");
@@ -657,6 +667,9 @@ fn pop_with(
     let s = Rc::clone(&said);
     h.comp
         .on_dismissed(move || s.borrow_mut().push("dismissed".into()));
+    let s = Rc::clone(&said);
+    h.comp
+        .on_ai_picked(move |id| s.borrow_mut().push(format!("ai {id}")));
     let s = Rc::clone(&said);
     h.comp
         .on_toggle(move |id| s.borrow_mut().push(format!("toggle {id}")));
@@ -757,15 +770,15 @@ fn the_keys_walk_the_items_tick_and_move() {
     p.h.key_text(&down);
     assert_eq!(p.h.comp.get_hi(), 1, "the first item, past the heading");
     p.h.key_text(" ");
-    assert_eq!(p.take(), vec!["toggle claude.weekly"]);
+    assert_eq!(p.take(), vec!["toggle ai.weekly"]);
     p.h.key_alt(&down);
-    assert_eq!(p.take(), vec!["key claude.weekly 1 false"]);
-    for _ in 0..4 {
+    assert_eq!(p.take(), vec!["key ai.weekly 1 false"]);
+    for _ in 0..6 {
         p.h.key_text(&down);
     }
-    assert_eq!(p.h.comp.get_hi(), 6, "over the Performance heading to CPU");
+    assert_eq!(p.h.comp.get_hi(), 8, "over the Performance heading to CPU");
     p.h.key_text(&up);
-    assert_eq!(p.h.comp.get_hi(), 4, "back over it to Agents working");
+    assert_eq!(p.h.comp.get_hi(), 6, "back over it to Agents working");
     let alt_shift_up = || {
         let alt = SharedString::from(char::from(Key::Alt));
         let shift = SharedString::from(char::from(Key::Shift));
@@ -779,7 +792,7 @@ fn the_keys_walk_the_items_tick_and_move() {
         w.dispatch_event(slint::platform::WindowEvent::KeyReleased { text: alt });
     };
     alt_shift_up();
-    assert_eq!(p.take(), vec!["key claude.agents -1 true"]);
+    assert_eq!(p.take(), vec!["key ai.agents -1 true"]);
     for _ in 0..30 {
         p.h.key_text(&down);
     }
@@ -795,9 +808,9 @@ fn the_keys_walk_the_items_tick_and_move() {
 #[test]
 fn a_press_on_a_row_ticks_it_and_each_heading_picks_its_style() {
     let p = pop(1.0);
-    let (x, y) = p.row_mid("claude.agents");
+    let (x, y) = p.row_mid("ai.agents");
     p.h.click(x + 120.0, y);
-    assert_eq!(p.take(), vec!["toggle claude.agents"]);
+    assert_eq!(p.take(), vec!["toggle ai.agents"]);
     // Dials on the usage heading, Bars on Performance's: the right half of each switch.
     let right = p.h.comp.get_card_x() + 360.0 - 12.0;
     let (_, uy) = p.row_mid(USAGE);
@@ -815,17 +828,11 @@ fn a_press_on_a_row_ticks_it_and_each_heading_picks_its_style() {
 #[test]
 fn a_grip_drag_reports_start_moves_and_release() {
     let p = pop(1.0);
-    let (x, y) = p.row_mid("claude.weekly");
+    let (x, y) = p.row_mid("ai.weekly");
     p.h.drag((x + 3.0, y), (x + 3.0, y + 45.0), 3);
     assert_eq!(
         p.take(),
-        vec![
-            "start claude.weekly 1",
-            "move 15",
-            "move 30",
-            "move 45",
-            "end"
-        ]
+        vec!["start ai.weekly 1", "move 15", "move 30", "move 45", "end"]
     );
     let (x, y) = p.row_mid(USAGE);
     p.h.drag((x + 3.0, y), (x + 3.0, y + 200.0), 2);
@@ -852,7 +859,7 @@ fn mid_drag_the_rows_are_drawn_moved_aside() {
         &defaults(),
         true,
         AccountNote::Fine,
-        Some(("claude.weekly", false, 40.0)),
+        Some(("ai.weekly", false, 40.0)),
     );
     p.h.advance(400);
     let picks = p.h.comp.get_picks();
@@ -862,10 +869,10 @@ fn mid_drag_the_rows_are_drawn_moved_aside() {
             .find(|p| p.id == id)
             .unwrap()
     };
-    assert!(get("claude.weekly").lifted);
-    assert_eq!(get("claude.fable").shift, -qi::PICK_H);
-    assert_eq!(get("claude.five_hour").shift, 0.0);
-    assert_eq!(get("claude.agents").shift, 0.0);
+    assert!(get("ai.weekly").lifted);
+    assert_eq!(get("ai.models").shift, -qi::PICK_H);
+    assert_eq!(get("ai.five_hour").shift, 0.0);
+    assert_eq!(get("ai.agents").shift, 0.0);
     // Fable's name is drawn a row higher: in Weekly's old place.
     let f = p.h.render();
     let x = p.h.phys(p.h.comp.get_card_x() + 12.0 + 40.0);
@@ -878,7 +885,7 @@ fn mid_drag_the_rows_are_drawn_moved_aside() {
             |q| u32::from(q[0]) > 150,
         )
     };
-    let fable_slot = get("claude.fable").y;
+    let fable_slot = get("ai.models").y;
     assert!(at(fable_slot - qi::PICK_H) > 0, "Fable's text moved up");
 }
 
@@ -889,7 +896,7 @@ fn mid_drag_the_rows_are_drawn_moved_aside() {
 fn the_commit_draws_the_new_order_with_no_jump() {
     for s in [1.0_f32, 1.5] {
         let list = defaults();
-        let (models, list_h, lift) = pick_models(&list, Some(("claude.weekly", false, 40.0)));
+        let (models, list_h, lift) = pick_models(&list, Some(("ai.weekly", false, 40.0)));
         let model = Rc::new(VecModel::from(models));
         let m = Rc::clone(&model);
         let h = Harness::new(s, 640, 760, move || {
@@ -916,12 +923,8 @@ fn the_commit_draws_the_new_order_with_no_jump() {
         h.advance(400);
         h.render();
         // The commit, in one go: the new order, no offsets, no drag.
-        let done = qi::reorder_items(
-            &list,
-            USAGE,
-            &["claude.five_hour", "claude.weekly", "claude.agents"],
-        )
-        .unwrap();
+        let done =
+            qi::reorder_items(&list, USAGE, &["ai.five_hour", "ai.weekly", "ai.agents"]).unwrap();
         let (fresh, _, _) = pick_models(&done, None);
         for (i, r) in fresh.iter().enumerate() {
             slint::Model::set_row_data(&*model, i, r.clone());
@@ -974,7 +977,7 @@ fn the_foot_shows_only_on_a_problem_or_no_reading() {
     );
     // No limit ticked: no foot even with no reading.
     let no_limits = sections(
-        &["claude.agents"],
+        &["ai.agents"],
         SectionStyle::Bars,
         &["pc.cpu"],
         SectionStyle::Dials,
@@ -1045,6 +1048,227 @@ fn a_second_press_on_the_card_closes_the_popover_and_does_not_open_it_again() {
     assert!(!c.get_overlay_open());
 }
 
+// ---- the AI strip (provider tabs, rule 1469) ----
+
+/// The strip's three AIs (Claude, Codex, Antigravity, the one agent list's order and the logos'), the one at `sel`
+/// selected.
+fn three_ais(sel: usize) -> Vec<crate::QuickAi> {
+    flare_agent::kinds::RESUMABLE_AGENTS
+        .iter()
+        .enumerate()
+        .map(|(k, a)| crate::QuickAi {
+            id: a.as_str().into(),
+            name: a.display_name().into(),
+            logo: k as i32,
+            on: k == sel,
+        })
+        .collect()
+}
+
+/// The sidebar with the strip at the top of the usage section, as the glue sets it.
+fn side_with_strip(ais: Vec<crate::QuickAi>) -> (Harness<TabSidebarPreview>, f32) {
+    side_with_strip_at(1.0, &three_bars(), ais, facts())
+}
+
+/// The sidebar at this scale with these sections, these facts and the strip for these AIs; and the strip's top in the
+/// card.
+fn side_with_strip_at(
+    scale: f32,
+    list: &[QuickSection],
+    ais: Vec<crate::QuickAi>,
+    f: Facts,
+) -> (Harness<TabSidebarPreview>, f32) {
+    let f = Facts {
+        strip: ais.len() > 1,
+        ..f
+    };
+    let (models, h) = card_with(list, &f);
+    let strip_y = models.iter().find(|r| r.kind == 4).map_or(0.0, |r| r.y);
+    let sel = ais.iter().position(|a| a.on).map_or(-1, |k| k as i32);
+    let hh = Harness::new(scale, 700, 500, move || {
+        let c = TabSidebarPreview::new().expect("the preview builds");
+        c.set_rows(ModelRc::new(VecModel::from(tab_rows(3))));
+        c.set_quick_rows(ModelRc::new(VecModel::from(models)));
+        c.set_quick_content_h(h);
+        c.set_quick_shown(true);
+        c.set_quick_label("Quick view".into());
+        c.set_quick_ais(ModelRc::new(VecModel::from(ais)));
+        c.set_quick_ai_sel(sel);
+        c.set_quick_strip_y(strip_y);
+        c
+    });
+    hh.advance(0);
+    (hh, strip_y)
+}
+
+/// The facts as this AI's reading gives them: Claude's are `facts()`; Codex has a 5-hour, a Weekly and one model
+/// limit; agy reports what is left, its Gemini group only (rule 1530).
+fn facts_for(ai: crate::usage_feed::AgentKind) -> Facts {
+    use crate::usage_feed::AgentKind;
+    let mut f = facts();
+    f.ai = ai;
+    match ai {
+        AgentKind::Claude => {}
+        AgentKind::Codex => {
+            f.usage = AiUsage {
+                limits: vec![
+                    NamedLimit::pct(None, Window::FiveHour, "5-hour", 12.0, Some(NOW + 3600)),
+                    NamedLimit::pct(None, Window::Weekly, "Weekly", 41.0, Some(NOW + 4 * 86_400)),
+                    NamedLimit {
+                        group_name: "GPT-5.3-Codex-Spark".into(),
+                        ..NamedLimit::pct(
+                            Some("codex_bengalfox"),
+                            Window::Weekly,
+                            "Weekly",
+                            8.0,
+                            Some(NOW + 4 * 86_400),
+                        )
+                    },
+                ],
+                plan: Some("Plus".into()),
+                credits: None,
+                at: Some(NOW - 60),
+            };
+        }
+        AgentKind::Agy => {
+            // Only the Gemini group: its source drops every other (rule 1530).
+            let lim = |w: Window, used: f32| NamedLimit {
+                as_left: true,
+                ..NamedLimit::pct(
+                    None,
+                    w,
+                    if w == Window::FiveHour {
+                        "5-hour"
+                    } else {
+                        "Weekly"
+                    },
+                    used,
+                    Some(NOW + 2 * 3600),
+                )
+            };
+            f.usage = AiUsage {
+                limits: vec![lim(Window::FiveHour, 30.0), lim(Window::Weekly, 15.0)],
+                plan: Some("Pro".into()),
+                credits: Some("250 left".into()),
+                at: Some(NOW - 60),
+            };
+        }
+    }
+    f
+}
+
+/// A logo's middle in the window: the strip is the card's width less 10 px each side, three cells sharing it.
+fn logo_mid(h: &Harness<TabSidebarPreview>, strip_y: f32, k: usize) -> (f32, f32) {
+    let c = &h.comp;
+    let w = (c.get_quick_w() - 20.0 - 2.0 - 3.0 * 2.0) / 3.0;
+    (
+        c.get_quick_x() + 10.0 + 2.0 + k as f32 * (w + 2.0) + w / 2.0,
+        c.get_quick_y() + strip_y + 11.0,
+    )
+}
+
+/// Rule 1469: a press on a logo picks its AI and never opens the popover; a press on a row still does; Left and Right
+/// on the strip move and pick.
+#[test]
+fn a_logo_press_picks_its_ai_and_never_opens_the_popover() {
+    let (h, strip_y) = side_with_strip(three_ais(0));
+    assert!(strip_y > 0.0, "the strip has its place");
+    let picked = Rc::new(RefCell::new(Vec::<String>::new()));
+    let p = Rc::clone(&picked);
+    h.comp
+        .on_quick_ai_picked(move |id| p.borrow_mut().push(id.to_string()));
+    let n = Rc::new(RefCell::new(0));
+    let k = Rc::clone(&n);
+    h.comp.on_quick_clicked(move || *k.borrow_mut() += 1);
+    let (x, y) = logo_mid(&h, strip_y, 1);
+    h.click(x, y);
+    assert_eq!(*picked.borrow(), vec!["codex"]);
+    assert_eq!(*n.borrow(), 0, "the popover is not asked for");
+    let (x, y) = logo_mid(&h, strip_y, 2);
+    h.click(x, y);
+    assert_eq!(picked.borrow().last().map(String::as_str), Some("agy"));
+    // Below the strip, the card still opens the popover.
+    h.click(110.0, h.comp.get_quick_y() + h.comp.get_quick_h() - 12.0);
+    assert_eq!(*n.borrow(), 1);
+    // The keys: the strip took the focus with the press; Right from the selected Claude picks Codex, Left wraps to
+    // Antigravity.
+    let (x, y) = logo_mid(&h, strip_y, 0);
+    h.click(x, y);
+    picked.borrow_mut().clear();
+    h.key_text(&char::from(Key::RightArrow).to_string());
+    h.key_text(&char::from(Key::LeftArrow).to_string());
+    let ids: Vec<String> = three_ais(0)[1..].iter().map(|a| a.id.to_string()).collect();
+    assert_eq!(*picked.borrow(), ids, "Codex, then Antigravity");
+}
+
+/// Rule 1530: with the default ticks agy draws one Weekly row, no headings, so its card is as tall as another AI's
+/// with the same rows (Max 2026-12-12: "right now it's taller than the others").
+#[test]
+fn agys_card_is_as_tall_as_anothers_with_the_same_rows() {
+    use crate::usage_feed::AgentKind;
+    let bars = sections(
+        &["ai.weekly", "ai.models"],
+        SectionStyle::Bars,
+        &[],
+        SectionStyle::Dials,
+    );
+    let agy = facts_for(AgentKind::Agy);
+    let (rows, _) = card_with(&bars, &agy);
+    assert_eq!(rows.iter().filter(|r| r.kind != 4).count(), 1, "one Weekly");
+    let mut codex = facts_for(AgentKind::Codex);
+    codex.usage.limits.retain(|l| l.group.is_none());
+    let (ha, _) = side_with_strip_at(1.0, &bars, three_ais(2), agy);
+    let (hc, _) = side_with_strip_at(1.0, &bars, three_ais(1), codex);
+    assert!(ha.comp.get_quick_h() > 0.0);
+    assert_eq!(ha.comp.get_quick_h(), hc.comp.get_quick_h());
+}
+
+/// Rule 1469: with one AI there is no strip; a press where it would be opens the popover.
+#[test]
+fn one_ai_draws_no_strip() {
+    let mut one = three_ais(0);
+    one.truncate(1);
+    let (h, strip_y) = side_with_strip(one);
+    assert_eq!(strip_y, 0.0, "no place for a strip");
+    let picked = Rc::new(RefCell::new(0));
+    let p = Rc::clone(&picked);
+    h.comp.on_quick_ai_picked(move |_| *p.borrow_mut() += 1);
+    let n = Rc::new(RefCell::new(0));
+    let k = Rc::clone(&n);
+    h.comp.on_quick_clicked(move || *k.borrow_mut() += 1);
+    h.click(110.0, h.comp.get_quick_y() + 16.0);
+    assert_eq!((*picked.borrow(), *n.borrow()), (0, 1));
+}
+
+/// The popover's strip under its title picks too, and moves the list down by its room.
+#[test]
+fn the_popover_strip_picks_and_moves_the_list_down() {
+    let p = pop(1.0);
+    // The card grows up from its foot, so the list's place is read from the card's top.
+    let y0 = p.h.comp.get_list_y() - p.h.comp.get_card_y();
+    p.h.comp.set_ais(ModelRc::new(VecModel::from(three_ais(0))));
+    p.h.comp.set_ai_sel(0);
+    p.h.advance(0);
+    let y1 = p.h.comp.get_list_y() - p.h.comp.get_card_y();
+    assert!(near(y1, y0 + 30.0, 0.5), "the strip's 30 px: {y0} to {y1}");
+    let c = &p.h.comp;
+    let w = (360.0 - 24.0 - 2.0 - 3.0 * 2.0) / 3.0;
+    let x = c.get_card_x() + 12.0 + 2.0 + 2.0 * (w + 2.0) + w / 2.0;
+    let y = c.get_card_y() + 12.0 + 24.0 + 6.0 + 11.0;
+    p.h.click(x, y);
+    assert_eq!(p.take(), vec!["ai agy"]);
+    // After a logo press the popover's keys still work: Right picks the AI after the selected Claude, Down walks to
+    // the first item, Space ticks it, Escape closes.
+    p.h.key_text(&char::from(Key::RightArrow).to_string());
+    p.h.key_text(&char::from(Key::DownArrow).to_string());
+    p.h.key_text(" ");
+    p.h.key_text(&char::from(Key::Escape).to_string());
+    let said = p.take();
+    assert_eq!(said.len(), 3, "a pick, a tick and the close: {said:?}");
+    assert_eq!(said[0], format!("ai {}", three_ais(0)[1].id));
+    assert!(said[1].starts_with("toggle "), "{said:?}");
+    assert_eq!(said[2], "dismissed");
+}
 // ---- screenshots (FLARE_QUICKVIEW_SHOTS) ----
 
 #[test]
@@ -1085,13 +1309,48 @@ fn screenshots_of_the_card_and_the_popover() {
         save(side(s, 1, &temps).render(), "card-temps-dials");
         temps[1].style = SectionStyle::Bars;
         save(side(s, 1, &temps).render(), "card-temps-bars");
+        // The AI strip (provider tabs, mockup variant 1): each AI selected, in Bars and in Dials; and the popover's.
+        let dials = sections(
+            &["ai.five_hour", "ai.weekly", "ai.agents"],
+            SectionStyle::Dials,
+            &[],
+            SectionStyle::Dials,
+        );
+        // Each AI with its own numbers: Weekly, Model limits, 5-hour and Plan in Bars (agy: its Gemini group only, no
+        // headings, rule 1530).
+        let bars = sections(
+            &["ai.weekly", "ai.models", "ai.five_hour", "ai.plan"],
+            SectionStyle::Bars,
+            &[],
+            SectionStyle::Dials,
+        );
+        for (k, a) in flare_agent::kinds::RESUMABLE_AGENTS.iter().enumerate() {
+            let ai = a.as_str();
+            save(
+                side_with_strip_at(s, &bars, three_ais(k), facts_for(*a))
+                    .0
+                    .render(),
+                &format!("tabs-{ai}-bars"),
+            );
+            save(
+                side_with_strip_at(s, &dials, three_ais(k), facts_for(*a))
+                    .0
+                    .render(),
+                &format!("tabs-{ai}-dials"),
+            );
+        }
+        let p = pop(s);
+        p.h.comp.set_ais(ModelRc::new(VecModel::from(three_ais(1))));
+        p.h.comp.set_ai_sel(1);
+        p.h.advance(0);
+        save(p.h.render(), "tabs-popover");
         save(pop(s).h.render(), "popover");
         let p = pop_with(
             s,
             &list,
             true,
             AccountNote::Fine,
-            Some(("claude.weekly", false, 40.0)),
+            Some(("ai.weekly", false, 40.0)),
         );
         p.h.advance(400);
         save(p.h.render(), "popover-drag-item");
@@ -1155,13 +1414,13 @@ fn screenshots_of_the_card_and_the_popover() {
 fn the_dials_and_the_box_tick_draw_at_full_size_at_every_scale() {
     let dials = qi::reorder_items(
         &sections(
-            &["claude.five_hour", "claude.weekly", "claude.agents"],
+            &["ai.five_hour", "ai.weekly", "ai.agents"],
             SectionStyle::Dials,
             &[],
             SectionStyle::Dials,
         ),
         USAGE,
-        &["claude.five_hour", "claude.weekly", "claude.agents"],
+        &["ai.five_hour", "ai.weekly", "ai.agents"],
     )
     .unwrap();
     for s in SCALES {

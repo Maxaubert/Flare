@@ -12,7 +12,7 @@ import { PluginAsk } from "plugin_ask.slint";
 import { RemoteFolder } from "remote_folder.slint";
 import { PluginLook } from "plugin_look.slint";
 import { PluginNotices, PluginNoticeRow } from "plugin_notice.slint";
-import { TabRow, StripGeom, Place, MenuRow, OverflowRow, NoteSection, PluginRow, PluginButton, RemoteFolderRow, RemoteCrumb, QuickRow, QuickPick } from "types.slint";
+import { TabRow, StripGeom, Place, MenuRow, OverflowRow, NoteSection, PluginRow, PluginButton, RemoteFolderRow, RemoteCrumb, QuickRow, QuickPick, QuickAi } from "types.slint";
 import { PluginChip } from "decor.slint";
 import { PluginsDropdown } from "plugin_sections.slint";
 import { QuickViewPopover } from "quick_view.slint";
@@ -56,7 +56,7 @@ export { StartScreenPreview } from "start.slint";
 export { MenusPreview, LogoPreview } from "menus.slint";
 export { DialogPreview } from "dialog.slint";
 export { RemoteFolderPreview } from "remote_folder.slint";
-export { TabRow, StripGeom, Place, MenuRow, OverflowRow, PluginRow, PluginButton, RemoteFolderRow, RemoteCrumb, QuickRow, QuickPick } from "types.slint";
+export { TabRow, StripGeom, Place, MenuRow, OverflowRow, PluginRow, PluginButton, RemoteFolderRow, RemoteCrumb, QuickRow, QuickPick, QuickAi } from "types.slint";
 export { ConvoFileRow, ConvoDiffRow, ConvoInk } from "convo.slint";
 export { DeviceRow, DeviceTrailPoint } from "panel.slint";
 export { RemoteConvoLine } from "remote_convo.slint";
@@ -774,6 +774,11 @@ export component AppWindow inherits Window {
     in property <string> quick-missing;
     in property <bool> quick-link;
     in property <string> quick-problem;
+    // The AI strip (provider tabs): the shown AIs, the selected one's place, the strip's top in the card.
+    in property <[QuickAi]> quick-ais;
+    in property <int> quick-ai-sel: -1;
+    in property <length> quick-strip-y;
+    callback quick-ai-picked(string);
     // The popover is open only while its card shows: a layout switch, a collapse or the switch going off closes it.
     property <bool> quick-pop-open: root.quick-open && root.side-mode && sb.quick-visible;
     out property <bool> quick-visible: root.side-mode && sb.quick-visible;
@@ -1868,6 +1873,10 @@ export component AppWindow inherits Window {
                     quick-shown: root.quick-shown;
                     quick-label: root.quick-label;
                     quick-open: root.quick-pop-open;
+                    quick-ais: root.quick-ais;
+                    quick-ai-sel: root.quick-ai-sel;
+                    quick-strip-y: root.quick-strip-y;
+                    quick-ai-picked(id) => { root.quick-ai-picked(id); }
                     quick-clicked() => { root.quick-clicked(); }
                     hover-action(a, b) => { root.tab-hover-action(a, b); }
                     plugin-fold(s) => { root.plugin-fold(s); }
@@ -1997,6 +2006,10 @@ export component AppWindow inherits Window {
             missing: root.quick-missing;
             link: root.quick-link;
             problem: root.quick-problem;
+            ais: root.quick-ais;
+            ai-sel: root.quick-ai-sel;
+            ai-picked(id) => { root.quick-ai-picked(id); }
+            tip(a, b, c, d, e) => { root.tip-request(a, b, c, d, e); }
             anchor-left: Px.snap(sb.panel-left + root.sidebar-width + 14px);
             anchor-bottom: Px.snap(sb.quick-y + sb.quick-h);
             dismissed => { root.quick-dismissed(); }

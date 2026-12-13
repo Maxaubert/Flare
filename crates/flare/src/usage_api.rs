@@ -111,6 +111,93 @@ pub fn token_from(creds: &str, now_ms: i64) -> Result<Token, Failure> {
     Ok(Token(token.to_string()))
 }
 
+/// The plan in Claude Code's credentials JSON, as the card reads it (provider tabs, `ai.plan`): `claudeAiOauth`'s
+/// `subscriptionType` with its `rateLimitTier` ("max" with "default_claude_max_20x" reads "Max 20x"). Neither is
+/// secret; the token is never read here. `None` when there is no plan.
+pub fn plan_from(creds: &str) -> Option<String> {
+    let v: Value = serde_json::from_str(creds).ok()?;
+    let o = v.get("claudeAiOauth")?;
+    let sub = o.get("subscriptionType")?.as_str()?.trim();
+    let tier = o
+        .get("rateLimitTier")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    plan_text(sub, tier)
+}
+
+/// "max" + "default_claude_max_20x" reads "Max 20x"; "pro" reads "Pro"; anything else with its first letter in
+/// capitals. Empty reads `None`.
+pub fn plan_text(sub: &str, tier: &str) -> Option<String> {
+    let sub = sub.trim();
+    if sub.is_empty() || sub.len() > 40 {
+        return None;
+    }
+    let mut out = capital(sub);
+    if let Some(x) = tier.rsplit('_').next().filter(|x| {
+        x.len() > 1 && x.ends_with('x') && x[..x.len() - 1].bytes().all(|b| b.is_ascii_digit())
+    }) && tier.contains(sub)
+    {
+        out = format!("{out} {x}");
+    }
+    Some(out)
+}
+
+/// The text with its first letter in capitals ("plus" reads "Plus").
+pub fn capital(s: &str) -> String {
+    let mut c = s.chars();
+    c.next()
+        .map(|f| f.to_uppercase().chain(c).collect())
+        .unwrap_or_default()
+}
+
+/// Claude's Credits as the card reads them (`ai.credits`), from the usage answer: `extra_usage.is_enabled` false
+/// reads "Off"; enabled, the used credits of the monthly limit in its currency ("$12 of $50"), and "On" when a field
+/// does not read (only the disabled shape has been seen, assumption A3). `None` when the answer has no
+/// `extra_usage`.
+pub fn parse_credits(body: &str) -> Option<String> {
+    let v: Value = serde_json::from_str(body).ok()?;
+    let e = v.get("extra_usage")?;
+    if !e.is_object() {
+        return None;
+    }
+    if e.get("is_enabled").and_then(Value::as_bool) != Some(true) {
+        return Some("Off".into());
+    }
+    let places = e
+        .get("decimal_places")
+        .and_then(Value::as_u64)
+        .unwrap_or(2)
+        .min(4) as usize;
+    let money = |key: &str| -> Option<String> {
+        let n = e
+            .get(key)?
+            .as_f64()
+            .filter(|n| n.is_finite() && *n >= 0.0)?;
+        let n = n / 10f64.powi(places as i32);
+        let cur = e.get("currency").and_then(Value::as_str).unwrap_or("");
+        let sym = match cur {
+            "USD" | "usd" => "$",
+            "EUR" | "eur" => "\u{20ac}",
+            "GBP" | "gbp" => "\u{a3}",
+            _ => "",
+        };
+        let num = if n.fract() == 0.0 {
+            format!("{n:.0}")
+        } else {
+            format!("{n:.2}")
+        };
+        Some(if sym.is_empty() && !cur.is_empty() {
+            format!("{num} {cur}")
+        } else {
+            format!("{sym}{num}")
+        })
+    };
+    Some(match (money("used_credits"), money("monthly_limit")) {
+        (Some(u), Some(l)) => format!("{u} of {l}"),
+        _ => "On".into(),
+    })
+}
+
 /// `<CLAUDE_CONFIG_DIR or ~/.claude>/.credentials.json`, where Claude Code keeps its login on Windows and Linux (and on
 /// macOS when the keychain is not used).
 pub fn creds_file() -> Option<PathBuf> {
@@ -122,6 +209,7 @@ pub fn creds_file() -> Option<PathBuf> {
 
 /// When the credentials file last changed (none without one, as on a Mac that keeps the login in the keychain).
 pub fn creds_stamp() -> Option<SystemTime> {
+    // sync-ok: the account source's worker, never the UI thread
     std::fs::metadata(creds_file()?)
         .and_then(|m| m.modified())
         .ok()
@@ -134,12 +222,14 @@ fn read_creds() -> Option<String> {
     {
         return Some(s);
     }
+    // sync-ok: the account source's worker, never the UI thread
     std::fs::read_to_string(creds_file()?).ok()
 }
 
 /// `security find-generic-password -s "Claude Code-credentials" -w` (macOS; not tested on this PC). Its error output
 /// is dropped unread.
 fn keychain_creds() -> Option<String> {
+    // sync-ok: the account source's worker, never the UI thread
     let out = std::process::Command::new("/usr/bin/security")
         .args([
             "find-generic-password",
@@ -149,7 +239,7 @@ fn keychain_creds() -> Option<String> {
         ])
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .output()
+        .output() // sync-ok: the account source's worker, never the UI thread
         .ok()?;
     if !out.status.success() {
         return None;
@@ -293,9 +383,96 @@ pub fn answer(status: u16, body: &str, now_unix: i64) -> Result<Report, Failure>
     }
 }
 
-/// The real try: Claude Code's login, one GET to [`URL`].
+/// The real try: Claude Code's login, one GET to [`URL`] (the ignored live test; the window uses
+/// [`fetch_live_full`]).
+#[cfg(test)]
 pub fn fetch_live(now_unix: i64) -> Result<Report, Failure> {
     fetch_with(read_creds(), now_unix, |t| http_get(URL, t))
+}
+
+/// One Claude reading: the limits, plus the plan (from the login) and the credits (from the same answer). `failed`
+/// set means the try failed but the plan was still read from the login (rule 1529): the limits and credits are empty
+/// then, and the pacer waits as for that failure ([`Reading::wait_as`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ClaudeReading {
+    pub report: Report,
+    pub plan: Option<String>,
+    pub credits: Option<String>,
+    pub failed: Option<Failure>,
+}
+
+impl Reading for ClaudeReading {
+    fn wait_as(&self) -> Option<Failure> {
+        self.failed
+    }
+}
+
+/// [`fetch_with`], also reading the plan from the credentials and the credits from the answer. The plan is read even
+/// when the try fails (an expired token, a refusal, a busy or unreachable endpoint): a failure with a plan comes back
+/// as a reading with `failed` set, so the plan never waits on the limits (rule 1529). A failure with no plan in the
+/// login stays an error.
+pub fn fetch_full_with(
+    creds: Option<String>,
+    now_unix: i64,
+    get: impl FnOnce(&Token) -> Result<(u16, String), Failure>,
+) -> Result<ClaudeReading, Failure> {
+    let plan = creds.as_deref().and_then(plan_from);
+    let mut credits = None;
+    let got = fetch_with(creds, now_unix, |t| {
+        let got = get(t)?;
+        if got.0 == 200 {
+            credits = parse_credits(&got.1);
+        }
+        Ok(got)
+    });
+    match got {
+        Ok(report) => Ok(ClaudeReading {
+            report,
+            plan,
+            credits,
+            failed: None,
+        }),
+        Err(f) if plan.is_some() => Ok(ClaudeReading {
+            plan,
+            failed: Some(f),
+            ..ClaudeReading::default()
+        }),
+        Err(f) => Err(f),
+    }
+}
+
+/// The real try with the plan and credits (the window's poller).
+pub fn fetch_live_full(now_unix: i64) -> Result<ClaudeReading, Failure> {
+    let creds = read_creds();
+    let gone = login_gone(creds.as_deref(), || {
+        // sync-ok: the account source's worker, never the UI thread
+        creds_file().is_some_and(|p| p.exists())
+    });
+    only_a_gone_login_signs_out(fetch_full_with(creds, now_unix, |t| http_get(URL, t)), gone)
+}
+
+/// Whether the login is truly gone: no credentials text and no file (`file_there`), or a whole JSON with no token in
+/// it. A file that could not be read or is half-written (Claude Code rewrites it on every token refresh) is not.
+pub fn login_gone(creds: Option<&str>, file_there: impl FnOnce() -> bool) -> bool {
+    match creds {
+        None => !file_there(),
+        Some(t) => serde_json::from_str::<Value>(t).is_ok(),
+    }
+}
+
+/// A [`Failure::NoLogin`] while the login is not truly gone ([`login_gone`]) comes back as a failed reading with no
+/// plan, so the foot still says why but the kept plan is not forgotten (rule 1529). Every other answer is as it is.
+pub fn only_a_gone_login_signs_out(
+    got: Result<ClaudeReading, Failure>,
+    gone: bool,
+) -> Result<ClaudeReading, Failure> {
+    match got {
+        Err(Failure::NoLogin) if !gone => Ok(ClaudeReading {
+            failed: Some(Failure::NoLogin),
+            ..ClaudeReading::default()
+        }),
+        got => got,
+    }
 }
 
 /// One GET to `url` with the token in the Authorization header and nowhere else: no redirect is followed (the header
@@ -362,20 +539,28 @@ pub struct Pacer {
     next: i64,
     wait: Wait,
     stamp: Option<SystemTime>,
+    /// The normal pace (Claude and Codex 2 minutes, agy 5).
+    every: i64,
 }
 
 impl Default for Pacer {
     fn default() -> Self {
+        Self::every(EVERY_S)
+    }
+}
+
+impl Pacer {
+    /// A pacer with its own normal pace (the floor and the backoffs are the same for every AI).
+    pub fn every(every: i64) -> Self {
         Self {
             last_try: None,
             next: 0,
             wait: Wait::Normal,
             stamp: None,
+            every,
         }
     }
-}
 
-impl Pacer {
     /// The switch went on, the card appeared or the popover asked: try at once, unless a backoff holds. The floor
     /// always holds.
     pub fn now_please(&mut self, now: i64) {
@@ -404,7 +589,7 @@ impl Pacer {
         self.wait = wait;
         self.next = now
             + match wait {
-                Wait::Normal => EVERY_S,
+                Wait::Normal => self.every,
                 Wait::Busy => BUSY_S,
                 Wait::Login => LOGIN_S,
             };
@@ -417,22 +602,32 @@ impl Pacer {
     }
 }
 
+/// What a try gives: Claude's [`Report`], or a Codex or agy reading. A reading may still ask the pacer to wait like a
+/// failure (Codex's jsonl fallback after an expired login waits for a new login).
+pub trait Reading: Clone + Send + 'static {
+    fn wait_as(&self) -> Option<Failure> {
+        None
+    }
+}
+
+impl Reading for Report {}
+
 /// One try's result for the window.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct ApiAnswer {
+pub struct ApiAnswer<R = Report> {
     /// When it came (Unix seconds).
     pub at_unix: i64,
-    pub result: Result<Report, Failure>,
+    pub result: Result<R, Failure>,
     /// The earliest next try (Unix seconds), for "trying again at 14:20".
     pub retry_unix: i64,
 }
 
 /// A try: the Unix time in, the reading or why not out.
-pub type Fetch = Arc<dyn Fn(i64) -> Result<Report, Failure> + Send + Sync>;
+pub type Fetch<R = Report> = Arc<dyn Fn(i64) -> Result<R, Failure> + Send + Sync>;
 /// The credentials file's time now.
 pub type Stamp = Arc<dyn Fn() -> Option<SystemTime> + Send + Sync>;
 /// Where answers go (the window's message queue).
-pub type PostAnswer = Arc<dyn Fn(ApiAnswer) + Send + Sync>;
+pub type PostAnswer<R = Report> = Arc<dyn Fn(ApiAnswer<R>) + Send + Sync>;
 
 fn lock(p: &Mutex<Pacer>) -> MutexGuard<'_, Pacer> {
     p.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -440,9 +635,9 @@ fn lock(p: &Mutex<Pacer>) -> MutexGuard<'_, Pacer> {
 
 /// The worker, started and stopped by the window like the PC sampler. Under `cfg(test)` no thread is started unless a
 /// test asks for one with its own fetcher ([`ApiPoller::with`]); no test ever reaches the network.
-pub struct ApiPoller {
-    post: PostAnswer,
-    fetch: Fetch,
+pub struct ApiPoller<R: Reading = Report> {
+    post: PostAnswer<R>,
+    fetch: Fetch<R>,
     stamp: Stamp,
     pacer: Arc<Mutex<Pacer>>,
     epoch: Instant,
@@ -451,24 +646,37 @@ pub struct ApiPoller {
     threads: bool,
 }
 
-impl ApiPoller {
-    /// The real poller (no thread under `cfg(test)`).
-    pub fn new(post: PostAnswer) -> Self {
+impl ApiPoller<ClaudeReading> {
+    /// The real poller for Claude (no thread under `cfg(test)`).
+    pub fn new(post: PostAnswer<ClaudeReading>) -> Self {
         Self::with(
             post,
-            Arc::new(fetch_live),
+            Arc::new(fetch_live_full),
             Arc::new(creds_stamp),
             !cfg!(test),
         )
     }
+}
 
+impl<R: Reading> ApiPoller<R> {
     /// A poller over `fetch` and `stamp`; `threads` false starts no thread at all.
-    pub fn with(post: PostAnswer, fetch: Fetch, stamp: Stamp, threads: bool) -> Self {
+    pub fn with(post: PostAnswer<R>, fetch: Fetch<R>, stamp: Stamp, threads: bool) -> Self {
+        Self::paced(post, fetch, stamp, threads, EVERY_S)
+    }
+
+    /// [`ApiPoller::with`] at its own normal pace.
+    pub fn paced(
+        post: PostAnswer<R>,
+        fetch: Fetch<R>,
+        stamp: Stamp,
+        threads: bool,
+        every: i64,
+    ) -> Self {
         Self {
             post,
             fetch,
             stamp,
-            pacer: Arc::new(Mutex::new(Pacer::default())),
+            pacer: Arc::new(Mutex::new(Pacer::every(every))),
             epoch: Instant::now(),
             wake: None,
             running: false,
@@ -488,6 +696,12 @@ impl ApiPoller {
     /// Starts the worker (it tries at once, unless the floor or a backoff says wait) or stops it. A second call with
     /// the same value is a no-op.
     pub fn set_running(&mut self, on: bool) {
+        self.set_running_then(on, true);
+    }
+
+    /// [`ApiPoller::set_running`]; `at_once` false keeps the pace already planned (agy: a fresh reading is not asked
+    /// again when its tab is selected).
+    pub fn set_running_then(&mut self, on: bool, at_once: bool) {
         if on == self.running {
             return;
         }
@@ -497,7 +711,9 @@ impl ApiPoller {
             self.wake = None;
             return;
         }
-        lock(&self.pacer).now_please(self.now());
+        if at_once {
+            lock(&self.pacer).now_please(self.now());
+        }
         if !self.threads {
             return;
         }
@@ -529,19 +745,19 @@ impl ApiPoller {
     }
 }
 
-impl Drop for ApiPoller {
+impl<R: Reading> Drop for ApiPoller<R> {
     fn drop(&mut self) {
         self.wake = None;
     }
 }
 
-fn work(
+fn work<R: Reading>(
     rx: &mpsc::Receiver<()>,
     pacer: &Mutex<Pacer>,
     epoch: Instant,
-    fetch: &Fetch,
+    fetch: &Fetch<R>,
     stamp: &Stamp,
-    post: &PostAnswer,
+    post: &PostAnswer<R>,
 ) {
     let secs = || epoch.elapsed().as_secs() as i64;
     loop {
@@ -560,7 +776,11 @@ fn work(
             let after = {
                 let mut p = lock(pacer);
                 let end = secs();
-                p.tried(end, result.map(|_| ()));
+                let outcome = match &result {
+                    Ok(r) => r.wait_as().map_or(Ok(()), Err),
+                    Err(f) => Err(*f),
+                };
+                p.tried(end, outcome);
                 p.next_at() - end
             };
             let at = unix_now();
@@ -1055,6 +1275,148 @@ mod tests {
         std::thread::sleep(Duration::from_millis(100));
         assert_eq!(calls.load(Ordering::SeqCst), 0);
         assert!(q.running());
+    }
+
+    /// Provider tabs: Claude's plan from its login, never the token.
+    #[test]
+    fn the_plan_reads_from_the_login() {
+        let c = |sub: &str, tier: &str| {
+            format!(
+                r#"{{"claudeAiOauth":{{"accessToken":"{SECRET}","subscriptionType":"{sub}","rateLimitTier":"{tier}"}}}}"#
+            )
+        };
+        assert_eq!(
+            plan_from(&c("max", "default_claude_max_20x")).as_deref(),
+            Some("Max 20x")
+        );
+        assert_eq!(
+            plan_from(&c("max", "default_claude_max_5x")).as_deref(),
+            Some("Max 5x")
+        );
+        assert_eq!(
+            plan_from(&c("pro", "default_claude_pro")).as_deref(),
+            Some("Pro")
+        );
+        assert_eq!(plan_from(&c("team", "")).as_deref(), Some("Team"));
+        assert_eq!(plan_from(&c("", "x")), None);
+        for junk in ["", "{", "{}", r#"{"claudeAiOauth":{"subscriptionType":5}}"#] {
+            assert_eq!(plan_from(junk), None, "{junk}");
+        }
+        let r = fetch_full_with(Some(c("max", "default_claude_max_20x")), NOW, |_| {
+            Ok((
+                200,
+                include_str!("../tests/fixtures/usage_api_fable.json").into(),
+            ))
+        })
+        .unwrap();
+        assert_eq!(r.plan.as_deref(), Some("Max 20x"));
+        assert_eq!(r.credits.as_deref(), Some("Off"));
+        assert_eq!(r.failed, None);
+        assert!(!format!("{r:?}").contains("SECRET"));
+    }
+
+    /// Rule 1529: a failed try still gives the plan from the login (Max, 2026-12-12: "it's not telling me what plan
+    /// I'm on"), with no limits or credits, and the pacer waits as for the failure. No plan in the login: an error.
+    #[test]
+    fn only_a_gone_login_forgets_the_plan() {
+        // Truly gone: no text and no file, or a whole JSON with no token in it.
+        assert!(login_gone(None, || false));
+        assert!(login_gone(Some("{}"), || panic!("not asked")));
+        // Not gone: a file that could not be read, or one half-written during a token refresh.
+        assert!(!login_gone(None, || true));
+        assert!(!login_gone(Some(r#"{"claudeAiOauth":{"accessTo"#), || true));
+        let soft = only_a_gone_login_signs_out(Err(Failure::NoLogin), false).unwrap();
+        assert_eq!(
+            (soft.failed, soft.plan.as_deref()),
+            (Some(Failure::NoLogin), None)
+        );
+        assert_eq!(soft.wait_as(), Some(Failure::NoLogin));
+        assert_eq!(
+            only_a_gone_login_signs_out(Err(Failure::NoLogin), true),
+            Err(Failure::NoLogin)
+        );
+        assert_eq!(
+            only_a_gone_login_signs_out(Err(Failure::Busy), false),
+            Err(Failure::Busy)
+        );
+    }
+
+    #[test]
+    fn a_failed_try_still_gives_the_plan() {
+        let c = |sub: &str, tier: &str, exp: i64| {
+            format!(
+                r#"{{"claudeAiOauth":{{"accessToken":"SECRET","expiresAt":{exp},"subscriptionType":"{sub}","rateLimitTier":"{tier}"}}}}"#
+            )
+        };
+        let later = (NOW + 3600) * 1000;
+        for (status, want) in [
+            (429, Failure::Busy),
+            (401, Failure::Refused),
+            (500, Failure::Busy),
+            (418, Failure::Unexpected),
+        ] {
+            let r = fetch_full_with(Some(c("max", "default_claude_max_20x", later)), NOW, |_| {
+                Ok((status, String::new()))
+            })
+            .unwrap();
+            assert_eq!(r.plan.as_deref(), Some("Max 20x"), "{status}");
+            assert_eq!(r.failed, Some(want), "{status}");
+            assert_eq!(r.wait_as(), Some(want));
+            assert_eq!(r.report, Report::default());
+            assert_eq!(r.credits, None);
+            assert!(!format!("{r:?}").contains("SECRET"));
+        }
+        let r = fetch_full_with(Some(c("pro", "default_claude_pro", later)), NOW, |_| {
+            Err(Failure::Network)
+        })
+        .unwrap();
+        assert_eq!(
+            (r.plan.as_deref(), r.failed),
+            (Some("Pro"), Some(Failure::Network))
+        );
+        // An expired token: no request at all, and still the plan.
+        let r = fetch_full_with(
+            Some(c("max", "default_claude_max_5x", (NOW - 60) * 1000)),
+            NOW,
+            |_| panic!("an expired token is never sent"),
+        )
+        .unwrap();
+        assert_eq!(
+            (r.plan.as_deref(), r.failed),
+            (Some("Max 5x"), Some(Failure::Expired))
+        );
+        // No plan in the login: the failure as before.
+        assert_eq!(
+            fetch_full_with(Some(c("", "", later)), NOW, |_| Ok((429, String::new()))),
+            Err(Failure::Busy)
+        );
+        assert_eq!(
+            fetch_full_with(None, NOW, |_| Ok((200, String::new()))),
+            Err(Failure::NoLogin)
+        );
+    }
+
+    /// Provider tabs: Claude's credits: disabled "Off", enabled "used of limit", unreadable "On", junk none (A3).
+    #[test]
+    fn claude_credits_read_off_on_and_amounts() {
+        assert_eq!(parse_credits(SAMPLE).as_deref(), Some("Off"));
+        assert_eq!(
+            parse_credits(r#"{"extra_usage":{"is_enabled":true,"monthly_limit":5000,"used_credits":1250,"currency":"USD","decimal_places":2}}"#).as_deref(),
+            Some("$12.50 of $50")
+        );
+        assert_eq!(
+            parse_credits(r#"{"extra_usage":{"is_enabled":true,"monthly_limit":null}}"#).as_deref(),
+            Some("On")
+        );
+        for junk in [
+            "",
+            "[]",
+            "{}",
+            r#"{"extra_usage":null}"#,
+            r#"{"extra_usage":5}"#,
+        ] {
+            assert_eq!(parse_credits(junk), None, "{junk}");
+        }
     }
 
     /// The one manual check against the real endpoint (`cargo test -p flare --bin flare usage_api -- --ignored

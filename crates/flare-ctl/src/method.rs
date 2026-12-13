@@ -177,8 +177,8 @@ pub enum Method {
     /// 1326): it arms the install and answers at once (`armed`, `installing`, `none` or `refused`, the commit and who
     /// signed it). The agent's and the `flare --install-staged` command's; no permission opens it.
     InstallStaged,
-    /// The numbers a Claude Code status line passes on (`usage.report`, sidebar quick view, rule 1400): the account's
-    /// limits. The agent's tab token only.
+    /// The numbers a Claude Code or agy status line passes on (`usage.report`, sidebar quick view, rules 1400 and
+    /// 1463): the account's limits, for the `provider` named (none: Claude). The agent's tab token only.
     UsageReport,
 }
 
