@@ -48,33 +48,133 @@ pub struct Moves {
     moves: BTreeMap<String, Move>,
     /// Tabs whose slow exit has finished: ready to start again (taken by [`Moves::take_ready`]).
     ready: Vec<Respawn>,
+    /// The last reason noted for each tab since the last switch (rule 1584): the same one is noted once.
+    said: BTreeMap<String, Why>,
+    /// The notes for the log, taken by [`Moves::take_notes`].
+    notes: Vec<(String, Why)>,
+}
+
+/// Why a tab's move waits, or why it has none (rule 1584): one fixed word each for the log, never a word of the screen,
+/// a session's name or an email.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Why {
+    /// The target account is not signed in.
+    NotSignedIn,
+    /// The target account's conversations are not linked yet.
+    NotLinked,
+    /// Claude works.
+    Busy,
+    Question,
+    /// An End the person asked for is under way.
+    Ending,
+    /// The shell's prompt is in front, not Claude.
+    AtPrompt,
+    TextInBox,
+    /// No prompt box was found on the screen.
+    BoxNotRead,
+    /// "/exit" went to Claude and the shell has not shown its prompt yet.
+    ShellNotBack,
+    /// No move, and which fact says so.
+    NotLocal,
+    NoClaude,
+    NoSession,
+    NoShell,
+    ShellCannotResume,
+    SameAccount,
+}
+
+impl Why {
+    /// The word in the log.
+    pub fn word(self) -> &'static str {
+        match self {
+            Why::NotSignedIn => "target-not-signed-in",
+            Why::NotLinked => "links-not-done",
+            Why::Busy => "busy",
+            Why::Question => "question",
+            Why::Ending => "end-under-way",
+            Why::AtPrompt => "shell-at-prompt",
+            Why::TextInBox => "text-in-box",
+            Why::BoxNotRead => "box-not-read",
+            Why::ShellNotBack => "shell-not-back",
+            Why::NotLocal => "not-movable:not-local",
+            Why::NoClaude => "not-movable:no-claude",
+            Why::NoSession => "not-movable:no-session",
+            Why::NoShell => "not-movable:shell-not-known",
+            Why::ShellCannotResume => "not-movable:shell-cannot-resume",
+            Why::SameAccount => "not-movable:same-account",
+        }
+    }
 }
 
 /// A tab a switch may move: a local shell tab whose Claude runs with a known session, in a shell whose new start can
 /// resume it (pwsh, Windows PowerShell, cmd, the macOS shells). A Claude in WSL or a shell Flare cannot resume in is
 /// never ended: its new shell would come back without the conversation.
-fn movable(f: &TabFacts) -> bool {
-    f.local
-        && f.claude
-        && f.session.is_some()
-        && f.shell
-            .as_deref()
-            .is_some_and(|s| flare_shells::resume::typed_start_line_prior(s, None, None).is_some())
+/// `Err` names the fact that says no.
+fn movable(f: &TabFacts) -> Result<(), Why> {
+    if !f.local {
+        return Err(Why::NotLocal);
+    }
+    if !f.claude {
+        return Err(Why::NoClaude);
+    }
+    if f.session.is_none() {
+        return Err(Why::NoSession);
+    }
+    let Some(s) = f.shell.as_deref() else {
+        return Err(Why::NoShell);
+    };
+    if flare_shells::resume::typed_start_line_prior(s, None, None).is_none() {
+        return Err(Why::ShellCannotResume);
+    }
+    Ok(())
 }
 
-/// Idle with an empty box: the runner's "/exit" can be typed now.
-fn at_rest(f: &TabFacts) -> bool {
-    !f.busy && !f.at_prompt && f.prompt_box.as_deref() == Some("")
+/// Idle with an empty box: the runner's "/exit" can be typed now. `Err` says what it waits for.
+fn at_rest(f: &TabFacts) -> Result<(), Why> {
+    if f.held {
+        return Err(Why::Ending);
+    }
+    if f.question {
+        return Err(Why::Question);
+    }
+    if f.busy {
+        return Err(Why::Busy);
+    }
+    if f.at_prompt {
+        return Err(Why::AtPrompt);
+    }
+    match f.prompt_box.as_deref() {
+        Some("") => Ok(()),
+        Some(_) => Err(Why::TextInBox),
+        None => Err(Why::BoxNotRead),
+    }
 }
 
 impl Moves {
+    /// Notes why `tab` waits or has no move, once per change of the reason.
+    fn note(&mut self, tab: &str, why: Why) {
+        if self.said.insert(tab.to_string(), why) != Some(why) {
+            self.notes.push((tab.to_string(), why));
+        }
+    }
+
+    /// The reasons noted since the last take, for the log (rule 1584).
+    pub fn take_notes(&mut self) -> Vec<(String, Why)> {
+        std::mem::take(&mut self.notes)
+    }
+
     /// Claude's account in use became `to` (rule 1544). `tabs` are every tab's facts with the account id each runs
     /// under now. Each movable tab under another account is to move there (a move already waiting takes the new
     /// target: the latest choice wins); a tab already under `to` has its waiting move cancelled. A tab whose "/exit" is
     /// under way keeps going and starts again under `to`.
     pub fn switch(&mut self, to: &str, tabs: &[(TabFacts, String)]) {
+        // A new switch says each tab's reason again.
+        self.said.clear();
         for (f, account) in tabs {
             if account == to {
+                if f.claude {
+                    self.note(&f.id, Why::SameAccount);
+                }
                 if self
                     .moves
                     .get(&f.id)
@@ -90,25 +190,28 @@ impl Moves {
                 m.to = to.to_string();
                 continue;
             }
-            if movable(f) {
-                self.moves.insert(
-                    f.id.clone(),
-                    Move {
-                        to: to.to_string(),
-                        phase: Phase::Waiting,
-                    },
-                );
+            match movable(f) {
+                Ok(()) => {
+                    self.moves.insert(
+                        f.id.clone(),
+                        Move {
+                            to: to.to_string(),
+                            phase: Phase::Waiting,
+                        },
+                    );
+                }
+                Err(why) => self.note(&f.id, why),
             }
         }
     }
 
     /// Moves every waiting tab on with its facts now. A tab that is gone, no longer local, whose Claude left, or that
-    /// already runs under its target drops its move. A tab whose target is `ready` and that is at rest is handed to
-    /// the runner (the returned tab ids); the rest keep waiting.
+    /// already runs under its target drops its move. A tab whose target is ready (`blocked` says nothing) and that is
+    /// at rest is handed to the runner (the returned tab ids); the rest keep waiting, each with its reason noted.
     pub fn step(
         &mut self,
         facts: &dyn Fn(&str) -> Option<(TabFacts, String)>,
-        ready: &dyn Fn(&str) -> bool,
+        blocked: &dyn Fn(&str) -> Option<Why>,
     ) -> Vec<String> {
         let mut end = Vec::new();
         let ids: Vec<String> = self.moves.keys().cloned().collect();
@@ -130,7 +233,7 @@ impl Moves {
                             session: session.clone(),
                         });
                     }
-                    Some(_) => {}
+                    Some(_) => self.note(&id, Why::ShellNotBack),
                 }
                 continue;
             }
@@ -141,11 +244,16 @@ impl Moves {
                 self.moves.remove(&id);
                 continue;
             };
-            if !movable(&f) || account == m.to {
+            let dropped = movable(&f)
+                .err()
+                .or((account == m.to).then_some(Why::SameAccount));
+            if let Some(why) = dropped {
                 self.moves.remove(&id);
+                self.note(&id, why);
                 continue;
             }
-            if !ready(&m.to) || !at_rest(&f) {
+            if let Some(why) = blocked(&m.to).or_else(|| at_rest(&f).err()) {
+                self.note(&id, why);
                 continue;
             }
             let Some(session) = f.session.clone() else {
@@ -241,6 +349,80 @@ impl Moves {
 mod tests {
     use super::*;
 
+    /// Rule 1584: a waiting move says why, once per change of the reason; a Claude tab a switch leaves alone says which
+    /// fact did it; a new switch says it again.
+    #[test]
+    fn a_waiting_move_says_why_once_per_change() {
+        let mut m = Moves::default();
+        let mut fresh = claude("f");
+        fresh.session = None;
+        let mut wsl = claude("w");
+        wsl.shell = Some("wsl-Arch".into());
+        let tabs = [
+            with(claude("a"), DEF),
+            with(fresh, DEF),
+            with(wsl, DEF),
+            with(claude("s"), WORK),
+        ];
+        m.switch(WORK, &tabs);
+        let words = |m: &mut Moves| -> Vec<(String, &'static str)> {
+            m.take_notes()
+                .into_iter()
+                .map(|(t, w)| (t, w.word()))
+                .collect()
+        };
+        assert_eq!(
+            words(&mut m),
+            [
+                ("f".to_string(), "not-movable:no-session"),
+                ("w".to_string(), "not-movable:shell-cannot-resume"),
+                ("s".to_string(), "not-movable:same-account"),
+            ]
+        );
+        let mut busy = claude("a");
+        busy.busy = true;
+        let mut asks = busy.clone();
+        asks.question = true;
+        let mut held = claude("a");
+        held.held = true;
+        let mut text = claude("a");
+        text.prompt_box = Some("half a thought".into());
+        let mut no_box = claude("a");
+        no_box.prompt_box = None;
+        let mut shell = claude("a");
+        shell.at_prompt = true;
+        for (f, block, want) in [
+            (claude("a"), Some(Why::NotSignedIn), "target-not-signed-in"),
+            (claude("a"), Some(Why::NotLinked), "links-not-done"),
+            (busy, None, "busy"),
+            (asks, None, "question"),
+            (held, None, "end-under-way"),
+            (text, None, "text-in-box"),
+            (no_box, None, "box-not-read"),
+            (shell, None, "shell-at-prompt"),
+        ] {
+            for again in [false, true] {
+                let end = m.step(&|_| Some(with(f.clone(), DEF)), &|_| block);
+                assert!(end.is_empty(), "{want}");
+                let said = words(&mut m);
+                if again {
+                    assert!(said.is_empty(), "{want} is said once");
+                } else {
+                    assert_eq!(said, [("a".to_string(), want)]);
+                }
+            }
+        }
+        let mut gone = claude("a");
+        gone.claude = false;
+        m.step(&|_| Some(with(gone.clone(), DEF)), &|_| None);
+        assert_eq!(
+            words(&mut m),
+            [("a".to_string(), "not-movable:no-claude")],
+            "a dropped move says why too"
+        );
+        assert!(!m.active());
+    }
+
     const SID: &str = "5a1d0c2e-1111-4222-8333-94445555a666";
     const WORK: &str = "3fa9c2d1";
     const SIDE: &str = "5be0a7c4";
@@ -270,7 +452,7 @@ mod tests {
         let mut m = Moves::default();
         let tabs = [with(claude("a"), DEF)];
         m.switch(WORK, &tabs);
-        let end = m.step(&|id| tabs.iter().find(|t| t.0.id == id).cloned(), &|_| true);
+        let end = m.step(&|id| tabs.iter().find(|t| t.0.id == id).cloned(), &|_| None);
         assert_eq!(end, vec!["a".to_string()]);
         assert_eq!(
             m.ended("a", &Outcome::Done),
@@ -297,7 +479,7 @@ mod tests {
         let tabs = [with(busy, DEF), with(draft, DEF), with(no_box, DEF)];
         m.switch(WORK, &tabs);
         let facts = |id: &str| tabs.iter().find(|t| t.0.id == id).cloned();
-        assert!(m.step(&facts, &|_| true).is_empty());
+        assert!(m.step(&facts, &|_| None).is_empty());
         assert_eq!(m.pending().len(), 3);
         let now = [
             with(claude("a"), DEF),
@@ -305,7 +487,7 @@ mod tests {
             with(claude("c"), DEF),
         ];
         let facts = |id: &str| now.iter().find(|t| t.0.id == id).cloned();
-        assert_eq!(m.step(&facts, &|_| true).len(), 3);
+        assert_eq!(m.step(&facts, &|_| None).len(), 3);
     }
 
     /// Rule 1544: the latest switch wins, and a switch back to the account a tab has cancels its waiting move.
@@ -358,9 +540,12 @@ mod tests {
         let tabs = [with(claude("a"), DEF)];
         m.switch(WORK, &tabs);
         let facts = |id: &str| tabs.iter().find(|t| t.0.id == id).cloned();
-        assert!(m.step(&facts, &|_| false).is_empty());
+        assert!(m.step(&facts, &|_| Some(Why::NotSignedIn)).is_empty());
         assert!(m.active());
-        assert_eq!(m.step(&facts, &|to| to == WORK), vec!["a".to_string()]);
+        assert_eq!(
+            m.step(&facts, &|to| (to != WORK).then_some(Why::NotSignedIn)),
+            vec!["a".to_string()]
+        );
     }
 
     /// Rule 1544: a tab the runner left alone waits again; one that closed, or whose Claude left, drops its move; a
@@ -375,7 +560,7 @@ mod tests {
         ];
         m.switch(WORK, &tabs);
         let facts = |id: &str| tabs.iter().find(|t| t.0.id == id).cloned();
-        assert_eq!(m.step(&facts, &|_| true).len(), 3);
+        assert_eq!(m.step(&facts, &|_| None).len(), 3);
         assert_eq!(m.ended("a", &Outcome::KeptDraft), None);
         assert_eq!(m.ended("b", &Outcome::Gone), None);
         assert_eq!(m.pending().len(), 2, "a waits again, b is gone");
@@ -391,7 +576,7 @@ mod tests {
         let after = [with(gone, DEF)];
         assert!(
             m.step(&|id| after.iter().find(|t| t.0.id == id).cloned(), &|_| {
-                true
+                None
             })
             .is_empty()
         );
@@ -406,14 +591,14 @@ mod tests {
         let tabs = [with(claude("a"), DEF)];
         m.switch(WORK, &tabs);
         let facts = |id: &str| tabs.iter().find(|t| t.0.id == id).cloned();
-        assert_eq!(m.step(&facts, &|_| true).len(), 1);
+        assert_eq!(m.step(&facts, &|_| None).len(), 1);
         assert_eq!(m.ended("a", &Outcome::NotBack), None);
         // Claude is still on its way out: nothing yet.
         let mut leaving = claude("a");
         leaving.prompt_box = None;
         let now = [with(leaving, DEF)];
         assert!(
-            m.step(&|id| now.iter().find(|t| t.0.id == id).cloned(), &|_| true)
+            m.step(&|id| now.iter().find(|t| t.0.id == id).cloned(), &|_| None)
                 .is_empty()
         );
         assert!(m.take_ready().is_empty());
@@ -422,7 +607,7 @@ mod tests {
         back.at_prompt = true;
         let now = [with(back, DEF)];
         assert!(
-            m.step(&|id| now.iter().find(|t| t.0.id == id).cloned(), &|_| true)
+            m.step(&|id| now.iter().find(|t| t.0.id == id).cloned(), &|_| None)
                 .is_empty()
         );
         assert_eq!(
@@ -450,7 +635,7 @@ mod tests {
         let tabs = [with(claude("a"), DEF), with(claude("b"), DEF)];
         m.switch(WORK, &tabs);
         let facts = |id: &str| tabs.iter().find(|t| t.0.id == id).cloned();
-        assert_eq!(m.step(&facts, &|_| true).len(), 2);
+        assert_eq!(m.step(&facts, &|_| None).len(), 2);
         m.cancel(&["a".to_string()]);
         assert_eq!(
             m.ended("a", &Outcome::Done),
@@ -468,7 +653,7 @@ mod tests {
         let tabs = [with(claude("a"), DEF)];
         m.switch(WORK, &tabs);
         let facts = |id: &str| tabs.iter().find(|t| t.0.id == id).cloned();
-        assert_eq!(m.step(&facts, &|_| true).len(), 1);
+        assert_eq!(m.step(&facts, &|_| None).len(), 1);
         m.switch(SIDE, &tabs);
         assert_eq!(
             m.ended("a", &Outcome::Done).map(|r| r.to),

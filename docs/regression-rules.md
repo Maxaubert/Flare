@@ -6772,12 +6772,12 @@ have extra accounts with 8-hex ids; agy keeps one login. A file that is junk, an
 too long or a plan with a control character reads as nothing, so no path can leave the profile. Held by the tests of
 `flare-settings` `accounts.rs` and `paths_stay_in_the_profile` (`flare` `accounts.rs`). Source: Max, 2026-12-13 ("in settings add a new tab called accounts, here you can manage the account, change the avatar, you can see the status like is it logged in etc, you can delete or remove account, add new ones there too").
 
-1534. **Only the quick view switches the account in use, and the card shows it in its list position.** The Account item
+1534. **Only a pick in the quick view switches the account in use (and a finished "Add account", rule 1580), and the card shows it in its list position.** The Account item
 (`ai.account`, ticked by default where Plan was) draws one 30 px row at its place in the list, among the words (after
 the limits, rule 1462; in Dials a full row), and only when the AI has an account to show. The row: avatar and email on
 the left, the plan in dim text at the right edge where the other rows' values end, no " · " between them, and a long
-email cut with "…" before the plan. The whole row opens a menu upward with one line per account of the AI shown, a
-check on the one in use, then "Add account". Settings > Accounts never switches. The email is never part of the card's
+email cut with "…" before the plan. The whole row opens a menu upward with one line per account of the AI shown, laid
+out the same way with a check on the one in use (rule 1585), then "Add account". Settings > Accounts never switches. The email is never part of the card's
 accessible label or a quick view item. Held by `the_account_item_joins_a_stored_list_once_ticked` (`flare-settings`
 `quick_view.rs`), `the_account_row_follows_the_list_order` (`quick_items.rs`),
 `the_account_menu_opens_upward_inside_the_window` (`ui_tests` `quick_view.rs`) and `a_switch_changes_what_new_tabs_get`
@@ -6791,7 +6791,7 @@ inherited value whatever its case. The account variables are part of the warm sp
 account is never adopted by a tab of another. Held by `a_tab_gets_the_variables_of_its_extra_accounts_only`
 (`accounts.rs`), `a_switch_changes_what_new_tabs_get` (`accounts_page.rs`) and the `flare-shells` `env.rs` tests. Source: Max, 2026-12-13 ("it needs a drop down since we're gonna use it to have multiple accounts for a given ai so you can easily switch").
 
-1536. **Statuses are checked only while the Accounts page shows, and the usage follows the account in use.** A check
+1536. **Statuses are checked only while the Accounts page shows and after a sign-in (rule 1581), and the usage follows the account in use.** A check
 runs `claude auth status` (with the API key and token variables removed), `codex login status` or `agy login --status`
 on a worker with no window, at below-normal priority, stdin closed, a 20 s budget and the whole tree killed on a
 timeout. Once when the page opens and again after 5 min. The quick view reads the login of the account in use only;
@@ -6907,3 +6907,49 @@ before Plan is dropped). The foot has no "no plan" line any more. Held by `a_sto
 `the_account_item_joins_a_stored_list_once_ticked` (`flare-settings` `quick_view.rs`) and
 `the_popover_lists_each_section_under_its_heading` (`quick_items.rs`). Source: Max, 2026-12-13 ("also remove the
 option called plan for the quick view since account already shows that").
+
+1580. **An added account is in use once its sign-in finished; an abandoned one switches nothing.** "Add account" in the
+quick view and "+ Add account…" in Settings both do this: when the new account's sign-in ended and it reads as signed
+in (its login file, or the AI's own status check), it becomes the account in use by the same path as a pick, so the
+open Claude tabs get their moves (rule 1544). A sign-in stopped with Ctrl+C keeps its tab: signing in from there later
+still counts. A sign-in tab closed with no login gives the adding up: nothing switches, then or after a later "Sign
+in". "Sign in" and "Sign in again" never switch. Adding is remembered for this run of Flare only. Held by
+`a_finished_sign_in_shows_the_account_and_puts_it_in_use` and `an_abandoned_sign_in_switches_nothing`
+(`accounts_page.rs`) and `an_added_account_is_in_use_once_its_sign_in_ends` (`appctl` `claude_sessions_tests.rs`).
+Source: Max, 2026-12-13.
+
+1581. **A sign-in that ended shows its email and plan at once.** Flare watches each account's sign-in tab: when its
+shell shows its prompt again (the sign-in command ended), and when the tab closes, the account's files are read and its
+status is checked on an accounts worker, one read at a time for a tab, never on the UI thread. The watch ends once the
+account is signed in. What an older check said ("Signed out", "Login expired") is dropped first. Held by the tests of
+rule 1580. Source: Max, 2026-12-13.
+
+1582. **A named session's prompt box is read.** Claude Code 2.1.346 draws the session's name in the box's top rule
+(`──── name ─`, or ` long name… ─` with no dash before it). The row readers of `flare-agent` (`prompt_text`,
+`prompt_draft`, `looks_like_question`, `looks_like_background_work`) take that row as the top rule, and `typed_tail`
+keeps it whole in grey or dim ink. Without it an idle named Claude reads as "no box": it is never moved to another
+account, "End Claude session" gives up, dictation cannot see its draft and a background shell is missed. The bottom rule
+is always plain, and a row typed in the box (it starts with the mark or two blanks) is never a rule. Held by
+`every_recorded_box_reads_its_text` (`flare-term` `tests/claude_box_text.rs`, real recordings),
+`a_named_top_rule_is_the_boxs_top_and_typed_text_is_not` (`question.rs`), `a_named_sessions_background_shell_is_seen_too`
+(`background.rs`), `a_grey_or_dim_rule_still_shows_a_draft_in_the_box` (`emulator.rs`) and
+`a_named_session_moves_and_ends` (`appctl` `claude_sessions_tests.rs`). Source: Max, 2026-12-13 (an idle tab did not move).
+
+1583. **A new shell in a tab starts with no prompt seen.** A moved tab gets a new shell in the same tab. The old shell's
+last prompt report must not count as the new one's: the tab would read as "at the shell's prompt" until a key is typed,
+so its idle Claude would never move again and an End would do nothing. Held by
+`a_moved_tab_moves_again_with_no_key_typed_in_it` (`appctl` `claude_sessions_tests.rs`). Source: found 2026-12-13 in the
+work on rule 1582.
+
+1584. **The log says why an account move waits.** A crumb `account-move-wait` with the tab's id and one fixed word, once
+per tab per change of the reason and again after a new switch: `busy`, `question`, `text-in-box`, `box-not-read`,
+`shell-at-prompt`, `end-under-way`, `shell-not-back`, `target-not-signed-in`, `links-not-done`, or `not-movable:` with
+the fact (`not-local`, `no-claude`, `no-session`, `shell-not-known`, `shell-cannot-resume`, `same-account`). Never a word
+of the prompt, a session's name or an email. Held by `a_waiting_move_says_why_once_per_change` (`account_moves.rs`).
+Source: Max, 2026-12-13.
+
+1585. **The account menu's lines look like the card's row.** Avatar and email on the left, the plan at the line's right
+edge (8 px in, as the avatar is at the left), no dot between them. The check of the account in use sits left of the plan
+and touches neither the plan nor the email; a long email is cut with "…" before them. Held by
+`the_account_menus_plans_end_at_the_right_edge_clear_of_the_check` (`ui_tests` `quick_view.rs`) at every scale, and seen
+in the images of `screenshots_of_the_account_row_and_menu` (`FLARE_ACCOUNTS_SHOTS`). Source: Max, 2026-12-13.

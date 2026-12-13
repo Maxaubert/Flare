@@ -51,6 +51,7 @@ impl AppCtl {
             Effect::Nothing => {}
             Effect::Redraw => self.accounts_redraw(),
             Effect::Switched(ai) => self.account_switched(ai),
+            Effect::Added(ai) => self.account_in_use_changed(ai),
             Effect::Loaded => self.accounts_loaded(),
             Effect::SignIn(ai, id) => self.open_sign_in(ai, &id),
         }
@@ -99,6 +100,12 @@ impl AppCtl {
     /// The Settings page changed the account in use: removing the one in use falls back to the default (rule 1538).
     /// The open Claude tabs follow it as they follow a pick (rule 1545), so none is left on a removed account.
     pub(super) fn account_switched_in_settings(&mut self, ai: &str) {
+        self.account_in_use_changed(ai);
+    }
+
+    /// The account in use of `ai` changed by a pick, an added account's finished sign-in (rule 1580) or a removal: the
+    /// window follows it, and the open Claude tabs move to it (rule 1544; Codex and agy tabs are left as they are).
+    fn account_in_use_changed(&mut self, ai: &str) {
         self.account_switched(ai);
         if ai == "claude"
             && let Some(hub) = self.accounts.clone()
@@ -156,8 +163,24 @@ impl AppCtl {
         self.deps.host.spawn_with(&tab, home, Some(marker), env);
         self.note_spawn(&tab, home, false);
         self.hub.on_spawned(&tab, home, None);
+        hub.borrow_mut()
+            .sign_in_opened(&tab, ai, id, self.hub.prompts_seen(&tab));
         self.refresh();
         self.focus_terminal();
+    }
+
+    /// The sign-in tabs (rule 1581): one whose shell shows its prompt again, or that closed, has its account read on a
+    /// worker. Called on every drained batch of terminal events and on the timer.
+    pub(super) fn sign_in_step(&mut self) {
+        let Some(hub) = self.accounts.clone() else {
+            return;
+        };
+        if !hub.borrow().signing_in() {
+            return;
+        }
+        let open = |id: &str| self.model.state.tabs.iter().any(|t| t.id == id);
+        hub.borrow_mut()
+            .sign_in_step(&|id| open(id).then(|| self.hub.prompts_seen(id)));
     }
 
     /// The variables of a restored tab's own accounts (rule 1542). An account the store no longer has falls back to the
@@ -263,12 +286,8 @@ impl AppCtl {
             return;
         };
         let e = hub.borrow_mut().switch(ai.as_str(), id);
-        let switched = matches!(e, Effect::Switched(_));
-        self.accounts_effect(e);
-        // Rule 1544: the open Claude tabs follow the pick (Codex and agy tabs are left as they are).
-        if switched && ai == AgentKind::Claude {
-            let to = hub.borrow().store().active_id("claude").to_string();
-            self.account_moves_switch(&to);
+        if let Effect::Switched(ai) = e {
+            self.account_in_use_changed(ai);
         }
     }
 
@@ -296,6 +315,7 @@ impl AppCtl {
             .state
             .tabs
             .iter()
+            .filter(|t| t.kind == TabKind::Shell)
             .map(|t| self.move_facts(&t.id))
             .collect();
         self.account_moves.switch(to, &tabs);
@@ -307,6 +327,8 @@ impl AppCtl {
     /// accounts change.
     pub(super) fn account_moves_step(&mut self) {
         if !self.account_moves.active() {
+            // A switch that found no tab to move still said why (rule 1584).
+            self.account_moves_notes();
             return;
         }
         let hub = self.accounts.clone();
@@ -317,23 +339,39 @@ impl AppCtl {
                     let (mut f, account) = self.move_facts(id);
                     // An End the person asked for is under way here: the move waits (rule 1545), and drops once
                     // Claude has gone.
-                    f.busy |= self.claude_run.holds(id);
+                    f.held = self.claude_run.holds(id);
                     (f, account)
                 })
             },
             &|to| {
                 hub.as_ref()
-                    .is_some_and(|h| h.borrow().signed_in("claude", to))
+                    .map_or(Some(crate::account_moves::Why::NotSignedIn), |h| {
+                        h.borrow().move_block("claude", to)
+                    })
             },
         );
         let ready = moves.take_ready();
         self.account_moves = moves;
+        self.account_moves_notes();
         if !end.is_empty() {
             self.claude_run_end(&end, false);
         }
         // A slow exit finished: the tab starts again under its new account (rule 1545).
         for r in ready {
             self.account_move_respawn(r);
+        }
+    }
+
+    /// The reasons of the waiting moves go to the log (rule 1584): the tab and one fixed word, nothing else.
+    fn account_moves_notes(&mut self) {
+        for (tab, why) in self.account_moves.take_notes() {
+            crate::diag_ctl::crumb(
+                "account-move-wait",
+                &[
+                    ("tab", serde_json::Value::from(tab)),
+                    ("why", serde_json::Value::from(why.word())),
+                ],
+            );
         }
     }
 

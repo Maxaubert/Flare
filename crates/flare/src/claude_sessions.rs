@@ -24,6 +24,10 @@ pub struct TabFacts {
     pub other_agent: bool,
     /// Claude works, or a question is up (an Enter there would answer it).
     pub busy: bool,
+    /// Of `busy`: a question is up (the log tells the two apart, rule 1584).
+    pub question: bool,
+    /// An End the person asked for is under way here. Set for the account moves only (rule 1545).
+    pub held: bool,
     /// The text in Claude's prompt box (`flare_agent::question::prompt_text`): None when no box is on the screen (a
     /// picker, a menu, the transcript view, an editor: "/exit" is typed only into an empty box). Read for Claude only.
     pub prompt_box: Option<String>,

@@ -598,6 +598,8 @@ impl AgentHub {
         self.folders.insert(tab.to_string(), cwd.to_string());
         self.agent_folders.remove(tab);
         self.agent_start_folders.remove(tab);
+        // A new shell has shown no prompt yet: the old shell's prompt report says nothing about it (rule 1583).
+        self.prompt_fresh.remove(tab);
         let resumed = valid_resume(resume);
         // A restored Claude tab already has its session: the resume id (only a UUID).
         let old = match resumed {
