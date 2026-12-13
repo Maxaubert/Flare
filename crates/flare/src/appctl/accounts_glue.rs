@@ -190,12 +190,16 @@ impl AppCtl {
             == want
     }
 
-    /// The account row and menu for the AI the card shows (rule 1534); none before the accounts are read.
+    /// The account row and menu for the AI the card shows (rule 1534); none before the accounts are read. `usage_plan`
+    /// is the plan the card's usage source read (rule 1529): the account in use shows it when the accounts have none
+    /// for it (agy's plan comes only from its status line), so the plan still shows now that the Plan item is gone
+    /// (rule 1555).
     pub(super) fn push_quick_account(
         &mut self,
         app: &AppWindow,
         ai: AgentKind,
         account_y: Option<f32>,
+        usage_plan: Option<&str>,
     ) {
         let Some(hub) = self.accounts.clone() else {
             app.set_quick_account_y(-1.0);
@@ -212,7 +216,10 @@ impl AppCtl {
                 QuickAccount {
                     id: r.id.as_str().into(),
                     email: r.shown_email().into(),
-                    plan: r.plan.as_str().into(),
+                    plan: match usage_plan {
+                        Some(p) if r.in_use && r.plan.is_empty() => p.into(),
+                        _ => r.plan.as_str().into(),
+                    },
                     letter: r.initial.as_str().into(),
                     own,
                     avatar,

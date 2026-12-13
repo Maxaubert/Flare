@@ -6733,7 +6733,8 @@ ignored. Held by `only_new_limits_move_the_time` (`usage_feed.rs`) and `a_relati
 (`codex_usage.rs`). Not held by a test: the tab-kind check in the window's `AgyReport` (it needs a live agent in the
 hub). Source: review of PR #386, 2026-12-11.
 
-1529. **The Plan row shows the plan whenever it can be known, apart from the limits.** Claude's plan comes from
+1529. **The card has the plan whenever it can be known, apart from the limits.** Since rule 1555 the account row shows
+it: the accounts' plan for the account in use, else this plan. Claude's plan comes from
 Claude Code's login (`subscriptionType`, `rateLimitTier`) on every try of the account source: a try that fails (busy,
 refused, no connection, an expired token) still brings the plan, with no limits, no credits and no limits time, and the
 foot still says why the try failed. agy's plan is the status line's `plan_tier`, which agy sends only a few runs after
@@ -6742,9 +6743,10 @@ only in `flare.quickview.plans` and shown before this run's first reading, so a 
 it. Only a truly gone Claude login forgets Claude's plan (no credentials file, or a whole JSON with no token); a file
 that could not be read or is half-written during a token refresh does not. Only agy's API-key mode forgets agy's plan;
 "agy was not found" does not, since it can be a brief spawn failure. The Plan row is gone (rule 1555), so the foot no
-longer has a "no plan" line; the plan the card's facts carry is still read and kept as above.
+longer has a "no plan" line; the plan is still read and kept as above, and the account row shows it.
 Held by `a_failed_try_still_gives_the_plan` and `only_a_gone_login_forgets_the_plan` (`usage_api.rs`),
-`plans_are_kept_per_ai` (`flare-settings` `quick_view.rs`) and
+`plans_are_kept_per_ai` (`flare-settings` `quick_view.rs`),
+`the_account_row_shows_the_usage_plan_when_the_accounts_have_none` and
 `the_plan_shows_when_the_limits_fail_and_is_kept` (`quickview_tests.rs`). `a_plan_that_comes_late_is_still_sent`
 (`flare-mcp` `agy_status_line.rs`) is a characterization test: it documents agy's late `plan_tier`, which the helper
 already forwarded. Not
@@ -6779,7 +6781,8 @@ check on the one in use, then "Add account". Settings > Accounts never switches.
 accessible label or a quick view item. Held by `the_account_item_joins_a_stored_list_once_ticked` (`flare-settings`
 `quick_view.rs`), `the_account_row_follows_the_list_order` (`quick_items.rs`),
 `the_account_menu_opens_upward_inside_the_window` (`ui_tests` `quick_view.rs`) and `a_switch_changes_what_new_tabs_get`
-(`accounts_page.rs`). Source: Max, 2026-12-13 ("show the account in the quick view like the email"); Max, 2026-12-13 ("it needs a drop down since we're gonna use it to have multiple accounts for a given ai so you can easily switch"); Max, 2026-12-13 ("for account make it show it like this: email nothing plan all the way to the right no dot in between, so email and avatar is left aligned and plan is right aligned").
+(`accounts_page.rs`). The row's look is checked only by the headless screenshots of
+`screenshots_of_the_account_row_and_menu` (`FLARE_ACCOUNTS_SHOTS`), not by an assertion. Source: Max, 2026-12-13 ("show the account in the quick view like the email"); Max, 2026-12-13 ("it needs a drop down since we're gonna use it to have multiple accounts for a given ai so you can easily switch"); Max, 2026-12-13 ("for account make it show it like this: email nothing plan all the way to the right no dot in between, so email and avatar is left aligned and plan is right aligned").
 
 1535. **New tabs get the account's variable; the default adds none.** (Open Claude tabs follow a switch: rule 1544.)
 An extra Claude

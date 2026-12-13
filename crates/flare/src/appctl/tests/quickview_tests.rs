@@ -1009,6 +1009,52 @@ fn the_agy_hook_follows_its_switches() {
     );
 }
 
+/// Rules 1534 and 1555: the Plan item is gone, so the account row carries the plan. When the accounts have no plan for
+/// the account in use (agy's comes only from its status line), the row shows the plan the usage source read.
+#[test]
+fn the_account_row_shows_the_usage_plan_when_the_accounts_have_none() {
+    use crate::usage_api::{ApiAnswer, ClaudeReading};
+    let f = live_side();
+    let io = std::sync::Arc::new(crate::accounts::FakeIo::new(std::path::PathBuf::from(
+        "prof",
+    )));
+    io.set_read(
+        "claude",
+        crate::accounts::DEFAULT_ID,
+        "name@example.com",
+        "",
+    );
+    let post: Post = {
+        let q = f.q.clone();
+        Arc::new(move |m| q.lock().unwrap().push_back(m))
+    };
+    let hub = Rc::new(RefCell::new(crate::accounts_page::AccountsHub::new(
+        io.clone(),
+        post,
+    )));
+    f.ctl.borrow_mut().set_accounts(hub.clone());
+    hub.borrow().start();
+    f.pump_until("the account row", |f| {
+        f.ctl.borrow_mut().refresh();
+        f.h.comp.get_quick_account_y() >= 0.0
+    });
+    assert_eq!(f.h.comp.get_quick_account().plan.as_str(), "");
+    f.ctl.borrow_mut().on_msg(UiMsg::UsageApi(ApiAnswer {
+        at_unix: unix_now(),
+        result: Ok(ClaudeReading {
+            plan: Some("Max 20x".into()),
+            ..ClaudeReading::default()
+        }),
+        retry_unix: unix_now() + 600,
+    }));
+    f.ctl.borrow_mut().refresh();
+    assert_eq!(f.h.comp.get_quick_account().plan.as_str(), "Max 20x");
+    assert_eq!(
+        f.h.comp.get_quick_account().email.as_str(),
+        "name@example.com"
+    );
+}
+
 /// Rule 1529: a failed try still shows Claude's plan from its login (Max, 2026-12-12: "it's not telling me what plan
 /// I'm on"), the failure still speaks in the foot and no limits time is stamped; the plan is kept for the next start,
 /// and a kept plan is read before any reading. The Plan row is gone (rule 1555), so this reads the plan the card's

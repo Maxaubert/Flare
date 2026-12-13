@@ -833,7 +833,7 @@ impl AppCtl {
             .iter()
             .find(|r| r.item.kind == qi::Kind::Account)
             .map(|r| r.y);
-        self.push_quick_account(app, ai, account_y);
+        self.push_quick_account(app, ai, account_y, facts.usage.plan.as_deref());
         if self.quick.pushed.as_ref() == Some(&view) {
             return;
         }
