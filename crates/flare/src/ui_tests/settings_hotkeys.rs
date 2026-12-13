@@ -173,7 +173,7 @@ fn the_row_is_flare_hotkeys_with_an_info_button_before_its_switch() {
             .find(|s| s.id == "keys")
             .expect("the keys section");
         let ids: Vec<String> = sec.rows.iter().map(|r| r.id.to_string()).collect();
-        assert_eq!(ids, ["agent-keys", "agent-guard", "right-click-reports"]);
+        assert_eq!(ids, ["agent-keys", "agent-guard"]);
     }
 }
 

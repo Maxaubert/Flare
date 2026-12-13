@@ -1820,10 +1820,6 @@ impl AppCtl {
             agent,
             home: deps.home.clone(),
             dbl: deps.term.dbl,
-            right_click_reports: {
-                let prefs = deps.prefs.clone();
-                Rc::new(move || flare_settings::term_prefs::right_click_reports(&prefs))
-            },
         })
     }
 

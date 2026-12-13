@@ -1567,13 +1567,11 @@ mod flow {
         }
     }
 
-    /// A right click inside the open menu keeps its old meaning (nothing happens, the menu stays), and
-    /// a program that owns the mouse still gets the outside right click it would get without a menu.
+    /// A right click inside the open menu keeps its old meaning (nothing happens, the menu stays). An outside
+    /// right click over a program that owns the mouse moves the menu to the new point and sends nothing.
     #[test]
     fn an_outside_right_click_goes_where_a_normal_one_would() {
         let w = Wx::new(1.0);
-        // A right click is reported to a mouse program only when the owner switched that on (default off).
-        flare_settings::term_prefs::set_right_click_reports(&w.prefs, true);
         w.feed("hello world");
         w.settle();
         w.right_click(2, 0);
@@ -1582,28 +1580,39 @@ mod flow {
         w.h.right_click(inside.0, inside.1);
         w.pump();
         assert!(w.h.comp.get_menu_open(), "inside the menu: unchanged");
-        // The program turns the mouse on; an outside right click closes the menu and is reported.
+        // The program turns the mouse on; an outside right click closes the old menu and opens a new one.
         w.feed(MOUSE_ON);
         let at = w.cell_center_css(10, 6);
         w.h.right_click(at.0, at.1);
         w.pump();
-        // A right click over a mouse program is reported and still offers the menu; the outside one does
-        // exactly that, once, and the old menu is gone.
         assert!(w.h.comp.get_menu_open(), "the new menu");
         assert!(
             (w.h.comp.get_menu_x() - at.0).abs() < 1.0,
             "hung at the new point"
         );
-        w.wait_written(b"\x1b[<2;11;7M\x1b[<2;11;7m");
-        // Once: more turns of the loop bring no second report.
-        for _ in 0..5 {
-            w.pump();
-        }
-        assert_eq!(
-            w.fake.written(),
-            b"\x1b[<2;11;7M\x1b[<2;11;7m",
-            "reported once"
-        );
+        assert_eq!(w.quiet(), b"", "a right click never reaches the program");
+    }
+
+    /// The "Send right clicks to programs" switch is gone (2026-12-13). A stored
+    /// `flare.window.rightClickReports = 1` from an older build is ignored: a right-click over a program that
+    /// reads the mouse still opens Flare's menu and sends the program nothing.
+    #[test]
+    fn a_right_click_over_a_mouse_program_opens_the_menu_even_with_the_old_pref_on() {
+        let w = Wx::new(1.0);
+        w.prefs.set("flare.window.rightClickReports", "1");
+        w.feed("hello world");
+        w.feed(MOUSE_ON);
+        w.settle();
+        let at = w.cell_center_css(3, 1);
+        w.h.right_click(at.0, at.1);
+        w.pump();
+        assert!(w.h.comp.get_menu_open(), "Flare's menu opens");
+        assert_eq!(w.quiet(), b"", "no press or release reaches the program");
+        // A left click still reaches it, so the program really reads the mouse.
+        w.escape();
+        w.down(at, PointerEventButton::Left);
+        w.up(at, PointerEventButton::Left);
+        w.wait_written(b"\x1b[<0;4;2M\x1b[<0;4;2m");
     }
 
     /// PT scenario selectionEdit.
