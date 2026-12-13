@@ -1308,12 +1308,12 @@ mod tests {
     }
 
     #[test]
-    fn a_tip_is_centred_six_below_and_inside_the_edge() {
+    fn a_tip_is_centred_ten_below_and_inside_the_edge() {
         let mut h = TipHost::new();
         h.request("New tab", bx(500.0, 4.0, 32.0, 32.0), TipSide::Below, 0);
         let s = h.poll(1000, (80.0, 26.0), (1200.0, 800.0)).unwrap();
         assert_eq!(s.x + 40.0, 516.0);
-        assert_eq!(s.y, 42.0);
+        assert_eq!(s.y, 46.0);
         let mut c = TipHost::new();
         c.request("Settings", bx(1130.0, 4.0, 32.0, 28.0), TipSide::Below, 0);
         let s = c.poll(1000, (80.0, 26.0), (1200.0, 800.0)).unwrap();
@@ -1326,7 +1326,7 @@ mod tests {
         h.request("C:\\a", bx(0.0, 100.0, 220.0, 46.0), TipSide::Right, 0);
         let s = h.poll(1000, (120.0, 26.0), (1200.0, 800.0)).unwrap();
         assert_eq!(s.side, TipSide::Right);
-        assert_eq!(s.x, 226.0);
+        assert_eq!(s.x, 230.0);
     }
 
     #[test]

@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Flare tooltips: white with an arrow</title>
+<style>
+  :root { --bg:#141414; --side:#1b1b1b; --card:#1f1f1f; --line:#2c2c2c; --dim:#8a8a8a; --text:#e8e8e8; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:#0d0d0d; color:var(--text); font:13px/1.4 "Segoe UI", system-ui, sans-serif; padding:28px; }
+  h1 { font-size:18px; margin:0 0 4px; }
+  p.lead { color:var(--dim); margin:0 0 24px; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(330px,1fr)); gap:22px; }
+  .v { background:var(--bg); border:1px solid var(--line); border-radius:10px; padding:16px 16px 20px; }
+  .v h2 { font-size:13px; margin:0 0 2px; }
+  .v .what { color:var(--dim); font-size:12px; margin:0 0 16px; min-height:32px; }
+  .stage { display:flex; flex-direction:column; gap:30px; }
+  /* the AI strip */
+  .strip { position:relative; margin-top:44px; width:230px; height:22px; border-radius:6px; background:#262626; display:flex; gap:2px; padding:2px; }
+  .seg { flex:1; border-radius:4px; display:grid; place-items:center; }
+  .seg.on { background:#3a3a3a; }
+  .seg.hov { background:#2f2f2f; }
+  .logo { width:12px; height:12px; border-radius:3px; background:#8a8a8a; }
+  .seg.on .logo { background:#d97757; }
+  /* a sidebar row */
+  .side { position:relative; width:150px; background:var(--side); border-radius:8px; padding:6px; }
+  .row { height:28px; border-radius:6px; display:flex; align-items:center; gap:8px; padding:0 8px; color:var(--dim); }
+  .row.hov { background:#262626; color:var(--text); }
+  .dot { width:14px; height:14px; border-radius:4px; background:#555; }
+  /* the tip */
+  .tip { position:absolute; white-space:nowrap; font-size:12px; padding:4px 8px; border-radius:6px; }
+  .tip::after { content:""; position:absolute; }
+  .note { color:var(--dim); font-size:11.5px; margin-top:6px; }
+</style>
+</head>
+<body>
+<h1>Tooltips: white, with an arrow (2026-12-13)</h1>
+<p class="lead">Each variant shows the same tip in two places: above the AI logos in the quick view, and right of a sidebar row. Every tooltip in Flare would use the picked style. Below and left work the same way, with the arrow on the matching side.</p>
+<div class="grid" id="grid"></div>
+<script>
+const V = [
+  { n:'A', t:'Plain white, small arrow', d:'#fafafa fill, dark ink, 6 px arrow, soft shadow.',
+    tip:'background:#fafafa;color:#161616;box-shadow:0 6px 18px #0008;', arrow:6, ac:'#fafafa' },
+  { n:'B', t:'White, hairline border', d:'Like A with a 1 px light grey border that also runs round the arrow.',
+    tip:'background:#ffffff;color:#161616;border:1px solid #d6d6d6;box-shadow:0 6px 18px #0008;', arrow:6, ac:'#ffffff', border:'#d6d6d6' },
+  { n:'C', t:'Warm white', d:'Off-white #f4f1ec, slightly warmer to sit next to the dark UI.',
+    tip:'background:#f4f1ec;color:#1d1b18;box-shadow:0 6px 18px #0008;', arrow:6, ac:'#f4f1ec' },
+  { n:'D', t:'Rounder, bigger arrow', d:'8 px corners, 7 px arrow, a little more padding.',
+    tip:'background:#fafafa;color:#161616;border-radius:8px;padding:5px 10px;box-shadow:0 8px 22px #0009;', arrow:7, ac:'#fafafa' },
+  { n:'E', t:'Pill', d:'Fully round ends, 5 px arrow. Compact.',
+    tip:'background:#fafafa;color:#161616;border-radius:999px;padding:3px 10px;box-shadow:0 6px 16px #0008;', arrow:5, ac:'#fafafa' },
+  { n:'F', t:'Medium weight text', d:'Like A, text in 600 weight so short names read at a glance.',
+    tip:'background:#fafafa;color:#111;font-weight:600;box-shadow:0 6px 18px #0008;', arrow:6, ac:'#fafafa' },
+  { n:'G', t:'Light grey', d:'#e6e6e6: still light, less glare than pure white.',
+    tip:'background:#e6e6e6;color:#161616;box-shadow:0 6px 18px #0008;', arrow:6, ac:'#e6e6e6' },
+  { n:'H', t:'White, no shadow', d:'Flat: no shadow, crisp edge. Quietest.',
+    tip:'background:#fafafa;color:#161616;', arrow:6, ac:'#fafafa' },
+];
+const grid = document.getElementById('grid');
+function arrowCss(side, size, color, border) {
+  // side: where the arrow sits on the bubble ("bottom" for a tip above, "left" for a tip to the right)
+  const b = border ? `filter: drop-shadow(0 1px 0 ${border});` : '';
+  if (side === 'bottom') return `left:50%;top:100%;margin-left:-${size}px;border:${size}px solid transparent;border-top-color:${color};border-bottom:0;${border ? `filter: drop-shadow(0 1px 0 ${border});` : ''}`;
+  return `right:100%;top:50%;margin-top:-${size}px;border:${size}px solid transparent;border-right-color:${color};border-left:0;${border ? `filter: drop-shadow(-1px 0 0 ${border});` : ''}`;
+}
+V.forEach((v, i) => {
+  const id = 'v' + i;
+  const el = document.createElement('div');
+  el.className = 'v';
+  el.innerHTML = `
+    <style>
+      #${id} .tip { ${v.tip} }
+      #${id} .up::after { ${arrowCss('bottom', v.arrow, v.ac, v.border)} }
+      #${id} .rt::after { ${arrowCss('left', v.arrow, v.ac, v.border)} }
+    </style>
+    <h2>${v.n}. ${v.t}</h2><div class="what">${v.d}</div>
+    <div class="stage" id="${id}">
+      <div class="strip">
+        <div class="seg on"><div class="logo"></div></div>
+        <div class="seg hov"><div class="logo"></div></div>
+        <div class="seg"><div class="logo"></div></div>
+        <div class="tip up" style="left:115px;transform:translateX(-50%);bottom:${22 + v.arrow + 4}px">Codex</div>
+      </div>
+      <div class="side">
+        <div class="row"><div class="dot"></div>Flare</div>
+        <div class="row hov"><div class="dot"></div>Flare-Browser</div>
+        <div class="row"><div class="dot"></div>Hugin</div>
+        <div class="tip rt" style="left:${150 + v.arrow + 4}px;top:${6 + 28 + 14}px;transform:translateY(-50%)">C:\\Users\\…\\Flare-Browser</div>
+      </div>
+    </div>`;
+  grid.appendChild(el);
+});
+</script>
+</body>
+</html>

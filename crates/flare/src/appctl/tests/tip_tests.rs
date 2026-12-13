@@ -1,0 +1,197 @@
+//! The tooltip in the real window (rule 1591): white, with an arrow at the item's centre on all four sides and at the
+//! window's edges, and never in the pointer's way. With `FLARE_TIP_SHOTS=<folder>` the screenshot test saves one tip on
+//! each side and one held in at the window's edge.
+
+use super::launcher_tests::{more_mid, web_page};
+use super::quickview_tests::{StripAt, lit, live_strip, rest};
+use super::*;
+use crate::ui_harness::{Frame, SCALES};
+
+const WHITE: [u8; 4] = [0xfa, 0xfa, 0xfa, 0xff];
+const INK: [u8; 4] = [0x16, 0x16, 0x16, 0xff];
+
+/// A window with one live tab and the strip along the top.
+fn window(scale: f32) -> Fx {
+    let f = fx_with(Opts {
+        saved: vec![("C:\\a", None)],
+        scale,
+        ..Opts::default()
+    });
+    f.start_restore_and_wait();
+    f.wait_made("C:\\a");
+    f.ctl.borrow_mut().refresh();
+    f
+}
+
+/// The middle and the width of the white run across the arrow, `out` css px out of the bubble toward the item, in css
+/// px along the bubble's edge. None when nothing white is there.
+fn arrow_run(f: &Fx, frame: &Frame, out: f32) -> Option<(f32, f32)> {
+    let c = &f.h.comp;
+    let s = f.h.scale();
+    let (x, y, w, h) = (c.get_tip_x(), c.get_tip_y(), c.get_tip_w(), c.get_tip_h());
+    let upright = c.get_tip_side() < 2;
+    let across = match c.get_tip_side() {
+        0 => y - out,
+        1 => y + h + out,
+        2 => x - out,
+        _ => x + w + out,
+    };
+    let across = (across * s).floor() as u32;
+    let (from, to) = if upright { (x, x + w) } else { (y, y + h) };
+    let hits: Vec<u32> = ((from * s) as u32..(to * s) as u32)
+        .filter(|p| {
+            let px = if upright {
+                frame.px(*p, across)
+            } else {
+                frame.px(across, *p)
+            };
+            Frame::near(px, WHITE, 60)
+        })
+        .collect();
+    let (a, b) = (*hits.first()? as f32, *hits.last()? as f32 + 1.0);
+    Some(((a + b) / 2.0 / s, (b - a) / s))
+}
+
+/// Rule 1591: the bubble is white with dark words, and its arrow, 6 px out and 12 px at its base, points at the item's
+/// centre on every side, with the item in the middle of the window and at each of its edges, at every scale.
+#[test]
+fn the_arrow_points_at_the_item_on_every_side_at_every_scale() {
+    use flare_tabs::tip_place::TipSide::{Above, Below, Left, Right};
+    for scale in SCALES {
+        let f = window(scale);
+        let win = f.h.comp.window().size();
+        let (vw, vh) = (win.width as f32 / scale, win.height as f32 / scale);
+        let (w, h) = (32.0, 28.0);
+        let places = [
+            (Below, 0, (400.0, 300.0)),
+            (Above, 1, (400.0, 300.0)),
+            (Right, 2, (400.0, 300.0)),
+            (Left, 3, (400.0, 300.0)),
+            // Held in by the window's edges: the bubble's middle is not the item's.
+            (Below, 0, (vw - w, 60.0)),
+            (Below, 0, (0.0, 60.0)),
+            (Above, 1, (vw - w, 300.0)),
+            (Right, 2, (300.0, 0.0)),
+            (Left, 3, (500.0, vh - h)),
+        ];
+        for (prefer, side, (x, y)) in places {
+            f.ctl
+                .borrow_mut()
+                .tip_request_toward("A name long enough", x, y, w, h, Some(prefer));
+            rest(&f);
+            let c = &f.h.comp;
+            assert!(c.get_tip_visible());
+            assert_eq!(c.get_tip_side(), side);
+            let frame = f.h.render();
+            let at = |x: f32, y: f32| frame.px((x * scale) as u32, (y * scale) as u32);
+            let what = format!("{scale} {prefer:?} {x} {y}");
+            let (tx, ty) = (c.get_tip_x(), c.get_tip_y());
+            assert!(
+                Frame::near(at(tx + c.get_tip_w() / 2.0, ty + 2.5), WHITE, 1),
+                "{what}: the fill"
+            );
+            let ink = frame.count_where(
+                f.h.phys(tx + 8.0),
+                f.h.phys(ty + 4.0),
+                f.h.phys(tx + c.get_tip_w() - 8.0),
+                f.h.phys(ty + c.get_tip_h() - 4.0),
+                |p| Frame::near(p, INK, 40),
+            );
+            assert!(ink > 20, "{what}: dark words ({ink})");
+            let centre = if side < 2 { x + w / 2.0 } else { y + h / 2.0 };
+            let (near, base) = arrow_run(&f, &frame, 0.6).expect("the arrow's base");
+            let (mid, half) = arrow_run(&f, &frame, 3.0).expect("the arrow's middle");
+            assert!((near - centre).abs() <= 1.0, "{what}: {near} for {centre}");
+            assert!((mid - centre).abs() <= 1.0, "{what}: {mid} for {centre}");
+            assert!((9.0..=12.5).contains(&base), "{what}: base {base}");
+            assert!((4.0..=8.0).contains(&half), "{what}: middle {half}");
+            assert!(
+                arrow_run(&f, &frame, 8.0).is_none(),
+                "{what}: 4 px of air before the item"
+            );
+            f.ctl.borrow_mut().clear_tip();
+            f.h.advance(200);
+        }
+    }
+}
+
+/// Rules 1590 and 1591: a tip drawn right over the strip takes no hover and no press: the logo under it is lit and is
+/// picked.
+#[test]
+fn the_tip_never_takes_the_pointer() {
+    let f = live_strip(1.0);
+    let s = StripAt::of(&f);
+    let plain = s.fill(&f, &f.h.render(), 1);
+    let c = &f.h.comp;
+    let over = || {
+        c.set_tip_text("A tip over the whole strip and its logos".into());
+        c.set_tip_x(s.x);
+        c.set_tip_y(s.y);
+        c.set_tip_side(1);
+        c.set_tip_arrow(s.w / 2.0);
+        c.set_tip_visible(true);
+        f.h.advance(200);
+    };
+    over();
+    assert!(c.get_tip_w() > s.w, "it covers the strip");
+    let (x, y) = (s.left(1) + s.cell / 2.0, s.y + 11.0);
+    f.h.move_to(x, y);
+    f.h.advance(0);
+    // The request of the logo under the tip took the tip away: the pointer got through. The logo is lit.
+    assert!(!c.get_tip_visible());
+    f.h.advance(200);
+    assert!(lit(s.fill(&f, &f.h.render(), 1), plain));
+    over();
+    f.h.click(x, y);
+    f.h.advance(0);
+    assert_eq!(f.ctl.borrow().quick_ai().as_str(), "codex");
+}
+
+/// The tips that show in real places (rule 1591), for a person to look at.
+#[test]
+fn screenshots_of_the_tips() {
+    let Ok(dir) = std::env::var("FLARE_TIP_SHOTS") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("the folder"); // sync-ok: test code only, never the app
+    let shot = |f: &Fx, at: (f32, f32), side: i32, name: &str| {
+        f.h.move_to(at.0, at.1);
+        f.h.advance(0);
+        rest(f);
+        assert!(f.h.comp.get_tip_visible(), "{name}");
+        assert_eq!(f.h.comp.get_tip_side(), side, "{name}");
+        f.h.render()
+            .save_png(&dir.join(format!("{name}.png")))
+            .unwrap();
+    };
+    let f = live_strip(2.0);
+    let s = StripAt::of(&f);
+    for (k, name) in [(0, "above-claude"), (1, "above-codex"), (2, "above-agy")] {
+        shot(&f, (s.left(k) + s.cell / 2.0, s.y + 11.0), 1, name);
+    }
+    shot(&f, (100.0, 112.0), 2, "right-sidebar-row");
+    let f = window(2.0);
+    shot(&f, (120.0, 18.0), 0, "below-tab");
+    let vw = f.h.comp.window().size().width as f32 / 2.0;
+    shot(&f, (vw - 130.0, 18.0), 0, "below-cog");
+    // The cog's place again, with words too long for the room the edge leaves.
+    f.ctl.borrow_mut().tip_request_toward(
+        "Settings, with a name too long to be centred here",
+        vw - 146.0,
+        4.0,
+        32.0,
+        28.0,
+        None,
+    );
+    rest(&f);
+    f.h.render()
+        .save_png(&dir.join("below-held-in-at-the-edge.png"))
+        .unwrap();
+    let (f, _h, _) = live(Opts {
+        scale: 2.0,
+        ..Opts::default()
+    });
+    let _ = web_page(&f, "https://flare-test.local/index.html");
+    shot(&f, more_mid(&f), 3, "left-more");
+}

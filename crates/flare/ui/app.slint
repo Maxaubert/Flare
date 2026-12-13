@@ -779,6 +779,8 @@ export component AppWindow inherits Window {
     in property <int> quick-ai-sel: -1;
     in property <length> quick-strip-y;
     callback quick-ai-picked(string);
+    // A logo's tooltip, which goes above it (rule 1590).
+    callback quick-ai-tip(string, length, length, length, length);
     // The popover is open only while its card shows: a layout switch, a collapse or the switch going off closes it.
     property <bool> quick-pop-open: root.quick-open && root.side-mode && sb.quick-visible;
     out property <bool> quick-visible: root.side-mode && sb.quick-visible;
@@ -982,6 +984,8 @@ export component AppWindow inherits Window {
     in property <length> tip-y;
     // Added beyond the contract: the side the tip was placed on (0 below, 1 above, 2 right, 3 left).
     in property <int> tip-side;
+    // The arrow's point along the bubble's edge (the item's centre); negative for none.
+    in property <length> tip-arrow: -1px;
     out property <length> tip-w: tipbox.tip-w;
     out property <length> tip-h: tipbox.tip-h;
     // The hover thumbnail: placed like a tip, from the controller.
@@ -1642,6 +1646,7 @@ export component AppWindow inherits Window {
                         device-rows: root.panel-device-rows;
                         device-still: root.panel-device-still;
                         device-slow: root.panel-device-slow;
+                        device-slow-tip(s, x, y, w, h) => { root.tip-request(s, x, y, w, h); }
                         device-dim: root.panel-device-dim;
                         device-foot: root.panel-device-foot;
                         device-controls: root.panel-device-controls;
@@ -1896,6 +1901,7 @@ export component AppWindow inherits Window {
                     grip-moved(a) => { root.grip-moved(a); }
                     grip-released(a) => { root.grip-released(a); }
                     tip(a, b, c, d, e) => { root.tip-request(a, b, c, d, e); }
+                    quick-ai-tip(a, b, c, d, e) => { root.quick-ai-tip(a, b, c, d, e); }
                 }
             }
         }
@@ -2009,7 +2015,7 @@ export component AppWindow inherits Window {
             ais: root.quick-ais;
             ai-sel: root.quick-ai-sel;
             ai-picked(id) => { root.quick-ai-picked(id); }
-            tip(a, b, c, d, e) => { root.tip-request(a, b, c, d, e); }
+            tip(a, b, c, d, e) => { root.quick-ai-tip(a, b, c, d, e); }
             anchor-left: Px.snap(sb.panel-left + root.sidebar-width + 14px);
             anchor-bottom: Px.snap(sb.quick-y + sb.quick-h);
             dismissed => { root.quick-dismissed(); }
@@ -2370,6 +2376,7 @@ export component AppWindow inherits Window {
             at-y: root.tip-y;
             visible-tip: root.tip-visible;
             side: root.tip-side;
+            arrow: root.tip-arrow;
         }
         // The window edge (the DWM border does not show on a frameless window, docs/material.md E4):
         // one device pixel in the colour edge_for answers; transparent when none, maximised or full screen.

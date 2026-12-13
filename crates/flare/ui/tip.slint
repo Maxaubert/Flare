@@ -1,14 +1,20 @@
-// The tooltip overlay (Task 23). PT core/renderer/components/Tooltips.tsx: a bubble, max width 320,
-// padding 4 8, radius 6, a hairline border, 12 px ink, a 120 ms entrance leaning 2 px from its side.
-import { Theme, Px, Motion } from "theme.slint";
+// The tooltip overlay, the one every tooltip in the app is drawn by (rule 1591): a white bubble with an arrow that points at
+// the item it names, max width 320, padding 4 8, radius 6, 12 px ink, a soft shadow, a 120 ms entrance leaning 2 px from its
+// side. Mockup: docs/mockups/2026-12-13-tooltips-white-arrow.html, variant A.
+import { Theme, TipInk, Motion } from "theme.slint";
 
 export component Tip inherits Rectangle {
     in property <string> text;
+    // The bubble's place; the arrow stands out of it, toward the item (`flare_tabs::tip_place`).
     in property <length> at-x;
     in property <length> at-y;
     in property <bool> visible-tip;
     // The placed side: 0 below, 1 above, 2 right, 3 left. The entrance leans from it by 2 px.
     in property <int> side;
+    // The arrow's point along the bubble's edge, from its left (below, above) or its top (right, left): the item's
+    // centre. Negative: no arrow.
+    in property <length> arrow: -1px;
+    // The bubble without its arrow.
     out property <length> tip-w: bubble.width;
     out property <length> tip-h: bubble.height;
 
@@ -16,6 +22,7 @@ export component Tip inherits Rectangle {
     property <bool> shown: root.visible-tip && root.text != "";
     property <length> lean-x: root.side == 2 ? 2px : (root.side == 3 ? -2px : 0px);
     property <length> lean-y: root.side == 0 ? 2px : (root.side == 1 ? -2px : 0px);
+    property <bool> upright: root.side < 2;
 
     bubble := Rectangle {
         x: root.at-x + (root.shown ? 0px : root.lean-x);
@@ -23,16 +30,29 @@ export component Tip inherits Rectangle {
         width: min(measure.preferred-width, 312px) + 16px;
         height: measure.preferred-height + 8px;
         opacity: root.shown ? 1 : 0;
-        background: Theme.side-flat;
+        background: TipInk.fill;
         border-radius: 6px;
-        border-width: Px.hair();
-        border-color: Theme.divider;
         drop-shadow-offset-y: 6px;
         drop-shadow-blur: 18px;
-        drop-shadow-color: #0000008c;
+        drop-shadow-color: TipInk.shadow;
         animate x { duration: Motion.d(120ms); easing: cubic-bezier(0.16, 1, 0.3, 1); }
         animate y { duration: Motion.d(120ms); easing: cubic-bezier(0.16, 1, 0.3, 1); }
         animate opacity { duration: Motion.d(120ms); easing: cubic-bezier(0.16, 1, 0.3, 1); }
+
+        // 6 px out, 12 px at its base; 2 px more lie inside the bubble, so no seam shows between the two.
+        if root.arrow >= 0px: Path {
+            width: root.upright ? 12px : 8px;
+            height: root.upright ? 8px : 12px;
+            x: root.upright ? root.arrow - 6px : (root.side == 2 ? -6px : parent.width - 2px);
+            y: root.upright ? (root.side == 0 ? -6px : parent.height - 2px) : root.arrow - 6px;
+            viewbox-width: root.upright ? 12 : 8;
+            viewbox-height: root.upright ? 8 : 12;
+            commands: root.side == 0 ? "M0 6L6 0L12 6V8H0Z"
+                : root.side == 1 ? "M0 2L6 8L12 2V0H0Z"
+                : root.side == 2 ? "M6 0L0 6L6 12H8V0Z"
+                : "M2 0L8 6L2 12H0V0Z";
+            fill: TipInk.fill;
+        }
 
         measure := Text {
             x: 8px;
@@ -42,7 +62,7 @@ export component Tip inherits Rectangle {
             wrap: word-wrap;
             font-family: Theme.font-ui;
             font-size: 12px;
-            color: Theme.text;
+            color: TipInk.text;
         }
     }
 }
