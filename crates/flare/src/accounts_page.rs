@@ -699,8 +699,9 @@ impl AccountsHub {
                 if !self.sign_ins.contains_key(&tab) {
                     return Effect::Nothing;
                 }
-                // What an earlier check said is about the time before this sign-in.
+                // What an earlier check said, or one still under way will say, is about the time before this sign-in.
                 self.status.remove(&key);
+                self.checking.remove(&key);
                 let login = read.login;
                 self.logins.insert(key, login);
                 if self.store.set_read(ai, &id, read.email, read.plan) {
@@ -743,7 +744,10 @@ impl AccountsHub {
             }
             AccountsMsg::Status { ai, id, status } => {
                 let key = (ai.to_string(), id);
-                self.checking.remove(&key);
+                // A sign-in ended while this check ran (rule 1581): its answer is older than that sign-in's own.
+                if !self.checking.remove(&key) {
+                    return Effect::Nothing;
+                }
                 let at = (status != Status::Unknown).then(|| (self.clock)());
                 self.status.insert(key, (status, at));
                 Effect::Redraw
@@ -939,6 +943,10 @@ mod tests {
         settle(&mut h, &seen);
         assert!(h.signed_in("claude", "3fa9c2d1"));
         assert!(!h.signed_in("claude", "5be0a7c4"), "no login file");
+        // The page's checks of both are under way.
+        for id in ["3fa9c2d1", "5be0a7c4"] {
+            h.checking.insert(("claude".into(), id.into()));
+        }
         h.on_msg(AccountsMsg::Status {
             ai: "claude",
             id: "3fa9c2d1".into(),
@@ -1020,6 +1028,36 @@ mod tests {
         assert!(!h.signing_in(), "its tab is a plain shell now");
         h.switch("codex", DEFAULT_ID);
         crate::accounts::set_active_dir("codex", None);
+    }
+
+    /// Rule 1581: a check the Accounts page started before the sign-in ended answers late: it never overrules the
+    /// sign-in's own read and check, so a move to the account is not held back.
+    #[test]
+    fn a_check_from_before_a_sign_in_never_overrules_it() {
+        let (mut h, io, seen) = hub();
+        h.start();
+        settle(&mut h, &seen);
+        io.set_read("claude", "5be0a7c4", "side@example.com", "Pro");
+        h.page_shown();
+        h.sign_in_opened("t", "claude", "5be0a7c4", 0);
+        h.on_msg(AccountsMsg::SignInRead {
+            tab: "t".into(),
+            ai: "claude",
+            id: "5be0a7c4".into(),
+            read: io.read("claude", "5be0a7c4"),
+        });
+        h.on_msg(AccountsMsg::SignInChecked {
+            tab: "t".into(),
+            ai: "claude",
+            id: "5be0a7c4".into(),
+            status: Status::SignedIn,
+        });
+        h.on_msg(AccountsMsg::Status {
+            ai: "claude",
+            id: "5be0a7c4".into(),
+            status: Status::SignedOut,
+        });
+        assert_eq!(h.move_block("claude", "5be0a7c4"), None);
     }
 
     /// Rule 1580: a sign-in tab closed with no login switches nothing, then or later; one closed right after its login

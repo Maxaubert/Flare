@@ -42,7 +42,9 @@ pub struct SavedTab {
 }
 
 /// The AIs whose account a tab can keep (rule 1542).
-pub const ACCOUNT_AIS: [&str; 2] = ["claude", "codex"];
+pub const ACCOUNT_AIS: [&str; 2] = [ACCOUNT_CLAUDE, ACCOUNT_CODEX];
+const ACCOUNT_CLAUDE: &str = "claude";
+const ACCOUNT_CODEX: &str = "codex";
 
 /// Whether `id` names an extra account: 8 lower-case hex characters (as `flare_settings::accounts::valid_id`).
 fn extra_account_id(id: &str) -> bool {
@@ -953,7 +955,9 @@ mod tests {
         };
         let text = tabs_json(&saved);
         assert!(
-            text.contains(r#""accounts":{"claude":"3fa9c2d1","codex":"0badf00d"}"#),
+            text.contains(&format!(
+                r#""accounts":{{"{ACCOUNT_CLAUDE}":"3fa9c2d1","{ACCOUNT_CODEX}":"0badf00d"}}"#
+            )),
             "{text}"
         );
         assert_eq!(text.matches("accounts").count(), 2, "{text}");

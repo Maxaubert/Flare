@@ -56,6 +56,8 @@ impl AppCtl {
             Effect::SignIn(ai, id) => self.open_sign_in(ai, &id),
         }
         if step {
+            // A sign-in tab that closed, or showed a new prompt, while its last check ran is read again (rule 1581).
+            self.sign_in_step();
             self.account_moves_step();
         }
     }

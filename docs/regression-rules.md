@@ -6921,8 +6921,8 @@ Source: Max, 2026-12-13.
 1581. **A sign-in that ended shows its email and plan at once.** Flare watches each account's sign-in tab: when its
 shell shows its prompt again (the sign-in command ended), and when the tab closes, the account's files are read and its
 status is checked on an accounts worker, one read at a time for a tab, never on the UI thread. The watch ends once the
-account is signed in. What an older check said ("Signed out", "Login expired") is dropped first. Held by the tests of
-rule 1580. Source: Max, 2026-12-13.
+account is signed in. What an older check said ("Signed out", "Login expired") is dropped first, also when it answers
+late. Held by the tests of rule 1580 and `a_check_from_before_a_sign_in_never_overrules_it` (`accounts_page.rs`). Source: Max, 2026-12-13.
 
 1582. **A named session's prompt box is read.** Claude Code 2.1.346 draws the session's name in the box's top rule
 (`──── name ─`, or ` long name… ─` with no dash before it). The row readers of `flare-agent` (`prompt_text`,
