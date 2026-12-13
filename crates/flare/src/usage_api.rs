@@ -111,7 +111,7 @@ pub fn token_from(creds: &str, now_ms: i64) -> Result<Token, Failure> {
     Ok(Token(token.to_string()))
 }
 
-/// The plan in Claude Code's credentials JSON, as the card reads it (provider tabs, `ai.plan`): `claudeAiOauth`'s
+/// The plan in Claude Code's credentials JSON, as the card and the accounts read it (rules 1529 and 1555): `claudeAiOauth`'s
 /// `subscriptionType` with its `rateLimitTier` ("max" with "default_claude_max_20x" reads "Max 20x"). Neither is
 /// secret; the token is never read here. `None` when there is no plan.
 pub fn plan_from(creds: &str) -> Option<String> {

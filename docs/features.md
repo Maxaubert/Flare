@@ -3538,8 +3538,10 @@ have multiple accounts for a given ai so you can easily switch", and "in setting
 you can manage the account, change the avatar, you can see the status like is it logged in etc, you can delete or
 remove account, add new ones there too".
 
-- **Quick view.** A new item, Account (`ai.account`, ticked by default, after Plan): one row under the AI strip with
-  the avatar, the email and " · plan" in dim text. The whole row is the button (no caret). It opens a menu upward, kept
+- **Quick view.** A new item, Account (`ai.account`, ticked by default, where Plan was): one row at its place in the
+  list (after the limits, with Credits and Agents), with the avatar and the email on the left and the plan in dim text
+  at the right edge, where the other rows' values end. A long email is cut with "…" before the plan. The Plan item is
+  gone: the Account row shows the plan, and a stored list that names Plan drops it. The whole row is the button (no caret). It opens a menu upward, kept
   inside the window: one line per account of the AI the card shows (avatar, email, " · plan", a check on the account
   in use), then "Add account" with a plain "+" at the same height. Picking a line switches the account in use. This
   is the only place that switches. Mockup: `docs/mockups/2026-12-13-quickview-account-avatars.html`, variant H.

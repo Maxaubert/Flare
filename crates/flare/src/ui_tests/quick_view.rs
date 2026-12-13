@@ -774,12 +774,12 @@ fn the_keys_walk_the_items_tick_and_move() {
     assert_eq!(p.take(), vec!["toggle ai.weekly"]);
     p.h.key_alt(&down);
     assert_eq!(p.take(), vec!["key ai.weekly 1 false"]);
-    for _ in 0..7 {
+    for _ in 0..6 {
         p.h.key_text(&down);
     }
-    assert_eq!(p.h.comp.get_hi(), 9, "over the Performance heading to CPU");
+    assert_eq!(p.h.comp.get_hi(), 8, "over the Performance heading to CPU");
     p.h.key_text(&up);
-    assert_eq!(p.h.comp.get_hi(), 7, "back over it to Agents working");
+    assert_eq!(p.h.comp.get_hi(), 6, "back over it to Agents working");
     let alt_shift_up = || {
         let alt = SharedString::from(char::from(Key::Alt));
         let shift = SharedString::from(char::from(Key::Shift));
@@ -1324,10 +1324,10 @@ fn screenshots_of_the_card_and_the_popover() {
             &[],
             SectionStyle::Dials,
         );
-        // Each AI with its own numbers: Weekly, Model limits, 5-hour and Plan in Bars (agy: its Gemini group only, no
+        // Each AI with its own numbers: Weekly, Model limits, 5-hour and Credits in Bars (agy: its Gemini group only, no
         // headings, rule 1530).
         let bars = sections(
-            &["ai.weekly", "ai.models", "ai.five_hour", "ai.plan"],
+            &["ai.weekly", "ai.models", "ai.five_hour", "ai.credits"],
             SectionStyle::Bars,
             &[],
             SectionStyle::Dials,
@@ -1435,8 +1435,14 @@ fn accounts() -> (crate::QuickAccount, Vec<crate::QuickAccount>) {
     (lines[0].clone(), lines)
 }
 
-/// The whole window with the account row on the card (under the strip) and, when `open`, its menu.
+/// The whole window with the account row on the card (at its place in the list: listed first, it still comes after the
+/// limits, so here it is the last row, rules 1462 and 1534) and, when `open`, its menu.
 fn window_with_account(s: f32, open: bool) -> Harness<AppWindow> {
+    window_with_account_as(s, open, None)
+}
+
+/// [`window_with_account`] with the account in use's email replaced by `email`.
+fn window_with_account_as(s: f32, open: bool, email: Option<&str>) -> Harness<AppWindow> {
     let list = sections(
         &["ai.account", "ai.weekly", "ai.five_hour"],
         SectionStyle::Bars,
@@ -1478,7 +1484,10 @@ fn window_with_account(s: f32, open: bool) -> Harness<AppWindow> {
     c.set_quick_ais(ModelRc::new(VecModel::from(three_ais(0))));
     c.set_quick_ai_sel(0);
     c.set_quick_strip_y(strip_y);
-    let (current, lines) = accounts();
+    let (mut current, lines) = accounts();
+    if let Some(e) = email {
+        current.email = e.into();
+    }
     c.set_quick_account(current);
     c.set_quick_account_lines(ModelRc::new(VecModel::from(lines)));
     c.set_quick_account_y(account_y);
@@ -1493,8 +1502,8 @@ fn window_with_account(s: f32, open: bool) -> Harness<AppWindow> {
     h
 }
 
-/// Rule 1534: the account row sits under the strip, and its menu opens upward, above the row and inside the window,
-/// one 32 px line per account and "Add account" after a rule.
+/// Rule 1534: the account row sits at its place in the list (here the last row), and its menu opens upward, above the
+/// row and inside the window, one 32 px line per account and "Add account" after a rule.
 #[test]
 fn the_account_menu_opens_upward_inside_the_window() {
     for s in [1.0_f32, 1.5] {
@@ -1564,6 +1573,14 @@ fn screenshots_of_the_account_row_and_menu() {
             .render()
             .save_png(&dir.join(format!("quick-account-menu-{pct}.png")))
             .unwrap();
+        window_with_account_as(
+            s,
+            false,
+            Some("a.very.long.name.for.testing@a-long-company-domain.example.com"),
+        )
+        .render()
+        .save_png(&dir.join(format!("quick-account-row-long-{pct}.png")))
+        .unwrap();
     }
 }
 

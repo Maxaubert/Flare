@@ -30,14 +30,16 @@ is the tick on every tab.
 | Weekly | the weekly limit | the weekly window | the Gemini models' weekly limit |
 | Model limits | Fable | each extra model limit, under its name | none (agy's "Claude and GPT models" limits are left out) |
 | 5-hour | the 5-hour limit | the 5-hour window | the Gemini models' 5-hour limit |
-| Plan | from your login ("Max 20x") | from the answer ("Plus") | from agy's status line ("–" until an agy session ran in a Flare tab) |
+| Account | the account in use: avatar and email on the left, its plan ("Max 20x") at the right edge | the same | the same |
 | Credits | your extra usage ("Off", "$12.50 of $50") | your credit balance | "N left" from `/credits` |
 | Agents working | Claude tabs | Codex tabs | agy tabs |
 
 The card draws the rows in one order for every AI (Max, 2026-12-11): first the main limits, 5-hour then Weekly; then
-the model limits, each group under its heading and again 5-hour then Weekly (then any other window); then Plan,
+the model limits, each group under its heading and again 5-hour then Weekly (then any other window); then Account,
 Credits and Agents working in the order you set. So dragging moves only those last three; the limit rows keep their
-fixed order, and a main row never sits under a model heading.
+fixed order, and a main row never sits under a model heading. There is no Plan item any more (Max, 2026-12-13): the
+Account row shows the plan. A stored list that still names Plan loads fine and drops it. The Account row shows only
+when the AI has an account to show.
 
 agy shows only its Gemini models' limits, with no heading, like the main rows of the other AIs: with the default ticks
 that is one Weekly row, so agy's card is no taller than the others' (Max, 2026-12-12: "just show weekly, one weekly,
@@ -183,7 +185,7 @@ A command the brackets cannot hold safely (on Windows, a `(` or `)` not escaped 
 Flare installs nothing for it.
 
 - agy names its plan (`plan_tier`, for example "Google AI Pro") a few status line runs after it starts; `agy usage`
-  and `agy /credits` do not name it (checked 2026-12-12, agy 1.5.29). So the Plan row needs one agy session in a Flare
+  and `agy /credits` do not name it (checked 2026-12-12, agy 1.5.29). So agy's plan needs one agy session in a Flare
   tab; after that Flare keeps the plan name (only the name) in `flare.quickview.plans` and shows it across restarts.
 - The helper passes agy's data to your own command unchanged, prints your command's output unchanged, and exits 0.
   It sends Flare only the quota and the plan, never your email, folder or conversation.

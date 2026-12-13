@@ -6624,7 +6624,7 @@ posts keep their order; a change during a drag waits for the commit (`caps_later
 HWiNFO reopen (they need a live WMI provider or shared memory). Source: review of PR #364, 2026-12-05.
 
 1462. **One tick list and one order for every AI; each AI draws its own numbers under it.** The usage section's items
-are shared (`ai.weekly`, `ai.models`, `ai.five_hour`, `ai.plan`, `ai.credits`, `ai.agents`; the old `claude.*` ids are
+are shared (`ai.weekly`, `ai.models`, `ai.five_hour`, `ai.account`, `ai.credits`, `ai.agents`; `ai.plan` is retired by rule 1555; the old `claude.*` ids are
 migrated by `RENAMED`), so a tick made on one AI's tab is the tick on every tab. An item an AI never reports reads a dim
 "n/a" with no ticks and tone 0 (none today: agy's Credits come from `/credits`); an item with no reading yet reads "–".
 Model limits draw every non-main group under a heading (Claude's Fable row, Codex's `additional_rate_limits` by name);
@@ -6741,10 +6741,10 @@ its quota (probe of agy 1.5.29, 2026-12-12; `agy usage` and `/credits` have none
 only in `flare.quickview.plans` and shown before this run's first reading, so a restart or a failed try never blanks
 it. Only a truly gone Claude login forgets Claude's plan (no credentials file, or a whole JSON with no token); a file
 that could not be read or is half-written during a token refresh does not. Only agy's API-key mode forgets agy's plan;
-"agy was not found" does not, since it can be a brief spawn failure. With Plan ticked and no plan, the foot
-says why: "Claude Code's login names no plan." (after a try) or "Start agy in a Flare tab once to read its plan.".
+"agy was not found" does not, since it can be a brief spawn failure. The Plan row is gone (rule 1555), so the foot no
+longer has a "no plan" line; the plan the card's facts carry is still read and kept as above.
 Held by `a_failed_try_still_gives_the_plan` and `only_a_gone_login_forgets_the_plan` (`usage_api.rs`),
-`plans_are_kept_per_ai` (`flare-settings` `quick_view.rs`), `claude_says_why_there_is_no_plan` (`quick_items.rs`) and
+`plans_are_kept_per_ai` (`flare-settings` `quick_view.rs`) and
 `the_plan_shows_when_the_limits_fail_and_is_kept` (`quickview_tests.rs`). `a_plan_that_comes_late_is_still_sent`
 (`flare-mcp` `agy_status_line.rs`) is a characterization test: it documents agy's late `plan_tier`, which the helper
 already forwarded. Not
@@ -6770,12 +6770,16 @@ have extra accounts with 8-hex ids; agy keeps one login. A file that is junk, an
 too long or a plan with a control character reads as nothing, so no path can leave the profile. Held by the tests of
 `flare-settings` `accounts.rs` and `paths_stay_in_the_profile` (`flare` `accounts.rs`). Source: Max, 2026-12-13 ("in settings add a new tab called accounts, here you can manage the account, change the avatar, you can see the status like is it logged in etc, you can delete or remove account, add new ones there too").
 
-1534. **Only the quick view switches the account in use, and the card shows it.** The Account item (`ai.account`,
-ticked by default after Plan) draws one row under the strip: avatar, email, " · plan". The whole row opens a menu
-upward with one line per account of the AI shown, a check on the one in use, then "Add account". Settings > Accounts
-never switches. The email is never part of the card's accessible label or a quick view item. Held by
-`the_account_item_joins_a_stored_list_once_ticked` (`flare-settings` `quick_view.rs`), `a_switch_changes_what_new_tabs_get`
-(`accounts_page.rs`). Source: Max, 2026-12-13 ("show the account in the quick view like the email"); Max, 2026-12-13 ("it needs a drop down since we're gonna use it to have multiple accounts for a given ai so you can easily switch").
+1534. **Only the quick view switches the account in use, and the card shows it in its list position.** The Account item
+(`ai.account`, ticked by default where Plan was) draws one 30 px row at its place in the list, among the words (after
+the limits, rule 1462; in Dials a full row), and only when the AI has an account to show. The row: avatar and email on
+the left, the plan in dim text at the right edge where the other rows' values end, no " · " between them, and a long
+email cut with "…" before the plan. The whole row opens a menu upward with one line per account of the AI shown, a
+check on the one in use, then "Add account". Settings > Accounts never switches. The email is never part of the card's
+accessible label or a quick view item. Held by `the_account_item_joins_a_stored_list_once_ticked` (`flare-settings`
+`quick_view.rs`), `the_account_row_follows_the_list_order` (`quick_items.rs`),
+`the_account_menu_opens_upward_inside_the_window` (`ui_tests` `quick_view.rs`) and `a_switch_changes_what_new_tabs_get`
+(`accounts_page.rs`). Source: Max, 2026-12-13 ("show the account in the quick view like the email"); Max, 2026-12-13 ("it needs a drop down since we're gonna use it to have multiple accounts for a given ai so you can easily switch"); Max, 2026-12-13 ("for account make it show it like this: email nothing plan all the way to the right no dot in between, so email and avatar is left aligned and plan is right aligned").
 
 1535. **New tabs get the account's variable; the default adds none.** (Open Claude tabs follow a switch: rule 1544.)
 An extra Claude
@@ -6886,3 +6890,12 @@ default account and moves the open Claude tabs as a pick does. Held by
 (`tab_host.rs`), `a_move_waits_for_a_signed_in_account` (`accounts_page.rs`),
 `a_relink_reports_its_links_and_never_brings_back_a_removed_folder` (`accounts.rs`) and
 `a_slow_exit_still_moves_and_an_end_stands` (`appctl` `claude_sessions_tests.rs`). Source: Max, 2026-12-13 ("i want old tabs to update to the new account, i usually wanna use it when my weekly usage is up").
+
+1555. **There is no Plan item; a stored list that names it still loads.** `ai.plan` is retired (`RETIRED` in
+`flare-settings` `quick_view.rs`): it is not in the item list, the defaults or the popover, and a stored usage list
+that names it (ticked or not) loads fine and drops it silently, never kept as an unknown id and never drawn. Account
+takes Plan's place when a stored list gets Account for the first time (rule 1537's `ADDED_ON` uses Plan as its anchor
+before Plan is dropped). The foot has no "no plan" line any more. Held by `a_stored_plan_item_drops_silently` and
+`the_account_item_joins_a_stored_list_once_ticked` (`flare-settings` `quick_view.rs`) and
+`the_popover_lists_each_section_under_its_heading` (`quick_items.rs`). Source: Max, 2026-12-13 ("also remove the
+option called plan for the quick view since account already shows that").

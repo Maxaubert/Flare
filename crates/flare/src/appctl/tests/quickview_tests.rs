@@ -338,7 +338,7 @@ fn a_drag_never_flickers_between_two_slots() {
     }
     assert_eq!(
         seen,
-        vec![0, 1, 2, 3, 4, 5, 6, 5, 4, 3, 2, 1, 0],
+        vec![0, 1, 2, 3, 4, 5, 4, 3, 2, 1, 0],
         "each slot once each way"
     );
     // Jitter ±3 px on each boundary (each row's midpoint, and the dead zone's edges).
@@ -380,9 +380,9 @@ fn an_item_never_leaves_its_section() {
     for d in [10.0, 100.0, 300.0, 500.0] {
         h.move_to(x, y + d);
     }
-    assert_eq!(drag_to(&f), Some(6), "the usage section's last slot");
+    assert_eq!(drag_to(&f), Some(5), "the usage section's last slot");
     assert!(
-        (f.h.comp.get_quick_drag_dy() - 180.0).abs() < 0.5,
+        (f.h.comp.get_quick_drag_dy() - 150.0).abs() < 0.5,
         "held at the section's foot: {}",
         f.h.comp.get_quick_drag_dy()
     );
@@ -401,7 +401,6 @@ fn an_item_never_leaves_its_section() {
         ids_of(&[
             "ai.models",
             "ai.five_hour",
-            "ai.plan",
             "ai.account",
             "ai.credits",
             "ai.agents",
@@ -558,7 +557,6 @@ fn the_release_commits_the_order_shown_with_no_jump() {
             "ai.models",
             "ai.weekly",
             "ai.five_hour",
-            "ai.plan",
             "ai.account",
             "ai.credits",
             "ai.agents"
@@ -593,7 +591,6 @@ fn the_keys_move_an_item_and_a_section_with_the_glide() {
             "ai.models",
             "ai.five_hour",
             "ai.weekly",
-            "ai.plan",
             "ai.account",
             "ai.credits",
             "ai.agents"
@@ -605,9 +602,9 @@ fn the_keys_move_an_item_and_a_section_with_the_glide() {
         "ai.weekly",
         "the highlight followed"
     );
-    // Down past Plan, Account, Credits and Agents to CPU (past the Performance heading), then Alt+Shift+Up:
+    // Down past Account, Credits and Agents to CPU (past the Performance heading), then Alt+Shift+Up:
     // Performance moves above usage.
-    for _ in 0..5 {
+    for _ in 0..4 {
         h.key_text(&down);
     }
     assert_eq!(
@@ -1014,22 +1011,18 @@ fn the_agy_hook_follows_its_switches() {
 
 /// Rule 1529: a failed try still shows Claude's plan from its login (Max, 2026-12-12: "it's not telling me what plan
 /// I'm on"), the failure still speaks in the foot and no limits time is stamped; the plan is kept for the next start,
-/// and a kept plan shows before any reading.
+/// and a kept plan is read before any reading. The Plan row is gone (rule 1555), so this reads the plan the card's
+/// facts carry.
 #[test]
 fn the_plan_shows_when_the_limits_fail_and_is_kept() {
     use crate::usage_api::{ApiAnswer, ClaudeReading, Failure};
     use flare_settings::quick_view::{remember_plan, remembered_plan};
     let f = live_side();
     let mut l = default_sections();
-    l[0].on = ids_of(&["ai.weekly", "ai.plan"]);
+    l[0].on = ids_of(&["ai.weekly"]);
     set_quickview_sections(&f.prefs, &l);
     f.ctl.borrow_mut().refresh();
-    let plan_row = |f: &Fx| {
-        card(f)
-            .into_iter()
-            .find(|(id, _)| id == "ai.plan")
-            .map(|(_, v)| v)
-    };
+    let plan_row = |f: &Fx| f.ctl.borrow().quick_facts().usage.plan;
     assert_ne!(plan_row(&f).as_deref(), Some("Max 20x"));
     let retry = unix_now() + 600;
     f.ctl.borrow_mut().on_msg(UiMsg::UsageApi(ApiAnswer {
