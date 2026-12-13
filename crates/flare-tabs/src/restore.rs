@@ -461,14 +461,12 @@ pub trait SessionLookup: Send + Sync {
         self.sessions(cwd).iter().any(|s| s == id)
     }
 
-    /// BLOCKING (the restore worker): [`SessionLookup::used`] in the store of the Claude account the tab ran under
-    /// (rule 1542): `None` for the default account, else an extra account's 8-hex id. By default an extra account's
-    /// store is not read, so its tab comes back as a new Claude, never with a session of the default store.
+    /// BLOCKING (the restore worker): [`SessionLookup::used`] for a tab of the Claude account `account` (rule 1542):
+    /// `None` for the default account, else an extra account's 8-hex id. Every account shares the user's own store of
+    /// conversations (rule 1543), so by default it is the same question.
     fn used_in(&self, cwd: &str, id: &str, account: Option<&str>) -> bool {
-        match account {
-            None => self.used(cwd, id),
-            Some(_) => false,
-        }
+        let _ = account;
+        self.used(cwd, id)
     }
 }
 
@@ -521,8 +519,8 @@ pub fn plan_restore_with(
 }
 
 /// [`plan_restore_with`] with each tab's Claude account (rule 1542): `used` reads the store of the account the tab ran
-/// under, and a Claude tab of an extra account with no saved session comes back as a new Claude, never with a session
-/// of the default store (`sessions` lists the default store only).
+/// under. Every account shares the user's own store of conversations (rule 1543), so a Claude tab of an extra account
+/// with no saved session gets the folder's newest free session as any other tab does.
 pub fn plan_restore_in(
     saved: &SavedTabs,
     exists: &dyn Fn(&str) -> bool,
@@ -559,7 +557,6 @@ pub fn plan_restore_in(
                         Some(SESSION_NEW) => None,
                         Some(id) => Some(id.to_string())
                             .filter(|id| !taken.contains(id) && used(cwd, id, account)),
-                        None if account.is_some() => None,
                         None => sessions(cwd)
                             .into_iter()
                             .find(|id| !named.contains(id.as_str()) && !taken.contains(id)),
@@ -983,7 +980,7 @@ mod tests {
     /// Rule 1542: a Claude tab of an extra account resumes its session only when that account's store holds it, and
     /// with no saved session it never takes one of the default store.
     #[test]
-    fn a_claude_tab_of_an_extra_account_resumes_from_that_accounts_store_only() {
+    fn a_claude_tab_of_an_extra_account_resumes_from_the_shared_store() {
         const SID: &str = "0f1e2d3c-4b5a-4968-8778-695a4b3c2d1e";
         const OTHER: &str = "1f1e2d3c-4b5a-4968-8778-695a4b3c2d1e";
         let mut a = st("C:\\w", Some(AgentKind::Claude));
@@ -1001,12 +998,10 @@ mod tests {
             |_: &str, id: &str, acct: Option<&str>| acct == Some("3fa9c2d1") && id == SID;
         let plan = plan_restore_in(&saved, &|_| true, &default_store, &in_account);
         assert_eq!(plan.tabs[0].resume.as_deref(), Some(SID));
-        assert_eq!(
-            plan.tabs[1].resume.as_deref(),
-            Some(CLAUDE_NEW),
-            "never the default store's session"
-        );
-        // Only the default store answers: the saved session is not resumed there.
+        // Rule 1543: the accounts share one store of conversations, so a tab with no saved session takes the folder's
+        // newest free one there, as a tab of the default account does.
+        assert_eq!(plan.tabs[1].resume.as_deref(), Some(OTHER));
+        // The lookup says the account's store lacks it: the saved session is not resumed.
         let only_default = |_: &str, id: &str, acct: Option<&str>| acct.is_none() && id == SID;
         let plan = plan_restore_in(&saved, &|_| true, &default_store, &only_default);
         assert_eq!(plan.tabs[0].resume.as_deref(), Some(CLAUDE_NEW));

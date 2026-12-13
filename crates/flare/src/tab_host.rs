@@ -139,6 +139,8 @@ pub struct TabHost {
     /// The account variables each tab's shell started with (its status line reports are kept only when they match the
     /// account in use, rule 1536).
     tab_env: RefCell<HashMap<String, Vec<(String, String)>>>,
+    /// This PC has more than one Claude account: a Claude resume gets `--allow-account-switch` (rule 1543).
+    account_switch: std::cell::Cell<bool>,
 }
 
 impl TabHost {
@@ -183,6 +185,7 @@ impl TabHost {
             hidden: RefCell::new(std::collections::HashSet::new()),
             account_env: RefCell::new(Vec::new()),
             tab_env: RefCell::new(HashMap::new()),
+            account_switch: std::cell::Cell::new(false),
         }
     }
 
@@ -194,18 +197,58 @@ impl TabHost {
 
     /// [`TabHost::plugin_env`] with the account variables `env` (rule 1535): a tab with no plugin folder still gets them.
     fn plugin_env_with(&self, env: Vec<(String, String)>) -> Option<PluginEnv> {
+        let account_switch = self.account_switch.get();
         match &self.plugin_dir {
             Some(dir) => Some(PluginEnv {
                 dir: dir.clone(),
                 on: agent_hooks_on(&self.prefs),
                 env,
+                account_switch,
             }),
-            None if !env.is_empty() => Some(PluginEnv {
+            None if !env.is_empty() || account_switch => Some(PluginEnv {
                 env,
+                account_switch,
                 ..PluginEnv::default()
             }),
             None => None,
         }
+    }
+
+    /// Whether a Claude resume lets another account continue its session (rule 1543): on while this PC has more than
+    /// one Claude account.
+    pub fn set_account_switch(&self, on: bool) {
+        self.account_switch.set(on);
+    }
+
+    pub fn account_switch(&self) -> bool {
+        self.account_switch.get()
+    }
+
+    /// A tab moved to another account (rule 1544): its shell is ended and a new one starts in the same tab, in `cwd`,
+    /// under `env`, resuming `resume`, exactly as a restored tab starts. The old shell's events end with its handle, so
+    /// its exit never reads as the tab closing. Nothing for a tab this host has no local shell of.
+    pub fn respawn_with(
+        &mut self,
+        id: &str,
+        cwd: &str,
+        resume: Option<&str>,
+        env: Vec<(String, String)>,
+    ) -> bool {
+        if !self.handles.contains_key(id) || self.hidden.borrow().contains(id) {
+            return false;
+        }
+        if self.handles.get(id).is_some_and(|h| h.shell_id().is_none()) {
+            return false;
+        }
+        let at = self.order.iter().position(|x| x == id);
+        self.kill(id);
+        self.spawn_with(id, cwd, resume, env);
+        // The tab keeps its place among the live ones.
+        if let Some(at) = at {
+            self.order.retain(|x| x != id);
+            self.order.insert(at.min(self.order.len()), id.to_string());
+        }
+        true
     }
 
     /// The account variables every NEW shell gets from now on (rule 1535); running shells keep theirs.
@@ -1200,6 +1243,64 @@ mod tests {
             "{last}"
         );
         assert!(!last.contains(SESSION));
+    }
+
+    /// Rule 1544: a tab moved to another account gets a new shell in the same tab: the old one is killed, the new one
+    /// starts in the folder under the new account's variable, resuming the session with `--allow-account-switch`, and
+    /// the old shell's end never reaches the window as the tab's exit.
+    #[test]
+    fn a_moved_tab_gets_a_new_shell_under_the_new_account_and_keeps_its_place() {
+        let (mut h, sp, _p) = host_over(pwsh_def(), None, Some(Vec::new()));
+        h.spawn("a", "C:\\a", None);
+        h.spawn("b", "C:\\b", None);
+        made(&sp, 2);
+        wait_until("the shells", || {
+            h.handle("a").is_some_and(|x| x.shell_id().is_some())
+        });
+        let _ = h.drain_events();
+        let dir = "C:\\p\\accounts\\claude\\3fa9c2d1".to_string();
+        h.set_account_switch(true);
+        assert!(h.respawn_with(
+            "a",
+            "C:\\a",
+            Some(SESSION),
+            vec![("CLAUDE_CONFIG_DIR".into(), dir.clone())]
+        ));
+        made(&sp, 3);
+        assert!(sp.made()[0].killed(), "the old shell is ended");
+        let m = &sp.made()[2];
+        assert_eq!(
+            env_of(m, "CLAUDE_CONFIG_DIR").as_deref(),
+            Some(dir.as_str())
+        );
+        assert_eq!(env_of(m, "FLARE_RESUME_ID").as_deref(), Some(SESSION));
+        let last = m.spec().args.last().cloned().unwrap_or_default();
+        assert!(
+            last.ends_with("claude --resume $r --allow-account-switch }"),
+            "{last}"
+        );
+        assert!(m.written().is_empty(), "nothing is typed");
+        assert_eq!(
+            h.tab_env_of("a"),
+            vec![("CLAUDE_CONFIG_DIR".to_string(), dir)]
+        );
+        assert_eq!(h.live_ids(), vec!["a".to_string(), "b".to_string()]);
+        std::thread::sleep(Duration::from_millis(100)); // sync-ok: test code only
+        let evs = h.drain_events();
+        assert!(
+            !evs.iter()
+                .any(|e| matches!(e, HostEvent::Exited { id, .. } if id == "a")),
+            "{evs:?}"
+        );
+        assert!(!h.respawn_with("nope", "C:\\a", None, Vec::new()));
+        // The default account: no variable; one Claude account: the line as before.
+        h.set_account_switch(false);
+        assert!(h.respawn_with("b", "C:\\b", Some(SESSION), Vec::new()));
+        made(&sp, 4);
+        let m = &sp.made()[3];
+        assert!(env_of(m, "CLAUDE_CONFIG_DIR").is_none());
+        let last = m.spec().args.last().cloned().unwrap_or_default();
+        assert!(last.ends_with("claude --resume $r }"), "{last}");
     }
 
     #[test]

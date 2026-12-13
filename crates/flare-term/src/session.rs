@@ -14,7 +14,7 @@ use crate::spare_opening::{OPENING_CURSOR_REPLY, Opening, scan_opening};
 use flare_shells::cwd::cd_command;
 use flare_shells::env::{CtlEnv, PluginEnv, plugin_key, pty_env};
 use flare_shells::list::{ShellDef, shell_by_id};
-use flare_shells::resume::{Launch, with_resume};
+use flare_shells::resume::{Launch, with_resume_switch};
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -832,7 +832,7 @@ impl SessionManager {
         tokens: &ShellTokens,
     ) -> SpawnSpec {
         let launch = match resume {
-            Some(r) => with_resume(def, r),
+            Some(r) => with_resume_switch(def, r, plugin.is_some_and(|p| p.account_switch)),
             None => Launch {
                 exe: def.exe.clone(),
                 args: def.args.clone(),
@@ -1769,11 +1769,13 @@ mod tests {
             dir: "C:\\PT\\claude-plugin".into(),
             on: true,
             env: Vec::new(),
+            account_switch: false,
         };
         let off = PluginEnv {
             dir: "C:\\PT\\claude-plugin".into(),
             on: false,
             env: Vec::new(),
+            account_switch: false,
         };
         m.prewarm("C:\\home", Some("pwsh"), Some(&on));
         m.prewarm("C:\\home", Some("pwsh"), Some(&off));
@@ -1850,6 +1852,7 @@ mod tests {
             dir: P_FLARE.into(),
             on: true,
             env: Vec::new(),
+            account_switch: false,
         };
         assert!(m.spawn("a", "C:\\x", Some("pwsh"), null(), None, Some(&on)));
         assert_eq!(
@@ -1879,6 +1882,7 @@ mod tests {
             dir: P_FLARE.into(),
             on: true,
             env: Vec::new(),
+            account_switch: false,
         };
         let off = PluginEnv {
             on: false,

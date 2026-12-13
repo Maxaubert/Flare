@@ -59,6 +59,20 @@ pub const CLAUDE_SHARED_FILES: [&str; 4] = [
 pub const CODEX_SHARED_DIRS: [&str; 3] = ["prompts", "rules", "skills"];
 pub const CODEX_SHARED_FILES: [&str; 2] = ["config.toml", "AGENTS.md"];
 
+/// The conversations every Claude account of this PC shares with `~/.claude` (rule 1543; Max, 2026-12-13: "i want old
+/// tabs to update to the new account"): the transcripts a resume reads (`projects`), the to-do lists and the file
+/// checkpoints of each session, as junctions. A tab moved to another account finds its session there.
+pub const CLAUDE_HISTORY_DIRS: [&str; 3] = ["projects", "todos", "file-history"];
+/// The prompt history (the Up key's list), a hard link made once: Claude adds lines to it in place.
+pub const CLAUDE_HISTORY_FILES: [&str; 1] = ["history.jsonl"];
+/// Codex's shared conversations: its session files (`codex resume` reads them) and the archived ones.
+pub const CODEX_HISTORY_DIRS: [&str; 2] = ["sessions", "archived_sessions"];
+/// Codex's prompt history and its session names, hard links made once.
+pub const CODEX_HISTORY_FILES: [&str; 2] = ["history.jsonl", "session_index.jsonl"];
+/// The name a history folder an account had of its own before the sharing is kept under, inside the account's folder:
+/// `projects.own`, then `projects.own-2` and so on.
+pub const OWN_SUFFIX: &str = ".own";
+
 /// A new extra account's id: 32 bits from the time and the process's random hasher keys.
 pub fn new_id() -> String {
     use std::hash::{BuildHasher, Hasher};
@@ -168,6 +182,10 @@ pub fn active_dir(ai: &str) -> Option<PathBuf> {
 pub struct AccountRead {
     pub email: Option<Email>,
     pub plan: Option<String>,
+    /// The account's login file is there (Claude's `.credentials.json`, Codex's `auth.json`; agy: it named an email).
+    /// Open tabs are moved to an extra account only once it is (rule 1544): a session started with no login would
+    /// stop at the sign-in.
+    pub login: bool,
 }
 
 /// Claude's folder and its `.claude.json` for an account: the default account's are `~/.claude` and `~/.claude.json`
@@ -196,6 +214,7 @@ pub fn claude_account_from(json: &str) -> AccountRead {
             .and_then(|o| o.get("planDisplayName"))
             .and_then(Value::as_str)
             .and_then(flare_settings::accounts::clean_plan),
+        login: false,
     }
 }
 
@@ -219,6 +238,7 @@ pub fn codex_account_from(auth: &str) -> AccountRead {
             .and_then(Value::as_str)
             .map(crate::usage_api::capital)
             .and_then(|p| flare_settings::accounts::clean_plan(&p)),
+        login: false,
     }
 }
 
@@ -333,6 +353,72 @@ pub fn shared_of(ai: &str) -> (&'static [&'static str], &'static [&'static str])
         "codex" => (&CODEX_SHARED_DIRS, &CODEX_SHARED_FILES),
         _ => (&[], &[]),
     }
+}
+
+/// What an AI's accounts share of their conversations with the user's own folder (rule 1543): (folders, files).
+pub fn history_of(ai: &str) -> (&'static [&'static str], &'static [&'static str]) {
+    match ai {
+        "claude" => (&CLAUDE_HISTORY_DIRS, &CLAUDE_HISTORY_FILES),
+        "codex" => (&CODEX_HISTORY_DIRS, &CODEX_HISTORY_FILES),
+        _ => (&[], &[]),
+    }
+}
+
+/// A free name for `name` kept aside in `acct` (`<name>.own`, `<name>.own-2`, ...).
+fn aside_name(acct: &Path, name: &str) -> PathBuf {
+    let first = acct.join(format!("{name}{OWN_SUFFIX}"));
+    // sync-ok: the accounts worker or a tab's start worker
+    if !first.exists() && !is_link(&first) {
+        return first;
+    }
+    (2..)
+        .map(|n| acct.join(format!("{name}{OWN_SUFFIX}-{n}")))
+        // sync-ok: the accounts worker or a tab's start worker
+        .find(|p| !p.exists() && !is_link(p))
+        .unwrap_or_else(|| acct.join(format!("{name}{OWN_SUFFIX}-x")))
+}
+
+/// Links an account's conversations back to the user's own folder `main` (rule 1543), so every account of the AI sees
+/// the same sessions: each history folder that exists in `main` becomes a junction (a symbolic link on macOS). A real
+/// folder the account made before the sharing is first renamed aside inside the account's folder
+/// (`projects.own`), never merged and never moved into `main`. Each history file is hard linked once, when the
+/// account has none (another drive: not shared); one it has is left as it is, so no line is ever lost. Nothing in
+/// `main` is ever written, moved or removed.
+pub fn link_history(ai: &str, main: &Path, acct: &Path) -> std::io::Result<()> {
+    let (dirs, files) = history_of(ai);
+    // sync-ok: the accounts worker or a tab's start worker
+    std::fs::create_dir_all(acct)?;
+    for d in dirs {
+        let from = main.join(d);
+        let to = acct.join(d);
+        // sync-ok: the accounts worker or a tab's start worker
+        if !from.is_dir() {
+            continue;
+        }
+        if is_link(&to) {
+            // sync-ok: the accounts worker or a tab's start worker
+            if to.is_dir() {
+                continue;
+            }
+            remove_link(&to)?;
+        // sync-ok: the accounts worker or a tab's start worker
+        } else if to.exists() {
+            // sync-ok: the account folder's own names only
+            std::fs::rename(&to, aside_name(acct, d))?;
+        }
+        dir_link(&from, &to)?;
+    }
+    for f in files {
+        let from = main.join(f);
+        let to = acct.join(f);
+        // sync-ok: the accounts worker or a tab's start worker
+        if !from.is_file() || to.exists() || is_link(&to) {
+            continue;
+        }
+        // sync-ok: the accounts worker or a tab's start worker; another drive: not shared
+        let _ = std::fs::hard_link(&from, &to);
+    }
+    Ok(())
 }
 
 /// Whether `p` is a link of any kind (a symbolic link or a junction), never followed.
@@ -708,19 +794,25 @@ impl AccountsIo for RealIo {
                 let mut r = std::fs::read_to_string(json)
                     .map(|t| claude_account_from(&t))
                     .unwrap_or_default();
+                let creds = cfg.join(".credentials.json");
                 if r.plan.is_none() {
                     // sync-ok: the accounts worker, never the UI thread
-                    r.plan = std::fs::read_to_string(cfg.join(".credentials.json"))
+                    r.plan = std::fs::read_to_string(&creds)
                         .ok()
                         .and_then(|t| crate::usage_api::plan_from(&t));
                 }
+                // sync-ok: the accounts worker, never the UI thread
+                r.login = creds.is_file();
                 r
             }
             "codex" => self
                 .login_dir(ai, id)
                 // sync-ok: the accounts worker, never the UI thread
                 .and_then(|d| std::fs::read_to_string(d.join("auth.json")).ok())
-                .map(|t| codex_account_from(&t))
+                .map(|t| AccountRead {
+                    login: true,
+                    ..codex_account_from(&t)
+                })
                 .unwrap_or_default(),
             "agy" => {
                 let Some(p) = program_here("agy", self.home.as_deref()) else {
@@ -731,10 +823,14 @@ impl AccountsIo for RealIo {
                     ..Default::default()
                 };
                 match crate::agy_usage::run_with(&p, &["login", "--status"], &opts, CHECK_MAX) {
-                    Ok((_, out)) => AccountRead {
-                        email: agy_email_from(&out),
-                        plan: None,
-                    },
+                    Ok((_, out)) => {
+                        let email = agy_email_from(&out);
+                        AccountRead {
+                            login: email.is_some(),
+                            email,
+                            plan: None,
+                        }
+                    }
                     Err(_) => AccountRead::default(),
                 }
             }
@@ -791,17 +887,23 @@ impl AccountsIo for RealIo {
         let acct = account_dir(&self.profile, ai, id)
             .ok_or_else(|| std::io::Error::other("not an extra account"))?;
         match self.main_dir(ai) {
-            Some(main) => link_shared(ai, &main, &acct),
+            Some(main) => {
+                link_shared(ai, &main, &acct)?;
+                link_history(ai, &main, &acct)
+            }
             // sync-ok: the accounts worker
             None => std::fs::create_dir_all(&acct),
         }
     }
 
     fn relink(&self, ai: &str, id: &str) {
-        if let (Some(main), Some(acct)) = (self.main_dir(ai), account_dir(&self.profile, ai, id))
-            && let Err(e) = link_shared(ai, &main, &acct)
-        {
-            log::warn!("accounts: the shared setup of a {ai} account could not be linked: {e}");
+        if let (Some(main), Some(acct)) = (self.main_dir(ai), account_dir(&self.profile, ai, id)) {
+            if let Err(e) = link_shared(ai, &main, &acct) {
+                log::warn!("accounts: the shared setup of a {ai} account could not be linked: {e}");
+            }
+            if let Err(e) = link_history(ai, &main, &acct) {
+                log::warn!("accounts: the history of a {ai} account could not be linked: {e}");
+            }
         }
     }
 
@@ -888,8 +990,20 @@ impl FakeIo {
             AccountRead {
                 email: Email::new(email),
                 plan: flare_settings::accounts::clean_plan(plan),
+                login: true,
             },
         ));
+    }
+
+    /// An account whose login file is gone (its read says so; the email and plan stay as the store has them).
+    #[cfg(test)]
+    pub fn set_no_login(&self, ai: &str, id: &str) {
+        let mut r = self.reads.lock().unwrap_or_else(PoisonError::into_inner);
+        let key = (ai.to_string(), id.to_string());
+        match r.iter_mut().find(|(k, _)| *k == key) {
+            Some((_, read)) => read.login = false,
+            None => r.push((key, AccountRead::default())),
+        }
     }
 
     pub fn set_status(&self, ai: &str, id: &str, s: Status) {
@@ -1170,7 +1284,10 @@ mod tests {
             !acct.join(".credentials.json").exists(),
             "the login is never shared"
         );
-        assert!(!acct.join("projects").exists(), "history is never shared");
+        assert!(
+            !acct.join("projects").exists(),
+            "the setup links share no history (link_history does)"
+        );
         // The account's copy went its own way (a rename): the next link makes it the user's again.
         std::fs::remove_file(acct.join("settings.json")).unwrap();
         std::fs::write(acct.join("settings.json"), "{\"changed\":1}").unwrap();
@@ -1197,11 +1314,30 @@ mod tests {
         std::fs::create_dir_all(main.join("hooks")).unwrap();
         std::fs::write(main.join("hooks").join("sentinel.txt"), "keep").unwrap();
         std::fs::write(main.join("CLAUDE.md"), "rules").unwrap();
+        // Rule 1543: the shared conversations sit behind junctions and a hard link; removing the account never
+        // reaches them.
+        std::fs::create_dir_all(main.join("projects").join("C--w")).unwrap();
+        std::fs::write(
+            main.join("projects").join("C--w").join("transcript.jsonl"),
+            "keep",
+        )
+        .unwrap();
+        std::fs::write(main.join("history.jsonl"), "prompts\n").unwrap();
         link_shared("claude", &main, &acct).unwrap();
-        std::fs::create_dir_all(acct.join("projects")).unwrap();
+        link_history("claude", &main, &acct).unwrap();
+        assert!(is_link(&acct.join("projects")));
         std::fs::write(acct.join(".credentials.json"), "x").unwrap();
         remove_account_dir(&acct).unwrap();
         assert!(!acct.exists());
+        assert_eq!(
+            std::fs::read_to_string(main.join("projects").join("C--w").join("transcript.jsonl"))
+                .unwrap(),
+            "keep"
+        );
+        assert_eq!(
+            std::fs::read_to_string(main.join("history.jsonl")).unwrap(),
+            "prompts\n"
+        );
         assert_eq!(
             std::fs::read_to_string(main.join("hooks").join("sentinel.txt")).unwrap(),
             "keep"
@@ -1214,6 +1350,95 @@ mod tests {
             remove_account_dir(&acct).is_ok(),
             "nothing to remove is fine"
         );
+    }
+
+    /// Rule 1543: every account of an AI sees the same conversations. Claude's `projects`, `todos` and
+    /// `file-history` and Codex's `sessions` become junctions to the user's own folder; the prompt history is a hard
+    /// link made once; a history folder the account had of its own is kept aside in the account's folder, never merged
+    /// into the user's; the login stays the account's own; and nothing in the user's folder is written.
+    #[test]
+    fn an_accounts_conversations_are_the_users_own() {
+        let t = tempfile::tempdir().unwrap();
+        let main = t.path().join("main");
+        let acct = t.path().join("acct");
+        let conv = main.join("projects").join("C--w");
+        std::fs::create_dir_all(&conv).unwrap();
+        std::fs::write(conv.join("5a1d0c2e.jsonl"), "session").unwrap();
+        std::fs::create_dir_all(main.join("todos")).unwrap();
+        std::fs::write(main.join("history.jsonl"), "one\n").unwrap();
+        std::fs::write(main.join(".credentials.json"), "LOGIN").unwrap();
+        // The account ran a session before the sharing: its folder is kept aside, whole.
+        std::fs::create_dir_all(acct.join("projects").join("C--x")).unwrap();
+        std::fs::write(acct.join("projects").join("C--x").join("old.jsonl"), "mine").unwrap();
+        link_history("claude", &main, &acct).unwrap();
+        assert!(is_link(&acct.join("projects")));
+        assert!(is_link(&acct.join("todos")));
+        assert!(
+            !acct.join("file-history").exists(),
+            "a folder the user has none of is not made"
+        );
+        assert_eq!(
+            std::fs::read_to_string(acct.join("projects").join("C--w").join("5a1d0c2e.jsonl"))
+                .unwrap(),
+            "session"
+        );
+        assert_eq!(
+            std::fs::read_to_string(acct.join("projects.own").join("C--x").join("old.jsonl"))
+                .unwrap(),
+            "mine"
+        );
+        assert!(
+            !main.join("projects").join("C--x").exists(),
+            "never merged into the user's own"
+        );
+        assert!(
+            !acct.join(".credentials.json").exists(),
+            "the login is never shared"
+        );
+        // A session written under the account lands in the user's own store, and a line added to the prompt
+        // history in place is the user's too.
+        std::fs::write(
+            acct.join("projects").join("C--w").join("6b2e1d3f.jsonl"),
+            "new",
+        )
+        .unwrap();
+        assert!(conv.join("6b2e1d3f.jsonl").is_file());
+        {
+            use std::io::Write;
+            let mut f = std::fs::OpenOptions::new()
+                .append(true)
+                .open(acct.join("history.jsonl"))
+                .unwrap();
+            f.write_all(b"two\n").unwrap();
+        }
+        assert_eq!(
+            std::fs::read_to_string(main.join("history.jsonl")).unwrap(),
+            "one\ntwo\n"
+        );
+        // Again: nothing changes, and the account's own prompt history is never replaced.
+        std::fs::remove_file(acct.join("history.jsonl")).unwrap();
+        std::fs::write(acct.join("history.jsonl"), "own\n").unwrap();
+        link_history("claude", &main, &acct).unwrap();
+        assert!(is_link(&acct.join("projects")));
+        assert!(!acct.join("projects.own-2").exists());
+        assert_eq!(
+            std::fs::read_to_string(acct.join("history.jsonl")).unwrap(),
+            "own\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(main.join("history.jsonl")).unwrap(),
+            "one\ntwo\n"
+        );
+        // Codex: its sessions.
+        let cmain = t.path().join("cmain");
+        let cacct = t.path().join("cacct");
+        std::fs::create_dir_all(cmain.join("sessions").join("2026")).unwrap();
+        std::fs::write(cmain.join("auth.json"), "LOGIN").unwrap();
+        link_history("codex", &cmain, &cacct).unwrap();
+        assert!(is_link(&cacct.join("sessions")));
+        assert!(cacct.join("sessions").join("2026").is_dir());
+        assert!(!cacct.join("auth.json").exists());
+        assert!(link_history("agy", &cmain, &cacct).is_ok());
     }
 
     #[test]

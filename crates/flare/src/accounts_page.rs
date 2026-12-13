@@ -123,6 +123,8 @@ pub struct AccountsHub {
     store: Accounts,
     loaded: bool,
     status: HashMap<(String, String), (Status, Option<i64>)>,
+    /// Whether each account's login file was there at its last read (rule 1544).
+    logins: HashMap<(String, String), bool>,
     confirm: Option<(String, String)>,
     checking: HashSet<(String, String)>,
     pick: Option<PickImage>,
@@ -144,6 +146,7 @@ impl AccountsHub {
             store: Accounts::default(),
             loaded: false,
             status: HashMap::new(),
+            logins: HashMap::new(),
             confirm: None,
             checking: HashSet::new(),
             pick: None,
@@ -388,6 +391,23 @@ impl AccountsHub {
         Effect::Switched(ai)
     }
 
+    /// Whether open tabs may be moved to this account now (rule 1544): the default account always; an extra one when its
+    /// last check said "Signed in", or, with no check yet, when its last read found its login file. "Signed out" and
+    /// "Login expired" never. A session moved to
+    /// an account with no login would stop at its sign-in.
+    pub fn signed_in(&self, ai: &str, id: &str) -> bool {
+        if id == DEFAULT_ID {
+            return true;
+        }
+        let key = (ai.to_string(), id.to_string());
+        match self.status.get(&key).map(|(s, _)| s) {
+            Some(Status::SignedIn) => true,
+            Some(Status::SignedOut | Status::Expired) => false,
+            // Not checked (the checks run while the Accounts page shows): the login file says.
+            _ => self.logins.get(&key).copied().unwrap_or(false),
+        }
+    }
+
     /// Links the shared setup of these extra accounts again, on a worker (rule 1539): a tab starts under them.
     pub fn relink_all(&self, picks: &[(String, String)]) {
         let picks: Vec<(&'static str, String)> = picks
@@ -517,6 +537,7 @@ impl AccountsHub {
                 Effect::Loaded
             }
             AccountsMsg::Read { ai, id, read } => {
+                self.logins.insert((ai.to_string(), id.clone()), read.login);
                 if self.store.set_read(ai, &id, read.email, read.plan) {
                     self.save();
                 }
@@ -699,6 +720,32 @@ mod tests {
         assert!(io.calls().contains(&format!("relink codex {new}")));
         h.switch("codex", DEFAULT_ID);
         crate::accounts::set_active_dir("codex", None);
+    }
+
+    /// Rule 1544: open tabs move only to an account that is signed in: the default always; an extra one once its read
+    /// found its login file, or a check said "Signed in"; "Signed out" and "Login expired" never.
+    #[test]
+    fn a_move_waits_for_a_signed_in_account() {
+        let (mut h, io, seen) = hub();
+        io.set_no_login("claude", "5be0a7c4");
+        assert!(!h.signed_in("claude", "3fa9c2d1"), "not read yet");
+        assert!(h.signed_in("claude", DEFAULT_ID));
+        h.start();
+        settle(&mut h, &seen);
+        assert!(h.signed_in("claude", "3fa9c2d1"));
+        assert!(!h.signed_in("claude", "5be0a7c4"), "no login file");
+        h.on_msg(AccountsMsg::Status {
+            ai: "claude",
+            id: "3fa9c2d1".into(),
+            status: Status::Expired,
+        });
+        assert!(!h.signed_in("claude", "3fa9c2d1"), "Login expired");
+        h.on_msg(AccountsMsg::Status {
+            ai: "claude",
+            id: "5be0a7c4".into(),
+            status: Status::SignedIn,
+        });
+        assert!(h.signed_in("claude", "5be0a7c4"), "a check said Signed in");
     }
 
     /// Rule 1537: Add makes the folder, then asks for the sign-in tab; agy has no Add.
