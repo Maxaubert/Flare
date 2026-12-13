@@ -6813,7 +6813,8 @@ rename is the user's again; a copy on another drive). Codex: `prompts`, `rules`,
 `the_shared_setup_links_back_and_main_is_never_touched` (`accounts.rs`). Source: Max, 2026-12-13 ("in settings add a new tab called accounts, here you can manage the account, change the avatar, you can see the status like is it logged in etc, you can delete or remove account, add new ones there too").
 
 1540. **The ⋯ menu is words only, with Remove in red after a rule.** "Change avatar…", "Use the default avatar",
-"Sign in again", "Open its folder" (not for agy), a rule, "Remove account" in red (not for the default). Held by
+"Sign in again" and "Open its folder" (neither for agy, whose sign-in Flare never starts, so its row has no
+"Sign in" button either), a rule, "Remove account" in red (not for the default). Held by
 `the_menu_follows_the_account` (`flare-settings` `page/accounts.rs`). Source: Max, 2026-12-13 ("in settings add a new tab called accounts, here you can manage the account, change the avatar, you can see the status like is it logged in etc, you can delete or remove account, add new ones there too").
 
 1541. **One default avatar, or the user's own picture.** The default is the first letter, dark `#1a1a1a` on a light
@@ -6828,7 +6829,12 @@ extra accounts as `"accounts":{"claude":"<id>","codex":"<id>"}`, and only those:
 no key, so a file with one account per AI is exactly as before. A restored tab starts with its own accounts (no key:
 the default ones, with no variable) even when another account is in use; a launch folder is a new tab and gets the
 accounts in use. A key that is not an 8-hex id of Claude or Codex reads as the default account, and an id the store no
-longer has falls back to the default. With only the default accounts, the store's first read changes nothing in the
+longer has falls back to the default. A Claude tab of an extra account resumes its saved session only when that
+account's own store (`<profile>/accounts/claude/<id>/projects`) holds it, and with no saved session it comes back as a
+new Claude, never with a session of the default store. With only the default accounts, the store's first read changes nothing in the
 quick view (no numbers forgotten, no poll restarted). Hidden sessions (rule 1302) still start under the accounts in use.
-Held by `a_tabs_own_accounts_round_trip_and_the_default_writes_nothing` (`flare-tabs` `restore.rs`) and
-`a_tabs_variables_name_its_accounts_and_nothing_else` (`accounts.rs`). Source: Max, 2026-12-13 ("it needs a drop down since we're gonna use it to have multiple accounts for a given ai so you can easily switch"), spec `docs/superpowers/specs/2026-12-13-accounts-design.md`.
+Held by `a_tabs_own_accounts_round_trip_and_the_default_writes_nothing` and
+`a_claude_tab_of_an_extra_account_resumes_from_that_accounts_store_only` (`flare-tabs` `restore.rs`),
+`a_tabs_variables_name_its_accounts_and_nothing_else` (`accounts.rs`), `an_extra_accounts_session_is_looked_up_in_its_own_store`
+(`sessions.rs`), `a_restored_tab_runs_under_its_own_account_and_keeps_it` (`appctl.rs`) and
+`a_switch_reads_the_account_again_and_the_first_read_switches_nothing` (`accounts_page.rs`). Source: Max, 2026-12-13 ("it needs a drop down since we're gonna use it to have multiple accounts for a given ai so you can easily switch"), spec `docs/superpowers/specs/2026-12-13-accounts-design.md`.

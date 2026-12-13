@@ -376,10 +376,15 @@ impl AccountsHub {
         }
         self.save();
         self.publish_active_dirs();
-        if id != DEFAULT_ID {
-            let id = id.to_string();
-            self.work("relink", move |io, _| io.relink(ai, &id));
-        }
+        // The account is read again (files only): one signed in since the last read shows its email and plan.
+        let id = id.to_string();
+        self.work("switch", move |io, post| {
+            if id != DEFAULT_ID {
+                io.relink(ai, &id);
+            }
+            let read = io.read(ai, &id);
+            Self::say(post, AccountsMsg::Read { ai, id, read });
+        });
         Effect::Switched(ai)
     }
 
@@ -667,6 +672,33 @@ mod tests {
         h.switch("claude", DEFAULT_ID);
         assert!(h.tab_env().is_empty());
         crate::accounts::set_active_dir("claude", None);
+    }
+
+    /// Rule 1534: a switch reads the account again (a new one signed in since shows its email), and the store's
+    /// first read with the default accounts alone switches nothing (rule 1542).
+    #[test]
+    fn a_switch_reads_the_account_again_and_the_first_read_switches_nothing() {
+        let (mut h, io, seen) = hub();
+        h.start();
+        let fx = settle(&mut h, &seen);
+        assert!(fx.contains(&Effect::Loaded));
+        assert!(!fx.iter().any(|e| matches!(e, Effect::Switched(_))));
+        assert_eq!(h.add("codex"), Effect::Redraw);
+        settle(&mut h, &seen);
+        let new = h.store().codex.list.last().unwrap().id.clone();
+        let reads = |io: &FakeIo| {
+            io.calls()
+                .iter()
+                .filter(|c| **c == format!("read codex {new}"))
+                .count()
+        };
+        let before = reads(&io);
+        assert_eq!(h.switch("codex", &new), Effect::Switched("codex"));
+        settle(&mut h, &seen);
+        assert_eq!(reads(&io), before + 1);
+        assert!(io.calls().contains(&format!("relink codex {new}")));
+        h.switch("codex", DEFAULT_ID);
+        crate::accounts::set_active_dir("codex", None);
     }
 
     /// Rule 1537: Add makes the folder, then asks for the sign-in tab; agy has no Add.

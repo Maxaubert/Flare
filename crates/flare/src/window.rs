@@ -1244,11 +1244,12 @@ fn run_window_with(
             host: tab_host,
             // Under --e2e nothing resumes the owner's real conversations, unless a scenario hands
             // over a sandboxed HOME with FLARE_E2E_SESSIONS=1.
-            lookup: crate::startup::session_lookup(
+            lookup: crate::startup::session_lookup_in(
                 e2e_on,
                 e2e::global()
                     .env(&["FLARE_E2E", "_SESSIONS"].concat())
                     .as_deref(),
+                Some(inst.profile.dir.clone()),
             ),
             // sync-ok: runs on the stat workers, never on the UI thread
             is_dir: Arc::new(|p: &str| Path::new(p).is_dir()),

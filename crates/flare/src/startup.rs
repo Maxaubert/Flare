@@ -606,15 +606,19 @@ pub fn apply_window_icon(hwnd: Option<isize>) {
 /// The lookup a start uses. Under `--e2e` nothing resumes the owner's real conversations (no
 /// sessions), unless a scenario hands over its own sandboxed HOME and says so with the
 /// `FLARE_E2E_SESSIONS=1` seam (`seam` is its value): then the transcript store of that HOME is read.
-pub fn session_lookup(
+/// It also reads the extra Claude accounts' stores in `profile` (rule 1542).
+pub fn session_lookup_in(
     e2e_on: bool,
     seam: Option<&str>,
+    profile: Option<std::path::PathBuf>,
 ) -> std::sync::Arc<dyn flare_tabs::restore::SessionLookup> {
-    session_lookup_with(
-        e2e_on,
-        seam,
-        flare_agent::resume::claude_home(),
-        std::env::var_os("CLAUDE_CONFIG_DIR"),
+    if e2e_on && seam != Some("1") {
+        return std::sync::Arc::new(flare_tabs::restore::NoSessions);
+    }
+    std::sync::Arc::new(
+        crate::sessions::ClaudeSessionLookup::new(flare_agent::resume::claude_home())
+            .with_config_dir(std::env::var_os("CLAUDE_CONFIG_DIR"))
+            .with_profile(profile),
     )
 }
 

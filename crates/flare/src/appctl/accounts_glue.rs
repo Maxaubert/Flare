@@ -208,10 +208,13 @@ impl AppCtl {
     pub(super) fn quick_has_account(&self, ai: AgentKind) -> bool {
         self.accounts.as_ref().is_some_and(|h| {
             let h = h.borrow();
+            // The row shows once the account in use has an email, and always while the AI has more than one
+            // account: an account not read yet (no email) never hides the menu that switches back. A lone default
+            // account with no email shows nothing, as before.
             h.loaded()
                 && h.store()
                     .of(ai.as_str())
-                    .is_some_and(|a| a.active().email.is_some())
+                    .is_some_and(|a| a.active().email.is_some() || a.list.len() > 1)
         })
     }
 

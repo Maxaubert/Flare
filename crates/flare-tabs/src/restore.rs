@@ -460,6 +460,16 @@ pub trait SessionLookup: Send + Sync {
     fn used(&self, cwd: &str, id: &str) -> bool {
         self.sessions(cwd).iter().any(|s| s == id)
     }
+
+    /// BLOCKING (the restore worker): [`SessionLookup::used`] in the store of the Claude account the tab ran under
+    /// (rule 1542): `None` for the default account, else an extra account's 8-hex id. By default an extra account's
+    /// store is not read, so its tab comes back as a new Claude, never with a session of the default store.
+    fn used_in(&self, cwd: &str, id: &str, account: Option<&str>) -> bool {
+        match account {
+            None => self.used(cwd, id),
+            Some(_) => false,
+        }
+    }
 }
 
 /// The M3 lookup: no sessions, so every Claude tab comes back as a plain shell.
@@ -505,6 +515,20 @@ pub fn plan_restore_with(
     sessions: &dyn Fn(&str) -> Vec<String>,
     used: &dyn Fn(&str, &str) -> bool,
 ) -> Restored {
+    plan_restore_in(saved, exists, sessions, &|cwd, id, account| {
+        account.is_none() && used(cwd, id)
+    })
+}
+
+/// [`plan_restore_with`] with each tab's Claude account (rule 1542): `used` reads the store of the account the tab ran
+/// under, and a Claude tab of an extra account with no saved session comes back as a new Claude, never with a session
+/// of the default store (`sessions` lists the default store only).
+pub fn plan_restore_in(
+    saved: &SavedTabs,
+    exists: &dyn Fn(&str) -> bool,
+    sessions: &dyn Fn(&str) -> Vec<String>,
+    used: &dyn Fn(&str, &str, Option<&str>) -> bool,
+) -> Restored {
     let mut tabs: Vec<RestoredTab> = Vec::new();
     let mut active = 0usize;
     // The sessions tabs saved as theirs: a tab without one never takes them (rule 1286).
@@ -525,27 +549,32 @@ pub fn plan_restore_with(
         .collect();
     // The sessions handed out so far: two tabs never resume one session.
     let mut taken: HashSet<String> = HashSet::new();
-    let mut resume_of = |cwd: &str, agent: Option<AgentKind>, session: Option<&str>| match agent {
-        Some(AgentKind::Codex) => Some(CODEX_RESUME.to_string()),
-        Some(AgentKind::Agy) => Some(AGY_RESUME.to_string()),
-        Some(AgentKind::Claude) => {
-            let id = match session {
-                Some(SESSION_NEW) => None,
-                Some(id) => Some(id.to_string()).filter(|id| !taken.contains(id) && used(cwd, id)),
-                None => sessions(cwd)
-                    .into_iter()
-                    .find(|id| !named.contains(id.as_str()) && !taken.contains(id)),
-            };
-            Some(match id {
-                Some(id) => {
-                    taken.insert(id.clone());
-                    id
+    let mut resume_of =
+        |cwd: &str, agent: Option<AgentKind>, session: Option<&str>, account: Option<&str>| {
+            match agent {
+                Some(AgentKind::Codex) => Some(CODEX_RESUME.to_string()),
+                Some(AgentKind::Agy) => Some(AGY_RESUME.to_string()),
+                Some(AgentKind::Claude) => {
+                    let id = match session {
+                        Some(SESSION_NEW) => None,
+                        Some(id) => Some(id.to_string())
+                            .filter(|id| !taken.contains(id) && used(cwd, id, account)),
+                        None if account.is_some() => None,
+                        None => sessions(cwd)
+                            .into_iter()
+                            .find(|id| !named.contains(id.as_str()) && !taken.contains(id)),
+                    };
+                    Some(match id {
+                        Some(id) => {
+                            taken.insert(id.clone());
+                            id
+                        }
+                        None => CLAUDE_NEW.to_string(),
+                    })
                 }
-                None => CLAUDE_NEW.to_string(),
-            })
-        }
-        None => None,
-    };
+                None => None,
+            }
+        };
     for (i, t) in saved.tabs.iter().enumerate() {
         // A remote tab's folder is the host's: it is never statted here, and a path that would reach this machine's
         // network (a UNC path) is never used here either, since nothing here opens it (rule 287).
@@ -556,7 +585,18 @@ pub fn plan_restore_with(
         if i == saved.active {
             active = tabs.len();
         }
-        let resume = resume_of(&t.cwd, t.agent.filter(|_| here), t.session.as_deref());
+        let account = t
+            .accounts
+            .iter()
+            .find(|(ai, _)| ai == "claude")
+            .map(|(_, id)| id.as_str())
+            .filter(|_| here);
+        let resume = resume_of(
+            &t.cwd,
+            t.agent.filter(|_| here),
+            t.session.as_deref(),
+            account,
+        );
         tabs.push(RestoredTab {
             accounts: here.then(|| t.accounts.clone()),
             cwd: t.cwd.clone(),
@@ -573,7 +613,7 @@ pub fn plan_restore_with(
         .filter(|h| !h.cwd.is_empty() && local_folder_ok(&h.cwd, exists))
         .map(|h| RestoredHidden {
             cwd: h.cwd.clone(),
-            resume: resume_of(&h.cwd, h.agent, h.session.as_deref()),
+            resume: resume_of(&h.cwd, h.agent, h.session.as_deref(), None),
             opener: h.opener.clone(),
             open_id: h.open_id.clone(),
             size: h.size,
@@ -676,11 +716,11 @@ pub fn resolve_restore_within(
             Err(_) => break,
         }
     }
-    plan_restore_with(
+    plan_restore_in(
         saved,
         &|p| present.get(p).copied().unwrap_or(true),
         &|p| lookup.sessions(p),
-        &|p, id| lookup.used(p, id),
+        &|p, id, account| lookup.used_in(p, id, account),
     )
 }
 
@@ -938,6 +978,38 @@ mod tests {
         let plan = plan_restore(&saved, &|_| true, &no_sessions);
         assert_eq!(plan.tabs[0].accounts.as_deref(), Some(&a.accounts[..]));
         assert_eq!(plan.tabs[1].accounts.as_deref(), Some(&[][..]));
+    }
+
+    /// Rule 1542: a Claude tab of an extra account resumes its session only when that account's store holds it, and
+    /// with no saved session it never takes one of the default store.
+    #[test]
+    fn a_claude_tab_of_an_extra_account_resumes_from_that_accounts_store_only() {
+        const SID: &str = "0f1e2d3c-4b5a-4968-8778-695a4b3c2d1e";
+        const OTHER: &str = "1f1e2d3c-4b5a-4968-8778-695a4b3c2d1e";
+        let mut a = st("C:\\w", Some(AgentKind::Claude));
+        a.session = Some(SID.into());
+        a.accounts = vec![("claude".into(), "3fa9c2d1".into())];
+        let mut b = st("C:\\w", Some(AgentKind::Claude));
+        b.accounts = vec![("claude".into(), "3fa9c2d1".into())];
+        let saved = SavedTabs {
+            tabs: vec![a, b],
+            active: 0,
+            hidden: Vec::new(),
+        };
+        let default_store = |_: &str| vec![OTHER.to_string()];
+        let in_account =
+            |_: &str, id: &str, acct: Option<&str>| acct == Some("3fa9c2d1") && id == SID;
+        let plan = plan_restore_in(&saved, &|_| true, &default_store, &in_account);
+        assert_eq!(plan.tabs[0].resume.as_deref(), Some(SID));
+        assert_eq!(
+            plan.tabs[1].resume.as_deref(),
+            Some(CLAUDE_NEW),
+            "never the default store's session"
+        );
+        // Only the default store answers: the saved session is not resumed there.
+        let only_default = |_: &str, id: &str, acct: Option<&str>| acct.is_none() && id == SID;
+        let plan = plan_restore_in(&saved, &|_| true, &default_store, &only_default);
+        assert_eq!(plan.tabs[0].resume.as_deref(), Some(CLAUDE_NEW));
     }
 
     fn no_sessions(_: &str) -> Vec<String> {
