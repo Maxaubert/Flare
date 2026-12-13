@@ -69,6 +69,10 @@ export component QuickSegmented inherits Rectangle {
             return reject;
         }
     }
+    // Takes the hover and presses in the 2 px gaps between the cells and around them, so the card under the strip
+    // does not light up (or open its popover) as the mouse moves from one logo to the next (Max, 2026-12-13: "when i
+    // move my cursor from one tab to the other there's a flicker of the quick view").
+    TouchArea { }
     for it[k] in root.items: Rectangle {
         x: Px.snap(2px + k * (root.w + 2px));
         y: 2px;
