@@ -6776,7 +6776,8 @@ an end belongs to the cell beside it, and cells made again keep the hover. A pre
 The logos' tips go through `quick-ai-tip` and ask for above (`tip_request_toward` with `TipSide::Above`), in the card and
 in the popover. With no leave between two logos, the last tip goes as soon as the next one is asked for. Sidebar rows
 keep their tip on the right. Held by `the_logo_under_the_pointer_is_lit_at_every_pixel_of_the_strip` and
-`a_logos_tip_is_above_it_and_never_hides_the_next_logos_highlight` (`quickview_tests.rs`), and
+`a_logos_tip_is_above_it_and_never_hides_the_next_logos_highlight`, `a_logo_in_the_popover_has_its_tip_above_it`
+(`quickview_tests.rs`), and
 `the_tip_never_takes_the_pointer` (`tip_tests.rs`). Source: Max, 2026-12-13 ("don't show the tooltip to the sides of the
 icons, have them above the icons").
 

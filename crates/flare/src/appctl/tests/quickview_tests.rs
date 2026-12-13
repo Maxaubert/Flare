@@ -1195,10 +1195,10 @@ pub(super) fn lit(px: [u8; 4], plain: [u8; 4]) -> bool {
 fn the_logo_under_the_pointer_is_lit_at_every_pixel_of_the_strip() {
     let mut bad = Vec::new();
     // The selected logo has its own fill, so each logo is also looked at while another is selected. The whole strip
-    // once; at the other scales and the other way round only near the cells' edges (a frame takes long to draw).
+    // at 100 percent; at 150, and the other way round, only near the cells' edges (a frame takes long to draw).
     for (scale, selected, whole) in [
         (1.0_f32, "claude", true),
-        (1.0, "agy", false),
+        (1.0, "agy", true),
         (1.5, "claude", false),
         (1.5, "agy", false),
     ] {
@@ -1292,4 +1292,25 @@ fn a_logos_tip_is_above_it_and_never_hides_the_next_logos_highlight() {
         assert_eq!(c.get_tip_text().as_str(), names[to]);
         assert_eq!(c.get_tip_side(), 1, "above");
     }
+}
+
+/// Rule 1590: the popover's strip asks for its tips above the logos too.
+#[test]
+fn a_logo_in_the_popover_has_its_tip_above_it() {
+    let f = live_strip(1.0);
+    f.ctl.borrow_mut().quick_clicked();
+    f.h.advance(0);
+    let c = &f.h.comp;
+    assert!(c.get_quick_popover_open());
+    // The strip is 12 px in on both sides, under the 24 px title; the middle logo.
+    let top = c.get_quick_pop_y() + 12.0 + 24.0 + 6.0;
+    let mid = c.get_quick_pop_x() + c.get_quick_pop_w() / 2.0;
+    f.h.move_to(mid, top + 11.0);
+    f.h.advance(0);
+    rest(&f);
+    assert!(c.get_tip_visible());
+    assert_eq!(c.get_tip_text().as_str(), "Codex");
+    assert_eq!(c.get_tip_side(), 1, "above");
+    assert!(c.get_tip_y() + c.get_tip_h() <= top);
+    assert!((c.get_tip_x() + c.get_tip_arrow() - mid).abs() <= 1.0);
 }
