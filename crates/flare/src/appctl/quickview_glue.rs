@@ -227,8 +227,16 @@ fn look_for_ais() -> Vec<AgentKind> {
     if claude {
         found.push(AgentKind::Claude);
     }
-    if crate::codex_usage::codex_home()
-        .is_some_and(|h| crate::codex_usage::codex_found(&h).is_some())
+    // The account in use, or the user's own Codex home: an extra account that is not signed in yet never hides Codex
+    // from the strip, where its account menu switches back (rule 1534).
+    let own_codex = crate::codex_usage::codex_home_of(
+        std::env::var_os("CODEX_HOME").as_deref(),
+        home.as_deref(),
+    );
+    if [crate::codex_usage::codex_home(), own_codex]
+        .into_iter()
+        .flatten()
+        .any(|h| crate::codex_usage::codex_found(&h).is_some())
     {
         found.push(AgentKind::Codex);
     }
