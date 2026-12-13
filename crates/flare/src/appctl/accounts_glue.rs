@@ -3,7 +3,7 @@
 //! sign-in tab.
 
 use flare_agent::kinds::{AgentKind, CLAUDE_LOGIN, CODEX_LOGIN};
-use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use slint::{ModelRc, VecModel};
 
 use super::AppCtl;
 use crate::accounts::{DEFAULT_ID, account_dir, multi, var_of};
@@ -100,10 +100,10 @@ impl AppCtl {
             env.push((var.to_string(), dir.to_string_lossy().into_owned()));
         }
         let home = crate::app_facts::home();
-        let tab = self.model.open_tab(&home);
-        self.deps.host.spawn_with(&tab, &home, Some(marker), env);
-        self.note_spawn(&tab, &home, false);
-        self.hub.on_spawned(&tab, &home, None);
+        let tab = self.model.open_tab(home);
+        self.deps.host.spawn_with(&tab, home, Some(marker), env);
+        self.note_spawn(&tab, home, false);
+        self.hub.on_spawned(&tab, home, None);
         self.refresh();
         self.focus_terminal();
     }
@@ -200,25 +200,4 @@ impl AppCtl {
         let e = hub.borrow_mut().add(ai.as_str());
         self.accounts_effect(e);
     }
-}
-
-/// The window's callbacks of the account row and menu.
-pub(crate) fn bind(app: &AppWindow, rc: &std::rc::Rc<std::cell::RefCell<AppCtl>>) {
-    let weak = std::rc::Rc::downgrade(rc);
-    app.on_quick_account_picked(move |id: SharedString| {
-        if let Some(rc) = weak.upgrade()
-            && let Ok(mut c) = rc.try_borrow_mut()
-        {
-            c.quick_account_picked(&id);
-        }
-    });
-    let weak = std::rc::Rc::downgrade(rc);
-    app.on_quick_account_add(move || {
-        if let Some(rc) = weak.upgrade()
-            && let Ok(mut c) = rc.try_borrow_mut()
-        {
-            c.quick_account_add();
-        }
-    });
-    let _ = app.as_weak();
 }

@@ -26,7 +26,7 @@ const APP: &str = include_str!("../../ui/app.slint");
 /// after it, under a plugin's question and the close question. The plugins' notices (`PluginNotices`, rule 1275) are
 /// a pop with the staged toast they stack under. The sidebar quick view's popover (`QuickViewPopover`, rule 1405) is a
 /// pop like the Plugins dropdown, under the menus.
-const RANKS: [(&str, u8, &str); 27] = [
+const RANKS: [(&str, u8, &str); 28] = [
     ("ThumbBubble", 1, "pop"),
     ("UpdateNotice", 1, "pop"),
     ("StagedToast", 1, "pop"),
@@ -34,6 +34,7 @@ const RANKS: [(&str, u8, &str); 27] = [
     ("SelectMenu", 1, "pop"),
     ("PluginsDropdown", 1, "pop"),
     ("QuickViewPopover", 1, "pop"),
+    ("QuickAccountMenu", 1, "pop"),
     ("ContextMenu", 2, "menu"),
     ("OverflowList", 2, "menu"),
     ("ThemeEditor", 3, "picker"),

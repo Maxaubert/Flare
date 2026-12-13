@@ -1547,7 +1547,9 @@ impl AppCtl {
         bind!(app, rc, on_quick_link_clicked, |c| c.quick_link_clicked());
         bind!(app, rc, on_quick_ai_picked, |c, id: SharedString| c
             .quick_ai_picked(&id));
-        accounts_glue::bind(app, rc);
+        bind!(app, rc, on_quick_account_picked, |c, id: SharedString| c
+            .quick_account_picked(&id));
+        bind!(app, rc, on_quick_account_add, |c| c.quick_account_add());
         bind!(app, rc, on_plugins_clicked, |c| c.plugins_clicked());
         bind!(app, rc, on_plugins_dismissed, |c| c.plugins_dismissed());
         bind!(app, rc, on_plugin_top_clicked, |c, i: i32| c

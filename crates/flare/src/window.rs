@@ -1788,7 +1788,7 @@ fn run_window_with(
                             seam,
                         },
                         ("Picture (PNG or JPG)", &["png", "jpg", "jpeg"]),
-                        move |p| answer(p),
+                        answer,
                     );
                 }));
             }

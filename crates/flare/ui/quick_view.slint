@@ -583,11 +583,12 @@ component QuickAccountLine inherits Rectangle {
             horizontal-stretch: 0;
         }
     }
+    // Grown by one stroke and moved back by half, so the 16-unit box maps to 12 px.
     if root.line.on: Path {
-        x: parent.width - 22px;
-        y: (parent.height - 12px) / 2;
-        width: 12px;
-        height: 12px;
+        x: parent.width - 22px - 0.8px;
+        y: (parent.height - 12px) / 2 - 0.8px;
+        width: 12px + 1.6px;
+        height: 12px + 1.6px;
         viewbox-width: 16;
         viewbox-height: 16;
         commands: Glyphs.check;

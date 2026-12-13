@@ -1354,6 +1354,7 @@ mod tests {
                 uptime: Some(3 * 86_400 + 4 * 3600 + 120),
             },
             limits_at: Some(NOW - 180),
+            account: false,
         }
     }
 
@@ -1552,7 +1553,10 @@ mod tests {
         only_gpu[0].on.clear();
         only_gpu[1].on = ids(&["pc.gpu"]);
         let forced = in_force(&only_gpu, &caps);
-        assert_eq!(shown_ids(&forced, &caps), vec!["ai.weekly", "ai.models"]);
+        assert_eq!(
+            shown_ids(&forced, &caps),
+            vec!["ai.weekly", "ai.models", "ai.account"]
+        );
         assert_eq!(flip(&forced, &caps, "pc.gpu"), None, "not listed here");
     }
 
@@ -1570,7 +1574,7 @@ mod tests {
                 .collect()
         };
         let before = rows(&list);
-        for id in ["ai.weekly", "ai.models", "pc.cpu", "pc.ram"] {
+        for id in ["ai.weekly", "ai.models", "ai.account", "pc.cpu", "pc.ram"] {
             list = flip(&list, &caps, id).unwrap();
         }
         assert_eq!(rows(&list), before, "no row moved");
@@ -1594,7 +1598,7 @@ mod tests {
             .filter(|p| p.item.is_none())
             .map(|p| (p.name.as_str(), p.y))
             .collect();
-        let usage_h = HEAD_H + 6.0 * PICK_H + SECTION_FOOT;
+        let usage_h = HEAD_H + 7.0 * PICK_H + SECTION_FOOT;
         assert_eq!(
             heads,
             vec![("USAGE", 0.0), ("PERFORMANCE", usage_h + SECTION_SPACE)]
@@ -1602,7 +1606,7 @@ mod tests {
         let first: Vec<(&str, bool)> = p
             .iter()
             .skip(1)
-            .take(6)
+            .take(7)
             .map(|p| (p.id(), p.ticked))
             .collect();
         assert_eq!(
@@ -1612,6 +1616,7 @@ mod tests {
                 ("ai.models", true),
                 ("ai.five_hour", false),
                 ("ai.plan", false),
+                ("ai.account", true),
                 ("ai.credits", false),
                 ("ai.agents", false),
             ]
@@ -1640,6 +1645,7 @@ mod tests {
                 "ai.models",
                 "ai.five_hour",
                 "ai.plan",
+                "ai.account",
                 "ai.credits"
             ],
             "CPU went home; the missing usage items joined"
@@ -1653,6 +1659,7 @@ mod tests {
                 "ai.models",
                 "ai.five_hour",
                 "ai.plan",
+                "ai.account",
                 "ai.credits",
                 "ai.agents",
             ],
@@ -1666,6 +1673,7 @@ mod tests {
                 "ai.models",
                 "ai.five_hour",
                 "ai.plan",
+                "ai.account",
                 "ai.credits",
                 "ai.agents"
             ]

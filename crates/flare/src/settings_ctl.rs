@@ -94,8 +94,6 @@ pub enum SettingsMsg {
     Mods,
     /// A worker of the Machines page answered (remote sessions PR 7).
     Machines(crate::machines_page::MachinesMsg),
-    /// The accounts changed: the Accounts page draws them again.
-    AccountsChanged,
     /// The shell restart of the App icon row finished (rule 1263): Ok, or a short reason.
     ShellRestarted(Result<(), String>),
 }
@@ -1334,7 +1332,6 @@ impl SettingsCtl {
                     self.push_pair_code(&app);
                 }
             }
-            SettingsMsg::AccountsChanged => self.accounts_changed(),
             SettingsMsg::ShellRestarted(r) => {
                 self.restarting = false;
                 // The reason is a short word or two with no path in it (rule 1263).

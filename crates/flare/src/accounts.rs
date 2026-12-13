@@ -17,7 +17,7 @@ use std::time::Duration;
 use serde_json::Value;
 
 pub use flare_settings::accounts::{
-    AIS, Accounts, DEFAULT_ID, Email, avatar_rel, dir_rel, initial, multi, valid_id,
+    AIS, Accounts, DEFAULT_ID, Email, avatar_rel, dir_rel, initial, multi,
 };
 pub use flare_settings::page::accounts::Status;
 
@@ -882,6 +882,7 @@ impl FakeIo {
             .push(what);
     }
 
+    #[cfg(test)]
     pub fn calls(&self) -> Vec<String> {
         self.calls
             .lock()

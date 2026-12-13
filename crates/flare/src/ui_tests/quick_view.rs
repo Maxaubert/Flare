@@ -126,6 +126,7 @@ fn card_with(list: &[QuickSection], f: &Facts) -> (Vec<QuickRow>, f32) {
                 qi::Kind::Text => 2,
                 qi::Kind::Heading => 3,
                 qi::Kind::Strip => 4,
+                qi::Kind::Account => 5,
                 _ => 0,
             },
             na: r.item.na,
@@ -773,12 +774,12 @@ fn the_keys_walk_the_items_tick_and_move() {
     assert_eq!(p.take(), vec!["toggle ai.weekly"]);
     p.h.key_alt(&down);
     assert_eq!(p.take(), vec!["key ai.weekly 1 false"]);
-    for _ in 0..6 {
+    for _ in 0..7 {
         p.h.key_text(&down);
     }
-    assert_eq!(p.h.comp.get_hi(), 8, "over the Performance heading to CPU");
+    assert_eq!(p.h.comp.get_hi(), 9, "over the Performance heading to CPU");
     p.h.key_text(&up);
-    assert_eq!(p.h.comp.get_hi(), 6, "back over it to Agents working");
+    assert_eq!(p.h.comp.get_hi(), 7, "back over it to Agents working");
     let alt_shift_up = || {
         let alt = SharedString::from(char::from(Key::Alt));
         let shift = SharedString::from(char::from(Key::Shift));
@@ -955,15 +956,22 @@ fn the_commit_draws_the_new_order_with_no_jump() {
 /// Rule 1416: the foot shows only when something is wrong or missing, and grows a line for each.
 #[test]
 fn the_foot_shows_only_on_a_problem_or_no_reading() {
+    // The Performance section ends at RAM, so the popover with its tallest foot still fits the 760 px preview.
+    let short = || {
+        let mut l = defaults();
+        l[1].items.retain(|id| id == "pc.cpu" || id == "pc.ram");
+        l[1].on.retain(|id| id == "pc.cpu" || id == "pc.ram");
+        l
+    };
     let h = |limits, account| {
-        pop_with(1.0, &defaults(), limits, account, None)
+        pop_with(1.0, &short(), limits, account, None)
             .h
             .comp
             .get_card_h()
     };
     let fine = h(true, AccountNote::Fine);
     let base = 12.0 + 24.0 + 8.0 + 12.0;
-    let (_, list_h, _) = pick_models(&defaults(), None);
+    let (_, list_h, _) = pick_models(&short(), None);
     assert!(near(fine, base + list_h, 1.0), "{fine}");
     let busy = h(true, AccountNote::Failed(Failure::Busy, NOW + 600));
     assert!(
@@ -1403,6 +1411,159 @@ fn screenshots_of_the_card_and_the_popover() {
         c.set_quick_open(true);
         h.advance(0);
         save(h.render(), "window-popover");
+    }
+}
+
+// ---- the account row and its menu (rule 1534) ----
+
+/// The account in use and the menu's lines, placeholder addresses only.
+fn accounts() -> (crate::QuickAccount, Vec<crate::QuickAccount>) {
+    let line = |id: &str, email: &str, plan: &str, on: bool| crate::QuickAccount {
+        id: id.into(),
+        email: email.into(),
+        plan: plan.into(),
+        letter: email[..1].to_uppercase().into(),
+        own: false,
+        avatar: slint::Image::default(),
+        on,
+    };
+    let lines = vec![
+        line("default", "name@example.com", "Max 20x", true),
+        line("3fa9c2d1", "work@company.com", "Pro", false),
+        line("5be0a7c4", "side.project@example.com", "Max 5x", false),
+    ];
+    (lines[0].clone(), lines)
+}
+
+/// The whole window with the account row on the card (under the strip) and, when `open`, its menu.
+fn window_with_account(s: f32, open: bool) -> Harness<AppWindow> {
+    let list = sections(
+        &["ai.account", "ai.weekly", "ai.five_hour"],
+        SectionStyle::Bars,
+        &["pc.cpu", "pc.ram"],
+        SectionStyle::Bars,
+    );
+    let f = Facts {
+        strip: true,
+        account: true,
+        ..facts()
+    };
+    let h = Harness::new(s, 1000, 720, || {
+        AppWindow::new().expect("the window builds")
+    });
+    let look = flare_theme::look::apply_look(&flare_theme::look::LookInput {
+        theme_id: flare_theme::preset::DEFAULT_TERM_THEME,
+        custom: None,
+        draft: None,
+        background: None,
+        accent: None,
+        secondary: None,
+        edges: flare_theme::edges::DEFAULT_WINDOW_EDGES,
+    });
+    crate::chrome_apply::apply_chrome(&h.comp, &look);
+    let c = &h.comp;
+    c.set_layout_vertical(true);
+    c.set_has_tabs(true);
+    c.set_tab_rows(ModelRc::new(VecModel::from(tab_rows(2))));
+    let (rows, ch) = card_with(&list, &f);
+    let strip_y = rows.iter().find(|r| r.kind == 4).map_or(0.0, |r| r.y);
+    let account_y = rows
+        .iter()
+        .find(|r| r.kind == 5)
+        .map(|r| r.y)
+        .expect("the account row");
+    c.set_quick_rows(ModelRc::new(VecModel::from(rows)));
+    c.set_quick_content_h(ch);
+    c.set_quick_shown(true);
+    c.set_quick_ais(ModelRc::new(VecModel::from(three_ais(0))));
+    c.set_quick_ai_sel(0);
+    c.set_quick_strip_y(strip_y);
+    let (current, lines) = accounts();
+    c.set_quick_account(current);
+    c.set_quick_account_lines(ModelRc::new(VecModel::from(lines)));
+    c.set_quick_account_y(account_y);
+    h.advance(0);
+    if open {
+        c.set_quick_account_x(c.get_quick_card_x() + 4.0);
+        c.set_quick_account_top(c.get_quick_card_y() + account_y);
+        c.set_quick_account_w(c.get_quick_card_w() - 8.0);
+        c.set_quick_account_open(true);
+        h.advance(0);
+    }
+    h
+}
+
+/// Rule 1534: the account row sits under the strip, and its menu opens upward, above the row and inside the window,
+/// one 32 px line per account and "Add account" after a rule.
+#[test]
+fn the_account_menu_opens_upward_inside_the_window() {
+    for s in [1.0_f32, 1.5] {
+        let h = window_with_account(s, true);
+        let f = h.render();
+        let c = &h.comp;
+        let row_top = c.get_quick_account_top();
+        assert!(row_top > 0.0 && row_top < 720.0, "{row_top}");
+        // The menu's panel is the window's lightest-edged box above the row: its ground differs from the terminal's
+        // just above the row's top.
+        let x = h.phys(c.get_quick_account_x() + 20.0);
+        let above = f.px(x, h.phys(row_top - 12.0));
+        let far = f.px(
+            x,
+            h.phys(row_top - 4.0 - (5.0 * 2.0 + 3.0 * 32.0 + 9.0 + 32.0) - 12.0),
+        );
+        assert_ne!(above, far, "the menu covers the space just above the row");
+    }
+}
+
+/// The check on the account in use spans 9.6 of the glyph's 16 units at 12 px, plus its 1.6 px stroke, at every scale.
+#[test]
+fn the_account_menus_check_draws_at_full_size_at_every_scale() {
+    for s in SCALES {
+        let h = window_with_account(s, true);
+        let f = h.render();
+        let c = &h.comp;
+        let menu_w = c.get_quick_account_w().max(260.0);
+        let menu_h = 5.0 * 2.0 + 3.0 * 32.0 + 9.0 + 32.0;
+        let menu_x = c.get_quick_account_x().min(1000.0 - menu_w - 4.0).max(4.0);
+        let menu_y = (c.get_quick_account_top() - menu_h - 4.0).max(4.0);
+        // The first line (the account in use): its check sits 22 px in from the line's right edge.
+        let line_right = menu_x + 5.0 + (menu_w - 10.0);
+        let bright = |p: [u8; 4]| p[0] > 150 && p[1] > 150 && p[2] > 150;
+        let (l, _, r, _) = f
+            .bbox_where(
+                h.phys(line_right - 26.0),
+                h.phys(menu_y + 5.0 + 4.0),
+                h.phys(line_right - 6.0),
+                h.phys(menu_y + 5.0 + 28.0),
+                bright,
+            )
+            .expect("the check");
+        let w = (r + 1 - l) as f32 / s;
+        let want = 9.6 / 16.0 * 12.0 + 1.6;
+        assert!(
+            (w - want).abs() <= 1.5,
+            "@{s}: the check is {w} px wide, want {want}"
+        );
+    }
+}
+
+#[test]
+fn screenshots_of_the_account_row_and_menu() {
+    let Ok(dir) = std::env::var("FLARE_ACCOUNTS_SHOTS") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("the folder");
+    for s in [1.0_f32, 1.5] {
+        let pct = (s * 100.0) as u32;
+        window_with_account(s, false)
+            .render()
+            .save_png(&dir.join(format!("quick-account-row-{pct}.png")))
+            .unwrap();
+        window_with_account(s, true)
+            .render()
+            .save_png(&dir.join(format!("quick-account-menu-{pct}.png")))
+            .unwrap();
     }
 }
 

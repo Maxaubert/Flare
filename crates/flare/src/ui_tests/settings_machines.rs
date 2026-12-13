@@ -219,6 +219,7 @@ fn the_rail_lists_machines_after_plugins() {
             "appearance",
             "terminal",
             "agents",
+            "accounts",
             "dictation",
             "mods",
             "machines",

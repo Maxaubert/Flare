@@ -38,12 +38,8 @@ pub enum AccountsMsg {
         id: String,
         ok: bool,
     },
-    /// A removed account's folder is gone (or not).
-    Removed {
-        ai: &'static str,
-        id: String,
-        ok: bool,
-    },
+    /// A removed account's folder is gone, or left with a warning in the log.
+    Removed,
     /// The file picker answered for an account's avatar.
     Picked {
         ai: &'static str,
@@ -116,6 +112,7 @@ impl AccountsHub {
     }
 
     /// The clock (seconds), for the tests.
+    #[cfg(test)]
     pub fn with_clock(mut self, clock: Arc<dyn Fn() -> i64 + Send + Sync>) -> AccountsHub {
         self.clock = clock;
         self
@@ -123,10 +120,6 @@ impl AccountsHub {
 
     pub fn set_pick(&mut self, pick: PickImage) {
         self.pick = Some(pick);
-    }
-
-    pub fn set_agy_here(&mut self, on: bool) {
-        self.agy_here = on;
     }
 
     fn work(&self, name: &str, job: impl FnOnce(&dyn AccountsIo, &Post) + Send + 'static) {
@@ -386,15 +379,11 @@ impl AccountsHub {
         self.save();
         let rm = id.to_string();
         self.work("remove", move |io, post| {
-            let ok = match io.remove(ai, &rm) {
-                Ok(()) => true,
-                Err(e) => {
-                    log::warn!("accounts: a removed {ai} account's folder is left: {e}");
-                    false
-                }
-            };
+            if let Err(e) = io.remove(ai, &rm) {
+                log::warn!("accounts: a removed {ai} account's folder is left: {e}");
+            }
             io.drop_avatar(ai, &rm);
-            Self::say(post, AccountsMsg::Removed { ai, id: rm, ok });
+            Self::say(post, AccountsMsg::Removed);
         });
         if was_active {
             self.publish_active_dirs();
@@ -464,7 +453,7 @@ impl AccountsHub {
                     Effect::Redraw
                 }
             }
-            AccountsMsg::Removed { .. } => Effect::Redraw,
+            AccountsMsg::Removed => Effect::Redraw,
             AccountsMsg::Picked { ai, id, file } => {
                 if let Some(file) = file {
                     self.work("avatar", move |io, post| {
@@ -546,7 +535,11 @@ mod tests {
         h.start();
         settle(&mut h, &seen);
         let info = h.info();
-        assert_eq!(info.rows.len(), 4, "three Claude accounts and one Codex");
+        assert_eq!(
+            info.rows.len(),
+            5,
+            "three Claude accounts, one Codex and agy's"
+        );
         assert_eq!(info.rows[0].email, "name@example.com");
         assert!(info.rows[0].in_use && info.rows[0].default);
         assert_eq!(info.rows[1].email, "work@company.com");

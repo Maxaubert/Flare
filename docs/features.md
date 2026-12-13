@@ -3530,3 +3530,32 @@ strip). User doc: `docs/quick-view.md`.
   the Agents page tests in `flare-settings`.
 - **Not yet.** Following the focused terminal tab, an "All" tab, UI tests of the strip's keys and tooltips, new
   screenshots, and the headless e2e with fake readings for all three AIs.
+
+## Accounts: several logins per AI, 2026-12-13
+
+Max, 2026-12-13: "show the account in the quick view like the email", "it needs a drop down since we're gonna use it to
+have multiple accounts for a given ai so you can easily switch", and "in settings add a new tab called accounts, here
+you can manage the account, change the avatar, you can see the status like is it logged in etc, you can delete or
+remove account, add new ones there too".
+
+- **Quick view.** A new item, Account (`ai.account`, ticked by default, after Plan): one row under the AI strip with
+  the avatar, the email and " · plan" in dim text. The whole row is the button (no caret). It opens a menu upward, kept
+  inside the window: one line per account of the AI the card shows (avatar, email, " · plan", a check on the account
+  in use), then "Add account" with a plain "+" at the same height. Picking a line switches the account in use. This
+  is the only place that switches. Mockup: `docs/mockups/2026-12-13-quickview-account-avatars.html`, variant H.
+- **Avatars.** One default: the first letter, dark `#1a1a1a` on a light `#e8e6e3` rounded square. The other choice is
+  your own picture (PNG or JPG), copied, cropped to its centre square and resized into the profile's `avatars` folder.
+- **Settings > Accounts.** A rail page after Agents with one table: avatar, Account (the email, and a read-only "In use"
+  tag), AI, Plan, Status and a ⋯ menu ("Change avatar…", "Use the default avatar", "Sign in again", "Open its folder",
+  then "Remove account" in red). Remove asks in the row. A press on the avatar opens the file picker at once.
+  "+ Add account…" asks which AI (Claude or Codex) and opens a tab that runs that AI's sign-in in the new account's own
+  folder. Mockup: `docs/mockups/2026-12-13-settings-accounts.html`.
+- **Status.** A dot with a halo and the words in the dot's colour: Signed in (green, the halo breathes unless
+  animations are off, "Checked N min ago" under it), Login expired (amber, "Sign in again"), Signed out (red, "Sign
+  in"), Checking… (a grey turning ring). Checks run only while the page shows (once when it opens, again after 5 min).
+- **How accounts work.** The default account is your own `~/.claude` or `~/.codex` and is never moved or removed. An
+  extra account is a folder in the profile (`accounts/<ai>/<id>`), linked back to your setup by junctions (folders)
+  and hard links made again before a session (files). New tabs get `CLAUDE_CONFIG_DIR` or `CODEX_HOME` for an extra
+  account in use; running tabs keep theirs; the default adds no variable. The quick view's numbers follow the account
+  in use. agy keeps one login on this PC for now, so it has no Add account.
+- **Spec.** `docs/superpowers/specs/2026-12-13-accounts-design.md`. Rules 1533 to 1541.
