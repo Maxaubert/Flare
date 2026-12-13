@@ -271,7 +271,7 @@ mod tests {
         // The device panel's row is drawn on macOS only.
         assert_eq!(
             n,
-            55 + usize::from(crate::page::agents::device_section_drawn())
+            56 + usize::from(crate::page::agents::device_section_drawn())
         );
         assert!(
             settings_index(&IndexEnv {

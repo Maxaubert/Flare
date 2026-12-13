@@ -149,6 +149,11 @@ pub fn button_icon_path(name: &str) -> Option<&'static str> {
 /// on its stand) and the plus of its "Add a machine" row (remote sessions PR 7).
 pub const FLARE_ICONS: &[(&str, &str)] = &[
     ("machines", "M3 5h18v11H3zM12 16v4M8 20h8"),
+    // Accounts (rule 1533): a person.
+    (
+        "accounts",
+        "M12 4a4 4 0 1 0 0 8 4 4 0 0 0 0-8ZM4.5 20a7.5 7.5 0 0 1 15 0",
+    ),
     ("plus", "M12 5v14M5 12h14"),
     // The app icon picker's row (rule 1230): an app tile with a flame in it.
     (

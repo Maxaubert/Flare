@@ -201,6 +201,10 @@ pub fn parse_credits(body: &str) -> Option<String> {
 /// `<CLAUDE_CONFIG_DIR or ~/.claude>/.credentials.json`, where Claude Code keeps its login on Windows and Linux (and on
 /// macOS when the keychain is not used).
 pub fn creds_file() -> Option<PathBuf> {
+    // The account in use, when it is an extra one (rule 1536): the quick view reads its login only.
+    if let Some(dir) = crate::accounts::active_dir("claude") {
+        return Some(dir.join(".credentials.json"));
+    }
     let home = flare_agent::resume::claude_home()?;
     let dir =
         flare_agent::resume::store_root(&home, std::env::var_os("CLAUDE_CONFIG_DIR").as_deref());
@@ -448,7 +452,37 @@ pub fn fetch_live_full(now_unix: i64) -> Result<ClaudeReading, Failure> {
         // sync-ok: the account source's worker, never the UI thread
         creds_file().is_some_and(|p| p.exists())
     });
-    only_a_gone_login_signs_out(fetch_full_with(creds, now_unix, |t| http_get(URL, t)), gone)
+    let got =
+        only_a_gone_login_signs_out(fetch_full_with(creds, now_unix, |t| http_get(URL, t)), gone);
+    with_display_plan(got, display_plan())
+}
+
+/// The plan's name as Claude Code shows it (`oauthAccount.planDisplayName` in the account's `.claude.json`), which
+/// wins over the one made from the credentials (rule 1534).
+pub fn display_plan() -> Option<String> {
+    let home = flare_agent::resume::claude_home()?;
+    let dir = crate::accounts::active_dir("claude");
+    let env = std::env::var_os("CLAUDE_CONFIG_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    let (_, json) = crate::accounts::claude_paths(&home, dir.as_deref(), env.as_deref());
+    // sync-ok: the account source's worker, never the UI thread
+    let text = std::fs::read_to_string(json).ok()?;
+    crate::accounts::claude_account_from(&text).plan
+}
+
+/// A reading with its plan named as Claude Code names it, when it says.
+pub fn with_display_plan(
+    got: Result<ClaudeReading, Failure>,
+    display: Option<String>,
+) -> Result<ClaudeReading, Failure> {
+    match (got, display) {
+        (Ok(mut r), Some(p)) if r.plan.is_some() => {
+            r.plan = Some(p);
+            Ok(r)
+        }
+        (got, _) => got,
+    }
 }
 
 /// Whether the login is truly gone: no credentials text and no file (`file_there`), or a whole JSON with no token in
@@ -730,6 +764,20 @@ impl<R: Reading> ApiPoller<R> {
         if let Err(e) = spawned {
             log::warn!("the quick view's account source did not start: {e}");
             self.wake = None;
+        }
+    }
+
+    /// The account in use changed (rule 1536): the backoff and the floor of the old account are forgotten, and a
+    /// running worker tries the new one at once.
+    pub fn fresh_account(&mut self) {
+        {
+            let mut p = lock(&self.pacer);
+            let every = p.every;
+            *p = Pacer::every(every);
+        }
+        if self.running {
+            self.set_running(false);
+            self.set_running(true);
         }
     }
 

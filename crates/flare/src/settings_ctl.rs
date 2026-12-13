@@ -67,6 +67,10 @@ const MENU_MAX_H: f64 = 320.0;
 /// One option of the Select menu, and the menu's own padding top and bottom.
 const OPTION_H: f64 = 28.0;
 const MENU_PAD: f64 = 8.0;
+/// The add menu's choices (rule 1537).
+const ADD_CLAUDE: &str = "add:claude";
+const ADD_CODEX: &str = "add:codex";
+
 /// The slint badge's height when the view has not said otherwise.
 const BADGE_H: f64 = 112.0;
 /// The size used when the window has not been laid out yet.
@@ -90,6 +94,8 @@ pub enum SettingsMsg {
     Mods,
     /// A worker of the Machines page answered (remote sessions PR 7).
     Machines(crate::machines_page::MachinesMsg),
+    /// The accounts changed: the Accounts page draws them again.
+    AccountsChanged,
     /// The shell restart of the App icon row finished (rule 1263): Ok, or a short reason.
     ShellRestarted(Result<(), String>),
 }
@@ -233,6 +239,8 @@ pub struct SettingsCtl {
     mods: Option<Rc<dyn ModsPort>>,
     /// The Machines page (remote sessions PR 7); none until the window hands it over.
     machines: Option<crate::machines_page::MachinesPage>,
+    /// Settings > Accounts (rules 1533 to 1541): shared with the quick view, which switches the account in use.
+    accounts: Option<crate::accounts_page::Hub>,
     /// The App icon row's shell restart (rule 1263): one runs on a worker now (the button is off).
     restarting: bool,
     /// The settings notice's one plain line while it is open (rule 1263: a failed shell restart). A row's subtext
@@ -612,6 +620,10 @@ pub fn to_slint_section(s: &SectionModel, l: &SectionLayout, ctx: &RowCtx<'_>) -
                     block_row("machine-head", SlintBlock::MachineHead, y, rl.h)
                 }
                 BlockModel::Machine(m) => to_slint_machine(m, y, rl.h),
+                BlockModel::AccountHead => {
+                    block_row("account-head", SlintBlock::AccountHead, y, rl.h)
+                }
+                BlockModel::Account(a) => to_slint_account(a, y, rl.h),
             };
             if section_flash > 0.0 {
                 row.flash = section_flash;
@@ -663,6 +675,46 @@ pub fn to_slint_machine(m: &flare_settings::page::machines::MachineRow, y: f64, 
             y,
             h,
         )
+    }
+}
+
+/// One account's table row (rules 1533 and 1536): `label` the email (or "New account"), `value` the plan, `note` the
+/// AI's name, `vendor` its id (the logo), `state` and `badge` the status, `sub` "Checked N min ago", `button-title`
+/// the status's button, `on` in use, `code` the default avatar's letter, `art` the account's own picture, `testing`
+/// the inline remove question.
+pub fn to_slint_account(a: &flare_settings::page::accounts::AccountRow, y: f64, h: f64) -> SetRow {
+    // The account's own picture: a 128 px PNG Flare made (rule 1541); Slint caches it by path.
+    let art: Vec<slint::Image> = a
+        .avatar
+        .as_deref()
+        // sync-ok: a 128 px picture of Flare's own, read once and cached by Slint
+        .and_then(|p| slint::Image::load_from_path(std::path::Path::new(p)).ok())
+        .into_iter()
+        .collect();
+    SetRow {
+        label: a.shown_email().into(),
+        value: a.plan.as_str().into(),
+        note: ai_name(a.ai).into(),
+        vendor: a.ai.into(),
+        state: a.status.word().into(),
+        badge: a.status.text().into(),
+        sub: a.checked.as_str().into(),
+        button_title: a.status.button().into(),
+        on: a.in_use,
+        code: a.initial.as_str().into(),
+        art: ModelRc::new(VecModel::from(art)),
+        testing: a.confirm,
+        ..block_row(&a.row_id(), SlintBlock::Account, y, h)
+    }
+}
+
+/// An AI's name as the accounts show it.
+pub fn ai_name(ai: &str) -> &'static str {
+    match ai {
+        "claude" => "Claude",
+        "codex" => "Codex",
+        "agy" => "Antigravity",
+        _ => "",
     }
 }
 
@@ -906,6 +958,7 @@ impl SettingsCtl {
             rebuilds: 0,
             mods: None,
             machines: None,
+            accounts: None,
             restarting: false,
             notice: None,
             deps,
@@ -1281,6 +1334,7 @@ impl SettingsCtl {
                     self.push_pair_code(&app);
                 }
             }
+            SettingsMsg::AccountsChanged => self.accounts_changed(),
             SettingsMsg::ShellRestarted(r) => {
                 self.restarting = false;
                 // The reason is a short word or two with no path in it (rule 1263).
@@ -1367,6 +1421,161 @@ impl SettingsCtl {
     pub fn set_machines(&mut self, mut page: crate::machines_page::MachinesPage) {
         page.use_prefs(self.deps.prefs.clone());
         self.machines = Some(page);
+    }
+
+    /// The window hands over the accounts (startup), the quick view's own.
+    pub fn set_accounts(&mut self, hub: crate::accounts_page::Hub) {
+        self.accounts = Some(hub);
+    }
+
+    /// The accounts changed (a worker answered, the quick view switched): the page draws them again.
+    pub fn accounts_changed(&mut self) {
+        if self.page == "accounts" {
+            self.refresh_if_visible();
+        }
+    }
+
+    /// A press in an account's row, the Add account row, or its question (rules 1537, 1538 and 1541).
+    fn accounts_button(&mut self, row: &str, button: &str) -> bool {
+        use flare_settings::page::accounts::{
+            ADD_ROW, AVATAR_BUTTON, CANCEL_BUTTON, REMOVE_BUTTON, SIGN_IN_BUTTON, parse_row_id,
+        };
+        let Some(hub) = self.accounts.clone() else {
+            return false;
+        };
+        if row == ADD_ROW {
+            // The menu opens from the row's own press (it knows where the row is): nothing here.
+            return true;
+        }
+        let Some((ai, id)) = parse_row_id(row) else {
+            return false;
+        };
+        let (ai, id) = (ai.to_string(), id.to_string());
+        let effect = {
+            let mut h = hub.borrow_mut();
+            match button {
+                AVATAR_BUTTON => {
+                    h.pick_avatar(&ai, &id);
+                    crate::accounts_page::Effect::Nothing
+                }
+                SIGN_IN_BUTTON => {
+                    h.forget_status(&ai, &id);
+                    crate::accounts_page::Effect::Nothing
+                }
+                CANCEL_BUTTON => {
+                    h.cancel_remove();
+                    crate::accounts_page::Effect::Redraw
+                }
+                REMOVE_BUTTON => h.remove(&ai, &id),
+                _ => crate::accounts_page::Effect::Nothing,
+            }
+        };
+        if button == SIGN_IN_BUTTON {
+            self.accounts_sign_in(&ai, &id);
+        }
+        self.accounts_effect(effect);
+        true
+    }
+
+    /// Asks the window for an account's sign-in tab (rule 1537).
+    fn accounts_sign_in(&self, ai: &str, id: &str) {
+        if let Some(ai) = crate::accounts::AIS.iter().copied().find(|a| *a == ai) {
+            (self.deps.post)(UiMsg::Accounts(crate::accounts_page::AccountsMsg::SignIn {
+                ai,
+                id: id.to_string(),
+            }));
+        }
+    }
+
+    /// What the page does after the hub changed: draw again; a switch or a sign-in goes to the window.
+    fn accounts_effect(&mut self, e: crate::accounts_page::Effect) {
+        use crate::accounts_page::Effect;
+        match e {
+            Effect::Nothing => {}
+            Effect::Redraw => self.rebuild(),
+            Effect::Switched(ai) => {
+                (self.deps.post)(UiMsg::AccountsSwitched(ai));
+                self.rebuild();
+            }
+            Effect::SignIn(ai, id) => {
+                self.accounts_sign_in(ai, &id);
+            }
+        }
+    }
+
+    /// "+ Add account…" (rule 1537): which AI, in the row menu under the row.
+    fn accounts_add_menu(&mut self, anchor: [f64; 4]) {
+        let Some(app) = self.weak.upgrade() else {
+            return;
+        };
+        self.close_select();
+        let choices: [(&'static str, &str); 2] = [(ADD_CLAUDE, "Claude"), (ADD_CODEX, "Codex")];
+        let model: Vec<crate::MenuRow> = choices
+            .iter()
+            .map(|(_, name)| crate::appctl::menu_row(&crate::menus_ui::MenuRowData::plain(name)))
+            .collect();
+        let b = app.global::<SettingsBridge>();
+        b.set_row_menu_rows(slint::ModelRc::new(slint::VecModel::from(model)));
+        b.set_row_menu_row(flare_settings::page::accounts::ADD_ROW.into());
+        // The menu's left edge at the words (the row menu is placed by its right edge: 160 px is its usual width).
+        b.set_row_menu_x((anchor[0] + 160.0) as f32);
+        b.set_row_menu_y(anchor[1] as f32);
+        b.set_row_menu_foot((anchor[1] + anchor[3]) as f32);
+        b.set_row_menu_open(true);
+        self.row_menu = Some((
+            flare_settings::page::accounts::ADD_ROW.to_string(),
+            choices.iter().map(|(c, _)| *c).collect(),
+        ));
+    }
+
+    /// A pick in an account's ⋯ menu or the add menu: true when it was one.
+    fn accounts_chosen(&mut self, row: &str, choice: &str) -> bool {
+        use crate::accounts_page::Effect;
+        use flare_settings::page::accounts::{
+            ADD_ROW, CHANGE_AVATAR, DEFAULT_AVATAR, OPEN_FOLDER, REMOVE, SIGN_IN, parse_row_id,
+        };
+        let Some(hub) = self.accounts.clone() else {
+            return false;
+        };
+        if row == ADD_ROW {
+            let ai = match choice {
+                ADD_CLAUDE => "claude",
+                ADD_CODEX => "codex",
+                _ => return true,
+            };
+            let e = hub.borrow_mut().add(ai);
+            self.accounts_effect(e);
+            return true;
+        }
+        let Some((ai, id)) = parse_row_id(row) else {
+            return false;
+        };
+        let (ai, id) = (ai.to_string(), id.to_string());
+        let e = match choice {
+            CHANGE_AVATAR => {
+                hub.borrow().pick_avatar(&ai, &id);
+                Effect::Nothing
+            }
+            DEFAULT_AVATAR => hub.borrow_mut().default_avatar(&ai, &id),
+            SIGN_IN => {
+                hub.borrow_mut().forget_status(&ai, &id);
+                self.accounts_sign_in(&ai, &id);
+                Effect::Nothing
+            }
+            OPEN_FOLDER => {
+                if let Some(dir) = hub.borrow().folder(&ai, &id) {
+                    (self.deps.open_path)(&dir);
+                }
+                Effect::Nothing
+            }
+            REMOVE => {
+                hub.borrow_mut().ask_remove(&ai, &id);
+                Effect::Redraw
+            }
+            _ => Effect::Nothing,
+        };
+        self.accounts_effect(e);
+        true
     }
 
     /// The window hands over the door to the mods (startup).
@@ -1463,6 +1672,12 @@ impl SettingsCtl {
             && let Some(m) = self.machines.as_mut()
         {
             m.page_shown();
+        }
+        // Rule 1536: the accounts are read and checked while their page shows, never in the background.
+        if self.page == "accounts"
+            && let Some(h) = self.accounts.clone()
+        {
+            h.borrow_mut().page_shown();
         }
     }
 
@@ -1604,6 +1819,9 @@ impl SettingsCtl {
         let machines_info = (self.page == "machines")
             .then(|| self.machines.as_ref().map(|m| m.info()))
             .flatten();
+        let accounts_info = (self.page == "accounts")
+            .then(|| self.accounts.as_ref().map(|h| h.borrow().info()))
+            .flatten();
 
         let env = PageEnv {
             prefs: &self.deps.prefs,
@@ -1623,6 +1841,7 @@ impl SettingsCtl {
             face_of: &*self.deps.face_of,
             mods: mods_info.as_ref(),
             machines: machines_info.as_ref(),
+            accounts: accounts_info.as_ref(),
         };
         let mut model = build_page(self.page, &env, &*self.deps.dictation);
         self.mark_restart(&mut model);
@@ -2197,6 +2416,12 @@ impl SettingsCtl {
 
     fn row_button(&mut self, row: &str, button: &str) {
         use flare_settings::page::mods::{INSTALL_ROW, SWITCH_PREFIX, URL_ROW};
+        if (row == flare_settings::page::accounts::ADD_ROW
+            || row.starts_with(flare_settings::page::accounts::ACCOUNT_PREFIX))
+            && self.accounts_button(row, button)
+        {
+            return;
+        }
         if row == flare_settings::page::machines::ADD_ROW {
             self.machines_button(button);
             return;
@@ -2321,6 +2546,14 @@ impl SettingsCtl {
     /// from here, so Remove alone (rule 1260). Any other row opens nothing.
     fn row_menu_open(&mut self, row: &str, anchor: [f64; 4]) {
         use flare_settings::page::machines::{INCOMING_PREFIX, MACHINE_PREFIX};
+        if row.starts_with(flare_settings::page::accounts::ACCOUNT_PREFIX) {
+            self.account_menu_open(row, anchor);
+            return;
+        }
+        if row == flare_settings::page::accounts::ADD_ROW {
+            self.accounts_add_menu(anchor);
+            return;
+        }
         let Some(id) = row.strip_prefix(MACHINE_PREFIX) else {
             return;
         };
@@ -2352,9 +2585,52 @@ impl SettingsCtl {
             return;
         };
         self.close_row_menu();
-        if let Some(choice) = usize::try_from(index).ok().and_then(|i| choices.get(i)) {
+        if let Some(choice) = usize::try_from(index).ok().and_then(|i| choices.get(i))
+            && !self.accounts_chosen(&row, choice)
+        {
             self.machines_chosen(&row, choice);
         }
+    }
+
+    /// An account's ⋯ menu (rule 1540): words only, a rule before a red "Remove account".
+    fn account_menu_open(&mut self, row: &str, anchor: [f64; 4]) {
+        use flare_settings::page::accounts::{REMOVE, choice_label, parse_row_id};
+        let Some(hub) = self.accounts.clone() else {
+            return;
+        };
+        let Some((ai, id)) = parse_row_id(row) else {
+            return;
+        };
+        let Some(r) = hub
+            .borrow()
+            .info()
+            .rows
+            .into_iter()
+            .find(|r| r.ai == ai && r.id == id)
+        else {
+            return;
+        };
+        let Some(app) = self.weak.upgrade() else {
+            return;
+        };
+        self.close_select();
+        let choices = r.menu();
+        let model: Vec<crate::MenuRow> = choices
+            .iter()
+            .map(|c| crate::MenuRow {
+                group: *c == REMOVE,
+                danger: *c == REMOVE,
+                ..crate::appctl::menu_row(&crate::menus_ui::MenuRowData::plain(choice_label(c)))
+            })
+            .collect();
+        let b = app.global::<SettingsBridge>();
+        b.set_row_menu_rows(slint::ModelRc::new(slint::VecModel::from(model)));
+        b.set_row_menu_row(row.into());
+        b.set_row_menu_x((anchor[0] + anchor[2]) as f32);
+        b.set_row_menu_y(anchor[1] as f32);
+        b.set_row_menu_foot((anchor[1] + anchor[3]) as f32);
+        b.set_row_menu_open(true);
+        self.row_menu = Some((row.to_string(), choices));
     }
 
     fn close_row_menu(&mut self) {

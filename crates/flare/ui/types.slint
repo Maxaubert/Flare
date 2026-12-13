@@ -76,7 +76,9 @@ export struct MenuRow { label: string, hint: string, icon: string, filled-icon: 
                         flyout: bool, flyout-pick: bool, parent: int,
                         // A plugin's brand logo in place of the icon (its item in the tab menu): path data, filled in
                         // logo-fill on a white rounded tile.
-                        logo: string, logo-fill: color }
+                        logo: string, logo-fill: color,
+                        // A row that removes something (an account's "Remove account", rule 1540): its words in red.
+                        danger: bool }
 
 export struct OverflowRow { id: string, label: string, folder: string, needs: bool, loading: bool, settings: bool,
                             mark-state: int, mark-color: color, agent: int }
@@ -100,6 +102,10 @@ export struct QuickRow { id: string, label: string, value: string, dial: string,
 // One AI of the quick view's strip (provider tabs): its id ("claude", "codex", "agy"), name, logo (0 Claude, 1 Codex,
 // 2 Antigravity; -1 a word only, as "Bars") and whether it is selected.
 export struct QuickAi { id: string, name: string, logo: int, on: bool }
+
+// The account in use on the quick view's card (rule 1534), and one line of its menu: the email, the plan, the default
+// avatar's letter or the account's own picture (`own`), and whether it is the one in use (`on`, the menu's check).
+export struct QuickAccount { id: string, email: string, plan: string, letter: string, own: bool, avatar: image, on: bool }
 
 // One row of the quick view's popover: a section's heading (kind 0: its id, name and style) or an item (kind 1: its
 // name, live value, ticked, locked: the last ticked item, its box faint). `sec` is its section's place; `y` and `h`

@@ -12,10 +12,10 @@ import { PluginAsk } from "plugin_ask.slint";
 import { RemoteFolder } from "remote_folder.slint";
 import { PluginLook } from "plugin_look.slint";
 import { PluginNotices, PluginNoticeRow } from "plugin_notice.slint";
-import { TabRow, StripGeom, Place, MenuRow, OverflowRow, NoteSection, PluginRow, PluginButton, RemoteFolderRow, RemoteCrumb, QuickRow, QuickPick, QuickAi } from "types.slint";
+import { TabRow, StripGeom, Place, MenuRow, OverflowRow, NoteSection, PluginRow, PluginButton, RemoteFolderRow, RemoteCrumb, QuickRow, QuickPick, QuickAi, QuickAccount } from "types.slint";
 import { PluginChip } from "decor.slint";
 import { PluginsDropdown } from "plugin_sections.slint";
-import { QuickViewPopover } from "quick_view.slint";
+import { QuickViewPopover, QuickAccountMenu } from "quick_view.slint";
 import { FindBar } from "find.slint";
 import { CopiedBadge } from "badge.slint";
 import { TermScrollbar } from "scrollbar.slint";
@@ -690,7 +690,7 @@ export component AppWindow inherits Window {
     // The collapsed sidebar, out on a hover (or sliding), reaches over the panel's slot (a wide sidebar beside a
     // wide panel): it is drawn over the page, so a web panel hides under it like under any overlay.
     property <bool> sidebar-over-slot: root.side-mode && root.sidebar-collapsed && (root.sidebar-revealed || root.sidebar-sliding) && root.panel-slot-w > 0px && root.sidebar-width > page.width - root.panel-slot-w;
-    out property <bool> overlay-open: root.menu-open || root.overflow-open || root.plugins-open || root.dialog-open || root.pask-open || root.rfolder-open || root.update-open || root.update-notice != "" || root.staged-toast != "" || root.plugin-notices.length > 0 || root.front-kind == 1 || SettingsBridge.select-open || SettingsBridge.row-menu-open || SettingsBridge.editor-open || SettingsBridge.ask-open || SettingsBridge.dict-ask-open || SettingsBridge.machine-add-open || SettingsBridge.sharing-ask-open || SettingsBridge.pair-code-open || SettingsBridge.notice-open || SettingsBridge.sheet-open || SettingsBridge.keys-open || SettingsBridge.picker-open || HelpBridge.open || root.find-open || root.overlay-visible || root.carrying || root.sidebar-over-slot || root.quick-pop-open;
+    out property <bool> overlay-open: root.menu-open || root.overflow-open || root.plugins-open || root.dialog-open || root.pask-open || root.rfolder-open || root.update-open || root.update-notice != "" || root.staged-toast != "" || root.plugin-notices.length > 0 || root.front-kind == 1 || SettingsBridge.select-open || SettingsBridge.row-menu-open || SettingsBridge.editor-open || SettingsBridge.ask-open || SettingsBridge.dict-ask-open || SettingsBridge.machine-add-open || SettingsBridge.sharing-ask-open || SettingsBridge.pair-code-open || SettingsBridge.notice-open || SettingsBridge.sheet-open || SettingsBridge.keys-open || SettingsBridge.picker-open || HelpBridge.open || root.find-open || root.overlay-visible || root.carrying || root.sidebar-over-slot || root.quick-pop-open || root.quick-account-open;
     changed overlay-open => { root.overlay-changed(); }
 
     // ---- tabs ----
@@ -779,6 +779,17 @@ export component AppWindow inherits Window {
     in property <int> quick-ai-sel: -1;
     in property <length> quick-strip-y;
     callback quick-ai-picked(string);
+    // The account in use on the card and its menu (rule 1534).
+    in property <length> quick-account-y: -1px;
+    in property <QuickAccount> quick-account;
+    in-out property <bool> quick-account-open;
+    in property <[QuickAccount]> quick-account-lines;
+    in property <bool> quick-account-can-add: true;
+    in-out property <length> quick-account-x;
+    in-out property <length> quick-account-top;
+    in-out property <length> quick-account-w;
+    callback quick-account-picked(string);
+    callback quick-account-add();
     // The popover is open only while its card shows: a layout switch, a collapse or the switch going off closes it.
     property <bool> quick-pop-open: root.quick-open && root.side-mode && sb.quick-visible;
     out property <bool> quick-visible: root.side-mode && sb.quick-visible;
@@ -1877,6 +1888,15 @@ export component AppWindow inherits Window {
                     quick-ai-sel: root.quick-ai-sel;
                     quick-strip-y: root.quick-strip-y;
                     quick-ai-picked(id) => { root.quick-ai-picked(id); }
+                    quick-account-y: root.quick-account-y;
+                    quick-account: root.quick-account;
+                    quick-account-open: root.quick-account-open;
+                    quick-account-clicked(x, y, w, h) => {
+                        root.quick-account-x = x;
+                        root.quick-account-top = y;
+                        root.quick-account-w = w;
+                        root.quick-account-open = !root.quick-account-open;
+                    }
                     quick-clicked() => { root.quick-clicked(); }
                     hover-action(a, b) => { root.tab-hover-action(a, b); }
                     plugin-fold(s) => { root.plugin-fold(s); }
@@ -2021,6 +2041,22 @@ export component AppWindow inherits Window {
             drag-end => { root.quick-drag-end(); }
             key-move(id, d, sh) => { root.quick-key-move(id, d, sh); }
             link-clicked => { root.quick-link-clicked(); }
+        }
+        // The quick view's account menu (rule 1534): upward from the account row, inside the window.
+        QuickAccountMenu {
+            x: 0px;
+            y: 0px;
+            width: root.width;
+            height: root.height;
+            open: root.quick-account-open && root.quick-visible;
+            lines: root.quick-account-lines;
+            can-add: root.quick-account-can-add;
+            anchor-x: root.quick-account-x;
+            anchor-y: root.quick-account-top;
+            anchor-w: root.quick-account-w;
+            picked(id) => { root.quick-account-open = false; root.quick-account-picked(id); }
+            add => { root.quick-account-open = false; root.quick-account-add(); }
+            dismissed => { root.quick-account-open = false; }
         }
         menu := ContextMenu {
             x: 0px;

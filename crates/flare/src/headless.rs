@@ -1294,10 +1294,23 @@ impl Scene {
             .borrow_mut()
             .set_machines(crate::machines_page::MachinesPage::new(
                 Arc::new(crate::machines_page::SceneMachinesIo),
-                post,
+                Arc::clone(&post),
             ));
+        // Settings > Accounts shows the scene's accounts (rules 1533 to 1541): placeholder addresses, no file, no
+        // program.
+        let accounts = Rc::new(std::cell::RefCell::new(
+            crate::accounts_page::AccountsHub::new(
+                Arc::new(crate::accounts::FakeIo::sample(std::path::PathBuf::from(
+                    "scene-profile",
+                ))),
+                post,
+            ),
+        ));
+        accounts.borrow().start();
+        settings.borrow_mut().set_accounts(Rc::clone(&accounts));
         {
             let mut ctl = self.ctl.borrow_mut();
+            ctl.set_accounts(accounts);
             ctl.set_settings(settings);
             ctl.model_mut().open_settings();
             ctl.refresh();
@@ -1331,7 +1344,7 @@ impl Scene {
         let bridge = self.app.global::<SettingsBridge>();
         bridge.invoke_page_chosen(page.as_str().into());
         self.settle(4);
-        if page == "machines" {
+        if page == "machines" || page == "accounts" {
             // The page's read and its checks answer on workers: take them in before the picture.
             let until = Instant::now() + Duration::from_secs(2);
             while Instant::now() < until {

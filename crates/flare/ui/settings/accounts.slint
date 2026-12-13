@@ -1,0 +1,327 @@
+// Settings > Accounts (rules 1533 to 1541; approved mockup docs/mockups/2026-12-13-settings-accounts.html, the one
+// table): avatar | Account (the email, and a read-only "In use" tag on the account in use) | AI | Plan | Status | ⋯.
+// The page never picks the account in use (Max, 2026-12-13): only the quick view switches.
+//
+// The rows are SetRow data (types.slint): `label` the email (or "New account"), `value` the plan, `note` the AI's
+// name, `vendor` the AI's id (its logo), `state` the status's word (unknown, checking, in, expired, out), `badge` its
+// words, `sub` "Checked N min ago", `button-title` the status button's words ("Sign in", "Sign in again", ""), `on` in
+// use, `code` the default avatar's letter, `art` the account's own picture (none: the default avatar), `testing` the
+// inline "Remove <email>?" is open.
+
+import { Theme, Px, Motion, SettingsShape, AccountInk } from "../theme.slint";
+import { SetRow } from "types.slint";
+import { AiLogos } from "../quick_view.slint";
+import { AccountAvatar } from "../account_avatar.slint";
+
+// The columns' left edges as parts of the row's width, shared by the heading and the rows.
+global AccountCols {
+    out property <length> pad: 14px;
+    out property <length> name-x: 14px + 26px + 12px;
+    out property <float> ai: 0.44;
+    out property <float> plan: 0.57;
+    out property <float> status: 0.70;
+    out property <length> menu-w: 40px;
+}
+
+// A status: the dot with its soft halo (it breathes slowly for Signed in unless animations are off), or a small grey
+// ring that turns while it checks; the words in the dot's colour.
+export component AccountStatus inherits Rectangle {
+    in property <string> state;
+    in property <string> text;
+    property <color> dot: root.state == "in" ? AccountInk.in-dot : root.state == "expired" ? AccountInk.expired-dot
+        : root.state == "out" ? AccountInk.out-dot : Theme.dim;
+    property <color> ink: root.state == "in" ? AccountInk.in-text : root.state == "expired" ? AccountInk.expired-text
+        : root.state == "out" ? AccountInk.out-text : Theme.dim;
+    // 0 to 1 over 2.4 s for the halo, one turn a second for the ring; still when animations are off.
+    property <bool> moving: !Motion.reduced && (root.state == "in" || root.state == "checking");
+    property <float> phase: root.moving ? Math.mod(animation-tick() / 2400ms, 1) : 0;
+    property <angle> turn: root.moving ? Math.mod(animation-tick() / 1000ms, 1) * 360deg : 0deg;
+    height: 16px;
+    if root.state == "in" || root.state == "expired" || root.state == "out": Rectangle {
+        x: 4px;
+        y: (root.height - 8px) / 2;
+        width: 8px;
+        height: 8px;
+        // The halo: 4 px round the dot, 22 % of its colour; Signed in breathes from 0.6 to 1.5 times while it fades.
+        property <float> grow: root.state == "in" && root.moving ? 0.6 + 0.9 * root.phase : 1.0;
+        Rectangle {
+            width: 16px * parent.grow;
+            height: 16px * parent.grow;
+            x: (8px - self.width) / 2;
+            y: (8px - self.height) / 2;
+            border-radius: self.width / 2;
+            background: root.dot;
+            opacity: root.state == "in" && root.moving ? 0.45 * (1 - root.phase) : 0.22;
+        }
+        Rectangle {
+            border-radius: 4px;
+            background: root.dot;
+        }
+    }
+    if root.state == "checking": Path {
+        x: 4px - 0.75px;
+        y: (root.height - 8px) / 2 - 0.75px;
+        width: 9.5px;
+        height: 9.5px;
+        viewbox-width: 9.5;
+        viewbox-height: 9.5;
+        // Three quarters of a 3.25 radius circle round (4.75, 4.75), turned by `turn`.
+        commands: "M " + (4.75 + 3.25 * cos(root.turn)) + " " + (4.75 + 3.25 * sin(root.turn)) + " A 3.25 3.25 0 1 1 "
+            + (4.75 + 3.25 * cos(root.turn + 270deg)) + " " + (4.75 + 3.25 * sin(root.turn + 270deg));
+        fill: transparent;
+        stroke: Theme.dim;
+        stroke-width: 1.5px;
+    }
+    Text {
+        x: 20px;
+        width: root.width - 20px;
+        height: root.height;
+        text: root.text;
+        color: root.ink;
+        font-family: Theme.font-ui;
+        font-size: 12.5px;
+        font-weight: 500;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+}
+
+component AccountHeadText inherits Text {
+    font-family: Theme.font-ui;
+    font-size: 11.5px;
+    font-weight: 500;
+    color: Theme.dim;
+    vertical-alignment: center;
+    overflow: elide;
+}
+
+// The heading line: Account, AI, Plan, Status (the avatar's and the menu's columns have none).
+export component SetAccountHead inherits Rectangle {
+    in property <bool> first;
+    AccountHeadText { x: AccountCols.name-x; width: root.width * AccountCols.ai - AccountCols.name-x - 8px; height: root.height; text: "Account"; }
+    AccountHeadText { x: root.width * AccountCols.ai; width: root.width * (AccountCols.plan - AccountCols.ai) - 8px; height: root.height; text: "AI"; }
+    AccountHeadText { x: root.width * AccountCols.plan; width: root.width * (AccountCols.status - AccountCols.plan) - 8px; height: root.height; text: "Plan"; }
+    AccountHeadText { x: root.width * AccountCols.status; width: root.width * (1 - AccountCols.status) - AccountCols.menu-w; height: root.height; text: "Status"; }
+}
+
+// A small button in a row: the status's "Sign in" and the question's Cancel and Remove.
+component AccountButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> danger;
+    callback clicked();
+    width: label.preferred-width + 16px;
+    height: 22px;
+    border-radius: 6px;
+    background: root.danger ? (ta.has-hover ? Theme.danger.darker(0.1) : Theme.danger)
+        : (ta.has-hover ? Theme.hover-hi : Theme.hover);
+    border-width: root.danger ? 0px : Px.hair();
+    border-color: Theme.line;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { root.clicked(); }
+    label := Text {
+        text: root.text;
+        color: root.danger ? AccountInk.on-danger : Theme.text;
+        font-family: Theme.font-ui;
+        font-size: 11.5px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// One account. A press on the avatar opens the file picker (rule 1541); the status's button signs in; the ⋯ opens its
+// menu. With the inline question open, the row asks "Remove <email>?" with Cancel and Remove in place of its columns.
+export component SetAccountRow inherits Rectangle {
+    in property <SetRow> data;
+    in property <bool> menu-open;
+    callback menu-request(length, length, length, length);
+    callback pressed(string);
+    property <bool> asking: root.data.testing;
+    property <bool> two: root.data.sub != "";
+
+    background: row-ta.has-hover || root.menu-open ? Theme.hover : transparent;
+    row-ta := TouchArea { }
+    // The rule between accounts, edge to edge (a table).
+    Rectangle {
+        y: 0px;
+        width: parent.width;
+        height: Px.hair();
+        background: Theme.line;
+    }
+    avatar := AccountAvatar {
+        x: AccountCols.pad;
+        y: Px.snap((root.height - self.height) / 2);
+        size: 26px;
+        letter: root.data.code;
+        own: root.data.art.length > 0;
+        picture: root.data.art.length > 0 ? root.data.art[0] : @image-url("");
+        accessible-role: button;
+        accessible-label: "Change the avatar of " + root.data.label;
+        accessible-action-default => { root.pressed("avatar"); }
+        TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.pressed("avatar"); }
+        }
+    }
+    if !root.asking: HorizontalLayout {
+        x: AccountCols.name-x;
+        width: root.width * AccountCols.ai - AccountCols.name-x - 8px;
+        height: root.height;
+        spacing: 8px;
+        alignment: start;
+        Text {
+            text: root.data.label;
+            font-family: Theme.font-ui;
+            font-size: 13px;
+            color: Theme.text;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        if root.data.on: VerticalLayout {
+            alignment: center;
+            Rectangle {
+                height: 16px;
+                width: tag.preferred-width + 10px;
+                border-radius: 4px;
+                border-width: Px.hair();
+                border-color: AccountInk.tag-edge;
+                tag := Text {
+                    text: "In use";
+                    font-family: Theme.font-ui;
+                    font-size: 10.5px;
+                    color: Theme.dim;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+    if !root.asking: Rectangle {
+        x: root.width * AccountCols.ai;
+        width: root.width * (AccountCols.plan - AccountCols.ai) - 8px;
+        height: root.height;
+        Path {
+            x: 0px;
+            y: (parent.height - 12px) / 2;
+            width: 12px;
+            height: 12px;
+            viewbox-width: 24;
+            viewbox-height: 24;
+            commands: AiLogos.path(root.data.vendor == "codex" ? 1 : root.data.vendor == "agy" ? 2 : 0);
+            fill: AiLogos.fill(root.data.vendor == "codex" ? 1 : root.data.vendor == "agy" ? 2 : 0);
+        }
+        Text {
+            x: 18px;
+            width: parent.width - 18px;
+            text: root.data.note;
+            font-family: Theme.font-ui;
+            font-size: 12px;
+            color: Theme.dim;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+    if !root.asking: Text {
+        x: root.width * AccountCols.plan;
+        width: root.width * (AccountCols.status - AccountCols.plan) - 8px;
+        height: root.height;
+        text: root.data.value;
+        font-family: Theme.font-ui;
+        font-size: 13px;
+        color: Theme.text;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    if !root.asking: Rectangle {
+        x: root.width * AccountCols.status;
+        width: root.width * (1 - AccountCols.status) - AccountCols.menu-w;
+        height: root.height;
+        status := AccountStatus {
+            x: -4px;
+            y: root.two ? Px.snap(parent.height / 2 - 16px) : Px.snap((parent.height - 16px) / 2);
+            width: root.data.button-title != "" ? self.preferred-width-of-text : parent.width + 4px;
+            state: root.data.state;
+            text: root.data.badge;
+            property <length> preferred-width-of-text: 20px + words.preferred-width;
+        }
+        words := Text {
+            visible: false;
+            text: root.data.badge;
+            font-family: Theme.font-ui;
+            font-size: 12.5px;
+            font-weight: 500;
+        }
+        if root.two: Text {
+            x: 0px;
+            y: Px.snap(parent.height / 2 + 1px);
+            width: parent.width;
+            height: 14px;
+            text: root.data.sub;
+            font-family: Theme.font-ui;
+            font-size: 11px;
+            color: Theme.dim2;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        if root.data.button-title != "": AccountButton {
+            x: Px.snap(status.x + status.width + 6px);
+            y: Px.snap((parent.height - self.height) / 2);
+            text: root.data.button-title;
+            clicked => { root.pressed("sign-in"); }
+        }
+    }
+    // The question, in the row: "Remove <email>?", then Cancel and Remove at the right.
+    if root.asking: Text {
+        x: AccountCols.name-x;
+        width: root.width - AccountCols.name-x - 170px;
+        height: root.height;
+        text: "Remove " + root.data.label + "? Its login and history in Flare are deleted.";
+        font-family: Theme.font-ui;
+        font-size: 12.5px;
+        color: Theme.text;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    if root.asking: HorizontalLayout {
+        x: root.width - 14px - self.preferred-width;
+        y: Px.snap((root.height - 22px) / 2);
+        height: 22px;
+        spacing: 8px;
+        AccountButton {
+            text: "Cancel";
+            clicked => { root.pressed("cancel"); }
+        }
+        AccountButton {
+            text: "Remove";
+            danger: true;
+            clicked => { root.pressed("remove"); }
+        }
+    }
+    // The ⋯ menu (the shared ContextMenu, its right edge on the button's, opened under it).
+    if !root.asking: more := Rectangle {
+        x: root.width - AccountCols.menu-w + 7px;
+        y: Px.snap((root.height - 26px) / 2);
+        width: 26px;
+        height: 26px;
+        border-radius: 6px;
+        background: mta.has-hover || root.menu-open ? Theme.hover-hi : transparent;
+        accessible-role: AccessibleRole.button;
+        accessible-label: "More for " + root.data.label;
+        accessible-action-default => { root.menu-request(more.absolute-position.x, more.absolute-position.y, more.width, more.height); }
+        for i in 3: Rectangle {
+            x: Px.snap(more.width / 2 - 1.5px + (i - 1) * 5px);
+            y: Px.snap(more.height / 2 - 1.5px);
+            width: 3px;
+            height: 3px;
+            border-radius: 1.5px;
+            background: mta.has-hover || root.menu-open ? Theme.text : Theme.dim;
+        }
+        mta := TouchArea {
+            clicked => { root.menu-request(more.absolute-position.x, more.absolute-position.y, more.width, more.height); }
+        }
+    }
+}

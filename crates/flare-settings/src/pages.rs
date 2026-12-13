@@ -11,8 +11,9 @@ pub struct PageDef {
     pub end: bool,
 }
 
-/// The eight pages, in the rail's order. Machines (remote sessions PR 7) follows Plugins.
-pub const PAGES: [PageDef; 8] = [
+/// The nine pages, in the rail's order. Machines (remote sessions PR 7) follows Plugins; Accounts (rule 1533) follows
+/// Agents.
+pub const PAGES: [PageDef; 9] = [
     PageDef {
         id: "appearance",
         label: "Appearance",
@@ -29,6 +30,12 @@ pub const PAGES: [PageDef; 8] = [
         id: "agents",
         label: "Agents",
         icon: "agents",
+        end: false,
+    },
+    PageDef {
+        id: "accounts",
+        label: "Accounts",
+        icon: "accounts",
         end: false,
     },
     PageDef {
@@ -103,6 +110,7 @@ mod tests {
                 "appearance",
                 "terminal",
                 "agents",
+                "accounts",
                 "dictation",
                 "mods",
                 "machines",

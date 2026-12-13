@@ -447,7 +447,7 @@ pub const DIAGNOSTICS_OPTIONS: [RowDef; 3] = [
 ];
 
 /// This app's own rows, in draw order (section by section, as the pages draw them).
-pub const APP_OPTIONS: [RowDef; 28] = [
+pub const APP_OPTIONS: [RowDef; 29] = [
     RowDef {
         id: "tab-layout",
         label: "Tab position",
@@ -814,6 +814,21 @@ pub const APP_OPTIONS: [RowDef; 28] = [
         source: Source::App,
         only_nvidia: false,
     },
+    // Accounts (rules 1533 to 1541): the Accounts page's add row. Its words are for Find; the page draws no subtext, and
+    // a press opens a small menu of the AIs (Claude, Codex).
+    RowDef {
+        id: "accounts-add",
+        label: "Add account",
+        sub: "Sign in with another Claude or Codex account.",
+        section: "accounts",
+        page: "accounts",
+        icon: "plus",
+        keywords: "account accounts login sign in email switch claude codex avatar",
+        keys: &[],
+        kind: RowKind::Action,
+        source: Source::App,
+        only_nvidia: false,
+    },
     RowDef {
         id: "app-version",
         label: "Version",
@@ -830,7 +845,7 @@ pub const APP_OPTIONS: [RowDef; 28] = [
 ];
 
 /// The row ids in draw order (Appendix C, the `#` column), with Flare's own rows where their pages draw them.
-pub const ROW_ORDER: [&str; 57] = [
+pub const ROW_ORDER: [&str; 58] = [
     "tab-layout",
     "tab-switch",
     "window-edges",
@@ -884,6 +899,7 @@ pub const ROW_ORDER: [&str; 57] = [
     "dictation-anywhere",
     "machines-sharing",
     "machines-add",
+    "accounts-add",
     "diag-verbose",
     "diag-folder",
     "diag-mark",
@@ -952,14 +968,14 @@ mod tests {
     #[test]
     fn the_tables_name_the_46_rows_in_row_order() {
         let ids: Vec<&str> = table_order().iter().map(|r| r.id).collect();
-        assert_eq!(ids.len(), 57);
+        assert_eq!(ids.len(), 58);
         let mut sorted_tables = ids.clone();
         sorted_tables.sort_unstable();
         let mut sorted_order: Vec<&str> = ROW_ORDER.to_vec();
         sorted_order.sort_unstable();
         assert_eq!(sorted_tables, sorted_order);
         let distinct: BTreeSet<&str> = ROW_ORDER.iter().copied().collect();
-        assert_eq!(distinct.len(), 57);
+        assert_eq!(distinct.len(), 58);
         let drawn: Vec<&str> = all_rows().map(|r| r.id).collect();
         assert_eq!(drawn, ROW_ORDER.to_vec());
     }
@@ -1097,10 +1113,11 @@ mod tests {
                 "device-shutdown=flare.device.shutdown_on_quit",
                 "machines-sharing=flare.machines.sharing",
                 "machines-add=",
+                "accounts-add=",
                 "app-version=",
             ]
         );
-        assert_eq!(app.len(), 28);
+        assert_eq!(app.len(), 29);
     }
 
     #[test]
@@ -1213,6 +1230,7 @@ mod tests {
                     "device",
                     "this-computer",
                     "machines",
+                    "accounts",
                     "about"
                 ]
                 .contains(&r.section),

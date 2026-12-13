@@ -339,6 +339,7 @@ fn row_model(r: &CardRow) -> QuickRow {
             qi::Kind::Text => 2,
             qi::Kind::Heading => 3,
             qi::Kind::Strip => 4,
+            qi::Kind::Account => 5,
             _ => 0,
         },
         na: i.na,
@@ -492,9 +493,20 @@ impl AppCtl {
             },
         );
         let mut usage = self.usage.ai(ai, now);
-        // Rule 1529: before this run's first reading of the plan, the one last read (kept across restarts).
+        // Rule 1529: before this run's first reading of the plan, the one last read (kept across restarts). Under an
+        // extra account (rule 1536) the plan the accounts read for it, never the default account's.
         if usage.plan.is_none() {
-            usage.plan = flare_settings::quick_view::remembered_plan(&self.prefs, ai.as_str());
+            usage.plan = match self.accounts.as_ref() {
+                Some(h)
+                    if h.borrow().store().active_id(ai.as_str()) != crate::accounts::DEFAULT_ID =>
+                {
+                    h.borrow()
+                        .store()
+                        .of(ai.as_str())
+                        .and_then(|a| a.active().plan.clone())
+                }
+                _ => flare_settings::quick_view::remembered_plan(&self.prefs, ai.as_str()),
+            };
         }
         let limits_at = if ai == AgentKind::Claude {
             self.usage.limits_at()
@@ -510,6 +522,7 @@ impl AppCtl {
             agents,
             pc: self.quick.pc.clone(),
             limits_at,
+            account: self.quick_has_account(ai),
         }
     }
 
@@ -808,6 +821,14 @@ impl AppCtl {
         self.quick_sources(shown, ai, &facts, &shown_ids);
         self.quick_hook();
         self.quick_timer(shown);
+        // The account row and menu (rule 1534): the accounts change without the rows changing, so they are given
+        // every time.
+        let account_y = view
+            .rows
+            .iter()
+            .find(|r| r.item.kind == qi::Kind::Account)
+            .map(|r| r.y);
+        self.push_quick_account(app, ai, account_y);
         if self.quick.pushed.as_ref() == Some(&view) {
             return;
         }

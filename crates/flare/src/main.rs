@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod accounts;
+mod accounts_page;
 mod agent_hub;
 mod agy_usage;
 mod app_ask;

@@ -37,6 +37,8 @@ pub const APP_SECTIONS: &[(&str, &str)] = &[
     ("this-computer", "This computer"),
     // Remote sessions PR 7: the Machines page's table (its rows are the machines this Flare links to).
     ("machines", "Linked machines"),
+    // Accounts (rules 1533 to 1541): the Accounts page's one table.
+    ("accounts", "Accounts"),
     ("about", ""),
 ];
 

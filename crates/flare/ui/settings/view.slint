@@ -21,6 +21,7 @@ import { AboutCard, SlintBadge } from "about.slint";
 import { HelpPanel } from "help_panel.slint";
 import { DictKeyField, DictMicField, DictLimitedMark, DictModelRow, DictAsk } from "dictation.slint";
 import { SetMachineHead, SetMachineRow, MachineAddDialog, SharingAskDialog } from "machines.slint";
+import { SetAccountHead, SetAccountRow } from "accounts.slint";
 import { AppIconStrip } from "app_icons.slint";
 import { SetNotice } from "notice.slint";
 
@@ -567,7 +568,7 @@ export component SettingsView inherits Rectangle {
                     y: Px.hair() + row.y;
                     width: parent.width - 2 * Px.hair();
                     height: row.h;
-                    if row.block == BlockKind.row: SetRowFrame {
+                    if row.block == BlockKind.row: frame := SetRowFrame {
                         width: parent.width;
                         // The app icon picker's words take the row's usual 58 at its top; its tiles sit under them (rule 1230).
                         y: 0px;
@@ -587,6 +588,9 @@ export component SettingsView inherits Rectangle {
                         tapped => {
                             if row.kind == SetKind.switch && !row.off {
                                 SettingsBridge.row-switch(row.id, !row.on);
+                            } else if row.id == "accounts-add" {
+                                // "+ Add account…" (rule 1537): which AI, in the row menu under the row's words.
+                                SettingsBridge.row-menu-request(row.id, Px.snap(frame.absolute-position.x + 48px), Px.snap(frame.absolute-position.y), 0px, Px.snap(frame.height));
                             } else if row.kind == SetKind.none && !row.off {
                                 // A row that is one press (the Machines page's "+ Add a machine").
                                 SettingsBridge.row-button(row.id, "tap");
@@ -641,6 +645,19 @@ export component SettingsView inherits Rectangle {
                         data: row;
                         menu-open: SettingsBridge.row-menu-open && SettingsBridge.row-menu-row == row.id;
                         menu-request(x, y, w, h) => { SettingsBridge.row-menu-request(row.id, Px.snap(x), Px.snap(y), Px.snap(x + w) - Px.snap(x), Px.snap(y + h) - Px.snap(y)); }
+                    }
+                    if row.block == BlockKind.account-head: SetAccountHead {
+                        width: parent.width;
+                        height: parent.height;
+                        first: i == 0;
+                    }
+                    if row.block == BlockKind.account: SetAccountRow {
+                        width: parent.width;
+                        height: parent.height;
+                        data: row;
+                        menu-open: SettingsBridge.row-menu-open && SettingsBridge.row-menu-row == row.id;
+                        menu-request(x, y, w, h) => { SettingsBridge.row-menu-request(row.id, Px.snap(x), Px.snap(y), Px.snap(x + w) - Px.snap(x), Px.snap(y + h) - Px.snap(y)); }
+                        pressed(b) => { SettingsBridge.row-button(row.id, b); }
                     }
                     if row.block == BlockKind.wall: SetBlockFrame {
                         width: parent.width;

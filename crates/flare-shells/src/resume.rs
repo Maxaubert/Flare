@@ -43,6 +43,9 @@ pub fn with_resume_prior(def: &ShellDef, resume: &str, prior: Option<&str>) -> L
         "codex:last" => Some("codex resume --last"),
         "agy:last" => Some("agy -c"),
         "claude:new" => Some("claude"),
+        // An account's sign-in tab (rule 1537): the AI's own sign-in, in the account's folder by its variable.
+        "claude:login" => Some("claude auth login"),
+        "codex:login" => Some("codex login"),
         _ => None,
     };
     let env = if marker.is_some() {

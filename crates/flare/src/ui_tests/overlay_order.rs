@@ -147,6 +147,7 @@ fn rows() -> ModelRc<MenuRow> {
         trailing_filled: false,
         trailing_tip: "".into(),
         keep_open: false,
+        danger: false,
         group: false,
         flyout: false,
         flyout_pick: false,

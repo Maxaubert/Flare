@@ -134,6 +134,11 @@ pub struct TabHost {
     viewer_typed: RefCell<std::collections::HashSet<String>>,
     /// Hidden sessions (rule 1302): sized by their opener from birth and never handed back to this window.
     hidden: RefCell<std::collections::HashSet<String>>,
+    /// The variables of the extra accounts in use (rule 1535), handed to every new shell.
+    account_env: RefCell<Vec<(String, String)>>,
+    /// The account variables each tab's shell started with (its status line reports are kept only when they match the
+    /// account in use, rule 1536).
+    tab_env: RefCell<HashMap<String, Vec<(String, String)>>>,
 }
 
 impl TabHost {
@@ -176,21 +181,67 @@ impl TabHost {
             remote_sized: RefCell::new(HashMap::new()),
             viewer_typed: RefCell::new(std::collections::HashSet::new()),
             hidden: RefCell::new(std::collections::HashSet::new()),
+            account_env: RefCell::new(Vec::new()),
+            tab_env: RefCell::new(HashMap::new()),
         }
     }
 
     /// The plugin handed to a NEW shell: the folder found at startup, switched by the setting
     /// read now (only a new shell sees a change).
     pub fn plugin_env(&self) -> Option<PluginEnv> {
-        self.plugin_dir.as_ref().map(|dir| PluginEnv {
-            dir: dir.clone(),
-            on: agent_hooks_on(&self.prefs),
-        })
+        self.plugin_env_with(self.account_env.borrow().clone())
+    }
+
+    /// [`TabHost::plugin_env`] with the account variables `env` (rule 1535): a tab with no plugin folder still gets them.
+    fn plugin_env_with(&self, env: Vec<(String, String)>) -> Option<PluginEnv> {
+        match &self.plugin_dir {
+            Some(dir) => Some(PluginEnv {
+                dir: dir.clone(),
+                on: agent_hooks_on(&self.prefs),
+                env,
+            }),
+            None if !env.is_empty() => Some(PluginEnv {
+                env,
+                ..PluginEnv::default()
+            }),
+            None => None,
+        }
+    }
+
+    /// The account variables every NEW shell gets from now on (rule 1535); running shells keep theirs.
+    pub fn set_account_env(&self, env: Vec<(String, String)>) {
+        *self.account_env.borrow_mut() = env;
+    }
+
+    /// The value of the account variable `var` tab `id`'s shell started with (none: the default account).
+    pub fn tab_account_var(&self, id: &str, var: &str) -> Option<String> {
+        self.tab_env
+            .borrow()
+            .get(id)
+            .and_then(|e| e.iter().find(|(k, _)| k == var).map(|(_, v)| v.clone()))
+    }
+
+    /// The account variables a new shell gets now.
+    pub fn account_env(&self) -> Vec<(String, String)> {
+        self.account_env.borrow().clone()
     }
 
     /// Remembers the folder, makes a handle at the CURRENT grid size and starts its shell on a
     /// worker thread. `resume` only ever reaches the shell through `StartOptions` (rule 2).
     pub fn spawn(&mut self, id: &str, cwd: &str, resume: Option<&str>) {
+        let env = self.account_env();
+        self.spawn_with(id, cwd, resume, env);
+    }
+
+    /// [`TabHost::spawn`] under the account variables `env` (rule 1535): a restored tab's own accounts, an account's
+    /// sign-in tab (rule 1537).
+    pub fn spawn_with(
+        &mut self,
+        id: &str,
+        cwd: &str,
+        resume: Option<&str>,
+        env: Vec<(String, String)>,
+    ) {
         if self.handles.contains_key(id) {
             return;
         }
@@ -208,7 +259,10 @@ impl TabHost {
                 resume.map_or(0, str::len)
             );
         }
-        let plugin = self.plugin_env();
+        self.tab_env
+            .borrow_mut()
+            .insert(id.to_string(), env.clone());
+        let plugin = self.plugin_env_with(env);
         if plugin.as_ref().is_some_and(|p| p.on) {
             self.hooked.insert(id.to_string());
         } else {
@@ -298,6 +352,7 @@ impl TabHost {
         self.mgr.kill(id);
         self.order.retain(|x| x != id);
         self.shell_ids.remove(id);
+        self.tab_env.borrow_mut().remove(id);
         self.hooked.remove(id);
         self.remote_sized.borrow_mut().remove(id);
         self.hidden.borrow_mut().remove(id);

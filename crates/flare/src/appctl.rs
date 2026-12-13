@@ -118,6 +118,10 @@ use crate::{
 /// call `pump()`.
 #[derive(Debug)]
 pub enum UiMsg {
+    /// A worker of the accounts answered (rules 1533 to 1541).
+    Accounts(crate::accounts_page::AccountsMsg),
+    /// The account in use of an AI changed from Settings (a removed account in use fell back to the default).
+    AccountsSwitched(&'static str),
     RestoreDone(Restored),
     Picked(Option<PathBuf>),
     /// The starter folders of the folder menu (Documents, Downloads, Desktop, the user folder: those that exist),
@@ -216,6 +220,7 @@ pub enum UiMsg {
     QuickFound(Vec<crate::usage_feed::AgentKind>),
 }
 
+mod accounts_glue;
 mod app_keys_glue;
 mod ask_glue;
 mod bar_glue;
@@ -659,6 +664,8 @@ pub struct AppCtl {
     web_full_was: Option<bool>,
     /// The Settings controller (Task 41); the window hands it over after the controller exists.
     settings: Option<Rc<RefCell<SettingsCtl>>>,
+    /// The accounts (rules 1533 to 1541), shared with Settings > Accounts.
+    accounts: Option<crate::accounts_page::Hub>,
     /// The Settings page is in front now.
     settings_shown: bool,
     /// A Settings tab exists.
@@ -1003,6 +1010,7 @@ pub(crate) fn menu_row(r: &MenuRowData) -> MenuRow {
         trailing_filled: r.trailing_filled,
         trailing_tip: r.trailing_tip.as_str().into(),
         keep_open: false,
+        danger: false,
         group: r.group,
         flyout: r.flyout,
         flyout_pick: false,
@@ -1237,6 +1245,7 @@ impl AppCtl {
             agent_panel_seen: HashSet::new(),
             web_full_was: None,
             settings: None,
+            accounts: None,
             settings_shown: false,
             settings_present: false,
             help: None,
@@ -1538,6 +1547,7 @@ impl AppCtl {
         bind!(app, rc, on_quick_link_clicked, |c| c.quick_link_clicked());
         bind!(app, rc, on_quick_ai_picked, |c, id: SharedString| c
             .quick_ai_picked(&id));
+        accounts_glue::bind(app, rc);
         bind!(app, rc, on_plugins_clicked, |c| c.plugins_clicked());
         bind!(app, rc, on_plugins_dismissed, |c| c.plugins_dismissed());
         bind!(app, rc, on_plugin_top_clicked, |c, i: i32| c
@@ -4824,8 +4834,11 @@ impl AppCtl {
                 if self.session_tab_folder(&tab).is_none() {
                     return Err(no_tab());
                 }
-                // The quick view is drawn again only when a number it shows changed.
-                if self.usage.report(report, crate::usage_feed::unix_now()) {
+                // The quick view is drawn again only when a number it shows changed. A tab running under another
+                // Claude account than the one in use is not heard (rule 1536).
+                if self.report_is_for_active_account(&tab)
+                    && self.usage.report(report, crate::usage_feed::unix_now())
+                {
                     self.quick_saw(crate::usage_feed::AgentKind::Claude);
                     self.quick_redraw();
                 }
@@ -6055,6 +6068,8 @@ impl AppCtl {
             UiMsg::HostWake => self.host_wake(),
             UiMsg::LookChanged => self.on_look_changed(),
             UiMsg::PrefsChanged => self.on_prefs_changed(),
+            UiMsg::Accounts(m) => self.on_accounts_msg(m),
+            UiMsg::AccountsSwitched(ai) => self.account_switched(ai),
             UiMsg::Settings(m) => {
                 if let Some(s) = self.settings.clone()
                     && let Ok(mut s) = s.try_borrow_mut()

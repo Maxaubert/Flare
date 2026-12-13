@@ -31,15 +31,41 @@ pub const PERF: &str = "perf";
 /// ticked (as Weekly and Fable were, rule 1419); the 5-hour limit unticked (most plans have none); Plan and Credits
 /// before Agents.
 /// No per-session number is offered: the card is app-wide (rule 1418).
-pub const USAGE_ITEMS: [&str; 6] = [
+pub const USAGE_ITEMS: [&str; 7] = [
     "ai.weekly",
     "ai.models",
     "ai.five_hour",
     "ai.plan",
+    "ai.account",
     "ai.credits",
     "ai.agents",
 ];
-pub const USAGE_ON: [&str; 2] = ["ai.weekly", "ai.models"];
+pub const USAGE_ON: [&str; 3] = ["ai.weekly", "ai.models", "ai.account"];
+/// Items added after people had stored their lists, each ticked by default (rule 1537): a stored usage section that does
+/// not list one yet gets it after the item named here (else at the end), ticked, once. From then on it is in the list,
+/// so an untick stays.
+pub const ADDED_ON: [(&str, &str); 1] = [("ai.account", "ai.plan")];
+
+/// A stored usage section without an item of [`ADDED_ON`] gets it, ticked.
+fn add_new_items(s: &mut QuickSection) {
+    if s.id != USAGE {
+        return;
+    }
+    for (id, after) in ADDED_ON {
+        if s.items.iter().any(|i| i == id) {
+            continue;
+        }
+        let at = s
+            .items
+            .iter()
+            .position(|i| i == after)
+            .map_or(s.items.len(), |k| k + 1);
+        s.items.insert(at, id.to_string());
+        if !s.on.iter().any(|o| o == id) {
+            s.on.push(id.to_string());
+        }
+    }
+}
 /// Ids an earlier build offered and this one dropped for good: a stored list loses them silently (never kept as an
 /// unknown id, never counted as ticked). `claude.context` went on 2026-11-30: context is per session, not app-wide.
 pub const RETIRED: [&str; 1] = ["claude.context"];
@@ -74,7 +100,7 @@ pub const HIDDEN_AIS_KEY: &str = "flare.quickview.hidden_ais";
 pub const AIS: [&str; 3] = [AI_CLAUDE, AI_CODEX, AI_AGY];
 const AI_CLAUDE: &str = "claude";
 const AI_CODEX: &str = "codex";
-const AI_AGY: &str = "agy";
+pub const AI_AGY: &str = "agy";
 
 /// The AI the card last showed, if it is one of [`AIS`] (junk reads as none: the first shown AI).
 pub fn quickview_provider(s: &PrefStore) -> Option<String> {
@@ -347,12 +373,14 @@ fn parse(raw: &str) -> Option<Vec<QuickSection>> {
                 items.push(o.clone());
             }
         }
-        out.push(QuickSection {
+        let mut sec = QuickSection {
             id: id.to_string(),
             style,
             items,
             on,
-        });
+        };
+        add_new_items(&mut sec);
+        out.push(sec);
     }
     Some(out)
 }
@@ -407,6 +435,12 @@ pub fn migrate(items: Option<&str>, look: Option<&str>) -> Vec<QuickSection> {
         }
         s.items = order;
         s.on = mine;
+        // v1 never offered the new items: they are on as for anybody new.
+        for (id, _) in ADDED_ON {
+            if s.id == USAGE && !s.on.iter().any(|o| o == id) {
+                s.on.push(id.to_string());
+            }
+        }
     }
     if ticked.first().is_some_and(|id| section_of(id) == PERF) {
         out.reverse();
@@ -484,11 +518,12 @@ mod tests {
                 "ai.models",
                 "ai.five_hour",
                 "ai.plan",
+                "ai.account",
                 "ai.credits",
                 "ai.agents"
             ]
         );
-        assert_eq!(list[0].on, vec!["ai.weekly", "ai.models"]);
+        assert_eq!(list[0].on, vec!["ai.weekly", "ai.models", "ai.account"]);
         assert!(!list[0].is_on("ai.five_hour"), "5-hour is off");
         assert_eq!(list[1].id, PERF);
         assert_eq!(list[1].style, SectionStyle::Dials);
@@ -519,7 +554,7 @@ mod tests {
             QuickSection {
                 id: USAGE.into(),
                 style: SectionStyle::Dials,
-                items: strings(&["ai.weekly"]),
+                items: strings(&["ai.weekly", "ai.account"]),
                 on: vec![],
             },
         ];
@@ -570,7 +605,10 @@ mod tests {
             ["pc.ram", "pc.cpu", "pc.cores", "pc.gpu"]
         );
         assert_eq!(list[1].id, USAGE);
-        assert_eq!(list[1].on, vec!["ai.weekly", "plugin.ci", "ai.five_hour"]);
+        assert_eq!(
+            list[1].on,
+            vec!["ai.weekly", "plugin.ci", "ai.five_hour", "ai.account"]
+        );
         assert_eq!(
             list[1].items,
             vec![
@@ -579,6 +617,7 @@ mod tests {
                 "ai.five_hour",
                 "ai.models",
                 "ai.plan",
+                "ai.account",
                 "ai.credits",
                 "ai.agents"
             ]
@@ -596,6 +635,31 @@ mod tests {
         assert_eq!(quickview_sections(&s), default_sections());
     }
 
+    /// Rule 1537: Account joins a stored list once, ticked, after Plan; an untick then stays.
+    #[test]
+    fn the_account_item_joins_a_stored_list_once_ticked() {
+        let s = PrefStore::memory();
+        s.set(
+            SECTIONS_KEY,
+            r#"[{"id":"usage","items":["ai.weekly","ai.plan","ai.agents"],"on":["ai.weekly"]},{"id":"perf","items":["pc.cpu"],"on":[]}]"#,
+        );
+        let list = quickview_sections(&s);
+        assert_eq!(
+            list[0].items,
+            vec!["ai.weekly", "ai.plan", "ai.account", "ai.agents"]
+        );
+        assert_eq!(list[0].on, vec!["ai.weekly", "ai.account"]);
+        let mut next = list.clone();
+        next[0].on.retain(|o| o != "ai.account");
+        set_quickview_sections(&s, &next);
+        let list = quickview_sections(&s);
+        assert!(!list[0].is_on("ai.account"), "the untick stays");
+        assert_eq!(
+            list[0].items,
+            vec!["ai.weekly", "ai.plan", "ai.account", "ai.agents"]
+        );
+    }
+
     /// Rule 1418: a stored `claude.context` (v2's key or v1's) drops silently: not kept as an unknown id, not ticked.
     #[test]
     fn a_stored_context_item_drops_silently() {
@@ -605,8 +669,13 @@ mod tests {
             r#"[{"id":"usage","style":"bars","items":["claude.context","claude.weekly","claude.agents"],"on":["claude.context"]},{"id":"perf","style":"dials","items":["pc.cpu"],"on":["pc.cpu"]}]"#,
         );
         let list = quickview_sections(&s);
-        assert_eq!(list[0].items, vec!["ai.weekly", "ai.agents"]);
-        assert!(list[0].on.is_empty(), "nothing usage is ticked any more");
+        // Rule 1537: a list from before the Account item gets it, ticked.
+        assert_eq!(list[0].items, vec!["ai.weekly", "ai.agents", "ai.account"]);
+        assert_eq!(
+            list[0].on,
+            vec!["ai.account"],
+            "only the new Account item is ticked"
+        );
         assert_eq!(list[1].on, vec!["pc.cpu"]);
         // The only ticked item anywhere: nothing is ticked at all.
         s.set(
@@ -614,14 +683,14 @@ mod tests {
             r#"[{"id":"usage","items":["claude.weekly"],"on":["claude.context"]},{"id":"perf","items":["pc.cpu"],"on":[]}]"#,
         );
         let list = quickview_sections(&s);
-        assert!(list.iter().all(|q| q.on.is_empty()));
-        assert!(list[0].items == vec!["ai.weekly"]);
+        assert!(list[1].on.is_empty() && list[0].on == vec!["ai.account"]);
+        assert!(list[0].items == vec!["ai.weekly", "ai.account"]);
         // v1's list.
         let s = PrefStore::memory();
         s.set(ITEMS_KEY, "claude.context,pc.cpu");
         let list = quickview_sections(&s);
         assert_eq!(list[0].id, PERF, "the first ticked item left is CPU");
-        assert!(list[1].on.is_empty());
+        assert_eq!(list[1].on, vec!["ai.account"]);
         assert!(!list[1].items.iter().any(|i| i == "claude.context"));
     }
 
@@ -636,9 +705,15 @@ mod tests {
         let list = quickview_sections(&s);
         assert_eq!(
             list[0].items,
-            vec!["ai.agents", "ai.models", "ai.weekly", "ai.five_hour"]
+            vec![
+                "ai.agents",
+                "ai.models",
+                "ai.weekly",
+                "ai.five_hour",
+                "ai.account"
+            ]
         );
-        assert_eq!(list[0].on, vec!["ai.models", "ai.agents"]);
+        assert_eq!(list[0].on, vec!["ai.models", "ai.agents", "ai.account"]);
         assert_eq!(list[0].style, SectionStyle::Dials);
         assert!(
             s.get(SECTIONS_KEY).unwrap().contains("claude.fable"),

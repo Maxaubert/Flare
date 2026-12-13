@@ -177,6 +177,9 @@ pub const GPU_ROW_ID: &str = "gpu-pack";
 pub const MACHINE_HEAD_H: f64 = 34.0;
 pub const MACHINE_ROW_H: f64 = 50.0;
 pub const MACHINE_REASON_H: f64 = 18.0;
+/// The Accounts page's table (rule 1533): the heading row, and an account's row (avatar 26, two lines of status).
+pub const ACCOUNT_HEAD_H: f64 = 34.0;
+pub const ACCOUNT_ROW_H: f64 = 52.0;
 
 /// The kind of a panel's block (Slint's `BlockKind` names the same ones).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -191,6 +194,9 @@ pub enum BlockKind {
     /// The Machines page's table heading and a machine (remote sessions PR 7).
     MachineHead,
     Machine,
+    /// The Accounts page's table heading and an account (rule 1533).
+    AccountHead,
+    Account,
 }
 
 /// One block of a panel. `id` is the row id for a row and "" for the other kinds.
@@ -308,6 +314,8 @@ fn child_of(
         BlockModel::Model(r) => (BlockKind::Model, r.id, MODEL_ROW_H),
         BlockModel::Gpu(_) => (BlockKind::Model, GPU_ROW_ID, MODEL_ROW_H),
         BlockModel::MachineHead => (BlockKind::MachineHead, "", MACHINE_HEAD_H),
+        BlockModel::AccountHead => (BlockKind::AccountHead, "", ACCOUNT_HEAD_H),
+        BlockModel::Account(_) => (BlockKind::Account, "", ACCOUNT_ROW_H),
         BlockModel::Machine(r) => (
             BlockKind::Machine,
             "",
