@@ -6777,7 +6777,8 @@ never switches. The email is never part of the card's accessible label or a quic
 `the_account_item_joins_a_stored_list_once_ticked` (`flare-settings` `quick_view.rs`), `a_switch_changes_what_new_tabs_get`
 (`accounts_page.rs`). Source: Max, 2026-12-13 ("show the account in the quick view like the email"); Max, 2026-12-13 ("it needs a drop down since we're gonna use it to have multiple accounts for a given ai so you can easily switch").
 
-1535. **New tabs get the account's variable; running tabs keep theirs; the default adds none.** An extra Claude
+1535. **New tabs get the account's variable; the default adds none.** (Open Claude tabs follow a switch: rule 1544.)
+An extra Claude
 account in use gives a new tab `CLAUDE_CONFIG_DIR=<profile>/accounts/claude/<id>`, Codex `CODEX_HOME`, set over any
 inherited value whatever its case. The account variables are part of the warm spare's key, so a spare made for one
 account is never adopted by a tab of another. Held by `a_tab_gets_the_variables_of_its_extra_accounts_only`
@@ -6805,7 +6806,7 @@ checks that no link is left anywhere under it, and only then deletes the folder.
 `removing_an_account_never_reaches_through_its_links` (`accounts.rs`, a sentinel file in a temp "main" folder must
 survive) and `remove_asks_then_removes_and_never_the_default` (`accounts_page.rs`). Source: Max, 2026-12-13 ("in settings add a new tab called accounts, here you can manage the account, change the avatar, you can see the status like is it logged in etc, you can delete or remove account, add new ones there too").
 
-1539. **An extra account shares the user's setup, never the login or the history.** Claude: junctions for `hooks`,
+1539. **An extra account shares the user's setup, never the login.** (The conversations are shared too: rule 1543.) Claude: junctions for `hooks`,
 `skills`, `plugins`, `agents`, `commands`, `output-styles`; hard links for `settings.json`, `settings.local.json`,
 `CLAUDE.md`, `keybindings.json` (made again at start, on a switch and each time a tab starts under the account, so a file the account's Claude rewrote by
 rename is the user's again; a copy on another drive). Codex: `prompts`, `rules`, `skills`; `config.toml`,
@@ -6829,12 +6830,43 @@ extra accounts as `"accounts":{"claude":"<id>","codex":"<id>"}`, and only those:
 no key, so a file with one account per AI is exactly as before. A restored tab starts with its own accounts (no key:
 the default ones, with no variable) even when another account is in use; a launch folder is a new tab and gets the
 accounts in use. A key that is not an 8-hex id of Claude or Codex reads as the default account, and an id the store no
-longer has falls back to the default. A Claude tab of an extra account resumes its saved session only when that
-account's own store (`<profile>/accounts/claude/<id>/projects`) holds it, and with no saved session it comes back as a
-new Claude, never with a session of the default store. With only the default accounts, the store's first read changes nothing in the
+longer has falls back to the default. A Claude tab of an extra account resumes its saved session when that
+account's folder (`<profile>/accounts/claude/<id>/projects`, a junction to the user's own store, rule 1543) or the
+user's own store holds it, and with no saved session it gets the folder's newest free session as any tab does
+(changed 2026-12-13: the accounts share one store). With only the default accounts, the store's first read changes nothing in the
 quick view (no numbers forgotten, no poll restarted). Hidden sessions (rule 1302) still start under the accounts in use.
 Held by `a_tabs_own_accounts_round_trip_and_the_default_writes_nothing` and
-`a_claude_tab_of_an_extra_account_resumes_from_that_accounts_store_only` (`flare-tabs` `restore.rs`),
-`a_tabs_variables_name_its_accounts_and_nothing_else` (`accounts.rs`), `an_extra_accounts_session_is_looked_up_in_its_own_store`
+`a_claude_tab_of_an_extra_account_resumes_from_the_shared_store` (`flare-tabs` `restore.rs`),
+`a_tabs_variables_name_its_accounts_and_nothing_else` (`accounts.rs`), `an_extra_accounts_session_is_looked_up_in_its_folder_then_the_shared_store`
 (`sessions.rs`), `a_restored_tab_runs_under_its_own_account_and_keeps_it` (`appctl.rs`) and
 `a_switch_reads_the_account_again_and_the_first_read_switches_nothing` (`accounts_page.rs`). Source: Max, 2026-12-13 ("it needs a drop down since we're gonna use it to have multiple accounts for a given ai so you can easily switch"), spec `docs/superpowers/specs/2026-12-13-accounts-design.md`.
+
+1543. **Every account of an AI shares the user's conversations, and a Claude resume may cross accounts.** An extra
+Claude account's folder links `projects`, `todos` and `file-history` back to `~/.claude` as junctions (each only when
+it exists there) and `history.jsonl` as a hard link made once; Codex links `sessions` and `archived_sessions`, and
+`history.jsonl` and `session_index.jsonl` once. A history file the account already has is never replaced (no line is
+lost), and a real history folder it made before the sharing is renamed aside inside the account folder (`projects.own`,
+then `.own-2`), never merged into the user's. sqlite files are never linked. Nothing in `~/.claude` or `~/.codex` is
+written, moved or removed, and removing an account never reaches through these links. While this PC has more than one
+Claude account, every Claude resume Flare starts (the restore's line in pwsh, Windows PowerShell and cmd, and the
+"Start Claude" typed line) carries `--allow-account-switch`; with one account every command line is exactly as before,
+and the markers (new Claude, sign-in, Codex, agy) never carry it. Held by `an_accounts_conversations_are_the_users_own`
+and `removing_an_account_never_reaches_through_its_links` (`accounts.rs`),
+`a_resume_lets_another_account_continue_only_when_asked` (`flare-shells` `resume.rs`) and
+`a_claude_tab_of_an_extra_account_resumes_from_the_shared_store` (`flare-tabs` `restore.rs`). Source: Max, 2026-12-13 ("i want old tabs to update to the new account, i usually wanna use it when my weekly usage is up").
+
+1544. **A Claude account switch in the quick view moves each open Claude tab, never in the middle of work.** The tabs
+taken are local strip tabs whose Claude runs with a known session; plain shells, remote and hidden tabs, and Codex and
+agy tabs are left alone. A tab moves only once the new account is signed in (the default always; an extra one when its
+last check said Signed in, or with no check yet when its last read found its login file; Signed out and Login expired
+never) and Claude is idle with an empty prompt box (no turn, no question, no text typed). Then the "Claude sessions"
+runner ends it the safe way (rule 1381) and, once the shell is back at its prompt, the same tab gets a new shell, as a
+restored tab starts: the folder the session started in, the tab's other account variables plus the new Claude
+account's (none for the default), resuming the same session with `--allow-account-switch`; nothing is typed into the
+new shell, the old shell's exit never closes the tab, and `tabs.json` keeps the new account. A busy tab waits and moves
+the moment it rests; a draft or a question meanwhile puts it back to waiting. The latest pick wins, and picking the
+tab's own account again cancels its waiting move. Held by `account_moves.rs`'s tests,
+`a_move_waits_for_a_signed_in_account` (`accounts_page.rs`),
+`a_moved_tab_gets_a_new_shell_under_the_new_account_and_keeps_its_place` (`tab_host.rs`) and
+`a_switch_moves_each_claude_tab_once_it_rests`, `back_cancels_and_a_draft_holds_the_move` and
+`no_tab_moves_to_an_account_with_no_login` (`appctl` `claude_sessions_tests.rs`). Source: Max, 2026-12-13 ("i want old tabs to update to the new account, i usually wanna use it when my weekly usage is up").
