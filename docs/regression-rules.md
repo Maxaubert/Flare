@@ -6761,3 +6761,8 @@ tick. Held by `the_fixture_reads_only_the_gemini_group` and `the_status_line_quo
 (`agy_usage.rs`), `agy_draws_one_weekly_and_is_never_taller` (`quick_items.rs`) and
 `agys_card_is_as_tall_as_anothers_with_the_same_rows` (`ui_tests/quick_view.rs`). Source: Max, 2026-12-12 ("make agy
 in the quick view just show weekly, one weekly, drop the other one, and right now it's taller than the others").
+
+1547. **The AI strip's logos are changed in place, never rebuilt.** The card is given to the window again on every tooltip,
+reading and PC sample. A new model for the strip rebuilt its cells each time, so the logo under the pointer lost its hover
+for a moment as the pointer moved, and a tooltip showing took the highlight away (Max, 2026-12-13). The strip has one
+model for the window's life; a change sets only the logos that differ, and a new count replaces the list.
