@@ -1154,6 +1154,10 @@ impl StripAt {
 
 /// A live sidebar whose strip shows Claude, Codex and agy.
 pub(super) fn live_strip(scale: f32) -> Fx {
+    live_strip_of(scale, &flare_agent::kinds::RESUMABLE_AGENTS[..3])
+}
+
+fn live_strip_of(scale: f32, found: &[AgentKind]) -> Fx {
     let f = fx_with_prefs(
         Opts {
             saved: vec![("C:\\a", None)],
@@ -1166,11 +1170,9 @@ pub(super) fn live_strip(scale: f32) -> Fx {
     f.wait_made("C:\\a");
     f.ctl.borrow_mut().refresh();
     f.ctl.borrow_mut().on_msg(UiMsg::PcCaps(all_caps()));
-    f.ctl
-        .borrow_mut()
-        .quick_found(flare_agent::kinds::RESUMABLE_AGENTS[..3].to_vec());
+    f.ctl.borrow_mut().quick_found(found.to_vec());
     f.h.advance(0);
-    assert_eq!(ais(&f).len(), 3);
+    assert_eq!(ais(&f).len(), found.len());
     f
 }
 
@@ -1291,6 +1293,40 @@ fn a_logos_tip_is_above_it_and_never_hides_the_next_logos_highlight() {
         assert!(c.get_tip_visible(), "{from} to {to}: its own tip");
         assert_eq!(c.get_tip_text().as_str(), names[to]);
         assert_eq!(c.get_tip_side(), 1, "above");
+    }
+}
+
+/// Rule 1590: an AI found while the pointer rests on the strip gives the place under it another logo. The tip is that
+/// logo's, at its new box, with no move of the pointer.
+#[test]
+fn the_tip_follows_the_logos_when_an_ai_is_found_under_a_still_pointer() {
+    let all = &flare_agent::kinds::RESUMABLE_AGENTS[..3];
+    // The pointer's place in the strip's width, the AIs there first, and the logo under it before and after.
+    for (at, first, before, after) in [
+        // The same cell, another AI.
+        (0.1, &all[1..], "Codex", (0, "Claude")),
+        // The same AI in the same cell, which is narrower.
+        (0.6, &all[..2], "Codex", (1, "Codex")),
+        // Another cell.
+        (0.9, &all[..2], "Codex", (2, "Antigravity")),
+    ] {
+        let f = live_strip_of(1.0, first);
+        let s = StripAt::of(&f);
+        f.h.move_to(s.x + s.w * at, s.y + 11.0);
+        f.h.advance(0);
+        rest(&f);
+        let c = &f.h.comp;
+        assert!(c.get_tip_visible());
+        assert_eq!(c.get_tip_text().as_str(), before, "{at}");
+        f.ctl.borrow_mut().quick_found(all.to_vec());
+        f.h.advance(0);
+        assert_eq!(ais(&f).len(), 3);
+        rest(&f);
+        assert!(c.get_tip_visible(), "{at}");
+        assert_eq!(c.get_tip_text().as_str(), after.1, "{at}");
+        let mid = s.left(after.0) + s.cell / 2.0;
+        let point = c.get_tip_x() + c.get_tip_arrow();
+        assert!((point - mid).abs() <= 1.0, "{at}: {point} for {mid}");
     }
 }
 

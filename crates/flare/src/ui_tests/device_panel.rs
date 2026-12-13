@@ -470,6 +470,13 @@ fn the_cpu_path_shows_the_slow_mark() {
         *asked.borrow(),
         [crate::device_ctl::CPU_SLOW.to_string(), String::new()]
     );
+    // The mark goes while the pointer rests on it: its tip goes with it.
+    r.h.move_to((l + rt) as f32 / 2.0, (t + b) as f32 / 2.0);
+    r.h.advance(0);
+    asked.borrow_mut().clear();
+    c.set_panel_device_slow("".into());
+    r.h.advance(0);
+    assert_eq!(*asked.borrow(), [String::new()]);
 }
 
 #[test]

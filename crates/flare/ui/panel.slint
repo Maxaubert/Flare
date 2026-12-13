@@ -1219,13 +1219,15 @@ export component PanelSlot inherits Rectangle {
                     font-size: 10.5px;
                     color: Theme.widget-warn;
                 }
-                TouchArea {
-                    changed has-hover => {
-                        if self.has-hover && root.device-slow != "" {
-                            root.device-slow-tip(root.device-slow, slow-mark.absolute-position.x, slow-mark.absolute-position.y, slow-mark.width, slow-mark.height);
-                        } else if !self.has-hover {
-                            root.device-slow-tip("", 0px, 0px, 0px, 0px);
-                        }
+                slow-ta := TouchArea { }
+                // Follows the mark too: when the view is fast again, or the panel shows something else, the tip goes
+                // with the mark though the pointer has not moved.
+                property <string> slow-tip: slow-ta.has-hover && slow-mark.visible ? root.device-slow : "";
+                changed slow-tip => {
+                    if slow-mark.slow-tip != "" {
+                        root.device-slow-tip(slow-mark.slow-tip, slow-mark.absolute-position.x, slow-mark.absolute-position.y, slow-mark.width, slow-mark.height);
+                    } else {
+                        root.device-slow-tip("", 0px, 0px, 0px, 0px);
                     }
                 }
             }

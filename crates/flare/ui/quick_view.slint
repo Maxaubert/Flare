@@ -88,12 +88,21 @@ export component QuickSegmented inherits Rectangle {
     pure function cell-at(x: length) -> int {
         return clamp(floor((x - 1px) / (root.w + 2px)), 0, root.n - 1);
     }
-    // A logo's tooltip: asked with the logo's own box, taken back when the pointer leaves the strip.
-    changed lit => {
-        if root.lit >= 0 && root.lit < root.items.length && root.items[root.lit].logo >= 0 {
-            root.tip(root.items[root.lit].name, root.absolute-position.x + Px.snap(2px + root.lit * (root.w + 2px)), root.absolute-position.y + 2px, Px.snap(root.w), 18px);
+    // A logo's tooltip: asked with the logo's own box, taken back when the pointer leaves the strip. It follows the name
+    // and the cells' width too: an AI found while the pointer rests changes which logo is under it, and where.
+    property <string> lit-name: root.lit >= 0 && root.lit < root.items.length && root.items[root.lit].logo >= 0 ? root.items[root.lit].name : "";
+    function ask-tip() {
+        if root.lit-name != "" {
+            root.tip(root.lit-name, root.absolute-position.x + Px.snap(2px + root.lit * (root.w + 2px)), root.absolute-position.y + 2px, Px.snap(root.w), 18px);
         } else {
             root.tip("", 0px, 0px, 0px, 0px);
+        }
+    }
+    changed lit => { root.ask-tip(); }
+    changed lit-name => { root.ask-tip(); }
+    changed w => {
+        if root.lit >= 0 {
+            root.ask-tip();
         }
     }
     for it[k] in root.items: Rectangle {

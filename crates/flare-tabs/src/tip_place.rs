@@ -75,21 +75,27 @@ pub fn place_box(
     let fits_above = item.top - gap - th >= TIP_MARGIN;
     let fits_right = item.left + item.width + gap + tw <= vw - TIP_MARGIN;
     let fits_left = item.left - gap - tw >= TIP_MARGIN;
+    // Below, or above where only above has room: also for a side tip with no room on either hand.
+    let upright = if !fits_below && fits_above {
+        TipSide::Above
+    } else {
+        TipSide::Below
+    };
     let side = match prefer {
-        TipSide::Below if !fits_below && fits_above => TipSide::Above,
+        TipSide::Below => upright,
         TipSide::Above if !fits_above && fits_below => TipSide::Below,
         TipSide::Right if !fits_right => {
             if fits_left {
                 TipSide::Left
             } else {
-                TipSide::Below
+                upright
             }
         }
         TipSide::Left if !fits_left => {
             if fits_right {
                 TipSide::Right
             } else {
-                TipSide::Below
+                upright
             }
         }
         other => other,
@@ -257,6 +263,23 @@ mod tests {
                     assert_eq!(gap, TIP_GAP, "{prefer:?} {item:?}");
                 }
             }
+        }
+    }
+
+    /// Rule 1591: a row at the foot of a window too narrow for a tip on either hand has its tip above it, not over it.
+    #[test]
+    fn a_side_tip_with_no_room_on_either_hand_goes_above_at_the_windows_foot() {
+        let row = BoxF {
+            left: 8.0,
+            top: 760.0,
+            width: 204.0,
+            height: 34.0,
+        };
+        for prefer in [TipSide::Right, TipSide::Left] {
+            let s = place_tip(row, (328.0, 26.0), (500.0, 800.0), prefer);
+            assert_eq!(s.side, TipSide::Above);
+            assert_eq!(s.y + 26.0 + TIP_GAP, 760.0);
+            assert_eq!(s.x + s.arrow.unwrap(), 110.0);
         }
     }
 

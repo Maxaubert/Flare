@@ -6773,11 +6773,13 @@ anywhere inside its cell (rule 1547 stopped that). The 2 px gaps between the cel
 cell. And the tip stood right of its logo, over the next one. The strip (`QuickSegmented`, the popover's Bars | Dials too)
 now has one press area, and the lit cell comes from the pointer's place (`cell-at`): a gap is split between its two cells,
 an end belongs to the cell beside it, and cells made again keep the hover. A press let go on another cell picks nothing.
+An AI found under a still pointer changes the tip to the logo now there.
 The logos' tips go through `quick-ai-tip` and ask for above (`tip_request_toward` with `TipSide::Above`), in the card and
 in the popover. With no leave between two logos, the last tip goes as soon as the next one is asked for. Sidebar rows
 keep their tip on the right. Held by `the_logo_under_the_pointer_is_lit_at_every_pixel_of_the_strip` and
-`a_logos_tip_is_above_it_and_never_hides_the_next_logos_highlight`, `a_logo_in_the_popover_has_its_tip_above_it`
-(`quickview_tests.rs`), and
+`a_logos_tip_is_above_it_and_never_hides_the_next_logos_highlight`, `a_logo_in_the_popover_has_its_tip_above_it`,
+`the_tip_follows_the_logos_when_an_ai_is_found_under_a_still_pointer` (`quickview_tests.rs`),
+`a_logo_press_picks_its_ai_and_never_opens_the_popover` (`ui_tests/quick_view.rs`) and
 `the_tip_never_takes_the_pointer` (`tip_tests.rs`). Source: Max, 2026-12-13 ("don't show the tooltip to the sides of the
 icons, have them above the icons").
 
@@ -6785,11 +6787,13 @@ icons, have them above the icons").
 `#fafafa`, words `#161616`, 12 px, padding 4 8, radius 6, a soft shadow, the same in every theme (`TipInk`). The arrow is
 6 px out and 12 px at its base, and the bubble is 10 px from the item (`TIP_GAP`: the arrow and 4 px of air). `place_tip`
 gives the arrow's place from the item's centre, not the bubble's, so it still points at the item when the window's edge
-holds the bubble in; it stops 8 px from the bubble's corner, and a bubble with no room clear of its item has none. The
-device panel's slow mark used a bubble of its own; it now asks for this tip, after the same 1 s rest. Not tooltips of
+holds the bubble in; it stops 8 px from the bubble's corner, and a bubble with no room clear of its item has none. A side
+tip with no room on either hand goes below, or above at the window's foot (it lay over its item there). The device panel's
+slow mark used a bubble of its own; it now asks for this tip, after the same 1 s rest, and the tip goes with the mark. Not tooltips of
 Flare's, so unchanged: the hover thumbnail (a picture panel, 6 px from its path, `THUMB_GAP`) and the `title` of an
 element in a web page, a mini-app or a markdown page, which Chromium draws. Held by
-`the_arrow_points_at_the_items_centre_on_every_side_and_at_every_edge` and `a_bubble_over_its_item_has_no_arrow`
+`the_arrow_points_at_the_items_centre_on_every_side_and_at_every_edge`,
+`a_side_tip_with_no_room_on_either_hand_goes_above_at_the_windows_foot` and `a_bubble_over_its_item_has_no_arrow`
 (`tip_place.rs`), `the_arrow_points_at_the_item_on_every_side_at_every_scale` (`tip_tests.rs`),
 `the_cog_has_a_tip_with_its_key_and_it_stays_inside_the_window` (`flows.rs`) and `the_cpu_path_shows_the_slow_mark`
 (`device_panel.rs`). Not held by a test: the shadow (the test renderer draws none). Source: Max, 2026-12-13 ("do that for
