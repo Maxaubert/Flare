@@ -400,6 +400,7 @@ pub(super) fn write_tabs(profile: &Path, folders: &[PathBuf]) -> Result<(), Stri
                 agent: None,
                 remote: None,
                 session: None,
+                accounts: Vec::new(),
             })
             .collect(),
         active: 0,
