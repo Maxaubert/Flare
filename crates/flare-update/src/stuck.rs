@@ -58,8 +58,8 @@ fn normal(p: &Path) -> String {
     compare_form(&resolved)
 }
 
-/// Ends the orphaned processes whose image is one of `files` (see the module text), and waits up to 2 s for each
-/// to end, so its file can be deleted right after. Returns how many were ended.
+/// Ends the orphaned processes whose image is one of `files` (see the module text), and waits up to 2 s in all for
+/// them to end, so their files can be deleted right after. Returns how many were ended.
 pub fn end_stuck(files: &[PathBuf]) -> usize {
     let wanted: Vec<String> = files
         .iter()
@@ -69,7 +69,19 @@ pub fn end_stuck(files: &[PathBuf]) -> usize {
     if wanted.is_empty() {
         return 0;
     }
-    imp::end_matching(&wanted, &|image| normal(Path::new(image)))
+    imp::end_matching(&|image| is_wanted(&wanted, image))
+}
+
+/// Is the process image `image` one of `wanted` (in [`normal`] form)? The image of every process is checked, so a
+/// path is only resolved on disk (which can hang on a lost network share) when its file name already matches.
+fn is_wanted(wanted: &[String], image: &str) -> bool {
+    let plain = compare_form(Path::new(image));
+    if wanted.contains(&plain) {
+        return true;
+    }
+    let name = plain.rsplit('\\').next().unwrap_or_default();
+    wanted.iter().any(|w| w.rsplit('\\').next() == Some(name))
+        && wanted.contains(&normal(Path::new(image)))
 }
 
 #[cfg(windows)]
@@ -159,15 +171,29 @@ mod imp {
         }
     }
 
-    pub(super) fn end_matching(wanted: &[String], normal: &dyn Fn(&str) -> String) -> usize {
+    pub(super) fn end_matching(wanted: &dyn Fn(&str) -> bool) -> usize {
         let me = std::process::id();
-        let mut ended = 0;
+        let mut ended: Vec<HANDLE> = Vec::new();
         for (pid, ppid) in rows() {
             if pid == me || pid == 0 {
                 continue;
             }
-            // One handle for the check, the end and the wait: a pid used again in between cannot be hit.
+            // Every process is looked at with read access only: terminate access is asked of a match alone.
             // SAFETY: plain values in; a null handle means failure and is checked.
+            let q = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+            if q.is_null() {
+                continue;
+            }
+            let born = created(q);
+            let hit = born.is_some()
+                && image(q).is_some_and(|img| wanted(&img))
+                && !parent_alive(ppid, born);
+            // SAFETY: `q` is ours and closed once.
+            unsafe { CloseHandle(q) };
+            if !hit {
+                continue;
+            }
+            // SAFETY: as above.
             let h = unsafe {
                 OpenProcess(
                     PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | PROCESS_SYNCHRONIZE,
@@ -178,29 +204,35 @@ mod imp {
             if h.is_null() {
                 continue;
             }
-            let hit = image(h).is_some_and(|img| wanted.contains(&normal(&img)))
-                && !parent_alive(ppid, created(h));
-            if hit {
-                log::warn!("ending stuck process {pid} of an old build (#397)");
-                // SAFETY: `h` is a live handle with terminate and synchronize access.
-                unsafe {
-                    if TerminateProcess(h, 1) != 0 {
-                        ended += 1;
-                        // The file stays locked until the process is really gone: wait, but never long.
-                        WaitForSingleObject(h, 2000);
-                    }
-                }
+            // The same process as checked: a pid used again in between has a later creation time. One handle for
+            // this check, the end and the wait.
+            let same = created(h) == born && image(h).is_some_and(|img| wanted(&img));
+            // SAFETY: `h` is a live handle with terminate access.
+            if same && unsafe { TerminateProcess(h, 1) } != 0 {
+                log::warn!("ended stuck process {pid} of an old build (#397)");
+                ended.push(h);
+            } else {
+                // SAFETY: `h` is ours and closed once.
+                unsafe { CloseHandle(h) };
             }
-            // SAFETY: `h` is ours and closed once.
-            unsafe { CloseHandle(h) };
         }
-        ended
+        // A file stays locked until its process is really gone: wait for all of them, but 2 s at most in all.
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        for &h in &ended {
+            let left = until.saturating_duration_since(std::time::Instant::now());
+            // SAFETY: `h` is live with synchronize access, closed once after the wait.
+            unsafe {
+                WaitForSingleObject(h, left.as_millis() as u32);
+                CloseHandle(h);
+            }
+        }
+        ended.len()
     }
 }
 
 #[cfg(not(windows))]
 mod imp {
-    pub(super) fn end_matching(_wanted: &[String], _normal: &dyn Fn(&str) -> String) -> usize {
+    pub(super) fn end_matching(_wanted: &dyn Fn(&str) -> bool) -> usize {
         0
     }
 }
@@ -251,6 +283,23 @@ mod tests {
             compare_form(Path::new(r"\\?\C:\Users\A\Current\X.EXE.old")),
             compare_form(Path::new("c:/users/a/current/x.exe.OLD"))
         );
+    }
+
+    #[test]
+    fn an_image_matches_only_a_wanted_path() {
+        let wanted = vec![compare_form(Path::new(
+            r"C:\no\such\stableflare\current\flare-mcp.exe.old",
+        ))];
+        assert!(is_wanted(
+            &wanted,
+            r"\\?\C:\No\Such\StableFlare\current\FLARE-MCP.exe.old"
+        ));
+        assert!(!is_wanted(
+            &wanted,
+            r"C:\no\such\stableflare\current\flare-mcp.exe"
+        ));
+        assert!(!is_wanted(&wanted, r"D:\elsewhere\flare-mcp.exe.old"));
+        assert!(!is_wanted(&wanted, r"C:\Windows\System32\ping.exe"));
     }
 
     #[test]

@@ -980,7 +980,7 @@ pub fn confirm(layout: &Layout) {
 }
 
 /// At start, before the leftovers go: ends the stuck runs of the old build that hold its `.old` files open (#397;
-/// rule 1412; what counts as stuck is in [`crate::stuck`]). Not in [`confirm`], which runs while the new build is
+/// rule 1561; what counts as stuck is in [`crate::stuck`]). Not in [`confirm`], which runs while the new build is
 /// up. macOS: nothing (a bundle is the unit).
 fn end_stuck_runs(layout: &Layout, m: &Marker) {
     if layout.bundle().is_some() {
