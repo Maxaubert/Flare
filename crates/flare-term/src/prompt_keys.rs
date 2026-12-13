@@ -271,9 +271,33 @@ fn is_rule(l: &BoxLine) -> bool {
     dashes >= 20
 }
 
+/// The top rule of a named session's box (Claude Code 2.1.346, recorded; rule 1570): the session's name sits in the
+/// rule near its right end, `──── name ─`. A long name leaves no dashes before it and ends cut: ` long name… ─`.
+/// So: dashes from the first column up to a blank, then the name, then a blank and one dash at the right edge.
+fn is_labelled_rule(l: &BoxLine) -> bool {
+    let cells = &l.cells;
+    let Some(e) = cells.iter().rposition(|c| !c.blank()) else {
+        return false;
+    };
+    if cells[e].c != '\u{2500}' || e + 2 < cells.len() || e < 3 || !cells[e - 1].blank() {
+        return false;
+    }
+    let k = cells.iter().position(BoxCell::blank).unwrap_or(e);
+    if cells[..k].iter().any(|c| c.c != '\u{2500}') || k + 1 >= e - 1 {
+        return false;
+    }
+    let label = &cells[k + 1..e - 1];
+    let Some(last) = label.iter().rposition(|c| !c.blank()) else {
+        return false;
+    };
+    // With no dash before it, the name must be one Claude cut short: a typed row never passes for the rule.
+    k > 0 || label[last].c == '\u{2026}'
+}
+
 /// The prompt box in the live screen's rows: Claude Code's input between its two rules, the first row starting
 /// with the prompt mark (`❯`, or `!` and the like in its other modes). None when there is no such box (a question
-/// is up, another program draws) or no caret can be found in it.
+/// is up, another program draws) or no caret can be found in it. The bottom rule is plain; the top one may carry
+/// the session's name (`is_labelled_rule`).
 ///
 /// Claude wraps a long line itself, so a row break is either a soft wrap or a typed line break. Judged as Claude's
 /// word wrap does: when the next row's first word would have fitted on this row (with a column or two of margin),
@@ -281,7 +305,9 @@ fn is_rule(l: &BoxLine) -> bool {
 /// character fewer than the prompt holds (approximation, said in the PR).
 pub fn read_box(lines: &[BoxLine], cols: usize) -> Option<PromptText> {
     let low = lines.iter().rposition(is_rule)?;
-    let top = lines[..low].iter().rposition(is_rule)?;
+    let top = lines[..low]
+        .iter()
+        .rposition(|l| is_rule(l) || is_labelled_rule(l))?;
     if low < top + 2 {
         return None;
     }
@@ -400,6 +426,49 @@ pub fn read_box(lines: &[BoxLine], cols: usize) -> Option<PromptText> {
         caret: caret?,
         rows: (rows[0].row, rows[rows.len() - 1].row),
     })
+}
+
+/// The shape of the screen's last rows, for the diag line when the box cannot be read (rule 1570): one letter per
+/// row that is not blank, from the top down. `R` a plain rule, `L` a rule with a name, `r` another row of 20 or more
+/// dashes, `M` a row that starts with a mark, `T` any other row. Then the number of reverse-video cells. Never a
+/// character of the screen: the prompt is private.
+pub fn box_shape(lines: &[BoxLine]) -> String {
+    let mut rows: Vec<char> = lines
+        .iter()
+        .rev()
+        .filter(|l| l.cells.iter().any(|c| !c.blank()))
+        .take(8)
+        .map(|l| {
+            if is_rule(l) {
+                'R'
+            } else if is_labelled_rule(l) {
+                'L'
+            } else if l.cells.iter().filter(|c| c.c == '\u{2500}').count() >= 20 {
+                'r'
+            } else if is_mark_row(l) {
+                'M'
+            } else {
+                'T'
+            }
+        })
+        .collect();
+    rows.reverse();
+    let inverse: usize = lines
+        .iter()
+        .map(|l| l.cells.iter().filter(|c| c.caret).count())
+        .sum();
+    format!("{} inv={inverse}", rows.into_iter().collect::<String>())
+}
+
+/// A row that starts the way the box's first row does: a mark that is no letter, in the first four columns, then a
+/// blank or the caret.
+fn is_mark_row(l: &BoxLine) -> bool {
+    let Some(m) = l.cells.iter().position(|c| !c.blank()) else {
+        return false;
+    };
+    m <= 3
+        && !l.cells[m].c.is_alphanumeric()
+        && l.cells.get(m + 1).is_none_or(|c| c.blank() || c.caret)
 }
 
 fn is_word(c: char) -> bool {
@@ -912,6 +981,65 @@ mod tests {
         let mut s = screen(&["x"], (0, 3));
         s[2].cells[3].caret = false;
         assert_eq!(read_box(&s, 40), None);
+    }
+
+    /// A named session's top rule (Claude Code 2.1.346, rule 1570): the name near the right end, or cut short with
+    /// no dash before it when it is long.
+    #[test]
+    fn a_rule_with_the_sessions_name_is_the_boxs_top() {
+        let named = format!("{} fix login \u{2500}", "\u{2500}".repeat(28));
+        let cut = " a very long name that goes on and on\u{2026} \u{2500}".to_string();
+        for top in [named, cut] {
+            assert_eq!(top.chars().count(), 40);
+            let mut s = screen(&["fix it"], (0, 8));
+            s[1] = BoxLine::text(1, &top);
+            let t = read_box(&s, 40).expect("a box under a named rule");
+            assert_eq!((t.text().as_str(), t.caret), ("fix it", 6));
+        }
+    }
+
+    /// Only the top rule may carry a name, and only a row shaped like one counts: a typed row that ends in a dash
+    /// is text, a box under no rule is no box.
+    #[test]
+    fn a_dash_in_the_text_is_no_rule() {
+        let ends_in_dash = format!("  {}a \u{2500}", "b".repeat(35));
+        assert_eq!(ends_in_dash.chars().count(), 40);
+        // A row above the box that ends in a dash, with no dash before its text, is no top rule.
+        let mut s = screen(&["fix it"], (0, 8));
+        s[1] = BoxLine::text(1, &ends_in_dash);
+        assert_eq!(read_box(&s, 40), None);
+        // The mark row's own text ending in a dash at the edge stays text.
+        let row = format!("\u{276f} {}x \u{2500}", "y".repeat(34));
+        let mut s = screen(&["x"], (0, 3));
+        s[2] = BoxLine::text(2, &row);
+        s[2].cells.push(BoxCell {
+            caret: true,
+            ..BoxCell::plain(' ')
+        });
+        let t = read_box(&s, 41).expect("a box");
+        assert!(t.text().ends_with("x \u{2500}"), "{:?}", t.text());
+        // A named rule at the bottom is no bottom rule.
+        let named = format!("{} fix login \u{2500}", "\u{2500}".repeat(28));
+        let mut s = screen(&["fix it"], (0, 8));
+        s[3] = BoxLine::text(3, &named);
+        assert_eq!(read_box(&s, 40), None);
+        // Dashes then a word that does not reach the edge: no rule.
+        let mut s = screen(&["fix it"], (0, 8));
+        s[1] = BoxLine::text(1, &format!("{} note", "\u{2500}".repeat(20)));
+        assert_eq!(read_box(&s, 40), None);
+    }
+
+    #[test]
+    fn the_shape_names_rows_never_their_text() {
+        let named = format!("{} fix login \u{2500}", "\u{2500}".repeat(28));
+        let mut s = screen(&["secret words"], (0, 14));
+        assert_eq!(box_shape(&s), "TRMRT inv=1");
+        s[1] = BoxLine::text(1, &named);
+        let shape = box_shape(&s);
+        assert_eq!(shape, "TLMRT inv=1");
+        assert!(!shape.contains("secret") && !shape.contains("login"));
+        s[1] = BoxLine::text(1, &format!("{} note", "\u{2500}".repeat(20)));
+        assert_eq!(box_shape(&s), "TrMRT inv=1");
     }
 
     #[test]
