@@ -56,7 +56,7 @@ pub fn status_of(answer: &Value, tab: &str) -> Option<HostStatus> {
     })
 }
 
-/// Pure (rule 1542): a host's `context` as a whole percent, 0 to 100; None for null or anything that is no number.
+/// Pure (rule 1581): a host's `context` as a whole percent, 0 to 100; None for null or anything that is no number.
 fn context_of(v: &Value) -> Option<u8> {
     v.as_f64()
         .filter(|f| f.is_finite())
@@ -203,7 +203,7 @@ mod tests {
         assert_eq!(status_of(&json!({}), "t1"), None);
     }
 
-    /// Rule 1542: a host that says `context` (a number, or null while it knows none) answers `remote.compact`; its
+    /// Rule 1581: a host that says `context` (a number, or null while it knows none) answers `remote.compact`; its
     /// percent is clamped and rounded. An older host says no `context` and gets no Compact row.
     #[test]
     fn a_status_answer_says_the_context_and_whether_the_host_compacts() {

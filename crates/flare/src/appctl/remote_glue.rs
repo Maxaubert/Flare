@@ -476,7 +476,7 @@ impl AppCtl {
                     "folder": f.folder,
                     "title": f.title,
                     "sized": sized,
-                    // Rule 1542: the tab's context in use (0 to 100, null while not known). Its key also tells the
+                    // Rule 1581: the tab's context in use (0 to 100, null while not known). Its key also tells the
                     // viewer this host answers `remote.compact`: an older host has neither.
                     "context": (f.agent == Some("claude")).then(|| self.usage.context_of(id)).flatten(),
                 });

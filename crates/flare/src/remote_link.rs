@@ -1889,7 +1889,7 @@ impl Worker {
                     Err(err)
                 }
             },
-            // Rule 1542: the host's own runner compacts; this end only asks and hears its word.
+            // Rule 1581: the host's own runner compacts; this end only asks and hears its word.
             Errand::Compact { done } => {
                 match link.call(Method::RemoteCompact, json!({"tab": tab}), self.t.call) {
                     Ok(v) => {

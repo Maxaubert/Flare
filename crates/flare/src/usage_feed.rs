@@ -503,7 +503,7 @@ mod tests {
         assert_eq!(s.limits_at(), None);
     }
 
-    /// Rule 1541: the plugin's context module reports the context alone. That never clears or ages the limits a status
+    /// Rule 1580: the plugin's context module reports the context alone. That never clears or ages the limits a status
     /// line or the account gave before.
     #[test]
     fn a_context_alone_keeps_the_limits_read_before() {

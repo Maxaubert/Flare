@@ -713,7 +713,7 @@ pub struct AppCtl {
     claude_run: crate::claude_sessions::Runner,
     /// The busy Claude sessions question while it is on the dialog (rule 1382).
     claude_ask: Option<claude_glue::ClaudeAsk>,
-    /// The remote tabs whose host answers `remote.compact`, with the context in use it said (rule 1542). A tab not
+    /// The remote tabs whose host answers `remote.compact`, with the context in use it said (rule 1581). A tab not
     /// here gets no Compact row.
     remote_compact: std::collections::HashMap<String, Option<u8>>,
     /// What opens an app link after Open: a recorder until startup hands in the shell (rule 252).
@@ -3154,6 +3154,7 @@ impl AppCtl {
         // Remote sessions PR 6: this run's copies of the host files the tab fetched.
         self.forget_remote_copies(id);
         self.remote_home.remove(id);
+        self.remote_compact.remove(id);
     }
 
     fn toggle_settings(&mut self) {

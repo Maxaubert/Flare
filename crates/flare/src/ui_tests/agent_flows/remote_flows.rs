@@ -948,7 +948,7 @@ fn a_click_from_the_opener_picks_an_option_in_the_hidden_sessions_menu() {
     assert_eq!(&shell.written()[before.len()..], want);
 }
 
-/// Rule 1542: `remote.compact` compacts a hidden session's Claude with this window's own runner: "/compact" only into an
+/// Rule 1581: `remote.compact` compacts a hidden session's Claude with this window's own runner: "/compact" only into an
 /// idle Claude's empty box (`ok`), its Enter only once the box echoes it; `not_claude` with no Claude there; `busy`
 /// while it works, with nothing typed; `no_tab` for a strip tab. Its status says the context and, by saying it, that it
 /// answers `remote.compact`.

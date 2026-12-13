@@ -460,7 +460,7 @@ pub fn build(i: &Inputs<'_>) -> Result<PathBuf, String> {
     let plugin = need(i.root.join("crates/flare-agent/claude-plugin"))?;
     let agent_jar = need(i.root.join(AGENT_JAR_SOURCE))?;
     need(plugin.join("hooks/hooks.json"))?;
-    // Rule 1541: hooks.json names this module; a bundle without it ships a broken plugin.
+    // Rule 1580: hooks.json names this module; a bundle without it ships a broken plugin.
     need(plugin.join("hooks/context.ts"))?;
     let license = need(i.root.join("LICENSE"))?;
     let notices = need(i.root.join("THIRD-PARTY-NOTICES.md"))?;

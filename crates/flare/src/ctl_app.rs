@@ -397,7 +397,7 @@ pub enum CtlOp {
     /// `remote.status` (remote sessions PR 4): every hidden session as the host's own marks say it (rules 294, 1303).
     /// Answered with `{tabs}`; the worker numbers it.
     RemoteStatus,
-    /// `remote.compact` (rule 1542): the hidden session's Claude is compacted by this window's own runner, as its tab
+    /// `remote.compact` (rule 1581): the hidden session's Claude is compacted by this window's own runner, as its tab
     /// menu would. Answered with `{tab, result}`, `result` being `ok`, `busy` or `not_claude`.
     RemoteCompact {
         tab: String,

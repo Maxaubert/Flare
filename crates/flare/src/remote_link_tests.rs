@@ -81,7 +81,7 @@ struct HostState {
     call_at: Vec<Instant>,
     /// Rule 1392: what each call takes on the line, half before the host answers and half after (ssh's round trip).
     latency: Duration,
-    /// Rule 1542: the word `remote.compact` answers, or None for an older host that does not know it.
+    /// Rule 1581: the word `remote.compact` answers, or None for an older host that does not know it.
     compact_says: Option<&'static str>,
 }
 
@@ -1495,7 +1495,7 @@ fn a_file_link_is_fetched_by_the_first_spelling_the_host_has_in_chunks() {
     assert_eq!(answer(&slot), Err(ErrandFail::NoSuchFile));
 }
 
-/// Rule 1542: a Compact errand asks the host's `remote.compact` for the tab and hands back its word; an older host's
+/// Rule 1581: a Compact errand asks the host's `remote.compact` for the tab and hands back its word; an older host's
 /// refusal is told and the link stays up. Nothing is typed into the tab.
 #[test]
 fn a_compact_errand_asks_the_host_and_types_nothing() {

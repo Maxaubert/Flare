@@ -1,7 +1,7 @@
 import type { EngineInterface, On, SessionContextUsage } from 'claude-code'
 
 /**
- * Flare's context feed (rule 1541). After each measurement of the session it sends the share of the context
+ * Flare's context feed (rule 1580). After each measurement of the session it sends the share of the context
  * window in use to the Flare tab it runs in, for the tab menu's Compact row (rule 1531). It runs
  * `$FLARE_MCP_EXE --status-line` with `{"context_window":{"used_percentage":N}}` on stdin, the same feed a
  * person's own status line uses. N is null when the window has no reading (a fresh session, or just after a

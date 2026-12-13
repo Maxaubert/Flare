@@ -256,7 +256,7 @@ mod tests {
         );
     }
 
-    /// Rule 1541: the plugin's context module sends only `context_window`, with no `rate_limits`. Its whole number
+    /// Rule 1580: the plugin's context module sends only `context_window`, with no `rate_limits`. Its whole number
     /// and its null both go, and nothing is made up for the limits it does not carry.
     #[test]
     fn the_context_modules_minimal_json_goes_without_limits() {

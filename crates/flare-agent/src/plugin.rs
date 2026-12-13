@@ -972,7 +972,7 @@ mod tests {
         );
     }
 
-    /// Rule 1541: `hooks.json` names the context module beside its classic hooks, and the install keeps both: the
+    /// Rule 1580: `hooks.json` names the context module beside its classic hooks, and the install keeps both: the
     /// `modules` list as written and the module file byte for byte, with or without the MCP program.
     #[test]
     fn the_context_module_is_named_and_installed_as_is() {

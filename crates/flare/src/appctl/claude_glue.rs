@@ -31,7 +31,7 @@ impl AppCtl {
         self.claude_facts_of(id)
     }
 
-    /// [`AppCtl::claude_facts`] for a tab of this window, a hidden session included (rule 1542: a `remote.compact`
+    /// [`AppCtl::claude_facts`] for a tab of this window, a hidden session included (rule 1581: a `remote.compact`
     /// acts on one). A remote tab of this window (a viewer's) has the host's facts instead: [`AppCtl::remote_facts`].
     fn claude_facts_of(&self, id: &str) -> TabFacts {
         let shell_here = |t: &flare_tabs::tabs::Tab| {
@@ -76,7 +76,7 @@ impl AppCtl {
         }
     }
 
-    /// A remote tab's facts as its host said them (rule 1542): only what the Compact row needs. `remote_compact` is set
+    /// A remote tab's facts as its host said them (rule 1581): only what the Compact row needs. `remote_compact` is set
     /// for a tab whose host runs Claude there and answers `remote.compact`; every other tab gets none.
     fn remote_facts(&self, id: &str) -> TabFacts {
         let blank = TabFacts {
@@ -189,7 +189,7 @@ impl AppCtl {
 
     /// Types "/compact" in `tab` (rule 1531), with its facts read now: the row may have been drawn before Claude
     /// started a turn. Nothing while it works, asks, holds a draft or shows no prompt box. A remote tab asks its host
-    /// (rule 1542), which runs its own runner: nothing is typed from this end.
+    /// (rule 1581), which runs its own runner: nothing is typed from this end.
     fn claude_compact(&mut self, tab: &str) {
         let facts = self.claude_facts(tab);
         if facts.remote_compact {
@@ -205,7 +205,7 @@ impl AppCtl {
         self.kick();
     }
 
-    /// A remote tab's Compact (rule 1542): its link asks the host, between its polls. The host's word is only logged;
+    /// A remote tab's Compact (rule 1581): its link asks the host, between its polls. The host's word is only logged;
     /// its next status says the new context.
     fn remote_compact_ask(&mut self, tab: &str) {
         let Some(live) = self.model.remote_live(tab) else {
@@ -230,7 +230,7 @@ impl AppCtl {
         self.kick();
     }
 
-    /// `remote.compact` on this host (rule 1542): the hidden session `tab` is compacted by this window's runner, with
+    /// `remote.compact` on this host (rule 1581): the hidden session `tab` is compacted by this window's runner, with
     /// the same rules as a tab's own menu. `ok` once "/compact" is typed, `not_claude` when Claude is not there, `busy`
     /// for anything else (a turn, a question, a draft, no prompt box, an End under way).
     pub(crate) fn claude_compact_hidden(&mut self, tab: &str) -> &'static str {
@@ -320,7 +320,7 @@ impl AppCtl {
         }
         let now = self.now();
         let mut run = std::mem::take(&mut self.claude_run);
-        // A hidden session's Compact (rule 1542) is stepped with its own facts; every other job with a strip tab's.
+        // A hidden session's Compact (rule 1581) is stepped with its own facts; every other job with a strip tab's.
         let compacting = run.compact_tabs();
         let acts = run.step(now, &|id| {
             Some(if compacting.iter().any(|c| c == id) {

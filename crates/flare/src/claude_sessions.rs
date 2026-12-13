@@ -38,7 +38,7 @@ pub struct TabFacts {
     /// How full Claude's context is, 0 to 100 (100: it compacts next), from the tab's own status line (rule 1531).
     /// None: not known (no report yet, or the last said null, as just after a compact).
     pub context: Option<u8>,
-    /// A remote tab whose host runs Claude there and answers `remote.compact` (rule 1542): it gets the Compact row, and
+    /// A remote tab whose host runs Claude there and answers `remote.compact` (rule 1581): it gets the Compact row, and
     /// a pick asks the host. `busy` and `context` are then the host's. Every other field is unset.
     pub remote_compact: bool,
 }
@@ -584,7 +584,7 @@ impl Runner {
         !self.jobs.is_empty()
     }
 
-    /// The tabs with a "Compact" job under way (rule 1542: a hidden session's is stepped with its own facts).
+    /// The tabs with a "Compact" job under way (rule 1581: a hidden session's is stepped with its own facts).
     pub fn compact_tabs(&self) -> Vec<String> {
         self.jobs
             .iter()
@@ -742,7 +742,7 @@ mod tests {
 
     /// Rule 1531: a local Claude tab's menu gets "Compact" with its context as the hint ("62%"), none while not known,
     /// greyed with "After this turn" while it works or asks; no other tab gets one (a Codex or agy tab, a plain shell, a
-    /// remote one whose host does not answer `remote.compact`, no shell tab). Rule 1542 has the remote Claude tab.
+    /// remote one whose host does not answer `remote.compact`, no shell tab). Rule 1581 has the remote Claude tab.
     #[test]
     fn the_compact_row_shows_the_tabs_own_context() {
         let mut a = claude("a");
@@ -772,7 +772,7 @@ mod tests {
         assert!(!COMPACT_LATER.contains('\u{2014}'));
     }
 
-    /// Rule 1542: a remote Claude tab whose host answers `remote.compact` gets the row with the host's context and is
+    /// Rule 1581: a remote Claude tab whose host answers `remote.compact` gets the row with the host's context and is
     /// greyed while the host says it works or asks. It is never ended, started or typed into from this end: the runner
     /// refuses it, and End and Start leave it out.
     #[test]

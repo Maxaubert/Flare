@@ -146,7 +146,7 @@ pub enum Method {
     /// Flare restarted, its opener finds the session again. Only hidden sessions are searched; `no_tab` when none holds
     /// the id.
     RemoteFind,
-    /// Compacts a hidden session's Claude the way its own tab menu does (rule 1542): the host's runner types `/compact`
+    /// Compacts a hidden session's Claude the way its own tab menu does (rule 1581): the host's runner types `/compact`
     /// only into an idle Claude's empty prompt box. Answers `ok`, `busy` or `not_claude`; it never waits for a turn.
     RemoteCompact,
     /// Opens a tab in this Flare that shows a session on another machine (remote sessions PR 5): a machine named in

@@ -3749,7 +3749,7 @@ mod flow {
         );
     }
 
-    /// Rule 1542: a remote Claude tab gets "Compact" with the host's context only when its host answers
+    /// Rule 1581: a remote Claude tab gets "Compact" with the host's context only when its host answers
     /// `remote.compact` (its status says `context`); an older host's tab and a Codex tab get none. A pick asks the
     /// host through the tab's link and types nothing here; while the host says it works, the row is greyed.
     #[test]
