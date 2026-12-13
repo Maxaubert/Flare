@@ -378,6 +378,7 @@ fn a_switch_moves_each_claude_tab_once_it_rests() {
         shells: Some(vec![resume_pwsh()]),
         ..Opts::default()
     });
+    f.start_restore_and_wait();
     with_accounts(&f);
     f.open_tabs(&["C:\\a", "C:\\b", "C:\\c"]);
     let a = idle_claude(&f, "C:\\a");
@@ -407,6 +408,16 @@ fn a_switch_moves_each_claude_tab_once_it_rests() {
         f.ctl.borrow().model().accounts_of(&a),
         [("claude".to_string(), "3fa9c2d1".to_string())]
     );
+    // tabs.json on disk keeps it (the save runs on a worker), so a restart brings the tab back under the new account.
+    f.ctl.borrow_mut().refresh();
+    let i = f.cwds().iter().position(|c| c == "C:\\a").unwrap();
+    let want = vec![("claude".to_string(), "3fa9c2d1".to_string())];
+    f.pump_until("tabs.json", |f| {
+        std::fs::read_to_string(f.dir.path().join("tabs.json")) // sync-ok: test code only
+            .ok()
+            .map(|raw| flare_tabs::restore::parse_tabs(&raw))
+            .is_some_and(|saved| saved.tabs.get(i).is_some_and(|t| t.accounts == want))
+    });
     // The busy tab and the plain shell were not touched.
     assert_eq!(written(&f, "C:\\b"), "");
     assert_eq!(written(&f, "C:\\c"), "");
@@ -415,7 +426,12 @@ fn a_switch_moves_each_claude_tab_once_it_rests() {
     assert_eq!(written(&f, "C:\\b"), "", "nothing while it works");
     rests(&f, "C:\\b");
     f.pump_until("b's exit", |f| written(f, "C:\\b") == "/exit");
-    assert_eq!(f.ids(), [a, b, c], "no tab closed or moved in the strip");
+    let ids = f.ids();
+    let at = |id: &String| ids.iter().position(|x| x == id);
+    assert!(
+        at(&a) < at(&b) && at(&b) < at(&c) && at(&a).is_some(),
+        "no tab closed or moved in the strip: {ids:?}"
+    );
 }
 
 /// Rule 1544: switching back to the account a waiting tab has cancels its move; a draft in the box holds it back.
@@ -462,4 +478,25 @@ fn no_tab_moves_to_an_account_with_no_login() {
         Some("5be0a7c4"),
         "the switch itself works"
     );
+}
+
+/// Rule 1544: a tab whose Claude ended and a new one started that has not named its session yet is not moved: the
+/// move never resumes the conversation the tab had before.
+#[test]
+fn a_new_claude_is_never_moved_onto_the_tabs_old_conversation() {
+    let f = fx();
+    with_accounts(&f);
+    f.open_tabs(&["C:\\a"]);
+    let a = idle_claude(&f, "C:\\a");
+    f.agent_exits(&a);
+    f.say("C:\\a", "\x1b]0;\x07");
+    prompt(&f, "C:\\a");
+    f.pump_until("a free", |f| !f.ctl.borrow().hub.agent_here(&a));
+    f.claude_in("C:\\a");
+    boxed(&f, "C:\\a", "");
+    assert_eq!(f.ctl.borrow().hub.last_claude_session(&a), Some(SID));
+    assert_eq!(f.ctl.borrow().hub.claude_session(&a), None);
+    f.ctl.borrow_mut().quick_account_picked("3fa9c2d1");
+    later(&f, 1000);
+    assert_eq!(written(&f, "C:\\a"), "");
 }

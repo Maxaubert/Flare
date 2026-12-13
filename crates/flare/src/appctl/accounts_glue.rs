@@ -68,8 +68,9 @@ impl AppCtl {
         self.quick_redraw();
     }
 
-    /// The account in use of `ai` changed (rules 1535 and 1536): new tabs get its variables (running ones keep
-    /// theirs), and the quick view forgets the old account's numbers and asks the new one at once.
+    /// The account in use of `ai` changed (rules 1535 and 1536): new tabs get its variables, and the quick view forgets
+    /// the old account's numbers and asks the new one at once. A pick in the quick view also moves the open Claude tabs
+    /// (rule 1544, `quick_account_picked`).
     pub(super) fn account_switched(&mut self, ai: &str) {
         if let Some(hub) = &self.accounts {
             let env = hub.borrow().tab_env();
@@ -260,15 +261,23 @@ impl AppCtl {
             .map_or_else(|| DEFAULT_ID.to_string(), |(_, id)| id)
     }
 
+    /// What a move reads of a tab: the runner's facts, with the session the tab's Claude is in NOW (never the one it
+    /// had before: a new Claude that has not named its session yet is not moved onto an older conversation), and the
+    /// Claude account its shell runs under.
+    fn move_facts(&self, id: &str) -> (crate::claude_sessions::TabFacts, String) {
+        let mut f = self.claude_facts(id);
+        f.session = self.hub.claude_session(id).map(str::to_string);
+        (f, self.tab_claude_account(id))
+    }
+
     /// Claude's account in use became `to` (rule 1544): every open Claude tab under another account is to move.
     pub(super) fn account_moves_switch(&mut self, to: &str) {
         let tabs: Vec<_> = self
-            .claude_all_facts()
-            .into_iter()
-            .map(|f| {
-                let a = self.tab_claude_account(&f.id);
-                (f, a)
-            })
+            .model
+            .state
+            .tabs
+            .iter()
+            .map(|t| self.move_facts(&t.id))
             .collect();
         self.account_moves.switch(to, &tabs);
         self.account_moves_step();
@@ -290,7 +299,7 @@ impl AppCtl {
                     .tabs
                     .iter()
                     .any(|t| t.id == id)
-                    .then(|| (self.claude_facts(id), self.tab_claude_account(id)))
+                    .then(|| self.move_facts(id))
             },
             &|to| {
                 hub.as_ref()

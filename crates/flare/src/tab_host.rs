@@ -251,7 +251,8 @@ impl TabHost {
         true
     }
 
-    /// The account variables every NEW shell gets from now on (rule 1535); running shells keep theirs.
+    /// The account variables every NEW shell gets from now on (rule 1535); open Claude tabs move through `respawn_with`
+    /// (rule 1544).
     pub fn set_account_env(&self, env: Vec<(String, String)>) {
         *self.account_env.borrow_mut() = env;
     }
@@ -1258,6 +1259,11 @@ mod tests {
             h.handle("a").is_some_and(|x| x.shell_id().is_some())
         });
         let _ = h.drain_events();
+        let old_a = sp
+            .made()
+            .into_iter()
+            .find(|m| m.spec().cwd == "C:\\a")
+            .expect("a's shell");
         let dir = "C:\\p\\accounts\\claude\\3fa9c2d1".to_string();
         h.set_account_switch(true);
         assert!(h.respawn_with(
@@ -1267,7 +1273,7 @@ mod tests {
             vec![("CLAUDE_CONFIG_DIR".into(), dir.clone())]
         ));
         made(&sp, 3);
-        assert!(sp.made()[0].killed(), "the old shell is ended");
+        wait_until("the old shell to end", || old_a.killed());
         let m = &sp.made()[2];
         assert_eq!(
             env_of(m, "CLAUDE_CONFIG_DIR").as_deref(),

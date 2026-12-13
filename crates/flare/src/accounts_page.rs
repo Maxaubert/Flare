@@ -369,7 +369,8 @@ impl AccountsHub {
         });
     }
 
-    /// The quick view picked an account (rule 1534): it is in use from now on, for new tabs only.
+    /// The quick view picked an account (rule 1534): it is in use from now on, for new tabs; the window moves the open
+    /// Claude tabs (rule 1544).
     pub fn switch(&mut self, ai: &str, id: &str) -> Effect {
         let Some(ai) = ai_static(ai) else {
             return Effect::Nothing;

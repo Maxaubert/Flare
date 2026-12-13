@@ -40,7 +40,8 @@ pub const AVATAR_PX: u32 = 128;
 pub const AVATAR_MAX_BYTES: u64 = 20 * 1024 * 1024;
 
 /// The setup a new Claude account shares with the user's own `~/.claude` (rule 1539): folders as junctions, files as
-/// hard links made again before each session start. Login and history stay per account.
+/// hard links made again before each session start. The login stays per account; the conversations are shared through
+/// [`link_history`] (rule 1543).
 pub const CLAUDE_SHARED_DIRS: [&str; 6] = [
     "hooks",
     "skills",

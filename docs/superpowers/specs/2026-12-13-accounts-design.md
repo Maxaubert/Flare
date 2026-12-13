@@ -163,9 +163,9 @@ session start under it, and on a switch):
   session that was started with another account or an API key", `claude --help`, 2.1.346) whenever this PC has more
   than one Claude account: the restore's line in pwsh, Windows PowerShell and cmd, and the "Start Claude" rows' typed
   line. With one account every command line is exactly as before (an older Claude Code may not know the flag). The help
-  adds "(only works with --print)"; a probe showed the interactive `claude --resume <id> --allow-account-switch` is
-  accepted (no error), but whether an interactive resume needs it could not be checked without two real logins. The
-  Mac shell scripts do not add it yet.
+  adds "(only works with --print)". A probe only showed that the parser knows the flag; whether an interactive resume
+  under another account needs it, honours it or rejects it is untested (it needs two real logins, and Max must try it
+  before the merge). The Mac shell scripts do not add it yet.
 
 ### Moving open tabs (rule 1544, 2026-12-13)
 
