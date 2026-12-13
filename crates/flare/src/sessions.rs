@@ -61,19 +61,18 @@ impl SessionLookup for ClaudeSessionLookup {
         claude_session_used(&store_root(home, self.config_dir.as_deref()), cwd, id)
     }
 
-    /// BLOCKING (the restore worker): an extra account's tab is looked up in that account's own store (rule 1542).
+    /// BLOCKING (the restore worker): an extra account's tab is looked up in that account's folder (rule 1542), whose
+    /// `projects` is a junction to the user's own store (rule 1543), then in the user's own store itself (a folder not
+    /// linked yet, or an id that is no account: the shared store).
     fn used_in(&self, cwd: &str, id: &str, account: Option<&str>) -> bool {
         let Some(account) = account else {
             return self.used(cwd, id);
         };
-        match self
-            .profile
+        self.profile
             .as_deref()
             .and_then(|p| crate::accounts::account_dir(p, "claude", account))
-        {
-            Some(dir) => claude_session_used(&dir, cwd, id),
-            None => false,
-        }
+            .is_some_and(|dir| claude_session_used(&dir, cwd, id))
+            || self.used(cwd, id)
     }
 }
 
@@ -171,9 +170,10 @@ mod tests {
         assert!(!ClaudeSessionLookup::new(None).used("C:\\w", GOOD));
     }
 
-    /// Rule 1542: an extra account's tab is looked up in that account's store in the profile, never the default one.
+    /// Rules 1542 and 1543: an extra account's tab is looked up in that account's folder in the profile, then in the
+    /// user's own store, which every account shares.
     #[test]
-    fn an_extra_accounts_session_is_looked_up_in_its_own_store() {
+    fn an_extra_accounts_session_is_looked_up_in_its_folder_then_the_shared_store() {
         let tmp = tempfile::tempdir().expect("tmp");
         let profile = tmp.path().join("profile");
         let acct = profile
@@ -189,7 +189,7 @@ mod tests {
         assert!(lookup.used_in("C:\\w", GOOD, Some("3fa9c2d1")));
         assert!(
             !lookup.used_in("C:\\w", GOOD, None),
-            "not in the default store"
+            "not in the user's own store"
         );
         assert!(!lookup.used_in("C:\\w", GOOD, Some("0badf00d")));
         assert!(!lookup.used_in("C:\\w", GOOD, Some("../..")));
@@ -200,5 +200,12 @@ mod tests {
                 Some("3fa9c2d1")
             )
         );
+        // A session in the user's own store is found for any account.
+        let own = tmp.path().join(".claude").join("projects").join("C--w");
+        fs::create_dir_all(&own).expect("own");
+        let shared = "0f0e0d0c-2222-4333-8444-955566667777";
+        fs::write(own.join(format!("{shared}.jsonl")), CLI_HEAD).expect("shared");
+        assert!(lookup.used_in("C:\\w", shared, Some("3fa9c2d1")));
+        assert!(lookup.used_in("C:\\w", shared, Some("0badf00d")));
     }
 }

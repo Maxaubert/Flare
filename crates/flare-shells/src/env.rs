@@ -61,6 +61,9 @@ pub struct PluginEnv {
     /// The account variables a new tab gets (rule 1535): `CLAUDE_CONFIG_DIR` and `CODEX_HOME` of an extra account in
     /// use, set over any inherited value whatever its case. Empty for the default accounts: no variable at all.
     pub env: Vec<(String, String)>,
+    /// A Claude session's resume lets the account the tab runs under continue a session another account started
+    /// (`--allow-account-switch`, rule 1543): on while this PC has more than one Claude account.
+    pub account_switch: bool,
 }
 
 /// Case-insensitive lookup (Windows names are case-blind).
@@ -241,6 +244,7 @@ mod tests {
             dir: DIR.to_string(),
             on: true,
             env: Vec::new(),
+            account_switch: false,
         }
     }
 
@@ -249,6 +253,7 @@ mod tests {
             dir: DIR.to_string(),
             on: false,
             env: Vec::new(),
+            account_switch: false,
         }
     }
 

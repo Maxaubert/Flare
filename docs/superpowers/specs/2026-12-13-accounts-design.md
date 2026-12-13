@@ -1,6 +1,6 @@
 # Accounts: several logins per AI, the quick view's account row and Settings > Accounts (2026-12-13)
 
-Builds on #386 (`feat/quickview-tabs`, the quick view's AI tabs). Rules 1533 to 1541.
+Builds on #386 (`feat/quickview-tabs`, the quick view's AI tabs). Rules 1533 to 1545.
 
 ## What Max asked for (his words, 2026-12-13)
 
@@ -9,6 +9,9 @@ Builds on #386 (`feat/quickview-tabs`, the quick view's AI tabs). Rules 1533 to 
 - "in settings add a new tab called accounts, here you can manage the account, change the avatar, you can see the
   status like is it logged in etc, you can delete or remove account, add new ones there too"
 - Mockups approved, then "looks good go ahead and build".
+- Later the same day: "i want old tabs to update to the new account, i usually wanna use it when my weekly usage is up".
+  So a switch now moves the open Claude tabs too (see "Moving open tabs"); the first build's "running sessions keep
+  theirs" is gone.
 
 Approved mockups (copied into this branch):
 
@@ -108,13 +111,16 @@ A past `expiresAt` alone is not "Login expired": that is only an old access toke
 - New tabs get `CLAUDE_CONFIG_DIR=<account dir>` and/or `CODEX_HOME=<account dir>` when that AI's active account is not
   the default; an inherited value of the same name (any case) is replaced. The default account adds nothing: today's
   behaviour exactly.
-- Running sessions keep theirs. A switch changes only new tabs.
+- A switch in the quick view also moves the open Claude tabs to the new account (rule 1544, "Moving open tabs" below).
+  Codex and agy tabs keep the account they started with.
 - The account env is part of the warm spare's key, and a spare is never adopted by a tab with account env (a spare
   warmed before a switch must not carry the old account).
 - `tabs.json` keeps each local strip tab's accounts (`"accounts":{"claude":"3fa9c2d1"}`, only the non-default ones;
   hidden sessions are not kept yet and start under the accounts in use, rule 1542). A restored tab starts with the same accounts; an id that no longer exists falls back to the default.
-- A restored Claude tab under an extra account with no saved session of its own starts a new Claude instead of looking
-  up "the folder's newest free session" (that lookup reads the default account's history, rule 4).
+- Every account of an AI shares one store of conversations (rule 1543), so a restored Claude tab under an extra account
+  resumes its saved session and, with none saved, the folder's newest free session, as a tab of the default account
+  does. The lookup reads the account's folder (its `projects` is a junction to `~/.claude/projects`), then the user's
+  own store.
 
 ### Shared setup in a new account folder
 
@@ -129,10 +135,83 @@ the user's own setup. Never written into or moved in `~/.claude` or `~/.codex`:
   the copy inside the account folder is replaced (the account folder is not where setup is edited). If a hard link
   cannot be made (another drive), the file is copied instead.
 - Codex: junctions `prompts`, `rules`, `skills`; hard links `config.toml`, `AGENTS.md`.
-- Not linked (login and history stay per account): credentials, `.claude.json`, `auth.json`, `projects`, `sessions`,
-  history files, caches.
+- Not linked (the login stays per account): credentials, `.claude.json`, `auth.json`, caches, sqlite databases.
+- The conversations are shared too (rule 1543, below).
 - Open issue: `~/.claude.json` also holds `mcpServers` (user-scope MCP servers) next to `oauthAccount`, so it cannot be
   linked; an extra Claude account starts without the user's own MCP servers.
+
+### Shared conversations (rule 1543, 2026-12-13)
+
+Max: "i want old tabs to update to the new account, i usually wanna use it when my weekly usage is up". A tab can only
+continue its conversation under another account if that account sees it, so every account of an AI shares the user's
+own conversations. Made with the shared setup (at the account's creation, at start for the account in use, at each
+session start under it, and on a switch):
+
+- Claude: junctions `projects` (the transcripts `--resume` reads), `todos`, `file-history` (each only when it exists in
+  `~/.claude`); `history.jsonl` (the Up key's prompts) as a hard link made once.
+- Codex: junctions `sessions`, `archived_sessions`; `history.jsonl` and `session_index.jsonl` as hard links made once.
+- A history file is linked only when the account has none, and never made again: Claude and Codex add lines to it in
+  place, and a copy the account has of its own is left as it is, so no line is ever lost. Another drive: not shared.
+- An account folder made before the sharing may hold a real `projects` (or `sessions`): it is renamed aside inside the
+  account folder (`projects.own`, then `projects.own-2`), never merged into and never moved into `~/.claude`. Those
+  older sessions are then not resumed by Flare (they stay on disk).
+- sqlite files (Codex's `state_*.sqlite` and the like) are never linked: two programs on one database through a hard
+  link would break its journal.
+- Nothing in `~/.claude` or `~/.codex` is written, moved or removed by Flare. Removing an account unlinks the junctions
+  first; deleting its hard-link names never touches the user's files.
+- Claude resumes get `--allow-account-switch` (Claude Code's flag "When resuming, let your claude.ai account continue a
+  session that was started with another account or an API key", `claude --help`, 2.1.346) whenever this PC has more
+  than one Claude account: the restore's line in pwsh, Windows PowerShell and cmd, and the "Start Claude" rows' typed
+  line. With one account every command line is exactly as before (an older Claude Code may not know the flag). The help
+  adds "(only works with --print)". A probe only showed that the parser knows the flag; whether an interactive resume
+  under another account needs it, honours it or rejects it is untested (it needs two real logins, and Max must try it
+  before the merge). The Mac shell scripts do not add it yet.
+
+### Moving open tabs (rule 1544, 2026-12-13)
+
+A pick in the quick view's Claude account menu moves every open Claude tab to the new account, continuing the same
+conversation:
+
+1. The tabs taken: local strip tabs whose Claude runs with a known session id. Plain shells, remote tabs, hidden
+   sessions and tabs of Codex or agy are not touched. A tab already under the new account has nothing to do.
+2. Each one waits until the new account is signed in (the default always; an extra one when its last check said Signed
+   in, or with no check yet when its last read found `.credentials.json`). Switching to a Signed out or Login expired
+   account works, but no tab moves to it until it is signed in (it would land in a login prompt); the read that runs on
+   the switch, or a check on the Accounts page, lets the moves go on. "Login expired" is known only after a check
+   (rule 1536), so an expired login with its file still there may be moved to.
+3. Each one waits until Claude is idle with an empty prompt box: no turn running, no question or permission prompt, no
+   text typed. A busy tab is never interrupted; it is checked again on every terminal update and moves the moment it
+   rests.
+4. Then the "Claude sessions" runner ends it the safe way (rule 1381): "/exit" typed only into the empty box, and the
+   Enter only once the box reads exactly "/exit". A draft, a question or a lost box meanwhile puts the tab back to
+   waiting.
+5. Once the shell is back at its prompt, the tab gets a new shell, as a restored tab starts: the same tab, the folder
+   the session started in (its hooks' first folder, else the tab's folder), the tab's other account variables and the
+   new Claude account's (`CLAUDE_CONFIG_DIR`, none for the default), resuming the same session id through
+   `FLARE_RESUME_ID` with `--allow-account-switch`. The new shell's environment carries the account, so a later
+   `claude` typed there uses it too. Its account is saved in `tabs.json`.
+6. The latest switch wins: a waiting tab takes the newest target; a switch back to the account the tab has cancels its
+   move. A tab whose "/exit" is already under way starts again under the newest choice.
+
+What shows: nothing beyond a normal resume (the restore's reveal while Claude draws the conversation again). A waiting
+tab shows nothing new. The old shell's scrollback goes with it, as on a restore.
+
+Safety (rule 1545, review 2026-12-13):
+
+- Only a Claude in a shell whose new start can resume it moves (pwsh, Windows PowerShell, cmd, the macOS shells). A
+  Claude in WSL or an unknown shell is never ended. The new shell is the tab's own kind, never the default shell picked
+  since.
+- Once "/exit" and its Enter went to Claude, the move is committed: a shell slower than the runner's 15 s wait still
+  starts again under the newest pick the moment its prompt shows.
+- A tab moves to an extra account only after the switch's worker linked that account's conversations again. A failed
+  link holds the moves until the next switch. A relink never makes a removed account's folder again, and link work on
+  account folders runs one at a time.
+- An End the person picks in the "Claude sessions" menu drops the tab's move, and a tab with such an End under way is
+  never handed to the runner by a move.
+- Removing the account in use in Settings falls back to the default account and moves the open Claude tabs as a pick
+  does.
+
+Not moved (open): Codex tabs, because Flare cannot see Codex's prompt box and so cannot end it safely.
 
 ### Adding an account
 
@@ -204,3 +283,5 @@ fake for tests and scenes (as `MachinesIo`/`SceneMachinesIo`). Headless only.
 6. Settings page: the table, the ⋯ menu (red Remove), the inline confirm, the file picker, the status worker, the add
    menu.
 7. Rules 1533 to 1541, `docs/features.md`, PRIVACY.md, screenshots of the card row with its menu and of the page.
+8. (2026-12-13, Max's follow-up) Shared conversations and `--allow-account-switch` (rule 1543), moving open Claude
+   tabs on a switch (`account_moves.rs`, rule 1544).

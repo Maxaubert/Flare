@@ -79,6 +79,13 @@ pub enum AccountsMsg {
     },
     /// A removed account's folder is gone, or left with a warning in the log.
     Removed,
+    /// The account switched to has its shared conversations linked again (or not, `ok` false): open tabs move to it
+    /// only once they are (rule 1545).
+    Linked {
+        ai: &'static str,
+        id: String,
+        ok: bool,
+    },
     /// The file picker answered for an account's avatar.
     Picked {
         ai: &'static str,
@@ -123,6 +130,10 @@ pub struct AccountsHub {
     store: Accounts,
     loaded: bool,
     status: HashMap<(String, String), (Status, Option<i64>)>,
+    /// Whether each account's login file was there at its last read (rule 1544).
+    logins: HashMap<(String, String), bool>,
+    /// Accounts switched to whose conversations are not linked yet (rule 1545): no tab moves to them until they are.
+    unlinked: HashSet<(String, String)>,
     confirm: Option<(String, String)>,
     checking: HashSet<(String, String)>,
     pick: Option<PickImage>,
@@ -144,6 +155,8 @@ impl AccountsHub {
             store: Accounts::default(),
             loaded: false,
             status: HashMap::new(),
+            logins: HashMap::new(),
+            unlinked: HashSet::new(),
             confirm: None,
             checking: HashSet::new(),
             pick: None,
@@ -366,7 +379,8 @@ impl AccountsHub {
         });
     }
 
-    /// The quick view picked an account (rule 1534): it is in use from now on, for new tabs only.
+    /// The quick view picked an account (rule 1534): it is in use from now on, for new tabs; the window moves the open
+    /// Claude tabs (rule 1544).
     pub fn switch(&mut self, ai: &str, id: &str) -> Effect {
         let Some(ai) = ai_static(ai) else {
             return Effect::Nothing;
@@ -378,14 +392,46 @@ impl AccountsHub {
         self.publish_active_dirs();
         // The account is read again (files only): one signed in since the last read shows its email and plan.
         let id = id.to_string();
+        if id != DEFAULT_ID {
+            self.unlinked.insert((ai.to_string(), id.clone()));
+        }
         self.work("switch", move |io, post| {
             if id != DEFAULT_ID {
-                io.relink(ai, &id);
+                let ok = io.relink(ai, &id);
+                Self::say(
+                    post,
+                    AccountsMsg::Linked {
+                        ai,
+                        id: id.clone(),
+                        ok,
+                    },
+                );
             }
             let read = io.read(ai, &id);
             Self::say(post, AccountsMsg::Read { ai, id, read });
         });
         Effect::Switched(ai)
+    }
+
+    /// Whether open tabs may be moved to this account now (rule 1544): the default account always; an extra one when its
+    /// last check said "Signed in", or, with no check yet, when its last read found its login file. "Signed out" and
+    /// "Login expired" never. A session moved to
+    /// an account with no login would stop at its sign-in.
+    pub fn signed_in(&self, ai: &str, id: &str) -> bool {
+        if id == DEFAULT_ID {
+            return true;
+        }
+        let key = (ai.to_string(), id.to_string());
+        // Its conversations are not linked yet: a moved tab would find no session (rule 1545).
+        if self.unlinked.contains(&key) {
+            return false;
+        }
+        match self.status.get(&key).map(|(s, _)| s) {
+            Some(Status::SignedIn) => true,
+            Some(Status::SignedOut | Status::Expired) => false,
+            // Not checked (the checks run while the Accounts page shows): the login file says.
+            _ => self.logins.get(&key).copied().unwrap_or(false),
+        }
     }
 
     /// Links the shared setup of these extra accounts again, on a worker (rule 1539): a tab starts under them.
@@ -458,6 +504,9 @@ impl AccountsHub {
             return Effect::Nothing;
         }
         self.status.remove(&(ai.to_string(), id.to_string()));
+        // A removed account is never a move's target again (rule 1545).
+        self.logins.remove(&(ai.to_string(), id.to_string()));
+        self.unlinked.remove(&(ai.to_string(), id.to_string()));
         self.save();
         let rm = id.to_string();
         self.work("remove", move |io, post| {
@@ -517,6 +566,7 @@ impl AccountsHub {
                 Effect::Loaded
             }
             AccountsMsg::Read { ai, id, read } => {
+                self.logins.insert((ai.to_string(), id.clone()), read.login);
                 if self.store.set_read(ai, &id, read.email, read.plan) {
                     self.save();
                 }
@@ -537,6 +587,12 @@ impl AccountsHub {
                 }
             }
             AccountsMsg::Removed => Effect::Redraw,
+            AccountsMsg::Linked { ai, id, ok } => {
+                if ok {
+                    self.unlinked.remove(&(ai.to_string(), id));
+                }
+                Effect::Redraw
+            }
             AccountsMsg::Picked { ai, id, file } => {
                 if let Some(file) = file {
                     self.work("avatar", move |io, post| {
@@ -699,6 +755,37 @@ mod tests {
         assert!(io.calls().contains(&format!("relink codex {new}")));
         h.switch("codex", DEFAULT_ID);
         crate::accounts::set_active_dir("codex", None);
+    }
+
+    /// Rule 1544: open tabs move only to an account that is signed in: the default always; an extra one once its read
+    /// found its login file, or a check said "Signed in"; "Signed out" and "Login expired" never.
+    #[test]
+    fn a_move_waits_for_a_signed_in_account() {
+        let (mut h, io, seen) = hub();
+        io.set_no_login("claude", "5be0a7c4");
+        assert!(!h.signed_in("claude", "3fa9c2d1"), "not read yet");
+        assert!(h.signed_in("claude", DEFAULT_ID));
+        h.start();
+        settle(&mut h, &seen);
+        assert!(h.signed_in("claude", "3fa9c2d1"));
+        assert!(!h.signed_in("claude", "5be0a7c4"), "no login file");
+        h.on_msg(AccountsMsg::Status {
+            ai: "claude",
+            id: "3fa9c2d1".into(),
+            status: Status::Expired,
+        });
+        assert!(!h.signed_in("claude", "3fa9c2d1"), "Login expired");
+        h.on_msg(AccountsMsg::Status {
+            ai: "claude",
+            id: "5be0a7c4".into(),
+            status: Status::SignedIn,
+        });
+        assert!(h.signed_in("claude", "5be0a7c4"), "a check said Signed in");
+        // Rule 1545: an account switched to takes moves only once its conversations are linked again.
+        assert_eq!(h.switch("claude", "5be0a7c4"), Effect::Switched("claude"));
+        assert!(!h.signed_in("claude", "5be0a7c4"), "not linked yet");
+        settle(&mut h, &seen);
+        assert!(h.signed_in("claude", "5be0a7c4"));
     }
 
     /// Rule 1537: Add makes the folder, then asks for the sign-in tab; agy has no Add.

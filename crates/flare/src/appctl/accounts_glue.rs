@@ -3,12 +3,19 @@
 //! sign-in tab.
 
 use flare_agent::kinds::{AgentKind, CLAUDE_LOGIN, CODEX_LOGIN};
+use flare_tabs::tabs::TabKind;
 use slint::{ModelRc, VecModel};
 
 use super::AppCtl;
 use crate::accounts::{DEFAULT_ID, account_dir, multi, var_of};
 use crate::accounts_page::{AccountsMsg, Effect, Hub};
 use crate::{AppWindow, QuickAccount};
+
+/// This PC has more than one Claude account: a Claude resume lets the account in use continue a session another started
+/// (rule 1543). With one account the command line stays as it was.
+fn several_claude(h: &crate::accounts_page::AccountsHub) -> bool {
+    h.store().of("claude").is_some_and(|x| x.list.len() > 1)
+}
 
 /// An account's picture as the window draws it (a 128 px PNG Flare made, kept until a picture changes).
 fn picture(path: Option<&str>) -> (bool, slint::Image) {
@@ -38,12 +45,17 @@ impl AppCtl {
     }
 
     fn accounts_effect(&mut self, e: Effect) {
+        // A read or a check may have just said an account is signed in: a move that waited for it goes on (rule 1544).
+        let step = !matches!(e, Effect::Nothing);
         match e {
             Effect::Nothing => {}
             Effect::Redraw => self.accounts_redraw(),
             Effect::Switched(ai) => self.account_switched(ai),
             Effect::Loaded => self.accounts_loaded(),
             Effect::SignIn(ai, id) => self.open_sign_in(ai, &id),
+        }
+        if step {
+            self.account_moves_step();
         }
     }
 
@@ -56,12 +68,16 @@ impl AppCtl {
         self.quick_redraw();
     }
 
-    /// The account in use of `ai` changed (rules 1535 and 1536): new tabs get its variables (running ones keep
-    /// theirs), and the quick view forgets the old account's numbers and asks the new one at once.
+    /// The account in use of `ai` changed (rules 1535 and 1536): new tabs get its variables, and the quick view forgets
+    /// the old account's numbers and asks the new one at once. A pick in the quick view also moves the open Claude tabs
+    /// (rule 1544, `quick_account_picked`).
     pub(super) fn account_switched(&mut self, ai: &str) {
         if let Some(hub) = &self.accounts {
             let env = hub.borrow().tab_env();
             self.deps.host.set_account_env(env);
+            self.deps
+                .host
+                .set_account_switch(several_claude(&hub.borrow()));
         }
         if let Some(kind) = AgentKind::parse(ai) {
             self.usage.forget(kind);
@@ -80,6 +96,18 @@ impl AppCtl {
         self.accounts_redraw();
     }
 
+    /// The Settings page changed the account in use: removing the one in use falls back to the default (rule 1538).
+    /// The open Claude tabs follow it as they follow a pick (rule 1545), so none is left on a removed account.
+    pub(super) fn account_switched_in_settings(&mut self, ai: &str) {
+        self.account_switched(ai);
+        if ai == "claude"
+            && let Some(hub) = self.accounts.clone()
+        {
+            let to = hub.borrow().store().active_id("claude").to_string();
+            self.account_moves_switch(&to);
+        }
+    }
+
     /// The store was read at start (rule 1535): new tabs get the accounts in use. Only an AI whose account in use is
     /// an extra one is switched (its numbers so far were the default account's); with the default accounts alone the
     /// quick view and its sources are left exactly as they were.
@@ -89,6 +117,9 @@ impl AppCtl {
         };
         let env = hub.borrow().tab_env();
         self.deps.host.set_account_env(env);
+        self.deps
+            .host
+            .set_account_switch(several_claude(&hub.borrow()));
         let extra: Vec<&'static str> = crate::accounts::AIS
             .into_iter()
             .filter(|ai| multi(ai) && hub.borrow().store().active_id(ai) != DEFAULT_ID)
@@ -225,7 +256,147 @@ impl AppCtl {
             return;
         };
         let e = hub.borrow_mut().switch(ai.as_str(), id);
+        let switched = matches!(e, Effect::Switched(_));
         self.accounts_effect(e);
+        // Rule 1544: the open Claude tabs follow the pick (Codex and agy tabs are left as they are).
+        if switched && ai == AgentKind::Claude {
+            let to = hub.borrow().store().active_id("claude").to_string();
+            self.account_moves_switch(&to);
+        }
+    }
+
+    /// The Claude account tab `tab`'s shell runs under (rule 1542): an extra account's id, else the default.
+    pub(super) fn tab_claude_account(&self, tab: &str) -> String {
+        crate::accounts::picks_of_env(&self.deps.host.tab_env_of(tab))
+            .into_iter()
+            .find(|(ai, _)| ai == "claude")
+            .map_or_else(|| DEFAULT_ID.to_string(), |(_, id)| id)
+    }
+
+    /// What a move reads of a tab: the runner's facts, with the session the tab's Claude is in NOW (never the one it
+    /// had before: a new Claude that has not named its session yet is not moved onto an older conversation), and the
+    /// Claude account its shell runs under.
+    fn move_facts(&self, id: &str) -> (crate::claude_sessions::TabFacts, String) {
+        let mut f = self.claude_facts(id);
+        f.session = self.hub.claude_session(id).map(str::to_string);
+        (f, self.tab_claude_account(id))
+    }
+
+    /// Claude's account in use became `to` (rule 1544): every open Claude tab under another account is to move.
+    pub(super) fn account_moves_switch(&mut self, to: &str) {
+        let tabs: Vec<_> = self
+            .model
+            .state
+            .tabs
+            .iter()
+            .map(|t| self.move_facts(&t.id))
+            .collect();
+        self.account_moves.switch(to, &tabs);
+        self.account_moves_step();
+    }
+
+    /// The waiting moves go on (rule 1544): a tab at rest whose new account is signed in is handed to the runner,
+    /// which types "/exit" the safe way. Called on every drained batch of terminal events, on the timer and after the
+    /// accounts change.
+    pub(super) fn account_moves_step(&mut self) {
+        if !self.account_moves.active() {
+            return;
+        }
+        let hub = self.accounts.clone();
+        let mut moves = std::mem::take(&mut self.account_moves);
+        let end = moves.step(
+            &|id| {
+                self.model.state.tabs.iter().any(|t| t.id == id).then(|| {
+                    let (mut f, account) = self.move_facts(id);
+                    // An End the person asked for is under way here: the move waits (rule 1545), and drops once
+                    // Claude has gone.
+                    f.busy |= self.claude_run.holds(id);
+                    (f, account)
+                })
+            },
+            &|to| {
+                hub.as_ref()
+                    .is_some_and(|h| h.borrow().signed_in("claude", to))
+            },
+        );
+        let ready = moves.take_ready();
+        self.account_moves = moves;
+        if !end.is_empty() {
+            self.claude_run_end(&end, false);
+        }
+        // A slow exit finished: the tab starts again under its new account (rule 1545).
+        for r in ready {
+            self.account_move_respawn(r);
+        }
+    }
+
+    /// The runner let tab `tab` go: a moving tab whose Claude ended starts again under its new account (rule 1544).
+    pub(super) fn account_move_ended(&mut self, tab: &str, why: &crate::claude_sessions::Outcome) {
+        if let Some(r) = self.account_moves.ended(tab, why) {
+            self.account_move_respawn(r);
+        }
+    }
+
+    /// A moved tab starts again (rule 1544), as a restored tab does: a new shell in the same tab, in the folder its
+    /// session started in, under its other accounts and the new Claude account (none for the default), resuming the
+    /// same session. Its account is saved for `tabs.json` by the spawn's note.
+    fn account_move_respawn(&mut self, r: crate::account_moves::Respawn) {
+        let Some(tab_cwd) = self
+            .model
+            .state
+            .tabs
+            .iter()
+            .find(|t| t.id == r.tab && t.kind == TabKind::Shell && t.remote.is_none())
+            .map(|t| t.cwd.clone())
+        else {
+            return;
+        };
+        let cwd = self
+            .hub
+            .agent_start_folder(&r.tab)
+            .map(str::to_string)
+            .unwrap_or(tab_cwd);
+        let Some(hub) = self.accounts.clone() else {
+            return;
+        };
+        let profile = hub.borrow().profile();
+        let mut env: Vec<(String, String)> = self
+            .deps
+            .host
+            .tab_env_of(&r.tab)
+            .into_iter()
+            .filter(|(k, _)| k != crate::accounts::CLAUDE_VAR)
+            .collect();
+        let known = hub
+            .borrow()
+            .store()
+            .of("claude")
+            .is_some_and(|x| x.find(&r.to).is_some());
+        if r.to != DEFAULT_ID
+            && known
+            && let Some(dir) = account_dir(&profile, "claude", &r.to)
+        {
+            env.push((
+                crate::accounts::CLAUDE_VAR.to_string(),
+                dir.to_string_lossy().into_owned(),
+            ));
+        }
+        if !self
+            .deps
+            .host
+            .respawn_with(&r.tab, &cwd, Some(&r.session), env)
+        {
+            return;
+        }
+        crate::diag_ctl::crumb("account-move", &[("tab", crate::diag_ctl::txt(&r.tab))]);
+        self.note_spawn(&r.tab, &cwd, true);
+        self.hub.on_spawned(&r.tab, &cwd, Some(&r.session));
+        self.model.set_agent(&r.tab, Some(AgentKind::Claude));
+        self.model.set_session(&r.tab, Some(&r.session));
+        let now = self.now();
+        self.restoring
+            .insert(r.tab.clone(), (AgentKind::Claude, now));
+        self.refresh();
     }
 
     /// "Add account" in the account menu (rule 1537): a new account of the AI the card shows; its sign-in tab opens.

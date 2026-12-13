@@ -137,6 +137,8 @@ impl AppCtl {
         }
         let facts: Vec<TabFacts> = ids.iter().map(|id| self.claude_facts(id)).collect();
         if busy_among(&ids, &facts).is_empty() {
+            // The person ends Claude here: an account move of these tabs never starts it again (rule 1545).
+            self.account_moves.cancel(&ids);
             self.claude_run_end(&ids, false);
             return;
         }
@@ -162,7 +164,7 @@ impl AppCtl {
         self.kick();
     }
 
-    fn claude_run_end(&mut self, ids: &[String], interrupt: bool) {
+    pub(super) fn claude_run_end(&mut self, ids: &[String], interrupt: bool) {
         let facts: Vec<TabFacts> = ids.iter().map(|id| self.claude_facts(id)).collect();
         let now = self.now();
         let acts = self.claude_run.end(&facts, interrupt, now);
@@ -212,6 +214,7 @@ impl AppCtl {
             app.set_dialog_open(false);
         }
         if let Some(interrupt) = choice {
+            self.account_moves.cancel(&a.tabs);
             self.claude_run_end(&a.tabs, interrupt);
         }
         self.show_download_ask();
@@ -230,6 +233,8 @@ impl AppCtl {
 
     /// Moves the ends on with the tabs as they are now.
     pub(super) fn claude_step(&mut self) {
+        // Open tabs on their way to another account (rule 1544) are handed to the runner once at rest.
+        self.account_moves_step();
         if !self.claude_run.active() {
             return;
         }
@@ -263,11 +268,16 @@ impl AppCtl {
             .map(|d| ("claude-session-end", d))
             .chain(compacts.into_iter().map(|d| ("claude-session-compact", d)));
         for (name, (tab, why)) in all {
+            // A tab moving to another account starts again under it once its Claude has ended (rule 1544).
+            if name == "claude-session-end" {
+                self.account_move_ended(&tab, &why);
+            }
             let word = match why {
                 Outcome::Done => "done",
                 Outcome::KeptDraft => "kept-draft",
                 Outcome::NoPrompt => "no-prompt",
                 Outcome::GaveUp => "gave-up",
+                Outcome::NotBack => "not-back",
                 Outcome::Gone => "gone",
                 Outcome::Sent => "sent",
             };
@@ -300,6 +310,7 @@ impl AppCtl {
                         h.session_key(SessionKey::Start {
                             shell: &shell,
                             resume: resume.as_deref(),
+                            switch: self.deps.host.account_switch(),
                         });
                     }
                 }

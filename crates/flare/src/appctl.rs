@@ -753,6 +753,8 @@ pub struct AppCtl {
     app_asks: crate::app_ask::AppAsks,
     /// The "Claude sessions" rows' ends under way (rule 1381).
     claude_run: crate::claude_sessions::Runner,
+    /// Open Claude tabs on their way to the account in use (rule 1544).
+    account_moves: crate::account_moves::Moves,
     /// The busy Claude sessions question while it is on the dialog (rule 1382).
     claude_ask: Option<claude_glue::ClaudeAsk>,
     /// What opens an app link after Open: a recorder until startup hands in the shell (rule 252).
@@ -1304,6 +1306,7 @@ impl AppCtl {
             downloads: crate::download_ask::DownloadQueue::default(),
             app_asks: crate::app_ask::AppAsks::default(),
             claude_run: crate::claude_sessions::Runner::default(),
+            account_moves: crate::account_moves::Moves::default(),
             claude_ask: None,
             app_launcher: Rc::new(crate::app_ask::RecordingLauncher::default()),
             plugin_ask: None,
@@ -6335,7 +6338,7 @@ impl AppCtl {
             UiMsg::LookChanged => self.on_look_changed(),
             UiMsg::PrefsChanged => self.on_prefs_changed(),
             UiMsg::Accounts(m) => self.on_accounts_msg(m),
-            UiMsg::AccountsSwitched(ai) => self.account_switched(ai),
+            UiMsg::AccountsSwitched(ai) => self.account_switched_in_settings(ai),
             UiMsg::Settings(m) => {
                 if let Some(s) = self.settings.clone()
                     && let Ok(mut s) = s.try_borrow_mut()
