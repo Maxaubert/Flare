@@ -6894,6 +6894,11 @@ default account and moves the open Claude tabs as a pick does. Held by
 `a_relink_reports_its_links_and_never_brings_back_a_removed_folder` (`accounts.rs`) and
 `a_slow_exit_still_moves_and_an_end_stands` (`appctl` `claude_sessions_tests.rs`). Source: Max, 2026-12-13 ("i want old tabs to update to the new account, i usually wanna use it when my weekly usage is up").
 
+1546. **Codex's status check reads stderr too.** `codex login status` prints "Logged in using ChatGPT" on stderr and
+nothing on stdout, so a check that reads stdout alone shows a signed-in Codex as not signed in, however often the
+person signs in again (Max, 2026-12-13). The Codex check reads stdout, then stderr; Claude's and agy's checks read
+stdout only, where they print. Test: `agy_usage::tests::a_run_reads_stderr_only_when_asked`.
+
 1555. **There is no Plan item; a stored list that names it still loads.** `ai.plan` is retired (`RETIRED` in
 `flare-settings` `quick_view.rs`): it is not in the item list, the defaults or the popover, and a stored usage list
 that names it (ticked or not) loads fine and drops it silently, never kept as an unknown id and never drawn. Account
