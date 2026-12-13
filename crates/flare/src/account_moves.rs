@@ -20,6 +20,9 @@ enum Phase {
     Waiting,
     /// Handed to the runner: "/exit" is under way. The session and folder are the ones the move resumes.
     Ending { session: String },
+    /// "/exit" and its Enter went to Claude, but the shell was slow to come back: the tab starts again the moment its
+    /// shell shows its prompt (the conversation is never left behind at a bare shell).
+    Left { session: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -43,11 +46,20 @@ pub struct Respawn {
 #[derive(Debug, Default)]
 pub struct Moves {
     moves: BTreeMap<String, Move>,
+    /// Tabs whose slow exit has finished: ready to start again (taken by [`Moves::take_ready`]).
+    ready: Vec<Respawn>,
 }
 
-/// A tab a switch may move: a local shell tab whose Claude runs with a known session.
+/// A tab a switch may move: a local shell tab whose Claude runs with a known session, in a shell whose new start can
+/// resume it (pwsh, Windows PowerShell, cmd, the macOS shells). A Claude in WSL or a shell Flare cannot resume in is
+/// never ended: its new shell would come back without the conversation.
 fn movable(f: &TabFacts) -> bool {
-    f.local && f.claude && f.session.is_some()
+    f.local
+        && f.claude
+        && f.session.is_some()
+        && f.shell
+            .as_deref()
+            .is_some_and(|s| flare_shells::resume::typed_start_line_prior(s, None, None).is_some())
 }
 
 /// Idle with an empty box: the runner's "/exit" can be typed now.
@@ -104,6 +116,24 @@ impl Moves {
             let Some(m) = self.moves.get(&id).cloned() else {
                 continue;
             };
+            if let Phase::Left { session } = &m.phase {
+                match facts(&id).filter(|(f, _)| f.local) {
+                    None => {
+                        self.moves.remove(&id);
+                    }
+                    // The shell showed its prompt after the Enter: Claude has gone at last (the runner's own test).
+                    Some((f, _)) if f.at_prompt => {
+                        self.moves.remove(&id);
+                        self.ready.push(Respawn {
+                            tab: id.clone(),
+                            to: m.to.clone(),
+                            session: session.clone(),
+                        });
+                    }
+                    Some(_) => {}
+                }
+                continue;
+            }
             if m.phase != Phase::Waiting {
                 continue;
             }
@@ -155,6 +185,17 @@ impl Moves {
                 self.moves.remove(tab);
                 None
             }
+            // The Enter went to Claude: the move is committed, and goes on once the shell is back.
+            Outcome::NotBack => {
+                self.moves.insert(
+                    tab.to_string(),
+                    Move {
+                        to: m.to,
+                        phase: Phase::Left { session },
+                    },
+                );
+                None
+            }
             Outcome::KeptDraft | Outcome::NoPrompt | Outcome::GaveUp => {
                 self.moves.insert(
                     tab.to_string(),
@@ -168,9 +209,22 @@ impl Moves {
         }
     }
 
+    /// The tabs whose slow exit finished in the last [`Moves::step`]: each starts again under its account.
+    pub fn take_ready(&mut self) -> Vec<Respawn> {
+        std::mem::take(&mut self.ready)
+    }
+
+    /// The person ended these tabs' Claude themselves (the "Claude sessions" menu's End): their moves are dropped, so
+    /// nothing starts again once Claude has ended.
+    pub fn cancel(&mut self, tabs: &[String]) {
+        for t in tabs {
+            self.moves.remove(t);
+        }
+    }
+
     /// Moves are waiting or under way.
     pub fn active(&self) -> bool {
-        !self.moves.is_empty()
+        !self.moves.is_empty() || !self.ready.is_empty()
     }
 
     /// The tabs with a move, and the account each goes to (the tests read it).
@@ -342,6 +396,68 @@ mod tests {
             .is_empty()
         );
         assert!(!m.active());
+    }
+
+    /// Rule 1545: once "/exit" and its Enter went to Claude, a slow exit never leaves the conversation behind at a
+    /// bare shell: the tab starts again the moment its shell shows its prompt, under the latest pick.
+    #[test]
+    fn a_slow_exit_still_starts_again_once_the_shell_is_back() {
+        let mut m = Moves::default();
+        let tabs = [with(claude("a"), DEF)];
+        m.switch(WORK, &tabs);
+        let facts = |id: &str| tabs.iter().find(|t| t.0.id == id).cloned();
+        assert_eq!(m.step(&facts, &|_| true).len(), 1);
+        assert_eq!(m.ended("a", &Outcome::NotBack), None);
+        // Claude is still on its way out: nothing yet.
+        let mut leaving = claude("a");
+        leaving.prompt_box = None;
+        let now = [with(leaving, DEF)];
+        assert!(
+            m.step(&|id| now.iter().find(|t| t.0.id == id).cloned(), &|_| true)
+                .is_empty()
+        );
+        assert!(m.take_ready().is_empty());
+        m.switch(SIDE, &now);
+        let mut back = claude("a");
+        back.at_prompt = true;
+        let now = [with(back, DEF)];
+        assert!(
+            m.step(&|id| now.iter().find(|t| t.0.id == id).cloned(), &|_| true)
+                .is_empty()
+        );
+        assert_eq!(
+            m.take_ready(),
+            vec![Respawn {
+                tab: "a".into(),
+                to: SIDE.into(),
+                session: SID.into(),
+            }]
+        );
+        assert!(!m.active());
+    }
+
+    /// Rule 1545: a Claude in a shell whose new start cannot resume it (WSL, a shell not known) is never ended; and
+    /// the person's own End drops a move, so nothing starts again after it.
+    #[test]
+    fn a_shell_that_cannot_resume_is_left_alone_and_an_end_cancels() {
+        let mut m = Moves::default();
+        let mut wsl = claude("w");
+        wsl.shell = Some("wsl-Arch".into());
+        let mut unknown = claude("u");
+        unknown.shell = None;
+        m.switch(WORK, &[with(wsl, DEF), with(unknown, DEF)]);
+        assert!(!m.active());
+        let tabs = [with(claude("a"), DEF), with(claude("b"), DEF)];
+        m.switch(WORK, &tabs);
+        let facts = |id: &str| tabs.iter().find(|t| t.0.id == id).cloned();
+        assert_eq!(m.step(&facts, &|_| true).len(), 2);
+        m.cancel(&["a".to_string()]);
+        assert_eq!(
+            m.ended("a", &Outcome::Done),
+            None,
+            "the person's End stands"
+        );
+        assert!(m.ended("b", &Outcome::Done).is_some());
     }
 
     /// Rule 1544: a switch while "/exit" is under way changes where the tab starts again (the latest wins), even

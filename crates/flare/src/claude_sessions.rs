@@ -276,8 +276,11 @@ pub enum Outcome {
     KeptDraft,
     /// Left alone: Claude's prompt box was not on the screen (a picker, a menu, an editor).
     NoPrompt,
-    /// Given up: it did not come to rest or the shell did not come back in time.
+    /// Given up: it did not come to rest, or "/exit" never showed in the box (no Enter was pressed).
     GaveUp,
+    /// "/exit" and its Enter went to Claude, but the shell did not show its prompt in time (a slow exit, a long
+    /// SessionEnd hook): Claude is most likely on its way out (rule 1544 waits for the prompt).
+    NotBack,
     /// The tab closed or stopped being a local shell.
     Gone,
 }
@@ -449,7 +452,7 @@ impl Runner {
                         self.finish(&id, Outcome::Done);
                         look = true;
                     } else if now >= until {
-                        self.finish(&id, Outcome::GaveUp);
+                        self.finish(&id, Outcome::NotBack);
                     }
                 }
             }
@@ -475,6 +478,11 @@ impl Runner {
     /// Jobs under way.
     pub fn active(&self) -> bool {
         !self.jobs.is_empty()
+    }
+
+    /// A job is under way for tab `id` (an End the person asked for, or a move's).
+    pub fn holds(&self, id: &str) -> bool {
+        self.jobs.contains_key(id)
     }
 
     /// The tabs under way.
@@ -797,7 +805,8 @@ mod tests {
         assert_eq!(r.take_done(), [("a".to_string(), Outcome::GaveUp)]);
     }
 
-    /// Rule 1381: a shell that does not show its prompt again after the Enter is given up.
+    /// Rule 1381: a shell that does not show its prompt again after the Enter is let go, as not back (the Enter went
+    /// to Claude: rule 1544 still waits for the prompt).
     #[test]
     fn a_shell_that_never_comes_back_is_given_up() {
         let w = World::new(vec![claude("b")]);
@@ -805,7 +814,7 @@ mod tests {
         w.end(&mut r, false, 0);
         w.step(&mut r, ENTER_AFTER_MS);
         assert!(w.step(&mut r, ENTER_AFTER_MS + LEAVE_WAIT_MS).is_empty());
-        assert_eq!(r.take_done(), [("b".to_string(), Outcome::GaveUp)]);
+        assert_eq!(r.take_done(), [("b".to_string(), Outcome::NotBack)]);
     }
     /// Rule 1380: a tab that closes, or turns remote, drops its job; nothing is typed into it.
     #[test]

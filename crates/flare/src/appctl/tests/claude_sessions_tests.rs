@@ -434,6 +434,49 @@ fn a_switch_moves_each_claude_tab_once_it_rests() {
     );
 }
 
+/// Rule 1545: once "/exit" and its Enter went to Claude, a shell slow to come back still gets the new account's
+/// resume when its prompt shows; and an End the person picks stands (nothing starts again after it).
+#[test]
+fn a_slow_exit_still_moves_and_an_end_stands() {
+    let f = fx_with(Opts {
+        shells: Some(vec![resume_pwsh()]),
+        ..Opts::default()
+    });
+    f.start_restore_and_wait();
+    with_accounts(&f);
+    f.open_tabs(&["C:\\a", "C:\\b"]);
+    idle_claude(&f, "C:\\a");
+    let b = idle_claude(&f, "C:\\b");
+    working(&f, "C:\\b");
+    f.ctl.borrow_mut().quick_account_picked("3fa9c2d1");
+    f.pump_until("a's exit", |f| written(f, "C:\\a") == "/exit");
+    boxed(&f, "C:\\a", "/exit");
+    later(&f, ENTER_AFTER_MS);
+    f.pump_until("a's Enter", |f| written(f, "C:\\a") == "/exit\r");
+    later(&f, crate::claude_sessions::LEAVE_WAIT_MS + 1);
+    assert_eq!(
+        f.made_with("C:\\a").len(),
+        1,
+        "not before the shell is back"
+    );
+    prompt(&f, "C:\\a");
+    f.pump_until("a's new shell", |f| f.made_with("C:\\a").len() == 2);
+    let new = &f.made_with("C:\\a")[1];
+    assert_eq!(env_var(new, "FLARE_RESUME_ID").as_deref(), Some(SID));
+    // b waits for its turn to end; the person ends it from the menu meanwhile: it ends, and is not started again.
+    pick(&f, &b, END_TAB);
+    assert!(f.h.comp.get_dialog_open(), "b is busy: the question");
+    f.h.comp.invoke_dialog_alt();
+    rests(&f, "C:\\b");
+    f.pump_until("b's exit", |f| written(f, "C:\\b") == "/exit");
+    boxed(&f, "C:\\b", "/exit");
+    later(&f, ENTER_AFTER_MS);
+    f.pump_until("b's Enter", |f| written(f, "C:\\b") == "/exit\r");
+    prompt(&f, "C:\\b");
+    later(&f, 1000);
+    assert_eq!(f.made_with("C:\\b").len(), 1, "the End stands");
+}
+
 /// Rule 1544: switching back to the account a waiting tab has cancels its move; a draft in the box holds it back.
 #[test]
 fn back_cancels_and_a_draft_holds_the_move() {

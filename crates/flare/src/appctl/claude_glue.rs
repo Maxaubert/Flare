@@ -123,6 +123,8 @@ impl AppCtl {
         }
         let facts: Vec<TabFacts> = ids.iter().map(|id| self.claude_facts(id)).collect();
         if busy_among(&ids, &facts).is_empty() {
+            // The person ends Claude here: an account move of these tabs never starts it again (rule 1545).
+            self.account_moves.cancel(&ids);
             self.claude_run_end(&ids, false);
             return;
         }
@@ -187,6 +189,7 @@ impl AppCtl {
             app.set_dialog_open(false);
         }
         if let Some(interrupt) = choice {
+            self.account_moves.cancel(&a.tabs);
             self.claude_run_end(&a.tabs, interrupt);
         }
         self.show_download_ask();
@@ -235,6 +238,7 @@ impl AppCtl {
                 Outcome::KeptDraft => "kept-draft",
                 Outcome::NoPrompt => "no-prompt",
                 Outcome::GaveUp => "gave-up",
+                Outcome::NotBack => "not-back",
                 Outcome::Gone => "gone",
             };
             crate::diag_ctl::crumb(

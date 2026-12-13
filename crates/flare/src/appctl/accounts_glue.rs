@@ -96,6 +96,18 @@ impl AppCtl {
         self.accounts_redraw();
     }
 
+    /// The Settings page changed the account in use: removing the one in use falls back to the default (rule 1538).
+    /// The open Claude tabs follow it as they follow a pick (rule 1545), so none is left on a removed account.
+    pub(super) fn account_switched_in_settings(&mut self, ai: &str) {
+        self.account_switched(ai);
+        if ai == "claude"
+            && let Some(hub) = self.accounts.clone()
+        {
+            let to = hub.borrow().store().active_id("claude").to_string();
+            self.account_moves_switch(&to);
+        }
+    }
+
     /// The store was read at start (rule 1535): new tabs get the accounts in use. Only an AI whose account in use is
     /// an extra one is switched (its numbers so far were the default account's); with the default accounts alone the
     /// quick view and its sources are left exactly as they were.
@@ -294,21 +306,27 @@ impl AppCtl {
         let mut moves = std::mem::take(&mut self.account_moves);
         let end = moves.step(
             &|id| {
-                self.model
-                    .state
-                    .tabs
-                    .iter()
-                    .any(|t| t.id == id)
-                    .then(|| self.move_facts(id))
+                self.model.state.tabs.iter().any(|t| t.id == id).then(|| {
+                    let (mut f, account) = self.move_facts(id);
+                    // An End the person asked for is under way here: the move waits (rule 1545), and drops once
+                    // Claude has gone.
+                    f.busy |= self.claude_run.holds(id);
+                    (f, account)
+                })
             },
             &|to| {
                 hub.as_ref()
                     .is_some_and(|h| h.borrow().signed_in("claude", to))
             },
         );
+        let ready = moves.take_ready();
         self.account_moves = moves;
         if !end.is_empty() {
             self.claude_run_end(&end, false);
+        }
+        // A slow exit finished: the tab starts again under its new account (rule 1545).
+        for r in ready {
+            self.account_move_respawn(r);
         }
     }
 

@@ -6094,7 +6094,7 @@ impl AppCtl {
             UiMsg::LookChanged => self.on_look_changed(),
             UiMsg::PrefsChanged => self.on_prefs_changed(),
             UiMsg::Accounts(m) => self.on_accounts_msg(m),
-            UiMsg::AccountsSwitched(ai) => self.account_switched(ai),
+            UiMsg::AccountsSwitched(ai) => self.account_switched_in_settings(ai),
             UiMsg::Settings(m) => {
                 if let Some(s) = self.settings.clone()
                     && let Ok(mut s) = s.try_borrow_mut()

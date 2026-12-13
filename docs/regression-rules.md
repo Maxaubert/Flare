@@ -6870,3 +6870,19 @@ tab's own account again cancels its waiting move. Held by `account_moves.rs`'s t
 `a_moved_tab_gets_a_new_shell_under_the_new_account_and_keeps_its_place` (`tab_host.rs`) and
 `a_switch_moves_each_claude_tab_once_it_rests`, `back_cancels_and_a_draft_holds_the_move` and
 `no_tab_moves_to_an_account_with_no_login` (`appctl` `claude_sessions_tests.rs`). Source: Max, 2026-12-13 ("i want old tabs to update to the new account, i usually wanna use it when my weekly usage is up").
+
+1545. **A move never leaves a conversation behind, never changes a tab's shell and never overrides the person's End.**
+Only a Claude in a shell whose new start can resume it moves (pwsh, Windows PowerShell, cmd, the macOS shells); a Claude
+in WSL or an unknown shell is never ended. The new shell is the tab's own kind, never the default shell picked since.
+Once "/exit" and its Enter went to Claude, the move is committed: a shell slower than the runner's wait to come back
+still starts again under the newest pick the moment its prompt shows. A tab moves to an extra account only after the
+switch's worker linked that account's conversations again (a failed link holds the moves; the next switch tries again),
+and a relink never makes a removed account's folder again. Link work on account folders runs one at a time. An End the
+person picks in the "Claude sessions" menu drops the tab's move (nothing starts again after it), and a tab with such an
+End under way is never handed to the runner by a move. Removing the account in use in Settings falls back to the
+default account and moves the open Claude tabs as a pick does. Held by
+`a_slow_exit_still_starts_again_once_the_shell_is_back` and
+`a_shell_that_cannot_resume_is_left_alone_and_an_end_cancels` (`account_moves.rs`), `a_moved_tab_keeps_its_own_shell`
+(`tab_host.rs`), `a_move_waits_for_a_signed_in_account` (`accounts_page.rs`),
+`a_relink_reports_its_links_and_never_brings_back_a_removed_folder` (`accounts.rs`) and
+`a_slow_exit_still_moves_and_an_end_stands` (`appctl` `claude_sessions_tests.rs`). Source: Max, 2026-12-13 ("i want old tabs to update to the new account, i usually wanna use it when my weekly usage is up").

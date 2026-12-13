@@ -422,6 +422,10 @@ pub fn link_history(ai: &str, main: &Path, acct: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// One linking, relinking or removal of an account folder at a time in this process (rule 1545): two workers linking
+/// the same folder at once could set aside a junction the other is making.
+static LINKING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// Whether `p` is a link of any kind (a symbolic link or a junction), never followed.
 pub fn is_link(p: &Path) -> bool {
     // sync-ok: the accounts worker, never the UI thread
@@ -709,8 +713,9 @@ pub trait AccountsIo: Send + Sync {
     fn check(&self, ai: &str, id: &str) -> Status;
     /// Makes an extra account's folder with its links. BLOCKING.
     fn make(&self, ai: &str, id: &str) -> std::io::Result<()>;
-    /// Links an extra account's folder again before a session starts in it. BLOCKING (a tab's start worker).
-    fn relink(&self, ai: &str, id: &str);
+    /// Links an extra account's folder again before a session starts in it. BLOCKING (a tab's start worker). True
+    /// when its shared conversations are linked (rule 1545); nothing is made for an account whose folder is gone.
+    fn relink(&self, ai: &str, id: &str) -> bool;
     /// Deletes an extra account's folder (links first). BLOCKING.
     fn remove(&self, ai: &str, id: &str) -> std::io::Result<()>;
     /// Copies a picture in as the account's avatar. BLOCKING.
@@ -885,6 +890,7 @@ impl AccountsIo for RealIo {
     }
 
     fn make(&self, ai: &str, id: &str) -> std::io::Result<()> {
+        let _one = LINKING.lock().unwrap_or_else(PoisonError::into_inner);
         let acct = account_dir(&self.profile, ai, id)
             .ok_or_else(|| std::io::Error::other("not an extra account"))?;
         match self.main_dir(ai) {
@@ -897,18 +903,32 @@ impl AccountsIo for RealIo {
         }
     }
 
-    fn relink(&self, ai: &str, id: &str) {
-        if let (Some(main), Some(acct)) = (self.main_dir(ai), account_dir(&self.profile, ai, id)) {
-            if let Err(e) = link_shared(ai, &main, &acct) {
-                log::warn!("accounts: the shared setup of a {ai} account could not be linked: {e}");
-            }
-            if let Err(e) = link_history(ai, &main, &acct) {
+    fn relink(&self, ai: &str, id: &str) -> bool {
+        let _one = LINKING.lock().unwrap_or_else(PoisonError::into_inner);
+        let (Some(main), Some(acct)) = (self.main_dir(ai), account_dir(&self.profile, ai, id))
+        else {
+            return true;
+        };
+        // A removed account's folder (a tab restored under it, a late worker) is never made again: its links would
+        // reach every conversation and nothing would ever unlink them (rule 1545).
+        // sync-ok: the accounts worker or a tab's start worker
+        if !acct.is_dir() {
+            return false;
+        }
+        if let Err(e) = link_shared(ai, &main, &acct) {
+            log::warn!("accounts: the shared setup of a {ai} account could not be linked: {e}");
+        }
+        match link_history(ai, &main, &acct) {
+            Ok(()) => true,
+            Err(e) => {
                 log::warn!("accounts: the history of a {ai} account could not be linked: {e}");
+                false
             }
         }
     }
 
     fn remove(&self, ai: &str, id: &str) -> std::io::Result<()> {
+        let _one = LINKING.lock().unwrap_or_else(PoisonError::into_inner);
         match account_dir(&self.profile, ai, id) {
             Some(acct) => remove_account_dir(&acct),
             None => Err(std::io::Error::other(
@@ -1074,8 +1094,9 @@ impl AccountsIo for FakeIo {
         Ok(())
     }
 
-    fn relink(&self, ai: &str, id: &str) {
+    fn relink(&self, ai: &str, id: &str) -> bool {
         self.note(format!("relink {ai} {id}"));
+        true
     }
 
     fn remove(&self, ai: &str, id: &str) -> std::io::Result<()> {
@@ -1132,6 +1153,35 @@ mod tests {
         set_active_dir("codex", None);
         assert_eq!(got, own);
         assert_eq!(got_extra, extra);
+    }
+
+    /// Rule 1545: a relink says whether the conversations are linked, and never makes again the folder of an account
+    /// that was removed (its links would reach every conversation and nothing would unlink them). Temp folders only.
+    #[test]
+    fn a_relink_reports_its_links_and_never_brings_back_a_removed_folder() {
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path().join("home");
+        std::fs::create_dir_all(home.join(".claude").join("projects")).unwrap();
+        let io = RealIo {
+            profile: t.path().join("profile"),
+            home: Some(home),
+        };
+        let acct = account_dir(&io.profile, "claude", "3fa9c2d1").unwrap();
+        assert!(!io.relink("claude", "3fa9c2d1"));
+        assert!(!acct.exists(), "a folder that is gone is not made");
+        io.make("claude", "3fa9c2d1").unwrap();
+        assert!(io.relink("claude", "3fa9c2d1"));
+        assert!(is_link(&acct.join("projects")));
+        io.remove("claude", "3fa9c2d1").unwrap();
+        assert!(!io.relink("claude", "3fa9c2d1"));
+        assert!(!acct.exists());
+        assert!(
+            t.path()
+                .join("home")
+                .join(".claude")
+                .join("projects")
+                .is_dir()
+        );
     }
 
     /// Rule 1542: a tab's variables give back the accounts `tabs.json` keeps; a folder that is not an account's gives

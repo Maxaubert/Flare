@@ -237,12 +237,14 @@ impl TabHost {
         if !self.handles.contains_key(id) || self.hidden.borrow().contains(id) {
             return false;
         }
-        if self.handles.get(id).is_some_and(|h| h.shell_id().is_none()) {
+        // The new shell is the tab's own kind (rule 1545), never the default shell chosen since: a tab opened in cmd
+        // comes back in cmd, where the resume line is made for it.
+        let Some(shell) = self.handles.get(id).and_then(|h| h.shell_id()) else {
             return false;
-        }
+        };
         let at = self.order.iter().position(|x| x == id);
         self.kill(id);
-        self.spawn_with(id, cwd, resume, env);
+        self.spawn_in(id, cwd, resume, env, Some(shell));
         // The tab keeps its place among the live ones.
         if let Some(at) = at {
             self.order.retain(|x| x != id);
@@ -291,6 +293,19 @@ impl TabHost {
         resume: Option<&str>,
         env: Vec<(String, String)>,
     ) {
+        let shell_id = shell_id_of(&self.prefs);
+        self.spawn_in(id, cwd, resume, env, shell_id);
+    }
+
+    /// [`TabHost::spawn_with`] in the shell `shell_id` (None: the default).
+    fn spawn_in(
+        &mut self,
+        id: &str,
+        cwd: &str,
+        resume: Option<&str>,
+        env: Vec<(String, String)>,
+        shell_id: Option<String>,
+    ) {
         if self.handles.contains_key(id) {
             return;
         }
@@ -298,7 +313,6 @@ impl TabHost {
         let (cols, rows) = self.dims;
         let handle = TermHandle::new(id, Arc::clone(&self.mgr), cols, rows);
         handle.set_waker(Arc::clone(&self.waker));
-        let shell_id = shell_id_of(&self.prefs);
         // The second of the three validations of a resume id (rule 2): only a session id or the
         // Codex marker ever reaches a command line.
         let valid = valid_resume(resume);
@@ -1307,6 +1321,25 @@ mod tests {
         assert!(env_of(m, "CLAUDE_CONFIG_DIR").is_none());
         let last = m.spec().args.last().cloned().unwrap_or_default();
         assert!(last.ends_with("claude --resume $r }"), "{last}");
+    }
+
+    /// Rule 1545: a moved tab comes back in its own kind of shell, never the default shell picked since, so its
+    /// resume line is the one made for it.
+    #[test]
+    fn a_moved_tab_keeps_its_own_shell() {
+        let (mut h, sp, prefs) = host_with(FakeShells::with(vec![pwsh_def(), cmd_def()]));
+        prefs.set("flare.term.shell", "cmd");
+        h.spawn("a", "C:\\a", None);
+        made(&sp, 1);
+        wait_until("the shell", || {
+            h.handle("a").is_some_and(|x| x.shell_id().is_some())
+        });
+        prefs.set("flare.term.shell", "pwsh");
+        assert!(h.respawn_with("a", "C:\\a", Some(SESSION), Vec::new()));
+        made(&sp, 2);
+        let m = &sp.made()[1];
+        assert_eq!(m.spec().exe, "cmd.exe");
+        assert_eq!(env_of(m, "FLARE_RESUME_ID").as_deref(), Some(SESSION));
     }
 
     #[test]

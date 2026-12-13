@@ -79,6 +79,13 @@ pub enum AccountsMsg {
     },
     /// A removed account's folder is gone, or left with a warning in the log.
     Removed,
+    /// The account switched to has its shared conversations linked again (or not, `ok` false): open tabs move to it
+    /// only once they are (rule 1545).
+    Linked {
+        ai: &'static str,
+        id: String,
+        ok: bool,
+    },
     /// The file picker answered for an account's avatar.
     Picked {
         ai: &'static str,
@@ -125,6 +132,8 @@ pub struct AccountsHub {
     status: HashMap<(String, String), (Status, Option<i64>)>,
     /// Whether each account's login file was there at its last read (rule 1544).
     logins: HashMap<(String, String), bool>,
+    /// Accounts switched to whose conversations are not linked yet (rule 1545): no tab moves to them until they are.
+    unlinked: HashSet<(String, String)>,
     confirm: Option<(String, String)>,
     checking: HashSet<(String, String)>,
     pick: Option<PickImage>,
@@ -147,6 +156,7 @@ impl AccountsHub {
             loaded: false,
             status: HashMap::new(),
             logins: HashMap::new(),
+            unlinked: HashSet::new(),
             confirm: None,
             checking: HashSet::new(),
             pick: None,
@@ -382,9 +392,20 @@ impl AccountsHub {
         self.publish_active_dirs();
         // The account is read again (files only): one signed in since the last read shows its email and plan.
         let id = id.to_string();
+        if id != DEFAULT_ID {
+            self.unlinked.insert((ai.to_string(), id.clone()));
+        }
         self.work("switch", move |io, post| {
             if id != DEFAULT_ID {
-                io.relink(ai, &id);
+                let ok = io.relink(ai, &id);
+                Self::say(
+                    post,
+                    AccountsMsg::Linked {
+                        ai,
+                        id: id.clone(),
+                        ok,
+                    },
+                );
             }
             let read = io.read(ai, &id);
             Self::say(post, AccountsMsg::Read { ai, id, read });
@@ -401,6 +422,10 @@ impl AccountsHub {
             return true;
         }
         let key = (ai.to_string(), id.to_string());
+        // Its conversations are not linked yet: a moved tab would find no session (rule 1545).
+        if self.unlinked.contains(&key) {
+            return false;
+        }
         match self.status.get(&key).map(|(s, _)| s) {
             Some(Status::SignedIn) => true,
             Some(Status::SignedOut | Status::Expired) => false,
@@ -479,6 +504,9 @@ impl AccountsHub {
             return Effect::Nothing;
         }
         self.status.remove(&(ai.to_string(), id.to_string()));
+        // A removed account is never a move's target again (rule 1545).
+        self.logins.remove(&(ai.to_string(), id.to_string()));
+        self.unlinked.remove(&(ai.to_string(), id.to_string()));
         self.save();
         let rm = id.to_string();
         self.work("remove", move |io, post| {
@@ -559,6 +587,12 @@ impl AccountsHub {
                 }
             }
             AccountsMsg::Removed => Effect::Redraw,
+            AccountsMsg::Linked { ai, id, ok } => {
+                if ok {
+                    self.unlinked.remove(&(ai.to_string(), id));
+                }
+                Effect::Redraw
+            }
             AccountsMsg::Picked { ai, id, file } => {
                 if let Some(file) = file {
                     self.work("avatar", move |io, post| {
@@ -747,6 +781,11 @@ mod tests {
             status: Status::SignedIn,
         });
         assert!(h.signed_in("claude", "5be0a7c4"), "a check said Signed in");
+        // Rule 1545: an account switched to takes moves only once its conversations are linked again.
+        assert_eq!(h.switch("claude", "5be0a7c4"), Effect::Switched("claude"));
+        assert!(!h.signed_in("claude", "5be0a7c4"), "not linked yet");
+        settle(&mut h, &seen);
+        assert!(h.signed_in("claude", "5be0a7c4"));
     }
 
     /// Rule 1537: Add makes the folder, then asks for the sign-in tab; agy has no Add.

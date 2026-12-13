@@ -1,6 +1,6 @@
 # Accounts: several logins per AI, the quick view's account row and Settings > Accounts (2026-12-13)
 
-Builds on #386 (`feat/quickview-tabs`, the quick view's AI tabs). Rules 1533 to 1544.
+Builds on #386 (`feat/quickview-tabs`, the quick view's AI tabs). Rules 1533 to 1545.
 
 ## What Max asked for (his words, 2026-12-13)
 
@@ -196,8 +196,22 @@ conversation:
 What shows: nothing beyond a normal resume (the restore's reveal while Claude draws the conversation again). A waiting
 tab shows nothing new. The old shell's scrollback goes with it, as on a restore.
 
-Not moved (open): Codex tabs, because Flare cannot see Codex's prompt box and so cannot end it safely; a removal that
-falls back to the default account does not move tabs either.
+Safety (rule 1545, review 2026-12-13):
+
+- Only a Claude in a shell whose new start can resume it moves (pwsh, Windows PowerShell, cmd, the macOS shells). A
+  Claude in WSL or an unknown shell is never ended. The new shell is the tab's own kind, never the default shell picked
+  since.
+- Once "/exit" and its Enter went to Claude, the move is committed: a shell slower than the runner's 15 s wait still
+  starts again under the newest pick the moment its prompt shows.
+- A tab moves to an extra account only after the switch's worker linked that account's conversations again. A failed
+  link holds the moves until the next switch. A relink never makes a removed account's folder again, and link work on
+  account folders runs one at a time.
+- An End the person picks in the "Claude sessions" menu drops the tab's move, and a tab with such an End under way is
+  never handed to the runner by a move.
+- Removing the account in use in Settings falls back to the default account and moves the open Claude tabs as a pick
+  does.
+
+Not moved (open): Codex tabs, because Flare cannot see Codex's prompt box and so cannot end it safely.
 
 ### Adding an account
 

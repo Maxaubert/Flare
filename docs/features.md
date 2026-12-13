@@ -3567,5 +3567,8 @@ remove account, add new ones there too".
   you have more than one Claude account). A busy tab (a turn, a question, text in the box) is never interrupted: it
   moves the moment it rests. The latest pick wins; picking the tab's own account again cancels its move. Plain shells,
   remote tabs and Codex and agy tabs are left as they are. A Signed out or Login expired account can be picked, but no
-  tab moves to it until it is signed in (an expired login shows only after a check on the Accounts page).
-- **Spec.** `docs/superpowers/specs/2026-12-13-accounts-design.md`. Rules 1533 to 1544.
+  tab moves to it until it is signed in (an expired login shows only after a check on the Accounts page). A Claude in
+  WSL is never moved (its new shell could not resume it), a moved tab keeps its own kind of shell, and an End you pick
+  in the "Claude sessions" menu stands: the tab is not started again. Removing the account in use moves the open
+  Claude tabs to the default account.
+- **Spec.** `docs/superpowers/specs/2026-12-13-accounts-design.md`. Rules 1533 to 1545.
