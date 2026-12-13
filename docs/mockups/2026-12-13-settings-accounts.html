@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Settings: Accounts (table)</title>
+<style>
+:root{--ground:#171717;--rail:#141413;--control:#1e1e1d;--text:#dedacf;--dim:#959390;--dim2:#6e6c68;--line:#ffffff17;--hover:#ffffff0f;
+ --accent:#fe8f34;--green:#5fbf7a;--red:#f06a5f;--amber:#e8b04a;--menu:#222;--menu-line:#333}
+*{box-sizing:border-box}
+body{margin:0;background:#0f0f0e;color:var(--text);font:13px/1.45 "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;padding:28px 36px 80px}
+h1{font-size:18px;margin:0 0 6px}
+.lede{color:var(--dim);margin:0 0 22px;max-width:960px}
+.win{width:980px;min-height:640px;background:var(--ground);border:1px solid var(--line);border-radius:10px;display:flex;position:relative}
+.rail{width:170px;background:var(--rail);padding:14px 8px;border-right:1px solid var(--line);border-radius:10px 0 0 10px;flex:none}
+.rail div{padding:7px 12px;border-radius:7px;color:var(--dim);margin-bottom:2px;cursor:pointer;transition:background .12s}
+.rail div:hover{background:var(--hover)}
+.rail div.on{background:var(--hover);color:var(--text)}
+.page{flex:1;padding:22px 26px;position:relative}
+.page>h3{font-size:16px;margin:0 0 4px;font-weight:600}
+.page>.sub{color:var(--dim);font-size:12px;margin:0 0 16px}
+.tbl{width:100%;border-collapse:collapse}
+.tbl th{text-align:left;font-weight:500;color:var(--dim);font-size:11.5px;padding:6px 10px;border-bottom:1px solid var(--line)}
+.tbl td{padding:8px 10px;border-bottom:1px solid var(--line);vertical-align:middle;position:relative}
+.tbl tr.row{transition:background .12s}
+.tbl tr.row:hover{background:var(--hover)}
+.tbl tr.row.hl{background:var(--hover)}
+.aic{color:var(--dim);font-size:12px;white-space:nowrap}
+.aic .lg{display:inline-block;width:14px;text-align:center;margin-right:4px}
+.av{width:26px;height:26px;border-radius:7px;display:inline-flex;align-items:center;justify-content:center;font-weight:700;font-size:12px;flex:none;background:#e8e6e3;color:#1a1a1a;overflow:hidden}
+.av img,.av svg{width:100%;height:100%;display:block}
+.radio{width:16px;height:16px;border-radius:50%;border:1.5px solid #5e5c59;display:inline-block;cursor:pointer;position:relative;transition:border-color .12s}
+.radio:hover{border-color:#9a9792}
+.radio.on{border-color:var(--accent)}
+.radio.on::after{content:"";position:absolute;inset:3px;border-radius:50%;background:var(--accent)}
+.icon{width:26px;height:26px;border-radius:6px;display:inline-flex;align-items:center;justify-content:center;color:var(--dim);cursor:pointer;transition:background .12s,color .12s;font-size:15px;letter-spacing:1px}
+.icon:hover,.icon.open{background:#ffffff14;color:var(--text)}
+/* status */
+.st{display:inline-flex;align-items:center;gap:8px;font-size:12.5px;white-space:nowrap;font-weight:500}
+.st .d{width:8px;height:8px;border-radius:50%;flex:none;position:relative}
+.st .d::after{content:"";position:absolute;inset:-4px;border-radius:50%;opacity:.22;background:inherit}
+.st.ok{color:#a9dfb8}.st.ok .d{background:#5fbf7a}
+.st.exp{color:#f0cd86}.st.exp .d{background:#e8b04a}
+.st.out{color:#f5a39b}.st.out .d{background:#f06a5f}
+.st.chk{color:var(--dim)}.st.chk .d{background:transparent;border:1.5px solid #777;border-top-color:transparent;animation:spin 1s linear infinite}
+.st.chk .d::after{display:none}
+@keyframes spin{to{transform:rotate(360deg)}}
+.st.ok .d::after{animation:pulse 2.4s ease-out infinite}
+@keyframes pulse{0%{transform:scale(.6);opacity:.45}100%{transform:scale(1.5);opacity:0}}
+.inuse{margin-left:8px;font-size:10.5px;color:var(--dim);border:1px solid #3a3a3a;border-radius:4px;padding:0 5px;vertical-align:1px}
+.av{cursor:pointer}
+.when{display:block;color:var(--dim2);font-size:11px;margin-top:2px;padding-left:2px}
+.fix{font:inherit;font-size:11.5px;color:var(--text);background:var(--control);border:1px solid var(--line);border-radius:6px;padding:2px 8px;margin-left:6px;cursor:pointer;transition:background .12s}
+.fix:hover{background:#2a2a29}
+.plan{white-space:nowrap}
+/* menus */
+.menu{position:absolute;background:var(--menu);border:1px solid var(--menu-line);border-radius:9px;padding:5px;box-shadow:0 12px 34px rgba(0,0,0,.6);z-index:9;width:210px}
+.mi{display:flex;align-items:center;gap:9px;height:30px;padding:0 10px;border-radius:6px;cursor:pointer;transition:background .12s;white-space:nowrap}
+.mi:hover{background:#2d2d2d}
+.mi.red{color:var(--red)}
+.mi .k{width:14px;text-align:center;color:var(--dim)}
+.sep{border-top:1px solid var(--menu-line);margin:4px 2px}
+.edit{width:290px;padding:14px}
+.edit h4{margin:0 0 12px;font-size:13px;font-weight:600}
+.edit .big{display:flex;gap:14px;align-items:center;margin-bottom:12px}
+.edit .big .av{width:64px;height:64px;border-radius:14px;font-size:26px}
+.drop{flex:1;border:1.5px dashed #444;border-radius:9px;height:64px;display:flex;flex-direction:column;align-items:center;justify-content:center;color:var(--dim);font-size:12px;text-align:center;cursor:pointer;transition:border-color .12s,color .12s}
+.drop:hover{border-color:#777;color:var(--text)}
+.drop b{color:var(--text);font-weight:500}
+.edit .row2{display:flex;gap:8px;justify-content:flex-end;margin-top:4px}
+.btn{font:inherit;font-size:12px;color:var(--text);background:var(--control);border:1px solid var(--line);border-radius:6px;padding:4px 12px;cursor:pointer;transition:background .12s}
+.btn:hover{background:#2a2a29}
+.btn.pri{background:var(--accent);color:#1a1a1a;border-color:var(--accent)}
+.btn.pri:hover{background:#ff9f4d}
+.link{color:var(--dim);font-size:12px;cursor:pointer;margin-right:auto;align-self:center}
+.link:hover{color:var(--text)}
+.add{display:flex;align-items:center;gap:10px;padding:9px 10px;color:var(--dim);cursor:pointer;border-radius:7px;margin-top:6px;transition:background .12s,color .12s;width:max-content}
+.add:hover{background:var(--hover);color:var(--text)}
+.add .pi{font-size:18px;font-weight:300;line-height:1;width:26px;text-align:center}
+.legend{display:flex;gap:10px;flex-wrap:wrap;margin:26px 0 0}
+.note{color:var(--dim);font-size:12px;max-width:960px;margin-top:18px;line-height:1.6}
+</style></head>
+<body>
+<h1>Settings: Accounts (C, one table)</h1>
+<p class="lede">The ⋯ on row 2 is open. "Change avatar…" (or a click on the avatar) opens the Windows file picker straight away, with no popup in between. Every account starts with the default avatar (its first letter on a light square); the only other choice is your own picture. The account in use is chosen in the quick view; here it is only marked "In use". Hover rows, the ⋯ and the menu items. Addresses are placeholders.</p>
+
+<div class="win">
+ <div class="rail"><div>Appearance</div><div>Terminal</div><div>Agents</div><div class="on">Accounts</div><div>Dictation</div><div>Plugins</div><div>Machines</div><div>Diagnostics</div><div style="margin-top:150px">About</div></div>
+ <div class="page">
+  <h3>Accounts</h3><div class="sub">One account in use per AI: new sessions and the quick view use it. Sessions already running keep theirs.</div>
+  <table class="tbl">
+   <tr><th style="width:38px"></th><th>Account</th><th>AI</th><th>Plan</th><th>Status</th><th style="width:36px"></th></tr>
+   <tr class="row"><td><span class="av" id="pic"></span></td><td>name@example.com<span class="inuse">In use</span></td><td class="aic"><span class="lg" style="color:#e8714a">✳</span>Claude</td><td class="plan">Ultra</td>
+     <td><span class="st ok"><span class="d"></span>Signed in</span><span class="when">Checked 1 min ago</span></td><td><span class="icon">⋯</span></td></tr>
+   <tr class="row hl"><td><span class="av">W</span></td><td>work@company.com</td><td class="aic"><span class="lg" style="color:#e8714a">✳</span>Claude</td><td class="plan">Pro</td>
+     <td><span class="st ok"><span class="d"></span>Signed in</span><span class="when">Checked 1 min ago</span></td>
+     <td><span class="icon open">⋯</span>
+      <div class="menu" style="right:4px;top:38px">
+       <div class="mi">Change avatar…</div>
+       <div class="mi">Use the default avatar</div>
+       <div class="mi">Sign in again</div>
+       <div class="mi">Open its folder</div>
+       <div class="sep"></div>
+       <div class="mi red">Remove account</div>
+      </div></td></tr>
+   <tr class="row"><td><span class="av">S</span></td><td>side.project@example.com</td><td class="aic"><span class="lg" style="color:#e8714a">✳</span>Claude</td><td class="plan">Max 5x</td>
+     <td><span class="st out"><span class="d"></span>Signed out</span><button class="fix">Sign in</button></td><td><span class="icon">⋯</span></td></tr>
+   <tr class="row"><td><span class="av">N</span></td><td>name@example.com<span class="inuse">In use</span></td><td class="aic"><span class="lg">◎</span>Codex</td><td class="plan">Pro</td>
+     <td><span class="st exp"><span class="d"></span>Login expired</span><button class="fix">Sign in again</button></td><td><span class="icon">⋯</span></td></tr>
+   <tr class="row"><td><span class="av">N</span></td><td>name@example.com<span class="inuse">In use</span></td><td class="aic"><span class="lg" style="color:#6fb3e8">∩</span>agy</td><td class="plan">Google AI Pro</td>
+     <td><span class="st chk"><span class="d"></span>Checking…</span></td><td><span class="icon">⋯</span></td></tr>
+  </table>
+  <div class="add"><span class="pi">+</span>Add account…</div>
+ </div>
+</div>
+
+<div class="legend">
+ <span class="st ok"><span class="d"></span>Signed in</span>
+ <span class="st exp"><span class="d"></span>Login expired</span>
+ <span class="st out"><span class="d"></span>Signed out</span>
+ <span class="st chk"><span class="d"></span>Checking…</span>
+</div>
+<p class="note">Status: <b>Signed in</b> (the login works, with when it was last checked), <b>Login expired</b> (it was signed in, the token no longer works: one click signs in again), <b>Signed out</b> (no login in its folder), <b>Checking…</b> (asking right now). Status: a dot with a soft halo (Signed in breathes slowly), the words in the dot's colour. Row 1 shows a custom picture; every other row shows the default. "Add account…" asks which AI, then opens a Flare tab with that AI's own sign-in.</p>
+<script>
+// a stand-in "photo" for row 1's custom picture
+document.getElementById('pic').innerHTML = `<svg viewBox="0 0 26 26"><defs><linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#f6b37a"/><stop offset="1" stop-color="#7a5ca8"/></linearGradient></defs><rect width="26" height="26" fill="url(#sky)"/><circle cx="18" cy="9" r="3.2" fill="#ffe7b0"/><path d="M0 20l7-7 5 5 4-3 10 8v3H0z" fill="#2b2440"/></svg>`;
+</script>
+</body></html>
