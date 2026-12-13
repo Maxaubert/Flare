@@ -27,7 +27,7 @@ const APP: &str = include_str!("../../ui/app.slint");
 /// a pop with the staged toast they stack under. The sidebar quick view's popover (`QuickViewPopover`, rule 1405) is a
 /// pop like the Plugins dropdown, under the menus. The CPU temperature helper's sheet (TempHelperSheet, rule 1485) is a
 /// modal declared after the hotkeys sheet.
-const RANKS: [(&str, u8, &str); 28] = [
+const RANKS: [(&str, u8, &str); 29] = [
     ("ThumbBubble", 1, "pop"),
     ("UpdateNotice", 1, "pop"),
     ("StagedToast", 1, "pop"),
@@ -35,6 +35,7 @@ const RANKS: [(&str, u8, &str); 28] = [
     ("SelectMenu", 1, "pop"),
     ("PluginsDropdown", 1, "pop"),
     ("QuickViewPopover", 1, "pop"),
+    ("QuickAccountMenu", 1, "pop"),
     ("ContextMenu", 2, "menu"),
     ("OverflowList", 2, "menu"),
     ("ThemeEditor", 3, "picker"),
@@ -149,6 +150,7 @@ fn rows() -> ModelRc<MenuRow> {
         trailing_filled: false,
         trailing_tip: "".into(),
         keep_open: false,
+        danger: false,
         group: false,
         flyout: false,
         flyout_pick: false,

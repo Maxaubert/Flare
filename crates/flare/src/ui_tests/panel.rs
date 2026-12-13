@@ -785,6 +785,22 @@ fn set_overlay(c: &AppWindow, which: Overlay, on: bool) {
             c.set_quick_content_h(40.0);
             c.set_quick_open(on);
         }
+        Overlay::QuickAccount => {
+            // Vertical tabs, the card shown with one row, and its account menu open.
+            c.set_layout_vertical(true);
+            c.set_has_tabs(true);
+            c.set_quick_shown(true);
+            c.set_quick_rows(slint::ModelRc::new(slint::VecModel::from(vec![
+                crate::QuickRow {
+                    h: 20.0,
+                    y: 10.0,
+                    col: -1,
+                    ..crate::QuickRow::default()
+                },
+            ])));
+            c.set_quick_content_h(40.0);
+            c.set_quick_account_open(on);
+        }
     }
 }
 
@@ -860,6 +876,7 @@ fn overlay_open_is_read_only_for_rust_and_computed_in_the_window_file() {
         "root.sidebar-over-slot",
         "root.quick-pop-open",
         "root.temp-sheet-open",
+        "root.quick-account-open",
     ] {
         assert!(line.contains(term), "overlay-open misses {term}");
     }

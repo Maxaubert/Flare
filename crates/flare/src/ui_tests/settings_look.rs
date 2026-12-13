@@ -539,12 +539,12 @@ fn the_dictation_page_draws_its_cards() {
             rows.contains(&"dictation-enabled"),
             "@{s}: the master row is drawn ({rows:?})"
         );
-        // The rail lists all six pages, Dictation fourth, About pinned last.
+        // The rail lists every page, Dictation fifth, About pinned last.
         let rail = sc.h.comp.global::<SettingsBridge>().get_rail();
         let ids: Vec<String> = rail.iter().map(|r| r.id.to_string()).collect();
         let want: Vec<String> = PAGES.iter().map(|p| p.id.to_string()).collect();
-        assert_eq!(ids, want, "@{s}: the rail lists the six pages");
-        assert_eq!(ids[3], "dictation");
+        assert_eq!(ids, want, "@{s}: the rail lists every page");
+        assert_eq!(ids[4], "dictation");
         let chosen: Vec<String> = rail
             .iter()
             .filter(|r| r.chosen)

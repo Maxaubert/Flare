@@ -71,11 +71,13 @@ pub enum Overlay {
     QuickView,
     /// The CPU temperature helper's sheet before the UAC prompt, over any tab (rule 1485).
     TempHelperSheet,
+    /// The quick view's account menu (rule 1534).
+    QuickAccount,
 }
 
 impl Overlay {
     /// All of them.
-    pub const ALL: [Overlay; 30] = [
+    pub const ALL: [Overlay; 31] = [
         Overlay::Menu,
         Overlay::Overflow,
         Overlay::PluginsDropdown,
@@ -106,6 +108,7 @@ impl Overlay {
         Overlay::SidebarOverSlot,
         Overlay::QuickView,
         Overlay::TempHelperSheet,
+        Overlay::QuickAccount,
     ];
 }
 

@@ -262,18 +262,51 @@ pub fn run_for(
     args: &[&str],
     max: Duration,
 ) -> Result<(Option<i32>, String), Failure> {
+    run_with(program, args, &RunOpts::default(), max)
+}
+
+/// What a run changes in the program's environment and how it runs (the accounts' status checks, rule 1536).
+#[derive(Clone, Debug, Default)]
+pub struct RunOpts {
+    /// Variables set (a value never logged: only folder paths go here).
+    pub set: Vec<(String, std::ffi::OsString)>,
+    /// Variables taken out (any case on Windows).
+    pub remove: Vec<&'static str>,
+    /// Below-normal priority (a check is never in a hurry).
+    pub low: bool,
+}
+
+/// [`run_for`] with environment edits and the priority of `opts`.
+pub fn run_with(
+    program: &Path,
+    args: &[&str],
+    opts: &RunOpts,
+    max: Duration,
+) -> Result<(Option<i32>, String), Failure> {
     use std::sync::{Arc, Mutex, PoisonError};
-    // sync-ok: agy runs on the quick view's worker, never the UI thread
+    // sync-ok: agy and the accounts' checks run on a worker, never the UI thread
     let mut cmd = Command::new(program);
     cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
+    for k in &opts.remove {
+        cmd.env_remove(k);
+    }
+    for (k, v) in &opts.set {
+        cmd.env(k, v);
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
+        const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
+        let low = if opts.low {
+            BELOW_NORMAL_PRIORITY_CLASS
+        } else {
+            0
+        };
+        cmd.creation_flags(CREATE_NO_WINDOW | low);
     }
     let mut child = cmd.spawn().map_err(|_| Failure::NoLogin)?;
     #[cfg(windows)]

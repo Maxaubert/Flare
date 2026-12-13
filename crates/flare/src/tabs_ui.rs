@@ -982,12 +982,14 @@ mod tests {
         SavedTabs {
             tabs: vec![
                 SavedTab {
+                    accounts: Vec::new(),
                     cwd: r"C:\a".into(),
                     agent: Some(AgentKind::Claude),
                     remote: None,
                     session: None,
                 },
                 SavedTab {
+                    accounts: Vec::new(),
                     cwd: r"C:\b".into(),
                     agent: None,
                     remote: None,

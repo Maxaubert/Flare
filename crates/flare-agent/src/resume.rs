@@ -12,7 +12,7 @@ use std::time::SystemTime;
 
 use regex::Regex;
 
-use crate::kinds::{AGY_RESUME, CLAUDE_NEW, CODEX_RESUME};
+use crate::kinds::{AGY_RESUME, CLAUDE_LOGIN, CLAUDE_NEW, CODEX_LOGIN, CODEX_RESUME};
 
 /// How much of a transcript is read to tell an interactive one: the marks sit in its first lines.
 pub const HEAD_BYTES: usize = 4096;
@@ -29,7 +29,12 @@ pub const USED_SCAN_BYTES: u64 = 1 << 20;
 /// A session id (a UUID is 36 chars) or the Codex, agy or new-Claude marker; anything else is no resume at all.
 pub fn valid_resume(r: Option<&str>) -> Option<&str> {
     let r = r?;
-    if r == CODEX_RESUME || r == AGY_RESUME || r == CLAUDE_NEW {
+    if r == CODEX_RESUME
+        || r == AGY_RESUME
+        || r == CLAUDE_NEW
+        || r == CLAUDE_LOGIN
+        || r == CODEX_LOGIN
+    {
         return Some(r);
     }
     let b = r.as_bytes();
@@ -312,6 +317,12 @@ mod tests {
     #[test]
     fn accepts_the_new_claude_marker_and_nothing_near_it() {
         assert_eq!(valid_resume(Some("claude:new")), Some("claude:new"));
+        // Rule 1537: the sign-in markers, and nothing near them.
+        assert_eq!(valid_resume(Some("claude:login")), Some("claude:login"));
+        assert_eq!(valid_resume(Some("codex:login")), Some("codex:login"));
+        for bad in ["claude:login ", "codex:login;x", "Codex:login", "agy:login"] {
+            assert_eq!(valid_resume(Some(bad)), None, "{bad:?}");
+        }
         for bad in [
             "claude:new ",
             "claude:new;x",

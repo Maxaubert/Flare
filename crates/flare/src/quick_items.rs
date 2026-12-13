@@ -44,6 +44,9 @@ pub enum Kind {
     Heading,
     /// The AI strip's place on the card (provider tabs): drawn by the card itself, never as a row.
     Strip,
+    /// The account in use's row (rule 1534): its avatar, email and plan, drawn by the card from the accounts (the item
+    /// itself carries no email), and a press opens the account menu.
+    Account,
 }
 
 /// One item of the table.
@@ -81,7 +84,7 @@ const fn def_of(
 ///
 /// The usage items are shared by every AI (provider tabs, rule 1462): one list, one order, one set of ticks; each AI
 /// fills them from its own numbers.
-pub const ITEMS: [ItemDef; 18] = [
+pub const ITEMS: [ItemDef; 19] = [
     def_of("ai.weekly", USAGE, "Weekly limit", "Weekly", Kind::Percent),
     def_of("ai.models", USAGE, "Model limits", "Models", Kind::Percent),
     def_of(
@@ -92,6 +95,7 @@ pub const ITEMS: [ItemDef; 18] = [
         Kind::Percent,
     ),
     def_of("ai.plan", USAGE, "Plan", "Plan", Kind::Text),
+    def_of("ai.account", USAGE, "Account", "Account", Kind::Account),
     def_of("ai.credits", USAGE, "Credits", "Credits", Kind::Text),
     def_of("ai.agents", USAGE, "Agents working", "Agents", Kind::Count),
     def_of("pc.cpu", PERF, "CPU", "CPU", Kind::Percent),
@@ -303,6 +307,8 @@ pub struct Facts {
     pub pc: PcReading,
     /// When the newest limits reading came.
     pub limits_at: Option<i64>,
+    /// The selected AI has an account to show (rule 1534): the Account item draws its row.
+    pub account: bool,
 }
 
 impl Default for Facts {
@@ -316,6 +322,7 @@ impl Default for Facts {
             agents: (0, 0),
             pc: PcReading::default(),
             limits_at: None,
+            account: false,
         }
     }
 }
@@ -325,6 +332,9 @@ pub const NA: &str = "n/a";
 /// A heading row and the room under it.
 pub const HEADING_H: f32 = 14.0;
 pub const HEADING_GAP: f32 = 6.0;
+/// The account row (rule 1534): 30 px, and 8 px under it.
+pub const ACCOUNT_ROW_H: f32 = 30.0;
+
 /// The strip: 22 px, and 8 px under it.
 pub const STRIP_ROW_H: f32 = 22.0;
 pub const STRIP_GAP: f32 = 8.0;
@@ -536,7 +546,7 @@ pub fn item(d: &'static ItemDef, f: &Facts, tz: &dyn Fn(i64) -> [i32; 7]) -> Ite
     let fraction = fraction.map(|x| x.clamp(0.0, 1.0));
     let tone = match d.kind {
         // The count of agents is not a limit: it never turns warn (5 of 5 working is good news).
-        Kind::Count | Kind::Text | Kind::Cores | Kind::Heading | Kind::Strip => 0,
+        Kind::Count | Kind::Text | Kind::Cores | Kind::Heading | Kind::Strip | Kind::Account => 0,
         // A battery warns when low and not charging: 20 % and under, danger at 10 %.
         Kind::Battery => match (fraction, p.battery) {
             (Some(x), Some((_, false))) if x <= 0.10 + 1e-4 => 2,
@@ -684,7 +694,12 @@ fn usage_entries(
     let had = out.iter().any(|e| e.item.kind == Kind::Heading);
     for (k, d) in ticked
         .iter()
-        .filter(|d| !matches!(d.id, "ai.weekly" | "ai.five_hour" | "ai.models"))
+        .filter(|d| {
+            !matches!(
+                d.id,
+                "ai.weekly" | "ai.five_hour" | "ai.models" | "ai.account"
+            )
+        })
         .enumerate()
     {
         out.push(Entry {
@@ -741,6 +756,8 @@ pub fn card_layout(
     let mut y = CARD_PAD;
     let mut first = true;
     for s in list.iter().filter(|s| section_title(&s.id).is_some()) {
+        let account =
+            s.id == USAGE && f.account && shown_in(s, caps).iter().any(|d| d.id == "ai.account");
         let mut entries: Vec<Entry> = if s.id == USAGE {
             usage_entries(s, caps, f, tz)
         } else {
@@ -752,7 +769,7 @@ pub fn card_layout(
                 })
                 .collect()
         };
-        if entries.is_empty() {
+        if entries.is_empty() && !account {
             continue;
         }
         if !first {
@@ -774,6 +791,19 @@ pub fn card_layout(
             });
             section_rule = false;
             y += STRIP_ROW_H + STRIP_GAP;
+        }
+        // The account in use, under the strip (rule 1534): the card draws it from the accounts.
+        if account && let Some(d) = def("ai.account") {
+            rows.push(CardRow {
+                item: item(d, f, tz),
+                style: s.style,
+                col: -1,
+                y,
+                h: ACCOUNT_ROW_H,
+                rule: section_rule,
+            });
+            section_rule = false;
+            y += ACCOUNT_ROW_H + if entries.is_empty() { 0.0 } else { STRIP_GAP };
         }
         // Segments: a heading or a hairline starts a new one; dials wrap inside a segment.
         let mut segs: Vec<(Option<Item>, bool, Vec<Item>)> = Vec::new();
@@ -1161,7 +1191,7 @@ pub fn other_problem(ai: AgentKind, note: Option<Failure>, plan_wanted: bool) ->
 pub fn accessible(items: &[Item], ai: Option<&str>) -> String {
     let parts: Vec<String> = items
         .iter()
-        .filter(|i| !matches!(i.kind, Kind::Heading | Kind::Strip))
+        .filter(|i| !matches!(i.kind, Kind::Heading | Kind::Strip | Kind::Account))
         .map(|i| {
             // A temperature reads its name ("CPU temp 58 °C"), not its label ("CPU °C 58 °C").
             let mut label = if i.kind == Kind::Temp {
@@ -1324,6 +1354,7 @@ mod tests {
                 uptime: Some(3 * 86_400 + 4 * 3600 + 120),
             },
             limits_at: Some(NOW - 180),
+            account: false,
         }
     }
 
@@ -1522,7 +1553,10 @@ mod tests {
         only_gpu[0].on.clear();
         only_gpu[1].on = ids(&["pc.gpu"]);
         let forced = in_force(&only_gpu, &caps);
-        assert_eq!(shown_ids(&forced, &caps), vec!["ai.weekly", "ai.models"]);
+        assert_eq!(
+            shown_ids(&forced, &caps),
+            vec!["ai.weekly", "ai.models", "ai.account"]
+        );
         assert_eq!(flip(&forced, &caps, "pc.gpu"), None, "not listed here");
     }
 
@@ -1540,7 +1574,7 @@ mod tests {
                 .collect()
         };
         let before = rows(&list);
-        for id in ["ai.weekly", "ai.models", "pc.cpu", "pc.ram"] {
+        for id in ["ai.weekly", "ai.models", "ai.account", "pc.cpu", "pc.ram"] {
             list = flip(&list, &caps, id).unwrap();
         }
         assert_eq!(rows(&list), before, "no row moved");
@@ -1564,7 +1598,7 @@ mod tests {
             .filter(|p| p.item.is_none())
             .map(|p| (p.name.as_str(), p.y))
             .collect();
-        let usage_h = HEAD_H + 6.0 * PICK_H + SECTION_FOOT;
+        let usage_h = HEAD_H + 7.0 * PICK_H + SECTION_FOOT;
         assert_eq!(
             heads,
             vec![("USAGE", 0.0), ("PERFORMANCE", usage_h + SECTION_SPACE)]
@@ -1572,7 +1606,7 @@ mod tests {
         let first: Vec<(&str, bool)> = p
             .iter()
             .skip(1)
-            .take(6)
+            .take(7)
             .map(|p| (p.id(), p.ticked))
             .collect();
         assert_eq!(
@@ -1582,6 +1616,7 @@ mod tests {
                 ("ai.models", true),
                 ("ai.five_hour", false),
                 ("ai.plan", false),
+                ("ai.account", true),
                 ("ai.credits", false),
                 ("ai.agents", false),
             ]
@@ -1610,6 +1645,7 @@ mod tests {
                 "ai.models",
                 "ai.five_hour",
                 "ai.plan",
+                "ai.account",
                 "ai.credits"
             ],
             "CPU went home; the missing usage items joined"
@@ -1623,6 +1659,7 @@ mod tests {
                 "ai.models",
                 "ai.five_hour",
                 "ai.plan",
+                "ai.account",
                 "ai.credits",
                 "ai.agents",
             ],
@@ -1636,6 +1673,7 @@ mod tests {
                 "ai.models",
                 "ai.five_hour",
                 "ai.plan",
+                "ai.account",
                 "ai.credits",
                 "ai.agents"
             ]

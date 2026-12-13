@@ -7370,3 +7370,79 @@ run none. Held by the tests in `git_marks.rs`, `git_watch.rs`, `appctl/git_glue.
 `git_info_is_off_and_every_tick_on_until_chosen` (`sidebar.rs`). Source: Max, 2026-12-12 ("show github stuff in the
 sidebar for each session", "a toggle to turn it on and a list you can check the things you want to show", "ok yes this
 is good build it").
+## Accounts (2026-12-13)
+
+1533. **Accounts live in `accounts.json` in the profile, one default per AI that is never removed.** Each of Claude,
+Codex and agy has a default account (the user's own `~/.claude`, `~/.codex`, agy's own login) and Claude and Codex may
+have extra accounts with 8-hex ids; agy keeps one login. A file that is junk, an id that is not one, an email that is
+too long or a plan with a control character reads as nothing, so no path can leave the profile. Held by the tests of
+`flare-settings` `accounts.rs` and `paths_stay_in_the_profile` (`flare` `accounts.rs`). Source: Max, 2026-12-13 ("in settings add a new tab called accounts, here you can manage the account, change the avatar, you can see the status like is it logged in etc, you can delete or remove account, add new ones there too").
+
+1534. **Only the quick view switches the account in use, and the card shows it.** The Account item (`ai.account`,
+ticked by default after Plan) draws one row under the strip: avatar, email, " · plan". The whole row opens a menu
+upward with one line per account of the AI shown, a check on the one in use, then "Add account". Settings > Accounts
+never switches. The email is never part of the card's accessible label or a quick view item. Held by
+`the_account_item_joins_a_stored_list_once_ticked` (`flare-settings` `quick_view.rs`), `a_switch_changes_what_new_tabs_get`
+(`accounts_page.rs`). Source: Max, 2026-12-13 ("show the account in the quick view like the email"); Max, 2026-12-13 ("it needs a drop down since we're gonna use it to have multiple accounts for a given ai so you can easily switch").
+
+1535. **New tabs get the account's variable; running tabs keep theirs; the default adds none.** An extra Claude
+account in use gives a new tab `CLAUDE_CONFIG_DIR=<profile>/accounts/claude/<id>`, Codex `CODEX_HOME`, set over any
+inherited value whatever its case. The account variables are part of the warm spare's key, so a spare made for one
+account is never adopted by a tab of another. Held by `a_tab_gets_the_variables_of_its_extra_accounts_only`
+(`accounts.rs`), `a_switch_changes_what_new_tabs_get` (`accounts_page.rs`) and the `flare-shells` `env.rs` tests. Source: Max, 2026-12-13 ("it needs a drop down since we're gonna use it to have multiple accounts for a given ai so you can easily switch").
+
+1536. **Statuses are checked only while the Accounts page shows, and the usage follows the account in use.** A check
+runs `claude auth status` (with the API key and token variables removed), `codex login status` or `agy login --status`
+on a worker with no window, at below-normal priority, stdin closed, a 20 s budget and the whole tree killed on a
+timeout. Once when the page opens and again after 5 min. The quick view reads the login of the account in use only;
+a switch forgets the old account's numbers and backoff, and a status line report from a tab of another Claude account
+is not heard. Held by `the_status_signals` (`accounts.rs`), `the_page_checks_once_then_keeps_a_fresh_status`
+(`accounts_page.rs`). Source: Max, 2026-12-13 ("in settings add a new tab called accounts, here you can manage the account, change the avatar, you can see the status like is it logged in etc, you can delete or remove account, add new ones there too").
+
+1537. **Add account opens a sign-in tab, never an agent tab.** "+ Add account…" (Settings) or "Add account" (quick
+view) makes the account's folder, then opens a tab in the home folder that types the fixed line `claude auth login` or
+`codex login` with the account's variable: no agent, no reveal, no session saved. The markers `claude:login` and
+`codex:login` are the only new command lines and pass `valid_resume`. agy has no Add account. Held by
+`add_makes_the_folder_then_signs_in` (`accounts_page.rs`) and `accepts_the_new_claude_marker_and_nothing_near_it`
+(`flare-agent` `resume.rs`). Source: Max, 2026-12-13 ("in settings add a new tab called accounts, here you can manage the account, change the avatar, you can see the status like is it logged in etc, you can delete or remove account, add new ones there too").
+
+1538. **Remove asks in the row, unlinks first, and never reaches the user's own folder.** The default account has no
+Remove. Remove asks "Remove <email>?" with Cancel and Remove; the account leaves the store at once (the one in use
+falls back to the default) and its folder is removed on a worker: every link at its top is unlinked on its own, Flare
+checks that no link is left anywhere under it, and only then deletes the folder. Held by
+`removing_an_account_never_reaches_through_its_links` (`accounts.rs`, a sentinel file in a temp "main" folder must
+survive) and `remove_asks_then_removes_and_never_the_default` (`accounts_page.rs`). Source: Max, 2026-12-13 ("in settings add a new tab called accounts, here you can manage the account, change the avatar, you can see the status like is it logged in etc, you can delete or remove account, add new ones there too").
+
+1539. **An extra account shares the user's setup, never the login or the history.** Claude: junctions for `hooks`,
+`skills`, `plugins`, `agents`, `commands`, `output-styles`; hard links for `settings.json`, `settings.local.json`,
+`CLAUDE.md`, `keybindings.json` (made again at start, on a switch and each time a tab starts under the account, so a file the account's Claude rewrote by
+rename is the user's again; a copy on another drive). Codex: `prompts`, `rules`, `skills`; `config.toml`,
+`AGENTS.md`. Nothing in `~/.claude` or `~/.codex` is ever written, moved or removed. Held by
+`the_shared_setup_links_back_and_main_is_never_touched` (`accounts.rs`). Source: Max, 2026-12-13 ("in settings add a new tab called accounts, here you can manage the account, change the avatar, you can see the status like is it logged in etc, you can delete or remove account, add new ones there too").
+
+1540. **The ⋯ menu is words only, with Remove in red after a rule.** "Change avatar…", "Use the default avatar",
+"Sign in again" and "Open its folder" (neither for agy, whose sign-in Flare never starts, so its row has no
+"Sign in" button either), a rule, "Remove account" in red (not for the default). Held by
+`the_menu_follows_the_account` (`flare-settings` `page/accounts.rs`). Source: Max, 2026-12-13 ("in settings add a new tab called accounts, here you can manage the account, change the avatar, you can see the status like is it logged in etc, you can delete or remove account, add new ones there too").
+
+1541. **One default avatar, or the user's own picture.** The default is the first letter, dark `#1a1a1a` on a light
+`#e8e6e3` rounded square, the same for every account. "Change avatar…" and a press on the avatar open the system's
+file picker at once (PNG or JPG); the picture is cropped to its centre square, resized to 128 px and saved in the
+profile's `avatars` folder; the picked file is never changed. Held by
+`a_picture_is_cropped_to_its_centre_square_and_saved_as_png` (`accounts.rs`) and `a_picked_picture_becomes_the_avatar`
+(`accounts_page.rs`). Source: Max, 2026-12-13 ("in settings add a new tab called accounts, here you can manage the account, change the avatar, you can see the status like is it logged in etc, you can delete or remove account, add new ones there too").
+
+1542. **A restored tab runs under its own accounts, never the ones in use now.** `tabs.json` keeps each local tab's
+extra accounts as `"accounts":{"claude":"<id>","codex":"<id>"}`, and only those: a tab under the default accounts writes
+no key, so a file with one account per AI is exactly as before. A restored tab starts with its own accounts (no key:
+the default ones, with no variable) even when another account is in use; a launch folder is a new tab and gets the
+accounts in use. A key that is not an 8-hex id of Claude or Codex reads as the default account, and an id the store no
+longer has falls back to the default. A Claude tab of an extra account resumes its saved session only when that
+account's own store (`<profile>/accounts/claude/<id>/projects`) holds it, and with no saved session it comes back as a
+new Claude, never with a session of the default store. With only the default accounts, the store's first read changes nothing in the
+quick view (no numbers forgotten, no poll restarted). Hidden sessions (rule 1302) still start under the accounts in use.
+Held by `a_tabs_own_accounts_round_trip_and_the_default_writes_nothing` and
+`a_claude_tab_of_an_extra_account_resumes_from_that_accounts_store_only` (`flare-tabs` `restore.rs`),
+`a_tabs_variables_name_its_accounts_and_nothing_else` (`accounts.rs`), `an_extra_accounts_session_is_looked_up_in_its_own_store`
+(`sessions.rs`), `a_restored_tab_runs_under_its_own_account_and_keeps_it` (`appctl.rs`) and
+`a_switch_reads_the_account_again_and_the_first_read_switches_nothing` (`accounts_page.rs`). Source: Max, 2026-12-13 ("it needs a drop down since we're gonna use it to have multiple accounts for a given ai so you can easily switch"), spec `docs/superpowers/specs/2026-12-13-accounts-design.md`.

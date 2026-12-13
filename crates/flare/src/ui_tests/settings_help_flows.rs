@@ -55,6 +55,7 @@ fn fx(opts: Opts) -> Fx {
     let dir = tempfile::tempdir().unwrap();
     let saved = SavedTabs {
         tabs: vec![SavedTab {
+            accounts: Vec::new(),
             cwd: CWD.to_string(),
             agent: None,
             remote: None,

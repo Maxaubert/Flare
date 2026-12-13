@@ -102,7 +102,7 @@ component MenuItem inherits Rectangle {
             vertical-alignment: center;
             font-family: Theme.font-ui;
             font-size: 12px;
-            color: root.lit ? Theme.text : Theme.text-soft;
+            color: root.item.danger ? Theme.danger : root.lit ? Theme.text : Theme.text-soft;
             overflow: elide;
             // An eliding Text asks for no width, so the label claims what the unelided probe
             // measures (up to 320 px, past which it elides) and the panel grows to it.

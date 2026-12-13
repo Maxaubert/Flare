@@ -352,6 +352,7 @@ mod tests {
             mods: None,
             machines: None,
             temp_helper: None,
+            accounts: None,
         };
         f(&env)
     }

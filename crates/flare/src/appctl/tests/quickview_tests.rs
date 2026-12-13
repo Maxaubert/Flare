@@ -274,7 +274,7 @@ fn the_popover_writes_ticks_and_each_sections_style() {
     assert_eq!(p[0].name.as_str(), "USAGE");
     assert_eq!(p.iter().filter(|p| p.kind == 0).count(), 2);
     let rows: Vec<String> = p.iter().map(|p| p.id.to_string()).collect();
-    for id in ["ai.weekly", "ai.models", "pc.cpu", "pc.ram"] {
+    for id in ["ai.weekly", "ai.models", "ai.account", "pc.cpu", "pc.ram"] {
         f.ctl.borrow_mut().quick_toggle(id);
     }
     assert_eq!(qi_shown(&f), vec!["pc.gpu"]);
@@ -330,7 +330,7 @@ fn a_drag_never_flickers_between_two_slots() {
     assert_eq!(drag_to(&f), Some(0), "the drag began");
     // Down a pixel at a time to the section's foot and back up.
     let mut seen = vec![0];
-    for d in (1..=210).chain((0..=210).rev()) {
+    for d in (1..=240).chain((0..=240).rev()) {
         h.move_to(x, y + d as f32);
         let to = drag_to(&f).unwrap();
         if *seen.last().unwrap() != to {
@@ -339,7 +339,7 @@ fn a_drag_never_flickers_between_two_slots() {
     }
     assert_eq!(
         seen,
-        vec![0, 1, 2, 3, 4, 5, 4, 3, 2, 1, 0],
+        vec![0, 1, 2, 3, 4, 5, 6, 5, 4, 3, 2, 1, 0],
         "each slot once each way"
     );
     // Jitter ±3 px on each boundary (each row's midpoint, and the dead zone's edges).
@@ -381,9 +381,9 @@ fn an_item_never_leaves_its_section() {
     for d in [10.0, 100.0, 300.0, 500.0] {
         h.move_to(x, y + d);
     }
-    assert_eq!(drag_to(&f), Some(5), "the usage section's last slot");
+    assert_eq!(drag_to(&f), Some(6), "the usage section's last slot");
     assert!(
-        (f.h.comp.get_quick_drag_dy() - 150.0).abs() < 0.5,
+        (f.h.comp.get_quick_drag_dy() - 180.0).abs() < 0.5,
         "held at the section's foot: {}",
         f.h.comp.get_quick_drag_dy()
     );
@@ -403,6 +403,7 @@ fn an_item_never_leaves_its_section() {
             "ai.models",
             "ai.five_hour",
             "ai.plan",
+            "ai.account",
             "ai.credits",
             "ai.agents",
             "ai.weekly"
@@ -559,6 +560,7 @@ fn the_release_commits_the_order_shown_with_no_jump() {
             "ai.weekly",
             "ai.five_hour",
             "ai.plan",
+            "ai.account",
             "ai.credits",
             "ai.agents"
         ])
@@ -593,6 +595,7 @@ fn the_keys_move_an_item_and_a_section_with_the_glide() {
             "ai.five_hour",
             "ai.weekly",
             "ai.plan",
+            "ai.account",
             "ai.credits",
             "ai.agents"
         ])
@@ -603,9 +606,9 @@ fn the_keys_move_an_item_and_a_section_with_the_glide() {
         "ai.weekly",
         "the highlight followed"
     );
-    // Down past Plan, Credits and Agents to CPU (past the Performance heading), then Alt+Shift+Up: Performance moves
-    // above usage.
-    for _ in 0..4 {
+    // Down past Plan, Account, Credits and Agents to CPU (past the Performance heading), then Alt+Shift+Up:
+    // Performance moves above usage.
+    for _ in 0..5 {
         h.key_text(&down);
     }
     assert_eq!(

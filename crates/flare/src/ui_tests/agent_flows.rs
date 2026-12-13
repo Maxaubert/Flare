@@ -195,6 +195,7 @@ impl Fx {
                     .saved
                     .iter()
                     .map(|(cwd, agent)| SavedTab {
+                        accounts: Vec::new(),
                         cwd: (*cwd).to_string(),
                         agent: *agent,
                         remote: None,

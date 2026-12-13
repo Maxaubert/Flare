@@ -3,6 +3,7 @@
 //! Every page is DATA: a list of sections, each a list of blocks, each row a `RowModel`. The
 //! Slint side draws what these models hold; the pages are tested here without a window.
 
+pub mod accounts;
 pub mod agents;
 pub mod appearance;
 pub mod dictation;
@@ -158,6 +159,9 @@ pub enum BlockModel {
     Machine(machines::MachineRow),
     /// One line of a tick list (rule 1532, the Git info switch's "Show" list).
     Tick(TickRow),
+    /// The Accounts page's table (rules 1533 to 1541): its heading row and one account.
+    AccountHead,
+    Account(accounts::AccountRow),
 }
 
 /// One line of a tick list (rule 1532): a tick box and its words, and at the right a sample of what it shows. `off`
@@ -241,6 +245,8 @@ pub struct PageEnv<'a> {
     /// The CPU temperature helper's row on the Agents page (rule 1485); `None` (not a supported PC, or not known yet)
     /// leaves it out.
     pub temp_helper: Option<agents::TempHelperRow>,
+    /// What the Accounts page shows (rule 1533); `None` builds it with no account.
+    pub accounts: Option<&'a accounts::AccountsInfo>,
 }
 
 /// The Dictation page's content. The app's provider (`flare`'s `dictation_page`, M8 Task 24) fills it.
@@ -371,6 +377,7 @@ pub fn build_page(id: &str, env: &PageEnv<'_>, dictation: &dyn DictationPage) ->
         "dictation" => misc::build_dictation(env, dictation),
         "mods" => mods::build(env),
         "machines" => machines::build(env),
+        "accounts" => accounts::build(env),
         "diagnostics" => misc::build_diagnostics(env),
         "about" => misc::build_about(env),
         _ => appearance::build(env),
@@ -441,6 +448,7 @@ pub(crate) mod test_env {
             mods: None,
             machines: None,
             temp_helper: None,
+            accounts: None,
         };
         f(&env)
     }
@@ -475,6 +483,7 @@ pub(crate) mod test_env {
             mods: Some(&info),
             temp_helper: None,
             machines: None,
+            accounts: None,
         };
         f(&env)
     }
@@ -512,6 +521,45 @@ pub(crate) mod test_env {
             temp_helper: None,
             mods: None,
             machines: Some(&info),
+            accounts: None,
+        };
+        f(&env)
+    }
+
+    /// A page environment that shows these accounts (rule 1533).
+    pub(crate) fn with_env_accounts<R>(
+        info: accounts::AccountsInfo,
+        f: impl FnOnce(&PageEnv<'_>) -> R,
+    ) -> R {
+        let prefs = PrefStore::memory();
+        let look = LookStore::new(PrefStore::memory());
+        let face_of: &dyn Fn(&str) -> String = &face;
+        let env = PageEnv {
+            prefs: &prefs,
+            look: &look,
+            shells: None,
+            verb: VerbState::Busy,
+            home: String::new(),
+            version: "0.0.0".to_string(),
+            copyright: String::new(),
+            diag: DiagInfo {
+                verbose: false,
+                dir: String::new(),
+            },
+            diag_marked: false,
+            nvidia: false,
+            dictation_wired: false,
+            theme_colours: ThemeColours {
+                accent: String::new(),
+                background: String::new(),
+                secondary: String::new(),
+            },
+            agent_colours: [String::new(), String::new(), String::new()],
+            face_of,
+            mods: None,
+            machines: None,
+            temp_helper: None,
+            accounts: Some(&info),
         };
         f(&env)
     }
@@ -569,10 +617,11 @@ mod cross_page_tests {
     use crate::rows::{DICTATION_OPTIONS, ROW_ORDER, row};
     use std::collections::BTreeSet;
 
-    const SIX: [&str; 7] = [
+    const SIX: [&str; 8] = [
         "appearance",
         "terminal",
         "agents",
+        "accounts",
         "dictation",
         "machines",
         "diagnostics",

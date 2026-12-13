@@ -1,0 +1,32 @@
+// An account's avatar (rule 1541), shared by the quick view's account row and menu and by Settings > Accounts.
+import { Theme, AccountInk } from "theme.slint";
+
+// An account's avatar: its own picture cropped to the rounded square, or the default (its first letter, dark on the
+// light square; one look for every account, rule 1541).
+export component AccountAvatar inherits Rectangle {
+    in property <string> letter;
+    in property <image> picture;
+    in property <bool> own;
+    in property <length> size: 26px;
+    width: root.size;
+    height: root.size;
+    border-radius: root.size * 7 / 26;
+    clip: true;
+    background: root.own ? transparent : AccountInk.avatar-ground;
+    if !root.own: Text {
+        text: root.letter;
+        color: AccountInk.avatar-letter;
+        font-family: Theme.font-ui;
+        font-size: root.size * 12 / 26;
+        font-weight: 700;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    if root.own: Image {
+        width: root.size;
+        height: root.size;
+        source: root.picture;
+        image-fit: cover;
+    }
+}
+

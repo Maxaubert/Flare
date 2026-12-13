@@ -1768,10 +1768,12 @@ mod tests {
         let on = PluginEnv {
             dir: "C:\\PT\\claude-plugin".into(),
             on: true,
+            env: Vec::new(),
         };
         let off = PluginEnv {
             dir: "C:\\PT\\claude-plugin".into(),
             on: false,
+            env: Vec::new(),
         };
         m.prewarm("C:\\home", Some("pwsh"), Some(&on));
         m.prewarm("C:\\home", Some("pwsh"), Some(&off));
@@ -1847,6 +1849,7 @@ mod tests {
         let on = PluginEnv {
             dir: P_FLARE.into(),
             on: true,
+            env: Vec::new(),
         };
         assert!(m.spawn("a", "C:\\x", Some("pwsh"), null(), None, Some(&on)));
         assert_eq!(
@@ -1875,6 +1878,7 @@ mod tests {
         let on = PluginEnv {
             dir: P_FLARE.into(),
             on: true,
+            env: Vec::new(),
         };
         let off = PluginEnv {
             on: false,

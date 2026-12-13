@@ -258,6 +258,20 @@ pub struct UsageState {
 pub use flare_agent::kinds::AgentKind;
 
 impl UsageState {
+    /// The account in use of `ai` changed (rule 1536): its numbers, its plan and its credits are forgotten, so the
+    /// card never shows one account's numbers under another.
+    pub fn forget(&mut self, ai: AgentKind) {
+        if ai == AgentKind::Claude {
+            let others = std::mem::take(&mut self.others);
+            *self = UsageState {
+                others,
+                ..UsageState::default()
+            };
+        } else {
+            self.others.remove(&ai);
+        }
+    }
+
     /// Takes one status line report at `now_unix`. True when something the quick view shows changed.
     pub fn report(&mut self, r: Report, now_unix: i64) -> bool {
         let mut changed = false;

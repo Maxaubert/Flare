@@ -56,6 +56,10 @@ pub fn codex_home_of(codex_home: Option<&std::ffi::OsStr>, home: Option<&Path>) 
 
 /// This process's Codex home.
 pub fn codex_home() -> Option<PathBuf> {
+    // The account in use, when it is an extra one (rule 1536).
+    if let Some(dir) = crate::accounts::active_dir("codex") {
+        return Some(dir);
+    }
     codex_home_of(
         std::env::var_os("CODEX_HOME").as_deref(),
         flare_agent::resume::claude_home().as_deref(),
@@ -131,6 +135,13 @@ fn jwt_exp(token: &str) -> Option<i64> {
     let bytes = b64url(mid)?;
     let v: Value = serde_json::from_slice(&bytes).ok()?;
     v.get("exp")?.as_i64()
+}
+
+/// The claims of a JWT (its middle part), decoded locally with no signature check: the accounts read the email and plan
+/// of Codex's `id_token` this way (rule 1534).
+pub(crate) fn jwt_claims(token: &str) -> Option<Value> {
+    let mid = token.split('.').nth(1)?;
+    serde_json::from_slice(&b64url(mid)?).ok()
 }
 
 /// Base64url with no padding (padding tolerated).
