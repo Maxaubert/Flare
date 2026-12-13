@@ -1,5 +1,5 @@
-//! The window's side of the accounts (rules 1533 to 1541): the quick view's account row and menu (the only place the
-//! account in use changes), the switch (new tabs get the account's variables, the usage follows it), and an account's
+//! The window's side of the accounts (rules 1533 to 1541): the quick view's account row and menu (the only place a pick of the
+//! account in use is made), the switch (new tabs get the account's variables, the usage follows it), and an account's
 //! sign-in tab.
 
 use flare_agent::kinds::{AgentKind, CLAUDE_LOGIN, CODEX_LOGIN};

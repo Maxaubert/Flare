@@ -1,6 +1,6 @@
 //! The accounts' state on the UI thread (rules 1533 to 1541): the store, what was read of each account, the statuses,
 //! the inline remove question. Shared by the quick view (which switches the account in use) and Settings > Accounts
-//! (which manages them and never switches). Every read, check and file change runs on a worker through the
+//! (which manages them and has no pick; rules 1538 and 1580 say when it still changes it). Every read, check and file change runs on a worker through the
 //! [`AccountsIo`] door and answers by `UiMsg::Accounts`.
 
 use std::collections::{HashMap, HashSet};

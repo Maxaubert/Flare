@@ -6777,7 +6777,7 @@ too long or a plan with a control character reads as nothing, so no path can lea
 the limits, rule 1462; in Dials a full row), and only when the AI has an account to show. The row: avatar and email on
 the left, the plan in dim text at the right edge where the other rows' values end, no " · " between them, and a long
 email cut with "…" before the plan. The whole row opens a menu upward with one line per account of the AI shown, laid
-out the same way with a check on the one in use (rule 1585), then "Add account". Settings > Accounts never switches. The email is never part of the card's
+out the same way with a check on the one in use (rule 1585), then "Add account". Settings > Accounts has no pick. The email is never part of the card's
 accessible label or a quick view item. Held by `the_account_item_joins_a_stored_list_once_ticked` (`flare-settings`
 `quick_view.rs`), `the_account_row_follows_the_list_order` (`quick_items.rs`),
 `the_account_menu_opens_upward_inside_the_window` (`ui_tests` `quick_view.rs`) and `a_switch_changes_what_new_tabs_get`
