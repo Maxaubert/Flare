@@ -18,6 +18,10 @@ if set -q FLARE_RESUME_ID
             agy -c
         case claude:new
             claude
+        case claude:login
+            claude auth login
+        case codex:login
+            codex login
         case '*'
             if string match -qr -- '^[0-9A-Fa-f][0-9A-Fa-f-]*$' $r
                 claude --resume $r

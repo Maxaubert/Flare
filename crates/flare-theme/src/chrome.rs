@@ -77,14 +77,17 @@ pub struct ChromeTokens {
 /// `--f-secondary-text` and `--f-secondary-icon` sit on the picked Secondary (the bar beside the
 /// sidebar, its buttons); `--f-accent-ink` is the accent as small TEXT (4.5:1); `--f-hover-ink` is the
 /// text on the chosen rail page (`--p-hover-hi`); `--f-pressed-ink` is the text on `--p-pressed`;
-/// `--f-track` is the OFF switch track held at 3:1 on the ground.
-pub const FLARE_EXTRA_TOKENS: [&str; 6] = [
+/// `--f-track` is the OFF switch track held at 3:1 on the ground; `--f-warn` and `--f-danger` are the sidebar quick
+/// view's tones from 80 and 95 percent, held on the sidebar (`agent_colours::quick_tones`, rule 1406).
+pub const FLARE_EXTRA_TOKENS: [&str; 8] = [
     "--f-secondary-text",
     "--f-secondary-icon",
     "--f-accent-ink",
     "--f-hover-ink",
     "--f-pressed-ink",
     "--f-track",
+    "--f-warn",
+    "--f-danger",
 ];
 
 /// A percentage of the mode's ink as the two hex digits of an alpha (PT `pctHex`).
@@ -303,6 +306,9 @@ pub fn chrome_tokens(
     extra.insert("--f-hover-ink", hover_ink);
     extra.insert("--f-pressed-ink", pressed_held);
     extra.insert("--f-track", track_held);
+    let (warn, danger) = crate::agent_colours::quick_tones(theme, &side_solid);
+    extra.insert("--f-warn", warn);
+    extra.insert("--f-danger", danger);
     let mut vars: BTreeMap<&'static str, String> = BTreeMap::new();
     let mut put = |name: &'static str, value: String| {
         vars.insert(name, value);

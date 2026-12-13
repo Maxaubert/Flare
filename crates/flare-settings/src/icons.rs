@@ -149,6 +149,11 @@ pub fn button_icon_path(name: &str) -> Option<&'static str> {
 /// on its stand) and the plus of its "Add a machine" row (remote sessions PR 7).
 pub const FLARE_ICONS: &[(&str, &str)] = &[
     ("machines", "M3 5h18v11H3zM12 16v4M8 20h8"),
+    // Accounts (rule 1533): a person.
+    (
+        "accounts",
+        "M12 4a4 4 0 1 0 0 8 4 4 0 0 0 0-8ZM4.5 20a7.5 7.5 0 0 1 15 0",
+    ),
     ("plus", "M12 5v14M5 12h14"),
     // The app icon picker's row (rule 1230): an app tile with a flame in it.
     (
@@ -157,6 +162,11 @@ pub const FLARE_ICONS: &[(&str, &str)] = &[
     ),
     // The caret rows (rule 1233): a terminal with a caret bar after its prompt.
     ("caret", "M4 5h16v14H4zM7.5 9.5l3 2.5-3 2.5M14 9v6"),
+    // The sidebar quick view's row (issue #354, the approved mockup's icon): three short lines, a dot before each.
+    (
+        "quickview",
+        "M4.5 7.5h1.5M4.5 12h1.5M4.5 16.5h1.5M9 7.5h10.5M9 12h7.5M9 16.5h9",
+    ),
     // The device panel's row (rule 1319): a phone with its screen and the home bar.
     (
         "device",

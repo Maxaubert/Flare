@@ -21,6 +21,10 @@ pub const AGY_RESUME: &str = "agy:last";
 /// The startup command that starts a NEW, blank Claude session in the tab's folder (plain `claude`): for a Claude tab
 /// whose own session was never used, so there is nothing to resume, and for one with no session left (rule 1286).
 pub const CLAUDE_NEW: &str = "claude:new";
+/// An account's sign-in tab (rule 1537): the fixed line `claude auth login`, never an agent tab.
+pub const CLAUDE_LOGIN: &str = "claude:login";
+/// An account's sign-in tab for Codex (rule 1537): the fixed line `codex login`.
+pub const CODEX_LOGIN: &str = "codex:login";
 
 impl AgentKind {
     /// The name written to `tabs.json`.

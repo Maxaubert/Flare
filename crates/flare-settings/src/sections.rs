@@ -28,6 +28,8 @@ pub const APP_SECTIONS: &[(&str, &str)] = &[
     ("links", "Links"),
     // Surfaces stage 7: the notification switch, last on the Agents page (Prism Terminal's sections there are
     // marks, Claude Code and the mark colours, and each has the rows it measured).
+    // Provider tabs (issue #354): the quick view's switch and its AIs, after Claude Code on the Agents page.
+    ("quickview", "Quick view"),
     ("notify", "Notifications"),
     // Device panel PR 4b (rule 1319): the shutdown at quit, last on the Agents page, macOS only.
     ("device", "Device panel"),
@@ -35,6 +37,8 @@ pub const APP_SECTIONS: &[(&str, &str)] = &[
     ("this-computer", "This computer"),
     // Remote sessions PR 7: the Machines page's table (its rows are the machines this Flare links to).
     ("machines", "Linked machines"),
+    // Accounts (rules 1533 to 1541): the Accounts page's one table.
+    ("accounts", "Accounts"),
     ("about", ""),
 ];
 

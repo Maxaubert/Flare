@@ -118,6 +118,10 @@ use crate::{
 /// call `pump()`.
 #[derive(Debug)]
 pub enum UiMsg {
+    /// A worker of the accounts answered (rules 1533 to 1541).
+    Accounts(crate::accounts_page::AccountsMsg),
+    /// The account in use of an AI changed from Settings (a removed account in use fell back to the default).
+    AccountsSwitched(&'static str),
     RestoreDone(Restored),
     Picked(Option<PathBuf>),
     /// The starter folders of the folder menu (Documents, Downloads, Desktop, the user folder: those that exist),
@@ -202,8 +206,21 @@ pub enum UiMsg {
     Device(DeviceMsg),
     /// The panel launcher's workers (2026-11-24): a picked file the panel cannot show, a default app's name.
     Launcher(launcher_glue::LauncherMsg),
+    /// The quick view's RAM and CPU reading (rule 1407), every 2 s while an item shows them.
+    Pc(crate::pc_stats::PcReading),
+    /// What this machine can read for the quick view (the probe, once per run).
+    PcCaps(crate::pc_stats::Caps),
+    /// One try's answer from the quick view's account source (rules 1408 to 1411).
+    UsageApi(crate::usage_api::ApiAnswer<crate::usage_api::ClaudeReading>),
+    /// One try's answer from Codex's source (provider tabs, rule 1464).
+    CodexApi(crate::usage_api::ApiAnswer<crate::codex_usage::CodexReading>),
+    /// One try's answer from `agy usage` (rule 1465).
+    AgyApi(crate::usage_api::ApiAnswer<crate::agy_usage::AgyReading>),
+    /// The AIs found on this computer (the start's look, rule 1469).
+    QuickFound(Vec<crate::usage_feed::AgentKind>),
 }
 
+mod accounts_glue;
 mod app_keys_glue;
 mod ask_glue;
 mod bar_glue;
@@ -214,6 +231,7 @@ mod launcher_glue;
 mod mods_glue;
 mod notice_glue;
 mod plugins_glue;
+pub(crate) mod quickview_glue;
 mod quiet_glue;
 mod remote_files_glue;
 mod remote_folder_glue;
@@ -646,6 +664,8 @@ pub struct AppCtl {
     web_full_was: Option<bool>,
     /// The Settings controller (Task 41); the window hands it over after the controller exists.
     settings: Option<Rc<RefCell<SettingsCtl>>>,
+    /// The accounts (rules 1533 to 1541), shared with Settings > Accounts.
+    accounts: Option<crate::accounts_page::Hub>,
     /// The Settings page is in front now.
     settings_shown: bool,
     /// A Settings tab exists.
@@ -675,6 +695,10 @@ pub struct AppCtl {
     mods: Option<crate::mods_ctl::ModCtl>,
     /// The tabs' panels (Surfaces stage 1).
     panels: PanelCtl,
+    /// The status line's limits for the sidebar quick view (issue #354), app-wide.
+    usage: crate::usage_feed::UsageState,
+    /// The sidebar quick view: its popover, the PC sampler and the timer (rules 1403 to 1407).
+    quick: quickview_glue::QuickState,
     /// The conversation panels' transcript trackers (Surfaces stage 6; none run while no such panel is open).
     convo: ConvoCtl,
     /// The web panel's browser (made by the first web panel; nothing exists while none is open).
@@ -694,6 +718,8 @@ pub struct AppCtl {
     app_asks: crate::app_ask::AppAsks,
     /// The "Claude sessions" rows' ends under way (rule 1381).
     claude_run: crate::claude_sessions::Runner,
+    /// Open Claude tabs on their way to the account in use (rule 1544).
+    account_moves: crate::account_moves::Moves,
     /// The busy Claude sessions question while it is on the dialog (rule 1382).
     claude_ask: Option<claude_glue::ClaudeAsk>,
     /// What opens an app link after Open: a recorder until startup hands in the shell (rule 252).
@@ -986,6 +1012,7 @@ pub(crate) fn menu_row(r: &MenuRowData) -> MenuRow {
         trailing_filled: r.trailing_filled,
         trailing_tip: r.trailing_tip.as_str().into(),
         keep_open: false,
+        danger: false,
         group: r.group,
         flyout: r.flyout,
         flyout_pick: false,
@@ -1115,6 +1142,7 @@ impl AppCtl {
             let clock = Rc::clone(&deps.clock);
             Rc::new(move || clock() as f64)
         };
+        let quick = quickview_glue::QuickState::new(Arc::clone(&deps.post), deps.e2e);
         let ctl = AppCtl {
             weak: app.as_weak(),
             me: Weak::new(),
@@ -1219,6 +1247,7 @@ impl AppCtl {
             agent_panel_seen: HashSet::new(),
             web_full_was: None,
             settings: None,
+            accounts: None,
             settings_shown: false,
             settings_present: false,
             help: None,
@@ -1234,6 +1263,8 @@ impl AppCtl {
             spawn_marks: HashMap::new(),
             s7: surfaces7::Surf7::new(),
             panels,
+            usage: crate::usage_feed::UsageState::default(),
+            quick,
             convo,
             web,
             device,
@@ -1241,6 +1272,7 @@ impl AppCtl {
             downloads: crate::download_ask::DownloadQueue::default(),
             app_asks: crate::app_ask::AppAsks::default(),
             claude_run: crate::claude_sessions::Runner::default(),
+            account_moves: crate::account_moves::Moves::default(),
             claude_ask: None,
             app_launcher: Rc::new(crate::app_ask::RecordingLauncher::default()),
             plugin_ask: None,
@@ -1490,6 +1522,37 @@ impl AppCtl {
         );
         bind!(app, rc, on_new_tab, |c| c.new_tab());
         // The plugins' sections and actions (plugins phase 4).
+        bind!(app, rc, on_quick_clicked, |c| c.quick_clicked());
+        bind!(app, rc, on_quick_dismissed, |c| c.quick_dismissed());
+        bind!(app, rc, on_quick_toggle, |c, id: SharedString| c
+            .quick_toggle(&id));
+        bind!(
+            app,
+            rc,
+            on_quick_style_picked,
+            |c, id: SharedString, k: i32| c.quick_style_picked(&id, k)
+        );
+        bind!(
+            app,
+            rc,
+            on_quick_drag_start,
+            |c, id: SharedString, k: i32| c.quick_drag_start(&id, k)
+        );
+        bind!(app, rc, on_quick_drag_move, |c, dy: f32| c
+            .quick_drag_move(dy));
+        bind!(app, rc, on_quick_drag_end, |c| c.quick_drag_end());
+        bind!(
+            app,
+            rc,
+            on_quick_key_move,
+            |c, id: SharedString, d: i32, s: bool| c.quick_key_move(&id, d, s)
+        );
+        bind!(app, rc, on_quick_link_clicked, |c| c.quick_link_clicked());
+        bind!(app, rc, on_quick_ai_picked, |c, id: SharedString| c
+            .quick_ai_picked(&id));
+        bind!(app, rc, on_quick_account_picked, |c, id: SharedString| c
+            .quick_account_picked(&id));
+        bind!(app, rc, on_quick_account_add, |c| c.quick_account_add());
         bind!(app, rc, on_plugins_clicked, |c| c.plugins_clicked());
         bind!(app, rc, on_plugins_dismissed, |c| c.plugins_dismissed());
         bind!(app, rc, on_plugin_top_clicked, |c, i: i32| c
@@ -2122,6 +2185,7 @@ impl AppCtl {
         app.set_sidebar_revealed(sv.revealed);
         app.set_sidebar_width(sv.width_css as f32);
         app.set_sidebar_sliding(sv.sliding);
+        self.push_quick_view(&app);
         self.aim_slide(&app, &sv);
         if sv.frozen {
             if app.get_grid_frozen_width() <= 0.0 {
@@ -2797,7 +2861,17 @@ impl AppCtl {
                         .host
                         .spawn_hidden(&s.id, &s.cwd, s.resume.as_deref(), size);
                 }
-                None => self.deps.host.spawn(&s.id, &s.cwd, s.resume.as_deref()),
+                // Rule 1542: a saved tab runs under its own accounts again (none saved: the default ones), never the
+                // accounts in use now; a new tab (a launch folder) gets those.
+                None => match &s.accounts {
+                    Some(picks) => {
+                        let env = self.restored_account_env(picks);
+                        self.deps
+                            .host
+                            .spawn_with(&s.id, &s.cwd, s.resume.as_deref(), env);
+                    }
+                    None => self.deps.host.spawn(&s.id, &s.cwd, s.resume.as_deref()),
+                },
             }
             self.note_spawn(&s.id, &s.cwd, s.resume.is_some());
             self.hub.on_spawned(&s.id, &s.cwd, s.resume.as_deref());
@@ -2915,6 +2989,16 @@ impl AppCtl {
     /// A tab was added and its shell asked for: the `tab-open` crumb, and the clock of `shell-spawn`.
     fn note_spawn(&mut self, id: &str, cwd: &str, resume: bool) {
         crate::startup_trace::mark(crate::startup_trace::Phase::ShellSpawn);
+        // Rule 1542: the accounts the shell started under, for `tabs.json`.
+        let picks = crate::accounts::picks_of_env(&self.deps.host.tab_env_of(id));
+        // Rule 1539: an extra account's shared setup is linked again as its session starts (a file Claude rewrote
+        // whole is no longer the user's own until it is).
+        if !picks.is_empty()
+            && let Some(hub) = &self.accounts
+        {
+            hub.borrow().relink_all(&picks);
+        }
+        self.model.set_accounts(id, picks);
         crate::diag_ctl::crumb(
             "tab-open",
             &[
@@ -4769,6 +4853,41 @@ impl AppCtl {
             }
             // Rule 1326: an agent's install of the staged build, armed until every agent is idle (`staged_glue`).
             CtlOp::InstallStaged { sig, check } => Ok(self.staged_arm(&sig, check)),
+            // The sidebar quick view's numbers (rules 1400 to 1402). A hidden session's status line reports too: its
+            // limits are the account's.
+            CtlOp::UsageReport { tab, report } => {
+                if self.session_tab_folder(&tab).is_none() {
+                    return Err(no_tab());
+                }
+                // The quick view is drawn again only when a number it shows changed. A tab running under another
+                // Claude account than the one in use is not heard (rule 1536).
+                if self.report_is_for_active_account(&tab)
+                    && self.usage.report(report, crate::usage_feed::unix_now())
+                {
+                    self.quick_saw(crate::usage_feed::AgentKind::Claude);
+                    self.quick_redraw();
+                }
+                Ok(json!({}))
+            }
+            // agy's status line helper (provider tabs): agy's own numbers, never Claude's (rule 1463).
+            CtlOp::AgyReport { tab, usage } => {
+                if self.session_tab_folder(&tab).is_none() {
+                    return Err(no_tab());
+                }
+                // Only a tab running agy (or one whose agent is not known yet) feeds the agy tab: a Claude or Codex
+                // tab's status line never does, and never keeps `agy usage` quiet.
+                if matches!(
+                    self.hub.agent_kind(&tab),
+                    Some(
+                        flare_agent::kinds::DetectedAgent::Claude
+                            | flare_agent::kinds::DetectedAgent::Codex
+                    )
+                ) {
+                    return Ok(json!({}));
+                }
+                self.quick_agy_line(usage);
+                Ok(json!({}))
+            }
             // Answered by the browser's message, never here (see `ctl_browser`), or by the person (`ask_glue`).
             CtlOp::BrowserOpen { .. }
             | CtlOp::BrowserNavigate { .. }
@@ -5951,6 +6070,12 @@ impl AppCtl {
             UiMsg::RemoteFolder(m) => self.rfolder_answered(m),
             UiMsg::Device(m) => self.device_msg(m),
             UiMsg::Launcher(m) => self.launcher_msg(m),
+            UiMsg::Pc(r) => self.quick_pc(r),
+            UiMsg::PcCaps(caps) => self.quick_caps(caps),
+            UiMsg::UsageApi(a) => self.quick_api(a),
+            UiMsg::CodexApi(a) => self.quick_codex(a),
+            UiMsg::AgyApi(a) => self.quick_agy(a),
+            UiMsg::QuickFound(f) => self.quick_found(f),
             UiMsg::StarterFolders(list) => self.starters = list,
             UiMsg::Machines(list) => self.set_machines(list),
             UiMsg::HostConvo(read) => self.on_host_convo(read),
@@ -5968,6 +6093,8 @@ impl AppCtl {
             UiMsg::HostWake => self.host_wake(),
             UiMsg::LookChanged => self.on_look_changed(),
             UiMsg::PrefsChanged => self.on_prefs_changed(),
+            UiMsg::Accounts(m) => self.on_accounts_msg(m),
+            UiMsg::AccountsSwitched(ai) => self.account_switched_in_settings(ai),
             UiMsg::Settings(m) => {
                 if let Some(s) = self.settings.clone()
                     && let Ok(mut s) = s.try_borrow_mut()
@@ -6458,6 +6585,7 @@ mod tests {
     mod md_tests;
     mod mods_tests;
     mod page_keys_tests;
+    mod quickview_tests;
     mod splitter_tests;
     mod text_sel_tests;
     mod web_tests;
@@ -6512,6 +6640,8 @@ mod tests {
         plugin_dir: Option<String>,
         /// The places of saved tabs that are remote tabs on the machine `mac` (rule 1390).
         saved_remote: Vec<usize>,
+        /// The extra accounts each saved tab ran under, by place (rule 1542); missing places: the default ones.
+        saved_accounts: Vec<Vec<(&'static str, &'static str)>>,
     }
 
     struct Fx {
@@ -6540,6 +6670,15 @@ mod tests {
                     .iter()
                     .enumerate()
                     .map(|(i, (cwd, agent))| SavedTab {
+                        accounts: opts
+                            .saved_accounts
+                            .get(i)
+                            .map(|a| {
+                                a.iter()
+                                    .map(|(ai, id)| ((*ai).to_string(), (*id).to_string()))
+                                    .collect()
+                            })
+                            .unwrap_or_default(),
                         cwd: (*cwd).to_string(),
                         agent: *agent,
                         remote: opts.saved_remote.contains(&i).then(|| {
@@ -6806,6 +6945,51 @@ mod tests {
         );
         assert_eq!(c.model().agent_kind(&id), Some(AgentKind::Claude));
         assert_eq!(c.model().saved().tabs[0].agent, Some(AgentKind::Claude));
+    }
+
+    /// Rule 1542: a restored tab runs under the account it was saved with (its variable), a tab saved under the default
+    /// account gets none, and the next save keeps each tab's own. Fake accounts, a fake spawner: nothing is read or run.
+    #[test]
+    fn a_restored_tab_runs_under_its_own_account_and_keeps_it() {
+        let f = fx_with(Opts {
+            saved: vec![("C:\\a", None), ("C:\\b", None)],
+            saved_accounts: vec![vec![("claude", "3fa9c2d1")]],
+            active: 0,
+            ..Opts::default()
+        });
+        let post: Post = Arc::new(|_| {});
+        let hub = Rc::new(RefCell::new(crate::accounts_page::AccountsHub::new(
+            Arc::new(crate::accounts::FakeIo::sample(PathBuf::from("prof"))),
+            post,
+        )));
+        f.ctl.borrow_mut().set_accounts(hub);
+        f.start_restore_and_wait();
+        f.pump_until("both spawns", |f| f.sp.made().len() >= 2);
+        let made = f.sp.made();
+        let env_of = |cwd: &str| {
+            made.iter()
+                .find(|m| m.spec().cwd == cwd)
+                .map(|m| m.spec().env)
+                .expect("a spawn")
+        };
+        assert!(
+            env_of("C:\\a")
+                .iter()
+                .any(|(k, v)| k == "CLAUDE_CONFIG_DIR" && v.ends_with("3fa9c2d1")),
+            "the saved account"
+        );
+        assert!(
+            !env_of("C:\\b")
+                .iter()
+                .any(|(k, v)| k.eq_ignore_ascii_case("CLAUDE_CONFIG_DIR") && v.contains("3fa9c2d1")),
+            "the default account: no variable"
+        );
+        let saved = f.ctl.borrow().model().saved();
+        assert_eq!(
+            saved.tabs[0].accounts,
+            vec![("claude".to_string(), "3fa9c2d1".to_string())]
+        );
+        assert!(saved.tabs[1].accounts.is_empty());
     }
 
     #[test]

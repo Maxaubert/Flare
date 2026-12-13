@@ -334,3 +334,212 @@ fn the_enter_waits_for_the_echo() {
     assert_eq!(written(&f, "C:\\a"), "/exit", "never sends other words");
     assert!(f.ctl.borrow().claude_running().is_empty(), "given up");
 }
+
+/// The accounts of the sample (Claude: the default, `3fa9c2d1` signed in, `5be0a7c4` with no login), read at start
+/// through the window's own queue.
+fn with_accounts(f: &Fx) -> std::sync::Arc<crate::accounts::FakeIo> {
+    let io = std::sync::Arc::new(crate::accounts::FakeIo::sample(std::path::PathBuf::from(
+        "prof",
+    )));
+    io.set_no_login("claude", "5be0a7c4");
+    let post: Post = {
+        let q = f.q.clone();
+        Arc::new(move |m| q.lock().unwrap().push_back(m))
+    };
+    let hub = Rc::new(RefCell::new(crate::accounts_page::AccountsHub::new(
+        io.clone(),
+        post,
+    )));
+    f.ctl.borrow_mut().set_accounts(hub.clone());
+    hub.borrow().start();
+    f.pump_until("the accounts", |f| {
+        f.ctl
+            .borrow()
+            .accounts_hub()
+            .is_some_and(|h| h.borrow().signed_in("claude", "3fa9c2d1"))
+    });
+    io
+}
+
+fn env_var(m: &flare_term::fake::FakeState, key: &str) -> Option<String> {
+    m.spec()
+        .env
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(key))
+        .map(|(_, v)| v.clone())
+}
+
+/// Rule 1544: a switch in the quick view moves an idle Claude tab: "/exit" the safe way, then a new shell in the same
+/// tab under the new account resuming the same session with `--allow-account-switch`; the tab stays and `tabs.json`
+/// keeps its new account. A busy tab is never touched until it rests.
+#[test]
+fn a_switch_moves_each_claude_tab_once_it_rests() {
+    let f = fx_with(Opts {
+        shells: Some(vec![resume_pwsh()]),
+        ..Opts::default()
+    });
+    f.start_restore_and_wait();
+    with_accounts(&f);
+    f.open_tabs(&["C:\\a", "C:\\b", "C:\\c"]);
+    let a = idle_claude(&f, "C:\\a");
+    let b = idle_claude(&f, "C:\\b");
+    let c = plain_shell(&f, "C:\\c");
+    working(&f, "C:\\b");
+    assert_eq!(f.ctl.borrow().quick_ai(), AgentKind::Claude);
+    f.ctl.borrow_mut().quick_account_picked("3fa9c2d1");
+    f.pump_until("a's exit", |f| written(f, "C:\\a") == "/exit");
+    boxed(&f, "C:\\a", "/exit");
+    later(&f, ENTER_AFTER_MS);
+    f.pump_until("a's Enter", |f| written(f, "C:\\a") == "/exit\r");
+    prompt(&f, "C:\\a");
+    f.pump_until("a's new shell", |f| f.made_with("C:\\a").len() == 2);
+    let old = &f.made_with("C:\\a")[0];
+    assert!(old.killed(), "the old shell ended");
+    let new = &f.made_with("C:\\a")[1];
+    assert!(
+        env_var(new, "CLAUDE_CONFIG_DIR").is_some_and(|v| v.ends_with("3fa9c2d1")),
+        "the new account"
+    );
+    assert_eq!(env_var(new, "FLARE_RESUME_ID").as_deref(), Some(SID));
+    let line = new.spec().args.join(" ");
+    assert!(line.contains("--allow-account-switch"), "{line}");
+    assert!(new.written().is_empty(), "nothing typed into the new shell");
+    assert_eq!(
+        f.ctl.borrow().model().accounts_of(&a),
+        [("claude".to_string(), "3fa9c2d1".to_string())]
+    );
+    // tabs.json on disk keeps it (the save runs on a worker), so a restart brings the tab back under the new account.
+    f.ctl.borrow_mut().refresh();
+    let i = f.cwds().iter().position(|c| c == "C:\\a").unwrap();
+    let want = vec![("claude".to_string(), "3fa9c2d1".to_string())];
+    f.pump_until("tabs.json", |f| {
+        std::fs::read_to_string(f.dir.path().join("tabs.json")) // sync-ok: test code only
+            .ok()
+            .map(|raw| flare_tabs::restore::parse_tabs(&raw))
+            .is_some_and(|saved| saved.tabs.get(i).is_some_and(|t| t.accounts == want))
+    });
+    // The busy tab and the plain shell were not touched.
+    assert_eq!(written(&f, "C:\\b"), "");
+    assert_eq!(written(&f, "C:\\c"), "");
+    assert_eq!(f.made_with("C:\\c").len(), 1);
+    later(&f, 60_000);
+    assert_eq!(written(&f, "C:\\b"), "", "nothing while it works");
+    rests(&f, "C:\\b");
+    f.pump_until("b's exit", |f| written(f, "C:\\b") == "/exit");
+    let ids = f.ids();
+    let at = |id: &String| ids.iter().position(|x| x == id);
+    assert!(
+        at(&a) < at(&b) && at(&b) < at(&c) && at(&a).is_some(),
+        "no tab closed or moved in the strip: {ids:?}"
+    );
+}
+
+/// Rule 1545: once "/exit" and its Enter went to Claude, a shell slow to come back still gets the new account's
+/// resume when its prompt shows; and an End the person picks stands (nothing starts again after it).
+#[test]
+fn a_slow_exit_still_moves_and_an_end_stands() {
+    let f = fx_with(Opts {
+        shells: Some(vec![resume_pwsh()]),
+        ..Opts::default()
+    });
+    f.start_restore_and_wait();
+    with_accounts(&f);
+    f.open_tabs(&["C:\\a", "C:\\b"]);
+    idle_claude(&f, "C:\\a");
+    let b = idle_claude(&f, "C:\\b");
+    working(&f, "C:\\b");
+    f.ctl.borrow_mut().quick_account_picked("3fa9c2d1");
+    f.pump_until("a's exit", |f| written(f, "C:\\a") == "/exit");
+    boxed(&f, "C:\\a", "/exit");
+    later(&f, ENTER_AFTER_MS);
+    f.pump_until("a's Enter", |f| written(f, "C:\\a") == "/exit\r");
+    later(&f, crate::claude_sessions::LEAVE_WAIT_MS + 1);
+    assert_eq!(
+        f.made_with("C:\\a").len(),
+        1,
+        "not before the shell is back"
+    );
+    prompt(&f, "C:\\a");
+    f.pump_until("a's new shell", |f| f.made_with("C:\\a").len() == 2);
+    let new = &f.made_with("C:\\a")[1];
+    assert_eq!(env_var(new, "FLARE_RESUME_ID").as_deref(), Some(SID));
+    // b waits for its turn to end; the person ends it from the menu meanwhile: it ends, and is not started again.
+    pick(&f, &b, END_TAB);
+    assert!(f.h.comp.get_dialog_open(), "b is busy: the question");
+    f.h.comp.invoke_dialog_alt();
+    rests(&f, "C:\\b");
+    f.pump_until("b's exit", |f| written(f, "C:\\b") == "/exit");
+    boxed(&f, "C:\\b", "/exit");
+    later(&f, ENTER_AFTER_MS);
+    f.pump_until("b's Enter", |f| written(f, "C:\\b") == "/exit\r");
+    prompt(&f, "C:\\b");
+    later(&f, 1000);
+    assert_eq!(f.made_with("C:\\b").len(), 1, "the End stands");
+}
+
+/// Rule 1544: switching back to the account a waiting tab has cancels its move; a draft in the box holds it back.
+#[test]
+fn back_cancels_and_a_draft_holds_the_move() {
+    let f = fx();
+    with_accounts(&f);
+    f.open_tabs(&["C:\\a", "C:\\b"]);
+    idle_claude(&f, "C:\\a");
+    idle_claude(&f, "C:\\b");
+    working(&f, "C:\\a");
+    boxed(&f, "C:\\b", "half a thought");
+    f.ctl.borrow_mut().quick_account_picked("3fa9c2d1");
+    later(&f, 1000);
+    assert_eq!(written(&f, "C:\\b"), "", "a draft is never joined by /exit");
+    f.ctl
+        .borrow_mut()
+        .quick_account_picked(crate::accounts::DEFAULT_ID);
+    rests(&f, "C:\\a");
+    boxed(&f, "C:\\b", "");
+    later(&f, 1000);
+    assert_eq!(written(&f, "C:\\a"), "", "back to its own account: no move");
+    assert_eq!(written(&f, "C:\\b"), "");
+    assert_eq!(f.sp.made().len(), 2);
+}
+
+/// Rule 1544: an account with no login takes the switch, and no tab moves to it.
+#[test]
+fn no_tab_moves_to_an_account_with_no_login() {
+    let f = fx();
+    with_accounts(&f);
+    f.open_tabs(&["C:\\a"]);
+    idle_claude(&f, "C:\\a");
+    f.ctl.borrow_mut().quick_account_picked("5be0a7c4");
+    f.pump();
+    later(&f, 1000);
+    assert_eq!(written(&f, "C:\\a"), "");
+    assert_eq!(
+        f.ctl
+            .borrow()
+            .accounts_hub()
+            .map(|h| h.borrow().store().active_id("claude").to_string())
+            .as_deref(),
+        Some("5be0a7c4"),
+        "the switch itself works"
+    );
+}
+
+/// Rule 1544: a tab whose Claude ended and a new one started that has not named its session yet is not moved: the
+/// move never resumes the conversation the tab had before.
+#[test]
+fn a_new_claude_is_never_moved_onto_the_tabs_old_conversation() {
+    let f = fx();
+    with_accounts(&f);
+    f.open_tabs(&["C:\\a"]);
+    let a = idle_claude(&f, "C:\\a");
+    f.agent_exits(&a);
+    f.say("C:\\a", "\x1b]0;\x07");
+    prompt(&f, "C:\\a");
+    f.pump_until("a free", |f| !f.ctl.borrow().hub.agent_here(&a));
+    f.claude_in("C:\\a");
+    boxed(&f, "C:\\a", "");
+    assert_eq!(f.ctl.borrow().hub.last_claude_session(&a), Some(SID));
+    assert_eq!(f.ctl.borrow().hub.claude_session(&a), None);
+    f.ctl.borrow_mut().quick_account_picked("3fa9c2d1");
+    later(&f, 1000);
+    assert_eq!(written(&f, "C:\\a"), "");
+}

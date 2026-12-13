@@ -1244,11 +1244,12 @@ fn run_window_with(
             host: tab_host,
             // Under --e2e nothing resumes the owner's real conversations, unless a scenario hands
             // over a sandboxed HOME with FLARE_E2E_SESSIONS=1.
-            lookup: crate::startup::session_lookup(
+            lookup: crate::startup::session_lookup_in(
                 e2e_on,
                 e2e::global()
                     .env(&["FLARE_E2E", "_SESSIONS"].concat())
                     .as_deref(),
+                Some(inst.profile.dir.clone()),
             ),
             // sync-ok: runs on the stat workers, never on the UI thread
             is_dir: Arc::new(|p: &str| Path::new(p).is_dir()),
@@ -1752,6 +1753,49 @@ fn run_window_with(
             if let Err(e) = started {
                 log::warn!("could not read the machines: {e}");
             }
+            // Settings > Accounts and the quick view's account row (rules 1533 to 1541): the real door, except under
+            // --e2e, where a fake with placeholder addresses reads nothing and runs nothing.
+            let accounts_io: crate::accounts::Io = if e2e::global().on() {
+                Arc::new(crate::accounts::FakeIo::sample(inst.profile.dir.clone()))
+            } else {
+                Arc::new(crate::accounts::RealIo {
+                    profile: inst.profile.dir.clone(),
+                    home: Some(PathBuf::from(crate::app_facts::home())),
+                })
+            };
+            let accounts = Rc::new(RefCell::new(crate::accounts_page::AccountsHub::new(
+                accounts_io,
+                Arc::clone(&post),
+            )));
+            {
+                // "Change avatar…" (rule 1541): the system's Open dialog for a PNG or JPG, parented to the window.
+                // Under --e2e an unset seam is a cancel: no real dialog shows.
+                let weak = app.as_weak();
+                accounts.borrow_mut().set_pick(Rc::new(move |answer| {
+                    let parent = weak
+                        .upgrade()
+                        .and_then(|a| hwnd_of(&a))
+                        .map(|hwnd| ParentWindow { hwnd });
+                    let seam = e2e::global().dialog_seam(
+                        &["FLARE_E2E", "_PICK_AVATAR"].concat(),
+                        "",
+                        |_| true,
+                    );
+                    flare_win::pick::pick_file(
+                        PickOptions {
+                            parent,
+                            default_dir: None,
+                            fallback_dir: None,
+                            seam,
+                        },
+                        ("Picture (PNG or JPG)", &["png", "jpg", "jpeg"]),
+                        answer,
+                    );
+                }));
+            }
+            accounts.borrow().start();
+            settings.borrow_mut().set_accounts(Rc::clone(&accounts));
+            rc.borrow_mut().set_accounts(accounts);
             rc.borrow_mut().set_settings(settings);
         }
         *inputs_cell.borrow_mut() = Some(rc.borrow().decor_inputs());

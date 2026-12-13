@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Quick view: account menu, avatar styles</title>
+<style>
+  :root{
+    --bg:#141414; --side:#0f0f0f; --card:#1a1a1a; --strip:#111; --pill:#2a2a2a;
+    --menu:#222; --menu-line:#333; --hover:#2d2d2d;
+    --text:#e8e6e3; --soft:#b9b6b1; --dim:#8a8782; --line:#262626; --amber:#f0a429; --claude:#e8714a;
+    --font:"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);font:13px/1.4 var(--font);padding:28px 32px 80px}
+  h1{font-size:18px;font-weight:600;margin:0 0 4px}
+  .lead{color:var(--dim);margin:0 0 24px;max-width:1000px}
+  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(310px,1fr));gap:34px 26px}
+  .v h2{font-size:13px;font-weight:600;margin:0 0 2px}
+  .v p{color:var(--dim);margin:0 0 12px;font-size:12px;min-height:34px}
+  .stage{position:relative;height:330px}
+  .side{background:var(--side);border-radius:10px;padding:10px;width:290px;position:absolute;bottom:0;left:0}
+  .card{background:var(--card);border-radius:10px;padding:10px 12px 12px}
+  .strip{display:flex;background:var(--strip);border-radius:7px;padding:3px;margin-bottom:10px}
+  .strip span{flex:1;text-align:center;padding:3px 0;border-radius:5px;color:var(--dim);font-size:13px}
+  .strip span.on{background:var(--pill);color:var(--claude)}
+  .row{display:flex;align-items:center;height:28px;gap:8px}
+  .row .l{color:var(--soft);width:58px;flex:none}
+  .bar{flex:1;display:flex;gap:2px;height:13px}
+  .bar i{flex:1;background:#2c2c2c;border-radius:1px}.bar i.f{background:var(--amber)}
+  .row .n{width:36px;text-align:right;font-weight:600;flex:none;color:var(--amber)}
+  .acct{display:flex;align-items:center;gap:8px;height:30px;border-radius:6px;padding:0 6px;margin:2px -6px 0;background:var(--hover)}
+  .em{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .pl{color:var(--dim);white-space:nowrap;flex:none}
+  .menu{position:absolute;left:14px;bottom:66px;background:var(--menu);border:1px solid var(--menu-line);border-radius:9px;padding:5px;width:282px;box-shadow:0 10px 30px rgba(0,0,0,.55)}
+  .mi{display:flex;align-items:center;gap:8px;height:32px;padding:0 8px;border-radius:6px}
+  .mi.hov{background:var(--hover)}
+  .mi .ck{width:14px;flex:none;text-align:center;margin-left:auto}
+  .sep{border-top:1px solid var(--menu-line);margin:4px 2px}
+  .add{color:var(--soft);border-top:1px solid var(--menu-line);border-radius:0 0 6px 6px}
+  .mi{cursor:pointer;transition:background .12s}
+  .mi:hover{background:var(--hover)}
+  .add:hover{color:var(--text)}
+  .add:hover .pi{color:var(--text)}
+  .acct{cursor:pointer;background:transparent!important;transition:background .12s}
+  .acct:hover{background:var(--hover)!important}
+  .pi{width:20px;flex:none;text-align:center;font-size:17px;font-weight:300;line-height:1;color:var(--soft)}
+  .plus{display:flex;align-items:center;justify-content:center;height:28px;margin:4px 2px 1px;border-radius:6px;color:var(--soft);font-size:17px;font-weight:300;border-top:1px solid var(--menu-line);border-radius:0 0 6px 6px;padding-top:4px}
+  .plus span{width:24px;height:24px;border-radius:6px;display:inline-flex;align-items:center;justify-content:center}
+  .plus span:hover{background:var(--hover)}
+
+  /* avatar base */
+  .av{width:20px;height:20px;border-radius:50%;flex:none;display:inline-flex;align-items:center;justify-content:center;font-size:10.5px;font-weight:700;overflow:hidden}
+  /* A: neutral greys */
+  .A1{background:#3b3b3b;color:#e8e6e3}.A2{background:#2e2e2e;color:#b9b6b1}.A3{background:#4a4a4a;color:#f2f0ed}
+  /* B: outlined rings */
+  .B{background:transparent;border:1.5px solid #6d6a66;color:var(--soft)}
+  /* C: soft gradients (muted) */
+  .C1{background:linear-gradient(135deg,#5b5f74,#34364a);color:#e6e8f4}
+  .C2{background:linear-gradient(135deg,#5d6b60,#323b34);color:#e6efe8}
+  .C3{background:linear-gradient(135deg,#6e6158,#3d342e);color:#f1e9e3}
+  /* D: identicon grids */
+  .D{background:#2a2a2a;border-radius:5px}
+  /* E: monogram in the AI's colour, dark fill */
+  .E{background:#2a2a2a;color:var(--claude);box-shadow:inset 0 0 0 1px #3a3a3a}
+  /* F: person glyph */
+  .F{background:#353535;color:#9a9792}
+  /* G: metal by plan tier */
+  .Gg{background:linear-gradient(180deg,#ffe39a,#c9971f);color:#2a1f05}
+  .Gb{background:linear-gradient(180deg,#e6a46e,#9a5a2b);color:#2a1407}
+  .Gs{background:linear-gradient(180deg,#f0f0f0,#9a9ea5);color:#1f2024}
+  /* H: rounded squares, light */
+  .H{border-radius:6px;background:#e8e6e3;color:#1a1a1a}
+  .H2{border-radius:6px;background:#bdb9b3;color:#1a1a1a}
+  .H3{border-radius:6px;background:#8f8b85;color:#141414}
+</style>
+</head>
+<body>
+<h1>Quick view: account menu, final shape with avatar styles</h1>
+<p class="lead">Take 7a as picked: chip, email · plan. Each account is one line, the plan after the email in dim text (the last variant drops the plan). "Add account" at the bottom has a plain plus as its icon. Only the avatar style changes between variants. Addresses are placeholders.</p>
+<div class="grid" id="grid"></div>
+<script>
+const A = [
+  {e:"name@example.com", p:"Max 20x", i:"N", on:true, t:"Gg"},
+  {e:"work@company.com", p:"Pro", i:"W", t:"Gb"},
+  {e:"side.project@example.com", p:"Max 5x", i:"S", t:"Gs"},
+];
+const person = `<svg viewBox="0 0 20 20" width="20" height="20"><circle cx="10" cy="7.5" r="3.4" fill="currentColor"/><path d="M3.5 17.5c.8-3.6 3.4-5.3 6.5-5.3s5.7 1.7 6.5 5.3" fill="currentColor"/></svg>`;
+function ident(seed){ // 5x5 mirrored grid, colour-free
+  let h=0; for(const c of seed) h=(h*31+c.charCodeAt(0))>>>0;
+  let cells=''; for(let y=0;y<5;y++) for(let x=0;x<3;x++){ h=(h*1103515245+12345)>>>0; if((h>>16)&1){ for(const xx of (x===2?[2]:[x,4-x])) cells+=`<rect x="${2+xx*3.2}" y="${2+y*3.2}" width="3.2" height="3.2"/>`; } }
+  return `<svg viewBox="0 0 20 20" width="20" height="20" fill="#cfccc7">${cells}</svg>`;
+}
+const S = [
+  ["A. Neutral greys", "Plain grey circles with the first letter, three close shades so accounts still differ a little.", (a,k)=>`<span class="av A${k+1}">${a.i}</span>`],
+  ["B. Outlined rings", "A thin grey ring with the letter inside, no fill. The lightest look.", a=>`<span class="av B">${a.i}</span>`],
+  ["C. Muted gradients", "Soft, low-saturation gradients (slate, sage, clay). A bit of difference without bright colours.", (a,k)=>`<span class="av C${k+1}">${a.i}</span>`],
+  ["D. Identicons", "A small pattern made from the email, like GitHub's default avatars. Every account looks different, no colour.", a=>`<span class="av D">${ident(a.e)}</span>`],
+  ["E. Letter in the AI's colour", "Dark chip, the letter in the AI's own colour (Claude orange, Codex white, agy blue). Same for every account of that AI.", a=>`<span class="av E">${a.i}</span>`],
+  ["F. Person icon", "A plain person silhouette for every account, like a default profile picture. The email tells them apart.", a=>`<span class="av F">${person}</span>`],
+  ["G. Metal by plan", "The chip takes the plan's metal (gold, silver, bronze) from the badge ideas, so the avatar also says the tier.", a=>`<span class="av ${a.t}">${a.i}</span>`],
+  ["H. Light rounded squares", "Rounded squares like Claude's own avatar, in three light greys with dark letters.", (a,k)=>`<span class="av ${['H','H2','H3'][k]}">${a.i}</span>`],
+  ["I. No plan, greys", "Same as A, but no plan anywhere: only the avatar and the email.", (a,k)=>`<span class="av A${k+1}">${a.i}</span>`, true],
+];
+const bars = n => `<div class="bar">${Array.from({length:20},(_,i)=>`<i class="${i<n?'f':''}"></i>`).join('')}</div>`;
+document.getElementById('grid').innerHTML = S.map(([t,d,av,noPlan]) => {
+  const me = A[0];
+  const menu = `<div class="menu">${A.map((a,k)=>`<div class="mi">${av(a,k)}<span class="em">${a.e}</span>${noPlan?'':`<span class="pl">· ${a.p}</span>`}<span class="ck">${a.on?'✓':''}</span></div>`).join('')}<div class="mi add"><span class="pi">+</span><span class="em">Add account</span></div></div>`;
+  return `<div class="v"><h2>${t}</h2><p>${d}</p><div class="stage"><div class="side"><div class="card">
+    <div class="strip"><span class="on">✳</span><span>◎</span><span>∩</span></div>
+    <div class="row"><span class="l">Weekly</span>${bars(17)}<span class="n">84%</span></div>
+    <div class="acct">${av(me,0)}<span class="em">${me.e}</span>${noPlan?'':`<span class="pl">· ${me.p}</span>`}</div>
+  </div></div>${menu}</div></div>`;
+}).join('');
+</script>
+</body>
+</html>

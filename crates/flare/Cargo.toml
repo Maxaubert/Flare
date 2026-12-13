@@ -41,6 +41,9 @@ base64.workspace = true
 log.workspace = true
 env_logger.workspace = true
 serde_json.workspace = true
+# The quick view's account source (rules 1408 to 1411): one GET to api.anthropic.com, the ureq the plugins and dictation
+# already use.
+ureq.workspace = true
 raw-window-handle.workspace = true
 flare-update = { path = "../flare-update" }
 velopack.workspace = true

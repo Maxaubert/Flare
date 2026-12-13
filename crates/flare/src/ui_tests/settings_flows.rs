@@ -44,6 +44,11 @@ struct Fx {
 }
 
 fn fx_at(scale: f32) -> Fx {
+    fx_sized(scale, 1000, 640)
+}
+
+/// The fixture in a window of `w` by `h` logical px.
+fn fx_sized(scale: f32, w: u32, h: u32) -> Fx {
     let prefs = PrefStore::memory();
     let look = LookStore::new(prefs.clone());
     let q: Queue = Arc::default();
@@ -55,7 +60,7 @@ fn fx_at(scale: f32) -> Fx {
                 .push_back(m);
         })
     };
-    let h = Harness::new(scale, 1000, 640, || AppWindow::new().unwrap());
+    let h = Harness::new(scale, w, h, || AppWindow::new().unwrap());
     h.comp.set_front_kind(1);
     h.advance(0);
     let opened: Rc<RefCell<Vec<PathBuf>>> = Rc::default();

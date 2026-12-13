@@ -16,10 +16,20 @@ pub struct Launch {
     pub env: Option<(String, String)>,
 }
 
+/// Claude Code's flag that lets the account a session runs under now continue a session another account started
+/// (rule 1543). Added to a Claude resume only while this PC has more than one Claude account, so with one account the
+/// command line stays exactly as it was (an older Claude Code may not know the flag).
+pub const ACCOUNT_SWITCH: &str = "--allow-account-switch";
+
 /// The launch for a resumed tab; the id travels in the environment, so two resumes share one command line.
 pub fn with_resume(def: &ShellDef, resume: &str) -> Launch {
+    with_resume_switch(def, resume, false)
+}
+
+/// [`with_resume`], with [`ACCOUNT_SWITCH`] on a Claude session's resume when `switch` (rule 1543).
+pub fn with_resume_switch(def: &ShellDef, resume: &str, switch: bool) -> Launch {
     let prior = std::env::var(NO_CWD_EXE).ok();
-    with_resume_prior(def, resume, prior.as_deref())
+    with_resume_prior_switch(def, resume, prior.as_deref(), switch)
 }
 
 /// A user's own value of the search switch can go back after the resume only if cmd reads it as plain text:
@@ -33,6 +43,22 @@ fn plain_switch_value(v: &str) -> bool {
 /// `with_resume` with the shell's own value of `NoDefaultCurrentDirectoryInExePath` (what the tab inherits)
 /// given: the resume line puts it back when the agent ends, where it used to erase it.
 pub fn with_resume_prior(def: &ShellDef, resume: &str, prior: Option<&str>) -> Launch {
+    with_resume_prior_switch(def, resume, prior, false)
+}
+
+/// [`with_resume_prior`] with [`ACCOUNT_SWITCH`] on a Claude session's resume when `switch` (rule 1543). The markers
+/// never get it: a new Claude or a sign-in continues no session.
+pub fn with_resume_prior_switch(
+    def: &ShellDef,
+    resume: &str,
+    prior: Option<&str>,
+    switch: bool,
+) -> Launch {
+    let flag = if switch {
+        format!(" {ACCOUNT_SWITCH}")
+    } else {
+        String::new()
+    };
     let restore = match prior {
         Some(v) if plain_switch_value(v) => format!("set {NO_CWD_EXE}={v}"),
         _ => format!("set {NO_CWD_EXE}="),
@@ -43,6 +69,9 @@ pub fn with_resume_prior(def: &ShellDef, resume: &str, prior: Option<&str>) -> L
         "codex:last" => Some("codex resume --last"),
         "agy:last" => Some("agy -c"),
         "claude:new" => Some("claude"),
+        // An account's sign-in tab (rule 1537): the AI's own sign-in, in the account's folder by its variable.
+        "claude:login" => Some("claude auth login"),
+        "codex:login" => Some("codex login"),
         _ => None,
     };
     let env = if marker.is_some() {
@@ -56,7 +85,7 @@ pub fn with_resume_prior(def: &ShellDef, resume: &str, prior: Option<&str>) -> L
                 line.to_string()
             } else {
                 format!(
-                    "& {{ $r = $env:{RESUME_ENV}; Remove-Item Env:{RESUME_ENV}; claude --resume $r }}"
+                    "& {{ $r = $env:{RESUME_ENV}; Remove-Item Env:{RESUME_ENV}; claude --resume $r{flag} }}"
                 )
             };
             let mut args = def.args.clone();
@@ -73,7 +102,7 @@ pub fn with_resume_prior(def: &ShellDef, resume: &str, prior: Option<&str>) -> L
                 format!("set {NO_CWD_EXE}=1& {line}& {restore}")
             } else {
                 format!(
-                    "set {NO_CWD_EXE}=1& set {RESUME_ENV}=& claude --resume %{RESUME_ENV}%& {restore}"
+                    "set {NO_CWD_EXE}=1& set {RESUME_ENV}=& claude --resume %{RESUME_ENV}%{flag}& {restore}"
                 )
             };
             (vec!["/K".to_string(), step], env)
@@ -121,7 +150,28 @@ pub fn typed_start_line_prior(
     resume: Option<&str>,
     prior: Option<&str>,
 ) -> Option<String> {
+    typed_start_line_prior_switch(shell_id, resume, prior, false)
+}
+
+/// [`typed_start_line`] with [`ACCOUNT_SWITCH`] on a resume when `switch` (rule 1543).
+pub fn typed_start_line_switch(
+    shell_id: &str,
+    resume: Option<&str>,
+    switch: bool,
+) -> Option<String> {
+    let prior = std::env::var(NO_CWD_EXE).ok();
+    typed_start_line_prior_switch(shell_id, resume, prior.as_deref(), switch)
+}
+
+/// [`typed_start_line_prior`] with [`ACCOUNT_SWITCH`] on a resume when `switch`.
+pub fn typed_start_line_prior_switch(
+    shell_id: &str,
+    resume: Option<&str>,
+    prior: Option<&str>,
+    switch: bool,
+) -> Option<String> {
     let claude = match resume.filter(|r| is_typed_session_id(r)) {
+        Some(id) if switch => format!("claude --resume {id} {ACCOUNT_SWITCH}"),
         Some(id) => format!("claude --resume {id}"),
         None => "claude".to_string(),
     };
@@ -178,6 +228,39 @@ mod tests {
     }
 
     /// Rule 1381: only a session id reaches the line; anything else starts a new Claude.
+    /// Rule 1543: with more than one Claude account a session's resume carries `--allow-account-switch`, on every
+    /// Windows shell and in the typed line; the markers never do, and with one account nothing changes.
+    #[test]
+    fn a_resume_lets_another_account_continue_only_when_asked() {
+        for def in [pwsh(), powershell(), cmd()] {
+            let plain = with_resume_prior(&def, A, None);
+            let off = with_resume_prior_switch(&def, A, None, false);
+            assert_eq!(plain, off, "one account: the line is exactly as before");
+            let on = with_resume_prior_switch(&def, A, None, true);
+            let line = on.args.join(" ");
+            assert!(line.contains("claude --resume"), "{line}");
+            assert!(line.contains(ACCOUNT_SWITCH), "{line}");
+            assert!(!plain.args.join(" ").contains(ACCOUNT_SWITCH));
+            assert_eq!(on.env, plain.env, "the id still rides in the environment");
+            for marker in ["codex:last", "agy:last", "claude:new", "claude:login"] {
+                let m = with_resume_prior_switch(&def, marker, None, true);
+                assert!(!m.args.join(" ").contains(ACCOUNT_SWITCH), "{marker}");
+            }
+        }
+        assert_eq!(
+            typed_start_line_prior_switch("pwsh", Some(A), None, true).as_deref(),
+            Some(format!("claude --resume {A} --allow-account-switch").as_str())
+        );
+        assert_eq!(
+            typed_start_line_prior_switch("pwsh", None, None, true).as_deref(),
+            Some("claude")
+        );
+        assert_eq!(
+            typed_start_line_prior_switch("pwsh", Some(A), None, false),
+            typed_start_line_prior("pwsh", Some(A), None)
+        );
+    }
+
     #[test]
     fn a_bad_id_is_never_typed() {
         for bad in [

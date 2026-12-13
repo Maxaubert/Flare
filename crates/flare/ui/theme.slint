@@ -55,6 +55,8 @@ export global Theme {
     in property <color> hover-ink: #dedacf;      // --f-hover-ink (text on the chosen rail page)
     in property <color> pressed-text: #dedacf;   // --f-pressed-ink (text on a chosen segment)
     in property <color> track-off: #5e5c59;      // --f-track (the OFF switch track, 3:1 on the ground)
+    in property <color> warn: #f0a934;           // --f-warn (the quick view from 80 %, 4.5:1 on the sidebar, rule 1406)
+    in property <color> danger: #ef4444;         // --f-danger (the quick view from 95 %, the Failed mark's red)
 
     // The window edge colour from edge_for (docs/material.md E4); transparent for none, maximised or full screen.
     in property <color> edge: transparent;
@@ -160,6 +162,32 @@ export global BrandInk {
     // The shadows under a plugin's modal box and its dropdown.
     out property <color> shadow: #000000bb;
     out property <color> shadow-soft: #000000aa;
+}
+
+// The AIs' brand colours in the quick view's strip (provider tabs, 2026-12-10, mockup variant 1): fixed whatever the
+// theme, as the logos are the brands'. Codex's logo is drawn in `Theme.text`.
+export global AiInk {
+    out property <color> claude: #d97757;
+    out property <color> agy-blue: #4285f4;
+    out property <color> agy-green: #34a853;
+    out property <color> agy-yellow: #fbbc04;
+    out property <color> agy-red: #ea4335;
+}
+
+// The accounts (rules 1536 and 1541, mockup docs/mockups/2026-12-13-settings-accounts.html): the default avatar (its
+// letter dark on a light rounded square, one look for every account), the "In use" tag's edge, and the statuses' dots
+// and words (Signed in green, Login expired amber, Signed out red).
+export global AccountInk {
+    out property <color> avatar-ground: #e8e6e3;
+    out property <color> avatar-letter: #1a1a1a;
+    out property <color> tag-edge: #ffffff24;
+    out property <color> in-dot: #3fb950;
+    out property <color> in-text: #56d364;
+    out property <color> expired-dot: #d29922;
+    out property <color> expired-text: #e3b341;
+    out property <color> out-dot: #f85149;
+    out property <color> out-text: #ff7b72;
+    out property <color> on-danger: #ffffff;
 }
 
 export global SettingsFixed {

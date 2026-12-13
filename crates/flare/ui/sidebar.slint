@@ -3,11 +3,12 @@
 // a grip on its right edge. Every edge between surfaces is a whole device pixel (Px).
 import { Theme, Px, Motion } from "theme.slint";
 import { Glyphs } from "glyphs.slint";
-import { TabRow, PluginRow } from "types.slint";
+import { TabRow, PluginRow, QuickRow, QuickAi, QuickAccount } from "types.slint";
 import { MarkRing, MarkBar, AgentIcon } from "tabmark.slint";
 import { LoadingRing } from "tabs.slint";
 import { DecorPill, PluginChip } from "decor.slint";
 import { PluginSections } from "plugin_sections.slint";
+import { QuickViewCard } from "quick_view.slint";
 
 // One 46 px slot of the column; the visible card moves inside it by the carry offset.
 component SideRow inherits Rectangle {
@@ -288,6 +289,35 @@ export component TabSidebar inherits Rectangle {
     in property <[PluginRow]> plugin-rows;
     out property <length> sections-y: sec-box.absolute-position.y;
     out property <length> sections-h: sec-box.height;
+    // The quick view (issue #354, rules 1403 to 1405): its rows and their height (from the glue), whether the glue
+    // shows it (the switch, the vertical layout and a ticked item), its accessible name and whether its popover is
+    // open. Collapsed, it never shows. Its place in the window anchors the popover.
+    in property <[QuickRow]> quick-rows;
+    in property <length> quick-content-h;
+    in property <bool> quick-shown;
+    in property <string> quick-label;
+    in property <bool> quick-open;
+    in property <[QuickAi]> quick-ais;
+    in property <int> quick-ai-sel: -1;
+    in property <length> quick-strip-y;
+    callback quick-ai-picked(string);
+    in property <length> quick-account-y: -1px;
+    in property <QuickAccount> quick-account;
+    in property <bool> quick-account-open;
+    callback quick-account-clicked(length, length, length, length);
+    property <bool> quick-on: root.quick-shown && !root.collapsed && root.quick-rows.length > 0;
+    out property <bool> quick-visible: root.quick-on;
+    out property <length> quick-x: quick.absolute-position.x;
+    out property <length> quick-y: quick.absolute-position.y;
+    out property <length> quick-w: quick.width;
+    out property <length> quick-h: quick.height;
+    out property <length> list-h: flick.height;
+    out property <length> list-scroll: flick.content-y;
+    out property <length> list-content-h: flick.content-height;
+    out property <bool> quick-has-focus: quick.has-focus;
+    out property <bool> quick-ring: quick.ring;
+    callback quick-clicked();
+    public function focus-quick() { quick.focus-card(); }
     out property <bool> find-has-focus: find-input.has-focus;
     out property <length> slot-width: collapsed ? 0px : side-width;
     out property <length> slot-visual: slot.width;
@@ -437,6 +467,12 @@ export component TabSidebar inherits Rectangle {
                         index: i;
                         visible: row.kept;
                         height: row.kept ? 46px : 0px;
+                        // A row cut by the list's foot (it scrolls on under the quick view card, the plugin sections or
+                        // the foot) fades out as it goes: fully drawn while it fits, gone once it is past the edge.
+                        // Opacity, not a painted gradient, so a wallpaper behind the sidebar still shows through.
+                        opacity: self.height > 0
+                            ? clamp(1 + (flick.height - (self.y + flick.content-y + self.height)) / self.height, 0, 1)
+                            : 1;
                         carrying: root.carrying;
                         press(y) => {
                             root.press(row.id, i, y, rows-col.absolute-position.y,
@@ -475,6 +511,36 @@ export component TabSidebar inherits Rectangle {
                         item(s, i, b) => { root.plugin-item(s, i, b); }
                         tip(t, x, y, w, h) => { root.tip(t, x, y, w, h); }
                     }
+                }
+            }
+
+            // The quick view (rule 1403): a fixed-height item between the plugin sections and the foot, so the tab list
+            // keeps the stretch and the sections keep their 45 percent. 4 above the card, 8 below it. A tall card
+            // (many items ticked) takes at most half of what the find box, the sections and the foot leave, and
+            // scrolls inside, so the tab list always keeps the other half.
+            quick-box := Rectangle {
+                height: root.quick-on ? Px.snap(quick.want-h) + 4px + 8px : 0px;
+                visible: root.quick-on;
+                quick := QuickViewCard {
+                    x: 8px;
+                    y: 4px;
+                    width: parent.width - 16px;
+                    height: Px.snap(self.want-h);
+                    rows: root.quick-rows;
+                    content-h: root.quick-content-h;
+                    max-h: Px.snap(max(40px, (root.height - 50px - 51px - 12px - sec-box.height) / 2));
+                    open: root.quick-open;
+                    label: root.quick-label;
+                    ais: root.quick-ais;
+                    ai-sel: root.quick-ai-sel;
+                    strip-y: root.quick-strip-y;
+                    account-y: root.quick-account-y;
+                    account: root.quick-account;
+                    account-open: root.quick-account-open;
+                    account-clicked(x, y, w, h) => { root.quick-account-clicked(x, y, w, h); }
+                    clicked => { root.quick-clicked(); }
+                    ai-picked(id) => { root.quick-ai-picked(id); }
+                    tip(t, x, y, w, h) => { root.tip(t, x, y, w, h); }
                 }
             }
 
@@ -695,6 +761,31 @@ export component TabSidebarPreview inherits Window {
     in property <string> new-tab-title: "New tab (Ctrl+T)";
     in property <bool> folder-open;
     in property <[PluginRow]> plugin-rows;
+    in property <[QuickRow]> quick-rows;
+    in property <length> quick-content-h;
+    in property <bool> quick-shown;
+    in property <string> quick-label;
+    in property <bool> quick-open;
+    in property <[QuickAi]> quick-ais;
+    in property <int> quick-ai-sel: -1;
+    in property <length> quick-strip-y;
+    callback quick-ai-picked(string);
+    in property <length> quick-account-y: -1px;
+    in property <QuickAccount> quick-account;
+    in property <bool> quick-account-open;
+    callback quick-account-clicked(length, length, length, length);
+    out property <bool> quick-visible: sb.quick-visible;
+    out property <length> quick-x: sb.quick-x;
+    out property <length> quick-y: sb.quick-y;
+    out property <length> quick-w: sb.quick-w;
+    out property <length> quick-h: sb.quick-h;
+    out property <length> list-h: sb.list-h;
+    out property <length> list-scroll: sb.list-scroll;
+    out property <length> list-content-h: sb.list-content-h;
+    out property <bool> quick-has-focus: sb.quick-has-focus;
+    out property <bool> quick-ring: sb.quick-ring;
+    callback quick-clicked();
+    public function focus-quick() { sb.focus-quick(); }
     out property <length> sections-y: sb.sections-y;
     out property <length> sections-h: sb.sections-h;
     out property <bool> find-has-focus: sb.find-has-focus;
@@ -741,6 +832,20 @@ export component TabSidebarPreview inherits Window {
         new-tab-title: root.new-tab-title;
         folder-open: root.folder-open;
         plugin-rows: root.plugin-rows;
+        quick-rows: root.quick-rows;
+        quick-content-h: root.quick-content-h;
+        quick-shown: root.quick-shown;
+        quick-label: root.quick-label;
+        quick-open: root.quick-open;
+        quick-ais: root.quick-ais;
+        quick-ai-sel: root.quick-ai-sel;
+        quick-strip-y: root.quick-strip-y;
+        quick-ai-picked(id) => { root.quick-ai-picked(id); }
+        quick-account-y: root.quick-account-y;
+        quick-account: root.quick-account;
+        quick-account-open: root.quick-account-open;
+        quick-account-clicked(x, y, w, h) => { root.quick-account-clicked(x, y, w, h); }
+        quick-clicked => { root.quick-clicked(); }
         hover-action(id, n) => { root.hover-action(id, n); }
         plugin-fold(s) => { root.plugin-fold(s); }
         plugin-header-menu(s, x, y) => { root.plugin-header-menu(s, x, y); }

@@ -6350,3 +6350,544 @@ idle sleep stays the keep-awake's (rules 296, 1302); under `--e2e` a counter sta
 options checked on macOS only) and `the_host_holds_app_nap_off_while_a_remote_viewer_follows_a_tab`
 (`ui_tests/agent_flows/remote_flows.rs`). Source: Max, 2026-11-28 ("when i type since it uses ssh, theres a big
 delay"; step 1 approved: measure and quick wins, no push protocol).
+
+## The sidebar quick view's feed (2026-11-30)
+
+1400. **`flare-mcp --status-line` passes on only the limits, prints nothing, exits 0 and never holds the status
+line.** It reads at most 64 KiB of the status line's JSON and sends one `usage.report` with `rate_limits.five_hour`
+and `.seven_day` (`used_percentage`, `resets_at`, as `five_hour` and `weekly`), percentages clamped to 0 to 100; every
+other key (session id, transcript path, folders, model, costs, and since 2026-11-30 the context, rule 1418) stays in
+the process, and a JSON with nothing but the context sends nothing. Outside a Flare tab (no tab token) it returns at once; each connect or
+answer waits 250 ms and the whole run is capped at 300 ms; the same numbers within 2 s are not sent again (a note per
+tab under `%TEMP%\flare-mcp`, named by a hash, never the token). Held by the tests in `flare-mcp` `status_line.rs` and
+`the_status_line_feed_reports_to_its_tab_and_prints_nothing` (`tests/stdio.rs`). Source: issue #354, spec
+`docs/superpowers/specs/2026-11-30-sidebar-quick-view-design.md` (Max approved 2026-11-30).
+
+1401. **Only a tab's own token reports usage, for that tab.** `usage.report` lives in its own namespace (`usage`) that
+no permission opens, so no plugin (`decorate` included), protocol 1 mod, remote link or bridge reaches it; the
+dispatcher also turns away every grant but the agent's, and takes the tab from the token, never from the call.
+Held by `only_the_agent_and_the_app_report_usage` (`flare-ctl` `grant.rs`),
+`usage_report_is_vetted_and_only_a_tabs_own_token_sends_it` (`ctl_app.rs`) and the namespace tests in `grant.rs`.
+
+1402. **Limits are the account's, and a passed reset reads as unknown.** The window keeps the newest 5-hour and weekly
+readings from any tab, in memory only (no per-tab number since 2026-11-30, rule 1418; a `context` from an older
+`flare-mcp` is ignored, never an error). A missing or null field keeps the last value; a limit whose `resets_at` has passed
+reads as none until a new reading. Reset times more than 8 days ahead or an hour back are dropped. Held by the tests in
+`usage_feed.rs`.
+
+## The sidebar quick view's card and popover (2026-11-30)
+
+1403. **The quick view is a fixed-height item between the plugin sections and the foot.** `quick-box` in
+`TabSidebar`'s `VerticalLayout` takes the card's own height (10 padding; its sections' rows from `card_layout`: 20 per
+Bars row and 8 between, 46 per row of dials, a 1 px rule with 9 either side between two sections) plus 4 above and 8
+below, and nothing while hidden. A taller card (v2, many items ticked) takes at most half of what the find box, the
+plugin sections and the foot leave and scrolls inside; the tab list (`flick`) stays the only stretch item and still
+scrolls to its last row with 30 tabs, and the plugin sections keep their 45 percent cap. Held by
+`the_card_sits_above_the_foot_and_the_tab_list_keeps_the_rest`, `a_tall_card_keeps_half_and_the_tab_list_still_scrolls`
+and `the_plugin_sections_keep_their_45_percent_with_the_card` (`ui_tests/quick_view.rs`, the last two with ten items
+ticked).
+
+1404. **The quick view shows only with the switch on, vertical tabs, an open sidebar and a ticked item; the last ticked
+item cannot be unticked.** `flare.quickview.on` (default on) is Settings > Agents > Claude Code > Usage in the sidebar;
+with horizontal tabs the row is greyed, drawn off, cannot be pressed and says why, the action refuses the change and the
+stored choice is kept. A collapsed sidebar (revealed on a hover too) draws no card. The ticks live in
+`flare.quickview.sections` (rule 1414); the last item the card draws, over all its sections, stays ticked (its box
+faint), so the card can always be clicked again; when nothing ticked can be drawn here (all from a newer Flare, or not
+readable on this machine) the usage section's default ticks join. A section with nothing ticked draws nothing. Held
+by `usage_in_the_sidebar_is_greyed_with_horizontal_tabs`, `the_quick_view_switch_changes_only_with_vertical_tabs`,
+`find_the_quick_view_switch` (`flare-settings`), `the_card_hides_collapsed_switched_off_or_empty`,
+`the_card_hides_with_the_switch_off_or_horizontal_tabs_and_the_popover_closes`,
+`the_popover_writes_ticks_and_each_sections_style`, `the_last_drawn_item_is_locked_and_a_tick_keeps_the_rows` and
+`unreadable_items_are_left_out` (`quick_items.rs`).
+
+1405. **The card has no header or buttons; the whole card opens the popover.** A click, Enter or Space on the card opens
+"Show in the sidebar" right of the sidebar with its foot on the card's; a press outside (the card included, so a second
+click closes it), Escape or a layout switch closes it. Its flag joins `overlay-open` (`Overlay::QuickView`), and it is
+open only while its card shows. Its rows keep their order on a tick (the box flips in place, so a second Space or click
+undoes the first), and its two lists are models changed row by row, so a reading every 2 s never ends a drag. Keys: Up
+and Down walk the items (passing the section headings), Space and Enter tick, Alt+Up and Alt+Down move the item inside
+its section, Alt+Shift+Up and Alt+Shift+Down move its section (rule 1412); the grips drag; the card follows the
+popover's order. Held by `a_click_enter_or_space_on_the_card_asks_for_the_popover`,
+`a_second_press_on_the_card_closes_the_popover_and_does_not_open_it_again`, `escape_and_a_press_outside_close_the_popover`,
+`the_keys_walk_the_items_tick_and_move`, `a_grip_drag_reports_start_moves_and_release` (`ui_tests/quick_view.rs`),
+`the_keys_move_an_item_and_a_section_with_the_glide` (`appctl/tests/quickview_tests.rs`),
+`the_last_drawn_item_is_locked_and_a_tick_keeps_the_rows` (`quick_items.rs`) and
+`every_overlay_turns_overlay_open_on_and_off_again` (`ui_tests/panel.rs`).
+
+1406. **Ticks and value turn warn at 80 percent and danger at 95, from theme tokens.** `Theme.warn` and `Theme.danger`
+are Flare inks (`--f-warn`, `--f-danger`, `agent_colours::quick_tones`): the theme's yellow (else the amber) and the
+Failed mark's red, each held at 4.5:1 on the sidebar and apart from each other on every preset. The count of agents
+never turns warn, and a tab with a question or a failure, or a hidden session, is never counted as working
+(`agents_working_leaves_out_questions_failures_and_hidden_sessions`). A limit with no reading or a passed reset shows "–" with no ticks lit. Held by
+`the_quick_view_tones_read_on_the_sidebar_of_every_preset` (`flare-theme`), `applying_a_theme_sets_every_slint_token`,
+`the_ticks_light_in_5_percent_steps_and_turn_warn_at_80`, `warn_from_80_and_danger_from_95` and
+`a_limit_whose_reset_passed_shows_the_dash`.
+
+1407. **A PC number is sampled only while an item that shows it is visible.** The worker (`pc_stats.rs`, rule 34)
+reads every 2 s only the items the card shows, or every item the popover lists while it is open (a bit set the window
+changes without restarting the worker, so the deltas carry on), and stops when there is none; a reading that comes
+after the stop is dropped. RAM and CPU: Windows `GlobalMemoryStatusEx` and `GetSystemTimes`; macOS
+`host_statistics64`, `host_statistics` and `sysctl hw.memsize`; the other readers are rule 1417's. Held by
+`the_pc_sampler_reads_only_what_shows` and the tests in `pc_stats.rs`. Source for 1403 to 1407: issue #354, spec
+`docs/superpowers/specs/2026-11-30-sidebar-quick-view-design.md` (Max approved 2026-11-30).
+
+## The sidebar quick view's account source (2026-11-30)
+
+1408. **The account source is always on; it asks only while the card shows.** There is no switch (2026-12-04: the
+owner asked for it always on; the Settings row "Read limits from your Claude account", `flare.quickview.api` and the
+popover's "Read from your account" link are gone, and a stored value is ignored). The worker (`usage_api::ApiPoller`)
+runs only while the card shows; no thread starts while the card is hidden or under `cfg(test)` (tests inject a
+fetcher); an answer that comes after it stopped is dropped. Held by
+`off_means_no_worker_and_a_restart_keeps_the_floor` (`usage_api.rs`), `the_account_is_asked_only_while_the_card_shows`
+and `a_failed_try_says_why_and_a_late_answer_is_dropped` (`quickview_tests.rs`).
+1409. **Claude Code's token is read-only and goes only into one request header.** Flare reads
+`claudeAiOauth.accessToken` (and `expiresAt`) from `<CLAUDE_CONFIG_DIR or ~/.claude>/.credentials.json`, on macOS from
+the keychain item "Claude Code-credentials" first, and never refreshes, writes, logs, prints or stores it. It lives in
+`usage_api::Token` (its `Debug` says `Token(hidden)`, no `Display`) only for the request, and is sent only as
+`Authorization: Bearer` to `https://api.anthropic.com/api/oauth/usage` with no redirect followed. Failures are unit
+variants (no serde or ureq error text is ever formatted, since it can quote the input), and `main` wraps the logger in
+`usage_api::NoRawHttpLog`, which drops `ureq_proto`'s debug and trace records (raw request bytes) whatever `RUST_LOG`
+says. An expired token is never sent. Held by `raw_http_traces_never_reach_the_log`,
+`the_token_never_appears_in_any_debug_or_error`, `an_expired_or_missing_login_makes_no_call`,
+`the_token_is_read_unless_missing_or_expired` and `the_request_carries_the_token_only_in_its_header` (`usage_api.rs`).
+
+1410. **The account is asked every 2 minutes at most, backs off, and never twice within 60 s.** At once when switched
+on or when the card appears, then every 120 s; on a popover open when the newest reading is over 30 s old. 429, 5xx or
+an answer that is not the usage: 10 minutes. 401, 403, no login or an expired one: when the credentials file changes, or
+5 minutes. A network error: the next 120 s tick. The 60 s floor holds against every one of these, also across a stop and
+a start (the `Pacer` is the window's, shared with each worker, and a try is claimed before its request; Flare runs one
+window per process and one process per user, so this is per PC user). Held by
+`the_backoff_timings` and `off_means_no_worker_and_a_restart_keeps_the_floor` (`usage_api.rs`).
+
+1411. **The newest limits reading wins whichever source gave it, and the popover names it.** An account reading
+(`five_hour`, `seven_day`, percent clamped, reset times outside the window of rule 1402 dropped) goes into the same
+limits as a `usage.report`; a null keeps the last reading until its reset passes. A 200 with both limits null still counts as asking the account. The popover no longer names the source
+(rule 1416: no foot while the limits read fine); with the source on and its last try failed, the foot says why; "How
+to set it up" shows only with no reading at all, "Read from your account" with no reading while the source is off.
+Held by `the_newest_reading_wins_whichever_source_it_came_from` (`usage_feed.rs`),
+`the_fixture_reads_weekly_5_and_its_reset_in_unix_seconds`, `nulls_bad_fields_and_far_resets_read_as_none`,
+`garbage_is_an_unexpected_answer` (`usage_api.rs`), `the_foot_shows_only_when_something_is_wrong_or_missing`
+(`quick_items.rs`), `an_account_reading_shows_on_the_card_and_the_foot_goes` (`quickview_tests.rs`),
+`the_foot_links_ask_for_the_account_and_the_setup_page` and `the_foot_shows_only_on_a_problem_or_no_reading`
+(`ui_tests/quick_view.rs`). Source for 1408 to 1411: issue #354, Max 2026-11-30 ("the status bar only updates when you
+use claude. so it can go stale say if i use my phone"), spec "Account source (added 2026-11-30)".
+
+## The sidebar quick view v2 (2026-11-30)
+
+1412. **The popover's drag uses the layout frozen at its start, with a 6 px dead zone, so a row never flickers between
+two slots.** One engine (`quick_drag.rs`) for an item inside its section and for a whole section: at the start every
+slot's top and height is taken once and only that is used for the whole drag (never the live, shifted rows). The lifted
+row follows the pointer 1:1, held inside its list; its centre against the other rows' frozen midpoints picks the slot,
+with a 6 px dead zone at each boundary that favours the slot it has, and held at either end of its list it is in the
+end slot. The other rows move aside by the lifted row's height plus the gap, eased over 160 ms (`animate` on `shift`,
+only while a drag runs); the lifted rows have no easing while they follow. On release the row glides to its slot
+(160 ms, phase 2), then the order is committed in one frame with the offsets gone and no easing, so nothing moves.
+Readings mid-drag (the PC, a status line report, the account) change values in place; a change in what the machine
+can read waits for the commit, so no row comes or goes under the pointer. Alt+Up and Alt+Down (the item) and
+Alt+Shift+Up and Alt+Shift+Down (its section) use the same glide; a key, a tick, a close or a new drag during a glide
+commits it first. Held by `the_slot_never_flickers_across_a_boundary`, `the_dead_zone_favours_the_slot_it_has`,
+`the_rows_make_room_and_the_release_commits_what_was_shown`, `the_keys_aim_one_place_without_the_pointer`
+(`quick_drag.rs`), `a_drag_never_flickers_between_two_slots`, `a_section_drag_swaps_the_sections_and_the_card_follows`,
+`readings_mid_drag_keep_the_drag`, `the_release_commits_the_order_shown_with_no_jump`,
+`the_keys_move_an_item_and_a_section_with_the_glide` (`appctl/tests/quickview_tests.rs`),
+`mid_drag_the_rows_are_drawn_moved_aside` and `the_commit_draws_the_new_order_with_no_jump` (`ui_tests/quick_view.rs`).
+Source: issue #354, Max 2026-11-30 ("it must never get into a state where it can't decide between up and down and
+flickers between two positions"), mockup `docs/superpowers/specs/2026-11-30-quick-view-v2.html`.
+
+1413. **An item never leaves its own section.** An item's drag is over its own section's rows only (it is held at the
+section's top and foot, and its slots are its section's), the commit rewrites only that section's order (unknown ids
+keep their places), and a known item stored in the other section (a hand edit) moves home with its tick. Held by
+`the_row_stays_inside_its_list` (`quick_drag.rs`), `reorders_stay_inside_their_section` (`quick_items.rs`) and
+`an_item_never_leaves_its_section` (`appctl/tests/quickview_tests.rs`).
+
+1414. **Each section has its own style and its own place; the sections are one pref.** `flare.quickview.sections` is
+JSON, `[{"id","style":"bars"|"dials","items":[...],"on":[...]}]`: the sections in the card's order, each one's items
+in order (ticked or not) and its ticks. Unknown ids and unknown sections are kept where they are and skipped; junk
+reads as the defaults (usage Bars with Weekly ticked and 5-hour and Agents working not, then Performance Dials with
+CPU, RAM and GPU), never a crash. Until it is written, v1's `flare.quickview.items` and `.look` are read into it (the ticked items first in their
+own section, the look on both, the first ticked item's section first) and never rewritten. The card draws each section
+in its own style with a hairline between two; Dials wrap three to a row. Held by
+`the_defaults_are_on_usage_bars_above_performance_dials`, `sections_round_trip_with_unknown_ids_kept_in_place`,
+`junk_reads_as_the_defaults_and_a_missing_section_joins`, `v1_prefs_migrate_to_sections` (`flare-settings`),
+`the_defaults_draw_usage_bars_then_performance_dials`, `sections_draw_in_their_order_and_style_and_dials_wrap`
+(`quick_items.rs`), `each_section_draws_in_its_own_style_with_a_rule_between` (`ui_tests/quick_view.rs`) and
+`the_popover_writes_ticks_and_each_sections_style` (`appctl/tests/quickview_tests.rs`).
+
+1415. **Only keyboard focus draws the card's accent ring.** A press on the card focuses it but draws no ring (Slint
+1.18's `focus-gained(reason)`: Tab and a programmatic focus draw it, a pointer click does not, a window coming back keeps
+what was), and a press clears a ring Tab drew. Held by `only_keyboard_focus_draws_the_ring` (`ui_tests/quick_view.rs`,
+pixels at 100 and 150 percent). Source: Max 2026-11-30 (a yellow border flashed on every click).
+
+1416. **The popover's foot shows only when something is wrong or missing.** Nothing while the limits read fine (no
+"N m ago", no source). With a limit ticked and no limits reading at all: what waits for one ("Limits need the status
+line feed.", "Asking your Claude account.", "No limits yet.") with "How to set it up" and, while the account source is
+off, "Read from your account"; with the account source's last try failed: why. With no limit ticked, no foot. Held by
+`the_foot_shows_only_when_something_is_wrong_or_missing` (`quick_items.rs`),
+`the_foot_shows_only_on_a_problem_or_no_reading`, `the_foot_links_ask_for_the_account_and_the_setup_page`
+(`ui_tests/quick_view.rs`), `an_account_reading_shows_on_the_card_and_the_foot_goes` and
+`a_failed_try_says_why_and_a_late_answer_is_dropped` (`appctl/tests/quickview_tests.rs`).
+
+1417. **A stat this machine cannot read is left out, and every reader is cheap, unprivileged and off the UI thread.**
+What a machine reads is probed once, on its own thread, when the card first shows (`Caps`; CPU temp alone is then kept
+current by the sampler, rule 1461); the popover and the card
+leave out an item it cannot read (no dash). Windows: cores `NtQuerySystemInformation`; GPU, VRAM and GPU temperature
+from NVML loaded at run time from System32 only (none without NVIDIA's driver), else GPU load and VRAM from PDH (the
+query made once, on the worker) with DXGI's total; disk `GetDiskFreeSpaceExW`; disk rates PDH; network `GetIfTable2`
+(hardware adapters that are up, no filter rows, no loopback); battery `GetSystemPowerStatus` (only with a battery);
+uptime `GetTickCount64`. macOS: cores `host_processor_info`, disk `statvfs`, network `getifaddrs` (`en` adapters),
+battery IOKit power sources, uptime `kern.boottime`; no GPU, VRAM, temperatures or disk rates. CPU temperature on Windows
+comes only from a hardware monitor the user runs, or the board's ACPI zone (rule 1460); never on macOS (private
+interfaces). No admin rights; under `cfg(test)` no thread starts (tests post readings and caps). Measured on the development PC 2026-11-30: every reader under 0.2 ms a tick, the network
+1.4 ms, all together 1.6 ms, the PDH GPU fallback 2.8 ms a tick. Held by `unreadable_items_are_left_out`,
+`every_item_reads_its_value_and_units` (`quick_items.rs`), `every_pc_item_has_a_bit_and_a_cap`,
+`rates_and_the_gpu_engines`, `the_cpu_share_is_busy_over_all_between_two_readings`,
+`the_sampler_runs_only_when_asked_and_starts_no_thread_in_tests`, `the_readers_cost_on_this_machine` (`#[ignore]`,
+`pc_stats.rs`) and `the_defaults_show_usage_then_performance_and_a_reading_fills_them`
+(`appctl/tests/quickview_tests.rs`). Source for 1413 to 1417: issue #354, Max 2026-11-30, spec "Quick view v2",
+research `Documents\Claude\research\flare\2026-11-30-quick-view-hardware-stats.md`.
+
+1418. **The quick view shows no per-session numbers.** The card is app-wide, so it offers only what is the same in
+every tab: the account's limits, the agents working and the PC. A session's own number (its context, its cost, its
+model) is not an item, is not read from the status line and is not kept. A stored pref that still names a dropped item
+(`claude.context`, removed 2026-11-30) loses it silently when read (`RETIRED` in `flare-settings` `quick_view.rs`): it
+is neither kept as an unknown id nor counted as ticked, so a card whose only ticked item it was falls back as rule
+1404 says. Held by `a_stored_context_item_drops_silently` (`flare-settings`), `only_the_limits_go_to_flare_clamped`,
+`missing_null_and_odd_fields_are_left_out` (`flare-mcp` `status_line.rs`),
+`the_status_line_feed_reports_to_its_tab_and_prints_nothing` (`tests/stdio.rs`) and `an_old_context_is_ignored`
+(`usage_feed.rs`). Source: Max, 2026-11-30 ("actaully dont have context as an optoin, it doesnt make sene just realized that, removee
+it, since thats per sesion").
+
+1419. **The Fable limit is an item, read from the account only.** Claude usage lists "Fable limit" (`claude.fable`)
+after Weekly, ticked by default. Its reading is the account answer's `limits` entry with `kind` "weekly_scoped" and
+`scope.model.display_name` "Fable" (any case): `percent` and `resets_at`, checked like the other limits. Its
+`is_active` is not read (it was false on an account whose Fable use counted, 2026-12-01). A status line never gives it,
+so a status line reading never blanks it; a passed reset reads as unknown, as for the others. With the account source
+off and Fable ticked with no value, the popover's foot says "The Fable limit needs your Claude account." and offers
+"Read from your account", even when the status line gives the other limits (2026-12-02: it showed only "–" with no
+hint). Since 2026-12-04 the account is always read (rule 1408), so that hint and the "off" row are gone. A stored list that lacks it
+gets it in its section, unticked (rule 1413). Held by `the_fable_fixture_reads_the_fable_limit_from_limits`,
+`only_a_weekly_scoped_fable_entry_is_the_fable_limit` (`usage_api.rs`, fixture `tests/fixtures/usage_api_fable.json`,
+a raw answer taken 2026-12-01), `the_foot_shows_only_when_something_is_wrong_or_missing` (`quick_items.rs`), `the_newest_reading_wins_whichever_source_it_came_from` (`usage_feed.rs`),
+`the_defaults_are_on_usage_bars_above_performance_dials` (`flare-settings`) and
+`the_defaults_draw_usage_bars_then_performance_dials` (`quick_items.rs`). Source: Max, 2026-12-01 ("add fable limit
+as a claude item").
+
+1420. **A tab row cut by the tab list's foot fades out.** In the vertical sidebar a row the list's lower edge cuts
+(it scrolls on under the quick view card, the plugin sections or the foot) is drawn with less opacity the less of it
+shows: fully drawn while it fits, gone once past the edge. It is the row's opacity, not a painted gradient, so a
+wallpaper behind the sidebar still shows through. Held by `a_row_cut_by_the_card_fades_out` (`ui_tests/quick_view.rs`;
+it fails with the fade taken out) and the `card-tabs-fade` screenshot. Source: Max, 2026-12-01 ("make is a fade out for
+the items that go behind the card").
+
+1460. **CPU temp is read from a hardware monitor the user runs, in a fixed order, and left out when none reads.** The
+Performance item "CPU temp" (`pc.cpu_temp`, card label "CPU °C", next to GPU temp; listed in the popover but not
+ticked by default, `PERF_ON` leaves it out: Max, 2026-12-05) reads, all user
+mode with no driver and no admin rights: (1) LibreHardwareMonitor's WMI namespace `root\LibreHardwareMonitor` (LHM
+0.9.4 and older; 0.9.5 dropped WMI, LHM issue #2143), class `Sensor`, the CPU package sensor of `/amdcpu/N` or
+`/intelcpu/N` ("CPU Package", "Core (Tctl/Tdie)", "Core (Tdie)", "Core (Tctl)", "Core Max", in that order; picked by
+name and parent, its value judged on each read); (2) HWiNFO's shared memory `Global\HWiNFO_SENS_SM2` ("CPU Package",
+"CPU (Tctl/Tdie)", "CPU Tctl/Tdie", "CPU (Tctl)", "CPU Die (average)"; the header's own offsets and element sizes, every
+read bounds-checked, a copy parsed, a magic other than "HWiS" read as none, °F turned to °C; the layout checked against
+namazso's HWiNFOSharedMem header 2026-12-05, and the test fixture written with literal offsets, not the parser's
+constants); (3) the ACPI thermal zone through PDH (Kelvin; the board's zone, the hottest plausible one). Only 5 to
+125 °C counts. The order lives in one place, `cpu_temp::Order`, which the Windows reader calls. Nothing is opened up
+front, and every source is asked on the probe's or the sampler's own thread (never the UI thread): the WMI connect runs
+on a helper thread given up after 3 s, a thread that could not join COM's multithreaded apartment gets no WMI, each WMI
+step waits 1 s at most and a whole query 3 s (a timeout drops LHM for the run); the ACPI query is opened only on its
+first ask. The probe posts the other caps first and CPU temp after, so a slow monitor holds up nothing. No source
+reads: the item is left out of the popover and the card (rule 1417); the dash shows only before the first reading. A
+saved list gets it unticked at the end (rule 1413). Held by `cpu_temp::tests` (each parser on fake rows and buffers,
+the order, none reads none), `a_float_variant_reads_as_a_number` (`pc_read.rs`), `every_item_reads_its_value_and_units`,
+`unreadable_items_are_left_out` (left out without a source; drawn in Bars and Dials with one once ticked),
+`the_defaults_are_on_usage_bars_above_performance_dials` (flare-settings) and
+`the_defaults_draw_usage_bars_then_performance_dials` (listed, not ticked, not drawn by default) and the ignored live check
+`pc_read::win::live::each_cpu_temp_source_on_this_pc`. Source: Max, 2026-12-05 ("we dont have cpu temp in the small
+display quick view card, fix that"); on his PC (Ryzen 9 9950X3D, ASUS board) Windows' own thermal zone counters return
+nothing, so a monitor is needed.
+
+1461. **CPU temp follows its source while the card shows: a lost source takes the item off, a new one brings it back,
+and a monitor is never swapped for the board's zone.** This is about the item once the user ticked it (it is not
+ticked by default, rule 1460); unticked, it still leaves and rejoins the popover's list the same way. Once LHM or HWiNFO answered in this run, the ACPI zone is not
+asked again, so 65 °C never turns into the board's 28 °C under the same name. After a reading, one empty tick still
+shows the last value (a single failed WMI query does not blink); the next empty tick reads none, and the sampler then
+drops CPU temp's cap before it posts that reading, so the item leaves the card with no dash (HWiNFO free stops sharing
+after 12 hours). While the cap is off, the sampler asks the sources at its start and then every 15 ticks (30 s), so a
+monitor started after Flare shows up without a restart; LHM is reconnected the same way (every 30 s while absent, at
+once after a failed query). HWiNFO's data is stale once its poll time has not changed for 60 s of Flare's monotonic
+clock (Flare's own handle keeps a closed HWiNFO's mapping alive), never judged against the wall clock, so its time zone
+does not matter. Caps are posted only when they change, under one lock shared by the probe and the sampler, so the
+posts keep their order; a change during a drag waits for the commit (`caps_later`). Held by
+`a_monitor_that_stops_is_not_swapped_for_the_zone`, `hwinfo_is_stale_when_its_poll_time_stands_still`
+(`cpu_temp.rs`), `cpu_temp_follows_its_source_while_the_sampler_runs`, `caps_are_posted_only_when_they_change`
+(`pc_stats.rs`) and `cpu_temp_leaves_when_its_source_goes_and_comes_back_when_found`
+(`appctl/tests/quickview_tests.rs`). Not held by a test: the 3 s connect bound, the LHM give-up on a timeout and the
+HWiNFO reopen (they need a live WMI provider or shared memory). Source: review of PR #364, 2026-12-05.
+
+1462. **One tick list and one order for every AI; each AI draws its own numbers under it.** The usage section's items
+are shared (`ai.weekly`, `ai.models`, `ai.five_hour`, `ai.plan`, `ai.credits`, `ai.agents`; the old `claude.*` ids are
+migrated by `RENAMED`), so a tick made on one AI's tab is the tick on every tab. An item an AI never reports reads a dim
+"n/a" with no ticks and tone 0 (none today: agy's Credits come from `/credits`); an item with no reading yet reads "–".
+Model limits draw every non-main group under a heading (Claude's Fable row, Codex's `additional_rate_limits` by name);
+agy has none since rule 1530. One order everywhere (Max, 2026-12-11): the card draws the main limits first, 5-hour then Weekly
+whatever the ticks' order, then the model groups (each group 5-hour, Weekly, then other windows by name, `usage_feed::ordered`;
+Codex and agy readings are kept in that order), then the words in the ticks' order, after a hairline when a heading came
+before them, so a main row never lands under a model heading. In Dials a heading starts its own row. With only Model limits ticked and none to draw, one "Models –"
+row keeps the card clickable (rule 1404). Held by `agy_draws_one_weekly_and_is_never_taller`,
+`codex_main_rows_come_first_and_every_group_is_5_hour_then_weekly` (`quick_items.rs`), `one_order_for_every_ai`
+(`usage_feed.rs`),
+`the_shared_ticks_draw_each_ais_numbers`, `an_item_never_reported_reads_na` and
+`an_empty_model_list_alone_still_draws_a_row` (`quick_items.rs`), and the renamed-id tests in `flare-settings`
+`quick_view.rs`. Source: Max, 2026-12-10 ("share options"), spec
+`docs/superpowers/specs/2026-12-10-quick-view-provider-tabs-design.md`.
+
+1463. **Two AIs never mix.** Claude keeps its own fields; Codex and agy each keep an `AiUsage`, and a reading for one
+never lands on another (`UsageState::take` refuses Claude). The agy status line helper reports with `provider: "agy"`
+and goes to `CtlOp::AgyReport`, never to Claude's limits; an unknown provider is refused. Agents working counts only
+tabs whose agent is the selected AI (a tab whose agent is not named yet counts as Claude's). Held by `two_ais_never_mix`,
+`a_reading_keeps_what_it_lacks_and_a_missing_reset_never_expires` (`usage_feed.rs`),
+`an_agy_report_never_lands_on_claude` (`ctl_app.rs`), `an_agy_line_fills_agys_tab_only` (`quickview_tests.rs`) and
+`agents_working_leaves_out_questions_failures_and_hidden_sessions` (`quick_items.rs`). Source: the spec, 2026-12-10.
+
+1464. **Codex's login is read, never refreshed, and its token goes only to `chatgpt.com`.** `auth.json` (under
+`$CODEX_HOME`, else `~/.codex`) is read-only; the token's own `exp` is checked first and an expired token is never
+sent (the session files answer instead, and the foot says "Open Codex to refresh its login."). The request carries only
+`Authorization` and `ChatGPT-Account-Id` (and `User-Agent: flare`), follows no redirect, times out at 10 s, and the
+token and account id print as hidden in every `Debug`. It runs only while the card shows Codex, at the Claude pacer's
+pace and backoff. Held by `an_expired_token_is_never_sent`, `the_token_never_appears_in_any_debug_or_error`,
+`a_request_carries_only_the_two_headers`, `codex_home_follows_the_variable`, `the_jsonl_reads_the_newest_record`,
+`the_fixture_reads_every_shared_item` and `nulls_unlimited_and_junk` (`codex_usage.rs`), and
+`the_strip_shows_found_ais_and_a_pick_switches_the_source` (`quickview_tests.rs`). Source: the spec, 2026-12-10.
+
+1465. **`agy usage` runs only while the agy tab shows and its status line is quiet, with no window, killed after 20
+s.** It runs on the poller's worker at most every 5 min (never twice within 60 s), at once on selection only when the
+newest reading is over 2 min old, and not at all while the helper reported within 5 min. Windows: `CREATE_NO_WINDOW`,
+stdin and stderr null, stdout capped at 256 KiB. `/credits` runs right after it only while Credits is ticked, at most once in 30 min.
+A Gemini API key (its message; exit 2 alone is a failure, not API-key mode) hides the tab. The output is waited for at
+most 2 s after the program ends (a leftover child may hold the pipe); a timeout ends the whole tree (a job object on
+Windows). Held by `a_run_returns_its_output_and_the_code`, `a_leftover_holding_stdout_does_not_hang_the_run`,
+`a_hung_run_is_killed_with_its_children`, `credits_are_asked_at_most_every_30_minutes`,
+`credits_run_only_when_asked`, `a_gemini_api_key_hides_the_tab`, `the_fixture_reads_groups_by_id` and
+`amounts_unknown_groups_and_junk` (`agy_usage.rs`), and `an_agy_line_fills_agys_tab_only` (`quickview_tests.rs`, the
+quiet poller). Not held by a test: the 20 s kill against a real hung agy. Source: the spec, 2026-12-10.
+
+1466. **The agy hook keeps every other key of agy's settings, is written atomically, and never touches a file that does
+not parse.** Install reads `~/.gemini/antigravity-cli/settings.json` with `preserve_order`, changes only `statusLine`,
+writes a temp file beside it and renames it (0600 on Unix), and keeps the user's original object in
+`<profile>/agy-statusline.json`. A missing folder, a missing file, a file that does not parse or no original command
+installs nothing (the A4 fallback), and so does an original the group cannot hold (a bare `(` or `)` under `cmd`, or
+on Windows a `"`). The Windows line has no double quote at all (A2, agy 1.5.29, 2026-12-11: agy turns every `"` into
+`\"` before `cmd` sees it): each path stands bare when it holds no whitespace and none of `" & | < > ^ ( ) % ! , ; =`,
+else as the 8.3 short form of its nearest existing folder plus the rest; with no clean form nothing is installed. A
+quoted line from before A2 still reads as Flare's and is rewritten.
+Before the first write the file is copied once to `settings.json.flare-bak`; a write happens only if the file did not
+change since the read. Running install twice changes nothing; a moved Flare rewrites only the program path; a line the
+user changed after the install is theirs. A dev build never installs or restores. Held by
+`install_wraps_and_keeps_every_other_key_in_order`, `no_original_no_folder_and_a_broken_file`,
+`enabled_false_is_kept_and_restored`, `a_moved_program_and_a_changed_line`, `what_cannot_be_grouped_is_never_wrapped`,
+`the_first_write_keeps_a_backup`, `a_file_changed_since_the_read_is_not_overwritten`,
+`the_quoted_line_from_before_a2_is_rewritten_and_quoted_originals_are_left_alone`,
+`a_path_with_no_clean_form_installs_nothing`, `folders_with_a_space_go_in_as_short_paths` (`flare-agent` `agy_hook.rs`) and
+`the_agy_hook_follows_its_switches` (`quickview_tests.rs`). Source: the spec, 2026-12-10.
+
+1467. **The agy helper is invisible to the user's own status line.** `flare-mcp --agy-status-line <state>` passes
+agy's stdin to the original command byte for byte, prints the original's output unchanged, cuts a slow original at 4.4
+s, exits 0, and sends Flare only `quota` and `plan_tier` (never email, folder, transcript or anything else), not twice
+within 2 s. The original is grouped behind `||` (`(..)` under `cmd`, `{ ..` newline `}` under `sh`), so a compound
+original (`a && b`, `a & b`, `a; b`) runs once. If the helper is gone, or finds no original in its state file (it then
+exits 1 before reading stdin), the line's own group runs the original with stdin intact (real `cmd /c` and `sh -c`,
+A6), also as agy hands the line over (every `"` turned into `\"`, A2; a control shows the old quoted form fails that
+way). Held also by `a_compound_original_is_grouped` (`agy_hook.rs`), `the_real_helper_runs_a_compound_original_once`
+and `a_state_in_a_folder_with_a_space_reaches_the_helper` (`flare-mcp` `tests/agy_status_line.rs`, the real binary). Held by `only_quota_and_plan_leave`, `the_same_report_is_not_sent_twice_in_two_seconds`,
+`the_original_is_read_from_the_state_file`, `the_original_output_passes_through`, `a_slow_original_is_cut_at_its_budget`
+(`flare-mcp` `agy_status_line.rs`) and `the_fallback_runs_the_original_when_flare_is_gone` (`agy_hook.rs`). Source:
+the spec, 2026-12-10.
+
+1468. **Hiding agy, switching the quick view off, or uninstalling Flare puts the user's exact original `statusLine`
+back.** Restore puts the stored command back into the `statusLine` object as it is now (other keys the user changed
+since stay), or removes `statusLine` when there was none, only while the line is still Flare's, then deletes the state
+file; the window applies install or restore on a worker once per change of
+(agy found, quick view on, agy not hidden), never under `cfg(test)` or `--e2e`; Velopack's `before_uninstall` calls the
+same restore. Held by `enabled_false_is_kept_and_restored`, `restore_without_the_state_file`, `restore_keeps_other_keys_changed_since`
+and `the_marker` (`agy_hook.rs`), and `the_agy_hook_follows_its_switches` (`quickview_tests.rs`, the gate). Not held by a test: the window's worker and the uninstall hook (they edit the real home). Source: the
+spec, 2026-12-10.
+
+1469. **A tab shows only for an AI found on this computer and not hidden in Settings; with one AI there is no strip.**
+The start's look (a worker) finds Claude by its login file or folder, Codex by a ChatGPT login or a session record with
+limits, agy by its folder or program without a Gemini API key; a reading adds its AI. Settings > Agents > Quick view has
+one switch per AI, greyed when not found, and the last tab shown cannot be hidden. With none left, Claude shows alone
+(the card as before the tabs). A press on a logo selects that AI and never opens the popover; the choice is kept in
+`flare.quickview.provider`. Held by `the_strip_shows_found_ais_and_a_pick_switches_the_source`,
+`the_settings_ais_are_the_agent_list` (`quickview_tests.rs`), `the_ais_in_the_quick_view_hide_their_tabs_but_never_the_last`
+(`flare-settings` `page/agents.rs`), `detection_on_a_temp_home` (`codex_usage.rs`, `agy_usage.rs`) and
+`a_gemini_api_key_hides_the_tab`, `codex_alone_shows_codex_with_no_strip` (`quickview_tests.rs`),
+`a_logo_press_picks_its_ai_and_never_opens_the_popover` (with Left and Right), `one_ai_draws_no_strip` and
+`the_popover_strip_picks_and_moves_the_list_down` (`ui_tests/quick_view.rs`). Not held by a test: the tooltips. Source: Max, 2026-12-10 (variant 1, icon strip).
+
+1470. **A Codex or agy reading is as old as its data, and old data leaves the card.** A reading's limits carry the
+reading's own time (a Codex session record's `timestamp`, else its file's time; a live answer's time otherwise); a
+reading with no limits (a plan-only agy line, an `agy usage` answer with every bucket disabled) never makes the kept
+limits look newer, and a reading older than the kept limits never replaces them. A Codex record's `resets_in_seconds`
+counts from its `timestamp`; a record with no reset expires one window after its `timestamp` (never shown as a reset).
+A plan-only agy line never keeps `agy usage` quiet, and an agy `usage.report` from a tab running Claude or Codex is
+ignored. Held by `only_new_limits_move_the_time` (`usage_feed.rs`) and `a_relative_reset_and_a_record_with_none`
+(`codex_usage.rs`). Not held by a test: the tab-kind check in the window's `AgyReport` (it needs a live agent in the
+hub). Source: review of PR #386, 2026-12-11.
+
+1529. **The Plan row shows the plan whenever it can be known, apart from the limits.** Claude's plan comes from
+Claude Code's login (`subscriptionType`, `rateLimitTier`) on every try of the account source: a try that fails (busy,
+refused, no connection, an expired token) still brings the plan, with no limits, no credits and no limits time, and the
+foot still says why the try failed. agy's plan is the status line's `plan_tier`, which agy sends only a few runs after
+its quota (probe of agy 1.5.29, 2026-12-12; `agy usage` and `/credits` have none). Every AI's last plan is kept by name
+only in `flare.quickview.plans` and shown before this run's first reading, so a restart or a failed try never blanks
+it. Only a truly gone Claude login forgets Claude's plan (no credentials file, or a whole JSON with no token); a file
+that could not be read or is half-written during a token refresh does not. Only agy's API-key mode forgets agy's plan;
+"agy was not found" does not, since it can be a brief spawn failure. With Plan ticked and no plan, the foot
+says why: "Claude Code's login names no plan." (after a try) or "Start agy in a Flare tab once to read its plan.".
+Held by `a_failed_try_still_gives_the_plan` and `only_a_gone_login_forgets_the_plan` (`usage_api.rs`),
+`plans_are_kept_per_ai` (`flare-settings` `quick_view.rs`), `claude_says_why_there_is_no_plan` (`quick_items.rs`) and
+`the_plan_shows_when_the_limits_fail_and_is_kept` (`quickview_tests.rs`). `a_plan_that_comes_late_is_still_sent`
+(`flare-mcp` `agy_status_line.rs`) is a characterization test: it documents agy's late `plan_tier`, which the helper
+already forwarded. Not
+held by a test: agy's real status line (it needs a signed-in agy). Source: Max, 2026-12-12 ("it's not telling me what
+plan I'm on for Claude and agy").
+
+1530. **agy draws only its Gemini group: one Weekly, no headings, never taller than another AI's card.** agy reports a
+Gemini group (`gemini-5h`, `gemini-weekly`) and a "Claude and GPT models" group (`3p-*`). `agy_usage::bucket` keeps
+only the main group (`MAIN_GROUP`, "gemini") from both sources (`agy usage --json` and the status line's `quota`), so
+agy has no Model limits, and `quick_items::usage_entries` has no agy branch: no "Gemini models in agy" or "Other
+models in agy" heading and no agy-only hairline before the words. With the default ticks (Weekly, Model limits) agy's
+card is one Weekly row, 40 px; before, it was two headings and two Weekly rows, 108 px. 5-hour still follows its shared
+tick. Held by `the_fixture_reads_only_the_gemini_group` and `the_status_line_quota_reads_only_buckets`
+(`agy_usage.rs`), `agy_draws_one_weekly_and_is_never_taller` (`quick_items.rs`) and
+`agys_card_is_as_tall_as_anothers_with_the_same_rows` (`ui_tests/quick_view.rs`). Source: Max, 2026-12-12 ("make agy
+in the quick view just show weekly, one weekly, drop the other one, and right now it's taller than the others").
+
+## Accounts (2026-12-13)
+
+1533. **Accounts live in `accounts.json` in the profile, one default per AI that is never removed.** Each of Claude,
+Codex and agy has a default account (the user's own `~/.claude`, `~/.codex`, agy's own login) and Claude and Codex may
+have extra accounts with 8-hex ids; agy keeps one login. A file that is junk, an id that is not one, an email that is
+too long or a plan with a control character reads as nothing, so no path can leave the profile. Held by the tests of
+`flare-settings` `accounts.rs` and `paths_stay_in_the_profile` (`flare` `accounts.rs`). Source: Max, 2026-12-13 ("in settings add a new tab called accounts, here you can manage the account, change the avatar, you can see the status like is it logged in etc, you can delete or remove account, add new ones there too").
+
+1534. **Only the quick view switches the account in use, and the card shows it.** The Account item (`ai.account`,
+ticked by default after Plan) draws one row under the strip: avatar, email, " · plan". The whole row opens a menu
+upward with one line per account of the AI shown, a check on the one in use, then "Add account". Settings > Accounts
+never switches. The email is never part of the card's accessible label or a quick view item. Held by
+`the_account_item_joins_a_stored_list_once_ticked` (`flare-settings` `quick_view.rs`), `a_switch_changes_what_new_tabs_get`
+(`accounts_page.rs`). Source: Max, 2026-12-13 ("show the account in the quick view like the email"); Max, 2026-12-13 ("it needs a drop down since we're gonna use it to have multiple accounts for a given ai so you can easily switch").
+
+1535. **New tabs get the account's variable; the default adds none.** (Open Claude tabs follow a switch: rule 1544.)
+An extra Claude
+account in use gives a new tab `CLAUDE_CONFIG_DIR=<profile>/accounts/claude/<id>`, Codex `CODEX_HOME`, set over any
+inherited value whatever its case. The account variables are part of the warm spare's key, so a spare made for one
+account is never adopted by a tab of another. Held by `a_tab_gets_the_variables_of_its_extra_accounts_only`
+(`accounts.rs`), `a_switch_changes_what_new_tabs_get` (`accounts_page.rs`) and the `flare-shells` `env.rs` tests. Source: Max, 2026-12-13 ("it needs a drop down since we're gonna use it to have multiple accounts for a given ai so you can easily switch").
+
+1536. **Statuses are checked only while the Accounts page shows, and the usage follows the account in use.** A check
+runs `claude auth status` (with the API key and token variables removed), `codex login status` or `agy login --status`
+on a worker with no window, at below-normal priority, stdin closed, a 20 s budget and the whole tree killed on a
+timeout. Once when the page opens and again after 5 min. The quick view reads the login of the account in use only;
+a switch forgets the old account's numbers and backoff, and a status line report from a tab of another Claude account
+is not heard. Held by `the_status_signals` (`accounts.rs`), `the_page_checks_once_then_keeps_a_fresh_status`
+(`accounts_page.rs`). Source: Max, 2026-12-13 ("in settings add a new tab called accounts, here you can manage the account, change the avatar, you can see the status like is it logged in etc, you can delete or remove account, add new ones there too").
+
+1537. **Add account opens a sign-in tab, never an agent tab.** "+ Add account…" (Settings) or "Add account" (quick
+view) makes the account's folder, then opens a tab in the home folder that types the fixed line `claude auth login` or
+`codex login` with the account's variable: no agent, no reveal, no session saved. The markers `claude:login` and
+`codex:login` are the only new command lines and pass `valid_resume`. agy has no Add account. Held by
+`add_makes_the_folder_then_signs_in` (`accounts_page.rs`) and `accepts_the_new_claude_marker_and_nothing_near_it`
+(`flare-agent` `resume.rs`). Source: Max, 2026-12-13 ("in settings add a new tab called accounts, here you can manage the account, change the avatar, you can see the status like is it logged in etc, you can delete or remove account, add new ones there too").
+
+1538. **Remove asks in the row, unlinks first, and never reaches the user's own folder.** The default account has no
+Remove. Remove asks "Remove <email>?" with Cancel and Remove; the account leaves the store at once (the one in use
+falls back to the default) and its folder is removed on a worker: every link at its top is unlinked on its own, Flare
+checks that no link is left anywhere under it, and only then deletes the folder. Held by
+`removing_an_account_never_reaches_through_its_links` (`accounts.rs`, a sentinel file in a temp "main" folder must
+survive) and `remove_asks_then_removes_and_never_the_default` (`accounts_page.rs`). Source: Max, 2026-12-13 ("in settings add a new tab called accounts, here you can manage the account, change the avatar, you can see the status like is it logged in etc, you can delete or remove account, add new ones there too").
+
+1539. **An extra account shares the user's setup, never the login.** (The conversations are shared too: rule 1543.) Claude: junctions for `hooks`,
+`skills`, `plugins`, `agents`, `commands`, `output-styles`; hard links for `settings.json`, `settings.local.json`,
+`CLAUDE.md`, `keybindings.json` (made again at start, on a switch and each time a tab starts under the account, so a file the account's Claude rewrote by
+rename is the user's again; a copy on another drive). Codex: `prompts`, `rules`, `skills`; `config.toml`,
+`AGENTS.md`. Nothing in `~/.claude` or `~/.codex` is ever written, moved or removed. Held by
+`the_shared_setup_links_back_and_main_is_never_touched` (`accounts.rs`). Source: Max, 2026-12-13 ("in settings add a new tab called accounts, here you can manage the account, change the avatar, you can see the status like is it logged in etc, you can delete or remove account, add new ones there too").
+
+1540. **The ⋯ menu is words only, with Remove in red after a rule.** "Change avatar…", "Use the default avatar",
+"Sign in again" and "Open its folder" (neither for agy, whose sign-in Flare never starts, so its row has no
+"Sign in" button either), a rule, "Remove account" in red (not for the default). Held by
+`the_menu_follows_the_account` (`flare-settings` `page/accounts.rs`). Source: Max, 2026-12-13 ("in settings add a new tab called accounts, here you can manage the account, change the avatar, you can see the status like is it logged in etc, you can delete or remove account, add new ones there too").
+
+1541. **One default avatar, or the user's own picture.** The default is the first letter, dark `#1a1a1a` on a light
+`#e8e6e3` rounded square, the same for every account. "Change avatar…" and a press on the avatar open the system's
+file picker at once (PNG or JPG); the picture is cropped to its centre square, resized to 128 px and saved in the
+profile's `avatars` folder; the picked file is never changed. Held by
+`a_picture_is_cropped_to_its_centre_square_and_saved_as_png` (`accounts.rs`) and `a_picked_picture_becomes_the_avatar`
+(`accounts_page.rs`). Source: Max, 2026-12-13 ("in settings add a new tab called accounts, here you can manage the account, change the avatar, you can see the status like is it logged in etc, you can delete or remove account, add new ones there too").
+
+1542. **A restored tab runs under its own accounts, never the ones in use now.** `tabs.json` keeps each local tab's
+extra accounts as `"accounts":{"claude":"<id>","codex":"<id>"}`, and only those: a tab under the default accounts writes
+no key, so a file with one account per AI is exactly as before. A restored tab starts with its own accounts (no key:
+the default ones, with no variable) even when another account is in use; a launch folder is a new tab and gets the
+accounts in use. A key that is not an 8-hex id of Claude or Codex reads as the default account, and an id the store no
+longer has falls back to the default. A Claude tab of an extra account resumes its saved session when that
+account's folder (`<profile>/accounts/claude/<id>/projects`, a junction to the user's own store, rule 1543) or the
+user's own store holds it, and with no saved session it gets the folder's newest free session as any tab does
+(changed 2026-12-13: the accounts share one store). With only the default accounts, the store's first read changes nothing in the
+quick view (no numbers forgotten, no poll restarted). Hidden sessions (rule 1302) still start under the accounts in use.
+Held by `a_tabs_own_accounts_round_trip_and_the_default_writes_nothing` and
+`a_claude_tab_of_an_extra_account_resumes_from_the_shared_store` (`flare-tabs` `restore.rs`),
+`a_tabs_variables_name_its_accounts_and_nothing_else` (`accounts.rs`), `an_extra_accounts_session_is_looked_up_in_its_folder_then_the_shared_store`
+(`sessions.rs`), `a_restored_tab_runs_under_its_own_account_and_keeps_it` (`appctl.rs`) and
+`a_switch_reads_the_account_again_and_the_first_read_switches_nothing` (`accounts_page.rs`). Source: Max, 2026-12-13 ("it needs a drop down since we're gonna use it to have multiple accounts for a given ai so you can easily switch"), spec `docs/superpowers/specs/2026-12-13-accounts-design.md`.
+
+1543. **Every account of an AI shares the user's conversations, and a Claude resume may cross accounts.** An extra
+Claude account's folder links `projects`, `todos` and `file-history` back to `~/.claude` as junctions (each only when
+it exists there) and `history.jsonl` as a hard link made once; Codex links `sessions` and `archived_sessions`, and
+`history.jsonl` and `session_index.jsonl` once. A history file the account already has is never replaced (no line is
+lost), and a real history folder it made before the sharing is renamed aside inside the account folder (`projects.own`,
+then `.own-2`), never merged into the user's. sqlite files are never linked. Nothing in `~/.claude` or `~/.codex` is
+written, moved or removed, and removing an account never reaches through these links. While this PC has more than one
+Claude account, every Claude resume Flare starts (the restore's line in pwsh, Windows PowerShell and cmd, and the
+"Start Claude" typed line) carries `--allow-account-switch`; with one account every command line is exactly as before,
+and the markers (new Claude, sign-in, Codex, agy) never carry it. Held by `an_accounts_conversations_are_the_users_own`
+and `removing_an_account_never_reaches_through_its_links` (`accounts.rs`),
+`a_resume_lets_another_account_continue_only_when_asked` (`flare-shells` `resume.rs`) and
+`a_claude_tab_of_an_extra_account_resumes_from_the_shared_store` (`flare-tabs` `restore.rs`). Source: Max, 2026-12-13 ("i want old tabs to update to the new account, i usually wanna use it when my weekly usage is up").
+
+1544. **A Claude account switch in the quick view moves each open Claude tab, never in the middle of work.** The tabs
+taken are local strip tabs whose Claude runs with a known session; plain shells, remote and hidden tabs, and Codex and
+agy tabs are left alone. A tab moves only once the new account is signed in (the default always; an extra one when its
+last check said Signed in, or with no check yet when its last read found its login file; Signed out and Login expired
+never) and Claude is idle with an empty prompt box (no turn, no question, no text typed). Then the "Claude sessions"
+runner ends it the safe way (rule 1381) and, once the shell is back at its prompt, the same tab gets a new shell, as a
+restored tab starts: the folder the session started in, the tab's other account variables plus the new Claude
+account's (none for the default), resuming the same session with `--allow-account-switch`; nothing is typed into the
+new shell, the old shell's exit never closes the tab, and `tabs.json` keeps the new account. A busy tab waits and moves
+the moment it rests; a draft or a question meanwhile puts it back to waiting. The latest pick wins, and picking the
+tab's own account again cancels its waiting move. Held by `account_moves.rs`'s tests,
+`a_move_waits_for_a_signed_in_account` (`accounts_page.rs`),
+`a_moved_tab_gets_a_new_shell_under_the_new_account_and_keeps_its_place` (`tab_host.rs`) and
+`a_switch_moves_each_claude_tab_once_it_rests`, `back_cancels_and_a_draft_holds_the_move` and
+`no_tab_moves_to_an_account_with_no_login` (`appctl` `claude_sessions_tests.rs`). Source: Max, 2026-12-13 ("i want old tabs to update to the new account, i usually wanna use it when my weekly usage is up").
+
+1545. **A move never leaves a conversation behind, never changes a tab's shell and never overrides the person's End.**
+Only a Claude in a shell whose new start can resume it moves (pwsh, Windows PowerShell, cmd, the macOS shells); a Claude
+in WSL or an unknown shell is never ended. The new shell is the tab's own kind, never the default shell picked since.
+Once "/exit" and its Enter went to Claude, the move is committed: a shell slower than the runner's wait to come back
+still starts again under the newest pick the moment its prompt shows. A tab moves to an extra account only after the
+switch's worker linked that account's conversations again (a failed link holds the moves; the next switch tries again),
+and a relink never makes a removed account's folder again. Link work on account folders runs one at a time. An End the
+person picks in the "Claude sessions" menu drops the tab's move (nothing starts again after it), and a tab with such an
+End under way is never handed to the runner by a move. Removing the account in use in Settings falls back to the
+default account and moves the open Claude tabs as a pick does. Held by
+`a_slow_exit_still_starts_again_once_the_shell_is_back` and
+`a_shell_that_cannot_resume_is_left_alone_and_an_end_cancels` (`account_moves.rs`), `a_moved_tab_keeps_its_own_shell`
+(`tab_host.rs`), `a_move_waits_for_a_signed_in_account` (`accounts_page.rs`),
+`a_relink_reports_its_links_and_never_brings_back_a_removed_folder` (`accounts.rs`) and
+`a_slow_exit_still_moves_and_an_end_stands` (`appctl` `claude_sessions_tests.rs`). Source: Max, 2026-12-13 ("i want old tabs to update to the new account, i usually wanna use it when my weekly usage is up").
+
+1546. **Codex's status check reads stderr too.** `codex login status` prints "Logged in using ChatGPT" on stderr and
+nothing on stdout, so a check that reads stdout alone shows a signed-in Codex as not signed in, however often the
+person signs in again (Max, 2026-12-13). The Codex check reads stdout, then stderr; Claude's and agy's checks read
+stdout only, where they print. Test: `agy_usage::tests::a_run_reads_stderr_only_when_asked`.

@@ -27,6 +27,8 @@ pub struct TabModel {
     agents: HashMap<String, AgentKind>,
     /// Each Claude tab's session as `tabs.json` saves it (rule 1286): the id its hooks named, or `SESSION_NEW`.
     sessions: HashMap<String, String>,
+    /// Each local tab's extra accounts (rule 1542), as (ai, id): its shell's, saved so a restored tab runs under them.
+    accounts: HashMap<String, Vec<(String, String)>>,
     /// Each remote tab's live state (remote sessions PR 3): the host's id of the tab and the output it read, which
     /// `tabs.json` keeps so a restart attaches to the same session (rule 288).
     remotes: HashMap<String, RemoteLive>,
@@ -84,6 +86,7 @@ impl TabModel {
             restore_done: false,
             agents: HashMap::new(),
             sessions: HashMap::new(),
+            accounts: HashMap::new(),
             remotes: HashMap::new(),
             hidden: Vec::new(),
             run: new_run(),
@@ -184,6 +187,7 @@ impl TabModel {
         self.state = tabs::close_tab(&self.state, id);
         self.agents.remove(id);
         self.sessions.remove(id);
+        self.accounts.remove(id);
         self.remotes.remove(id);
         self.after_change();
         true
@@ -252,6 +256,7 @@ impl TabModel {
         }
         self.agents.remove(id);
         self.sessions.remove(id);
+        self.accounts.remove(id);
         self.remotes.remove(id);
         true
     }
@@ -401,6 +406,20 @@ impl TabModel {
         }
     }
 
+    /// The extra accounts tab `id`'s shell started under (rule 1542); empty or none forgets them (the default accounts).
+    pub fn set_accounts(&mut self, id: &str, accounts: Vec<(String, String)>) {
+        if accounts.is_empty() {
+            self.accounts.remove(id);
+        } else {
+            self.accounts.insert(id.to_string(), accounts);
+        }
+    }
+
+    /// The extra accounts tab `id` runs under (rule 1542); empty for the default accounts.
+    pub fn accounts_of(&self, id: &str) -> &[(String, String)] {
+        self.accounts.get(id).map_or(&[], Vec::as_slice)
+    }
+
     pub fn session(&self, id: &str) -> Option<&str> {
         self.sessions.get(id).map(String::as_str)
     }
@@ -436,6 +455,7 @@ impl TabModel {
             }
             let id = self.open_hidden(&h.cwd, &h.opener, h.open_id.as_deref(), h.size, clock);
             spawn.push(Spawn {
+                accounts: None,
                 id,
                 cwd: h.cwd.clone(),
                 resume: h.resume.clone(),
@@ -472,6 +492,7 @@ impl TabModel {
                     Some(m) => {
                         let live = self.remotes.get(&t.id);
                         SavedTab {
+                            accounts: Vec::new(),
                             cwd: t.cwd.clone(),
                             agent: self.agent_kind(&t.id),
                             remote: Some(SavedRemote {
@@ -490,6 +511,7 @@ impl TabModel {
                             .then(|| self.session(&t.id).map(str::to_string))
                             .flatten();
                         SavedTab {
+                            accounts: self.accounts_of(&t.id).to_vec(),
                             cwd: t.cwd.clone(),
                             agent,
                             remote: None,
@@ -646,12 +668,14 @@ mod tests {
             m.saved().tabs,
             vec![
                 SavedTab {
+                    accounts: Vec::new(),
                     cwd: r"C:\a".into(),
                     agent: None,
                     remote: None,
                     session: None,
                 },
                 SavedTab {
+                    accounts: Vec::new(),
                     cwd: r"C:\b".into(),
                     agent: Some(AgentKind::Claude),
                     remote: None,
@@ -718,12 +742,14 @@ mod tests {
         let saved = SavedTabs {
             tabs: vec![
                 SavedTab {
+                    accounts: Vec::new(),
                     cwd: r"C:\a".into(),
                     agent: Some(AgentKind::Claude),
                     remote: None,
                     session: None,
                 },
                 SavedTab {
+                    accounts: Vec::new(),
                     cwd: r"C:\b".into(),
                     agent: None,
                     remote: None,
@@ -742,12 +768,14 @@ mod tests {
         let spawn = m.settle(&Restored {
             tabs: vec![
                 RestoredTab {
+                    accounts: None,
                     cwd: r"C:\a".into(),
                     resume: Some("s1".into()),
                     from: Some(0),
                     remote: None,
                 },
                 RestoredTab {
+                    accounts: None,
                     cwd: r"C:\b".into(),
                     resume: None,
                     from: Some(1),
@@ -770,6 +798,7 @@ mod tests {
     fn saved_if_restored_is_none_until_the_restore_answered() {
         let saved = SavedTabs {
             tabs: vec![SavedTab {
+                accounts: Vec::new(),
                 cwd: r"C:\a".into(),
                 agent: None,
                 remote: None,
@@ -782,6 +811,7 @@ mod tests {
         assert!(m.saved_if_restored().is_none());
         m.settle(&Restored {
             tabs: vec![RestoredTab {
+                accounts: None,
                 cwd: r"C:\a".into(),
                 resume: None,
                 from: Some(0),
@@ -1006,6 +1036,7 @@ mod hidden_tests {
         );
         let spawn = boot.settle(&Restored {
             tabs: vec![RestoredTab {
+                accounts: None,
                 cwd: r"C:\a".into(),
                 resume: None,
                 from: Some(0),

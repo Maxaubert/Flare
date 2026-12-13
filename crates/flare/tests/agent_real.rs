@@ -466,6 +466,8 @@ fn a_real_conpty_shell_is_handed_the_plugin_and_prints_the_agents_word() {
     let plugin = PluginEnv {
         dir: plugin_dir.clone(),
         on: true,
+        env: Vec::new(),
+        account_switch: false,
     };
     let live = Live::new(Some(test_env(&bin.path, &home.path)));
     live.spawn("t1", &home.path, "cmd", None, Some(&plugin));

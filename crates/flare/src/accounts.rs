@@ -1,0 +1,1549 @@
+//! Several logins per AI (rules 1533 to 1541, spec `docs/superpowers/specs/2026-12-13-accounts-design.md`): what is read
+//! of an account (email, plan), its status, its folder and the links back to the user's own setup, the environment a
+//! new tab gets, and the door to all of it ([`AccountsIo`]): the real one for the app, a fake for the tests, `--e2e`
+//! and the scenes, so none of them reads the real `~/.claude`, `~/.codex` or agy's login or starts a program.
+//!
+//! The store is `flare_settings::accounts` (`<profile>/accounts.json`). An extra account lives in
+//! `<profile>/accounts/<ai>/<id>/`: Claude runs with `CLAUDE_CONFIG_DIR` there, Codex with `CODEX_HOME`. The default
+//! account adds no variable at all.
+//!
+//! Emails never leave this PC and are never logged ([`Email`]'s `Debug` hides them); tokens are never read here: only
+//! `loggedIn`, the email and the plan.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::time::Duration;
+
+use serde_json::Value;
+
+pub use flare_settings::accounts::{
+    AIS, Accounts, DEFAULT_ID, Email, avatar_rel, dir_rel, initial, multi,
+};
+pub use flare_settings::page::accounts::Status;
+
+/// The variable that moves Claude Code's folder.
+pub const CLAUDE_VAR: &str = "CLAUDE_CONFIG_DIR";
+/// The variable that moves Codex's folder.
+pub const CODEX_VAR: &str = "CODEX_HOME";
+/// Variables a Claude status check never inherits: any of them would make `claude auth status` speak of a key, not
+/// the account's login.
+pub const CLAUDE_TOKEN_VARS: [&str; 3] = [
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "CLAUDE_CODE_OAUTH_TOKEN",
+];
+/// One status check's budget.
+pub const CHECK_MAX: Duration = Duration::from_secs(20);
+/// The default avatar's size when a picture is copied in (px, square).
+pub const AVATAR_PX: u32 = 128;
+/// The biggest picture read (bytes).
+pub const AVATAR_MAX_BYTES: u64 = 20 * 1024 * 1024;
+
+/// The setup a new Claude account shares with the user's own `~/.claude` (rule 1539): folders as junctions, files as
+/// hard links made again before each session start. The login stays per account; the conversations are shared through
+/// [`link_history`] (rule 1543).
+pub const CLAUDE_SHARED_DIRS: [&str; 6] = [
+    "hooks",
+    "skills",
+    "plugins",
+    "agents",
+    "commands",
+    "output-styles",
+];
+pub const CLAUDE_SHARED_FILES: [&str; 4] = [
+    "settings.json",
+    "settings.local.json",
+    "CLAUDE.md",
+    "keybindings.json",
+];
+/// What a new Codex account shares with `~/.codex`.
+pub const CODEX_SHARED_DIRS: [&str; 3] = ["prompts", "rules", "skills"];
+pub const CODEX_SHARED_FILES: [&str; 2] = ["config.toml", "AGENTS.md"];
+
+/// The conversations every Claude account of this PC shares with `~/.claude` (rule 1543; Max, 2026-12-13: "i want old
+/// tabs to update to the new account"): the transcripts a resume reads (`projects`), the to-do lists and the file
+/// checkpoints of each session, as junctions. A tab moved to another account finds its session there.
+pub const CLAUDE_HISTORY_DIRS: [&str; 3] = ["projects", "todos", "file-history"];
+/// The prompt history (the Up key's list), a hard link made once: Claude adds lines to it in place.
+pub const CLAUDE_HISTORY_FILES: [&str; 1] = ["history.jsonl"];
+/// Codex's shared conversations: its session files (`codex resume` reads them) and the archived ones.
+pub const CODEX_HISTORY_DIRS: [&str; 2] = ["sessions", "archived_sessions"];
+/// Codex's prompt history and its session names, hard links made once.
+pub const CODEX_HISTORY_FILES: [&str; 2] = ["history.jsonl", "session_index.jsonl"];
+/// The name a history folder an account had of its own before the sharing is kept under, inside the account's folder:
+/// `projects.own`, then `projects.own-2` and so on.
+pub const OWN_SUFFIX: &str = ".own";
+
+/// A new extra account's id: 32 bits from the time and the process's random hasher keys.
+pub fn new_id() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    h.write_u128(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos()),
+    );
+    flare_settings::accounts::id_from(h.finish() as u32)
+}
+
+/// The variable an AI's account folder goes in.
+pub fn var_of(ai: &str) -> Option<&'static str> {
+    match ai {
+        "claude" => Some(CLAUDE_VAR),
+        "codex" => Some(CODEX_VAR),
+        _ => None,
+    }
+}
+
+/// An extra account's folder: `<profile>/accounts/<ai>/<id>`; `None` for the default account.
+pub fn account_dir(profile: &Path, ai: &str, id: &str) -> Option<PathBuf> {
+    dir_rel(ai, id).map(|rel| rel.split('/').fold(profile.to_path_buf(), |p, s| p.join(s)))
+}
+
+/// An account's own picture's file.
+pub fn avatar_file(profile: &Path, ai: &str, id: &str) -> Option<PathBuf> {
+    avatar_rel(ai, id).map(|rel| rel.split('/').fold(profile.to_path_buf(), |p, s| p.join(s)))
+}
+
+/// The accounts a new tab runs under: each AI's account in use that is not its default, as (ai, id).
+pub fn tab_accounts(a: &Accounts) -> Vec<(String, String)> {
+    AIS.iter()
+        .filter(|ai| multi(ai))
+        .filter(|ai| a.active_id(ai) != DEFAULT_ID)
+        .map(|ai| ((*ai).to_string(), a.active_id(ai).to_string()))
+        .collect()
+}
+
+/// The environment a tab's shell gets for `picks` (rule 1535): `CLAUDE_CONFIG_DIR` and `CODEX_HOME` for an extra
+/// account; nothing for a default one, and nothing for an id `known` says is gone (it falls back to the default).
+pub fn tab_env(
+    profile: &Path,
+    picks: &[(String, String)],
+    known: &dyn Fn(&str, &str) -> bool,
+) -> Vec<(String, String)> {
+    picks
+        .iter()
+        .filter(|(ai, id)| known(ai, id))
+        .filter_map(|(ai, id)| {
+            let var = var_of(ai)?;
+            let dir = account_dir(profile, ai, id)?;
+            Some((var.to_string(), dir.to_string_lossy().into_owned()))
+        })
+        .collect()
+}
+
+/// The accounts a tab's variables name (rule 1542), as (ai, id): each variable of [`tab_env`] whose folder is an extra
+/// account's (`.../accounts/<ai>/<id>`). What `tabs.json` keeps, so a restored tab runs under them again.
+pub fn picks_of_env(env: &[(String, String)]) -> Vec<(String, String)> {
+    env.iter()
+        .filter_map(|(var, dir)| {
+            let ai = AIS
+                .into_iter()
+                .find(|ai| var_of(ai) == Some(var.as_str()))?;
+            let p = Path::new(dir);
+            let id = p.file_name()?.to_str()?;
+            let parent = p.parent()?;
+            let ok = parent.file_name()?.to_str()? == ai
+                && parent.parent()?.file_name()?.to_str()? == "accounts"
+                && dir_rel(ai, id).is_some();
+            ok.then(|| (ai.to_string(), id.to_string()))
+        })
+        .collect()
+}
+
+// ---- the active folders the usage sources read ----
+
+static ACTIVE: RwLock<[Option<PathBuf>; 2]> = RwLock::new([None, None]);
+
+fn slot(ai: &str) -> Option<usize> {
+    match ai {
+        "claude" => Some(0),
+        "codex" => Some(1),
+        _ => None,
+    }
+}
+
+/// The window sets the folder of the account in use (`None` for the default account): the quick view's sources read
+/// that account's login only (rule 1536), never another.
+pub fn set_active_dir(ai: &str, dir: Option<PathBuf>) {
+    if let Some(i) = slot(ai) {
+        ACTIVE.write().unwrap_or_else(PoisonError::into_inner)[i] = dir;
+    }
+}
+
+/// The folder of `ai`'s account in use, when it is an extra account.
+pub fn active_dir(ai: &str) -> Option<PathBuf> {
+    slot(ai).and_then(|i| ACTIVE.read().unwrap_or_else(PoisonError::into_inner)[i].clone())
+}
+
+// ---- reading an account ----
+
+/// What was read of an account.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AccountRead {
+    pub email: Option<Email>,
+    pub plan: Option<String>,
+    /// The account's login file is there (Claude's `.credentials.json`, Codex's `auth.json`; agy: it named an email).
+    /// Open tabs are moved to an extra account only once it is (rule 1544): a session started with no login would
+    /// stop at the sign-in.
+    pub login: bool,
+}
+
+/// Claude's folder and its `.claude.json` for an account: the default account's are `~/.claude` and `~/.claude.json`
+/// (or the folder `CLAUDE_CONFIG_DIR` names, with its own `.claude.json`); an extra account's are its folder and
+/// `<folder>/.claude.json`.
+pub fn claude_paths(home: &Path, dir: Option<&Path>, env_dir: Option<&Path>) -> (PathBuf, PathBuf) {
+    match dir.or(env_dir) {
+        Some(d) => (d.to_path_buf(), d.join(".claude.json")),
+        None => (home.join(".claude"), home.join(".claude.json")),
+    }
+}
+
+/// The email and plan in a `.claude.json`'s `oauthAccount` (`emailAddress`, `planDisplayName`). Nothing else of the
+/// file is kept.
+pub fn claude_account_from(json: &str) -> AccountRead {
+    let Ok(v) = serde_json::from_str::<Value>(json) else {
+        return AccountRead::default();
+    };
+    let o = v.get("oauthAccount");
+    AccountRead {
+        email: o
+            .and_then(|o| o.get("emailAddress"))
+            .and_then(Value::as_str)
+            .and_then(Email::new),
+        plan: o
+            .and_then(|o| o.get("planDisplayName"))
+            .and_then(Value::as_str)
+            .and_then(flare_settings::accounts::clean_plan),
+        login: false,
+    }
+}
+
+/// The email and plan in Codex's `auth.json`: its `tokens.id_token`'s claims, read locally (`email`, and the ChatGPT
+/// plan under `https://api.openai.com/auth`). The tokens themselves are dropped unread.
+pub fn codex_account_from(auth: &str) -> AccountRead {
+    let Ok(v) = serde_json::from_str::<Value>(auth) else {
+        return AccountRead::default();
+    };
+    let Some(c) = v
+        .pointer("/tokens/id_token")
+        .and_then(Value::as_str)
+        .and_then(crate::codex_usage::jwt_claims)
+    else {
+        return AccountRead::default();
+    };
+    AccountRead {
+        email: c.get("email").and_then(Value::as_str).and_then(Email::new),
+        plan: c
+            .pointer("/https:~1~1api.openai.com~1auth/chatgpt_plan_type")
+            .and_then(Value::as_str)
+            .map(crate::usage_api::capital)
+            .and_then(|p| flare_settings::accounts::clean_plan(&p)),
+        login: false,
+    }
+}
+
+/// The email in `agy login --status`'s words: "Signed in as <email> (Google OAuth).".
+pub fn agy_email_from(out: &str) -> Option<Email> {
+    let rest = out.split("Signed in as ").nth(1)?;
+    let end = rest
+        .find(" (")
+        .or_else(|| rest.find('\n'))
+        .unwrap_or(rest.len());
+    Email::new(rest[..end].trim_end_matches('.'))
+}
+
+// ---- the status ----
+
+/// Claude's status from `claude auth status`'s JSON (rule 1536): `loggedIn` true is Signed in; false with a
+/// credentials file is Login expired (it was signed in and the login no longer works); false with none is Signed out.
+/// Words that are not its JSON read as Signed out only with no credentials file, else Login expired.
+pub fn claude_status_from(out: &str, creds_there: bool) -> Status {
+    let logged = serde_json::from_str::<Value>(out.trim())
+        .ok()
+        .and_then(|v| v.get("loggedIn").and_then(Value::as_bool));
+    match logged {
+        Some(true) => Status::SignedIn,
+        _ if creds_there => Status::Expired,
+        _ => Status::SignedOut,
+    }
+}
+
+/// Codex's status from `codex login status` (rule 1536): "Logged in" is Signed in; otherwise Login expired with an
+/// `auth.json`, Signed out without one.
+pub fn codex_status_from(out: &str, auth_there: bool) -> Status {
+    let lower = out.to_ascii_lowercase();
+    if lower.contains("logged in") && !lower.contains("not logged in") {
+        Status::SignedIn
+    } else if auth_there {
+        Status::Expired
+    } else {
+        Status::SignedOut
+    }
+}
+
+/// agy's status from `agy login --status`: "Signed in as" is Signed in; anything else Signed out.
+pub fn agy_status_from(out: &str) -> Status {
+    if out.contains("Signed in as") {
+        Status::SignedIn
+    } else {
+        Status::SignedOut
+    }
+}
+
+/// A program on PATH (each of `names` in each folder), else `fallback` when it is a file.
+pub fn program_on(
+    path_var: Option<&std::ffi::OsStr>,
+    names: &[&str],
+    fallback: Option<PathBuf>,
+) -> Option<PathBuf> {
+    if let Some(pv) = path_var {
+        for dir in std::env::split_paths(pv) {
+            for n in names {
+                let p = dir.join(n);
+                // sync-ok: the accounts worker, never the UI thread
+                if p.is_file() {
+                    return Some(p);
+                }
+            }
+        }
+    }
+    // sync-ok: the accounts worker, never the UI thread
+    fallback.filter(|p| p.is_file())
+}
+
+/// This PC's program for `ai` (`claude`, `codex`; agy through `agy_usage`).
+fn program_here(ai: &str, home: Option<&Path>) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH");
+    match ai {
+        "claude" => program_on(
+            path.as_deref(),
+            if cfg!(windows) {
+                &["claude.exe", "claude.cmd"]
+            } else {
+                &["claude"]
+            },
+            home.map(|h| {
+                h.join(".local").join("bin").join(if cfg!(windows) {
+                    "claude.exe"
+                } else {
+                    "claude"
+                })
+            }),
+        ),
+        "codex" => program_on(
+            path.as_deref(),
+            if cfg!(windows) {
+                &["codex.exe", "codex.cmd"]
+            } else {
+                &["codex"]
+            },
+            None,
+        ),
+        "agy" => crate::agy_usage::agy_program_here(),
+        _ => None,
+    }
+}
+
+// ---- the shared setup ----
+
+/// What an AI's account shares with the user's own folder: (folders, files).
+pub fn shared_of(ai: &str) -> (&'static [&'static str], &'static [&'static str]) {
+    match ai {
+        "claude" => (&CLAUDE_SHARED_DIRS, &CLAUDE_SHARED_FILES),
+        "codex" => (&CODEX_SHARED_DIRS, &CODEX_SHARED_FILES),
+        _ => (&[], &[]),
+    }
+}
+
+/// What an AI's accounts share of their conversations with the user's own folder (rule 1543): (folders, files).
+pub fn history_of(ai: &str) -> (&'static [&'static str], &'static [&'static str]) {
+    match ai {
+        "claude" => (&CLAUDE_HISTORY_DIRS, &CLAUDE_HISTORY_FILES),
+        "codex" => (&CODEX_HISTORY_DIRS, &CODEX_HISTORY_FILES),
+        _ => (&[], &[]),
+    }
+}
+
+/// A free name for `name` kept aside in `acct` (`<name>.own`, `<name>.own-2`, ...).
+fn aside_name(acct: &Path, name: &str) -> PathBuf {
+    let first = acct.join(format!("{name}{OWN_SUFFIX}"));
+    // sync-ok: the accounts worker or a tab's start worker
+    if !first.exists() && !is_link(&first) {
+        return first;
+    }
+    (2..)
+        .map(|n| acct.join(format!("{name}{OWN_SUFFIX}-{n}")))
+        // sync-ok: the accounts worker or a tab's start worker
+        .find(|p| !p.exists() && !is_link(p))
+        .unwrap_or_else(|| acct.join(format!("{name}{OWN_SUFFIX}-x")))
+}
+
+/// Links an account's conversations back to the user's own folder `main` (rule 1543), so every account of the AI sees
+/// the same sessions: each history folder that exists in `main` becomes a junction (a symbolic link on macOS). A real
+/// folder the account made before the sharing is first renamed aside inside the account's folder
+/// (`projects.own`), never merged and never moved into `main`. Each history file is hard linked once, when the
+/// account has none (another drive: not shared); one it has is left as it is, so no line is ever lost. Nothing in
+/// `main` is ever written, moved or removed.
+pub fn link_history(ai: &str, main: &Path, acct: &Path) -> std::io::Result<()> {
+    let (dirs, files) = history_of(ai);
+    // sync-ok: the accounts worker or a tab's start worker
+    std::fs::create_dir_all(acct)?;
+    for d in dirs {
+        let from = main.join(d);
+        let to = acct.join(d);
+        // sync-ok: the accounts worker or a tab's start worker
+        if !from.is_dir() {
+            continue;
+        }
+        if is_link(&to) {
+            // sync-ok: the accounts worker or a tab's start worker
+            if to.is_dir() {
+                continue;
+            }
+            remove_link(&to)?;
+        // sync-ok: the accounts worker or a tab's start worker
+        } else if to.exists() {
+            // sync-ok: the account folder's own names only
+            std::fs::rename(&to, aside_name(acct, d))?;
+        }
+        dir_link(&from, &to)?;
+    }
+    for f in files {
+        let from = main.join(f);
+        let to = acct.join(f);
+        // sync-ok: the accounts worker or a tab's start worker
+        if !from.is_file() || to.exists() || is_link(&to) {
+            continue;
+        }
+        // sync-ok: the accounts worker or a tab's start worker; another drive: not shared
+        let _ = std::fs::hard_link(&from, &to);
+    }
+    Ok(())
+}
+
+/// One linking, relinking or removal of an account folder at a time in this process (rule 1545): two workers linking
+/// the same folder at once could set aside a junction the other is making.
+static LINKING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Whether `p` is a link of any kind (a symbolic link or a junction), never followed.
+pub fn is_link(p: &Path) -> bool {
+    // sync-ok: the accounts worker, never the UI thread
+    let Ok(m) = std::fs::symlink_metadata(p) else {
+        return false;
+    };
+    if m.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    }
+    #[cfg(not(windows))]
+    false
+}
+
+/// Links `acct` back to the user's own folder `main` (rule 1539): each shared folder that exists in `main` and is not
+/// in `acct` yet becomes a junction (a symbolic link on macOS); each shared file of `main` is linked again (a hard link,
+/// else a copy), so the user's own file always wins. Nothing in `main` is ever written, moved or removed. A shared
+/// name in `acct` that is a real folder (not a link) is left as it is.
+pub fn link_shared(ai: &str, main: &Path, acct: &Path) -> std::io::Result<()> {
+    let (dirs, files) = shared_of(ai);
+    // sync-ok: the accounts worker or a tab's start worker
+    std::fs::create_dir_all(acct)?;
+    for d in dirs {
+        let from = main.join(d);
+        let to = acct.join(d);
+        // sync-ok: the accounts worker or a tab's start worker
+        if !from.is_dir() {
+            continue;
+        }
+        if is_link(&to) {
+            // sync-ok: the accounts worker or a tab's start worker
+            if to.is_dir() {
+                continue;
+            }
+            // A link whose folder is gone: made again.
+            remove_link(&to)?;
+        } else if to.exists() {
+            continue;
+        }
+        dir_link(&from, &to)?;
+    }
+    for f in files {
+        let from = main.join(f);
+        let to = acct.join(f);
+        // sync-ok: the accounts worker or a tab's start worker
+        if !from.is_file() {
+            continue;
+        }
+        if is_link(&to) {
+            remove_link(&to)?;
+        // sync-ok: the accounts worker or a tab's start worker
+        } else if to.is_file() {
+            // sync-ok: the account folder's own name only; the user's file is never touched
+            std::fs::remove_file(&to)?;
+        }
+        // sync-ok: the accounts worker or a tab's start worker
+        if std::fs::hard_link(&from, &to).is_err() {
+            // sync-ok: another drive: a copy, made again before the next session
+            std::fs::copy(&from, &to)?;
+        }
+    }
+    Ok(())
+}
+
+/// Removes a link itself, never what it points at.
+fn remove_link(p: &Path) -> std::io::Result<()> {
+    // A junction or a folder link goes with `remove_dir` (it removes the link only), a file link with `remove_file`.
+    // sync-ok: the accounts worker
+    std::fs::remove_dir(p).or_else(|_| std::fs::remove_file(p)) // sync-ok: the accounts worker
+}
+
+/// A folder link: a junction on Windows (no admin needed), a symbolic link elsewhere.
+pub fn dir_link(target: &Path, link: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        junction::make(target, link)
+    }
+    #[cfg(not(windows))]
+    {
+        std::os::unix::fs::symlink(target, link)
+    }
+}
+
+/// Whether any link is left anywhere under `dir` (links are never followed).
+fn any_link_under(dir: &Path) -> bool {
+    // sync-ok: the accounts worker
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    rd.flatten().any(|e| {
+        let p = e.path();
+        // sync-ok: the accounts worker
+        is_link(&p) || (p.is_dir() && any_link_under(&p))
+    })
+}
+
+/// Deletes an extra account's folder (rule 1538): every link at its top level is unlinked on its own first (never
+/// followed), Flare checks that no link is left anywhere under it, and only then deletes the folder. A file held open
+/// (a session still running under the account) makes it fail, and what is left stays.
+pub fn remove_account_dir(acct: &Path) -> std::io::Result<()> {
+    // sync-ok: the accounts worker
+    if !acct.exists() {
+        return Ok(());
+    }
+    // sync-ok: the accounts worker
+    for e in std::fs::read_dir(acct)?.flatten() {
+        let p = e.path();
+        if is_link(&p) {
+            remove_link(&p)?;
+        }
+    }
+    if any_link_under(acct) {
+        return Err(std::io::Error::other(
+            "a link is left in the account folder",
+        ));
+    }
+    // sync-ok: the accounts worker, after every link is gone
+    std::fs::remove_dir_all(acct)
+}
+
+#[cfg(windows)]
+mod junction {
+    //! A directory junction (a mount point reparse point), which any user may make: `FSCTL_SET_REPARSE_POINT` on a new
+    //! empty folder.
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::Path;
+
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_WRITE,
+        OPEN_EXISTING,
+    };
+    use windows_sys::Win32::System::IO::DeviceIoControl;
+
+    const FSCTL_SET_REPARSE_POINT: u32 = 0x0009_00A4;
+    const IO_REPARSE_TAG_MOUNT_POINT: u32 = 0xA000_0003;
+
+    fn wide(s: &std::ffi::OsStr) -> Vec<u16> {
+        s.encode_wide().collect()
+    }
+
+    pub fn make(target: &Path, link: &Path) -> std::io::Result<()> {
+        let target = std::path::absolute(target)?;
+        let mut t = target.as_os_str().to_string_lossy().into_owned();
+        if let Some(rest) = t.strip_prefix(r"\\?\") {
+            t = rest.to_string();
+        }
+        let print: Vec<u16> = t.encode_utf16().collect();
+        let sub: Vec<u16> = format!(r"\??\{t}").encode_utf16().collect();
+        // sync-ok: the accounts worker or a tab's start worker
+        std::fs::create_dir(link)?;
+        let done = set_point(link, &sub, &print);
+        if done.is_err() {
+            // sync-ok: the empty folder just made, nothing else
+            let _ = std::fs::remove_dir(link);
+        }
+        done
+    }
+
+    fn set_point(link: &Path, sub: &[u16], print: &[u16]) -> std::io::Result<()> {
+        let sub_b = sub.len() * 2;
+        let print_b = print.len() * 2;
+        // The path buffer: the substitute name, a NUL, the print name, a NUL.
+        let path_len = sub_b + 2 + print_b + 2;
+        let data_len = 8 + path_len;
+        let mut buf: Vec<u8> = Vec::with_capacity(8 + data_len);
+        buf.extend_from_slice(&IO_REPARSE_TAG_MOUNT_POINT.to_le_bytes());
+        buf.extend_from_slice(&(data_len as u16).to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(&(sub_b as u16).to_le_bytes());
+        buf.extend_from_slice(&((sub_b + 2) as u16).to_le_bytes());
+        buf.extend_from_slice(&(print_b as u16).to_le_bytes());
+        for u in sub.iter().chain(&[0u16]).chain(print).chain(&[0u16]) {
+            buf.extend_from_slice(&u.to_le_bytes());
+        }
+        let mut name = wide(link.as_os_str());
+        name.push(0);
+        // SAFETY: `name` is a NUL-terminated wide string that lives across the call; the other arguments are plain
+        // flags and null pointers the API allows.
+        let h = unsafe {
+            CreateFileW(
+                name.as_ptr(),
+                FILE_GENERIC_WRITE,
+                0,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+                std::ptr::null_mut(),
+            )
+        };
+        if h == INVALID_HANDLE_VALUE {
+            return Err(std::io::Error::last_os_error());
+        }
+        let mut got = 0u32;
+        // SAFETY: `h` is the live handle just opened; `buf` is the whole reparse buffer and outlives the call; no
+        // output buffer is asked for.
+        let ok = unsafe {
+            DeviceIoControl(
+                h,
+                FSCTL_SET_REPARSE_POINT,
+                buf.as_ptr().cast(),
+                buf.len() as u32,
+                std::ptr::null_mut(),
+                0,
+                &mut got,
+                std::ptr::null_mut(),
+            )
+        };
+        let err = std::io::Error::last_os_error();
+        // SAFETY: the handle is owned here and closed once.
+        unsafe {
+            CloseHandle(h);
+        }
+        if ok == 0 { Err(err) } else { Ok(()) }
+    }
+}
+
+// ---- the avatar ----
+
+/// Copies a picture into Flare's data as the account's avatar (rule 1541): read (PNG or JPG, at most
+/// [`AVATAR_MAX_BYTES`]), cropped to its centre square, scaled to [`AVATAR_PX`] and written as PNG at `dest`. The
+/// picked file itself is never changed.
+pub fn import_avatar(src: &Path, dest: &Path) -> Result<(), String> {
+    // sync-ok: the accounts worker, never the UI thread
+    let size = std::fs::metadata(src)
+        .map_err(|_| "The picture could not be read.".to_string())?
+        .len();
+    if size > AVATAR_MAX_BYTES {
+        return Err("The picture is too large.".into());
+    }
+    // sync-ok: the accounts worker, never the UI thread
+    let bytes = std::fs::read(src).map_err(|_| "The picture could not be read.".to_string())?;
+    let img = image::load_from_memory(&bytes)
+        .map_err(|_| "That file is not a PNG or JPG picture.".to_string())?;
+    let side = img.width().min(img.height());
+    if side == 0 {
+        return Err("That file is not a PNG or JPG picture.".into());
+    }
+    let x = (img.width() - side) / 2;
+    let y = (img.height() - side) / 2;
+    let square = img.crop_imm(x, y, side, side);
+    let out = square.resize_exact(AVATAR_PX, AVATAR_PX, image::imageops::FilterType::Lanczos3);
+    if let Some(parent) = dest.parent() {
+        // sync-ok: the accounts worker, never the UI thread
+        std::fs::create_dir_all(parent)
+            .map_err(|_| "The picture could not be saved.".to_string())?;
+    }
+    let mut png = Vec::new();
+    out.to_rgba8()
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .map_err(|_| "The picture could not be saved.".to_string())?;
+    // A whole file or none: a temp file renamed over the old picture.
+    let tmp = dest.with_extension("png.tmp");
+    // sync-ok: the accounts worker, never the UI thread
+    std::fs::write(&tmp, &png)
+        // sync-ok: the accounts worker, never the UI thread
+        .and_then(|()| std::fs::rename(&tmp, dest))
+        .map_err(|_| {
+            // sync-ok: the accounts worker; Flare's own temp file
+            let _ = std::fs::remove_file(&tmp);
+            "The picture could not be saved.".to_string()
+        })
+}
+
+// ---- the door ----
+
+/// Everything the accounts touch outside Flare: the real one reads the user's own folders and runs the AIs'
+/// programs; the fake (tests, `--e2e`, the scenes) reads and runs nothing.
+pub trait AccountsIo: Send + Sync {
+    /// The profile folder (`accounts.json`, `accounts/`, `avatars/`).
+    fn profile(&self) -> PathBuf;
+    /// The store. BLOCKING (a small file).
+    fn load(&self) -> Accounts;
+    /// BLOCKING (a small file).
+    fn save(&self, a: &Accounts) -> std::io::Result<()>;
+    /// What can be read of an account now. BLOCKING (file reads; agy: a program run).
+    fn read(&self, ai: &str, id: &str) -> AccountRead;
+    /// The account's status. BLOCKING (a program run, at most [`CHECK_MAX`]).
+    fn check(&self, ai: &str, id: &str) -> Status;
+    /// Makes an extra account's folder with its links. BLOCKING.
+    fn make(&self, ai: &str, id: &str) -> std::io::Result<()>;
+    /// Links an extra account's folder again before a session starts in it. BLOCKING (a tab's start worker). True
+    /// when its shared conversations are linked (rule 1545); nothing is made for an account whose folder is gone.
+    fn relink(&self, ai: &str, id: &str) -> bool;
+    /// Deletes an extra account's folder (links first). BLOCKING.
+    fn remove(&self, ai: &str, id: &str) -> std::io::Result<()>;
+    /// Copies a picture in as the account's avatar. BLOCKING.
+    fn import_avatar(&self, ai: &str, id: &str, src: &Path) -> Result<(), String>;
+    /// Deletes the account's own picture. BLOCKING.
+    fn drop_avatar(&self, ai: &str, id: &str);
+    /// The folder "Open its folder" shows.
+    fn folder(&self, ai: &str, id: &str) -> Option<PathBuf>;
+    /// agy's program is on this PC. BLOCKING (a PATH look).
+    fn agy_here(&self) -> bool;
+}
+
+/// The real door.
+pub struct RealIo {
+    pub profile: PathBuf,
+    pub home: Option<PathBuf>,
+}
+
+impl RealIo {
+    fn main_dir(&self, ai: &str) -> Option<PathBuf> {
+        let home = self.home.as_deref()?;
+        match ai {
+            "claude" => Some(claude_paths(home, None, None).0),
+            "codex" => crate::codex_usage::codex_home_of(None, Some(home)),
+            _ => None,
+        }
+    }
+
+    /// The folder an account's login lives in (the default's: the user's own).
+    fn login_dir(&self, ai: &str, id: &str) -> Option<PathBuf> {
+        if id == DEFAULT_ID {
+            match ai {
+                "claude" => {
+                    let env = std::env::var_os(CLAUDE_VAR)
+                        .filter(|v| !v.is_empty())
+                        .map(PathBuf::from);
+                    Some(claude_paths(self.home.as_deref()?, None, env.as_deref()).0)
+                }
+                // The user's own Codex home, never the extra account in use (`codex_home` follows that one).
+                "codex" => crate::codex_usage::codex_home_of(
+                    std::env::var_os(CODEX_VAR).as_deref(),
+                    self.home.as_deref(),
+                ),
+                _ => None,
+            }
+        } else {
+            account_dir(&self.profile, ai, id)
+        }
+    }
+}
+
+impl AccountsIo for RealIo {
+    fn profile(&self) -> PathBuf {
+        self.profile.clone()
+    }
+
+    fn load(&self) -> Accounts {
+        flare_settings::accounts::load(&self.profile)
+    }
+
+    fn save(&self, a: &Accounts) -> std::io::Result<()> {
+        flare_settings::accounts::save(&self.profile, a)
+    }
+
+    fn read(&self, ai: &str, id: &str) -> AccountRead {
+        match ai {
+            "claude" => {
+                let Some(home) = self.home.as_deref() else {
+                    return AccountRead::default();
+                };
+                let env = std::env::var_os(CLAUDE_VAR)
+                    .filter(|v| !v.is_empty())
+                    .map(PathBuf::from);
+                let dir = (id != DEFAULT_ID)
+                    .then(|| account_dir(&self.profile, ai, id))
+                    .flatten();
+                if id != DEFAULT_ID && dir.is_none() {
+                    return AccountRead::default();
+                }
+                let (cfg, json) = claude_paths(home, dir.as_deref(), env.as_deref());
+                // sync-ok: the accounts worker, never the UI thread
+                let mut r = std::fs::read_to_string(json)
+                    .map(|t| claude_account_from(&t))
+                    .unwrap_or_default();
+                let creds = cfg.join(".credentials.json");
+                if r.plan.is_none() {
+                    // sync-ok: the accounts worker, never the UI thread
+                    r.plan = std::fs::read_to_string(&creds)
+                        .ok()
+                        .and_then(|t| crate::usage_api::plan_from(&t));
+                }
+                // sync-ok: the accounts worker, never the UI thread
+                r.login = creds.is_file();
+                r
+            }
+            "codex" => self
+                .login_dir(ai, id)
+                // sync-ok: the accounts worker, never the UI thread
+                .and_then(|d| std::fs::read_to_string(d.join("auth.json")).ok())
+                .map(|t| AccountRead {
+                    login: true,
+                    ..codex_account_from(&t)
+                })
+                .unwrap_or_default(),
+            "agy" => {
+                let Some(p) = program_here("agy", self.home.as_deref()) else {
+                    return AccountRead::default();
+                };
+                let opts = crate::agy_usage::RunOpts {
+                    low: true,
+                    ..Default::default()
+                };
+                match crate::agy_usage::run_with(&p, &["login", "--status"], &opts, CHECK_MAX) {
+                    Ok((_, out)) => {
+                        let email = agy_email_from(&out);
+                        AccountRead {
+                            login: email.is_some(),
+                            email,
+                            plan: None,
+                        }
+                    }
+                    Err(_) => AccountRead::default(),
+                }
+            }
+            _ => AccountRead::default(),
+        }
+    }
+
+    fn check(&self, ai: &str, id: &str) -> Status {
+        let Some(program) = program_here(ai, self.home.as_deref()) else {
+            return Status::SignedOut;
+        };
+        let mut opts = crate::agy_usage::RunOpts {
+            low: true,
+            ..Default::default()
+        };
+        let dir = self.login_dir(ai, id);
+        if id != DEFAULT_ID
+            && let (Some(var), Some(d)) = (var_of(ai), &dir)
+        {
+            opts.set.push((var.to_string(), d.clone().into_os_string()));
+        }
+        match ai {
+            "claude" => {
+                opts.remove.extend(CLAUDE_TOKEN_VARS);
+                // sync-ok: the accounts worker, never the UI thread
+                let creds = dir
+                    .as_ref()
+                    .is_some_and(|d| d.join(".credentials.json").is_file());
+                match crate::agy_usage::run_with(&program, &["auth", "status"], &opts, CHECK_MAX) {
+                    Ok((_, out)) => claude_status_from(&out, creds),
+                    Err(_) => Status::Unknown,
+                }
+            }
+            "codex" => {
+                // sync-ok: the accounts worker, never the UI thread
+                let auth = dir.as_ref().is_some_and(|d| d.join("auth.json").is_file());
+                // Codex prints "Logged in using ChatGPT" on stderr, not stdout (rule 1546).
+                opts.stderr = true;
+                match crate::agy_usage::run_with(&program, &["login", "status"], &opts, CHECK_MAX) {
+                    Ok((_, out)) => codex_status_from(&out, auth),
+                    Err(_) => Status::Unknown,
+                }
+            }
+            "agy" => {
+                match crate::agy_usage::run_with(&program, &["login", "--status"], &opts, CHECK_MAX)
+                {
+                    Ok((_, out)) => agy_status_from(&out),
+                    Err(_) => Status::Unknown,
+                }
+            }
+            _ => Status::Unknown,
+        }
+    }
+
+    fn make(&self, ai: &str, id: &str) -> std::io::Result<()> {
+        let _one = LINKING.lock().unwrap_or_else(PoisonError::into_inner);
+        let acct = account_dir(&self.profile, ai, id)
+            .ok_or_else(|| std::io::Error::other("not an extra account"))?;
+        match self.main_dir(ai) {
+            Some(main) => {
+                link_shared(ai, &main, &acct)?;
+                link_history(ai, &main, &acct)
+            }
+            // sync-ok: the accounts worker
+            None => std::fs::create_dir_all(&acct),
+        }
+    }
+
+    fn relink(&self, ai: &str, id: &str) -> bool {
+        let _one = LINKING.lock().unwrap_or_else(PoisonError::into_inner);
+        let (Some(main), Some(acct)) = (self.main_dir(ai), account_dir(&self.profile, ai, id))
+        else {
+            return true;
+        };
+        // A removed account's folder (a tab restored under it, a late worker) is never made again: its links would
+        // reach every conversation and nothing would ever unlink them (rule 1545).
+        // sync-ok: the accounts worker or a tab's start worker
+        if !acct.is_dir() {
+            return false;
+        }
+        if let Err(e) = link_shared(ai, &main, &acct) {
+            log::warn!("accounts: the shared setup of a {ai} account could not be linked: {e}");
+        }
+        match link_history(ai, &main, &acct) {
+            Ok(()) => true,
+            Err(e) => {
+                log::warn!("accounts: the history of a {ai} account could not be linked: {e}");
+                false
+            }
+        }
+    }
+
+    fn remove(&self, ai: &str, id: &str) -> std::io::Result<()> {
+        let _one = LINKING.lock().unwrap_or_else(PoisonError::into_inner);
+        match account_dir(&self.profile, ai, id) {
+            Some(acct) => remove_account_dir(&acct),
+            None => Err(std::io::Error::other(
+                "the default account is never removed",
+            )),
+        }
+    }
+
+    fn import_avatar(&self, ai: &str, id: &str, src: &Path) -> Result<(), String> {
+        let dest =
+            avatar_file(&self.profile, ai, id).ok_or_else(|| "Not an account.".to_string())?;
+        import_avatar(src, &dest)
+    }
+
+    fn drop_avatar(&self, ai: &str, id: &str) {
+        if let Some(f) = avatar_file(&self.profile, ai, id) {
+            // sync-ok: the accounts worker; Flare's own copy only
+            let _ = std::fs::remove_file(f);
+        }
+    }
+
+    fn folder(&self, ai: &str, id: &str) -> Option<PathBuf> {
+        self.login_dir(ai, id)
+    }
+
+    fn agy_here(&self) -> bool {
+        program_here("agy", self.home.as_deref()).is_some()
+    }
+}
+
+/// The door for the tests, `--e2e` and the scenes: placeholder addresses, set statuses, an in-memory store. Nothing on
+/// disk is read and no program runs; a picture "import" only marks the account.
+pub struct FakeIo {
+    pub profile: PathBuf,
+    pub store: Mutex<Accounts>,
+    pub reads: Mutex<Vec<((String, String), AccountRead)>>,
+    pub statuses: Mutex<Vec<((String, String), Status)>>,
+    /// Every call, in order ("make claude 3fa9c2d1"), for the tests.
+    pub calls: Mutex<Vec<String>>,
+}
+
+impl FakeIo {
+    pub fn new(profile: PathBuf) -> FakeIo {
+        FakeIo {
+            profile,
+            store: Mutex::new(Accounts::default()),
+            reads: Mutex::new(Vec::new()),
+            statuses: Mutex::new(Vec::new()),
+            calls: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// A fake with the mockup's accounts: Claude name@example.com (Ultra, in use) and work@company.com (Pro); Codex
+    /// name@example.com (Pro); agy name@example.com (Google AI Pro). Placeholder addresses only.
+    pub fn sample(profile: PathBuf) -> FakeIo {
+        let io = FakeIo::new(profile);
+        {
+            let mut a = io.store.lock().unwrap_or_else(PoisonError::into_inner);
+            a.add("claude", "3fa9c2d1");
+            a.add("claude", "5be0a7c4");
+        }
+        io.set_read("claude", DEFAULT_ID, "name@example.com", "Ultra");
+        io.set_read("claude", "3fa9c2d1", "work@company.com", "Pro");
+        io.set_read("claude", "5be0a7c4", "side.project@example.com", "Max 5x");
+        io.set_read("codex", DEFAULT_ID, "name@example.com", "Pro");
+        io.set_read("agy", DEFAULT_ID, "name@example.com", "Google AI Pro");
+        io.set_status("claude", DEFAULT_ID, Status::SignedIn);
+        io.set_status("claude", "3fa9c2d1", Status::SignedIn);
+        io.set_status("claude", "5be0a7c4", Status::SignedOut);
+        io.set_status("codex", DEFAULT_ID, Status::Expired);
+        io.set_status("agy", DEFAULT_ID, Status::SignedIn);
+        io
+    }
+
+    pub fn set_read(&self, ai: &str, id: &str, email: &str, plan: &str) {
+        let mut r = self.reads.lock().unwrap_or_else(PoisonError::into_inner);
+        r.retain(|(k, _)| k != &(ai.to_string(), id.to_string()));
+        r.push((
+            (ai.to_string(), id.to_string()),
+            AccountRead {
+                email: Email::new(email),
+                plan: flare_settings::accounts::clean_plan(plan),
+                login: true,
+            },
+        ));
+    }
+
+    /// An account whose login file is gone (its read says so; the email and plan stay as the store has them).
+    #[cfg(test)]
+    pub fn set_no_login(&self, ai: &str, id: &str) {
+        let mut r = self.reads.lock().unwrap_or_else(PoisonError::into_inner);
+        let key = (ai.to_string(), id.to_string());
+        match r.iter_mut().find(|(k, _)| *k == key) {
+            Some((_, read)) => read.login = false,
+            None => r.push((key, AccountRead::default())),
+        }
+    }
+
+    pub fn set_status(&self, ai: &str, id: &str, s: Status) {
+        let mut v = self.statuses.lock().unwrap_or_else(PoisonError::into_inner);
+        v.retain(|(k, _)| k != &(ai.to_string(), id.to_string()));
+        v.push(((ai.to_string(), id.to_string()), s));
+    }
+
+    fn note(&self, what: String) {
+        self.calls
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(what);
+    }
+
+    #[cfg(test)]
+    pub fn calls(&self) -> Vec<String> {
+        self.calls
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+}
+
+impl AccountsIo for FakeIo {
+    fn profile(&self) -> PathBuf {
+        self.profile.clone()
+    }
+
+    fn load(&self) -> Accounts {
+        self.store
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn save(&self, a: &Accounts) -> std::io::Result<()> {
+        *self.store.lock().unwrap_or_else(PoisonError::into_inner) = a.clone();
+        Ok(())
+    }
+
+    fn read(&self, ai: &str, id: &str) -> AccountRead {
+        self.note(format!("read {ai} {id}"));
+        let key = (ai.to_string(), id.to_string());
+        self.reads
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, r)| r.clone())
+            .unwrap_or_default()
+    }
+
+    fn check(&self, ai: &str, id: &str) -> Status {
+        self.note(format!("check {ai} {id}"));
+        let key = (ai.to_string(), id.to_string());
+        self.statuses
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map_or(Status::SignedOut, |(_, s)| s.clone())
+    }
+
+    fn make(&self, ai: &str, id: &str) -> std::io::Result<()> {
+        self.note(format!("make {ai} {id}"));
+        Ok(())
+    }
+
+    fn relink(&self, ai: &str, id: &str) -> bool {
+        self.note(format!("relink {ai} {id}"));
+        true
+    }
+
+    fn remove(&self, ai: &str, id: &str) -> std::io::Result<()> {
+        self.note(format!("remove {ai} {id}"));
+        Ok(())
+    }
+
+    fn import_avatar(&self, ai: &str, id: &str, _src: &Path) -> Result<(), String> {
+        self.note(format!("avatar {ai} {id}"));
+        Ok(())
+    }
+
+    fn drop_avatar(&self, ai: &str, id: &str) {
+        self.note(format!("drop-avatar {ai} {id}"));
+    }
+
+    fn folder(&self, ai: &str, id: &str) -> Option<PathBuf> {
+        account_dir(&self.profile, ai, id).or_else(|| Some(self.profile.join(ai)))
+    }
+
+    fn agy_here(&self) -> bool {
+        true
+    }
+}
+
+/// A shared door.
+pub type Io = Arc<dyn AccountsIo>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn b64(s: &str) -> String {
+        use base64::Engine;
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(s)
+    }
+
+    /// Rule 1533: the default Codex account is always the user's own home, even while an extra one is in use (its
+    /// row, its status and "Open its folder" never read the extra account's `auth.json`). Fixture paths only: nothing
+    /// is read.
+    #[test]
+    fn the_default_codex_account_never_follows_the_extra_one_in_use() {
+        let home = PathBuf::from("fixture-home");
+        let io = RealIo {
+            profile: PathBuf::from("fixture-profile"),
+            home: Some(home.clone()),
+        };
+        let own =
+            crate::codex_usage::codex_home_of(std::env::var_os(CODEX_VAR).as_deref(), Some(&home));
+        let extra = account_dir(Path::new("fixture-profile"), "codex", "3fa9c2d1");
+        set_active_dir("codex", extra.clone());
+        let got = io.folder("codex", DEFAULT_ID);
+        let got_extra = io.folder("codex", "3fa9c2d1");
+        set_active_dir("codex", None);
+        assert_eq!(got, own);
+        assert_eq!(got_extra, extra);
+    }
+
+    /// Rule 1545: a relink says whether the conversations are linked, and never makes again the folder of an account
+    /// that was removed (its links would reach every conversation and nothing would unlink them). Temp folders only.
+    #[test]
+    fn a_relink_reports_its_links_and_never_brings_back_a_removed_folder() {
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path().join("home");
+        std::fs::create_dir_all(home.join(".claude").join("projects")).unwrap();
+        let io = RealIo {
+            profile: t.path().join("profile"),
+            home: Some(home),
+        };
+        let acct = account_dir(&io.profile, "claude", "3fa9c2d1").unwrap();
+        assert!(!io.relink("claude", "3fa9c2d1"));
+        assert!(!acct.exists(), "a folder that is gone is not made");
+        io.make("claude", "3fa9c2d1").unwrap();
+        assert!(io.relink("claude", "3fa9c2d1"));
+        assert!(is_link(&acct.join("projects")));
+        io.remove("claude", "3fa9c2d1").unwrap();
+        assert!(!io.relink("claude", "3fa9c2d1"));
+        assert!(!acct.exists());
+        assert!(
+            t.path()
+                .join("home")
+                .join(".claude")
+                .join("projects")
+                .is_dir()
+        );
+    }
+
+    /// Rule 1542: a tab's variables give back the accounts `tabs.json` keeps; a folder that is not an account's gives
+    /// none, and the default accounts (no variable) give none.
+    #[test]
+    fn a_tabs_variables_name_its_accounts_and_nothing_else() {
+        let profile = Path::new("fixture-profile");
+        let picks = vec![
+            ("claude".to_string(), "3fa9c2d1".to_string()),
+            ("codex".to_string(), "0badf00d".to_string()),
+        ];
+        let env = tab_env(profile, &picks, &|_, _| true);
+        assert_eq!(picks_of_env(&env), picks);
+        assert!(picks_of_env(&[]).is_empty());
+        for (var, dir) in [
+            (CLAUDE_VAR, "C:/Users/x/.claude"),
+            (CLAUDE_VAR, "fixture-profile/accounts/codex/3fa9c2d1"),
+            (CLAUDE_VAR, "fixture-profile/accounts/claude/../x"),
+            ("PATH", "fixture-profile/accounts/claude/3fa9c2d1"),
+        ] {
+            assert!(
+                picks_of_env(&[(var.to_string(), dir.to_string())]).is_empty(),
+                "{dir}"
+            );
+        }
+    }
+
+    #[test]
+    fn claude_reads_the_email_and_the_plans_display_name() {
+        let r = claude_account_from(
+            r#"{"oauthAccount":{"emailAddress":"name@example.com","planDisplayName":"Ultra","accountUuid":"x"},"projects":{}}"#,
+        );
+        assert_eq!(r.email, Email::new("name@example.com"));
+        assert_eq!(r.plan.as_deref(), Some("Ultra"));
+        assert_eq!(claude_account_from("{"), AccountRead::default());
+        assert_eq!(claude_account_from("{}"), AccountRead::default());
+    }
+
+    #[test]
+    fn codex_reads_the_email_and_plan_from_its_id_token_only() {
+        let claims = r#"{"email":"name@example.com","https://api.openai.com/auth":{"chatgpt_plan_type":"pro"}}"#;
+        let token = format!("{}.{}.sig", b64("{}"), b64(claims));
+        let auth = format!(
+            r#"{{"tokens":{{"id_token":"{token}","access_token":"SECRET","refresh_token":"R"}}}}"#
+        );
+        let r = codex_account_from(&auth);
+        assert_eq!(r.email, Email::new("name@example.com"));
+        assert_eq!(r.plan.as_deref(), Some("Pro"));
+        assert_eq!(
+            codex_account_from(r#"{"tokens":{}}"#),
+            AccountRead::default()
+        );
+        assert!(!format!("{r:?}").contains("SECRET") && !format!("{r:?}").contains("name@"));
+    }
+
+    #[test]
+    fn agy_reads_the_email_from_its_status_words() {
+        assert_eq!(
+            agy_email_from("Signed in as name@example.com (Google OAuth).\n"),
+            Email::new("name@example.com")
+        );
+        assert_eq!(agy_email_from("Not signed in."), None);
+    }
+
+    /// Rule 1536: each AI's signals.
+    #[test]
+    fn the_status_signals() {
+        assert_eq!(
+            claude_status_from(r#"{"loggedIn":true,"authMethod":"claude.ai"}"#, true),
+            Status::SignedIn
+        );
+        assert_eq!(
+            claude_status_from(r#"{"loggedIn":false}"#, true),
+            Status::Expired
+        );
+        assert_eq!(
+            claude_status_from(r#"{"loggedIn":false}"#, false),
+            Status::SignedOut
+        );
+        assert_eq!(claude_status_from("error", false), Status::SignedOut);
+        assert_eq!(
+            codex_status_from("Logged in using ChatGPT\n", true),
+            Status::SignedIn
+        );
+        assert_eq!(codex_status_from("Not logged in\n", true), Status::Expired);
+        assert_eq!(
+            codex_status_from("Not logged in\n", false),
+            Status::SignedOut
+        );
+        assert_eq!(
+            agy_status_from("Signed in as a@b (Google OAuth)."),
+            Status::SignedIn
+        );
+        assert_eq!(agy_status_from("Please sign in"), Status::SignedOut);
+    }
+
+    /// Rule 1535: a default account adds nothing; an extra one adds its variable; an id that is gone adds nothing.
+    #[test]
+    fn a_tab_gets_the_variables_of_its_extra_accounts_only() {
+        let profile = PathBuf::from(if cfg!(windows) { r"C:\P" } else { "/P" });
+        let mut a = Accounts::default();
+        assert!(tab_accounts(&a).is_empty());
+        a.add("claude", "3fa9c2d1");
+        a.add("codex", "00c0ffee");
+        a.set_active("claude", "3fa9c2d1");
+        let picks = tab_accounts(&a);
+        assert_eq!(picks, vec![("claude".to_string(), "3fa9c2d1".to_string())]);
+        let env = tab_env(&profile, &picks, &|ai, id| {
+            a.of(ai).is_some_and(|x| x.find(id).is_some())
+        });
+        assert_eq!(env.len(), 1);
+        assert_eq!(env[0].0, CLAUDE_VAR);
+        assert!(env[0].1.ends_with(&format!(
+            "accounts{}claude{}3fa9c2d1",
+            std::path::MAIN_SEPARATOR,
+            std::path::MAIN_SEPARATOR
+        )));
+        let gone = vec![("codex".to_string(), "deadbeef".to_string())];
+        assert!(
+            tab_env(&profile, &gone, &|ai, id| a
+                .of(ai)
+                .is_some_and(|x| x.find(id).is_some()))
+            .is_empty()
+        );
+        let default = vec![("claude".to_string(), DEFAULT_ID.to_string())];
+        assert!(tab_env(&profile, &default, &|_, _| true).is_empty());
+    }
+
+    /// Rule 1539: folders are linked, files are hard links made again, and the user's own folder is never changed.
+    #[test]
+    fn the_shared_setup_links_back_and_main_is_never_touched() {
+        let t = tempfile::tempdir().unwrap();
+        let main = t.path().join("main");
+        let acct = t.path().join("acct");
+        std::fs::create_dir_all(main.join("skills").join("one")).unwrap();
+        std::fs::write(main.join("skills").join("one").join("SKILL.md"), "skill").unwrap();
+        std::fs::create_dir_all(main.join("projects")).unwrap();
+        std::fs::write(main.join("settings.json"), "{\"a\":1}").unwrap();
+        std::fs::write(main.join(".credentials.json"), "LOGIN").unwrap();
+        link_shared("claude", &main, &acct).unwrap();
+        assert!(is_link(&acct.join("skills")));
+        assert_eq!(
+            std::fs::read_to_string(acct.join("skills").join("one").join("SKILL.md")).unwrap(),
+            "skill"
+        );
+        assert_eq!(
+            std::fs::read_to_string(acct.join("settings.json")).unwrap(),
+            "{\"a\":1}"
+        );
+        assert!(
+            !acct.join(".credentials.json").exists(),
+            "the login is never shared"
+        );
+        assert!(
+            !acct.join("projects").exists(),
+            "the setup links share no history (link_history does)"
+        );
+        // The account's copy went its own way (a rename): the next link makes it the user's again.
+        std::fs::remove_file(acct.join("settings.json")).unwrap();
+        std::fs::write(acct.join("settings.json"), "{\"changed\":1}").unwrap();
+        link_shared("claude", &main, &acct).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(acct.join("settings.json")).unwrap(),
+            "{\"a\":1}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(main.join("settings.json")).unwrap(),
+            "{\"a\":1}"
+        );
+        // A second run changes nothing.
+        link_shared("claude", &main, &acct).unwrap();
+        assert!(is_link(&acct.join("skills")));
+    }
+
+    /// Rule 1538: removing an account unlinks first; the user's own folder and its files survive.
+    #[test]
+    fn removing_an_account_never_reaches_through_its_links() {
+        let t = tempfile::tempdir().unwrap();
+        let main = t.path().join("main");
+        let acct = t.path().join("acct");
+        std::fs::create_dir_all(main.join("hooks")).unwrap();
+        std::fs::write(main.join("hooks").join("sentinel.txt"), "keep").unwrap();
+        std::fs::write(main.join("CLAUDE.md"), "rules").unwrap();
+        // Rule 1543: the shared conversations sit behind junctions and a hard link; removing the account never
+        // reaches them.
+        std::fs::create_dir_all(main.join("projects").join("C--w")).unwrap();
+        std::fs::write(
+            main.join("projects").join("C--w").join("transcript.jsonl"),
+            "keep",
+        )
+        .unwrap();
+        std::fs::write(main.join("history.jsonl"), "prompts\n").unwrap();
+        link_shared("claude", &main, &acct).unwrap();
+        link_history("claude", &main, &acct).unwrap();
+        assert!(is_link(&acct.join("projects")));
+        std::fs::write(acct.join(".credentials.json"), "x").unwrap();
+        remove_account_dir(&acct).unwrap();
+        assert!(!acct.exists());
+        assert_eq!(
+            std::fs::read_to_string(main.join("projects").join("C--w").join("transcript.jsonl"))
+                .unwrap(),
+            "keep"
+        );
+        assert_eq!(
+            std::fs::read_to_string(main.join("history.jsonl")).unwrap(),
+            "prompts\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(main.join("hooks").join("sentinel.txt")).unwrap(),
+            "keep"
+        );
+        assert_eq!(
+            std::fs::read_to_string(main.join("CLAUDE.md")).unwrap(),
+            "rules"
+        );
+        assert!(
+            remove_account_dir(&acct).is_ok(),
+            "nothing to remove is fine"
+        );
+    }
+
+    /// Rule 1543: every account of an AI sees the same conversations. Claude's `projects`, `todos` and
+    /// `file-history` and Codex's `sessions` become junctions to the user's own folder; the prompt history is a hard
+    /// link made once; a history folder the account had of its own is kept aside in the account's folder, never merged
+    /// into the user's; the login stays the account's own; and nothing in the user's folder is written.
+    #[test]
+    fn an_accounts_conversations_are_the_users_own() {
+        let t = tempfile::tempdir().unwrap();
+        let main = t.path().join("main");
+        let acct = t.path().join("acct");
+        let conv = main.join("projects").join("C--w");
+        std::fs::create_dir_all(&conv).unwrap();
+        std::fs::write(conv.join("5a1d0c2e.jsonl"), "session").unwrap();
+        std::fs::create_dir_all(main.join("todos")).unwrap();
+        std::fs::write(main.join("history.jsonl"), "one\n").unwrap();
+        std::fs::write(main.join(".credentials.json"), "LOGIN").unwrap();
+        // The account ran a session before the sharing: its folder is kept aside, whole.
+        std::fs::create_dir_all(acct.join("projects").join("C--x")).unwrap();
+        std::fs::write(acct.join("projects").join("C--x").join("old.jsonl"), "mine").unwrap();
+        link_history("claude", &main, &acct).unwrap();
+        assert!(is_link(&acct.join("projects")));
+        assert!(is_link(&acct.join("todos")));
+        assert!(
+            !acct.join("file-history").exists(),
+            "a folder the user has none of is not made"
+        );
+        assert_eq!(
+            std::fs::read_to_string(acct.join("projects").join("C--w").join("5a1d0c2e.jsonl"))
+                .unwrap(),
+            "session"
+        );
+        assert_eq!(
+            std::fs::read_to_string(acct.join("projects.own").join("C--x").join("old.jsonl"))
+                .unwrap(),
+            "mine"
+        );
+        assert!(
+            !main.join("projects").join("C--x").exists(),
+            "never merged into the user's own"
+        );
+        assert!(
+            !acct.join(".credentials.json").exists(),
+            "the login is never shared"
+        );
+        // A session written under the account lands in the user's own store, and a line added to the prompt
+        // history in place is the user's too.
+        std::fs::write(
+            acct.join("projects").join("C--w").join("6b2e1d3f.jsonl"),
+            "new",
+        )
+        .unwrap();
+        assert!(conv.join("6b2e1d3f.jsonl").is_file());
+        {
+            use std::io::Write;
+            let mut f = std::fs::OpenOptions::new()
+                .append(true)
+                .open(acct.join("history.jsonl"))
+                .unwrap();
+            f.write_all(b"two\n").unwrap();
+        }
+        assert_eq!(
+            std::fs::read_to_string(main.join("history.jsonl")).unwrap(),
+            "one\ntwo\n"
+        );
+        // Again: nothing changes, and the account's own prompt history is never replaced.
+        std::fs::remove_file(acct.join("history.jsonl")).unwrap();
+        std::fs::write(acct.join("history.jsonl"), "own\n").unwrap();
+        link_history("claude", &main, &acct).unwrap();
+        assert!(is_link(&acct.join("projects")));
+        assert!(!acct.join("projects.own-2").exists());
+        assert_eq!(
+            std::fs::read_to_string(acct.join("history.jsonl")).unwrap(),
+            "own\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(main.join("history.jsonl")).unwrap(),
+            "one\ntwo\n"
+        );
+        // Codex: its sessions.
+        let cmain = t.path().join("cmain");
+        let cacct = t.path().join("cacct");
+        std::fs::create_dir_all(cmain.join("sessions").join("2026")).unwrap();
+        std::fs::write(cmain.join("auth.json"), "LOGIN").unwrap();
+        link_history("codex", &cmain, &cacct).unwrap();
+        assert!(is_link(&cacct.join("sessions")));
+        assert!(cacct.join("sessions").join("2026").is_dir());
+        assert!(!cacct.join("auth.json").exists());
+        assert!(link_history("agy", &cmain, &cacct).is_ok());
+    }
+
+    #[test]
+    fn a_picture_is_cropped_to_its_centre_square_and_saved_as_png() {
+        let t = tempfile::tempdir().unwrap();
+        let src = t.path().join("wide.png");
+        let mut img = image::RgbaImage::new(300, 100);
+        for (x, _, p) in img.enumerate_pixels_mut() {
+            *p = if (100..200).contains(&x) {
+                image::Rgba([255, 0, 0, 255])
+            } else {
+                image::Rgba([0, 0, 255, 255])
+            };
+        }
+        img.save(&src).unwrap();
+        let dest = t.path().join("avatars").join("claude-default.png");
+        import_avatar(&src, &dest).unwrap();
+        let out = image::open(&dest).unwrap().to_rgba8();
+        assert_eq!(out.dimensions(), (AVATAR_PX, AVATAR_PX));
+        assert_eq!(
+            out.get_pixel(64, 64).0[0],
+            255,
+            "the centre square is the red middle"
+        );
+        let bad = t.path().join("bad.png");
+        std::fs::write(&bad, "not a picture").unwrap();
+        assert!(import_avatar(&bad, &dest).is_err());
+    }
+
+    #[test]
+    fn paths_stay_in_the_profile() {
+        let p = PathBuf::from("prof");
+        assert_eq!(
+            account_dir(&p, "claude", "3fa9c2d1"),
+            Some(p.join("accounts").join("claude").join("3fa9c2d1"))
+        );
+        assert_eq!(account_dir(&p, "claude", DEFAULT_ID), None);
+        assert_eq!(account_dir(&p, "claude", "../evil1"), None);
+        assert_eq!(
+            avatar_file(&p, "agy", DEFAULT_ID),
+            Some(p.join("avatars").join("agy-default.png"))
+        );
+    }
+
+    #[test]
+    fn the_fake_reads_and_runs_nothing_real() {
+        let io = FakeIo::sample(PathBuf::from("prof"));
+        assert_eq!(
+            io.read("claude", DEFAULT_ID).email,
+            Email::new("name@example.com")
+        );
+        assert_eq!(io.check("codex", DEFAULT_ID), Status::Expired);
+        assert_eq!(io.load().claude.list.len(), 3);
+    }
+}

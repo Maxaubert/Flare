@@ -56,6 +56,8 @@ pub enum SessionKey<'a> {
     Start {
         shell: &'a str,
         resume: Option<&'a str>,
+        /// `--allow-account-switch` on a resume (rule 1543): this PC has more than one Claude account.
+        switch: bool,
     },
 }
 
@@ -853,9 +855,14 @@ impl TermHandle {
             SessionKey::Exit => b"/exit",
             SessionKey::Enter => b"\r",
             SessionKey::Interrupt => b"\x1b",
-            SessionKey::Start { shell, resume } => {
+            SessionKey::Start {
+                shell,
+                resume,
+                switch,
+            } => {
                 let resume = resume.filter(|r| flare_agent::signal::is_session_id(r));
-                let Some(l) = flare_shells::resume::typed_start_line(shell, resume) else {
+                let Some(l) = flare_shells::resume::typed_start_line_switch(shell, resume, switch)
+                else {
                     return false;
                 };
                 line = format!("{l}\r");
@@ -1982,14 +1989,17 @@ mod tests {
         assert!(t.h.session_key(SessionKey::Start {
             shell: "pwsh",
             resume: Some(id),
+            switch: false,
         }));
         assert!(t.h.session_key(SessionKey::Start {
             shell: "pwsh",
             resume: Some("x; calc"),
+            switch: true,
         }));
         assert!(!t.h.session_key(SessionKey::Start {
             shell: "wsl-Arch",
             resume: None,
+            switch: false,
         }));
         let want = format!("/exit\r\x1bclaude --resume {id}\rclaude\r");
         wait_until("the lines", || t.fake().written() == want.as_bytes());

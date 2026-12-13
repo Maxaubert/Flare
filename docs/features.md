@@ -3463,3 +3463,112 @@ wins); output is still polled, not pushed.
 - **Not yet.** Output pushed by the host (a protocol change, step 2), the pipe hops' sleeps, and Mac keys (word delete
   and word jumps as a Mac shell reads them). The App Nap hold is compiled for macOS (checked for `aarch64-apple-darwin`
   here) but not run on a Mac.
+
+## The sidebar quick view, 2026-11-30
+
+Rules 1400 to 1417, issue #354. Max, 2026-11-28: "A small card in the sidebar that shows useful live numbers, so the
+Claude Code status line does not have to carry them." Spec: `docs/superpowers/specs/2026-11-30-sidebar-quick-view-design.md`
+("Quick view v2" for the sections, the drag and the Performance items; mockup `2026-11-30-quick-view-v2.html`).
+
+- **The card.** At the foot of the vertical sidebar, above New tab: its sections (Claude usage, Performance) in the
+  person's order, each in its own style, a hairline between them. Bars: a row per item, a label, 20 ticks (5 % each)
+  and the value. Dials: half dials three to a row. CPU cores draw as a strip of tiny bars; rates and uptime as words.
+  Ticks and value turn `Theme.warn` at 80 % and `Theme.danger` at 95 %. No reading shows "–" with empty ticks. No
+  header, no button: the whole card opens the popover (click, Enter or Space). Only focus from the keyboard (Tab) draws
+  the accent ring, never a click. Hidden with horizontal tabs, a collapsed sidebar, the switch off, or nothing ticked.
+  A tall card takes at most half of the free height and scrolls inside. Near the sidebar's 150 px floor the ticks
+  become one bar and the dials shrink.
+- **The popover, "Show in the sidebar".** Each section under a heading with a grip and its own Bars | Dials, then its
+  items with a box, a grip and the live value ("84% · Thu 09:00", "2 of 5", "21 / 64 GB", "↓ 4.2 · ↑ 0.3 MB/s").
+  A grip drags an item inside its section, or a whole section; the other rows slide aside (160 ms), the slot comes from
+  the layout frozen at the drag's start with a 6 px dead zone (no flicker), and the release glides the row into place.
+  Keys: Up, Down, Space, Enter, Alt+Up and Alt+Down (the item), Alt+Shift+Up and Alt+Shift+Down (its section), Escape.
+  A tick never moves a row. The last item the card draws cannot be unticked. The foot shows only when something is
+  wrong or missing: with no limits reading, "Limits need the status line feed." with "Read from your account" and
+  "How to set it up" (which opens `docs/quick-view.md` on GitHub in the front tab's browser panel, or the default
+  browser); with the account source failing, its reason.
+- **Items.** Claude usage: Weekly limit, Fable limit (the account's `limits` entry for Fable, account source only;
+  rule 1419), 5-hour limit, Agents working (a question, a failure or a hidden session is
+  not working). Performance: CPU, CPU cores, RAM, GPU, VRAM, GPU temp, Disk, Disk activity, Network, Battery, Uptime,
+  read every 2 s on a worker, only those on screen; an item the machine cannot read is left out. No per-session number
+  is offered: Context was removed on 2026-11-30 (it is per session, the card is app-wide; rule 1418), and a saved
+  choice that names it drops it. Defaults: Weekly and Fable ticked, 5-hour and Agents working not (Bars), CPU, RAM and GPU
+  (Dials), usage above Performance. Prefs: `flare.quickview.on`, `flare.quickview.sections` (JSON; v1's `flare.quickview.items`
+  and `.look` are migrated when it is missing and never rewritten).
+- **The fade.** A tab row cut by the list's foot (the card, the plugin sections, the foot) fades out by its opacity as
+  it scrolls under (rule 1420).
+- **The switch.** Settings > Agents > Quick view > Usage in the sidebar (under Claude Code until 2026-12-10), on by default, greyed with horizontal tabs.
+  Find finds it by "usage", "quick view" and "limits".
+- **Tests.** `quick_items.rs`, `quick_drag.rs`, `pc_stats.rs` (and its `#[ignore]` timing test),
+  `appctl/tests/quickview_tests.rs`, `ui_tests/quick_view.rs`, the Agents
+  page and Find tests in `flare-settings`, and the tones test in `flare-theme`. Screenshots at 100 and 150 percent
+  (the window shots in the default theme, the component shots in the Slint defaults):
+  `docs/screenshots/quickview/` (`FLARE_QUICKVIEW_SHOTS=<folder> cargo test -p flare --bin flare screenshots_of_the_card`).
+- **Not yet.** Items from plugins (a later spec). CPU temperature (no public, driver-free way on either system); GPU,
+  VRAM and disk activity on macOS; Flare's own memory and the CPU clock.
+
+## The quick view's AI tabs, 2026-12-10
+
+Rules 1462 to 1469, issue #354. Max, 2026-12-10: tabs for Claude, Codex and Antigravity in the quick view, "share
+options". Spec: `docs/superpowers/specs/2026-12-10-quick-view-provider-tabs-design.md` (mockup variant 1, the icon
+strip). User doc: `docs/quick-view.md`.
+
+- **The strip.** One logo per AI found on this computer and not hidden, at the top of the usage section (22 px, 8 px
+  under it) and under the popover's title. Coloured when selected, dim otherwise; a tooltip names it. A press selects
+  that AI and never opens the popover; the strip is one Tab stop, Left and Right move. One AI: no strip.
+- **Shared items.** Weekly, Model limits, 5-hour, Plan, Credits, Agents working (`ai.*`; the `claude.*` ids are
+  migrated). One tick list and one order for every AI; each AI draws its own numbers. Model limits groups and agy's
+  Gemini group draw under headings. "n/a" (dim) for an item an AI never reports, "–" for no reading yet.
+- **Sources.** Claude: the account source as before, plus the plan from the login and the credits from the same answer.
+  Codex: `chatgpt.com/backend-api/wham/usage` with Codex's own login, else its session files. agy: `agy usage --json`
+  and `/credits` on a worker, and Flare's status line helper in front of the user's own agy status line (installed
+  only when one exists; restored on hide, switch off and uninstall). Each source runs only while its tab shows.
+- **Settings.** Agents > Quick view: Usage in the sidebar (moved from Claude Code) and one switch per AI. Prefs:
+  `flare.quickview.provider`, `flare.quickview.hidden_ais`, `flare.quickview.found_ais` (written by the window).
+- **Tests.** `quick_items.rs`, `usage_feed.rs`, `usage_api.rs`, `codex_usage.rs`, `agy_usage.rs`,
+  `appctl/tests/quickview_tests.rs`, `ctl_app.rs`, `flare-agent` `agy_hook.rs`, `flare-mcp` `agy_status_line.rs`, and
+  the Agents page tests in `flare-settings`.
+- **Not yet.** Following the focused terminal tab, an "All" tab, UI tests of the strip's keys and tooltips, new
+  screenshots, and the headless e2e with fake readings for all three AIs.
+
+## Accounts: several logins per AI, 2026-12-13
+
+Max, 2026-12-13: "show the account in the quick view like the email", "it needs a drop down since we're gonna use it to
+have multiple accounts for a given ai so you can easily switch", and "in settings add a new tab called accounts, here
+you can manage the account, change the avatar, you can see the status like is it logged in etc, you can delete or
+remove account, add new ones there too".
+
+- **Quick view.** A new item, Account (`ai.account`, ticked by default, after Plan): one row under the AI strip with
+  the avatar, the email and " · plan" in dim text. The whole row is the button (no caret). It opens a menu upward, kept
+  inside the window: one line per account of the AI the card shows (avatar, email, " · plan", a check on the account
+  in use), then "Add account" with a plain "+" at the same height. Picking a line switches the account in use. This
+  is the only place that switches. Mockup: `docs/mockups/2026-12-13-quickview-account-avatars.html`, variant H.
+- **Avatars.** One default: the first letter, dark `#1a1a1a` on a light `#e8e6e3` rounded square. The other choice is
+  your own picture (PNG or JPG), copied, cropped to its centre square and resized into the profile's `avatars` folder.
+- **Settings > Accounts.** A rail page after Agents with one table: avatar, Account (the email, and a read-only "In use"
+  tag), AI, Plan, Status and a ⋯ menu ("Change avatar…", "Use the default avatar", "Sign in again", "Open its folder",
+  then "Remove account" in red). Remove asks in the row. A press on the avatar opens the file picker at once.
+  "+ Add account…" asks which AI (Claude or Codex) and opens a tab that runs that AI's sign-in in the new account's own
+  folder. Mockup: `docs/mockups/2026-12-13-settings-accounts.html`.
+- **Status.** A dot with a halo and the words in the dot's colour: Signed in (green, the halo breathes unless
+  animations are off, "Checked N min ago" under it), Login expired (amber, "Sign in again"), Signed out (red, "Sign
+  in"), Checking… (a grey turning ring). Checks run only while the page shows (once when it opens, again after 5 min).
+- **How accounts work.** The default account is your own `~/.claude` or `~/.codex` and is never moved or removed. An
+  extra account is a folder in the profile (`accounts/<ai>/<id>`), linked back to your setup by junctions (folders)
+  and hard links made again before a session (files). New tabs get `CLAUDE_CONFIG_DIR` or `CODEX_HOME` for an extra
+  account in use; the default adds no variable. The quick view's numbers follow the account in use. agy keeps one
+  login on this PC for now, so it has no Add account.
+- **Open tabs follow the switch (Claude).** Max, 2026-12-13: "i want old tabs to update to the new account, i usually
+  wanna use it when my weekly usage is up". Every account of an AI shares your conversations (Claude's `projects`,
+  `todos`, `file-history` and prompt history; Codex's `sessions` and history), linked back to `~/.claude` and
+  `~/.codex`, so any account can resume any session. A pick in the quick view's Claude menu moves each open Claude tab
+  with a known session: once Claude is idle with an empty box it gets the safe "/exit", then the tab starts again
+  under the new account, in the same folder, resuming the same conversation (with `--allow-account-switch` while
+  you have more than one Claude account). A busy tab (a turn, a question, text in the box) is never interrupted: it
+  moves the moment it rests. The latest pick wins; picking the tab's own account again cancels its move. Plain shells,
+  remote tabs and Codex and agy tabs are left as they are. A Signed out or Login expired account can be picked, but no
+  tab moves to it until it is signed in (an expired login shows only after a check on the Accounts page). A Claude in
+  WSL is never moved (its new shell could not resume it), a moved tab keeps its own kind of shell, and an End you pick
+  in the "Claude sessions" menu stands: the tab is not started again. Removing the account in use moves the open
+  Claude tabs to the default account.
+- **Spec.** `docs/superpowers/specs/2026-12-13-accounts-design.md`. Rules 1533 to 1545.

@@ -54,10 +54,16 @@ pub struct CtlEnv {
 }
 
 /// Whether the Claude Code plugin folder is on for a tab, and where it is.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct PluginEnv {
     pub dir: String,
     pub on: bool,
+    /// The account variables a new tab gets (rule 1535): `CLAUDE_CONFIG_DIR` and `CODEX_HOME` of an extra account in
+    /// use, set over any inherited value whatever its case. Empty for the default accounts: no variable at all.
+    pub env: Vec<(String, String)>,
+    /// A Claude session's resume lets the account the tab runs under continue a session another account started
+    /// (`--allow-account-switch`, rule 1543): on while this PC has more than one Claude account.
+    pub account_switch: bool,
 }
 
 /// Case-insensitive lookup (Windows names are case-blind).
@@ -75,7 +81,14 @@ pub fn env_has(env: &Env, key: &str) -> bool {
 pub fn plugin_key(p: Option<&PluginEnv>) -> String {
     match p {
         None => String::new(),
-        Some(p) => format!("{}|{}", if p.on { 1 } else { 0 }, p.dir),
+        // A warm spare is adopted only by a tab of the same accounts (rule 1535).
+        Some(p) => {
+            let mut k = format!("{}|{}", if p.on { 1 } else { 0 }, p.dir);
+            for (name, v) in &p.env {
+                k.push_str(&format!("|{name}={v}"));
+            }
+            k
+        }
     }
 }
 
@@ -154,6 +167,12 @@ pub fn pty_env(
         out.push(("PROMPT".to_string(), cmd_prompt(prompt.as_deref())));
     }
     if let Some(p) = plugin {
+        for (k, v) in &p.env {
+            out.retain(|(o, _)| !o.eq_ignore_ascii_case(k));
+            out.push((k.clone(), v.clone()));
+        }
+    }
+    if let Some(p) = plugin.filter(|p| !p.dir.is_empty()) {
         let never = |_: &str| false;
         let ours: &dyn Fn(&str) -> bool = is_ours.unwrap_or(&never);
         let existing = out
@@ -224,6 +243,8 @@ mod tests {
         PluginEnv {
             dir: DIR.to_string(),
             on: true,
+            env: Vec::new(),
+            account_switch: false,
         }
     }
 
@@ -231,6 +252,8 @@ mod tests {
         PluginEnv {
             dir: DIR.to_string(),
             on: false,
+            env: Vec::new(),
+            account_switch: false,
         }
     }
 

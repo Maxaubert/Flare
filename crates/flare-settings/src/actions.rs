@@ -17,6 +17,7 @@ use crate::kv::PrefStore;
 use crate::look::{AgentColourState, AgentIndicator, LookStore};
 use crate::new_tab;
 use crate::page::appearance;
+use crate::quick_view;
 use crate::tab_layout;
 use crate::tab_switch;
 use crate::term_prefs;
@@ -193,6 +194,15 @@ fn switch(ctx: &Ctx, row: &str, on: bool) -> Vec<Effect> {
         "agent-failed-on" => agent_prefs::set_agent_failed_on(p, on),
         "agent-rainbow" => agent_prefs::set_agent_rainbow(p, on),
         "agent-hooks" => agent_prefs::set_agent_hooks_on(p, on),
+        // Greyed with horizontal tabs (rule 1404): the stored choice stays as it was.
+        "quickview-on" if quick_view::quickview_switch_open(p) => {
+            quick_view::set_quickview_on(p, on)
+        }
+        "quickview-on" => {}
+        // The AIs in the quick view (provider tabs, rule 1469): the last tab shown cannot be hidden.
+        "quickview-ai-claude" | "quickview-ai-codex" | "quickview-ai-agy" => {
+            quick_view::set_ai_shown(p, &row["quickview-ai-".len()..], on);
+        }
         "taskbar-badge" => agent_prefs::set_taskbar_badge_on(p, on),
         "agent-guard" => agent_prefs::set_agent_guard(p, on),
         "agent-keys" => term_prefs::set_agent_keys(p, on),
@@ -399,6 +409,31 @@ mod tests {
     }
 
     const CUSTOM_JSON: &str = r##"{"bg":"#11111180","fg":"#eeeeee","cursor":"#ffffff","ansi":{}}"##;
+
+    /// Rule 1404: the quick view's switch is refused with horizontal tabs, so a press that slips past the greyed row
+    /// never changes the stored choice.
+    #[test]
+    fn the_quick_view_switch_changes_only_with_vertical_tabs() {
+        use crate::tab_layout::{TabLayout, set_tab_layout};
+        let r = Rig::new();
+        let flip = |on: bool| {
+            r.go(Event::Switch {
+                row: "quickview-on".into(),
+                on,
+            });
+        };
+        flip(false);
+        assert!(!quick_view::quickview_on(&r.prefs));
+        set_tab_layout(&r.prefs, TabLayout::Horizontal);
+        flip(true);
+        assert!(
+            !quick_view::quickview_on(&r.prefs),
+            "refused while horizontal"
+        );
+        set_tab_layout(&r.prefs, TabLayout::Vertical);
+        flip(true);
+        assert!(quick_view::quickview_on(&r.prefs));
+    }
 
     #[test]
     fn a_picked_agent_colour_is_a_change_to_save_and_back_is_clean() {
@@ -701,6 +736,8 @@ mod tests {
                 || def.id == "explorer-verb"
                 || def.id == "diag-verbose"
                 || def.id == "machines-sharing"
+                // The AIs in the quick view write one list (`set_ai_shown`), tested in `quick_view`.
+                || def.id.starts_with("quickview-ai-")
             {
                 continue;
             }

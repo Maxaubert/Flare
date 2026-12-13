@@ -1,0 +1,214 @@
+# The sidebar quick view: where its numbers come from
+
+The quick view at the foot of the vertical sidebar shows your AI usage limits and your PC's numbers (issue #354; specs
+`docs/superpowers/specs/2026-11-30-sidebar-quick-view-design.md` and, for the AI tabs,
+`docs/superpowers/specs/2026-12-10-quick-view-provider-tabs-design.md`).
+
+It shows the limits of **Claude**, **Codex** and **Antigravity (agy)**, one at a time. Each AI it finds on your computer
+gets a logo in a small strip at the top of the card's usage section. Click a logo to show that AI. With only one AI
+found, there is no strip. Nothing needs to be set up: Flare reads each AI's limits with the login that AI's own tool
+already keeps on your computer.
+
+## The quick view
+
+A card at the foot of the vertical sidebar, above New tab. It has two sections, **Usage** and **Performance**, each
+drawn as bars or as half dials. Click the card (or focus it with Tab and press Enter or Space) to choose what it shows:
+
+- Tick an item to show it. The last item on the card cannot be unticked, so the card can always be clicked again.
+- Each section has its own **Bars | Dials**.
+- Drag an item by its grip to move it inside its section (it cannot leave it), or drag a section's grip to put
+  Performance above or below Usage. The other rows slide aside while you drag. Keys: Alt+Up and Alt+Down move the
+  item, Alt+Shift+Up and Alt+Shift+Down move its section.
+- The popover has the same strip of logos under its title. It switches the card's AI too. Left and Right pick
+  the AI beside the selected one, on the strip and in the popover.
+
+**Usage** has the same items, in the same order, for every AI, with one set of ticks: a tick you make on one AI's tab
+is the tick on every tab.
+
+| Item | Claude | Codex | Antigravity |
+|---|---|---|---|
+| Weekly | the weekly limit | the weekly window | the Gemini models' weekly limit |
+| Model limits | Fable | each extra model limit, under its name | none (agy's "Claude and GPT models" limits are left out) |
+| 5-hour | the 5-hour limit | the 5-hour window | the Gemini models' 5-hour limit |
+| Plan | from your login ("Max 20x") | from the answer ("Plus") | from agy's status line ("–" until an agy session ran in a Flare tab) |
+| Credits | your extra usage ("Off", "$12.50 of $50") | your credit balance | "N left" from `/credits` |
+| Agents working | Claude tabs | Codex tabs | agy tabs |
+
+The card draws the rows in one order for every AI (Max, 2026-12-11): first the main limits, 5-hour then Weekly; then
+the model limits, each group under its heading and again 5-hour then Weekly (then any other window); then Plan,
+Credits and Agents working in the order you set. So dragging moves only those last three; the limit rows keep their
+fixed order, and a main row never sits under a model heading.
+
+agy shows only its Gemini models' limits, with no heading, like the main rows of the other AIs: with the default ticks
+that is one Weekly row, so agy's card is no taller than the others' (Max, 2026-12-12: "just show weekly, one weekly,
+drop the other one"). Flare drops agy's other group ("Claude and GPT models") when it reads agy's answer. Codex's extra
+model limits sit under their own name. "–" means no reading yet. "n/a" (dim) would mean the AI never reports that item; no item is
+"n/a" today.
+
+**Performance**: CPU, CPU cores, RAM, GPU, VRAM, GPU temp, CPU temp, Disk (the system drive), Disk activity, Network,
+Battery and Uptime. An item your computer cannot read (no GPU counters, no battery, no CPU temperature source) is not
+listed. On a Mac, GPU, VRAM, GPU temp, CPU temp and Disk activity are not read. The numbers are read every 2 seconds,
+and only those on screen.
+
+**CPU temperature needs LibreHardwareMonitor or HWiNFO running.** Windows has no reader for it that works without a
+driver, so Flare reads it from a hardware monitor you already run, in this order:
+
+1. [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) (free, open source) **0.9.4 or
+   older**: its WMI data, there while it runs. Flare takes the CPU package sensor ("CPU Package" on Intel, "Core
+   (Tctl/Tdie)" on AMD). LHM 0.9.5 and newer no longer publish WMI (LHM issue #2143), so use HWiNFO with those.
+2. [HWiNFO](https://www.hwinfo.com/): its shared memory, there while it runs with **Shared Memory Support** on (in
+   HWiNFO's settings; the free version turns it off after 12 hours). Flare takes "CPU Package" or "CPU (Tctl/Tdie)".
+3. The board's ACPI thermal zone, if Windows reports one with a sensible value. This is a sensor on the board near the
+   CPU, not the CPU itself, and many boards (for example ASUS boards with AMD CPUs) report none. Flare uses it only
+   while no monitor has answered since Flare started.
+
+Flare looks for these when the card first shows, and again every 30 seconds while none reads, so a monitor you start
+later shows up within half a minute. If none reads, CPU temp is not listed. If the monitor stops, CPU temp leaves the
+card; it does not switch to the board's sensor.
+
+The card shows only numbers that are the same in every tab. A session's own numbers, such as its context, are not
+offered (rule 1418).
+
+By default the card shows Weekly and Model limits as bars, and CPU, RAM and GPU as dials. Percent values turn amber at
+80 % and red at 95 %; a temperature at 80 °C and 95 °C; a battery when it runs low. It shows only with vertical tabs and
+an open sidebar.
+
+## Settings
+
+Settings > Agents > **Quick view**:
+
+- **Usage in the sidebar** switches the card on or off.
+- One switch per AI: **Claude**, **Codex**, **Antigravity**. Turn one off to hide its tab. An AI not found on this
+  computer is greyed. The last tab shown cannot be hidden.
+- Turning **Antigravity** off also puts your own agy status line back (see below).
+
+## Claude
+
+Two sources. The newest reading wins, whichever source it came from.
+
+- **Your Claude account** (always on while the card shows Claude): every 2 minutes, and when you open the popover on a
+  reading over 30 seconds old, Flare sends one request: `GET https://api.anthropic.com/api/oauth/usage` with
+  `Authorization: Bearer <token>` and `anthropic-beta: oauth-2025-04-20`. The token is Claude Code's own login:
+  `claudeAiOauth.accessToken` in `~/.claude/.credentials.json` (or under `CLAUDE_CONFIG_DIR`); on macOS the login
+  keychain item "Claude Code-credentials" first. From the answer Flare reads the 5-hour, weekly and Fable limits and
+  your extra usage (Credits). The plan (`subscriptionType`, `rateLimitTier`) is read from the same credentials file; no
+  extra request is made for it, and it shows even when the request fails (rule 1529).
+- **The status line feed** (optional): Claude Code gives its numbers to a status line command. Pipe them on to Flare
+  with one line (below). It is live only while a Claude Code session runs in a Flare tab.
+
+Sent: the token, in that one header, to `api.anthropic.com` only. No redirect is followed. Flare never refreshes the
+token, never writes your credentials, and never logs, prints or stores the token. If it has expired, Flare does not
+send it: it waits until Claude Code renews it.
+
+**The endpoint is undocumented.** Anthropic can change or remove it; the popover then says "Unexpected answer".
+
+### The status line feed
+
+Your status line script reads the JSON Claude Code sends on its standard input. After it reads it, pipe the same text to
+`flare-mcp --status-line`. Flare sets `FLARE_MCP_EXE` in every tab, so the line works in any Flare tab and does nothing
+outside Flare.
+
+PowerShell:
+
+```powershell
+$raw = [Console]::In.ReadToEnd()
+if ($env:FLARE_MCP_EXE) { $raw | & $env:FLARE_MCP_EXE --status-line }
+$d = $raw | ConvertFrom-Json
+# ... the rest of your script, which prints the status line ...
+```
+
+sh or bash:
+
+```sh
+input=$(cat)
+[ -n "$FLARE_MCP_EXE" ] && printf '%s' "$input" | "$FLARE_MCP_EXE" --status-line
+# ... the rest of your script, which prints the status line ...
+```
+
+It sends only the 5-hour and weekly limits (percent used and reset time) to the Flare tab it runs in, over Flare's
+local control channel. It prints nothing, always exits 0, and stops after 300 ms at most.
+
+## Codex
+
+- **Login:** `auth.json` in `$CODEX_HOME`, else `~/.codex` (Windows `%USERPROFILE%\.codex`), read-only. Flare uses
+  `tokens.access_token` and `tokens.account_id`. It checks the token's own expiry time first and never sends an
+  expired token. Flare never refreshes it: open Codex to renew it.
+- **Request:** every 2 minutes while the card shows Codex: `GET https://chatgpt.com/backend-api/wham/usage` with
+  `Authorization: Bearer <token>`, `ChatGPT-Account-Id: <account id>` and `User-Agent: flare`. No redirect, 10 s
+  timeout. Read: the plan, the 5-hour and weekly windows, the credits balance and any extra model limits.
+- **Without a request:** when the token has expired (or the login is kept in your system's keyring), Flare reads the
+  newest limits Codex itself wrote in its session files (`<home>/sessions/**/*.jsonl`, the last 2 MiB of each). These
+  can be old; a window whose reset time has passed reads "–". The popover says "Open Codex to refresh its login."
+- **The tab shows** when `auth.json` holds a ChatGPT login, or a session file holds limits. An API-key login has no
+  plan limits, so it gets no tab.
+- **The endpoint is undocumented.** Its shape comes from Codex's own source (read 2026-12-10).
+
+## Antigravity (agy)
+
+Two sources. The newest reading wins.
+
+- **`agy usage --json`:** while the card shows agy and no agy session has reported for 5 minutes, Flare runs your own
+  `agy usage --json` at most every 5 minutes (never twice in a minute), with no window, and stops it after 20 seconds.
+  While Credits is ticked it also runs `agy -p "/credits" --output-format json` and reads `remaining_credits`, at
+  most once in 30 minutes (it starts agy in full). While an agy session feeds the tab, `agy usage` is quiet, so the
+  credits keep their last value then. If `agy` leaves a process running, Flare waits for its output 2 seconds at most;
+  after 20 seconds it ends `agy` and (on Windows) every process it started. The
+  program is `agy` on your PATH, else `%LOCALAPPDATA%\agy\bin\agy.exe` (Windows) or `~/.local/bin/agy` (macOS).
+- **The status line helper:** live while an agy session runs in a Flare tab. See below.
+
+The tab shows when `~/.gemini/antigravity-cli/` exists or `agy` is found, unless agy's settings pick a Gemini API key
+(`modelProvider: "gemini"`), which has no plan limits.
+
+### The agy status line helper, and how to undo it
+
+agy gives its quota and plan only to a status line command. To read them, Flare puts its small helper **in front of
+your own agy status line**, in `~/.gemini/antigravity-cli/settings.json`. It does this only when **all** of these hold:
+agy is found, the quick view is on, Antigravity is not hidden in Settings, and **you already have a status line
+command**. With no status line of your own, Flare changes nothing in agy.
+
+What it writes (Windows; macOS and Linux use the `sh` form):
+
+```text
+call C:\...\flare-mcp.exe --agy-status-line C:\...\Flare\agy-statusline.json 2>nul || (<your original command>)
+```
+
+The Windows line has no double quotes: agy turns every `"` into `\"` before `cmd` runs the line, which breaks any
+quoted path (checked against agy 1.5.29, 2026-12-11). A path with a space goes in as its 8.3 short form
+(`C:\PROGRA~1\...`). If no such form exists, Flare installs nothing. A command of your own that has a `"` never worked
+under agy for the same reason, so Flare leaves it alone too.
+
+On macOS and Linux it is `'.../flare-mcp' --agy-status-line '.../agy-statusline.json' 2>/dev/null || { <your original
+command>`, a line break, and `}`. The brackets keep a command like `cd x && ./sl.sh` whole, so it never runs twice.
+A command the brackets cannot hold safely (on Windows, a `(` or `)` not escaped with `^`, or a `"`) is left alone:
+Flare installs nothing for it.
+
+- agy names its plan (`plan_tier`, for example "Google AI Pro") a few status line runs after it starts; `agy usage`
+  and `agy /credits` do not name it (checked 2026-12-12, agy 1.5.29). So the Plan row needs one agy session in a Flare
+  tab; after that Flare keeps the plan name (only the name) in `flare.quickview.plans` and shows it across restarts.
+- The helper passes agy's data to your own command unchanged, prints your command's output unchanged, and exits 0.
+  It sends Flare only the quota and the plan, never your email, folder or conversation.
+- If Flare is moved or removed, or its state file is gone, the `|| (<your original command>)` part still runs your own
+  command, as before.
+- Before its first change, Flare copies agy's settings file once to `settings.json.flare-bak` beside it.
+- Development builds of Flare never touch agy's settings: they neither put the helper in nor take it out.
+- Your original `statusLine` object is kept in Flare's profile, in `agy-statusline.json`. Every other key of agy's
+  settings stays as it was, in its order. The file is written in one step (a temp file, then a rename).
+- If you change your status line after that (a new command, or `/statusline delete`), Flare respects it.
+
+**To undo it**, do any one of these. Each puts your original command back (other `statusLine` keys you changed since
+stay as you set them) and deletes Flare's state file:
+
+- Settings > Agents > Quick view: turn **Antigravity** off.
+- Settings > Agents > Quick view: turn **Usage in the sidebar** off.
+- Uninstall Flare.
+
+## What is sent where, in short
+
+| AI | Where to | What |
+|---|---|---|
+| Claude | `api.anthropic.com` | Claude Code's token, in one header |
+| Codex | `chatgpt.com` | Codex's token and account id, in two headers |
+| Antigravity | nothing from Flare | Flare runs your own `agy`; what agy sends is agy's doing |
+
+Flare keeps the numbers in memory only. No token is ever logged, saved by Flare, or sent anywhere but to the service it
+belongs to. See also `PRIVACY.md` ("Usage limits").

@@ -8,7 +8,7 @@
 //! See-through row went with the see-through window on 2026-11-28.
 //!
 //! Every row carries the storage keys its module reads and writes. `ROW_ORDER` is the draw order
-//! of the 47 rows; within each section the order follows the tables.
+//! of the 55 rows; within each section the order follows the tables.
 
 /// What control a row draws. `Registry` is the Explorer verb (read back from Windows, M9);
 /// `Info` is a row that stores nothing (the version).
@@ -447,7 +447,7 @@ pub const DIAGNOSTICS_OPTIONS: [RowDef; 3] = [
 ];
 
 /// This app's own rows, in draw order (section by section, as the pages draw them).
-pub const APP_OPTIONS: [RowDef; 24] = [
+pub const APP_OPTIONS: [RowDef; 29] = [
     RowDef {
         id: "tab-layout",
         label: "Tab position",
@@ -700,6 +700,62 @@ pub const APP_OPTIONS: [RowDef; 24] = [
         only_nvidia: false,
     },
     RowDef {
+        id: "quickview-on",
+        label: "Usage in the sidebar",
+        sub: "Limits, CPU, RAM and more under the tabs.",
+        section: "quickview",
+        page: "agents",
+        icon: "quickview",
+        keywords: "usage quick view limits rate limit five hour weekly ram cpu gpu performance status line card",
+        keys: &[
+            "flare.quickview.on",
+            "flare.quickview.items",
+            "flare.quickview.look",
+        ],
+        kind: RowKind::Switch,
+        source: Source::App,
+        only_nvidia: false,
+    },
+    RowDef {
+        id: "quickview-ai-claude",
+        label: "Claude",
+        sub: "Its tab in the quick view.",
+        section: "quickview",
+        page: "agents",
+        icon: "quickview",
+        keywords: "ais in the quick view usage limits claude anthropic tab",
+        keys: &["flare.quickview.hidden_ais"],
+        kind: RowKind::Switch,
+        source: Source::App,
+        only_nvidia: false,
+    },
+    RowDef {
+        id: "quickview-ai-codex",
+        label: "Codex",
+        sub: "Its tab in the quick view.",
+        section: "quickview",
+        page: "agents",
+        icon: "quickview",
+        keywords: "ais in the quick view usage limits codex chatgpt openai tab",
+        keys: &["flare.quickview.hidden_ais"],
+        kind: RowKind::Switch,
+        source: Source::App,
+        only_nvidia: false,
+    },
+    RowDef {
+        id: "quickview-ai-agy",
+        label: "Antigravity",
+        sub: "Its tab in the quick view.",
+        section: "quickview",
+        page: "agents",
+        icon: "quickview",
+        keywords: "ais in the quick view usage limits antigravity agy gemini google tab status line",
+        keys: &["flare.quickview.hidden_ais"],
+        kind: RowKind::Switch,
+        source: Source::App,
+        only_nvidia: false,
+    },
+    RowDef {
         id: "notify-ask",
         label: "Notify me when an agent asks",
         sub: "A notification when a question waits.",
@@ -758,6 +814,21 @@ pub const APP_OPTIONS: [RowDef; 24] = [
         source: Source::App,
         only_nvidia: false,
     },
+    // Accounts (rules 1533 to 1541): the Accounts page's add row. Its words are for Find; the page draws no subtext, and
+    // a press opens a small menu of the AIs (Claude, Codex).
+    RowDef {
+        id: "accounts-add",
+        label: "Add account",
+        sub: "Sign in with another Claude or Codex account.",
+        section: "accounts",
+        page: "accounts",
+        icon: "plus",
+        keywords: "account accounts login sign in email switch claude codex avatar",
+        keys: &[],
+        kind: RowKind::Action,
+        source: Source::App,
+        only_nvidia: false,
+    },
     RowDef {
         id: "app-version",
         label: "Version",
@@ -774,7 +845,7 @@ pub const APP_OPTIONS: [RowDef; 24] = [
 ];
 
 /// The row ids in draw order (Appendix C, the `#` column), with Flare's own rows where their pages draw them.
-pub const ROW_ORDER: [&str; 53] = [
+pub const ROW_ORDER: [&str; 58] = [
     "tab-layout",
     "tab-switch",
     "window-edges",
@@ -807,6 +878,10 @@ pub const ROW_ORDER: [&str; 53] = [
     "agent-failed-on",
     "taskbar-badge",
     "agent-hooks",
+    "quickview-on",
+    "quickview-ai-claude",
+    "quickview-ai-codex",
+    "quickview-ai-agy",
     "agent-color",
     "agent-done-color",
     "agent-question-color",
@@ -824,6 +899,7 @@ pub const ROW_ORDER: [&str; 53] = [
     "dictation-anywhere",
     "machines-sharing",
     "machines-add",
+    "accounts-add",
     "diag-verbose",
     "diag-folder",
     "diag-mark",
@@ -892,14 +968,14 @@ mod tests {
     #[test]
     fn the_tables_name_the_46_rows_in_row_order() {
         let ids: Vec<&str> = table_order().iter().map(|r| r.id).collect();
-        assert_eq!(ids.len(), 53);
+        assert_eq!(ids.len(), 58);
         let mut sorted_tables = ids.clone();
         sorted_tables.sort_unstable();
         let mut sorted_order: Vec<&str> = ROW_ORDER.to_vec();
         sorted_order.sort_unstable();
         assert_eq!(sorted_tables, sorted_order);
         let distinct: BTreeSet<&str> = ROW_ORDER.iter().copied().collect();
-        assert_eq!(distinct.len(), 53);
+        assert_eq!(distinct.len(), 58);
         let drawn: Vec<&str> = all_rows().map(|r| r.id).collect();
         assert_eq!(drawn, ROW_ORDER.to_vec());
     }
@@ -1029,14 +1105,19 @@ mod tests {
                 "app-network=flare.web.appNetwork",
                 "dev-preview=flare.window.devPreview",
                 "taskbar-badge=flare.window.taskbarBadge",
+                "quickview-on=flare.quickview.on+flare.quickview.items+flare.quickview.look",
+                "quickview-ai-claude=flare.quickview.hidden_ais",
+                "quickview-ai-codex=flare.quickview.hidden_ais",
+                "quickview-ai-agy=flare.quickview.hidden_ais",
                 "notify-ask=flare.window.notifyAsk",
                 "device-shutdown=flare.device.shutdown_on_quit",
                 "machines-sharing=flare.machines.sharing",
                 "machines-add=",
+                "accounts-add=",
                 "app-version=",
             ]
         );
-        assert_eq!(app.len(), 24);
+        assert_eq!(app.len(), 29);
     }
 
     #[test]
@@ -1144,9 +1225,12 @@ mod tests {
                     "theme",
                     "marks",
                     "notify",
+                    "claude",
+                    "quickview",
                     "device",
                     "this-computer",
                     "machines",
+                    "accounts",
                     "about"
                 ]
                 .contains(&r.section),
@@ -1174,6 +1258,7 @@ mod tests {
             include_str!("custom_theme.rs"),
             include_str!("window_colours.rs"),
             include_str!("machine_prefs.rs"),
+            include_str!("quick_view.rs"),
         ];
         for r in all_rows() {
             for k in r.keys {
