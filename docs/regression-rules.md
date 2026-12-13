@@ -6351,7 +6351,7 @@ options checked on macOS only) and `the_host_holds_app_nap_off_while_a_remote_vi
 (`ui_tests/agent_flows/remote_flows.rs`). Source: Max, 2026-11-28 ("when i type since it uses ssh, theres a big
 delay"; step 1 approved: measure and quick wins, no push protocol).
 
-1402. **A right-click always opens Flare's menu and never reaches a program.** The Settings row "Send right clicks to
+1560. **A right-click always opens Flare's menu and never reaches a program.** The Settings row "Send right clicks to
 programs" (`right-click-reports`) is gone from the Terminal page, from Find and from the import map, with its pref
 reader and setter. A program that reads the mouse (Claude Code) gets no right press or release, so it never pastes on
 a right-click. A stored `flare.window.rightClickReports = 1` from an older build is not read. Native:
