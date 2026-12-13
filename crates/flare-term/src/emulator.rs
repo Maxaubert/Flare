@@ -706,12 +706,12 @@ impl Emulator {
         };
         let start = (last - rows.max(1) as i32 + 1).max(top);
         // A rule row of the prompt box keeps its plain text: an ANSI-only theme draws it in grey or dim,
-        // and blanking it would hide the box the draft check looks for.
+        // and blanking it would hide the box the draft check looks for. The top rule may carry the session's name
+        // (rule 1582).
         (start..=last)
             .map(|l| {
                 let plain = self.row_text(l);
-                let t = plain.trim();
-                if t.chars().count() >= 20 && t.chars().all(|c| c == '\u{2500}') {
+                if flare_agent::question::is_top_rule(&plain) {
                     plain
                 } else {
                     self.row_text_with(l, true)
@@ -2552,6 +2552,22 @@ mod tests {
                 !flare_agent::question::prompt_has_draft(&e.typed_tail(16)),
                 "{paint:?} empty"
             );
+            // A named session's top rule, its name in the same ink (rule 1582).
+            let named = format!("{} fix login \u{2500}", "\u{2500}".repeat(18));
+            for (input, want) in [("fix it", "fix it"), ("\x1b[2mTry x\x1b[0m", "")] {
+                let mut e = Emulator::new(60, 8);
+                e.feed(
+                    format!(
+                        "done\r\n{paint}{named}\x1b[0m\r\n\u{276f} {input}\r\n{paint}{rule}\x1b[0m\r\n  auto"
+                    )
+                    .as_bytes(),
+                );
+                assert_eq!(
+                    flare_agent::question::prompt_text(&e.typed_tail(16)).as_deref(),
+                    Some(want),
+                    "{paint:?} named"
+                );
+            }
         }
     }
 
