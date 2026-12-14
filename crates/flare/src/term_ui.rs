@@ -432,7 +432,12 @@ pub struct TermUi {
     thumbs: Option<ThumbState>,
     /// Flare's selection over an agent's prompt, and the tab it was made on (rule 1235).
     prompt_sel: Option<(String, PromptSel)>,
+    /// When each tab last logged a prompt box it could not read (rule 1570), so the diag line stays rare.
+    box_diag: HashMap<String, Instant>,
 }
+
+/// The least time between two "the box cannot be read" diag lines of one tab (rule 1570).
+const BOX_DIAG_GAP: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// How often the prompt's selection is looked at while it stands: should the agent's repaint drop the highlight
 /// (the selection guard covers the usual erase), the tick puts it back (rule 1235).
@@ -628,6 +633,7 @@ impl TermUi {
             previews: true,
             thumbs: None,
             prompt_sel: None,
+            box_diag: HashMap::new(),
         }
     }
 
@@ -1448,15 +1454,18 @@ impl TermUi {
             }
             _ => {}
         }
-        let (text, bounds, app_cursor) = tab.handle.with_emu_quiet(|em| {
-            (
-                pk::read_box(&em.prompt_lines(), em.cols()),
-                em.sel_bounds(),
-                em.mode().app_cursor,
-            )
+        let (text, bounds, app_cursor, shape) = tab.handle.with_emu_quiet(|em| {
+            let lines = em.prompt_lines();
+            let text = pk::read_box(&lines, em.cols());
+            // The shape only when the box is unreadable: what the diag line says (rule 1570).
+            let shape = text.is_none().then(|| (pk::box_shape(&lines), em.cols()));
+            (text, em.sel_bounds(), em.mode().app_cursor, shape)
         });
         let Some(text) = text else {
             self.prompt_sel = None;
+            if let Some((shape, cols)) = shape {
+                self.log_unread_box(tab.id, &shape, cols);
+            }
             return None;
         };
         // Flare's own selection, made on this tab over this very text; else one the mouse made in the box.
@@ -1495,6 +1504,28 @@ impl TermUi {
         self.prompt_sel = plan.sel.map(|s| (tab.id.to_string(), s));
         self.redraw();
         (!plan.pass).then_some(KeyDone::Handled)
+    }
+
+    /// Claude is armed in the tab but its prompt box cannot be read, so the key goes to Claude as it is (rule 1570).
+    /// One `prompt-box-unread` crumb a minute per tab at most, with the shape of the screen's last rows and never
+    /// their text: a change in Claude Code's box then shows in the log.
+    fn log_unread_box(&mut self, tab: &str, shape: &str, cols: usize) {
+        let now = Instant::now();
+        if self
+            .box_diag
+            .get(tab)
+            .is_some_and(|t| now.duration_since(*t) < BOX_DIAG_GAP)
+        {
+            return;
+        }
+        self.box_diag.insert(tab.to_string(), now);
+        crate::diag_ctl::crumb(
+            "prompt-box-unread",
+            &[
+                ("shape", crate::diag_ctl::txt(shape)),
+                ("cols", serde_json::Value::from(cols)),
+            ],
+        );
     }
 
     /// Ctrl+Shift+Up and Down: the view to your previous or next message (`❯` in the first column, the box's own

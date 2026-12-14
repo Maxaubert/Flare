@@ -7518,3 +7518,17 @@ Held by `a_stuck_run_of_an_old_file_is_ended_and_nothing_else_is` (`staged.rs`: 
 `.old` ends and its file goes; an unlisted `.old` orphan, a main exe `.old` orphan and a listed `.old` run with a
 live parent all stay) and the tests in `stuck.rs`. Source: issue #397, Max, 2026-12-13 (frozen
 `flare-mcp --status-line` runs kept `current\flare-mcp.exe.old` locked).
+1570. **The prompt reader takes a named session's box: the top rule may carry the session's name.** Claude Code
+2.1.346 draws a named session's top rule as `──── name ─`, or ` long name… ─` with no dash before a long name it cuts
+(recorded headless, `flare-term/tests/fixtures/claude_box`). Max's live sessions all carry a name (four of four on
+2026-12-13, set by him or by Claude), so the reader found no box and Ctrl+A went to Claude, which moved to the line's start. The bottom rule
+stays plain dashes; the top one is plain, or dashes up to a blank, the name, a blank and one dash at the right edge;
+with no dash before the name, the name must end in `…`. A typed row that ends in a dash is never a rule. When Claude is
+armed and the box still cannot be read, one `prompt-box-unread` crumb a minute per tab says the shape of the screen's
+last rows (`box_shape`: a letter per row and the reverse-video count, never a character of the screen) and the width.
+Held by `every_recorded_box_reads_its_text_and_caret`, `the_recorded_shapes` (`flare-term/tests/claude_box.rs`),
+`a_rule_with_the_sessions_name_is_the_boxs_top`, `a_dash_in_the_text_is_no_rule`,
+`the_shape_names_rows_never_their_text` (`prompt_keys.rs`) and
+`ctrl_a_selects_a_recorded_claude_prompt_armed_by_detection` (`appctl.rs`: the recorded bytes arm Claude by its title,
+or by the poll with the titles taken out). Re-record with `claude_record.rs` when Claude's box changes. Source: Max,
+2026-12-13 (Ctrl+A goes to the line's start, not select all).

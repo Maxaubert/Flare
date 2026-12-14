@@ -1,4 +1,6 @@
 crates/flare-term/bundled/** binary
+# Raw terminal output recorded from Claude Code (rule 1570): the bytes as the pty gave them.
+crates/flare-term/tests/fixtures/claude_box/*.raw binary
 docs/theme-sample.txt -text
 # The Claude Code plugin's hook (rule 58) is a batch file: cmd reads it line by line and is only
 # reliable with CRLF, whatever the checkout's own setting is.
