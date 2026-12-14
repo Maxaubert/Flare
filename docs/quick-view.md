@@ -104,6 +104,10 @@ send it: it waits until Claude Code renews it.
 
 ### The status line feed
 
+The tab menu's Compact row needs no status line: Flare's Claude plugin has a hooks module (`hooks/context.ts`, rule
+1580) that sends the context in use after each turn (Claude Code 2.1.346 or newer). The status line feed below is for
+the 5-hour and weekly limits, and it works beside the module.
+
 Your status line script reads the JSON Claude Code sends on its standard input. After it reads it, pipe the same text to
 `flare-mcp --status-line`. Flare sets `FLARE_MCP_EXE` in every tab, so the line works in any Flare tab and does nothing
 outside Flare.

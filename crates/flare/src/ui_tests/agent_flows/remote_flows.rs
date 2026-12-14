@@ -947,3 +947,60 @@ fn a_click_from_the_opener_picks_an_option_in_the_hidden_sessions_menu() {
     });
     assert_eq!(&shell.written()[before.len()..], want);
 }
+
+/// Rule 1581: `remote.compact` compacts a hidden session's Claude with this window's own runner: "/compact" only into an
+/// idle Claude's empty box (`ok`), its Enter only once the box echoes it; `not_claude` with no Claude there; `busy`
+/// while it works, with nothing typed; `no_tab` for a strip tab. Its status says the context and, by saying it, that it
+/// answers `remote.compact`.
+#[test]
+fn a_remote_compact_types_compact_into_a_hidden_claude_only_at_rest() {
+    let f = Fx::new();
+    let strip = f.tabs(&["C:\\work"]);
+    serving(&f);
+    let id = hidden(&f, "C:\\there");
+    let compact = |tab: &str| ask(&f, CtlOp::RemoteCompact { tab: tab.into() });
+    let e = compact(&strip[0]).expect_err("a strip tab");
+    assert_eq!(e.code, flare_ctl::code::NO_TAB);
+    assert_eq!(compact(&id).expect("an answer")["result"], "not_claude");
+    let v = ask(&f, CtlOp::RemoteStatus).expect("the status");
+    assert_eq!(v["tabs"][0]["context"], Value::Null, "said, and not known");
+    claude_in(&f, &id, "C:\\there");
+    ask(
+        &f,
+        CtlOp::UsageReport {
+            tab: id.clone(),
+            report: crate::usage_feed::Report::default(),
+            context: crate::usage_feed::ContextNews::Used(62.4),
+        },
+    )
+    .expect("the report");
+    let v = ask(&f, CtlOp::RemoteStatus).expect("the status");
+    assert_eq!(v["tabs"][0]["context"], 62);
+    let boxed = |text: &str| {
+        let rule = "\u{2500}".repeat(40);
+        f.say(
+            "C:\\there",
+            &format!("\r\n{rule}\r\n\u{276f} {text}\r\n{rule}\r\n  auto mode on"),
+        );
+    };
+    boxed("");
+    let shell = f.shell("C:\\there");
+    let before = shell.written().len();
+    assert_eq!(compact(&id).expect("an answer")["result"], "ok");
+    until(&f, "/compact", |_| {
+        shell.written()[before..].starts_with(b"/compact")
+    });
+    boxed("/compact");
+    until(&f, "the Enter", |_| {
+        &shell.written()[before..] == b"/compact\r"
+    });
+    // At work: busy, and nothing more is typed.
+    f.say("C:\\there", W);
+    until(&f, "the work", |f| working(f, &id));
+    let typed = shell.written().len();
+    assert_eq!(compact(&id).expect("an answer")["result"], "busy");
+    for _ in 0..10 {
+        f.step(100);
+    }
+    assert_eq!(shell.written().len(), typed, "nothing typed while it works");
+}

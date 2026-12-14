@@ -397,6 +397,11 @@ pub enum CtlOp {
     /// `remote.status` (remote sessions PR 4): every hidden session as the host's own marks say it (rules 294, 1303).
     /// Answered with `{tabs}`; the worker numbers it.
     RemoteStatus,
+    /// `remote.compact` (rule 1581): the hidden session's Claude is compacted by this window's own runner, as its tab
+    /// menu would. Answered with `{tab, result}`, `result` being `ok`, `busy` or `not_claude`.
+    RemoteCompact {
+        tab: String,
+    },
     /// `remote.find` (rule 1307): the hidden session that holds `open_id` (an id the worker checked), answered with
     /// `{tab}`. Only hidden sessions are searched, never a strip tab; `no_tab` when none holds it, `unavailable` while
     /// this window has not restored its saved tabs yet.
@@ -506,6 +511,7 @@ impl std::fmt::Debug for CtlRequestBox {
             CtlOp::RemoteRelease { .. } => "CtlOp::RemoteRelease",
             CtlOp::RemoteClose { .. } => "CtlOp::RemoteClose",
             CtlOp::RemoteStatus => "CtlOp::RemoteStatus",
+            CtlOp::RemoteCompact { .. } => "CtlOp::RemoteCompact",
             CtlOp::RemoteFind { .. } => "CtlOp::RemoteFind",
             CtlOp::OpenRemote { .. } => "CtlOp::OpenRemote",
             CtlOp::InstallStaged { .. } => "CtlOp::InstallStaged",
@@ -2857,6 +2863,11 @@ impl AppDispatcher {
                 let tab = remote_tab(params)?;
                 self.ask(CtlOp::RemoteClose { tab })
             }
+            Method::RemoteCompact => {
+                only_fields(params, &["tab"], "remote.compact")?;
+                let tab = remote_tab(params)?;
+                self.ask(CtlOp::RemoteCompact { tab })
+            }
             Method::RemoteStatus => {
                 // Rule 294: host-derived words only; the window says them, this thread numbers them.
                 only_fields(params, &[], "remote.status")?;
@@ -3521,7 +3532,8 @@ impl AppDispatcher {
             | Method::RemoteConvo
             | Method::RemoteFetch
             | Method::RemotePut
-            | Method::RemoteFind => self.remote_call(ctx, method, &params),
+            | Method::RemoteFind
+            | Method::RemoteCompact => self.remote_call(ctx, method, &params),
             Method::OpenRemoteSession => self.open_remote(ctx, &params),
             Method::InstallStaged => self.install_staged(&params),
             Method::DeviceList

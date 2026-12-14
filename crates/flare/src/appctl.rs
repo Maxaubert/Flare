@@ -713,6 +713,9 @@ pub struct AppCtl {
     claude_run: crate::claude_sessions::Runner,
     /// The busy Claude sessions question while it is on the dialog (rule 1382).
     claude_ask: Option<claude_glue::ClaudeAsk>,
+    /// The remote tabs whose host answers `remote.compact`, with the context in use it said (rule 1581). A tab not
+    /// here gets no Compact row.
+    remote_compact: std::collections::HashMap<String, Option<u8>>,
     /// What opens an app link after Open: a recorder until startup hands in the shell (rule 252).
     app_launcher: Rc<dyn crate::app_ask::AppLauncher>,
     /// A plugin's question in Flare's own dialog (a fill to approve, a secret to type), one at a time (the `fill`
@@ -1262,6 +1265,7 @@ impl AppCtl {
             app_asks: crate::app_ask::AppAsks::default(),
             claude_run: crate::claude_sessions::Runner::default(),
             claude_ask: None,
+            remote_compact: std::collections::HashMap::new(),
             app_launcher: Rc::new(crate::app_ask::RecordingLauncher::default()),
             plugin_ask: None,
             plugin_ask_seq: 0,
@@ -3150,6 +3154,7 @@ impl AppCtl {
         // Remote sessions PR 6: this run's copies of the host files the tab fetched.
         self.forget_remote_copies(id);
         self.remote_home.remove(id);
+        self.remote_compact.remove(id);
     }
 
     fn toggle_settings(&mut self) {
@@ -4809,6 +4814,7 @@ impl AppCtl {
             | CtlOp::RemoteRelease { .. }
             | CtlOp::RemoteClose { .. }
             | CtlOp::RemoteStatus
+            | CtlOp::RemoteCompact { .. }
             | CtlOp::RemoteFind { .. }) => self.ctl_remote(op),
             // Remote sessions PR 5: a tab here that shows a session on another machine (the agent's `open.remote` and
             // `flare open --on`). The worker checked the machine and the params; the link connects on its own worker.

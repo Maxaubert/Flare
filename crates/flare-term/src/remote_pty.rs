@@ -144,6 +144,7 @@ pub enum ErrandFail {
 
 type FetchDone = Box<dyn FnOnce(Result<Fetched, ErrandFail>) + Send>;
 type PutDone = Box<dyn FnOnce(Result<Vec<String>, ErrandFail>) + Send>;
+type CompactDone = Box<dyn FnOnce(Result<String, ErrandFail>) + Send>;
 
 /// File work a remote tab's link does between its polls, on its own worker (rule 34): the window asks, the link answers
 /// through `done` (on the link's thread: `done` posts to the window).
@@ -159,6 +160,9 @@ pub enum Errand {
         folders: Vec<UploadFolder>,
         done: PutDone,
     },
+    /// Ask the host to compact the tab's Claude (rule 1581): its own runner types `/compact` only into an idle Claude's
+    /// empty prompt box. `done` gets the host's word (`ok`, `busy`, `not_claude`). Nothing is typed from this end.
+    Compact { done: CompactDone },
 }
 
 impl Errand {
@@ -167,6 +171,7 @@ impl Errand {
         match self {
             Errand::Fetch { done, .. } => done(Err(why)),
             Errand::Put { done, .. } => done(Err(why)),
+            Errand::Compact { done } => done(Err(why)),
         }
     }
 }
@@ -191,6 +196,11 @@ pub struct HostStatus {
     /// The tab's folder as the host's shell names it (`C:\Users\Admin`), once it is a safe path: the viewer's tab
     /// takes it, so a tab opened in the host's home (`~`) shows its real folder (rule 1279).
     pub folder: Option<String>,
+    /// How full the tab's Claude context is on the host, 0 to 100, while the host knows it (rule 1581).
+    pub context: Option<u8>,
+    /// The host answers `remote.compact` (rule 1581): its status carries `context`, null or not. An older host has
+    /// neither, and its tabs get no Compact row.
+    pub compact: bool,
 }
 
 /// What a remote tab has reached, shared by its link (which writes it) and the window (which saves it in `tabs.json`):
@@ -1822,7 +1832,7 @@ mod tests {
             .iter()
             .map(|e| match e {
                 Errand::Put { files, .. } => files[0].name.clone(),
-                Errand::Fetch { .. } => String::new(),
+                Errand::Fetch { .. } | Errand::Compact { .. } => String::new(),
             })
             .collect();
         assert_eq!(names, ["a", "b"]);

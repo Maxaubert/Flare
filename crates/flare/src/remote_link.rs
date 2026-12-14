@@ -1889,6 +1889,28 @@ impl Worker {
                     Err(err)
                 }
             },
+            // Rule 1581: the host's own runner compacts; this end only asks and hears its word.
+            Errand::Compact { done } => {
+                match link.call(Method::RemoteCompact, json!({"tab": tab}), self.t.call) {
+                    Ok(v) => {
+                        let word = v["result"].as_str().unwrap_or("").to_string();
+                        done(Ok(word));
+                        Ok(())
+                    }
+                    Err(LinkError::Refused(r)) => {
+                        done(Err(ErrandFail::Failed(r.message.clone())));
+                        if r.code == code::NO_TAB {
+                            Err(LinkError::Refused(r))
+                        } else {
+                            Ok(())
+                        }
+                    }
+                    Err(err) => {
+                        done(Err(ErrandFail::Failed("the link broke".into())));
+                        Err(err)
+                    }
+                }
+            }
         }
     }
 
