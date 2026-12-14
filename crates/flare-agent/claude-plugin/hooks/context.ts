@@ -19,7 +19,7 @@ const RUN_TIMEOUT_MS = 5000
 
 /**
  * The percent in use as a whole number from 0 to 100, or null with no reading. It is the tokens over the
- * compaction window (`rawMaxTokens`), so 100 means Claude compacts next. With no such window it is the
+ * compaction window (`rawMaxTokens`), the number Claude shows; Claude may compact a little before 100. With no such window it is the
  * engine's own percent over the model's window.
  */
 export function percentOf(context: SessionContextUsage, compactWindow: number | undefined): number | null {

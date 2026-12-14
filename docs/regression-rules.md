@@ -6799,7 +6799,7 @@ plugin's `hooks/hooks.json` names the hooks module `./context.ts` under `modules
 install copies the module byte for byte with or without the MCP program. On `session.measure` with `context` among the
 changes it reads `FLARE_MCP_EXE` and `FLARE_TAB_TOKEN`; with either missing it does nothing. The percent is the last
 response's input tokens over the compaction window (`$.session.usage({ breakdown: 'summary' })` `rawMaxTokens`, so
-100 means Claude compacts next), else the engine's own percent, rounded and clamped to 0 to 100, and null with no
+the number Claude shows; it may compact a little before 100), else the engine's own percent, rounded and clamped to 0 to 100, and null with no
 reading (a fresh session, just after a compact). It runs `$FLARE_MCP_EXE --status-line` with
 `{"context_window":{"used_percentage":N}}` on stdin only when the value moved (a first value, to or from null, or 1
 point or more). The feed program always exits 0, so a value Flare did not take (busy or restarting) goes again only once

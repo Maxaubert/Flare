@@ -3309,8 +3309,8 @@ Follow-ups to A1 to A6 (PR #339).
 - **Compact one session, with its context beside it** (Max, 2026-12-12: "i think i want context to only show in the
   right click menu next to the compact button it says the top compact and on the right side it says a percentage which
   is the context"; earlier: "you generally dont ever compact all sessions"). A Claude tab's right-click menu has
-  "Compact" right above "End Claude session", with the session's context in use on its right ("62%"; 100% means
-  Claude compacts next). The percent comes from the status line feed (`docs/quick-view.md`), per tab, in memory; with
+  "Compact" right above "End Claude session", with the session's context in use on its right ("62%"; Claude may
+  compact a little before 100%). The percent comes from the status line feed (`docs/quick-view.md`), per tab, in memory; with
   no feed the row shows no percent. Click: `/compact` goes into that tab only, only into Claude's empty prompt box while
   Claude is idle, and its Enter only once the box reads `/compact`; otherwise nothing is typed. While Claude works or a
   question is up the row is greyed and says "After this turn". No "Compact all", nothing in the sidebar, and no row
