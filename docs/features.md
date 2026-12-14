@@ -2339,7 +2339,7 @@ the agent must not bring it up unless the person's message is about it (the pers
 
 Point at a picture's path in the terminal for 350 ms and a small picture appears over the grid, above or below the line so it never covers it. Rows cannot be added under a line without changing the agent's text, so it is a floating bubble.
 
-- **Look.** The tooltip's bubble: hairline border, shadow, 120 ms fade, picture up to 256 px on its longest side, caption with the file name and the picture's own size. It ignores the pointer. In a small window the picture shrinks to the side with more room; with no useful room it is not shown. It stays inside the grid, so a web panel (a native window) cannot cover it.
+- **Look.** A small panel in the theme's colours: hairline border, shadow, 120 ms fade, picture up to 256 px on its longest side, caption with the file name and the picture's own size. It ignores the pointer. In a small window the picture shrinks to the side with more room; with no useful room it is not shown. It stays inside the grid, so a web panel (a native window) cannot cover it.
 - **Hides** when the pointer leaves, the link under the cell changes (a scroll or output under a still pointer included, looked at again every tick), or on a key, press, tab switch, resize, DPI change, Find or a menu. After a key or a press that link stays quiet until the pointer has left it.
 - **Loading.** A worker, one job at a time with only the newest waiting, sharing the panel's decode lock. Vetted like a click (rules 13, 14, 236). A relative path lit only through a folder the tab has shown keeps its picture and its click once the "no" for the tab's own folder has run out (rule 237). Limits 16 MB and 25 MP, below the panel's. Memory only, 32 pictures and about 8 MB, keyed by path, length and time, so an edited picture refreshes.
 - **Setting.** "Show thumbnails when hovering image paths" (Settings > Terminal > Links, `flare.window.hoverThumbs`, default on). Off means no state and no worker.
@@ -2879,6 +2879,8 @@ Four gaps of a remote tab closed, owner approved 2026-11-13 (rule 1213). Contrac
   accessible names are unchanged. The settings cog, help, window buttons and plugin icons keep theirs, and so does the
   Preview chip, whose tooltip shows the server's origin that its label leaves out (rule 1201). Held by
   `hovering_the_build_ready_chip_shows_no_tooltip` and `hovering_the_update_chip_shows_no_tooltip`.
+- **The look.** One raised grey bubble (`#2e2d2b`, words `#f0ede8`, no border) with an arrow at the item, the same in
+  every theme. It fades in at its place and never slides (rule 1591). White on 2026-12-13, grey since 2026-12-14.
 
 ## The Mac's UI font matches Windows, 2026-11-13
 
@@ -3514,7 +3516,7 @@ options". Spec: `docs/superpowers/specs/2026-12-10-quick-view-provider-tabs-desi
 strip). User doc: `docs/quick-view.md`.
 
 - **The strip.** One logo per AI found on this computer and not hidden, at the top of the usage section (22 px, 8 px
-  under it) and under the popover's title. Coloured when selected, dim otherwise; a tooltip names it. A press selects
+  under it) and under the popover's title. Coloured when selected, dim otherwise; a tooltip above it names it (rule 1590). A press selects
   that AI and never opens the popover; the strip is one Tab stop, Left and Right move. One AI: no strip.
 - **Shared items.** Weekly, Model limits, 5-hour, Plan, Credits, Agents working (`ai.*`; the `claude.*` ids are
   migrated). One tick list and one order for every AI; each AI draws its own numbers. Model limits groups and agy's

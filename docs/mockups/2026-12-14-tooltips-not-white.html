@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Flare tooltips, round 2: not white</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#050505;color:#e6e4e0;font:13px/1.4 "Segoe UI",system-ui,sans-serif;padding:28px}
+h1{font-size:18px;margin:0 0 4px} .lead{color:#97948e;margin:0 0 22px;max-width:75ch}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(430px,1fr));gap:26px 22px}
+h2{font-size:14px;margin:0 0 2px} .what{color:#97948e;font-size:12px;margin:0 0 10px;min-height:34px}
+.win{position:relative;height:262px;background:#171717;border:1px solid #2a2927;border-radius:10px;overflow:hidden}
+.bar{position:absolute;inset:0 0 auto 0;height:34px;background:#0d0d0d}
+.side{position:absolute;left:0;top:34px;bottom:0;width:206px;background:#0d0d0d;border-right:1px solid #2a2927}
+.cog{position:absolute;right:56px;top:4px;width:28px;height:26px;border-radius:6px;background:#1f1f1e;display:grid;place-items:center;color:#c9c6c0}
+.row{position:absolute;left:8px;width:190px;height:34px;border-radius:8px;display:flex;align-items:center;gap:10px;padding:0 10px;color:#a8a5a0}
+.row.sel{background:#2d2019;color:#f0ece6}.row.hov{background:#1c1c1b;color:#e6e4e0}
+.ic{font:600 12px Consolas,monospace}
+.card{position:absolute;left:8px;bottom:10px;width:190px;height:66px;border-radius:8px;background:#131312;padding:10px}
+.strip{display:flex;gap:2px;height:22px;background:#0c0c0c;border-radius:6px;padding:2px}
+.seg{flex:1;border-radius:4px;display:grid;place-items:center;color:#8f8c86}.seg.on{background:#282726;color:#d97757}.seg.hov{background:#1f1f1e}
+.wk{display:flex;justify-content:space-between;color:#97948e;font-size:12px;margin-top:8px}
+svg{width:13px;height:13px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round}
+.tip{position:absolute;white-space:nowrap;font-size:12px;line-height:16px;padding:4px 8px;border-radius:6px;background:var(--f);color:var(--t);border:1px solid var(--b,transparent);box-shadow:var(--s,0 6px 18px #000a);z-index:3}
+.tip i{position:absolute;width:9px;height:9px;background:var(--f);border:0 solid var(--b,transparent);transform:rotate(45deg)}
+.up{left:103px;bottom:74px;transform:translateX(-50%)}.up i{left:calc(50% - 4.5px);bottom:-5.5px;border-width:0 1px 1px 0}
+.rt{left:209px;top:93px;transform:translateY(-50%)}.rt i{top:calc(50% - 4.5px);left:-5.5px;border-width:0 0 1px 1px}
+.dn{right:70px;top:40px;transform:translateX(50%)}.dn i{left:calc(50% - 4.5px);top:-5.5px;border-width:1px 0 0 1px}
+kbd{font:inherit;color:var(--k,var(--t));opacity:var(--ko,.62);margin-left:8px}
+.noarrow i{display:none}
+.J .tip{padding:5px 10px;border-radius:999px}
+.H .tip kbd{opacity:1;background:#ffffff14;border-radius:4px;padding:0 5px;font-size:11px}
+.I .tip{font-weight:600}
+</style></head><body>
+<h1>Tooltips, round 2: not white</h1>
+<p class="lead">Same three tips in each: an AI logo (above), a tab in the sidebar (right) and the Settings button (below). All appear in place with no sliding. Sizes are the real ones.</p>
+<div class="grid" id="g"></div>
+<script>
+const V=[
+['A','Raised grey','A clear step lighter than the window, no border. Calm, and easy to see.','--f:#2e2d2b;--t:#f0ede8'],
+['B','Dark with a fine edge','The app\'s own menu colour with a thin edge that also runs round the arrow.','--f:#1c1b1a;--t:#e6e4e0;--b:#46433f'],
+['C','Near black','Darker than everything around it. The edge keeps it visible on the sidebar.','--f:#050505;--t:#f0ede8;--b:#34322f'],
+['D','Mid grey','The strongest grey before it starts to look light. Stands out most of the greys.','--f:#45423e;--t:#ffffff'],
+['E','Warm brown','The same brown as your selected tab, a little brighter.','--f:#40291d;--t:#f7e9df'],
+['F','Brown with an orange edge','Dark brown inside, Flare orange round it and on the arrow.','--f:#24180f;--t:#f7e9df;--b:#b5623f'],
+['G','Flare orange','Solid accent. Loud: every tip is a spot of colour.','--f:#c9683f;--t:#1a0d06;--ko:.75'],
+['H','Raised grey, boxed shortcut','Like A, with the shortcut in its own small box.','--f:#2e2d2b;--t:#f0ede8'],
+['I','Bold on dark edge','Like B, with heavier text so short names read at a glance.','--f:#1c1b1a;--t:#f5f2ed;--b:#46433f'],
+['J','Grey pill','Like A with fully round ends.','--f:#2e2d2b;--t:#f0ede8'],
+['K','Raised grey, no arrow','Like A without the arrow, if the arrow is part of what you dislike.','--f:#2e2d2b;--t:#f0ede8','noarrow'],
+];
+const cog='<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.5"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/></svg>';
+const l=['<svg viewBox="0 0 24 24"><path d="M12 3v18M3 12h18M5.6 5.6l12.8 12.8M18.4 5.6L5.6 18.4"/></svg>','<svg viewBox="0 0 24 24"><path d="M12 3l7.8 4.5v9L12 21l-7.8-4.5v-9z"/><circle cx="12" cy="12" r="3"/></svg>','<svg viewBox="0 0 24 24"><path d="M5 20c2-9 3-15 7-15s5 6 7 15"/></svg>'];
+g.innerHTML=V.map(v=>`<section class="${v[0]} ${v[4]||''}"><h2>${v[0]}. ${v[1]}</h2><div class="what">${v[2]}</div>
+<div class="win" style="${v[3]}"><div class="bar"></div><div class="cog">${cog}</div>
+<div class="side"><div class="row sel" style="top:8px"><span class="ic">&gt;_</span>Flare</div><div class="row hov" style="top:46px"><span class="ic">&gt;_</span>Flare-Browser</div>
+<div class="card"><div class="strip"><div class="seg on">${l[0]}</div><div class="seg hov">${l[1]}</div><div class="seg">${l[2]}</div></div><div class="wk"><span>Weekly</span><span>42%</span></div></div></div>
+<div class="tip up">Codex<i></i></div><div class="tip rt" style="top:97px">C:\\Code\\Flare-Browser<i></i></div><div class="tip dn">Settings<kbd>Ctrl+,</kbd><i></i></div></div></section>`).join('');
+</script></body></html>

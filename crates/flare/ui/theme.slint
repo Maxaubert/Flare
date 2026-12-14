@@ -28,7 +28,7 @@ export global Theme {
     in property <color> text-soft: #c2bfb5;   // --p-text-soft
     in property <color> dim2: #716f6a;        // --p-dim2
     in property <color> hover: #ffffff0f;     // --p-hover
-    in property <color> side-flat: #1f1f1e;   // --p-side-flat (menus, tips, dialogs, the +N list)
+    in property <color> side-flat: #1f1f1e;   // --p-side-flat (menus, dialogs, the +N list)
     in property <color> side-text: #dedacf;   // --p-side-text
     in property <color> side-dim: #959390;    // --p-side-dim
     in property <color> accent-solid: #fe8f34; // --p-accent-solid (the app mark, the loading ring)
@@ -172,6 +172,14 @@ export global AiInk {
     out property <color> agy-green: #34a853;
     out property <color> agy-yellow: #fbbc04;
     out property <color> agy-red: #ea4335;
+}
+
+// The tooltip: a raised grey bubble with light words and no border, the same in every theme (rule 1591). Mockup
+// docs/mockups/2026-12-14-tooltips-not-white.html, variant A. It was white for a day (2026-12-13); Max did not like it.
+export global TipInk {
+    out property <color> fill: #2e2d2b;
+    out property <color> text: #f0ede8;
+    out property <color> shadow: #000000aa;
 }
 
 export global SettingsFixed {

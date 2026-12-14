@@ -6721,7 +6721,7 @@ one switch per AI, greyed when not found, and the last tab shown cannot be hidde
 (`flare-settings` `page/agents.rs`), `detection_on_a_temp_home` (`codex_usage.rs`, `agy_usage.rs`) and
 `a_gemini_api_key_hides_the_tab`, `codex_alone_shows_codex_with_no_strip` (`quickview_tests.rs`),
 `a_logo_press_picks_its_ai_and_never_opens_the_popover` (with Left and Right), `one_ai_draws_no_strip` and
-`the_popover_strip_picks_and_moves_the_list_down` (`ui_tests/quick_view.rs`). Not held by a test: the tooltips. Source: Max, 2026-12-10 (variant 1, icon strip).
+`the_popover_strip_picks_and_moves_the_list_down` (`ui_tests/quick_view.rs`). The tooltips: rule 1590. Source: Max, 2026-12-10 (variant 1, icon strip).
 
 1470. **A Codex or agy reading is as old as its data, and old data leaves the card.** A reading's limits carry the
 reading's own time (a Codex session record's `timestamp`, else its file's time; a live answer's time otherwise); a
@@ -6766,3 +6766,46 @@ in the quick view just show weekly, one weekly, drop the other one, and right no
 reading and PC sample. A new model for the strip rebuilt its cells each time, so the logo under the pointer lost its hover
 for a moment as the pointer moved, and a tooltip showing took the highlight away (Max, 2026-12-13). The strip has one
 model for the window's life; a change sets only the logos that differ, and a new count replaces the list.
+
+1590. **The logo under the pointer is lit at every pixel of the AI strip, and its tooltip is above it.** Three things took
+the highlight away. A new strip model on every reading rebuilt the cells, so a logo under a still pointer went dark
+anywhere inside its cell (rule 1547 stopped that). The 2 px gaps between the cells and the strip's ends belonged to no
+cell. And the tip stood right of its logo, over the next one. The strip (`QuickSegmented`, the popover's Bars | Dials too)
+now has one press area, and the lit cell comes from the pointer's place (`cell-at`): a gap is split between its two cells,
+an end belongs to the cell beside it, and cells made again keep the hover. A press let go on another cell picks nothing.
+An AI found under a still pointer changes the tip to the logo now there.
+The logos' tips go through `quick-ai-tip` and ask for above (`tip_request_toward` with `TipSide::Above`), in the card and
+in the popover. With no leave between two logos, the last tip goes as soon as the next one is asked for. Sidebar rows
+keep their tip on the right. Held by `the_logo_under_the_pointer_is_lit_at_every_pixel_of_the_strip` and
+`a_logos_tip_is_above_it_and_never_hides_the_next_logos_highlight`, `a_logo_in_the_popover_has_its_tip_above_it`,
+`the_tip_follows_the_logos_when_an_ai_is_found_under_a_still_pointer` (`quickview_tests.rs`),
+`a_logo_press_picks_its_ai_and_never_opens_the_popover` (`ui_tests/quick_view.rs`) and
+`the_tip_never_takes_the_pointer` (`tip_tests.rs`). Source: Max, 2026-12-13 ("don't show the tooltip to the sides of the
+icons, have them above the icons").
+
+1591. **Every tooltip is one raised grey bubble with an arrow at the item it names.** `Tip` (`ui/tip.slint`) draws them all: fill
+`#2e2d2b`, words `#f0ede8`, no border, 12 px, padding 4 8, radius 6, a soft shadow (0 6 18 `#000000aa`), the same in every
+theme (`TipInk`). The words hold 11.8:1 on the fill. The fill is 1.30:1 on the default ground and 1.41:1 on its sidebar, and
+at least 8.5:1 on every light preset. On dark presets with a mid ground it is 1.15:1 or less on the window or the sidebar
+(cinder, umber, marine, retro, ocean, solarized-dark, gruvbox-dark, monokai, cobalt, synthwave, nord): there the words and
+the shadow show the tip more than its fill does. The arrow is
+6 px out and 12 px at its base, and the bubble is 10 px from the item (`TIP_GAP`: the arrow and 4 px of air). `place_tip`
+gives the arrow's place from the item's centre, not the bubble's, so it still points at the item when the window's edge
+holds the bubble in; it stops 8 px from the bubble's corner, and a bubble with no room clear of its item has none. A side
+tip with no room on either hand goes below, or above at the window's foot (it lay over its item there). A tip only fades in, at its final place: its place was animated, so each tip slid in from
+where the last one was. The device panel's
+slow mark used a bubble of its own; it now asks for this tip, after the same 1 s rest, and the tip goes with the mark. Not tooltips of
+Flare's, so unchanged: the hover thumbnail (a picture panel, 6 px from its path, `THUMB_GAP`) and the `title` of an
+element in a web page, a mini-app or a markdown page, which Chromium draws. Held by
+`the_arrow_points_at_the_items_centre_on_every_side_and_at_every_edge`,
+`a_side_tip_with_no_room_on_either_hand_goes_above_at_the_windows_foot` and `a_bubble_over_its_item_has_no_arrow`
+(`tip_place.rs`), `the_arrow_points_at_the_item_on_every_side_at_every_scale` and
+`a_tip_appears_at_its_item_and_never_slides_from_the_last_one` (`tip_tests.rs`),
+`the_tooltip_reads_and_stands_off_the_default_theme_and_every_light_one` (`theme_slint_text.rs`),
+`the_cog_has_a_tip_with_its_key_and_it_stays_inside_the_window` (`flows.rs`) and `the_cpu_path_shows_the_slow_mark`
+(`device_panel.rs`). Not held by a test: the shadow (the test renderer draws none). Source: Max, 2026-12-13 ("do that for
+all tooltips we use in the app and make them white instead of dark"), mockup
+`docs/mockups/2026-12-13-tooltips-white-arrow.html`, variant A: white first, `#fafafa` with `#161616` words. Changed
+2026-12-14, when Max had tried it ("i dont liek them beign white actually, so new mockups"): the colours are variant A,
+"Raised grey", of `docs/mockups/2026-12-14-tooltips-not-white.html`. That mockup dims a shortcut after the name; the app
+does not, as a tip's text is one string ("Settings (Ctrl+,)").

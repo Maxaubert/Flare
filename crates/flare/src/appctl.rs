@@ -1682,6 +1682,14 @@ impl AppCtl {
                 },
             );
         }
+        bind!(
+            app,
+            rc,
+            on_quick_ai_tip,
+            |c, t: SharedString, x: f32, y: f32, w: f32, h: f32| {
+                c.tip_request_toward(&t, x, y, w, h, Some(TipSide::Above));
+            }
+        );
         bind!(app, rc, on_bar_double_clicked, |c| c.bar_double_clicked());
         bind!(app, rc, on_title_pressed, |c| c.title_pressed());
         bind!(
@@ -3681,7 +3689,8 @@ impl AppCtl {
     }
 
     /// A tooltip on the side `side` asks for (still flipped when there is no room), or where tips usually go. The web
-    /// bar's More button asks for the left (rule 1389): below it is the page's own window, which would hide the tip.
+    /// bar's More button asks for the left (rule 1389): below it is the page's own window, which would hide the tip. The
+    /// quick view's logos ask for above (rule 1590): beside a logo is the next one.
     pub(super) fn tip_request_toward(
         &mut self,
         text: &str,
@@ -3709,6 +3718,12 @@ impl AppCtl {
             height: f64::from(h),
         };
         self.tips.request(text, item, prefer, now);
+        // Straight from one item to the next, with no leave between them: the last one's tip goes at once.
+        if !self.tips.shown()
+            && let Some(app) = self.app()
+        {
+            app.set_tip_visible(false);
+        }
         self.kick();
     }
 
@@ -3747,6 +3762,7 @@ impl AppCtl {
                 TipSide::Right => 2,
                 TipSide::Left => 3,
             });
+            app.set_tip_arrow(spot.arrow.map_or(-1.0, |a| a as f32));
             app.set_tip_visible(true);
         }
     }
@@ -6548,6 +6564,7 @@ mod tests {
     mod quickview_tests;
     mod splitter_tests;
     mod text_sel_tests;
+    mod tip_tests;
     mod web_tests;
     use super::*;
     use crate::menus_ui::CHOOSE_FOLDER;

@@ -853,6 +853,8 @@ export component PanelSlot inherits Rectangle {
     // Still pictures: the line under the badge ("" while live). The slow mark: why the view is slow ("" none).
     in property <string> device-still;
     in property <string> device-slow;
+    // The slow mark's reason, as its tooltip.
+    callback device-slow-tip(string, length, length, length, length);
     // The display is off (an Android frame of 0x0): the last picture stays, dimmed (spec "Frames").
     in property <bool> device-dim;
     // A line along the bottom of the picture: "Connecting touch...", "Driven from <tab>. View only here."
@@ -1195,7 +1197,7 @@ export component PanelSlot inherits Rectangle {
                 label: "Home";
                 activated => { root.device-act("home"); }
             }
-            // The slow mark (the CPU path): a small word, its reason under it while the pointer rests on it.
+            // The slow mark (the CPU path): a small word, its reason in a tooltip while the pointer rests on it.
             slow-mark := Rectangle {
                 x: parent.width - close-btn.width - Px.snap(8px) - Px.snap(4px) - root.head-device - self.width;
                 y: (parent.height - self.height) / 2;
@@ -1217,7 +1219,17 @@ export component PanelSlot inherits Rectangle {
                     font-size: 10.5px;
                     color: Theme.widget-warn;
                 }
-                slow-ta := TouchArea {}
+                slow-ta := TouchArea { }
+                // Follows the mark too: when the view is fast again, or the panel shows something else, the tip goes
+                // with the mark though the pointer has not moved.
+                property <string> slow-tip: slow-ta.has-hover && slow-mark.visible ? root.device-slow : "";
+                changed slow-tip => {
+                    if slow-mark.slow-tip != "" {
+                        root.device-slow-tip(slow-mark.slow-tip, slow-mark.absolute-position.x, slow-mark.absolute-position.y, slow-mark.width, slow-mark.height);
+                    } else {
+                        root.device-slow-tip("", 0px, 0px, 0px, 0px);
+                    }
+                }
             }
             // The words "Open in" would take, measured (never drawn), for the room rule above.
             open-full-probe := Text {
@@ -1905,28 +1917,6 @@ export component PanelSlot inherits Rectangle {
                         root.device-act(item.act);
                     }
                 }
-            }
-        }
-        // The slow mark's reason, under it while the pointer rests on it.
-        if root.kind == 5 && root.device-slow != "" && slow-ta.has-hover: Rectangle {
-            x: max(Px.snap(8px), parent.width - Px.snap(260px) - Px.snap(8px));
-            y: root.header-h + Px.snap(4px);
-            width: Px.snap(260px);
-            height: Px.snap(slow-tip.preferred-height + 12px);
-            border-radius: Theme.radius-button;
-            background: Theme.side-flat;
-            border-width: Px.hair();
-            border-color: Theme.divider;
-            slow-tip := Text {
-                x: Px.snap(8px);
-                width: parent.width - Px.snap(16px);
-                height: parent.height;
-                vertical-alignment: center;
-                wrap: word-wrap;
-                text: root.device-slow;
-                font-family: Theme.font-ui;
-                font-size: 11.5px;
-                color: Theme.side-text;
             }
         }
         // The slot's left edge: a hairline, the splitter's visible part.
