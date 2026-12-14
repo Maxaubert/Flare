@@ -19,6 +19,10 @@ serde_json.workspace = true
 log.workspace = true
 sha2.workspace = true
 
+# The start ends stuck runs of the old build's `.old` files (#397).
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true
+
 [dev-dependencies]
 tempfile.workspace = true
 serde_json.workspace = true

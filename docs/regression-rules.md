@@ -7503,3 +7503,18 @@ a right-click. A stored `flare.window.rightClickReports = 1` from an older build
 `a_right_click_over_a_mouse_program_opens_the_menu_even_with_the_old_pref_on` and
 `an_outside_right_click_goes_where_a_normal_one_would` (`ui_tests/term.rs`). Source: Max, 2026-12-13 ("remove it
 always off").
+## Updater: stuck runs of the old build (2026-12-13)
+
+1561. **At start, a stuck run of the old build that holds a `.old` file open is ended, and nothing else is.**
+Before the start cleans up the leftovers that `install.json` lists (`Good` and `RolledBack` starts only, never in
+`confirm`), `staged::end_stuck_runs` ends a process only when all of these hold: its image path
+(`QueryFullProcessImageNameW`, resolved, case ignored) is exactly one of the listed `<name>.old` or `<name>.old<n>`
+files in `current\`; that file is not the main exe's `.old` (an open window of the old build in another profile
+runs from it); and its parent is gone or ended (a live `flare-mcp` that an agent still talks to has a parent). Every
+process is opened with read access only; a match alone is opened again with terminate access, and that handle checks
+the creation time and image again before the end, so a reused pid is never hit. A path is resolved on disk only when
+its file name matches. The wait is 2 s at most in all. macOS does nothing.
+Held by `a_stuck_run_of_an_old_file_is_ended_and_nothing_else_is` (`staged.rs`: a suspended orphan of a listed
+`.old` ends and its file goes; an unlisted `.old` orphan, a main exe `.old` orphan and a listed `.old` run with a
+live parent all stay) and the tests in `stuck.rs`. Source: issue #397, Max, 2026-12-13 (frozen
+`flare-mcp --status-line` runs kept `current\flare-mcp.exe.old` locked).
