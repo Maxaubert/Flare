@@ -133,14 +133,12 @@ fn the_pack_flags_are_the_d8_flags() {
     );
     // Rules 1580 and 1604: the whole folder is copied, and the package check needs the hooks modules hooks.json names.
     assert!(pack.contains("Copy-Item -Recurse -LiteralPath $plugin"));
-    assert!(
-        read(VERIFY).contains("'current/claude-plugin/hooks/context.ts'"),
-        "verify-pack.ps1 requires the context module"
-    );
-    assert!(
-        read(VERIFY).contains("'current/claude-plugin/hooks/login.ts'"),
-        "verify-pack.ps1 requires the login module"
-    );
+    for module in ["flare.ts", "context.ts", "login.ts"] {
+        assert!(
+            read(VERIFY).contains(&format!("'current/claude-plugin/hooks/{module}'")),
+            "verify-pack.ps1 requires {module}"
+        );
+    }
     assert!(pack.contains("crates\\flare-term\\bundled\\x64"));
     assert!(pack.contains("exit $LASTEXITCODE"));
 }

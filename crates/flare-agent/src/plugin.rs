@@ -1017,14 +1017,14 @@ mod tests {
         assert!(!without.contains("\"--question\""));
     }
 
-    /// Rule 1580: `hooks.json` names the context module beside its classic hooks, and the install keeps both: the
+    /// Rule 1580: `hooks.json` names one module (Claude Code refuses a second), which registers the context module and
+    /// the login one, beside its classic hooks, and the install keeps them all: the
     /// `modules` list as written and the module file byte for byte, with or without the MCP program.
     #[test]
     fn the_context_module_is_named_and_installed_as_is() {
-        assert_eq!(
-            hooks_value()["modules"],
-            serde_json::json!(["./context.ts", "./login.ts"])
-        );
+        assert_eq!(hooks_value()["modules"], serde_json::json!(["./flare.ts"]));
+        let entry = read_plugin_file("hooks/flare.ts");
+        assert!(entry.contains("from './context'") && entry.contains("registerContext(on)"));
         let module = read_plugin_file("hooks/context.ts");
         assert!(module.contains("on('session.measure'"));
         assert!(module.contains("'--status-line'"));
@@ -1039,7 +1039,7 @@ mod tests {
             let value: serde_json::Value = serde_json::from_str(&text).expect("json");
             assert_eq!(
                 value["modules"],
-                serde_json::json!(["./context.ts", "./login.ts"]),
+                serde_json::json!(["./flare.ts"]),
                 "{name}"
             );
             assert_eq!(
@@ -1047,19 +1047,26 @@ mod tests {
                 module,
                 "{name}"
             );
+            assert_eq!(
+                std::fs::read_to_string(dest.join("hooks").join("flare.ts")).expect("entry"), // sync-ok: test fixture on a temp folder
+                entry,
+                "{name}"
+            );
         }
     }
 
-    /// Rule 1604: `hooks.json` names the module that answers "/login", and the install keeps the list and the file as
+    /// Rule 1604: the module `hooks.json` names registers the one that answers "/login", and the install keeps the list and the file as
     /// they are, with or without the MCP program.
     #[test]
     fn the_login_module_is_named_and_installed_as_is() {
         let named = |v: &serde_json::Value| {
             v["modules"]
                 .as_array()
-                .is_some_and(|m| m.iter().any(|x| x == "./login.ts"))
+                .is_some_and(|m| m.iter().any(|x| x == "./flare.ts"))
         };
         assert!(named(&hooks_value()));
+        let entry = read_plugin_file("hooks/flare.ts");
+        assert!(entry.contains("from './login'") && entry.contains("registerLogin(on)"));
         let module = read_plugin_file("hooks/login.ts");
         assert!(module.contains("on('command.run', { command: 'login' }"));
         assert!(module.contains("'--login'"));
@@ -1092,6 +1099,7 @@ mod tests {
             "hooks/hooks.json",
             "commands/browser.md",
             "commands/device.md",
+            "hooks/flare.ts",
             "hooks/context.ts",
             "hooks/login.ts",
         ] {

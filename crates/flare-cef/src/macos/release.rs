@@ -460,8 +460,11 @@ pub fn build(i: &Inputs<'_>) -> Result<PathBuf, String> {
     let plugin = need(i.root.join("crates/flare-agent/claude-plugin"))?;
     let agent_jar = need(i.root.join(AGENT_JAR_SOURCE))?;
     need(plugin.join("hooks/hooks.json"))?;
-    // Rule 1580: hooks.json names this module; a bundle without it ships a broken plugin.
-    need(plugin.join("hooks/context.ts"))?;
+    // Rules 1580 and 1604: hooks.json names flare.ts, which needs the other two; a bundle without them ships a broken
+    // plugin.
+    for module in ["flare.ts", "context.ts", "login.ts"] {
+        need(plugin.join("hooks").join(module))?;
+    }
     let license = need(i.root.join("LICENSE"))?;
     let notices = need(i.root.join("THIRD-PARTY-NOTICES.md"))?;
     let credits = need(i.cef_dir.join("CREDITS.html"))?;

@@ -7553,7 +7553,7 @@ These numbers start at 1580: open PRs already use 1532 to 1570 (1541 and 1542 ar
 skip past them.
 
 1580. **Flare's Claude plugin feeds each tab's context in use with no status line, and only inside a Flare tab.** The
-plugin's `hooks/hooks.json` names the hooks module `./context.ts` under `modules`, beside its classic hooks, and the
+plugin's `hooks/hooks.json` names the hooks module `./flare.ts` under `modules` (one only: Claude Code refuses a second), which registers `context.ts` and rule 1604's `login.ts`, beside its classic hooks, and the
 install copies the module byte for byte with or without the MCP program. On `session.measure` with `context` among the
 changes it reads `FLARE_MCP_EXE` and `FLARE_TAB_TOKEN`; with either missing it does nothing. The percent is the last
 response's input tokens over the compaction window (`$.session.usage({ breakdown: 'summary' })` `rawMaxTokens`, so
@@ -7756,7 +7756,7 @@ it again. When the page opens Codex is asked also with no login file (a login in
 (`accounts_page.rs`) and the `flare-settings` `accounts.rs` tests. Source: Max, 2026-12-14 ("i should be able to remove the active account in settings"; he chose "Remove and sign out").
 
 1604. **"/login" typed in a Claude tab of Flare never overwrites an account.** Claude keeps one login per folder, so its
-own "/login" writes over the account the tab runs on. The plugin's hooks module (`claude-plugin/hooks/login.ts`,
+own "/login" writes over the account the tab runs on. The plugin's hooks module (`claude-plugin/hooks/login.ts`, registered by `flare.ts`, rule 1580,
 `command.run`) answers it: it runs `flare-mcp --login`, which calls `accounts.login` with the tab's token, and Flare
 opens a sign-in tab. "Add account" when the tab's login works (or its account is not listed any more). Typed again, the
 sign-in tab of the same account comes to the front while its sign-in runs; an added account that never signed in is used again, so there is never a second
