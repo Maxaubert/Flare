@@ -601,10 +601,16 @@ mod tests {
         #[test]
         fn a_stopped_child_is_found_by_its_socket_and_resumed_even_with_a_full_backlog() {
             let dir = tempfile::tempdir().unwrap();
-            let name = dir.path().join("w.sock").to_string_lossy().into_owned();
+            // A folder the server makes itself: a temp folder is open to others (0755), and it takes none of those.
+            let name = dir.path().join("s").join("w.sock");
+            let name = name.to_string_lossy().into_owned();
             let child = Child(
                 std::process::Command::new(std::env::current_exe().unwrap())
-                    .args(["--exact", "host_wake::tests::real::serve_child"])
+                    .args([
+                        "--exact",
+                        "host_wake::tests::real::serve_child",
+                        "--nocapture",
+                    ])
                     .env(CHILD, &name)
                     .stdout(std::process::Stdio::null())
                     .spawn()
