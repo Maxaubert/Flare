@@ -79,15 +79,15 @@ impl PcCurve {
 }
 
 /// Pure: the most wheel reports, at most [`CALL_REPORTS`], that scroll the Mac's Claude by no more than `rows` when
-/// they come in one burst, and the rows they scroll.
-fn reports_for(rows: i64) -> (usize, i64) {
-    let (mut reports, mut done, mut speed) = (0, 0, 1.0f64);
+/// they come in one burst that starts at `speed` (1 from rest); the rows they scroll, and the speed after them.
+fn reports_for(rows: i64, mut speed: f64) -> (usize, i64, f64) {
+    let (mut reports, mut done) = (0, 0);
     while reports < CALL_REPORTS && done + speed as i64 <= rows {
         done += speed as i64;
         reports += 1;
         speed = (speed + MAC_STEP).min(MAC_FAST);
     }
-    (reports, done)
+    (reports, done, speed)
 }
 
 pub fn is_wheel(i: &RemoteIntent) -> bool {
@@ -104,12 +104,15 @@ pub struct WheelPace {
     notch: Option<RemoteMouse>,
     /// When the last call with wheel reports was answered.
     last: Option<Instant>,
+    /// The Mac's speed after the last burst: one that cannot wait out [`CALL_GAP`] goes on from it.
+    speed: f64,
 }
 
 impl WheelPace {
     /// What to send now of `typed` (typed at `at`, one time each), and of the rows owed before it. With `on` false
     /// the typing goes as it is. A motion never waits and never hurries the rows; a key, a click or text takes the
-    /// rows owed with it, before it, so the order stays.
+    /// rows owed with it, before it, so the order stays; when the Mac would chain them to the last burst, they are
+    /// counted as that burst going on, so never more rows go than are owed.
     pub fn pace(
         &mut self,
         typed: Vec<RemoteIntent>,
@@ -121,6 +124,7 @@ impl WheelPace {
             self.clear();
             return typed;
         }
+        let mut rested = self.until_rest(now).is_zero();
         let mut out = Vec::new();
         for (n, i) in typed.into_iter().enumerate() {
             match i {
@@ -132,22 +136,27 @@ impl WheelPace {
                 }
                 RemoteIntent::Mouse(m) if m.is_motion() => out.push(i),
                 _ => {
-                    self.burst(&mut out);
+                    if self.owed != 0 {
+                        self.burst(&mut out, rested);
+                        rested = false;
+                    }
                     // A few rows may be left that no burst gives: they never land after the key.
                     self.owed = 0;
                     out.push(i);
                 }
             }
         }
-        if self.due(now) == Some(Duration::ZERO) {
-            self.burst(&mut out);
+        if self.owed != 0 && rested {
+            self.burst(&mut out, true);
         }
         out
     }
 
-    fn burst(&mut self, out: &mut Vec<RemoteIntent>) {
+    fn burst(&mut self, out: &mut Vec<RemoteIntent>, rested: bool) {
         let Some(mut m) = self.notch else { return };
-        let (reports, rows) = reports_for(self.owed.abs());
+        let from = if rested { 1.0 } else { self.speed.max(1.0) };
+        let (reports, rows, speed) = reports_for(self.owed.abs(), from);
+        self.speed = speed;
         m.act = if self.owed > 0 {
             RemoteMouseAct::WheelUp
         } else {
@@ -164,10 +173,13 @@ impl WheelPace {
 
     /// How long until the rows owed may go, when there are any.
     pub fn due(&self, now: Instant) -> Option<Duration> {
-        (self.owed != 0).then(|| {
-            self.last.map_or(Duration::ZERO, |t| {
-                (t + CALL_GAP).saturating_duration_since(now)
-            })
+        (self.owed != 0).then(|| self.until_rest(now))
+    }
+
+    /// How long until the Mac takes a burst as a new one.
+    fn until_rest(&self, now: Instant) -> Duration {
+        self.last.map_or(Duration::ZERO, |t| {
+            (t + CALL_GAP).saturating_duration_since(now)
         })
     }
 
@@ -214,6 +226,12 @@ mod tests {
         let t = Instant::now();
         let mut c = PcCurve::default();
         (0..notches).map(|n| c.rows(true, t + ms(n * gap))).sum()
+    }
+
+    /// A burst from rest for `rows`: its reports and the rows they scroll.
+    fn burst_of(rows: i64) -> (usize, i64) {
+        let (reports, done, _) = reports_for(rows, 1.0);
+        (reports, done)
     }
 
     /// What the Mac's Claude scrolls for `reports` at once.
@@ -299,12 +317,12 @@ mod tests {
             (60, 307),
             (100, 547),
         ] {
-            assert_eq!(reports_for(rows), (reports, rows));
+            assert_eq!(burst_of(rows), (reports, rows));
             assert_eq!(mac_rows(reports as i64), rows);
         }
-        assert_eq!(reports_for(0), (0, 0));
-        assert_eq!(reports_for(5), (4, 4), "never more rows than asked");
-        assert_eq!(reports_for(10_000), (100, 547), "one call's most");
+        assert_eq!(burst_of(0), (0, 0));
+        assert_eq!(burst_of(5), (4, 4), "never more rows than asked");
+        assert_eq!(burst_of(10_000), (100, 547), "one call's most");
     }
 
     /// Rule 1616: at any speed the Mac's Claude ends where one on this PC would, however slow the calls are, and no
@@ -366,6 +384,46 @@ mod tests {
             vec![mouse(UP), mouse(UP), mouse(UP), key]
         );
         assert_eq!(p.due(t), None);
+    }
+
+    /// Rule 1616: a key right after a burst takes the rows owed at once, and the Mac chains them to that burst (two of
+    /// ten reports under 36 ms apart were measured as 67 rows, not 38): the two together never pass the rows wanted.
+    #[test]
+    fn a_key_right_after_a_burst_never_scrolls_past_the_rows_owed() {
+        let t = Instant::now();
+        let mut p = WheelPace::default();
+        let spin: Vec<Instant> = (0..10).map(|n| t + ms(n * 15)).collect();
+        let first = net(&p.pace(vec![mouse(UP); 10], &spin, spin[9], true));
+        p.sent(spin[9]);
+        let at = spin[9] + ms(15);
+        let key = RemoteIntent::Text("a".into());
+        let second = p.pace(vec![mouse(UP), key.clone()], &[at, at], at, true);
+        assert_eq!(second.last(), Some(&key));
+        assert!(net(&second) > 0, "the notch still goes");
+        let (rows, wanted) = (mac_rows(first + net(&second)), pc_rows(15, 11));
+        assert!(rows <= wanted, "{rows} rows, {wanted} wanted");
+        assert!(rows > wanted - 6, "{rows} rows, {wanted} wanted");
+    }
+
+    /// Rule 1616: a take with a key in it gives one burst, before the key: what is turned after it waits for the next
+    /// call, or the Mac would chain the two.
+    #[test]
+    fn notches_after_a_key_in_one_take_wait_for_the_next_call() {
+        let t = Instant::now();
+        let mut p = WheelPace::default();
+        let key = RemoteIntent::Text("a".into());
+        let typed = vec![mouse(UP), key.clone(), mouse(UP)];
+        let at = [t, t + ms(100), t + ms(200)];
+        assert_eq!(
+            p.pace(typed, &at, t + ms(200), true),
+            vec![mouse(UP), mouse(UP), mouse(UP), key]
+        );
+        p.sent(t + ms(210));
+        assert_eq!(p.due(t + ms(210)), Some(CALL_GAP));
+        assert_eq!(
+            p.pace(Vec::new(), &[], t + ms(255), true),
+            vec![mouse(UP); 3]
+        );
     }
 
     /// Off, every notch is one report as before, and nothing owed from before it stays.

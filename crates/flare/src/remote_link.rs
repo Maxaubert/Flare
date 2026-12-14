@@ -119,6 +119,13 @@ impl<W: Wire> ClientLink<W> {
             os: None,
         }
     }
+
+    /// `remote.hello`: what the host answered, its system kept for [`Link::host_os`] (rule 1616).
+    fn greet(&mut self) -> Result<RemoteHelloInfo, LinkError> {
+        let info = hello_info(&mut self.client)?;
+        self.os = crate::machines::os_of_hello(&info.os);
+        Ok(info)
+    }
 }
 
 impl<W: Wire + Send> Link for ClientLink<W> {
@@ -396,11 +403,8 @@ fn start_link(argv: &[String]) -> Result<(ClientLink<StdioWire>, RemoteHelloInfo
         }
     };
     let mut link = ClientLink::new(Client::new(wire), Some(child));
-    match hello_info(&mut link.client) {
-        Ok(info) => {
-            link.os = crate::machines::os_of_hello(&info.os);
-            Ok((link, info))
-        }
+    match link.greet() {
+        Ok(info) => Ok((link, info)),
         // A link that never came up says what ssh said: its last lines, once it ended (a moment at most).
         Err(LinkError::Down(m)) => {
             let said = tail.map(|t| t.text(STDERR_WAIT)).unwrap_or_default();
@@ -456,12 +460,6 @@ impl Connector for SshConnector {
 /// answered (Settings > Machines checks a link with it, remote sessions PR 7). The ssh child ends with the link.
 pub fn hello_over(argv: &[String]) -> Result<RemoteHelloInfo, LinkError> {
     start_link(argv).map(|(_, info)| info)
-}
-
-/// `remote.hello` over a fresh client (the tests' links).
-#[cfg(test)]
-pub fn hello<W: Wire>(c: &mut Client<W>) -> Result<(), LinkError> {
-    hello_info(c).map(|_| ())
 }
 
 /// `remote.hello` over a fresh client, and what the host answered.

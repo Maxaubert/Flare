@@ -822,9 +822,10 @@ fn a_fast_spin_crosses_in_spaced_calls_and_a_key_after_it_comes_last() {
     }
     let at = lk(&r.host).input_at.clone();
     assert!(at.len() >= 2, "{} calls", at.len());
+    // Measured on the Mac: bursts 35 ms apart chain, 38 ms apart do not.
     assert!(
         at.windows(2)
-            .all(|w| w[1].saturating_duration_since(w[0]) >= crate::remote_wheel::CALL_GAP),
+            .all(|w| w[1].saturating_duration_since(w[0]) >= Duration::from_millis(38)),
         "two calls came too close"
     );
     r.writer.write_all(b"\x1b[<64;5;3M").unwrap();
@@ -1378,9 +1379,15 @@ fn the_link_speaks_the_remote_protocol_over_a_stdio_wire() {
         flare_ctl::serve_stdio(&server_end, &shared);
         server_end.close();
     });
-    let mut c = Client::new(viewer);
-    hello(&mut c).expect("remote.hello");
-    let mut link = ClientLink::new(c, None);
+    let mut link = ClientLink::new(Client::new(viewer), None);
+    assert_eq!(link.host_os(), None);
+    // Rule 1616: the link keeps its host's system (here this machine's own), which the wheel asks for.
+    let info = link.greet().expect("remote.hello");
+    assert_eq!(link.host_os(), crate::machines::os_of_hello(&info.os));
+    assert_eq!(
+        link.host_os().is_some(),
+        cfg!(any(windows, target_os = "macos"))
+    );
     let opened = link
         .call(
             Method::RemoteOpen,
