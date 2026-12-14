@@ -354,8 +354,8 @@ mod tests {
         // Rule 1286: a Claude tab whose session was never used starts a new blank Claude, with no
         // argument (the fake agent prints one space before its empty arguments).
         ("claude:new", "claude "),
-        ("claude:login", "claude auth login "),
-        ("codex:login", "codex login "),
+        ("claude:login", "claude auth login"),
+        ("codex:login", "codex login"),
     ];
 
     /// Rule 1133: a restored Mac tab that hosted Claude starts `claude --resume <id>` in its login

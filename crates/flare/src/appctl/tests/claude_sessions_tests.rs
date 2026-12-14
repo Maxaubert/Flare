@@ -18,10 +18,15 @@ fn id_of(f: &Fx, cwd: &str) -> String {
     f.ids()[i].clone()
 }
 
-/// The shell of `cwd` printed its prompt (Flare's prompt hook reports the folder).
+/// The shell of `cwd` printed its prompt (Flare's prompt hook reports the folder: OSC 7 for a Mac folder, which OSC 9;9
+/// does not take).
 fn prompt(f: &Fx, cwd: &str) {
     let before = f.ctl.borrow().hub.prompts_seen(&id_of(f, cwd));
-    f.say(cwd, &format!("\x1b]9;9;{cwd}\x07"));
+    if cwd.starts_with('/') {
+        f.say(cwd, &format!("\x1b]7;file://{cwd}\x07"));
+    } else {
+        f.say(cwd, &format!("\x1b]9;9;{cwd}\x07"));
+    }
     f.pump_until("the prompt report", |f| {
         f.ctl.borrow().hub.prompts_seen(&id_of(f, cwd)) > before
     });
