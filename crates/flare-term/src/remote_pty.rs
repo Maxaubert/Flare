@@ -93,8 +93,8 @@ struct Silence {
     silent: bool,
     /// What the window has not taken yet.
     news: SilenceNews,
-    /// It answered again: the link has not caught up yet.
-    back: bool,
+    /// The line that says so is in the terminal: the link draws the host's screen anew once the host answers.
+    line: bool,
 }
 
 /// What the window takes of it ([`RemoteLive::take_silence`]).
@@ -284,11 +284,9 @@ impl RemoteLive {
         s.silent = silent;
         if silent {
             s.news.news = true;
-            s.back = false;
             lk(&self.0.status).take();
         } else {
             s.news = SilenceNews::default();
-            s.back = true;
         }
         true
     }
@@ -308,9 +306,15 @@ impl RemoteLive {
         std::mem::take(&mut lk(&self.0.silence).news)
     }
 
-    /// Whether the machine answered again since the last take (the link's worker).
-    pub fn take_back(&self) -> bool {
-        std::mem::take(&mut lk(&self.0.silence).back)
+    /// The line about the silence is in the tab's terminal (rule 1613): its screen is to be drawn anew. Said after the
+    /// line, and said again by a link that took it and could not draw.
+    pub fn want_redraw(&self) {
+        lk(&self.0.silence).line = true;
+    }
+
+    /// Whether the screen is to be drawn anew, taken (the link's worker, when the host answers; rule 1615).
+    pub fn take_redraw(&self) -> bool {
+        std::mem::take(&mut lk(&self.0.silence).line)
     }
 
     /// The host's status the window has not taken yet, taken (the UI thread, at each wake).

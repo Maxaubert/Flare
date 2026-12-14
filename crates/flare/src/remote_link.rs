@@ -1575,12 +1575,18 @@ impl Worker {
         {
             return self.failed(e);
         }
-        let caught = if self.fresh {
+        // Rule 1615: after a silence the host's screen is drawn anew, over the line that said so, and before anything the
+        // link says below.
+        let redraw = live.take_redraw();
+        let caught = if self.fresh || redraw {
             self.snapshot(link, tab)
         } else {
             self.catch_up(link, tab)
         };
         if let Err(e) = caught {
+            if redraw {
+                live.want_redraw();
+            }
             return self.failed(e);
         }
         self.fresh = false;
@@ -1933,10 +1939,11 @@ impl Worker {
                 self.io.take_outgoing(idle)
             };
             fast_wait = false;
-            // Rule 1615: the machine answers again after a silence. The host's screen is drawn anew, without the line that
-            // said so, and its status is asked again and is news whatever it was.
-            if out.leaving.is_none() && self.spec.live.take_back() {
+            // Rule 1615: the silence was one long call of this very link. The host's screen is drawn anew, without the line
+            // that said so, and its status is asked again and is news whatever it was.
+            if out.leaving.is_none() && self.spec.live.take_redraw() {
                 if let Err(e) = self.snapshot(link, tab) {
+                    self.spec.live.want_redraw();
                     return self.failed(e);
                 }
                 self.status.attached();

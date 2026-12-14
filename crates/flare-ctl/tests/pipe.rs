@@ -645,8 +645,8 @@ mod macos {
 
     use super::*;
     use flare_ctl::pipe::{
-        ServedBy, check_private_dir, is_served, lock_holder, lock_path, own_uid, peer_allowed,
-        served_by, server_alive, socket_dir, socket_file_name, verify_server,
+        ServedBy, check_private_dir, lock_holder, lock_path, own_uid, peer_allowed, served_by,
+        server_alive, socket_dir, socket_file_name, verify_server,
     };
 
     #[test]
@@ -1000,10 +1000,8 @@ mod macos {
         let (server, name) = start(ServerConfig::default());
         let by = lock_holder(Path::new(&name));
         assert_eq!(by.map(|b| b.0), Some(me));
-        assert!(is_served(&name));
         server.stop();
         assert_eq!(served_by(&name), None);
-        assert!(!is_served(&name));
         // A listener nobody accepts on.
         let name = unique_name();
         let lock = hold_lock(&name);
@@ -1023,7 +1021,6 @@ mod macos {
         let by = served_by(&name).expect("the lock's holder");
         assert_eq!(by.pid, me);
         assert!(by.by_us.is_some_and(|t| t > 1_600_000_000_000_000));
-        assert!(is_served(&name), "full, and still served");
         drop(lock);
         assert_eq!(served_by(&name), None, "a free lock has no holder");
         drop((l, queued));

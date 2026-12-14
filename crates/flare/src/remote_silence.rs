@@ -52,14 +52,20 @@ impl Default for Times {
     }
 }
 
+/// The host's Flare itself says `unavailable` with these words (an older one too): it answers, so it is not silent. Any
+/// other `unavailable` is its serve process's, for a Flare that gives it nothing.
+pub const NO_SHELL: &str = "that tab's shell is not running";
+pub const RESTORING: &str = "this Flare is still restoring its tabs";
+
 /// Pure: whether a call's outcome is an answer of the host's Flare itself, and not of its serve process.
 pub fn is_answer(r: &Result<Value, LinkError>) -> bool {
     match r {
         Ok(_) => true,
-        Err(LinkError::Refused(e)) => !matches!(
-            e.code.as_str(),
-            code::UNAVAILABLE | code::TIMEOUT | code::HOST_NOT_READY
-        ),
+        Err(LinkError::Refused(e)) => match e.code.as_str() {
+            code::UNAVAILABLE => [NO_SHELL, RESTORING].contains(&e.message.as_str()),
+            code::TIMEOUT | code::HOST_NOT_READY => false,
+            _ => true,
+        },
         Err(LinkError::Down(_)) => false,
     }
 }
@@ -300,6 +306,7 @@ impl Watch {
                     t.io.try_push_output(
                         format!("\r\n\x1b[31m{}\x1b[0m\r\n", silent_line(&t.machine)).as_bytes(),
                     );
+                    t.live.want_redraw();
                 }
             }
         }
@@ -466,6 +473,11 @@ mod tests {
             assert!(!is_answer(&refused(c)), "{c}");
         }
         assert!(!is_answer(&Err(LinkError::Down("ssh ended".into()))));
+        // A Flare that has no shell for the tab yet, or still restores its tabs, says so itself.
+        for words in [NO_SHELL, RESTORING] {
+            let r = Err(LinkError::Refused(CtlError::new(code::UNAVAILABLE, words)));
+            assert!(is_answer(&r), "{words}");
+        }
     }
 
     /// Every tab of a silent machine says so once, one of them carries the notification, a tab opened meanwhile says it
@@ -515,8 +527,11 @@ mod tests {
         assert_eq!(told, 1);
         sb.answers().fetch_add(1, Ordering::SeqCst);
         pass(1);
-        assert!(a.0.take_back() && b.0.take_back() && c.0.take_back());
-        assert!(!a.0.take_back());
+        for t in [&a, &b, &c] {
+            assert!(!t.0.silent());
+            assert!(t.0.take_redraw(), "the line is drawn over");
+        }
+        assert!(!a.0.take_redraw());
         drop((sa, sb, sc));
         assert!(!watch.look(&mut silence, s(9000), s(9000)));
     }

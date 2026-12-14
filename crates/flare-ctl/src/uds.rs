@@ -417,12 +417,6 @@ pub fn served_by(name: &str) -> Option<ServedBy> {
     }
 }
 
-/// Whether a server holds the channel `name` though it may take no connection now: a Flare that is paused, or so busy
-/// that its backlog is full, is still running (rule 1612).
-pub fn is_served(name: &str) -> bool {
-    server_alive(Path::new(name)) == Some(true)
-}
-
 /// Binds `path` for this user only, holding the lock `lock` (see [`take_server_lock`]): a socket already
 /// there is the dead one of a Flare that did not quit cleanly and is removed first; anything else in
 /// the way is an error.

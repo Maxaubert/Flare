@@ -93,6 +93,14 @@ pub fn background_args(user_data_dir: Option<&Path>, e2e: bool) -> Vec<String> {
     v
 }
 
+/// Pure: whether a connect to the pipe found a Flare. One that is paused or very busy takes no connection once its
+/// backlog is full (a Mac: the socket is there and its lock held; Windows: every instance of the pipe is taken), which
+/// is a timeout: it is running, and a second one is never started beside it (rule 1612). One that holds its lock but has
+/// not opened its socket yet is no timeout, and is waited for as before.
+fn is_up(connected: &Result<(), flare_ctl::ClientError>) -> bool {
+    matches!(connected, Ok(()) | Err(flare_ctl::ClientError::Timeout))
+}
+
 /// The real system: this profile's pipe, this exe.
 pub struct SystemStarter {
     pub pipe: Option<String>,
@@ -105,19 +113,7 @@ impl Starter for SystemStarter {
         let Some(pipe) = &self.pipe else {
             return false;
         };
-        if flare_ctl::connect(pipe, Duration::from_millis(500)).is_ok() {
-            return true;
-        }
-        // Rule 1612: a Flare that is paused or very busy takes no connection once its backlog is full. It still holds its
-        // lock, so it is running: a second one is never started beside it.
-        #[cfg(target_os = "macos")]
-        {
-            flare_ctl::pipe::is_served(pipe)
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            false
-        }
+        is_up(&flare_ctl::connect(pipe, Duration::from_millis(500)).map(drop))
     }
 
     fn has_desktop(&self) -> bool {
@@ -341,6 +337,18 @@ mod tests {
         assert_eq!(e.code, code::HOST_NOT_READY);
         assert!(!e.message.contains('\n'));
         assert_eq!(f.starts.get(), 1, "never a second start");
+    }
+
+    /// Rule 1612: a pipe that stays busy is a Flare that runs; one that is not there, or that another user serves, is none.
+    #[test]
+    fn a_flare_too_busy_to_take_a_connection_is_running() {
+        use flare_ctl::ClientError;
+        assert!(is_up(&Ok(())));
+        assert!(is_up(&Err(ClientError::Timeout)));
+        assert!(!is_up(&Err(ClientError::Io(
+            std::io::ErrorKind::NotFound.into()
+        ))));
+        assert!(!is_up(&Err(ClientError::Protocol("another user".into()))));
     }
 
     /// No desktop (Windows session 0, where sshd's logins run): nothing is started, one line says what to do.

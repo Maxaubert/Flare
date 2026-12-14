@@ -229,7 +229,7 @@ impl AppCtl {
     /// `convo`, `detach`) need a follow, and only `remote.attach` makes one, here.
     pub(super) fn ctl_remote(&mut self, op: CtlOp) -> Result<Value, CtlError> {
         let closed = || CtlError::new(code::NO_TAB, "that tab is closed");
-        let not_running = || CtlError::new(code::UNAVAILABLE, "that tab's shell is not running");
+        let not_running = || CtlError::new(code::UNAVAILABLE, crate::remote_silence::NO_SHELL);
         match op {
             CtlOp::RemoteOpen {
                 folder,
@@ -390,7 +390,7 @@ impl AppCtl {
                 if !self.model.restore_done() {
                     return Err(CtlError::new(
                         code::UNAVAILABLE,
-                        "this Flare is still restoring its tabs",
+                        crate::remote_silence::RESTORING,
                     ));
                 }
                 // Only a hidden session answers (rule 1303): the open id is its opener's, and a strip tab has none.

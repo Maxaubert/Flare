@@ -2551,3 +2551,33 @@ fn a_paused_hosts_tab_says_so_and_comes_back_by_itself() {
     });
     assert_eq!(r.text().matches("is not responding").count(), 1);
 }
+
+/// Rules 1210 and 1615: typing lost in the silence is told in the tab, and the screen drawn anew after it never wipes
+/// that line.
+#[test]
+fn what_the_link_says_after_a_silence_stays_on_the_screen() {
+    let t = Timing {
+        silence: crate::remote_silence::Times {
+            look_every: Duration::from_millis(20),
+            silent_after: Duration::from_millis(400),
+            tell_after: Duration::from_secs(60),
+        },
+        typing_kept: Duration::from_millis(50),
+        ..fast()
+    };
+    let mut r = rig_timed(FakeHost::default(), None, t);
+    r.live_on();
+    wait_for("a tab of the host", || r.live.host_tab().is_some());
+    lk(&r.host).paused = true;
+    wait_for("the line", || r.text().contains("mac is not responding."));
+    r.writer.write_all(b"lost").unwrap();
+    std::thread::sleep(Duration::from_millis(200)); // sync-ok: test code only, the typing gets too old
+    lk(&r.host).paused = false;
+    wait_for("the answer", || !r.live.silent());
+    wait_for("the note", || r.text().contains("was not sent"));
+    std::thread::sleep(Duration::from_millis(300)); // sync-ok: test code only, several looks and polls
+    let text = r.text();
+    let drawn = text.rfind("\x1b[2J").expect("a screen drawn anew");
+    assert!(drawn > text.find("is not responding").unwrap());
+    assert!(text.rfind("was not sent").unwrap() > drawn, "{text:?}");
+}
