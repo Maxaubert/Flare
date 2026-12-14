@@ -1,6 +1,6 @@
 // The tooltip overlay, the one every tooltip in the app is drawn by (rule 1591): a white bubble with an arrow that points at
-// the item it names, max width 320, padding 4 8, radius 6, 12 px ink, a soft shadow, a 120 ms entrance leaning 2 px from its
-// side. Mockup: docs/mockups/2026-12-13-tooltips-white-arrow.html, variant A.
+// the item it names, max width 320, padding 4 8, radius 6, 12 px ink, a soft shadow. It only fades in, 120 ms,
+// at its final place: no part of its place is ever animated. Mockup: docs/mockups/2026-12-13-tooltips-white-arrow.html, variant A.
 import { Theme, TipInk, Motion } from "theme.slint";
 
 export component Tip inherits Rectangle {
@@ -9,7 +9,7 @@ export component Tip inherits Rectangle {
     in property <length> at-x;
     in property <length> at-y;
     in property <bool> visible-tip;
-    // The placed side: 0 below, 1 above, 2 right, 3 left. The entrance leans from it by 2 px.
+    // The placed side: 0 below, 1 above, 2 right, 3 left.
     in property <int> side;
     // The arrow's point along the bubble's edge, from its left (below, above) or its top (right, left): the item's
     // centre. Negative: no arrow.
@@ -20,13 +20,12 @@ export component Tip inherits Rectangle {
 
     // Pointer-transparent: no touch handler anywhere in here.
     property <bool> shown: root.visible-tip && root.text != "";
-    property <length> lean-x: root.side == 2 ? 2px : (root.side == 3 ? -2px : 0px);
-    property <length> lean-y: root.side == 0 ? 2px : (root.side == 1 ? -2px : 0px);
     property <bool> upright: root.side < 2;
 
     bubble := Rectangle {
-        x: root.at-x + (root.shown ? 0px : root.lean-x);
-        y: root.at-y + (root.shown ? 0px : root.lean-y);
+        // Never animated: an animated place made each tip slide in from where the last one was.
+        x: root.at-x;
+        y: root.at-y;
         width: min(measure.preferred-width, 312px) + 16px;
         height: measure.preferred-height + 8px;
         opacity: root.shown ? 1 : 0;
@@ -35,8 +34,6 @@ export component Tip inherits Rectangle {
         drop-shadow-offset-y: 6px;
         drop-shadow-blur: 18px;
         drop-shadow-color: TipInk.shadow;
-        animate x { duration: Motion.d(120ms); easing: cubic-bezier(0.16, 1, 0.3, 1); }
-        animate y { duration: Motion.d(120ms); easing: cubic-bezier(0.16, 1, 0.3, 1); }
         animate opacity { duration: Motion.d(120ms); easing: cubic-bezier(0.16, 1, 0.3, 1); }
 
         // 6 px out, 12 px at its base; 2 px more lie inside the bubble, so no seam shows between the two.

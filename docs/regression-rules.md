@@ -6788,13 +6788,15 @@ icons, have them above the icons").
 6 px out and 12 px at its base, and the bubble is 10 px from the item (`TIP_GAP`: the arrow and 4 px of air). `place_tip`
 gives the arrow's place from the item's centre, not the bubble's, so it still points at the item when the window's edge
 holds the bubble in; it stops 8 px from the bubble's corner, and a bubble with no room clear of its item has none. A side
-tip with no room on either hand goes below, or above at the window's foot (it lay over its item there). The device panel's
+tip with no room on either hand goes below, or above at the window's foot (it lay over its item there). A tip only fades in, at its final place: its place was animated, so each tip slid in from
+where the last one was. The device panel's
 slow mark used a bubble of its own; it now asks for this tip, after the same 1 s rest, and the tip goes with the mark. Not tooltips of
 Flare's, so unchanged: the hover thumbnail (a picture panel, 6 px from its path, `THUMB_GAP`) and the `title` of an
 element in a web page, a mini-app or a markdown page, which Chromium draws. Held by
 `the_arrow_points_at_the_items_centre_on_every_side_and_at_every_edge`,
 `a_side_tip_with_no_room_on_either_hand_goes_above_at_the_windows_foot` and `a_bubble_over_its_item_has_no_arrow`
-(`tip_place.rs`), `the_arrow_points_at_the_item_on_every_side_at_every_scale` (`tip_tests.rs`),
+(`tip_place.rs`), `the_arrow_points_at_the_item_on_every_side_at_every_scale` and
+`a_tip_appears_at_its_item_and_never_slides_from_the_last_one` (`tip_tests.rs`),
 `the_cog_has_a_tip_with_its_key_and_it_stays_inside_the_window` (`flows.rs`) and `the_cpu_path_shows_the_slow_mark`
 (`device_panel.rs`). Not held by a test: the shadow (the test renderer draws none). Source: Max, 2026-12-13 ("do that for
 all tooltips we use in the app and make them white instead of dark"), mockup

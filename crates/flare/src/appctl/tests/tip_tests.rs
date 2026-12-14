@@ -115,6 +115,68 @@ fn the_arrow_points_at_the_item_on_every_side_at_every_scale() {
     }
 }
 
+/// Rule 1591: a tip never slides in from where the last one was. Its first frames, while it still fades in, change the
+/// same pixels as the settled tip, all of them at the new item.
+#[test]
+fn a_tip_appears_at_its_item_and_never_slides_from_the_last_one() {
+    use flare_tabs::tip_place::TipSide::{Above, Below, Left, Right};
+    for scale in [1.0_f32, 1.5] {
+        for prefer in [Below, Above, Right, Left] {
+            let f = window(scale);
+            let c = &f.h.comp;
+            let show = |text: &str, x: f32, y: f32| {
+                f.ctl
+                    .borrow_mut()
+                    .tip_request_toward(text, x, y, 32.0, 28.0, Some(prefer));
+                f.clock.set(f.clock.get() + 1001);
+                f.ctl.borrow_mut().tick();
+                assert!(c.get_tip_visible());
+            };
+            show("The first name", 200.0, 120.0);
+            f.h.advance(300);
+            f.h.render();
+            f.ctl.borrow_mut().clear_tip();
+            f.h.advance(300);
+            let empty = f.h.render();
+            // The box of the pixels that differ from the window without a tip, in device px.
+            let drawn = |frame: &Frame| {
+                let mut b: Option<(u32, u32, u32, u32)> = None;
+                for y in 0..frame.h {
+                    for x in 0..frame.w {
+                        if !Frame::near(frame.px(x, y), empty.px(x, y), 12) {
+                            let (l, t, r, o) = b.unwrap_or((x, y, x, y));
+                            b = Some((l.min(x), t.min(y), r.max(x), o.max(y)));
+                        }
+                    }
+                }
+                b
+            };
+            show("Another", 520.0, 330.0);
+            let mut early = Vec::new();
+            for _ in 0..3 {
+                f.h.advance(16);
+                early.push(drawn(&f.h.render()));
+            }
+            f.h.advance(300);
+            let settled = drawn(&f.h.render()).expect("the tip");
+            assert!(early.iter().any(Option::is_some), "a frame in the fade");
+            for (n, b) in early.into_iter().enumerate() {
+                let Some(b) = b else { continue };
+                let off = [
+                    b.0.abs_diff(settled.0),
+                    b.1.abs_diff(settled.1),
+                    b.2.abs_diff(settled.2),
+                    b.3.abs_diff(settled.3),
+                ];
+                assert!(
+                    off.iter().all(|d| *d <= 1),
+                    "{scale} {prefer:?} frame {n}: {b:?}, settled {settled:?}"
+                );
+            }
+        }
+    }
+}
+
 /// Rules 1590 and 1591: a tip drawn right over the strip takes no hover and no press: the logo under it is lit and is
 /// picked.
 #[test]
