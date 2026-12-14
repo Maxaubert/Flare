@@ -81,6 +81,10 @@ struct HostState {
     call_at: Vec<Instant>,
     /// Rule 1392: what each call takes on the line, half before the host answers and half after (ssh's round trip).
     latency: Duration,
+    /// Rule 1616: the system the host's hello names (None: an older host), and the agent its status names in every
+    /// tab (None: claude).
+    os: Option<Os>,
+    agent: Option<&'static str>,
 }
 
 #[derive(Clone, Default)]
@@ -269,7 +273,7 @@ impl FakeHost {
                     .ok_or_else(|| CtlError::new(code::UNKNOWN_METHOD, "an older host"))?;
                 let tabs: Vec<Value> = states
                     .iter()
-                    .map(|(t, s)| json!({"tab": t, "state": s, "kind": "claude"}))
+                    .map(|(t, s)| json!({"tab": t, "state": s, "kind": st.agent.unwrap_or("claude")}))
                     .collect();
                 Ok(json!({"tabs": tabs, "seq": 1}))
             }
@@ -445,6 +449,10 @@ impl Link for FakeLink {
         }
         answer.map_err(LinkError::Refused)
     }
+
+    fn host_os(&self) -> Option<Os> {
+        lk(&self.host).os
+    }
 }
 
 struct FakeConnector {
@@ -516,7 +524,8 @@ fn rig_live(host: FakeHost, live: flare_term::remote_pty::RemoteLive, timing: Ti
             conns: AtomicU64::new(1),
         }),
         timing,
-    );
+    )
+    .on_a_pc(true);
     let spec = SpawnSpec {
         exe: String::new(),
         args: Vec::new(),
@@ -759,6 +768,110 @@ fn a_snapshots_mouse_mode_reaches_the_tabs_terminal() {
     let older = rig();
     older.live_on();
     assert!(!older.text().contains("\x1b[?100"), "{:?}", older.text());
+}
+
+/// Rule 1616: a tab of a Mac that runs `agent`, shown on a PC, its host's status in.
+fn mac_tab(os: Option<Os>, agent: &'static str) -> Rig {
+    let host = FakeHost::default();
+    {
+        let mut st = lk(&host);
+        st.os = os;
+        st.agent = Some(agent);
+        st.states = Some(HashMap::from([("h1".into(), "idle".into())]));
+    }
+    let r = rig_with(host, None);
+    r.live_on();
+    wait_for("the status", || r.live.take_status().is_some());
+    r
+}
+
+/// The wheel reports the host was given in `h1`, up above zero.
+fn wheel_reports(r: &Rig) -> i32 {
+    let typed = r.host.typed("h1");
+    let of = |act| {
+        typed
+            .iter()
+            .filter(|i| matches!(i, Intent::Mouse(m) if m.act == act && (m.col, m.row) == (4, 2)))
+            .count() as i32
+    };
+    of(MouseAct::WheelUp) - of(MouseAct::WheelDown)
+}
+
+/// Rule 1616: Claude on a Mac scrolls a row a wheel report, where one on this PC scrolls three rows a notch: a slow
+/// notch on a remote tab is three reports there, in one call.
+#[test]
+fn a_notch_over_a_macs_claude_is_three_reports_in_one_call() {
+    let mut r = mac_tab(Some(Os::Mac), "claude");
+    r.writer.write_all(b"\x1b[<64;5;3M").unwrap();
+    wait_for("the reports", || wheel_reports(&r) == 3);
+    assert_eq!(r.host.calls("remote.input"), 1);
+    std::thread::sleep(Duration::from_millis(150)); // sync-ok: test code only, the wheel at rest
+    r.writer.write_all(b"\x1b[<65;5;3M").unwrap();
+    wait_for("the way back", || wheel_reports(&r) == 0);
+    assert_eq!(r.host.calls("remote.input"), 2);
+}
+
+/// Rule 1616: a fast spin crosses in calls far enough apart that the Mac never takes two for one, and a key after it
+/// waits for none of them: what is owed goes before the key, nothing after.
+#[test]
+fn a_fast_spin_crosses_in_spaced_calls_and_a_key_after_it_comes_last() {
+    let mut r = mac_tab(Some(Os::Mac), "claude");
+    for _ in 0..20 {
+        r.writer.write_all(b"\x1b[<64;5;3M").unwrap();
+        std::thread::sleep(Duration::from_millis(10)); // sync-ok: test code only, a wheel turning
+    }
+    let at = lk(&r.host).input_at.clone();
+    assert!(at.len() >= 2, "{} calls", at.len());
+    // Measured on the Mac: bursts 35 ms apart chain, 38 ms apart do not.
+    assert!(
+        at.windows(2)
+            .all(|w| w[1].saturating_duration_since(w[0]) >= Duration::from_millis(38)),
+        "two calls came too close"
+    );
+    r.writer.write_all(b"\x1b[<64;5;3M").unwrap();
+    r.writer.write_all(b"a").unwrap();
+    wait_for("the key", || {
+        r.host.typed("h1").contains(&Intent::Text("a".into()))
+    });
+    std::thread::sleep(Duration::from_millis(100)); // sync-ok: test code only, nothing more may come
+    let typed = r.host.typed("h1");
+    assert_eq!(typed.last(), Some(&Intent::Text("a".into())));
+    assert!(wheel_reports(&r) > 21, "{typed:?}");
+}
+
+/// Rule 1616: any other program, a PC host and a host that does not say its system get one report a notch, as before;
+/// so does an older host without `remote.status`, and one that knows no mouse intent still gets the keys.
+#[test]
+fn any_other_tabs_notch_stays_one_report() {
+    let older = || {
+        let host = FakeHost::default();
+        lk(&host).os = Some(Os::Mac);
+        let r = rig_with(host, None);
+        r.live_on();
+        r
+    };
+    for mut r in [
+        mac_tab(Some(Os::Mac), "codex"),
+        mac_tab(Some(Os::Pc), "claude"),
+        mac_tab(None, "claude"),
+        older(),
+    ] {
+        r.writer.write_all(b"\x1b[<64;5;3M\x1b[<64;5;3M").unwrap();
+        r.writer.write_all(b"a").unwrap();
+        wait_for("the key", || {
+            r.host.typed("h1").contains(&Intent::Text("a".into()))
+        });
+        assert_eq!(wheel_reports(&r), 2);
+    }
+    let mut r = mac_tab(Some(Os::Mac), "claude");
+    lk(&r.host).no_mouse = true;
+    r.writer.write_all(b"\x1b[<64;5;3M").unwrap();
+    wait_for("the refused call", || r.host.calls("remote.input") == 1);
+    r.writer.write_all(b"\x1b[<64;5;3M").unwrap();
+    r.writer.write_all(b"a").unwrap();
+    wait_for("the key", || !r.host.typed("h1").is_empty());
+    assert_eq!(r.host.typed("h1"), vec![Intent::Text("a".into())]);
+    assert_eq!(r.live.link(), LinkState::Live);
 }
 
 /// Rule 279 (amended by 1317): a mouse intent over a cell the host would refuse is left out of the call, which keeps
@@ -1266,9 +1379,15 @@ fn the_link_speaks_the_remote_protocol_over_a_stdio_wire() {
         flare_ctl::serve_stdio(&server_end, &shared);
         server_end.close();
     });
-    let mut c = Client::new(viewer);
-    hello(&mut c).expect("remote.hello");
-    let mut link = ClientLink::new(c, None);
+    let mut link = ClientLink::new(Client::new(viewer), None);
+    assert_eq!(link.host_os(), None);
+    // Rule 1616: the link keeps its host's system (here this machine's own), which the wheel asks for.
+    let info = link.greet().expect("remote.hello");
+    assert_eq!(link.host_os(), crate::machines::os_of_hello(&info.os));
+    assert_eq!(
+        link.host_os().is_some(),
+        cfg!(any(windows, target_os = "macos"))
+    );
     let opened = link
         .call(
             Method::RemoteOpen,
