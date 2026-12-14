@@ -592,10 +592,14 @@ fn the_default_account_is_removed_from_the_page() {
 
         // The same login on two rows.
         io.set_read("claude", "5be0a7c4", "work@company.com", "Pro");
-        hub.borrow().start();
+        hub.borrow_mut().forget_status("claude", "5be0a7c4");
+        hub.borrow_mut().page_shown();
         wait(&f, "new read", || {
-            let h = hub.borrow();
-            h.info().rows.iter().any(|r| !r.note().is_empty())
+            let rows = hub.borrow().info().rows;
+            rows.iter().any(|r| !r.note().is_empty())
+                && rows
+                    .iter()
+                    .all(|r| !matches!(r.status, crate::accounts::Status::Checking))
         });
         shot("settings-same-login");
         // The line under the second row moves none of its columns: the logo stays level with the avatar, as in the first

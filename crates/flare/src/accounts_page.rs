@@ -738,12 +738,13 @@ impl AccountsHub {
         }
     }
 
-    /// The open sign-in tab of one of `ai`'s accounts, when there is one.
-    pub fn sign_in_tab(&self, ai: &str) -> Option<String> {
+    /// The open sign-in tabs of this account.
+    pub fn sign_in_tabs_of(&self, ai: &str, id: &str) -> Vec<String> {
         self.sign_ins
             .iter()
-            .find(|(_, s)| s.ai == ai && !s.last)
+            .filter(|(_, s)| s.ai == ai && s.id == id && !s.last)
             .map(|(tab, _)| tab.clone())
+            .collect()
     }
 
     /// "/login" was typed in Claude tab `tab`, whose shell runs under `id` (rule 1604). It never overwrites an account:
@@ -785,13 +786,15 @@ impl AccountsHub {
     /// again, so typing it twice never leaves two "New account" rows.
     fn add_or_finish(&mut self) -> Effect {
         let ai = CLAUDE;
-        let unused = self.store.claude.list.iter().find(|a| {
+        let unused = self.store.claude.list.iter().filter(|a| {
             let key = (ai.to_string(), a.id.clone());
             !a.is_default()
                 && a.email.is_none()
                 && !self.logins.get(&key).copied().unwrap_or(false)
                 && self.status.get(&key).map(|(s, _)| s) != Some(&Status::SignedIn)
         });
+        // The one being signed in now first.
+        let unused = unused.max_by_key(|a| !self.sign_in_tabs_of(ai, &a.id).is_empty());
         match unused.map(|a| a.id.clone()) {
             Some(id) => {
                 self.make(ai, id);
@@ -887,7 +890,8 @@ impl AccountsHub {
                 .of(ai)
                 .map(|a| a.leaving.clone())
                 .unwrap_or_default();
-            for id in ids {
+            // Never the user's own folder (it has no path there either, `account_dir`).
+            for id in ids.into_iter().filter(|id| id != DEFAULT_ID) {
                 let key = (ai.to_string(), id.clone());
                 let due = self
                     .dropping
@@ -1615,9 +1619,7 @@ mod tests {
         settle(&mut h, &seen);
         assert!(h.info().rows.iter().all(|r| r.note().is_empty()));
         io.set_read("claude", DEFAULT_ID, "work@company.com", "Pro");
-        h.switch("claude", DEFAULT_ID);
         h.page_shown();
-        h.start();
         settle(&mut h, &seen);
         let d = row(&h, "claude", DEFAULT_ID).unwrap();
         assert!(d.note().contains("name@example.com"), "{}", d.note());

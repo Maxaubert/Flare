@@ -801,16 +801,19 @@ fn a_tab_on_a_removed_account_not_in_use_moves_to_the_one_in_use() {
 }
 
 /// Rules 1604 and 1605: "/login" typed in a tab whose login works opens "Add account"; typed again it shows that tab
-/// and adds nothing; typed where the last turn failed on the login it signs the same account in again.
+/// and adds nothing; with that tab still open, an account whose last turn failed on the login gets its own sign-in;
+/// one stopped with Ctrl+C is opened again.
 #[test]
-fn a_typed_login_opens_one_sign_in_tab() {
+fn a_typed_login_opens_one_sign_in_tab_for_each_account() {
     let f = fx();
     with_accounts(&f);
     f.open_tabs(&["C:\\a"]);
     let a = idle_claude(&f, "C:\\a");
     let hub = f.ctl.borrow().accounts_hub().expect("the accounts");
     let count = || hub.borrow().store().claude.list.len();
+    let front = |f: &Fx| f.ctl.borrow().model.state.active_id.clone();
     let typed = |f: &Fx| {
+        f.ctl.borrow_mut().model.pick(&a);
         let r = f.ctl.borrow_mut().tab_login(&a).expect("an answer");
         r["result"].as_str().unwrap().to_string()
     };
@@ -819,17 +822,11 @@ fn a_typed_login_opens_one_sign_in_tab() {
     assert_eq!(typed(&f), "opening");
     f.pump_until("the sign-in tab", |f| f.ids().len() == tabs + 1);
     assert_eq!(count(), before + 1);
-    let sign_in = hub.borrow().sign_in_tab("claude").expect("its tab");
-    f.ctl.borrow_mut().model.pick(&a);
-    assert_eq!(typed(&f), "open");
-    assert_eq!(
-        f.ctl.borrow().model.state.active_id.as_deref(),
-        Some(sign_in.as_str())
-    );
+    let adding = front(&f);
+    assert_eq!(typed(&f), "opening");
+    f.pump_until("the same tab in front", |f| front(f) == adding);
     assert_eq!((f.ids().len(), count()), (tabs + 1, before + 1));
-    // The sign-in is left; the tab's account then stops working.
-    f.ctl.borrow_mut().close_now(&sign_in);
-    f.pump_until("the last read", |_| !hub.borrow().signing_in());
+    // The add is left open, and the tab's own account stops working: it gets its own sign-in.
     f.say(
         "C:\\a",
         &format!("\x1b]777;flare-agent;state=failed;kind=authentication_failed;session={SID}\x07"),
@@ -838,11 +835,27 @@ fn a_typed_login_opens_one_sign_in_tab() {
         f.ctl.borrow().hub.failed_kind(&a) == Some("authentication_failed")
     });
     assert_eq!(typed(&f), "opening");
-    f.pump_until("the renewal", |f| f.ids().len() == tabs + 1);
+    f.pump_until("the renewal", |f| f.ids().len() == tabs + 2);
     assert_eq!(count(), before + 1, "nothing added");
-    let tab = hub.borrow().sign_in_tab("claude").expect("its tab");
+    let renewal = front(&f).expect("its tab");
+    assert_ne!(Some(&renewal), adding.as_ref());
     assert_eq!(
-        f.ctl.borrow().tab_claude_account(&tab),
+        f.ctl.borrow().tab_claude_account(&renewal),
         crate::accounts::DEFAULT_ID
     );
+    assert_eq!(typed(&f), "open");
+    assert_eq!(front(&f).as_ref(), Some(&renewal));
+    // Stopped: its shell is at the prompt, so the next one is new. (Every shell in the home folder says so: the last one
+    // made there may be a warm spare.)
+    let at = f.ids().iter().position(|t| *t == renewal).unwrap();
+    let home = f.cwds()[at].clone();
+    let before = f.ctl.borrow().hub.prompts_seen(&renewal);
+    for shell in f.made_with(&home) {
+        shell.feed(format!("\x1b]9;9;{home}\x07").as_bytes());
+    }
+    f.pump_until("the prompt", |f| {
+        f.ctl.borrow().hub.prompts_seen(&renewal) > before
+    });
+    assert_eq!(typed(&f), "opening");
+    f.pump_until("a new one", |f| f.ids().len() == tabs + 3);
 }

@@ -1241,7 +1241,7 @@ memory only. Timeout: 15 s (`flare-mcp` waits 250 ms).
 `bad_params`. Listed in `capabilities` always.
 
 Result, at once, before the account is checked: `{result}`, one of `opening` (a sign-in tab opens: "Sign in again" for a
-login that does not work, else "Add account"), `open` (a Claude sign-in tab is open and comes to the front), and for a
+login that does not work, else "Add account"), `open` (this account's sign-in runs in a tab, which comes to the front), and for a
 session shown on another machine `here` (its login does not work: Claude's own "/login" renews it) or `elsewhere` (it
 works: add an account in Flare on the machine it runs on). It never names an account. Errors: `no_tab`, and
 `unavailable` before the accounts are read.

@@ -6774,7 +6774,8 @@ too long or a plan with a control character reads as nothing, so no path can lea
 
 1534. **Only a pick in the quick view switches the account in use (and a finished "Add account", rule 1586), and the card shows it in its list position.** The Account item
 (`ai.account`, ticked by default where Plan was) draws one 30 px row at its place in the list, among the words (after
-the limits, rule 1462; in Dials a full row), and only when the AI has an account to show. The row: avatar and email on
+the limits, rule 1462; in Dials a full row), and only when the AI has an account to show (or
+its last one was removed: "No account", rule 1601). The row: avatar and email on
 the left, the plan in dim text at the right edge where the other rows' values end, no " · " between them, and a long
 email cut with "…" before the plan. The whole row opens a menu upward with one line per account of the AI shown, laid
 out the same way with a check on the one in use (rule 1585), then "Add account". Settings > Accounts has no pick. The email is never part of the card's
@@ -6791,7 +6792,7 @@ inherited value whatever its case. The account variables are part of the warm sp
 account is never adopted by a tab of another. Held by `a_tab_gets_the_variables_of_its_extra_accounts_only`
 (`accounts.rs`), `a_switch_changes_what_new_tabs_get` (`accounts_page.rs`) and the `flare-shells` `env.rs` tests. Source: Max, 2026-12-13 ("it needs a drop down since we're gonna use it to have multiple accounts for a given ai so you can easily switch").
 
-1536. **Statuses are checked only while the Accounts page shows and after a sign-in (rule 1587), and the usage follows the account in use.** A check
+1536. **Statuses are checked only while the Accounts page shows and after a sign-in (rule 1587), for a removed default account (rule 1603) and for a typed "/login" (rule 1604), and the usage follows the account in use.** A check
 runs `claude auth status` (with the API key and token variables removed), `codex login status` or `agy login --status`
 on a worker with no window, at below-normal priority, stdin closed, a 20 s budget and the whole tree killed on a
 timeout. Once when the page opens and again after 5 min. The quick view reads the login of the account in use only;
@@ -6839,7 +6840,7 @@ extra accounts as `"accounts":{"claude":"<id>","codex":"<id>"}`, and only those:
 no key, so a file with one account per AI is exactly as before. A restored tab starts with its own accounts (no key:
 the default ones, with no variable) even when another account is in use; a launch folder is a new tab and gets the
 accounts in use. A key that is not an 8-hex id of Claude or Codex reads as the default account, and an id the store no
-longer has falls back to the default. A Claude tab of an extra account resumes its saved session when that
+longer has falls back to the default, or with the default removed to the one in use (rule 1601). A Claude tab of an extra account resumes its saved session when that
 account's folder (`<profile>/accounts/claude/<id>/projects`, a junction to the user's own store, rule 1543) or the
 user's own store holds it, and with no saved session it gets the folder's newest free session as any tab does
 (changed 2026-12-13: the accounts share one store). With only the default accounts, the store's first read changes nothing in the
@@ -6984,7 +6985,8 @@ and `removing_the_last_account_leaves_a_working_window` (`appctl` `claude_sessio
 1602. **A removed account's folder goes only when no tab needs it, and no tab stays on it.** An extra account's folder
 holds the links to the conversations, so it stays (`leaving` in `accounts.json`) while an open tab, hidden ones too,
 runs that AI under it, is being restored under it, or is its sign-in tab. It is deleted, links first (rule 1538), once
-they moved or closed; a delete that fails is tried again a minute later and after a restart. Claude tabs on a removed
+they moved or closed; a delete that fails is tried again a minute later and after a restart. The user's own folder has no
+path there, so it is never one of them. Claude tabs on a removed
 account that was not in use move to the one in use. After a removal every Claude resume keeps `--allow-account-switch`,
 also with one account left, as the conversations may be another account's. Held by
 `a_removed_folder_waits_for_its_tabs` (`accounts_page.rs`) and
@@ -7002,7 +7004,7 @@ it again. It comes back not in use, unless no account is. Held by
 own "/login" writes over the account the tab runs on. The plugin's hooks module (`claude-plugin/hooks/login.ts`,
 `command.run`) answers it: it runs `flare-mcp --login`, which calls `accounts.login` with the tab's token, and Flare
 opens a sign-in tab. "Add account" when the tab's login works (or its account is not listed any more). Typed again, the
-open sign-in tab comes to the front; an added account that never signed in is used again, so there is never a second
+sign-in tab of the same account comes to the front while its sign-in runs; an added account that never signed in is used again, so there is never a second
 empty one. When Flare is there and does not take it, the person is told where to go and Claude's own "/login" does not
 run. Outside a Flare tab (no `FLARE_TAB_TOKEN` or `FLARE_MCP_EXE`, Flare ended, the tab closed) Claude's own runs as
 ever. No mod, plugin, remote link or bridge can call `accounts.login`. Needs a Claude Code that runs hooks modules
@@ -7011,10 +7013,10 @@ ever. No mod, plugin, remote link or bridge can call `accounts.login`. Needs a C
 `the_login_module_is_named_and_installed_as_is` (`flare-agent` `plugin.rs`), `the_word_says_who_answers_the_login`
 (`flare-mcp` `login.rs`), `only_the_agents_tab_asks_for_a_sign_in` (`flare-ctl` `grant.rs`),
 `a_login_is_asked_only_by_a_tabs_own_token` (`ctl_app.rs`), `a_typed_login_adds_or_renews_and_never_overwrites`
-(`accounts_page.rs`) and `a_typed_login_opens_one_sign_in_tab` (`appctl` `claude_sessions_tests.rs`). Source: issue #402.
+(`accounts_page.rs`) and `a_typed_login_opens_one_sign_in_tab_for_each_account` (`appctl` `claude_sessions_tests.rs`). Source: issue #402.
 
 1605. **An account that expired can always be renewed from "/login".** When the tab's account is signed out or expired,
-"/login" opens "Sign in again" for that same account, never a new one. A turn that failed on the login
+"/login" opens "Sign in again" for that same account, never a new one, also while another account's sign-in tab is open. A turn that failed on the login
 (`authentication_failed`) counts at once, as `claude auth status` still says signed in then; else the account is checked
 on a worker. In a session shown on another machine no tab can open there: with a login that does not work Claude's own
 "/login" runs and renews it, else the text says to add the account in Flare on the machine it runs on. Held by the

@@ -658,7 +658,7 @@ mod tests {
         }
         // Junk: the default is dropped whatever the list says, and a folder is only named by a valid id.
         let a = parse(
-            r#"{"claude":{"active":"ffffffff","default_removed":true,"leaving":["../x","0000000a","0000000a"],
+            r#"{"claude":{"active":"ffffffff","default_removed":true,"leaving":["default","../x","0000000a","0000000a"],
             "list":[{"id":"default","dir":null},{"id":"3fa9c2d1","dir":"accounts/claude/3fa9c2d1"}]},
             "agy":{"default_removed":true,"crossed":true}}"#,
         );

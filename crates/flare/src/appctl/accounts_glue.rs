@@ -173,8 +173,11 @@ impl AppCtl {
 
     /// An account's sign-in tab (rule 1537): a new tab in the home folder that runs the AI's own sign-in (`claude auth
     /// login`, `codex login`) with the account's folder in its variable. No agent, no reveal, no session: a plain shell
-    /// that types one fixed line.
+    /// that types one fixed line. One whose sign-in still runs comes to the front instead of a second one.
     pub(super) fn open_sign_in(&mut self, ai: &str, id: &str) {
+        if self.front_sign_in(ai, id) {
+            return;
+        }
         let marker = match ai {
             "claude" => CLAUDE_LOGIN,
             "codex" => CODEX_LOGIN,
@@ -447,8 +450,25 @@ impl AppCtl {
             .drop_left(&|ai, id| used.iter().any(|(a, i)| a == ai && i == id));
     }
 
+    /// Fronts this account's sign-in tab while its command runs; false when there is none (one stopped with Ctrl+C is
+    /// back at its shell's prompt: a new one is wanted then).
+    fn front_sign_in(&mut self, ai: &str, id: &str) -> bool {
+        let tabs = match &self.accounts {
+            Some(h) => h.borrow().sign_in_tabs_of(ai, id),
+            None => return false,
+        };
+        let Some(tab) = tabs.into_iter().find(|t| !self.hub.at_prompt(t)) else {
+            return false;
+        };
+        self.model.pick(&tab);
+        self.tab_picked();
+        self.refresh();
+        self.focus_terminal();
+        true
+    }
+
     /// "/login" typed in Claude tab `tab` (rules 1604 and 1605), by its own token. The answer says what happens:
-    /// `opening` (a sign-in tab opens once the account was looked at), `open` (one is open: it comes to the front), and
+    /// `opening` (a sign-in tab opens once the account was looked at), `open` (this account's is: it comes to the front), and
     /// for a session shown on another machine `here` (its login does not work: Claude's own sign-in renews it) or
     /// `elsewhere` (it works: an account is added in Flare on this machine).
     pub(super) fn tab_login(
@@ -468,12 +488,8 @@ impl AppCtl {
             let out = refused || hub.borrow().login_out("claude", &id);
             return say(if out { "here" } else { "elsewhere" });
         }
-        let open = hub.borrow().sign_in_tab("claude");
-        if let Some(open) = open {
-            self.model.pick(&open);
-            self.tab_picked();
-            self.refresh();
-            self.focus_terminal();
+        // Only this account's own sign-in: another one that is open must not keep an expired account from its own.
+        if self.front_sign_in("claude", &id) {
             return say("open");
         }
         let e = hub.borrow_mut().login_typed(tab, &id, refused);
