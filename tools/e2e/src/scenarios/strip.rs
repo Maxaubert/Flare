@@ -1115,7 +1115,8 @@ pub fn tooltips(ctx: &mut Ctx) -> Result<(), String> {
         ))
     };
 
-    // PT: run.mjs:2894-2901. Hovering the ? shows the app's own tip, centred under it and 6 px below.
+    // PT: run.mjs:2894-2901. Hovering the ? shows the app's own tip, centred under it and 10 px below
+    // (tip_place's TIP_GAP: the arrow and 4 px of air, rule 1591).
     if let Some(help) = ui_rect(&mut app, "help") {
         match hover(ctx, &mut app, help) {
             Some((text, tip)) => {
@@ -1146,7 +1147,7 @@ pub fn tooltips(ctx: &mut Ctx) -> Result<(), String> {
                         }
                     ),
                 );
-                let dy = (tip.1 - (help.1 + help.3 + 6.0)).abs();
+                let dy = (tip.1 - (help.1 + help.3 + 10.0)).abs();
                 ctx.ok(
                     dy <= 1.5,
                     format!("just below it ({:.0} vs {:.0})", tip.1, help.1 + help.3),

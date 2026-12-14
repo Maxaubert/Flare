@@ -1201,3 +1201,246 @@ fn the_plan_shows_when_the_limits_fail_and_is_kept() {
     assert_ne!(plan_row(&f).as_deref(), Some("Max 20x"));
     assert_eq!(remembered_plan(&f.prefs, "claude"), None);
 }
+
+// ---- the strip's hover and its tooltips (rules 1590 and 1591) ----
+
+/// The card's strip in the window: its left and top edges, its width, and the cells' width (css px).
+pub(super) struct StripAt {
+    pub(super) x: f32,
+    pub(super) y: f32,
+    pub(super) w: f32,
+    pub(super) cell: f32,
+}
+
+impl StripAt {
+    pub(super) fn of(f: &Fx) -> Self {
+        let c = &f.h.comp;
+        let w = c.get_quick_card_w() - 20.0;
+        Self {
+            x: c.get_quick_card_x() + 10.0,
+            y: c.get_quick_card_y() + c.get_quick_strip_y(),
+            w,
+            cell: (w - 8.0) / 3.0,
+        }
+    }
+
+    /// The left edge of cell `k` in the window.
+    pub(super) fn left(&self, k: usize) -> f32 {
+        self.x + 2.0 + k as f32 * (self.cell + 2.0)
+    }
+
+    /// The cell the point belongs to: the middle of a gap is the edge between two cells.
+    fn owner(&self, x: f32) -> usize {
+        (0..2)
+            .take_while(|k| x >= self.left(k + 1) - 1.0)
+            .count()
+            .min(2)
+    }
+
+    /// The fill of cell `k`, beside its logo.
+    pub(super) fn fill(&self, f: &Fx, frame: &crate::ui_harness::Frame, k: usize) -> [u8; 4] {
+        frame.px(
+            f.h.phys(self.left(k) + self.cell / 4.0),
+            f.h.phys(self.y + 11.0),
+        )
+    }
+}
+
+/// A live sidebar whose strip shows Claude, Codex and agy.
+pub(super) fn live_strip(scale: f32) -> Fx {
+    live_strip_of(scale, &flare_agent::kinds::RESUMABLE_AGENTS[..3])
+}
+
+fn live_strip_of(scale: f32, found: &[AgentKind]) -> Fx {
+    let f = fx_with_prefs(
+        Opts {
+            saved: vec![("C:\\a", None)],
+            scale,
+            ..Opts::default()
+        },
+        |p| set_tab_layout(p, TabLayout::Vertical),
+    );
+    f.start_restore_and_wait();
+    f.wait_made("C:\\a");
+    f.ctl.borrow_mut().refresh();
+    f.ctl.borrow_mut().on_msg(UiMsg::PcCaps(all_caps()));
+    f.ctl.borrow_mut().quick_found(found.to_vec());
+    f.h.advance(0);
+    assert_eq!(ais(&f).len(), found.len());
+    f
+}
+
+/// The pointer rests until a tip shows, and its fade is over.
+pub(super) fn rest(f: &Fx) {
+    f.clock.set(f.clock.get() + 1001);
+    f.ctl.borrow_mut().tick();
+    f.h.advance(200);
+}
+
+/// Lit is the default `Theme.hover` (white at 6 %) over the plain fill, not some other thing over the logo's cell.
+pub(super) fn lit(px: [u8; 4], plain: [u8; 4]) -> bool {
+    let p = f32::from(plain[0]);
+    let want = p + (255.0 - p) * 15.0 / 255.0;
+    (f32::from(px[0]) - want).abs() <= 2.0
+}
+
+/// Rule 1590: at every x over the strip, one device pixel at a time, the logo under the pointer is drawn lit, with
+/// its tip showing and the card drawn again by a PC reading while the pointer is still. The gaps between the cells
+/// and the strip's ends belong to the nearest cell.
+#[test]
+fn the_logo_under_the_pointer_is_lit_at_every_pixel_of_the_strip() {
+    let mut bad = Vec::new();
+    // The selected logo has its own fill, so each logo is also looked at while another is selected. The whole strip
+    // at 100 percent; at 150, and the other way round, only near the cells' edges (a frame takes long to draw).
+    for (scale, selected, whole) in [
+        (1.0_f32, "claude", true),
+        (1.0, "agy", true),
+        (1.5, "claude", false),
+        (1.5, "agy", false),
+    ] {
+        let f = live_strip(scale);
+        f.ctl.borrow_mut().quick_ai_picked(selected);
+        f.h.advance(0);
+        let sel = ais(&f).iter().position(|a| a.1).unwrap();
+        let s = StripAt::of(&f);
+        let plain = s.fill(&f, &f.h.render(), (1 + sel) % 3);
+        let near_edge = |x: f32| {
+            (0..3).any(|k| (x - s.left(k)).abs() < 3.0 || (x - s.left(k) - s.cell).abs() < 3.0)
+        };
+        let from = (s.x * scale).ceil() as i32;
+        let to = ((s.x + s.w) * scale).floor() as i32;
+        let mut xs: Vec<f32> = (from..to).map(|px| (px as f32 + 0.5) / scale).collect();
+        if !whole {
+            xs.retain(|x| near_edge(*x));
+            xs.reverse();
+        }
+        let mut cpu = 0.1;
+        for x in xs {
+            let k = s.owner(x);
+            f.h.move_to(x, s.y + 11.0);
+            f.h.advance(0);
+            rest(&f);
+            cpu = if cpu > 0.8 { 0.1 } else { cpu + 0.05 };
+            f.ctl.borrow_mut().on_msg(UiMsg::Pc(PcReading {
+                cpu: Some(cpu),
+                ..PcReading::default()
+            }));
+            f.h.advance(0);
+            if k == sel {
+                continue;
+            }
+            let px = s.fill(&f, &f.h.render(), k);
+            if !lit(px, plain) {
+                bad.push(format!(
+                    "{scale} {selected} x {:.2} cell {k}: {px:?}, plain {plain:?}",
+                    x - s.x
+                ));
+            }
+        }
+    }
+    assert!(
+        bad.is_empty(),
+        "{} places with no lit logo:\n{}",
+        bad.len(),
+        bad.join("\n")
+    );
+}
+
+/// Rule 1590: a logo's tip never lies over the strip, so the next logo is seen lit from the moment the pointer is on
+/// it; the last tip goes at once, and after a rest the logo's own tip shows, above it.
+#[test]
+fn a_logos_tip_is_above_it_and_never_hides_the_next_logos_highlight() {
+    let f = live_strip(1.0);
+    let names = ["Claude", "Codex"];
+    // Both ways, and with the pointer jumping from one logo to the next as a quick hand does.
+    for (selected, from, to) in [("agy", 0, 1), ("agy", 1, 0), ("claude", 2, 1)] {
+        f.ctl.borrow_mut().quick_ai_picked(selected);
+        f.h.leave();
+        f.h.advance(0);
+        rest(&f);
+        let s = StripAt::of(&f);
+        let mid = |k: usize| s.left(k) + s.cell / 2.0;
+        let plain = s.fill(&f, &f.h.render(), to);
+        f.h.move_to(mid(from), s.y + 11.0);
+        f.h.advance(0);
+        rest(&f);
+        let c = &f.h.comp;
+        assert!(c.get_tip_visible(), "{from}");
+        let foot = c.get_tip_y() + c.get_tip_h();
+        f.h.move_to(mid(to), s.y + 11.0);
+        f.h.advance(0);
+        assert!(!c.get_tip_visible(), "{from} to {to}: the last tip goes");
+        for ms in [0, 40, 40] {
+            f.h.advance(ms);
+            let px = s.fill(&f, &f.h.render(), to);
+            assert!(
+                lit(px, plain),
+                "{from} to {to} after {ms} ms: {px:?}, plain {plain:?}"
+            );
+        }
+        assert!(
+            foot <= s.y,
+            "the tip ends at {foot}, the strip is at {}",
+            s.y
+        );
+        rest(&f);
+        assert!(c.get_tip_visible(), "{from} to {to}: its own tip");
+        assert_eq!(c.get_tip_text().as_str(), names[to]);
+        assert_eq!(c.get_tip_side(), 1, "above");
+    }
+}
+
+/// Rule 1590: an AI found while the pointer rests on the strip gives the place under it another logo. The tip is that
+/// logo's, at its new box, with no move of the pointer.
+#[test]
+fn the_tip_follows_the_logos_when_an_ai_is_found_under_a_still_pointer() {
+    let all = &flare_agent::kinds::RESUMABLE_AGENTS[..3];
+    // The pointer's place in the strip's width, the AIs there first, and the logo under it before and after.
+    for (at, first, before, after) in [
+        // The same cell, another AI.
+        (0.1, &all[1..], "Codex", (0, "Claude")),
+        // The same AI in the same cell, which is narrower.
+        (0.6, &all[..2], "Codex", (1, "Codex")),
+        // Another cell.
+        (0.9, &all[..2], "Codex", (2, "Antigravity")),
+    ] {
+        let f = live_strip_of(1.0, first);
+        let s = StripAt::of(&f);
+        f.h.move_to(s.x + s.w * at, s.y + 11.0);
+        f.h.advance(0);
+        rest(&f);
+        let c = &f.h.comp;
+        assert!(c.get_tip_visible());
+        assert_eq!(c.get_tip_text().as_str(), before, "{at}");
+        f.ctl.borrow_mut().quick_found(all.to_vec());
+        f.h.advance(0);
+        assert_eq!(ais(&f).len(), 3);
+        rest(&f);
+        assert!(c.get_tip_visible(), "{at}");
+        assert_eq!(c.get_tip_text().as_str(), after.1, "{at}");
+        let mid = s.left(after.0) + s.cell / 2.0;
+        let point = c.get_tip_x() + c.get_tip_arrow();
+        assert!((point - mid).abs() <= 1.0, "{at}: {point} for {mid}");
+    }
+}
+
+/// Rule 1590: the popover's strip asks for its tips above the logos too.
+#[test]
+fn a_logo_in_the_popover_has_its_tip_above_it() {
+    let f = live_strip(1.0);
+    f.ctl.borrow_mut().quick_clicked();
+    f.h.advance(0);
+    let c = &f.h.comp;
+    assert!(c.get_quick_popover_open());
+    // The strip is 12 px in on both sides, under the 24 px title; the middle logo.
+    let top = c.get_quick_pop_y() + 12.0 + 24.0 + 6.0;
+    let mid = c.get_quick_pop_x() + c.get_quick_pop_w() / 2.0;
+    f.h.move_to(mid, top + 11.0);
+    f.h.advance(0);
+    rest(&f);
+    assert!(c.get_tip_visible());
+    assert_eq!(c.get_tip_text().as_str(), "Codex");
+    assert_eq!(c.get_tip_side(), 1, "above");
+    assert!(c.get_tip_y() + c.get_tip_h() <= top);
+    assert!((c.get_tip_x() + c.get_tip_arrow() - mid).abs() <= 1.0);
+}

@@ -380,6 +380,7 @@ export component TabSidebar inherits Rectangle {
     in property <QuickAccount> quick-account;
     in property <bool> quick-account-open;
     callback quick-account-clicked(length, length, length, length);
+    callback quick-ai-tip(string, length, length, length, length);
     property <bool> quick-on: root.quick-shown && !root.collapsed && root.quick-rows.length > 0;
     out property <bool> quick-visible: root.quick-on;
     out property <length> quick-x: quick.absolute-position.x;
@@ -616,7 +617,7 @@ export component TabSidebar inherits Rectangle {
                     account-clicked(x, y, w, h) => { root.quick-account-clicked(x, y, w, h); }
                     clicked => { root.quick-clicked(); }
                     ai-picked(id) => { root.quick-ai-picked(id); }
-                    tip(t, x, y, w, h) => { root.tip(t, x, y, w, h); }
+                    tip(t, x, y, w, h) => { root.quick-ai-tip(t, x, y, w, h); }
                 }
             }
 
@@ -850,6 +851,7 @@ export component TabSidebarPreview inherits Window {
     in property <QuickAccount> quick-account;
     in property <bool> quick-account-open;
     callback quick-account-clicked(length, length, length, length);
+    callback quick-ai-tip(string, length, length, length, length);
     out property <bool> quick-visible: sb.quick-visible;
     out property <length> quick-x: sb.quick-x;
     out property <length> quick-y: sb.quick-y;
@@ -921,6 +923,7 @@ export component TabSidebarPreview inherits Window {
         quick-account: root.quick-account;
         quick-account-open: root.quick-account-open;
         quick-account-clicked(x, y, w, h) => { root.quick-account-clicked(x, y, w, h); }
+        quick-ai-tip(t, x, y, w, h) => { root.quick-ai-tip(t, x, y, w, h); }
         quick-clicked => { root.quick-clicked(); }
         hover-action(id, n) => { root.hover-action(id, n); }
         plugin-fold(s) => { root.plugin-fold(s); }

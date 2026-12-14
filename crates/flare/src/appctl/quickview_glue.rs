@@ -108,6 +108,9 @@ pub(crate) struct QuickState {
     pub(crate) drag: Option<DragRun>,
     rows_model: Rc<VecModel<QuickRow>>,
     picks_model: Rc<VecModel<QuickPick>>,
+    /// The AI strip's logos, changed in place: a new model rebuilt the cells, and the one under the pointer lost its
+    /// hover each time the card was given again (a tooltip, a reading, the PC sampler), rule 1547.
+    ais_model: Rc<VecModel<QuickAi>>,
     /// The two models were handed to the window.
     bound: bool,
     /// The CPU temperature helper (rule 1485): the popover's offer and the sheet; shared with Settings' row.
@@ -222,6 +225,7 @@ impl QuickState {
             drag: None,
             rows_model: Rc::new(VecModel::default()),
             picks_model: Rc::new(VecModel::default()),
+            ais_model: Rc::new(VecModel::default()),
             bound: false,
             temp: Rc::new(RefCell::new(temp)),
         }
@@ -747,6 +751,7 @@ impl AppCtl {
         if !self.quick.bound {
             app.set_quick_rows(ModelRc::from(Rc::clone(&self.quick.rows_model)));
             app.set_quick_picks(ModelRc::from(Rc::clone(&self.quick.picks_model)));
+            app.set_quick_ais(ModelRc::from(Rc::clone(&self.quick.ais_model)));
             self.quick.bound = true;
         }
         let shown = self.quick_shown(app.get_sidebar_collapsed()) && app.get_has_tabs();
@@ -875,7 +880,7 @@ impl AppCtl {
                 on: *a == ai,
             })
             .collect();
-        app.set_quick_ais(ModelRc::new(VecModel::from(ai_models)));
+        sync_model(&self.quick.ais_model, ai_models, |a, b| a == b);
         app.set_quick_ai_sel(
             view.ais
                 .iter()

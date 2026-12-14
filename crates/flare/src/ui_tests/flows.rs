@@ -727,6 +727,9 @@ fn the_cog_has_a_tip_with_its_key_and_it_stays_inside_the_window() {
         f.h.comp.get_tip_x() + f.h.comp.get_tip_w() <= 1000.0,
         "the tip stays inside the window"
     );
+    // Rule 1591: held in by the edge or not, the arrow points at the cog.
+    let point = f.h.comp.get_tip_x() + f.h.comp.get_tip_arrow();
+    assert!((point - cx).abs() <= 0.5, "{point} for {cx}");
 }
 
 #[test]
@@ -1888,7 +1891,7 @@ fn a_tip_waits_a_second_and_is_centred_under_the_tab() {
         assert_eq!(f.h.comp.get_tip_side(), 0, "below the tab");
         let gap = f.h.comp.get_tip_y() - tab_bottom;
         assert!(
-            (gap - 6.0).abs() <= 1.0,
+            (gap - 10.0).abs() <= 1.0,
             "scale {s}: {gap} css px below the tab"
         );
         // A press clears it.

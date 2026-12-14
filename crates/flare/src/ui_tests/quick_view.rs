@@ -1253,6 +1253,15 @@ fn a_logo_press_picks_its_ai_and_never_opens_the_popover() {
     let (x, y) = logo_mid(&h, strip_y, 2);
     h.click(x, y);
     assert_eq!(picked.borrow().last().map(String::as_str), Some("agy"));
+    // Rule 1590: a press on one logo let go on another picks neither, and the card under them gets nothing.
+    let from = logo_mid(&h, strip_y, 1);
+    let to = logo_mid(&h, strip_y, 2);
+    h.move_to(from.0, from.1);
+    h.press(from.0, from.1, PointerEventButton::Left);
+    h.move_to(to.0, to.1);
+    h.release(to.0, to.1, PointerEventButton::Left);
+    assert_eq!(picked.borrow().len(), 2, "no third pick");
+    assert_eq!(*n.borrow(), 0);
     // Below the strip, the card still opens the popover.
     h.click(110.0, h.comp.get_quick_y() + h.comp.get_quick_h() - 12.0);
     assert_eq!(*n.borrow(), 1);

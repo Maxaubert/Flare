@@ -722,6 +722,7 @@ export component MenusPreview inherits Window {
     in-out property <string> tip-text;
     in-out property <bool> tip-visible;
     in-out property <int> tip-side;
+    in-out property <length> tip-arrow: -1px;
     out property <length> tip-w: tip.tip-w;
     out property <length> tip-h: tip.tip-h;
 
@@ -770,6 +771,7 @@ export component MenusPreview inherits Window {
         at-y: 20px;
         visible-tip: root.tip-visible;
         side: root.tip-side;
+        arrow: root.tip-arrow;
     }
 }
 

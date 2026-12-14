@@ -5,6 +5,7 @@
 //! source and the software renderer (which always takes the CPU path).
 
 use std::cell::Cell;
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -451,6 +452,31 @@ fn the_cpu_path_shows_the_slow_mark() {
         count_in(&f, 1.0, head, WARN, 60) > 6,
         "the slow mark is drawn"
     );
+    // Rule 1591: its reason is the app's one tooltip, asked for under the mark and taken back on leave.
+    let (x0, y0) = (r.h.phys(head.0), r.h.phys(head.1));
+    let (l, t, rt, b) = f
+        .bbox_where(x0, y0, x0 + r.h.phys(head.2), y0 + r.h.phys(head.3), |p| {
+            Frame::near(p, WARN, 60)
+        })
+        .expect("the mark's place");
+    let asked: Rc<RefCell<Vec<String>>> = Rc::default();
+    let log = asked.clone();
+    c.on_tip_request(move |t, _, _, _, _| log.borrow_mut().push(t.to_string()));
+    r.h.move_to((l + rt) as f32 / 2.0, (t + b) as f32 / 2.0);
+    r.h.advance(0);
+    r.h.leave();
+    r.h.advance(0);
+    assert_eq!(
+        *asked.borrow(),
+        [crate::device_ctl::CPU_SLOW.to_string(), String::new()]
+    );
+    // The mark goes while the pointer rests on it: its tip goes with it.
+    r.h.move_to((l + rt) as f32 / 2.0, (t + b) as f32 / 2.0);
+    r.h.advance(0);
+    asked.borrow_mut().clear();
+    c.set_panel_device_slow("".into());
+    r.h.advance(0);
+    assert_eq!(*asked.borrow(), [String::new()]);
 }
 
 #[test]

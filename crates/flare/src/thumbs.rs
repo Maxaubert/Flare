@@ -14,7 +14,7 @@ use std::time::UNIX_EPOCH;
 use flare_render::metrics::{CellMetrics, cell_origin};
 use flare_surfaces::PanelKind;
 use flare_surfaces::preview::{self, classify_resolved, loadable};
-use flare_tabs::tip_place::{BoxF, TIP_GAP, TIP_MARGIN, TipSide, TipSpot, place_tip};
+use flare_tabs::tip_place::{BoxF, THUMB_GAP, TIP_MARGIN, TipSide, TipSpot, place_box};
 use flare_term::link_scan::Piece;
 use flare_term::path_open::resolve_openable_file;
 
@@ -456,8 +456,8 @@ pub fn fit_pic(
     item: BoxF,
     view: (f64, f64),
 ) -> Option<(f64, f64)> {
-    let below = view.1 - TIP_MARGIN - (item.top + item.height + TIP_GAP);
-    let above = item.top - TIP_GAP - TIP_MARGIN;
+    let below = view.1 - TIP_MARGIN - (item.top + item.height + THUMB_GAP);
+    let above = item.top - THUMB_GAP - TIP_MARGIN;
     let room_h = below.max(above) - chrome.1;
     let room_w = view.0 - 2.0 * TIP_MARGIN - chrome.0;
     if room_h <= 0.0 || room_w <= 0.0 || pic.0 <= 0.0 || pic.1 <= 0.0 {
@@ -469,10 +469,10 @@ pub fn fit_pic(
     (w >= 1.0 && h >= 1.0 && (k >= 1.0 || w.max(h) >= PIC_MIN)).then_some((w, h))
 }
 
-/// Above or below the line. None rather than over it: `place_tip` keeps a tip inside the window even when that lands
+/// Above or below the line. None rather than over it: `place_box` keeps a tip inside the window even when that lands
 /// on the item, and a picture must never hide the path it belongs to.
 pub fn thumb_spot(item: BoxF, size: (f64, f64), view: (f64, f64)) -> Option<TipSpot> {
-    let spot = place_tip(item, size, view, TipSide::Below);
+    let spot = place_box(item, size, view, TipSide::Below, THUMB_GAP);
     let covers = spot.y < item.top + item.height && spot.y + size.1 > item.top;
     (!covers).then_some(spot)
 }
@@ -872,7 +872,7 @@ mod tests {
         // 188 px of room over the line, 170 px under it.
         let view = (1200.0, 400.0);
         let (w, h) = fit_pic((256.0, 256.0), (16.0, 34.0), line_at(200.0), view).unwrap();
-        assert_eq!(h, 200.0 - TIP_GAP - TIP_MARGIN - 34.0);
+        assert_eq!(h, 200.0 - THUMB_GAP - TIP_MARGIN - 34.0);
         assert_eq!(w, h);
     }
 

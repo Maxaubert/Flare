@@ -71,17 +71,49 @@ export component QuickSegmented inherits Rectangle {
             return reject;
         }
     }
-    // Takes the hover and presses in the 2 px gaps between the cells and around them, so the card under the strip
-    // does not light up (or open its popover) as the mouse moves from one logo to the next (Max, 2026-12-13: "when i
-    // move my cursor from one tab to the other there's a flicker of the quick view").
-    TouchArea { }
+    // One press area for the whole strip (rule 1590): the cell under the pointer comes from its place, so the 2 px gaps
+    // and the ends belong to the nearest cell, no pixel is without one, and cells made again cannot lose the hover. The
+    // card under the strip gets neither the hover nor the presses.
+    ta := TouchArea {
+        clicked => {
+            // A press on one cell let go on another picks neither.
+            let k = root.cell-at(self.mouse-x);
+            if k < root.items.length && k == root.cell-at(self.pressed-x) {
+                if root.tabs {
+                    fs.focus();
+                }
+                root.picked(root.items[k].id);
+            }
+        }
+    }
+    property <int> lit: ta.has-hover ? root.cell-at(ta.mouse-x) : -1;
+    pure function cell-at(x: length) -> int {
+        return clamp(floor((x - 1px) / (root.w + 2px)), 0, root.n - 1);
+    }
+    // A logo's tooltip: asked with the logo's own box, taken back when the pointer leaves the strip. It follows the name
+    // and the cells' width too: an AI found while the pointer rests changes which logo is under it, and where.
+    property <string> lit-name: root.lit >= 0 && root.lit < root.items.length && root.items[root.lit].logo >= 0 ? root.items[root.lit].name : "";
+    function ask-tip() {
+        if root.lit-name != "" {
+            root.tip(root.lit-name, root.absolute-position.x + Px.snap(2px + root.lit * (root.w + 2px)), root.absolute-position.y + 2px, Px.snap(root.w), 18px);
+        } else {
+            root.tip("", 0px, 0px, 0px, 0px);
+        }
+    }
+    changed lit => { root.ask-tip(); }
+    changed lit-name => { root.ask-tip(); }
+    changed w => {
+        if root.lit >= 0 {
+            root.ask-tip();
+        }
+    }
     for it[k] in root.items: Rectangle {
         x: Px.snap(2px + k * (root.w + 2px));
         y: 2px;
         width: Px.snap(root.w);
         height: 18px;
         border-radius: 4px;
-        background: it.on ? Theme.hover-hi : (seg-ta.has-hover ? Theme.hover : transparent);
+        background: it.on ? Theme.hover-hi : (root.lit == k ? Theme.hover : transparent);
         // The role is fixed per element: a tab in the AI strip, a button in Bars | Dials.
         if root.tabs: Rectangle {
             accessible-role: tab;
@@ -113,23 +145,6 @@ export component QuickSegmented inherits Rectangle {
             viewbox-height: 24;
             commands: AiLogos.path(it.logo);
             fill: it.on ? AiLogos.fill(it.logo) : Theme.dim;
-        }
-        seg-ta := TouchArea {
-            clicked => {
-                if root.tabs {
-                    fs.focus();
-                }
-                root.picked(it.id);
-            }
-            changed has-hover => {
-                if it.logo >= 0 {
-                    if self.has-hover {
-                        root.tip(it.name, self.absolute-position.x, self.absolute-position.y, self.width, self.height);
-                    } else {
-                        root.tip("", 0px, 0px, 0px, 0px);
-                    }
-                }
-            }
         }
     }
 }

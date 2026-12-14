@@ -479,7 +479,7 @@ fn menu_labels(f: &Fx) -> Vec<String> {
 }
 
 /// The More button's middle, in window coordinates.
-fn more_mid(f: &Fx) -> (f32, f32) {
+pub(super) fn more_mid(f: &Fx) -> (f32, f32) {
     let c = &f.h.comp;
     let w = c.get_panel_web_more_w();
     (
@@ -516,7 +516,7 @@ pub(super) fn pick_more(f: &Fx, label: &str) {
 }
 
 /// A web page up in the front tab's panel through a stand-in browser.
-fn web_page(f: &Fx, url: &str) -> String {
+pub(super) fn web_page(f: &Fx, url: &str) -> String {
     f.ctl
         .borrow_mut()
         .set_web_factory(Box::new(move |sink| Box::new(FakeWeb::new(sink))));

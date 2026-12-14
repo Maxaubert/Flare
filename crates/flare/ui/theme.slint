@@ -28,7 +28,7 @@ export global Theme {
     in property <color> text-soft: #c2bfb5;   // --p-text-soft
     in property <color> dim2: #716f6a;        // --p-dim2
     in property <color> hover: #ffffff0f;     // --p-hover
-    in property <color> side-flat: #1f1f1e;   // --p-side-flat (menus, tips, dialogs, the +N list)
+    in property <color> side-flat: #1f1f1e;   // --p-side-flat (menus, dialogs, the +N list)
     in property <color> side-text: #dedacf;   // --p-side-text
     in property <color> side-dim: #959390;    // --p-side-dim
     in property <color> accent-solid: #fe8f34; // --p-accent-solid (the app mark, the loading ring)
@@ -188,6 +188,14 @@ export global AccountInk {
     out property <color> out-dot: #f85149;
     out property <color> out-text: #ff7b72;
     out property <color> on-danger: #ffffff;
+}
+
+// The tooltip (2026-12-13, mockup docs/mockups/2026-12-13-tooltips-white-arrow.html, variant A): a white bubble with dark
+// words, the same in every theme (rule 1591).
+export global TipInk {
+    out property <color> fill: #fafafa;
+    out property <color> text: #161616;
+    out property <color> shadow: #00000088;
 }
 
 export global SettingsFixed {
