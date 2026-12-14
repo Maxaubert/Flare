@@ -48,6 +48,9 @@ impl AccountsIo for FixtureIo {
     fn import_avatar(&self, _: &str, _: &str, _: &std::path::Path) -> Result<(), String> {
         Err("never in a test".into())
     }
+    fn list_reads(&self, ai: &str) -> bool {
+        self.0.list_reads(ai)
+    }
     fn folders(&self, ai: &str) -> Vec<String> {
         self.0.folders(ai)
     }
@@ -119,6 +122,11 @@ fn the_real_case_comes_back_on_the_account_in_use() {
     std::fs::write(ghost.join(".claude.json"), made_again).unwrap(); // sync-ok: test fixture
     let list = r#"{"claude":{"active":"default","list":[{"id":"default","email":null,"plan":null,"avatar":null,"dir":null}]}}"#;
     std::fs::write(profile.join("accounts.json"), list).unwrap(); // sync-ok: test fixture
+    // The entry `tabs.json` kept that day, as the app reads it.
+    let raw = r#"{"tabs":[{"cwd":"C:\\x","agent":"claude","session":"new","accounts":{"claude":"ff3d02f9"}}],"active":0}"#;
+    let kept = flare_tabs::restore::parse_tabs(raw).tabs.remove(0);
+    assert_eq!(kept.session.as_deref(), Some("new"));
+    assert_eq!(kept.accounts, [("claude".to_string(), GHOST.to_string())]);
     let f = fx_with(Opts {
         saved: vec![
             ("C:\\w", Some(AgentKind::Claude)),
@@ -231,6 +239,79 @@ fn a_claude_with_nothing_sent_starts_again_on_the_account_in_use() {
         f.ctl.borrow_mut().host_wake();
         removed(&io)
     });
+}
+
+/// Rule 1608: a conversation the person resumed by hand names no session before its next message, so it looks like a
+/// Claude with nothing in it. It is never ended for a blank one: the folder waits, and the shell starts again once the
+/// person ended that Claude.
+#[test]
+fn a_conversation_resumed_by_hand_is_never_replaced() {
+    let f = pwsh_fx();
+    let io = with_accounts(&f);
+    let a = tab_under_work(&f);
+    plain_shell(&f, "C:\\a");
+    let h = f.ctl.borrow().handle_of(&a).unwrap();
+    h.send_text("claude -c\r");
+    f.claude_in("C:\\a");
+    boxed(&f, "C:\\a", "");
+    let typed = written(&f, "C:\\a");
+    remove_account(&f, WORK);
+    later(&f, 60_000);
+    later(&f, 60_000);
+    assert_eq!(written(&f, "C:\\a"), typed, "no exit");
+    assert_eq!(f.made_with("C:\\a").len(), 1);
+    assert!(!removed(&io));
+    f.say("C:\\a", "\x1b]0;\x07");
+    prompt(&f, "C:\\a");
+    f.agent_exits(&a);
+    f.pump_until("a's new shell", |f| {
+        f.ctl.borrow_mut().host_wake();
+        f.made_with("C:\\a").len() == 2
+    });
+    assert_eq!(env_var(&f.made_with("C:\\a")[1], VAR), None);
+}
+
+/// Rule 1608: a WSL shell is left as it is, also when it reports its prompt: what runs inside it cannot be seen.
+#[test]
+fn a_wsl_shell_is_left_alone() {
+    let mut wsl = resume_pwsh();
+    wsl.id = "wsl-Ubuntu".into();
+    let f = fx_with(Opts {
+        shells: Some(vec![wsl]),
+        ..Opts::default()
+    });
+    f.start_restore_and_wait();
+    let io = with_accounts(&f);
+    let a = tab_under_work(&f);
+    plain_shell(&f, "C:\\a");
+    assert!(f.ctl.borrow().claude_facts(&a).at_prompt);
+    remove_account(&f, WORK);
+    later(&f, 60_000);
+    later(&f, 60_000);
+    assert_eq!(f.made_with("C:\\a").len(), 1);
+    assert!(!removed(&io), "its folder stays until the tab closes");
+}
+
+/// Rule 1609: a list that cannot be read proves no removal: the restore does not write over it.
+#[test]
+fn a_broken_list_is_not_written_over_by_the_restore() {
+    let t = tempfile::tempdir().unwrap();
+    let list = t.path().join("accounts.json");
+    std::fs::write(&list, "{ half").unwrap(); // sync-ok: test fixture
+    let f = fx_with(Opts {
+        saved: vec![("C:\\a", None)],
+        saved_accounts: vec![vec![("claude", GHOST)]],
+        ..Opts::default()
+    });
+    let io = RealIo {
+        profile: t.path().to_path_buf(),
+        home: Some(t.path().join("home")),
+    };
+    let hub = hub_of(&f, Arc::new(FixtureIo(io)));
+    f.start_restore_and_wait();
+    f.wait_made("C:\\a");
+    assert!(!hub.borrow().store().claude.crossed);
+    assert_eq!(std::fs::read_to_string(&list).unwrap(), "{ half"); // sync-ok: test fixture
 }
 
 /// Rule 1608: a shell at its prompt under a removed account starts again on the account in use, and only then the

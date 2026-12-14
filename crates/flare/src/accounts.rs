@@ -664,15 +664,19 @@ pub fn remove_account_dir(acct: &Path) -> std::io::Result<()> {
     std::fs::remove_dir_all(acct)
 }
 
-/// The extra-account folders of `ai` in the profile, by name only (rule 1609). None while `accounts.json` cannot be read
-/// as JSON: a lost or broken list must not make every account's folder look like a removed one.
-fn account_folders(profile: &Path, ai: &str) -> Vec<String> {
+/// `accounts.json` is there and names the accounts of `ai`: a lost or broken list proves no removal (rule 1609).
+fn list_reads(profile: &Path, ai: &str) -> bool {
     // sync-ok: the accounts worker
-    let listed = std::fs::read_to_string(profile.join(flare_settings::accounts::FILE))
+    std::fs::read_to_string(profile.join(flare_settings::accounts::FILE))
         .ok()
         .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-        .is_some_and(|v| v.get(ai).is_some_and(Value::is_object));
-    if !listed || !multi(ai) {
+        .is_some_and(|v| v.get(ai).is_some_and(Value::is_object))
+}
+
+/// The extra-account folders of `ai` in the profile, by name only (rule 1609). None while `accounts.json` cannot be read:
+/// every account's folder would look like a removed one.
+fn account_folders(profile: &Path, ai: &str) -> Vec<String> {
+    if !multi(ai) || !list_reads(profile, ai) {
         return Vec::new();
     }
     // sync-ok: the accounts worker
@@ -935,6 +939,9 @@ pub trait AccountsIo: Send + Sync {
     fn sign_out_default(&self, ai: &str) -> Result<(), String>;
     /// Deletes an extra account's folder (links first). BLOCKING.
     fn remove(&self, ai: &str, id: &str) -> std::io::Result<()>;
+    /// The saved list is there and names the accounts of `ai`: only then is one it lacks a removed one (rule 1609).
+    /// BLOCKING.
+    fn list_reads(&self, ai: &str) -> bool;
     /// The extra-account folders of `ai` in the profile, listed or not (rule 1609). BLOCKING.
     fn folders(&self, ai: &str) -> Vec<String>;
     /// Deletes the folder a program made again for a removed account (rule 1609); false when it holds conversations or
@@ -1171,6 +1178,10 @@ impl AccountsIo for RealIo {
         }
     }
 
+    fn list_reads(&self, ai: &str) -> bool {
+        list_reads(&self.profile, ai)
+    }
+
     fn folders(&self, ai: &str) -> Vec<String> {
         account_folders(&self.profile, ai)
     }
@@ -1376,6 +1387,10 @@ impl AccountsIo for FakeIo {
     fn remove(&self, ai: &str, id: &str) -> std::io::Result<()> {
         self.note(format!("remove {ai} {id}"));
         Ok(())
+    }
+
+    fn list_reads(&self, _ai: &str) -> bool {
+        true
     }
 
     fn folders(&self, ai: &str) -> Vec<String> {
@@ -1891,7 +1906,11 @@ mod tests {
     #[test]
     fn a_gone_pick_is_settled_on_the_account_in_use() {
         let pick = |ai: &str, id: &str| (ai.to_string(), id.to_string());
-        let gone = [pick("claude", "ff3d02f9"), pick("codex", "0badf00d")];
+        let gone = [
+            pick("claude", "ff3d02f9"),
+            // The other AI's pick is settled on its own.
+            pick("codex", "0badf00d"),
+        ];
         let mut a = Accounts::default();
         assert!(settled_picks(&a, &gone).is_empty());
         assert_eq!(gone_picks(&a, &gone), gone);

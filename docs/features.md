@@ -3562,7 +3562,8 @@ remove account, add new ones there too".
   account" with "Add account", and new tabs still open. Signed in there again later, the account is listed again. agy has
   no Remove.
 - **Tabs of a removed account (2026-12-14).** The account's folder stays until no tab's shell names it. An idle Claude
-  starts again on the account in use with its conversation; a shell at its prompt with nothing typed and nothing
+  starts again on the account in use with its conversation (one that has named no session waits until you end it, unless
+  nothing was typed in its tab); a shell at its prompt with nothing typed and nothing
   running starts again in the same tab (its scrollback goes). A busy one waits. A restored tab whose account is gone
   comes back on the account in use, and a session that could not be resumed stays saved with its tab.
 - **"/login" in a Claude tab (2026-12-14, issue #402).** It opens Flare's sign-in instead of writing over the tab's

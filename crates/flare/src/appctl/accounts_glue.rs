@@ -445,10 +445,11 @@ impl AppCtl {
     }
 
     /// What a Claude on a removed account that has named no session starts again as (rule 1608): the session whose resume
-    /// failed in this tab, when the user's own store has it, else a new Claude. None while that is looked up, and when
-    /// the hooks are off in its shell: only with them does no session mean that nothing was sent (rule 1286).
+    /// failed in this tab, when the user's own store has it, else a new Claude. None while that is looked up, when the
+    /// hooks are off in its shell, and once anything was typed in the tab: a session is named with the first message, so
+    /// a conversation the person resumed by hand (`claude -c`, `/resume`) looks the same as a Claude with nothing in it.
     fn unsent_resume(&self, id: &str, gone: bool) -> Option<String> {
-        if !self.deps.host.hooks_on_in(id) {
+        if !self.deps.host.hooks_on_in(id) || self.hub.typed_since_start(id) {
             return None;
         }
         if let Some(kept) = self.model.kept_session(id) {
@@ -540,12 +541,8 @@ impl AppCtl {
             let wanted = if f.claude {
                 self.hub.claude_session(&id).is_none() && self.model.kept_session(&id).is_some()
             } else {
-                f.local
-                    && f.polled
-                    && !f.other_agent
-                    && f.at_prompt
-                    && !self.claude_run.holds(&id)
-                    && !self.account_moves.has(&id)
+                // Only a shell "Start Claude" is made for: what runs inside WSL cannot be seen from here.
+                f.can_start_here() && !self.claude_run.holds(&id) && !self.account_moves.has(&id)
             };
             if !wanted {
                 continue;
