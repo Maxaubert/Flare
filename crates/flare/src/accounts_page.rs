@@ -95,6 +95,8 @@ pub enum AccountsMsg {
     },
     /// A listed account an older Flare made before its sign-in has no login, for sure (rule 1617).
     NeverSigned { ai: &'static str, id: String },
+    /// Such an account has a login after all, one no file may show: remembered, as it may sign out later (rule 1617).
+    WasSigned { ai: &'static str, id: String },
     /// The look at an account whose sign-in was given up ended (rule 1617).
     Discarded {
         ai: &'static str,
@@ -212,6 +214,8 @@ struct SignInTab {
     id: String,
     /// The tab's prompt reports at the last read: a newer one means the sign-in's command ended.
     prompts: u64,
+    /// The Accounts page asks for a read, whatever the prompts say (rule 1617).
+    again: bool,
     /// A worker reads this account now.
     reading: bool,
     /// The tab has closed and its last read is under way or done.
@@ -387,8 +391,10 @@ impl AccountsHub {
 
     /// Asks whether a listed account with no sign of a login never had one (rule 1617). On a worker.
     fn look_never_signed(io: &dyn AccountsIo, post: &Post, ai: &'static str, id: String) {
-        if io.login_there(ai, &id) == Login::No {
-            Self::say(post, AccountsMsg::NeverSigned { ai, id });
+        match io.login_there(ai, &id) {
+            Login::No => Self::say(post, AccountsMsg::NeverSigned { ai, id }),
+            Login::Yes => Self::say(post, AccountsMsg::WasSigned { ai, id }),
+            Login::Unsure => {}
         }
     }
 
@@ -484,8 +490,11 @@ impl AccountsHub {
         if self.unfinished_look.is_none_or(|at| now - at >= RECHECK_S) {
             self.unfinished_look = Some(now);
             self.discard_at.clear();
+            // Never a listed account's "Sign in again": its old login may still read as signed in, which would end the
+            // watch before the new sign-in did.
+            let store = &self.store;
             for s in self.sign_ins.values_mut() {
-                s.prompts = 0;
+                s.again = store.of(s.ai).is_some_and(|a| a.adding.contains(&s.id));
             }
         }
         let mut list: Vec<(&'static str, String, bool)> = Vec::new();
@@ -686,6 +695,7 @@ impl AccountsHub {
                     ai,
                     id: id.to_string(),
                     prompts,
+                    again: false,
                     reading: false,
                     last: false,
                     read: None,
@@ -758,10 +768,11 @@ impl AccountsHub {
                 continue;
             }
             match prompts(tab) {
-                Some(n) if n <= s.prompts => continue,
+                Some(n) if n <= s.prompts && !s.again => continue,
                 Some(n) => s.prompts = n,
                 None => s.last = true,
             }
+            s.again = false;
             s.reading = true;
             go.push((tab.clone(), s.ai, s.id.clone()));
         }
@@ -1308,6 +1319,12 @@ impl AccountsHub {
                     return Effect::Removed(ai, true);
                 }
                 Effect::Listed(ai)
+            }
+            AccountsMsg::WasSigned { ai, id } => {
+                if self.store.saw_login(ai, &id) {
+                    self.save();
+                }
+                Effect::Nothing
             }
             AccountsMsg::Discarded { ai, id, left } => {
                 let key = (ai.to_string(), id.clone());
@@ -2179,6 +2196,43 @@ mod tests {
         }
     }
 
+    /// Rule 1617: a login only the program knows of (a keyring), seen at start, is remembered: signed out later without
+    /// the Accounts page ever opened, the account stays.
+    #[test]
+    fn a_keyring_login_seen_at_start_is_remembered() {
+        for ai in crate::accounts::AIS.into_iter().filter(|a| multi(a)) {
+            let io = Arc::new(FakeIo::sample(PathBuf::from("prof")));
+            io.store.lock().unwrap().add(ai, "00c0ffee");
+            io.set_status(ai, "00c0ffee", Status::SignedIn);
+            restarted(&io);
+            io.set_status(ai, "00c0ffee", Status::SignedOut);
+            let (h, _) = restarted(&io);
+            assert!(rows_of(&h, ai).contains(&"00c0ffee".to_string()), "{ai}");
+        }
+    }
+
+    /// Rules 1587 and 1617: the Accounts page looks again at an unfinished sign-in, also in a shell that never showed a
+    /// prompt. It never ends the watch of a listed account's "Sign in again", whose old login still reads as signed in.
+    #[test]
+    fn the_page_looks_again_at_unfinished_sign_ins_only() {
+        let (mut h, io, seen) = hub();
+        h.start();
+        settle(&mut h, &seen);
+        let new = add_open(&mut h, &seen, "codex", "t");
+        h.sign_in_opened("again", "claude", "3fa9c2d1", 4);
+        io.set_read("codex", &new, "new@example.com", "Plus");
+        io.set_status("codex", &new, Status::SignedIn);
+        let marks = |t: &str| Some(if t == "again" { 4 } else { 0 });
+        h.sign_in_step(&marks);
+        settle(&mut h, &seen);
+        assert!(row(&h, "codex", &new).is_none(), "nothing said so yet");
+        h.page_shown();
+        h.sign_in_step(&marks);
+        settle(&mut h, &seen);
+        assert!(row(&h, "codex", &new).is_some_and(|r| r.in_use));
+        assert_eq!(h.sign_in_tabs_of("claude", "3fa9c2d1"), ["again"]);
+        crate::accounts::set_active_dir("codex", None);
+    }
     /// Rule 1606: a login that changed and one that two rows share are said on the rows; "Keep this login" ends it.
     #[test]
     fn a_changed_or_shared_login_is_said_on_the_row() {
