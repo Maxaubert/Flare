@@ -202,7 +202,7 @@ fn there_is_no_segment_property() {
 }
 
 /// Rule 1591: the tooltip's one fill holds its words well, and is told from the window and the sidebar of the default
-/// theme and of every light preset. Some dark presets have a ground close to the fill; the rule names them.
+/// theme and of every light preset. The dark presets with a ground close to the fill are the ones the rule names.
 #[test]
 fn the_tooltip_reads_and_stands_off_the_default_theme_and_every_light_one() {
     let theme = theme_text();
@@ -212,6 +212,7 @@ fn the_tooltip_reads_and_stands_off_the_default_theme_and_every_light_one() {
     let (fill, words) = (value("fill"), value("text"));
     let held = contrast_ratio(&words, &fill);
     assert!(held >= 7.0, "{words} on {fill} is {held:.2}");
+    let mut faint = Vec::new();
     for p in presets() {
         let c = tokens_of(
             &resolve_preset(p),
@@ -223,11 +224,28 @@ fn the_tooltip_reads_and_stands_off_the_default_theme_and_every_light_one() {
         let floor = match c.mode {
             Mode::Light => 3.0,
             Mode::Dark if p.id == HOST_DEFAULT_THEME => 1.25,
-            Mode::Dark => continue,
+            Mode::Dark => 1.0,
         };
         for token in ["--p-bg-solid", "--p-secondary"] {
             let step = contrast_ratio(&fill, &c.vars[token]);
             assert!(step >= floor, "{} {token}: {step:.2}", p.id);
+            if step <= 1.15 && faint.last() != Some(&p.id) {
+                faint.push(p.id);
+            }
         }
     }
+    let named = [
+        "cinder",
+        "umber",
+        "marine",
+        "retro",
+        "ocean",
+        "solarized-dark",
+        "gruvbox-dark",
+        "monokai",
+        "cobalt",
+        "synthwave",
+        "nord",
+    ];
+    assert_eq!(faint, named, "the faint ones are those rule 1591 names");
 }

@@ -1228,7 +1228,7 @@ pub fn tooltips(ctx: &mut Ctx) -> Result<(), String> {
                 format!("a tab's tip is centred under the whole tab (off by {dx:.1}px)"),
             );
             ctx.ok(
-                (ty - (tab_box.1 + tab_box.3 + 6.0)).abs() <= 1.5,
+                (ty - (tab_box.1 + tab_box.3 + 10.0)).abs() <= 1.5,
                 format!(
                     "just below the tab ({:.0} vs {:.0})",
                     ty,
