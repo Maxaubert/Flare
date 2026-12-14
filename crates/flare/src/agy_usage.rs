@@ -85,7 +85,10 @@ pub fn agy_program(
 /// This process's agy program.
 pub fn agy_program_here() -> Option<PathBuf> {
     let home = flare_agent::resume::claude_home();
-    let lad = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    #[cfg(windows)]
+    let lad = flare_win::paths::local_app_data();
+    #[cfg(not(windows))]
+    let lad: Option<PathBuf> = None;
     agy_program(
         std::env::var_os("PATH").as_deref(),
         home.as_deref(),

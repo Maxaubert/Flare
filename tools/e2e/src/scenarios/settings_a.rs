@@ -133,11 +133,12 @@ fn read_row_look(ctx: &mut Ctx, app: &mut App, with_rule: bool, name: &str) -> O
     })
 }
 
-/// The six pages of the rail, in the rail's order.
-const PAGES: [&str; 7] = [
+/// The pages of the rail, in the rail's order.
+const PAGES: [&str; 8] = [
     "appearance",
     "terminal",
     "agents",
+    "accounts",
     "dictation",
     "machines",
     "diagnostics",

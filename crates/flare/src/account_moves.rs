@@ -38,7 +38,7 @@ pub struct Respawn {
     pub tab: String,
     /// The account id (`default` for the default account).
     pub to: String,
-    /// The session the new shell resumes.
+    /// What the new shell resumes: a session id, or `CLAUDE_NEW` for a Claude in which nothing was sent (rule 1608).
     pub session: String,
 }
 
@@ -205,6 +205,21 @@ impl Moves {
         }
     }
 
+    /// A tab whose account is not listed any more is to move to `to`, the one in use (rule 1602): a Claude that was not
+    /// running yet when the account was removed, or restored under one. Nothing is noted when it cannot move, and a move
+    /// it has already stands.
+    pub fn adopt(&mut self, to: &str, f: &TabFacts) {
+        if movable(f).is_ok() && !self.moves.contains_key(&f.id) {
+            self.moves.insert(
+                f.id.clone(),
+                Move {
+                    to: to.to_string(),
+                    phase: Phase::Waiting,
+                },
+            );
+        }
+    }
+
     /// Moves every waiting tab on with its facts now. A tab that is gone, no longer local, whose Claude left, or that
     /// already runs under its target drops its move. A tab whose target is ready (`blocked` says nothing) and that is
     /// at rest is handed to the runner (the returned tab ids); the rest keep waiting, each with its reason noted.
@@ -328,6 +343,11 @@ impl Moves {
         for t in tabs {
             self.moves.remove(t);
         }
+    }
+
+    /// Tab `tab` has a move.
+    pub fn has(&self, tab: &str) -> bool {
+        self.moves.contains_key(tab) || self.ready.iter().any(|r| r.tab == tab)
     }
 
     /// Moves are waiting or under way.

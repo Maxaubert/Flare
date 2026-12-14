@@ -1897,7 +1897,12 @@ export component AppWindow inherits Window {
                         root.quick-account-x = x;
                         root.quick-account-top = y;
                         root.quick-account-w = w;
-                        root.quick-account-open = !root.quick-account-open;
+                        // With no account at all there is nothing to pick: the press adds one (rule 1601).
+                        if root.quick-account.none && root.quick-account-lines.length == 0 {
+                            root.quick-account-add();
+                        } else {
+                            root.quick-account-open = !root.quick-account-open;
+                        }
                     }
                     quick-clicked() => { root.quick-clicked(); }
                     hover-action(a, b) => { root.tab-hover-action(a, b); }

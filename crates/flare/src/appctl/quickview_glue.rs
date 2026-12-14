@@ -511,8 +511,11 @@ impl AppCtl {
                     h.borrow()
                         .store()
                         .of(ai.as_str())
-                        .and_then(|a| a.active().plan.clone())
+                        .and_then(|a| a.active())
+                        .and_then(|a| a.plan.clone())
                 }
+                // No account left (rule 1601): no plan either.
+                Some(h) if h.borrow().no_account(ai.as_str()) => None,
                 _ => flare_settings::quick_view::remembered_plan(&self.prefs, ai.as_str()),
             };
         }
@@ -627,6 +630,7 @@ impl AppCtl {
         }
         self.quick.codex_note = match a.result {
             Ok(r) => {
+                self.default_account_seen(AgentKind::Codex);
                 self.usage.take(AgentKind::Codex, r.usage, a.at_unix);
                 self.quick_keep_plan(AgentKind::Codex, false);
                 r.login
@@ -954,6 +958,7 @@ impl AppCtl {
                 Err((f, a.retry_unix))
             }
             Ok(r) => {
+                self.default_account_seen(AgentKind::Claude);
                 self.quick_saw(AgentKind::Claude);
                 self.usage.account(r.report, a.at_unix);
                 self.usage.claude_extras(r.plan, r.credits);

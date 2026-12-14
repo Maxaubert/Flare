@@ -234,6 +234,8 @@ pub struct AgentHub {
     last_sessions: HashMap<String, String>,
     /// Tabs whose shell reported its prompt (OSC 9;9 or OSC 7) after the last key typed there (rule 1381).
     prompt_fresh: HashSet<String>,
+    /// The tabs in which something was typed or pasted since their shell started (rule 1608).
+    typed_since_start: HashSet<String>,
     /// How many prompt reports each tab's shell has made (rule 1381: an end is done at the next one).
     prompts_seen: HashMap<String, u64>,
     /// Each tab's agent folder: the folder its Claude session works in, as its hooks last named it (`panel.state`
@@ -282,6 +284,7 @@ impl AgentHub {
             sessions: HashMap::new(),
             last_sessions: HashMap::new(),
             prompt_fresh: HashSet::new(),
+            typed_since_start: HashSet::new(),
             prompts_seen: HashMap::new(),
             agent_folders: HashMap::new(),
             agent_start_folders: HashMap::new(),
@@ -564,6 +567,7 @@ impl AgentHub {
                 }
                 HostEvent::Typed { id } => {
                     self.prompt_fresh.remove(id);
+                    self.typed_since_start.insert(id.clone());
                     self.ind.activity.mark_touched(id, now);
                 }
                 HostEvent::AnswerKey { id, key } => {
@@ -600,6 +604,7 @@ impl AgentHub {
         self.agent_start_folders.remove(tab);
         // A new shell has shown no prompt yet: the old shell's prompt report says nothing about it (rule 1583).
         self.prompt_fresh.remove(tab);
+        self.typed_since_start.remove(tab);
         let resumed = valid_resume(resume);
         // A restored Claude tab already has its session: the resume id (only a UUID).
         let old = match resumed {
@@ -797,6 +802,7 @@ impl AgentHub {
         self.sessions.remove(tab);
         self.last_sessions.remove(tab);
         self.prompt_fresh.remove(tab);
+        self.typed_since_start.remove(tab);
         self.prompts_seen.remove(tab);
         self.agent_folders.remove(tab);
         self.agent_start_folders.remove(tab);
@@ -1018,6 +1024,11 @@ impl AgentHub {
     /// half typed and no command started since.
     pub fn at_prompt(&self, tab: &str) -> bool {
         self.prompt_fresh.contains(tab)
+    }
+
+    /// Something was typed or pasted in the tab since its shell started (rule 1608).
+    pub fn typed_since_start(&self, tab: &str) -> bool {
+        self.typed_since_start.contains(tab)
     }
 
     /// How many prompt reports the tab's shell has made.

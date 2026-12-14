@@ -180,6 +180,21 @@ pub const MACHINE_REASON_H: f64 = 18.0;
 /// The Accounts page's table (rule 1533): the heading row, and an account's row (avatar 26, two lines of status).
 pub const ACCOUNT_HEAD_H: f64 = 34.0;
 pub const ACCOUNT_ROW_H: f64 = 52.0;
+/// What an account's line under its row adds (rules 1600 and 1606).
+pub const ACCOUNT_NOTE_H: f64 = 18.0;
+/// The default account's question: four lines of words (rule 1600).
+pub const ACCOUNT_ASK_H: f64 = 88.0;
+
+/// An account row's height.
+fn account_row_h(r: &crate::page::accounts::AccountRow) -> f64 {
+    if r.confirm && r.default {
+        ACCOUNT_ASK_H
+    } else if r.note().is_empty() || r.confirm {
+        ACCOUNT_ROW_H
+    } else {
+        ACCOUNT_ROW_H + ACCOUNT_NOTE_H
+    }
+}
 
 /// The kind of a panel's block (Slint's `BlockKind` names the same ones).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -315,7 +330,7 @@ fn child_of(
         BlockModel::Gpu(_) => (BlockKind::Model, GPU_ROW_ID, MODEL_ROW_H),
         BlockModel::MachineHead => (BlockKind::MachineHead, "", MACHINE_HEAD_H),
         BlockModel::AccountHead => (BlockKind::AccountHead, "", ACCOUNT_HEAD_H),
-        BlockModel::Account(_) => (BlockKind::Account, "", ACCOUNT_ROW_H),
+        BlockModel::Account(r) => (BlockKind::Account, "", account_row_h(r)),
         BlockModel::Machine(r) => (
             BlockKind::Machine,
             "",

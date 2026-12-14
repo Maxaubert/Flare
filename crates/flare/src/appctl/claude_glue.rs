@@ -211,7 +211,7 @@ impl AppCtl {
 
     /// Moves the ends on with the tabs as they are now.
     pub(super) fn claude_step(&mut self) {
-        // A sign-in tab whose sign-in ended has its account read (rule 1581).
+        // A sign-in tab whose sign-in ended has its account read (rule 1587).
         self.sign_in_step();
         // Open tabs on their way to another account (rule 1544) are handed to the runner once at rest.
         self.account_moves_step();

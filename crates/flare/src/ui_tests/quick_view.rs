@@ -1426,6 +1426,7 @@ fn accounts() -> (crate::QuickAccount, Vec<crate::QuickAccount>) {
         own: false,
         avatar: slint::Image::default(),
         on,
+        none: false,
     };
     let lines = vec![
         line("default", "name@example.com", "Max 20x", true),
@@ -1501,6 +1502,47 @@ fn window_with_account_as(s: f32, open: bool, email: Option<&str>) -> Harness<Ap
         h.advance(0);
     }
     h
+}
+
+/// The account row with no account in use and none to pick (rule 1601).
+fn window_with_no_account(s: f32) -> Harness<AppWindow> {
+    let h = window_with_account(s, false);
+    h.comp.set_quick_account(crate::QuickAccount {
+        email: "No account".into(),
+        plan: "Add account".into(),
+        none: true,
+        ..Default::default()
+    });
+    h.comp
+        .set_quick_account_lines(ModelRc::new(VecModel::from(Vec::new())));
+    h.advance(0);
+    h
+}
+
+/// Rule 1601: with no account at all a press on the row adds one and opens no empty menu; with another account there
+/// the press opens the menu as ever.
+#[test]
+fn a_press_on_no_account_adds_one() {
+    use std::{cell::Cell, rc::Rc};
+    for s in [1.0_f32, 1.5] {
+        for others in [false, true] {
+            let h = window_with_no_account(s);
+            if others {
+                h.comp
+                    .set_quick_account_lines(ModelRc::new(VecModel::from(accounts().1)));
+                h.advance(0);
+            }
+            let added = Rc::new(Cell::new(0));
+            let n = added.clone();
+            h.comp.on_quick_account_add(move || n.set(n.get() + 1));
+            let c = &h.comp;
+            let x = c.get_quick_card_x() + 40.0;
+            let y = c.get_quick_card_y() + c.get_quick_account_y() + 14.0;
+            h.click(x, y);
+            assert_eq!(added.get(), i32::from(!others), "scale {s}");
+            assert_eq!(c.get_quick_account_open(), others, "scale {s}");
+        }
+    }
 }
 
 /// Rule 1534: the account row sits at its place in the list (here the last row), and its menu opens upward, above the
@@ -1603,6 +1645,20 @@ fn screenshots_of_the_account_row_and_menu() {
         window_with_account_as(s, true, Some(LONG_EMAIL))
             .render()
             .save_png(&dir.join(format!("quick-account-menu-long-{pct}.png")))
+            .unwrap();
+        window_with_no_account(s)
+            .render()
+            .save_png(&dir.join(format!("quick-account-none-{pct}.png")))
+            .unwrap();
+        let same = window_with_account(s, true);
+        let (_, mut lines) = accounts();
+        lines[1].email = lines[0].email.clone();
+        lines[1].plan = "Same login".into();
+        same.comp
+            .set_quick_account_lines(ModelRc::new(VecModel::from(lines)));
+        same.advance(0);
+        same.render()
+            .save_png(&dir.join(format!("quick-account-menu-same-{pct}.png")))
             .unwrap();
     }
 }

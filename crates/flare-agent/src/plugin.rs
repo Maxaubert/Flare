@@ -972,6 +972,34 @@ mod tests {
         );
     }
 
+    /// Rule 1604: `hooks.json` names the module that answers "/login", and the install keeps the list and the file as
+    /// they are, with or without the MCP program.
+    #[test]
+    fn the_login_module_is_named_and_installed_as_is() {
+        let named = |v: &serde_json::Value| {
+            v["modules"]
+                .as_array()
+                .is_some_and(|m| m.iter().any(|x| x == "./login.ts"))
+        };
+        assert!(named(&hooks_value()));
+        let module = read_plugin_file("hooks/login.ts");
+        assert!(module.contains("on('command.run', { command: 'login' }"));
+        assert!(module.contains("'--login'"));
+        let tmp = tempfile::tempdir().expect("tmp");
+        let system = fake_system32(tmp.path());
+        let exe = tmp.path().join(MCP_NAME);
+        for (name, mcp) in [("with", Some(exe.as_path())), ("without", None)] {
+            let dest = tmp.path().join(name);
+            install_plugin_with(&plugin_root(), &dest, &system, mcp).expect("install");
+            let read = |f: &str| {
+                std::fs::read_to_string(dest.join("hooks").join(f)).expect(f) // sync-ok: test fixture on a temp folder
+            };
+            let value: serde_json::Value = serde_json::from_str(&read("hooks.json")).expect("json");
+            assert!(named(&value), "{name}");
+            assert_eq!(read("login.ts"), module, "{name}");
+        }
+    }
+
     #[test]
     fn hooks_json_has_25_entries() {
         assert_eq!(hook_entries(&hooks_value()).len(), 25);
@@ -986,6 +1014,7 @@ mod tests {
             "hooks/hooks.json",
             "commands/browser.md",
             "commands/device.md",
+            "hooks/login.ts",
         ] {
             let text = read_plugin_file(rel).to_lowercase();
             for name in ["\"prism-agent", "\"prism-terminal-status"] {
