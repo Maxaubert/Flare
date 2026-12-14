@@ -227,8 +227,8 @@ pub enum UiMsg {
     Git(crate::git_watch::Snapshot),
 }
 
-mod answer_glue;
 mod accounts_glue;
+mod answer_glue;
 mod app_keys_glue;
 mod ask_glue;
 mod bar_glue;

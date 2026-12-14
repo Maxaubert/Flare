@@ -3018,6 +3018,8 @@ mod tests {
             failed: None,
             host_sized: false,
             folder: None,
+            context: None,
+            compact: false,
         }
     }
 

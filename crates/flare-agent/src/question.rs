@@ -69,7 +69,8 @@ pub fn permission_line(rows: &[String]) -> Option<String> {
 }
 
 /// A rule of the prompt's box: a long run of box-drawing dashes.
-pub(crate) static RULE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*─{20,}\s*$").expect("RULE"));
+pub(crate) static RULE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^\s*─{20,}\s*$").expect("RULE"));
 /// The top rule of a named session's box (Claude Code 2.1.346, recorded; rule 1582): the session's name sits in it,
 /// `──── name ─`. A long name is cut and leaves no dash before it: ` long name… ─`. One blank goes before the name and
 /// one after it. A row inside the box starts with the mark or two blanks, so typed text never reads as this rule.
