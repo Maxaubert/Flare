@@ -233,7 +233,7 @@ mod watch {
             }
             drop(st);
             if outcome == Outcome::Unknown {
-                host.sleep(t.read_gap);
+                host.sleep(t.read_gap); // sync-ok: the watch's own thread
             }
         }
     }
@@ -241,7 +241,7 @@ mod watch {
     /// Takes the wake of this minute in the file `path` (epoch seconds of the last one), under its lock: of several
     /// serve processes (one for each remote tab) one gets it. A time in the future (the clock was set back) is no wake.
     pub fn take_turn_in(path: &Path, now_s: u64) -> bool {
-        let mut o = std::fs::OpenOptions::new();
+        let mut o = std::fs::OpenOptions::new(); // sync-ok: the watch's own thread
         o.read(true).write(true).create(true).truncate(false);
         #[cfg(unix)]
         {
@@ -256,7 +256,7 @@ mod watch {
             return false;
         }
         let mut text = String::new();
-        let _ = (&mut f).take(32).read_to_string(&mut text);
+        let _ = (&mut f).take(32).read_to_string(&mut text); // sync-ok: the watch's own thread
         if let Ok(last) = text.trim().parse::<u64>()
             && last <= now_s
             && now_s - last < WAKE_GAP.as_secs()

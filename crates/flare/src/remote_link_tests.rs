@@ -2534,7 +2534,7 @@ fn a_paused_hosts_tab_says_so_and_comes_back_by_itself() {
     wait_for("the status", || {
         r.live.take_status().is_some_and(|s| s.state == "working")
     });
-    std::thread::sleep(Duration::from_millis(600));
+    std::thread::sleep(Duration::from_millis(600)); // sync-ok: test code only
     assert!(!r.live.silent(), "a host that answers is not silent");
 
     lk(&r.host).paused = true;
