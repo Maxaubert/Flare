@@ -133,7 +133,7 @@ pub fn tab_env(
 }
 
 /// The accounts a tab runs under (rule 1609): its own pick of each AI, the account in use where that one is not listed
-/// any more. Only the extra ones are named, as everywhere; a tab with no pick has the default account.
+/// any more. A sign-in tab keeps the account it is for (rule 1617). Only the extra ones are named, as everywhere; a tab with no pick has the default account.
 pub fn settled_picks(a: &Accounts, picks: &[(String, String)]) -> Vec<(String, String)> {
     AIS.into_iter()
         .filter(|ai| multi(ai))
@@ -142,7 +142,7 @@ pub fn settled_picks(a: &Accounts, picks: &[(String, String)]) -> Vec<(String, S
                 .iter()
                 .find(|(p, _)| p == ai)
                 .map_or(DEFAULT_ID, |(_, id)| id.as_str());
-            let listed = a.of(ai).is_some_and(|x| x.find(own).is_some());
+            let listed = a.of(ai).is_some_and(|x| x.knows(own));
             let id = if listed { own } else { a.active_id(ai) };
             (id != DEFAULT_ID).then(|| (ai.to_string(), id.to_string()))
         })
@@ -153,9 +153,7 @@ pub fn settled_picks(a: &Accounts, picks: &[(String, String)]) -> Vec<(String, S
 pub fn gone_picks(a: &Accounts, picks: &[(String, String)]) -> Vec<(String, String)> {
     picks
         .iter()
-        .filter(|(ai, id)| {
-            multi(ai) && id != DEFAULT_ID && a.of(ai).is_some_and(|x| x.find(id).is_none())
-        })
+        .filter(|(ai, id)| multi(ai) && id != DEFAULT_ID && a.of(ai).is_some_and(|x| !x.knows(id)))
         .cloned()
         .collect()
 }
@@ -327,6 +325,21 @@ pub fn codex_status_from(out: &str, auth_there: bool) -> Status {
         Status::Expired
     } else {
         Status::SignedOut
+    }
+}
+
+/// What the AI's own program says of a login (rule 1617): signed in, signed out, or None for anything else it prints.
+/// Stricter than the statuses above, which read an error as signed out.
+pub fn login_word(ai: &str, out: &str) -> Option<bool> {
+    if ai == "claude" {
+        let v = serde_json::from_str::<Value>(out.trim()).ok()?;
+        return v.get("loggedIn").and_then(Value::as_bool);
+    }
+    let lower = out.to_ascii_lowercase();
+    if lower.contains("not logged in") {
+        Some(false)
+    } else {
+        lower.contains("logged in").then_some(true)
     }
 }
 
@@ -943,6 +956,42 @@ pub fn import_avatar(src: &Path, dest: &Path) -> Result<(), String> {
         })
 }
 
+// ---- an account whose sign-in never finished ----
+
+/// Whether an account's folder has a login (rule 1617).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Login {
+    /// None, for sure: no file shows one, and the AI's own program says signed out.
+    No,
+    /// One is there, or was: a file of it, a conversation of the account's own, or the program's word.
+    Yes,
+    /// The program is missing, did not answer or said something else.
+    Unsure,
+}
+
+/// Looks for a login in an account's folder: its files first, then `word`, the AI's own program (a login in the
+/// system's keyring has no file). A folder that is a link or cannot be looked at is never sure.
+fn login_in(ai: &str, acct: &Path, word: &dyn Fn() -> Option<bool>) -> Login {
+    // sync-ok: the accounts worker
+    if let Err(e) = std::fs::symlink_metadata(acct) {
+        return match e.kind() {
+            std::io::ErrorKind::NotFound => Login::No,
+            _ => Login::Unsure,
+        };
+    }
+    if is_link(acct) {
+        return Login::Unsure;
+    }
+    if may_hold_login(ai, acct) || own_conversations(ai, acct) {
+        return Login::Yes;
+    }
+    match word() {
+        Some(false) => Login::No,
+        Some(true) => Login::Yes,
+        None => Login::Unsure,
+    }
+}
+
 // ---- the door ----
 
 /// Everything the accounts touch outside Flare: the real one reads the user's own folders and runs the AIs'
@@ -976,6 +1025,11 @@ pub trait AccountsIo: Send + Sync {
     /// Deletes the folder a program made again for a removed account (rule 1609); false when it holds conversations or
     /// a login, and stays. BLOCKING (Codex: a program run, at most [`CHECK_MAX`]).
     fn remove_ghost(&self, ai: &str, id: &str) -> std::io::Result<bool>;
+    /// Whether an extra account has a login (rule 1617). BLOCKING (a program run, at most [`CHECK_MAX`]).
+    fn login_there(&self, ai: &str, id: &str) -> Login;
+    /// Deletes the folder of an account whose sign-in was given up, links first, only when [`Login::No`] is the answer
+    /// (rule 1617). BLOCKING, as [`AccountsIo::login_there`].
+    fn discard(&self, ai: &str, id: &str) -> std::io::Result<Login>;
     /// Copies a picture in as the account's avatar. BLOCKING.
     fn import_avatar(&self, ai: &str, id: &str, src: &Path) -> Result<(), String>;
     /// Deletes the account's own picture. BLOCKING.
@@ -1022,6 +1076,68 @@ impl RealIo {
         } else {
             account_dir(&self.profile, ai, id)
         }
+    }
+
+    /// The words of the AI's own status command for an account: None when its program is not on this PC.
+    fn status_words(
+        &self,
+        ai: &str,
+        id: &str,
+    ) -> Option<Result<String, crate::usage_api::Failure>> {
+        let program = program_here(ai, self.home.as_deref())?;
+        let mut opts = crate::agy_usage::RunOpts {
+            low: true,
+            ..Default::default()
+        };
+        if id != DEFAULT_ID
+            && let (Some(var), Some(d)) = (var_of(ai), self.login_dir(ai, id))
+        {
+            opts.set.push((var.to_string(), d.into_os_string()));
+        }
+        let args = match ai {
+            "claude" => {
+                opts.remove.extend(CLAUDE_TOKEN_VARS);
+                ["auth", "status"]
+            }
+            "codex" => {
+                // Codex prints "Logged in using ChatGPT" on stderr, not stdout (rule 1546).
+                opts.stderr = true;
+                ["login", "status"]
+            }
+            _ => ["login", "--status"],
+        };
+        Some(crate::agy_usage::run_with(&program, &args, &opts, CHECK_MAX).map(|(_, out)| out))
+    }
+
+    fn word(&self, ai: &str, id: &str) -> Option<bool> {
+        login_word(ai, &self.status_words(ai, id)?.ok()?)
+    }
+
+    /// [`AccountsIo::login_there`] with `word` as the program's answer.
+    pub fn login_with(&self, ai: &str, id: &str, word: &dyn Fn() -> Option<bool>) -> Login {
+        account_dir(&self.profile, ai, id).map_or(Login::Unsure, |acct| login_in(ai, &acct, word))
+    }
+
+    /// [`AccountsIo::discard`] with `word` as the program's answer.
+    pub fn discard_with(
+        &self,
+        ai: &str,
+        id: &str,
+        word: &dyn Fn() -> Option<bool>,
+    ) -> std::io::Result<Login> {
+        let acct = account_dir(&self.profile, ai, id)
+            .ok_or_else(|| std::io::Error::other("not an extra account"))?;
+        let login = self.login_with(ai, id, word);
+        if login != Login::No {
+            return Ok(login);
+        }
+        let _one = LINKING.lock().unwrap_or_else(PoisonError::into_inner);
+        // The files once more: the program took a moment.
+        Ok(if remove_ghost_dir(ai, &acct, &|| true)? {
+            Login::No
+        } else {
+            Login::Yes
+        })
     }
 }
 
@@ -1103,49 +1219,17 @@ impl AccountsIo for RealIo {
     }
 
     fn check(&self, ai: &str, id: &str) -> Status {
-        let Some(program) = program_here(ai, self.home.as_deref()) else {
-            return Status::SignedOut;
-        };
-        let mut opts = crate::agy_usage::RunOpts {
-            low: true,
-            ..Default::default()
-        };
-        let dir = self.login_dir(ai, id);
-        if id != DEFAULT_ID
-            && let (Some(var), Some(d)) = (var_of(ai), &dir)
-        {
-            opts.set.push((var.to_string(), d.clone().into_os_string()));
-        }
-        match ai {
-            "claude" => {
-                opts.remove.extend(CLAUDE_TOKEN_VARS);
+        let file = |n: &str| {
+            self.login_dir(ai, id)
                 // sync-ok: the accounts worker, never the UI thread
-                let creds = dir
-                    .as_ref()
-                    .is_some_and(|d| d.join(".credentials.json").is_file());
-                match crate::agy_usage::run_with(&program, &["auth", "status"], &opts, CHECK_MAX) {
-                    Ok((_, out)) => claude_status_from(&out, creds),
-                    Err(_) => Status::Unknown,
-                }
-            }
-            "codex" => {
-                // sync-ok: the accounts worker, never the UI thread
-                let auth = dir.as_ref().is_some_and(|d| d.join("auth.json").is_file());
-                // Codex prints "Logged in using ChatGPT" on stderr, not stdout (rule 1546).
-                opts.stderr = true;
-                match crate::agy_usage::run_with(&program, &["login", "status"], &opts, CHECK_MAX) {
-                    Ok((_, out)) => codex_status_from(&out, auth),
-                    Err(_) => Status::Unknown,
-                }
-            }
-            "agy" => {
-                match crate::agy_usage::run_with(&program, &["login", "--status"], &opts, CHECK_MAX)
-                {
-                    Ok((_, out)) => agy_status_from(&out),
-                    Err(_) => Status::Unknown,
-                }
-            }
-            _ => Status::Unknown,
+                .is_some_and(|d| d.join(n).is_file())
+        };
+        match (ai, self.status_words(ai, id)) {
+            (_, None) => Status::SignedOut,
+            (_, Some(Err(_))) => Status::Unknown,
+            ("claude", Some(Ok(out))) => claude_status_from(&out, file(".credentials.json")),
+            ("codex", Some(Ok(out))) => codex_status_from(&out, file("auth.json")),
+            (_, Some(Ok(out))) => agy_status_from(&out),
         }
     }
 
@@ -1225,6 +1309,14 @@ impl AccountsIo for RealIo {
                 || (program_here(ai, self.home.as_deref()).is_some()
                     && self.check(ai, id) == Status::SignedOut)
         })
+    }
+
+    fn login_there(&self, ai: &str, id: &str) -> Login {
+        self.login_with(ai, id, &|| self.word(ai, id))
+    }
+
+    fn discard(&self, ai: &str, id: &str) -> std::io::Result<Login> {
+        self.discard_with(ai, id, &|| self.word(ai, id))
     }
 
     fn import_avatar(&self, ai: &str, id: &str, src: &Path) -> Result<(), String> {
@@ -1433,6 +1525,28 @@ impl AccountsIo for FakeIo {
     fn remove_ghost(&self, ai: &str, id: &str) -> std::io::Result<bool> {
         self.note(format!("remove-ghost {ai} {id}"));
         Ok(true)
+    }
+
+    /// A read with a login or an email, or a "Signed in", is a login; with no status set, or "Signed out", there is none.
+    fn login_there(&self, ai: &str, id: &str) -> Login {
+        let key = (ai.to_string(), id.to_string());
+        let reads = self.reads.lock().unwrap_or_else(PoisonError::into_inner);
+        let seen = reads.iter().find(|(k, _)| *k == key);
+        if seen.is_some_and(|(_, r)| r.login || r.email.is_some()) {
+            return Login::Yes;
+        }
+        let statuses = self.statuses.lock().unwrap_or_else(PoisonError::into_inner);
+        match statuses.iter().find(|(k, _)| *k == key).map(|(_, s)| s) {
+            None | Some(Status::SignedOut) => Login::No,
+            Some(Status::SignedIn) => Login::Yes,
+            Some(_) => Login::Unsure,
+        }
+    }
+
+    fn discard(&self, ai: &str, id: &str) -> std::io::Result<Login> {
+        let login = self.login_there(ai, id);
+        self.note(format!("discard {ai} {id} {login:?}"));
+        Ok(login)
     }
 
     fn import_avatar(&self, ai: &str, id: &str, _src: &Path) -> Result<(), String> {
@@ -1949,6 +2063,55 @@ mod tests {
         assert!(chat.is_file());
     }
 
+    /// Rule 1617: the folder of a given-up sign-in goes only when no file shows a login and the AI's own program says
+    /// signed out, in words that are its own. Nothing behind a link is touched.
+    #[test]
+    fn a_given_up_folder_goes_only_when_signed_out_for_sure() {
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path().join("home");
+        for ai in AIS.into_iter().filter(|a| multi(a)) {
+            let main = format!(".{ai}");
+            let main = main.as_str();
+            std::fs::create_dir_all(home.join(main).join("skills")).unwrap();
+            std::fs::write(home.join(main).join("skills").join("a.md"), "keep").unwrap();
+            let io = RealIo {
+                profile: t.path().to_path_buf(),
+                home: Some(home.clone()),
+            };
+            let acct = account_dir(t.path(), ai, "3fa9c2d1").unwrap();
+            std::fs::create_dir_all(&acct).unwrap();
+            dir_link(&home.join(main).join("skills"), &acct.join("skills")).unwrap();
+            let go = |word: Option<bool>| io.discard_with(ai, "3fa9c2d1", &|| word).unwrap();
+            assert_eq!(go(None), Login::Unsure, "{ai}: the check failed");
+            assert_eq!(go(Some(true)), Login::Yes, "{ai}: a login in the keyring");
+            let file = acct.join(if ai == "claude" {
+                ".credentials.json"
+            } else {
+                "auth.json"
+            });
+            std::fs::write(&file, "{}").unwrap();
+            assert_eq!(go(Some(false)), Login::Yes, "{ai}: a login's file");
+            std::fs::remove_file(&file).unwrap();
+            assert!(acct.is_dir());
+            assert_eq!(go(Some(false)), Login::No);
+            assert!(!acct.exists());
+            assert_eq!(go(None), Login::No, "{ai}: no folder, no login");
+            let kept = home.join(main).join("skills").join("a.md");
+            assert_eq!(std::fs::read_to_string(kept).unwrap(), "keep");
+        }
+        for (ai, out, word) in [
+            ("claude", r#"{"loggedIn":false}"#, Some(false)),
+            ("claude", r#"{"loggedIn":true}"#, Some(true)),
+            ("claude", "command failed", None),
+            ("codex", "Not logged in\n", Some(false)),
+            ("codex", "Logged in using ChatGPT\n", Some(true)),
+            ("codex", "Error loading config.toml", None),
+            ("codex", "", None),
+        ] {
+            assert_eq!(login_word(ai, out), word, "{ai}: {out}");
+        }
+    }
+
     /// Rule 1609: only folders named as an account's are looked at, and none while the list cannot be read.
     #[test]
     fn a_broken_list_makes_no_folder_a_removed_one() {
@@ -1991,6 +2154,10 @@ mod tests {
         );
         a.remove("claude", DEFAULT_ID);
         assert_eq!(settled_picks(&a, &[]), [pick("claude", "3fa9c2d1")]);
+        // Rule 1617: a restored sign-in tab keeps the account it is for.
+        a.begin("codex", "0badf00d");
+        assert_eq!(gone_picks(&a, &gone), [pick("claude", "ff3d02f9")]);
+        assert!(settled_picks(&a, &gone).contains(&pick("codex", "0badf00d")));
     }
 
     /// Rule 1543: every account of an AI sees the same conversations. Claude's `projects`, `todos` and

@@ -58,6 +58,12 @@ impl AccountsIo for FixtureIo {
         assert_eq!(ai, "claude", "Codex would be asked");
         self.0.remove_ghost(ai, id)
     }
+    fn login_there(&self, ai: &str, id: &str) -> crate::accounts::Login {
+        self.0.login_with(ai, id, &|| Some(false))
+    }
+    fn discard(&self, ai: &str, id: &str) -> std::io::Result<crate::accounts::Login> {
+        self.0.discard_with(ai, id, &|| Some(false))
+    }
     fn drop_avatar(&self, _ai: &str, _id: &str) {}
     fn folder(&self, _ai: &str, _id: &str) -> Option<PathBuf> {
         None
@@ -181,6 +187,156 @@ fn real_case(list_first: bool) {
     }
     f.tick_until("the folder made again to go", |_| !ghost.exists());
     assert_eq!(std::fs::read_to_string(&chat).unwrap(), line); // sync-ok: test fixture
+}
+
+/// A profile with one added account that never signed in (its list says so as `entry` does) and its folder, and a Flare
+/// that starts on it with the saved tabs `saved`, each in that account's folder.
+fn left_over(list: &str, saved: Vec<(&'static str, Option<AgentKind>)>) -> LeftOver {
+    let t = tempfile::tempdir().unwrap();
+    let (home, profile) = (t.path().join("home"), t.path().join("profile"));
+    let chats = home.join(".claude").join("projects").join("C--w");
+    std::fs::create_dir_all(&chats).unwrap(); // sync-ok: test fixture
+    std::fs::write(chats.join("s.jsonl"), "keep").unwrap(); // sync-ok: test fixture
+    let io = RealIo {
+        profile: profile.clone(),
+        home: Some(home),
+    };
+    io.make("claude", GHOST).unwrap();
+    std::fs::write(profile.join("accounts.json"), list).unwrap(); // sync-ok: test fixture
+    let f = fx_with(Opts {
+        saved_accounts: saved.iter().map(|_| vec![("claude", GHOST)]).collect(),
+        saved,
+        ..Opts::default()
+    });
+    let hub = hub_of(&f, Arc::new(FixtureIo(io)));
+    LeftOver {
+        folder: profile.join("accounts").join("claude").join(GHOST),
+        chat: chats.join("s.jsonl"),
+        f,
+        hub,
+        _dir: t,
+    }
+}
+
+struct LeftOver {
+    f: Fx,
+    hub: Hub,
+    folder: PathBuf,
+    chat: PathBuf,
+    _dir: tempfile::TempDir,
+}
+
+/// What an older Flare wrote, and what this one does.
+const OLD_LIST: &str = r#"{"claude":{"active":"default","list":[{"id":"default","email":null,"plan":null,"avatar":null,"dir":null},{"id":"ff3d02f9","email":null,"plan":null,"avatar":null,"dir":"accounts/claude/ff3d02f9"}]}}"#;
+const NEW_LIST: &str = r#"{"claude":{"active":"default","adding":["ff3d02f9"],"list":[{"id":"default","email":null,"plan":null,"avatar":null,"dir":null}]}}"#;
+
+/// Rule 1617: after a restart the account whose sign-in never finished goes with its folder, from an older Flare's list
+/// and from this one's, and the shared conversations stay.
+#[test]
+fn a_left_over_new_account_goes_after_a_restart() {
+    for list in [OLD_LIST, NEW_LIST] {
+        let l = left_over(list, Vec::new());
+        l.hub.borrow().start();
+        l.f.pump_until("the list", |_| l.hub.borrow().loaded());
+        later(&l.f, 1000);
+        assert!(l.folder.is_dir(), "the saved tabs are not back yet");
+        l.f.start_restore_and_wait();
+        l.f.tick_until("its folder to go", |_| !l.folder.exists());
+        l.f.tick_until("its entry to go", |_| {
+            !l.hub.borrow().store().claude.knows(GHOST)
+        });
+        assert_eq!(
+            l.hub
+                .borrow()
+                .info()
+                .rows
+                .iter()
+                .filter(|r| r.ai == "claude")
+                .count(),
+            1
+        );
+        assert!(
+            !l.f.ctl.borrow().deps.host.account_switch(),
+            "no resume changes"
+        );
+        assert_eq!(std::fs::read_to_string(&l.chat).unwrap(), "keep"); // sync-ok: test fixture
+    }
+}
+
+/// Rule 1617: its sign-in tab comes back under it: the folder stays while the tab is open, the list stays clean, the same
+/// account is used by "Add account", and it goes once the tab closes.
+#[test]
+fn a_restored_sign_in_tab_keeps_its_account_until_it_closes() {
+    for (list, list_first) in [
+        (OLD_LIST, false),
+        (NEW_LIST, false),
+        (OLD_LIST, true),
+        (NEW_LIST, true),
+    ] {
+        let l = left_over(list, vec![("C:\\h", None), ("C:\\i", None)]);
+        if list_first {
+            l.hub.borrow().start();
+            l.f.pump_until("the list", |_| l.hub.borrow().loaded());
+        }
+        l.f.start_restore_and_wait();
+        if !list_first {
+            l.hub.borrow().start();
+        }
+        l.f.wait_made("C:\\h");
+        let var = env_var(&l.f.made_with("C:\\h")[0], VAR);
+        assert!(var.is_some_and(|v| v.ends_with(GHOST)), "its own folder");
+        l.f.tick_until("it to leave the list", |_| {
+            l.hub.borrow().store().claude.find(GHOST).is_none()
+        });
+        l.f.tick_until("the tabs to be watched", |_| l.hub.borrow().signing_in());
+        later(&l.f, 120_000);
+        assert!(l.folder.is_dir());
+        assert_eq!(l.f.made_with("C:\\h").len(), 1, "its shell is left alone");
+        // Back at their prompts, as a restored shell is: "Add account" starts the sign-in again in a tab of its own.
+        l.f.wait_made("C:\\i");
+        prompt(&l.f, "C:\\h");
+        prompt(&l.f, "C:\\i");
+        let tabs = l.f.ids();
+        l.f.ctl.borrow_mut().quick_account_add();
+        l.f.pump_until("the sign-in tab", |f| f.ids().len() == tabs.len() + 1);
+        assert_eq!(l.hub.borrow().store().claude.adding, [GHOST]);
+        let all = l.f.ids();
+        for (i, t) in all.iter().enumerate() {
+            assert!(l.folder.is_dir(), "{i} of {} closed", all.len());
+            l.f.ctl.borrow_mut().close_now(t);
+            if i + 1 < all.len() {
+                later(&l.f, 120_000);
+            }
+        }
+        l.f.tick_until("its folder to go", |_| !l.folder.exists());
+    }
+}
+
+/// Rule 1617: a hidden session in the folder keeps it, and is not read as a sign-in tab that closed over and over.
+#[test]
+fn a_hidden_session_keeps_an_unfinished_accounts_folder() {
+    let l = left_over(NEW_LIST, Vec::new());
+    let id =
+        l.f.ctl
+            .borrow_mut()
+            .model
+            .open_hidden("C:\\hid", "Mac Mini", None, None, 0);
+    let env = vec![(VAR.to_string(), l.folder.to_string_lossy().into_owned())];
+    l.f.ctl
+        .borrow_mut()
+        .deps
+        .host
+        .spawn_with(&id, "C:\\hid", None, env);
+    l.f.start_restore_and_wait();
+    l.hub.borrow().start();
+    l.f.pump_until("the list", |_| l.hub.borrow().loaded());
+    for _ in 0..5 {
+        later(&l.f, 60_000);
+        assert!(!l.hub.borrow().signing_in());
+    }
+    assert!(l.folder.is_dir());
+    l.f.ctl.borrow_mut().model.close_hidden(&id);
+    l.f.tick_until("its folder to go", |_| !l.folder.exists());
 }
 
 /// Rule 1609: a saved account that is gone gives way to the account in use, an extra one too, and the saved pick
