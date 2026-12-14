@@ -2401,6 +2401,42 @@ mod flow {
         )
     }
 
+    /// Ctrl+C over the prompt's selection copies it and sends no ^C (the agent would stop). The copy is the grid's text:
+    /// the box's indent is in it, where a cut has the prompt's own text (rule 1620).
+    #[test]
+    fn a_copy_of_the_native_prompt_never_stops_the_agent() {
+        let w = Wx::new(1.0);
+        flare_settings::term_prefs::set_agent_keys(&w.prefs, true);
+        w.agent.0.set(Some(AgentKind::Claude));
+        w.feed(&native_box("fix the bug\r\n  and more", 13));
+        assert_eq!(w.key(ctrl("a", "KeyA")), KeyOutcome::Consumed);
+        assert_eq!(w.key(ctrl("c", "KeyC")), KeyOutcome::Consumed);
+        w.pump_until("the copy", |w| w.clip_text().is_some());
+        assert_eq!(w.clip_text().as_deref(), Some("fix the bug\r\n  and more"));
+        assert_eq!(w.quiet(), b"");
+        assert_eq!(w.key(ctrl("a", "KeyA")), KeyOutcome::Consumed);
+        assert_eq!(w.key(ctrl("x", "KeyX")), KeyOutcome::Consumed);
+        w.pump_until("the cut", |w| {
+            w.clip_text().as_deref() == Some("fix the bug\nand more")
+        });
+    }
+
+    /// Full-screen Claude (the alternate screen) keeps its messages to itself: the two message keys are Claude's there
+    /// (rule 1235), while Ctrl+A is the prompt's.
+    #[test]
+    fn the_message_keys_are_full_screen_claudes_own() {
+        let w = Wx::new(1.0);
+        flare_settings::term_prefs::set_agent_keys(&w.prefs, true);
+        w.agent.0.set(Some(AgentKind::Claude));
+        w.feed(&("\x1b[?1049h".to_string() + &native_box("fix the bug", 13)));
+        for key in ["ArrowUp", "ArrowDown"] {
+            let got = w.key(KeyEvent::new(key, key).ctrl().shift());
+            assert_eq!(got, KeyOutcome::Pty, "{key}");
+        }
+        assert_eq!(w.key(ctrl("a", "KeyA")), KeyOutcome::Consumed);
+        assert_eq!(w.text(), "fix the bug");
+    }
+
     /// Max, 2026-12-14: "it still just moves to the start if I click Ctrl+A". Every prompt key with Claude's native
     /// cursor, each on a fresh box with the caret at the end of "fix the bug": what is selected, and what Claude gets.
     #[test]

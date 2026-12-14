@@ -6375,7 +6375,7 @@ the screen with its cursor (`Emulator::prompt_screen`, one read, so the key, the
 one reverse-video cell in the box is the caret, else the cursor if it is shown and in the box's text. A hidden cursor is
 no caret: Claude hides it on its pickers and questions, and while it draws, but that inside a synchronized update the
 emulator holds back (`the_caret_is_there_at_every_piece_of_the_output`). Focus, a running command and an open menu change
-nothing. A hint's grey (`#999999`, `#666666`) is ghost ink like dim. On a remote tab the cursor comes with the snapshot
+nothing. A hint's grey (`#999999` on the dark theme) is ghost ink like dim. On a remote tab the cursor comes with the snapshot
 (rule 293). Held by `every_box_with_the_native_cursor_reads_its_text_and_caret` (`flare-term/tests/claude_box.rs`),
 `the_terminals_cursor_is_the_caret_when_none_is_drawn`, `ghost_text_under_the_cursor_is_no_text` (`prompt_keys.rs`),
 `ctrl_a_selects_a_recorded_claude_prompt_armed_by_detection` (`appctl.rs`),
@@ -6384,7 +6384,8 @@ nothing. A hint's grey (`#999999`, `#666666`) is ghost ink like dim. On a remote
 
 1619. **Only Claude's own marks make a prompt box.** A question also stands between two plain rules, its first row starts
 with `←` or `☐`, and its "Type something" shows the cursor: with the cursor as a caret (rule 1618) any sign would have
-made it a prompt. The mark is in the first column and one of `❯ ! > # &`, followed by a blank. Held by
+made it a prompt. The mark is in the first column and one of `❯ ! > # &`, followed by a blank. A dim mark counts: Claude dims it while
+something runs (the `running-typed` recording), and the reader refused the prompt then. Held by
 `a_question_between_two_rules_is_no_prompt` and `a_picker_is_no_prompt_with_the_native_cursor`.
 
 1620. **The reader counts the prompt as Claude's editor does.** Measured on the real 2.1.346. Claude wraps at `cols - 4`.
@@ -6400,7 +6401,8 @@ letter out. Held by `a_wrap_keeps_its_space_and_a_cut_word_has_none`, `a_chip_is
 1621. **A prompt taller than its box is still the prompt.** Claude scrolls it and counts the rows out of sight in the
 rules (`─── ↑ 16 more ──`, `─── ↓ 2 more ──`); the first row then has no mark. Ctrl+A shows the rows on the screen as
 selected and stands for all of them: typing, Backspace and the clear key empty the whole prompt (`wipe_keys`). A cut does
-nothing there, since the clipboard could not have the rows out of sight; a copy has the rows on the screen only. Held by
+nothing there, since the clipboard could not have the rows out of sight; a copy has the rows on the screen only (and, as
+everywhere, the grid's text with the box's indent: `a_copy_of_the_native_prompt_never_stops_the_agent`). Held by
 `a_tall_prompts_rules_count_the_rows_out_of_sight` and the `tall` recordings.
 
 1622. **The `prompt-box-unread` crumb says why.** `why` is `no-rule`, `one-rule`, `empty-box`, `no-mark`, `cursor-hidden`

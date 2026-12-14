@@ -16,7 +16,7 @@ use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::vte::ansi::Color;
 use flare_term::emulator::{Emulator, TermEvent};
 use flare_term::keys::KeyOs;
-use flare_term::prompt_keys::{Input, PROMPT_KEYS, PromptKey, PromptSel, plan, read_box};
+use flare_term::prompt_keys::{Input, PROMPT_KEYS, PromptSel, plan, read_box};
 use flare_term::pty::{PortableSpawner, PtySpawner, SpawnSpec};
 
 /// The width recorded at (FLARE_RECORD_CLAUDE_COLS, else 120).
@@ -428,20 +428,6 @@ fn drive(script: &str) {
                 let got = read().0.map(|t| (t.text(), t.caret));
                 if got.as_ref() != Ok(&want) {
                     wrong.push(format!("line {}: want {want:?}, got {got:?}", nr + 1));
-                }
-            }
-            // Ctrl+Z until the prompt is this, three times at most.
-            "undo" => {
-                for _ in 0..3 {
-                    let (t, app_cursor) = read();
-                    match t {
-                        Ok(t) if t.text() != arg => {
-                            let undo = Input::Key(PromptKey::Undo);
-                            let p = plan(undo, &t, None, app_cursor, KeyOs::Windows);
-                            send(p.send.as_bytes());
-                        }
-                        _ => break,
-                    }
                 }
             }
             "cut" => {

@@ -13,12 +13,12 @@ press Erase
 expect 0 
 keys ^C
 type fix the login bug
--- Claude takes a step of undo about once a second, and may split the Backspaces over two.
+-- Claude takes a step of undo about once a second. One edit deletes the line, so one undo brings it back.
 sleep 1500
 press SelectAll
 press Erase
 expect 0 
-undo fix the login bug
+press Undo
 expect 17 fix the login bug
 -- Shift+arrows, then Backspace.
 press SelectLeft

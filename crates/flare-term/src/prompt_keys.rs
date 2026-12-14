@@ -406,7 +406,7 @@ fn bottom_rule(l: &BoxLine) -> Option<usize> {
 
 /// The marks Claude starts its prompt with, in the first column: `❯`, `!` in shell mode, and the ones of its other
 /// modes and of a console without the sign. Nothing else: a question has a row between two rules too, and it starts
-/// with `←` or `☐` (rule 1619).
+/// with `←` or `☐` (rule 1619). Its ink says nothing: Claude dims its mark while something runs.
 fn is_mark(c: char) -> bool {
     matches!(c, '\u{276f}' | '!' | '>' | '#' | '&')
 }
