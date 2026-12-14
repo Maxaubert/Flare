@@ -216,6 +216,8 @@ pub struct Indicator {
     /// tab in front changes (owner, 2026-10-21, narrowed 2026-10-23; PT `agentHold.ts`).
     held: HashSet<String>,
     prev_working: HashSet<String>,
+    /// Remote tabs that worked or asked when their machine stopped answering (rule 1615).
+    silenced: HashSet<String>,
     timers: Timers,
     log: Vec<LogItem>,
     snap: Snapshot,
@@ -253,6 +255,7 @@ impl Indicator {
             focused: true,
             held: HashSet::new(),
             prev_working: HashSet::new(),
+            silenced: HashSet::new(),
             timers: Timers::default(),
             log: Vec::new(),
             snap: Snapshot::default(),
@@ -333,6 +336,7 @@ impl Indicator {
         self.look_asked.remove(tab);
         self.output_runs.remove(tab);
         self.prev_working.remove(tab);
+        self.silenced.remove(tab);
         self.reader.forget(tab);
         self.activity.forget(tab);
         self.timers.cancel_tab(tab);
@@ -418,7 +422,9 @@ impl Indicator {
             RemoteMark::Idle => "idle",
         };
         self.why(tab, &format!("remote status {word}"));
-        let busy = self.working.contains(tab) || self.question.contains(tab);
+        // Work that a silence of its machine took off the screen still ends as work shown here (rule 1615).
+        let silenced = self.silenced.remove(tab);
+        let busy = silenced || self.working.contains(tab) || self.question.contains(tab);
         match mark {
             RemoteMark::Working | RemoteMark::Question => {
                 self.agent_kinds
@@ -456,6 +462,23 @@ impl Indicator {
                 self.prev_working.remove(tab);
             }
         }
+        self.reconcile(now);
+    }
+
+    /// A remote tab's machine stopped answering (rule 1613): what it last said is old, so the work and the question go.
+    /// Nothing is raised: nobody knows that the work ended. The machine's next word is applied as if they still stood, so
+    /// work that ended meanwhile raises its mark then (rule 1615).
+    pub fn remote_silent(&mut self, now: u64, tab: &str) {
+        self.why(tab, "remote machine silent");
+        let worked = self.working.remove(tab);
+        let asked = self.question.remove(tab);
+        if worked || asked {
+            self.silenced.insert(tab.to_string());
+        }
+        self.prev_working.remove(tab);
+        // The title is as old, and nothing it started may raise the work again.
+        self.title_state.remove(tab);
+        self.timers.cancel_tab(tab);
         self.reconcile(now);
     }
 
@@ -1296,6 +1319,38 @@ mod tests {
 
     fn has(set: &HashSet<String>, tab: &str) -> bool {
         set.contains(tab)
+    }
+
+    /// Rules 1613 and 1615: a silent machine's tab shows no work and no question and raises nothing; the machine's next
+    /// word shows the work again, or raises the end of the work this viewer had shown, once.
+    #[test]
+    fn a_silent_machine_takes_the_work_down_and_its_next_word_is_the_real_state() {
+        for old in [RemoteMark::Working, RemoteMark::Question] {
+            let mut h = H::fronted();
+            h.ind.remote_mark(0, "r", old.clone(), None);
+            h.ind.remote_silent(10, "r");
+            h.tick(60_000);
+            assert!(!has(h.ind.working_ids(), "r") && !has(h.ind.question_ids(), "r"));
+            assert!(!has(h.ind.done_ids(), "r") && !has(h.ind.failed_ids(), "r"));
+            assert!(has(h.ind.agent_ids(), "r"), "the icon stays");
+            // Silent twice: the same.
+            h.ind.remote_silent(60_010, "r");
+            h.ind.remote_mark(70_000, "r", RemoteMark::Working, None);
+            assert!(has(h.ind.working_ids(), "r"));
+            h.ind.remote_silent(80_000, "r");
+            h.ind.remote_mark(90_000, "r", RemoteMark::Idle, None);
+            assert!(has(h.ind.done_ids(), "r"), "it ended while silent");
+            h.ind.set_looking(90_010, Some("r"), true);
+            h.ind.set_looking(90_020, Some("front"), true);
+            h.ind.remote_mark(90_030, "r", RemoteMark::Idle, None);
+            assert!(!has(h.ind.done_ids(), "r"), "once");
+        }
+        // A tab that did nothing before the silence raises nothing after it.
+        let mut h = H::fronted();
+        h.ind.remote_mark(0, "r", RemoteMark::Idle, None);
+        h.ind.remote_silent(10, "r");
+        h.ind.remote_mark(20, "r", RemoteMark::Finished, None);
+        assert!(!has(h.ind.done_ids(), "r"));
     }
 
     /// Rule 294: a remote tab's host status shows work and a question as said; the end of the work raises this

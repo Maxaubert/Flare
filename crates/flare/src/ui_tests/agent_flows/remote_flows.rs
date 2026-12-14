@@ -1065,3 +1065,94 @@ fn a_remote_compact_types_compact_into_a_hidden_claude_only_at_rest() {
     }
     assert_eq!(shell.written().len(), typed, "nothing typed while it works");
 }
+
+/// Rules 1613 to 1615 in the viewer's window: a remote tab that showed work shows none once its machine is silent, and no
+/// Finished mark; the long silence is one notification, the questions' switch off or not, and none while a tab of that
+/// machine is in view; the machine's next word is the tab's state again.
+#[test]
+fn a_silent_machines_tab_shows_no_old_work_and_is_told_once() {
+    use flare_term::remote_pty::{HostStatus, RemoteLive};
+    let f = Fx::new();
+    let got: Rc<RefCell<Vec<Toast>>> = Rc::default();
+    let sink = Rc::clone(&got);
+    f.ctl
+        .borrow_mut()
+        .set_toast_sink(Rc::new(move |t: &Toast| sink.borrow_mut().push(t.clone())));
+    f.tabs(&["C:\\work"]);
+    let open = || {
+        f.ctl
+            .borrow_mut()
+            .open_remote("mac", "/Users/max/p", None, false)
+    };
+    let (id, other) = (open(), open());
+    let live = |id: &str| -> RemoteLive {
+        f.ctl
+            .borrow()
+            .model()
+            .remote_live(id)
+            .expect("remote")
+            .clone()
+    };
+    let says = |state: &str| {
+        live(&id).set_status(HostStatus {
+            state: state.into(),
+            agent: Some("claude".into()),
+            ..HostStatus::default()
+        });
+        f.ctl.borrow_mut().host_wake();
+    };
+    let done = |id: &str| {
+        f.ctl
+            .borrow_mut()
+            .hub_mut()
+            .indicator()
+            .done_ids()
+            .contains(id)
+    };
+    says("working");
+    assert!(working(&f, &id));
+    // A status from before the silence that the window has not read yet goes with it.
+    live(&id).set_status(HostStatus {
+        state: "question".into(),
+        ..HostStatus::default()
+    });
+    for t in [&id, &other] {
+        assert!(live(t).set_silent(true));
+    }
+    f.ctl.borrow_mut().host_wake();
+    for _ in 0..40 {
+        f.step(100);
+    }
+    assert!(!working(&f, &id), "the old state is gone");
+    assert!(!done(&id), "and nobody said the work ended");
+    assert!(f.ctl.borrow_mut().hub_mut().question_tabs().is_empty());
+    assert!(got.borrow().is_empty());
+
+    live(&id).tell_silence();
+    f.ctl.borrow_mut().host_wake();
+    f.ctl.borrow_mut().host_wake();
+    assert_eq!(got.borrow().len(), 1, "{:?}", got.borrow());
+    assert_eq!(got.borrow()[0].tab, id);
+    assert_eq!(got.borrow()[0].title, "mac is not responding");
+
+    // It answers: working still, then done while nobody looks.
+    live(&id).set_silent(false);
+    says("working");
+    assert!(working(&f, &id));
+    live(&id).set_silent(true);
+    f.ctl.borrow_mut().host_wake();
+    live(&id).set_silent(false);
+    says("done");
+    assert!(
+        !working(&f, &id) && done(&id),
+        "the work that ended meanwhile"
+    );
+
+    // Another tab of the machine is in view: its own line says it.
+    f.ctl.borrow_mut().on_focus(true);
+    f.visit(1);
+    live(&id).set_silent(true);
+    live(&id).tell_silence();
+    f.ctl.borrow_mut().host_wake();
+    assert_eq!(got.borrow().len(), 1);
+}

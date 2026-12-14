@@ -978,6 +978,22 @@ impl AgentHub {
         self.settle(now);
     }
 
+    /// A remote tab's machine stopped answering (rule 1613): its work and its question are taken down with nothing raised,
+    /// and whatever the host says next is news. The line the tab shows about it is no work either.
+    pub fn on_remote_silent(&mut self, tab: &str) {
+        if !self.remote.contains(tab) {
+            return;
+        }
+        let now = self.now();
+        self.remote_said.remove(tab);
+        if self.remote_question.remove(tab).is_some() {
+            self.changed = true;
+        }
+        self.ind.activity.suppress(tab, now, REMOTE_ATTACH_QUIET_MS);
+        self.ind.remote_silent(now, tab);
+        self.settle(now);
+    }
+
     /// A remote tab holds the agent its host names, or none (rule 1390): the indicator's kind and membership (the
     /// strip's icon), and the arm (Flare's prompt keys: Ctrl+A, Shift and Ctrl+Shift with the arrows, cut). A change
     /// is a change to draw and to save.

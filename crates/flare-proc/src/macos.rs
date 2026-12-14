@@ -35,6 +35,8 @@ pub enum Signal {
     Hup,
     Term,
     Kill,
+    /// Lets a paused process run on (rule 1610); one that runs takes no notice of it.
+    Cont,
 }
 
 impl Signal {
@@ -43,6 +45,7 @@ impl Signal {
             Signal::Hup => libc::SIGHUP,
             Signal::Term => libc::SIGTERM,
             Signal::Kill => libc::SIGKILL,
+            Signal::Cont => libc::SIGCONT,
         }
     }
 }
@@ -415,6 +418,17 @@ pub fn memory(pid: u32) -> Option<Memory> {
     })
 }
 
+/// The CPU time `pid` has used since it started (user and system, in the kernel's own ticks: only compared, never
+/// shown as a time). None when it is gone or the kernel refuses (another user's process).
+pub fn cpu_ticks(pid: u32) -> Option<u64> {
+    let p = to_pid(pid)?;
+    // SAFETY: plain data; all-zero is a valid value before the kernel fills it.
+    let mut info: libc::rusage_info_v2 = unsafe { std::mem::zeroed() };
+    // SAFETY: `info` is a live rusage_info_v2, the struct this flavor fills.
+    let r = unsafe { libc::proc_pid_rusage(p, libc::RUSAGE_INFO_V2, (&raw mut info).cast()) };
+    (r == 0).then(|| info.ri_user_time.saturating_add(info.ri_system_time))
+}
+
 /// This process's memory.
 pub fn own_memory() -> Option<Memory> {
     memory(std::process::id())
@@ -454,6 +468,41 @@ mod tests {
             .stdin(Stdio::null())
             .spawn()
             .unwrap()
+    }
+
+    /// Rule 1610: a paused process uses no CPU time, and SIGCONT lets it run on.
+    #[test]
+    fn a_stopped_childs_cpu_time_stands_still_until_it_is_continued() {
+        let mut c = Command::new("/bin/sh")
+            .args(["-c", "while :; do :; done"])
+            .stdin(Stdio::null())
+            .spawn()
+            .unwrap();
+        let pid = c.id();
+        let moved = |from: u64| {
+            let t = Instant::now();
+            while t.elapsed() < Duration::from_secs(10) {
+                if cpu_ticks(pid).is_some_and(|n| n > from) {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            false
+        };
+        let ran = moved(0);
+        // SAFETY: a signal to this test's own child.
+        let stopped = unsafe { libc::kill(to_pid(pid).unwrap(), libc::SIGSTOP) } == 0;
+        std::thread::sleep(Duration::from_millis(200));
+        let a = cpu_ticks(pid);
+        std::thread::sleep(Duration::from_millis(300));
+        let b = cpu_ticks(pid);
+        let sent = signal(pid, Signal::Cont);
+        let again = moved(b.unwrap_or(u64::MAX));
+        let _ = c.kill();
+        let _ = c.wait();
+        assert!(ran && stopped && sent);
+        assert!(a.is_some() && a == b, "{a:?} {b:?}");
+        assert!(again, "it runs on");
     }
 
     #[test]

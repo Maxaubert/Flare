@@ -83,6 +83,8 @@ struct HostState {
     latency: Duration,
     /// Rule 1581: the word `remote.compact` answers, or None for an older host that does not know it.
     compact_says: Option<&'static str>,
+    /// Rule 1613: the host's Flare is paused: its serve process answers every call `unavailable`.
+    paused: bool,
 }
 
 #[derive(Clone, Default)]
@@ -441,7 +443,15 @@ impl Link for FakeLink {
         if !latency.is_zero() {
             std::thread::sleep(latency / 2); // sync-ok: test code only, the line's way there
         }
-        let answer = self.host.answer(self.conn, m, &p);
+        let answer = if lk(&self.host).paused {
+            // Its serve process answers for a Flare that says nothing.
+            Err(CtlError::new(
+                code::UNAVAILABLE,
+                "the running Flare did not take the bridge",
+            ))
+        } else {
+            self.host.answer(self.conn, m, &p)
+        };
         if !latency.is_zero() {
             std::thread::sleep(latency / 2); // sync-ok: test code only, the line's way back
         }
@@ -494,6 +504,7 @@ fn fast() -> Timing {
         attach_retry: Duration::from_millis(5),
         attach_patience: Duration::from_millis(200),
         typing_kept: Duration::from_secs(30),
+        silence: crate::remote_silence::Times::default(),
     }
 }
 
@@ -2527,4 +2538,77 @@ fn key_to_echo_before_and_after() {
             );
         }
     }
+}
+
+// ---- a machine that stops answering (rules 1613 to 1615) ----
+
+/// Rules 1613 and 1615 over a whole link: the host's Flare is paused (the link comes up, every call is the serve
+/// process's `unavailable`). The tab says so in its terminal and is marked silent; once the host answers, the tab shows
+/// the host's screen anew and its status, the same word as before, reaches the window again.
+#[test]
+fn a_paused_hosts_tab_says_so_and_comes_back_by_itself() {
+    let t = Timing {
+        silence: crate::remote_silence::Times {
+            look_every: Duration::from_millis(20),
+            silent_after: Duration::from_millis(400),
+            tell_after: Duration::from_millis(800),
+        },
+        ..fast()
+    };
+    let host = FakeHost::default();
+    lk(&host).states = Some(HashMap::new());
+    let r = rig_timed(host, None, t);
+    r.live_on();
+    wait_for("a tab of the host", || r.live.host_tab().is_some());
+    let tab = r.live.host_tab().unwrap();
+    lk(&r.host).states = Some(HashMap::from([(tab, "working".to_string())]));
+    wait_for("the status", || {
+        r.live.take_status().is_some_and(|s| s.state == "working")
+    });
+    std::thread::sleep(Duration::from_millis(600)); // sync-ok: test code only
+    assert!(!r.live.silent(), "a host that answers is not silent");
+
+    lk(&r.host).paused = true;
+    wait_for("the silence", || r.live.silent());
+    wait_for("the line", || r.text().contains("mac is not responding."));
+    wait_for("the one notification", || r.live.take_silence().tell);
+    let snapshots = lk(&r.host).snapshots.len();
+
+    lk(&r.host).paused = false;
+    wait_for("the answer", || !r.live.silent());
+    wait_for("a new screen", || lk(&r.host).snapshots.len() > snapshots);
+    wait_for("the same word again", || {
+        r.live.take_status().is_some_and(|s| s.state == "working")
+    });
+    assert_eq!(r.text().matches("is not responding").count(), 1);
+}
+
+/// Rules 1210 and 1615: typing lost in the silence is told in the tab, and the screen drawn anew after it never wipes
+/// that line.
+#[test]
+fn what_the_link_says_after_a_silence_stays_on_the_screen() {
+    let t = Timing {
+        silence: crate::remote_silence::Times {
+            look_every: Duration::from_millis(20),
+            silent_after: Duration::from_millis(400),
+            tell_after: Duration::from_secs(60),
+        },
+        typing_kept: Duration::from_millis(50),
+        ..fast()
+    };
+    let mut r = rig_timed(FakeHost::default(), None, t);
+    r.live_on();
+    wait_for("a tab of the host", || r.live.host_tab().is_some());
+    lk(&r.host).paused = true;
+    wait_for("the line", || r.text().contains("mac is not responding."));
+    r.writer.write_all(b"lost").unwrap();
+    std::thread::sleep(Duration::from_millis(200)); // sync-ok: test code only, the typing gets too old
+    lk(&r.host).paused = false;
+    wait_for("the answer", || !r.live.silent());
+    wait_for("the note", || r.text().contains("was not sent"));
+    std::thread::sleep(Duration::from_millis(300)); // sync-ok: test code only, several looks and polls
+    let text = r.text();
+    let drawn = text.rfind("\x1b[2J").expect("a screen drawn anew");
+    assert!(drawn > text.find("is not responding").unwrap());
+    assert!(text.rfind("was not sent").unwrap() > drawn, "{text:?}");
 }
