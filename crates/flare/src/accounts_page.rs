@@ -1,6 +1,6 @@
 //! The accounts' state on the UI thread (rules 1533 to 1541): the store, what was read of each account, the statuses,
 //! the inline remove question. Shared by the quick view (which switches the account in use) and Settings > Accounts
-//! (which manages them and never switches). Every read, check and file change runs on a worker through the
+//! (which manages them and has no pick; rules 1538 and 1580 say when it still changes it). Every read, check and file change runs on a worker through the
 //! [`AccountsIo`] door and answers by `UiMsg::Accounts`.
 
 use std::collections::{HashMap, HashSet};
@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use flare_settings::page::accounts::{AccountRow, AccountsInfo, checked_text};
 
+use crate::account_moves::Why;
 use crate::accounts::{AccountRead, Accounts, AccountsIo, DEFAULT_ID, Io, Status, initial, multi};
 use crate::appctl::{Post, UiMsg};
 
@@ -98,6 +99,20 @@ pub enum AccountsMsg {
         id: String,
         ok: bool,
     },
+    /// An account read because its sign-in tab `tab` came back to its shell, or closed (rule 1581).
+    SignInRead {
+        tab: String,
+        ai: &'static str,
+        id: String,
+        read: AccountRead,
+    },
+    /// The same account's status after that read: the last answer for that end of the sign-in.
+    SignInChecked {
+        tab: String,
+        ai: &'static str,
+        id: String,
+        status: Status,
+    },
     /// Open the sign-in tab of an account (Settings asks the window).
     SignIn { ai: &'static str, id: String },
 }
@@ -109,6 +124,9 @@ pub enum Effect {
     Redraw,
     /// The account in use changed: new tabs get new variables, the usage follows (rule 1535).
     Switched(&'static str),
+    /// An account just added finished its sign-in and is in use now (rule 1580): what a pick in the quick view does,
+    /// the open Claude tabs' moves included.
+    Added(&'static str),
     /// Open this account's sign-in tab (rule 1537).
     SignIn(&'static str, String),
     /// The store was read at start: new tabs get the accounts in use, and only an AI whose account in use is an extra
@@ -124,6 +142,18 @@ fn ai_static(ai: &str) -> Option<&'static str> {
     crate::accounts::AIS.iter().copied().find(|a| *a == ai)
 }
 
+/// An account's sign-in tab while it is open (rule 1581).
+struct SignInTab {
+    ai: &'static str,
+    id: String,
+    /// The tab's prompt reports at the last read: a newer one means the sign-in's command ended.
+    prompts: u64,
+    /// A worker reads this account now.
+    reading: bool,
+    /// The tab has closed and its last read is under way or done.
+    last: bool,
+}
+
 pub struct AccountsHub {
     io: Io,
     post: Post,
@@ -134,6 +164,10 @@ pub struct AccountsHub {
     logins: HashMap<(String, String), bool>,
     /// Accounts switched to whose conversations are not linked yet (rule 1545): no tab moves to them until they are.
     unlinked: HashSet<(String, String)>,
+    /// Accounts added in this run whose sign-in has not finished (rule 1580): the one that finishes is in use at once.
+    adding: HashSet<(String, String)>,
+    /// The open sign-in tabs, by tab id.
+    sign_ins: HashMap<String, SignInTab>,
     confirm: Option<(String, String)>,
     checking: HashSet<(String, String)>,
     pick: Option<PickImage>,
@@ -157,6 +191,8 @@ impl AccountsHub {
             status: HashMap::new(),
             logins: HashMap::new(),
             unlinked: HashSet::new(),
+            adding: HashSet::new(),
+            sign_ins: HashMap::new(),
             confirm: None,
             checking: HashSet::new(),
             pick: None,
@@ -413,25 +449,107 @@ impl AccountsHub {
         Effect::Switched(ai)
     }
 
-    /// Whether open tabs may be moved to this account now (rule 1544): the default account always; an extra one when its
-    /// last check said "Signed in", or, with no check yet, when its last read found its login file. "Signed out" and
-    /// "Login expired" never. A session moved to
-    /// an account with no login would stop at its sign-in.
+    /// An account's sign-in tab opened (rule 1581): its account is read each time the tab's shell shows its prompt
+    /// again, until it is signed in, and once more when the tab closes.
+    pub fn sign_in_opened(&mut self, tab: &str, ai: &str, id: &str, prompts: u64) {
+        if let Some(ai) = ai_static(ai) {
+            self.sign_ins.insert(
+                tab.to_string(),
+                SignInTab {
+                    ai,
+                    id: id.to_string(),
+                    prompts,
+                    reading: false,
+                    last: false,
+                },
+            );
+        }
+    }
+
+    /// A sign-in tab is open: [`AccountsHub::sign_in_step`] has something to look at.
+    pub fn signing_in(&self) -> bool {
+        !self.sign_ins.is_empty()
+    }
+
+    /// Looks at the sign-in tabs (rule 1581). `prompts` is how many prompts the tab's shell has shown, None once the tab
+    /// is gone. A new prompt or a close reads the account on a worker, one at a time for a tab.
+    pub fn sign_in_step(&mut self, prompts: &dyn Fn(&str) -> Option<u64>) {
+        let mut go = Vec::new();
+        for (tab, s) in &mut self.sign_ins {
+            if s.reading || s.last {
+                continue;
+            }
+            match prompts(tab) {
+                Some(n) if n <= s.prompts => continue,
+                Some(n) => s.prompts = n,
+                None => s.last = true,
+            }
+            s.reading = true;
+            go.push((tab.clone(), s.ai, s.id.clone()));
+        }
+        for (tab, ai, id) in go {
+            self.work("signed-in", move |io, post| {
+                let read = io.read(ai, &id);
+                Self::say(
+                    post,
+                    AccountsMsg::SignInRead {
+                        tab: tab.clone(),
+                        ai,
+                        id: id.clone(),
+                        read,
+                    },
+                );
+                let status = io.check(ai, &id);
+                Self::say(
+                    post,
+                    AccountsMsg::SignInChecked {
+                        tab,
+                        ai,
+                        id,
+                        status,
+                    },
+                );
+            });
+        }
+    }
+
+    /// An account added in this run reads as signed in (rule 1580): it is in use from now on.
+    fn added(&mut self, ai: &'static str, id: &str) -> Effect {
+        if !self.adding.remove(&(ai.to_string(), id.to_string())) {
+            return Effect::Redraw;
+        }
+        match self.switch(ai, id) {
+            Effect::Switched(ai) => Effect::Added(ai),
+            // Picked by hand before its sign-in ended: its tabs wait for this read already.
+            _ => Effect::Redraw,
+        }
+    }
+
+    /// Open tabs may be moved to this account now (the tests read it; the window asks for the reason).
+    #[cfg(test)]
     pub fn signed_in(&self, ai: &str, id: &str) -> bool {
+        self.move_block(ai, id).is_none()
+    }
+
+    /// Why no tab may move to this account now (rules 1544 and 1584); None when one may: the default account always; an
+    /// extra one when its last check said "Signed in", or, with no check yet, when its last read found its login file.
+    /// "Signed out" and "Login expired" never: a session moved to an account with no login would stop at its sign-in.
+    pub fn move_block(&self, ai: &str, id: &str) -> Option<Why> {
         if id == DEFAULT_ID {
-            return true;
+            return None;
         }
         let key = (ai.to_string(), id.to_string());
         // Its conversations are not linked yet: a moved tab would find no session (rule 1545).
         if self.unlinked.contains(&key) {
-            return false;
+            return Some(Why::NotLinked);
         }
-        match self.status.get(&key).map(|(s, _)| s) {
+        let login = match self.status.get(&key).map(|(s, _)| s) {
             Some(Status::SignedIn) => true,
             Some(Status::SignedOut | Status::Expired) => false,
             // Not checked (the checks run while the Accounts page shows): the login file says.
             _ => self.logins.get(&key).copied().unwrap_or(false),
-        }
+        };
+        (!login).then_some(Why::NotSignedIn)
     }
 
     /// Links the shared setup of these extra accounts again, on a worker (rule 1539): a tab starts under them.
@@ -466,6 +584,7 @@ impl AccountsHub {
         if !self.store.add(ai, &id) {
             return Effect::Nothing;
         }
+        self.adding.insert((ai.to_string(), id.clone()));
         self.save();
         let mk = id.clone();
         self.work("make", move |io, post| {
@@ -507,6 +626,8 @@ impl AccountsHub {
         // A removed account is never a move's target again (rule 1545).
         self.logins.remove(&(ai.to_string(), id.to_string()));
         self.unlinked.remove(&(ai.to_string(), id.to_string()));
+        self.adding.remove(&(ai.to_string(), id.to_string()));
+        self.sign_ins.retain(|_, s| !(s.ai == ai && s.id == id));
         self.save();
         let rm = id.to_string();
         self.work("remove", move |io, post| {
@@ -572,9 +693,61 @@ impl AccountsHub {
                 }
                 Effect::Redraw
             }
+            AccountsMsg::SignInRead { tab, ai, id, read } => {
+                let key = (ai.to_string(), id.clone());
+                // The account was removed while the worker read.
+                if !self.sign_ins.contains_key(&tab) {
+                    return Effect::Nothing;
+                }
+                // What an earlier check said, or one still under way will say, is about the time before this sign-in.
+                self.status.remove(&key);
+                self.checking.remove(&key);
+                let login = read.login;
+                self.logins.insert(key, login);
+                if self.store.set_read(ai, &id, read.email, read.plan) {
+                    self.save();
+                }
+                if login {
+                    self.added(ai, &id)
+                } else {
+                    Effect::Redraw
+                }
+            }
+            AccountsMsg::SignInChecked {
+                tab,
+                ai,
+                id,
+                status,
+            } => {
+                let Some(s) = self.sign_ins.get_mut(&tab) else {
+                    return Effect::Nothing;
+                };
+                s.reading = false;
+                let last = s.last;
+                let key = (ai.to_string(), id.clone());
+                let signed = status == Status::SignedIn
+                    || (status == Status::Unknown
+                        && self.logins.get(&key).copied().unwrap_or(false));
+                let at = (status != Status::Unknown).then(|| (self.clock)());
+                self.status.insert(key.clone(), (status, at));
+                if signed || last {
+                    self.sign_ins.remove(&tab);
+                }
+                if signed {
+                    return self.added(ai, &id);
+                }
+                // The tab closed with no login: the sign-in was given up, and nothing switches (rule 1580).
+                if last && !self.sign_ins.values().any(|s| s.ai == ai && s.id == id) {
+                    self.adding.remove(&key);
+                }
+                Effect::Redraw
+            }
             AccountsMsg::Status { ai, id, status } => {
                 let key = (ai.to_string(), id);
-                self.checking.remove(&key);
+                // A sign-in ended while this check ran (rule 1581): its answer is older than that sign-in's own.
+                if !self.checking.remove(&key) {
+                    return Effect::Nothing;
+                }
                 let at = (status != Status::Unknown).then(|| (self.clock)());
                 self.status.insert(key, (status, at));
                 Effect::Redraw
@@ -583,6 +756,7 @@ impl AccountsHub {
                 if ok {
                     Effect::SignIn(ai, id)
                 } else {
+                    self.adding.remove(&(ai.to_string(), id));
                     Effect::Redraw
                 }
             }
@@ -769,6 +943,10 @@ mod tests {
         settle(&mut h, &seen);
         assert!(h.signed_in("claude", "3fa9c2d1"));
         assert!(!h.signed_in("claude", "5be0a7c4"), "no login file");
+        // The page's checks of both are under way.
+        for id in ["3fa9c2d1", "5be0a7c4"] {
+            h.checking.insert(("claude".into(), id.into()));
+        }
         h.on_msg(AccountsMsg::Status {
             ai: "claude",
             id: "3fa9c2d1".into(),
@@ -800,7 +978,124 @@ mod tests {
         let new = h.store().codex.list.last().unwrap().id.clone();
         assert!(fx.contains(&Effect::SignIn("codex", new.clone())));
         assert!(io.calls().contains(&format!("make codex {new}")));
-        assert_eq!(h.store().codex.active, DEFAULT_ID, "adding never switches");
+        assert_eq!(
+            h.store().codex.active,
+            DEFAULT_ID,
+            "no switch before its sign-in ends"
+        );
+    }
+
+    fn reads(io: &FakeIo, id: &str) -> usize {
+        let want = format!("read codex {id}");
+        io.calls().iter().filter(|c| **c == want).count()
+    }
+
+    /// Rules 1580 and 1581: the sign-in tab back at its shell has its account read; with no login nothing switches; the
+    /// next time its email and plan show and it is in use.
+    #[test]
+    fn a_finished_sign_in_shows_the_account_and_puts_it_in_use() {
+        let (mut h, io, seen) = hub();
+        h.start();
+        settle(&mut h, &seen);
+        h.add("codex");
+        settle(&mut h, &seen);
+        let new = h.store().codex.list.last().unwrap().id.clone();
+        io.set_no_login("codex", &new);
+        h.sign_in_opened("t", "codex", &new, 0);
+        h.sign_in_step(&|_| Some(0));
+        assert_eq!(reads(&io, &new), 0, "the sign-in still runs");
+        // Ctrl+C in the sign-in: the prompt shows, no login.
+        h.sign_in_step(&|_| Some(1));
+        h.sign_in_step(&|_| Some(1));
+        let fx = settle(&mut h, &seen);
+        assert!(fx.iter().all(|e| *e == Effect::Redraw), "{fx:?}");
+        assert_eq!(reads(&io, &new), 1, "one read a prompt");
+        assert_eq!(h.store().codex.active, DEFAULT_ID);
+        assert_eq!(h.move_block("codex", &new), Some(Why::NotSignedIn));
+        // The person signs in from the same tab: the file says so before the check does.
+        io.set_read("codex", &new, "new@example.com", "Plus");
+        io.set_status("codex", &new, Status::SignedIn);
+        h.sign_in_step(&|_| Some(2));
+        let fx = settle(&mut h, &seen);
+        assert!(fx.contains(&Effect::Added("codex")), "{fx:?}");
+        assert_eq!(h.store().codex.active, new);
+        let row = h.info().rows.into_iter().find(|r| r.id == new).unwrap();
+        assert_eq!(
+            (row.email.as_str(), row.plan.as_str(), row.in_use),
+            ("new@example.com", "Plus", true)
+        );
+        assert!(h.signed_in("codex", &new));
+        assert!(!h.signing_in(), "its tab is a plain shell now");
+        h.switch("codex", DEFAULT_ID);
+        crate::accounts::set_active_dir("codex", None);
+    }
+
+    /// Rule 1581: a check the Accounts page started before the sign-in ended answers late: it never overrules the
+    /// sign-in's own read and check, so a move to the account is not held back.
+    #[test]
+    fn a_check_from_before_a_sign_in_never_overrules_it() {
+        let (mut h, io, seen) = hub();
+        h.start();
+        settle(&mut h, &seen);
+        io.set_read("claude", "5be0a7c4", "side@example.com", "Pro");
+        h.page_shown();
+        h.sign_in_opened("t", "claude", "5be0a7c4", 0);
+        h.on_msg(AccountsMsg::SignInRead {
+            tab: "t".into(),
+            ai: "claude",
+            id: "5be0a7c4".into(),
+            read: io.read("claude", "5be0a7c4"),
+        });
+        h.on_msg(AccountsMsg::SignInChecked {
+            tab: "t".into(),
+            ai: "claude",
+            id: "5be0a7c4".into(),
+            status: Status::SignedIn,
+        });
+        h.on_msg(AccountsMsg::Status {
+            ai: "claude",
+            id: "5be0a7c4".into(),
+            status: Status::SignedOut,
+        });
+        assert_eq!(h.move_block("claude", "5be0a7c4"), None);
+    }
+
+    /// Rule 1580: a sign-in tab closed with no login switches nothing, then or later; one closed right after its login
+    /// still counts.
+    #[test]
+    fn an_abandoned_sign_in_switches_nothing() {
+        let (mut h, io, seen) = hub();
+        h.start();
+        settle(&mut h, &seen);
+        h.add("codex");
+        settle(&mut h, &seen);
+        let new = h.store().codex.list.last().unwrap().id.clone();
+        io.set_no_login("codex", &new);
+        h.sign_in_opened("t", "codex", &new, 0);
+        h.sign_in_step(&|_| None);
+        settle(&mut h, &seen);
+        assert!(!h.signing_in());
+        assert_eq!(h.store().codex.active, DEFAULT_ID);
+        // "Sign in" in Settings later: the account is read, and it is not put in use.
+        io.set_read("codex", &new, "new@example.com", "Plus");
+        io.set_status("codex", &new, Status::SignedIn);
+        h.sign_in_opened("u", "codex", &new, 0);
+        h.sign_in_step(&|_| None);
+        let fx = settle(&mut h, &seen);
+        assert!(!fx.iter().any(|e| matches!(e, Effect::Added(_))));
+        assert_eq!(h.store().codex.active, DEFAULT_ID);
+        assert!(h.info().rows.iter().any(|r| r.email == "new@example.com"));
+        // Added, signed in, and the tab closed before its prompt showed.
+        h.add("codex");
+        settle(&mut h, &seen);
+        let third = h.store().codex.list.last().unwrap().id.clone();
+        io.set_read("codex", &third, "third@example.com", "Pro");
+        h.sign_in_opened("v", "codex", &third, 0);
+        h.sign_in_step(&|_| None);
+        settle(&mut h, &seen);
+        assert_eq!(h.store().codex.active, third);
+        h.switch("codex", DEFAULT_ID);
+        crate::accounts::set_active_dir("codex", None);
     }
 
     /// Rule 1538: Remove asks first, never takes the default, and the one in use falls back to the default.

@@ -481,7 +481,7 @@ fn offsets(picks: &[Pick], run: Option<&DragRun>) -> Vec<(f32, bool)> {
 impl AppCtl {
     /// The facts the items read now. Hidden sessions are not counted among the agents (rule 1302); no per-session
     /// number is read (rule 1418).
-    fn quick_facts(&self) -> Facts {
+    pub(super) fn quick_facts(&self) -> Facts {
         let now = crate::usage_feed::unix_now();
         let ai = self.quick_ai();
         let ind = self.hub.indicator();
@@ -769,19 +769,16 @@ impl AppCtl {
             .any(|id| matches!(*id, "ai.five_hour" | "ai.weekly" | "ai.models"));
         let ais = self.quick_ais();
         let ai = facts.ai;
-        let plan_wanted = shown_ids.contains(&"ai.plan") && facts.usage.plan.is_none();
         // The foot speaks for the selected AI (rule 1416).
         let foot = match ai {
-            AgentKind::Claude => {
-                qi::claude_foot(facts.limits_at, account, limits_ticked, plan_wanted, &tz)
-            }
+            AgentKind::Claude => qi::foot(facts.limits_at, account, limits_ticked, &tz),
             _ => {
                 let note = if ai == AgentKind::Codex {
                     self.quick.codex_note
                 } else {
                     self.quick.agy_note
                 };
-                let problem = qi::other_problem(ai, note, plan_wanted);
+                let problem = qi::other_problem(ai, note);
                 let missing = if limits_ticked && facts.limits_at.is_none() && note.is_none() {
                     format!("Asking {}.", ai.display_name())
                 } else {
@@ -836,7 +833,7 @@ impl AppCtl {
             .iter()
             .find(|r| r.item.kind == qi::Kind::Account)
             .map(|r| r.y);
-        self.push_quick_account(app, ai, account_y);
+        self.push_quick_account(app, ai, account_y, facts.usage.plan.as_deref());
         if self.quick.pushed.as_ref() == Some(&view) {
             return;
         }

@@ -28,14 +28,13 @@ pub const USAGE: &str = "usage";
 pub const PERF: &str = "perf";
 
 /// The usage section before anybody chose (provider tabs, rule 1462: one list for every AI): Weekly and Model limits
-/// ticked (as Weekly and Fable were, rule 1419); the 5-hour limit unticked (most plans have none); Plan and Credits
-/// before Agents.
+/// ticked (as Weekly and Fable were, rule 1419); the 5-hour limit unticked (most plans have none); Account (which shows
+/// the plan, so there is no Plan item) and Credits before Agents.
 /// No per-session number is offered: the card is app-wide (rule 1418).
-pub const USAGE_ITEMS: [&str; 7] = [
+pub const USAGE_ITEMS: [&str; 6] = [
     "ai.weekly",
     "ai.models",
     "ai.five_hour",
-    "ai.plan",
     "ai.account",
     "ai.credits",
     "ai.agents",
@@ -43,7 +42,8 @@ pub const USAGE_ITEMS: [&str; 7] = [
 pub const USAGE_ON: [&str; 3] = ["ai.weekly", "ai.models", "ai.account"];
 /// Items added after people had stored their lists, each ticked by default (rule 1537): a stored usage section that does
 /// not list one yet gets it after the item named here (else at the end), ticked, once. From then on it is in the list,
-/// so an untick stays.
+/// so an untick stays. The item named may be a retired one (`ai.plan`): the new item takes its place, and the retired
+/// id is dropped only after that.
 pub const ADDED_ON: [(&str, &str); 1] = [("ai.account", "ai.plan")];
 
 /// A stored usage section without an item of [`ADDED_ON`] gets it, ticked.
@@ -68,7 +68,8 @@ fn add_new_items(s: &mut QuickSection) {
 }
 /// Ids an earlier build offered and this one dropped for good: a stored list loses them silently (never kept as an
 /// unknown id, never counted as ticked). `claude.context` went on 2026-11-30: context is per session, not app-wide.
-pub const RETIRED: [&str; 1] = ["claude.context"];
+/// `ai.plan` went on 2026-12-13: the Account row shows the plan (Max, rule 1555).
+pub const RETIRED: [&str; 2] = ["claude.context", "ai.plan"];
 
 fn retired(id: &str) -> bool {
     RETIRED.contains(&id)
@@ -149,7 +150,7 @@ pub fn set_found_ais(s: &PrefStore, list: &[&str]) {
     }
 }
 
-/// The last plan each AI reported, so the Plan row shows it before a fresh reading and after a restart (rule 1529):
+/// The last plan each AI reported, so the card has it before a fresh reading and after a restart (rule 1529):
 /// JSON `{"claude":"Max 20x","agy":"Google AI Pro"}`. Plan names only, never anything from a login.
 pub const PLANS_KEY: &str = "flare.quickview.plans";
 /// The longest plan text kept.
@@ -332,6 +333,13 @@ pub fn quickview_switch_open(s: &PrefStore) -> bool {
 
 /// The ids of a JSON array, blanks, repeats and retired ids dropped; anything else in it is skipped.
 fn id_list(v: Option<&Value>) -> Vec<String> {
+    let mut out = id_list_with_retired(v);
+    out.retain(|id| !retired(id));
+    out
+}
+
+/// [`id_list`] with the retired ids still in, so [`add_new_items`] can put a new item where a retired one was.
+fn id_list_with_retired(v: Option<&Value>) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for id in v
         .and_then(Value::as_array)
@@ -339,7 +347,7 @@ fn id_list(v: Option<&Value>) -> Vec<String> {
         .flatten()
         .filter_map(Value::as_str)
         .map(str::trim)
-        .filter(|id| !id.is_empty() && !retired(id))
+        .filter(|id| !id.is_empty())
         .map(current_id)
     {
         if !out.iter().any(|o| o == id) {
@@ -366,7 +374,7 @@ fn parse(raw: &str) -> Option<Vec<QuickSection>> {
             .and_then(Value::as_str)
             .and_then(SectionStyle::from_key)
             .unwrap_or(SectionStyle::Bars);
-        let mut items = id_list(s.get("items"));
+        let mut items = id_list_with_retired(s.get("items"));
         let on = id_list(s.get("on"));
         for o in &on {
             if !items.contains(o) {
@@ -380,6 +388,7 @@ fn parse(raw: &str) -> Option<Vec<QuickSection>> {
             on,
         };
         add_new_items(&mut sec);
+        sec.items.retain(|i| !retired(i));
         out.push(sec);
     }
     Some(out)
@@ -517,7 +526,6 @@ mod tests {
                 "ai.weekly",
                 "ai.models",
                 "ai.five_hour",
-                "ai.plan",
                 "ai.account",
                 "ai.credits",
                 "ai.agents"
@@ -616,7 +624,6 @@ mod tests {
                 "plugin.ci",
                 "ai.five_hour",
                 "ai.models",
-                "ai.plan",
                 "ai.account",
                 "ai.credits",
                 "ai.agents"
@@ -635,7 +642,8 @@ mod tests {
         assert_eq!(quickview_sections(&s), default_sections());
     }
 
-    /// Rule 1537: Account joins a stored list once, ticked, after Plan; an untick then stays.
+    /// Rule 1537: Account joins a stored list once, ticked, where Plan was (Plan is retired, rule 1555); an untick then
+    /// stays.
     #[test]
     fn the_account_item_joins_a_stored_list_once_ticked() {
         let s = PrefStore::memory();
@@ -644,20 +652,36 @@ mod tests {
             r#"[{"id":"usage","items":["ai.weekly","ai.plan","ai.agents"],"on":["ai.weekly"]},{"id":"perf","items":["pc.cpu"],"on":[]}]"#,
         );
         let list = quickview_sections(&s);
-        assert_eq!(
-            list[0].items,
-            vec!["ai.weekly", "ai.plan", "ai.account", "ai.agents"]
-        );
+        assert_eq!(list[0].items, vec!["ai.weekly", "ai.account", "ai.agents"]);
         assert_eq!(list[0].on, vec!["ai.weekly", "ai.account"]);
         let mut next = list.clone();
         next[0].on.retain(|o| o != "ai.account");
         set_quickview_sections(&s, &next);
         let list = quickview_sections(&s);
         assert!(!list[0].is_on("ai.account"), "the untick stays");
-        assert_eq!(
-            list[0].items,
-            vec!["ai.weekly", "ai.plan", "ai.account", "ai.agents"]
+        assert_eq!(list[0].items, vec!["ai.weekly", "ai.account", "ai.agents"]);
+    }
+
+    /// Rule 1555: the Plan item is gone. A stored list with it, ticked or not, loads fine and drops it silently; the
+    /// rest keeps its order and ticks, and Account is not added twice.
+    #[test]
+    fn a_stored_plan_item_drops_silently() {
+        let s = PrefStore::memory();
+        s.set(
+            SECTIONS_KEY,
+            r#"[{"id":"usage","items":["ai.weekly","ai.plan","ai.account","ai.agents"],"on":["ai.weekly","ai.plan","ai.account"]},{"id":"perf","items":["pc.cpu"],"on":[]}]"#,
         );
+        let list = quickview_sections(&s);
+        assert_eq!(list[0].items, vec!["ai.weekly", "ai.account", "ai.agents"]);
+        assert_eq!(list[0].on, vec!["ai.weekly", "ai.account"]);
+        // Plan ticked but not listed: it does not join the items.
+        s.set(
+            SECTIONS_KEY,
+            r#"[{"id":"usage","items":["ai.account"],"on":["ai.plan"]},{"id":"perf","items":["pc.cpu"],"on":[]}]"#,
+        );
+        let list = quickview_sections(&s);
+        assert_eq!(list[0].items, vec!["ai.account"]);
+        assert!(list[0].on.is_empty(), "an untick of Account stays");
     }
 
     /// Rule 1418: a stored `claude.context` (v2's key or v1's) drops silently: not kept as an unknown id, not ticked.

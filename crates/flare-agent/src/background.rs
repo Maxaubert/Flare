@@ -15,8 +15,8 @@
 use regex::Regex;
 use std::sync::LazyLock;
 
-/// A rule of the prompt's box: a long run of box-drawing dashes.
-static RULE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*─{20,}\s*$").expect("RULE"));
+use crate::question::{is_rule, is_top_rule};
+
 /// The turn's summary line, kept current by Claude: "· 1 shell still running".
 static STILL_RUNNING: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)·\s*[0-9]+\s+(?:background\s+)?(?:shells?|tasks?|commands?)\s+still running\b")
@@ -30,12 +30,12 @@ static FOOTER_WORKFLOW: LazyLock<Regex> = LazyLock::new(|| {
 /// True when a shell or workflow is still running under this Claude screen.
 pub fn looks_like_background_work(rows: &[String]) -> bool {
     // The footer: the rows under the prompt box's lower rule.
-    let Some(last) = rows.iter().rposition(|r| RULE.is_match(r)) else {
+    let Some(last) = rows.iter().rposition(|r| is_rule(r)) else {
         return false;
     };
     // The turn's summary line lives in one place: the last text row above the prompt box's top rule.
     // The same words anywhere else are conversation (a quote, a log) and say nothing about now.
-    if let Some(top) = rows[..last].iter().rposition(|r| RULE.is_match(r))
+    if let Some(top) = rows[..last].iter().rposition(|r| is_top_rule(r))
         && rows[..top]
             .iter()
             .rev()
@@ -71,6 +71,22 @@ mod tests {
     fn a_shell_started_in_the_background_while_claude_says_it_still_runs() {
         // Claude's own summary line ("· 1 shell still running") is it waiting: that is work.
         assert!(looks_like_background_work(&screen("shellRunning")));
+    }
+
+    /// Rule 1582: the same screen in a named session (its name in the box's top rule) says the same.
+    #[test]
+    fn a_named_sessions_background_shell_is_seen_too() {
+        let mut named = screen("shellRunning");
+        let low = named.iter().rposition(|r| is_rule(r)).expect("the bottom");
+        let top = named[..low].iter().rposition(|r| is_rule(r)).expect("top");
+        named[top] = format!("{} fix the login page \u{2500}", "\u{2500}".repeat(40));
+        assert!(looks_like_background_work(&named));
+        let at = named
+            .iter()
+            .position(|r| r.contains("1 shell still running"))
+            .expect("the summary row");
+        named[at] = "\u{273b} Churned for 8s \u{b7} done 7:49".to_string();
+        assert!(!looks_like_background_work(&named));
     }
 
     #[test]

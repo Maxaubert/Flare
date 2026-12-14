@@ -3538,11 +3538,14 @@ have multiple accounts for a given ai so you can easily switch", and "in setting
 you can manage the account, change the avatar, you can see the status like is it logged in etc, you can delete or
 remove account, add new ones there too".
 
-- **Quick view.** A new item, Account (`ai.account`, ticked by default, after Plan): one row under the AI strip with
-  the avatar, the email and " · plan" in dim text. The whole row is the button (no caret). It opens a menu upward, kept
-  inside the window: one line per account of the AI the card shows (avatar, email, " · plan", a check on the account
-  in use), then "Add account" with a plain "+" at the same height. Picking a line switches the account in use. This
-  is the only place that switches. Mockup: `docs/mockups/2026-12-13-quickview-account-avatars.html`, variant H.
+- **Quick view.** A new item, Account (`ai.account`, ticked by default, where Plan was): one row at its place in the
+  list (after the limits, with Credits and Agents), with the avatar and the email on the left and the plan in dim text
+  at the right edge, where the other rows' values end. A long email is cut with "…" before the plan. The Plan item is
+  gone: the Account row shows the plan, and a stored list that names Plan drops it. The whole row is the button (no caret). It opens a menu upward, kept
+  inside the window: one line per account of the AI the card shows (avatar and email left, the plan at the right edge, a
+  check left of the plan on the account in use), then "Add account" with a plain "+" at the same height. Picking a line switches the account in use.
+  An account you add is in use as soon as its sign-in finished, with its email and plan shown; a sign-in you give up
+  switches nothing. Nothing else switches. Mockup: `docs/mockups/2026-12-13-quickview-account-avatars.html`, variant H.
 - **Avatars.** One default: the first letter, dark `#1a1a1a` on a light `#e8e6e3` rounded square. The other choice is
   your own picture (PNG or JPG), copied, cropped to its centre square and resized into the profile's `avatars` folder.
 - **Settings > Accounts.** A rail page after Agents with one table: avatar, Account (the email, and a read-only "In use"
@@ -3571,4 +3574,4 @@ remove account, add new ones there too".
   WSL is never moved (its new shell could not resume it), a moved tab keeps its own kind of shell, and an End you pick
   in the "Claude sessions" menu stands: the tab is not started again. Removing the account in use moves the open
   Claude tabs to the default account.
-- **Spec.** `docs/superpowers/specs/2026-12-13-accounts-design.md`. Rules 1533 to 1545.
+- **Spec.** `docs/superpowers/specs/2026-12-13-accounts-design.md`. Rules 1533 to 1546 and 1580 to 1585.

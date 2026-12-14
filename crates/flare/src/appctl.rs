@@ -2569,6 +2569,8 @@ impl AppCtl {
             crate::dictation_ctl::tab_gone(&id);
         }
         self.hub_known = self.handles.borrow().keys().cloned().collect();
+        // A sign-in tab that closed has its account read (rule 1581): no shell event may come after a close.
+        self.sign_in_step();
     }
 
     /// The rainbow switch moves the stops with it; the other changes arrive as `LookChanged`.

@@ -774,12 +774,12 @@ fn the_keys_walk_the_items_tick_and_move() {
     assert_eq!(p.take(), vec!["toggle ai.weekly"]);
     p.h.key_alt(&down);
     assert_eq!(p.take(), vec!["key ai.weekly 1 false"]);
-    for _ in 0..7 {
+    for _ in 0..6 {
         p.h.key_text(&down);
     }
-    assert_eq!(p.h.comp.get_hi(), 9, "over the Performance heading to CPU");
+    assert_eq!(p.h.comp.get_hi(), 8, "over the Performance heading to CPU");
     p.h.key_text(&up);
-    assert_eq!(p.h.comp.get_hi(), 7, "back over it to Agents working");
+    assert_eq!(p.h.comp.get_hi(), 6, "back over it to Agents working");
     let alt_shift_up = || {
         let alt = SharedString::from(char::from(Key::Alt));
         let shift = SharedString::from(char::from(Key::Shift));
@@ -1324,10 +1324,10 @@ fn screenshots_of_the_card_and_the_popover() {
             &[],
             SectionStyle::Dials,
         );
-        // Each AI with its own numbers: Weekly, Model limits, 5-hour and Plan in Bars (agy: its Gemini group only, no
+        // Each AI with its own numbers: Weekly, Model limits, 5-hour and Credits in Bars (agy: its Gemini group only, no
         // headings, rule 1530).
         let bars = sections(
-            &["ai.weekly", "ai.models", "ai.five_hour", "ai.plan"],
+            &["ai.weekly", "ai.models", "ai.five_hour", "ai.credits"],
             SectionStyle::Bars,
             &[],
             SectionStyle::Dials,
@@ -1435,8 +1435,14 @@ fn accounts() -> (crate::QuickAccount, Vec<crate::QuickAccount>) {
     (lines[0].clone(), lines)
 }
 
-/// The whole window with the account row on the card (under the strip) and, when `open`, its menu.
+/// The whole window with the account row on the card (at its place in the list: listed first, it still comes after the
+/// limits, so here it is the last row, rules 1462 and 1534) and, when `open`, its menu.
 fn window_with_account(s: f32, open: bool) -> Harness<AppWindow> {
+    window_with_account_as(s, open, None)
+}
+
+/// [`window_with_account`] with the account in use's email replaced by `email` (on the card and in the menu).
+fn window_with_account_as(s: f32, open: bool, email: Option<&str>) -> Harness<AppWindow> {
     let list = sections(
         &["ai.account", "ai.weekly", "ai.five_hour"],
         SectionStyle::Bars,
@@ -1478,7 +1484,11 @@ fn window_with_account(s: f32, open: bool) -> Harness<AppWindow> {
     c.set_quick_ais(ModelRc::new(VecModel::from(three_ais(0))));
     c.set_quick_ai_sel(0);
     c.set_quick_strip_y(strip_y);
-    let (current, lines) = accounts();
+    let (mut current, mut lines) = accounts();
+    if let Some(e) = email {
+        current.email = e.into();
+        lines[0].email = e.into();
+    }
     c.set_quick_account(current);
     c.set_quick_account_lines(ModelRc::new(VecModel::from(lines)));
     c.set_quick_account_y(account_y);
@@ -1493,8 +1503,8 @@ fn window_with_account(s: f32, open: bool) -> Harness<AppWindow> {
     h
 }
 
-/// Rule 1534: the account row sits under the strip, and its menu opens upward, above the row and inside the window,
-/// one 32 px line per account and "Add account" after a rule.
+/// Rule 1534: the account row sits at its place in the list (here the last row), and its menu opens upward, above the
+/// row and inside the window, one 32 px line per account and "Add account" after a rule.
 #[test]
 fn the_account_menu_opens_upward_inside_the_window() {
     for s in [1.0_f32, 1.5] {
@@ -1515,35 +1525,57 @@ fn the_account_menu_opens_upward_inside_the_window() {
     }
 }
 
-/// The check on the account in use spans 9.6 of the glyph's 16 units at 12 px, plus its 1.6 px stroke, at every scale.
+/// The inked runs of the account menu's line `i`, right to left, each as (left, right) in px from the line's left edge.
+/// Ink closer together than 6 px is one run, so a line reads as its plan, its check when it has one, its email and its
+/// avatar. The second answer is the line's width.
+fn account_line_runs(h: &Harness<AppWindow>, i: usize) -> (Vec<(f32, f32)>, f32) {
+    let (f, c, s) = (h.render(), &h.comp, h.phys(1000.0) as f32 / 1000.0);
+    let menu_w = c.get_quick_account_w().max(260.0);
+    let menu_h = 5.0 * 2.0 + 3.0 * 32.0 + 9.0 + 32.0;
+    let menu_x = c.get_quick_account_x().min(1000.0 - menu_w - 4.0).max(4.0);
+    let menu_y = (c.get_quick_account_top() - menu_h - 4.0).max(4.0);
+    let (x, w) = (menu_x + 5.0, menu_w - 10.0);
+    let top = menu_y + 5.0 + 32.0 * i as f32;
+    // The line's ground, between the avatar and the email.
+    let ground = f.px(h.phys(x + 32.0), h.phys(top + 16.0));
+    let ink = |p: [u8; 4]| (0..3).any(|k| p[k].abs_diff(ground[k]) > 40);
+    let mut runs: Vec<(f32, f32)> = Vec::new();
+    for px in (h.phys(x)..h.phys(x + w)).rev() {
+        if !(h.phys(top + 4.0)..h.phys(top + 28.0)).any(|y| ink(f.px(px, y))) {
+            continue;
+        }
+        let (l, r) = (px as f32 / s - x, (px + 1) as f32 / s - x);
+        match runs.last_mut() {
+            Some(run) if run.0 - r < 6.0 => run.0 = l,
+            _ => runs.push((l, r)),
+        }
+    }
+    (runs, w)
+}
+
+const LONG_EMAIL: &str = "a.very.long.name.for.testing@a-long-company-domain.example.com";
+
+/// Rule 1585: in the menu the email starts at the left and every line's plan ends at the line's right edge (8 px in, as
+/// the avatar is at the left), with nothing between them but the check of the account in use, which touches neither and
+/// draws at full size (9.6 of the glyph's 16 units at 12 px, plus its 1.6 px stroke). A long email is cut before them.
 #[test]
-fn the_account_menus_check_draws_at_full_size_at_every_scale() {
+fn the_account_menus_plans_end_at_the_right_edge_clear_of_the_check() {
     for s in SCALES {
-        let h = window_with_account(s, true);
-        let f = h.render();
-        let c = &h.comp;
-        let menu_w = c.get_quick_account_w().max(260.0);
-        let menu_h = 5.0 * 2.0 + 3.0 * 32.0 + 9.0 + 32.0;
-        let menu_x = c.get_quick_account_x().min(1000.0 - menu_w - 4.0).max(4.0);
-        let menu_y = (c.get_quick_account_top() - menu_h - 4.0).max(4.0);
-        // The first line (the account in use): its check sits 22 px in from the line's right edge.
-        let line_right = menu_x + 5.0 + (menu_w - 10.0);
-        let bright = |p: [u8; 4]| p[0] > 150 && p[1] > 150 && p[2] > 150;
-        let (l, _, r, _) = f
-            .bbox_where(
-                h.phys(line_right - 26.0),
-                h.phys(menu_y + 5.0 + 4.0),
-                h.phys(line_right - 6.0),
-                h.phys(menu_y + 5.0 + 28.0),
-                bright,
-            )
-            .expect("the check");
-        let w = (r + 1 - l) as f32 / s;
-        let want = 9.6 / 16.0 * 12.0 + 1.6;
-        assert!(
-            (w - want).abs() <= 1.5,
-            "@{s}: the check is {w} px wide, want {want}"
-        );
+        for email in [None, Some(LONG_EMAIL)] {
+            let h = window_with_account_as(s, true, email);
+            for i in 0..3 {
+                let (runs, w) = account_line_runs(&h, i);
+                let at = format!("@{s} line {i} {email:?}: {runs:?}");
+                assert_eq!(runs.len(), if i == 0 { 4 } else { 3 }, "{at}");
+                assert!(near(runs[0].1, w - 8.0, 1.5), "the plan's end {at}");
+                if i == 0 {
+                    let check = runs[1].1 - runs[1].0;
+                    assert!(near(check, 9.6 / 16.0 * 12.0 + 1.6, 1.5), "the check {at}");
+                }
+                let email = runs[runs.len() - 2];
+                assert!(near(email.0, 36.0, 2.0), "the email's start {at}");
+            }
+        }
     }
 }
 
@@ -1563,6 +1595,14 @@ fn screenshots_of_the_account_row_and_menu() {
         window_with_account(s, true)
             .render()
             .save_png(&dir.join(format!("quick-account-menu-{pct}.png")))
+            .unwrap();
+        window_with_account_as(s, false, Some(LONG_EMAIL))
+            .render()
+            .save_png(&dir.join(format!("quick-account-row-long-{pct}.png")))
+            .unwrap();
+        window_with_account_as(s, true, Some(LONG_EMAIL))
+            .render()
+            .save_png(&dir.join(format!("quick-account-menu-long-{pct}.png")))
             .unwrap();
     }
 }

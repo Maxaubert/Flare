@@ -272,7 +272,8 @@ pub struct RunOpts {
     pub set: Vec<(String, std::ffi::OsString)>,
     /// Variables taken out (any case on Windows).
     pub remove: Vec<&'static str>,
-    /// Below-normal priority (a check is never in a hurry).
+    /// Below-normal priority (a check is never in a hurry). Windows only.
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub low: bool,
     /// Read stderr too, after stdout: `codex login status` prints its answer there (rule 1546).
     pub stderr: bool,
