@@ -1658,8 +1658,11 @@ fn vertical_b(ctx: &mut Ctx, app: &mut App) -> Result<(), String> {
         ),
     );
     // PT: run.mjs:2600
+    // The sidebar is read just under the last tab: the quick view card takes the space above New tab, and it grows with
+    // its rows.
     let wear = sn.as_ref().is_some_and(|sn| {
-        near(sn.at(dv(nav_w / 2.0, k), dv(500.0, k)), secondary, 8)
+        let bare = dv(last_bottom + 20.0, k);
+        near(sn.at(dv(nav_w / 2.0, k), bare), secondary, 8)
             && near(
                 sn.at(dv(nav_w + 100.0, k), dv(BAR_H / 2.0, k)),
                 secondary,

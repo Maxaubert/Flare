@@ -3545,14 +3545,16 @@ remove account, add new ones there too".
   inside the window: one line per account of the AI the card shows (avatar and email left, the plan at the right edge, a
   check left of the plan on the account in use), then "Add account" with a plain "+" at the same height. Picking a line switches the account in use.
   An account you add is in use as soon as its sign-in finished, with its email and plan shown; a sign-in you give up
-  switches nothing. Nothing else switches. Mockup: `docs/mockups/2026-12-13-quickview-account-avatars.html`, variant H.
+  switches nothing and leaves nothing: the new account is in no list before its sign-in finished, and "Add account"
+  pressed again goes on with the same one. Nothing else switches. Mockup: `docs/mockups/2026-12-13-quickview-account-avatars.html`, variant H.
 - **Avatars.** One default: the first letter, dark `#1a1a1a` on a light `#e8e6e3` rounded square. The other choice is
   your own picture (PNG or JPG), copied, cropped to its centre square and resized into the profile's `avatars` folder.
 - **Settings > Accounts.** A rail page after Agents with one table: avatar, Account (the email, and a read-only "In use"
   tag), AI, Plan, Status and a ⋯ menu ("Change avatar…", "Use the default avatar", "Sign in again", "Open its folder",
   then "Remove account" in red). Remove asks in the row. A press on the avatar opens the file picker at once.
   "+ Add account…" asks which AI (Claude or Codex) and opens a tab that runs that AI's sign-in in the new account's own
-  folder. Mockup: `docs/mockups/2026-12-13-settings-accounts.html`.
+  folder. The account joins the table once that sign-in finished (rule 1617).
+  Mockup: `docs/mockups/2026-12-13-settings-accounts.html`.
 - **Status.** A dot with a halo and the words in the dot's colour: Signed in (green, the halo breathes unless
   animations are off, "Checked N min ago" under it), Login expired (amber, "Sign in again"), Signed out (red, "Sign
   in"), Checking… (a grey turning ring). Checks run only while the page shows (once when it opens, again after 5 min).
@@ -3588,4 +3590,4 @@ remove account, add new ones there too".
   in the "Claude sessions" menu stands: the tab is not started again. Removing the account in use moves the open
   Claude tabs to the default account, else to the next one.
 - **Spec.** `docs/superpowers/specs/2026-12-13-accounts-design.md`. Rules 1533 to 1546, 1582 to 1587 and
-  1600 to 1609.
+  1600 to 1609, and 1617.

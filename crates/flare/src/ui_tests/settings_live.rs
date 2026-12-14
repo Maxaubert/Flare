@@ -633,7 +633,8 @@ fn the_default_account_is_removed_from_the_page() {
         // Last: its sign-in tab comes to the front.
         f.b()
             .invoke_row_button(format!("{EMPTY_PREFIX}codex").into(), "add".into());
-        assert_eq!(hub.borrow().store().codex.list.len(), 1, "Add account");
+        assert_eq!(hub.borrow().store().codex.adding.len(), 1, "Add account");
+        assert!(hub.borrow().no_account("codex"), "not before its sign-in");
         crate::accounts::set_active_dir("claude", None);
         crate::accounts::set_active_dir("codex", None);
     }

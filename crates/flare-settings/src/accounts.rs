@@ -63,7 +63,7 @@ impl std::fmt::Debug for Email {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Account {
     pub id: String,
-    /// Last read; `None` until the first read (a new account before its sign-in).
+    /// Last read; `None` until the first read, and for a login that names no email.
     pub email: Option<Email>,
     /// Last read ("Ultra", "Pro").
     pub plan: Option<String>,
@@ -71,6 +71,9 @@ pub struct Account {
     pub avatar: bool,
     /// The email this account had before another login took its place (rule 1606); `None` when none did.
     pub was: Option<Email>,
+    /// An extra account a login was seen in while no email could be read of it (rule 1617): it was signed in once, so
+    /// it is never taken for one whose sign-in was given up. An email says the same, so this is false with one.
+    pub signed: bool,
 }
 
 impl Account {
@@ -81,11 +84,23 @@ impl Account {
             plan: None,
             avatar: false,
             was: None,
+            signed: false,
         }
     }
 
     pub fn is_default(&self) -> bool {
         self.id == DEFAULT_ID
+    }
+
+    /// Nothing here says this extra account was ever signed in (rule 1617): an entry an older Flare made before the
+    /// sign-in. Only its folder and the AI's own program can tell for sure.
+    pub fn never_signed(&self) -> bool {
+        !self.is_default()
+            && !self.signed
+            && !self.avatar
+            && self.email.is_none()
+            && self.plan.is_none()
+            && self.was.is_none()
     }
 }
 
@@ -111,6 +126,9 @@ pub struct AiAccounts {
     pub default_removed: bool,
     /// Extra accounts taken off the list whose folder is still there (rule 1602): a session may still run under them.
     pub leaving: Vec<String>,
+    /// Extra accounts whose sign-in has not finished (rule 1617): their folder is there, and they are no account yet, so
+    /// nothing that shows, counts or picks accounts sees them.
+    pub adding: Vec<String>,
     /// An account was removed at some time: conversations it started may still be resumed under another one, so a
     /// resume keeps its leave to cross accounts (rule 1602).
     pub crossed: bool,
@@ -123,6 +141,7 @@ impl Default for AiAccounts {
             list: vec![Account::new(DEFAULT_ID)],
             default_removed: false,
             leaving: Vec::new(),
+            adding: Vec::new(),
             crossed: false,
         }
     }
@@ -135,6 +154,11 @@ impl AiAccounts {
 
     fn find_mut(&mut self, id: &str) -> Option<&mut Account> {
         self.list.iter_mut().find(|a| a.id == id)
+    }
+
+    /// `id` is an account, or one whose sign-in has not finished (rule 1617): a tab may run in its folder.
+    pub fn knows(&self, id: &str) -> bool {
+        self.find(id).is_some() || self.adding.iter().any(|x| x == id)
     }
 
     /// The account in use; `None` when there is none (rule 1601).
@@ -260,6 +284,60 @@ impl Accounts {
         true
     }
 
+    /// Remembers the folder of an account whose sign-in is about to start (rule 1617). False as for
+    /// [`Accounts::add`].
+    pub fn begin(&mut self, ai: &str, id: &str) -> bool {
+        if dir_rel(ai, id).is_none() {
+            return false;
+        }
+        let Some(a) = self.of_mut(ai).filter(|a| !a.knows(id)) else {
+            return false;
+        };
+        a.adding.push(id.to_string());
+        true
+    }
+
+    /// Its sign-in finished (rule 1617): it is an account from now on. False when it was not being added.
+    pub fn finish(&mut self, ai: &str, id: &str) -> bool {
+        if !self.forget(ai, id) || !self.add(ai, id) {
+            return false;
+        }
+        self.saw_login(ai, id);
+        true
+    }
+
+    /// Its sign-in was given up and its folder is gone (rule 1617). False when it was not being added.
+    pub fn forget(&mut self, ai: &str, id: &str) -> bool {
+        let Some(a) = self.of_mut(ai) else {
+            return false;
+        };
+        let n = a.adding.len();
+        a.adding.retain(|x| x != id);
+        a.adding.len() != n
+    }
+
+    /// A listed account an older Flare made before its sign-in, which never came (rule 1617): it waits for one out of
+    /// the list. False for one in use or one that shows any sign of a login.
+    pub fn unlist(&mut self, ai: &str, id: &str) -> bool {
+        let Some(a) = self.of_mut(ai) else {
+            return false;
+        };
+        if a.active == id || !a.find(id).is_some_and(Account::never_signed) {
+            return false;
+        }
+        a.list.retain(|x| x.id != id);
+        a.adding.push(id.to_string());
+        true
+    }
+
+    /// A login was seen in this extra account (rule 1617). False when that was known.
+    pub fn saw_login(&mut self, ai: &str, id: &str) -> bool {
+        self.of_mut(ai)
+            .and_then(|a| a.find_mut(id))
+            .filter(|x| !x.is_default() && x.email.is_none())
+            .is_some_and(|x| !std::mem::replace(&mut x.signed, true))
+    }
+
     /// Adds an extra account. False for an AI that keeps one login, a bad id, or one already there.
     pub fn add(&mut self, ai: &str, id: &str) -> bool {
         if dir_rel(ai, id).is_none() {
@@ -276,7 +354,7 @@ impl Accounts {
     }
 
     /// Takes an account out (agy's never goes). When it was in use, the default is in use again, or with no default the
-    /// next in the list (after the last one, the first), or none is left (rule 1601). An extra account's folder is
+    /// next one that has signed in (after the last one, the first), or none is (rule 1601). An extra account's folder is
     /// remembered in `leaving` until it is deleted (rule 1602). False when nothing was taken out.
     pub fn remove(&mut self, ai: &str, id: &str) -> bool {
         let Some(a) = self.of_mut(ai) else {
@@ -296,12 +374,11 @@ impl Accounts {
             a.leaving.push(id.to_string());
         }
         if a.active == id {
-            // The default, else the next one; one that never signed in only when nothing else is left.
+            // The default, else the next one; never one that never signed in (rule 1617).
             let next = || a.list[at..].iter().chain(&a.list[..at]);
             a.active = a
                 .find(DEFAULT_ID)
-                .or_else(|| next().find(|x| x.email.is_some()))
-                .or_else(|| next().next())
+                .or_else(|| next().find(|x| !x.never_signed()))
                 .map_or(DEFAULT_ID, |x| x.id.as_str())
                 .to_string();
         }
@@ -372,6 +449,7 @@ impl Accounts {
             let before = acc.email.take().filter(|b| !b.same(&e));
             acc.was = acc.was.take().or(before).filter(|w| !w.same(&e));
             acc.email = Some(e);
+            acc.signed = false;
             changed = true;
         }
         if let Some(p) = plan.as_deref().and_then(clean_plan)
@@ -413,9 +491,13 @@ fn parse_ai(ai: &str, v: Option<&Value>) -> AiAccounts {
             Some(Value::String(s)) if Some(s.as_str()) == avatar_rel(ai, id).as_deref() => true,
             Some(_) => continue,
         };
+        let email = e.get("email").and_then(Value::as_str).and_then(Email::new);
         let acc = Account {
             id: id.to_string(),
-            email: e.get("email").and_then(Value::as_str).and_then(Email::new),
+            signed: id != DEFAULT_ID
+                && email.is_none()
+                && e.get("signed").and_then(Value::as_bool) == Some(true),
+            email,
             plan: e.get("plan").and_then(Value::as_str).and_then(clean_plan),
             avatar,
             was: e.get("was").and_then(Value::as_str).and_then(Email::new),
@@ -432,18 +514,20 @@ fn parse_ai(ai: &str, v: Option<&Value>) -> AiAccounts {
         out.default_removed = true;
         out.list.remove(0);
     }
-    for id in o
-        .get("leaving")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-    {
-        if dir_rel(ai, id).is_some()
-            && out.find(id).is_none()
-            && !out.leaving.iter().any(|x| x == id)
-        {
-            out.leaving.push(id.to_string());
+    let ids = |k: &str| {
+        let v = o.get(k).and_then(Value::as_array).into_iter().flatten();
+        v.filter_map(Value::as_str)
+            .filter(|id| dir_rel(ai, id).is_some())
+            .map(str::to_string)
+    };
+    for id in ids("leaving") {
+        if out.find(&id).is_none() && !out.leaving.contains(&id) {
+            out.leaving.push(id);
+        }
+    }
+    for id in ids("adding") {
+        if !out.knows(&id) && !out.leaving.contains(&id) {
+            out.adding.push(id);
         }
     }
     match o.get("active").and_then(Value::as_str) {
@@ -482,6 +566,9 @@ fn ai_json(ai: &str, a: &AiAccounts) -> Value {
             if let Some(was) = &acc.was {
                 v["was"] = json!(was.as_str());
             }
+            if acc.signed {
+                v["signed"] = json!(true);
+            }
             v
         })
         .collect();
@@ -495,6 +582,9 @@ fn ai_json(ai: &str, a: &AiAccounts) -> Value {
     }
     if !a.leaving.is_empty() {
         v["leaving"] = json!(a.leaving);
+    }
+    if !a.adding.is_empty() {
+        v["adding"] = json!(a.adding);
     }
     v
 }
@@ -631,6 +721,7 @@ mod tests {
         assert!(!a.remove("agy", DEFAULT_ID));
         a.add("claude", "3fa9c2d1");
         a.add("claude", "5be0a7c4");
+        a.set_read("claude", "3fa9c2d1", em("w@x.com"), None);
         assert!(a.remove("claude", DEFAULT_ID));
         assert!(!a.remove("claude", DEFAULT_ID), "once");
         assert_eq!(a.active_id("claude"), "3fa9c2d1");
@@ -642,8 +733,9 @@ mod tests {
         assert_eq!(
             signed.active_id("claude"),
             "0000000a",
-            "never one with no sign-in before one that has an email"
+            "never one that never signed in"
         );
+        assert!(a.saw_login("claude", "5be0a7c4"), "a login with no email");
         assert_eq!(parse(&to_json(&a)), a, "a restart does not bring it back");
         assert!(a.remove("claude", "3fa9c2d1"));
         assert_eq!(a.active_id("claude"), "5be0a7c4");
@@ -659,7 +751,14 @@ mod tests {
         assert!(a.restore_default("claude") && !a.restore_default("claude"));
         assert_eq!(a.claude.list[0].id, DEFAULT_ID);
         let text = to_json(&Accounts::default());
-        for k in ["default_removed", "crossed", "leaving", "was"] {
+        for k in [
+            "default_removed",
+            "crossed",
+            "leaving",
+            "was",
+            "adding",
+            "signed",
+        ] {
             assert!(!text.contains(k), "{k} only when needed");
         }
         // Junk: the default is dropped whatever the list says, and a folder is only named by a valid id.
@@ -672,6 +771,46 @@ mod tests {
         assert_eq!(a.claude.list.len(), 1);
         assert_eq!(a.claude.leaving, ["0000000a"]);
         assert_eq!(a.agy, AiAccounts::default());
+    }
+
+    /// Rule 1617: an account being added is no account: not listed, not counted, not one to pick or fall back to, also
+    /// after a restart. It is one once its sign-in finished. A listed one leaves the list only with no sign of a login.
+    #[test]
+    fn an_account_being_added_is_in_no_list() {
+        let mut a = Accounts::default();
+        assert!(!a.begin("agy", "3fa9c2d1") && !a.begin("claude", "BAD"));
+        assert!(a.begin("claude", "3fa9c2d1") && !a.begin("claude", "3fa9c2d1"));
+        assert!(a.claude.knows("3fa9c2d1") && a.claude.find("3fa9c2d1").is_none());
+        assert!(!a.claude.several() && !a.set_active("claude", "3fa9c2d1"));
+        assert_eq!(parse(&to_json(&a)), a);
+        assert!(a.remove("claude", DEFAULT_ID));
+        assert!(a.claude.active().is_none() && !a.remove("claude", "3fa9c2d1"));
+        assert!(a.finish("claude", "3fa9c2d1") && !a.finish("claude", "3fa9c2d1"));
+        assert!(a.claude.list[0].signed && a.claude.adding.is_empty());
+        assert_eq!(parse(&to_json(&a)), a, "its login is remembered");
+        assert!(!a.unlist("claude", "3fa9c2d1"), "it was signed in");
+        a.set_read("claude", "3fa9c2d1", em("a@x.com"), None);
+        assert!(!a.claude.list[0].signed, "the email says it");
+        assert_eq!(parse(&to_json(&a)), a);
+        // An older Flare's entry.
+        a.add("claude", "5be0a7c4");
+        a.set_active("claude", "5be0a7c4");
+        assert!(!a.unlist("claude", "5be0a7c4"), "in use");
+        a.set_active("claude", "3fa9c2d1");
+        assert!(a.unlist("claude", "5be0a7c4"));
+        assert_eq!(a.claude.adding, ["5be0a7c4"]);
+        assert!(a.forget("claude", "5be0a7c4") && !a.forget("claude", "5be0a7c4"));
+        // With the other one gone, one that never signed in is not in use.
+        a.add("claude", "0000000a");
+        a.remove("claude", "3fa9c2d1");
+        assert!(a.claude.active().is_none());
+        // Junk, and an id that is listed or leaving too.
+        let a = parse(
+            r#"{"claude":{"leaving":["0000000b"],"adding":["../x","default","3fa9c2d1","0000000b","0000000c","0000000c"],
+            "list":[{"id":"3fa9c2d1","dir":"accounts/claude/3fa9c2d1"}]},"agy":{"adding":["0000000c"]}}"#,
+        );
+        assert_eq!(a.claude.adding, ["0000000c"]);
+        assert!(a.agy.adding.is_empty());
     }
 
     /// Rule 1606: another email in an account's place is noticed and kept until the first one is back or the person

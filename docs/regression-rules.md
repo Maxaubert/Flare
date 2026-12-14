@@ -6792,7 +6792,7 @@ inherited value whatever its case. The account variables are part of the warm sp
 account is never adopted by a tab of another. Held by `a_tab_gets_the_variables_of_its_extra_accounts_only`
 (`accounts.rs`), `a_switch_changes_what_new_tabs_get` (`accounts_page.rs`) and the `flare-shells` `env.rs` tests. Source: Max, 2026-12-13 ("it needs a drop down since we're gonna use it to have multiple accounts for a given ai so you can easily switch").
 
-1536. **Statuses are checked only while the Accounts page shows and after a sign-in (rule 1587), for a removed default account (rule 1603) and for a typed "/login" (rule 1604), and the usage follows the account in use.** A check
+1536. **Statuses are checked only while the Accounts page shows and after a sign-in (rule 1587), for a removed default account (rule 1603) for a typed "/login" (rule 1604) and for an account that never signed in (rule 1617), and the usage follows the account in use.** A check
 runs `claude auth status` (with the API key and token variables removed), `codex login status` or `agy login --status`
 on a worker with no window, at below-normal priority, stdin closed, a 20 s budget and the whole tree killed on a
 timeout. Once when the page opens and again after 5 min. The quick view reads the login of the account in use only;
@@ -6803,8 +6803,10 @@ is not heard. Held by `the_status_signals` (`accounts.rs`), `the_page_checks_onc
 1537. **Add account opens a sign-in tab, never an agent tab.** "+ Add account…" (Settings) or "Add account" (quick
 view) makes the account's folder, then opens a tab in the home folder that types the fixed line `claude auth login` or
 `codex login` with the account's variable: no agent, no reveal, no session saved. The markers `claude:login` and
-`codex:login` are the only new command lines and pass `valid_resume`. agy has no Add account. Held by
-`add_makes_the_folder_then_signs_in` (`accounts_page.rs`) and `accepts_the_new_claude_marker_and_nothing_near_it`
+`codex:login` are the only new command lines and pass `valid_resume`. agy has no Add account. The account is listed
+only once its sign-in finished, and pressed again before that Add account goes on with the same one, for Claude and for
+Codex (rule 1617): its sign-in tab comes to the front while the sign-in runs, else a new tab starts it again. Held by
+`add_makes_the_folder_then_signs_in` and `add_again_uses_the_unfinished_account` (`accounts_page.rs`) and `accepts_the_new_claude_marker_and_nothing_near_it`
 (`flare-agent` `resume.rs`). Source: Max, 2026-12-13 ("in settings add a new tab called accounts, here you can manage the account, change the avatar, you can see the status like is it logged in etc, you can delete or remove account, add new ones there too").
 
 1538. **Remove asks in the row, unlinks first, and never reaches the user's own folder.** This rule is
@@ -6941,13 +6943,13 @@ and touches neither the plan nor the email; a long email is cut with "…" befor
 `the_account_menus_plans_end_at_the_right_edge_clear_of_the_check` (`ui_tests` `quick_view.rs`) at every scale, and seen
 in the images of `screenshots_of_the_account_row_and_menu` (`FLARE_ACCOUNTS_SHOTS`). Source: Max, 2026-12-13.
 
-1586. **An added account is in use once its sign-in finished; an abandoned one switches nothing.** "Add account" in the
+1586. **An added account is in use once its sign-in finished; an abandoned one switches nothing and goes.** "Add account" in the
 quick view and "+ Add account…" in Settings both do this: when the new account's sign-in ended and it reads as signed
 in (its login file, or the AI's own status check), it becomes the account in use by the same path as a pick, so the
 open Claude tabs get their moves (rule 1544). A sign-in stopped with Ctrl+C keeps its tab: signing in from there later
-still counts. A sign-in tab closed with no login gives the adding up: nothing switches, then or after a later "Sign
-in". "Sign in" and "Sign in again" never switch. Adding is remembered for this run of Flare only. Held by
-`a_finished_sign_in_shows_the_account_and_puts_it_in_use` and `an_abandoned_sign_in_switches_nothing`
+still counts. A sign-in tab closed with no login gives the adding up: nothing switches, and the account and its folder
+go (rule 1617). "Sign in" and "Sign in again" never switch. Held by
+`a_finished_sign_in_shows_the_account_and_puts_it_in_use` and `an_abandoned_sign_in_leaves_nothing`
 (`accounts_page.rs`) and `an_added_account_is_in_use_once_its_sign_in_ends` (`appctl` `claude_sessions_tests.rs`).
 Source: Max, 2026-12-13.
 
@@ -6975,7 +6977,7 @@ No test may run the real program for the default account: it would sign the deve
 (`ui_tests` `settings_live.rs`). Source: Max, 2026-12-14 ("i should be able to remove the active account in settings"; he chose "Remove and sign out").
 
 1601. **The next account takes over, and no account at all is a state the window shows.** When the account in use is
-removed, the default is in use if it is listed, else the next account (one that has signed in first), and open Claude
+removed, the default is in use if it is listed, else the next account that has signed in (never one with no sign of a login, rule 1617), and open Claude
 tabs follow as after a pick (rule 1544). With none left, Settings shows one "No account" row for that AI with "Add
 account", and the quick view's row says "No account" with "Add account" at the right: a press adds one at once, or
 opens the menu when another account waits there. New tabs still open, with no account variable, so Claude asks for its
@@ -7012,8 +7014,8 @@ it again. When the page opens Codex is asked also with no login file (a login in
 own "/login" writes over the account the tab runs on. The plugin's hooks module (`claude-plugin/hooks/login.ts`,
 `command.run`) answers it: it runs `flare-mcp --login`, which calls `accounts.login` with the tab's token, and Flare
 opens a sign-in tab. "Add account" when the tab's login works (or its account is not listed any more). Typed again, the
-sign-in tab of the same account comes to the front while its sign-in runs; an added account that never signed in is used again, so there is never a second
-empty one. When Flare is there and does not take it, the person is told where to go and Claude's own "/login" does not
+sign-in tab of the same account comes to the front while its sign-in runs; an added account whose sign-in has not finished is used again (rule 1617), so there is never a second
+one. When Flare is there and does not take it, the person is told where to go and Claude's own "/login" does not
 run. Outside a Flare tab (no `FLARE_TAB_TOKEN` or `FLARE_MCP_EXE`, Flare ended, the tab closed) Claude's own runs as
 ever. No mod, plugin, remote link or bridge can call `accounts.login`. Needs a Claude Code that runs hooks modules
 (proved with 2.1.346); on an older one "/login" is Claude's own and rule 1606 catches it. Held by
@@ -7085,3 +7087,23 @@ and no link is made in it. Held by
 `a_folder_made_again_waits_for_its_tabs_and_a_new_account_keeps_its_own` (`accounts_page.rs`),
 `a_folder_made_again_goes_only_when_it_holds_nothing_of_the_users`, `a_broken_list_makes_no_folder_a_removed_one` and
 `a_gone_pick_is_settled_on_the_account_in_use` (`accounts.rs`). Source: found 2026-12-14, the same case.
+
+1617. **An added account is an account only once its sign-in finished.** Until then its id is only under `adding` in
+`accounts.json`, so Settings, the quick view and its menu, the count of accounts, the next account (rule 1601) and the
+leave to resume across accounts do not know it. A finished sign-in lists it and puts it in use (rule 1586). Given up, it
+goes: with no tab of its sign-in open and no open tab's shell naming its folder, a worker deletes the folder, links
+first (rule 1538), and the id. That needs proof that there is no login: no file shows one, the folder has no conversation
+of its own, and the AI's own status command says signed out in its own words. A program that is missing, fails, is too
+late or says something else is doubt: the folder stays, hidden, and is looked at again after 5 min and when the Accounts
+page opens. A login found there lists the account. A restart does the same once the saved tabs are back; a restored
+tab that names the folder is its sign-in tab again. An entry an older Flare listed before its sign-in (no email, plan,
+picture or login) is taken off the list at start on the same proof, and is never the one in use. An account that was
+signed in once stays listed, signed out or expired too: its email says so, or `signed` where no email could be read. It
+shows as "New account" then. Held by `an_account_being_added_is_in_no_list` (`flare-settings` `accounts.rs`),
+`an_added_account_shows_only_once_it_is_signed_in`, `add_again_uses_the_unfinished_account`,
+`add_again_never_meets_the_delete`, `an_abandoned_sign_in_leaves_nothing` and
+`a_left_over_new_account_goes_at_start_and_any_doubt_keeps_it` (`accounts_page.rs`),
+`a_given_up_folder_goes_only_when_signed_out_for_sure` (`accounts.rs`), `a_left_over_new_account_goes_after_a_restart`
+and `a_restored_sign_in_tab_keeps_its_account_until_it_closes` (`appctl` `account_remove_tests.rs`) and
+`a_closed_sign_in_tab_with_no_login_leaves_nothing` (`appctl` `claude_sessions_tests.rs`). Source: Max, 2026-12-14 ("i
+only want the new account to show up after its added").

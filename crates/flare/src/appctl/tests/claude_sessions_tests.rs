@@ -653,8 +653,9 @@ fn an_added_account_is_in_use_once_its_sign_in_ends() {
     f.wait_made(&home);
     let hub = f.ctl.borrow().accounts_hub().expect("the accounts");
     let active = || hub.borrow().store().active_id("claude").to_string();
-    let new = hub.borrow().store().claude.list.last().unwrap().id.clone();
+    let new = hub.borrow().store().claude.adding[0].clone();
     later(&f, 1000);
+    assert!(hub.borrow().info().rows.iter().all(|r| r.id != new));
     assert_eq!(active(), crate::accounts::DEFAULT_ID, "still signing in");
     io.set_read("claude", &new, "new@example.com", "Max 5x");
     io.set_status("claude", &new, crate::accounts::Status::SignedIn);
@@ -670,11 +671,18 @@ fn an_added_account_is_in_use_once_its_sign_in_ends() {
     crate::accounts::set_active_dir("claude", None);
 }
 
-/// Rule 1586: the sign-in tab closed with no login: the account was read, and the account in use stays.
+/// Rules 1586 and 1617: the sign-in tab closed with no login: the account was read, the one in use stays, and the new one
+/// goes with its folder. It never gave a resume the leave to cross accounts.
 #[test]
-fn a_closed_sign_in_tab_with_no_login_switches_nothing() {
+fn a_closed_sign_in_tab_with_no_login_leaves_nothing() {
     let f = fx();
+    f.start_restore_and_wait();
     let io = with_accounts(&f);
+    let quick = |f: &Fx| {
+        f.ctl.borrow_mut().refresh();
+        f.h.comp.get_quick_account_lines().row_count()
+    };
+    let lines = quick(&f);
     f.open_tabs(&["C:\\a"]);
     idle_claude(&f, "C:\\a");
     let before = f.ids();
@@ -682,10 +690,20 @@ fn a_closed_sign_in_tab_with_no_login_switches_nothing() {
     f.pump_until("the sign-in tab", |f| f.ids().len() == before.len() + 1);
     let tab = f.ids().into_iter().find(|t| !before.contains(t)).unwrap();
     let hub = f.ctl.borrow().accounts_hub().expect("the accounts");
-    let new = hub.borrow().store().claude.list.last().unwrap().id.clone();
+    let new = hub.borrow().store().claude.adding[0].clone();
+    assert_eq!(quick(&f), lines, "not in the quick view's menu");
+    later(&f, 1000);
+    let discard = format!("discard claude {new} No");
+    assert!(!io.calls().contains(&discard), "its tab is open");
     f.ctl.borrow_mut().close_now(&tab);
     f.pump_until("the last read", |_| !hub.borrow().signing_in());
     assert!(io.calls().contains(&format!("read claude {new}")));
+    f.pump_until("the account to go", |f| {
+        f.ctl.borrow_mut().host_wake();
+        !hub.borrow().store().claude.knows(&new)
+    });
+    assert!(io.calls().contains(&discard));
+    assert!(!hub.borrow().store().claude.crossed);
     assert_eq!(
         hub.borrow().store().active_id("claude"),
         crate::accounts::DEFAULT_ID
@@ -835,11 +853,12 @@ fn a_typed_login_opens_one_sign_in_tab_for_each_account() {
     let tabs = f.ids().len();
     assert_eq!(typed(&f), "opening");
     f.pump_until("the sign-in tab", |f| f.ids().len() == tabs + 1);
-    assert_eq!(count(), before + 1);
+    let added = || hub.borrow().store().claude.adding.len();
+    assert_eq!((count(), added()), (before, 1));
     let adding = front(&f);
     assert_eq!(typed(&f), "opening");
     f.pump_until("the same tab in front", |f| front(f) == adding);
-    assert_eq!((f.ids().len(), count()), (tabs + 1, before + 1));
+    assert_eq!((f.ids().len(), count(), added()), (tabs + 1, before, 1));
     // The add is left open, and the tab's own account stops working: it gets its own sign-in.
     f.say(
         "C:\\a",
@@ -850,7 +869,7 @@ fn a_typed_login_opens_one_sign_in_tab_for_each_account() {
     });
     assert_eq!(typed(&f), "opening");
     f.pump_until("the renewal", |f| f.ids().len() == tabs + 2);
-    assert_eq!(count(), before + 1, "nothing added");
+    assert_eq!((count(), added()), (before, 1), "nothing added");
     let renewal = front(&f).expect("its tab");
     assert_ne!(Some(&renewal), adding.as_ref());
     assert_eq!(

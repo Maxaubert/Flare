@@ -289,7 +289,7 @@ fake for tests and scenes (as `MachinesIo`/`SceneMachinesIo`). Headless only.
 ## Changed 2026-12-14: remove the account in use, and "/login"
 
 Max: "i should be able to remove the active account in settings", then "Remove and sign out". Where this section and the
-text above differ, this section holds (rules 1600 to 1609 in `docs/regression-rules.md`).
+text above differ, this section holds (rules 1600 to 1609 and 1617 in `docs/regression-rules.md`).
 
 - The default Claude and Codex account has Remove too; a yes signs it out with the AI's own command. agy has none.
 - The next account takes over; with none left the page and the quick view say "No account".

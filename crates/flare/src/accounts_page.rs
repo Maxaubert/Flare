@@ -10,7 +10,9 @@ use std::sync::Arc;
 use flare_settings::page::accounts::{AccountRow, AccountsInfo, checked_text};
 
 use crate::account_moves::Why;
-use crate::accounts::{AccountRead, Accounts, AccountsIo, DEFAULT_ID, Io, Status, initial, multi};
+use crate::accounts::{
+    AccountRead, Accounts, AccountsIo, DEFAULT_ID, Io, Login, Status, initial, multi,
+};
 use crate::appctl::{Post, UiMsg};
 
 /// How long a status stays fresh while the page shows (rule 1536): a check older than this runs again.
@@ -91,6 +93,14 @@ pub enum AccountsMsg {
         id: String,
         ok: bool,
     },
+    /// A listed account an older Flare made before its sign-in has no login, for sure (rule 1617).
+    NeverSigned { ai: &'static str, id: String },
+    /// The look at an account whose sign-in was given up ended (rule 1617).
+    Discarded {
+        ai: &'static str,
+        id: String,
+        left: Left,
+    },
     /// The default account's sign-out ended (rule 1600): done, or the line its row says.
     SignedOut {
         ai: &'static str,
@@ -144,6 +154,19 @@ pub enum AccountsMsg {
     SignIn { ai: &'static str, id: String },
 }
 
+/// What became of an account whose sign-in was given up (rule 1617).
+#[derive(Debug)]
+pub enum Left {
+    /// It had no login: its folder is deleted.
+    Gone,
+    /// It has a login after all.
+    Login(AccountRead),
+    /// The AI's own program did not say: looked at again later.
+    Unsure,
+    /// The folder could not be deleted: tried again later.
+    Failed,
+}
+
 /// What the window does after a message.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Effect {
@@ -154,6 +177,8 @@ pub enum Effect {
     /// An account just added finished its sign-in and is in use now (rule 1586): what a pick in the quick view does,
     /// the open Claude tabs' moves included.
     Added(&'static str),
+    /// An account joined or left the list with the one in use as it was (rule 1617): new tabs and the windows follow.
+    Listed(&'static str),
     /// An account left the list (rules 1538 and 1600), and whether it was the one in use: the window follows, and open
     /// Claude tabs on it move to the one in use now.
     Removed(&'static str, bool),
@@ -167,6 +192,8 @@ pub enum Effect {
 
 /// How long Flare waits before it tries again to delete a removed account's folder (rule 1602), in seconds.
 const DROP_AGAIN_S: i64 = 60;
+/// How long Flare waits before it asks again whether a given-up account has a login (rule 1617), in seconds.
+const UNSURE_AGAIN_S: i64 = RECHECK_S;
 /// The least time between two looks at a removed default account's home (rule 1603), in seconds.
 const LOOK_AGAIN_S: i64 = 60;
 /// The AI whose "/login" Flare answers (rule 1604).
@@ -189,6 +216,17 @@ struct SignInTab {
     reading: bool,
     /// The tab has closed and its last read is under way or done.
     last: bool,
+    /// What the last read found, with no login file: kept for the check that may still say "Signed in".
+    read: Option<AccountRead>,
+}
+
+/// An account: its AI and its id.
+type Key = (String, String);
+
+/// What [`AccountsHub::sign_in_step`] compares: it grows with each prompt of the tab's shell, and once when a Claude
+/// there names its session (a login made inside Claude shows no prompt).
+pub fn sign_in_mark(prompts: u64, session: bool) -> u64 {
+    prompts * 2 + u64::from(session)
 }
 
 pub struct AccountsHub {
@@ -203,6 +241,13 @@ pub struct AccountsHub {
     unlinked: HashSet<(String, String)>,
     /// Accounts added in this run whose sign-in has not finished (rule 1586): the one that finishes is in use at once.
     adding: HashSet<(String, String)>,
+    /// Accounts whose folder is being made: their sign-in tab is about to open (rule 1617).
+    opening: HashSet<Key>,
+    /// Given-up accounts a worker looks at now, and when the ones it could not delete are looked at next (rule 1617).
+    discarding: HashSet<Key>,
+    discard_at: HashMap<Key, i64>,
+    /// When the Accounts page last had the unfinished accounts looked at again.
+    unfinished_look: Option<i64>,
     /// The open sign-in tabs, by tab id.
     sign_ins: HashMap<String, SignInTab>,
     confirm: Option<(String, String)>,
@@ -241,6 +286,10 @@ impl AccountsHub {
             logins: HashMap::new(),
             unlinked: HashSet::new(),
             adding: HashSet::new(),
+            opening: HashSet::new(),
+            discarding: HashSet::new(),
+            discard_at: HashMap::new(),
+            unfinished_look: None,
             sign_ins: HashMap::new(),
             confirm: None,
             checking: HashSet::new(),
@@ -309,9 +358,13 @@ impl AccountsHub {
                     io.relink(ai, id);
                 }
             }
+            let mut left_over = Vec::new();
             for ai in crate::accounts::AIS.into_iter().filter(|a| multi(a)) {
                 for acc in &a.of(ai).map(|x| x.list.clone()).unwrap_or_default() {
                     let read = io.read(ai, &acc.id);
+                    if acc.never_signed() && a.active_id(ai) != acc.id && !read.login {
+                        left_over.push((ai, acc.id.clone()));
+                    }
                     Self::say(
                         post,
                         AccountsMsg::Read {
@@ -325,7 +378,18 @@ impl AccountsHub {
                     Self::look(io, post, ai, false);
                 }
             }
+            // Last: each asks a program.
+            for (ai, id) in left_over {
+                Self::look_never_signed(io, post, ai, id);
+            }
         });
+    }
+
+    /// Asks whether a listed account with no sign of a login never had one (rule 1617). On a worker.
+    fn look_never_signed(io: &dyn AccountsIo, post: &Post, ai: &'static str, id: String) {
+        if io.login_there(ai, &id) == Login::No {
+            Self::say(post, AccountsMsg::NeverSigned { ai, id });
+        }
     }
 
     /// Looks whether a removed default account's home is signed in again (rule 1603): its files first, and its status
@@ -362,10 +426,11 @@ impl AccountsHub {
         }
     }
 
-    /// Account `id` of `ai` is listed, or its folder already waits to be deleted (rule 1602).
+    /// Account `id` of `ai` is listed, its sign-in has not finished (rule 1617), or its folder already waits to be
+    /// deleted (rule 1602).
     fn knows(a: &Accounts, ai: &str, id: &str) -> bool {
         a.of(ai)
-            .is_some_and(|x| x.find(id).is_some() || x.leaving.iter().any(|l| l == id))
+            .is_some_and(|x| x.knows(id) || x.leaving.iter().any(|l| l == id))
     }
 
     /// The door, for the restore's worker (rule 1609).
@@ -415,7 +480,15 @@ impl AccountsHub {
     pub fn page_shown(&mut self) {
         self.look_for_defaults();
         let now = (self.clock)();
-        let mut list: Vec<(&'static str, String)> = Vec::new();
+        // The accounts whose sign-in has not finished are looked at again too (rule 1617): one may have a login by now.
+        if self.unfinished_look.is_none_or(|at| now - at >= RECHECK_S) {
+            self.unfinished_look = Some(now);
+            self.discard_at.clear();
+            for s in self.sign_ins.values_mut() {
+                s.prompts = 0;
+            }
+        }
+        let mut list: Vec<(&'static str, String, bool)> = Vec::new();
         for ai in crate::accounts::AIS {
             if ai == "agy" && !self.agy_here {
                 continue;
@@ -426,10 +499,11 @@ impl AccountsHub {
                 .map(|x| x.list.clone())
                 .unwrap_or_default()
             {
-                list.push((ai, acc.id.clone()));
+                let left_over = acc.never_signed() && self.store.active_id(ai) != acc.id;
+                list.push((ai, acc.id.clone(), left_over));
             }
         }
-        for (ai, id) in list {
+        for (ai, id, left_over) in list {
             let key = (ai.to_string(), id.clone());
             let fresh = self
                 .status
@@ -455,7 +529,18 @@ impl AccountsHub {
                     },
                 );
                 let status = io.check(ai, &id);
-                Self::say(post, AccountsMsg::Status { ai, id, status });
+                let out = status == Status::SignedOut;
+                Self::say(
+                    post,
+                    AccountsMsg::Status {
+                        ai,
+                        id: id.clone(),
+                        status,
+                    },
+                );
+                if left_over && out {
+                    Self::look_never_signed(io, post, ai, id);
+                }
             });
         }
     }
@@ -604,8 +689,59 @@ impl AccountsHub {
                     prompts,
                     reading: false,
                     last: false,
+                    read: None,
                 },
             );
+        }
+    }
+
+    /// An open tab (`tabs`: its id and an account its shell names) in the folder of an account whose sign-in has not
+    /// finished is a sign-in tab (rule 1617): one restored after a restart, or one of an entry an older Flare made.
+    pub fn watch_unfinished(&mut self, tabs: &[(String, String, String)]) {
+        for (tab, ai, id) in tabs {
+            if self.unfinished_is(ai, id) && !self.sign_ins.contains_key(tab) {
+                self.sign_in_opened(tab, ai, id, 0);
+            }
+        }
+    }
+
+    /// This account's sign-in has not finished (rule 1617).
+    fn unfinished_is(&self, ai: &str, id: &str) -> bool {
+        self.store
+            .of(ai)
+            .is_some_and(|a| a.adding.iter().any(|x| x == id))
+    }
+
+    /// Looks at the accounts whose sign-in was given up (rule 1617): no tab of it is open or about to open, and no open
+    /// tab's shell names its folder (`used`). A worker deletes the folder, links first, when there is no login there for
+    /// sure. One it finds a login in is listed; any doubt keeps it, and it is asked again later.
+    pub fn drop_unfinished(&mut self, used: &dyn Fn(&str, &str) -> bool) {
+        let now = (self.clock)();
+        for ai in crate::accounts::AIS.into_iter().filter(|a| multi(a)) {
+            let ids = self.store.of(ai).map(|a| a.adding.clone());
+            for id in ids.unwrap_or_default() {
+                let key = (ai.to_string(), id.clone());
+                let waits = self.opening.contains(&key)
+                    || self.discarding.contains(&key)
+                    || self.sign_ins.values().any(|s| s.ai == ai && s.id == id)
+                    || self.discard_at.get(&key).is_some_and(|at| now < *at);
+                if waits || used(ai, &id) {
+                    continue;
+                }
+                self.discarding.insert(key);
+                self.work("discard", move |io, post| {
+                    let left = match io.discard(ai, &id) {
+                        Ok(Login::No) => Left::Gone,
+                        Ok(Login::Yes) => Left::Login(io.read(ai, &id)),
+                        Ok(Login::Unsure) => Left::Unsure,
+                        Err(e) => {
+                            log::warn!("accounts: a given-up {ai} account's folder is left: {e}");
+                            Left::Failed
+                        }
+                    };
+                    Self::say(post, AccountsMsg::Discarded { ai, id, left });
+                });
+            }
         }
     }
 
@@ -614,7 +750,7 @@ impl AccountsHub {
         !self.sign_ins.is_empty()
     }
 
-    /// Looks at the sign-in tabs (rule 1587). `prompts` is how many prompts the tab's shell has shown, None once the tab
+    /// Looks at the sign-in tabs (rule 1587). `prompts` is the tab's [`sign_in_mark`], None once the tab
     /// is gone. A new prompt or a close reads the account on a worker, one at a time for a tab.
     pub fn sign_in_step(&mut self, prompts: &dyn Fn(&str) -> Option<u64>) {
         let mut go = Vec::new();
@@ -656,11 +792,11 @@ impl AccountsHub {
         }
     }
 
-    /// An account added in this run reads as signed in (rule 1586): it is in use from now on. So is any account that
-    /// signed in while none was in use (rule 1601).
-    fn added(&mut self, ai: &'static str, id: &str) -> Effect {
-        let none = self.store.of(ai).is_some_and(|a| a.active().is_none());
-        if !self.adding.remove(&(ai.to_string(), id.to_string())) && !none {
+    /// An account reads as signed in. One being added is listed only now (rule 1617), and it is in use from now on (rule
+    /// 1586). So is any account that signed in while none was in use (rule 1601).
+    fn added(&mut self, ai: &'static str, id: &str, read: Option<AccountRead>) -> Effect {
+        let new = self.list_it(ai, id, read);
+        if !(self.adding.remove(&(ai.to_string(), id.to_string())) || new) && !self.no_account(ai) {
             return Effect::Redraw;
         }
         match self.switch(ai, id) {
@@ -668,6 +804,16 @@ impl AccountsHub {
             // Picked by hand before its sign-in ended: its tabs wait for this read already.
             _ => Effect::Redraw,
         }
+    }
+
+    /// A login was seen in this account: it is listed when it was being added (true then), and what was read is kept.
+    fn list_it(&mut self, ai: &str, id: &str, read: Option<AccountRead>) -> bool {
+        let new = self.store.finish(ai, id);
+        let told = read.is_some_and(|r| self.store.set_read(ai, id, r.email, r.plan));
+        if self.store.saw_login(ai, id) || told || new {
+            self.save();
+        }
+        new
     }
 
     /// Open tabs may be moved to this account now (the tests read it; the window asks for the reason).
@@ -721,19 +867,24 @@ impl AccountsHub {
         });
     }
 
-    /// "Add account" (rule 1537): a new account of `ai` with its own folder; its sign-in tab opens once the folder is
-    /// made. agy keeps one login (rule 1533): nothing.
+    /// "Add account" (rule 1537): a folder of its own for a new account of `ai`; its sign-in tab opens once the folder is
+    /// made, and it is an account only once its sign-in finished (rule 1617). One whose sign-in has not finished is used
+    /// again, so there are never two. agy keeps one login (rule 1533): nothing.
     pub fn add(&mut self, ai: &str) -> Effect {
         let Some(ai) = ai_static(ai).filter(|a| multi(a)) else {
             return Effect::Nothing;
         };
+        if let Some(id) = self.unfinished(ai) {
+            self.make(ai, id);
+            return Effect::Redraw;
+        }
         let id = loop {
             let id = crate::accounts::new_id();
-            if self.store.of(ai).is_some_and(|x| x.find(&id).is_none()) {
+            if !Self::knows(&self.store, ai, &id) {
                 break id;
             }
         };
-        if !self.store.add(ai, &id) {
+        if !self.store.begin(ai, &id) {
             return Effect::Nothing;
         }
         self.save();
@@ -743,7 +894,9 @@ impl AccountsHub {
 
     /// The folder of an account to add, then its sign-in tab (by [`AccountsMsg::Made`]).
     fn make(&mut self, ai: &'static str, id: String) {
-        self.adding.insert((ai.to_string(), id.clone()));
+        let key = (ai.to_string(), id.clone());
+        self.adding.insert(key.clone());
+        self.opening.insert(key);
         self.work("make", move |io, post| {
             let ok = match io.make(ai, &id) {
                 Ok(()) => true,
@@ -786,7 +939,7 @@ impl AccountsHub {
             return Effect::Nothing;
         }
         if self.store.claude.find(id).is_none() {
-            return self.add_or_finish();
+            return self.add(CLAUDE);
         }
         if refused {
             self.forget_status(CLAUDE, id);
@@ -811,26 +964,22 @@ impl AccountsHub {
         Effect::Nothing
     }
 
-    /// "Add account" for a "/login" (rule 1604): a Claude account added before whose sign-in never finished is used
-    /// again, so typing it twice never leaves two "New account" rows.
-    fn add_or_finish(&mut self) -> Effect {
-        let ai = CLAUDE;
-        let unused = self.store.claude.list.iter().filter(|a| {
-            let key = (ai.to_string(), a.id.clone());
-            !a.is_default()
-                && a.email.is_none()
-                && !self.logins.get(&key).copied().unwrap_or(false)
-                && self.status.get(&key).map(|(s, _)| s) != Some(&Status::SignedIn)
-        });
-        // The one being signed in now first.
-        let unused = unused.max_by_key(|a| !self.sign_in_tabs_of(ai, &a.id).is_empty());
-        match unused.map(|a| a.id.clone()) {
-            Some(id) => {
-                self.make(ai, id);
-                Effect::Redraw
-            }
-            None => self.add(ai),
-        }
+    /// The account of `ai` whose sign-in has not finished (rule 1617), the one with an open sign-in tab first, and none
+    /// being deleted now. Never a listed one: it may have a login no file shows, and a sign-in would replace it.
+    fn unfinished(&self, ai: &str) -> Option<String> {
+        let a = self.store.of(ai)?;
+        a.adding
+            .iter()
+            .filter(|id| !self.discarding.contains(&(ai.to_string(), (*id).clone())))
+            .max_by_key(|id| !self.sign_in_tabs_of(ai, id).is_empty())
+            .cloned()
+    }
+
+    /// A read or a check of this run found this account's login.
+    fn login_seen(&self, ai: &str, id: &str) -> bool {
+        let key = (ai.to_string(), id.to_string());
+        self.logins.get(&key).copied().unwrap_or(false)
+            || self.status.get(&key).map(|(s, _)| s) == Some(&Status::SignedIn)
     }
 
     /// The ⋯ menu's Remove: the question opens in the row.
@@ -900,18 +1049,17 @@ impl AccountsHub {
     /// names the folder keeps its conversations there, in no store another account reads.
     pub fn claude_gone(&self, id: &str) -> bool {
         let a = &self.store.claude;
-        self.loaded
-            && id != DEFAULT_ID
-            && a.find(id).is_none()
-            && !a.leaving.iter().any(|x| x == id)
+        self.loaded && id != DEFAULT_ID && !a.knows(id) && !a.leaving.iter().any(|x| x == id)
     }
 
-    /// A removed account's folder is still there (rule 1602), or may be there again (rule 1609).
+    /// A removed account's folder is still there (rule 1602), or may be there again (rule 1609), or a sign-in has not
+    /// finished (rule 1617).
     pub fn leaving(&self) -> bool {
         !self.ghosts.is_empty()
             || crate::accounts::AIS
                 .into_iter()
-                .any(|ai| self.store.of(ai).is_some_and(|a| !a.leaving.is_empty()))
+                .filter_map(|ai| self.store.of(ai))
+                .any(|a| !a.leaving.is_empty() || !a.adding.is_empty())
     }
 
     /// Deletes the folders of removed accounts (rule 1602), links first, on a worker. `used` says whether an open tab
@@ -1069,8 +1217,10 @@ impl AccountsHub {
                 Effect::Nothing
             }
             AccountsMsg::Read { ai, id, read } => {
-                self.logins.insert((ai.to_string(), id.clone()), read.login);
-                if self.store.set_read(ai, &id, read.email, read.plan) {
+                let login = read.login;
+                self.logins.insert((ai.to_string(), id.clone()), login);
+                let told = self.store.set_read(ai, &id, read.email, read.plan);
+                if (login && self.store.saw_login(ai, &id)) || told {
                     self.save();
                 }
                 Effect::Redraw
@@ -1078,22 +1228,21 @@ impl AccountsHub {
             AccountsMsg::SignInRead { tab, ai, id, read } => {
                 let key = (ai.to_string(), id.clone());
                 // The account was removed while the worker read.
-                if !self.sign_ins.contains_key(&tab) {
+                let Some(s) = self.sign_ins.get_mut(&tab) else {
                     return Effect::Nothing;
-                }
+                };
                 // What an earlier check said, or one still under way will say, is about the time before this sign-in.
                 self.status.remove(&key);
                 self.checking.remove(&key);
-                let login = read.login;
-                self.logins.insert(key, login);
+                self.logins.insert(key, read.login);
+                if read.login {
+                    return self.added(ai, &id, Some(read));
+                }
+                s.read = Some(read.clone());
                 if self.store.set_read(ai, &id, read.email, read.plan) {
                     self.save();
                 }
-                if login {
-                    self.added(ai, &id)
-                } else {
-                    Effect::Redraw
-                }
+                Effect::Redraw
             }
             AccountsMsg::SignInChecked {
                 tab,
@@ -1106,6 +1255,7 @@ impl AccountsHub {
                 };
                 s.reading = false;
                 let last = s.last;
+                let read = s.read.take();
                 let key = (ai.to_string(), id.clone());
                 let signed = status == Status::SignedIn
                     || (status == Status::Unknown
@@ -1116,9 +1266,10 @@ impl AccountsHub {
                     self.sign_ins.remove(&tab);
                 }
                 if signed {
-                    return self.added(ai, &id);
+                    return self.added(ai, &id, read);
                 }
-                // The tab closed with no login: the sign-in was given up, and nothing switches (rule 1586).
+                // The tab closed with no login: the sign-in was given up, nothing switches (rule 1586), and its folder
+                // goes next (rule 1617).
                 if last && !self.sign_ins.values().any(|s| s.ai == ai && s.id == id) {
                     self.adding.remove(&key);
                 }
@@ -1135,11 +1286,61 @@ impl AccountsHub {
                 self.status.insert(key, (status, at));
                 // With no account in use, one that is signed in is taken (rule 1601).
                 if signed && self.no_account(ai) {
-                    return self.added(ai, &id);
+                    return self.added(ai, &id, None);
+                }
+                if signed && self.store.saw_login(ai, &id) {
+                    self.save();
                 }
                 Effect::Redraw
             }
+            AccountsMsg::NeverSigned { ai, id } => {
+                // Something may have said otherwise since the worker looked.
+                if self.login_seen(ai, &id) || !self.store.unlist(ai, &id) {
+                    return Effect::Nothing;
+                }
+                let key = (ai.to_string(), id);
+                self.status.remove(&key);
+                self.checking.remove(&key);
+                self.confirm.take_if(|c| *c == key);
+                self.save();
+                Effect::Listed(ai)
+            }
+            AccountsMsg::Discarded { ai, id, left } => {
+                let key = (ai.to_string(), id.clone());
+                let now = (self.clock)();
+                self.discarding.remove(&key);
+                match left {
+                    Left::Gone => {
+                        self.logins.remove(&key);
+                        self.status.remove(&key);
+                        self.discard_at.remove(&key);
+                        // A program on its way out may make the folder again (rule 1609).
+                        self.ghosts.insert((ai, id.clone()), now + DROP_AGAIN_S);
+                        if self.store.forget(ai, &id) {
+                            self.save();
+                        }
+                        Effect::Nothing
+                    }
+                    Left::Login(read) => {
+                        self.logins.insert(key, read.login);
+                        if self.no_account(ai) {
+                            return self.added(ai, &id, Some(read));
+                        }
+                        self.list_it(ai, &id, Some(read));
+                        Effect::Listed(ai)
+                    }
+                    Left::Unsure => {
+                        self.discard_at.insert(key, now + UNSURE_AGAIN_S);
+                        Effect::Nothing
+                    }
+                    Left::Failed => {
+                        self.discard_at.insert(key, now + DROP_AGAIN_S);
+                        Effect::Nothing
+                    }
+                }
+            }
             AccountsMsg::Made { ai, id, ok } => {
+                self.opening.remove(&(ai.to_string(), id.clone()));
                 if ok {
                     Effect::SignIn(ai, id)
                 } else {
@@ -1198,7 +1399,7 @@ impl AccountsHub {
                     _ => read.login,
                 };
                 if works || self.store.claude.find(&id).is_none() {
-                    return self.add_or_finish();
+                    return self.add(CLAUDE);
                 }
                 Effect::SignIn(CLAUDE, id)
             }
@@ -1350,13 +1551,13 @@ mod tests {
     #[test]
     fn a_switch_reads_the_account_again_and_the_first_read_switches_nothing() {
         let (mut h, io, seen) = hub();
+        io.store.lock().unwrap().add("codex", "00c0ffee");
+        io.set_read("codex", "00c0ffee", "two@example.com", "Plus");
         h.start();
         let fx = settle(&mut h, &seen);
         assert!(fx.contains(&Effect::Loaded));
         assert!(!fx.iter().any(|e| matches!(e, Effect::Switched(_))));
-        assert_eq!(h.add("codex"), Effect::Redraw);
-        settle(&mut h, &seen);
-        let new = h.store().codex.list.last().unwrap().id.clone();
+        let new = "00c0ffee".to_string();
         let reads = |io: &FakeIo| {
             io.calls()
                 .iter()
@@ -1416,8 +1617,8 @@ mod tests {
         assert_eq!(h.add("agy"), Effect::Nothing);
         assert_eq!(h.add("codex"), Effect::Redraw);
         let fx = settle(&mut h, &seen);
-        let new = h.store().codex.list.last().unwrap().id.clone();
-        assert!(fx.contains(&Effect::SignIn("codex", new.clone())));
+        let new = signs_in(&fx, "codex");
+        assert_eq!(h.store().codex.adding, [new.as_str()]);
         assert!(io.calls().contains(&format!("make codex {new}")));
         assert_eq!(
             h.store().codex.active,
@@ -1438,11 +1639,8 @@ mod tests {
         let (mut h, io, seen) = hub();
         h.start();
         settle(&mut h, &seen);
-        h.add("codex");
-        settle(&mut h, &seen);
-        let new = h.store().codex.list.last().unwrap().id.clone();
+        let new = add_open(&mut h, &seen, "codex", "t");
         io.set_no_login("codex", &new);
-        h.sign_in_opened("t", "codex", &new, 0);
         h.sign_in_step(&|_| Some(0));
         assert_eq!(reads(&io, &new), 0, "the sign-in still runs");
         // Ctrl+C in the sign-in: the prompt shows, no login.
@@ -1501,42 +1699,92 @@ mod tests {
         assert_eq!(h.move_block("claude", "5be0a7c4"), None);
     }
 
-    /// Rule 1586: a sign-in tab closed with no login switches nothing, then or later; one closed right after its login
-    /// still counts.
+    /// Rules 1586 and 1617: a sign-in tab closed with no login switches nothing, and the account goes with its folder;
+    /// one closed right after its login still counts. While the check fails nothing is deleted, and it is asked again.
     #[test]
-    fn an_abandoned_sign_in_switches_nothing() {
-        let (mut h, io, seen) = hub();
+    fn an_abandoned_sign_in_leaves_nothing() {
+        let now = Arc::new(std::sync::atomic::AtomicI64::new(1_000_000));
+        let (h, io, seen) = hub();
+        let clock = Arc::clone(&now);
+        let mut h = h.with_clock(Arc::new(move || {
+            clock.load(std::sync::atomic::Ordering::SeqCst)
+        }));
         h.start();
         settle(&mut h, &seen);
-        h.add("codex");
+        let looks = |io: &FakeIo, id: &str| -> Vec<String> {
+            let c = io.calls().into_iter();
+            c.filter_map(|c| {
+                c.strip_prefix(&format!("discard codex {id} "))
+                    .map(str::to_string)
+            })
+            .collect()
+        };
+        let new = add_open(&mut h, &seen, "codex", "t");
+        io.set_status("codex", &new, Status::Unknown);
+        h.drop_unfinished(&|_, _| false);
+        h.sign_in_step(&|_| Some(1));
         settle(&mut h, &seen);
-        let new = h.store().codex.list.last().unwrap().id.clone();
-        io.set_no_login("codex", &new);
-        h.sign_in_opened("t", "codex", &new, 0);
+        h.drop_unfinished(&|_, _| false);
+        settle(&mut h, &seen);
+        assert!(looks(&io, &new).is_empty(), "Ctrl+C: its tab is still open");
         h.sign_in_step(&|_| None);
         settle(&mut h, &seen);
         assert!(!h.signing_in());
-        assert_eq!(h.store().codex.active, DEFAULT_ID);
-        // "Sign in" in Settings later: the account is read, and it is not put in use.
-        io.set_read("codex", &new, "new@example.com", "Plus");
-        io.set_status("codex", &new, Status::SignedIn);
-        h.sign_in_opened("u", "codex", &new, 0);
-        h.sign_in_step(&|_| None);
-        let fx = settle(&mut h, &seen);
-        assert!(!fx.iter().any(|e| matches!(e, Effect::Added(_))));
-        assert_eq!(h.store().codex.active, DEFAULT_ID);
-        assert!(h.info().rows.iter().any(|r| r.email == "new@example.com"));
-        // Added, signed in, and the tab closed before its prompt showed.
-        h.add("codex");
+        h.drop_unfinished(&|ai, id| ai == "codex" && id == new);
         settle(&mut h, &seen);
-        let third = h.store().codex.list.last().unwrap().id.clone();
+        assert!(looks(&io, &new).is_empty(), "a shell names its folder");
+        h.drop_unfinished(&|_, _| false);
+        settle(&mut h, &seen);
+        h.drop_unfinished(&|_, _| false);
+        assert_eq!(looks(&io, &new), ["Unsure"], "the check failed: kept");
+        assert!(h.store().codex.knows(&new));
+        assert!(row(&h, "codex", &new).is_none());
+        now.fetch_add(UNSURE_AGAIN_S, std::sync::atomic::Ordering::SeqCst);
+        io.set_status("codex", &new, Status::SignedOut);
+        h.drop_unfinished(&|_, _| false);
+        settle(&mut h, &seen);
+        assert_eq!(looks(&io, &new), ["Unsure", "No"]);
+        assert!(!h.store().codex.knows(&new));
+        let saved = io.store.lock().unwrap().codex.clone();
+        assert!(saved.adding.is_empty() && saved.leaving.is_empty() && !saved.crossed);
+        assert_eq!(h.store().codex.active, DEFAULT_ID);
+        // A login found only then (Codex's keyring): it is listed, and nothing switches.
+        let late = add_open(&mut h, &seen, "codex", "u");
+        assert_ne!(late, new);
+        h.sign_in_step(&|_| None);
+        settle(&mut h, &seen);
+        io.set_status("codex", &late, Status::SignedIn);
+        h.drop_unfinished(&|_, _| false);
+        let fx = settle(&mut h, &seen);
+        assert!(fx.contains(&Effect::Listed("codex")), "{fx:?}");
+        assert!(row(&h, "codex", &late).is_some_and(|r| !r.in_use));
+        // Added, signed in, and the tab closed before its prompt showed.
+        let third = add_open(&mut h, &seen, "codex", "v");
         io.set_read("codex", &third, "third@example.com", "Pro");
-        h.sign_in_opened("v", "codex", &third, 0);
         h.sign_in_step(&|_| None);
         settle(&mut h, &seen);
         assert_eq!(h.store().codex.active, third);
         h.switch("codex", DEFAULT_ID);
         crate::accounts::set_active_dir("codex", None);
+    }
+
+    /// Rule 1617: added again while the last read of the closed tab, or the delete, is under way: the account whose
+    /// tab is about to open is never deleted, and one that is being deleted is never used again.
+    #[test]
+    fn add_again_never_meets_the_delete() {
+        let (mut h, io, seen) = hub();
+        h.start();
+        settle(&mut h, &seen);
+        let first = add_open(&mut h, &seen, "claude", "t");
+        h.sign_in_step(&|_| None);
+        h.add("claude");
+        h.drop_unfinished(&|_, _| false);
+        assert_eq!(signs_in(&settle(&mut h, &seen), "claude"), first);
+        assert!(!io.calls().iter().any(|c| c.starts_with("discard")));
+        h.drop_unfinished(&|_, _| false);
+        h.add("claude");
+        assert_ne!(signs_in(&settle(&mut h, &seen), "claude"), first);
+        assert_eq!(h.store().claude.adding.len(), 1, "the first one is gone");
     }
 
     /// Rule 1538: Remove asks first, and the one in use falls back to the default.
@@ -1668,13 +1916,12 @@ mod tests {
         assert_eq!(none.len(), 1);
         assert_eq!(none[0].ai, "codex");
         assert!(h.tab_env().iter().all(|(k, _)| k != "CODEX_HOME"));
-        h.add("codex");
-        settle(&mut h, &seen);
-        let new = h.store().codex.list[0].id.clone();
+        let new = add_open(&mut h, &seen, "codex", "t");
         assert!(h.no_account("codex"), "not signed in yet");
+        assert!(h.info().rows.iter().any(|r| r.ai == "codex" && r.empty));
         io.set_read("codex", &new, "new@example.com", "Plus");
         io.set_status("codex", &new, Status::SignedIn);
-        h.page_shown();
+        h.sign_in_step(&|_| Some(1));
         settle(&mut h, &seen);
         assert_eq!(h.store().active_id("codex"), new);
         crate::accounts::set_active_dir("codex", None);
@@ -1768,13 +2015,136 @@ mod tests {
         h.login_typed("tab-1", DEFAULT_ID, false);
         assert_eq!(h.login_typed("tab-1", DEFAULT_ID, false), Effect::Nothing);
         let e = settle(&mut h, &seen);
-        let new = h.store().claude.list.last().unwrap().id.clone();
-        assert!(signs(&e, &new));
-        assert_eq!(count(&h), before + 1);
+        let new = signs_in(&e, "claude");
+        assert_eq!(h.store().claude.adding, [new.as_str()]);
+        assert_eq!(count(&h), before, "no account before its sign-in");
         // Left unfinished and typed again: the same new account.
         h.login_typed("tab-2", DEFAULT_ID, false);
         assert!(signs(&settle(&mut h, &seen), &new));
-        assert_eq!(count(&h), before + 1);
+        assert_eq!(h.store().claude.adding.len(), 1);
+    }
+
+    /// The id of the account whose sign-in tab the effects open.
+    fn signs_in(fx: &[Effect], ai: &str) -> String {
+        fx.iter()
+            .find_map(|e| match e {
+                Effect::SignIn(a, id) if *a == ai => Some(id.clone()),
+                _ => None,
+            })
+            .expect("a sign-in tab")
+    }
+
+    /// "Add account", up to its sign-in tab `tab`.
+    fn add_open(h: &mut AccountsHub, seen: &Seen, ai: &str, tab: &str) -> String {
+        h.add(ai);
+        let id = signs_in(&settle(h, seen), ai);
+        h.sign_in_opened(tab, ai, &id, 0);
+        id
+    }
+
+    fn rows_of(h: &AccountsHub, ai: &str) -> Vec<String> {
+        let rows = h.info().rows.into_iter();
+        rows.filter(|r| r.ai == ai && !r.empty)
+            .map(|r| r.id)
+            .collect()
+    }
+
+    /// The same files read by a Flare that starts again.
+    fn restarted(io: &Arc<FakeIo>) -> (AccountsHub, Seen) {
+        let seen: Seen = Arc::new(Mutex::new(Vec::new()));
+        let s = Arc::clone(&seen);
+        let post: Post = Arc::new(move |m| s.lock().unwrap().push(m));
+        let mut h = AccountsHub::new(io.clone(), post).with_clock(Arc::new(|| 1_000_000));
+        h.start();
+        settle(&mut h, &seen);
+        (h, seen)
+    }
+
+    /// Rule 1617: an added account is nowhere before its sign-in finished: no row, no count, never one to fall back to.
+    /// It shows, in use, the moment its sign-in finished.
+    #[test]
+    fn an_added_account_shows_only_once_it_is_signed_in() {
+        for ai in ["claude", "codex"] {
+            let (mut h, io, seen) = hub();
+            h.start();
+            settle(&mut h, &seen);
+            let before = rows_of(&h, ai);
+            let several = h.store().of(ai).unwrap().several();
+            let new = add_open(&mut h, &seen, ai, "t");
+            h.page_shown();
+            settle(&mut h, &seen);
+            assert_eq!(rows_of(&h, ai), before, "{ai}");
+            assert_eq!(h.store().of(ai).unwrap().several(), several);
+            assert_eq!(h.switch(ai, &new), Effect::Nothing, "no pick of it");
+            for id in &before {
+                h.remove(ai, id);
+                settle(&mut h, &seen);
+            }
+            assert!(h.no_account(ai), "{ai}: never the next one");
+            assert!(h.info().rows.iter().any(|r| r.ai == ai && r.empty));
+            io.set_read(ai, &new, "new@example.com", "Pro");
+            io.set_status(ai, &new, Status::SignedIn);
+            h.sign_in_step(&|_| Some(1));
+            let fx = settle(&mut h, &seen);
+            assert!(fx.iter().any(|e| matches!(e, Effect::Added(_))), "{fx:?}");
+            let row = row(&h, ai, &new).expect("its row");
+            assert!(row.in_use && row.email == "new@example.com");
+            crate::accounts::set_active_dir(ai, None);
+        }
+    }
+
+    /// Rule 1617: "Add account" again while one is unfinished is the same account, for both AIs.
+    #[test]
+    fn add_again_uses_the_unfinished_account() {
+        for ai in ["claude", "codex"] {
+            let (mut h, _io, seen) = hub();
+            h.start();
+            settle(&mut h, &seen);
+            let first = add_open(&mut h, &seen, ai, "t");
+            h.add(ai);
+            assert_eq!(signs_in(&settle(&mut h, &seen), ai), first, "{ai}");
+        }
+    }
+
+    /// Rule 1617: an entry an older Flare left (no email, no login) goes at start. One that has, had or may have a login
+    /// stays: no email could be read, the check failed, the check finds one no file shows, or it signed out since.
+    #[test]
+    fn a_left_over_new_account_goes_at_start_and_any_doubt_keeps_it() {
+        for ai in ["claude", "codex"] {
+            let shown = |set: &dyn Fn(&FakeIo)| {
+                let io = Arc::new(FakeIo::sample(PathBuf::from("prof")));
+                io.store.lock().unwrap().add(ai, "00c0ffee");
+                set(&io);
+                let (h, _) = restarted(&io);
+                (rows_of(&h, ai).contains(&"00c0ffee".to_string()), io)
+            };
+            assert!(!shown(&|_| {}).0, "{ai}: never signed in");
+            assert!(shown(&|io| io.set_status(ai, "00c0ffee", Status::Unknown)).0);
+            assert!(shown(&|io| io.set_status(ai, "00c0ffee", Status::SignedIn)).0);
+            let (there, _) = shown(&|io| {
+                io.set_read(ai, "00c0ffee", "", "");
+                io.set_status(ai, "00c0ffee", Status::Expired);
+            });
+            assert!(there, "{ai}: a login with no email");
+            // A login only the program knows of (a keyring) is never signed in over by "Add account".
+            let io = Arc::new(FakeIo::sample(PathBuf::from("prof")));
+            io.store.lock().unwrap().add(ai, "00c0ffee");
+            io.set_status(ai, "00c0ffee", Status::SignedIn);
+            let (mut h, seen) = restarted(&io);
+            h.add(ai);
+            assert_ne!(signs_in(&settle(&mut h, &seen), ai), "00c0ffee", "{ai}");
+            let (_, io) = shown(&|io| {
+                io.set_read(ai, "00c0ffee", "", "");
+                io.set_status(ai, "00c0ffee", Status::Expired);
+            });
+            // That login goes later: the account was signed in once, so it stays.
+            io.set_no_login(ai, "00c0ffee");
+            io.set_status(ai, "00c0ffee", Status::SignedOut);
+            let (mut h, seen) = restarted(&io);
+            h.page_shown();
+            settle(&mut h, &seen);
+            assert!(rows_of(&h, ai).contains(&"00c0ffee".to_string()), "{ai}");
+        }
     }
 
     /// Rule 1606: a login that changed and one that two rows share are said on the rows; "Keep this login" ends it.

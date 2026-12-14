@@ -129,6 +129,7 @@ impl AppCtl {
             Effect::Switched(ai) => self.account_switched(ai),
             Effect::Added(ai) => self.account_in_use_changed(ai),
             Effect::Removed(ai, in_use) => self.account_removed(ai, in_use),
+            Effect::Listed(ai) => self.account_removed(ai, false),
             Effect::Loaded => self.accounts_loaded(),
             Effect::SignIn(ai, id) => self.open_sign_in(ai, &id),
         }
@@ -264,8 +265,8 @@ impl AppCtl {
         self.deps.host.spawn_with(&tab, home, Some(marker), env);
         self.note_spawn(&tab, home, false);
         self.hub.on_spawned(&tab, home, None);
-        hub.borrow_mut()
-            .sign_in_opened(&tab, ai, id, self.hub.prompts_seen(&tab));
+        let mark = self.sign_in_mark(&tab);
+        hub.borrow_mut().sign_in_opened(&tab, ai, id, mark);
         self.refresh();
         self.focus_terminal();
     }
@@ -281,7 +282,12 @@ impl AppCtl {
         }
         let open = |id: &str| self.model.state.tabs.iter().any(|t| t.id == id);
         hub.borrow_mut()
-            .sign_in_step(&|id| open(id).then(|| self.hub.prompts_seen(id)));
+            .sign_in_step(&|id| open(id).then(|| self.sign_in_mark(id)));
+    }
+
+    fn sign_in_mark(&self, tab: &str) -> u64 {
+        let session = self.hub.claude_session(tab).is_some();
+        crate::accounts_page::sign_in_mark(self.hub.prompts_seen(tab), session)
     }
 
     /// The variables of a tab's own accounts (rule 1542). One that is not listed any more, the default one too, gives way
@@ -428,7 +434,7 @@ impl AppCtl {
         let (lost, gone) = self.accounts.as_ref().map_or((false, false), |h| {
             let h = h.borrow();
             (
-                h.loaded() && h.store().claude.find(&account).is_none(),
+                h.loaded() && !h.store().claude.knows(&account),
                 h.claude_gone(&account),
             )
         });
@@ -694,7 +700,7 @@ impl AppCtl {
                 .map(|t| t.id.clone())
                 .filter(|id| {
                     let of = self.tab_claude_account(id);
-                    of != to && a.find(&of).is_none()
+                    of != to && !a.knows(&of)
                 })
                 .collect();
             (to, lost)
@@ -706,7 +712,8 @@ impl AppCtl {
     }
 
     /// The folders of removed accounts go once no open tab's shell names them (rule 1602), whatever runs in it: a Claude
-    /// started there, one not seen yet too, would make the folder again.
+    /// started there, one not seen yet too, would make the folder again. So does the folder of an account whose sign-in
+    /// was given up (rule 1617), once the saved tabs are back: one of them may be its sign-in tab.
     fn account_folders_step(&mut self) {
         let Some(hub) = self.accounts.clone() else {
             return;
@@ -719,15 +726,20 @@ impl AppCtl {
             .map(|t| t.id.clone())
             .chain(self.model.hidden().iter().map(|h| h.tab.id.clone()))
             .collect();
-        let mut used: Vec<(String, String)> = Vec::new();
+        let mut named: Vec<(String, String, String)> = Vec::new();
         for t in tabs {
             for (ai, id) in crate::accounts::picks_of_env(&self.deps.host.tab_env_of(&t)) {
-                used.push((ai, id));
+                named.push((t.clone(), ai, id));
             }
         }
-        let used = |ai: &str, id: &str| used.iter().any(|(a, i)| a == ai && i == id);
-        hub.borrow_mut().drop_left(&used);
-        hub.borrow_mut().drop_ghosts(&used);
+        let used = |ai: &str, id: &str| named.iter().any(|(_, a, i)| a == ai && i == id);
+        let mut h = hub.borrow_mut();
+        h.drop_left(&used);
+        h.drop_ghosts(&used);
+        if self.model.restore_done() {
+            h.watch_unfinished(&named);
+            h.drop_unfinished(&used);
+        }
     }
 
     /// Fronts this account's sign-in tab while its command runs; false when there is none (one stopped with Ctrl+C is
