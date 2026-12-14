@@ -2385,11 +2385,91 @@ mod flow {
         assert_eq!(w.count_in(&f, 2, 0..2, SELECTION), 0, "the mark is not");
         assert_eq!(w.count_in(&f, 1, 0..20, SELECTION), 0, "the rule is not");
         assert_eq!(w.quiet(), b"", "selecting sends nothing");
-        // A letter replaces it: thirteen Backspaces (the caret is at the end), then the letter itself.
+        // A letter replaces it: the line is deleted in one edit (rule 1620), then the letter itself.
         assert_eq!(w.key(KeyEvent::new("x", "KeyX").text("x")), KeyOutcome::Pty);
-        let mut want = vec![BS; 13];
-        want.push(b'x');
-        w.wait_written(&want);
+        w.wait_written(b"\x05\x15x");
+        assert!(!w.has_sel());
+    }
+
+    /// The same box as Claude draws it with its native cursor (rule 1618): nothing in reverse video, the terminal's
+    /// cursor on the caret.
+    fn native_box(text: &str, caret: usize) -> String {
+        let rule = "\u{2500}".repeat(40);
+        format!(
+            "\x1b[?25l\x1b[H\x1b[2Jdone\r\n{rule}\r\n\u{276f} {text}\r\n{rule}\r\n  auto mode on\x1b[3;{}H\x1b[?25h",
+            caret + 1
+        )
+    }
+
+    /// Max, 2026-12-14: "it still just moves to the start if I click Ctrl+A". Every prompt key with Claude's native
+    /// cursor, each on a fresh box with the caret at the end of "fix the bug": what is selected, and what Claude gets.
+    #[test]
+    fn every_prompt_key_works_with_claudes_native_cursor() {
+        let k = |key: &str| KeyEvent::new(key, key);
+        let left = |n: usize| "\x1b[D".repeat(n);
+        let cases: [(&str, KeyEvent, &str, String); 15] = [
+            ("all", ctrl("a", "KeyA"), "fix the bug", String::new()),
+            ("left", k("ArrowLeft").shift(), "g", left(1)),
+            ("word", k("ArrowLeft").ctrl().shift(), "bug", left(3)),
+            ("home", k("Home").shift(), "fix the bug", left(11)),
+            ("right", k("ArrowRight").shift(), "", String::new()),
+            (
+                "word right",
+                k("ArrowRight").ctrl().shift(),
+                "",
+                String::new(),
+            ),
+            ("end", k("End").shift(), "", String::new()),
+            ("word left", k("ArrowLeft").ctrl(), "", "\x1bb".into()),
+            ("word on", k("ArrowRight").ctrl(), "", "\x1bf".into()),
+            ("line start", k("Home"), "", "\x01".into()),
+            ("line end", k("End"), "", "\x05".into()),
+            ("rubout", k("Backspace").ctrl(), "", "\x08".into()),
+            ("word delete", k("Delete").ctrl(), "", "\x1bd".into()),
+            ("undo", ctrl("z", "KeyZ"), "", "\x1f".into()),
+            (
+                "clear",
+                k("Backspace").ctrl().shift(),
+                "",
+                "\x05\x15".into(),
+            ),
+        ];
+        for (name, key, selected, sent) in cases {
+            let w = Wx::new(1.0);
+            flare_settings::term_prefs::set_agent_keys(&w.prefs, true);
+            w.agent.0.set(Some(AgentKind::Claude));
+            w.feed(&native_box("fix the bug", 13));
+            assert_eq!(w.key(key), KeyOutcome::Consumed, "{name}");
+            assert_eq!(w.has_sel(), !selected.is_empty(), "{name}");
+            if !selected.is_empty() {
+                assert_eq!(w.text(), selected, "{name}");
+            }
+            assert_eq!(w.quiet(), sent.as_bytes(), "{name}");
+        }
+        // Over a selection: typing, Backspace and cut, after the repaint that shows the caret Flare walked.
+        for (key, outcome, after) in [
+            (k("x").text("x"), KeyOutcome::Pty, "x"),
+            (k("Backspace"), KeyOutcome::Consumed, ""),
+            (ctrl("x", "KeyX"), KeyOutcome::Consumed, ""),
+        ] {
+            let w = Wx::new(1.0);
+            flare_settings::term_prefs::set_agent_keys(&w.prefs, true);
+            w.agent.0.set(Some(AgentKind::Claude));
+            w.feed(&native_box("fix the bug", 13));
+            w.key(k("ArrowLeft").ctrl().shift());
+            w.feed("\x1b[3;11H");
+            w.run(200);
+            assert_eq!(w.text(), "bug", "the selection stands over the repaint");
+            assert_eq!(w.key(key), outcome);
+            let want = left(3) + &"\x1b[C".repeat(3) + &"\x7f".repeat(3) + after;
+            w.wait_written(want.as_bytes());
+        }
+        // A picker hides the cursor: Ctrl+A is Claude's there.
+        let w = Wx::new(1.0);
+        flare_settings::term_prefs::set_agent_keys(&w.prefs, true);
+        w.agent.0.set(Some(AgentKind::Claude));
+        w.feed(&(native_box("fix the bug", 13) + "\x1b[?25l"));
+        assert_eq!(w.key(ctrl("a", "KeyA")), KeyOutcome::Pty);
         assert!(!w.has_sel());
     }
 
@@ -3865,6 +3945,22 @@ mod flow {
         assert_eq!(
             typed_on(&io, &w, 1),
             vec![I::Key(KeyEvent::new("Backspace", "Backspace").alt())]
+        );
+        // With Claude's native cursor on the host (rule 1618) the box reads the same here: Ctrl+A selects, and a
+        // Backspace takes the line, as the keys the link carries.
+        io.push_output(native_box("fix the bug", 13).as_bytes());
+        w.pump_until("the native prompt box", |_| {
+            front.screen_tail(6).join("\n").contains("fix the bug")
+        });
+        for key in [ctrl("a", "KeyA"), KeyEvent::new("Backspace", "Backspace")] {
+            assert_eq!(w.ctl.borrow_mut().on_key(&key), KeyOutcome::Consumed);
+        }
+        assert_eq!(
+            typed_on(&io, &w, 2),
+            vec![
+                I::Key(KeyEvent::new("e", "KeyE").ctrl()),
+                I::Key(KeyEvent::new("u", "KeyU").ctrl()),
+            ]
         );
         assert!(w.ctl.borrow().model().remote_of(&id).is_some());
     }

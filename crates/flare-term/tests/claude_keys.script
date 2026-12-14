@@ -1,0 +1,428 @@
+-- Steps for every_prompt_key_does_its_work_in_the_real_claude (claude_record.rs), at 120 columns.
+-- Select all, then type over it.
+type hello world
+expect 11 hello world
+press SelectAll
+press Type x
+expect 1 x
+-- Select all, Backspace; undo brings the text back.
+press Type yz
+expect 3 xyz
+press SelectAll
+press Erase
+expect 0 
+keys ^C
+type fix the login bug
+-- Claude takes a step of undo about once a second, and may split the Backspaces over two.
+sleep 1500
+press SelectAll
+press Erase
+expect 0 
+undo fix the login bug
+expect 17 fix the login bug
+-- Shift+arrows, then Backspace.
+press SelectLeft
+press SelectLeft
+press SelectLeft
+expect 14 fix the login bug
+press Erase
+expect 14 fix the login 
+keys ^C
+type fix the login bug
+-- By word, cut.
+press SelectWordLeft
+press SelectWordLeft
+press Cut
+cut login bug
+expect 8 fix the 
+press Type page
+expect 12 fix the page
+-- Line ends, word moves.
+press Home
+expect 0 fix the page
+press WordRight
+expect 3 fix the page
+press SelectWordRight
+press Erase
+expect 3 fix page
+press End
+expect 8 fix page
+press WordLeft
+expect 4 fix page
+press SelectEnd
+press Type bug
+expect 7 fix bug
+press SelectHome
+press Left
+expect 0 fix bug
+press SelectRight
+press SelectRight
+press Right
+expect 2 fix bug
+press DeleteWordForward
+expect 2 fi bug
+press End
+press DeleteWordBack
+expect 3 fi 
+press SelectHome
+press Erase
+expect 0 
+-- Several lines, the caret in the middle.
+type one
+keys ^J
+type two
+keys ^J
+keys ^J
+type three
+expect 14 one\ntwo\n\nthree
+keys ^[[A^[[A
+press SelectAll
+press Type z
+expect 1 z
+press SelectAll
+press Erase
+type one
+keys ^J
+type two
+keys ^J
+type three
+keys ^[[A
+press ClearPrompt
+expect 0 
+press ClearPrompt
+expect 0 
+-- A wrapped line: the space at the wrap counts.
+type aaaa bbbbbbbbb ccccccc ddddddddd eeeeee fffffffff ggggggg hhhhhhhh iiiiiiiiiii jjjjjjj kkkkkkkk lllllll mmmmmmmm nnnnnnnn oooo
+expect 126 aaaa bbbbbbbbb ccccccc ddddddddd eeeeee fffffffff ggggggg hhhhhhhh iiiiiiiiiii jjjjjjj kkkkkkkk lllllll mmmmmmmm nnnnnnnn oooo
+press SelectAll
+press Erase
+expect 0 
+type aaaa bbbbbbbbb ccccccc ddddddddd eeeeee fffffffff ggggggg hhhhhhhh iiiiiiiiiii jjjjjjj kkkkkkkk lllllll mmmmmmmm nnnnnnnn oooo
+press SelectWordLeft
+press SelectWordLeft
+press SelectWordLeft
+press Cut
+cut mmmmmmmm nnnnnnnn oooo
+press ClearPrompt
+expect 0 
+-- A row filled to its last cell, then one more word.
+type abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdef
+expect 116 abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdef
+type  zz
+expect 119 abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdef zz
+press SelectAll
+press Erase
+expect 0 
+-- A word longer than a row.
+type xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+expect 250 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+press SelectAll
+press Erase
+expect 0 
+-- Wide characters.
+type hæ 日本語 slutt
+press SelectWordLeft
+press SelectLeft
+press SelectLeft
+press Erase
+expect 5 hæ 日本
+press SelectAll
+press Erase
+expect 0 
+-- A paste shown as a chip is one step.
+type before 
+keys ^[[200~one^Mtwo^Mthree^Mfour^Mfive^Msix^Mseven^Meight^Mnine^Mten^Meleven^Mtwelve^[[201~
+type  after
+press SelectWordLeft
+press SelectLeft
+press SelectLeft
+press Erase
+expect 7 before 
+press SelectAll
+press Type q
+expect 1 q
+press ClearPrompt
+-- A command with its hint, and an open menu.
+type /rename 
+expect 8 /rename 
+press SelectAll
+press Erase
+expect 0 
+type /mod
+press SelectAll
+press Type a
+expect 1 a
+press ClearPrompt
+-- Shell mode.
+type !
+type ls -la
+expect 6 ls -la
+press SelectAll
+press Type dir
+expect 3 dir
+press ClearPrompt
+keys ^?
+expect 0 
+-- Taller than the box: select all takes the rows out of sight too.
+type row 1
+keys ^J
+type row 2
+keys ^J
+type row 3
+keys ^J
+type row 4
+keys ^J
+type row 5
+keys ^J
+type row 6
+keys ^J
+type row 7
+keys ^J
+type row 8
+keys ^J
+type row 9
+keys ^J
+type row 10
+keys ^J
+type row 11
+keys ^J
+type row 12
+keys ^J
+type row 13
+keys ^J
+type row 14
+keys ^J
+type row 15
+keys ^J
+type row 16
+keys ^J
+type row 17
+keys ^J
+type row 18
+keys ^J
+type row 19
+keys ^J
+type row 20
+keys ^J
+type row 21
+keys ^J
+type row 22
+keys ^J
+type row 23
+keys ^J
+type row 24
+keys ^J
+type row 25
+keys ^J
+type row 26
+keys ^J
+type row 27
+keys ^J
+type row 28
+keys ^J
+type row 29
+keys ^J
+type row 30
+keys ^J
+type last
+press SelectAll
+press Type k
+expect 1 k
+press ClearPrompt
+type row 1
+keys ^J
+type row 2
+keys ^J
+type row 3
+keys ^J
+type row 4
+keys ^J
+type row 5
+keys ^J
+type row 6
+keys ^J
+type row 7
+keys ^J
+type row 8
+keys ^J
+type row 9
+keys ^J
+type row 10
+keys ^J
+type row 11
+keys ^J
+type row 12
+keys ^J
+type row 13
+keys ^J
+type row 14
+keys ^J
+type row 15
+keys ^J
+type row 16
+keys ^J
+type row 17
+keys ^J
+type row 18
+keys ^J
+type row 19
+keys ^J
+type row 20
+keys ^J
+type row 21
+keys ^J
+type row 22
+keys ^J
+type row 23
+keys ^J
+type row 24
+keys ^J
+type row 25
+keys ^J
+type row 26
+keys ^J
+type row 27
+keys ^J
+type row 28
+keys ^J
+type row 29
+keys ^J
+type row 30
+keys ^J
+type last
+keys ^[[A^[[A^[[A^[[A^[[A^[[A^[[A^[[A^[[A^[[A^[[A^[[A^[[A^[[A^[[A^[[A^[[A^[[A^[[A^[[A^[[A^[[A^[[A^[[A^[[A^[[A^[[A
+press SelectAll
+press Erase
+expect 0 
+type row 1
+keys ^J
+type row 2
+keys ^J
+type row 3
+keys ^J
+type row 4
+keys ^J
+type row 5
+keys ^J
+type row 6
+keys ^J
+type row 7
+keys ^J
+type row 8
+keys ^J
+type row 9
+keys ^J
+type row 10
+keys ^J
+type row 11
+keys ^J
+type row 12
+keys ^J
+type row 13
+keys ^J
+type row 14
+keys ^J
+type row 15
+keys ^J
+type row 16
+keys ^J
+type row 17
+keys ^J
+type row 18
+keys ^J
+type row 19
+keys ^J
+type row 20
+keys ^J
+type row 21
+keys ^J
+type row 22
+keys ^J
+type row 23
+keys ^J
+type row 24
+keys ^J
+type row 25
+keys ^J
+type row 26
+keys ^J
+type row 27
+keys ^J
+type row 28
+keys ^J
+type row 29
+keys ^J
+type row 30
+keys ^J
+type last
+press ClearPrompt
+expect 0 
+-- A tall prompt is never cut: the clipboard could not have all of it.
+type row 1
+keys ^J
+type row 2
+keys ^J
+type row 3
+keys ^J
+type row 4
+keys ^J
+type row 5
+keys ^J
+type row 6
+keys ^J
+type row 7
+keys ^J
+type row 8
+keys ^J
+type row 9
+keys ^J
+type row 10
+keys ^J
+type row 11
+keys ^J
+type row 12
+keys ^J
+type row 13
+keys ^J
+type row 14
+keys ^J
+type row 15
+keys ^J
+type row 16
+keys ^J
+type row 17
+keys ^J
+type row 18
+keys ^J
+type row 19
+keys ^J
+type row 20
+keys ^J
+type row 21
+keys ^J
+type row 22
+keys ^J
+type row 23
+keys ^J
+type row 24
+keys ^J
+type row 25
+keys ^J
+type row 26
+keys ^J
+type row 27
+keys ^J
+type row 28
+keys ^J
+type row 29
+keys ^J
+type row 30
+keys ^J
+type last
+press SelectAll
+press Cut
+press SelectLeft
+press Erase
+save tall-after
+keys ^C
+expect 0 

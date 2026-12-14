@@ -15,6 +15,8 @@ use alacritty_terminal::index::{Column, Line, Point};
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::vte::ansi::Color;
 use flare_term::emulator::{Emulator, TermEvent};
+use flare_term::keys::KeyOs;
+use flare_term::prompt_keys::{Input, PROMPT_KEYS, PromptKey, PromptSel, plan, read_box};
 use flare_term::pty::{PortableSpawner, PtySpawner, SpawnSpec};
 
 /// The width recorded at (FLARE_RECORD_CLAUDE_COLS, else 120).
@@ -26,6 +28,11 @@ fn cols() -> u16 {
 }
 const ROWS: u16 = 40;
 const KEY: &str = "sk-ant-api03-flare-recorder-stand-in-key-000000000000000000000000";
+
+/// The default steps: empty, typed, a typed line break (backslash then Enter, Claude's own way on every terminal)
+/// and the caret moved three cells back.
+const STAGES: &str = "save 1-empty\ntype hello world\nsave 2-typed\nkeys \\\nkeys ^M\ntype second line\n\
+                      save 3-two-lines\nkeys ^[[D^[[D^[[D\nsave 4-caret-inside\n";
 
 struct Rec {
     emu: Mutex<Emulator>,
@@ -145,11 +152,47 @@ fn scrub(raw: &[u8], work: &Path) -> Vec<u8> {
 #[test]
 #[ignore = "records the real Claude Code: run by hand with FLARE_RECORD_CLAUDE=<folder>"]
 fn record_claude_prompt_box() {
+    // The steps: FLARE_RECORD_CLAUDE_SCRIPT (a file) or the four stages of `fixtures/claude_box/README.md`.
+    let script = std::env::var("FLARE_RECORD_CLAUDE_SCRIPT").map_or_else(
+        |_| STAGES.to_string(),
+        |p| std::fs::read_to_string(p).expect("script"),
+    );
+    drive(&script);
+}
+
+/// Every prompt key against the real Claude Code (rules 1235, 1618 to 1621): each step reads the box as Flare does,
+/// sends what `plan` says, and reads what Claude made of it. Run it with and without CLAUDE_CODE_NATIVE_CURSOR=1 in
+/// FLARE_RECORD_CLAUDE_ENV. Never sends a prompt.
+#[test]
+#[ignore = "drives the real Claude Code: run by hand with FLARE_RECORD_CLAUDE=<folder>"]
+fn every_prompt_key_does_its_work_in_the_real_claude() {
+    drive(include_str!("claude_keys.script"));
+}
+
+/// The prompt key a script names, as its `Debug` writes it.
+fn input_of(name: &str) -> Input {
+    match name {
+        "Type" => Input::Type,
+        "Erase" => Input::Erase,
+        "Left" => Input::Collapse(false),
+        "Right" => Input::Collapse(true),
+        _ => Input::Key(
+            *PROMPT_KEYS
+                .iter()
+                .find(|k| format!("{k:?}") == name)
+                .unwrap_or_else(|| panic!("no prompt key {name}")),
+        ),
+    }
+}
+
+/// Starts Claude in a pseudo console and runs a script of steps, one per line.
+fn drive(script: &str) {
     let Ok(out_dir) = std::env::var("FLARE_RECORD_CLAUDE") else {
         eprintln!("FLARE_RECORD_CLAUDE is not set; skipped");
         return;
     };
-    let out_dir = PathBuf::from(out_dir);
+    // One kind of slash: the folder's name must be found in the output to be scrubbed from it.
+    let out_dir = PathBuf::from(out_dir.replace('/', "\\"));
     let work = out_dir.join("proj");
     let cfg = out_dir.join("cfg");
     std::fs::create_dir_all(&work).expect("work folder");
@@ -164,11 +207,17 @@ fn record_claude_prompt_box() {
         .rev()
         .collect();
     let work_s = work.to_string_lossy().replace('\\', "/");
+    // Server flags to record under, a JSON object (`{"tengu_native_cursor":true}`, rule 1618).
+    let features = std::env::var("FLARE_RECORD_CLAUDE_FEATURES").unwrap_or_else(|_| "{}".into());
     let state = format!(
         "{{\"hasCompletedOnboarding\":true,\"theme\":\"dark\",\"numStartups\":5,\
+         \"cachedGrowthBookFeatures\":{features},\
          \"customApiKeyResponses\":{{\"approved\":[\"{tail}\"],\"rejected\":[]}},\
          \"projects\":{{\"{work_s}\":{{\"hasTrustDialogAccepted\":true,\"allowedTools\":[]}}}}}}"
     );
+    // Another state altogether (`{}` with onboarding done shows the key and trust dialogs); `WORK` is the folder.
+    let state =
+        std::env::var("FLARE_RECORD_CLAUDE_STATE").map_or(state, |s| s.replace("WORK", &work_s));
     std::fs::write(cfg.join(".claude.json"), state).expect("state");
     // Settings to record under (Max's: `{"theme":"auto","tui":"fullscreen"}`).
     if let Ok(settings) = std::env::var("FLARE_RECORD_CLAUDE_SETTINGS") {
@@ -199,6 +248,19 @@ fn record_claude_prompt_box() {
         "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC".into(),
         "1".into(),
     ));
+
+    // More variables, one `NAME=value` per line; `NAME=` alone takes one away.
+    for l in std::env::var("FLARE_RECORD_CLAUDE_ENV")
+        .unwrap_or_default()
+        .lines()
+    {
+        if let Some((k, v)) = l.split_once('=') {
+            env.retain(|(n, _)| !n.eq_ignore_ascii_case(k));
+            if !v.is_empty() {
+                env.push((k.into(), v.into()));
+            }
+        }
+    }
 
     let exe = std::env::var("FLARE_RECORD_CLAUDE_EXE").unwrap_or_else(|_| "claude.exe".into());
     let spec = SpawnSpec {
@@ -256,9 +318,7 @@ fn record_claude_prompt_box() {
         w.write_all(b).expect("write");
         w.flush().expect("flush");
     };
-    let save = |name: &str| {
-        std::thread::sleep(Duration::from_millis(800)); // sync-ok: test
-        wait_quiet(&rec, 1500, 20_000);
+    let snap = |name: &str| {
         let raw = scrub(&lk(&rec.raw), &work);
         std::fs::write(out_dir.join(format!("{name}.raw")), &raw).expect("raw");
         // The dump is of the scrubbed bytes, read again: what a test that feeds the fixture sees.
@@ -268,6 +328,11 @@ fn record_claude_prompt_box() {
         let d = dump(&e);
         std::fs::write(out_dir.join(format!("{name}.dump")), &d).expect("dump");
         eprintln!("==== {name} ({} bytes)\n{d}", raw.len());
+    };
+    let save = |name: &str| {
+        std::thread::sleep(Duration::from_millis(800)); // sync-ok: test
+        wait_quiet(&rec, 1500, 20_000);
+        snap(name);
     };
     wait_quiet(&rec, 3000, 40_000);
     save("0-start");
@@ -283,25 +348,110 @@ fn record_claude_prompt_box() {
         }
         wait_quiet(&rec, 2000, 20_000);
     }
-    save("1-empty");
-    for c in "hello world".chars() {
-        send(c.to_string().as_bytes());
-        std::thread::sleep(Duration::from_millis(40)); // sync-ok: test
+    let read = || {
+        std::thread::sleep(Duration::from_millis(150)); // sync-ok: test
+        wait_quiet(&rec, 250, 5_000);
+        let e = lk(&rec.emu);
+        let app_cursor = e.mode().app_cursor;
+        (read_box(&e.prompt_screen()), app_cursor)
+    };
+    let mut sel: Option<PromptSel> = None;
+    let mut cut = String::new();
+    let mut wrong: Vec<String> = Vec::new();
+    for (nr, l) in script.lines().enumerate() {
+        if l.is_empty() || l.starts_with("--") {
+            continue;
+        }
+        let (verb, arg) = l.split_once(' ').unwrap_or((l, ""));
+        match verb {
+            "save" => save(arg),
+            // What is on the screen right now, not waiting for it to be still (while something runs).
+            "snap" => snap(arg),
+            "type" => {
+                for c in arg.chars() {
+                    send(c.to_string().as_bytes());
+                    std::thread::sleep(Duration::from_millis(40)); // sync-ok: test
+                }
+            }
+            // Bytes, `^[` for ESC, `^M` for Enter, `^?` for DEL and so on.
+            "keys" => {
+                let mut out = Vec::new();
+                let mut it = arg.bytes();
+                while let Some(b) = it.next() {
+                    out.push(if b == b'^' {
+                        it.next().unwrap_or(b'^') ^ 0x40
+                    } else {
+                        b
+                    });
+                }
+                send(&out);
+                std::thread::sleep(Duration::from_millis(300)); // sync-ok: test
+            }
+            "sleep" => std::thread::sleep(Duration::from_millis(arg.parse().expect("ms"))), // sync-ok: test
+            // A prompt key as Flare takes it: `press SelectAll`, `press Type x`, `press Erase`.
+            "press" => {
+                let (name, text) = arg.split_once(' ').unwrap_or((arg, ""));
+                let (t, app_cursor) = read();
+                let mut t = match t {
+                    Ok(t) => t,
+                    Err(why) => {
+                        wrong.push(format!("line {}: {l}: {why:?}", nr + 1));
+                        continue;
+                    }
+                };
+                let held = sel.take().filter(|s| t.still(s));
+                let p = plan(
+                    input_of(name),
+                    &t,
+                    held.as_ref(),
+                    app_cursor,
+                    KeyOs::Windows,
+                );
+                send(p.send.as_bytes());
+                if let Some(c) = p.copy {
+                    cut = c;
+                }
+                if p.pass {
+                    send(match name {
+                        "Erase" => b"\x7f",
+                        "Left" => b"\x1b[D",
+                        "Right" => b"\x1b[C",
+                        _ => text.as_bytes(),
+                    });
+                }
+                sel = p.sel;
+            }
+            // The prompt and the caret, `\n` for a line break: `expect 3 one\ntwo`.
+            "expect" => {
+                let (caret, text) = arg.split_once(' ').unwrap_or((arg, ""));
+                let want = (text.replace("\\n", "\n"), caret.parse().expect("a caret"));
+                let got = read().0.map(|t| (t.text(), t.caret));
+                if got.as_ref() != Ok(&want) {
+                    wrong.push(format!("line {}: want {want:?}, got {got:?}", nr + 1));
+                }
+            }
+            // Ctrl+Z until the prompt is this, three times at most.
+            "undo" => {
+                for _ in 0..3 {
+                    let (t, app_cursor) = read();
+                    match t {
+                        Ok(t) if t.text() != arg => {
+                            let undo = Input::Key(PromptKey::Undo);
+                            let p = plan(undo, &t, None, app_cursor, KeyOs::Windows);
+                            send(p.send.as_bytes());
+                        }
+                        _ => break,
+                    }
+                }
+            }
+            "cut" => {
+                if cut != arg {
+                    wrong.push(format!("line {}: want cut {arg:?}, got {cut:?}", nr + 1));
+                }
+            }
+            _ => panic!("unknown step {l}"),
+        }
     }
-    save("2-typed");
-    // A typed line break: backslash then Enter (Claude's own way on every terminal).
-    send(b"\\");
-    std::thread::sleep(Duration::from_millis(200)); // sync-ok: test
-    send(b"\r");
-    std::thread::sleep(Duration::from_millis(300)); // sync-ok: test
-    for c in "second line".chars() {
-        send(c.to_string().as_bytes());
-        std::thread::sleep(Duration::from_millis(40)); // sync-ok: test
-    }
-    save("3-two-lines");
-    // The caret moved back into the text: three Left arrows.
-    send(b"\x1b[D\x1b[D\x1b[D");
-    save("4-caret-inside");
     let titles = lk(&rec.titles).clone();
     std::fs::write(out_dir.join("titles.txt"), titles.join("\n")).expect("titles");
     eprintln!("titles: {titles:?}");
@@ -313,4 +463,5 @@ fn record_claude_prompt_box() {
     pty.kill();
     drop(pty);
     let _ = reader_thread.join(); // sync-ok: test, the pty is closed above
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

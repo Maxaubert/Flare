@@ -436,11 +436,11 @@ pub struct TermUi {
     thumbs: Option<ThumbState>,
     /// Flare's selection over an agent's prompt, and the tab it was made on (rule 1235).
     prompt_sel: Option<(String, PromptSel)>,
-    /// When each tab last logged a prompt box it could not read (rule 1570), so the diag line stays rare.
-    box_diag: HashMap<String, Instant>,
+    /// When each tab last logged a prompt box it could not read, per reason (rule 1622), so the diag line stays rare.
+    box_diag: HashMap<(String, pk::Unread), Instant>,
 }
 
-/// The least time between two "the box cannot be read" diag lines of one tab (rule 1570).
+/// The least time between two "the box cannot be read" diag lines of one tab and one reason (rules 1570 and 1622).
 const BOX_DIAG_GAP: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// How often the prompt's selection is looked at while it stands: should the agent's repaint drop the highlight
@@ -1482,26 +1482,29 @@ impl TermUi {
             }
             _ => {}
         }
-        let (text, bounds, app_cursor, shape) = tab.handle.with_emu_quiet(|em| {
-            let lines = em.prompt_lines();
-            let text = pk::read_box(&lines, em.cols());
+        let (text, bounds, app_cursor) = tab.handle.with_emu_quiet(|em| {
+            let screen = em.prompt_screen();
             // The shape only when the box is unreadable: what the diag line says (rule 1570).
-            let shape = text.is_none().then(|| (pk::box_shape(&lines), em.cols()));
-            (text, em.sel_bounds(), em.mode().app_cursor, shape)
+            let text = pk::read_box(&screen)
+                .map_err(|why| (why, pk::box_shape(&screen.lines), screen.cols));
+            (text, em.sel_bounds(), em.mode().app_cursor)
         });
-        let Some(text) = text else {
-            self.prompt_sel = None;
-            if let Some((shape, cols)) = shape {
-                self.log_unread_box(tab.id, &shape, cols);
+        let mut text = match text {
+            Ok(t) => t,
+            Err((why, shape, cols)) => {
+                self.prompt_sel = None;
+                // Typed text goes to a question or a picker all the time: only a prompt key that did nothing counts.
+                if let Input::Key(k) = input {
+                    self.log_unread_box(tab.id, k, why, &shape, cols);
+                }
+                return None;
             }
-            return None;
         };
         // Flare's own selection, made on this tab over this very text; else one the mouse made in the box.
-        let now_text = text.text();
         let sel = self
             .prompt_sel
             .take()
-            .filter(|(t, s)| t == tab.id && s.text == now_text)
+            .filter(|(t, s)| t == tab.id && text.still(s))
             .map(|(_, s)| s)
             .or_else(|| {
                 let (s, e, block) = bounds?;
@@ -1510,7 +1513,8 @@ impl TermUi {
                     anchor: a,
                     head: b,
                     caret: text.caret,
-                    text: now_text.clone(),
+                    text: text.text(),
+                    whole: false,
                 })
             });
         let plan = pk::plan(input, &text, sel.as_ref(), app_cursor, shell_os);
@@ -1535,21 +1539,32 @@ impl TermUi {
     }
 
     /// Claude is armed in the tab but its prompt box cannot be read, so the key goes to Claude as it is (rule 1570).
-    /// One `prompt-box-unread` crumb a minute per tab at most, with the shape of the screen's last rows and never
-    /// their text: a change in Claude Code's box then shows in the log.
-    fn log_unread_box(&mut self, tab: &str, shape: &str, cols: usize) {
+    /// One `prompt-box-unread` crumb a minute per tab and reason at most: the reason, the prompt key that was pressed,
+    /// and the shape of the screen's last rows, never their text (rule 1622). A change in Claude Code's box then shows
+    /// in the log, apart from the questions and pickers that are no prompt.
+    fn log_unread_box(
+        &mut self,
+        tab: &str,
+        key: PromptKey,
+        why: pk::Unread,
+        shape: &str,
+        cols: usize,
+    ) {
         let now = Instant::now();
+        let slot = (tab.to_string(), why);
         if self
             .box_diag
-            .get(tab)
+            .get(&slot)
             .is_some_and(|t| now.duration_since(*t) < BOX_DIAG_GAP)
         {
             return;
         }
-        self.box_diag.insert(tab.to_string(), now);
+        self.box_diag.insert(slot, now);
         crate::diag_ctl::crumb(
             "prompt-box-unread",
             &[
+                ("why", crate::diag_ctl::txt(why.name())),
+                ("key", crate::diag_ctl::txt(&format!("{key:?}"))),
                 ("shape", crate::diag_ctl::txt(shape)),
                 ("cols", serde_json::Value::from(cols)),
             ],
@@ -1563,8 +1578,7 @@ impl TermUi {
             return None;
         }
         let step = tab.handle.with_emu_quiet(|em| {
-            let box_top =
-                pk::read_box(&em.prompt_lines(), em.cols()).map_or(usize::MAX, |t| t.rows.0);
+            let box_top = pk::read_box(&em.prompt_screen()).map_or(usize::MAX, |t| t.rows.0);
             let marks: Vec<usize> = em
                 .marked_rows('\u{276f}')
                 .into_iter()
@@ -1589,13 +1603,10 @@ impl TermUi {
             self.prompt_sel = None;
             return false;
         };
-        let (text, has) = tab.handle.with_emu_quiet(|em| {
-            (
-                pk::read_box(&em.prompt_lines(), em.cols()),
-                em.has_selection(),
-            )
-        });
-        let Some(text) = text.filter(|t| t.text() == s.text) else {
+        let (text, has) = tab
+            .handle
+            .with_emu_quiet(|em| (pk::read_box(&em.prompt_screen()).ok(), em.has_selection()));
+        let Some(text) = text.and_then(|mut t| t.still(&s).then_some(t)) else {
             self.prompt_sel = None;
             return false;
         };

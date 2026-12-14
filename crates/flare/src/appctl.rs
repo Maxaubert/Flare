@@ -11558,6 +11558,12 @@ two",
             ),
             ("named-60-two-lines", 60, true, "hello world\nsecond line"),
             ("plain-120-typed", 120, true, "hello world"),
+            // Claude's native cursor (rule 1618): no reverse-video caret on the screen.
+            ("native-typed", 120, true, "hello world"),
+            ("native-typed-unfocused", 120, false, "hello world"),
+            ("native-running-typed", 120, true, "hello world"),
+            ("native-caret-inside", 120, true, "hello world\nsecond line"),
+            ("native-slash-menu", 120, true, "/mod"),
         ] {
             let f = fx();
             set_agent_keys(&f.prefs, true);
@@ -11579,10 +11585,8 @@ two",
                 f.ctl.borrow().agent_view.armed(&a) == Some(AgentKind::Claude)
             });
             f.pump_until("the recorded box", |_| {
-                h.with_emu_quiet(|e| {
-                    flare_term::prompt_keys::read_box(&e.prompt_lines(), e.cols())
-                        .is_some_and(|t| t.text() == want)
-                })
+                want.lines()
+                    .all(|l| h.screen_tail(40).join("\n").contains(l))
             });
             assert_eq!(f.key(ctrl("a", "KeyA")), KeyOutcome::Consumed, "{name}");
             // The highlight covers the prompt's cells: the grid's text, its second row with the box's indent.

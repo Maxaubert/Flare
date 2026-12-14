@@ -6365,3 +6365,46 @@ Held by `every_recorded_box_reads_its_text_and_caret`, `the_recorded_shapes` (`f
 `ctrl_a_selects_a_recorded_claude_prompt_armed_by_detection` (`appctl.rs`: the recorded bytes arm Claude by its title,
 or by the poll with the titles taken out). Re-record with `claude_record.rs` when Claude's box changes. Source: Max,
 2026-12-13 (Ctrl+A goes to the line's start, not select all).
+
+1618. **The prompt box's caret is the reverse-video cell, or the terminal's own cursor when Claude shows that one.** Max,
+2026-12-14: with the fix of rule 1570 in his build, Ctrl+A still went to the line's start. His Claude Code has the server
+flag `tengu_native_cursor` on (its cached flags say so; CLAUDE_CODE_NATIVE_CURSOR=1 does the same): it draws no
+reverse-video cell and puts the terminal's cursor on the caret, so the reader found a box with no caret. The recordings of
+rule 1570 could not show it: the recorder turns non-essential traffic off, and with that the flags. Now `read_box` takes
+the screen with its cursor (`Emulator::prompt_screen`, one read, so the key, the tick and the message keys all have it):
+one reverse-video cell in the box is the caret, else the cursor if it is shown and in the box's text. A hidden cursor is
+no caret: Claude hides it on its pickers and questions, and while it draws, but that inside a synchronized update the
+emulator holds back (`the_caret_is_there_at_every_piece_of_the_output`). Focus, a running command and an open menu change
+nothing. A hint's grey (`#999999`, `#666666`) is ghost ink like dim. On a remote tab the cursor comes with the snapshot
+(rule 293). Held by `every_box_with_the_native_cursor_reads_its_text_and_caret` (`flare-term/tests/claude_box.rs`),
+`the_terminals_cursor_is_the_caret_when_none_is_drawn`, `ghost_text_under_the_cursor_is_no_text` (`prompt_keys.rs`),
+`ctrl_a_selects_a_recorded_claude_prompt_armed_by_detection` (`appctl.rs`),
+`every_prompt_key_works_with_claudes_native_cursor` and `a_remote_tab_on_a_mac_gets_the_macs_word_keys_from_a_pc`
+(`ui_tests/term.rs`).
+
+1619. **Only Claude's own marks make a prompt box.** A question also stands between two plain rules, its first row starts
+with `←` or `☐`, and its "Type something" shows the cursor: with the cursor as a caret (rule 1618) any sign would have
+made it a prompt. The mark is in the first column and one of `❯ ! > # &`, followed by a blank. Held by
+`a_question_between_two_rules_is_no_prompt` and `a_picker_is_no_prompt_with_the_native_cursor`.
+
+1620. **The reader counts the prompt as Claude's editor does.** Measured on the real 2.1.346. Claude wraps at `cols - 4`.
+The space it wraps at is a character (it was left out: a wrapped prompt was never deleted whole); a word longer than a row
+is cut with none; a row filled to its last cell has only the caret on the row after it. A chip (`[Pasted text #1 +11
+lines]`, `[Image #1]`) is one character for the arrows and for Backspace. Blanks at a line's end are drawn as nothing once
+the caret leaves them: a selection made from there still stands and takes them along (`PromptText::still`). All of a prompt
+of one row is deleted with ^E and ^U, one edit: Claude takes a run of Backspaces as two, and its undo then left the last
+letter out. Held by `a_wrap_keeps_its_space_and_a_cut_word_has_none`, `a_chip_is_one_character`,
+`a_selection_survives_the_blanks_its_caret_left` and, by hand against the real Claude,
+`every_prompt_key_does_its_work_in_the_real_claude` (`claude_record.rs`, steps in `claude_keys.script`).
+
+1621. **A prompt taller than its box is still the prompt.** Claude scrolls it and counts the rows out of sight in the
+rules (`─── ↑ 16 more ──`, `─── ↓ 2 more ──`); the first row then has no mark. Ctrl+A shows the rows on the screen as
+selected and stands for all of them: typing, Backspace and the clear key empty the whole prompt (`wipe_keys`). A cut does
+nothing there, since the clipboard could not have the rows out of sight; a copy has the rows on the screen only. Held by
+`a_tall_prompts_rules_count_the_rows_out_of_sight` and the `tall` recordings.
+
+1622. **The `prompt-box-unread` crumb says why.** `why` is `no-rule`, `one-rule`, `empty-box`, `no-mark`, `cursor-hidden`
+or `cursor-outside` (`Unread`), `key` the prompt key that was pressed, `shape` the last 16 rows (`U` and `D`: a rule with
+a count), `cols` the width; never a character of the screen. One a minute per tab and reason, and only for a prompt key:
+typing into a question is no failure. Held by `the_shape_names_rows_never_their_text`.
+Source for 1618 to 1622: Max, 2026-12-14 ("it still just moves to the start if I click Ctrl+A").
