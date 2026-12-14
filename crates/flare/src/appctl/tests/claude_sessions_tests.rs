@@ -18,15 +18,19 @@ pub(super) fn id_of(f: &Fx, cwd: &str) -> String {
     f.ids()[i].clone()
 }
 
-/// The shell of `cwd` printed its prompt (Flare's prompt hook reports the folder: OSC 7 for a Mac folder, which OSC 9;9
-/// does not take).
+/// What Flare's prompt hook reports of the folder `cwd`: OSC 7 for a Mac folder, which OSC 9;9 does not take.
+fn prompt_report(cwd: &str) -> String {
+    if cwd.starts_with('/') {
+        format!("\x1b]7;file://{cwd}\x07")
+    } else {
+        format!("\x1b]9;9;{cwd}\x07")
+    }
+}
+
+/// The shell of `cwd` printed its prompt.
 pub(super) fn prompt(f: &Fx, cwd: &str) {
     let before = f.ctl.borrow().hub.prompts_seen(&id_of(f, cwd));
-    if cwd.starts_with('/') {
-        f.say(cwd, &format!("\x1b]7;file://{cwd}\x07"));
-    } else {
-        f.say(cwd, &format!("\x1b]9;9;{cwd}\x07"));
-    }
+    f.say(cwd, &prompt_report(cwd));
     f.pump_until("the prompt report", |f| {
         f.ctl.borrow().hub.prompts_seen(&id_of(f, cwd)) > before
     });
@@ -863,7 +867,7 @@ fn a_typed_login_opens_one_sign_in_tab_for_each_account() {
     f.pump_until("the prompt", |f| {
         // Said again each time: the tab's shell starts on a worker and may not be there yet.
         for shell in f.made_with(&home) {
-            shell.feed(format!("\x1b]9;9;{home}\x07").as_bytes());
+            shell.feed(prompt_report(&home).as_bytes());
         }
         f.ctl.borrow().hub.prompts_seen(&renewal) > before
     });
