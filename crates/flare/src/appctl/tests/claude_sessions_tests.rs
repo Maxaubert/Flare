@@ -859,10 +859,11 @@ fn a_typed_login_opens_one_sign_in_tab_for_each_account() {
     let at = f.ids().iter().position(|t| *t == renewal).unwrap();
     let home = f.cwds()[at].clone();
     let before = f.ctl.borrow().hub.prompts_seen(&renewal);
-    for shell in f.made_with(&home) {
-        shell.feed(format!("\x1b]9;9;{home}\x07").as_bytes());
-    }
     f.pump_until("the prompt", |f| {
+        // Said again each time: the tab's shell starts on a worker and may not be there yet.
+        for shell in f.made_with(&home) {
+            shell.feed(format!("\x1b]9;9;{home}\x07").as_bytes());
+        }
         f.ctl.borrow().hub.prompts_seen(&renewal) > before
     });
     assert_eq!(typed(&f), "opening");

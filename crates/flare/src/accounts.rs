@@ -163,10 +163,10 @@ pub fn inherited_account_vars(get: &dyn Fn(&str) -> Option<String>) -> Vec<&'sta
 }
 
 /// Drops them, so the default accounts are the user's own home: without this "Remove and sign out" on the default
-/// account would sign the extra one out. `main` calls it first, before any thread starts.
+/// account would sign the extra one out. `main` calls it right after the bootstrap, before Flare starts a thread.
 pub fn forget_inherited_accounts() {
     for var in inherited_account_vars(&|k| std::env::var(k).ok()) {
-        // SAFETY: the first thing `main` does; no other thread runs yet.
+        // SAFETY: called once, right after the bootstrap in `main`; Flare has started no other thread yet.
         unsafe { std::env::remove_var(var) };
     }
 }
@@ -1375,7 +1375,7 @@ mod tests {
         let main = include_str!("main.rs");
         let body = &main[main.find("\nfn main() {").expect("main")..];
         let at = |s: &str| body.find(s).expect(s);
-        assert!(at("accounts::forget_inherited_accounts();") < at("ship_ctl::bootstrap();"));
+        assert!(at("accounts::forget_inherited_accounts();") < at("backend::prewarm_if_gpu("));
     }
 
     /// Rule 1533: the default Codex account is always the user's own home, even while an extra one is in use (its

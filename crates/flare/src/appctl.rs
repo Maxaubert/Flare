@@ -6973,7 +6973,12 @@ mod tests {
         )));
         f.ctl.borrow_mut().set_accounts(hub);
         f.start_restore_and_wait();
-        f.pump_until("both spawns", |f| f.sp.made().len() >= 2);
+        // Both tabs' shells, not their count: a warm spare is one too.
+        f.pump_until("both spawns", |f| {
+            ["C:\\a", "C:\\b"]
+                .iter()
+                .all(|c| !f.made_with(c).is_empty())
+        });
         let made = f.sp.made();
         let env_of = |cwd: &str| {
             made.iter()

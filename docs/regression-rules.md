@@ -7038,7 +7038,7 @@ names an email. Held by the notice tests of `flare-settings` `accounts.rs` and `
 
 1607. **A Flare started from a Flare tab never takes that tab's account for the user's own.** The tab's `CLAUDE_CONFIG_DIR`
 or `CODEX_HOME` names an extra account's folder, and the new Flare would read it as its default account: "Remove and sign
-out" there would sign the extra account out, and its new tabs would run under it. `main` drops such a variable before
-anything else (a folder named `accounts/<ai>/<8 hex>`, of any profile); a folder the user chose stays. Held by
+out" there would sign the extra account out, and its new tabs would run under it. `main` drops such a variable before any
+thread starts (a folder named `accounts/<ai>/<8 hex>`, of any profile); a folder the user chose stays. Held by
 `an_inherited_extra_account_is_never_the_default_one` (`flare` `accounts.rs`). Source: found 2026-12-14 in the review of
 rule 1600.
