@@ -7672,8 +7672,12 @@ keep their tip on the right. Held by `the_logo_under_the_pointer_is_lit_at_every
 `the_tip_never_takes_the_pointer` (`tip_tests.rs`). Source: Max, 2026-12-13 ("don't show the tooltip to the sides of the
 icons, have them above the icons").
 
-1591. **Every tooltip is one white bubble with an arrow at the item it names.** `Tip` (`ui/tip.slint`) draws them all: fill
-`#fafafa`, words `#161616`, 12 px, padding 4 8, radius 6, a soft shadow, the same in every theme (`TipInk`). The arrow is
+1591. **Every tooltip is one raised grey bubble with an arrow at the item it names.** `Tip` (`ui/tip.slint`) draws them all: fill
+`#2e2d2b`, words `#f0ede8`, no border, 12 px, padding 4 8, radius 6, a soft shadow (0 6 18 `#000000aa`), the same in every
+theme (`TipInk`). The words hold 11.8:1 on the fill. The fill is 1.30:1 on the default ground and 1.41:1 on its sidebar, and
+at least 8.5:1 on every light preset. On dark presets with a mid ground it is 1.15:1 or less on the window or the sidebar
+(cinder, umber, marine, retro, ocean, solarized-dark, gruvbox-dark, monokai, cobalt, synthwave, nord): there the words and
+the shadow show the tip more than its fill does. The arrow is
 6 px out and 12 px at its base, and the bubble is 10 px from the item (`TIP_GAP`: the arrow and 4 px of air). `place_tip`
 gives the arrow's place from the item's centre, not the bubble's, so it still points at the item when the window's edge
 holds the bubble in; it stops 8 px from the bubble's corner, and a bubble with no room clear of its item has none. A side
@@ -7686,7 +7690,11 @@ element in a web page, a mini-app or a markdown page, which Chromium draws. Held
 `a_side_tip_with_no_room_on_either_hand_goes_above_at_the_windows_foot` and `a_bubble_over_its_item_has_no_arrow`
 (`tip_place.rs`), `the_arrow_points_at_the_item_on_every_side_at_every_scale` and
 `a_tip_appears_at_its_item_and_never_slides_from_the_last_one` (`tip_tests.rs`),
+`the_tooltip_reads_and_stands_off_the_default_theme_and_every_light_one` (`theme_slint_text.rs`),
 `the_cog_has_a_tip_with_its_key_and_it_stays_inside_the_window` (`flows.rs`) and `the_cpu_path_shows_the_slow_mark`
 (`device_panel.rs`). Not held by a test: the shadow (the test renderer draws none). Source: Max, 2026-12-13 ("do that for
 all tooltips we use in the app and make them white instead of dark"), mockup
-`docs/mockups/2026-12-13-tooltips-white-arrow.html`, variant A.
+`docs/mockups/2026-12-13-tooltips-white-arrow.html`, variant A: white first, `#fafafa` with `#161616` words. Changed
+2026-12-14, when Max had tried it ("i dont liek them beign white actually, so new mockups"): the colours are variant A,
+"Raised grey", of `docs/mockups/2026-12-14-tooltips-not-white.html`. That mockup dims a shortcut after the name; the app
+does not, as a tip's text is one string ("Settings (Ctrl+,)").

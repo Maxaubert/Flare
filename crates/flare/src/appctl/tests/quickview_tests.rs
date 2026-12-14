@@ -1351,10 +1351,11 @@ fn the_logo_under_the_pointer_is_lit_at_every_pixel_of_the_strip() {
 #[test]
 fn a_logos_tip_is_above_it_and_never_hides_the_next_logos_highlight() {
     let f = live_strip(1.0);
+    let ids = flare_agent::kinds::RESUMABLE_AGENTS.map(AgentKind::as_str);
     let names = ["Claude", "Codex"];
     // Both ways, and with the pointer jumping from one logo to the next as a quick hand does.
-    for (selected, from, to) in [("agy", 0, 1), ("agy", 1, 0), ("claude", 2, 1)] {
-        f.ctl.borrow_mut().quick_ai_picked(selected);
+    for (selected, from, to) in [(2, 0, 1), (2, 1, 0), (0, 2, 1)] {
+        f.ctl.borrow_mut().quick_ai_picked(ids[selected]);
         f.h.leave();
         f.h.advance(0);
         rest(&f);

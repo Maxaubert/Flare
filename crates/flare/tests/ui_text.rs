@@ -204,6 +204,40 @@ fn px_helpers_exist_and_no_global_uses_phx() {
     }
 }
 
+/// The text without its `//` comments (an issue number such as #354 is no colour). A `//` inside a string stays.
+fn without_comments(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for line in text.lines() {
+        let (mut in_string, mut escaped, mut end) = (false, false, line.len());
+        for (i, c) in line.char_indices() {
+            match c {
+                _ if escaped => escaped = false,
+                '\\' if in_string => escaped = true,
+                '"' => in_string = !in_string,
+                '/' if !in_string && line[i..].starts_with("//") => {
+                    end = i;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        out.push_str(&line[..end]);
+        out.push('\n');
+    }
+    out
+}
+
+#[test]
+fn a_hash_in_a_comment_is_no_colour_and_one_in_code_is() {
+    let found = |text: &str| hex_literals(&without_comments(text));
+    assert!(found("// the quick view (issue #354)").is_empty());
+    assert_eq!(found("color: #abc; // issue #354"), ["abc"]);
+    assert_eq!(
+        found(r##"u: "https://x/\"#12"; c: #def456;"##),
+        ["12", "def456"]
+    );
+}
+
 /// Every run of hex digits that follows a `#` in a text.
 fn hex_literals(text: &str) -> Vec<String> {
     let mut found = Vec::new();
@@ -227,7 +261,7 @@ fn no_hex_literal_outside_the_token_files() {
         if name == "theme.slint" {
             continue;
         }
-        for literal in hex_literals(&text) {
+        for literal in hex_literals(&without_comments(&text)) {
             let lower = literal.to_ascii_lowercase();
             let plain = matches!(lower.len(), 6 | 8)
                 && (lower.starts_with("ffffff") || lower.starts_with("000000"))
