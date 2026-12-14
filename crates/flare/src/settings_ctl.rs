@@ -699,7 +699,8 @@ pub fn to_slint_machine(m: &flare_settings::page::machines::MachineRow, y: f64, 
 /// One account's table row (rules 1533 and 1536): `label` the email (or "New account"), `value` the plan, `note` the
 /// AI's name, `vendor` its id (the logo), `state` and `badge` the status, `sub` "Checked N min ago", `button-title`
 /// the status's button, `on` in use, `code` the default avatar's letter, `art` the account's own picture, `testing`
-/// the inline remove question.
+/// the inline remove question, `placeholder` and `num-text` its words and its red button's, `sub-tip` the line under
+/// the row, `off` no account of the AI left.
 pub fn to_slint_account(a: &flare_settings::page::accounts::AccountRow, y: f64, h: f64) -> SetRow {
     // The account's own picture: a 128 px PNG Flare made (rule 1541), kept until a picture changes.
     let art: Vec<slint::Image> = a
@@ -721,6 +722,10 @@ pub fn to_slint_account(a: &flare_settings::page::accounts::AccountRow, y: f64, 
         code: a.initial.as_str().into(),
         art: ModelRc::new(VecModel::from(art)),
         testing: a.confirm,
+        placeholder: a.question().into(),
+        num_text: a.remove_button().into(),
+        sub_tip: a.note().into(),
+        off: a.empty,
         ..block_row(&a.row_id(), SlintBlock::Account, y, h)
     }
 }
@@ -1479,13 +1484,20 @@ impl SettingsCtl {
     /// A press in an account's row, the Add account row, or its question (rules 1537, 1538 and 1541).
     fn accounts_button(&mut self, row: &str, button: &str) -> bool {
         use flare_settings::page::accounts::{
-            ADD_ROW, AVATAR_BUTTON, CANCEL_BUTTON, REMOVE_BUTTON, SIGN_IN_BUTTON, parse_row_id,
+            ADD_ROW, AVATAR_BUTTON, CANCEL_BUTTON, REMOVE_BUTTON, SIGN_IN_BUTTON, parse_empty_row,
+            parse_row_id,
         };
         let Some(hub) = self.accounts.clone() else {
             return false;
         };
         if row == ADD_ROW {
             // The menu opens from the row's own press (it knows where the row is): nothing here.
+            return true;
+        }
+        // The "No account" row's one button (rule 1601).
+        if let Some(ai) = parse_empty_row(row) {
+            let e = hub.borrow_mut().add(ai);
+            self.accounts_effect(e);
             return true;
         }
         let Some((ai, id)) = parse_row_id(row) else {
@@ -1534,15 +1546,15 @@ impl SettingsCtl {
         match e {
             Effect::Nothing => {}
             Effect::Redraw => self.rebuild(),
-            Effect::Switched(ai) => {
-                (self.deps.post)(UiMsg::AccountsSwitched(ai));
+            Effect::Removed(ai, in_use) => {
+                (self.deps.post)(UiMsg::AccountRemoved(ai, in_use));
                 self.rebuild();
             }
             Effect::SignIn(ai, id) => {
                 self.accounts_sign_in(ai, &id);
             }
-            // Only the window reads the store at start, and hears a sign-in tab end.
-            Effect::Loaded | Effect::Added(_) => self.rebuild(),
+            // Only the window reads the store at start, picks an account and hears a sign-in tab end.
+            Effect::Loaded | Effect::Added(_) | Effect::Switched(_) => self.rebuild(),
         }
     }
 
@@ -1575,7 +1587,8 @@ impl SettingsCtl {
     fn accounts_chosen(&mut self, row: &str, choice: &str) -> bool {
         use crate::accounts_page::Effect;
         use flare_settings::page::accounts::{
-            ADD_ROW, CHANGE_AVATAR, DEFAULT_AVATAR, OPEN_FOLDER, REMOVE, SIGN_IN, parse_row_id,
+            ADD_ROW, CHANGE_AVATAR, DEFAULT_AVATAR, KEEP_LOGIN, OPEN_FOLDER, REMOVE, SIGN_IN,
+            parse_row_id,
         };
         let Some(hub) = self.accounts.clone() else {
             return false;
@@ -1605,6 +1618,7 @@ impl SettingsCtl {
                 self.accounts_sign_in(&ai, &id);
                 Effect::Nothing
             }
+            KEEP_LOGIN => hub.borrow_mut().keep_login(&ai, &id),
             OPEN_FOLDER => {
                 if let Some(dir) = hub.borrow().folder(&ai, &id) {
                     (self.deps.open_path)(&dir);
@@ -2480,7 +2494,8 @@ impl SettingsCtl {
     fn row_button(&mut self, row: &str, button: &str) {
         use flare_settings::page::mods::{INSTALL_ROW, SWITCH_PREFIX, URL_ROW};
         if (row == flare_settings::page::accounts::ADD_ROW
-            || row.starts_with(flare_settings::page::accounts::ACCOUNT_PREFIX))
+            || row.starts_with(flare_settings::page::accounts::ACCOUNT_PREFIX)
+            || row.starts_with(flare_settings::page::accounts::EMPTY_PREFIX))
             && self.accounts_button(row, button)
         {
             return;

@@ -39,7 +39,8 @@ the model limits, each group under its heading and again 5-hour then Weekly (the
 Credits and Agents working in the order you set. So dragging moves only those last three; the limit rows keep their
 fixed order, and a main row never sits under a model heading. There is no Plan item any more (Max, 2026-12-13): the
 Account row shows the plan. A stored list that still names Plan loads fine and drops it. The Account row shows only
-when the AI has an account to show.
+when the AI has an account to show, or when its last one was removed: then it says "No account" and "Add account" (rule
+1601).
 
 agy shows only its Gemini models' limits, with no heading, like the main rows of the other AIs: with the default ticks
 that is one Weekly row, so agy's card is no taller than the others' (Max, 2026-12-12: "just show weekly, one weekly,

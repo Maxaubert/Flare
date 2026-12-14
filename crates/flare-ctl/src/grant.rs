@@ -271,6 +271,8 @@ impl Grant {
                 // The status line feed of the sidebar quick view (rule 1401): the agent's tab reports its own numbers.
                 // No permission maps to it, so no plugin writes what the card shows.
                 N::Usage => true,
+                // "/login" typed in the tab's Claude (rule 1604): it only opens a sign-in the person does themselves.
+                N::Accounts => true,
                 // The plugin surfaces and a plugin's store are a plugin's; reading a session is not the agent's, and
                 // typing into a shell is never the agent's (rules 2 and 188).
                 // How agent icons move is a plugin's choice (`agent-looks`), never the agent's own. Filling a login
@@ -759,7 +761,10 @@ mod tests {
                     Namespace::Ui => "ui",
                     // The agent and the app open a remote session, install the staged build (rule 1326) and report
                     // the status line's numbers (rule 1401); no permission name stands for any of them.
-                    Namespace::Open | Namespace::Install | Namespace::Usage => {
+                    Namespace::Open
+                    | Namespace::Install
+                    | Namespace::Usage
+                    | Namespace::Accounts => {
                         assert_eq!(
                             g.may_call(m),
                             matches!(g, Grant::Agent { .. } | Grant::Ui),
@@ -823,7 +828,7 @@ mod tests {
                     | Namespace::Remote
                     | Namespace::Open
                     | Namespace::Device => false,
-                    Namespace::Install | Namespace::Usage => false,
+                    Namespace::Install | Namespace::Usage | Namespace::Accounts => false,
                     _ => ns.permission() == Some(p),
                 };
                 assert_eq!(g.may_enter(ns), want, "{ns:?} with {}", p.name());
@@ -883,6 +888,7 @@ mod tests {
             Namespace::Device,
             Namespace::Install,
             Namespace::Usage,
+            Namespace::Accounts,
         ] {
             assert!(!all.may_enter(ns), "{ns:?}");
         }
@@ -1168,6 +1174,22 @@ mod tests {
             let e = g.check(Method::UsageReport).unwrap_err();
             assert_eq!(e.code, code::FORBIDDEN, "{}", g.kind());
             assert!(e.message.contains("usage.report"), "{}", e.message);
+        }
+    }
+
+    /// Rule 1604: only the agent's tab asks for a sign-in (the app has no tab, and the dispatcher refuses it); no
+    /// plugin, no remote link and no bridge does.
+    #[test]
+    fn only_the_agents_tab_asks_for_a_sign_in() {
+        assert!(Grant::agent().check(Method::AccountsLogin).is_ok());
+        for g in [
+            mod_with(&Permission::ALL),
+            v1_mod_with(&Permission::ALL),
+            Grant::Remote,
+            Grant::Bridge,
+        ] {
+            let e = g.check(Method::AccountsLogin).unwrap_err();
+            assert_eq!(e.code, code::FORBIDDEN, "{}", g.kind());
         }
     }
 

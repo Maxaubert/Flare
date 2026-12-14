@@ -194,6 +194,9 @@ pub enum Method {
     /// The numbers a Claude Code or agy status line passes on (`usage.report`, sidebar quick view, rules 1400 and
     /// 1463): the account's limits, for the `provider` named (none: Claude). The agent's tab token only.
     UsageReport,
+    /// "/login" was typed in the Claude tab (rule 1604): Flare opens "Sign in again" for that tab's account when its
+    /// login does not work, else "Add account", and answers at once what it does. The agent's tab token only.
+    AccountsLogin,
 }
 
 /// What a method belongs to, which decides which grants may call it.
@@ -251,11 +254,14 @@ pub enum Namespace {
     /// permission opens it, so no mod or plugin writes the numbers the card shows, and neither does a remote link or the
     /// bridge.
     Usage,
+    /// The accounts (`accounts.login`, rule 1604): the agent's tab only, and only to ask the person to sign in. No
+    /// permission opens it, so no mod or plugin reaches it, and neither does a remote link or the bridge.
+    Accounts,
 }
 
 impl Namespace {
     /// Every namespace.
-    pub const ALL: [Namespace; 24] = [
+    pub const ALL: [Namespace; 25] = [
         Namespace::Hello,
         Namespace::Tabs,
         Namespace::Decor,
@@ -280,6 +286,7 @@ impl Namespace {
         Namespace::Device,
         Namespace::Install,
         Namespace::Usage,
+        Namespace::Accounts,
     ];
 
     /// The one permission that opens this namespace to a plugin. `None` for the open ones (`hello`, `tabs.list`), for a
@@ -295,7 +302,7 @@ impl Namespace {
             | Namespace::Remote
             | Namespace::Open
             | Namespace::Device => None,
-            Namespace::Install | Namespace::Usage => None,
+            Namespace::Install | Namespace::Usage | Namespace::Accounts => None,
             Namespace::Decor => Some(Permission::Decorate),
             Namespace::Panel => Some(Permission::Panel),
             Namespace::View => Some(Permission::View),
@@ -318,7 +325,7 @@ impl Namespace {
 
 impl Method {
     /// Every method, in documentation order.
-    pub const ALL: [Method; 83] = [
+    pub const ALL: [Method; 84] = [
         Method::Hello,
         Method::TabsList,
         Method::TabsBadgeSet,
@@ -402,6 +409,7 @@ impl Method {
         Method::DeviceState,
         Method::InstallStaged,
         Method::UsageReport,
+        Method::AccountsLogin,
     ];
 
     /// The wire name.
@@ -490,6 +498,7 @@ impl Method {
             Method::DeviceState => "device.state",
             Method::InstallStaged => "install.staged",
             Method::UsageReport => "usage.report",
+            Method::AccountsLogin => "accounts.login",
         }
     }
 
@@ -572,6 +581,7 @@ impl Method {
             | Method::DeviceState => Namespace::Device,
             Method::InstallStaged => Namespace::Install,
             Method::UsageReport => Namespace::Usage,
+            Method::AccountsLogin => Namespace::Accounts,
         }
     }
 
@@ -657,6 +667,7 @@ mod tests {
                 Namespace::Device => prefix == "device",
                 Namespace::Install => prefix == "install",
                 Namespace::Usage => prefix == "usage",
+                Namespace::Accounts => prefix == "accounts",
             };
             assert!(ok, "{} is filed under the wrong namespace", m.name());
         }
@@ -702,8 +713,8 @@ mod tests {
 
     #[test]
     fn every_method_and_namespace_is_listed_once() {
-        assert_eq!(Method::ALL.len(), 83);
-        assert_eq!(Namespace::ALL.len(), 24);
+        assert_eq!(Method::ALL.len(), 84);
+        assert_eq!(Namespace::ALL.len(), 25);
         for (i, ns) in Namespace::ALL.iter().enumerate() {
             assert!(!Namespace::ALL[..i].contains(ns), "{ns:?} twice");
         }

@@ -392,6 +392,7 @@ so without `tabs` it can name none (`forbidden`) and with it, it must name one (
 | `device.list`, `device.boot`, `device.shutdown`, `device.look`, `device.ui`, `device.tap`, `device.swipe`, `device.type`, `device.press`, `device.launch`, `device.install`, `device.state` (device panel PR 5, rule 1322; **no** for `remote` and `bridge`) | yes (its own tab's device panel only) | **no** (no permission opens it, so plugins have no device access) | **no** (the person drives the panel directly) |
 | `install.staged` (2026-11-20; **no** for `remote` and `bridge`) | yes; it arms the install, which waits for every agent to be idle (rule 1326) | **no** (no permission opens it) | yes |
 | `usage.report` (2026-11-30, issue #354; **no** for `remote` and `bridge`) | yes, for its own tab only (a tab token; rule 1401) | **no** (no permission opens it; `decorate` does not) | **no** (the dispatcher answers `forbidden`: it has no tab) |
+| `accounts.login` (2026-12-14, issue #402; **no** for `remote` and `bridge`) | yes, for its own tab only (a tab token; rule 1604); it only opens a sign-in the person does | **no** (no permission opens it) | **no** (the dispatcher answers `forbidden`: it has no tab) |
 
 **Rule S3** is the last row and the `agent` column: the agent can show content and drive its panel
 browser, and open a tab that shows a session on another machine (`open.remote`, rule 299, amending rule 188). It
@@ -1403,6 +1404,18 @@ answer and just after a compact); missing or not a number keeps it. It never rea
 
 Result, at once: `{}`. `no_tab` when the token's tab is gone. Flare keeps the newest limits for the whole app and each
 tab's context for that tab, in memory only. Timeout: 15 s (`flare-mcp` waits 250 ms).
+
+### accounts.login (2026-12-14, issue #402, rules 1604 and 1605)
+
+"/login" was typed in the Claude of a tab. `flare-mcp --login` sends it, run by the plugin's hooks module
+(`claude-plugin/hooks/login.ts`); nothing else does. The tab is the token's, never a value in the call: any param is
+`bad_params`. Listed in `capabilities` always.
+
+Result, at once, before the account is checked: `{result}`, one of `opening` (a sign-in tab opens: "Sign in again" for a
+login that does not work, else "Add account"), `open` (this account's sign-in runs in a tab, which comes to the front), and for a
+session shown on another machine `here` (its login does not work: Claude's own "/login" renews it) or `elsewhere` (it
+works: add an account in Flare on the machine it runs on). It never names an account. Errors: `no_tab`, and
+`unavailable` before the accounts are read.
 
 ### install.staged (2026-11-20, rule 1326)
 

@@ -9,33 +9,37 @@ use crate::claude_sessions::{
     COMPACT_LATER, COMPACT_TAB, END_TAB, ENTER_AFTER_MS, GROUP, INTERRUPT_SETTLE_MS, START_TAB,
 };
 
-const SID: &str = "5a1d0c2e-1111-4222-8333-94445555a666";
+pub(super) const SID: &str = "5a1d0c2e-1111-4222-8333-94445555a666";
 
-fn written(f: &Fx, cwd: &str) -> String {
+pub(super) fn written(f: &Fx, cwd: &str) -> String {
     String::from_utf8_lossy(&f.made_with(cwd)[0].written()).into_owned()
 }
 
-fn id_of(f: &Fx, cwd: &str) -> String {
+pub(super) fn id_of(f: &Fx, cwd: &str) -> String {
     let i = f.cwds().iter().position(|c| c == cwd).expect("a tab there");
     f.ids()[i].clone()
 }
 
-/// The shell of `cwd` printed its prompt (Flare's prompt hook reports the folder: OSC 7 for a Mac folder, which OSC 9;9
-/// does not take).
-fn prompt(f: &Fx, cwd: &str) {
-    let before = f.ctl.borrow().hub.prompts_seen(&id_of(f, cwd));
+/// What Flare's prompt hook reports of the folder `cwd`: OSC 7 for a Mac folder, which OSC 9;9 does not take.
+fn prompt_report(cwd: &str) -> String {
     if cwd.starts_with('/') {
-        f.say(cwd, &format!("\x1b]7;file://{cwd}\x07"));
+        format!("\x1b]7;file://{cwd}\x07")
     } else {
-        f.say(cwd, &format!("\x1b]9;9;{cwd}\x07"));
+        format!("\x1b]9;9;{cwd}\x07")
     }
+}
+
+/// The shell of `cwd` printed its prompt.
+pub(super) fn prompt(f: &Fx, cwd: &str) {
+    let before = f.ctl.borrow().hub.prompts_seen(&id_of(f, cwd));
+    f.say(cwd, &prompt_report(cwd));
     f.pump_until("the prompt report", |f| {
         f.ctl.borrow().hub.prompts_seen(&id_of(f, cwd)) > before
     });
 }
 
 /// A plain shell at its prompt the poll has looked at: no agent.
-fn plain_shell(f: &Fx, cwd: &str) -> String {
+pub(super) fn plain_shell(f: &Fx, cwd: &str) -> String {
     let id = id_of(f, cwd);
     f.ctl.borrow().hub.queue_poll_answer(&id, false, None);
     f.ctl.borrow_mut().host_wake();
@@ -45,7 +49,7 @@ fn plain_shell(f: &Fx, cwd: &str) -> String {
 }
 
 /// Claude draws its prompt box holding `text`, as it does at rest and after each key.
-fn boxed(f: &Fx, cwd: &str, text: &str) {
+pub(super) fn boxed(f: &Fx, cwd: &str, text: &str) {
     let id = id_of(f, cwd);
     let rule = "\u{2500}".repeat(40);
     f.say(
@@ -62,7 +66,7 @@ fn boxed(f: &Fx, cwd: &str, text: &str) {
 }
 
 /// Claude idle in `cwd`, its session named by its hooks, its prompt box empty.
-fn idle_claude(f: &Fx, cwd: &str) -> String {
+pub(super) fn idle_claude(f: &Fx, cwd: &str) -> String {
     let id = f.claude_in(cwd);
     boxed(f, cwd, "");
     f.say(
@@ -76,13 +80,13 @@ fn idle_claude(f: &Fx, cwd: &str) -> String {
     id
 }
 
-fn working(f: &Fx, cwd: &str) {
+pub(super) fn working(f: &Fx, cwd: &str) {
     let id = id_of(f, cwd);
     f.say(cwd, OSC_WORKING);
     f.pump_until("working", |f| f.ctl.borrow().hub.working(&id));
 }
 
-fn rests(f: &Fx, cwd: &str) {
+pub(super) fn rests(f: &Fx, cwd: &str) {
     let id = id_of(f, cwd);
     f.say(cwd, OSC_DONE);
     f.pump_until("at rest", |f| !f.ctl.borrow().hub.working(&id));
@@ -110,7 +114,7 @@ fn pick(f: &Fx, tab: &str, label: &str) {
 }
 
 /// Lets the clock run `ms` and the controller's timer body take it.
-fn later(f: &Fx, ms: u64) {
+pub(super) fn later(f: &Fx, ms: u64) {
     f.clock.set(f.clock.get() + ms);
     f.ctl.borrow_mut().tick();
     f.pump();
@@ -487,7 +491,7 @@ fn compact_forgets_the_context_when_claude_leaves() {
 
 /// The accounts of the sample (Claude: the default, `3fa9c2d1` signed in, `5be0a7c4` with no login), read at start
 /// through the window's own queue.
-fn with_accounts(f: &Fx) -> std::sync::Arc<crate::accounts::FakeIo> {
+pub(super) fn with_accounts(f: &Fx) -> std::sync::Arc<crate::accounts::FakeIo> {
     let io = std::sync::Arc::new(crate::accounts::FakeIo::sample(std::path::PathBuf::from(
         "prof",
     )));
@@ -511,7 +515,7 @@ fn with_accounts(f: &Fx) -> std::sync::Arc<crate::accounts::FakeIo> {
     io
 }
 
-fn env_var(m: &flare_term::fake::FakeState, key: &str) -> Option<String> {
+pub(super) fn env_var(m: &flare_term::fake::FakeState, key: &str) -> Option<String> {
     m.spec()
         .env
         .iter()
@@ -770,7 +774,7 @@ fn a_moved_tab_moves_again_with_no_key_typed_in_it() {
     f.pump_until("the second exit", |_| new.written() == b"/exit");
 }
 
-/// Rules 1580 and 1581: "Add account" opens the sign-in tab; once its sign-in ended the account shows its email and
+/// Rules 1586 and 1587: "Add account" opens the sign-in tab; once its sign-in ended the account shows its email and
 /// plan, is in use, and the open Claude tabs move to it. Before that nothing switches.
 #[test]
 fn an_added_account_is_in_use_once_its_sign_in_ends() {
@@ -791,6 +795,7 @@ fn an_added_account_is_in_use_once_its_sign_in_ends() {
         .position(|t| !before.contains(t))
         .expect("the sign-in tab");
     let home = f.cwds()[at].clone();
+    f.wait_made(&home);
     let hub = f.ctl.borrow().accounts_hub().expect("the accounts");
     let active = || hub.borrow().store().active_id("claude").to_string();
     let new = hub.borrow().store().claude.list.last().unwrap().id.clone();
@@ -810,7 +815,7 @@ fn an_added_account_is_in_use_once_its_sign_in_ends() {
     crate::accounts::set_active_dir("claude", None);
 }
 
-/// Rule 1580: the sign-in tab closed with no login: the account was read, and the account in use stays.
+/// Rule 1586: the sign-in tab closed with no login: the account was read, and the account in use stays.
 #[test]
 fn a_closed_sign_in_tab_with_no_login_switches_nothing() {
     let f = fx();
@@ -831,4 +836,253 @@ fn a_closed_sign_in_tab_with_no_login_switches_nothing() {
         crate::accounts::DEFAULT_ID
     );
     assert_eq!(written(&f, "C:\\a"), "");
+}
+
+/// Removes a Claude account as the Settings page does, and takes the answer in.
+pub(super) fn remove_account(f: &Fx, id: &str) {
+    let hub = f.ctl.borrow().accounts_hub().expect("the accounts");
+    let e = hub.borrow_mut().remove("claude", id);
+    f.ctl.borrow_mut().accounts_effect(e);
+    f.pump_until("the removal", |_| {
+        hub.borrow().store().claude.find(id).is_none()
+    });
+}
+
+/// The Claude in `cwd` answers "/exit": its Enter, then the shell's prompt.
+pub(super) fn leaves(f: &Fx, cwd: &str) {
+    f.pump_until("the exit", |f| written(f, cwd) == "/exit");
+    boxed(f, cwd, "/exit");
+    later(f, ENTER_AFTER_MS);
+    f.pump_until("the Enter", |f| written(f, cwd) == "/exit\r");
+    prompt(f, cwd);
+}
+
+/// Rules 1600 and 1601: the default account in use is removed: the open Claude tab moves to the next account with the
+/// leave to cross accounts, and new tabs open under that account.
+#[test]
+fn removing_the_default_in_use_moves_its_tabs_to_the_next_account() {
+    let f = fx_with(Opts {
+        shells: Some(vec![resume_pwsh()]),
+        ..Opts::default()
+    });
+    f.start_restore_and_wait();
+    let io = with_accounts(&f);
+    f.open_tabs(&["C:\\a"]);
+    idle_claude(&f, "C:\\a");
+    let now = crate::usage_feed::unix_now();
+    let left = serde_json::json!({"weekly": {"used": 99, "resets_at": now + 86400}});
+    let left = crate::usage_feed::Report::from_params(&left, now);
+    assert!(f.ctl.borrow_mut().usage.report(left, now));
+    remove_account(&f, crate::accounts::DEFAULT_ID);
+    assert!(io.calls().contains(&"sign-out claude".to_string()));
+    leaves(&f, "C:\\a");
+    assert_eq!(
+        f.ctl.borrow().usage.limits_at(),
+        None,
+        "the removed account's numbers are gone"
+    );
+    f.pump_until("a's new shell", |f| f.made_with("C:\\a").len() == 2);
+    let new = &f.made_with("C:\\a")[1];
+    assert!(env_var(new, "CLAUDE_CONFIG_DIR").is_some_and(|v| v.ends_with("3fa9c2d1")));
+    assert!(new.spec().args.join(" ").contains("--allow-account-switch"));
+    f.open_tabs(&["C:\\n"]);
+    let n = &f.made_with("C:\\n")[0];
+    assert!(env_var(n, "CLAUDE_CONFIG_DIR").is_some_and(|v| v.ends_with("3fa9c2d1")));
+    crate::accounts::set_active_dir("claude", None);
+}
+
+/// Rules 1601 and 1602: the last account is removed too: its tab leaves it, its folder goes only after that, the quick
+/// view says "No account", and a new tab still opens, with no account variable.
+#[test]
+fn removing_the_last_account_leaves_a_working_window() {
+    let f = fx_with_prefs(
+        Opts {
+            shells: Some(vec![resume_pwsh()]),
+            ..Opts::default()
+        },
+        |p| set_tab_layout(p, TabLayout::Vertical),
+    );
+    f.start_restore_and_wait();
+    let io = with_accounts(&f);
+    remove_account(&f, "5be0a7c4");
+    remove_account(&f, crate::accounts::DEFAULT_ID);
+    f.open_tabs(&["C:\\a"]);
+    idle_claude(&f, "C:\\a");
+    working(&f, "C:\\a");
+    remove_account(&f, "3fa9c2d1");
+    let gone = || io.calls().contains(&"remove claude 3fa9c2d1".to_string());
+    later(&f, 1000);
+    assert!(!gone(), "its Claude still runs");
+    rests(&f, "C:\\a");
+    leaves(&f, "C:\\a");
+    f.pump_until("a's new shell", |f| f.made_with("C:\\a").len() == 2);
+    let new = &f.made_with("C:\\a")[1];
+    assert_eq!(env_var(new, "CLAUDE_CONFIG_DIR"), None);
+    f.open_tabs(&["C:\\n"]);
+    assert_eq!(env_var(&f.made_with("C:\\n")[0], "CLAUDE_CONFIG_DIR"), None);
+    f.ctl.borrow_mut().refresh();
+    let row = f.h.comp.get_quick_account();
+    assert!(row.none);
+    assert_eq!(
+        (row.email.as_str(), row.plan.as_str()),
+        ("No account", "Add account")
+    );
+    crate::accounts::set_active_dir("claude", None);
+}
+
+/// Rule 1602: a tab on a removed account that was not in use moves to the one in use, and only then the folder goes.
+#[test]
+fn a_tab_on_a_removed_account_not_in_use_moves_to_the_one_in_use() {
+    let f = fx_with(Opts {
+        shells: Some(vec![resume_pwsh()]),
+        ..Opts::default()
+    });
+    f.start_restore_and_wait();
+    let io = with_accounts(&f);
+    f.ctl.borrow_mut().quick_account_picked("3fa9c2d1");
+    f.open_tabs(&["C:\\a"]);
+    idle_claude(&f, "C:\\a");
+    working(&f, "C:\\a");
+    f.ctl
+        .borrow_mut()
+        .quick_account_picked(crate::accounts::DEFAULT_ID);
+    remove_account(&f, "3fa9c2d1");
+    let gone = || io.calls().contains(&"remove claude 3fa9c2d1".to_string());
+    later(&f, 1000);
+    assert!(!gone(), "its Claude still runs");
+    rests(&f, "C:\\a");
+    leaves(&f, "C:\\a");
+    f.pump_until("a's new shell", |f| f.made_with("C:\\a").len() == 2);
+    assert_eq!(env_var(&f.made_with("C:\\a")[1], "CLAUDE_CONFIG_DIR"), None);
+    later(&f, 1000);
+    f.pump_until("the folder", |_| gone());
+    crate::accounts::set_active_dir("claude", None);
+}
+
+/// Rules 1604 and 1605: "/login" typed in a tab whose login works opens "Add account"; typed again it shows that tab
+/// and adds nothing; with that tab still open, an account whose last turn failed on the login gets its own sign-in;
+/// one stopped with Ctrl+C is opened again.
+#[test]
+fn a_typed_login_opens_one_sign_in_tab_for_each_account() {
+    let f = fx();
+    with_accounts(&f);
+    f.open_tabs(&["C:\\a"]);
+    let a = idle_claude(&f, "C:\\a");
+    let hub = f.ctl.borrow().accounts_hub().expect("the accounts");
+    let count = || hub.borrow().store().claude.list.len();
+    let front = |f: &Fx| f.ctl.borrow().model.state.active_id.clone();
+    let typed = |f: &Fx| {
+        f.ctl.borrow_mut().model.pick(&a);
+        let r = f.ctl.borrow_mut().tab_login(&a).expect("an answer");
+        r["result"].as_str().unwrap().to_string()
+    };
+    let before = count();
+    let tabs = f.ids().len();
+    assert_eq!(typed(&f), "opening");
+    f.pump_until("the sign-in tab", |f| f.ids().len() == tabs + 1);
+    assert_eq!(count(), before + 1);
+    let adding = front(&f);
+    assert_eq!(typed(&f), "opening");
+    f.pump_until("the same tab in front", |f| front(f) == adding);
+    assert_eq!((f.ids().len(), count()), (tabs + 1, before + 1));
+    // The add is left open, and the tab's own account stops working: it gets its own sign-in.
+    f.say(
+        "C:\\a",
+        &format!("\x1b]777;flare-agent;state=failed;kind=authentication_failed;session={SID}\x07"),
+    );
+    f.pump_until("the failure", |f| {
+        f.ctl.borrow().hub.failed_kind(&a) == Some("authentication_failed")
+    });
+    assert_eq!(typed(&f), "opening");
+    f.pump_until("the renewal", |f| f.ids().len() == tabs + 2);
+    assert_eq!(count(), before + 1, "nothing added");
+    let renewal = front(&f).expect("its tab");
+    assert_ne!(Some(&renewal), adding.as_ref());
+    assert_eq!(
+        f.ctl.borrow().tab_claude_account(&renewal),
+        crate::accounts::DEFAULT_ID
+    );
+    assert_eq!(typed(&f), "open");
+    assert_eq!(front(&f).as_ref(), Some(&renewal));
+    // Stopped: its shell is at the prompt, so the next one is new. (Every shell in the home folder says so: the last one
+    // made there may be a warm spare.)
+    let at = f.ids().iter().position(|t| *t == renewal).unwrap();
+    let home = f.cwds()[at].clone();
+    let before = f.ctl.borrow().hub.prompts_seen(&renewal);
+    f.pump_until("the prompt", |f| {
+        // Said again each time: the tab's shell starts on a worker and may not be there yet.
+        for shell in f.made_with(&home) {
+            shell.feed(prompt_report(&home).as_bytes());
+        }
+        f.ctl.borrow().hub.prompts_seen(&renewal) > before
+    });
+    assert_eq!(typed(&f), "opening");
+    f.pump_until("a new one", |f| f.ids().len() == tabs + 3);
+}
+
+/// Rule 1602: an account is removed while its tab holds a shell, so its folder and its links stay. A Claude started there
+/// has its conversation in the shared store: it moves as any other, and only then the folder goes.
+#[test]
+fn a_claude_started_in_a_removed_accounts_shell_moves_with_its_conversation() {
+    let f = fx_with(Opts {
+        shells: Some(vec![resume_pwsh()]),
+        ..Opts::default()
+    });
+    f.start_restore_and_wait();
+    let io = with_accounts(&f);
+    f.ctl.borrow_mut().quick_account_picked("3fa9c2d1");
+    f.open_tabs(&["C:\\a"]);
+    f.ctl
+        .borrow_mut()
+        .quick_account_picked(crate::accounts::DEFAULT_ID);
+    remove_account(&f, "3fa9c2d1");
+    later(&f, 2000);
+    let gone = || io.calls().contains(&"remove claude 3fa9c2d1".to_string());
+    assert!(!gone(), "its shell still names the folder");
+    idle_claude(&f, "C:\\a");
+    leaves(&f, "C:\\a");
+    f.pump_until("a's new shell", |f| f.made_with("C:\\a").len() == 2);
+    let new = &f.made_with("C:\\a")[1];
+    assert_eq!(env_var(new, "CLAUDE_CONFIG_DIR"), None);
+    assert_eq!(env_var(new, "FLARE_RESUME_ID").as_deref(), Some(SID));
+    f.pump_until("the folder", |f| {
+        f.ctl.borrow_mut().host_wake();
+        gone()
+    });
+    crate::accounts::set_active_dir("claude", None);
+}
+
+/// Rule 1602: the folder went while a shell still named it (an older Flare, or deleted by hand). A Claude started there
+/// later has its conversation in a folder no other account reads: it is never ended to resume it elsewhere, not by the
+/// removal and not by a later switch.
+#[test]
+fn a_claude_started_in_a_deleted_accounts_shell_is_left_alone() {
+    let f = fx_with(Opts {
+        shells: Some(vec![resume_pwsh()]),
+        ..Opts::default()
+    });
+    f.start_restore_and_wait();
+    let io = with_accounts(&f);
+    f.ctl.borrow_mut().quick_account_picked("3fa9c2d1");
+    f.open_tabs(&["C:\\a"]);
+    f.ctl
+        .borrow_mut()
+        .quick_account_picked(crate::accounts::DEFAULT_ID);
+    remove_account(&f, "3fa9c2d1");
+    let hub = f.ctl.borrow().accounts_hub().expect("the accounts");
+    hub.borrow_mut().drop_left(&|_, _| false);
+    f.pump_until("the folder", |_| {
+        hub.borrow().store().claude.leaving.is_empty()
+    });
+    assert!(io.calls().contains(&"remove claude 3fa9c2d1".to_string()));
+    idle_claude(&f, "C:\\a");
+    later(&f, 2000);
+    f.ctl.borrow_mut().quick_account_picked("5be0a7c4");
+    f.ctl
+        .borrow_mut()
+        .quick_account_picked(crate::accounts::DEFAULT_ID);
+    later(&f, 2000);
+    assert_eq!(written(&f, "C:\\a"), "");
+    assert_eq!(f.made_with("C:\\a").len(), 1);
+    crate::accounts::set_active_dir("claude", None);
 }

@@ -2,19 +2,23 @@
 //! account in use is made), the switch (new tabs get the account's variables, the usage follows it), and an account's
 //! sign-in tab.
 
-use flare_agent::kinds::{AgentKind, CLAUDE_LOGIN, CODEX_LOGIN};
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+use flare_agent::kinds::{AgentKind, CLAUDE_LOGIN, CLAUDE_NEW, CODEX_LOGIN};
+use flare_agent::signal::is_session_id;
 use flare_tabs::tabs::TabKind;
 use slint::{ModelRc, VecModel};
 
-use super::AppCtl;
+use super::{AppCtl, UiMsg};
 use crate::accounts::{DEFAULT_ID, account_dir, multi, var_of};
 use crate::accounts_page::{AccountsMsg, Effect, Hub};
 use crate::{AppWindow, QuickAccount};
 
-/// This PC has more than one Claude account: a Claude resume lets the account in use continue a session another started
-/// (rule 1543). With one account the command line stays as it was.
+/// This PC has, or had, more than one Claude account: a Claude resume lets the account in use continue a session
+/// another started (rules 1543 and 1602). With the one account it always had, the command line stays as it was.
 fn several_claude(h: &crate::accounts_page::AccountsHub) -> bool {
-    h.store().of("claude").is_some_and(|x| x.list.len() > 1)
+    h.store().claude.several()
 }
 
 /// An account's picture as the window draws it (a 128 px PNG Flare made, kept until a picture changes).
@@ -22,6 +26,78 @@ fn picture(path: Option<&str>) -> (bool, slint::Image) {
     match path.and_then(crate::accounts_page::avatar_image) {
         Some(img) => (true, img),
         None => (false, slint::Image::default()),
+    }
+}
+
+/// The word a line of the account menu shows in its plan's place when its login is odd (rule 1606).
+fn notice_word(n: Option<&flare_settings::accounts::Notice>) -> &'static str {
+    use flare_settings::accounts::Notice;
+    match n {
+        Some(Notice::Changed { .. }) => "Login changed",
+        Some(Notice::Same) => "Same login",
+        None => "",
+    }
+}
+
+/// How long after a look that found a program of the shell's own running the next one comes (rule 1608).
+const LOOK_AGAIN_MS: u64 = 30_000;
+
+/// What Claude prints when the session it was to resume is not in its folder (seen 2026-12-14), with no spaces: the
+/// words may wrap at the window's edge.
+const NOT_FOUND: &str = "NoconversationfoundwithsessionID:";
+
+/// What a worker found of a tab that is to leave a removed account (rule 1608).
+#[derive(Debug)]
+pub struct TabChecked {
+    tab: String,
+    /// The state the look was for: the shell's prompt count, and whether Claude ran there.
+    state: (u64, bool),
+    /// The shell runs no program of its own, and its folder is there.
+    free: bool,
+    /// The session whose resume failed is in the user's own store.
+    kept: bool,
+}
+
+/// One look at a tab: for which state, when, and the answer (free, kept).
+struct Look {
+    state: (u64, bool),
+    at: u64,
+    answer: Option<(bool, bool)>,
+}
+
+/// A resume that failed (rule 1609): the folder it ran in, and the shell's prompt count then.
+struct Failed {
+    folder: String,
+    prompts: u64,
+}
+
+/// The tabs that are to leave a removed account (rules 1608 and 1609).
+pub(super) struct Leaving {
+    looks: HashMap<String, Look>,
+    failed: HashMap<String, Failed>,
+    /// Restored tabs whose Claude never showed.
+    pub(super) never_came: HashSet<String>,
+    /// Whether the shell with this process id runs nothing. BLOCKING (a process snapshot, on a worker).
+    pub(super) shell_free: Arc<dyn Fn(u32) -> bool + Send + Sync>,
+}
+
+impl Default for Leaving {
+    fn default() -> Self {
+        // No test looks at this PC's processes: a fake shell's id may be a real program's.
+        let shell_free: Arc<dyn Fn(u32) -> bool + Send + Sync> = if cfg!(test) {
+            Arc::new(|_| true)
+        } else {
+            Arc::new(|pid| {
+                flare_win::procs::snapshot_processes(&[pid], &|_| false)
+                    .is_some_and(|rows| rows.iter().all(|r| r.ppid != pid))
+            })
+        };
+        Leaving {
+            looks: HashMap::new(),
+            failed: HashMap::new(),
+            never_came: HashSet::new(),
+            shell_free,
+        }
     }
 }
 
@@ -44,7 +120,7 @@ impl AppCtl {
         self.accounts_effect(e);
     }
 
-    fn accounts_effect(&mut self, e: Effect) {
+    pub(super) fn accounts_effect(&mut self, e: Effect) {
         // A read or a check may have just said an account is signed in: a move that waited for it goes on (rule 1544).
         let step = !matches!(e, Effect::Nothing);
         match e {
@@ -52,11 +128,12 @@ impl AppCtl {
             Effect::Redraw => self.accounts_redraw(),
             Effect::Switched(ai) => self.account_switched(ai),
             Effect::Added(ai) => self.account_in_use_changed(ai),
+            Effect::Removed(ai, in_use) => self.account_removed(ai, in_use),
             Effect::Loaded => self.accounts_loaded(),
             Effect::SignIn(ai, id) => self.open_sign_in(ai, &id),
         }
         if step {
-            // A sign-in tab that closed, or showed a new prompt, while its last check ran is read again (rule 1581).
+            // A sign-in tab that closed, or showed a new prompt, while its last check ran is read again (rule 1587).
             self.sign_in_step();
             self.account_moves_step();
         }
@@ -71,10 +148,9 @@ impl AppCtl {
         self.quick_redraw();
     }
 
-    /// The account in use of `ai` changed (rules 1535 and 1536): new tabs get its variables, and the quick view forgets
-    /// the old account's numbers and asks the new one at once. A pick in the quick view also moves the open Claude tabs
-    /// (rule 1544, `quick_account_picked`).
-    pub(super) fn account_switched(&mut self, ai: &str) {
+    /// New tabs get the variables of the accounts in use (rule 1535), and a Claude resume its leave to cross accounts
+    /// (rule 1543).
+    fn accounts_to_host(&self) {
         if let Some(hub) = &self.accounts {
             let env = hub.borrow().tab_env();
             self.deps.host.set_account_env(env);
@@ -82,6 +158,13 @@ impl AppCtl {
                 .host
                 .set_account_switch(several_claude(&hub.borrow()));
         }
+    }
+
+    /// The account in use of `ai` changed (rules 1535 and 1536): new tabs get its variables, and the quick view forgets
+    /// the old account's numbers and asks the new one at once. A pick in the quick view also moves the open Claude tabs
+    /// (rule 1544, `quick_account_picked`).
+    pub(super) fn account_switched(&mut self, ai: &str) {
+        self.accounts_to_host();
         if let Some(kind) = AgentKind::parse(ai) {
             self.usage.forget(kind);
             match kind {
@@ -99,13 +182,30 @@ impl AppCtl {
         self.accounts_redraw();
     }
 
-    /// The Settings page changed the account in use: removing the one in use falls back to the default (rule 1538).
-    /// The open Claude tabs follow it as they follow a pick (rule 1545), so none is left on a removed account.
-    pub(super) fn account_switched_in_settings(&mut self, ai: &str) {
-        self.account_in_use_changed(ai);
+    /// An account was removed in Settings (rules 1538 and 1600). When it was the one in use, the window and the open
+    /// Claude tabs follow the one in use now, as they follow a pick (rules 1545 and 1601); a tab that ran under a
+    /// removed account that was not in use moves there too (rule 1602).
+    pub(super) fn account_removed(&mut self, ai: &str, in_use: bool) {
+        if in_use {
+            self.account_in_use_changed(ai);
+        } else {
+            self.accounts_to_host();
+            self.accounts_redraw();
+        }
+        self.account_moves_step();
     }
 
-    /// The account in use of `ai` changed by a pick, an added account's finished sign-in (rule 1580) or a removal: the
+    /// A usage answer came for `ai`: with no account listed that is its own home's, so someone signed in there again
+    /// (rule 1603).
+    pub(super) fn default_account_seen(&mut self, ai: AgentKind) {
+        if let Some(hub) = &self.accounts
+            && hub.borrow().no_account(ai.as_str())
+        {
+            hub.borrow_mut().look_for_defaults();
+        }
+    }
+
+    /// The account in use of `ai` changed by a pick, an added account's finished sign-in (rule 1586) or a removal: the
     /// window follows it, and the open Claude tabs move to it (rule 1544; Codex and agy tabs are left as they are).
     fn account_in_use_changed(&mut self, ai: &str) {
         self.account_switched(ai);
@@ -124,11 +224,7 @@ impl AppCtl {
         let Some(hub) = self.accounts.clone() else {
             return;
         };
-        let env = hub.borrow().tab_env();
-        self.deps.host.set_account_env(env);
-        self.deps
-            .host
-            .set_account_switch(several_claude(&hub.borrow()));
+        self.accounts_to_host();
         let extra: Vec<&'static str> = crate::accounts::AIS
             .into_iter()
             .filter(|ai| multi(ai) && hub.borrow().store().active_id(ai) != DEFAULT_ID)
@@ -143,8 +239,11 @@ impl AppCtl {
 
     /// An account's sign-in tab (rule 1537): a new tab in the home folder that runs the AI's own sign-in (`claude auth
     /// login`, `codex login`) with the account's folder in its variable. No agent, no reveal, no session: a plain shell
-    /// that types one fixed line.
+    /// that types one fixed line. One whose sign-in still runs comes to the front instead of a second one.
     pub(super) fn open_sign_in(&mut self, ai: &str, id: &str) {
+        if self.front_sign_in(ai, id) {
+            return;
+        }
         let marker = match ai {
             "claude" => CLAUDE_LOGIN,
             "codex" => CODEX_LOGIN,
@@ -171,7 +270,7 @@ impl AppCtl {
         self.focus_terminal();
     }
 
-    /// The sign-in tabs (rule 1581): one whose shell shows its prompt again, or that closed, has its account read on a
+    /// The sign-in tabs (rule 1587): one whose shell shows its prompt again, or that closed, has its account read on a
     /// worker. Called on every drained batch of terminal events and on the timer.
     pub(super) fn sign_in_step(&mut self) {
         let Some(hub) = self.accounts.clone() else {
@@ -185,17 +284,20 @@ impl AppCtl {
             .sign_in_step(&|id| open(id).then(|| self.hub.prompts_seen(id)));
     }
 
-    /// The variables of a restored tab's own accounts (rule 1542). An account the store no longer has falls back to the
-    /// default (no variable); before the store is read, a well-formed id is trusted.
+    /// The variables of a tab's own accounts (rule 1542). One that is not listed any more, the default one too, gives way
+    /// to the account in use (rules 1601 and 1609). The store is read before any tab is restored; were it not, a
+    /// well-formed id is trusted.
     pub(super) fn restored_account_env(&self, picks: &[(String, String)]) -> Vec<(String, String)> {
         let Some(hub) = &self.accounts else {
             return Vec::new();
         };
         let h = hub.borrow();
-        let loaded = h.loaded();
-        crate::accounts::tab_env(&h.profile(), picks, &|ai, id| {
-            !loaded || h.store().of(ai).is_some_and(|x| x.find(id).is_some())
-        })
+        let picks = if h.loaded() {
+            crate::accounts::settled_picks(h.store(), picks)
+        } else {
+            picks.to_vec()
+        };
+        crate::accounts::tab_env(&h.profile(), &picks, &|_, _| true)
     }
 
     /// A status line report from tab `tab` counts only when the tab runs under the Claude account in use (rule 1536).
@@ -235,13 +337,15 @@ impl AppCtl {
         let lines: Vec<QuickAccount> = info
             .rows
             .iter()
-            .filter(|r| r.ai == ai.as_str())
+            .filter(|r| r.ai == ai.as_str() && !r.empty)
             .map(|r| {
                 let (own, avatar) = picture(r.avatar.as_deref());
                 QuickAccount {
                     id: r.id.as_str().into(),
                     email: r.shown_email().into(),
                     plan: match usage_plan {
+                        // Never two equal lines without a word (rule 1606).
+                        _ if r.notice.is_some() => notice_word(r.notice.as_ref()).into(),
                         Some(p) if r.in_use && r.plan.is_empty() => p.into(),
                         _ => r.plan.as_str().into(),
                     },
@@ -249,10 +353,20 @@ impl AppCtl {
                     own,
                     avatar,
                     on: r.in_use,
+                    none: false,
                 }
             })
             .collect();
-        let current = lines.iter().find(|l| l.on).cloned();
+        // No account in use (rule 1601): the row says so, and a press adds one, or opens the menu when another account
+        // waits there.
+        let current = lines.iter().find(|l| l.on).cloned().or_else(|| {
+            h.no_account(ai.as_str()).then(|| QuickAccount {
+                email: "No account".into(),
+                plan: if lines.is_empty() { "Add account" } else { "" }.into(),
+                none: true,
+                ..QuickAccount::default()
+            })
+        });
         match (account_y, current) {
             (Some(y), Some(a)) => {
                 app.set_quick_account_y(y);
@@ -274,10 +388,13 @@ impl AppCtl {
             // The row shows once the account in use has an email, and always while the AI has more than one
             // account: an account not read yet (no email) never hides the menu that switches back. A lone default
             // account with no email shows nothing, as before.
+            // With none left it says so and offers Add account (rule 1601).
             h.loaded()
-                && h.store()
-                    .of(ai.as_str())
-                    .is_some_and(|a| a.active().email.is_some() || a.list.len() > 1)
+                && h.store().of(ai.as_str()).is_some_and(|a| {
+                    a.default_removed
+                        || a.list.len() > 1
+                        || a.active().is_none_or(|x| x.email.is_some())
+                })
         })
     }
 
@@ -303,11 +420,242 @@ impl AppCtl {
 
     /// What a move reads of a tab: the runner's facts, with the session the tab's Claude is in NOW (never the one it
     /// had before: a new Claude that has not named its session yet is not moved onto an older conversation), and the
-    /// Claude account its shell runs under.
+    /// Claude account its shell runs under. On a removed account such a Claude may move too (rule 1608).
     fn move_facts(&self, id: &str) -> (crate::claude_sessions::TabFacts, String) {
         let mut f = self.claude_facts(id);
         f.session = self.hub.claude_session(id).map(str::to_string);
-        (f, self.tab_claude_account(id))
+        let account = self.tab_claude_account(id);
+        let (lost, gone) = self.accounts.as_ref().map_or((false, false), |h| {
+            let h = h.borrow();
+            (
+                h.loaded() && h.store().claude.find(&account).is_none(),
+                h.claude_gone(&account),
+            )
+        });
+        if f.session.is_none() {
+            if lost && f.claude {
+                f.session = self.unsent_resume(id, gone);
+            }
+        } else if gone {
+            // A removed account whose folder is deleted: a Claude started there since then keeps its conversation in a
+            // folder no other account reads, so it is never ended to resume it elsewhere (rule 1602).
+            f.session = None;
+        }
+        (f, account)
+    }
+
+    /// What a Claude on a removed account that has named no session starts again as (rule 1608): the session whose resume
+    /// failed in this tab, when the user's own store has it, else a new Claude. None while that is looked up, when the
+    /// hooks are off in its shell, and once anything was typed in the tab: a session is named with the first message, so
+    /// a conversation the person resumed by hand (`claude -c`, `/resume`) looks the same as a Claude with nothing in it.
+    fn unsent_resume(&self, id: &str, gone: bool) -> Option<String> {
+        if !self.deps.host.hooks_on_in(id) || self.hub.typed_since_start(id) {
+            return None;
+        }
+        if let Some(kept) = self.model.kept_session(id) {
+            let state = (self.hub.prompts_seen(id), true);
+            let look = self.leaving.looks.get(id).filter(|l| l.state == state);
+            let (_, there) = look.and_then(|l| l.answer)?;
+            return Some(if there { kept } else { CLAUDE_NEW }.to_string());
+        }
+        match self.model.session(id).filter(|s| is_session_id(s)) {
+            Some(_) if gone => None,
+            Some(s) => Some(s.to_string()),
+            None => Some(CLAUDE_NEW.to_string()),
+        }
+    }
+
+    /// No Claude is in tab `id` any more (rule 1609). One whose resume failed leaves the session with the tab: it said so
+    /// itself, it never showed, or it ended before anything was typed there. One that ended otherwise was ended by the
+    /// person: nothing is kept for it.
+    pub(super) fn note_claude_left(&mut self, id: &str, now: Option<AgentKind>) {
+        let never = self.leaving.never_came.remove(id);
+        if self.model.agent_kind(id) != Some(AgentKind::Claude) {
+            return;
+        }
+        let session = self
+            .model
+            .session(id)
+            .filter(|s| is_session_id(s))
+            .or_else(|| self.model.kept_session(id))
+            .map(str::to_string);
+        let Some(session) = session.filter(|_| now.is_none() && !self.model.is_hidden(id)) else {
+            return;
+        };
+        if never || !self.hub.typed_since_start(id) || self.says_not_found(id, &session) {
+            let folder = self
+                .spawn_marks
+                .get(id)
+                .map(|(_, cwd, _)| cwd.clone())
+                .unwrap_or_default();
+            let prompts = self.hub.prompts_seen(id);
+            self.leaving
+                .failed
+                .insert(id.to_string(), Failed { folder, prompts });
+            self.model.keep_session(id, Some(&session));
+            crate::diag_ctl::crumb("resume-failed", &[("tab", crate::diag_ctl::txt(id))]);
+        }
+    }
+
+    /// Claude's own words on the screen say that `session` was not found.
+    fn says_not_found(&self, id: &str, session: &str) -> bool {
+        let Some(h) = self.handle_of(id) else {
+            return false;
+        };
+        let text: String = h
+            .screen_tail(flare_agent::indicator::SCREEN_TAIL_ROWS)
+            .iter()
+            .flat_map(|row| row.chars())
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        text.contains(&format!("{NOT_FOUND}{session}"))
+    }
+
+    /// The shells that still name a removed account's folder (rule 1608). One at its prompt with no agent, no typed text
+    /// and no program of its own starts again in the same tab and folder under the account in use. It stays a plain
+    /// shell, unless a resume failed there and nothing was entered since: then that session is resumed.
+    fn account_shells_step(&mut self) {
+        let Some(hub) = self.accounts.clone().filter(|h| h.borrow().loaded()) else {
+            return;
+        };
+        let lost: Vec<(String, String)> = self
+            .model
+            .state
+            .tabs
+            .iter()
+            .filter(|t| t.kind == TabKind::Shell && t.remote.is_none())
+            .filter(|t| {
+                let picks = crate::accounts::picks_of_env(&self.deps.host.tab_env_of(&t.id));
+                !picks.is_empty()
+                    && !crate::accounts::gone_picks(hub.borrow().store(), &picks).is_empty()
+            })
+            .map(|t| (t.id.clone(), t.cwd.clone()))
+            .collect();
+        self.leaving
+            .looks
+            .retain(|id, _| lost.iter().any(|(t, _)| t == id));
+        let now = self.now();
+        for (id, cwd) in lost {
+            let f = self.claude_facts(&id);
+            let wanted = if f.claude {
+                self.hub.claude_session(&id).is_none() && self.model.kept_session(&id).is_some()
+            } else {
+                // Only a shell "Start Claude" is made for: what runs inside WSL cannot be seen from here.
+                f.can_start_here() && !self.claude_run.holds(&id) && !self.account_moves.has(&id)
+            };
+            if !wanted {
+                continue;
+            }
+            let state = (f.prompts, f.claude);
+            match self.leaving.looks.get(&id).filter(|l| l.state == state) {
+                Some(Look { answer: None, .. }) => {}
+                Some(Look {
+                    answer: Some((true, kept)),
+                    ..
+                }) => {
+                    let kept = *kept;
+                    if !f.claude {
+                        self.account_shell_again(&id, &cwd, f.prompts, kept);
+                    }
+                }
+                Some(l) if f.claude || now.saturating_sub(l.at) < LOOK_AGAIN_MS => {}
+                _ => self.look_at_tab(&id, &cwd, state),
+            }
+        }
+    }
+
+    /// Looks, on a worker, whether the shell runs a program and whether the session its failed resume was for is there.
+    fn look_at_tab(&mut self, id: &str, cwd: &str, state: (u64, bool)) {
+        let pid = self
+            .deps
+            .host
+            .manager()
+            .live_pids()
+            .into_iter()
+            .find(|(t, _)| t == id)
+            .map(|(_, pid)| pid);
+        let Some(pid) = pid else { return };
+        let at = self.now();
+        self.leaving.looks.insert(
+            id.to_string(),
+            Look {
+                state,
+                at,
+                answer: None,
+            },
+        );
+        let folder = self.failed_folder(id, cwd);
+        let kept = self.model.kept_session(id).map(str::to_string);
+        let (tab, cwd) = (id.to_string(), cwd.to_string());
+        let post = Arc::clone(&self.deps.post);
+        let free = Arc::clone(&self.leaving.shell_free);
+        let is_dir = Arc::clone(&self.deps.is_dir);
+        let lookup = Arc::clone(&self.deps.lookup);
+        let started = std::thread::Builder::new()
+            .name("flare-accounts-tab".into())
+            .spawn(move || {
+                post(UiMsg::AccountTabChecked(TabChecked {
+                    tab,
+                    state,
+                    free: is_dir(&cwd) && free(pid),
+                    kept: kept.is_some_and(|s| lookup.used(&folder, &s)),
+                }));
+            });
+        if let Err(e) = started {
+            log::warn!("accounts: a worker did not start: {e}");
+            self.leaving.looks.remove(id);
+        }
+    }
+
+    /// The folder the failed resume of tab `id` ran in, else `cwd`.
+    fn failed_folder(&self, id: &str, cwd: &str) -> String {
+        self.leaving
+            .failed
+            .get(id)
+            .map_or_else(|| cwd.to_string(), |f| f.folder.clone())
+    }
+
+    pub(super) fn account_tab_checked(&mut self, c: TabChecked) {
+        if let Some(l) = self
+            .leaving
+            .looks
+            .get_mut(&c.tab)
+            .filter(|l| l.state == c.state)
+        {
+            l.answer = Some((c.free, c.kept));
+            // The waiting terminal events are taken in first: a key typed since the look holds the new shell back.
+            self.host_wake();
+        }
+    }
+
+    /// A shell that named a removed account starts again (rule 1608).
+    fn account_shell_again(&mut self, id: &str, cwd: &str, prompts: u64, kept: bool) {
+        use crate::account_moves::Why;
+        let untouched = self
+            .leaving
+            .failed
+            .get(id)
+            .is_some_and(|f| f.prompts == prompts);
+        let session = self
+            .model
+            .kept_session(id)
+            .filter(|_| kept && untouched)
+            .map(str::to_string);
+        let block = self.accounts.as_ref().and_then(|h| {
+            let h = h.borrow();
+            h.move_block("claude", h.store().active_id("claude"))
+        });
+        // Its conversations are being linked: the resume would find nothing yet.
+        if session.is_some() && block == Some(Why::NotLinked) {
+            return;
+        }
+        let session = session.filter(|_| block.is_none());
+        let folder = match session {
+            Some(_) => self.failed_folder(id, cwd),
+            None => cwd.to_string(),
+        };
+        let picks = crate::accounts::picks_of_env(&self.deps.host.tab_env_of(id));
+        self.account_respawn(id, &folder, session.as_deref(), &picks);
     }
 
     /// Claude's account in use became `to` (rule 1544): every open Claude tab under another account is to move.
@@ -324,10 +672,118 @@ impl AppCtl {
         self.account_moves_step();
     }
 
+    /// Claude tabs whose account is not listed any more are to move to the one in use (rule 1602): one whose Claude
+    /// started, or was restored, after the removal. Looked at only once an account was removed on this PC.
+    fn account_orphans_step(&mut self) {
+        let Some(hub) = self.accounts.clone() else {
+            return;
+        };
+        let (to, lost) = {
+            let h = hub.borrow();
+            let a = &h.store().claude;
+            if !h.loaded() || !a.crossed {
+                return;
+            }
+            let to = h.store().active_id("claude").to_string();
+            let lost: Vec<String> = self
+                .model
+                .state
+                .tabs
+                .iter()
+                .filter(|t| t.kind == TabKind::Shell && t.remote.is_none())
+                .map(|t| t.id.clone())
+                .filter(|id| {
+                    let of = self.tab_claude_account(id);
+                    of != to && a.find(&of).is_none()
+                })
+                .collect();
+            (to, lost)
+        };
+        for id in lost {
+            let (f, _) = self.move_facts(&id);
+            self.account_moves.adopt(&to, &f);
+        }
+    }
+
+    /// The folders of removed accounts go once no open tab's shell names them (rule 1602), whatever runs in it: a Claude
+    /// started there, one not seen yet too, would make the folder again.
+    fn account_folders_step(&mut self) {
+        let Some(hub) = self.accounts.clone() else {
+            return;
+        };
+        if !hub.borrow().loaded() || !hub.borrow().leaving() {
+            return;
+        }
+        let tabs: Vec<String> = flare_tabs::tabs::shell_tabs(&self.model.state)
+            .into_iter()
+            .map(|t| t.id.clone())
+            .chain(self.model.hidden().iter().map(|h| h.tab.id.clone()))
+            .collect();
+        let mut used: Vec<(String, String)> = Vec::new();
+        for t in tabs {
+            for (ai, id) in crate::accounts::picks_of_env(&self.deps.host.tab_env_of(&t)) {
+                used.push((ai, id));
+            }
+        }
+        let used = |ai: &str, id: &str| used.iter().any(|(a, i)| a == ai && i == id);
+        hub.borrow_mut().drop_left(&used);
+        hub.borrow_mut().drop_ghosts(&used);
+    }
+
+    /// Fronts this account's sign-in tab while its command runs; false when there is none (one stopped with Ctrl+C is
+    /// back at its shell's prompt: a new one is wanted then).
+    fn front_sign_in(&mut self, ai: &str, id: &str) -> bool {
+        let tabs = match &self.accounts {
+            Some(h) => h.borrow().sign_in_tabs_of(ai, id),
+            None => return false,
+        };
+        let Some(tab) = tabs.into_iter().find(|t| !self.hub.at_prompt(t)) else {
+            return false;
+        };
+        self.model.pick(&tab);
+        self.tab_picked();
+        self.refresh();
+        self.focus_terminal();
+        true
+    }
+
+    /// "/login" typed in Claude tab `tab` (rules 1604 and 1605), by its own token. The answer says what happens:
+    /// `opening` (a sign-in tab opens once the account was looked at), `open` (this account's is: it comes to the front), and
+    /// for a session shown on another machine `here` (its login does not work: Claude's own sign-in renews it) or
+    /// `elsewhere` (it works: an account is added in Flare on this machine).
+    pub(super) fn tab_login(
+        &mut self,
+        tab: &str,
+    ) -> Result<serde_json::Value, flare_ctl::CtlError> {
+        use flare_ctl::{CtlError, code};
+        let say = |what: &str| Ok(serde_json::json!({ "result": what }));
+        let hub = self
+            .accounts
+            .clone()
+            .filter(|h| h.borrow().loaded())
+            .ok_or_else(|| CtlError::new(code::UNAVAILABLE, "the accounts are not read yet"))?;
+        let id = self.tab_claude_account(tab);
+        let refused = self.hub.failed_kind(tab) == Some("authentication_failed");
+        if self.model.is_hidden(tab) {
+            let out = refused || hub.borrow().login_out("claude", &id);
+            return say(if out { "here" } else { "elsewhere" });
+        }
+        // Only this account's own sign-in: another one that is open must not keep an expired account from its own.
+        if self.front_sign_in("claude", &id) {
+            return say("open");
+        }
+        let e = hub.borrow_mut().login_typed(tab, &id, refused);
+        self.accounts_effect(e);
+        say("opening")
+    }
+
     /// The waiting moves go on (rule 1544): a tab at rest whose new account is signed in is handed to the runner,
     /// which types "/exit" the safe way. Called on every drained batch of terminal events, on the timer and after the
     /// accounts change.
     pub(super) fn account_moves_step(&mut self) {
+        self.account_shells_step();
+        self.account_orphans_step();
+        self.account_folders_step();
         if !self.account_moves.active() {
             // A switch that found no tab to move still said why (rule 1584).
             self.account_moves_notes();
@@ -398,51 +854,45 @@ impl AppCtl {
         else {
             return;
         };
-        let cwd = self
-            .hub
-            .agent_start_folder(&r.tab)
-            .map(str::to_string)
-            .unwrap_or(tab_cwd);
-        let Some(hub) = self.accounts.clone() else {
-            return;
+        let cwd = if self.model.kept_session(&r.tab) == Some(r.session.as_str()) {
+            self.failed_folder(&r.tab, &tab_cwd)
+        } else {
+            self.hub
+                .agent_start_folder(&r.tab)
+                .map(str::to_string)
+                .unwrap_or(tab_cwd)
         };
-        let profile = hub.borrow().profile();
-        let mut env: Vec<(String, String)> = self
-            .deps
-            .host
-            .tab_env_of(&r.tab)
-            .into_iter()
-            .filter(|(k, _)| k != crate::accounts::CLAUDE_VAR)
-            .collect();
-        let known = hub
-            .borrow()
-            .store()
-            .of("claude")
-            .is_some_and(|x| x.find(&r.to).is_some());
-        if r.to != DEFAULT_ID
-            && known
-            && let Some(dir) = account_dir(&profile, "claude", &r.to)
-        {
-            env.push((
-                crate::accounts::CLAUDE_VAR.to_string(),
-                dir.to_string_lossy().into_owned(),
-            ));
-        }
-        if !self
-            .deps
-            .host
-            .respawn_with(&r.tab, &cwd, Some(&r.session), env)
-        {
+        let mut picks = crate::accounts::picks_of_env(&self.deps.host.tab_env_of(&r.tab));
+        picks.retain(|(ai, _)| ai != "claude");
+        picks.push(("claude".to_string(), r.to));
+        self.account_respawn(&r.tab, &cwd, Some(&r.session), &picks);
+    }
+
+    /// Tab `id`'s shell ends and a new one of its kind starts in the tab, in `cwd`, under the accounts `picks` (one not
+    /// listed any more gives way to the one in use), resuming `session` (none: a plain shell).
+    fn account_respawn(
+        &mut self,
+        id: &str,
+        cwd: &str,
+        session: Option<&str>,
+        picks: &[(String, String)],
+    ) {
+        let env = self.restored_account_env(picks);
+        if !self.deps.host.respawn_with(id, cwd, session, env) {
             return;
         }
-        crate::diag_ctl::crumb("account-move", &[("tab", crate::diag_ctl::txt(&r.tab))]);
-        self.note_spawn(&r.tab, &cwd, true);
-        self.hub.on_spawned(&r.tab, &cwd, Some(&r.session));
-        self.model.set_agent(&r.tab, Some(AgentKind::Claude));
-        self.model.set_session(&r.tab, Some(&r.session));
-        let now = self.now();
-        self.restoring
-            .insert(r.tab.clone(), (AgentKind::Claude, now));
+        crate::diag_ctl::crumb("account-move", &[("tab", crate::diag_ctl::txt(id))]);
+        self.leaving.looks.remove(id);
+        self.note_spawn(id, cwd, session.is_some());
+        self.hub.on_spawned(id, cwd, session);
+        let kind = session.map(|_| AgentKind::Claude);
+        self.model.set_agent(id, kind);
+        let saved = self.session_to_save(id, kind);
+        self.model.set_session(id, saved.as_deref());
+        if let Some(k) = kind {
+            let now = self.now();
+            self.restoring.insert(id.to_string(), (k, now));
+        }
         self.refresh();
     }
 

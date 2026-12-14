@@ -13,11 +13,15 @@ use crate::rows::row;
 pub const ADD_ROW: &str = "accounts-add";
 /// An account row's id is this prefix, its AI, ':' and its id (its ⋯ menu and its buttons answer to it).
 pub const ACCOUNT_PREFIX: &str = "account:";
+/// The row of an AI with no account left: this, then its AI.
+pub const EMPTY_PREFIX: &str = "account-none:";
 /// The ⋯ menu's choices, in its order (words only, no icons).
 pub const CHANGE_AVATAR: &str = "avatar";
 pub const DEFAULT_AVATAR: &str = "default-avatar";
 pub const SIGN_IN: &str = "sign-in";
 pub const OPEN_FOLDER: &str = "folder";
+/// Only while the row says its login changed (rule 1606): the new login is the right one.
+pub const KEEP_LOGIN: &str = "keep-login";
 pub const REMOVE: &str = "remove";
 /// The row's own buttons, as `row-button` names them: the status's "Sign in" or "Sign in again", the avatar, and the
 /// inline question's two buttons.
@@ -39,6 +43,8 @@ pub enum Status {
     SignedIn,
     Expired,
     SignedOut,
+    /// Its sign-out runs (rule 1600): the account goes once it is done.
+    SigningOut,
 }
 
 impl Status {
@@ -46,7 +52,7 @@ impl Status {
     pub fn word(&self) -> &'static str {
         match self {
             Status::Unknown => "unknown",
-            Status::Checking => "checking",
+            Status::Checking | Status::SigningOut => "checking",
             Status::SignedIn => "in",
             Status::Expired => "expired",
             Status::SignedOut => "out",
@@ -61,6 +67,7 @@ impl Status {
             Status::SignedIn => "Signed in",
             Status::Expired => "Login expired",
             Status::SignedOut => "Signed out",
+            Status::SigningOut => "Signing out\u{2026}",
         }
     }
 
@@ -103,47 +110,146 @@ pub struct AccountRow {
     pub checked: String,
     /// The inline "Remove <email>?" is open.
     pub confirm: bool,
-    /// The user's own home: no Remove.
+    /// The user's own home: Remove signs this PC out of it (rule 1600); agy's has no Remove.
     pub default: bool,
+    /// Its login changed, or is another row's (rule 1606).
+    pub notice: Option<crate::accounts::Notice>,
+    /// Why its sign-out failed (rule 1600); "" for none.
+    pub failed: String,
+    /// No account of this AI is left (rule 1601): the row says so and offers Add account, and nothing else.
+    pub empty: bool,
+}
+
+/// The line of an account whose login changed or is another row's (rule 1606).
+pub fn notice_text(n: &crate::accounts::Notice) -> String {
+    use crate::accounts::Notice;
+    match n {
+        Notice::Changed { was, same: false } => {
+            format!(
+                "Another login took this account's place. It was {}.",
+                was.as_str()
+            )
+        }
+        Notice::Changed { was, same: true } => format!(
+            "The same login as another row took this account's place. It was {}.",
+            was.as_str()
+        ),
+        Notice::Same => {
+            "The same login as another row. Sign in with another one, or remove it.".to_string()
+        }
+    }
 }
 
 impl AccountRow {
+    /// The row of an AI with no account left (rule 1601).
+    pub fn none_left(ai: &'static str) -> AccountRow {
+        AccountRow {
+            ai,
+            id: String::new(),
+            email: String::new(),
+            initial: String::new(),
+            avatar: None,
+            plan: String::new(),
+            in_use: false,
+            status: Status::Unknown,
+            checked: String::new(),
+            confirm: false,
+            default: false,
+            notice: None,
+            failed: String::new(),
+            empty: true,
+        }
+    }
+
     pub fn row_id(&self) -> String {
+        if self.empty {
+            return format!("{EMPTY_PREFIX}{}", self.ai);
+        }
         format!("{ACCOUNT_PREFIX}{}:{}", self.ai, self.id)
+    }
+
+    /// The line under the row: why its sign-out failed, else what is odd about its login; "" for none.
+    pub fn note(&self) -> String {
+        if !self.failed.is_empty() {
+            return self.failed.clone();
+        }
+        self.notice.as_ref().map(notice_text).unwrap_or_default()
+    }
+
+    /// The inline question (rules 1538 and 1600).
+    pub fn question(&self) -> String {
+        let who = self.shown_email();
+        if self.default {
+            format!(
+                "Remove {who}? This signs this PC out of it, also outside Flare. Open sessions on it stop until you \
+                 sign in again. Your chats and settings stay."
+            )
+        } else {
+            format!("Remove {who}? Its login in Flare is deleted.")
+        }
+    }
+
+    /// The question's red button.
+    pub fn remove_button(&self) -> &'static str {
+        if self.default {
+            "Remove and sign out"
+        } else {
+            "Remove"
+        }
     }
 
     /// What the Account column shows.
     pub fn shown_email(&self) -> &str {
-        if self.email.is_empty() {
+        if self.empty {
+            "No account"
+        } else if self.email.is_empty() {
             "New account"
         } else {
             &self.email
         }
     }
 
-    /// The ⋯ menu's choices for this row: the avatar's two, Sign in again, Open its folder, then Remove (an extra
-    /// account only). agy keeps its login in Windows, not a folder: no Open its folder.
-    /// The status's button ("Sign in again", "Sign in"); none for agy, whose sign-in Flare never starts (rule 1533).
+    /// The status's button ("Sign in again", "Sign in"); "Sign in again" too when its login changed or is another
+    /// row's (rule 1606), and "Add account" when none is left. None for agy, whose sign-in Flare never starts (rule
+    /// 1533).
     pub fn sign_in_button(&self) -> &'static str {
-        if self.ai == "agy" {
+        if self.empty {
+            "Add account"
+        } else if self.ai == "agy" || self.status == Status::SigningOut {
             ""
+        } else if self.status.button().is_empty() && self.notice.is_some() {
+            "Sign in again"
         } else {
             self.status.button()
         }
     }
 
+    /// The ⋯ menu's choices for this row: the avatar's two, Sign in again, Keep this login (when it changed), Open its
+    /// folder, then Remove. agy keeps its login in Windows, not a folder: no Open its folder, and no Remove.
     pub fn menu(&self) -> Vec<&'static str> {
         let mut out = vec![CHANGE_AVATAR, DEFAULT_AVATAR];
         // agy keeps one login on this PC (rule 1533): Flare never starts its sign-in, so neither choice is offered.
+        let keep = matches!(self.notice, Some(crate::accounts::Notice::Changed { .. }));
         if self.ai != "agy" {
             out.push(SIGN_IN);
-            out.push(OPEN_FOLDER);
         }
-        if !self.default {
+        // For agy too: it is the only way to end its notice (rule 1606).
+        if keep {
+            out.push(KEEP_LOGIN);
+        }
+        if self.ai != "agy" {
+            out.push(OPEN_FOLDER);
             out.push(REMOVE);
         }
         out
     }
+}
+
+/// The AI whose "No account" row this is.
+pub fn parse_empty_row(row_id: &str) -> Option<&str> {
+    row_id
+        .strip_prefix(EMPTY_PREFIX)
+        .filter(|ai| crate::accounts::multi(ai))
 }
 
 /// The (ai, id) an account row's id names.
@@ -159,6 +265,7 @@ pub fn choice_label(choice: &str) -> &'static str {
         CHANGE_AVATAR => "Change avatar\u{2026}",
         DEFAULT_AVATAR => "Use the default avatar",
         SIGN_IN => "Sign in again",
+        KEEP_LOGIN => "Keep this login",
         OPEN_FOLDER => "Open its folder",
         REMOVE => "Remove account",
         _ => "",
@@ -219,6 +326,9 @@ mod tests {
             checked: checked_text(60),
             confirm: false,
             default: id == "default",
+            notice: None,
+            failed: String::new(),
+            empty: false,
         }
     }
 
@@ -267,7 +377,7 @@ mod tests {
         });
     }
 
-    /// Rule 1538: the default account has no Remove; agy has no folder; the menu has no way to pick the account in use.
+    /// Rule 1600: the default account has Remove too; agy has none and no folder; the menu has no way to pick the account in use.
     #[test]
     fn the_menu_follows_the_account() {
         assert_eq!(
@@ -276,7 +386,7 @@ mod tests {
         );
         assert_eq!(
             sample("codex", "default", true).menu(),
-            [CHANGE_AVATAR, DEFAULT_AVATAR, SIGN_IN, OPEN_FOLDER]
+            [CHANGE_AVATAR, DEFAULT_AVATAR, SIGN_IN, OPEN_FOLDER, REMOVE]
         );
         assert_eq!(
             sample("agy", "default", true).menu(),
@@ -306,6 +416,81 @@ mod tests {
                 "Remove account"
             ]
         );
+    }
+
+    /// Rule 1600: the default account's question says what its Remove does; an extra one's is as it was.
+    #[test]
+    fn the_default_accounts_question_says_it_signs_this_pc_out() {
+        let d = sample("claude", "default", true);
+        let q = d.question();
+        for words in [
+            "Remove name@example.com?",
+            "signs this PC out of it, also outside Flare",
+            "Open sessions on it stop until you sign in again",
+            "chats and settings stay",
+        ] {
+            assert!(q.contains(words), "{words}: {q}");
+        }
+        assert_eq!(d.remove_button(), "Remove and sign out");
+        let x = sample("codex", "3fa9c2d1", true);
+        assert_eq!(
+            x.question(),
+            "Remove name@example.com? Its login in Flare is deleted."
+        );
+        assert_eq!(x.remove_button(), "Remove");
+    }
+
+    /// Rule 1601: an AI with no account left has one row, with Add account and nothing else to press.
+    #[test]
+    fn no_account_left_offers_add_account() {
+        let r = AccountRow::none_left("codex");
+        assert_eq!(
+            (r.shown_email(), r.sign_in_button()),
+            ("No account", "Add account")
+        );
+        assert_eq!(r.row_id(), "account-none:codex");
+        assert_eq!(parse_empty_row(&r.row_id()), Some("codex"));
+        assert_eq!(parse_row_id(&r.row_id()), None);
+        assert_eq!(
+            parse_empty_row("account-none:agy"),
+            None,
+            "agy keeps its own"
+        );
+    }
+
+    /// Rule 1606: a changed login and a repeated one say so on the row, with a way out.
+    #[test]
+    fn a_login_notice_has_words_and_a_way_out() {
+        use crate::accounts::{Email, Notice};
+        let was = Email::new("old@example.com").unwrap();
+        let mut r = sample("claude", "default", true);
+        for same in [false, true] {
+            r.notice = Some(Notice::Changed {
+                was: was.clone(),
+                same,
+            });
+            assert!(r.note().contains("It was old@example.com."), "{}", r.note());
+            assert_eq!(r.sign_in_button(), "Sign in again");
+            assert!(r.menu().contains(&KEEP_LOGIN));
+        }
+        // agy's login changed outside Flare: Flare never starts its sign-in, and the notice still has a way to end.
+        let mut agy = sample("agy", "default", true);
+        agy.notice = r.notice.clone();
+        assert_eq!(agy.sign_in_button(), "");
+        assert_eq!(agy.menu(), [CHANGE_AVATAR, DEFAULT_AVATAR, KEEP_LOGIN]);
+        r.notice = Some(Notice::Same);
+        assert!(r.note().starts_with("The same login as another row."));
+        assert_eq!(r.sign_in_button(), "Sign in again");
+        assert!(!r.menu().contains(&KEEP_LOGIN));
+        r.notice = None;
+        r.failed = "Claude was not signed out.".into();
+        assert_eq!(r.note(), r.failed);
+        assert_eq!(
+            r.sign_in_button(),
+            "",
+            "a failed sign-out is no login notice"
+        );
+        assert_eq!(choice_label(KEEP_LOGIN), "Keep this login");
     }
 
     #[test]
