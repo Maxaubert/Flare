@@ -326,6 +326,7 @@ fn take_server_lock(socket: &Path) -> io::Result<std::fs::File> {
             // sync-ok: startup, a local stat
             let now = std::fs::symlink_metadata(&path).ok();
             if now.is_some_and(|m| (m.dev(), m.ino()) == (meta.dev(), meta.ino())) {
+                note_holder(&file);
                 return Ok(file);
             }
             continue;
@@ -352,6 +353,74 @@ pub fn server_alive(socket: &Path) -> Option<bool> {
     let free = try_flock(&file, libc::LOCK_SH).ok()?;
     // Closing the file lets the shared lock go.
     Some(!free)
+}
+
+/// Writes this process's pid into the lock file it just took: a client that cannot connect (the backlog of a paused
+/// server is full) has no socket to ask for the peer's pid, and `flock` names no holder (rule 1611). A lock file that
+/// takes no write still locks.
+fn note_holder(file: &std::fs::File) {
+    use std::os::unix::fs::FileExt;
+    let line = format!("{}\n", std::process::id());
+    // sync-ok: startup, a few bytes to a local file
+    if let Err(e) = file
+        .set_len(0)
+        .and_then(|()| file.write_all_at(line.as_bytes(), 0))
+    {
+        log::warn!("flare-ctl: the lock file does not name this process: {e}");
+    }
+}
+
+/// The process that serves `socket` as its lock file names it (rule 1611): only while the lock is held, only a file of
+/// this user, and with the time the file was written (microseconds since the epoch), which the holder started before: a
+/// process that took a dead holder's pid started after it. None for an older Flare, which wrote no pid.
+pub fn lock_holder(socket: &Path) -> Option<(u32, u64)> {
+    let file = open_lock(&lock_path(socket), false).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.uid() != own_uid() {
+        return None;
+    }
+    let mut text = String::new();
+    io::Read::read_to_string(&mut io::Read::take(&file, 32), &mut text).ok()?;
+    let pid = text.trim().parse::<u32>().ok().filter(|p| *p > 0)?;
+    let wrote = u64::try_from(meta.mtime()).ok()? * 1_000_000
+        + u64::try_from(meta.mtime_nsec()).ok()? / 1000;
+    (server_alive(socket) == Some(true)).then_some((pid, wrote))
+}
+
+/// Who serves a channel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ServedBy {
+    pub pid: u32,
+    /// The process started at this time (microseconds since the epoch) or earlier: known when the lock file named it.
+    pub by_us: Option<u64>,
+}
+
+/// The process of this user at the other end of the channel `name` now (rule 1611): the kernel's word for the peer of a
+/// connection (made by the kernel, so a paused server's counts too), or, while its backlog is full and takes none, the
+/// holder of the server's lock. Never waits; None when nobody serves the channel or it cannot be told.
+pub fn served_by(name: &str) -> Option<ServedBy> {
+    let socket = Path::new(name);
+    // sync-ok: a client process's connect, which a Unix socket answers or refuses at once
+    match UnixStream::connect(socket) {
+        Ok(s) => {
+            let fd = s.as_raw_fd();
+            peer_allowed(own_uid(), peer_uid(fd))
+                .then(|| peer_pid(fd))
+                .flatten()
+                .map(|pid| ServedBy { pid, by_us: None })
+        }
+        Err(e) if busy_retry(&e, socket) => lock_holder(socket).map(|(pid, at)| ServedBy {
+            pid,
+            by_us: Some(at),
+        }),
+        Err(_) => None,
+    }
+}
+
+/// Whether a server holds the channel `name` though it may take no connection now: a Flare that is paused, or so busy
+/// that its backlog is full, is still running (rule 1612).
+pub fn is_served(name: &str) -> bool {
+    server_alive(Path::new(name)) == Some(true)
 }
 
 /// Binds `path` for this user only, holding the lock `lock` (see [`take_server_lock`]): a socket already

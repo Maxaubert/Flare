@@ -105,7 +105,19 @@ impl Starter for SystemStarter {
         let Some(pipe) = &self.pipe else {
             return false;
         };
-        flare_ctl::connect(pipe, Duration::from_millis(500)).is_ok()
+        if flare_ctl::connect(pipe, Duration::from_millis(500)).is_ok() {
+            return true;
+        }
+        // Rule 1612: a Flare that is paused or very busy takes no connection once its backlog is full. It still holds its
+        // lock, so it is running: a second one is never started beside it.
+        #[cfg(target_os = "macos")]
+        {
+            flare_ctl::pipe::is_served(pipe)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            false
+        }
     }
 
     fn has_desktop(&self) -> bool {

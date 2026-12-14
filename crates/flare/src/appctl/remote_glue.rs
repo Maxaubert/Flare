@@ -645,6 +645,30 @@ impl AppCtl {
         }
     }
 
+    /// Rules 1613 and 1614 on the viewer: a remote tab whose machine stopped answering shows no work and no question any
+    /// more (its line is in the terminal), and one that has been silent for long is told once for the machine.
+    pub(crate) fn sync_remote_silence(&mut self) {
+        let news: Vec<(String, flare_term::remote_pty::SilenceNews)> = self
+            .model
+            .state
+            .tabs
+            .iter()
+            .filter(|t| t.remote.is_some())
+            .filter_map(|t| {
+                let n = self.model.remote_live(&t.id)?.take_silence();
+                (n.news || n.tell).then(|| (t.id.clone(), n))
+            })
+            .collect();
+        for (id, n) in news {
+            if n.news {
+                self.hub.on_remote_silent(&id);
+            }
+            if n.tell {
+                self.notify_silence(&id);
+            }
+        }
+    }
+
     /// Remote sessions PR 4 on the viewer (rule 294): a remote tab's link brought the host's status of it. Each remote
     /// tab's newest status is applied once; the hub turns it into marks (question and working, never a copied done).
     /// Rule 1279: the folder the host names (already a safe path, `remote_status::host_folder`) becomes the tab's, so

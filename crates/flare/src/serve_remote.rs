@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use crate::host_wake::Heard;
 use flare_ctl::framing::Wire;
 use flare_ctl::{
     CallContext, Client, ClientError, ConnOrigin, CtlError, Dispatcher, Grant, HelloParams, Method,
@@ -56,6 +57,8 @@ pub struct BridgeDispatcher<W: Wire + Send + 'static> {
     ready: ReadyCheck,
     /// The viewer's machine, from the link's `remote.hello` (each call's context carries it).
     viewer: Mutex<Option<String>>,
+    /// Whether the running Flare owes an answer (rule 1610: `host_wake` watches it).
+    heard: Arc<Heard>,
 }
 
 /// The name an older bridge said `hello` with, and this one before the link named its machine: it names no machine.
@@ -156,7 +159,22 @@ impl<W: Wire + Send + 'static> BridgeDispatcher<W> {
             turn: Condvar::new(),
             ready: Box::new(|| Ok(())),
             viewer: Mutex::new(None),
+            heard: Arc::default(),
         }
+    }
+
+    /// What the running Flare owes this process (rule 1610).
+    pub fn heard(&self) -> Arc<Heard> {
+        Arc::clone(&self.heard)
+    }
+
+    /// Notes what a question to the running Flare came to: only a timeout leaves it owing an answer. A refusal is an
+    /// answer, and a channel that broke or is not there has nobody to wait for.
+    fn hear<T>(&self, r: Result<T, ClientError>) -> Result<T, ClientError> {
+        if !matches!(r, Err(ClientError::Timeout)) {
+            self.heard.answered();
+        }
+        r
     }
 
     /// Asks `ready` before every hello is answered (the real serve process: start this machine's Flare hidden when none
@@ -190,23 +208,30 @@ impl<W: Wire + Send + 'static> BridgeDispatcher<W> {
     fn open(&self) -> Result<Client<W>, CtlError> {
         let not_running = || unavailable("Flare is not running on this machine");
         let key = (self.key_of)().ok_or_else(not_running)?;
-        let mut c = (self.connect)().map_err(|_| not_running())?;
-        let info = c
-            .hello(
-                &HelloParams {
-                    client: self.viewer_name(),
-                    version: crate::app_facts::version().into(),
-                    token: Some(key),
-                    tab_token: None,
-                    no_events: true,
-                },
-                CONNECT_WAIT,
-            )
-            .map_err(|e| match e {
-                // A key from an earlier run of that Flare: it is not running with this one any more.
-                ClientError::Remote(e) if e.code == code::UNAUTHORIZED => not_running(),
-                e => unavailable(format!("the running Flare did not take the bridge: {e}")),
-            })?;
+        self.heard.asked();
+        // A connection made is the kernel's doing, not yet an answer (rule 1610).
+        let mut c = match (self.connect)() {
+            Ok(c) => c,
+            Err(e) => {
+                let _ = self.hear::<()>(Err(e));
+                return Err(not_running());
+            }
+        };
+        let said = c.hello(
+            &HelloParams {
+                client: self.viewer_name(),
+                version: crate::app_facts::version().into(),
+                token: Some(key),
+                tab_token: None,
+                no_events: true,
+            },
+            CONNECT_WAIT,
+        );
+        let info = self.hear(said).map_err(|e| match e {
+            // A key from an earlier run of that Flare: it is not running with this one any more.
+            ClientError::Remote(e) if e.code == code::UNAUTHORIZED => not_running(),
+            e => unavailable(format!("the running Flare did not take the bridge: {e}")),
+        })?;
         if info.grant_kind != "bridge" {
             return Err(CtlError::new(
                 code::INTERNAL,
@@ -289,7 +314,9 @@ impl<W: Wire + Send + 'static> BridgeDispatcher<W> {
             if left.is_zero() {
                 return (Err(late(method)), Some(c));
             }
-            match c.call(method, params.clone(), left) {
+            self.heard.asked();
+            let said = c.call(method, params.clone(), left);
+            match self.hear(said) {
                 Ok(v) => return (Ok(v), Some(c)),
                 // The running Flare's own answer, error or not, is the link's.
                 Err(ClientError::Remote(e)) => {
@@ -415,6 +442,8 @@ pub fn run(user_data_dir: Option<&Path>, e2e: bool, may_start: bool) -> i32 {
         log::info!("serve-remote: the Flare here is {r:?}");
         Ok(())
     });
+    #[cfg(target_os = "macos")]
+    let watched = pipe.clone().map(|p| (p, profile.clone()));
     let connect: Connect<flare_ctl::PipeEnd> = Box::new(move || {
         let pipe = pipe
             .clone()
@@ -423,6 +452,10 @@ pub fn run(user_data_dir: Option<&Path>, e2e: bool, may_start: bool) -> i32 {
     });
     let key_of: KeyOf = Box::new(move || crate::remote_host::read_bridge_key(&profile));
     let dispatcher = Arc::new(BridgeDispatcher::new(connect, key_of).with_ready(ready));
+    let heard = dispatcher.heard();
+    // Rule 1610: a Flare that macOS paused is woken from here. Nothing is resumed on Windows.
+    #[cfg(target_os = "macos")]
+    let watch = watched.and_then(|(p, dir)| crate::host_wake::start(Arc::clone(&heard), p, dir));
     let shared = flare_ctl::session::Shared::new_stdio(
         dispatcher,
         ServerConfig {
@@ -432,6 +465,12 @@ pub fn run(user_data_dir: Option<&Path>, e2e: bool, may_start: bool) -> i32 {
     );
     flare_ctl::serve_stdio(&wire, &shared);
     log::info!("serve-remote: the link closed");
+    heard.close();
+    // The viewer gives up on a silent link long before the silence is long enough to act on: this process sees it out.
+    #[cfg(target_os = "macos")]
+    if let Some(w) = watch {
+        let _ = w.join(); // sync-ok: the serve process's end, about 35 s at most and at once when nothing is owed
+    }
     0
 }
 
@@ -632,6 +671,55 @@ mod tests {
         assert_eq!(v["viewer"], "viewer");
         c.wire().close();
         t.join().unwrap();
+    }
+
+    /// Rule 1610: what the running Flare owes: an answer, even a refusal, settles it; a call that timed out leaves it
+    /// owing; a Flare that is not there owes nothing.
+    #[test]
+    fn only_a_question_without_any_answer_leaves_the_flare_owing_one() {
+        let host = Host::new();
+        let bridge = |h: &Arc<Host>| {
+            let h = h.clone();
+            BridgeDispatcher::new(
+                Box::new(move || h.connect()),
+                Box::new(|| Some(KEY.to_string())),
+            )
+        };
+        let d = bridge(&host).with_budget(|_| Duration::from_millis(300));
+        let heard = d.heard();
+        assert!(d.relay(Method::RemoteTabs, json!({})).is_ok());
+        assert!(!heard.waits());
+        assert!(d.relay(Method::RemoteClose, json!({"tab": "t9"})).is_err());
+        assert!(!heard.waits(), "a refusal is an answer");
+        host.slow_ms.store(2000, Ordering::SeqCst);
+        assert_eq!(
+            d.relay(Method::RemoteAttach, json!({"tab": "t1"}))
+                .unwrap_err()
+                .code,
+            code::TIMEOUT
+        );
+        assert!(heard.waits(), "nothing came");
+        host.slow_ms.store(0, Ordering::SeqCst);
+        assert!(d.relay(Method::RemoteTabs, json!({})).is_ok());
+        assert!(!heard.waits());
+        // A paused Flare: the connection is made (the kernel makes it), and the hello is never answered.
+        let quiet: Arc<Mutex<Vec<MemWire>>> = Arc::default();
+        let kept = quiet.clone();
+        let d = BridgeDispatcher::new(
+            Box::new(move || {
+                let (server, client) = pair();
+                kept.lock().unwrap().push(server);
+                Ok(Client::new(client))
+            }),
+            Box::new(|| Some(KEY.to_string())),
+        );
+        assert!(d.relay(Method::RemoteTabs, json!({})).is_err());
+        assert!(d.heard().waits(), "a connection alone is no answer");
+        // Not running.
+        host.up.store(false, Ordering::SeqCst);
+        let d = bridge(&host);
+        assert!(d.relay(Method::RemoteTabs, json!({})).is_err());
+        assert!(!d.heard().waits());
     }
 
     /// With no Flare running (no key, or no pipe), the hello still answers and every relayed call says so in one line.
