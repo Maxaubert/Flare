@@ -78,8 +78,28 @@ pub enum AccountsMsg {
         id: String,
         ok: bool,
     },
-    /// A removed account's folder is gone, or left with a warning in the log.
-    Removed,
+    /// A removed account's folder is gone (rule 1602), or still there with a warning in the log: tried again later.
+    Dropped {
+        ai: &'static str,
+        id: String,
+        ok: bool,
+    },
+    /// The default account's sign-out ended (rule 1600): done, or the line its row says.
+    SignedOut {
+        ai: &'static str,
+        result: Result<(), String>,
+    },
+    /// The removed default account's home is signed in again (rule 1603).
+    DefaultBack { ai: &'static str, read: AccountRead },
+    /// The look at a removed default account's home ended with no login there.
+    DefaultStillOut,
+    /// "/login" was typed in tab `tab` (rule 1604): its account, read and checked.
+    LoginChecked {
+        tab: String,
+        id: String,
+        read: AccountRead,
+        status: Status,
+    },
     /// The account switched to has its shared conversations linked again (or not, `ok` false): open tabs move to it
     /// only once they are (rule 1545).
     Linked {
@@ -127,6 +147,9 @@ pub enum Effect {
     /// An account just added finished its sign-in and is in use now (rule 1586): what a pick in the quick view does,
     /// the open Claude tabs' moves included.
     Added(&'static str),
+    /// An account left the list (rules 1538 and 1600), and whether it was the one in use: the window follows, and open
+    /// Claude tabs on it move to the one in use now.
+    Removed(&'static str, bool),
     /// Open this account's sign-in tab (rule 1537).
     SignIn(&'static str, String),
     /// The store was read at start: new tabs get the accounts in use, and only an AI whose account in use is an extra
@@ -134,6 +157,13 @@ pub enum Effect {
     Loaded,
     Nothing,
 }
+
+/// How long Flare waits before it tries again to delete a removed account's folder (rule 1602), in seconds.
+const DROP_AGAIN_S: i64 = 60;
+/// The least time between two looks at a removed default account's home (rule 1603), in seconds.
+const LOOK_AGAIN_S: i64 = 60;
+/// The AI whose "/login" Flare answers (rule 1604).
+const CLAUDE: &str = "claude";
 
 /// The file picker for a picture: (where to start, its answer).
 pub type PickImage = std::rc::Rc<dyn Fn(Box<dyn FnOnce(Option<PathBuf>) + Send>)>;
@@ -168,8 +198,19 @@ pub struct AccountsHub {
     adding: HashSet<(String, String)>,
     /// The open sign-in tabs, by tab id.
     sign_ins: HashMap<String, SignInTab>,
+    /// Every tab that was a sign-in tab in this run: a removed account's folder waits for it to close (rule 1602).
+    sign_in_tabs: HashSet<String>,
     confirm: Option<(String, String)>,
     checking: HashSet<(String, String)>,
+    /// The AIs whose default account signs out now (rule 1600), and why the last try of one failed.
+    signing_out: HashSet<&'static str>,
+    sign_out_failed: HashMap<&'static str, String>,
+    /// Removed accounts' folders tried, and when (rule 1602).
+    dropping: HashMap<(String, String), i64>,
+    /// The last look at each removed default account's home (rule 1603).
+    looked: HashMap<&'static str, i64>,
+    /// The tabs where "/login" was typed and whose account is being checked (rule 1604).
+    login_asks: HashSet<String>,
     pick: Option<PickImage>,
     clock: Arc<dyn Fn() -> i64 + Send + Sync>,
     /// The agy program is on this PC (its row and note show).
@@ -193,8 +234,14 @@ impl AccountsHub {
             unlinked: HashSet::new(),
             adding: HashSet::new(),
             sign_ins: HashMap::new(),
+            sign_in_tabs: HashSet::new(),
             confirm: None,
             checking: HashSet::new(),
+            signing_out: HashSet::new(),
+            sign_out_failed: HashMap::new(),
+            dropping: HashMap::new(),
+            looked: HashMap::new(),
+            login_asks: HashSet::new(),
             pick: None,
             clock: Arc::new(|| {
                 std::time::SystemTime::now()
@@ -258,8 +305,44 @@ impl AccountsHub {
                         },
                     );
                 }
+                if a.of(ai).is_some_and(|x| x.default_removed) {
+                    Self::look(io, post, ai);
+                }
             }
         });
+    }
+
+    /// Looks whether a removed default account's home is signed in again (rule 1603): its files first, and its status
+    /// only when they hold a login, so nothing runs for a home that is signed out. On a worker.
+    fn look(io: &dyn AccountsIo, post: &Post, ai: &'static str) {
+        let read = io.read(ai, DEFAULT_ID);
+        let back =
+            (read.login || read.email.is_some()) && io.check(ai, DEFAULT_ID) == Status::SignedIn;
+        Self::say(
+            post,
+            if back {
+                AccountsMsg::DefaultBack { ai, read }
+            } else {
+                AccountsMsg::DefaultStillOut
+            },
+        );
+    }
+
+    /// The same look when something says the home may be signed in (the page opens, a usage answer came with no account
+    /// listed): at most once a minute for an AI.
+    pub fn look_for_defaults(&mut self) {
+        let now = (self.clock)();
+        for ai in crate::accounts::AIS.into_iter().filter(|a| multi(a)) {
+            let due = self
+                .looked
+                .get(ai)
+                .is_none_or(|at| now - at >= LOOK_AGAIN_S);
+            if !due || !self.store.of(ai).is_some_and(|x| x.default_removed) {
+                continue;
+            }
+            self.looked.insert(ai, now);
+            self.work("look", move |io, post| Self::look(io, post, ai));
+        }
     }
 
     pub fn store(&self) -> &Accounts {
@@ -283,6 +366,11 @@ impl AccountsHub {
         })
     }
 
+    /// No account of `ai` is in use (rule 1601): the last one was removed.
+    pub fn no_account(&self, ai: &str) -> bool {
+        self.store.of(ai).is_some_and(|a| a.active().is_none())
+    }
+
     /// The account folders the usage sources read (rule 1536): None for a default account.
     pub fn publish_active_dirs(&self) {
         for ai in crate::accounts::AIS.into_iter().filter(|a| multi(a)) {
@@ -297,6 +385,7 @@ impl AccountsHub {
     /// The Settings page opened: every account is read again and each status older than [`RECHECK_S`] is checked,
     /// one worker each (rule 1536).
     pub fn page_shown(&mut self) {
+        self.look_for_defaults();
         let now = (self.clock)();
         let mut list: Vec<(&'static str, String)> = Vec::new();
         for ai in crate::accounts::AIS {
@@ -355,13 +444,20 @@ impl AccountsHub {
             let Some(list) = self.store.of(ai) else {
                 continue;
             };
-            for acc in &list.list {
+            if list.list.is_empty() {
+                rows.push(AccountRow::none_left(ai));
+            }
+            for (acc, notice) in list.list.iter().zip(list.notices()) {
                 let key = (ai.to_string(), acc.id.clone());
-                let (status, at) = self
+                let (mut status, at) = self
                     .status
                     .get(&key)
                     .cloned()
                     .unwrap_or((Status::Unknown, None));
+                let out = acc.is_default() && self.signing_out.contains(ai);
+                if out {
+                    status = Status::SigningOut;
+                }
                 let checked = match (&status, at) {
                     (Status::SignedIn, Some(at)) => checked_text(now - at),
                     _ => String::new(),
@@ -386,6 +482,12 @@ impl AccountsHub {
                     checked,
                     confirm: self.confirm.as_ref() == Some(&key),
                     default: acc.is_default(),
+                    notice,
+                    failed: match self.sign_out_failed.get(ai) {
+                        Some(why) if acc.is_default() && !out => why.clone(),
+                        _ => String::new(),
+                    },
+                    empty: false,
                 });
             }
         }
@@ -425,9 +527,23 @@ impl AccountsHub {
             return Effect::Nothing;
         }
         self.save();
+        self.now_in_use(ai);
+        Effect::Switched(ai)
+    }
+
+    /// `ai`'s account in use changed (a pick, a finished "Add account", a removal): the usage sources follow it, its
+    /// conversations are linked again before a tab moves to it (rule 1545), and it is read again (files only): one
+    /// signed in since the last read shows its email and plan.
+    fn now_in_use(&mut self, ai: &'static str) {
         self.publish_active_dirs();
-        // The account is read again (files only): one signed in since the last read shows its email and plan.
-        let id = id.to_string();
+        let Some(id) = self
+            .store
+            .of(ai)
+            .and_then(|a| a.active())
+            .map(|a| a.id.clone())
+        else {
+            return;
+        };
         if id != DEFAULT_ID {
             self.unlinked.insert((ai.to_string(), id.clone()));
         }
@@ -446,13 +562,13 @@ impl AccountsHub {
             let read = io.read(ai, &id);
             Self::say(post, AccountsMsg::Read { ai, id, read });
         });
-        Effect::Switched(ai)
     }
 
     /// An account's sign-in tab opened (rule 1587): its account is read each time the tab's shell shows its prompt
     /// again, until it is signed in, and once more when the tab closes.
     pub fn sign_in_opened(&mut self, tab: &str, ai: &str, id: &str, prompts: u64) {
         if let Some(ai) = ai_static(ai) {
+            self.sign_in_tabs.insert(tab.to_string());
             self.sign_ins.insert(
                 tab.to_string(),
                 SignInTab {
@@ -513,9 +629,11 @@ impl AccountsHub {
         }
     }
 
-    /// An account added in this run reads as signed in (rule 1586): it is in use from now on.
+    /// An account added in this run reads as signed in (rule 1586): it is in use from now on. So is any account that
+    /// signed in while none was in use (rule 1601).
     fn added(&mut self, ai: &'static str, id: &str) -> Effect {
-        if !self.adding.remove(&(ai.to_string(), id.to_string())) {
+        let none = self.store.of(ai).is_some_and(|a| a.active().is_none());
+        if !self.adding.remove(&(ai.to_string(), id.to_string())) && !none {
             return Effect::Redraw;
         }
         match self.switch(ai, id) {
@@ -531,12 +649,17 @@ impl AccountsHub {
         self.move_block(ai, id).is_none()
     }
 
-    /// Why no tab may move to this account now (rules 1544 and 1584); None when one may: the default account always; an
-    /// extra one when its last check said "Signed in", or, with no check yet, when its last read found its login file.
+    /// Why no tab may move to this account now (rules 1544 and 1584); None when one may: the default account always while
+    /// it is listed, and with no account in use (rule 1601: a moved tab is then as a new one, whose Claude asks for its
+    /// own login); an extra one when its last check said "Signed in", or, with no check yet, when its last read found its login file.
     /// "Signed out" and "Login expired" never: a session moved to an account with no login would stop at its sign-in.
     pub fn move_block(&self, ai: &str, id: &str) -> Option<Why> {
         if id == DEFAULT_ID {
-            return None;
+            let may = self
+                .store
+                .of(ai)
+                .is_some_and(|a| a.find(DEFAULT_ID).is_some() || a.active().is_none());
+            return (!may).then_some(Why::NotSignedIn);
         }
         let key = (ai.to_string(), id.to_string());
         // Its conversations are not linked yet: a moved tab would find no session (rule 1545).
@@ -584,25 +707,108 @@ impl AccountsHub {
         if !self.store.add(ai, &id) {
             return Effect::Nothing;
         }
-        self.adding.insert((ai.to_string(), id.clone()));
         self.save();
-        let mk = id.clone();
+        self.make(ai, id);
+        Effect::Redraw
+    }
+
+    /// The folder of an account to add, then its sign-in tab (by [`AccountsMsg::Made`]).
+    fn make(&mut self, ai: &'static str, id: String) {
+        self.adding.insert((ai.to_string(), id.clone()));
         self.work("make", move |io, post| {
-            let ok = match io.make(ai, &mk) {
+            let ok = match io.make(ai, &id) {
                 Ok(()) => true,
                 Err(e) => {
                     log::warn!("accounts: a {ai} account's folder was not made: {e}");
                     false
                 }
             };
-            Self::say(post, AccountsMsg::Made { ai, id: mk, ok });
+            Self::say(post, AccountsMsg::Made { ai, id, ok });
         });
-        Effect::Redraw
+    }
+
+    /// This account's login is known not to work: its last check said so, or, with no check, its last read found no
+    /// login file.
+    pub fn login_out(&self, ai: &str, id: &str) -> bool {
+        let key = (ai.to_string(), id.to_string());
+        match self.status.get(&key).map(|(s, _)| s) {
+            Some(Status::SignedIn) => false,
+            Some(Status::SignedOut | Status::Expired) => true,
+            _ => self.logins.get(&key).is_some_and(|l| !l),
+        }
+    }
+
+    /// The open sign-in tab of one of `ai`'s accounts, when there is one.
+    pub fn sign_in_tab(&self, ai: &str) -> Option<String> {
+        self.sign_ins
+            .iter()
+            .find(|(_, s)| s.ai == ai && !s.last)
+            .map(|(tab, _)| tab.clone())
+    }
+
+    /// "/login" was typed in Claude tab `tab`, whose shell runs under `id` (rule 1604). It never overwrites an account:
+    /// one that is signed out or expired gets its own "Sign in again"; with a login that works (or an account that is
+    /// not listed any more) the person wants another one, so it is "Add account". `refused`: the tab's last turn failed
+    /// on its login, which says expired at once (`claude auth status` still says signed in then). The check runs on a
+    /// worker; typed again meanwhile, nothing more starts.
+    pub fn login_typed(&mut self, tab: &str, id: &str, refused: bool) -> Effect {
+        if self.login_asks.contains(tab) {
+            return Effect::Nothing;
+        }
+        if self.store.claude.find(id).is_none() {
+            return self.add_or_finish();
+        }
+        if refused {
+            self.forget_status(CLAUDE, id);
+            return Effect::SignIn(CLAUDE, id.to_string());
+        }
+        self.login_asks.insert(tab.to_string());
+        let (tab, id) = (tab.to_string(), id.to_string());
+        self.work("login", move |io, post| {
+            let ai = CLAUDE;
+            let read = io.read(ai, &id);
+            let status = io.check(ai, &id);
+            Self::say(
+                post,
+                AccountsMsg::LoginChecked {
+                    tab,
+                    id,
+                    read,
+                    status,
+                },
+            );
+        });
+        Effect::Nothing
+    }
+
+    /// "Add account" for a "/login" (rule 1604): a Claude account added before whose sign-in never finished is used
+    /// again, so typing it twice never leaves two "New account" rows.
+    fn add_or_finish(&mut self) -> Effect {
+        let ai = CLAUDE;
+        let unused = self.store.claude.list.iter().find(|a| {
+            let key = (ai.to_string(), a.id.clone());
+            !a.is_default()
+                && a.email.is_none()
+                && !self.logins.get(&key).copied().unwrap_or(false)
+                && self.status.get(&key).map(|(s, _)| s) != Some(&Status::SignedIn)
+        });
+        match unused.map(|a| a.id.clone()) {
+            Some(id) => {
+                self.make(ai, id);
+                Effect::Redraw
+            }
+            None => self.add(ai),
+        }
     }
 
     /// The ⋯ menu's Remove: the question opens in the row.
     pub fn ask_remove(&mut self, ai: &str, id: &str) {
-        if id != DEFAULT_ID {
+        if multi(ai) {
+            if id == DEFAULT_ID
+                && let Some(ai) = ai_static(ai)
+            {
+                self.sign_out_failed.remove(ai);
+            }
             self.confirm = Some((ai.to_string(), id.to_string()));
         }
     }
@@ -611,38 +817,107 @@ impl AccountsHub {
         self.confirm = None;
     }
 
-    /// The question's Remove (rule 1538): the account leaves the store at once (the one in use falls back to the
-    /// default) and its folder is removed on a worker, links first.
+    /// The question's Remove. An extra account leaves the list at once (rule 1538). The default one is signed out first,
+    /// on a worker, with the AI's own command (rule 1600): it leaves the list only once that worked.
     pub fn remove(&mut self, ai: &str, id: &str) -> Effect {
         self.confirm = None;
         let Some(ai) = ai_static(ai) else {
             return Effect::Nothing;
         };
-        let was_active = self.store.active_id(ai) == id;
-        if id == DEFAULT_ID || !self.store.remove(ai, id) {
+        if id != DEFAULT_ID {
+            return self.take_out(ai, id);
+        }
+        if !multi(ai) || self.store.of(ai).is_none_or(|a| a.find(id).is_none()) {
             return Effect::Nothing;
         }
-        self.status.remove(&(ai.to_string(), id.to_string()));
-        // A removed account is never a move's target again (rule 1545).
-        self.logins.remove(&(ai.to_string(), id.to_string()));
-        self.unlinked.remove(&(ai.to_string(), id.to_string()));
-        self.adding.remove(&(ai.to_string(), id.to_string()));
+        if self.signing_out.insert(ai) {
+            self.sign_out_failed.remove(ai);
+            self.work("sign-out", move |io, post| {
+                let result = io.sign_out_default(ai);
+                Self::say(post, AccountsMsg::SignedOut { ai, result });
+            });
+        }
+        Effect::Redraw
+    }
+
+    /// An account leaves the list: the one in use falls back to the default, else to the next (rule 1601). An extra
+    /// one's folder is deleted once no tab runs under it ([`AccountsHub::drop_left`]).
+    fn take_out(&mut self, ai: &'static str, id: &str) -> Effect {
+        let was_active = self.store.active_id(ai) == id;
+        if !self.store.remove(ai, id) {
+            return Effect::Nothing;
+        }
+        // A removed account is never a move's target again (rule 1545), and no late answer is about it.
+        let key = (ai.to_string(), id.to_string());
+        self.status.remove(&key);
+        self.logins.remove(&key);
+        self.unlinked.remove(&key);
+        self.adding.remove(&key);
+        self.checking.remove(&key);
         self.sign_ins.retain(|_, s| !(s.ai == ai && s.id == id));
         self.save();
         let rm = id.to_string();
-        self.work("remove", move |io, post| {
-            if let Err(e) = io.remove(ai, &rm) {
-                log::warn!("accounts: a removed {ai} account's folder is left: {e}");
-            }
-            io.drop_avatar(ai, &rm);
-            Self::say(post, AccountsMsg::Removed);
-        });
+        self.work("avatar", move |io, _| io.drop_avatar(ai, &rm));
         if was_active {
-            self.publish_active_dirs();
-            Effect::Switched(ai)
-        } else {
-            Effect::Redraw
+            self.now_in_use(ai);
         }
+        Effect::Removed(ai, was_active)
+    }
+
+    /// A removed account's folder is still there (rule 1602).
+    pub fn leaving(&self) -> bool {
+        crate::accounts::AIS
+            .into_iter()
+            .any(|ai| self.store.of(ai).is_some_and(|a| !a.leaving.is_empty()))
+    }
+
+    /// Tab `tab` was a sign-in tab in this run.
+    pub fn was_sign_in(&self, tab: &str) -> bool {
+        self.sign_in_tabs.contains(tab)
+    }
+
+    /// Deletes the folders of removed accounts (rule 1602), links first, on a worker. `used` says whether an open tab
+    /// still runs the account: its folder holds the link to the conversations, so it stays until the tab has moved or
+    /// closed. A folder that could not be deleted is tried again a minute later, and after a restart.
+    pub fn drop_left(&mut self, used: &dyn Fn(&str, &str) -> bool) {
+        let now = (self.clock)();
+        for ai in crate::accounts::AIS {
+            let ids = self
+                .store
+                .of(ai)
+                .map(|a| a.leaving.clone())
+                .unwrap_or_default();
+            for id in ids {
+                let key = (ai.to_string(), id.clone());
+                let due = self
+                    .dropping
+                    .get(&key)
+                    .is_none_or(|at| now - at >= DROP_AGAIN_S);
+                if !due || used(ai, &id) {
+                    continue;
+                }
+                self.dropping.insert(key, now);
+                self.work("remove", move |io, post| {
+                    let ok = match io.remove(ai, &id) {
+                        Ok(()) => true,
+                        Err(e) => {
+                            log::warn!("accounts: a removed {ai} account's folder is left: {e}");
+                            false
+                        }
+                    };
+                    Self::say(post, AccountsMsg::Dropped { ai, id, ok });
+                });
+            }
+        }
+    }
+
+    /// "Keep this login" (rule 1606): the login that took the account's place is the right one.
+    pub fn keep_login(&mut self, ai: &str, id: &str) -> Effect {
+        if !self.store.keep_login(ai, id) {
+            return Effect::Nothing;
+        }
+        self.save();
+        Effect::Redraw
     }
 
     /// "Change avatar…" or a press on the avatar (rule 1541): the file picker opens at once.
@@ -743,13 +1018,18 @@ impl AccountsHub {
                 Effect::Redraw
             }
             AccountsMsg::Status { ai, id, status } => {
-                let key = (ai.to_string(), id);
+                let key = (ai.to_string(), id.clone());
                 // A sign-in ended while this check ran (rule 1587): its answer is older than that sign-in's own.
                 if !self.checking.remove(&key) {
                     return Effect::Nothing;
                 }
                 let at = (status != Status::Unknown).then(|| (self.clock)());
+                let signed = status == Status::SignedIn;
                 self.status.insert(key, (status, at));
+                // With no account in use, one that is signed in is taken (rule 1601).
+                if signed && self.no_account(ai) {
+                    return self.added(ai, &id);
+                }
                 Effect::Redraw
             }
             AccountsMsg::Made { ai, id, ok } => {
@@ -760,7 +1040,59 @@ impl AccountsHub {
                     Effect::Redraw
                 }
             }
-            AccountsMsg::Removed => Effect::Redraw,
+            AccountsMsg::Dropped { ai, id, ok } => {
+                if ok {
+                    self.dropping.remove(&(ai.to_string(), id.clone()));
+                    if self.store.left(ai, &id) {
+                        self.save();
+                    }
+                }
+                Effect::Nothing
+            }
+            AccountsMsg::SignedOut { ai, result } => {
+                self.signing_out.remove(ai);
+                match result {
+                    Ok(()) => {
+                        // The next look at this home is a new one: nothing read before the sign-out counts.
+                        self.looked.remove(ai);
+                        self.take_out(ai, DEFAULT_ID)
+                    }
+                    Err(why) => {
+                        self.sign_out_failed.insert(ai, why);
+                        Effect::Redraw
+                    }
+                }
+            }
+            AccountsMsg::DefaultBack { ai, read } => {
+                if !self.store.restore_default(ai) {
+                    return Effect::Nothing;
+                }
+                let key = (ai.to_string(), DEFAULT_ID.to_string());
+                self.logins.insert(key.clone(), read.login);
+                self.status
+                    .insert(key, (Status::SignedIn, Some((self.clock)())));
+                self.store.set_read(ai, DEFAULT_ID, read.email, read.plan);
+                self.save();
+                Effect::Redraw
+            }
+            AccountsMsg::DefaultStillOut => Effect::Nothing,
+            AccountsMsg::LoginChecked {
+                tab,
+                id,
+                read,
+                status,
+            } => {
+                self.login_asks.remove(&tab);
+                let works = match status {
+                    Status::SignedIn => true,
+                    Status::SignedOut | Status::Expired => false,
+                    _ => read.login,
+                };
+                if works || self.store.claude.find(&id).is_none() {
+                    return self.add_or_finish();
+                }
+                Effect::SignIn(CLAUDE, id)
+            }
             AccountsMsg::Linked { ai, id, ok } => {
                 if ok {
                     self.unlinked.remove(&(ai.to_string(), id));
@@ -1098,24 +1430,207 @@ mod tests {
         crate::accounts::set_active_dir("codex", None);
     }
 
-    /// Rule 1538: Remove asks first, never takes the default, and the one in use falls back to the default.
+    /// Rule 1538: Remove asks first, and the one in use falls back to the default.
     #[test]
-    fn remove_asks_then_removes_and_never_the_default() {
+    fn remove_asks_then_removes_the_account() {
         let (mut h, io, seen) = hub();
         h.start();
         settle(&mut h, &seen);
-        h.ask_remove("claude", DEFAULT_ID);
-        assert!(h.info().rows.iter().all(|r| !r.confirm));
+        h.ask_remove("agy", DEFAULT_ID);
+        assert!(h.info().rows.iter().all(|r| !r.confirm), "agy has none");
+        assert_eq!(h.remove("agy", DEFAULT_ID), Effect::Nothing);
         h.ask_remove("claude", "3fa9c2d1");
         assert!(h.info().rows[1].confirm);
         h.cancel_remove();
         assert!(!h.info().rows[1].confirm);
-        assert_eq!(h.remove("claude", DEFAULT_ID), Effect::Nothing);
         h.switch("claude", "3fa9c2d1");
-        assert_eq!(h.remove("claude", "3fa9c2d1"), Effect::Switched("claude"));
+        assert_eq!(
+            h.remove("claude", "3fa9c2d1"),
+            Effect::Removed("claude", true)
+        );
         settle(&mut h, &seen);
-        assert_eq!(h.store().claude.active, DEFAULT_ID);
-        assert!(io.calls().contains(&"remove claude 3fa9c2d1".to_string()));
+        assert_eq!(h.store().active_id("claude"), DEFAULT_ID);
+        assert!(!io.calls().iter().any(|c| c.starts_with("sign-out")));
+        crate::accounts::set_active_dir("claude", None);
+    }
+
+    fn row(h: &AccountsHub, ai: &str, id: &str) -> Option<AccountRow> {
+        h.info().rows.into_iter().find(|r| r.ai == ai && r.id == id)
+    }
+
+    /// Rules 1600, 1601 and 1603: the default account in use is signed out with the AI's own command and only then
+    /// leaves the list; the next account is in use; Flare deletes nothing of the home; a restart does not bring the row
+    /// back, and a login made there later does.
+    #[test]
+    fn the_default_account_signs_out_leaves_and_comes_back_signed_in() {
+        let (mut h, io, seen) = hub();
+        h.start();
+        settle(&mut h, &seen);
+        h.ask_remove("claude", DEFAULT_ID);
+        assert!(h.info().rows[0].confirm);
+        assert_eq!(h.remove("claude", DEFAULT_ID), Effect::Redraw);
+        assert_eq!(h.remove("claude", DEFAULT_ID), Effect::Redraw, "twice");
+        let r = row(&h, "claude", DEFAULT_ID).expect("there until it is out");
+        assert_eq!(r.status, Status::SigningOut);
+        let seen_effects = settle(&mut h, &seen);
+        assert!(seen_effects.contains(&Effect::Removed("claude", true)));
+        assert!(row(&h, "claude", DEFAULT_ID).is_none());
+        assert_eq!(h.store().active_id("claude"), "3fa9c2d1");
+        let calls = io.calls();
+        let outs = calls.iter().filter(|c| *c == "sign-out claude").count();
+        assert_eq!(outs, 1);
+        assert!(!calls.contains(&"remove claude default".to_string()));
+
+        // A restart: still gone.
+        let again = |io: &Arc<FakeIo>| {
+            let seen: Seen = Arc::new(Mutex::new(Vec::new()));
+            let s = Arc::clone(&seen);
+            let post: Post = Arc::new(move |m| s.lock().unwrap().push(m));
+            let mut h = AccountsHub::new(io.clone(), post).with_clock(Arc::new(|| 1_000_000));
+            h.start();
+            settle(&mut h, &seen);
+            (h, seen)
+        };
+        let (h2, _) = again(&io);
+        assert!(row(&h2, "claude", DEFAULT_ID).is_none());
+        // A login file that no longer works is no login (rule 1603).
+        io.set_read("claude", DEFAULT_ID, "name@example.com", "Ultra");
+        let (mut h3, seen3) = again(&io);
+        assert!(row(&h3, "claude", DEFAULT_ID).is_none());
+        // Signed in again outside Flare: the open page finds it, and the account in use stays.
+        io.set_status("claude", DEFAULT_ID, Status::SignedIn);
+        h3.page_shown();
+        settle(&mut h3, &seen3);
+        assert!(row(&h3, "claude", DEFAULT_ID).is_some());
+        assert_eq!(h3.store().active_id("claude"), "3fa9c2d1");
+        crate::accounts::set_active_dir("claude", None);
+    }
+
+    /// Rule 1600: a sign-out that fails keeps the row and says why, and asking again clears the line.
+    #[test]
+    fn a_failed_sign_out_keeps_the_row_and_says_why() {
+        let (mut h, io, seen) = hub();
+        h.start();
+        settle(&mut h, &seen);
+        *io.sign_out_fails.lock().unwrap() = Some("Claude was not signed out: x.".into());
+        h.remove("claude", DEFAULT_ID);
+        settle(&mut h, &seen);
+        let r = row(&h, "claude", DEFAULT_ID).expect("the row stays");
+        assert_eq!(r.note(), "Claude was not signed out: x.");
+        assert!(r.in_use);
+        assert_ne!(r.status, Status::SigningOut);
+        h.ask_remove("claude", DEFAULT_ID);
+        assert_eq!(row(&h, "claude", DEFAULT_ID).unwrap().note(), "");
+    }
+
+    /// Rule 1601: with the only account gone the page says so, new tabs get no account variable, and the next account
+    /// that signs in is in use.
+    #[test]
+    fn the_last_account_leaves_an_empty_list() {
+        let (mut h, io, seen) = hub();
+        h.start();
+        settle(&mut h, &seen);
+        h.remove("codex", DEFAULT_ID);
+        settle(&mut h, &seen);
+        assert!(h.no_account("codex"));
+        let none: Vec<_> = h.info().rows.into_iter().filter(|r| r.empty).collect();
+        assert_eq!(none.len(), 1);
+        assert_eq!(none[0].ai, "codex");
+        assert!(h.tab_env().iter().all(|(k, _)| k != "CODEX_HOME"));
+        h.add("codex");
+        settle(&mut h, &seen);
+        let new = h.store().codex.list[0].id.clone();
+        assert!(h.no_account("codex"), "not signed in yet");
+        io.set_read("codex", &new, "new@example.com", "Plus");
+        io.set_status("codex", &new, Status::SignedIn);
+        h.page_shown();
+        settle(&mut h, &seen);
+        assert_eq!(h.store().active_id("codex"), new);
+        crate::accounts::set_active_dir("codex", None);
+    }
+
+    /// Rule 1602: a removed account's folder is deleted once no tab runs under it, and a restart still knows of it.
+    #[test]
+    fn a_removed_folder_waits_for_its_tabs() {
+        let (mut h, io, seen) = hub();
+        h.start();
+        settle(&mut h, &seen);
+        let gone = || io.calls().contains(&"remove claude 3fa9c2d1".to_string());
+        assert_eq!(
+            h.remove("claude", "3fa9c2d1"),
+            Effect::Removed("claude", false)
+        );
+        h.drop_left(&|ai, id| ai == "claude" && id == "3fa9c2d1");
+        settle(&mut h, &seen);
+        assert!(!gone(), "a tab runs under it");
+        assert!(io.store.lock().unwrap().claude.leaving == ["3fa9c2d1"]);
+        h.drop_left(&|_, _| false);
+        settle(&mut h, &seen);
+        assert!(gone());
+        assert!(!h.leaving());
+        assert!(io.store.lock().unwrap().claude.leaving.is_empty());
+    }
+
+    /// Rules 1604 and 1605: "/login" adds an account when the tab's login works, signs the same account in again when
+    /// it does not, and typed again never leaves a second unfinished one.
+    #[test]
+    fn a_typed_login_adds_or_renews_and_never_overwrites() {
+        let (mut h, io, seen) = hub();
+        h.start();
+        settle(&mut h, &seen);
+        let count = |h: &AccountsHub| h.store().claude.list.len();
+        let signs = |e: &[Effect], id: &str| e.contains(&Effect::SignIn("claude", id.to_string()));
+        let before = count(&h);
+        // Signed out: renewed, never added.
+        h.login_typed("tab-1", "5be0a7c4", false);
+        assert!(signs(&settle(&mut h, &seen), "5be0a7c4"));
+        // Its last turn failed on the login: at once, whatever a check would say.
+        assert_eq!(
+            h.login_typed("tab-1", DEFAULT_ID, true),
+            Effect::SignIn("claude", DEFAULT_ID.into())
+        );
+        // Expired by its check: the same.
+        io.set_status("claude", "3fa9c2d1", Status::Expired);
+        h.login_typed("tab-1", "3fa9c2d1", false);
+        assert!(signs(&settle(&mut h, &seen), "3fa9c2d1"));
+        assert_eq!(count(&h), before);
+        // A login that works: a new account, in its own folder.
+        h.login_typed("tab-1", DEFAULT_ID, false);
+        assert_eq!(h.login_typed("tab-1", DEFAULT_ID, false), Effect::Nothing);
+        let e = settle(&mut h, &seen);
+        let new = h.store().claude.list.last().unwrap().id.clone();
+        assert!(signs(&e, &new));
+        assert_eq!(count(&h), before + 1);
+        // Left unfinished and typed again: the same new account.
+        h.login_typed("tab-2", DEFAULT_ID, false);
+        assert!(signs(&settle(&mut h, &seen), &new));
+        assert_eq!(count(&h), before + 1);
+    }
+
+    /// Rule 1606: a login that changed and one that two rows share are said on the rows; "Keep this login" ends it.
+    #[test]
+    fn a_changed_or_shared_login_is_said_on_the_row() {
+        let (mut h, io, seen) = hub();
+        h.start();
+        settle(&mut h, &seen);
+        assert!(h.info().rows.iter().all(|r| r.note().is_empty()));
+        io.set_read("claude", DEFAULT_ID, "work@company.com", "Pro");
+        h.switch("claude", DEFAULT_ID);
+        h.page_shown();
+        h.start();
+        settle(&mut h, &seen);
+        let d = row(&h, "claude", DEFAULT_ID).unwrap();
+        assert!(d.note().contains("name@example.com"), "{}", d.note());
+        assert!(
+            row(&h, "claude", "3fa9c2d1").unwrap().note().is_empty(),
+            "one word for a pair, on the row that changed"
+        );
+        assert_eq!(h.keep_login("claude", DEFAULT_ID), Effect::Redraw);
+        let d = row(&h, "claude", DEFAULT_ID).unwrap();
+        assert!(!d.note().contains("name@example.com"));
+        assert!(d.note().is_empty());
+        let twin = row(&h, "claude", "3fa9c2d1").unwrap();
+        assert!(!twin.note().is_empty(), "still the same login twice");
         crate::accounts::set_active_dir("claude", None);
     }
 

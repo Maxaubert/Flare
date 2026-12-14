@@ -425,10 +425,10 @@ export component QuickViewCard inherits Rectangle {
             border-radius: 6px;
             background: ata.has-hover || root.account-open ? Theme.text.with-alpha(0.07) : transparent;
             accessible-role: button;
-            accessible-label: "Account in use. Switch account";
+            accessible-label: root.account.none ? "No account. Add account" : "Account in use. Switch account";
             accessible-expanded: root.account-open;
             accessible-action-default => { root.account-clicked(acct.absolute-position.x, acct.absolute-position.y, acct.width, acct.height); }
-            AccountAvatar {
+            if !root.account.none: AccountAvatar {
                 x: 6px;
                 y: (parent.height - 20px) / 2;
                 size: 20px;
@@ -440,13 +440,14 @@ export component QuickViewCard inherits Rectangle {
             // (the card's 10 px pad: 6 px inside this 4 px inset row). The email is cut with "…" before the plan
             // (Max, 2026-12-13).
             HorizontalLayout {
-                x: 34px;
-                width: parent.width - 40px;
+                // With no account there is no avatar: the words start where the other rows' do (rule 1601).
+                x: root.account.none ? 6px : 34px;
+                width: parent.width - self.x - 6px;
                 height: parent.height;
                 spacing: 8px;
                 Text {
                     text: root.account.email;
-                    color: Theme.text;
+                    color: root.account.none ? Theme.dim : Theme.text;
                     font-size: 12.5px;
                     vertical-alignment: center;
                     overflow: elide;
@@ -455,7 +456,7 @@ export component QuickViewCard inherits Rectangle {
                 }
                 if root.account.plan != "": Text {
                     text: root.account.plan;
-                    color: Theme.dim;
+                    color: root.account.none ? Theme.text : Theme.dim;
                     font-size: 12.5px;
                     horizontal-alignment: right;
                     vertical-alignment: center;

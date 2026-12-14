@@ -493,3 +493,144 @@ fn every_other_row_key_reaches_the_main_window() {
     assert_eq!(flare_settings::help_prefs::HELP_KEYS.len(), 3);
     assert_eq!(flare_dictation::prefs::KEYS.len(), 9);
 }
+
+/// Pumps until `done` (the accounts' workers answer through the queue).
+fn wait(f: &Fx, what: &str, done: impl Fn() -> bool) {
+    let end = std::time::Instant::now() + Duration::from_secs(5);
+    while !done() {
+        assert!(std::time::Instant::now() < end, "no {what} within 5 s");
+        std::thread::sleep(Duration::from_millis(5)); // sync-ok: test code only
+        f.pump();
+    }
+    f.pump();
+}
+
+/// Picks `label` in the row's own menu.
+fn pick_in_menu(f: &Fx, row: &str, label: &str) {
+    use slint::Model;
+    f.b()
+        .invoke_row_menu_request(row.into(), 600.0, 200.0, 24.0, 24.0);
+    f.pump();
+    let at = f
+        .b()
+        .get_row_menu_rows()
+        .iter()
+        .position(|r| r.label == label)
+        .unwrap_or_else(|| panic!("{label} in the menu of {row}"));
+    f.b().invoke_row_menu_picked(at as i32);
+    f.pump();
+}
+
+/// Rules 1600, 1601 and 1606, by the page's own controls: Remove on the default account in use asks, "Remove and sign
+/// out" signs out and the next account is in use; with Codex's only account gone its section says "No account" and
+/// adds one; a login two rows share is said. `FLARE_ACCOUNTS_SHOTS=<folder>` saves the three pictures.
+#[test]
+fn the_default_account_is_removed_from_the_page() {
+    use crate::accounts::{DEFAULT_ID, FakeIo};
+    use flare_settings::page::accounts::{EMPTY_PREFIX, REMOVE_BUTTON};
+    let shots = std::env::var("FLARE_ACCOUNTS_SHOTS")
+        .ok()
+        .map(std::path::PathBuf::from);
+    for s in [1.0_f32, 1.5] {
+        let f = Fx::new(s);
+        let shot = |name: &str| {
+            if let Some(dir) = &shots {
+                std::fs::create_dir_all(dir).expect("the folder"); // sync-ok: test code only
+                let pct = (s * 100.0) as u32;
+                f.h.render()
+                    .save_png(&dir.join(format!("{name}-{pct}.png")))
+                    .unwrap();
+            }
+        };
+        let io = Arc::new(FakeIo::sample(std::path::PathBuf::from("prof")));
+        let post: Post = {
+            let q = f.q.clone();
+            Arc::new(move |m| q.lock().unwrap().push_back(m))
+        };
+        let hub = Rc::new(RefCell::new(crate::accounts_page::AccountsHub::new(
+            io.clone(),
+            post,
+        )));
+        f.ctl.borrow_mut().set_accounts(hub.clone());
+        f._settings.borrow_mut().set_accounts(hub.clone());
+        hub.borrow().start();
+        f.page("accounts");
+        wait(&f, "read", || {
+            hub.borrow().loaded() && hub.borrow().signed_in("claude", DEFAULT_ID)
+        });
+        hub.borrow_mut().page_shown();
+        f._settings.borrow_mut().accounts_changed();
+        wait(&f, "check", || {
+            let rows = hub.borrow().info().rows;
+            rows.iter()
+                .all(|r| !matches!(r.status, crate::accounts::Status::Checking))
+        });
+        let plain = f.h.render();
+
+        let claude = format!("account:claude:{DEFAULT_ID}");
+        pick_in_menu(&f, &claude, "Remove account");
+        let asked = f.h.render();
+        assert!(
+            (0..asked.h).any(|y| (0..asked.w).any(|x| plain.px(x, y) != asked.px(x, y))),
+            "the question shows"
+        );
+        shot("settings-remove-default-question");
+        f.b()
+            .invoke_row_button(claude.as_str().into(), REMOVE_BUTTON.into());
+        wait(&f, "sign-out", || {
+            hub.borrow().store().claude.find(DEFAULT_ID).is_none()
+        });
+        assert!(io.calls().contains(&"sign-out claude".to_string()));
+        assert_eq!(hub.borrow().store().active_id("claude"), "3fa9c2d1");
+
+        let codex = format!("account:codex:{DEFAULT_ID}");
+        pick_in_menu(&f, &codex, "Remove account");
+        f.b()
+            .invoke_row_button(codex.as_str().into(), REMOVE_BUTTON.into());
+        wait(&f, "empty list", || hub.borrow().no_account("codex"));
+        shot("settings-no-account");
+
+        // The same login on two rows.
+        io.set_read("claude", "5be0a7c4", "work@company.com", "Pro");
+        hub.borrow().start();
+        wait(&f, "new read", || {
+            let h = hub.borrow();
+            h.info().rows.iter().any(|r| !r.note().is_empty())
+        });
+        shot("settings-same-login");
+        // The line under the second row moves none of its columns: the logo stays level with the avatar, as in the first
+        // row (the avatars' light squares and Claude's orange logos, top to bottom, in their columns).
+        let img = f.h.render();
+        let middles = |x0: f32, x1: f32, is: &dyn Fn([u8; 4]) -> bool| {
+            let mut runs: Vec<(u32, u32)> = Vec::new();
+            for y in 0..img.h {
+                if !(f.h.phys(x0)..f.h.phys(x1)).any(|x| is(img.px(x, y))) {
+                    continue;
+                }
+                match runs.last_mut() {
+                    // The logo's thin rays leave gaps of a few px; two rows are 52 px apart.
+                    Some(r) if y - r.1 < f.h.phys(10.0) => r.1 = y,
+                    _ => runs.push((y, y)),
+                }
+            }
+            let mid = |r: &(u32, u32)| (r.0 + r.1) as f32 / 2.0;
+            runs.iter().map(mid).collect::<Vec<f32>>()
+        };
+        let avatars = middles(304.0, 328.0, &|p| p[..3].iter().all(|c| *c > 200));
+        let logos = middles(554.0, 568.0, &|p| {
+            crate::ui_harness::Frame::near(p, [217, 119, 87, 255], 12)
+        });
+        assert_eq!(logos.len(), 2, "scale {s}: {logos:?}");
+        // The first light run is the page's title.
+        for (a, l) in avatars.iter().skip(1).zip(&logos) {
+            assert!((a - l).abs() <= 2.0 * s, "scale {s}: {avatars:?} {logos:?}");
+        }
+
+        // Last: its sign-in tab comes to the front.
+        f.b()
+            .invoke_row_button(format!("{EMPTY_PREFIX}codex").into(), "add".into());
+        assert_eq!(hub.borrow().store().codex.list.len(), 1, "Add account");
+        crate::accounts::set_active_dir("claude", None);
+        crate::accounts::set_active_dir("codex", None);
+    }
+}

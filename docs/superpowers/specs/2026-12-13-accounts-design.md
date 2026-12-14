@@ -285,3 +285,14 @@ fake for tests and scenes (as `MachinesIo`/`SceneMachinesIo`). Headless only.
 7. Rules 1533 to 1541, `docs/features.md`, PRIVACY.md, screenshots of the card row with its menu and of the page.
 8. (2026-12-13, Max's follow-up) Shared conversations and `--allow-account-switch` (rule 1543), moving open Claude
    tabs on a switch (`account_moves.rs`, rule 1544).
+
+## Changed 2026-12-14: remove the account in use, and "/login"
+
+Max: "i should be able to remove the active account in settings", then "Remove and sign out". Where this section and the
+text above differ, this section holds (rules 1600 to 1606 in `docs/regression-rules.md`).
+
+- The default Claude and Codex account has Remove too; a yes signs it out with the AI's own command. agy has none.
+- The next account takes over; with none left the page and the quick view say "No account".
+- A removed default account is listed again once its home is signed in again.
+- An extra account's folder is deleted once no tab runs under it.
+- "/login" in a Claude tab opens Flare's own sign-in (issue #402), and a changed or shared login is said on its row.

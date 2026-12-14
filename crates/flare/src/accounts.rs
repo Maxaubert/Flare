@@ -291,6 +291,63 @@ pub fn agy_status_from(out: &str) -> Status {
     }
 }
 
+/// The arguments of the AI's own sign-out (rule 1600; `claude auth logout --help` and `codex logout --help`, read
+/// 2026-12-14). None for agy: its login is in Windows' Credential Manager, which Flare never touches.
+pub fn sign_out_args(ai: &str) -> Option<&'static [&'static str]> {
+    match ai {
+        "claude" => Some(&["auth", "logout"]),
+        "codex" => Some(&["logout"]),
+        _ => None,
+    }
+}
+
+/// How a sign-out runs: in the user's own home (no account variable is set), and for Claude with the key and token
+/// variables taken out, as its status check does.
+pub fn sign_out_opts(ai: &str) -> crate::agy_usage::RunOpts {
+    crate::agy_usage::RunOpts {
+        remove: if ai == "claude" {
+            CLAUDE_TOKEN_VARS.to_vec()
+        } else {
+            Vec::new()
+        },
+        ..Default::default()
+    }
+}
+
+/// Signs the default account out with the AI's own command (rule 1600). `read` and `check` look at the same home: an
+/// account with no login there is out already, and the program's own "done" counts only once they agree. The error is a
+/// line for the row, in Flare's words: the program's output is never shown or logged.
+pub fn sign_out_with(
+    ai: &str,
+    program: Option<&Path>,
+    read: &dyn Fn() -> AccountRead,
+    check: &dyn Fn() -> Status,
+    max: Duration,
+) -> Result<(), String> {
+    let name = crate::settings_ctl::ai_name(ai);
+    let not = |why: &str| Err(format!("{name} was not signed out: {why}."));
+    let Some(args) = sign_out_args(ai) else {
+        return not("Flare does not sign it out");
+    };
+    let there = || {
+        let r = read();
+        r.login || r.email.is_some()
+    };
+    if !there() {
+        return Ok(());
+    }
+    let Some(program) = program else {
+        return not("its program was not found on this PC");
+    };
+    match crate::agy_usage::run_with(program, args, &sign_out_opts(ai), max) {
+        Ok((Some(0), _)) if !there() || check() == Status::SignedOut => Ok(()),
+        Ok((Some(0), _)) => not("its login is still there"),
+        Ok(_) => not("its sign-out failed"),
+        Err(crate::usage_api::Failure::Network) => not("it did not answer in time"),
+        Err(_) => not("its program did not start"),
+    }
+}
+
 /// A program on PATH (each of `names` in each folder), else `fallback` when it is a file.
 pub fn program_on(
     path_var: Option<&std::ffi::OsStr>,
@@ -716,6 +773,9 @@ pub trait AccountsIo: Send + Sync {
     /// Links an extra account's folder again before a session starts in it. BLOCKING (a tab's start worker). True
     /// when its shared conversations are linked (rule 1545); nothing is made for an account whose folder is gone.
     fn relink(&self, ai: &str, id: &str) -> bool;
+    /// Signs this PC out of `ai`'s default account with the AI's own command (rule 1600). Flare deletes and edits
+    /// nothing there itself. BLOCKING (a program run, at most [`CHECK_MAX`], and a check).
+    fn sign_out_default(&self, ai: &str) -> Result<(), String>;
     /// Deletes an extra account's folder (links first). BLOCKING.
     fn remove(&self, ai: &str, id: &str) -> std::io::Result<()>;
     /// Copies a picture in as the account's avatar. BLOCKING.
@@ -891,6 +951,16 @@ impl AccountsIo for RealIo {
         }
     }
 
+    fn sign_out_default(&self, ai: &str) -> Result<(), String> {
+        sign_out_with(
+            ai,
+            program_here(ai, self.home.as_deref()).as_deref(),
+            &|| self.read(ai, DEFAULT_ID),
+            &|| self.check(ai, DEFAULT_ID),
+            CHECK_MAX,
+        )
+    }
+
     fn make(&self, ai: &str, id: &str) -> std::io::Result<()> {
         let _one = LINKING.lock().unwrap_or_else(PoisonError::into_inner);
         let acct = account_dir(&self.profile, ai, id)
@@ -970,6 +1040,8 @@ pub struct FakeIo {
     pub statuses: Mutex<Vec<((String, String), Status)>>,
     /// Every call, in order ("make claude 3fa9c2d1"), for the tests.
     pub calls: Mutex<Vec<String>>,
+    /// Why the next sign-outs fail; `None`: they work.
+    pub sign_out_fails: Mutex<Option<String>>,
 }
 
 impl FakeIo {
@@ -980,6 +1052,7 @@ impl FakeIo {
             reads: Mutex::new(Vec::new()),
             statuses: Mutex::new(Vec::new()),
             calls: Mutex::new(Vec::new()),
+            sign_out_fails: Mutex::new(None),
         }
     }
 
@@ -1091,6 +1164,24 @@ impl AccountsIo for FakeIo {
             .map_or(Status::SignedOut, |(_, s)| s.clone())
     }
 
+    fn sign_out_default(&self, ai: &str) -> Result<(), String> {
+        self.note(format!("sign-out {ai}"));
+        let why = self
+            .sign_out_fails
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some(why) = why {
+            return Err(why);
+        }
+        self.reads
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|((a, id), _)| a != ai || id != DEFAULT_ID);
+        self.set_status(ai, DEFAULT_ID, Status::SignedOut);
+        Ok(())
+    }
+
     fn make(&self, ai: &str, id: &str) -> std::io::Result<()> {
         self.note(format!("make {ai} {id}"));
         Ok(())
@@ -1134,6 +1225,79 @@ mod tests {
     fn b64(s: &str) -> String {
         use base64::Engine;
         base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(s)
+    }
+
+    /// Rule 1600: the AIs' own sign-out commands, with the variables a status check takes out; never one for agy, and
+    /// never an account variable (it is the default home's).
+    #[test]
+    fn the_sign_out_is_the_ais_own_command_in_the_default_home() {
+        assert_eq!(sign_out_args("claude"), Some(&["auth", "logout"][..]));
+        assert_eq!(sign_out_args("codex"), Some(&["logout"][..]));
+        assert_eq!(sign_out_args("agy"), None);
+        assert_eq!(sign_out_opts("claude").remove, CLAUDE_TOKEN_VARS);
+        for ai in AIS {
+            assert!(sign_out_opts(ai).set.is_empty());
+        }
+    }
+
+    /// Rule 1600: a sign-out counts only once the login is gone; a program that is missing, fails, hangs or leaves the
+    /// login says so in Flare's words; an account with no login there runs nothing. The program is a script in a temp
+    /// folder and the "login" a file beside it: no real program and no real login.
+    #[test]
+    fn a_sign_out_counts_only_once_the_login_is_gone() {
+        let tmp = tempfile::tempdir().expect("a temp dir");
+        let login = tmp.path().join("login");
+        let script = |name: &str, win: &str, unix: &str| {
+            let p = tmp
+                .path()
+                .join(format!("{name}{}", if cfg!(windows) { ".cmd" } else { "" }));
+            let text = if cfg!(windows) {
+                format!("@echo off\r\n{win}\r\n")
+            } else {
+                format!("#!/bin/sh\n{unix}\n")
+            };
+            std::fs::write(&p, text).unwrap(); // sync-ok: test fixture
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap(); // sync-ok: test fixture
+            }
+            p
+        };
+        let read = || AccountRead {
+            login: login.is_file(),
+            ..Default::default()
+        };
+        let ask = |p: Option<&Path>, max: u64| {
+            sign_out_with(
+                "claude",
+                p,
+                &read,
+                &|| Status::SignedIn,
+                Duration::from_millis(max),
+            )
+        };
+        let works = script(
+            "works",
+            "if \"%1 %2\"==\"auth logout\" del \"%~dp0login\"",
+            "[ \"$1 $2\" = \"auth logout\" ] && rm \"$(dirname \"$0\")/login\"",
+        );
+        assert_eq!(ask(None, 1), Ok(()), "signed out already: nothing runs");
+        std::fs::write(&login, "x").unwrap(); // sync-ok: test fixture
+        let err = |r: Result<(), String>| r.unwrap_err();
+        assert!(err(ask(None, 1)).contains("not found"));
+        let fails = script("fails", "exit /b 3", "exit 3");
+        assert_eq!(
+            err(ask(Some(&fails), 20_000)),
+            "Claude was not signed out: its sign-out failed."
+        );
+        let lies = script("lies", "exit /b 0", "exit 0");
+        assert!(err(ask(Some(&lies), 20_000)).contains("its login is still there"));
+        let hangs = script("hangs", "ping -n 20 127.0.0.1 >nul", "sleep 20");
+        assert!(err(ask(Some(&hangs), 500)).contains("did not answer in time"));
+        assert!(login.is_file());
+        assert_eq!(ask(Some(&works), 20_000), Ok(()));
+        assert!(!login.is_file());
     }
 
     /// Rule 1533: the default Codex account is always the user's own home, even while an extra one is in use (its

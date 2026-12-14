@@ -687,3 +687,162 @@ fn a_closed_sign_in_tab_with_no_login_switches_nothing() {
     );
     assert_eq!(written(&f, "C:\\a"), "");
 }
+
+/// Removes a Claude account as the Settings page does, and takes the answer in.
+fn remove_account(f: &Fx, id: &str) {
+    let hub = f.ctl.borrow().accounts_hub().expect("the accounts");
+    let e = hub.borrow_mut().remove("claude", id);
+    f.ctl.borrow_mut().accounts_effect(e);
+    f.pump_until("the removal", |_| {
+        hub.borrow().store().claude.find(id).is_none()
+    });
+}
+
+/// The Claude in `cwd` answers "/exit": its Enter, then the shell's prompt.
+fn leaves(f: &Fx, cwd: &str) {
+    f.pump_until("the exit", |f| written(f, cwd) == "/exit");
+    boxed(f, cwd, "/exit");
+    later(f, ENTER_AFTER_MS);
+    f.pump_until("the Enter", |f| written(f, cwd) == "/exit\r");
+    prompt(f, cwd);
+}
+
+/// Rules 1600 and 1601: the default account in use is removed: the open Claude tab moves to the next account with the
+/// leave to cross accounts, and new tabs open under that account.
+#[test]
+fn removing_the_default_in_use_moves_its_tabs_to_the_next_account() {
+    let f = fx_with(Opts {
+        shells: Some(vec![resume_pwsh()]),
+        ..Opts::default()
+    });
+    f.start_restore_and_wait();
+    let io = with_accounts(&f);
+    f.open_tabs(&["C:\\a"]);
+    idle_claude(&f, "C:\\a");
+    remove_account(&f, crate::accounts::DEFAULT_ID);
+    assert!(io.calls().contains(&"sign-out claude".to_string()));
+    leaves(&f, "C:\\a");
+    f.pump_until("a's new shell", |f| f.made_with("C:\\a").len() == 2);
+    let new = &f.made_with("C:\\a")[1];
+    assert!(env_var(new, "CLAUDE_CONFIG_DIR").is_some_and(|v| v.ends_with("3fa9c2d1")));
+    assert!(new.spec().args.join(" ").contains("--allow-account-switch"));
+    f.open_tabs(&["C:\\n"]);
+    let n = &f.made_with("C:\\n")[0];
+    assert!(env_var(n, "CLAUDE_CONFIG_DIR").is_some_and(|v| v.ends_with("3fa9c2d1")));
+    crate::accounts::set_active_dir("claude", None);
+}
+
+/// Rules 1601 and 1602: the last account is removed too: its tab leaves it, its folder goes only after that, the quick
+/// view says "No account", and a new tab still opens, with no account variable.
+#[test]
+fn removing_the_last_account_leaves_a_working_window() {
+    let f = fx_with_prefs(
+        Opts {
+            shells: Some(vec![resume_pwsh()]),
+            ..Opts::default()
+        },
+        |p| set_tab_layout(p, TabLayout::Vertical),
+    );
+    f.start_restore_and_wait();
+    let io = with_accounts(&f);
+    remove_account(&f, "5be0a7c4");
+    remove_account(&f, crate::accounts::DEFAULT_ID);
+    f.open_tabs(&["C:\\a"]);
+    idle_claude(&f, "C:\\a");
+    working(&f, "C:\\a");
+    remove_account(&f, "3fa9c2d1");
+    let gone = || io.calls().contains(&"remove claude 3fa9c2d1".to_string());
+    later(&f, 1000);
+    assert!(!gone(), "its Claude still runs");
+    rests(&f, "C:\\a");
+    leaves(&f, "C:\\a");
+    f.pump_until("a's new shell", |f| f.made_with("C:\\a").len() == 2);
+    let new = &f.made_with("C:\\a")[1];
+    assert_eq!(env_var(new, "CLAUDE_CONFIG_DIR"), None);
+    f.open_tabs(&["C:\\n"]);
+    assert_eq!(env_var(&f.made_with("C:\\n")[0], "CLAUDE_CONFIG_DIR"), None);
+    f.ctl.borrow_mut().refresh();
+    let row = f.h.comp.get_quick_account();
+    assert!(row.none);
+    assert_eq!(
+        (row.email.as_str(), row.plan.as_str()),
+        ("No account", "Add account")
+    );
+    crate::accounts::set_active_dir("claude", None);
+}
+
+/// Rule 1602: a tab on a removed account that was not in use moves to the one in use, and only then the folder goes.
+#[test]
+fn a_tab_on_a_removed_account_not_in_use_moves_to_the_one_in_use() {
+    let f = fx_with(Opts {
+        shells: Some(vec![resume_pwsh()]),
+        ..Opts::default()
+    });
+    f.start_restore_and_wait();
+    let io = with_accounts(&f);
+    f.ctl.borrow_mut().quick_account_picked("3fa9c2d1");
+    f.open_tabs(&["C:\\a"]);
+    idle_claude(&f, "C:\\a");
+    working(&f, "C:\\a");
+    f.ctl
+        .borrow_mut()
+        .quick_account_picked(crate::accounts::DEFAULT_ID);
+    remove_account(&f, "3fa9c2d1");
+    let gone = || io.calls().contains(&"remove claude 3fa9c2d1".to_string());
+    later(&f, 1000);
+    assert!(!gone(), "its Claude still runs");
+    rests(&f, "C:\\a");
+    leaves(&f, "C:\\a");
+    f.pump_until("a's new shell", |f| f.made_with("C:\\a").len() == 2);
+    assert_eq!(env_var(&f.made_with("C:\\a")[1], "CLAUDE_CONFIG_DIR"), None);
+    later(&f, 1000);
+    f.pump_until("the folder", |_| gone());
+    crate::accounts::set_active_dir("claude", None);
+}
+
+/// Rules 1604 and 1605: "/login" typed in a tab whose login works opens "Add account"; typed again it shows that tab
+/// and adds nothing; typed where the last turn failed on the login it signs the same account in again.
+#[test]
+fn a_typed_login_opens_one_sign_in_tab() {
+    let f = fx();
+    with_accounts(&f);
+    f.open_tabs(&["C:\\a"]);
+    let a = idle_claude(&f, "C:\\a");
+    let hub = f.ctl.borrow().accounts_hub().expect("the accounts");
+    let count = || hub.borrow().store().claude.list.len();
+    let typed = |f: &Fx| {
+        let r = f.ctl.borrow_mut().tab_login(&a).expect("an answer");
+        r["result"].as_str().unwrap().to_string()
+    };
+    let before = count();
+    let tabs = f.ids().len();
+    assert_eq!(typed(&f), "opening");
+    f.pump_until("the sign-in tab", |f| f.ids().len() == tabs + 1);
+    assert_eq!(count(), before + 1);
+    let sign_in = hub.borrow().sign_in_tab("claude").expect("its tab");
+    f.ctl.borrow_mut().model.pick(&a);
+    assert_eq!(typed(&f), "open");
+    assert_eq!(
+        f.ctl.borrow().model.state.active_id.as_deref(),
+        Some(sign_in.as_str())
+    );
+    assert_eq!((f.ids().len(), count()), (tabs + 1, before + 1));
+    // The sign-in is left; the tab's account then stops working.
+    f.ctl.borrow_mut().close_now(&sign_in);
+    f.pump_until("the last read", |_| !hub.borrow().signing_in());
+    f.say(
+        "C:\\a",
+        &format!("\x1b]777;flare-agent;state=failed;kind=authentication_failed;session={SID}\x07"),
+    );
+    f.pump_until("the failure", |f| {
+        f.ctl.borrow().hub.failed_kind(&a) == Some("authentication_failed")
+    });
+    assert_eq!(typed(&f), "opening");
+    f.pump_until("the renewal", |f| f.ids().len() == tabs + 1);
+    assert_eq!(count(), before + 1, "nothing added");
+    let tab = hub.borrow().sign_in_tab("claude").expect("its tab");
+    assert_eq!(
+        f.ctl.borrow().tab_claude_account(&tab),
+        crate::accounts::DEFAULT_ID
+    );
+}

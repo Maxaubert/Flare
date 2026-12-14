@@ -3556,7 +3556,15 @@ remove account, add new ones there too".
 - **Status.** A dot with a halo and the words in the dot's colour: Signed in (green, the halo breathes unless
   animations are off, "Checked N min ago" under it), Login expired (amber, "Sign in again"), Signed out (red, "Sign
   in"), Checking… (a grey turning ring). Checks run only while the page shows (once when it opens, again after 5 min).
-- **How accounts work.** The default account is your own `~/.claude` or `~/.codex` and is never moved or removed. An
+- **Remove, also the account in use (2026-12-14).** The default Claude and Codex account can be removed too: the question
+  says it signs this PC out, also outside Flare, and "Remove and sign out" runs the AI's own sign-out. Chats and settings
+  stay. The next account is in use and open Claude tabs move to it. With none left, Settings and the quick view say "No
+  account" with "Add account", and new tabs still open. Signed in there again later, the account is listed again. agy has
+  no Remove.
+- **"/login" in a Claude tab (2026-12-14, issue #402).** It opens Flare's sign-in instead of writing over the tab's
+  account: "Sign in again" when its login no longer works, else "Add account". Outside Flare it is Claude's own. A row
+  whose login changed, or that has the same login as another, says so and offers "Sign in again" or "Keep this login".
+- **How accounts work.** The default account is your own `~/.claude` or `~/.codex` and Flare never writes in it. An
   extra account is a folder in the profile (`accounts/<ai>/<id>`), linked back to your setup by junctions (folders)
   and hard links made again before a session (files). New tabs get `CLAUDE_CONFIG_DIR` or `CODEX_HOME` for an extra
   account in use; the default adds no variable. The quick view's numbers follow the account in use. agy keeps one
@@ -3573,5 +3581,6 @@ remove account, add new ones there too".
   tab moves to it until it is signed in (an expired login shows only after a check on the Accounts page). A Claude in
   WSL is never moved (its new shell could not resume it), a moved tab keeps its own kind of shell, and an End you pick
   in the "Claude sessions" menu stands: the tab is not started again. Removing the account in use moves the open
-  Claude tabs to the default account.
-- **Spec.** `docs/superpowers/specs/2026-12-13-accounts-design.md`. Rules 1533 to 1546 and 1582 to 1587.
+  Claude tabs to the default account, else to the next one.
+- **Spec.** `docs/superpowers/specs/2026-12-13-accounts-design.md`. Rules 1533 to 1546, 1582 to 1587 and
+  1600 to 1606.

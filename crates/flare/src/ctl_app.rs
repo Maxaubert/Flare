@@ -428,6 +428,10 @@ pub enum CtlOp {
         tab: String,
         report: crate::usage_feed::Report,
     },
+    /// `accounts.login` (rule 1604): "/login" was typed in this tab's Claude. Answered with `{result}`.
+    AccountLogin {
+        tab: String,
+    },
     /// `usage.report` with `provider: "agy"` (provider tabs, rule 1463): agy's quota and plan from Flare's agy status
     /// line helper, vetted on the call thread. Never lands on Claude.
     AgyReport {
@@ -508,6 +512,7 @@ impl std::fmt::Debug for CtlRequestBox {
             CtlOp::OpenRemote { .. } => "CtlOp::OpenRemote",
             CtlOp::InstallStaged { .. } => "CtlOp::InstallStaged",
             CtlOp::UsageReport { .. } => "CtlOp::UsageReport",
+            CtlOp::AccountLogin { .. } => "CtlOp::AccountLogin",
             CtlOp::AgyReport { .. } => "CtlOp::AgyReport",
         })
     }
@@ -3154,6 +3159,7 @@ impl Dispatcher for AppDispatcher {
             Method::TabsProgressSet,
             Method::TabsProgressClear,
             Method::UsageReport,
+            Method::AccountsLogin,
         ];
         // Mini-apps, and the audio player that is one, are listed only when this run can write them.
         if self.apps.is_some() {
@@ -3326,6 +3332,19 @@ impl AppDispatcher {
                     Some("codex") => Ok(json!({})),
                     Some(_) => Err(CtlError::new(code::BAD_PARAMS, "unknown provider")),
                 }
+            }
+            Method::AccountsLogin => {
+                // Rule 1604: only a tab's own token, for that tab; the tab is never a value in the call.
+                if !matches!(ctx.grant, Grant::Agent { .. }) {
+                    return Err(CtlError::new(
+                        code::FORBIDDEN,
+                        "accounts.login is for a tab's own Claude only",
+                    ));
+                }
+                only_fields(&params, &[], "accounts.login")?;
+                self.ask(CtlOp::AccountLogin {
+                    tab: Self::tab_of_call(ctx)?,
+                })
             }
             Method::PanelClose => self.ask(CtlOp::PanelClose {
                 tab: Self::tab_of_call(ctx)?,
@@ -5422,6 +5441,37 @@ mod tests {
             *seen.lock().unwrap(),
             vec!["agy 1 Some(\"Pro\")".to_string()]
         );
+    }
+
+    /// Rule 1604: `accounts.login` is the token's tab's, takes no value, and is refused to everything without a tab's
+    /// token.
+    #[test]
+    fn a_login_is_asked_only_by_a_tabs_own_token() {
+        let seen: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let got = seen.clone();
+        let r = rig(
+            move |op| {
+                if let CtlOp::AccountLogin { tab } = op {
+                    got.lock().unwrap().push(tab.clone());
+                }
+                Ok(json!({"result": "opening"}))
+            },
+            false,
+            FILES,
+        );
+        assert!(r.d.capabilities().contains(&Method::AccountsLogin));
+        let a = r.d.call(&agent_in_tab(), Method::AccountsLogin, json!({}));
+        assert_eq!(a.unwrap(), json!({"result": "opening"}));
+        assert_eq!(
+            code_of(r.d.call(&agent_in_tab(), Method::AccountsLogin, json!({"tab": "x"}))),
+            code::BAD_PARAMS
+        );
+        let ui = ctx(Some("tab-1"), Grant::Ui);
+        assert_eq!(
+            code_of(r.d.call(&ui, Method::AccountsLogin, json!({}))),
+            code::FORBIDDEN
+        );
+        assert_eq!(*seen.lock().unwrap(), ["tab-1"]);
     }
 
     /// Rule 1268: what the person marked in the panel (the quiet context) goes to the tab's own agent only. A plugin or
