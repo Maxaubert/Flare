@@ -2863,13 +2863,6 @@ impl AppCtl {
         let spawns = self.model.settle(&plan);
         self.restore_panels();
         let now = self.now();
-        // A session two tabs saved is the one's that resumes it.
-        for s in &spawns {
-            let taken = |k: &str| spawns.iter().any(|o| o.resume.as_deref() == Some(k));
-            if self.model.kept_session(&s.id).is_some_and(taken) {
-                self.model.keep_session(&s.id, None);
-            }
-        }
         for s in spawns {
             // A remote tab attaches to its host session again; it is not new work (rule 288).
             if let Some(r) = &s.remote {

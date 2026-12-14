@@ -6989,14 +6989,15 @@ holds the links to the conversations, so it stays (`leaving` in `accounts.json`)
 too, names it, whatever runs there: a Claude whose box cannot be read or that has named no session, one not seen yet, a
 sign-in, or only the shell (changed 2026-12-14: a folder that went from under a shell was made again, empty, by the next
 Claude in it). It is deleted, links first (rule 1538), once those tabs moved, started again (rule 1608) or closed; a delete that fails is tried again a minute later and after a restart. The user's own folder has no
-path there, so it is never one of them. Claude tabs on a removed
+path there, so it is never one of them. Conversations that are only in the account's folder (`projects.own`, or a history folder
+that could not be linked) stay there when the login and the rest go. Claude tabs on a removed
 account that was not in use move to the one in use. After a removal every Claude resume keeps `--allow-account-switch`,
 also with one account left, as the conversations may be another account's. Where the folder went all the same (an older
 Flare, or by hand), a Claude started in a shell that still names it makes a folder of its own there, with conversations no other account reads: it is never
 ended to move it, as its conversation would not be found. Held by `a_claude_started_in_a_deleted_accounts_shell_is_left_alone`
 and `a_claude_started_in_a_removed_accounts_shell_moves_with_its_conversation`
 (`appctl` `claude_sessions_tests.rs`), `a_claude_that_cannot_move_keeps_its_folder` (`appctl` `account_remove_tests.rs`),
-`a_removed_folder_waits_for_its_tabs` (`accounts_page.rs`) and
+`a_removed_folder_waits_for_its_tabs` (`accounts_page.rs`), `a_removed_accounts_own_conversations_stay` (`accounts.rs`) and
 `a_tab_on_a_removed_account_not_in_use_moves_to_the_one_in_use` (`appctl` `claude_sessions_tests.rs`). Source: found
 2026-12-14 in the work on rule 1600.
 
@@ -7057,7 +7058,7 @@ with nothing entered since, is resumed. Anything else waits: a turn, a question,
 text in the box, a hidden tab, WSL, a remote tab. The new shell has none of the old one's scrollback or shell variables.
 Held by `a_shell_at_its_prompt_leaves_the_removed_account`, `a_shell_that_runs_a_program_waits`,
 `a_claude_with_nothing_sent_starts_again_on_the_account_in_use`, `a_conversation_resumed_by_hand_is_never_replaced`,
-`a_wsl_shell_is_left_alone` and `a_failed_resume_is_tried_again_on_the_account_in_use`
+`a_wsl_shell_is_left_alone`, `a_key_typed_during_the_look_is_not_lost` and `a_failed_resume_is_tried_again_on_the_account_in_use`
 (`appctl` `account_remove_tests.rs`). Source: found 2026-12-14 (a removed account's tab kept `CLAUDE_CONFIG_DIR` at the
 deleted folder, and Claude made it again, signed out).
 
@@ -7065,17 +7066,20 @@ deleted folder, and Claude made it again, signed out).
 restore's worker reads `accounts.json` before any tab is spawned and puts each saved tab whose account is not listed on
 the account in use; its session is looked up there and `tabs.json` is corrected. Such a tab proves a removal, so
 conversations cross accounts from then on (rule 1602), also where an older Flare did not write that down. A session that
-was saved and could not be resumed (Claude said "No conversation found with session ID", it never showed within the
+was saved and could not be resumed (Claude ended before anything was typed in its tab, or said "No conversation found with session ID", it never showed within the
 restore's grace, or its file was not found) stays in `tabs.json` with the tab, at the bare shell and under a Claude that
 has named none, also once the person ended that one; a session a Claude names, or another agent, takes its place. A
-Claude the person ended in a tab with no failed resume leaves no session, as before. The words are
-Claude's own: should they change, the session goes with the Claude, as before. A folder under `accounts/<ai>/` that no
+Claude the person ended in a tab with no failed resume leaves no session, as before. Claude's words matter only when a key
+was typed during the resume: should they change, the session goes with the Claude in that case. A kept session that another
+tab is in goes from the first one: one conversation is never resumed in two tabs. A folder under `accounts/<ai>/` that no
 account is listed for is deleted once no tab's shell names it: those found at start, and the place of a deleted one a
 minute later. It stays when it holds, or may hold, a login (Claude: `.credentials.json`, or an account or key in
 `.claude.json`; Codex: `auth.json`, or a status check that does not say signed out) or a conversation file of its own,
 when it is a link itself, and all stay while `accounts.json` cannot be read (nor does the restore write over it then). Links in it are unlinked, never followed,
 and no link is made in it. Held by
-`the_real_case_comes_back_on_the_account_in_use`, `a_gone_account_gives_way_to_the_one_in_use`,
+`the_real_case_comes_back_on_the_account_in_use`, `the_real_case_comes_back_also_when_the_list_was_read_first`,
+`a_resume_that_ended_by_itself_keeps_the_session`, `a_session_not_found_stays_when_the_blank_claude_is_ended`,
+`a_kept_session_another_tab_runs_is_not_resumed_twice`, `a_gone_account_gives_way_to_the_one_in_use`,
 `a_failed_resume_never_forgets_the_session`, `a_broken_list_is_not_written_over_by_the_restore` and `a_claude_the_person_ended_keeps_nothing` (`appctl`
 `account_remove_tests.rs`), `saved_keeps_the_session_a_resume_did_not_find` (`flare-tabs` `model.rs`),
 `a_folder_made_again_waits_for_its_tabs_and_a_new_account_keeps_its_own` (`accounts_page.rs`),

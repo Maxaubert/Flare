@@ -154,7 +154,7 @@ session start under it, and on a switch):
   place, and a copy the account has of its own is left as it is, so no line is ever lost. Another drive: not shared.
 - An account folder made before the sharing may hold a real `projects` (or `sessions`): it is renamed aside inside the
   account folder (`projects.own`, then `projects.own-2`), never merged into and never moved into `~/.claude`. Those
-  older sessions are then not resumed by Flare (they stay on disk).
+  older sessions are then not resumed by Flare (they stay on disk, also when the account is removed: rule 1602).
 - sqlite files (Codex's `state_*.sqlite` and the like) are never linked: two programs on one database through a hard
   link would break its journal.
 - Nothing in `~/.claude` or `~/.codex` is written, moved or removed by Flare. Removing an account unlinks the junctions

@@ -1042,19 +1042,21 @@ impl AccountsHub {
                 }
                 // A saved tab that names an account not listed any more proves a removal, also one by a Flare that did
                 // not write it down: conversations cross accounts from then on (rule 1602).
-                let mut changed = false;
+                let mut changed = None;
                 for (ai, id) in &gone {
-                    if !Self::knows(&self.store, ai, id) {
-                        changed |= self.store.note_removal(ai);
+                    if !Self::knows(&self.store, ai, id) && self.store.note_removal(ai) {
+                        changed = ai_static(ai);
                     }
                 }
-                if changed {
+                if changed.is_some() {
                     self.save();
                 }
-                if first {
-                    Effect::Loaded
-                } else {
-                    Effect::Redraw
+                match changed {
+                    _ if first => Effect::Loaded,
+                    // The list was read before: the window hears of the removal now, so the tabs about to come back may
+                    // resume across accounts.
+                    Some(ai) => Effect::Removed(ai, false),
+                    None => Effect::Redraw,
                 }
             }
             AccountsMsg::Unlisted(found) => {

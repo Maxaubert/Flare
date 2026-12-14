@@ -465,8 +465,9 @@ impl AppCtl {
         }
     }
 
-    /// No Claude is in tab `id` any more (rule 1609). One whose resume failed, as it said itself or as it never showed,
-    /// leaves the session with the tab. One that ended otherwise was ended by the person: nothing is kept for it.
+    /// No Claude is in tab `id` any more (rule 1609). One whose resume failed leaves the session with the tab: it said so
+    /// itself, it never showed, or it ended before anything was typed there. One that ended otherwise was ended by the
+    /// person: nothing is kept for it.
     pub(super) fn note_claude_left(&mut self, id: &str, now: Option<AgentKind>) {
         let never = self.leaving.never_came.remove(id);
         if self.model.agent_kind(id) != Some(AgentKind::Claude) {
@@ -481,7 +482,7 @@ impl AppCtl {
         let Some(session) = session.filter(|_| now.is_none() && !self.model.is_hidden(id)) else {
             return;
         };
-        if never || self.says_not_found(id, &session) {
+        if never || !self.hub.typed_since_start(id) || self.says_not_found(id, &session) {
             let folder = self
                 .spawn_marks
                 .get(id)
@@ -493,8 +494,6 @@ impl AppCtl {
                 .insert(id.to_string(), Failed { folder, prompts });
             self.model.keep_session(id, Some(&session));
             crate::diag_ctl::crumb("resume-failed", &[("tab", crate::diag_ctl::txt(id))]);
-        } else if !self.leaving.failed.contains_key(id) {
-            self.model.keep_session(id, None);
         }
     }
 
@@ -624,7 +623,8 @@ impl AppCtl {
             .filter(|l| l.state == c.state)
         {
             l.answer = Some((c.free, c.kept));
-            self.account_moves_step();
+            // The waiting terminal events are taken in first: a key typed since the look holds the new shell back.
+            self.host_wake();
         }
     }
 

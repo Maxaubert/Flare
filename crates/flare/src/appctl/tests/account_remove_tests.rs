@@ -109,6 +109,17 @@ fn tab_under_work(f: &Fx) -> String {
 /// answers before anything else read the store. One tab saved its session, the other (as in the real file) `new`.
 #[test]
 fn the_real_case_comes_back_on_the_account_in_use() {
+    real_case(false);
+}
+
+/// Rules 1602 and 1609, the same case in the order the app has: the list is read long before the restore answers, so
+/// what the saved tabs prove still reaches the resume (`--allow-account-switch`).
+#[test]
+fn the_real_case_comes_back_also_when_the_list_was_read_first() {
+    real_case(true);
+}
+
+fn real_case(list_first: bool) {
     let t = tempfile::tempdir().unwrap();
     let (home, profile) = (t.path().join("home"), t.path().join("profile"));
     let chats = home.join(".claude").join("projects").join("C--w");
@@ -148,6 +159,10 @@ fn the_real_case_comes_back_on_the_account_in_use() {
             home: Some(home),
         })),
     );
+    if list_first {
+        hub.borrow().start();
+        f.pump_until("the list", |_| hub.borrow().loaded());
+    }
     f.start_restore_and_wait();
     f.wait_made("C:\\w");
     f.wait_made("C:\\x");
@@ -161,7 +176,9 @@ fn the_real_case_comes_back_on_the_account_in_use() {
         on_disk(f, 0).is_some_and(|t| t.accounts.is_empty() && t.session.as_deref() == Some(SID))
             && on_disk(f, 1).is_some_and(|t| t.accounts.is_empty())
     });
-    hub.borrow().start();
+    if !list_first {
+        hub.borrow().start();
+    }
     f.tick_until("the folder made again to go", |_| !ghost.exists());
     assert_eq!(std::fs::read_to_string(&chat).unwrap(), line); // sync-ok: test fixture
 }
@@ -408,12 +425,138 @@ fn a_failed_resume_is_tried_again_on_the_account_in_use() {
     }
 }
 
+/// Rule 1609: the conversation of a failed resume that the person opened in another tab is that tab's: it is never
+/// resumed a second time, nor saved twice.
+#[test]
+fn a_kept_session_another_tab_runs_is_not_resumed_twice() {
+    let f = fx_with(Opts {
+        saved: vec![("C:\\a", Some(AgentKind::Claude))],
+        saved_sessions: vec![Some(SID)],
+        saved_accounts: vec![vec![("claude", WORK)]],
+        lookup: lookup_of(&FixedSessions::new(&[SID])),
+        shells: Some(vec![resume_pwsh()]),
+        plugin_dir: Some("C:\\plugin".into()),
+        ..Opts::default()
+    });
+    with_accounts(&f);
+    f.start_restore_and_wait();
+    f.wait_made("C:\\a");
+    let a = id_of(&f, "C:\\a");
+    fail_resume(&f, &a, "C:\\a");
+    assert_eq!(f.ctl.borrow().model().kept_session(&a), Some(SID));
+    f.open_tabs(&["C:\\b"]);
+    idle_claude(&f, "C:\\b");
+    remove_account(&f, WORK);
+    f.pump_until("a's new shell", |f| f.made_with("C:\\a").len() == 2);
+    assert_eq!(env_var(&f.made_with("C:\\a")[1], "FLARE_RESUME_ID"), None);
+    let mut c = f.ctl.borrow_mut();
+    c.sync_model_agents();
+    let saved = c.model().saved();
+    let with = |s: &SavedTab| s.session.as_deref() == Some(SID);
+    assert_eq!(saved.tabs.iter().filter(|t| with(t)).count(), 1);
+}
+
+/// Rule 1609: a resumed Claude that ended before anything was typed in its tab was not ended by the person, whatever it
+/// said: its session stays. One the person typed in, and ended, leaves none.
+#[test]
+fn a_resume_that_ended_by_itself_keeps_the_session() {
+    for typed in [false, true] {
+        let f = fx_with(Opts {
+            saved: vec![("C:\\a", Some(AgentKind::Claude))],
+            saved_sessions: vec![Some(SID)],
+            lookup: lookup_of(&FixedSessions::new(&[SID])),
+            shells: Some(vec![resume_pwsh()]),
+            plugin_dir: Some("C:\\plugin".into()),
+            ..Opts::default()
+        });
+        f.start_restore_and_wait();
+        f.wait_made("C:\\a");
+        let a = f.claude_in("C:\\a");
+        if typed {
+            f.ctl.borrow().handle_of(&a).unwrap().send_text("/exit\r");
+        }
+        f.say("C:\\a", "\r\nerror: some other words\r\n\x1b]0;\x07");
+        prompt(&f, "C:\\a");
+        f.agent_exits(&a);
+        f.pump_until("claude gone", |f| !f.ctl.borrow().hub.agent_here(&a));
+        later(&f, 20_000);
+        let mut c = f.ctl.borrow_mut();
+        c.sync_model_agents();
+        let t = c.model().saved().tabs[0].clone();
+        let want = (!typed).then(|| SID.to_string());
+        assert_eq!(t.session, want, "typed: {typed}");
+        assert_eq!(t.agent.is_some(), !typed);
+    }
+}
+
+/// Rule 1609: a saved session whose file was not found stays with the tab under the blank Claude, and once the person
+/// ended that one.
+#[test]
+fn a_session_not_found_stays_when_the_blank_claude_is_ended() {
+    let f = fx_with(Opts {
+        saved: vec![("C:\\a", Some(AgentKind::Claude))],
+        saved_sessions: vec![Some(SID)],
+        lookup: lookup_of(&FixedSessions::new(&[])),
+        shells: Some(vec![resume_pwsh()]),
+        plugin_dir: Some("C:\\plugin".into()),
+        ..Opts::default()
+    });
+    f.start_restore_and_wait();
+    f.wait_made("C:\\a");
+    let a = f.claude_in("C:\\a");
+    let saved = |f: &Fx| {
+        let mut c = f.ctl.borrow_mut();
+        c.sync_model_agents();
+        c.model().saved().tabs[0].session.clone()
+    };
+    assert_eq!(saved(&f).as_deref(), Some(SID), "under the blank Claude");
+    f.ctl.borrow().handle_of(&a).unwrap().send_text("/exit\r");
+    f.say("C:\\a", "\x1b]0;\x07");
+    prompt(&f, "C:\\a");
+    f.agent_exits(&a);
+    f.pump_until("claude gone", |f| !f.ctl.borrow().hub.agent_here(&a));
+    later(&f, 20_000);
+    assert_eq!(saved(&f).as_deref(), Some(SID), "once it was ended");
+}
+
+/// Rule 1608: a key typed while the worker looked at the shell, its event still waiting, holds the new shell back.
+#[test]
+fn a_key_typed_during_the_look_is_not_lost() {
+    let f = pwsh_fx();
+    with_accounts(&f);
+    let a = tab_under_work(&f);
+    let (go, gate) = std::sync::mpsc::channel::<()>();
+    let gate = std::sync::Mutex::new(gate);
+    f.ctl.borrow_mut().leaving.shell_free = Arc::new(move |_| {
+        let _ = gate.lock().unwrap().recv_timeout(Duration::from_secs(5)); // sync-ok: test code only
+        true
+    });
+    plain_shell(&f, "C:\\a");
+    remove_account(&f, WORK);
+    let answered = |f: &Fx| {
+        let q = f.q.lock().unwrap();
+        q.iter().any(|m| matches!(m, UiMsg::AccountTabChecked(_)))
+    };
+    f.pump();
+    go.send(()).unwrap();
+    let t = Instant::now();
+    while !answered(&f) && t.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(2)); // sync-ok: test code only
+    }
+    assert!(answered(&f));
+    f.ctl.borrow().handle_of(&a).unwrap().send_text("g");
+    f.pump();
+    later(&f, 1000);
+    assert_eq!(f.made_with("C:\\a").len(), 1, "the typed key stands");
+}
+
 /// Rule 1609: a Claude the person ended leaves no session behind, as before.
 #[test]
 fn a_claude_the_person_ended_keeps_nothing() {
     let f = pwsh_fx();
     f.open_tabs(&["C:\\a"]);
     let a = idle_claude(&f, "C:\\a");
+    f.ctl.borrow().handle_of(&a).unwrap().send_text("/exit\r");
     f.say("C:\\a", "\x1b]0;\x07");
     prompt(&f, "C:\\a");
     f.agent_exits(&a);

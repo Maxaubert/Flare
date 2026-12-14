@@ -706,23 +706,52 @@ fn any_file_under(dir: &Path) -> bool {
 /// Whether an account's folder holds conversations of its own (rule 1609): a file in a history folder that is no link
 /// to the user's (`projects`; Codex's `sessions` and `archived_sessions`) or in one kept aside (`projects.own`).
 fn own_conversations(ai: &str, acct: &Path) -> bool {
+    // sync-ok: the accounts worker
+    let Ok(rd) = std::fs::read_dir(acct) else {
+        return true;
+    };
+    rd.into_iter()
+        .any(|e| e.map_or(true, |e| is_own_history(ai, &e.path())))
+}
+
+/// Whether `p`, a name at the top of an account's folder, is a history folder of its own with a file in it.
+fn is_own_history(ai: &str, p: &Path) -> bool {
     let names: &[&str] = if ai == "claude" {
         &["projects"]
     } else {
         &CODEX_HISTORY_DIRS
     };
+    let name = p
+        .file_name()
+        .map(|n| n.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    let history = names
+        .iter()
+        .any(|n| name == *n || name.starts_with(&format!("{n}{OWN_SUFFIX}")));
+    history && !is_link(p) && any_file_under(p)
+}
+
+/// Takes a removed account's folder away (rule 1602): its login, its links and all the rest. Conversations that are only
+/// there (`projects.own`, or a history folder that could not be linked) stay: nothing else has them.
+pub fn remove_account(ai: &str, acct: &Path) -> std::io::Result<()> {
     // sync-ok: the accounts worker
-    let Ok(rd) = std::fs::read_dir(acct) else {
-        return true;
-    };
-    rd.into_iter().any(|e| {
-        let Ok(e) = e else { return true };
-        let name = e.file_name().to_string_lossy().to_lowercase();
-        let history = names
-            .iter()
-            .any(|n| name == *n || name.starts_with(&format!("{n}{OWN_SUFFIX}")));
-        history && !is_link(&e.path()) && any_file_under(&e.path())
-    })
+    if is_link(acct) || !acct.exists() || !own_conversations(ai, acct) {
+        return remove_account_dir(acct);
+    }
+    // sync-ok: the accounts worker
+    for e in std::fs::read_dir(acct)? {
+        let p = e?.path();
+        if is_link(&p) {
+            remove_link(&p)?;
+        // sync-ok: the accounts worker
+        } else if !p.is_dir() {
+            std::fs::remove_file(&p)?; // sync-ok: the accounts worker
+        } else if !is_own_history(ai, &p) {
+            remove_account_dir(&p)?;
+        }
+    }
+    log::info!("accounts: a removed {ai} account's own conversations stay in its folder");
+    Ok(())
 }
 
 /// Whether an account's folder holds a login, or may: a file that cannot be read counts as one (rule 1609). Nothing of
@@ -1171,7 +1200,7 @@ impl AccountsIo for RealIo {
     fn remove(&self, ai: &str, id: &str) -> std::io::Result<()> {
         let _one = LINKING.lock().unwrap_or_else(PoisonError::into_inner);
         match account_dir(&self.profile, ai, id) {
-            Some(acct) => remove_account_dir(&acct),
+            Some(acct) => remove_account(ai, &acct),
             None => Err(std::io::Error::other(
                 "the default account is never removed",
             )),
@@ -1830,6 +1859,41 @@ mod tests {
             remove_account_dir(&acct).is_ok(),
             "nothing to remove is fine"
         );
+    }
+
+    /// Rule 1602: an account that has conversations of its own (from before the sharing, or where the links could not be
+    /// made) leaves them behind when it is removed: its login and everything else goes, nothing shared is touched.
+    #[test]
+    fn a_removed_accounts_own_conversations_stay() {
+        let t = tempfile::tempdir().unwrap();
+        let main = t.path().join("home").join(".claude");
+        std::fs::create_dir_all(main.join("projects").join("C--w")).unwrap();
+        let shared = main.join("projects").join("C--w").join("s.jsonl");
+        std::fs::write(&shared, "keep").unwrap();
+        let acct = t.path().join("accounts").join("claude").join("3fa9c2d1");
+        let own = acct.join("projects").join("C--x");
+        std::fs::create_dir_all(&own).unwrap();
+        std::fs::write(own.join("old.jsonl"), "mine").unwrap();
+        link_history("claude", &main, &acct).unwrap();
+        std::fs::write(acct.join(".credentials.json"), "x").unwrap();
+        std::fs::create_dir_all(acct.join("cache").join("a")).unwrap();
+        let io = RealIo {
+            profile: t.path().to_path_buf(),
+            home: Some(t.path().join("home")),
+        };
+        for _ in 0..2 {
+            AccountsIo::remove(&io, "claude", "3fa9c2d1").unwrap();
+            let left: Vec<_> = std::fs::read_dir(&acct)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().into_string().unwrap())
+                .collect();
+            assert_eq!(left, ["projects.own"]);
+        }
+        let chat = acct.join("projects.own").join("C--x").join("old.jsonl");
+        assert_eq!(std::fs::read_to_string(chat).unwrap(), "mine");
+        assert_eq!(std::fs::read_to_string(&shared).unwrap(), "keep");
+        assert!(!io.remove_ghost("claude", "3fa9c2d1").unwrap());
+        assert!(acct.join("projects.own").is_dir());
     }
 
     /// Rule 1609: the folder Claude made again for a removed account goes when it is empty and signed out. One with a

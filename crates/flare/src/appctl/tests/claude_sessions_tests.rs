@@ -646,6 +646,7 @@ fn an_added_account_is_in_use_once_its_sign_in_ends() {
         .position(|t| !before.contains(t))
         .expect("the sign-in tab");
     let home = f.cwds()[at].clone();
+    f.wait_made(&home);
     let hub = f.ctl.borrow().accounts_hub().expect("the accounts");
     let active = || hub.borrow().store().active_id("claude").to_string();
     let new = hub.borrow().store().claude.list.last().unwrap().id.clone();

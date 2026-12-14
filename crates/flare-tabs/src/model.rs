@@ -405,7 +405,8 @@ impl TabModel {
         match session.and_then(crate::restore::saved_session) {
             Some(s) => {
                 if s != crate::restore::SESSION_NEW {
-                    self.kept.remove(id);
+                    // Also where another tab kept it: one conversation is one tab's (rule 1609).
+                    self.kept.retain(|tab, k| tab != id && *k != s);
                 }
                 self.sessions.insert(id.to_string(), s);
             }
@@ -416,9 +417,10 @@ impl TabModel {
     }
 
     /// Tab `id`'s session `session` could not be resumed (rule 1609): it is saved with the tab until another one is named.
-    /// Anything but a session id, and None, forgets it.
+    /// Anything but a session id, None, and one another tab is in forget it.
     pub fn keep_session(&mut self, id: &str, session: Option<&str>) {
-        match session.filter(|s| flare_agent::signal::is_session_id(s)) {
+        let elsewhere = |s: &str| self.sessions.iter().any(|(t, v)| t != id && v == s);
+        match session.filter(|s| flare_agent::signal::is_session_id(s) && !elsewhere(s)) {
             Some(s) => {
                 self.kept.insert(id.to_string(), s.to_string());
             }
@@ -773,6 +775,13 @@ mod tests {
         m.set_session(&a, Some(NEXT));
         assert_eq!(saved(&m).1.as_deref(), Some(NEXT));
         assert_eq!(m.kept_session(&a), None);
+        m.keep_session(&a, Some(SID));
+        let b = m.open_tab(r"C:\b");
+        m.set_session(&b, Some(SID));
+        assert_eq!(m.kept_session(&a), None, "another tab resumed it");
+        m.keep_session(&a, Some(SID));
+        assert_eq!(m.kept_session(&a), None, "and is still in it");
+        assert!(m.close(&b));
         m.keep_session(&a, Some(SID));
         assert!(m.close(&a));
         assert_eq!(m.kept_session(&a), None);
