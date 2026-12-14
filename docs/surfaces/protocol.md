@@ -179,7 +179,9 @@ Design: `../superpowers/specs/2026-10-21-surfaces-design.md` (section "Control c
     snapshot instead), with the agent's signals taken out of what it catches up on (rule 289). Then, one call at a time:
     the typing as `remote.input` calls (each within 1024 intents and 64 KB, a long paste cut on character boundaries;
     a mouse motion right after a motion takes its place, a call of motion alone waits 40 ms after the last one, and a
-    mouse event is never kept while the link is down, rule 1317),
+    mouse event is never kept while the link is down, rule 1317; on a PC, over a tab where a `mac` host's
+    `remote.status` names `claude`, the notches go as the wheel reports that scroll the rows a Claude on this PC would,
+    at most 100 a call and a call at the earliest 45 ms after the answer to the last one, rule 1616),
     the last size asked as one `remote.resize`, and a `remote.output {since}` poll every 30 ms while output flows,
     backing off to 250 ms when idle, and a `remote.status {}` poll every 1.5 s (the first at once after each attach;
     remote sessions PR 4). The tab's own entry in the answer is handed to the window when it changed (the first after

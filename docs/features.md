@@ -3463,3 +3463,18 @@ wins); output is still polled, not pushed.
 - **Not yet.** Output pushed by the host (a protocol change, step 2), the pipe hops' sleeps, and Mac keys (word delete
   and word jumps as a Mac shell reads them). The App Nap hold is compiled for macOS (checked for `aarch64-apple-darwin`
   here) but not run on a Mac.
+
+## Remote tabs: the wheel at this machine's speed (rule 1616), 2026-12-14
+
+- **A Mac's Claude session scrolls like one on this PC.** Claude scrolls itself, at the speed of the system it runs on,
+  so a tab of the Mac moved 1 row a slow notch where a tab of the PC moves 3, and 10 to 19 rows where the PC moves 170 to
+  249 in a quick spin of ten. The PC's Flare now sends the Mac the wheel reports that come to the PC's rows
+  (`remote_wheel.rs`, in the tab's link worker). The Mac's own window, local tabs, other programs, other agents, PC
+  hosts and older hosts are as before. No setting.
+- **Measured (real Claude Code 2.1.346 on both, headless, a made-up transcript, ten notches).** Rows at gaps of 200, 100, 75, 50, 30 and
+  15 ms between notches: on the PC 30, 30, 129, 170, 219, 249; on the Mac before 10, 10, 10, 10, 19, 19; on the Mac now
+  30, 30, 129, 170, 219, 249, through the real link worker over ssh, three runs each, with calls of a few ms and 12 ms
+  longer. One notch: 3, 1, now 3. Far up a long transcript Claude itself sometimes jumps hundreds of rows more or less
+  while it loads older messages, on both systems, which this does not change.
+- **Not yet.** A PC's session shown on a Mac, or on another PC (there the link's bunching slows a quick spin); Codex and
+  Antigravity were not measured. The numbers are one version's and need a new measurement when Claude changes its curve.
