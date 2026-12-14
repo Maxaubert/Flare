@@ -69,17 +69,40 @@ pub fn permission_line(rows: &[String]) -> Option<String> {
 }
 
 /// A rule of the prompt's box: a long run of box-drawing dashes.
-pub(crate) static RULE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^\s*─{20,}\s*$").expect("RULE"));
+pub(crate) static RULE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*─{20,}\s*$").expect("RULE"));
+/// The top rule of a named session's box (Claude Code 2.1.346, recorded; rule 1582): the session's name sits in it,
+/// `──── name ─`. A long name is cut and leaves no dash before it: ` long name… ─`. One blank goes before the name and
+/// one after it. A row inside the box starts with the mark or two blanks, so typed text never reads as this rule.
+static NAMED_RULE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^(?:─+ \S.*| \S.*…) ─\s*$").expect("NAMED_RULE"));
+/// A named rule is a screen wide: shorter rows are text.
+const NAMED_RULE_MIN: usize = 20;
+
+/// The row is a plain rule of the prompt's box (its bottom, and its top while the session has no name).
+pub(crate) fn is_rule(row: &str) -> bool {
+    RULE.is_match(row)
+}
+
+/// The row can be the prompt box's top rule: a plain one, or one that carries the session's name (rule 1582).
+pub fn is_top_rule(row: &str) -> bool {
+    is_rule(row) || (NAMED_RULE.is_match(row) && row.trim_end().chars().count() >= NAMED_RULE_MIN)
+}
+
+/// The rows of the prompt box's rules, top and bottom: the last plain rule, and the nearest top rule above it.
+pub(crate) fn box_rules(rows: &[String]) -> Option<(usize, usize)> {
+    let low = rows.iter().rposition(|r| is_rule(r))?;
+    let top = rows[..low].iter().rposition(|r| is_top_rule(r))?;
+    Some((top, low))
+}
 
 /// The prompt box is on the screen: a rule, the `❯` input row (and any more rows of a draft), a rule.
 pub(crate) fn input_box_up(rows: &[String]) -> bool {
     rows.iter().enumerate().any(|(i, r)| {
-        RULE.is_match(r)
+        is_top_rule(r)
             && rows.get(i + 1).is_some_and(|p| p.starts_with('❯'))
             && rows[i + 2..rows.len().min(i + 8)]
                 .iter()
-                .any(|x| RULE.is_match(x))
+                .any(|x| is_rule(x))
     })
 }
 
@@ -93,8 +116,7 @@ pub fn prompt_has_draft(rows: &[String]) -> bool {
 /// [`prompt_has_draft`], telling "no box on the screen" (`None`) from an empty box (`Some(false)`): the
 /// dictation send watches its words land in the box and its Enter empty it, and can only when it is there.
 pub fn prompt_draft(rows: &[String]) -> Option<bool> {
-    let low = rows.iter().rposition(|r| RULE.is_match(r))?;
-    let top = rows[..low].iter().rposition(|r| RULE.is_match(r))?;
+    let (top, low) = box_rules(rows)?;
     Some(rows[top + 1..low].iter().any(|r| {
         let body = r.trim_start_matches(['❯', '>']);
         !body
@@ -113,8 +135,7 @@ pub fn prompt_box_up(rows: &[String]) -> bool {
 /// one space): `None` when no box is on the screen, `Some("")` for an empty one. The "Claude sessions" rows press the
 /// Enter after `/exit` only once the box shows exactly that (rule 1381).
 pub fn prompt_text(rows: &[String]) -> Option<String> {
-    let low = rows.iter().rposition(|r| RULE.is_match(r))?;
-    let top = rows[..low].iter().rposition(|r| RULE.is_match(r))?;
+    let (top, low) = box_rules(rows)?;
     let parts: Vec<&str> = rows[top + 1..low]
         .iter()
         .map(|r| {
@@ -340,6 +361,43 @@ mod tests {
             Some("fix it /exit")
         );
         assert_eq!(prompt_text(&rows(&["PS C:\\w> /exit"])), None);
+    }
+
+    /// Rule 1582: the session's name in the top rule is still the box's top; a typed row never is, and the bottom
+    /// rule never carries a name.
+    #[test]
+    fn a_named_top_rule_is_the_boxs_top_and_typed_text_is_not() {
+        let dashes = "─".repeat(40);
+        let named = format!("{} fix login ─", "─".repeat(28));
+        let cut = " a very long name that goes on and on… ─";
+        for top in [named.as_str(), cut] {
+            let with = |input: &[&str]| {
+                let mut r = vec!["● Enter to select · Esc to cancel", "", top];
+                r.extend(input);
+                r.extend([dashes.as_str(), "  ⏵⏵ auto mode on"]);
+                rows(&r)
+            };
+            assert_eq!(prompt_text(&with(&["❯ "])).as_deref(), Some(""));
+            assert_eq!(prompt_draft(&with(&["❯ "])), Some(false));
+            assert_eq!(prompt_draft(&with(&["❯ fix it"])), Some(true));
+            assert!(!looks_like_question(&with(&["❯ "])), "a quoted footer");
+            // Rows of a draft that look like a rule stay text.
+            let draft = with(&["❯ one", "  two goes on and on and on… ─", "  ── three ─"]);
+            assert_eq!(
+                prompt_text(&draft).as_deref(),
+                Some("one two goes on and on and on… ─ ── three ─")
+            );
+        }
+        for no in [
+            "── a ─",
+            "─── note",
+            " a name cut by nobody ─",
+            "  two blanks before the words… ─",
+        ] {
+            assert!(!is_top_rule(no), "{no}");
+        }
+        // A name at the bottom is no bottom rule.
+        assert_eq!(prompt_text(&rows(&[&dashes, "❯ ", &named])), None);
     }
 
     #[test]

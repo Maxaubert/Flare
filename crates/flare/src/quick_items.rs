@@ -84,7 +84,7 @@ const fn def_of(
 ///
 /// The usage items are shared by every AI (provider tabs, rule 1462): one list, one order, one set of ticks; each AI
 /// fills them from its own numbers.
-pub const ITEMS: [ItemDef; 19] = [
+pub const ITEMS: [ItemDef; 18] = [
     def_of("ai.weekly", USAGE, "Weekly limit", "Weekly", Kind::Percent),
     def_of("ai.models", USAGE, "Model limits", "Models", Kind::Percent),
     def_of(
@@ -94,7 +94,6 @@ pub const ITEMS: [ItemDef; 19] = [
         "5-hour",
         Kind::Percent,
     ),
-    def_of("ai.plan", USAGE, "Plan", "Plan", Kind::Text),
     def_of("ai.account", USAGE, "Account", "Account", Kind::Account),
     def_of("ai.credits", USAGE, "Credits", "Credits", Kind::Text),
     def_of("ai.agents", USAGE, "Agents working", "Agents", Kind::Count),
@@ -332,7 +331,7 @@ pub const NA: &str = "n/a";
 /// A heading row and the room under it.
 pub const HEADING_H: f32 = 14.0;
 pub const HEADING_GAP: f32 = 6.0;
-/// The account row (rule 1534): 30 px, and 8 px under it.
+/// The account row (rule 1534): 30 px, in Bars and in Dials (a full row), at its place in the list.
 pub const ACCOUNT_ROW_H: f32 = 30.0;
 
 /// The strip: 22 px, and 8 px under it.
@@ -483,7 +482,6 @@ pub fn item(d: &'static ItemDef, f: &Facts, tz: &dyn Fn(i64) -> [i32; 7]) -> Ite
                 .first()
                 .copied(),
         ),
-        "ai.plan" => text(f.usage.plan.as_ref()),
         "ai.credits" => text(f.usage.credits.as_ref()),
         "ai.agents" => {
             let (w, n) = f.agents;
@@ -660,8 +658,8 @@ struct Entry {
 
 /// The usage section's rows for the selected AI, in one order for every AI (rule 1462, Max 2026-12-11: "one order
 /// everywhere"): the main limits first, 5-hour then Weekly, whatever the ticks' order; then the Model limits, a named
-/// group under its own heading, each group 5-hour, then Weekly, then any other window; then the words (Plan, Credits,
-/// Agents) in the ticks' order. A hairline comes before the words when a heading came before them, so no row reads as
+/// group under its own heading, each group 5-hour, then Weekly, then any other window; then the words (Account, Credits,
+/// Agents) in the ticks' order. The Account row comes only when the AI has an account to show (rule 1534). A hairline comes before the words when a heading came before them, so no row reads as
 /// under a model heading that is not its own. agy goes the same way as every AI (rule 1530): it reports only its
 /// Gemini group, so it draws no headings and no Model limits, and its card is never taller for being agy.
 fn usage_entries(
@@ -695,10 +693,8 @@ fn usage_entries(
     for (k, d) in ticked
         .iter()
         .filter(|d| {
-            !matches!(
-                d.id,
-                "ai.weekly" | "ai.five_hour" | "ai.models" | "ai.account"
-            )
+            !matches!(d.id, "ai.weekly" | "ai.five_hour" | "ai.models")
+                && (d.id != "ai.account" || f.account)
         })
         .enumerate()
     {
@@ -756,8 +752,6 @@ pub fn card_layout(
     let mut y = CARD_PAD;
     let mut first = true;
     for s in list.iter().filter(|s| section_title(&s.id).is_some()) {
-        let account =
-            s.id == USAGE && f.account && shown_in(s, caps).iter().any(|d| d.id == "ai.account");
         let mut entries: Vec<Entry> = if s.id == USAGE {
             usage_entries(s, caps, f, tz)
         } else {
@@ -769,7 +763,7 @@ pub fn card_layout(
                 })
                 .collect()
         };
-        if entries.is_empty() && !account {
+        if entries.is_empty() {
             continue;
         }
         if !first {
@@ -791,19 +785,6 @@ pub fn card_layout(
             });
             section_rule = false;
             y += STRIP_ROW_H + STRIP_GAP;
-        }
-        // The account in use, under the strip (rule 1534): the card draws it from the accounts.
-        if account && let Some(d) = def("ai.account") {
-            rows.push(CardRow {
-                item: item(d, f, tz),
-                style: s.style,
-                col: -1,
-                y,
-                h: ACCOUNT_ROW_H,
-                rule: section_rule,
-            });
-            section_rule = false;
-            y += ACCOUNT_ROW_H + if entries.is_empty() { 0.0 } else { STRIP_GAP };
         }
         // Segments: a heading or a hairline starts a new one; dials wrap inside a segment.
         let mut segs: Vec<(Option<Item>, bool, Vec<Item>)> = Vec::new();
@@ -888,23 +869,30 @@ fn lay_items(
                 if k > 0 {
                     y += BAR_GAP;
                 }
+                let h = if it.kind == Kind::Account {
+                    ACCOUNT_ROW_H
+                } else {
+                    BAR_H
+                };
                 rows.push(CardRow {
                     item: it,
                     style,
                     col: -1,
                     y,
-                    h: BAR_H,
+                    h,
                     rule,
                 });
                 rule = false;
-                y += BAR_H;
+                y += h;
             }
             y
         }
         SectionStyle::Dials => {
             // Cells fill three to a row first, in the list's order; the strips and text items, which take a row of
-            // their own, come after them, so a wide item never leaves a dial alone on its row.
-            let is_wide = |i: &Item| matches!(i.kind, Kind::Cores | Kind::Text) || i.na;
+            // their own, come after them, so a wide item never leaves a dial alone on its row. The account row is
+            // wide too.
+            let is_wide =
+                |i: &Item| matches!(i.kind, Kind::Cores | Kind::Text | Kind::Account) || i.na;
             let (narrow, wide): (Vec<Item>, Vec<Item>) =
                 items.into_iter().partition(|i| !is_wide(i));
             let mut col = 0;
@@ -919,10 +907,10 @@ fn lay_items(
                     col = 0;
                 }
                 if w {
-                    let h = if it.kind == Kind::Cores {
-                        STRIP_H
-                    } else {
-                        BAR_H
+                    let h = match it.kind {
+                        Kind::Cores => STRIP_H,
+                        Kind::Account => ACCOUNT_ROW_H,
+                        _ => BAR_H,
                     };
                     rows.push(CardRow {
                         item: it,
@@ -1122,31 +1110,6 @@ pub fn foot(
     }
 }
 
-/// Claude's foot: [`foot`], and when Plan is ticked with no plan after a try (`plan_wanted`), the reason there is
-/// none (rule 1529): a login with no plan in it (an API key, or a login from before plans). A failure's own line wins:
-/// "Not signed in to Claude Code." already says why.
-pub fn claude_foot(
-    limits_at: Option<i64>,
-    account: AccountNote,
-    limits_ticked: bool,
-    plan_wanted: bool,
-    tz: &dyn Fn(i64) -> [i32; 7],
-) -> Foot {
-    let mut f = foot(limits_at, account, limits_ticked, tz);
-    if plan_wanted && account != AccountNote::Asking {
-        let problem = account_problem(account, tz);
-        if matches!(account, AccountNote::Failed(Failure::NoLogin, _)) {
-            f.problem = problem;
-        } else if f.problem.is_empty() {
-            f.problem = CLAUDE_NO_PLAN.to_string();
-        }
-    }
-    f
-}
-
-/// The foot's line when Claude Code's login names no plan.
-pub const CLAUDE_NO_PLAN: &str = "Claude Code's login names no plan.";
-
 /// Why the account gave no reading on its last try; "" while asking or fine. The time of the next try is local
 /// `HH:MM` through `tz` (as the reset times).
 pub fn account_problem(account: AccountNote, tz: &dyn Fn(i64) -> [i32; 7]) -> String {
@@ -1166,8 +1129,8 @@ pub fn account_problem(account: AccountNote, tz: &dyn Fn(i64) -> [i32; 7]) -> St
 }
 
 /// The foot's problem line for Codex or agy (rule 1416, provider tabs): what the selected AI's source lacks. `note`
-/// is how its last try went (`None`: fine or not tried); `plan_wanted` says Plan is ticked and has no reading.
-pub fn other_problem(ai: AgentKind, note: Option<Failure>, plan_wanted: bool) -> String {
+/// is how its last try went (`None`: fine or not tried).
+pub fn other_problem(ai: AgentKind, note: Option<Failure>) -> String {
     match (ai, note) {
         (AgentKind::Codex, Some(Failure::NoLogin | Failure::Expired | Failure::Refused)) => {
             "Open Codex to refresh its login.".into()
@@ -1179,9 +1142,6 @@ pub fn other_problem(ai: AgentKind, note: Option<Failure>, plan_wanted: bool) ->
         }
         (AgentKind::Agy, Some(Failure::NoLogin)) => "agy was not found.".into(),
         (AgentKind::Agy, Some(_)) => "agy gave no limits, trying again later.".into(),
-        (AgentKind::Agy, None) if plan_wanted => {
-            "Start agy in a Flare tab once to read its plan.".into()
-        }
         _ => String::new(),
     }
 }
@@ -1598,7 +1558,7 @@ mod tests {
             .filter(|p| p.item.is_none())
             .map(|p| (p.name.as_str(), p.y))
             .collect();
-        let usage_h = HEAD_H + 7.0 * PICK_H + SECTION_FOOT;
+        let usage_h = HEAD_H + 6.0 * PICK_H + SECTION_FOOT;
         assert_eq!(
             heads,
             vec![("USAGE", 0.0), ("PERFORMANCE", usage_h + SECTION_SPACE)]
@@ -1606,7 +1566,7 @@ mod tests {
         let first: Vec<(&str, bool)> = p
             .iter()
             .skip(1)
-            .take(7)
+            .take(6)
             .map(|p| (p.id(), p.ticked))
             .collect();
         assert_eq!(
@@ -1615,7 +1575,6 @@ mod tests {
                 ("ai.weekly", true),
                 ("ai.models", true),
                 ("ai.five_hour", false),
-                ("ai.plan", false),
                 ("ai.account", true),
                 ("ai.credits", false),
                 ("ai.agents", false),
@@ -1644,7 +1603,6 @@ mod tests {
                 "ai.weekly",
                 "ai.models",
                 "ai.five_hour",
-                "ai.plan",
                 "ai.account",
                 "ai.credits"
             ],
@@ -1658,7 +1616,6 @@ mod tests {
                 "ai.weekly",
                 "ai.models",
                 "ai.five_hour",
-                "ai.plan",
                 "ai.account",
                 "ai.credits",
                 "ai.agents",
@@ -1672,7 +1629,6 @@ mod tests {
                 "plugin.ci",
                 "ai.models",
                 "ai.five_hour",
-                "ai.plan",
                 "ai.account",
                 "ai.credits",
                 "ai.agents"
@@ -1819,13 +1775,7 @@ mod tests {
         assert_eq!(h, CARD_PAD + BAR_H + CARD_PAD);
         assert!(rows.iter().all(|r| r.item.kind != Kind::Heading));
         // Everything ticked: 5-hour, Weekly, then the words 8 px apart, no hairline.
-        let list = usage_list(&[
-            "ai.weekly",
-            "ai.models",
-            "ai.five_hour",
-            "ai.plan",
-            "ai.credits",
-        ]);
+        let list = usage_list(&["ai.weekly", "ai.models", "ai.five_hour", "ai.credits"]);
         let (rows, h) = card_layout(&list, &all_caps(), &f, &utc);
         let got: Vec<(String, &str, f32, bool)> = rows
             .iter()
@@ -1836,11 +1786,10 @@ mod tests {
             vec![
                 ("5-hour".into(), "30%", 10.0, false),
                 ("Weekly".into(), "15%", 38.0, false),
-                ("Plan".into(), "Pro", 66.0, false),
-                ("Credits".into(), "250 left", 94.0, false),
+                ("Credits".into(), "250 left", 66.0, false),
             ]
         );
-        assert_eq!(h, 114.0 + CARD_PAD);
+        assert_eq!(h, 86.0 + CARD_PAD);
         // The popover says what is left.
         assert!(
             rows[1].item.detail.starts_with("85% left"),
@@ -1866,7 +1815,7 @@ mod tests {
     /// their own heading; the strip takes its room at the top of the usage section.
     #[test]
     fn the_shared_ticks_draw_each_ais_numbers() {
-        let list = usage_list(&["ai.weekly", "ai.models", "ai.plan"]);
+        let list = usage_list(&["ai.weekly", "ai.models", "ai.credits"]);
         let mut f = facts();
         f.strip = true;
         let (rows, _) = card_layout(&list, &all_caps(), &f, &utc);
@@ -1880,7 +1829,7 @@ mod tests {
                 (Kind::Strip, String::new(), 10.0),
                 (Kind::Percent, "Weekly".into(), 40.0),
                 (Kind::Percent, "Fable".into(), 68.0),
-                (Kind::Text, "Plan".into(), 96.0),
+                (Kind::Text, "Credits".into(), 96.0),
             ]
         );
         f.ai = AgentKind::Codex;
@@ -1899,7 +1848,7 @@ mod tests {
                 },
             ],
             plan: Some("Plus".into()),
-            credits: None,
+            credits: Some("5 left".into()),
             at: Some(NOW),
         };
         let (rows, _) = card_layout(&list, &all_caps(), &f, &utc);
@@ -1914,7 +1863,7 @@ mod tests {
                 ("Weekly".into(), "33%".into()),
                 ("Spark".into(), String::new()),
                 ("5-hour".into(), "4%".into()),
-                ("Plan".into(), "Plus".into()),
+                ("Credits".into(), "5 left".into()),
             ]
         );
         assert_eq!(
@@ -1922,7 +1871,7 @@ mod tests {
                 &rows.iter().map(|r| r.item.clone()).collect::<Vec<_>>(),
                 Some("Codex")
             ),
-            "Quick view, Codex: weekly 33 %, 5-hour 4 %, plan Plus. Opens the choices."
+            "Quick view, Codex: weekly 33 %, 5-hour 4 %, credits 5 left. Opens the choices."
         );
     }
 
@@ -1931,7 +1880,7 @@ mod tests {
     /// its heading, 5-hour then Weekly even when the answer gave Weekly first; then the words, after a hairline.
     #[test]
     fn codex_main_rows_come_first_and_every_group_is_5_hour_then_weekly() {
-        let list = usage_list(&["ai.weekly", "ai.models", "ai.five_hour", "ai.plan"]);
+        let list = usage_list(&["ai.weekly", "ai.models", "ai.five_hour", "ai.credits"]);
         let mut f = facts();
         f.ai = AgentKind::Codex;
         let model = |w: Window, name: &str, used: f32| NamedLimit {
@@ -1946,7 +1895,7 @@ mod tests {
                 model(Window::FiveHour, "5-hour", 4.0),
             ],
             plan: Some("Plus".into()),
-            credits: None,
+            credits: Some("12 left".into()),
             at: Some(NOW),
         };
         let (rows, _) = card_layout(&list, &all_caps(), &f, &utc);
@@ -1962,7 +1911,7 @@ mod tests {
                 ("Spark".into(), String::new(), false),
                 ("5-hour".into(), "4%".into(), false),
                 ("Weekly".into(), "7%".into(), false),
-                ("Plan".into(), "Plus".into(), true),
+                ("Credits".into(), "12 left".into(), true),
             ]
         );
         // The popover's Model limits value is the first row drawn.
@@ -1977,6 +1926,89 @@ mod tests {
             got,
             vec![(0, 10.0), (1, 10.0), (-1, 64.0), (0, 84.0), (1, 84.0)]
         );
+    }
+
+    /// Rule 1534: the account row sits at its place in the list among the words, both ways, 30 px tall; none when
+    /// the AI has no account to show; a full row in Dials. The main limits still come first (rule 1462).
+    #[test]
+    fn the_account_row_follows_the_list_order() {
+        let mut f = facts();
+        f.account = true;
+        let got = |list: &[QuickSection], f: &Facts| -> Vec<(&'static str, i32, f32, f32)> {
+            card_layout(list, &all_caps(), f, &utc)
+                .0
+                .iter()
+                .map(|r| (r.item.id, r.col, r.y, r.h))
+                .collect()
+        };
+        // Account before Credits, as the defaults list them.
+        let list = usage_list(&["ai.weekly", "ai.account", "ai.credits"]);
+        assert_eq!(
+            got(&list, &f),
+            vec![
+                ("ai.weekly", -1, 10.0, BAR_H),
+                ("ai.account", -1, 38.0, ACCOUNT_ROW_H),
+                ("ai.credits", -1, 76.0, BAR_H),
+            ]
+        );
+        assert_eq!(card_layout(&list, &all_caps(), &f, &utc).1, 96.0 + CARD_PAD);
+        // Credits moved above Account: the rows follow.
+        let mut moved = list.clone();
+        moved[0].items = ids(&["ai.weekly", "ai.credits", "ai.account", "ai.agents"]);
+        assert_eq!(
+            got(&moved, &f),
+            vec![
+                ("ai.weekly", -1, 10.0, BAR_H),
+                ("ai.credits", -1, 38.0, BAR_H),
+                ("ai.account", -1, 66.0, ACCOUNT_ROW_H),
+            ]
+        );
+        // No account known: no row and no room.
+        let mut none = f.clone();
+        none.account = false;
+        assert_eq!(
+            got(&moved, &none),
+            vec![
+                ("ai.weekly", -1, 10.0, BAR_H),
+                ("ai.credits", -1, 38.0, BAR_H)
+            ]
+        );
+        // Only Account ticked and no account known: the card shows nothing.
+        let only = usage_list(&["ai.account"]);
+        assert_eq!(
+            card_layout(&only, &all_caps(), &none, &utc),
+            (Vec::new(), 0.0)
+        );
+        // Account listed above Weekly: the main limits still come first (rule 1462), then Account.
+        let mut first = usage_list(&["ai.account", "ai.weekly"]);
+        first[0].items = ids(&["ai.account", "ai.weekly"]);
+        assert_eq!(
+            got(&first, &f),
+            vec![
+                ("ai.weekly", -1, 10.0, BAR_H),
+                ("ai.account", -1, 38.0, ACCOUNT_ROW_H),
+            ]
+        );
+        // Dials: the dials fill their row, then Account takes a full row of its own, in the list's order with the
+        // words.
+        let mut dials = usage_list(&["ai.weekly", "ai.account", "ai.credits", "ai.agents"]);
+        dials[0].style = SectionStyle::Dials;
+        assert_eq!(
+            got(&dials, &f),
+            vec![
+                ("ai.weekly", 0, 10.0, DIAL_H),
+                ("ai.agents", 1, 10.0, DIAL_H),
+                ("ai.account", -1, 64.0, ACCOUNT_ROW_H),
+                ("ai.credits", -1, 102.0, BAR_H),
+            ]
+        );
+        // The account row is never part of the card's accessible label (rule 1534).
+        let (rows, _) = card_layout(&list, &all_caps(), &f, &utc);
+        let label = accessible(
+            &rows.iter().map(|r| r.item.clone()).collect::<Vec<_>>(),
+            None,
+        );
+        assert!(!label.to_lowercase().contains("account"), "{label}");
     }
 
     /// The card is never empty: only Model limits ticked with none to draw shows one "–" row (rule 1404).
@@ -2012,43 +2044,10 @@ mod tests {
         let (rows, _) = card_layout(&list, &all_caps(), &f, &utc);
         assert_eq!(rows.len(), 1, "an n/a row alone is still drawn");
         assert_eq!(
-            other_problem(AgentKind::Codex, Some(Failure::Expired), false),
+            other_problem(AgentKind::Codex, Some(Failure::Expired)),
             "Open Codex to refresh its login."
         );
-        assert_eq!(
-            other_problem(AgentKind::Agy, None, true),
-            "Start agy in a Flare tab once to read its plan."
-        );
-        assert_eq!(
-            other_problem(AgentKind::Claude, Some(Failure::Busy), true),
-            ""
-        );
-    }
-
-    /// Rule 1529: Claude's foot names a missing plan only after a try, and a sign-in problem wins.
-    #[test]
-    fn claude_says_why_there_is_no_plan() {
-        let f = claude_foot(None, AccountNote::Asking, false, true, &utc);
-        assert_eq!(f.problem, "", "still asking");
-        let f = claude_foot(Some(1), AccountNote::Fine, false, true, &utc);
-        assert_eq!(f.problem, CLAUDE_NO_PLAN);
-        let f = claude_foot(Some(1), AccountNote::Fine, true, false, &utc);
-        assert_eq!(f.problem, "", "the plan is known or not ticked");
-        let f = claude_foot(
-            None,
-            AccountNote::Failed(Failure::NoLogin, 0),
-            false,
-            true,
-            &utc,
-        );
-        assert_eq!(f.problem, "Not signed in to Claude Code.");
-        let f = claude_foot(
-            None,
-            AccountNote::Failed(Failure::Busy, 0),
-            true,
-            true,
-            &utc,
-        );
-        assert!(f.problem.starts_with("Anthropic is busy"), "{}", f.problem);
+        assert_eq!(other_problem(AgentKind::Agy, None), "");
+        assert_eq!(other_problem(AgentKind::Claude, Some(Failure::Busy)), "");
     }
 }

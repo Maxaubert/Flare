@@ -1541,8 +1541,8 @@ impl SettingsCtl {
             Effect::SignIn(ai, id) => {
                 self.accounts_sign_in(ai, &id);
             }
-            // Only the window reads the store at start.
-            Effect::Loaded => self.rebuild(),
+            // Only the window reads the store at start, and hears a sign-in tab end.
+            Effect::Loaded | Effect::Added(_) => self.rebuild(),
         }
     }
 

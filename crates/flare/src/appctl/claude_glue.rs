@@ -48,10 +48,11 @@ impl AppCtl {
         let armed = self.hub.armed_agent(id).is_some();
         // The screen is read for a Claude tab only, and its box only when Claude is not busy (this runs on every
         // drained batch of terminal output while a job waits).
-        let busy = claude
-            && (self.hub.working(id)
-                || self.hub.question_up(id)
-                || flare_agent::question::looks_like_question(&h.question_rows()));
+        let working = claude && self.hub.working(id);
+        let question = claude
+            && (self.hub.question_up(id)
+                || (!working && flare_agent::question::looks_like_question(&h.question_rows())));
+        let busy = working || question;
         let prompt_box = (claude && !busy)
             .then(|| {
                 flare_agent::question::prompt_text(
@@ -66,6 +67,8 @@ impl AppCtl {
             claude,
             other_agent: !claude && (here || armed),
             busy,
+            question,
+            held: false,
             prompt_box,
             at_prompt: self.hub.at_prompt(id),
             shell: h.shell_id(),
@@ -318,6 +321,8 @@ impl AppCtl {
 
     /// Moves the ends on with the tabs as they are now.
     pub(super) fn claude_step(&mut self) {
+        // A sign-in tab whose sign-in ended has its account read (rule 1581).
+        self.sign_in_step();
         // Open tabs on their way to another account (rule 1544) are handed to the runner once at rest.
         self.account_moves_step();
         if !self.claude_run.active() {

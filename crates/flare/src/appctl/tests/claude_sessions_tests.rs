@@ -20,10 +20,15 @@ fn id_of(f: &Fx, cwd: &str) -> String {
     f.ids()[i].clone()
 }
 
-/// The shell of `cwd` printed its prompt (Flare's prompt hook reports the folder).
+/// The shell of `cwd` printed its prompt (Flare's prompt hook reports the folder: OSC 7 for a Mac folder, which OSC 9;9
+/// does not take).
 fn prompt(f: &Fx, cwd: &str) {
     let before = f.ctl.borrow().hub.prompts_seen(&id_of(f, cwd));
-    f.say(cwd, &format!("\x1b]9;9;{cwd}\x07"));
+    if cwd.starts_with('/') {
+        f.say(cwd, &format!("\x1b]7;file://{cwd}\x07"));
+    } else {
+        f.say(cwd, &format!("\x1b]9;9;{cwd}\x07"));
+    }
     f.pump_until("the prompt report", |f| {
         f.ctl.borrow().hub.prompts_seen(&id_of(f, cwd)) > before
     });
@@ -686,5 +691,144 @@ fn a_new_claude_is_never_moved_onto_the_tabs_old_conversation() {
     assert_eq!(f.ctl.borrow().hub.claude_session(&a), None);
     f.ctl.borrow_mut().quick_account_picked("3fa9c2d1");
     later(&f, 1000);
+    assert_eq!(written(&f, "C:\\a"), "");
+}
+
+/// Claude of a named session draws its empty box: the session's name in the top rule (recorded, rule 1582).
+fn named_box(f: &Fx, cwd: &str) {
+    let id = id_of(f, cwd);
+    let rule = "\u{2500}".repeat(40);
+    f.say(
+        cwd,
+        &format!(
+            "\x1b[2J\x1b[H{} fix login \u{2500}\r\n\u{276f}\u{a0}\r\n{rule}\r\n  named",
+            "\u{2500}".repeat(28)
+        ),
+    );
+    f.pump_until("the named box", |f| {
+        let c = f.ctl.borrow();
+        let h = c.handle_of(&id).expect("a handle");
+        h.typed_tail(1) == ["  named"]
+    });
+}
+
+/// Rule 1582: a Claude whose session has a name moves as any other, and "End Claude session" ends it.
+#[test]
+fn a_named_session_moves_and_ends() {
+    let f = fx();
+    with_accounts(&f);
+    f.open_tabs(&["C:\\a", "C:\\b"]);
+    idle_claude(&f, "C:\\a");
+    let b = idle_claude(&f, "C:\\b");
+    named_box(&f, "C:\\a");
+    named_box(&f, "C:\\b");
+    pick(&f, &b, END_TAB);
+    f.pump_until("b's exit", |f| written(f, "C:\\b") == "/exit");
+    f.ctl.borrow_mut().quick_account_picked("3fa9c2d1");
+    f.pump_until("a's exit", |f| written(f, "C:\\a") == "/exit");
+}
+
+/// Rule 1583: a tab that moved once, untouched since (its new Claude resumed by itself, nothing typed), moves again: the
+/// old shell's prompt never counts as the new shell's.
+#[test]
+fn a_moved_tab_moves_again_with_no_key_typed_in_it() {
+    let f = fx_with(Opts {
+        shells: Some(vec![resume_pwsh()]),
+        ..Opts::default()
+    });
+    f.start_restore_and_wait();
+    with_accounts(&f);
+    f.open_tabs(&["C:\\a"]);
+    let a = idle_claude(&f, "C:\\a");
+    f.ctl.borrow_mut().quick_account_picked("3fa9c2d1");
+    f.pump_until("a's exit", |f| written(f, "C:\\a") == "/exit");
+    boxed(&f, "C:\\a", "/exit");
+    later(&f, ENTER_AFTER_MS);
+    f.pump_until("a's Enter", |f| written(f, "C:\\a") == "/exit\r");
+    prompt(&f, "C:\\a");
+    f.pump_until("a's new shell", |f| f.made_with("C:\\a").len() == 2);
+    // The resumed Claude draws its empty box in the new shell; nobody types.
+    let rule = "\u{2500}".repeat(40);
+    let new = f.made_with("C:\\a")[1].clone();
+    new.feed(
+        format!(
+            "\x1b]0;\u{2733} Claude Code\x07\r\n{rule}\r\n\u{276f} \r\n{rule}\r\n  auto mode on"
+        )
+        .as_bytes(),
+    );
+    f.ctl
+        .borrow()
+        .hub
+        .queue_poll_answer(&a, true, Some(flare_agent::kinds::DetectedAgent::Claude));
+    f.pump_until("claude again", |f| {
+        let t = f.ctl.borrow().claude_facts(&a);
+        t.claude && !t.busy && t.prompt_box.as_deref() == Some("")
+    });
+    f.ctl
+        .borrow_mut()
+        .quick_account_picked(crate::accounts::DEFAULT_ID);
+    f.pump_until("the second exit", |_| new.written() == b"/exit");
+}
+
+/// Rules 1580 and 1581: "Add account" opens the sign-in tab; once its sign-in ended the account shows its email and
+/// plan, is in use, and the open Claude tabs move to it. Before that nothing switches.
+#[test]
+fn an_added_account_is_in_use_once_its_sign_in_ends() {
+    let f = fx_with(Opts {
+        shells: Some(vec![resume_pwsh()]),
+        ..Opts::default()
+    });
+    f.start_restore_and_wait();
+    let io = with_accounts(&f);
+    f.open_tabs(&["C:\\a"]);
+    idle_claude(&f, "C:\\a");
+    let before = f.ids();
+    f.ctl.borrow_mut().quick_account_add();
+    f.pump_until("the sign-in tab", |f| f.ids().len() == before.len() + 1);
+    let at = f
+        .ids()
+        .iter()
+        .position(|t| !before.contains(t))
+        .expect("the sign-in tab");
+    let home = f.cwds()[at].clone();
+    let hub = f.ctl.borrow().accounts_hub().expect("the accounts");
+    let active = || hub.borrow().store().active_id("claude").to_string();
+    let new = hub.borrow().store().claude.list.last().unwrap().id.clone();
+    later(&f, 1000);
+    assert_eq!(active(), crate::accounts::DEFAULT_ID, "still signing in");
+    io.set_read("claude", &new, "new@example.com", "Max 5x");
+    io.set_status("claude", &new, crate::accounts::Status::SignedIn);
+    prompt(&f, &home);
+    f.pump_until("the switch", |_| active() == new);
+    let info = hub.borrow().info();
+    let row = info.rows.iter().find(|r| r.id == new).expect("its row");
+    assert_eq!(
+        (row.email.as_str(), row.plan.as_str()),
+        ("new@example.com", "Max 5x")
+    );
+    f.pump_until("a's exit", |f| written(f, "C:\\a") == "/exit");
+    crate::accounts::set_active_dir("claude", None);
+}
+
+/// Rule 1580: the sign-in tab closed with no login: the account was read, and the account in use stays.
+#[test]
+fn a_closed_sign_in_tab_with_no_login_switches_nothing() {
+    let f = fx();
+    let io = with_accounts(&f);
+    f.open_tabs(&["C:\\a"]);
+    idle_claude(&f, "C:\\a");
+    let before = f.ids();
+    f.ctl.borrow_mut().quick_account_add();
+    f.pump_until("the sign-in tab", |f| f.ids().len() == before.len() + 1);
+    let tab = f.ids().into_iter().find(|t| !before.contains(t)).unwrap();
+    let hub = f.ctl.borrow().accounts_hub().expect("the accounts");
+    let new = hub.borrow().store().claude.list.last().unwrap().id.clone();
+    f.ctl.borrow_mut().close_now(&tab);
+    f.pump_until("the last read", |_| !hub.borrow().signing_in());
+    assert!(io.calls().contains(&format!("read claude {new}")));
+    assert_eq!(
+        hub.borrow().store().active_id("claude"),
+        crate::accounts::DEFAULT_ID
+    );
     assert_eq!(written(&f, "C:\\a"), "");
 }
