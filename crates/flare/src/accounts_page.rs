@@ -306,18 +306,19 @@ impl AccountsHub {
                     );
                 }
                 if a.of(ai).is_some_and(|x| x.default_removed) {
-                    Self::look(io, post, ai);
+                    Self::look(io, post, ai, false);
                 }
             }
         });
     }
 
     /// Looks whether a removed default account's home is signed in again (rule 1603): its files first, and its status
-    /// only when they hold a login, so nothing runs for a home that is signed out. On a worker.
-    fn look(io: &dyn AccountsIo, post: &Post, ai: &'static str) {
+    /// only when they hold a login, so nothing runs for a home that is signed out. With `page` Codex is asked anyway: its
+    /// login may be in the system's keyring, where no file tells. On a worker.
+    fn look(io: &dyn AccountsIo, post: &Post, ai: &'static str, page: bool) {
         let read = io.read(ai, DEFAULT_ID);
-        let back =
-            (read.login || read.email.is_some()) && io.check(ai, DEFAULT_ID) == Status::SignedIn;
+        let back = (read.login || read.email.is_some() || (page && ai == "codex"))
+            && io.check(ai, DEFAULT_ID) == Status::SignedIn;
         Self::say(
             post,
             if back {
@@ -341,7 +342,7 @@ impl AccountsHub {
                 continue;
             }
             self.looked.insert(ai, now);
-            self.work("look", move |io, post| Self::look(io, post, ai));
+            self.work("look", move |io, post| Self::look(io, post, ai, true));
         }
     }
 
@@ -865,6 +866,16 @@ impl AccountsHub {
             self.now_in_use(ai);
         }
         Effect::Removed(ai, was_active)
+    }
+
+    /// This Claude account was removed and its folder is deleted (rule 1602): a Claude started in a shell that still
+    /// names the folder keeps its conversations there, in no store another account reads.
+    pub fn claude_gone(&self, id: &str) -> bool {
+        let a = &self.store.claude;
+        self.loaded
+            && id != DEFAULT_ID
+            && a.find(id).is_none()
+            && !a.leaving.iter().any(|x| x == id)
     }
 
     /// A removed account's folder is still there (rule 1602).
@@ -1508,6 +1519,28 @@ mod tests {
         assert!(row(&h3, "claude", DEFAULT_ID).is_some());
         assert_eq!(h3.store().active_id("claude"), "3fa9c2d1");
         crate::accounts::set_active_dir("claude", None);
+    }
+
+    /// Rule 1603: a removed Codex account whose login is in the system's keyring (no file tells) is found when the page
+    /// opens; the start asks no program for it.
+    #[test]
+    fn a_login_no_file_shows_is_found_when_the_page_opens() {
+        let (mut h, io, seen) = hub();
+        h.start();
+        settle(&mut h, &seen);
+        h.remove("codex", DEFAULT_ID);
+        settle(&mut h, &seen);
+        assert!(h.no_account("codex"));
+        io.set_status("codex", DEFAULT_ID, Status::SignedIn);
+        io.calls.lock().unwrap().clear();
+        h.start();
+        settle(&mut h, &seen);
+        assert!(!io.calls().contains(&"check codex default".to_string()));
+        assert!(h.no_account("codex"));
+        h.page_shown();
+        settle(&mut h, &seen);
+        assert!(row(&h, "codex", DEFAULT_ID).is_some());
+        crate::accounts::set_active_dir("codex", None);
     }
 
     /// Rule 1600: a sign-out that fails keeps the row and says why, and asking again clears the line.

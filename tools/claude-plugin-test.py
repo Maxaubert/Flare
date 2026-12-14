@@ -1,4 +1,4 @@
-"""Checks the bundled Claude plugin's hooks module with Claude Code's own tools (rule 1580).
+"""Checks the bundled Claude plugin's hooks module with Claude Code's own tools (rule 1604).
 
 It renders crates/flare-agent/claude-plugin into a temp folder (placeholders swapped for real paths, the MCP
 hooks and server left out), copies crates/flare-agent/claude-plugin-tests/*.test.ts into its tests folder, and runs

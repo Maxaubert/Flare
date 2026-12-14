@@ -859,3 +859,35 @@ fn a_typed_login_opens_one_sign_in_tab_for_each_account() {
     assert_eq!(typed(&f), "opening");
     f.pump_until("a new one", |f| f.ids().len() == tabs + 3);
 }
+
+/// Rule 1602: an account is removed while its tab is at the shell's prompt, so its folder goes at once. A Claude started
+/// there later has its conversation in a folder no other account reads: it is never ended to resume it elsewhere, not by
+/// the removal and not by a later switch.
+#[test]
+fn a_claude_started_in_a_deleted_accounts_shell_is_left_alone() {
+    let f = fx_with(Opts {
+        shells: Some(vec![resume_pwsh()]),
+        ..Opts::default()
+    });
+    f.start_restore_and_wait();
+    let io = with_accounts(&f);
+    f.ctl.borrow_mut().quick_account_picked("3fa9c2d1");
+    f.open_tabs(&["C:\\a"]);
+    f.ctl
+        .borrow_mut()
+        .quick_account_picked(crate::accounts::DEFAULT_ID);
+    remove_account(&f, "3fa9c2d1");
+    let hub = f.ctl.borrow().accounts_hub().expect("the accounts");
+    f.pump_until("the folder", |_| !hub.borrow().leaving());
+    assert!(io.calls().contains(&"remove claude 3fa9c2d1".to_string()));
+    idle_claude(&f, "C:\\a");
+    later(&f, 2000);
+    f.ctl.borrow_mut().quick_account_picked("5be0a7c4");
+    f.ctl
+        .borrow_mut()
+        .quick_account_picked(crate::accounts::DEFAULT_ID);
+    later(&f, 2000);
+    assert_eq!(written(&f, "C:\\a"), "");
+    assert_eq!(f.made_with("C:\\a").len(), 1);
+    crate::accounts::set_active_dir("claude", None);
+}

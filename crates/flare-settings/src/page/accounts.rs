@@ -229,11 +229,15 @@ impl AccountRow {
     pub fn menu(&self) -> Vec<&'static str> {
         let mut out = vec![CHANGE_AVATAR, DEFAULT_AVATAR];
         // agy keeps one login on this PC (rule 1533): Flare never starts its sign-in, so neither choice is offered.
+        let keep = matches!(self.notice, Some(crate::accounts::Notice::Changed { .. }));
         if self.ai != "agy" {
             out.push(SIGN_IN);
-            if matches!(self.notice, Some(crate::accounts::Notice::Changed { .. })) {
-                out.push(KEEP_LOGIN);
-            }
+        }
+        // For agy too: it is the only way to end its notice (rule 1606).
+        if keep {
+            out.push(KEEP_LOGIN);
+        }
+        if self.ai != "agy" {
             out.push(OPEN_FOLDER);
             out.push(REMOVE);
         }
@@ -469,6 +473,11 @@ mod tests {
             assert_eq!(r.sign_in_button(), "Sign in again");
             assert!(r.menu().contains(&KEEP_LOGIN));
         }
+        // agy's login changed outside Flare: Flare never starts its sign-in, and the notice still has a way to end.
+        let mut agy = sample("agy", "default", true);
+        agy.notice = r.notice.clone();
+        assert_eq!(agy.sign_in_button(), "");
+        assert_eq!(agy.menu(), [CHANGE_AVATAR, DEFAULT_AVATAR, KEEP_LOGIN]);
         r.notice = Some(Notice::Same);
         assert!(r.note().starts_with("The same login as another row."));
         assert_eq!(r.sign_in_button(), "Sign in again");

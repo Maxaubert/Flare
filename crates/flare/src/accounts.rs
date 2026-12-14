@@ -151,6 +151,26 @@ pub fn picks_of_env(env: &[(String, String)]) -> Vec<(String, String)> {
         .collect()
 }
 
+/// The account variables this process inherited that name an extra account's folder (rule 1607): a Flare started from a
+/// Flare tab has them, and they are that tab's, never the user's own home. `get` reads a variable.
+pub fn inherited_account_vars(get: &dyn Fn(&str) -> Option<String>) -> Vec<&'static str> {
+    AIS.into_iter()
+        .filter_map(var_of)
+        .filter(|var| {
+            get(var).is_some_and(|v| !picks_of_env(&[((*var).to_string(), v)]).is_empty())
+        })
+        .collect()
+}
+
+/// Drops them, so the default accounts are the user's own home: without this "Remove and sign out" on the default
+/// account would sign the extra one out. `main` calls it first, before any thread starts.
+pub fn forget_inherited_accounts() {
+    for var in inherited_account_vars(&|k| std::env::var(k).ok()) {
+        // SAFETY: the first thing `main` does; no other thread runs yet.
+        unsafe { std::env::remove_var(var) };
+    }
+}
+
 // ---- the active folders the usage sources read ----
 
 static ACTIVE: RwLock<[Option<PathBuf>; 2]> = RwLock::new([None, None]);
@@ -315,8 +335,9 @@ pub fn sign_out_opts(ai: &str) -> crate::agy_usage::RunOpts {
 }
 
 /// Signs the default account out with the AI's own command (rule 1600). `read` and `check` look at the same home: an
-/// account with no login there is out already, and the program's own "done" counts only once they agree. The error is a
-/// line for the row, in Flare's words: the program's output is never shown or logged.
+/// account they both find no login for is out already, and the program's own word, good or bad, never counts against
+/// them. The files alone do not say it: Codex can keep its login in the system's keyring. The error is a line for the
+/// row, in Flare's words: the program's output is never shown or logged.
 pub fn sign_out_with(
     ai: &str,
     program: Option<&Path>,
@@ -333,14 +354,17 @@ pub fn sign_out_with(
         let r = read();
         r.login || r.email.is_some()
     };
-    if !there() {
+    let files = there();
+    if !files && check() == Status::SignedOut {
         return Ok(());
     }
     let Some(program) = program else {
         return not("its program was not found on this PC");
     };
     match crate::agy_usage::run_with(program, args, &sign_out_opts(ai), max) {
-        Ok((Some(0), _)) if !there() || check() == Status::SignedOut => Ok(()),
+        // Its files went with the login (for Claude they always tell: what is left then is a key the user set up).
+        Ok((Some(0), _)) if (files || ai == "claude") && !there() => Ok(()),
+        _ if check() == Status::SignedOut => Ok(()),
         Ok((Some(0), _)) => not("its login is still there"),
         Ok(_) => not("its sign-out failed"),
         Err(crate::usage_api::Failure::Network) => not("it did not answer in time"),
@@ -1247,6 +1271,7 @@ mod tests {
     fn a_sign_out_counts_only_once_the_login_is_gone() {
         let tmp = tempfile::tempdir().expect("a temp dir");
         let login = tmp.path().join("login");
+        let keyring = tmp.path().join("keyring");
         let script = |name: &str, win: &str, unix: &str| {
             let p = tmp
                 .path()
@@ -1268,15 +1293,22 @@ mod tests {
             login: login.is_file(),
             ..Default::default()
         };
-        let ask = |p: Option<&Path>, max: u64| {
+        let ask_for = |ai: &str, p: Option<&Path>, max: u64| {
             sign_out_with(
-                "claude",
+                ai,
                 p,
                 &read,
-                &|| Status::SignedIn,
+                &|| {
+                    if login.is_file() || keyring.is_file() {
+                        Status::SignedIn
+                    } else {
+                        Status::SignedOut
+                    }
+                },
                 Duration::from_millis(max),
             )
         };
+        let ask = |p: Option<&Path>, max: u64| ask_for("claude", p, max);
         let works = script(
             "works",
             "if \"%1 %2\"==\"auth logout\" del \"%~dp0login\"",
@@ -1298,6 +1330,52 @@ mod tests {
         assert!(login.is_file());
         assert_eq!(ask(Some(&works), 20_000), Ok(()));
         assert!(!login.is_file());
+        // A login the files do not show (Codex in the system's keyring): it is signed out too, never only taken off the
+        // list, and the sign-out's word is not enough for it.
+        std::fs::write(&keyring, "x").unwrap(); // sync-ok: test fixture
+        assert!(err(ask_for("codex", Some(&lies), 20_000)).contains("its login is still there"));
+        let codex = script(
+            "codex",
+            "if \"%1\"==\"logout\" del \"%~dp0keyring\"",
+            "[ \"$1\" = \"logout\" ] && rm \"$(dirname \"$0\")/keyring\"",
+        );
+        assert_eq!(ask_for("codex", Some(&codex), 20_000), Ok(()));
+        assert!(!keyring.is_file(), "the program ran");
+        // The login went and the program still ended badly: it is out.
+        std::fs::write(&login, "x").unwrap(); // sync-ok: test fixture
+        let odd = script(
+            "odd",
+            "del \"%~dp0login\"\r\nexit /b 3",
+            "rm \"$(dirname \"$0\")/login\"; exit 3",
+        );
+        assert_eq!(ask(Some(&odd), 20_000), Ok(()));
+    }
+
+    /// Rule 1607: a Flare started from a Flare tab on an extra account drops that tab's variable, so its default account
+    /// is the user's own home and "Remove and sign out" never signs the extra one out; a folder the user chose stays.
+    #[test]
+    fn an_inherited_extra_account_is_never_the_default_one() {
+        let of = |claude: &str, codex: &str| {
+            let (claude, codex) = (claude.to_string(), codex.to_string());
+            inherited_account_vars(&move |k| match k {
+                CLAUDE_VAR => Some(claude.clone()),
+                CODEX_VAR => Some(codex.clone()),
+                _ => None,
+            })
+        };
+        assert_eq!(
+            of("any/profile/accounts/claude/3fa9c2d1", "D:/my-codex"),
+            [CLAUDE_VAR]
+        );
+        assert_eq!(
+            of("D:/my-claude", "any/profile/accounts/codex/3fa9c2d1"),
+            [CODEX_VAR]
+        );
+        assert!(of("D:/my-claude", "").is_empty());
+        let main = include_str!("main.rs");
+        let body = &main[main.find("\nfn main() {").expect("main")..];
+        let at = |s: &str| body.find(s).expect(s);
+        assert!(at("accounts::forget_inherited_accounts();") < at("ship_ctl::bootstrap();"));
     }
 
     /// Rule 1533: the default Codex account is always the user's own home, even while an extra one is in use (its

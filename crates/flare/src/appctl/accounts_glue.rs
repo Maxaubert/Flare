@@ -369,7 +369,17 @@ impl AppCtl {
     fn move_facts(&self, id: &str) -> (crate::claude_sessions::TabFacts, String) {
         let mut f = self.claude_facts(id);
         f.session = self.hub.claude_session(id).map(str::to_string);
-        (f, self.tab_claude_account(id))
+        let account = self.tab_claude_account(id);
+        // A removed account whose folder is deleted: a Claude started there since then keeps its conversation in a folder
+        // no other account reads, so it is never ended to resume it elsewhere (rule 1602).
+        if self
+            .accounts
+            .as_ref()
+            .is_some_and(|h| h.borrow().claude_gone(&account))
+        {
+            f.session = None;
+        }
+        (f, account)
     }
 
     /// Claude's account in use became `to` (rule 1544): every open Claude tab under another account is to move.

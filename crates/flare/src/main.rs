@@ -129,6 +129,9 @@ mod ui_tests;
 slint::include_modules!();
 
 fn main() {
+    // A Flare started from a Flare tab never takes that tab's account for the user's own (rule 1607). First: no thread
+    // runs yet.
+    accounts::forget_inherited_accounts();
     // Velopack's hooks may end the process here, before anything else starts.
     ship_ctl::bootstrap();
     startup_trace::mark(startup_trace::Phase::Main);

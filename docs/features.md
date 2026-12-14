@@ -3583,4 +3583,4 @@ remove account, add new ones there too".
   in the "Claude sessions" menu stands: the tab is not started again. Removing the account in use moves the open
   Claude tabs to the default account, else to the next one.
 - **Spec.** `docs/superpowers/specs/2026-12-13-accounts-design.md`. Rules 1533 to 1546, 1582 to 1587 and
-  1600 to 1606.
+  1600 to 1607.

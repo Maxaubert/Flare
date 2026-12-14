@@ -6965,7 +6965,9 @@ out". A yes runs the AI's own command (`claude auth logout`, `codex logout`) in 
 no window, a 20 s budget, no account variable set and Claude's key and token variables taken out. Flare itself deletes
 and edits no file in `~/.claude` or `~/.codex`. The row leaves only once the login is really gone (its files, else the
 status check), not on the program's word; until then it says "Signing out…". A sign-out that fails keeps the row and
-says why in Flare's own words, never the program's output. An account with no login there runs nothing and leaves.
+says why in Flare's own words, never the program's output. An account with no login there runs no sign-out and leaves,
+but only when the status check says so too: Codex can keep its login in the system's keyring, which no file shows, and
+that one is signed out as well.
 No test may run the real program for the default account: it would sign the developer out. Held by
 `the_sign_out_is_the_ais_own_command_in_the_default_home` and `a_sign_out_counts_only_once_the_login_is_gone`
 (`flare` `accounts.rs`, a script in a temp folder), `the_default_account_signs_out_leaves_and_comes_back_signed_in` and
@@ -6988,7 +6990,10 @@ runs that AI under it, is being restored under it, or is its sign-in tab. It is 
 they moved or closed; a delete that fails is tried again a minute later and after a restart. The user's own folder has no
 path there, so it is never one of them. Claude tabs on a removed
 account that was not in use move to the one in use. After a removal every Claude resume keeps `--allow-account-switch`,
-also with one account left, as the conversations may be another account's. Held by
+also with one account left, as the conversations may be another account's. Once the folder is deleted, a Claude started
+in a shell that still names it makes a folder of its own there, with conversations no other account reads: it is never
+ended to move it, as its conversation would not be found. Held by `a_claude_started_in_a_deleted_accounts_shell_is_left_alone`
+(`appctl` `claude_sessions_tests.rs`),
 `a_removed_folder_waits_for_its_tabs` (`accounts_page.rs`) and
 `a_tab_on_a_removed_account_not_in_use_moves_to_the_one_in_use` (`appctl` `claude_sessions_tests.rs`). Source: found
 2026-12-14 in the work on rule 1600.
@@ -6996,9 +7001,9 @@ also with one account left, as the conversations may be another account's. Held 
 1603. **A removed default account stays away until its home is signed in again.** `accounts.json` keeps the removal, so a
 restart does not bring the row back. Flare looks at start, when the Accounts page opens and when a usage answer comes
 with no account listed, at most once a minute: the login files first, then the status check, and only "Signed in" lists
-it again. It comes back not in use, unless no account is. Held by
-`the_default_account_signs_out_leaves_and_comes_back_signed_in` (`accounts_page.rs`) and the `flare-settings`
-`accounts.rs` tests. Source: Max, 2026-12-14 ("i should be able to remove the active account in settings"; he chose "Remove and sign out").
+it again. When the page opens Codex is asked also with no login file (a login in the system's keyring). It comes back not in use, unless no account is. Held by
+`the_default_account_signs_out_leaves_and_comes_back_signed_in` and `a_login_no_file_shows_is_found_when_the_page_opens`
+(`accounts_page.rs`) and the `flare-settings` `accounts.rs` tests. Source: Max, 2026-12-14 ("i should be able to remove the active account in settings"; he chose "Remove and sign out").
 
 1604. **"/login" typed in a Claude tab of Flare never overwrites an account.** Claude keeps one login per folder, so its
 own "/login" writes over the account the tab runs on. The plugin's hooks module (`claude-plugin/hooks/login.ts`,
@@ -7024,9 +7029,16 @@ tests of rule 1604. Source: issue #402.
 
 1606. **A login that changed, and one login on two rows, are said on the row.** When an account's email becomes another
 one, its row says which it was and offers "Sign in again" (to get the old one back) and "Keep this login" in the ⋯
-menu, which ends the notice. Of two rows of one AI with one email (the case of the letters does not count), one says
+menu, which ends the notice (agy's row has only the second, as Flare never starts its sign-in). Of two rows of one AI with one email (the case of the letters does not count), one says
 so: the one that changed, else the later. The quick view's menu shows "Login changed" or "Same login" where the plan
 is. This also catches `claude auth login` and `codex login` typed in a shell, which Flare cannot answer. The log never
 names an email. Held by the notice tests of `flare-settings` `accounts.rs` and `page/accounts.rs`,
 `a_changed_or_shared_login_is_said_on_the_row` (`accounts_page.rs`) and the images of
 `the_default_account_is_removed_from_the_page` (`FLARE_ACCOUNTS_SHOTS`). Source: issue #402.
+
+1607. **A Flare started from a Flare tab never takes that tab's account for the user's own.** The tab's `CLAUDE_CONFIG_DIR`
+or `CODEX_HOME` names an extra account's folder, and the new Flare would read it as its default account: "Remove and sign
+out" there would sign the extra account out, and its new tabs would run under it. `main` drops such a variable before
+anything else (a folder named `accounts/<ai>/<8 hex>`, of any profile); a folder the user chose stays. Held by
+`an_inherited_extra_account_is_never_the_default_one` (`flare` `accounts.rs`). Source: found 2026-12-14 in the review of
+rule 1600.
