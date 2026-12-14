@@ -1186,7 +1186,12 @@ impl Emulator {
                             1
                         };
                         BoxCell {
-                            c: if cell.c == '\0' { ' ' } else { cell.c },
+                            // A tab that jumped over blank cells leaves its sign in the first (agy draws with tabs).
+                            c: if matches!(cell.c, '\0' | '\t') {
+                                ' '
+                            } else {
+                                cell.c
+                            },
                             width,
                             caret: cell.flags.contains(Flags::INVERSE),
                             ghost: cell.flags.contains(Flags::DIM)
@@ -1196,6 +1201,11 @@ impl Emulator {
                                         | Color::Indexed(8)
                                 )
                                 || matches!(cell.fg, Color::Spec(c) if is_hint_grey(c.r, c.g, c.b)),
+                            fill: cell.bg != Color::Named(NamedColor::Background),
+                            cyan: matches!(
+                                cell.fg,
+                                Color::Named(NamedColor::Cyan) | Color::Indexed(6)
+                            ),
                         }
                     })
                     .collect();

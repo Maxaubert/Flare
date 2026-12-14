@@ -13,9 +13,206 @@
 //! 2026-11-14): Ctrl+A and Ctrl+E go to the start and end of the line, Alt+B and Alt+F jump a word back and
 //! forward, Alt+D deletes to the end of the word, Ctrl+Backspace (Windows, ^H) and Option+Delete (macOS, ESC DEL)
 //! delete the word before the caret, Ctrl+_ undoes the last edit. A word is a run of letters and digits.
+//!
+//! Codex and Antigravity (agy) too, since 2026-12-14: what each one draws and which keys its editor takes is a row of
+//! `AgentPrompt`, measured on the real programs (`tests/agent_record.rs`).
+
+use flare_agent::kinds::AgentKind;
 
 use crate::click_caret::arrow_keys;
 use crate::keys::{KeyEvent, KeyOs, is_key};
+
+/// An agent's prompt: what it draws and the keys its editor takes. Every entry is measured on the real program.
+#[derive(Debug, PartialEq, Eq)]
+pub struct AgentPrompt {
+    /// For the diag line.
+    pub name: &'static str,
+    /// What the first row starts with, in the first column.
+    marks: &'static [char],
+    /// Columns right of the text that stay empty: it wraps at `cols - TEXT_COL - margin`.
+    margin: usize,
+    /// The box may be rows with a background of their own instead of rows between two rules.
+    filled: bool,
+    /// The caret is always the terminal's cursor: a cell in reverse video is something else.
+    cursor_only: bool,
+    /// A full row has an empty one after it, for the caret.
+    spill: bool,
+    /// A word that would fill a row to its last cell goes to the next one when more follows it.
+    tight: bool,
+    /// Characters after which a long row is also cut, with no space there.
+    cut_after: &'static [char],
+    /// How a tall prompt says that rows are out of sight.
+    tall: Tall,
+    /// What a chip starts with, after the `[`.
+    chips: &'static [&'static str],
+    /// The arrows walk through a chip's letters (Backspace still takes it whole).
+    chip_by_letter: bool,
+    /// Text in the ANSI cyan is one thing to the editor (a command picked in its menu), as a chip is.
+    cyan_chips: bool,
+    /// `_` is part of a word.
+    underscore: bool,
+    /// A run of other signs is a word of its own.
+    sign_words: bool,
+    /// Words on the screen that say the arrows are a menu's now.
+    arrows_taken: Option<&'static str>,
+    /// A word under the box that says letters are commands now (its vim mode), so nothing is typed text.
+    modal: &'static [&'static str],
+    /// With an empty prompt the selection keys are the agent's own.
+    empty_is_its: bool,
+    /// The mark of a message you sent; None: Ctrl+Shift+Up and Down are the agent's.
+    pub message_mark: Option<char>,
+    keys: EditorKeys,
+}
+
+/// How a tall prompt says that rows are out of sight.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Tall {
+    /// Counted in the rules: `─── ↑ 16 more ──`.
+    Rules,
+    /// A grey arrow in the margin of the first or the last row, no count.
+    Margin,
+    /// The first or last row is `↑ 25 more lines`.
+    Rows,
+}
+
+/// The bytes of an editor's keys.
+#[derive(Debug, PartialEq, Eq)]
+struct EditorKeys {
+    word_left: &'static str,
+    word_right: &'static str,
+    home: &'static str,
+    end: &'static str,
+    /// The word before the caret, where the agent runs on Windows and on a Mac.
+    rubout: (&'static str, &'static str),
+    delete_word: &'static str,
+    undo: &'static str,
+    /// Empties a prompt of which rows are out of sight, once per row: backward, then forward.
+    wipe: (&'static str, &'static str),
+    /// All of a prompt of several rows goes by walking to its end, End, and more Backspaces than it can need: how many
+    /// blanks hide at a wrap cannot be seen.
+    sweep: bool,
+}
+
+/// Claude Code (rules 1235, 1570, 1618 to 1622).
+pub static CLAUDE: AgentPrompt = AgentPrompt {
+    name: "claude",
+    marks: &['\u{276f}', '!', '>', '#', '&'],
+    margin: 2,
+    filled: false,
+    cursor_only: false,
+    spill: false,
+    tight: false,
+    cut_after: &[],
+    tall: Tall::Rules,
+    chips: &[
+        "Pasted text #",
+        "Image #",
+        "...Truncated text #",
+        "\u{2726} Team setup guide #",
+    ],
+    chip_by_letter: false,
+    cyan_chips: false,
+    underscore: false,
+    sign_words: false,
+    arrows_taken: None,
+    modal: &[],
+    empty_is_its: false,
+    message_mark: Some('\u{276f}'),
+    keys: EditorKeys {
+        word_left: "\x1bb",
+        word_right: "\x1bf",
+        home: "\x01",
+        end: "\x05",
+        // ^H is Claude's word rubout under Windows Terminal; ESC DEL is Option+Delete's.
+        rubout: ("\x08", "\x1b\x7f"),
+        delete_word: "\x1bd",
+        undo: "\x1f",
+        // Claude's ^U deletes to the line's start and Backspace the break before it, ^K and Delete the same forward. The
+        // pairs matter: a run of 62 ^U and 62 ^K in one write was dropped by Claude 2.1.346, these were not.
+        wipe: ("\x15\x7f", "\x0b\x1b[3~"),
+        sweep: false,
+    },
+};
+
+/// Codex 0.177.4, measured on Windows; its source (`codex-rs/tui`, tag rust-v0.177.4) has the same keys on a Mac. Its ^A
+/// and ^E step to the next line at a line's end, so Home and End are sent. ^Z is its undo on Windows only, F7 everywhere.
+pub static CODEX: AgentPrompt = AgentPrompt {
+    name: "codex",
+    marks: &['\u{203a}', '!'],
+    margin: 1,
+    filled: true,
+    cursor_only: true,
+    spill: true,
+    tight: false,
+    // After `?` and `|` too, but there a space is the likelier reading.
+    cut_after: &['-', '/'],
+    tall: Tall::Margin,
+    chips: &["Pasted Content ", "Image #"],
+    chip_by_letter: false,
+    cyan_chips: true,
+    underscore: true,
+    sign_words: true,
+    arrows_taken: Some("\u{2190}/\u{2192} filter"),
+    modal: &["NORMAL", "VISUAL", "REPLACE"],
+    // Left opens its agents, Shift+Left a queued message.
+    empty_is_its: true,
+    message_mark: None,
+    keys: EditorKeys {
+        word_left: "\x1b[1;5D",
+        word_right: "\x1b[1;5C",
+        home: "\x1b[H",
+        end: "\x1b[F",
+        rubout: ("\x17", "\x17"),
+        delete_word: "\x1b[3;5~",
+        undo: "\x1b[18~",
+        wipe: ("\x15\x15", "\x1b[F\x1b[3~"),
+        sweep: true,
+    },
+};
+
+/// Antigravity (agy) 1.5.30, measured on Windows. Never ^K (it approves a subagent's action) nor ^D (it exits). Its undo
+/// is Ctrl+_ and wants the encoded key: a bare ^_ does nothing under ConPTY.
+pub static AGY: AgentPrompt = AgentPrompt {
+    name: "agy",
+    marks: &['>', '!'],
+    margin: 1,
+    filled: false,
+    cursor_only: false,
+    spill: false,
+    tight: true,
+    cut_after: &[],
+    tall: Tall::Rows,
+    chips: &["Pasted text #", "Image #"],
+    chip_by_letter: true,
+    cyan_chips: false,
+    underscore: true,
+    sign_words: false,
+    arrows_taken: None,
+    // It shows nothing in its normal mode (1.5.30).
+    modal: &["VISUAL"],
+    empty_is_its: true,
+    message_mark: None,
+    keys: EditorKeys {
+        word_left: "\x1b[1;5D",
+        word_right: "\x1b[1;5C",
+        home: "\x1b[H",
+        end: "\x1b[F",
+        rubout: ("\x17", "\x17"),
+        delete_word: "\x1b[3;5~",
+        undo: "\x1b[95;5u",
+        wipe: ("\x15\x15", "\x1b[F\x1b[3~"),
+        sweep: true,
+    },
+};
+
+/// The prompt of the agent armed in a tab.
+pub fn agent_prompt(kind: AgentKind) -> &'static AgentPrompt {
+    match kind {
+        AgentKind::Claude => &CLAUDE,
+        AgentKind::Codex => &CODEX,
+        AgentKind::Agy => &AGY,
+    }
+}
 
 /// A prompt key: what it does (the key that does it depends on the system, see `prompt_key_of`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -200,6 +397,10 @@ pub struct BoxCell {
     pub caret: bool,
     /// Dim or grey: a placeholder or a suggestion, not typed text.
     pub ghost: bool,
+    /// A background of its own (whatever colour): Codex draws its box this way.
+    pub fill: bool,
+    /// The ANSI cyan: what Codex writes a picked command in.
+    pub cyan: bool,
 }
 
 impl BoxCell {
@@ -209,6 +410,8 @@ impl BoxCell {
             width: 1,
             caret: false,
             ghost: false,
+            fill: false,
+            cyan: false,
         }
     }
 
@@ -237,6 +440,15 @@ impl BoxLine {
             cells: s.chars().map(BoxCell::plain).collect(),
         }
     }
+
+    /// A row with a background of its own from edge to edge.
+    fn filled(&self) -> bool {
+        self.cells.first().is_some_and(|c| c.fill) && self.cells.last().is_some_and(|c| c.fill)
+    }
+
+    fn blank(&self) -> bool {
+        self.cells.iter().all(BoxCell::blank)
+    }
 }
 
 /// The live screen as the prompt reader takes it: the rows and the terminal's cursor, read together, so no reader of
@@ -264,6 +476,12 @@ pub enum Unread {
     CursorHidden,
     /// A box, with no reverse-video caret in it and the terminal's cursor somewhere else.
     CursorOutside,
+    /// A menu has the arrow keys now.
+    ArrowsTaken,
+    /// The agent's vim mode, and not its insert mode.
+    VimMode,
+    /// The caret stands between the letters of a chip.
+    InChip,
 }
 
 impl Unread {
@@ -275,6 +493,9 @@ impl Unread {
             Self::NoMark => "no-mark",
             Self::CursorHidden => "cursor-hidden",
             Self::CursorOutside => "cursor-outside",
+            Self::ArrowsTaken => "arrows-taken",
+            Self::VimMode => "vim-mode",
+            Self::InChip => "in-chip",
         }
     }
 }
@@ -292,6 +513,8 @@ pub struct PChar {
     pub col: usize,
     /// Where it ends: its last row and the column after it (a chip may be wrapped).
     pub end: (usize, usize),
+    /// How many arrow keys cross it.
+    pub steps: usize,
 }
 
 impl PChar {
@@ -301,6 +524,7 @@ impl PChar {
             row,
             col,
             end: (row, col + usize::from(width.max(1))),
+            steps: 1,
         }
     }
 }
@@ -308,15 +532,20 @@ impl PChar {
 /// The prompt being typed, as read from the screen.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PromptText {
+    /// Whose prompt it is.
+    pub agent: &'static AgentPrompt,
     pub chars: Vec<PChar>,
     /// The caret, as a char index (0..=len).
     pub caret: usize,
     /// The first and last screen rows of the box's text (absolute).
     pub rows: (usize, usize),
-    /// Rows of a tall prompt Claude has scrolled out above and below (`↑ 16 more` in the rules, rule 1621).
+    /// Rows of a tall prompt scrolled out above and below (`↑ 16 more` in Claude's rules, rule 1621); `UNCOUNTED` where
+    /// the agent says only that there are some.
     pub hidden: (usize, usize),
     /// What each `CHIP` shows, in order.
     pub chips: Vec<String>,
+    /// The mark is the `!` of shell mode.
+    pub shell: bool,
 }
 
 /// A rule of the prompt box: 20 or more box-drawing dashes and nothing else.
@@ -406,13 +635,69 @@ fn bottom_rule(l: &BoxLine) -> Option<usize> {
 
 /// The marks Claude starts its prompt with, in the first column: `❯`, `!` in shell mode, and the ones of its other
 /// modes and of a console without the sign. Nothing else: a question has a row between two rules too, and it starts
-/// with `←` or `☐` (rule 1619). Its ink says nothing: Claude dims its mark while something runs.
+/// with `←` or `☐` (rule 1619). Its ink says nothing: Claude dims its mark while something runs. Codex and agy have marks
+/// of their own (`AgentPrompt::marks`); for the diag line's shape any of them is one.
 fn is_mark(c: char) -> bool {
-    matches!(c, '\u{276f}' | '!' | '>' | '#' | '&')
+    [&CLAUDE, &CODEX, &AGY].iter().any(|a| a.marks.contains(&c))
 }
 
-/// The column Claude's prompt text starts in, on every row: after the mark and a blank.
+/// The column the prompt's text starts in, on every row: after the mark and a blank.
 const TEXT_COL: usize = 2;
+
+/// Rows out of sight that the agent does not count: more than anybody types.
+const UNCOUNTED: usize = 300;
+
+/// Codex's box on a ground of its own: the rows with a fill around the cursor, from a row with the mark that has an
+/// empty filled row above it, to the empty filled row at the bottom. The range of the text's rows. Sent messages look
+/// the same, so only the one with the cursor counts.
+fn filled_rows(a: &AgentPrompt, s: &BoxScreen) -> Option<(usize, usize)> {
+    let lines = &s.lines;
+    let at = s.cursor?.0;
+    let top = (0..=at)
+        .rev()
+        .take_while(|&i| lines.get(i).is_some_and(BoxLine::filled))
+        .find(|&i| {
+            lines[i]
+                .cells
+                .first()
+                .is_some_and(|c| a.marks.contains(&c.c))
+        })?;
+    let pad = lines.get(top.checked_sub(1)?)?;
+    let end = (at..lines.len())
+        .take_while(|&i| lines[i].filled())
+        .last()?;
+    (pad.filled() && pad.blank() && lines[end].blank() && end > at).then_some((top, end))
+}
+
+/// The rows between two plain rules around the cursor (agy, and Codex where it does not know the ground's colour). Its
+/// menus may draw rules of their own.
+fn ruled_rows(s: &BoxScreen) -> Result<(usize, usize), Unread> {
+    if !s.lines.iter().any(is_rule) {
+        return Err(Unread::NoRule);
+    }
+    let at = s.cursor.ok_or(Unread::CursorHidden)?.0;
+    let top = (0..at).rev().find(|&i| is_rule(&s.lines[i]));
+    let end = (at..s.lines.len()).find(|&i| is_rule(&s.lines[i]));
+    match (top, end) {
+        (Some(t), Some(e)) if e > t + 1 => Ok((t + 1, e)),
+        (None, None) => Err(Unread::NoRule),
+        _ => Err(Unread::OneRule),
+    }
+}
+
+/// agy's row for the rows out of sight: grey, `↑ 25 more lines` or `↓ 1 more lines`, after the mark's columns.
+fn more_lines(l: &BoxLine, arrow: char) -> Option<usize> {
+    let cells = l.cells.get(TEXT_COL..)?;
+    if cells.iter().any(BoxCell::ink) {
+        return None;
+    }
+    let t: String = cells.iter().map(|c| c.c).collect();
+    let t = t.trim_end().strip_prefix(arrow)?.strip_prefix(' ')?;
+    t.strip_suffix(" more lines")
+        .or_else(|| t.strip_suffix(" more line"))?
+        .parse()
+        .ok()
+}
 
 /// The prompt box on the live screen: Claude Code's input between its two rules, the first row starting with the
 /// prompt mark. An error says why there is none (a question is up, another program draws). The bottom rule is plain;
@@ -427,39 +712,86 @@ const TEXT_COL: usize = 2;
 /// Judged as the word wrap does: when the next row's first word would have fitted on this row, the break was typed. A
 /// line break typed where the next word would not have fitted reads as a space: the count of characters is the same.
 pub fn read_box(s: &BoxScreen) -> Result<PromptText, Unread> {
-    let lines = &s.lines;
-    let (low, below) = lines
-        .iter()
-        .enumerate()
-        .rev()
-        .find_map(|(i, l)| bottom_rule(l).map(|n| (i, n)))
-        .ok_or(Unread::NoRule)?;
-    let (top, above) = lines[..low]
-        .iter()
-        .enumerate()
-        .rev()
-        .find_map(|(i, l)| top_rule(l).map(|n| (i, n)))
-        .ok_or(Unread::OneRule)?;
-    if low < top + 2 {
-        return Err(Unread::EmptyBox);
-    }
-    let rows = &lines[top + 1..low];
-    let first = &rows[0].cells;
-    // A tall prompt's first rows may be scrolled out: its mark with them.
-    let marked = if above > 0 {
-        first.iter().take(TEXT_COL).all(BoxCell::blank)
+    read_prompt(&CLAUDE, s)
+}
+
+/// The prompt box of `a` on the live screen (Claude's is told at `read_box`). Codex and agy draw theirs the same way but
+/// for what their `AgentPrompt` says; with them the box is the one the terminal's cursor is in.
+pub fn read_prompt(a: &'static AgentPrompt, s: &BoxScreen) -> Result<PromptText, Unread> {
+    let (mut first, end, mut above, mut below) = if a.tall == Tall::Rules {
+        claude_rows(s)?
     } else {
-        first.first().is_some_and(|c| is_mark(c.c) && !c.caret)
-            && first.get(1).is_none_or(|c| c.blank() || c.caret)
+        let filled = if a.filled { filled_rows(a, s) } else { None };
+        let (first, end) = match filled {
+            Some(r) => r,
+            None => ruled_rows(s)?,
+        };
+        (first, end, 0, 0)
+    };
+    let mut rows = &s.lines[first..end];
+    // A tall prompt's first rows may be scrolled out: Claude's mark with them.
+    let cells = &rows[0].cells;
+    let marked = if a.tall == Tall::Rules && above > 0 {
+        cells.iter().take(TEXT_COL).all(BoxCell::blank)
+    } else {
+        cells
+            .first()
+            .is_some_and(|c| a.marks.contains(&c.c) && !c.caret)
+            && cells.get(1).is_none_or(|c| c.blank() || c.caret)
     };
     if !marked {
         return Err(Unread::NoMark);
     }
-    let (caret_at, drawn) = find_caret(s, top + 1, rows)?;
+    let shell = above == 0 && cells[0].c == '!';
+    match a.tall {
+        Tall::Rules => {}
+        Tall::Margin => {
+            let edge = |l: &BoxLine, arrow| {
+                if l.cells.last().is_some_and(|c| c.c == arrow && c.ghost) {
+                    UNCOUNTED
+                } else {
+                    0
+                }
+            };
+            above = edge(&rows[0], '\u{2191}');
+            below = edge(&rows[rows.len() - 1], '\u{2193}');
+        }
+        Tall::Rows => {
+            if let Some(n) = more_lines(&rows[0], '\u{2191}') {
+                above = n;
+                rows = &rows[1..];
+                first += 1;
+            }
+            if let Some(n) = rows.last().and_then(|l| more_lines(l, '\u{2193}')) {
+                below = n;
+                rows = &rows[..rows.len() - 1];
+            }
+            if rows.is_empty() {
+                return Err(Unread::EmptyBox);
+            }
+        }
+    }
+    if let Some(words) = a.arrows_taken
+        && s.lines.iter().any(|l| {
+            let t: String = l.cells.iter().map(|c| c.c).collect();
+            t.contains(words)
+        })
+    {
+        return Err(Unread::ArrowsTaken);
+    }
+    if !a.modal.is_empty()
+        && s.lines[end..].iter().any(|l| {
+            let t: String = l.cells.iter().map(|c| c.c).collect();
+            t.split_whitespace().any(|w| a.modal.contains(&w))
+        })
+    {
+        return Err(Unread::VimMode);
+    }
+    let (caret_at, drawn) = find_caret(a, s, first, rows)?;
 
     let mut chars: Vec<PChar> = Vec::new();
     let mut caret = None;
-    let wrap = s.cols.saturating_sub(TEXT_COL + 2);
+    let wrap = s.cols.saturating_sub(TEXT_COL + a.margin);
     // The previous row's text: how many cells it used, the column after it, and its last word's cells.
     let mut prev: Option<(usize, usize, usize)> = None;
     for (ri, l) in rows.iter().enumerate() {
@@ -507,12 +839,19 @@ pub fn read_box(s: &BoxScreen) -> Result<PromptText, Unread> {
             .map(|c| usize::from(c.width))
             .sum::<usize>();
         if let Some((used, end_col, last_word)) = prev {
-            let soft = used > 0 && first_word > 0 && used + 1 + first_word > wrap;
+            let follows = usize::from(a.tight && row_text_end > start + first_word);
+            let soft = used > 0 && first_word > 0 && used + 1 + first_word + follows > wrap;
             let cut = soft && used >= wrap && last_word + first_word > wrap;
             // A row filled to its last cell has the caret after it on a blank row of its own (recorded).
-            let spill =
-                used == wrap && is_caret_row && ri + 1 == rows.len() && row_text_end == start;
-            if !cut && !spill {
+            let last = is_caret_row && ri + 1 == rows.len();
+            let spill = used == wrap && (last || a.spill) && row_text_end == start;
+            // Codex also cuts after a hyphen or a slash, where there is no space.
+            let joined = soft && {
+                let mut back = rows[ri - 1].cells[..end_col].iter().rev();
+                back.next().is_some_and(|c| a.cut_after.contains(&c.c))
+                    && back.next().is_some_and(BoxCell::ink)
+            };
+            if !cut && !spill && !joined {
                 // The break sits in the cell after the line's text, on the line it ends.
                 let c = if soft { ' ' } else { '\n' };
                 chars.push(PChar::at(c, rows[ri - 1].row, end_col, 1));
@@ -543,19 +882,53 @@ pub fn read_box(s: &BoxScreen) -> Result<PromptText, Unread> {
         prev = Some((row_text_end.saturating_sub(start), row_text_end, last_word));
     }
     let mut t = PromptText {
+        agent: a,
         chars,
         caret: caret.ok_or(Unread::CursorOutside)?,
         rows: (rows[0].row, rows[rows.len() - 1].row),
         hidden: (above, below),
         chips: Vec::new(),
+        shell,
     };
-    t.join_chips();
+    let cyan = |p: &PChar| {
+        a.cyan_chips
+            && p.c != '\n'
+            && rows[p.row - rows[0].row]
+                .cells
+                .get(p.col)
+                .is_some_and(|c| c.cyan)
+    };
+    if !t.join_chips(cyan) {
+        return Err(Unread::InChip);
+    }
     Ok(t)
+}
+
+/// Claude's box: the index of its first text row and of its bottom rule, and the rows scrolled out above and below.
+fn claude_rows(s: &BoxScreen) -> Result<(usize, usize, usize, usize), Unread> {
+    let lines = &s.lines;
+    let (low, below) = lines
+        .iter()
+        .enumerate()
+        .rev()
+        .find_map(|(i, l)| bottom_rule(l).map(|n| (i, n)))
+        .ok_or(Unread::NoRule)?;
+    let (top, above) = lines[..low]
+        .iter()
+        .enumerate()
+        .rev()
+        .find_map(|(i, l)| top_rule(l).map(|n| (i, n)))
+        .ok_or(Unread::OneRule)?;
+    if low < top + 2 {
+        return Err(Unread::EmptyBox);
+    }
+    Ok((top + 1, low, above, below))
 }
 
 /// The caret in the box's rows as (row index, column), and whether it is drawn in reverse video. `first` is the index
 /// of the box's first row on the screen.
 fn find_caret(
+    a: &AgentPrompt,
     s: &BoxScreen,
     first: usize,
     rows: &[BoxLine],
@@ -565,7 +938,7 @@ fn find_caret(
             .iter()
             .enumerate()
             .skip(TEXT_COL)
-            .filter(|(_, c)| c.caret)
+            .filter(|(_, c)| c.caret && !a.cursor_only)
             .map(move |(ci, _)| (ri, ci))
     });
     let (one, more) = (drawn.next(), drawn.next().is_some());
@@ -583,40 +956,40 @@ fn find_caret(
     }
 }
 
-/// The length in chars of the chip that starts at `chars[0]`, if one does: Claude's own names for a paste, a picture
-/// and the like (2.1.346: `[Pasted text #1 +11 lines]`, `[Image #1]`, `[...Truncated text #1 +9 lines...]`).
-fn chip_len(chars: &[PChar]) -> Option<usize> {
-    const NAMES: [&str; 4] = [
-        "Pasted text #",
-        "Image #",
-        "...Truncated text #",
-        "\u{2726} Team setup guide #",
-    ];
+/// The length in chars of the chip that starts at `chars[0]`, if one does: the agent's own names for a paste, a picture
+/// and the like (Claude 2.1.346: `[Pasted text #1 +11 lines]`, `[Image #1]`, `[...Truncated text #1 +9 lines...]`; Codex
+/// 0.177.4: `[Pasted Content 2330 chars]`, with ` #2` after it for a second of that size; agy 1.5.30: `[Pasted text #1
+/// +60 lines]`).
+fn chip_len(names: &[&str], chars: &[PChar]) -> Option<usize> {
     if chars.first()?.c != '[' {
         return None;
     }
     let close = chars.iter().take(64).position(|p| p.c == ']')?;
     let body: String = chars[1..close].iter().map(|p| p.c).collect();
-    let rest = NAMES.iter().find_map(|n| body.strip_prefix(n))?;
+    let rest = names.iter().find_map(|n| body.strip_prefix(n))?;
     let digits = rest.chars().take_while(char::is_ascii_digit).count();
     let tail = rest[digits..].trim_end_matches("...");
-    let lines = tail
-        .strip_prefix(" +")
-        .and_then(|t| t.strip_suffix(" lines").or_else(|| t.strip_suffix(" line")))
-        .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
-    (digits > 0 && (tail.is_empty() || lines)).then_some(close + 1)
+    let number = |n: &str| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit());
+    let sized = tail
+        .strip_prefix(" chars")
+        .is_some_and(|t| t.is_empty() || t.strip_prefix(" #").is_some_and(number))
+        || tail
+            .strip_prefix(" +")
+            .and_then(|t| t.strip_suffix(" lines").or_else(|| t.strip_suffix(" line")))
+            .is_some_and(number);
+    (digits > 0 && (tail.is_empty() || sized)).then_some(close + 1)
 }
 
 /// The shape of the screen's last 16 rows that are not blank, for the diag line when the box cannot be read (rules
 /// 1570 and 1622): one letter per row, from the top down. `R` a plain rule, `L` a rule with a name, `U` and `D` a rule
 /// with a count of the rows above or below, `r` another row of 20 or more dashes, `M` a row that starts with a prompt
-/// mark, `T` any other row. Then the number of reverse-video cells. Never a character of the screen: the prompt is
+/// mark, `F` another row with a background of its own, `T` any other row. Then the number of reverse-video cells. Never a character of the screen: the prompt is
 /// private.
 pub fn box_shape(lines: &[BoxLine]) -> String {
     let mut rows: Vec<char> = lines
         .iter()
         .rev()
-        .filter(|l| l.cells.iter().any(|c| !c.blank()))
+        .filter(|l| !l.blank() || l.filled())
         .take(16)
         .map(|l| {
             if is_rule(l) {
@@ -633,6 +1006,8 @@ pub fn box_shape(lines: &[BoxLine]) -> String {
                 && l.cells.get(1).is_none_or(|c| c.blank() || c.caret)
             {
                 'M'
+            } else if l.filled() {
+                'F'
             } else {
                 'T'
             }
@@ -644,10 +1019,6 @@ pub fn box_shape(lines: &[BoxLine]) -> String {
         .map(|l| l.cells.iter().filter(|c| c.caret).count())
         .sum();
     format!("{} inv={inverse}", rows.into_iter().collect::<String>())
-}
-
-fn is_word(c: char) -> bool {
-    c.is_alphanumeric()
 }
 
 impl PromptText {
@@ -730,14 +1101,23 @@ impl PromptText {
         true
     }
 
-    /// Each chip becomes one character, as Claude's caret and Backspace take it (rule 1620).
-    fn join_chips(&mut self) {
+    /// Each chip becomes one character, as the agent's Backspace takes it (rule 1620), and its caret but for agy, whose
+    /// arrows walk through the letters. False: the caret stands in one, and no key could be planned from there.
+    fn join_chips(&mut self, cyan: impl Fn(&PChar) -> bool) -> bool {
         let mut i = 0;
         while i < self.chars.len() {
-            if let Some(n) = chip_len(&self.chars[i..]) {
+            let run = self.chars[i..].iter().take_while(|p| cyan(p)).count();
+            let n = chip_len(self.agent.chips, &self.chars[i..]).or((run > 1).then_some(run));
+            if let Some(n) = n {
                 self.chips
                     .push(self.chars[i..i + n].iter().map(|p| p.c).collect());
                 let end = self.chars[i + n - 1].end;
+                if self.agent.chip_by_letter {
+                    self.chars[i].steps = n;
+                    if self.caret > i && self.caret < i + n {
+                        return false;
+                    }
+                }
                 self.chars[i].c = CHIP;
                 self.chars[i].end = end;
                 self.chars.drain(i + 1..i + n);
@@ -749,28 +1129,55 @@ impl PromptText {
             }
             i += 1;
         }
+        true
     }
 
-    /// The start of the word before `i` (Claude's Alt+B: a word is letters and digits).
+    /// The keys that move the agent's caret from `from` to `to` (one arrow per character, a line break is one).
+    fn walk(&self, from: usize, to: usize, app_cursor: bool) -> String {
+        let n = self.len();
+        let (a, b) = (from.min(to).min(n), from.max(to).min(n));
+        let d: usize = self.chars[a..b].iter().map(|p| p.steps).sum();
+        let d = i32::try_from(d).unwrap_or(0);
+        arrow_keys(if to < from { -d } else { d }, app_cursor)
+    }
+
+    /// What the agent's word keys take the character for: None between words, else the kind of word it is in. Letters and
+    /// digits are one kind, for Codex and agy `_` too; for Codex a run of other signs is a word as well.
+    fn word_kind(&self, i: usize) -> Option<u8> {
+        let c = self.chars[i].c;
+        if c.is_alphanumeric() || (c == '_' && self.agent.underscore) {
+            Some(0)
+        } else if !self.agent.sign_words || c.is_whitespace() {
+            None
+        } else if c == CHIP {
+            Some(1)
+        } else {
+            Some(2)
+        }
+    }
+
+    /// The start of the word before `i` (the agent's Alt+B).
     pub fn word_left(&self, i: usize) -> usize {
         let mut j = i.min(self.len());
-        while j > 0 && !is_word(self.chars[j - 1].c) {
+        while j > 0 && self.word_kind(j - 1).is_none() {
             j -= 1;
         }
-        while j > 0 && is_word(self.chars[j - 1].c) {
+        let kind = j.checked_sub(1).and_then(|b| self.word_kind(b));
+        while j > 0 && kind.is_some() && self.word_kind(j - 1) == kind {
             j -= 1;
         }
         j
     }
 
-    /// The end of the word after `i` (Claude's Alt+F).
+    /// The end of the word after `i` (the agent's Alt+F).
     pub fn word_right(&self, i: usize) -> usize {
         let n = self.len();
         let mut j = i.min(n);
-        while j < n && !is_word(self.chars[j].c) {
+        while j < n && self.word_kind(j).is_none() {
             j += 1;
         }
-        while j < n && is_word(self.chars[j].c) {
+        let kind = if j < n { self.word_kind(j) } else { None };
+        while j < n && self.word_kind(j) == kind {
             j += 1;
         }
         j
@@ -955,26 +1362,24 @@ impl Plan {
     }
 }
 
-/// The keys that move Claude's caret from `from` to `to` (one arrow per character, a line break is one).
-fn walk(from: usize, to: usize, app_cursor: bool) -> String {
-    let d = i64::try_from(to).unwrap_or(0) - i64::try_from(from).unwrap_or(0);
-    arrow_keys(i32::try_from(d).unwrap_or(0), app_cursor)
-}
-
 /// The keys that delete chars `a..b` with the caret at `caret`: walk to `b`, one Backspace per char.
-pub fn delete_keys(caret: usize, a: usize, b: usize, app_cursor: bool) -> String {
-    let mut s = walk(caret, b, app_cursor);
+fn delete_keys(t: &PromptText, caret: usize, a: usize, b: usize, app_cursor: bool) -> String {
+    let mut s = t.walk(caret, b, app_cursor);
     s.push_str(&"\x7f".repeat(b.saturating_sub(a)));
     s
 }
 
-/// The keys that empty a tall prompt, whatever row the caret is on and however many rows are out of sight (rule 1621):
-/// Claude's ^U deletes to the line's start and Backspace the break before it, ^K and Delete the same forward. One pair
-/// per row reaches each end; more on an empty prompt do nothing. The pairs matter: a run of 62 ^U and 62 ^K in one
-/// write was dropped by Claude 2.1.346, these were not.
+/// The keys that empty a tall prompt, whatever row the caret is on and however many rows are out of sight (rule 1621),
+/// once per row. More on an empty prompt do nothing.
 fn wipe_keys(t: &PromptText) -> String {
+    let (back, on) = t.agent.keys.wipe;
     let n = t.rows.1 + 1 - t.rows.0 + t.hidden.0 + t.hidden.1;
-    "\x15\x7f".repeat(n) + &"\x0b\x1b[3~".repeat(n)
+    if t.agent.keys.sweep {
+        // To the very end first, the lines after the caret joined to its own, then all of it backward.
+        on.repeat(n) + t.agent.keys.end + &back.repeat(n)
+    } else {
+        back.repeat(n) + &on.repeat(n)
+    }
 }
 
 /// The plan for a key, given the prompt on the screen, Flare's prompt selection (already checked against this
@@ -988,7 +1393,11 @@ pub fn plan(
     os: KeyOs,
 ) -> Plan {
     use PromptKey as P;
+    let k = &t.agent.keys;
     let n = t.len();
+    if n == 0 && sel.is_none() && t.agent.empty_is_its && is_select(input) {
+        return Plan::pass(Highlight::Keep);
+    }
     let caret = sel.map_or(t.caret, |s| s.caret).min(n);
     let range = sel.and_then(PromptSel::range);
     let text = t.text();
@@ -1011,7 +1420,7 @@ pub fn plan(
         let new_head = to(head).min(n);
         let s = mk(anchor, new_head, new_head);
         Plan {
-            send: walk(caret, new_head, app_cursor),
+            send: t.walk(caret, new_head, app_cursor),
             highlight: shown(&s),
             sel: Some(s),
             copy: None,
@@ -1022,11 +1431,20 @@ pub fn plan(
         let keys = if wipe {
             wipe_keys(t)
         } else if (a, b) == (0, n) && t.rows.0 == t.rows.1 && n > 0 {
-            // All of a prompt of one row: ^E and ^U, one edit for Claude, so its undo brings all of it back. Claude
+            // All of a prompt of one row: End and ^U, one edit for Claude, so its undo brings all of it back. Claude
             // splits a run of Backspaces in two and its undo then leaves the last letter out (6 of 6, rule 1620).
-            "\x05\x15".into()
+            format!("{}\x15", k.end)
+        } else if (a, b) == (0, n) && k.sweep {
+            // Enough for what a wrap hides; one edit for the agent's undo. Not in shell mode, where one Backspace too
+            // many ends it.
+            let more = if t.shell {
+                0
+            } else {
+                2 * (t.rows.1 - t.rows.0)
+            };
+            t.walk(caret, n, app_cursor) + k.end + &"\x7f".repeat(n + more)
         } else {
-            delete_keys(caret, a, b, app_cursor)
+            delete_keys(t, caret, a, b, app_cursor)
         };
         Plan::done(keys, Highlight::Clear)
     };
@@ -1059,28 +1477,27 @@ pub fn plan(
         Input::Key(P::SelectHome) => extend(&|h| t.line_start(h)),
         Input::Key(P::SelectEnd) => extend(&|h| t.line_end(h)),
         Input::Key(P::WordLeft) => match range {
-            Some((a, _)) => Plan::done(walk(caret, a, app_cursor), Highlight::Clear),
-            None => Plan::done("\x1bb".into(), Highlight::Keep),
+            Some((a, _)) => Plan::done(t.walk(caret, a, app_cursor), Highlight::Clear),
+            None => Plan::done(k.word_left.into(), Highlight::Keep),
         },
         Input::Key(P::WordRight) => match range {
-            Some((_, b)) => Plan::done(walk(caret, b, app_cursor), Highlight::Clear),
-            None => Plan::done("\x1bf".into(), Highlight::Keep),
+            Some((_, b)) => Plan::done(t.walk(caret, b, app_cursor), Highlight::Clear),
+            None => Plan::done(k.word_right.into(), Highlight::Keep),
         },
-        Input::Key(P::Home) => Plan::done("\x01".into(), clear_if(range)),
-        Input::Key(P::End) => Plan::done("\x05".into(), clear_if(range)),
+        Input::Key(P::Home) => Plan::done(k.home.into(), clear_if(range)),
+        Input::Key(P::End) => Plan::done(k.end.into(), clear_if(range)),
         Input::Key(P::DeleteWordBack) => match range {
             Some((a, b)) => delete_range(a, b),
-            // ^H is Claude's word rubout under Windows Terminal; ESC DEL is Option+Delete's.
             None => Plan::done(
-                if os.is_mac() { "\x1b\x7f" } else { "\x08" }.into(),
+                if os.is_mac() { k.rubout.1 } else { k.rubout.0 }.into(),
                 Highlight::Keep,
             ),
         },
         Input::Key(P::DeleteWordForward) => match range {
             Some((a, b)) => delete_range(a, b),
-            None => Plan::done("\x1bd".into(), Highlight::Keep),
+            None => Plan::done(k.delete_word.into(), Highlight::Keep),
         },
-        Input::Key(P::Undo) => Plan::done("\x1f".into(), clear_if(range)),
+        Input::Key(P::Undo) => Plan::done(k.undo.into(), clear_if(range)),
         // The clipboard cannot have the rows out of sight, so a cut of them all would lose them: nothing is cut.
         Input::Key(P::Cut) if wipe => Plan {
             sel: sel.cloned(),
@@ -1123,12 +1540,29 @@ pub fn plan(
         },
         Input::Collapse(right) => match range {
             Some((a, b)) => Plan::done(
-                walk(caret, if right { b } else { a }, app_cursor),
+                t.walk(caret, if right { b } else { a }, app_cursor),
                 Highlight::Clear,
             ),
             None => Plan::pass(Highlight::Keep),
         },
     }
+}
+
+/// The keys that make or grow a selection.
+fn is_select(input: Input) -> bool {
+    use PromptKey as P;
+    matches!(
+        input,
+        Input::Key(
+            P::SelectAll
+                | P::SelectLeft
+                | P::SelectRight
+                | P::SelectWordLeft
+                | P::SelectWordRight
+                | P::SelectHome
+                | P::SelectEnd
+        )
+    )
 }
 
 fn clear_if(range: Option<(usize, usize)>) -> Highlight {

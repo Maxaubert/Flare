@@ -3920,15 +3920,15 @@ impl AppCtl {
             self.quiet_prompt_seen(&tab);
         }
         let option_as_meta = self.option_as_meta();
-        // Agent hotkeys with Claude in front: the prompt is a text box (rule 1235). Only Claude: Flare knows no
-        // other agent's editor keys.
+        // Agent hotkeys with an agent in front: its prompt is a text box (rule 1235), read and edited as that agent's row
+        // of `flare_term::prompt_keys::AgentPrompt` says.
         // The keys are this machine's; the editor keys sent are those of the system the agent runs on (rule 1391).
         let shell_os = self.shell_key_os(&front.id);
         if ctx.agent_keys
-            && armed == Some(flare_agent::kinds::AgentKind::Claude)
+            && let Some(agent) = armed
             && let Some(KeyDone::Handled) =
                 self.term
-                    .prompt_key(&info, ev, self.key_os, shell_os, option_as_meta)
+                    .prompt_key(&info, agent, ev, self.key_os, shell_os, option_as_meta)
         {
             self.push_term();
             self.wake_term();
@@ -11519,8 +11519,12 @@ two",
 
     /// Bytes recorded from the real Claude Code 2.1.346 (`flare-term/tests/fixtures/claude_box`, rule 1570).
     fn recorded(name: &str) -> Vec<u8> {
+        recorded_from("claude", name)
+    }
+
+    fn recorded_from(agent: &str, name: &str) -> Vec<u8> {
         let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../flare-term/tests/fixtures/claude_box")
+            .join(format!("../flare-term/tests/fixtures/{agent}_box"))
             .join(format!("{name}.raw"));
         std::fs::read(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display())) // sync-ok: test code only
     }
@@ -11600,6 +11604,53 @@ two",
                 !f.made_with("C:\\a")[0].written().contains(&0x01),
                 "{name}: no ^A reached Claude"
             );
+        }
+    }
+
+    /// The same for Codex and agy, from what the real programs drew, armed by the poll: the key goes to the armed agent's
+    /// own reader (rule 1235).
+    #[test]
+    fn ctrl_a_selects_a_recorded_codex_or_agy_prompt() {
+        for (agent, found, kind) in [
+            ("codex", DetectedAgent::Codex, AgentKind::Codex),
+            ("agy", DetectedAgent::Agy, AgentKind::Agy),
+        ] {
+            for (name, want) in [
+                ("typed", "hello world"),
+                ("two-lines", "hello world\nsecond line"),
+                ("running-typed", "hello world"),
+                ("slash-menu", "/mod"),
+            ] {
+                let f = fx();
+                set_agent_keys(&f.prefs, true);
+                let a = f.open_tabs(&["C:\\a"])[0].clone();
+                let h = f.ctl.borrow().deps.host.handle(&a).unwrap();
+                h.resize(120, 40);
+                {
+                    let mut c = f.ctl.borrow_mut();
+                    c.hub_mut().queue_poll_answer(&a, true, Some(found));
+                    c.host_wake();
+                }
+                f.made_with("C:\\a")[0].feed(&recorded_from(agent, name));
+                f.pump_until("the agent armed", |f| {
+                    f.ctl.borrow().agent_view.armed(&a) == Some(kind)
+                });
+                f.pump_until("the recorded box", |_| {
+                    want.lines()
+                        .all(|l| h.screen_tail(40).join("\n").contains(l))
+                });
+                let key = f.key(ctrl("a", "KeyA"));
+                assert_eq!(key, KeyOutcome::Consumed, "{agent} {name}");
+                assert_eq!(
+                    h.with_emu_quiet(|e| e.sel_text()),
+                    want.replace('\n', "\r\n  "),
+                    "{agent} {name}"
+                );
+                assert!(
+                    !f.made_with("C:\\a")[0].written().contains(&0x01),
+                    "{agent} {name}: no ^A reached the agent"
+                );
+            }
         }
     }
 

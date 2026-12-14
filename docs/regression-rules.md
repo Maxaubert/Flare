@@ -3849,15 +3849,38 @@ let go and ^U went out from the walked caret, deleting more than the selection (
 Option as Meta" on, an Option key without Ctrl is no typed text (`classify` takes the setting): Option+B, F and D go out
 as ESC and the letter and let the selection go, never erase it first; with the setting off Option still types (Option+2
 is @ on a Norwegian layout) and replaces the selection. Shift+Enter (rule 6) and the image
-key (rule 5) already did what Max asked and are unchanged. Codex, agy and a plain shell keep every key: Flare knows no
-other agent's editor keys. Native: `flare_term::prompt_keys` (`prompt_key_of`, `read_box`, `plan`, `message_scroll`,
+key (rule 5) already did what Max asked and are unchanged. A plain shell keeps every key.
+
+**Codex and Antigravity (agy) too** (Max, 2026-12-14: "agent hotkeys are still not working inside Claude Code and
+probably not other AI harnesses"). Each agent Flare can arm has a row of `AgentPrompt` (`prompt_keys.rs`): its marks, its
+box, where it wraps, its chips, its tall prompt, its words and the bytes of its editor's keys. `term_key` gives the armed
+agent to `prompt_key`; there is no `if` per agent. Every row is measured on the real program on Windows (Codex 0.177.4,
+agy 1.5.30), and `agent_keys.script` presses the keys there.
+
+- Codex: the mark is `›`, or `!` in shell mode. The box is rows with a background of their own, or two rules when the
+  terminal does not say its background colour. The caret is the terminal's cursor. The text is three columns narrower
+  than the window. Undo is F7 (its Ctrl+Z is the undo on Windows only).
+- agy: the mark is `>` or `!`, between two rules. The text has the same width. Its arrows walk through a chip's letters,
+  its Backspace takes the chip whole. Undo is Ctrl+_ in the encoded form: the plain byte did nothing.
+- **Never ^K to agy** (it approves a subagent's action). Never ^C, ^D, Enter, Tab or Escape to either.
+- With an empty prompt the selection keys go to the agent: Codex has its own use for Left and Shift+Left there.
+- Ctrl+Shift+Up and Down go to the agent: the mark of a sent message was not measured (that needs a model's answer).
+- The keys go to the agent as before in a picker, while Codex's file menu has Left and Right (`arrows-taken`), and in the
+  vim modes the screen shows (`vim-mode`). agy shows nothing in its vim NORMAL mode, so Flare cannot tell it there.
+- The macOS bytes are from Codex's source and not measured; agy on macOS is not measured.
+
+Held by `flare-term/tests/agent_box.rs`, `every_prompt_key_works_in_codex_and_agy` (`ui_tests/term.rs`),
+`ctrl_a_selects_a_recorded_codex_or_agy_prompt` (`appctl.rs`) and, by hand after an update of the agent,
+`every_prompt_key_works_in_the_real_codex` and `_agy` (`agent_record.rs`).
+
+Native: `flare_term::prompt_keys` (`prompt_key_of`, `read_box`, `plan`, `message_scroll`,
 `prompt_key_label`), `Emulator::{prompt_lines, marked_rows, sel_cells}`, `TermUi::{prompt_key, message_key,
 prompt_tick}`, the check in `AppCtl::term_key`; Settings lists the keys on the Flare hotkeys sheet (rule 1262). Held by the
 `prompt_keys` unit tests, `the_prompt_keys_are_no_chords`, `the_mac_prompt_keys_are_no_chords`,
 the hotkeys sheet's tests (rule 1262) and the UI tests
 `ctrl_a_selects_the_claude_prompt_and_typing_replaces_it`,
 `shift_arrows_grow_the_highlight_and_it_survives_the_agents_repaint`,
-`the_prompt_keys_are_claudes_only_and_only_with_agent_hotkeys_on` and
+`the_prompt_keys_are_the_armed_agents_and_only_with_agent_hotkeys_on` and
 `ctrl_shift_up_and_down_step_through_your_messages`. Source: Max, 2026-11-14.
 
 ## File links: fallback folders (2026-11-14)
@@ -6406,7 +6429,7 @@ everywhere, the grid's text with the box's indent: `a_copy_of_the_native_prompt_
 `a_tall_prompts_rules_count_the_rows_out_of_sight` and the `tall` recordings.
 
 1622. **The `prompt-box-unread` crumb says why.** `why` is `no-rule`, `one-rule`, `empty-box`, `no-mark`, `cursor-hidden`
-or `cursor-outside` (`Unread`), `key` the prompt key that was pressed, `shape` the last 16 rows (`U` and `D`: a rule with
-a count), `cols` the width; never a character of the screen. One a minute per tab and reason, and only for a prompt key:
+or `cursor-outside`, for Codex and agy also `arrows-taken`, `vim-mode` or `in-chip` (`Unread`), `agent` the armed agent, `key` the prompt key that was pressed, `shape` the last 16 rows (`U` and `D`: a rule with
+a count, `F`: a row with a background of its own), `cols` the width; never a character of the screen. One a minute per tab and reason, and only for a prompt key:
 typing into a question is no failure. Held by `the_shape_names_rows_never_their_text`.
 Source for 1618 to 1622: Max, 2026-12-14 ("it still just moves to the start if I click Ctrl+A").

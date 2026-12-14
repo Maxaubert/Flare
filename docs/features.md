@@ -2892,8 +2892,8 @@ Four gaps of a remote tab closed, owner approved 2026-11-13 (rule 1213). Contrac
 
 ## The agent prompt as a text box, 2026-11-14
 
-With Settings > Terminal > Flare hotkeys on (the default; it was called Agent hotkeys) and Claude in the tab in front, Claude's prompt edits like
-a text box (rule 1235). Windows keys first, the Mac's in brackets.
+With Settings > Terminal > Flare hotkeys on (the default; it was called Agent hotkeys) and Claude, Codex or Antigravity (agy) in the tab in
+front, the agent's prompt edits like a text box (rule 1235). Windows keys first, the Mac's in brackets.
 
 - **Select:** Ctrl+A (Cmd+A) selects the whole prompt. Shift+Left and Right select by letter, Ctrl+Shift+Left and Right
   (Option+Shift) by word, Shift+Home and End (Cmd+Shift+Left and Right) to the line's start or end. The selection shows
@@ -2901,14 +2901,16 @@ a text box (rule 1235). Windows keys first, the Mac's in brackets.
 - **Over a selection:** typing or pasting replaces it, Backspace and Delete delete it, Ctrl+X (Cmd+X) cuts it, Left or
   Right alone go to its start or end, Ctrl+C copies it as before.
 - **Move and delete:** Ctrl+Left and Right (Option) jump a word, Home and End (Cmd+Left and Right) go to the line's
-  ends, Ctrl+Backspace and Ctrl+Delete (Option+Backspace and Option+Delete) delete a word, Ctrl+Z (Cmd+Z) is Claude's
+  ends, Ctrl+Backspace and Ctrl+Delete (Option+Backspace and Option+Delete) delete a word, Ctrl+Z (Cmd+Z) is the agent's
   undo, Ctrl+Shift+Backspace (Cmd+Shift+Backspace) clears the prompt without stopping the agent.
-- **Your messages:** Ctrl+Shift+Up and Down (Cmd+Shift) scroll to your previous and next message.
+- **Your messages:** Ctrl+Shift+Up and Down (Cmd+Shift) scroll to your previous and next message (Claude only).
 - Shift+Enter (a new line) and Ctrl+V with an image (Claude's Alt+V) already worked and are unchanged.
 - Settings lists every key on the Flare hotkeys sheet (see below), built from the key tables.
-- **Limits:** Claude only (Flare knows no other agent's editor keys). The prompt is read from the screen: a typed line
-  break where the next word would not have fitted reads as a wrap, so a selection across it is one character short;
-  a pasted-text chip (`[Pasted text #1 +40 lines]`) counts as the characters it shows.
+- **Limits:** The prompt is read from the screen. A typed line break where the next word would not have fitted reads as a
+  wrap; a selection across it has the right length. In Codex and agy two cases can be a character off: more than one space
+  at a wrap, and in Codex a row cut after `?` or `|`. Select all still takes everything.
+- **Codex and agy:** measured on Windows (Codex 0.177.4, agy 1.5.30), not on a Mac. With an empty prompt the selection
+  keys are the agent's own. agy does not show its vim NORMAL mode, so do not use these keys in it.
 
 ## The Flare hotkeys sheet, 2026-11-14
 

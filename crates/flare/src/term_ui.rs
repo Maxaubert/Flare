@@ -16,6 +16,7 @@ use std::thread;
 use std::time::Instant;
 
 use flare_agent::keys::{AgentView, newline_key, word_rubout_key};
+use flare_agent::kinds::AgentKind;
 use flare_render::decor::{Decor, DecorInk};
 use flare_render::hit::{Hit, hit_cell, past_edge_px};
 use flare_render::metrics::CellMetrics;
@@ -1456,7 +1457,7 @@ impl TermUi {
         }
     }
 
-    /// A key for an agent's prompt (rule 1235), called only while agent hotkeys are on and Claude runs in the tab:
+    /// A key for an agent's prompt (rule 1235), called only while agent hotkeys are on and `agent` runs in the tab:
     /// a prompt key acts, and a key over Flare's prompt selection replaces, deletes or cuts it. `None`: the key
     /// goes on its usual way (after any bytes sent here, such as the deletion of the selection it replaces).
     /// `option_as_meta`: the Mac's "Use Option as Meta" (Option+letter is then a Meta key, not text). `os` is the system
@@ -1465,11 +1466,13 @@ impl TermUi {
     pub fn prompt_key(
         &mut self,
         tab: &TabInfo,
+        agent: AgentKind,
         ev: &KeyEvent,
         os: KeyOs,
         shell_os: KeyOs,
         option_as_meta: bool,
     ) -> Option<KeyDone> {
+        let agent = pk::agent_prompt(agent);
         let input = pk::classify(ev, os, option_as_meta);
         match input {
             Input::Ignore => return None,
@@ -1478,14 +1481,14 @@ impl TermUi {
                 return None;
             }
             Input::Key(k @ (PromptKey::PrevMessage | PromptKey::NextMessage)) => {
-                return self.message_key(tab, k == PromptKey::PrevMessage);
+                return self.message_key(tab, agent, k == PromptKey::PrevMessage);
             }
             _ => {}
         }
         let (text, bounds, app_cursor) = tab.handle.with_emu_quiet(|em| {
             let screen = em.prompt_screen();
             // The shape only when the box is unreadable: what the diag line says (rule 1570).
-            let text = pk::read_box(&screen)
+            let text = pk::read_prompt(agent, &screen)
                 .map_err(|why| (why, pk::box_shape(&screen.lines), screen.cols));
             (text, em.sel_bounds(), em.mode().app_cursor)
         });
@@ -1495,7 +1498,7 @@ impl TermUi {
                 self.prompt_sel = None;
                 // Typed text goes to a question or a picker all the time: only a prompt key that did nothing counts.
                 if let Input::Key(k) = input {
-                    self.log_unread_box(tab.id, k, why, &shape, cols);
+                    self.log_unread_box(tab.id, agent, k, why, &shape, cols);
                 }
                 return None;
             }
@@ -1538,13 +1541,14 @@ impl TermUi {
         (!plan.pass).then_some(KeyDone::Handled)
     }
 
-    /// Claude is armed in the tab but its prompt box cannot be read, so the key goes to Claude as it is (rule 1570).
+    /// An agent is armed in the tab but its prompt box cannot be read, so the key goes to it as it is (rule 1570).
     /// One `prompt-box-unread` crumb a minute per tab and reason at most: the reason, the prompt key that was pressed,
     /// and the shape of the screen's last rows, never their text (rule 1622). A change in Claude Code's box then shows
     /// in the log, apart from the questions and pickers that are no prompt.
     fn log_unread_box(
         &mut self,
         tab: &str,
+        agent: &pk::AgentPrompt,
         key: PromptKey,
         why: pk::Unread,
         shape: &str,
@@ -1563,6 +1567,7 @@ impl TermUi {
         crate::diag_ctl::crumb(
             "prompt-box-unread",
             &[
+                ("agent", crate::diag_ctl::txt(agent.name)),
                 ("why", crate::diag_ctl::txt(why.name())),
                 ("key", crate::diag_ctl::txt(&format!("{key:?}"))),
                 ("shape", crate::diag_ctl::txt(shape)),
@@ -1572,15 +1577,23 @@ impl TermUi {
     }
 
     /// Ctrl+Shift+Up and Down: the view to your previous or next message (`❯` in the first column, the box's own
-    /// row left out). A full-screen agent has no scrollback here: the key is the agent's then.
-    fn message_key(&mut self, tab: &TabInfo, up: bool) -> Option<KeyDone> {
+    /// row left out). A full-screen agent has no scrollback here: the key is the agent's then, and so it is where the
+    /// mark of a sent message is not known (Codex, agy).
+    fn message_key(
+        &mut self,
+        tab: &TabInfo,
+        agent: &'static pk::AgentPrompt,
+        up: bool,
+    ) -> Option<KeyDone> {
+        let mark = agent.message_mark?;
         if tab.handle.mode().alt_screen {
             return None;
         }
         let step = tab.handle.with_emu_quiet(|em| {
-            let box_top = pk::read_box(&em.prompt_screen()).map_or(usize::MAX, |t| t.rows.0);
+            let box_top =
+                pk::read_prompt(agent, &em.prompt_screen()).map_or(usize::MAX, |t| t.rows.0);
             let marks: Vec<usize> = em
-                .marked_rows('\u{276f}')
+                .marked_rows(mark)
                 .into_iter()
                 .filter(|&r| r < box_top)
                 .collect();
@@ -1603,9 +1616,14 @@ impl TermUi {
             self.prompt_sel = None;
             return false;
         };
-        let (text, has) = tab
-            .handle
-            .with_emu_quiet(|em| (pk::read_box(&em.prompt_screen()).ok(), em.has_selection()));
+        let Some(agent) = self.deps.agent.armed(tab.id).map(pk::agent_prompt) else {
+            self.prompt_sel = None;
+            return false;
+        };
+        let (text, has) = tab.handle.with_emu_quiet(|em| {
+            let text = pk::read_prompt(agent, &em.prompt_screen()).ok();
+            (text, em.has_selection())
+        });
         let Some(text) = text.and_then(|mut t| t.still(&s).then_some(t)) else {
             self.prompt_sel = None;
             return false;
@@ -2086,7 +2104,6 @@ mod tests {
     }
     use super::*;
     use crate::openers::{OpenedRecord, RecordingOpeners};
-    use flare_agent::kinds::AgentKind;
     use flare_render::glyph::{FakeGlyphs, GlyphSource};
     use flare_render::hit::SCALES;
     use flare_render::metrics::cell_metrics;

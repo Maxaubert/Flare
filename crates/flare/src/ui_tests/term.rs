@@ -2551,13 +2551,13 @@ mod flow {
     }
 
     #[test]
-    fn the_prompt_keys_are_claudes_only_and_only_with_agent_hotkeys_on() {
+    fn the_prompt_keys_are_the_armed_agents_and_only_with_agent_hotkeys_on() {
         let w = Wx::new(1.0);
         w.feed(&claude_box("fix", 5));
         // A plain shell keeps Ctrl+A (line start) and Ctrl+Z.
         assert_eq!(w.key(ctrl("a", "KeyA")), KeyOutcome::Pty);
         assert!(!w.has_sel());
-        // Codex: Flare knows none of its editor keys.
+        // Codex: this box is not one it draws, so the key is its own.
         w.agent.0.set(Some(AgentKind::Codex));
         assert_eq!(w.key(ctrl("a", "KeyA")), KeyOutcome::Pty);
         // Claude with agent hotkeys off.
@@ -2575,6 +2575,83 @@ mod flow {
         );
         assert_eq!(w.key(KeyEvent::new("Home", "Home")), KeyOutcome::Consumed);
         w.wait_written(b"\x01\x01\x01\x1f\x1bb\x01");
+    }
+
+    /// The box as Codex draws it: rows on a ground of their own, its mark, the terminal's cursor on the caret.
+    fn codex_box(text: &str, caret: usize) -> String {
+        let row = |t: &str| format!("\x1b[48;2;50;50;50m{t}\x1b[K\x1b[0m\r\n");
+        format!(
+            "\x1b[H\x1b[2Jdone\r\n{}{}{}  footer\x1b[3;{}H",
+            row(""),
+            row(&format!("\u{203a} {text}")),
+            row(""),
+            caret + 1
+        )
+    }
+
+    /// The same keys in Codex and agy, each with its own bytes (rule 1235), all proven on the real programs
+    /// (`flare-term/tests/agent_keys.script`). agy never gets ^K (it approves a subagent's action).
+    #[test]
+    fn every_prompt_key_works_in_codex_and_agy() {
+        let k = |key: &str| KeyEvent::new(key, key);
+        let left = |n: usize| "\x1b[D".repeat(n);
+        for (agent, undo) in [
+            (AgentKind::Codex, "\x1b[18~"),
+            (AgentKind::Agy, "\x1b[95;5u"),
+        ] {
+            let cases: [(&str, KeyEvent, &str, String); 13] = [
+                ("all", ctrl("a", "KeyA"), "fix the bug", String::new()),
+                ("left", k("ArrowLeft").shift(), "g", left(1)),
+                ("word", k("ArrowLeft").ctrl().shift(), "bug", left(3)),
+                ("home", k("Home").shift(), "fix the bug", left(11)),
+                ("right", k("ArrowRight").shift(), "", String::new()),
+                ("word left", k("ArrowLeft").ctrl(), "", "\x1b[1;5D".into()),
+                ("word on", k("ArrowRight").ctrl(), "", "\x1b[1;5C".into()),
+                ("line start", k("Home"), "", "\x1b[H".into()),
+                ("line end", k("End"), "", "\x1b[F".into()),
+                ("rubout", k("Backspace").ctrl(), "", "\x17".into()),
+                ("word delete", k("Delete").ctrl(), "", "\x1b[3;5~".into()),
+                ("undo", ctrl("z", "KeyZ"), "", undo.into()),
+                (
+                    "clear",
+                    k("Backspace").ctrl().shift(),
+                    "",
+                    "\x1b[F\x15".into(),
+                ),
+            ];
+            let draw = |text: &str| match agent {
+                AgentKind::Codex => codex_box(text, 2 + text.len()),
+                _ => native_box(text, 2 + text.len()).replace('\u{276f}', ">"),
+            };
+            for (name, key, selected, sent) in cases {
+                let w = Wx::new(1.0);
+                flare_settings::term_prefs::set_agent_keys(&w.prefs, true);
+                w.agent.0.set(Some(agent));
+                w.feed(&draw("fix the bug"));
+                assert_eq!(w.key(key), KeyOutcome::Consumed, "{agent:?} {name}");
+                assert_eq!(w.has_sel(), !selected.is_empty(), "{agent:?} {name}");
+                if !selected.is_empty() {
+                    assert_eq!(w.text(), selected, "{agent:?} {name}");
+                }
+                assert_eq!(w.quiet(), sent.as_bytes(), "{agent:?} {name}");
+            }
+            let w = Wx::new(1.0);
+            flare_settings::term_prefs::set_agent_keys(&w.prefs, true);
+            w.agent.0.set(Some(agent));
+            w.feed(&draw("fix the bug"));
+            // The message keys are the agent's: the mark of a sent message is not known.
+            let up = k("ArrowUp").ctrl().shift();
+            assert_eq!(w.key(up), KeyOutcome::Pty, "{agent:?}");
+            w.quiet();
+            // Typing over the selection replaces it.
+            assert_eq!(w.key(ctrl("a", "KeyA")), KeyOutcome::Consumed);
+            assert_eq!(w.key(k("x").text("x")), KeyOutcome::Pty, "{agent:?}");
+            assert!(w.quiet().ends_with(b"\x1b[F\x15x"), "{agent:?}");
+            // With an empty prompt the selection keys are the agent's own, Ctrl+A too.
+            w.feed(&draw(""));
+            assert_eq!(w.key(k("ArrowLeft").shift()), KeyOutcome::Pty, "{agent:?}");
+            assert_eq!(w.key(ctrl("a", "KeyA")), KeyOutcome::Pty, "{agent:?}");
+        }
     }
 
     #[test]

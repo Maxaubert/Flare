@@ -1,0 +1,252 @@
+-- Steps for every_prompt_key_works_in_the_real_codex and _agy (agent_record.rs), at 120 columns. A line that starts with
+-- `@codex` or `@agy` is for that one only. Never ^C, ^D, ^K or Enter.
+-- Select all, then type over it.
+expect 0 
+type hello world
+expect 11 hello world
+press SelectAll
+press Type x
+expect 1 x
+press Type yz
+expect 3 xyz
+press SelectAll
+press Erase
+expect 0 
+-- One undo brings back what one delete took.
+type fix the login bug
+sleep 1500
+press SelectAll
+press Erase
+expect 0 
+press Undo
+expect 17 fix the login bug
+-- Shift+arrows, then Backspace.
+press SelectLeft
+press SelectLeft
+press SelectLeft
+expect 14 fix the login bug
+press Erase
+expect 14 fix the login 
+press ClearPrompt
+expect 0 
+type fix the login bug
+-- By word, cut.
+press SelectWordLeft
+press SelectWordLeft
+press Cut
+cut login bug
+expect 8 fix the 
+press Type page
+expect 12 fix the page
+-- Line ends, word moves.
+press Home
+expect 0 fix the page
+press Home
+expect 0 fix the page
+press WordRight
+expect 3 fix the page
+press SelectWordRight
+press Erase
+expect 3 fix page
+press End
+expect 8 fix page
+press WordLeft
+expect 4 fix page
+press SelectEnd
+press Type bug
+expect 7 fix bug
+press SelectHome
+press Left
+expect 0 fix bug
+press SelectRight
+press SelectRight
+press Right
+expect 2 fix bug
+press DeleteWordForward
+expect 2 fi bug
+press End
+press DeleteWordBack
+expect 3 fi 
+press SelectHome
+press Erase
+expect 0 
+-- Words with signs in them: Flare's and the agent's are the same.
+type foo.bar ba_qux-x
+press WordLeft
+@codex press WordLeft
+press WordLeft
+expect 8 foo.bar ba_qux-x
+press End
+press SelectWordLeft
+@codex press SelectWordLeft
+press SelectWordLeft
+press Left
+expect 8 foo.bar ba_qux-x
+press SelectWordLeft
+press Left
+expect 4 foo.bar ba_qux-x
+press ClearPrompt
+expect 0 
+-- Several lines, the caret in the middle.
+type one
+keys ^[^M
+type two
+keys ^[^M
+keys ^[^M
+type three
+expect 14 one\ntwo\n\nthree
+keys ^[[A^[[A
+press Home
+expect 4 one\ntwo\n\nthree
+press Home
+expect 4 one\ntwo\n\nthree
+press End
+expect 7 one\ntwo\n\nthree
+press End
+expect 7 one\ntwo\n\nthree
+press SelectHome
+press Erase
+expect 4 one\n\n\nthree
+press Type two
+press SelectAll
+press Type z
+expect 1 z
+press ClearPrompt
+type one
+keys ^[^M
+type two
+keys ^[^M
+type three
+sleep 1500
+keys ^[[A
+press SelectAll
+press Erase
+expect 0 
+press Undo
+expect 13 one\ntwo\nthree
+press ClearPrompt
+expect 0 
+press ClearPrompt
+expect 0 
+-- A wrapped line: the space at the wrap counts.
+type aaaa bbbbbbbbb ccccccc ddddddddd eeeeee fffffffff ggggggg hhhhhhhh iiiiiiiiiii jjjjjjj kkkkkkkk lllllll mmmmmmmm nnnnnnnn oooo
+expect 126 aaaa bbbbbbbbb ccccccc ddddddddd eeeeee fffffffff ggggggg hhhhhhhh iiiiiiiiiii jjjjjjj kkkkkkkk lllllll mmmmmmmm nnnnnnnn oooo
+press SelectAll
+press Erase
+expect 0 
+type aaaa bbbbbbbbb ccccccc ddddddddd eeeeee fffffffff ggggggg hhhhhhhh iiiiiiiiiii jjjjjjj kkkkkkkk lllllll mmmmmmmm nnnnnnnn oooo
+press SelectWordLeft
+press SelectWordLeft
+press SelectWordLeft
+press Cut
+cut mmmmmmmm nnnnnnnn oooo
+press ClearPrompt
+expect 0 
+-- A row filled to its last cell, then one more word.
+type abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefg
+expect 117 abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefg
+type  zz
+expect 120 abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefg zz
+press SelectAll
+press Erase
+expect 0 
+-- A word longer than a row.
+type xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+expect 250 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+press SelectAll
+press Erase
+expect 0 
+-- Wide characters.
+type hæ 日本語 slutt
+press SelectWordLeft
+press SelectLeft
+press SelectLeft
+press Erase
+expect 5 hæ 日本
+press SelectAll
+press Erase
+expect 0 
+-- A long paste shown as a chip.
+type before 
+sleep 800
+keys ^[[200~word number 1 in a long paste of text^Mword number 2 in a long paste of text^Mword number 3 in a long paste of text^Mword number 4 in a long paste of text^Mword number 5 in a long paste of text^Mword number 6 in a long paste of text^Mword number 7 in a long paste of text^Mword number 8 in a long paste of text^Mword number 9 in a long paste of text^Mword number 10 in a long paste of text^Mword number 11 in a long paste of text^Mword number 12 in a long paste of text^Mword number 13 in a long paste of text^Mword number 14 in a long paste of text^Mword number 15 in a long paste of text^Mword number 16 in a long paste of text^Mword number 17 in a long paste of text^Mword number 18 in a long paste of text^Mword number 19 in a long paste of text^Mword number 20 in a long paste of text^Mword number 21 in a long paste of text^Mword number 22 in a long paste of text^Mword number 23 in a long paste of text^Mword number 24 in a long paste of text^Mword number 25 in a long paste of text^Mword number 26 in a long paste of text^Mword number 27 in a long paste of text^Mword number 28 in a long paste of text^Mword number 29 in a long paste of text^Mword number 30 in a long paste of text^Mword number 31 in a long paste of text^Mword number 32 in a long paste of text^Mword number 33 in a long paste of text^Mword number 34 in a long paste of text^Mword number 35 in a long paste of text^Mword number 36 in a long paste of text^Mword number 37 in a long paste of text^Mword number 38 in a long paste of text^Mword number 39 in a long paste of text^Mword number 40 in a long paste of text^Mword number 41 in a long paste of text^Mword number 42 in a long paste of text^Mword number 43 in a long paste of text^Mword number 44 in a long paste of text^Mword number 45 in a long paste of text^Mword number 46 in a long paste of text^Mword number 47 in a long paste of text^Mword number 48 in a long paste of text^Mword number 49 in a long paste of text^Mword number 50 in a long paste of text^Mword number 51 in a long paste of text^Mword number 52 in a long paste of text^Mword number 53 in a long paste of text^Mword number 54 in a long paste of text^Mword number 55 in a long paste of text^Mword number 56 in a long paste of text^Mword number 57 in a long paste of text^Mword number 58 in a long paste of text^Mword number 59 in a long paste of text^Mword number 60 in a long paste of text^[[201~
+sleep 1500
+type  after
+press SelectWordLeft
+press SelectLeft
+press SelectLeft
+press Erase
+expect 7 before 
+press ClearPrompt
+keys ^[[200~word number 1 in a long paste of text^Mword number 2 in a long paste of text^Mword number 3 in a long paste of text^Mword number 4 in a long paste of text^Mword number 5 in a long paste of text^Mword number 6 in a long paste of text^Mword number 7 in a long paste of text^Mword number 8 in a long paste of text^Mword number 9 in a long paste of text^Mword number 10 in a long paste of text^Mword number 11 in a long paste of text^Mword number 12 in a long paste of text^Mword number 13 in a long paste of text^Mword number 14 in a long paste of text^Mword number 15 in a long paste of text^Mword number 16 in a long paste of text^Mword number 17 in a long paste of text^Mword number 18 in a long paste of text^Mword number 19 in a long paste of text^Mword number 20 in a long paste of text^Mword number 21 in a long paste of text^Mword number 22 in a long paste of text^Mword number 23 in a long paste of text^Mword number 24 in a long paste of text^Mword number 25 in a long paste of text^Mword number 26 in a long paste of text^Mword number 27 in a long paste of text^Mword number 28 in a long paste of text^Mword number 29 in a long paste of text^Mword number 30 in a long paste of text^Mword number 31 in a long paste of text^Mword number 32 in a long paste of text^Mword number 33 in a long paste of text^Mword number 34 in a long paste of text^Mword number 35 in a long paste of text^Mword number 36 in a long paste of text^Mword number 37 in a long paste of text^Mword number 38 in a long paste of text^Mword number 39 in a long paste of text^Mword number 40 in a long paste of text^Mword number 41 in a long paste of text^Mword number 42 in a long paste of text^Mword number 43 in a long paste of text^Mword number 44 in a long paste of text^Mword number 45 in a long paste of text^Mword number 46 in a long paste of text^Mword number 47 in a long paste of text^Mword number 48 in a long paste of text^Mword number 49 in a long paste of text^Mword number 50 in a long paste of text^Mword number 51 in a long paste of text^Mword number 52 in a long paste of text^Mword number 53 in a long paste of text^Mword number 54 in a long paste of text^Mword number 55 in a long paste of text^Mword number 56 in a long paste of text^Mword number 57 in a long paste of text^Mword number 58 in a long paste of text^Mword number 59 in a long paste of text^Mword number 60 in a long paste of text^[[201~
+sleep 1500
+type  after
+press SelectAll
+press Type q
+expect 1 q
+press ClearPrompt
+-- An open menu, and a file picked in one.
+type /mod
+press SelectAll
+press Type a
+expect 1 a
+press ClearPrompt
+-- A command picked in the menu: one step in Codex, letters in agy.
+type /mod
+sleep 800
+keys ^I
+sleep 800
+press SelectLeft
+press SelectLeft
+press Erase
+@codex expect 0 
+@agy expect 5 /mode
+press ClearPrompt
+expect 0 
+type see @not
+sleep 1500
+keys ^I
+sleep 800
+type z
+press SelectAll
+press Erase
+expect 0 
+-- Shell mode.
+type !
+type ls -la
+expect 6 ls -la
+press SelectAll
+press Type dir
+expect 3 dir
+press ClearPrompt
+expect 0 
+keys ^?
+expect 0 
+-- Taller than the box: select all takes the rows out of sight too.
+rows 45
+press SelectAll
+press Type k
+expect 1 k
+press ClearPrompt
+rows 45
+keys ^[[A^[[A^[[A^[[A^[[A^[[A^[[A^[[A^[[A^[[A^[[A^[[A^[[A^[[A^[[A^[[A^[[A^[[A^[[A^[[A^[[A^[[A
+press SelectAll
+press Erase
+expect 0 
+rows 45
+keys ^[[A^[[A^[[A^[[A^[[A^[[A^[[A^[[A^[[A^[[A^[[A^[[A^[[A^[[A^[[A^[[A^[[A^[[A^[[A^[[A^[[A^[[A^[[A^[[A^[[A^[[A^[[A^[[A^[[A^[[A^[[A^[[A^[[A^[[A^[[A^[[A^[[A^[[A^[[A^[[A^[[A^[[A^[[A^[[A^[[A
+press ClearPrompt
+expect 0 
+-- A tall prompt is never cut: the clipboard could not have all of it.
+rows 45
+press SelectAll
+press Cut
+press SelectLeft
+press Erase
+press ClearPrompt
+expect 0 
+-- A list to pick from is no prompt.
+type /model
+sleep 500
+keys ^M
+sleep 1500
