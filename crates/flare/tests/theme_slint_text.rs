@@ -1,6 +1,12 @@
 //! Task 22: the theme tokens are settable (`in` properties), each holding its Prism Terminal pt-default
 //! value. These read the .slint text and the flare-theme fixtures, so they need no Slint build.
 
+use flare_theme::ansi::contrast_ratio;
+use flare_theme::chrome::{FLARE_EXTRA_TOKENS, chrome_tokens as tokens_of};
+use flare_theme::edges::DEFAULT_WINDOW_EDGES;
+use flare_theme::marks::Mode;
+use flare_theme::preset::{HOST_DEFAULT_THEME, presets};
+use flare_theme::resolve::resolve_preset;
 use serde_json::Value;
 use std::collections::BTreeSet;
 use std::fs;
@@ -84,6 +90,22 @@ fn chrome_tokens() -> Vec<String> {
         .collect()
 }
 
+/// Flare's own inks in theme.slint as (token, property): `in property <color> warn: #f0a934; // --f-warn (...)`.
+fn flare_inks(theme: &str) -> Vec<(String, String)> {
+    theme
+        .lines()
+        .filter_map(|line| {
+            let rest = line.trim().strip_prefix("in property <color> ")?;
+            let (name, _) = rest.split_once(':')?;
+            let (_, comment) = rest.split_once("// ")?;
+            let token = comment.split_whitespace().next()?;
+            token
+                .starts_with("--f-")
+                .then(|| (token.to_string(), name.to_string()))
+        })
+        .collect()
+}
+
 #[test]
 fn every_chrome_token_is_an_in_property_with_its_pt_default() {
     let decls = declarations(&theme_text());
@@ -121,17 +143,17 @@ fn the_token_names_are_the_chrome_tokens_minus_the_prefix() {
     let mut expected = mapped;
     // Task 25: the window edge, drawn by Slint because the DWM border does not show (docs/material.md E4).
     expected.insert("edge".to_string());
-    // Flare's own inks beside PT's 31 (flare_theme::chrome::FLARE_EXTRA_TOKENS).
-    for name in [
-        "secondary-text",
-        "secondary-icon",
-        "accent-ink",
-        "hover-ink",
-        "pressed-text",
-        "track-off",
-    ] {
-        expected.insert(name.to_string());
-    }
+    // Flare's own inks beside PT's 31: each names its token in its comment, and the tokens are
+    // FLARE_EXTRA_TOKENS, so a new ink needs no second list here.
+    let inks = flare_inks(&theme_text());
+    let tokens: BTreeSet<&str> = inks.iter().map(|(token, _)| token.as_str()).collect();
+    assert_eq!(
+        tokens,
+        FLARE_EXTRA_TOKENS.into_iter().collect(),
+        "theme.slint holds every token of FLARE_EXTRA_TOKENS and no other `--f-` one"
+    );
+    assert_eq!(inks.len(), tokens.len(), "one property for each token");
+    expected.extend(inks.into_iter().map(|(_, name)| name));
     assert_eq!(
         in_colours, expected,
         "the settable colours are the 31 chrome tokens plus the edge and Flare's own inks"
@@ -177,4 +199,35 @@ fn there_is_no_segment_property() {
         .filter(|n| n.starts_with("seg"))
         .collect();
     assert!(seg.is_empty(), "no segment property: {seg:?}");
+}
+
+/// Rule 1591: the tooltip's one fill holds its words well, and is told from the window and the sidebar of the default
+/// theme and of every light preset. Some dark presets have a ground close to the fill; the rule names them.
+#[test]
+fn the_tooltip_reads_and_stands_off_the_default_theme_and_every_light_one() {
+    let theme = theme_text();
+    let at = theme.find("export global TipInk").expect("TipInk");
+    let decls = declarations(&theme[at..]);
+    let value = |name: &str| decl(&decls, name).expect("a TipInk colour").value.clone();
+    let (fill, words) = (value("fill"), value("text"));
+    let held = contrast_ratio(&words, &fill);
+    assert!(held >= 7.0, "{words} on {fill} is {held:.2}");
+    for p in presets() {
+        let c = tokens_of(
+            &resolve_preset(p),
+            p.accent,
+            DEFAULT_WINDOW_EDGES,
+            None,
+            None,
+        );
+        let floor = match c.mode {
+            Mode::Light => 3.0,
+            Mode::Dark if p.id == HOST_DEFAULT_THEME => 1.25,
+            Mode::Dark => continue,
+        };
+        for token in ["--p-bg-solid", "--p-secondary"] {
+            let step = contrast_ratio(&fill, &c.vars[token]);
+            assert!(step >= floor, "{} {token}: {step:.2}", p.id);
+        }
+    }
 }

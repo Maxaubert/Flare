@@ -1672,8 +1672,7 @@ fn a_failed_tip_has_two_lines() {
     let mut lines = 0;
     let mut prev = false;
     for y in by + 3..by + bh - 3 {
-        let dark = |p: [u8; 4]| p[0] < 120;
-        let ink = f.count_where(bx + 6, y, bx + bw - 6, y + 1, dark) > 0;
+        let ink = f.count_where(bx + 6, y, bx + bw - 6, y + 1, is_bright) > 0;
         if ink && !prev {
             lines += 1;
         }

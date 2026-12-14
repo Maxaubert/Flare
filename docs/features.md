@@ -2879,6 +2879,8 @@ Four gaps of a remote tab closed, owner approved 2026-11-13 (rule 1213). Contrac
   accessible names are unchanged. The settings cog, help, window buttons and plugin icons keep theirs, and so does the
   Preview chip, whose tooltip shows the server's origin that its label leaves out (rule 1201). Held by
   `hovering_the_build_ready_chip_shows_no_tooltip` and `hovering_the_update_chip_shows_no_tooltip`.
+- **The look.** One raised grey bubble (`#2e2d2b`, words `#f0ede8`, no border) with an arrow at the item, the same in
+  every theme. It fades in at its place and never slides (rule 1591). White on 2026-12-13, grey since 2026-12-14.
 
 ## The Mac's UI font matches Windows, 2026-11-13
 

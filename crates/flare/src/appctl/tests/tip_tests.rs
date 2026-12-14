@@ -1,14 +1,17 @@
-//! The tooltip in the real window (rule 1591): white, with an arrow at the item's centre on all four sides and at the
+//! The tooltip in the real window (rule 1591): raised grey, with an arrow at the item's centre on all four sides and at the
 //! window's edges, and never in the pointer's way. With `FLARE_TIP_SHOTS=<folder>` the screenshot test saves one tip on
-//! each side and one held in at the window's edge.
+//! each side and one held in at the window's edge, in the default dark theme, in a light one (`paper-`) and in a dark one
+//! whose ground is close to the fill (`nord-`).
 
 use super::launcher_tests::{more_mid, web_page};
 use super::quickview_tests::{StripAt, lit, live_strip, rest};
 use super::*;
 use crate::ui_harness::{Frame, SCALES};
 
-const WHITE: [u8; 4] = [0xfa, 0xfa, 0xfa, 0xff];
-const INK: [u8; 4] = [0x16, 0x16, 0x16, 0xff];
+const FILL: [u8; 4] = [0x2e, 0x2d, 0x2b, 0xff];
+const INK: [u8; 4] = [0xf0, 0xed, 0xe8, 0xff];
+/// Half of the step from the default ground (`Theme.ground`) up to the fill: nearer than this is the bubble, not the window.
+const HALF_STEP: u8 = 11;
 
 /// A window with one live tab and the strip along the top.
 fn window(scale: f32) -> Fx {
@@ -23,8 +26,8 @@ fn window(scale: f32) -> Fx {
     f
 }
 
-/// The middle and the width of the white run across the arrow, `out` css px out of the bubble toward the item, in css
-/// px along the bubble's edge. None when nothing white is there.
+/// The middle and the width of the fill's run across the arrow, `out` css px out of the bubble toward the item, in css
+/// px along the bubble's edge. None when none of the fill is there.
 fn arrow_run(f: &Fx, frame: &Frame, out: f32) -> Option<(f32, f32)> {
     let c = &f.h.comp;
     let s = f.h.scale();
@@ -45,14 +48,14 @@ fn arrow_run(f: &Fx, frame: &Frame, out: f32) -> Option<(f32, f32)> {
             } else {
                 frame.px(across, *p)
             };
-            Frame::near(px, WHITE, 60)
+            Frame::near(px, FILL, HALF_STEP)
         })
         .collect();
     let (a, b) = (*hits.first()? as f32, *hits.last()? as f32 + 1.0);
     Some(((a + b) / 2.0 / s, (b - a) / s))
 }
 
-/// Rule 1591: the bubble is white with dark words, and its arrow, 6 px out and 12 px at its base, points at the item's
+/// Rule 1591: the bubble is raised grey with light words, and its arrow, 6 px out and 12 px at its base, points at the item's
 /// centre on every side, with the item in the middle of the window and at each of its edges, at every scale.
 #[test]
 fn the_arrow_points_at_the_item_on_every_side_at_every_scale() {
@@ -87,7 +90,7 @@ fn the_arrow_points_at_the_item_on_every_side_at_every_scale() {
             let what = format!("{scale} {prefer:?} {x} {y}");
             let (tx, ty) = (c.get_tip_x(), c.get_tip_y());
             assert!(
-                Frame::near(at(tx + c.get_tip_w() / 2.0, ty + 2.5), WHITE, 1),
+                Frame::near(at(tx + c.get_tip_w() / 2.0, ty + 2.5), FILL, 1),
                 "{what}: the fill"
             );
             let ink = frame.count_where(
@@ -97,7 +100,7 @@ fn the_arrow_points_at_the_item_on_every_side_at_every_scale() {
                 f.h.phys(ty + c.get_tip_h() - 4.0),
                 |p| Frame::near(p, INK, 40),
             );
-            assert!(ink > 20, "{what}: dark words ({ink})");
+            assert!(ink > 20, "{what}: light words ({ink})");
             let centre = if side < 2 { x + w / 2.0 } else { y + h / 2.0 };
             let (near, base) = arrow_run(&f, &frame, 0.6).expect("the arrow's base");
             let (mid, half) = arrow_run(&f, &frame, 3.0).expect("the arrow's middle");
@@ -138,12 +141,13 @@ fn a_tip_appears_at_its_item_and_never_slides_from_the_last_one() {
             f.ctl.borrow_mut().clear_tip();
             f.h.advance(300);
             let empty = f.h.render();
-            // The box of the pixels that differ from the window without a tip, in device px.
+            // The box of the pixels that differ from the window without a tip, in device px. The fill is only some 20
+            // levels off the ground, so the early frames of the fade differ by very little: any change counts.
             let drawn = |frame: &Frame| {
                 let mut b: Option<(u32, u32, u32, u32)> = None;
                 for y in 0..frame.h {
                     for x in 0..frame.w {
-                        if !Frame::near(frame.px(x, y), empty.px(x, y), 12) {
+                        if !Frame::near(frame.px(x, y), empty.px(x, y), 0) {
                             let (l, t, r, o) = b.unwrap_or((x, y, x, y));
                             b = Some((l.min(x), t.min(y), r.max(x), o.max(y)));
                         }
@@ -227,33 +231,56 @@ fn screenshots_of_the_tips() {
             .save_png(&dir.join(format!("{name}.png")))
             .unwrap();
     };
-    let f = live_strip(2.0);
-    let s = StripAt::of(&f);
-    for (k, name) in [(0, "above-claude"), (1, "above-codex"), (2, "above-agy")] {
-        shot(&f, (s.left(k) + s.cell / 2.0, s.y + 11.0), 1, name);
+    // The window in a preset's colours.
+    let wear = |f: &Fx, theme_id: &str| {
+        let look = flare_theme::look::apply_look(&flare_theme::look::LookInput {
+            theme_id,
+            custom: None,
+            draft: None,
+            background: None,
+            accent: None,
+            secondary: None,
+            edges: flare_theme::edges::DEFAULT_WINDOW_EDGES,
+        });
+        crate::chrome_apply::apply_chrome(&f.h.comp, &look);
+    };
+    for (theme, pre) in [
+        (flare_theme::preset::HOST_DEFAULT_THEME, ""),
+        ("paper", "paper-"),
+        ("nord", "nord-"),
+    ] {
+        let f = live_strip(2.0);
+        wear(&f, theme);
+        let s = StripAt::of(&f);
+        for (k, name) in [(0, "above-claude"), (1, "above-codex"), (2, "above-agy")] {
+            let at = (s.left(k) + s.cell / 2.0, s.y + 11.0);
+            shot(&f, at, 1, &format!("{pre}{name}"));
+        }
+        shot(&f, (100.0, 112.0), 2, &format!("{pre}right-sidebar-row"));
+        let f = window(2.0);
+        wear(&f, theme);
+        shot(&f, (120.0, 18.0), 0, &format!("{pre}below-tab"));
+        let vw = f.h.comp.window().size().width as f32 / 2.0;
+        shot(&f, (vw - 130.0, 18.0), 0, &format!("{pre}below-cog"));
+        // The cog's place again, with words too long for the room the edge leaves.
+        f.ctl.borrow_mut().tip_request_toward(
+            "Settings, with a name too long to be centred here",
+            vw - 146.0,
+            4.0,
+            32.0,
+            28.0,
+            None,
+        );
+        rest(&f);
+        f.h.render()
+            .save_png(&dir.join(format!("{pre}below-held-in-at-the-edge.png")))
+            .unwrap();
+        let (f, _h, _) = live(Opts {
+            scale: 2.0,
+            ..Opts::default()
+        });
+        wear(&f, theme);
+        let _ = web_page(&f, "https://flare-test.local/index.html");
+        shot(&f, more_mid(&f), 3, &format!("{pre}left-more"));
     }
-    shot(&f, (100.0, 112.0), 2, "right-sidebar-row");
-    let f = window(2.0);
-    shot(&f, (120.0, 18.0), 0, "below-tab");
-    let vw = f.h.comp.window().size().width as f32 / 2.0;
-    shot(&f, (vw - 130.0, 18.0), 0, "below-cog");
-    // The cog's place again, with words too long for the room the edge leaves.
-    f.ctl.borrow_mut().tip_request_toward(
-        "Settings, with a name too long to be centred here",
-        vw - 146.0,
-        4.0,
-        32.0,
-        28.0,
-        None,
-    );
-    rest(&f);
-    f.h.render()
-        .save_png(&dir.join("below-held-in-at-the-edge.png"))
-        .unwrap();
-    let (f, _h, _) = live(Opts {
-        scale: 2.0,
-        ..Opts::default()
-    });
-    let _ = web_page(&f, "https://flare-test.local/index.html");
-    shot(&f, more_mid(&f), 3, "left-more");
 }

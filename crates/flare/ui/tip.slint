@@ -1,6 +1,7 @@
-// The tooltip overlay, the one every tooltip in the app is drawn by (rule 1591): a white bubble with an arrow that points at
+// The tooltip overlay, the one every tooltip in the app is drawn by (rule 1591): a raised grey bubble with an arrow that points at
 // the item it names, max width 320, padding 4 8, radius 6, 12 px ink, a soft shadow. It only fades in, 120 ms,
-// at its final place: no part of its place is ever animated. Mockup: docs/mockups/2026-12-13-tooltips-white-arrow.html, variant A.
+// at its final place: no part of its place is ever animated. Mockups: docs/mockups/2026-12-13-tooltips-white-arrow.html
+// (the arrow) and docs/mockups/2026-12-14-tooltips-not-white.html, variant A (the colours).
 import { Theme, TipInk, Motion } from "theme.slint";
 
 export component Tip inherits Rectangle {
