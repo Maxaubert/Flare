@@ -267,10 +267,21 @@ fn a_left_over_new_account_goes_after_a_restart() {
 /// account is used by "Add account", and it goes once the tab closes.
 #[test]
 fn a_restored_sign_in_tab_keeps_its_account_until_it_closes() {
-    for list in [OLD_LIST, NEW_LIST] {
+    for (list, list_first) in [
+        (OLD_LIST, false),
+        (NEW_LIST, false),
+        (OLD_LIST, true),
+        (NEW_LIST, true),
+    ] {
         let l = left_over(list, vec![("C:\\h", None), ("C:\\i", None)]);
+        if list_first {
+            l.hub.borrow().start();
+            l.f.pump_until("the list", |_| l.hub.borrow().loaded());
+        }
         l.f.start_restore_and_wait();
-        l.hub.borrow().start();
+        if !list_first {
+            l.hub.borrow().start();
+        }
         l.f.wait_made("C:\\h");
         let var = env_var(&l.f.made_with("C:\\h")[0], VAR);
         assert!(var.is_some_and(|v| v.ends_with(GHOST)), "its own folder");
@@ -299,6 +310,33 @@ fn a_restored_sign_in_tab_keeps_its_account_until_it_closes() {
         }
         l.f.tick_until("its folder to go", |_| !l.folder.exists());
     }
+}
+
+/// Rule 1617: a hidden session in the folder keeps it, and is not read as a sign-in tab that closed over and over.
+#[test]
+fn a_hidden_session_keeps_an_unfinished_accounts_folder() {
+    let l = left_over(NEW_LIST, Vec::new());
+    let id =
+        l.f.ctl
+            .borrow_mut()
+            .model
+            .open_hidden("C:\\hid", "Mac Mini", None, None, 0);
+    let env = vec![(VAR.to_string(), l.folder.to_string_lossy().into_owned())];
+    l.f.ctl
+        .borrow_mut()
+        .deps
+        .host
+        .spawn_with(&id, "C:\\hid", None, env);
+    l.f.start_restore_and_wait();
+    l.hub.borrow().start();
+    l.f.pump_until("the list", |_| l.hub.borrow().loaded());
+    for _ in 0..5 {
+        later(&l.f, 60_000);
+        assert!(!l.hub.borrow().signing_in());
+    }
+    assert!(l.folder.is_dir());
+    l.f.ctl.borrow_mut().model.close_hidden(&id);
+    l.f.tick_until("its folder to go", |_| !l.folder.exists());
 }
 
 /// Rule 1609: a saved account that is gone gives way to the account in use, an extra one too, and the saved pick

@@ -161,6 +161,17 @@ impl AiAccounts {
         self.find(id).is_some() || self.adding.iter().any(|x| x == id)
     }
 
+    /// The one in use was listed at `at` and is not any more: the default is in use, else the next one; never one that
+    /// never signed in (rule 1617).
+    fn fall_back(&mut self, at: usize) {
+        let mut next = self.list[at..].iter().chain(&self.list[..at]);
+        self.active = self
+            .find(DEFAULT_ID)
+            .or_else(|| next.find(|x| !x.never_signed()))
+            .map_or(DEFAULT_ID, |x| x.id.as_str())
+            .to_string();
+    }
+
     /// The account in use; `None` when there is none (rule 1601).
     pub fn active(&self) -> Option<&Account> {
         self.find(&self.active)
@@ -317,16 +328,19 @@ impl Accounts {
     }
 
     /// A listed account an older Flare made before its sign-in, which never came (rule 1617): it waits for one out of
-    /// the list. False for one in use or one that shows any sign of a login.
+    /// the list. In use, it falls back as a removed one does (rule 1601). False for one that shows any sign of a login.
     pub fn unlist(&mut self, ai: &str, id: &str) -> bool {
         let Some(a) = self.of_mut(ai) else {
             return false;
         };
-        if a.active == id || !a.find(id).is_some_and(Account::never_signed) {
+        let Some(at) = a.list.iter().position(|x| x.id == id && x.never_signed()) else {
             return false;
-        }
-        a.list.retain(|x| x.id != id);
+        };
+        a.list.remove(at);
         a.adding.push(id.to_string());
+        if a.active == id {
+            a.fall_back(at);
+        }
         true
     }
 
@@ -374,13 +388,7 @@ impl Accounts {
             a.leaving.push(id.to_string());
         }
         if a.active == id {
-            // The default, else the next one; never one that never signed in (rule 1617).
-            let next = || a.list[at..].iter().chain(&a.list[..at]);
-            a.active = a
-                .find(DEFAULT_ID)
-                .or_else(|| next().find(|x| !x.never_signed()))
-                .map_or(DEFAULT_ID, |x| x.id.as_str())
-                .to_string();
+            a.fall_back(at);
         }
         true
     }
@@ -795,9 +803,8 @@ mod tests {
         // An older Flare's entry.
         a.add("claude", "5be0a7c4");
         a.set_active("claude", "5be0a7c4");
-        assert!(!a.unlist("claude", "5be0a7c4"), "in use");
-        a.set_active("claude", "3fa9c2d1");
         assert!(a.unlist("claude", "5be0a7c4"));
+        assert_eq!(a.claude.active, "3fa9c2d1", "it was in use");
         assert_eq!(a.claude.adding, ["5be0a7c4"]);
         assert!(a.forget("claude", "5be0a7c4") && !a.forget("claude", "5be0a7c4"));
         // With the other one gone, one that never signed in is not in use.

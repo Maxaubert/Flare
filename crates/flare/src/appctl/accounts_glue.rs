@@ -732,11 +732,18 @@ impl AppCtl {
                 named.push((t.clone(), ai, id));
             }
         }
-        let used = |ai: &str, id: &str| named.iter().any(|(_, a, i)| a == ai && i == id);
+        let in_use: Vec<(String, String)> = named
+            .iter()
+            .map(|(_, ai, id)| (ai.clone(), id.clone()))
+            .collect();
+        let used = |ai: &str, id: &str| in_use.iter().any(|(a, i)| a == ai && i == id);
         let mut h = hub.borrow_mut();
         h.drop_left(&used);
         h.drop_ghosts(&used);
         if self.model.restore_done() {
+            // A hidden tab is not looked at by `sign_in_step`, which would take it for a closed one: `used` keeps its
+            // folder.
+            named.retain(|(t, ..)| !self.model.is_hidden(t));
             h.watch_unfinished(&named);
             h.drop_unfinished(&used);
         }

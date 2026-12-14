@@ -362,7 +362,7 @@ impl AccountsHub {
             for ai in crate::accounts::AIS.into_iter().filter(|a| multi(a)) {
                 for acc in &a.of(ai).map(|x| x.list.clone()).unwrap_or_default() {
                     let read = io.read(ai, &acc.id);
-                    if acc.never_signed() && a.active_id(ai) != acc.id && !read.login {
+                    if acc.never_signed() && !read.login {
                         left_over.push((ai, acc.id.clone()));
                     }
                     Self::say(
@@ -499,8 +499,7 @@ impl AccountsHub {
                 .map(|x| x.list.clone())
                 .unwrap_or_default()
             {
-                let left_over = acc.never_signed() && self.store.active_id(ai) != acc.id;
-                list.push((ai, acc.id.clone(), left_over));
+                list.push((ai, acc.id.clone(), acc.never_signed()));
             }
         }
         for (ai, id, left_over) in list {
@@ -1294,6 +1293,7 @@ impl AccountsHub {
                 Effect::Redraw
             }
             AccountsMsg::NeverSigned { ai, id } => {
+                let in_use = self.store.active_id(ai) == id;
                 // Something may have said otherwise since the worker looked.
                 if self.login_seen(ai, &id) || !self.store.unlist(ai, &id) {
                     return Effect::Nothing;
@@ -1303,6 +1303,10 @@ impl AccountsHub {
                 self.checking.remove(&key);
                 self.confirm.take_if(|c| *c == key);
                 self.save();
+                if in_use {
+                    self.now_in_use(ai);
+                    return Effect::Removed(ai, true);
+                }
                 Effect::Listed(ai)
             }
             AccountsMsg::Discarded { ai, id, left } => {
@@ -2119,6 +2123,34 @@ mod tests {
                 (rows_of(&h, ai).contains(&"00c0ffee".to_string()), io)
             };
             assert!(!shown(&|_| {}).0, "{ai}: never signed in");
+            // Also the one in use: the default is in use again, or none is.
+            let (there, io) = shown(&|io| {
+                // Signed out, or it would be listed again (rule 1603).
+                io.set_no_login(ai, DEFAULT_ID);
+                io.set_status(ai, DEFAULT_ID, Status::SignedOut);
+                let mut s = io.store.lock().unwrap();
+                let ids: Vec<String> = s
+                    .of(ai)
+                    .unwrap()
+                    .list
+                    .iter()
+                    .map(|x| x.id.clone())
+                    .collect();
+                assert!(s.set_active(ai, "00c0ffee"));
+                for id in ids.iter().filter(|id| *id != "00c0ffee") {
+                    s.remove(ai, id);
+                }
+            });
+            assert!(!there, "{ai}");
+            let left = io.store.lock().unwrap().of(ai).unwrap().clone();
+            assert!(left.active().is_none() && left.adding == ["00c0ffee"]);
+            crate::accounts::set_active_dir(ai, None);
+            let (there, _) = shown(&|io| {
+                assert!(io.store.lock().unwrap().set_active(ai, "00c0ffee"));
+                io.set_status(ai, "00c0ffee", Status::Unknown);
+            });
+            assert!(there, "{ai}: in use and not sure");
+            crate::accounts::set_active_dir(ai, None);
             assert!(shown(&|io| io.set_status(ai, "00c0ffee", Status::Unknown)).0);
             assert!(shown(&|io| io.set_status(ai, "00c0ffee", Status::SignedIn)).0);
             let (there, _) = shown(&|io| {

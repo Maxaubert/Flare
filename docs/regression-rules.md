@@ -7097,13 +7097,14 @@ of its own, and the AI's own status command says signed out in its own words. A 
 late or says something else is doubt: the folder stays, hidden, and is looked at again after 5 min and when the Accounts
 page opens. A login found there lists the account. A restart does the same once the saved tabs are back; a restored
 tab that names the folder is its sign-in tab again. An entry an older Flare listed before its sign-in (no email, plan,
-picture or login) is taken off the list at start on the same proof, and is never the one in use. An account that was
+picture or login) is taken off the list at start and when the Accounts page opens, on the same proof; in use, it gives
+way as a removed account does (rule 1601). An account that was
 signed in once stays listed, signed out or expired too: its email says so, or `signed` where no email could be read. It
 shows as "New account" then. Held by `an_account_being_added_is_in_no_list` (`flare-settings` `accounts.rs`),
 `an_added_account_shows_only_once_it_is_signed_in`, `add_again_uses_the_unfinished_account`,
 `add_again_never_meets_the_delete`, `an_abandoned_sign_in_leaves_nothing` and
 `a_left_over_new_account_goes_at_start_and_any_doubt_keeps_it` (`accounts_page.rs`),
-`a_given_up_folder_goes_only_when_signed_out_for_sure` (`accounts.rs`), `a_left_over_new_account_goes_after_a_restart`
-and `a_restored_sign_in_tab_keeps_its_account_until_it_closes` (`appctl` `account_remove_tests.rs`) and
+`a_given_up_folder_goes_only_when_signed_out_for_sure` (`accounts.rs`), `a_left_over_new_account_goes_after_a_restart`,
+`a_hidden_session_keeps_an_unfinished_accounts_folder` and `a_restored_sign_in_tab_keeps_its_account_until_it_closes` (`appctl` `account_remove_tests.rs`) and
 `a_closed_sign_in_tab_with_no_login_leaves_nothing` (`appctl` `claude_sessions_tests.rs`). Source: Max, 2026-12-14 ("i
 only want the new account to show up after its added").
