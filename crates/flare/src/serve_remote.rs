@@ -101,6 +101,7 @@ fn on_anchor(m: Method) -> bool {
             | Method::RemoteInput
             | Method::RemoteResize
             | Method::RemoteClose
+            | Method::RemoteCompact
     )
 }
 
@@ -728,6 +729,8 @@ mod tests {
         assert!(may_retry(Method::RemoteFetch) && !may_retry(Method::RemotePut));
         // Rule 1307: a find changes nothing, and it follows no tab.
         assert!(may_retry(Method::RemoteFind) && !on_anchor(Method::RemoteFind));
+        // Rule 1581: a compact types into the host's tab, so it rides the anchor and is never sent twice.
+        assert!(on_anchor(Method::RemoteCompact) && !may_retry(Method::RemoteCompact));
     }
 
     /// Rule 277 over real OS pipes: the serve side's stdout is protocol lines and nothing else, a banner before the

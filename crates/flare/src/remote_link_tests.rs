@@ -81,6 +81,8 @@ struct HostState {
     call_at: Vec<Instant>,
     /// Rule 1392: what each call takes on the line, half before the host answers and half after (ssh's round trip).
     latency: Duration,
+    /// Rule 1581: the word `remote.compact` answers, or None for an older host that does not know it.
+    compact_says: Option<&'static str>,
 }
 
 #[derive(Clone, Default)]
@@ -368,6 +370,13 @@ impl FakeHost {
                     .filter(|t| st.tabs.contains_key(*t))
                     .map(|t| json!({"tab": t}))
                     .ok_or_else(no_tab)
+            }
+            Method::RemoteCompact => {
+                st.tabs.get(&tab).ok_or_else(no_tab)?;
+                let word = st
+                    .compact_says
+                    .ok_or_else(|| CtlError::new(code::UNKNOWN_METHOD, "an older host"))?;
+                Ok(json!({"tab": tab, "result": word}))
             }
             _ => Err(CtlError::new(code::FORBIDDEN, "not here")),
         }
@@ -1484,6 +1493,28 @@ fn a_file_link_is_fetched_by_the_first_spelling_the_host_has_in_chunks() {
         done,
     });
     assert_eq!(answer(&slot), Err(ErrandFail::NoSuchFile));
+}
+
+/// Rule 1581: a Compact errand asks the host's `remote.compact` for the tab and hands back its word; an older host's
+/// refusal is told and the link stays up. Nothing is typed into the tab.
+#[test]
+fn a_compact_errand_asks_the_host_and_types_nothing() {
+    let r = rig();
+    r.live_on();
+    lk(&r.host).compact_says = Some("ok");
+    let (slot, done) = caught();
+    r.live.send_errand(Errand::Compact { done });
+    assert_eq!(answer(&slot), Ok("ok".to_string()));
+    assert_eq!(r.host.calls("remote.compact"), 1);
+    lk(&r.host).compact_says = None;
+    let (slot, done) = caught::<String>();
+    r.live.send_errand(Errand::Compact { done });
+    assert!(matches!(answer(&slot), Err(ErrandFail::Failed(_))));
+    assert_eq!(r.host.calls("remote.input"), 0, "nothing typed");
+    let (slot, done) = caught();
+    lk(&r.host).compact_says = Some("busy");
+    r.live.send_errand(Errand::Compact { done });
+    assert_eq!(answer(&slot), Ok("busy".to_string()), "the link stayed up");
 }
 
 /// Rule 304: files go to the host in chunks under the name it keeps, then their host paths, as the host quoted them,

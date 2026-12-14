@@ -157,6 +157,9 @@ pub enum Method {
     /// Flare restarted, its opener finds the session again. Only hidden sessions are searched; `no_tab` when none holds
     /// the id.
     RemoteFind,
+    /// Compacts a hidden session's Claude the way its own tab menu does (rule 1581): the host's runner types `/compact`
+    /// only into an idle Claude's empty prompt box. Answers `ok`, `busy` or `not_claude`; it never waits for a turn.
+    RemoteCompact,
     /// Opens a tab in this Flare that shows a session on another machine (remote sessions PR 5): a machine named in
     /// `machines.json`, a folder there and an optional Claude session to resume. The agent's (owner decision: no
     /// prompt) and the `flare open --on` command's. The opened tab takes no typing from either (rule 299).
@@ -315,7 +318,7 @@ impl Namespace {
 
 impl Method {
     /// Every method, in documentation order.
-    pub const ALL: [Method; 82] = [
+    pub const ALL: [Method; 83] = [
         Method::Hello,
         Method::TabsList,
         Method::TabsBadgeSet,
@@ -383,6 +386,7 @@ impl Method {
         Method::RemoteFetch,
         Method::RemotePut,
         Method::RemoteFind,
+        Method::RemoteCompact,
         Method::OpenRemoteSession,
         Method::DeviceList,
         Method::DeviceBoot,
@@ -470,6 +474,7 @@ impl Method {
             Method::RemoteFetch => "remote.fetch",
             Method::RemotePut => "remote.put",
             Method::RemoteFind => "remote.find",
+            Method::RemoteCompact => "remote.compact",
             Method::OpenRemoteSession => "open.remote",
             Method::DeviceList => "device.list",
             Method::DeviceBoot => "device.boot",
@@ -550,7 +555,8 @@ impl Method {
             | Method::RemoteConvo
             | Method::RemoteFetch
             | Method::RemotePut
-            | Method::RemoteFind => Namespace::Remote,
+            | Method::RemoteFind
+            | Method::RemoteCompact => Namespace::Remote,
             Method::OpenRemoteSession => Namespace::Open,
             Method::DeviceList
             | Method::DeviceBoot
@@ -696,7 +702,7 @@ mod tests {
 
     #[test]
     fn every_method_and_namespace_is_listed_once() {
-        assert_eq!(Method::ALL.len(), 82);
+        assert_eq!(Method::ALL.len(), 83);
         assert_eq!(Namespace::ALL.len(), 24);
         for (i, ns) in Namespace::ALL.iter().enumerate() {
             assert!(!Namespace::ALL[..i].contains(ns), "{ns:?} twice");
@@ -734,6 +740,7 @@ mod tests {
             Method::RemoteStatus,
             Method::RemoteConvo,
             Method::RemoteFind,
+            Method::RemoteCompact,
         ] {
             assert_eq!(m.timeout(), DEFAULT_TIMEOUT, "{}", m.name());
             assert_eq!(m.namespace(), Namespace::Remote, "{}", m.name());

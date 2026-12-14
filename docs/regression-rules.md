@@ -6117,7 +6117,9 @@ the same key. No entitlement is needed: Flare is hardened, not sandboxed. Held b
 "End Claude session" while Claude Code (not Codex or agy) runs there, "Start Claude" while the shell waits at its
 prompt with no agent, and the "Claude sessions" flyout with "End all Claude sessions (N)" and "Start Claude in all
 tabs (N)". There is no restart row (Max, 2026-11-28). A tab counts only as a local shell tab of this window with a live
-shell (never a remote or hidden one). Start needs the poll to have looked and a prompt report after the last key typed.
+shell (never a remote or hidden one). Amended 2026-12-13 (rule 1581): "Compact" is the one row a remote Claude tab
+gets, and only through its host (`remote.compact`); a hidden session is compacted only by that request, never by an End
+or a Start. Start needs the poll to have looked and a prompt report after the last key typed.
 A row with N = 0 is left out, the flyout with both. No tab is ever closed and no shell process is touched. Held by
 `each_row_touches_only_its_own_tabs`, `the_rows_show_counts_and_nothing_acts_on_zero_tabs`,
 `the_rows_follow_the_tabs_and_show_their_counts`, `nothing_to_act_on_shows_no_row` and `a_closed_tab_drops_its_job`.
@@ -7327,11 +7329,11 @@ in the quick view just show weekly, one weekly, drop the other one, and right no
 
 1531. **A Claude tab's menu has "Compact" with that tab's own context, and it never waits, interrupts or sends a
 draft.** Only a local Claude tab (`TabFacts::can_end`) gets the row (`claude_sessions::compact_row`), right above "End
-Claude session": it opens the group there and End joins it. Codex, agy, plain shells, remote tabs and non-shell tabs
-get none, and there is no "Compact all" and nothing in the "Claude sessions" flyout. The hint is the tab's context in
+Claude session": it opens the group there and End joins it. Codex, agy, plain shells and non-shell tabs get none; a
+remote Claude tab gets it only through its host (amended 2026-12-13, rule 1581), and there is no "Compact all" and nothing in the "Claude sessions" flyout. The hint is the tab's context in
 use as a whole percent ("62%"), empty while not known; while Claude works or a question is up the row is disabled with
 "After this turn". The percent comes from `flare-mcp --status-line` (`context_window.used_percentage`, clamped, sent as
-`context`; `null` when Claude Code gives null, which forgets the kept one, so no stale high percent shows after a
+`context`, fed by the plugin's context module (rule 1580) or a person's own status line; `null` when Claude Code gives null, which forgets the kept one, so no stale high percent shows after a
 compact), kept per tab in `UsageState` in memory and dropped when the tab goes, when Claude leaves it and when its session changes (`clear_agent_decor`), so a later Claude there shows none until its own status line reports. It is never a limits reading and never
 reaches the quick view (rule 1418 still holds for the card). A pick reads the tab's facts again and types `/compact`
 only into an idle Claude's empty prompt box, its Enter only once the box reads exactly `/compact` (within 2 s), and
@@ -7532,3 +7534,52 @@ Held by `every_recorded_box_reads_its_text_and_caret`, `the_recorded_shapes` (`f
 `ctrl_a_selects_a_recorded_claude_prompt_armed_by_detection` (`appctl.rs`: the recorded bytes arm Claude by its title,
 or by the poll with the titles taken out). Re-record with `claude_record.rs` when Claude's box changes. Source: Max,
 2026-12-13 (Ctrl+A goes to the line's start, not select all).
+
+## Compact context and remote Compact (2026-12-13)
+
+These numbers start at 1580: open PRs already use 1532 to 1570 (1541 and 1542 are taken on `feat/accounts`), so these
+skip past them.
+
+1580. **Flare's Claude plugin feeds each tab's context in use with no status line, and only inside a Flare tab.** The
+plugin's `hooks/hooks.json` names the hooks module `./context.ts` under `modules`, beside its classic hooks, and the
+install copies the module byte for byte with or without the MCP program. On `session.measure` with `context` among the
+changes it reads `FLARE_MCP_EXE` and `FLARE_TAB_TOKEN`; with either missing it does nothing. The percent is the last
+response's input tokens over the compaction window (`$.session.usage({ breakdown: 'summary' })` `rawMaxTokens`, so
+100 means Claude compacts next), else the engine's own percent, rounded and clamped to 0 to 100, and null with no
+reading (a fresh session, just after a compact). It runs `$FLARE_MCP_EXE --status-line` with
+`{"context_window":{"used_percentage":N}}` on stdin only when the value moved (a first value, to or from null, or 1
+point or more). The feed program always exits 0, so a value Flare did not take (busy or restarting) goes again only once
+it moves; a session end (a /clear too) forgets the last value, so the next session's first one always goes. It writes no
+file and never changes or fails the measurement. `flare-mcp --status-line` takes this JSON with no `rate_limits` and sends `context` alone; a context alone
+never clears or ages the limits. A person's own status line feed keeps working beside it, and the newest value wins.
+Not checked: that a Claude Code older than 2.1.346 loads the classic hooks of a `hooks.json` that also has `modules`. Held by `the_context_module_is_named_and_installed_as_is`,
+`the_plugin_carries_no_refused_name` (`flare-agent` `plugin.rs`), `the_pack_flags_are_the_d8_flags` (`tests/release_files.rs`: the package needs `hooks/context.ts`), `the_context_modules_minimal_json_goes_without_limits`
+(`flare-mcp` `status_line.rs`), `a_context_alone_keeps_the_limits_read_before` (`usage_feed.rs`) and the module's own
+tests (`crates/flare-agent/claude-plugin-tests/context.test.ts`, run by `python tools/claude-plugin-test.py`, which
+renders the plugin, runs `claude plugin validate` and `claude plugin test`; not in CI). Checked by hand on 2026-12-13
+with Claude Code 2.1.346: the module loads from `CLAUDE_CODE_PLUGIN_DIRS` in `claude -p` and in an interactive session
+in a hidden pseudo-terminal, and one turn sent `null` then `14`. Source: Max, 2026-12-13 (AskUserQuestion: "Flare adds
+its own", his settings.json unchanged; spec `docs/superpowers/specs/2026-12-13-compact-context-and-fixes-design.md`).
+
+1581. **A remote Claude tab's Compact asks its host, which compacts with its own runner; an older host gives no row.**
+The host adds `context` (0 to 100, or null while not known or with no Claude there) to each tab of `remote.status`.
+Saying the key is also how a host says it answers `remote.compact`: the viewer keeps both per remote tab
+(`HostStatus::context`, `HostStatus::compact`). A remote tab whose host names Claude and says `context` gets "Compact"
+with the host's percent as the hint, greyed with "After this turn" while the host says it works or asks; a tab whose
+host says no `context` gets no row, never a dead one, and a Codex or agy tab gets none. A pick sends one
+`Errand::Compact` on the tab's link, which calls `remote.compact {tab}` and only logs the word
+(`claude-session-compact`, outcome `remote-<word>`); nothing is typed from the viewer, which never reads its replayed
+screen for a box. The host answers only for a hidden session (`no_tab` otherwise) and runs `Runner::compact` with that
+session's own facts (`claude_facts_of`): `ok` once "/compact" is typed, `busy` for a turn, a question, a draft, no box
+or an End under way (nothing typed), `not_claude` with no Claude there. The Enter follows the echo as in rule 1531, and
+the host forgets the kept percent once it is pressed, so the viewer's next status shows none. End, Start and the
+flyout never act on a remote or hidden tab, and agents still cannot type into a remote tab: this is the menu only.
+`remote.compact` rides the anchor connection and is never sent twice. Out of scope here: a remote permission prompt
+shows as "working" (issue #393), so until that is fixed a remote row can read "After this turn" during one. Held by
+`a_remote_claude_tab_gets_compact_through_its_host_only` (`claude_sessions.rs`),
+`a_status_answer_says_the_context_and_whether_the_host_compacts` (`remote_status.rs`),
+`a_compact_errand_asks_the_host_and_types_nothing` (`remote_link_tests.rs`, a fake host),
+`a_broken_pipe_is_opened_again_for_a_call_that_changes_nothing` (`serve_remote.rs`: on the anchor, never retried),
+`a_remote_compact_types_compact_into_a_hidden_claude_only_at_rest` (`ui_tests/agent_flows/remote_flows.rs`) and
+`a_remote_claude_tabs_compact_row_asks_its_host` (`ui_tests/term.rs`). Not held by a test: a real link between two
+machines (Max checks it by hand with the new build on both). Source: Max, 2026-12-13 (spec section 2).
