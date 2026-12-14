@@ -379,7 +379,7 @@ pub const DIAGNOSTICS_OPTIONS: [RowDef; 3] = [
 ];
 
 /// This app's own rows, in draw order (section by section, as the pages draw them).
-pub const APP_OPTIONS: [RowDef; 32] = [
+pub const APP_OPTIONS: [RowDef; 31] = [
     RowDef {
         id: "tab-layout",
         label: "Tab position",
@@ -572,19 +572,6 @@ pub const APP_OPTIONS: [RowDef; 32] = [
         icon: "key",
         keywords: "ctrl c ctrl d exit close quit clear input interrupt claude codex agent session keys protect",
         keys: &["flare.window.agentGuard"],
-        kind: RowKind::Switch,
-        source: Source::App,
-        only_nvidia: false,
-    },
-    RowDef {
-        id: "right-click-reports",
-        label: "Send right clicks to programs",
-        sub: "Off keeps right clicks for the menu.",
-        section: "keys",
-        page: "terminal",
-        icon: "key",
-        keywords: "right click mouse paste menu context claude codex agent clicks program mouse mode",
-        keys: &["flare.window.rightClickReports"],
         kind: RowKind::Switch,
         source: Source::App,
         only_nvidia: false,
@@ -826,7 +813,7 @@ pub const APP_OPTIONS: [RowDef; 32] = [
 ];
 
 /// The row ids in draw order (Appendix C, the `#` column), with Flare's own rows where their pages draw them.
-pub const ROW_ORDER: [&str; 56] = [
+pub const ROW_ORDER: [&str; 55] = [
     "tab-layout",
     "tab-switch",
     "window-edges",
@@ -843,7 +830,6 @@ pub const ROW_ORDER: [&str; 56] = [
     "explorer-verb",
     "agent-keys",
     "agent-guard",
-    "right-click-reports",
     "open-previews",
     "wrap-previews",
     "hover-thumbs",
@@ -940,14 +926,14 @@ mod tests {
     #[test]
     fn the_tables_name_the_46_rows_in_row_order() {
         let ids: Vec<&str> = table_order().iter().map(|r| r.id).collect();
-        assert_eq!(ids.len(), 56);
+        assert_eq!(ids.len(), 55);
         let mut sorted_tables = ids.clone();
         sorted_tables.sort_unstable();
         let mut sorted_order: Vec<&str> = ROW_ORDER.to_vec();
         sorted_order.sort_unstable();
         assert_eq!(sorted_tables, sorted_order);
         let distinct: BTreeSet<&str> = ROW_ORDER.iter().copied().collect();
-        assert_eq!(distinct.len(), 56);
+        assert_eq!(distinct.len(), 55);
         let drawn: Vec<&str> = all_rows().map(|r| r.id).collect();
         assert_eq!(drawn, ROW_ORDER.to_vec());
     }
@@ -1067,7 +1053,6 @@ mod tests {
                 "explorer-verb=registry",
                 "agent-keys=flare.window.agentKeys",
                 "agent-guard=flare.window.agentGuard",
-                "right-click-reports=flare.window.rightClickReports",
                 "open-previews=flare.window.openPreviews",
                 "wrap-previews=flare.window.wrapPreviews",
                 "hover-thumbs=flare.window.hoverThumbs",
@@ -1087,7 +1072,7 @@ mod tests {
                 "app-version=",
             ]
         );
-        assert_eq!(app.len(), 32);
+        assert_eq!(app.len(), 31);
     }
 
     #[test]

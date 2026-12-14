@@ -7494,3 +7494,12 @@ default account and moves the open Claude tabs as a pick does. Held by
 (`tab_host.rs`), `a_move_waits_for_a_signed_in_account` (`accounts_page.rs`),
 `a_relink_reports_its_links_and_never_brings_back_a_removed_folder` (`accounts.rs`) and
 `a_slow_exit_still_moves_and_an_end_stands` (`appctl` `claude_sessions_tests.rs`). Source: Max, 2026-12-13 ("i want old tabs to update to the new account, i usually wanna use it when my weekly usage is up").
+1560. **A right-click always opens Flare's menu and never reaches a program.** The Settings row "Send right clicks to
+programs" (`right-click-reports`) is gone from the Terminal page, from Find and from the import map, with its pref
+reader and setter. A program that reads the mouse (Claude Code) gets no right press or release, so it never pastes on
+a right-click. A stored `flare.window.rightClickReports = 1` from an older build is not read. Native:
+`crates/flare/src/term_ui.rs` (the right press sends nothing). Held by
+`a_right_click_in_mouse_mode_opens_the_menu_and_sends_nothing` (`term_ui.rs`),
+`a_right_click_over_a_mouse_program_opens_the_menu_even_with_the_old_pref_on` and
+`an_outside_right_click_goes_where_a_normal_one_would` (`ui_tests/term.rs`). Source: Max, 2026-12-13 ("remove it
+always off").

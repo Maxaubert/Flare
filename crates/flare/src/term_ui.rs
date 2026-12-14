@@ -167,9 +167,6 @@ pub struct TermDeps {
     pub agent: Rc<dyn AgentView>,
     pub home: String,
     pub dbl: DoubleClick,
-    /// The opt-in "Send right-clicks to programs" setting, read on every right press. Off (the
-    /// default): a right-click opens Flare's menu and sends nothing to the program.
-    pub right_click_reports: Rc<dyn Fn() -> bool>,
 }
 
 /// The front tab as M3's tab model keeps it. `cwd` is the folder a relative file link is read from: the folder
@@ -410,7 +407,6 @@ pub struct TermUi {
     watch_until: u64,
     held: Option<u8>,
     reporting: bool,
-    reported_right: bool,
     reported_middle: bool,
     press: Option<PressInfo>,
     last_cell: Option<(usize, usize)>,
@@ -611,7 +607,6 @@ impl TermUi {
             watch_until: 0,
             held: None,
             reporting: false,
-            reported_right: false,
             reported_middle: false,
             press: None,
             last_cell: None,
@@ -1132,19 +1127,6 @@ impl TermUi {
                 });
                 self.redraw();
             }
-            2 => {
-                let has = tab.handle.with_emu_quiet(|em| em.has_selection());
-                if mouse_owned && !has && (self.deps.right_click_reports)() {
-                    self.reported_right = true;
-                    self.report(
-                        tab,
-                        e,
-                        MouseKind::Press,
-                        Some(MouseButton::Right),
-                        (col, row_c),
-                    );
-                }
-            }
             1 if mouse_owned => {
                 self.reported_middle = true;
                 self.report(
@@ -1304,16 +1286,6 @@ impl TermUi {
                 None
             }
             2 => {
-                if self.reported_right {
-                    self.reported_right = false;
-                    self.report(
-                        tab,
-                        e,
-                        MouseKind::Release,
-                        Some(MouseButton::Right),
-                        (col, row_c),
-                    );
-                }
                 let mut ctx = tab.handle.with_emu_quiet(|em| em.context_at(row_c, col));
                 if !hit.inside {
                     // Off the cells (the strip below the last row, the padding): the menu offers no link (rule 1354).
@@ -2143,7 +2115,6 @@ mod tests {
         /// Every `set_thumb` call: the caption and box of a picture going up, None for one coming down.
         thumbs: ThumbCalls,
         agent: Rc<TestAgent>,
-        rcr: Rc<Cell<bool>>,
         g: GridGeom,
         cwd: Option<String>,
         /// The tab's own shell folder (None: read from `cwd`).
@@ -2202,7 +2173,6 @@ mod tests {
             let cursors = Rc::new(RefCell::new(Vec::new()));
             let thumbs = Rc::new(RefCell::new(Vec::new()));
             let agent = Rc::new(TestAgent(Cell::new(None)));
-            let rcr = Rc::new(Cell::new(false));
             let deps = TermDeps {
                 clipboard: port,
                 openers: openers.clone(),
@@ -2232,10 +2202,6 @@ mod tests {
                 agent: agent.clone(),
                 home: std::env::temp_dir().to_string_lossy().to_string(),
                 dbl: FALLBACK,
-                right_click_reports: {
-                    let f = Rc::clone(&rcr);
-                    Rc::new(move || f.get())
-                },
             };
             let metrics = cell_metrics(&FakeGlyphs::new(8, 16).font_units(), scale);
             let mut rig = Rig {
@@ -2250,7 +2216,6 @@ mod tests {
                 cursors,
                 thumbs,
                 agent,
-                rcr,
                 g: GridGeom {
                     metrics,
                     scale,
@@ -3787,29 +3752,6 @@ mod tests {
         assert!(out.open_menu.is_some());
         thread::sleep(Duration::from_millis(40));
         assert!(r.written().is_empty());
-    }
-
-    #[test]
-    fn with_the_setting_on_a_right_press_is_reported_unless_a_selection_stands() {
-        let mut r = Rig::new(1.0);
-        r.rcr.set(true);
-        r.feed("hello world");
-        r.feed(MOUSE_ON);
-        let out = r.right_click(2, 0);
-        assert!(out.open_menu.is_some());
-        let want = b"[<2;3;1M[<2;3;1m";
-        assert_eq!(r.wait_written(want.len()), want);
-        // A standing selection (made with shift) keeps the press from the program.
-        let a = r.css(0, 0, false);
-        let b = r.css(5, 0, false);
-        r.ptr_at(0, 0, a, true, false);
-        r.ptr_at(2, 0, b, true, false);
-        r.ptr_at(1, 0, b, true, false);
-        let n = r.written().len();
-        let out = r.right_click(2, 0);
-        assert!(out.open_menu.is_some());
-        thread::sleep(Duration::from_millis(30));
-        assert_eq!(r.written().len(), n);
     }
 
     // ---- the menu ----

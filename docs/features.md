@@ -872,11 +872,11 @@ tag `v<version>` with no in-place replacement (D15), and the placeholder icon (D
 - **A right-click always opens Flare's menu and sends nothing to the program** (owner, 2026-10-22: "right click pastes
   in the terminal, it shouldn't ... right click should just open the menu not paste in the input"). Flare never pasted
   by itself: in a mouse-reporting program (Claude Code) it forwarded the right press and release as `CSI < 2 ; x ; y`
-  while also opening the menu, and the program pasted. Now the press is kept back in every mode. The old behaviour is
-  the opt-in Settings > Terminal > Keys row "Send right clicks to programs" (`flare.window.rightClickReports`, off by
-  default). Held by `a_right_click_in_mouse_mode_opens_the_menu_and_sends_nothing`,
-  `with_the_setting_on_a_right_press_is_reported_unless_a_selection_stands` (term_ui.rs) and
-  `right_clicks_to_programs_is_off_by_default_beside_the_agent_keys` (flare-settings).
+  while also opening the menu, and the program pasted. Now the press is kept back in every mode. The opt-in row
+  "Send right clicks to programs" was removed (Max, 2026-12-13: "remove it always off"); a stored
+  `flare.window.rightClickReports` is ignored (rule 1560). Held by
+  `a_right_click_in_mouse_mode_opens_the_menu_and_sends_nothing` (term_ui.rs) and
+  `a_right_click_over_a_mouse_program_opens_the_menu_even_with_the_old_pref_on` (ui_tests/term.rs).
 
 ## Panels (Surfaces stage 1), 2026-10-21
 

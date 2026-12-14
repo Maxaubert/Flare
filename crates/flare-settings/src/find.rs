@@ -273,7 +273,7 @@ mod tests {
         // Rule 1470 added the two recent folder rows.
         assert_eq!(
             n,
-            54 + usize::from(crate::page::agents::device_section_drawn())
+            53 + usize::from(crate::page::agents::device_section_drawn())
         );
         assert!(
             settings_index(&IndexEnv {
