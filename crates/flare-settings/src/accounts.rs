@@ -786,7 +786,8 @@ mod tests {
     #[test]
     fn an_account_being_added_is_in_no_list() {
         let mut a = Accounts::default();
-        assert!(!a.begin("agy", "3fa9c2d1") && !a.begin("claude", "BAD"));
+        assert!(!a.begin("agy", "3fa9c2d1"));
+        assert!(!a.begin("claude", "BAD"));
         assert!(a.begin("claude", "3fa9c2d1") && !a.begin("claude", "3fa9c2d1"));
         assert!(a.claude.knows("3fa9c2d1") && a.claude.find("3fa9c2d1").is_none());
         assert!(!a.claude.several() && !a.set_active("claude", "3fa9c2d1"));

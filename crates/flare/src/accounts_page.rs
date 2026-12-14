@@ -2068,7 +2068,7 @@ mod tests {
     /// It shows, in use, the moment its sign-in finished.
     #[test]
     fn an_added_account_shows_only_once_it_is_signed_in() {
-        for ai in ["claude", "codex"] {
+        for ai in crate::accounts::AIS.into_iter().filter(|a| multi(a)) {
             let (mut h, io, seen) = hub();
             h.start();
             settle(&mut h, &seen);
@@ -2100,7 +2100,7 @@ mod tests {
     /// Rule 1617: "Add account" again while one is unfinished is the same account, for both AIs.
     #[test]
     fn add_again_uses_the_unfinished_account() {
-        for ai in ["claude", "codex"] {
+        for ai in crate::accounts::AIS.into_iter().filter(|a| multi(a)) {
             let (mut h, _io, seen) = hub();
             h.start();
             settle(&mut h, &seen);
@@ -2114,7 +2114,7 @@ mod tests {
     /// stays: no email could be read, the check failed, the check finds one no file shows, or it signed out since.
     #[test]
     fn a_left_over_new_account_goes_at_start_and_any_doubt_keeps_it() {
-        for ai in ["claude", "codex"] {
+        for ai in crate::accounts::AIS.into_iter().filter(|a| multi(a)) {
             let shown = |set: &dyn Fn(&FakeIo)| {
                 let io = Arc::new(FakeIo::sample(PathBuf::from("prof")));
                 io.store.lock().unwrap().add(ai, "00c0ffee");

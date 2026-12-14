@@ -2069,7 +2069,9 @@ mod tests {
     fn a_given_up_folder_goes_only_when_signed_out_for_sure() {
         let t = tempfile::tempdir().unwrap();
         let home = t.path().join("home");
-        for (ai, main) in [("claude", ".claude"), ("codex", ".codex")] {
+        for ai in AIS.into_iter().filter(|a| multi(a)) {
+            let main = format!(".{ai}");
+            let main = main.as_str();
             std::fs::create_dir_all(home.join(main).join("skills")).unwrap();
             std::fs::write(home.join(main).join("skills").join("a.md"), "keep").unwrap();
             let io = RealIo {
