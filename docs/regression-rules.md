@@ -5186,7 +5186,8 @@ an extra button, a sideways wheel or a malformed report is still dropped. `remot
 a button that fits it, `col` under 1000 and `row` under 500, no other field; else `bad_params` and nothing of the call
 is typed), and the viewer leaves out a cell past those limits before it sends. The host writes it with `encode_mouse` and
 its own tab's modes, only while its program asked for mouse reports and its tracking mode reports that event, and only
-for a cell inside its grid; a wheel is a wheel report and never scrolls the host's view. A press or a release counts as
+for a cell inside its grid; a wheel is a wheel report and never scrolls the host's view (how many reports a notch is, over a Mac's Claude: amended
+by rule 1616). A press or a release counts as
 the remote typist's typing (rule 282); a motion or a wheel is only a report (rule 9). Motion cannot flood the link: a
 motion right after a motion with the same button and modifiers takes its place in the tab's outbox, and the link sends
 a call of motion alone at most once each 40 ms (`MOTION_GAP`, half the 50 calls a second), the last place always sent.
@@ -7906,3 +7907,31 @@ the one from before the silence. Work that ended during the silence raises this 
 once, as if it had been shown all along (rule 298); a tab that showed no work raises nothing. Native: `remote_link.rs`
 (`Worker::follow`, `Worker::pump`, `take_redraw`), `indicator.rs` (`silenced`). Held by the tests of rule 1613 and
 `remote_link::tests::what_the_link_says_after_a_silence_stays_on_the_screen`.
+
+## Remote tabs: the wheel at this machine's speed (2026-12-14)
+
+1616. **On a PC, the wheel over a Mac's Claude scrolls the rows it would scroll over a Claude here.** Claude Code in
+full screen mode scrolls itself, by a curve of the system it runs on, and in a remote tab it runs on the host: on
+Windows a slow notch is 3 rows and notches under 80 ms apart speed up to 36, on a Mac a wheel report is 1 row and only
+reports under about 36 ms apart speed up, to 6. So a Mac's session scrolled 3 times slower than a tab beside it, and 11
+to 17 times slower in a quick spin. The viewer's link worker turns the notches, by the time each was typed, into the
+rows of the Windows curve (`PcCurve`), adds them up (up and down cancel out), and sends them as the wheel reports the
+Mac's curve turns back into those rows (`reports_for`): one burst a `remote.input`, at most 100 reports, never more rows
+than are owed, the next burst at the earliest 45 ms after the answer to the last (`CALL_GAP`), so the Mac never chains
+two. The first notch goes at once. A key, a click or text never waits: the rows owed go before it in the same call,
+counted as the last burst going on when that was under 45 ms ago (the Mac chains the two, so never more rows go than are
+owed), and the few no burst gives are dropped; what is turned after it waits for the next call. A motion neither waits nor hurries them. Only when all of this holds
+(`remote_wheel::applies`): this machine is a PC, the host's `remote.hello` says `mac`, and its `remote.status` names
+`claude` in the tab. Anything else (another program or agent, a PC host, a Mac viewer, an older host that does not say)
+keeps one report a notch, as rule 1317 has it; a host without mouse intents still gets none; nothing on the host, in the
+protocol or in a local tab changes. What is owed is dropped when the link goes down. The shell's own history in a remote
+tab is this machine's view and always moved 3 lines a notch. The numbers are Claude Code 2.1.346's, measured on both
+systems on 2026-12-14 with default settings; a Claude that changes its curve, or a Mac with `CLAUDE_CODE_SCROLL_SPEED` or
+`wheelScrollAccelerationEnabled` set, scrolls another amount until they are measured again. Native:
+`crates/flare/src/remote_wheel.rs`, `crates/flare/src/remote_link.rs` (`pump`, `Link::host_os`). Held by the tests in
+`remote_wheel.rs` (the measured tables, `a_macs_claude_scrolls_the_rows_one_on_this_pc_would`, `a_key_right_after_a_burst_never_scrolls_past_the_rows_owed`,
+`notches_after_a_key_in_one_take_wait_for_the_next_call`), `the_link_speaks_the_remote_protocol_over_a_stdio_wire`,
+`a_notch_over_a_macs_claude_is_three_reports_in_one_call`,
+`a_fast_spin_crosses_in_spaced_calls_and_a_key_after_it_comes_last` and `any_other_tabs_notch_stays_one_report`
+(`remote_link_tests.rs`). Source: Max, 2026-12-14 (remote sessions "have their own speed, it's the Mac scrolling. I'd
+like it to scroll like any other session on this machine").

@@ -279,3 +279,10 @@ administrator.
   path. With Flare also in /Applications, the same.
 - [ ] Older host entry: on an administrator PC, remove `"admin": true` from one entry of `machines_in.json` by hand and
   Remove that computer: one UAC prompt, and its line is gone from `administrators_authorized_keys`.
+
+## The wheel over a Mac's Claude (rule 1616, 2026-12-14)
+
+- [ ] On the PC, a long Claude session in a local tab and one in a tab of the Mac: one slow notch moves both 3 rows, and
+  the same quick spin moves both about as far. Turning back ends about where it began.
+- [ ] Typing right after a spin: the key is not delayed, and the view does not move on after it.
+- [ ] `less` or `vim` (mouse on) in a tab of the Mac scrolls as before, and so does the Mac's own window.
