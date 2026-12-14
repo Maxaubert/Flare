@@ -60,6 +60,13 @@ pub fn avatar_image(path: &str) -> Option<slint::Image> {
 pub enum AccountsMsg {
     /// The store, read at start, and whether agy is on this PC.
     Loaded(Accounts, bool),
+    /// The store, read by the restore's worker before any tab is spawned (rule 1609), and the saved tabs' accounts that
+    /// are not listed any more.
+    Stored(Accounts, Vec<(String, String)>),
+    /// Account folders in the profile that the list read at start did not name (rule 1609).
+    Unlisted(Vec<(&'static str, String)>),
+    /// A folder made again for a removed account could not be deleted: tried again later.
+    GhostLeft { ai: &'static str, id: String },
     /// What was read of an account.
     Read {
         ai: &'static str,
@@ -198,8 +205,6 @@ pub struct AccountsHub {
     adding: HashSet<(String, String)>,
     /// The open sign-in tabs, by tab id.
     sign_ins: HashMap<String, SignInTab>,
-    /// Every tab that was a sign-in tab in this run: a removed account's folder waits for it to close (rule 1602).
-    sign_in_tabs: HashSet<String>,
     confirm: Option<(String, String)>,
     checking: HashSet<(String, String)>,
     /// The AIs whose default account signs out now (rule 1600), and why the last try of one failed.
@@ -207,6 +212,9 @@ pub struct AccountsHub {
     sign_out_failed: HashMap<&'static str, String>,
     /// Removed accounts' folders tried, and when (rule 1602).
     dropping: HashMap<(String, String), i64>,
+    /// Folders that may be there for no listed account, and when each is looked at next (rule 1609): those found at
+    /// start, and a minute later the place of each one deleted, as a program on its way out can make it again.
+    ghosts: HashMap<(&'static str, String), i64>,
     /// The last look at each removed default account's home (rule 1603).
     looked: HashMap<&'static str, i64>,
     /// The tabs where "/login" was typed and whose account is being checked (rule 1604).
@@ -234,12 +242,12 @@ impl AccountsHub {
             unlinked: HashSet::new(),
             adding: HashSet::new(),
             sign_ins: HashMap::new(),
-            sign_in_tabs: HashSet::new(),
             confirm: None,
             checking: HashSet::new(),
             signing_out: HashSet::new(),
             sign_out_failed: HashMap::new(),
             dropping: HashMap::new(),
+            ghosts: HashMap::new(),
             looked: HashMap::new(),
             login_asks: HashSet::new(),
             pick: None,
@@ -286,6 +294,14 @@ impl AccountsHub {
         self.work("load", |io, post| {
             let a = io.load();
             Self::say(post, AccountsMsg::Loaded(a.clone(), io.agy_here()));
+            let unlisted: Vec<_> = crate::accounts::AIS
+                .into_iter()
+                .flat_map(|ai| io.folders(ai).into_iter().map(move |id| (ai, id)))
+                .filter(|(ai, id)| !Self::knows(&a, ai, id))
+                .collect();
+            if !unlisted.is_empty() {
+                Self::say(post, AccountsMsg::Unlisted(unlisted));
+            }
             // The extra accounts in use share the user's setup again before their next session (rule 1539).
             for ai in crate::accounts::AIS.into_iter().filter(|a| multi(a)) {
                 let id = a.active_id(ai);
@@ -344,6 +360,17 @@ impl AccountsHub {
             self.looked.insert(ai, now);
             self.work("look", move |io, post| Self::look(io, post, ai, true));
         }
+    }
+
+    /// Account `id` of `ai` is listed, or its folder already waits to be deleted (rule 1602).
+    fn knows(a: &Accounts, ai: &str, id: &str) -> bool {
+        a.of(ai)
+            .is_some_and(|x| x.find(id).is_some() || x.leaving.iter().any(|l| l == id))
+    }
+
+    /// The door, for the restore's worker (rule 1609).
+    pub fn io(&self) -> Io {
+        Arc::clone(&self.io)
     }
 
     pub fn store(&self) -> &Accounts {
@@ -569,7 +596,6 @@ impl AccountsHub {
     /// again, until it is signed in, and once more when the tab closes.
     pub fn sign_in_opened(&mut self, tab: &str, ai: &str, id: &str, prompts: u64) {
         if let Some(ai) = ai_static(ai) {
-            self.sign_in_tabs.insert(tab.to_string());
             self.sign_ins.insert(
                 tab.to_string(),
                 SignInTab {
@@ -681,6 +707,8 @@ impl AccountsHub {
         let picks: Vec<(&'static str, String)> = picks
             .iter()
             .filter(|(_, id)| id != DEFAULT_ID)
+            // Never the folder of an account that is gone: one made again there would get the user's links (rule 1609).
+            .filter(|(ai, id)| !self.loaded || Self::knows(&self.store, ai, id))
             .filter_map(|(ai, id)| Some((ai_static(ai)?, id.clone())))
             .collect();
         if picks.is_empty() {
@@ -878,16 +906,12 @@ impl AccountsHub {
             && !a.leaving.iter().any(|x| x == id)
     }
 
-    /// A removed account's folder is still there (rule 1602).
+    /// A removed account's folder is still there (rule 1602), or may be there again (rule 1609).
     pub fn leaving(&self) -> bool {
-        crate::accounts::AIS
-            .into_iter()
-            .any(|ai| self.store.of(ai).is_some_and(|a| !a.leaving.is_empty()))
-    }
-
-    /// Tab `tab` was a sign-in tab in this run.
-    pub fn was_sign_in(&self, tab: &str) -> bool {
-        self.sign_in_tabs.contains(tab)
+        !self.ghosts.is_empty()
+            || crate::accounts::AIS
+                .into_iter()
+                .any(|ai| self.store.of(ai).is_some_and(|a| !a.leaving.is_empty()))
     }
 
     /// Deletes the folders of removed accounts (rule 1602), links first, on a worker. `used` says whether an open tab
@@ -923,6 +947,35 @@ impl AccountsHub {
                     Self::say(post, AccountsMsg::Dropped { ai, id, ok });
                 });
             }
+        }
+    }
+
+    /// Deletes the folders made again for removed accounts (rule 1609), on a worker, once no open tab names them. The
+    /// worker keeps one that holds a login or conversations.
+    pub fn drop_ghosts(&mut self, used: &dyn Fn(&str, &str) -> bool) {
+        let now = (self.clock)();
+        let store = &self.store;
+        // Asked again here: an account added since the look at start is listed by now.
+        self.ghosts
+            .retain(|(ai, id), _| !Self::knows(store, ai, id));
+        let due: Vec<(&'static str, String)> = self
+            .ghosts
+            .iter()
+            .filter(|((ai, id), at)| **at <= now && !used(ai, id))
+            .map(|(k, _)| k.clone())
+            .collect();
+        for (ai, id) in due {
+            self.ghosts.remove(&(ai, id.clone()));
+            self.work("ghost", move |io, post| match io.remove_ghost(ai, &id) {
+                Ok(true) => {}
+                Ok(false) => log::info!(
+                    "accounts: the folder of a removed {ai} account stays: it holds a login or conversations"
+                ),
+                Err(e) => {
+                    log::warn!("accounts: a removed {ai} account's folder is left: {e}");
+                    Self::say(post, AccountsMsg::GhostLeft { ai, id });
+                }
+            });
         }
     }
 
@@ -970,11 +1023,48 @@ impl AccountsHub {
     pub fn on_msg(&mut self, m: AccountsMsg) -> Effect {
         match m {
             AccountsMsg::Loaded(a, agy) => {
-                self.store = a;
                 self.agy_here = agy;
+                // The restore's worker read it first, and it may have changed since.
+                if self.loaded {
+                    return Effect::Redraw;
+                }
+                self.store = a;
                 self.loaded = true;
                 self.publish_active_dirs();
                 Effect::Loaded
+            }
+            AccountsMsg::Stored(a, gone) => {
+                let first = !self.loaded;
+                if first {
+                    self.store = a;
+                    self.loaded = true;
+                    self.publish_active_dirs();
+                }
+                // A saved tab that names an account not listed any more proves a removal, also one by a Flare that did
+                // not write it down: conversations cross accounts from then on (rule 1602).
+                let mut changed = false;
+                for (ai, id) in &gone {
+                    if !Self::knows(&self.store, ai, id) {
+                        changed |= self.store.note_removal(ai);
+                    }
+                }
+                if changed {
+                    self.save();
+                }
+                if first {
+                    Effect::Loaded
+                } else {
+                    Effect::Redraw
+                }
+            }
+            AccountsMsg::Unlisted(found) => {
+                let now = (self.clock)();
+                self.ghosts.extend(found.into_iter().map(|k| (k, now)));
+                Effect::Redraw
+            }
+            AccountsMsg::GhostLeft { ai, id } => {
+                self.ghosts.insert((ai, id), (self.clock)() + DROP_AGAIN_S);
+                Effect::Nothing
             }
             AccountsMsg::Read { ai, id, read } => {
                 self.logins.insert((ai.to_string(), id.clone()), read.login);
@@ -1058,6 +1148,8 @@ impl AccountsHub {
             AccountsMsg::Dropped { ai, id, ok } => {
                 if ok {
                     self.dropping.remove(&(ai.to_string(), id.clone()));
+                    self.ghosts
+                        .insert((ai, id.clone()), (self.clock)() + DROP_AGAIN_S);
                     if self.store.left(ai, &id) {
                         self.save();
                     }
@@ -1604,8 +1696,47 @@ mod tests {
         h.drop_left(&|_, _| false);
         settle(&mut h, &seen);
         assert!(gone());
-        assert!(!h.leaving());
+        assert!(h.store().claude.leaving.is_empty());
         assert!(io.store.lock().unwrap().claude.leaving.is_empty());
+    }
+
+    /// Rule 1609: a folder no account is listed for goes once no tab names it; one of an account added since the look at
+    /// start never does. The place of a folder just deleted is looked at once more a minute later.
+    #[test]
+    fn a_folder_made_again_waits_for_its_tabs_and_a_new_account_keeps_its_own() {
+        let now = Arc::new(std::sync::atomic::AtomicI64::new(1_000_000));
+        let (h, io, seen) = hub();
+        let clock = Arc::clone(&now);
+        let mut h = h.with_clock(Arc::new(move || {
+            clock.load(std::sync::atomic::Ordering::SeqCst)
+        }));
+        let key = |id: &str| ("claude".to_string(), id.to_string());
+        *io.folders.lock().unwrap() = vec![key("ff3d02f9"), key("3fa9c2d1"), key("00c0ffee")];
+        h.start();
+        settle(&mut h, &seen);
+        let ghosts = || -> Vec<String> {
+            let c = io.calls();
+            c.into_iter()
+                .filter(|c| c.starts_with("remove-ghost"))
+                .collect()
+        };
+        h.store.add("claude", "00c0ffee");
+        h.drop_ghosts(&|_, id| id == "ff3d02f9");
+        settle(&mut h, &seen);
+        assert!(ghosts().is_empty(), "a tab names it");
+        h.drop_ghosts(&|_, _| false);
+        settle(&mut h, &seen);
+        assert_eq!(ghosts(), ["remove-ghost claude ff3d02f9"]);
+        assert!(!h.leaving());
+        h.remove("claude", "3fa9c2d1");
+        h.drop_left(&|_, _| false);
+        settle(&mut h, &seen);
+        h.drop_ghosts(&|_, _| false);
+        now.fetch_add(DROP_AGAIN_S, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(ghosts().len(), 1, "not at once");
+        h.drop_ghosts(&|_, _| false);
+        settle(&mut h, &seen);
+        assert_eq!(ghosts()[1..], ["remove-ghost claude 3fa9c2d1"]);
     }
 
     /// Rules 1604 and 1605: "/login" adds an account when the tab's login works, signs the same account in again when

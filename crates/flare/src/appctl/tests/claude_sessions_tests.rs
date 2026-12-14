@@ -7,20 +7,20 @@ use slint::Model;
 use super::*;
 use crate::claude_sessions::{END_TAB, ENTER_AFTER_MS, GROUP, INTERRUPT_SETTLE_MS, START_TAB};
 
-const SID: &str = "5a1d0c2e-1111-4222-8333-94445555a666";
+pub(super) const SID: &str = "5a1d0c2e-1111-4222-8333-94445555a666";
 
-fn written(f: &Fx, cwd: &str) -> String {
+pub(super) fn written(f: &Fx, cwd: &str) -> String {
     String::from_utf8_lossy(&f.made_with(cwd)[0].written()).into_owned()
 }
 
-fn id_of(f: &Fx, cwd: &str) -> String {
+pub(super) fn id_of(f: &Fx, cwd: &str) -> String {
     let i = f.cwds().iter().position(|c| c == cwd).expect("a tab there");
     f.ids()[i].clone()
 }
 
 /// The shell of `cwd` printed its prompt (Flare's prompt hook reports the folder: OSC 7 for a Mac folder, which OSC 9;9
 /// does not take).
-fn prompt(f: &Fx, cwd: &str) {
+pub(super) fn prompt(f: &Fx, cwd: &str) {
     let before = f.ctl.borrow().hub.prompts_seen(&id_of(f, cwd));
     if cwd.starts_with('/') {
         f.say(cwd, &format!("\x1b]7;file://{cwd}\x07"));
@@ -33,7 +33,7 @@ fn prompt(f: &Fx, cwd: &str) {
 }
 
 /// A plain shell at its prompt the poll has looked at: no agent.
-fn plain_shell(f: &Fx, cwd: &str) -> String {
+pub(super) fn plain_shell(f: &Fx, cwd: &str) -> String {
     let id = id_of(f, cwd);
     f.ctl.borrow().hub.queue_poll_answer(&id, false, None);
     f.ctl.borrow_mut().host_wake();
@@ -43,7 +43,7 @@ fn plain_shell(f: &Fx, cwd: &str) -> String {
 }
 
 /// Claude draws its prompt box holding `text`, as it does at rest and after each key.
-fn boxed(f: &Fx, cwd: &str, text: &str) {
+pub(super) fn boxed(f: &Fx, cwd: &str, text: &str) {
     let id = id_of(f, cwd);
     let rule = "\u{2500}".repeat(40);
     f.say(
@@ -60,7 +60,7 @@ fn boxed(f: &Fx, cwd: &str, text: &str) {
 }
 
 /// Claude idle in `cwd`, its session named by its hooks, its prompt box empty.
-fn idle_claude(f: &Fx, cwd: &str) -> String {
+pub(super) fn idle_claude(f: &Fx, cwd: &str) -> String {
     let id = f.claude_in(cwd);
     boxed(f, cwd, "");
     f.say(
@@ -74,13 +74,13 @@ fn idle_claude(f: &Fx, cwd: &str) -> String {
     id
 }
 
-fn working(f: &Fx, cwd: &str) {
+pub(super) fn working(f: &Fx, cwd: &str) {
     let id = id_of(f, cwd);
     f.say(cwd, OSC_WORKING);
     f.pump_until("working", |f| f.ctl.borrow().hub.working(&id));
 }
 
-fn rests(f: &Fx, cwd: &str) {
+pub(super) fn rests(f: &Fx, cwd: &str) {
     let id = id_of(f, cwd);
     f.say(cwd, OSC_DONE);
     f.pump_until("at rest", |f| !f.ctl.borrow().hub.working(&id));
@@ -108,7 +108,7 @@ fn pick(f: &Fx, tab: &str, label: &str) {
 }
 
 /// Lets the clock run `ms` and the controller's timer body take it.
-fn later(f: &Fx, ms: u64) {
+pub(super) fn later(f: &Fx, ms: u64) {
     f.clock.set(f.clock.get() + ms);
     f.ctl.borrow_mut().tick();
     f.pump();
@@ -342,7 +342,7 @@ fn the_enter_waits_for_the_echo() {
 
 /// The accounts of the sample (Claude: the default, `3fa9c2d1` signed in, `5be0a7c4` with no login), read at start
 /// through the window's own queue.
-fn with_accounts(f: &Fx) -> std::sync::Arc<crate::accounts::FakeIo> {
+pub(super) fn with_accounts(f: &Fx) -> std::sync::Arc<crate::accounts::FakeIo> {
     let io = std::sync::Arc::new(crate::accounts::FakeIo::sample(std::path::PathBuf::from(
         "prof",
     )));
@@ -366,7 +366,7 @@ fn with_accounts(f: &Fx) -> std::sync::Arc<crate::accounts::FakeIo> {
     io
 }
 
-fn env_var(m: &flare_term::fake::FakeState, key: &str) -> Option<String> {
+pub(super) fn env_var(m: &flare_term::fake::FakeState, key: &str) -> Option<String> {
     m.spec()
         .env
         .iter()
@@ -689,7 +689,7 @@ fn a_closed_sign_in_tab_with_no_login_switches_nothing() {
 }
 
 /// Removes a Claude account as the Settings page does, and takes the answer in.
-fn remove_account(f: &Fx, id: &str) {
+pub(super) fn remove_account(f: &Fx, id: &str) {
     let hub = f.ctl.borrow().accounts_hub().expect("the accounts");
     let e = hub.borrow_mut().remove("claude", id);
     f.ctl.borrow_mut().accounts_effect(e);
@@ -699,7 +699,7 @@ fn remove_account(f: &Fx, id: &str) {
 }
 
 /// The Claude in `cwd` answers "/exit": its Enter, then the shell's prompt.
-fn leaves(f: &Fx, cwd: &str) {
+pub(super) fn leaves(f: &Fx, cwd: &str) {
     f.pump_until("the exit", |f| written(f, cwd) == "/exit");
     boxed(f, cwd, "/exit");
     later(f, ENTER_AFTER_MS);
@@ -870,9 +870,41 @@ fn a_typed_login_opens_one_sign_in_tab_for_each_account() {
     f.pump_until("a new one", |f| f.ids().len() == tabs + 3);
 }
 
-/// Rule 1602: an account is removed while its tab is at the shell's prompt, so its folder goes at once. A Claude started
-/// there later has its conversation in a folder no other account reads: it is never ended to resume it elsewhere, not by
-/// the removal and not by a later switch.
+/// Rule 1602: an account is removed while its tab holds a shell, so its folder and its links stay. A Claude started there
+/// has its conversation in the shared store: it moves as any other, and only then the folder goes.
+#[test]
+fn a_claude_started_in_a_removed_accounts_shell_moves_with_its_conversation() {
+    let f = fx_with(Opts {
+        shells: Some(vec![resume_pwsh()]),
+        ..Opts::default()
+    });
+    f.start_restore_and_wait();
+    let io = with_accounts(&f);
+    f.ctl.borrow_mut().quick_account_picked("3fa9c2d1");
+    f.open_tabs(&["C:\\a"]);
+    f.ctl
+        .borrow_mut()
+        .quick_account_picked(crate::accounts::DEFAULT_ID);
+    remove_account(&f, "3fa9c2d1");
+    later(&f, 2000);
+    let gone = || io.calls().contains(&"remove claude 3fa9c2d1".to_string());
+    assert!(!gone(), "its shell still names the folder");
+    idle_claude(&f, "C:\\a");
+    leaves(&f, "C:\\a");
+    f.pump_until("a's new shell", |f| f.made_with("C:\\a").len() == 2);
+    let new = &f.made_with("C:\\a")[1];
+    assert_eq!(env_var(new, "CLAUDE_CONFIG_DIR"), None);
+    assert_eq!(env_var(new, "FLARE_RESUME_ID").as_deref(), Some(SID));
+    f.pump_until("the folder", |f| {
+        f.ctl.borrow_mut().host_wake();
+        gone()
+    });
+    crate::accounts::set_active_dir("claude", None);
+}
+
+/// Rule 1602: the folder went while a shell still named it (an older Flare, or deleted by hand). A Claude started there
+/// later has its conversation in a folder no other account reads: it is never ended to resume it elsewhere, not by the
+/// removal and not by a later switch.
 #[test]
 fn a_claude_started_in_a_deleted_accounts_shell_is_left_alone() {
     let f = fx_with(Opts {
@@ -888,7 +920,10 @@ fn a_claude_started_in_a_deleted_accounts_shell_is_left_alone() {
         .quick_account_picked(crate::accounts::DEFAULT_ID);
     remove_account(&f, "3fa9c2d1");
     let hub = f.ctl.borrow().accounts_hub().expect("the accounts");
-    f.pump_until("the folder", |_| !hub.borrow().leaving());
+    hub.borrow_mut().drop_left(&|_, _| false);
+    f.pump_until("the folder", |_| {
+        hub.borrow().store().claude.leaving.is_empty()
+    });
     assert!(io.calls().contains(&"remove claude 3fa9c2d1".to_string()));
     idle_claude(&f, "C:\\a");
     later(&f, 2000);

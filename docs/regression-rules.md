@@ -6839,8 +6839,8 @@ profile's `avatars` folder; the picked file is never changed. Held by
 extra accounts as `"accounts":{"claude":"<id>","codex":"<id>"}`, and only those: a tab under the default accounts writes
 no key, so a file with one account per AI is exactly as before. A restored tab starts with its own accounts (no key:
 the default ones, with no variable) even when another account is in use; a launch folder is a new tab and gets the
-accounts in use. A key that is not an 8-hex id of Claude or Codex reads as the default account, and an id the store no
-longer has falls back to the default, or with the default removed to the one in use (rule 1601). A Claude tab of an extra account resumes its saved session when that
+accounts in use. A key that is not an 8-hex id of Claude or Codex reads as the default account, and an account that is not
+listed any more, the default one too, gives way to the one in use (rules 1601 and 1609). A Claude tab of an extra account resumes its saved session when that
 account's folder (`<profile>/accounts/claude/<id>/projects`, a junction to the user's own store, rule 1543) or the
 user's own store holds it, and with no saved session it gets the folder's newest free session as any tab does
 (changed 2026-12-13: the accounts share one store). With only the default accounts, the store's first read changes nothing in the
@@ -6985,15 +6985,17 @@ and `removing_the_last_account_leaves_a_working_window` (`appctl` `claude_sessio
 `a_press_on_no_account_adds_one` (`ui_tests` `quick_view.rs`). Source: Max, 2026-12-14 ("i should be able to remove the active account in settings"; he chose "Remove and sign out").
 
 1602. **A removed account's folder goes only when no tab needs it, and no tab stays on it.** An extra account's folder
-holds the links to the conversations, so it stays (`leaving` in `accounts.json`) while an open tab, hidden ones too,
-runs that AI under it, is being restored under it, or is its sign-in tab. It is deleted, links first (rule 1538), once
-they moved or closed; a delete that fails is tried again a minute later and after a restart. The user's own folder has no
+holds the links to the conversations, so it stays (`leaving` in `accounts.json`) while the shell of an open tab, hidden ones
+too, names it, whatever runs there: a Claude whose box cannot be read or that has named no session, one not seen yet, a
+sign-in, or only the shell (changed 2026-12-14: a folder that went from under a shell was made again, empty, by the next
+Claude in it). It is deleted, links first (rule 1538), once those tabs moved, started again (rule 1608) or closed; a delete that fails is tried again a minute later and after a restart. The user's own folder has no
 path there, so it is never one of them. Claude tabs on a removed
 account that was not in use move to the one in use. After a removal every Claude resume keeps `--allow-account-switch`,
-also with one account left, as the conversations may be another account's. Once the folder is deleted, a Claude started
-in a shell that still names it makes a folder of its own there, with conversations no other account reads: it is never
+also with one account left, as the conversations may be another account's. Where the folder went all the same (an older
+Flare, or by hand), a Claude started in a shell that still names it makes a folder of its own there, with conversations no other account reads: it is never
 ended to move it, as its conversation would not be found. Held by `a_claude_started_in_a_deleted_accounts_shell_is_left_alone`
-(`appctl` `claude_sessions_tests.rs`),
+and `a_claude_started_in_a_removed_accounts_shell_moves_with_its_conversation`
+(`appctl` `claude_sessions_tests.rs`), `a_claude_that_cannot_move_keeps_its_folder` (`appctl` `account_remove_tests.rs`),
 `a_removed_folder_waits_for_its_tabs` (`accounts_page.rs`) and
 `a_tab_on_a_removed_account_not_in_use_moves_to_the_one_in_use` (`appctl` `claude_sessions_tests.rs`). Source: found
 2026-12-14 in the work on rule 1600.
@@ -7042,3 +7044,37 @@ out" there would sign the extra account out, and its new tabs would run under it
 thread starts (a folder named `accounts/<ai>/<8 hex>`, of any profile); a folder the user chose stays. Held by
 `an_inherited_extra_account_is_never_the_default_one` (`flare` `accounts.rs`). Source: found 2026-12-14 in the review of
 rule 1600.
+
+1608. **A tab on a removed account starts again on the account in use, when nothing is lost by it.** A Claude with a
+session moves by rule 1602. One that has named no session (with the hooks on, so nothing was sent) is ended by the same
+safe "/exit" when it is idle with an empty box, and comes back as a new Claude, or with the session of rule 1609 when
+the tab has one. A shell (pwsh, Windows PowerShell, cmd: one that reports its prompt) whose variables name a removed
+Claude or Codex account starts again in the same tab and folder, without that variable, when it is at its prompt, nothing is typed, no
+agent runs, and a worker found that it runs no program of its own; when it does, it is looked at again after 30 s or at
+the next prompt. It stays a plain shell: a Claude the person ended is not brought back. Only a resume that failed there,
+with nothing entered since, is resumed. Anything else waits: a turn, a question, a picker, the login or theme screen,
+text in the box, a hidden tab, WSL, a remote tab. The new shell has none of the old one's scrollback or shell variables.
+Held by `a_shell_at_its_prompt_leaves_the_removed_account`, `a_shell_that_runs_a_program_waits`,
+`a_claude_with_nothing_sent_starts_again_on_the_account_in_use` and `a_failed_resume_is_tried_again_on_the_account_in_use`
+(`appctl` `account_remove_tests.rs`). Source: found 2026-12-14 (a removed account's tab kept `CLAUDE_CONFIG_DIR` at the
+deleted folder, and Claude made it again, signed out).
+
+1609. **A removed account never comes back through a saved tab, and a failed resume never forgets the session.** The
+restore's worker reads `accounts.json` before any tab is spawned and puts each saved tab whose account is not listed on
+the account in use; its session is looked up there and `tabs.json` is corrected. Such a tab proves a removal, so
+conversations cross accounts from then on (rule 1602), also where an older Flare did not write that down. A session that
+was saved and could not be resumed (Claude said "No conversation found with session ID", it never showed within the
+restore's grace, or its file was not found) stays in `tabs.json` with the tab, at the bare shell and under a Claude that
+has named none; a session a Claude names, another agent, or a Claude the person ended takes it away. The words are
+Claude's own: should they change, the session goes with the Claude, as before. A folder under `accounts/<ai>/` that no
+account is listed for is deleted once no tab's shell names it: those found at start, and the place of a deleted one a
+minute later. It stays when it holds, or may hold, a login (Claude: `.credentials.json`, or an account or key in
+`.claude.json`; Codex: `auth.json`, or a status check that does not say signed out) or a conversation file of its own,
+when it is a link itself, and all stay while `accounts.json` cannot be read. Links in it are unlinked, never followed,
+and no link is made in it. Held by
+`the_real_case_comes_back_on_the_account_in_use`, `a_gone_account_gives_way_to_the_one_in_use`,
+`a_failed_resume_never_forgets_the_session` and `a_claude_the_person_ended_keeps_nothing` (`appctl`
+`account_remove_tests.rs`), `saved_keeps_the_session_a_resume_did_not_find` (`flare-tabs` `model.rs`),
+`a_folder_made_again_waits_for_its_tabs_and_a_new_account_keeps_its_own` (`accounts_page.rs`),
+`a_folder_made_again_goes_only_when_it_holds_nothing_of_the_users`, `a_broken_list_makes_no_folder_a_removed_one` and
+`a_gone_pick_is_settled_on_the_account_in_use` (`accounts.rs`). Source: found 2026-12-14, the same case.

@@ -38,7 +38,7 @@ pub struct Respawn {
     pub tab: String,
     /// The account id (`default` for the default account).
     pub to: String,
-    /// The session the new shell resumes.
+    /// What the new shell resumes: a session id, or `CLAUDE_NEW` for a Claude in which nothing was sent (rule 1608).
     pub session: String,
 }
 
@@ -343,6 +343,11 @@ impl Moves {
         for t in tabs {
             self.moves.remove(t);
         }
+    }
+
+    /// Tab `tab` has a move.
+    pub fn has(&self, tab: &str) -> bool {
+        self.moves.contains_key(tab) || self.ready.iter().any(|r| r.tab == tab)
     }
 
     /// Moves are waiting or under way.

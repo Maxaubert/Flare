@@ -3561,6 +3561,10 @@ remove account, add new ones there too".
   stay. The next account is in use and open Claude tabs move to it. With none left, Settings and the quick view say "No
   account" with "Add account", and new tabs still open. Signed in there again later, the account is listed again. agy has
   no Remove.
+- **Tabs of a removed account (2026-12-14).** The account's folder stays until no tab's shell names it. An idle Claude
+  starts again on the account in use with its conversation; a shell at its prompt with nothing typed and nothing
+  running starts again in the same tab (its scrollback goes). A busy one waits. A restored tab whose account is gone
+  comes back on the account in use, and a session that could not be resumed stays saved with its tab.
 - **"/login" in a Claude tab (2026-12-14, issue #402).** It opens Flare's sign-in instead of writing over the tab's
   account: "Sign in again" when its login no longer works, else "Add account". Outside Flare it is Claude's own. A row
   whose login changed, or that has the same login as another, says so and offers "Sign in again" or "Keep this login".
@@ -3576,11 +3580,11 @@ remove account, add new ones there too".
   with a known session: once Claude is idle with an empty box it gets the safe "/exit", then the tab starts again
   under the new account, in the same folder, resuming the same conversation (with `--allow-account-switch` while
   you have more than one Claude account). A busy tab (a turn, a question, text in the box) is never interrupted: it
-  moves the moment it rests. The latest pick wins; picking the tab's own account again cancels its move. Plain shells,
-  remote tabs and Codex and agy tabs are left as they are. A Signed out or Login expired account can be picked, but no
+  moves the moment it rests. The latest pick wins; picking the tab's own account again cancels its move. Plain shells
+  (but for a removed account's), remote tabs and Codex and agy tabs are left as they are. A Signed out or Login expired account can be picked, but no
   tab moves to it until it is signed in (an expired login shows only after a check on the Accounts page). A Claude in
   WSL is never moved (its new shell could not resume it), a moved tab keeps its own kind of shell, and an End you pick
   in the "Claude sessions" menu stands: the tab is not started again. Removing the account in use moves the open
   Claude tabs to the default account, else to the next one.
 - **Spec.** `docs/superpowers/specs/2026-12-13-accounts-design.md`. Rules 1533 to 1546, 1582 to 1587 and
-  1600 to 1607.
+  1600 to 1609.

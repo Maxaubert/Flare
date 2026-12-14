@@ -289,10 +289,11 @@ fake for tests and scenes (as `MachinesIo`/`SceneMachinesIo`). Headless only.
 ## Changed 2026-12-14: remove the account in use, and "/login"
 
 Max: "i should be able to remove the active account in settings", then "Remove and sign out". Where this section and the
-text above differ, this section holds (rules 1600 to 1606 in `docs/regression-rules.md`).
+text above differ, this section holds (rules 1600 to 1609 in `docs/regression-rules.md`).
 
 - The default Claude and Codex account has Remove too; a yes signs it out with the AI's own command. agy has none.
 - The next account takes over; with none left the page and the quick view say "No account".
 - A removed default account is listed again once its home is signed in again.
-- An extra account's folder is deleted once no tab runs under it.
+- An extra account's folder is deleted once no tab's shell names it (rule 1602). A shell at its prompt starts again on the
+  account in use (rule 1608); one made again by a program is deleted when it holds no login and no conversations (1609).
 - "/login" in a Claude tab opens Flare's own sign-in (issue #402), and a changed or shared login is said on its row.

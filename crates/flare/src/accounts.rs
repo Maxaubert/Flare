@@ -132,6 +132,34 @@ pub fn tab_env(
         .collect()
 }
 
+/// The accounts a tab runs under (rule 1609): its own pick of each AI, the account in use where that one is not listed
+/// any more. Only the extra ones are named, as everywhere; a tab with no pick has the default account.
+pub fn settled_picks(a: &Accounts, picks: &[(String, String)]) -> Vec<(String, String)> {
+    AIS.into_iter()
+        .filter(|ai| multi(ai))
+        .filter_map(|ai| {
+            let own = picks
+                .iter()
+                .find(|(p, _)| p == ai)
+                .map_or(DEFAULT_ID, |(_, id)| id.as_str());
+            let listed = a.of(ai).is_some_and(|x| x.find(own).is_some());
+            let id = if listed { own } else { a.active_id(ai) };
+            (id != DEFAULT_ID).then(|| (ai.to_string(), id.to_string()))
+        })
+        .collect()
+}
+
+/// The picks of extra accounts that are not listed any more (rule 1609).
+pub fn gone_picks(a: &Accounts, picks: &[(String, String)]) -> Vec<(String, String)> {
+    picks
+        .iter()
+        .filter(|(ai, id)| {
+            multi(ai) && id != DEFAULT_ID && a.of(ai).is_some_and(|x| x.find(id).is_none())
+        })
+        .cloned()
+        .collect()
+}
+
 /// The accounts a tab's variables name (rule 1542), as (ai, id): each variable of [`tab_env`] whose folder is an extra
 /// account's (`.../accounts/<ai>/<id>`). What `tabs.json` keeps, so a restored tab runs under them again.
 pub fn picks_of_env(env: &[(String, String)]) -> Vec<(String, String)> {
@@ -612,6 +640,10 @@ fn any_link_under(dir: &Path) -> bool {
 /// followed), Flare checks that no link is left anywhere under it, and only then deletes the folder. A file held open
 /// (a session still running under the account) makes it fail, and what is left stays.
 pub fn remove_account_dir(acct: &Path) -> std::io::Result<()> {
+    // A folder that is a link itself is somebody else's: its content is never listed, unlinked or deleted.
+    if is_link(acct) {
+        return Err(std::io::Error::other("the account folder is a link"));
+    }
     // sync-ok: the accounts worker
     if !acct.exists() {
         return Ok(());
@@ -630,6 +662,107 @@ pub fn remove_account_dir(acct: &Path) -> std::io::Result<()> {
     }
     // sync-ok: the accounts worker, after every link is gone
     std::fs::remove_dir_all(acct)
+}
+
+/// The extra-account folders of `ai` in the profile, by name only (rule 1609). None while `accounts.json` cannot be read
+/// as JSON: a lost or broken list must not make every account's folder look like a removed one.
+fn account_folders(profile: &Path, ai: &str) -> Vec<String> {
+    // sync-ok: the accounts worker
+    let listed = std::fs::read_to_string(profile.join(flare_settings::accounts::FILE))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .is_some_and(|v| v.get(ai).is_some_and(Value::is_object));
+    if !listed || !multi(ai) {
+        return Vec::new();
+    }
+    // sync-ok: the accounts worker
+    let Ok(rd) = std::fs::read_dir(profile.join("accounts").join(ai)) else {
+        return Vec::new();
+    };
+    rd.flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|id| dir_rel(ai, id).is_some())
+        .collect()
+}
+
+/// Whether any file is under `dir` (links are never followed, and count as one). A folder that cannot be read counts.
+fn any_file_under(dir: &Path) -> bool {
+    // sync-ok: the accounts worker
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return true;
+    };
+    rd.into_iter().any(|e| {
+        let Ok(e) = e else { return true };
+        let p = e.path();
+        // sync-ok: the accounts worker
+        is_link(&p) || !p.is_dir() || any_file_under(&p)
+    })
+}
+
+/// Whether an account's folder holds conversations of its own (rule 1609): a file in a history folder that is no link
+/// to the user's (`projects`; Codex's `sessions` and `archived_sessions`) or in one kept aside (`projects.own`).
+fn own_conversations(ai: &str, acct: &Path) -> bool {
+    let names: &[&str] = if ai == "claude" {
+        &["projects"]
+    } else {
+        &CODEX_HISTORY_DIRS
+    };
+    // sync-ok: the accounts worker
+    let Ok(rd) = std::fs::read_dir(acct) else {
+        return true;
+    };
+    rd.into_iter().any(|e| {
+        let Ok(e) = e else { return true };
+        let name = e.file_name().to_string_lossy().to_lowercase();
+        let history = names
+            .iter()
+            .any(|n| name == *n || name.starts_with(&format!("{n}{OWN_SUFFIX}")));
+        history && !is_link(&e.path()) && any_file_under(&e.path())
+    })
+}
+
+/// Whether an account's folder holds a login, or may: a file that cannot be read counts as one (rule 1609). Nothing of
+/// the files is kept.
+fn may_hold_login(ai: &str, acct: &Path) -> bool {
+    // sync-ok: the accounts worker
+    let there = |n: &str| std::fs::symlink_metadata(acct.join(n)).is_ok();
+    if ai != "claude" {
+        return there("auth.json");
+    }
+    if there(".credentials.json") {
+        return true;
+    }
+    if !there(".claude.json") {
+        return false;
+    }
+    // Where the login itself is in the system's keychain (macOS), this file still names its account.
+    // sync-ok: the accounts worker
+    std::fs::read_to_string(acct.join(".claude.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .is_none_or(|v| {
+            !v.is_object()
+                || ["oauthAccount", "primaryApiKey"]
+                    .iter()
+                    .any(|k| v.get(k).is_some_and(|x| !x.is_null()))
+        })
+}
+
+/// Deletes the folder a program made again for a removed account (rule 1609), links first. False, and nothing is
+/// touched, when it holds conversations or a login, or may: `signed_out` is asked last, for a login no file shows.
+pub fn remove_ghost_dir(
+    ai: &str,
+    acct: &Path,
+    signed_out: &dyn Fn() -> bool,
+) -> std::io::Result<bool> {
+    // sync-ok: the accounts worker
+    if !is_link(acct) && !acct.exists() {
+        return Ok(true);
+    }
+    if is_link(acct) || may_hold_login(ai, acct) || own_conversations(ai, acct) || !signed_out() {
+        return Ok(false);
+    }
+    remove_account_dir(acct).map(|()| true)
 }
 
 #[cfg(windows)]
@@ -802,6 +935,11 @@ pub trait AccountsIo: Send + Sync {
     fn sign_out_default(&self, ai: &str) -> Result<(), String>;
     /// Deletes an extra account's folder (links first). BLOCKING.
     fn remove(&self, ai: &str, id: &str) -> std::io::Result<()>;
+    /// The extra-account folders of `ai` in the profile, listed or not (rule 1609). BLOCKING.
+    fn folders(&self, ai: &str) -> Vec<String>;
+    /// Deletes the folder a program made again for a removed account (rule 1609); false when it holds conversations or
+    /// a login, and stays. BLOCKING (Codex: a program run, at most [`CHECK_MAX`]).
+    fn remove_ghost(&self, ai: &str, id: &str) -> std::io::Result<bool>;
     /// Copies a picture in as the account's avatar. BLOCKING.
     fn import_avatar(&self, ai: &str, id: &str, src: &Path) -> Result<(), String>;
     /// Deletes the account's own picture. BLOCKING.
@@ -1033,6 +1171,22 @@ impl AccountsIo for RealIo {
         }
     }
 
+    fn folders(&self, ai: &str) -> Vec<String> {
+        account_folders(&self.profile, ai)
+    }
+
+    fn remove_ghost(&self, ai: &str, id: &str) -> std::io::Result<bool> {
+        let _one = LINKING.lock().unwrap_or_else(PoisonError::into_inner);
+        let acct = account_dir(&self.profile, ai, id)
+            .ok_or_else(|| std::io::Error::other("not an extra account"))?;
+        // Codex can keep a login in the system's keyring, where no file tells: only its own word counts.
+        remove_ghost_dir(ai, &acct, &|| {
+            ai == "claude"
+                || (program_here(ai, self.home.as_deref()).is_some()
+                    && self.check(ai, id) == Status::SignedOut)
+        })
+    }
+
     fn import_avatar(&self, ai: &str, id: &str, src: &Path) -> Result<(), String> {
         let dest =
             avatar_file(&self.profile, ai, id).ok_or_else(|| "Not an account.".to_string())?;
@@ -1066,6 +1220,8 @@ pub struct FakeIo {
     pub calls: Mutex<Vec<String>>,
     /// Why the next sign-outs fail; `None`: they work.
     pub sign_out_fails: Mutex<Option<String>>,
+    /// The account folders there are, listed or not.
+    pub folders: Mutex<Vec<(String, String)>>,
 }
 
 impl FakeIo {
@@ -1077,6 +1233,7 @@ impl FakeIo {
             statuses: Mutex::new(Vec::new()),
             calls: Mutex::new(Vec::new()),
             sign_out_fails: Mutex::new(None),
+            folders: Mutex::new(Vec::new()),
         }
     }
 
@@ -1219,6 +1376,19 @@ impl AccountsIo for FakeIo {
     fn remove(&self, ai: &str, id: &str) -> std::io::Result<()> {
         self.note(format!("remove {ai} {id}"));
         Ok(())
+    }
+
+    fn folders(&self, ai: &str) -> Vec<String> {
+        let f = self.folders.lock().unwrap_or_else(PoisonError::into_inner);
+        f.iter()
+            .filter(|(a, _)| a == ai)
+            .map(|(_, id)| id.clone())
+            .collect()
+    }
+
+    fn remove_ghost(&self, ai: &str, id: &str) -> std::io::Result<bool> {
+        self.note(format!("remove-ghost {ai} {id}"));
+        Ok(true)
     }
 
     fn import_avatar(&self, ai: &str, id: &str, _src: &Path) -> Result<(), String> {
@@ -1645,6 +1815,99 @@ mod tests {
             remove_account_dir(&acct).is_ok(),
             "nothing to remove is fine"
         );
+    }
+
+    /// Rule 1609: the folder Claude made again for a removed account goes when it is empty and signed out. One with a
+    /// login, with conversations of its own, or that cannot be read for sure stays whole, and nothing behind a link is
+    /// touched.
+    #[test]
+    fn a_folder_made_again_goes_only_when_it_holds_nothing_of_the_users() {
+        let t = tempfile::tempdir().unwrap();
+        let main = t.path().join("main");
+        let chat = main.join("projects").join("C--w").join("s.jsonl");
+        std::fs::create_dir_all(chat.parent().unwrap()).unwrap();
+        std::fs::write(&chat, "keep").unwrap();
+        let n = std::cell::Cell::new(0);
+        let ghost = |files: &[(&str, &str)]| {
+            n.set(n.get() + 1);
+            let g = t.path().join(format!("g{}", n.get()));
+            std::fs::create_dir_all(g.join("projects").join("empty")).unwrap();
+            for (name, text) in files {
+                let p = g.join(name);
+                std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+                std::fs::write(p, text).unwrap();
+            }
+            g
+        };
+        let go = |ai: &str, g: &Path| remove_ghost_dir(ai, g, &|| true).unwrap();
+        let empty = ghost(&[(".claude.json", r#"{"theme":"dark"}"#)]);
+        std::fs::remove_dir_all(empty.join("projects")).unwrap();
+        dir_link(&main.join("projects"), &empty.join("projects")).unwrap();
+        assert!(!remove_ghost_dir("claude", &empty, &|| false).unwrap());
+        assert!(empty.exists(), "a login no file shows");
+        assert!(go("claude", &empty));
+        assert!(!empty.exists());
+        assert!(go("claude", &empty), "one that is gone is fine");
+        assert_eq!(std::fs::read_to_string(&chat).unwrap(), "keep");
+        for (ai, files) in [
+            ("claude", [(".credentials.json", "x")]),
+            ("claude", [(".claude.json", r#"{"oauthAccount":{}}"#)]),
+            ("claude", [(".claude.json", "{ half a file")]),
+            ("claude", [("projects/C--w/a.jsonl", "chat")]),
+            ("claude", [("projects.own-2/C--w/a.jsonl", "chat")]),
+            ("codex", [("auth.json", "x")]),
+            ("codex", [("sessions/2026/a.jsonl", "chat")]),
+        ] {
+            let g = ghost(&files);
+            assert!(!go(ai, &g), "{files:?}");
+            assert!(g.join(files[0].0).is_file());
+        }
+        // The folder itself is a link: what it points at is never listed or changed.
+        let link = t.path().join("link");
+        dir_link(&main, &link).unwrap();
+        assert!(!go("claude", &link));
+        assert!(remove_account_dir(&link).is_err());
+        assert!(chat.is_file());
+    }
+
+    /// Rule 1609: only folders named as an account's are looked at, and none while the list cannot be read.
+    #[test]
+    fn a_broken_list_makes_no_folder_a_removed_one() {
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path().join("accounts").join("claude");
+        for d in ["3fa9c2d1", "notes", "..x"] {
+            std::fs::create_dir_all(dir.join(d)).unwrap();
+        }
+        assert!(account_folders(t.path(), "claude").is_empty(), "no list");
+        let list = t.path().join(flare_settings::accounts::FILE);
+        std::fs::write(&list, "{ half").unwrap();
+        assert!(account_folders(t.path(), "claude").is_empty());
+        flare_settings::accounts::save(t.path(), &Accounts::default()).unwrap();
+        assert_eq!(account_folders(t.path(), "claude"), ["3fa9c2d1"]);
+        assert!(account_folders(t.path(), "agy").is_empty());
+    }
+
+    /// Rule 1609: a pick that is not listed any more gives way to the account in use; a listed one stays.
+    #[test]
+    fn a_gone_pick_is_settled_on_the_account_in_use() {
+        let pick = |ai: &str, id: &str| (ai.to_string(), id.to_string());
+        let gone = [pick("claude", "ff3d02f9"), pick("codex", "0badf00d")];
+        let mut a = Accounts::default();
+        assert!(settled_picks(&a, &gone).is_empty());
+        assert_eq!(gone_picks(&a, &gone), gone);
+        a.add("claude", "3fa9c2d1");
+        a.add("claude", "5be0a7c4");
+        a.set_active("claude", "3fa9c2d1");
+        assert_eq!(settled_picks(&a, &gone), [pick("claude", "3fa9c2d1")]);
+        let own = [pick("claude", "5be0a7c4")];
+        assert_eq!(settled_picks(&a, &own), own);
+        assert!(gone_picks(&a, &own).is_empty());
+        assert!(
+            settled_picks(&a, &[]).is_empty(),
+            "the default one is listed"
+        );
+        a.remove("claude", DEFAULT_ID);
+        assert_eq!(settled_picks(&a, &[]), [pick("claude", "3fa9c2d1")]);
     }
 
     /// Rule 1543: every account of an AI sees the same conversations. Claude's `projects`, `todos` and

@@ -122,6 +122,8 @@ pub enum UiMsg {
     Accounts(crate::accounts_page::AccountsMsg),
     /// An account of an AI was removed in Settings, and whether it was the one in use (rules 1538 and 1600).
     AccountRemoved(&'static str, bool),
+    /// What a worker found of a tab that is to leave a removed account (rule 1608).
+    AccountTabChecked(accounts_glue::TabChecked),
     RestoreDone(Restored),
     Picked(Option<PathBuf>),
     /// The starter folders of the folder menu (Documents, Downloads, Desktop, the user folder: those that exist),
@@ -720,6 +722,8 @@ pub struct AppCtl {
     claude_run: crate::claude_sessions::Runner,
     /// Open Claude tabs on their way to the account in use (rule 1544).
     account_moves: crate::account_moves::Moves,
+    /// The tabs to leave a removed account: their checks, and the resumes that failed (rules 1608 and 1609).
+    leaving: accounts_glue::Leaving,
     /// The busy Claude sessions question while it is on the dialog (rule 1382).
     claude_ask: Option<claude_glue::ClaudeAsk>,
     /// What opens an app link after Open: a recorder until startup hands in the shell (rule 252).
@@ -1061,6 +1065,10 @@ impl AppCtl {
             if saved.agent.is_some() {
                 model.set_agent(id, saved.agent);
             }
+            // Kept until the tab resumes it, or its Claude names another one (rule 1609).
+            if saved.remote.is_none() && saved.agent == Some(AgentKind::Claude) {
+                model.keep_session(id, saved.session.as_deref());
+            }
         }
         let rows_model: Rc<VecModel<TabRow>> = Rc::new(VecModel::default());
         app.set_tab_rows(ModelRc::from(rows_model.clone()));
@@ -1273,6 +1281,7 @@ impl AppCtl {
             app_asks: crate::app_ask::AppAsks::default(),
             claude_run: crate::claude_sessions::Runner::default(),
             account_moves: crate::account_moves::Moves::default(),
+            leaving: accounts_glue::Leaving::default(),
             claude_ask: None,
             app_launcher: Rc::new(crate::app_ask::RecordingLauncher::default()),
             plugin_ask: None,
@@ -2359,6 +2368,9 @@ impl AppCtl {
                 .hub
                 .saved_agent(&id)
                 .or_else(|| self.restoring.get(&id).map(|(k, _)| *k));
+            if want != Some(AgentKind::Claude) {
+                self.note_claude_left(&id, want);
+            }
             if self.model.agent_kind(&id) != want {
                 self.model.set_agent(&id, want);
             }
@@ -2437,7 +2449,12 @@ impl AppCtl {
             .collect();
         let any = !gone.is_empty();
         for id in gone {
-            self.restoring.remove(&id);
+            if let Some((AgentKind::Claude, _)) = self.restoring.remove(&id)
+                && !self.hub.agent_here(&id)
+            {
+                // Its Claude never came: the resume failed (rule 1609).
+                self.leaving.never_came.insert(id);
+            }
         }
         any
     }
@@ -2791,7 +2808,7 @@ impl AppCtl {
     /// A worker thread resolves the saved strip; [`UiMsg::RestoreDone`] answers. Runs ONCE. The folder menu's
     /// starter folders are asked for here too, once; [`UiMsg::StarterFolders`] answers.
     pub fn start_restore(this: &Rc<RefCell<AppCtl>>) {
-        let (saved, is_dir, lookup, post, starters) = {
+        let (saved, is_dir, lookup, post, starters, accounts) = {
             let mut c = this.borrow_mut();
             if c.restore_started {
                 return;
@@ -2803,6 +2820,7 @@ impl AppCtl {
                 Arc::clone(&c.deps.lookup),
                 Arc::clone(&c.deps.post),
                 Rc::clone(&c.deps.starter_folders),
+                c.accounts.as_ref().map(|h| h.borrow().io()),
             )
         };
         {
@@ -2814,6 +2832,20 @@ impl AppCtl {
             .spawn({
                 let post = Arc::clone(&post);
                 move || {
+                    let mut saved = saved;
+                    // Rule 1609: which accounts are still listed is read here, before any tab is spawned, so a tab
+                    // never starts in a removed account's folder; its session is looked up where it will run.
+                    if let Some(io) = accounts {
+                        let store = io.load();
+                        let mut gone = Vec::new();
+                        for t in saved.tabs.iter_mut().filter(|t| t.remote.is_none()) {
+                            gone.extend(crate::accounts::gone_picks(&store, &t.accounts));
+                            t.accounts = crate::accounts::settled_picks(&store, &t.accounts);
+                        }
+                        post(UiMsg::Accounts(crate::accounts_page::AccountsMsg::Stored(
+                            store, gone,
+                        )));
+                    }
                     let plan = resolve_restore(&saved, is_dir, lookup);
                     post(UiMsg::RestoreDone(plan));
                 }
@@ -2829,6 +2861,13 @@ impl AppCtl {
         let spawns = self.model.settle(&plan);
         self.restore_panels();
         let now = self.now();
+        // A session two tabs saved is the one's that resumes it.
+        for s in &spawns {
+            let taken = |k: &str| spawns.iter().any(|o| o.resume.as_deref() == Some(k));
+            if self.model.kept_session(&s.id).is_some_and(taken) {
+                self.model.keep_session(&s.id, None);
+            }
+        }
         for s in spawns {
             // A remote tab attaches to its host session again; it is not new work (rule 288).
             if let Some(r) = &s.remote {
@@ -6104,6 +6143,7 @@ impl AppCtl {
             UiMsg::PrefsChanged => self.on_prefs_changed(),
             UiMsg::Accounts(m) => self.on_accounts_msg(m),
             UiMsg::AccountRemoved(ai, in_use) => self.account_removed(ai, in_use),
+            UiMsg::AccountTabChecked(c) => self.account_tab_checked(c),
             UiMsg::Settings(m) => {
                 if let Some(s) = self.settings.clone()
                     && let Ok(mut s) = s.try_borrow_mut()
@@ -6572,6 +6612,7 @@ impl AppCtl {
 
 #[cfg(test)]
 mod tests {
+    mod account_remove_tests;
     mod app_keys_tests;
     mod arrow_tests;
     mod ask_tests;

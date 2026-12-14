@@ -319,6 +319,12 @@ impl Accounts {
         true
     }
 
+    /// An account of `ai` was removed at some time, found out later (rule 1609). False when that was known.
+    pub fn note_removal(&mut self, ai: &str) -> bool {
+        self.of_mut(ai)
+            .is_some_and(|a| !std::mem::replace(&mut a.crossed, true))
+    }
+
     /// A removed account's folder is gone (rule 1602).
     pub fn left(&mut self, ai: &str, id: &str) -> bool {
         let Some(a) = self.of_mut(ai) else {

@@ -27,6 +27,9 @@ pub struct TabModel {
     agents: HashMap<String, AgentKind>,
     /// Each Claude tab's session as `tabs.json` saves it (rule 1286): the id its hooks named, or `SESSION_NEW`.
     sessions: HashMap<String, String>,
+    /// The session a tab had and that could not be resumed (rule 1609): `tabs.json` keeps it, never `SESSION_NEW`, until
+    /// a Claude in the tab names its own.
+    kept: HashMap<String, String>,
     /// Each local tab's extra accounts (rule 1542), as (ai, id): its shell's, saved so a restored tab runs under them.
     accounts: HashMap<String, Vec<(String, String)>>,
     /// Each remote tab's live state (remote sessions PR 3): the host's id of the tab and the output it read, which
@@ -86,6 +89,7 @@ impl TabModel {
             restore_done: false,
             agents: HashMap::new(),
             sessions: HashMap::new(),
+            kept: HashMap::new(),
             accounts: HashMap::new(),
             remotes: HashMap::new(),
             hidden: Vec::new(),
@@ -187,6 +191,7 @@ impl TabModel {
         self.state = tabs::close_tab(&self.state, id);
         self.agents.remove(id);
         self.sessions.remove(id);
+        self.kept.remove(id);
         self.accounts.remove(id);
         self.remotes.remove(id);
         self.after_change();
@@ -256,6 +261,7 @@ impl TabModel {
         }
         self.agents.remove(id);
         self.sessions.remove(id);
+        self.kept.remove(id);
         self.accounts.remove(id);
         self.remotes.remove(id);
         true
@@ -398,11 +404,45 @@ impl TabModel {
     pub fn set_session(&mut self, id: &str, session: Option<&str>) {
         match session.and_then(crate::restore::saved_session) {
             Some(s) => {
+                if s != crate::restore::SESSION_NEW {
+                    self.kept.remove(id);
+                }
                 self.sessions.insert(id.to_string(), s);
             }
             None => {
                 self.sessions.remove(id);
             }
+        }
+    }
+
+    /// Tab `id`'s session `session` could not be resumed (rule 1609): it is saved with the tab until another one is named.
+    /// Anything but a session id, and None, forgets it.
+    pub fn keep_session(&mut self, id: &str, session: Option<&str>) {
+        match session.filter(|s| flare_agent::signal::is_session_id(s)) {
+            Some(s) => {
+                self.kept.insert(id.to_string(), s.to_string());
+            }
+            None => {
+                self.kept.remove(id);
+            }
+        }
+    }
+
+    /// The session of tab `id` that could not be resumed (rule 1609).
+    pub fn kept_session(&self, id: &str) -> Option<&str> {
+        self.kept.get(id).map(String::as_str)
+    }
+
+    /// The agent and session `tabs.json` saves for local tab `id`: only a Claude tab has a session (rule 1286), and one
+    /// whose resume failed keeps the session it had (rule 1609) unless another agent took the tab.
+    fn saved_agent_session(&self, id: &str) -> (Option<AgentKind>, Option<String>) {
+        let agent = self.agent_kind(id);
+        match (agent, self.kept_session(id)) {
+            (None | Some(AgentKind::Claude), Some(kept)) => {
+                (Some(AgentKind::Claude), Some(kept.to_string()))
+            }
+            (Some(AgentKind::Claude), None) => (agent, self.session(id).map(str::to_string)),
+            _ => (agent, None),
         }
     }
 
@@ -505,11 +545,7 @@ impl TabModel {
                         }
                     }
                     None => {
-                        let agent = self.agent_kind(&t.id);
-                        // Only a Claude tab keeps its session (rule 1286).
-                        let session = (agent == Some(AgentKind::Claude))
-                            .then(|| self.session(&t.id).map(str::to_string))
-                            .flatten();
+                        let (agent, session) = self.saved_agent_session(&t.id);
                         SavedTab {
                             accounts: self.accounts_of(&t.id).to_vec(),
                             cwd: t.cwd.clone(),
@@ -709,6 +745,37 @@ mod tests {
         m.set_session(&a, Some(SID));
         assert!(m.close(&a));
         assert_eq!(m.session(&a), None);
+    }
+
+    /// Rule 1609: the session of a resume that failed is saved, never `new`, until another one is named, another agent
+    /// takes the tab, or the tab closes.
+    #[test]
+    fn saved_keeps_the_session_a_resume_did_not_find() {
+        const SID: &str = "3f2a9c1e-77aa-4c0d-9b1e-0a1b2c3d4e5f";
+        const NEXT: &str = "4f2a9c1e-77aa-4c0d-9b1e-0a1b2c3d4e5f";
+        let mut m = TabModel::empty(0);
+        let a = m.open_tab(r"C:\a");
+        let saved = |m: &TabModel| {
+            let t = m.saved().tabs[0].clone();
+            (t.agent, t.session)
+        };
+        m.keep_session(&a, Some("new"));
+        assert_eq!(saved(&m), (None, None), "only a real id is kept");
+        m.keep_session(&a, Some(SID));
+        let kept = (Some(AgentKind::Claude), Some(SID.to_string()));
+        assert_eq!(saved(&m), kept);
+        m.set_agent(&a, Some(AgentKind::Claude));
+        m.set_session(&a, Some(crate::restore::SESSION_NEW));
+        assert_eq!(saved(&m), kept);
+        m.set_agent(&a, Some(AgentKind::Codex));
+        assert_eq!(saved(&m), (Some(AgentKind::Codex), None));
+        m.set_agent(&a, Some(AgentKind::Claude));
+        m.set_session(&a, Some(NEXT));
+        assert_eq!(saved(&m).1.as_deref(), Some(NEXT));
+        assert_eq!(m.kept_session(&a), None);
+        m.keep_session(&a, Some(SID));
+        assert!(m.close(&a));
+        assert_eq!(m.kept_session(&a), None);
     }
 
     #[test]
