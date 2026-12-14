@@ -6772,7 +6772,7 @@ have extra accounts with 8-hex ids; agy keeps one login. A file that is junk, an
 too long or a plan with a control character reads as nothing, so no path can leave the profile. Held by the tests of
 `flare-settings` `accounts.rs` and `paths_stay_in_the_profile` (`flare` `accounts.rs`). Source: Max, 2026-12-13 ("in settings add a new tab called accounts, here you can manage the account, change the avatar, you can see the status like is it logged in etc, you can delete or remove account, add new ones there too").
 
-1534. **Only a pick in the quick view switches the account in use (and a finished "Add account", rule 1580), and the card shows it in its list position.** The Account item
+1534. **Only a pick in the quick view switches the account in use (and a finished "Add account", rule 1586), and the card shows it in its list position.** The Account item
 (`ai.account`, ticked by default where Plan was) draws one 30 px row at its place in the list, among the words (after
 the limits, rule 1462; in Dials a full row), and only when the AI has an account to show. The row: avatar and email on
 the left, the plan in dim text at the right edge where the other rows' values end, no " · " between them, and a long
@@ -6791,7 +6791,7 @@ inherited value whatever its case. The account variables are part of the warm sp
 account is never adopted by a tab of another. Held by `a_tab_gets_the_variables_of_its_extra_accounts_only`
 (`accounts.rs`), `a_switch_changes_what_new_tabs_get` (`accounts_page.rs`) and the `flare-shells` `env.rs` tests. Source: Max, 2026-12-13 ("it needs a drop down since we're gonna use it to have multiple accounts for a given ai so you can easily switch").
 
-1536. **Statuses are checked only while the Accounts page shows and after a sign-in (rule 1581), and the usage follows the account in use.** A check
+1536. **Statuses are checked only while the Accounts page shows and after a sign-in (rule 1587), and the usage follows the account in use.** A check
 runs `claude auth status` (with the API key and token variables removed), `codex login status` or `agy login --status`
 on a worker with no window, at below-normal priority, stdin closed, a 20 s budget and the whole tree killed on a
 timeout. Once when the page opens and again after 5 min. The quick view reads the login of the account in use only;
@@ -6908,22 +6908,6 @@ before Plan is dropped). The foot has no "no plan" line any more. Held by `a_sto
 `the_popover_lists_each_section_under_its_heading` (`quick_items.rs`). Source: Max, 2026-12-13 ("also remove the
 option called plan for the quick view since account already shows that").
 
-1580. **An added account is in use once its sign-in finished; an abandoned one switches nothing.** "Add account" in the
-quick view and "+ Add account…" in Settings both do this: when the new account's sign-in ended and it reads as signed
-in (its login file, or the AI's own status check), it becomes the account in use by the same path as a pick, so the
-open Claude tabs get their moves (rule 1544). A sign-in stopped with Ctrl+C keeps its tab: signing in from there later
-still counts. A sign-in tab closed with no login gives the adding up: nothing switches, then or after a later "Sign
-in". "Sign in" and "Sign in again" never switch. Adding is remembered for this run of Flare only. Held by
-`a_finished_sign_in_shows_the_account_and_puts_it_in_use` and `an_abandoned_sign_in_switches_nothing`
-(`accounts_page.rs`) and `an_added_account_is_in_use_once_its_sign_in_ends` (`appctl` `claude_sessions_tests.rs`).
-Source: Max, 2026-12-13.
-
-1581. **A sign-in that ended shows its email and plan at once.** Flare watches each account's sign-in tab: when its
-shell shows its prompt again (the sign-in command ended), and when the tab closes, the account's files are read and its
-status is checked on an accounts worker, one read at a time for a tab, never on the UI thread. The watch ends once the
-account is signed in. What an older check said ("Signed out", "Login expired") is dropped first, also when it answers
-late. Held by the tests of rule 1580 and `a_check_from_before_a_sign_in_never_overrules_it` (`accounts_page.rs`). Source: Max, 2026-12-13.
-
 1582. **A named session's prompt box is read.** Claude Code 2.1.346 draws the session's name in the box's top rule
 (`──── name ─`, or ` long name… ─` with no dash before it). The row readers of `flare-agent` (`prompt_text`,
 `prompt_draft`, `looks_like_question`, `looks_like_background_work`) take that row as the top rule, and `typed_tail`
@@ -6953,3 +6937,19 @@ edge (8 px in, as the avatar is at the left), no dot between them. The check of 
 and touches neither the plan nor the email; a long email is cut with "…" before them. Held by
 `the_account_menus_plans_end_at_the_right_edge_clear_of_the_check` (`ui_tests` `quick_view.rs`) at every scale, and seen
 in the images of `screenshots_of_the_account_row_and_menu` (`FLARE_ACCOUNTS_SHOTS`). Source: Max, 2026-12-13.
+
+1586. **An added account is in use once its sign-in finished; an abandoned one switches nothing.** "Add account" in the
+quick view and "+ Add account…" in Settings both do this: when the new account's sign-in ended and it reads as signed
+in (its login file, or the AI's own status check), it becomes the account in use by the same path as a pick, so the
+open Claude tabs get their moves (rule 1544). A sign-in stopped with Ctrl+C keeps its tab: signing in from there later
+still counts. A sign-in tab closed with no login gives the adding up: nothing switches, then or after a later "Sign
+in". "Sign in" and "Sign in again" never switch. Adding is remembered for this run of Flare only. Held by
+`a_finished_sign_in_shows_the_account_and_puts_it_in_use` and `an_abandoned_sign_in_switches_nothing`
+(`accounts_page.rs`) and `an_added_account_is_in_use_once_its_sign_in_ends` (`appctl` `claude_sessions_tests.rs`).
+Source: Max, 2026-12-13.
+
+1587. **A sign-in that ended shows its email and plan at once.** Flare watches each account's sign-in tab: when its
+shell shows its prompt again (the sign-in command ended), and when the tab closes, the account's files are read and its
+status is checked on an accounts worker, one read at a time for a tab, never on the UI thread. The watch ends once the
+account is signed in. What an older check said ("Signed out", "Login expired") is dropped first, also when it answers
+late. Held by the tests of rule 1586 and `a_check_from_before_a_sign_in_never_overrules_it` (`accounts_page.rs`). Source: Max, 2026-12-13.

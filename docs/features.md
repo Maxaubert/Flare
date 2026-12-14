@@ -3574,4 +3574,4 @@ remove account, add new ones there too".
   WSL is never moved (its new shell could not resume it), a moved tab keeps its own kind of shell, and an End you pick
   in the "Claude sessions" menu stands: the tab is not started again. Removing the account in use moves the open
   Claude tabs to the default account.
-- **Spec.** `docs/superpowers/specs/2026-12-13-accounts-design.md`. Rules 1533 to 1546 and 1580 to 1585.
+- **Spec.** `docs/superpowers/specs/2026-12-13-accounts-design.md`. Rules 1533 to 1546 and 1582 to 1587.

@@ -625,7 +625,7 @@ fn a_moved_tab_moves_again_with_no_key_typed_in_it() {
     f.pump_until("the second exit", |_| new.written() == b"/exit");
 }
 
-/// Rules 1580 and 1581: "Add account" opens the sign-in tab; once its sign-in ended the account shows its email and
+/// Rules 1586 and 1587: "Add account" opens the sign-in tab; once its sign-in ended the account shows its email and
 /// plan, is in use, and the open Claude tabs move to it. Before that nothing switches.
 #[test]
 fn an_added_account_is_in_use_once_its_sign_in_ends() {
@@ -665,7 +665,7 @@ fn an_added_account_is_in_use_once_its_sign_in_ends() {
     crate::accounts::set_active_dir("claude", None);
 }
 
-/// Rule 1580: the sign-in tab closed with no login: the account was read, and the account in use stays.
+/// Rule 1586: the sign-in tab closed with no login: the account was read, and the account in use stays.
 #[test]
 fn a_closed_sign_in_tab_with_no_login_switches_nothing() {
     let f = fx();

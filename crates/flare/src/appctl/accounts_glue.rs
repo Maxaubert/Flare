@@ -56,7 +56,7 @@ impl AppCtl {
             Effect::SignIn(ai, id) => self.open_sign_in(ai, &id),
         }
         if step {
-            // A sign-in tab that closed, or showed a new prompt, while its last check ran is read again (rule 1581).
+            // A sign-in tab that closed, or showed a new prompt, while its last check ran is read again (rule 1587).
             self.sign_in_step();
             self.account_moves_step();
         }
@@ -105,7 +105,7 @@ impl AppCtl {
         self.account_in_use_changed(ai);
     }
 
-    /// The account in use of `ai` changed by a pick, an added account's finished sign-in (rule 1580) or a removal: the
+    /// The account in use of `ai` changed by a pick, an added account's finished sign-in (rule 1586) or a removal: the
     /// window follows it, and the open Claude tabs move to it (rule 1544; Codex and agy tabs are left as they are).
     fn account_in_use_changed(&mut self, ai: &str) {
         self.account_switched(ai);
@@ -171,7 +171,7 @@ impl AppCtl {
         self.focus_terminal();
     }
 
-    /// The sign-in tabs (rule 1581): one whose shell shows its prompt again, or that closed, has its account read on a
+    /// The sign-in tabs (rule 1587): one whose shell shows its prompt again, or that closed, has its account read on a
     /// worker. Called on every drained batch of terminal events and on the timer.
     pub(super) fn sign_in_step(&mut self) {
         let Some(hub) = self.accounts.clone() else {

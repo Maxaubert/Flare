@@ -1,6 +1,6 @@
 //! The accounts' state on the UI thread (rules 1533 to 1541): the store, what was read of each account, the statuses,
 //! the inline remove question. Shared by the quick view (which switches the account in use) and Settings > Accounts
-//! (which manages them and has no pick; rules 1538 and 1580 say when it still changes it). Every read, check and file change runs on a worker through the
+//! (which manages them and has no pick; rules 1538 and 1586 say when it still changes it). Every read, check and file change runs on a worker through the
 //! [`AccountsIo`] door and answers by `UiMsg::Accounts`.
 
 use std::collections::{HashMap, HashSet};
@@ -99,7 +99,7 @@ pub enum AccountsMsg {
         id: String,
         ok: bool,
     },
-    /// An account read because its sign-in tab `tab` came back to its shell, or closed (rule 1581).
+    /// An account read because its sign-in tab `tab` came back to its shell, or closed (rule 1587).
     SignInRead {
         tab: String,
         ai: &'static str,
@@ -124,7 +124,7 @@ pub enum Effect {
     Redraw,
     /// The account in use changed: new tabs get new variables, the usage follows (rule 1535).
     Switched(&'static str),
-    /// An account just added finished its sign-in and is in use now (rule 1580): what a pick in the quick view does,
+    /// An account just added finished its sign-in and is in use now (rule 1586): what a pick in the quick view does,
     /// the open Claude tabs' moves included.
     Added(&'static str),
     /// Open this account's sign-in tab (rule 1537).
@@ -142,7 +142,7 @@ fn ai_static(ai: &str) -> Option<&'static str> {
     crate::accounts::AIS.iter().copied().find(|a| *a == ai)
 }
 
-/// An account's sign-in tab while it is open (rule 1581).
+/// An account's sign-in tab while it is open (rule 1587).
 struct SignInTab {
     ai: &'static str,
     id: String,
@@ -164,7 +164,7 @@ pub struct AccountsHub {
     logins: HashMap<(String, String), bool>,
     /// Accounts switched to whose conversations are not linked yet (rule 1545): no tab moves to them until they are.
     unlinked: HashSet<(String, String)>,
-    /// Accounts added in this run whose sign-in has not finished (rule 1580): the one that finishes is in use at once.
+    /// Accounts added in this run whose sign-in has not finished (rule 1586): the one that finishes is in use at once.
     adding: HashSet<(String, String)>,
     /// The open sign-in tabs, by tab id.
     sign_ins: HashMap<String, SignInTab>,
@@ -449,7 +449,7 @@ impl AccountsHub {
         Effect::Switched(ai)
     }
 
-    /// An account's sign-in tab opened (rule 1581): its account is read each time the tab's shell shows its prompt
+    /// An account's sign-in tab opened (rule 1587): its account is read each time the tab's shell shows its prompt
     /// again, until it is signed in, and once more when the tab closes.
     pub fn sign_in_opened(&mut self, tab: &str, ai: &str, id: &str, prompts: u64) {
         if let Some(ai) = ai_static(ai) {
@@ -471,7 +471,7 @@ impl AccountsHub {
         !self.sign_ins.is_empty()
     }
 
-    /// Looks at the sign-in tabs (rule 1581). `prompts` is how many prompts the tab's shell has shown, None once the tab
+    /// Looks at the sign-in tabs (rule 1587). `prompts` is how many prompts the tab's shell has shown, None once the tab
     /// is gone. A new prompt or a close reads the account on a worker, one at a time for a tab.
     pub fn sign_in_step(&mut self, prompts: &dyn Fn(&str) -> Option<u64>) {
         let mut go = Vec::new();
@@ -513,7 +513,7 @@ impl AccountsHub {
         }
     }
 
-    /// An account added in this run reads as signed in (rule 1580): it is in use from now on.
+    /// An account added in this run reads as signed in (rule 1586): it is in use from now on.
     fn added(&mut self, ai: &'static str, id: &str) -> Effect {
         if !self.adding.remove(&(ai.to_string(), id.to_string())) {
             return Effect::Redraw;
@@ -736,7 +736,7 @@ impl AccountsHub {
                 if signed {
                     return self.added(ai, &id);
                 }
-                // The tab closed with no login: the sign-in was given up, and nothing switches (rule 1580).
+                // The tab closed with no login: the sign-in was given up, and nothing switches (rule 1586).
                 if last && !self.sign_ins.values().any(|s| s.ai == ai && s.id == id) {
                     self.adding.remove(&key);
                 }
@@ -744,7 +744,7 @@ impl AccountsHub {
             }
             AccountsMsg::Status { ai, id, status } => {
                 let key = (ai.to_string(), id);
-                // A sign-in ended while this check ran (rule 1581): its answer is older than that sign-in's own.
+                // A sign-in ended while this check ran (rule 1587): its answer is older than that sign-in's own.
                 if !self.checking.remove(&key) {
                     return Effect::Nothing;
                 }
@@ -990,7 +990,7 @@ mod tests {
         io.calls().iter().filter(|c| **c == want).count()
     }
 
-    /// Rules 1580 and 1581: the sign-in tab back at its shell has its account read; with no login nothing switches; the
+    /// Rules 1586 and 1587: the sign-in tab back at its shell has its account read; with no login nothing switches; the
     /// next time its email and plan show and it is in use.
     #[test]
     fn a_finished_sign_in_shows_the_account_and_puts_it_in_use() {
@@ -1030,7 +1030,7 @@ mod tests {
         crate::accounts::set_active_dir("codex", None);
     }
 
-    /// Rule 1581: a check the Accounts page started before the sign-in ended answers late: it never overrules the
+    /// Rule 1587: a check the Accounts page started before the sign-in ended answers late: it never overrules the
     /// sign-in's own read and check, so a move to the account is not held back.
     #[test]
     fn a_check_from_before_a_sign_in_never_overrules_it() {
@@ -1060,7 +1060,7 @@ mod tests {
         assert_eq!(h.move_block("claude", "5be0a7c4"), None);
     }
 
-    /// Rule 1580: a sign-in tab closed with no login switches nothing, then or later; one closed right after its login
+    /// Rule 1586: a sign-in tab closed with no login switches nothing, then or later; one closed right after its login
     /// still counts.
     #[test]
     fn an_abandoned_sign_in_switches_nothing() {
