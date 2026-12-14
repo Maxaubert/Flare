@@ -2822,7 +2822,7 @@ impl AppDispatcher {
                         styled.then_some(remote::SNAPSHOT_STYLED_MAX),
                     )
                     .ok_or_else(|| {
-                        CtlError::new(code::UNAVAILABLE, "that tab's shell is not running")
+                        CtlError::new(code::UNAVAILABLE, crate::remote_silence::NO_SHELL)
                     })?;
                 Ok(json!({
                     "tab": tab,

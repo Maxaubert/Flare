@@ -6350,3 +6350,78 @@ idle sleep stays the keep-awake's (rules 296, 1302); under `--e2e` a counter sta
 options checked on macOS only) and `the_host_holds_app_nap_off_while_a_remote_viewer_follows_a_tab`
 (`ui_tests/agent_flows/remote_flows.rs`). Source: Max, 2026-11-28 ("when i type since it uses ssh, theres a big
 delay"; step 1 approved: measure and quick wins, no push protocol).
+
+## A remote host that stopped answering (2026-12-14)
+
+What happened (2026-12-13 21:19 to 2026-12-14 09:46): a Mac with two hidden remote sessions ran out of memory and its
+main Flare stopped completely (no CPU time for 12.5 hours, `ps` state `S`; most likely paused by macOS). `kill -CONT`
+woke it. The viewer showed its tabs as working all night, and its links started the host's serve process again and again
+without an answer.
+
+1610. **The serve process wakes a paused Flare with SIGCONT, and does nothing else to it.** A paused process's socket
+still takes connections (the kernel makes them), so only an answer counts: `Heard` notes the first question the running
+Flare has not answered, and any answer, a refusal too, settles it. After 5 s owed, `host_wake::outage` asks once more on
+a connection of its own and waits until the silence is 30 s long, between two readings of the process's CPU time (at
+least 5 s apart). Only when the time did not move at all does it send SIGCONT. A Flare that answers late or uses CPU time
+is busy and gets nothing. Never SIGKILL, never a quit or a restart: that would end the person's sessions. The viewer
+drops a silent link after 10 to 15 s, so the serve process stays after its link closed until it has seen the silence out
+(about 35 s at most, at once when nothing is owed). Each outcome but an answer is a `host-wake` line in the diagnostics
+log (`what`, `silentMs`); the serve process never rotates that file. macOS only: a Windows host resumes nothing, and
+Flare has no control channel on other systems. Native: `crates/flare/src/host_wake.rs`, `serve_remote.rs`
+(`BridgeDispatcher::hear`, `run`), `flare-proc` `macos.rs` (`cpu_ticks`, `Signal::Cont`). Held by `host_wake::tests`
+(`a_host_silent_for_thirty_seconds_that_used_no_cpu_time_is_resumed`,
+`a_host_that_answers_late_or_is_only_busy_gets_no_signal`, `the_watch_outlives_its_link_only_to_see_a_silence_out` and, on
+a Mac, `real::a_stopped_child_is_found_by_its_socket_and_resumed_even_with_a_full_backlog`),
+`serve_remote::tests::only_a_question_without_any_answer_leaves_the_flare_owing_one` and, on a Mac,
+`a_stopped_childs_cpu_time_stands_still_until_it_is_continued` (`flare-proc`).
+1611. **Only the process that serves the channel is woken, once a minute at most.** Its pid is the kernel's word for the
+other end of the socket (`LOCAL_PEERPID`, which answers for a connection that was never accepted), never a name. A paused
+Flare's backlog fills up in the end and a connect is refused, so there is no peer to ask: the server writes its pid into
+the lock file it holds for its whole life, and that is read only while the lock is held and only for a process that
+started before the file was written (a pid used again is refused). The process must be this user's, the same one (pid and
+start time) at both readings and right before the signal. An older Flare wrote no pid: with a full backlog it is not
+woken. One wake a minute for all serve processes of one Flare (there is one for each remote tab): the time of the last one
+is in `<socket>.wake`, taken under its lock. Native: `flare-ctl` `uds.rs` (`served_by`, `lock_holder`, `note_holder`),
+`host_wake.rs` (`take_turn_in`). Held by `only_the_same_known_process_is_resumed_and_once_a_minute`,
+`the_wake_of_a_minute_goes_to_one_serve_process` and, on a Mac,
+`who_serves_a_socket_is_told_before_the_accept_and_with_a_full_backlog` (`flare-ctl` `tests/pipe.rs`).
+1612. **A Flare that takes no connection is still running: no second one is started beside it.** Each link to a paused
+Flare leaves a few connections in its backlog; once that is full the hidden start (rule 301) took it for not running,
+started another Flare and waited 60 s for it, on every link. `SystemStarter::running` now takes a connect that stayed
+busy until its timeout as running (`is_up`): a Mac's socket with its lock held, a PC's pipe with every instance taken. A
+held lock alone is not enough: a Flare that starts holds it a moment before its socket opens. The back-off itself is
+right and stays: 1 s doubled to 30 s, started over only by a link that went live. With the 10 to 15 s a silent attach is
+tried (rule 1210) and ssh's login that is one link about every 45 s to a minute, which costs little and is what brings
+the wake and finds the host again. Held by `hidden_start::tests::a_flare_too_busy_to_take_a_connection_is_running`,
+`a_stopped_child_is_found_by_its_socket_and_resumed_even_with_a_full_backlog` (a Mac) and
+`the_back_off_doubles_from_one_second_to_thirty`.
+1613. **A remote tab shows no old state: after 30 s without an answer it says its machine is not responding.** One watch
+for all remote tabs (a thread that looks once a second while there are any; the links themselves can be stuck in a call
+for 90 s) counts each machine's answers over all its tabs. An answer is the host's Flare's own: the link's hello is its
+serve process's, and `unavailable`, `timeout` and `host_not_ready` are what that says for a Flare that gives it nothing,
+so a host of any version is read right. The two `unavailable` a link can get from the Flare itself (`NO_SHELL`,
+`RESTORING`) are known by their words and are answers: keep those words. At 30 s the tab's working and question marks go
+with nothing raised (`AgentHub::on_remote_silent`, `Indicator::remote_silent`; its icon stays), and its terminal shows
+the red line the link's other news use: "<machine> is not responding. This tab goes on when it answers." Any answer
+starts the count over, so a hiccup or a reconnect shows nothing. Only time this PC was awake and running counts: a look
+more than 5 s after the last one (either clock) is a sleep or a stall, and then the links get 30 s more to come back.
+Native: `crates/flare/src/remote_silence.rs`, `remote_link.rs` (`Watched`), `flare-term` `remote_pty.rs`
+(`RemoteLive::set_silent`). Held by the tests in `remote_silence.rs`,
+`remote_link::tests::a_paused_hosts_tab_says_so_and_comes_back_by_itself`,
+`a_silent_machine_takes_the_work_down_and_its_next_word_is_the_real_state` (`indicator.rs`) and
+`remote_flows::a_silent_machines_tab_shows_no_old_work_and_is_told_once`.
+1614. **A long silence is one notification for the machine.** After 5 minutes, through the questions' path
+(`show_toast`, rule 206), on one of the machine's tabs: "<machine> is not responding". Once for each outage, however
+long it lasts and however many tabs there are; none while the person looks at a tab of that machine, and none for a
+machine that did not answer at all since this Flare started (one that was off all along is no news; its tabs still say
+it). The switch "Notify me when an agent asks" is about questions and does not hold it back. Native: `surfaces7.rs`
+(`notify_silence`). Held by `a_silence_is_said_at_thirty_seconds_told_once_and_ends_with_an_answer`,
+`a_machine_that_never_answered_gets_no_notification`, `every_tab_of_a_silent_machine_is_marked_and_one_is_told` and
+`remote_flows::a_silent_machines_tab_shows_no_old_work_and_is_told_once`.
+1615. **The first answer brings the real state back by itself.** The link takes a fresh snapshot, so the host's screen
+is drawn without the line, as the first thing after its attach: what the link says next (typing that was not sent, rule
+1210; a restarted Flare, rule 1307) stays on the screen. It asks the status again, which is news even when its word is
+the one from before the silence. Work that ended during the silence raises this viewer's Finished or Failed mark then,
+once, as if it had been shown all along (rule 298); a tab that showed no work raises nothing. Native: `remote_link.rs`
+(`Worker::follow`, `Worker::pump`, `take_redraw`), `indicator.rs` (`silenced`). Held by the tests of rule 1613 and
+`remote_link::tests::what_the_link_says_after_a_silence_stays_on_the_screen`.

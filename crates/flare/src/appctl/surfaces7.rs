@@ -578,6 +578,33 @@ impl AppCtl {
         }
     }
 
+    /// Rule 1614: the machine of the remote tab `tab` has not answered for minutes: one notification, by the questions'
+    /// path. None while the person looks at a tab of that machine, which says it on the screen. The switch "Notify me
+    /// when an agent asks" is about questions and does not hold this one back.
+    pub(super) fn notify_silence(&mut self, tab: &str) {
+        let Some(machine) = self.model.remote_of(tab).cloned() else {
+            return;
+        };
+        let front = self.model.active_shell().map(|t| t.id.clone());
+        let looking = self.focused
+            && !self.minimised
+            && front
+                .and_then(|f| self.model.remote_of(&f))
+                .is_some_and(|m| m.id == machine.id);
+        if looking {
+            return;
+        }
+        let name = flare_surfaces::notify::one_line(
+            &machine.name,
+            flare_surfaces::notify::TITLE_MAX - " is not responding".len(),
+        );
+        self.show_toast(&Toast {
+            tab: tab.to_string(),
+            title: format!("{name} is not responding"),
+            body: "Its sessions show again here when it answers.".to_string(),
+        });
+    }
+
     fn show_toast(&mut self, toast: &Toast) {
         self.s7.toasts += 1;
         crate::diag_ctl::crumb_often("toast", &[("tab", crate::diag_ctl::txt(&toast.tab))]);

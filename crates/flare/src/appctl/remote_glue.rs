@@ -229,7 +229,7 @@ impl AppCtl {
     /// `convo`, `detach`) need a follow, and only `remote.attach` makes one, here.
     pub(super) fn ctl_remote(&mut self, op: CtlOp) -> Result<Value, CtlError> {
         let closed = || CtlError::new(code::NO_TAB, "that tab is closed");
-        let not_running = || CtlError::new(code::UNAVAILABLE, "that tab's shell is not running");
+        let not_running = || CtlError::new(code::UNAVAILABLE, crate::remote_silence::NO_SHELL);
         match op {
             CtlOp::RemoteOpen {
                 folder,
@@ -390,7 +390,7 @@ impl AppCtl {
                 if !self.model.restore_done() {
                     return Err(CtlError::new(
                         code::UNAVAILABLE,
-                        "this Flare is still restoring its tabs",
+                        crate::remote_silence::RESTORING,
                     ));
                 }
                 // Only a hidden session answers (rule 1303): the open id is its opener's, and a strip tab has none.
@@ -641,6 +641,30 @@ impl AppCtl {
         for (i, tag) in tags {
             if let Some(t) = self.model.state.tabs.get_mut(i) {
                 t.remote = Some(tag);
+            }
+        }
+    }
+
+    /// Rules 1613 and 1614 on the viewer: a remote tab whose machine stopped answering shows no work and no question any
+    /// more (its line is in the terminal), and one that has been silent for long is told once for the machine.
+    pub(crate) fn sync_remote_silence(&mut self) {
+        let news: Vec<(String, flare_term::remote_pty::SilenceNews)> = self
+            .model
+            .state
+            .tabs
+            .iter()
+            .filter(|t| t.remote.is_some())
+            .filter_map(|t| {
+                let n = self.model.remote_live(&t.id)?.take_silence();
+                (n.news || n.tell).then(|| (t.id.clone(), n))
+            })
+            .collect();
+        for (id, n) in news {
+            if n.news {
+                self.hub.on_remote_silent(&id);
+            }
+            if n.tell {
+                self.notify_silence(&id);
             }
         }
     }

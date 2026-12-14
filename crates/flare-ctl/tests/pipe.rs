@@ -645,8 +645,8 @@ mod macos {
 
     use super::*;
     use flare_ctl::pipe::{
-        check_private_dir, lock_path, own_uid, peer_allowed, server_alive, socket_dir,
-        socket_file_name, verify_server,
+        ServedBy, check_private_dir, lock_holder, lock_path, own_uid, peer_allowed, served_by,
+        server_alive, socket_dir, socket_file_name, verify_server,
     };
 
     #[test]
@@ -988,6 +988,42 @@ mod macos {
         let _ = drain.join();
         assert!(r.is_ok(), "the busy server was waited for: {:?}", r.err());
         drop(lock);
+        std::fs::remove_file(&name).unwrap();
+        std::fs::remove_file(lock_path(Path::new(&name))).unwrap();
+    }
+
+    /// Rule 1611: who serves a socket: the kernel's word for a connection the server never accepted, and the lock's
+    /// holder while the backlog is full. An older Flare's lock file names nobody, and a free lock has no holder.
+    #[test]
+    fn who_serves_a_socket_is_told_before_the_accept_and_with_a_full_backlog() {
+        let me = std::process::id();
+        let (server, name) = start(ServerConfig::default());
+        let by = lock_holder(Path::new(&name));
+        assert_eq!(by.map(|b| b.0), Some(me));
+        server.stop();
+        assert_eq!(served_by(&name), None);
+        // A listener nobody accepts on.
+        let name = unique_name();
+        let lock = hold_lock(&name);
+        let l = std::os::unix::net::UnixListener::bind(&name).unwrap();
+        assert_eq!(
+            served_by(&name),
+            Some(ServedBy {
+                pid: me,
+                by_us: None
+            })
+        );
+        drop(l);
+        std::fs::remove_file(&name).unwrap();
+        let (l, queued) = full_backlog(&name);
+        assert_eq!(served_by(&name), None, "an older Flare wrote no pid");
+        std::fs::write(lock_path(Path::new(&name)), format!("{me}\n")).unwrap();
+        let by = served_by(&name).expect("the lock's holder");
+        assert_eq!(by.pid, me);
+        assert!(by.by_us.is_some_and(|t| t > 1_600_000_000_000_000));
+        drop(lock);
+        assert_eq!(served_by(&name), None, "a free lock has no holder");
+        drop((l, queued));
         std::fs::remove_file(&name).unwrap();
         std::fs::remove_file(lock_path(Path::new(&name))).unwrap();
     }

@@ -3463,3 +3463,18 @@ wins); output is still polled, not pushed.
 - **Not yet.** Output pushed by the host (a protocol change, step 2), the pipe hops' sleeps, and Mac keys (word delete
   and word jumps as a Mac shell reads them). The App Nap hold is compiled for macOS (checked for `aarch64-apple-darwin`
   here) but not run on a Mac.
+
+## A remote host that stopped answering, 2026-12-14
+
+Rules 1610 to 1615. A Mac that hosted two remote sessions ran out of memory and its Flare stood still for a night, while
+the PC showed the tabs as working.
+
+- **The host is woken.** When the Flare on a Mac gives its serve process no answer for 30 s and used no CPU time at all,
+  the serve process sends it SIGCONT, once a minute at most. Nothing is ever ended or restarted. It is logged as a
+  `host-wake` line in the diagnostics log. A Windows host resumes nothing.
+- **No second Flare.** A Flare too stuck to take a connection is no longer taken for one that is not running.
+- **The tab says so.** After 30 s without an answer a remote tab drops its old state and shows "<machine> is not
+  responding. This tab goes on when it answers." The real screen and state come back with the first answer. A short break,
+  a reconnect or a PC that slept shows nothing.
+- **One notification** after 5 minutes, for the machine and not for each tab.
+- **Not yet.** Seen only with a process stopped by SIGSTOP, not with one that macOS paused itself.

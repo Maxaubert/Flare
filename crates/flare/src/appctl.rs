@@ -6161,6 +6161,8 @@ impl AppCtl {
         let mut changed = false;
         let mut terminal_news = false;
         self.sync_hub();
+        // A remote machine stopped answering (rule 1613): its tabs' old marks go before the line they show is heard.
+        self.sync_remote_silence();
         self.hub.on_host_events(&events);
         // A remote tab's link brought the host's status of it (remote sessions PR 4, rule 294), or its conversation
         // (PR 7's fitted view).

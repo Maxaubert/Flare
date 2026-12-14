@@ -964,6 +964,8 @@ pub struct Timing {
     pub attach_patience: Duration,
     /// The oldest typing kept while the link is down and sent after the next attach (rule 1210).
     pub typing_kept: Duration,
+    /// When a machine that does not answer is said to be silent (rules 1613 and 1614).
+    pub silence: crate::remote_silence::Times,
 }
 
 /// The most typing kept while the link is down, in the bytes `remote.input` counts (rule 1210).
@@ -985,6 +987,7 @@ impl Default for Timing {
             attach_retry: Duration::from_millis(250),
             attach_patience: Duration::from_secs(10),
             typing_kept: Duration::from_secs(30),
+            silence: crate::remote_silence::Times::default(),
         }
     }
 }
@@ -1000,6 +1003,8 @@ pub struct RemoteSpawner {
     timing: Timing,
     /// Wakes the window when a tab's link heard a new status from the host (remote sessions PR 4).
     wake: Option<Wake>,
+    /// Sees that a machine stopped answering, whatever its tabs' links wait for (rule 1613).
+    silence: Arc<crate::remote_silence::Watch>,
 }
 
 /// Wakes the UI thread (the window's `HostWake`).
@@ -1011,11 +1016,14 @@ impl RemoteSpawner {
             connector,
             timing,
             wake: None,
+            silence: crate::remote_silence::Watch::new(timing.silence, None),
         }
     }
 
     /// The window is woken when a remote tab's status changes on the host.
     pub fn with_wake(mut self, wake: Wake) -> Self {
+        self.silence =
+            crate::remote_silence::Watch::new(self.timing.silence, Some(Arc::clone(&wake)));
         self.wake = Some(wake);
         self
     }
@@ -1027,6 +1035,7 @@ impl PtySpawner for RemoteSpawner {
         let remote = spec.remote.clone().ok_or("not a remote tab")?;
         let io = RemoteIo::new();
         let pty = RemotePty::new(Arc::clone(&io));
+        let seat = self.silence.join(&remote.machine, &remote.live, &io);
         let worker = Worker {
             connector: Arc::clone(&self.connector),
             t: self.timing,
@@ -1049,6 +1058,7 @@ impl PtySpawner for RemoteSpawner {
             mouse_on: true,
             pace: MotionPace::default(),
             watch: Arc::new(Mutex::new(LinkWatch::new(Instant::now()))),
+            seat,
         };
         std::thread::Builder::new()
             .name("flare-remote-link".into())
@@ -1120,15 +1130,19 @@ struct Worker {
     pace: MotionPace,
     /// The link's timings and call budget (rule 1392), shared with the [`Watched`] link that records every call.
     watch: Arc<Mutex<LinkWatch>>,
+    /// The tab's place in the watch over the machines: its link counts the answers it gets there (rule 1613).
+    seat: crate::remote_silence::Seat,
 }
 
 /// How long the status and conversation polls wait at most while a key waits for its echo (rule 1392).
 pub const PUT_OFF_MAX: Duration = Duration::from_millis(500);
 
-/// A link whose every call is timed into the tab's [`LinkWatch`] (rule 1392).
+/// A link whose every call is timed into the tab's [`LinkWatch`] (rule 1392), and whose answers count for its machine
+/// (rule 1613).
 struct Watched {
     link: Box<dyn Link>,
     watch: Arc<Mutex<LinkWatch>>,
+    answers: Arc<std::sync::atomic::AtomicU64>,
 }
 
 fn watch_of(w: &Mutex<LinkWatch>) -> std::sync::MutexGuard<'_, LinkWatch> {
@@ -1144,6 +1158,10 @@ impl Link for Watched {
     ) -> Result<Value, LinkError> {
         let t = Instant::now();
         let r = self.link.call(method, params, timeout);
+        if crate::remote_silence::is_answer(&r) {
+            self.answers
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
         let now = Instant::now();
         watch_of(&self.watch).call(method, now.saturating_duration_since(t), now);
         r
@@ -1503,6 +1521,7 @@ impl Worker {
                 Box::new(Watched {
                     link: l,
                     watch: Arc::clone(&self.watch),
+                    answers: self.seat.answers(),
                 })
             }
             Err(e) => {
@@ -1556,12 +1575,18 @@ impl Worker {
         {
             return self.failed(e);
         }
-        let caught = if self.fresh {
+        // Rule 1615: after a silence the host's screen is drawn anew, over the line that said so, and before anything the
+        // link says below.
+        let redraw = live.take_redraw();
+        let caught = if self.fresh || redraw {
             self.snapshot(link, tab)
         } else {
             self.catch_up(link, tab)
         };
         if let Err(e) = caught {
+            if redraw {
+                live.want_redraw();
+            }
             return self.failed(e);
         }
         self.fresh = false;
@@ -1914,6 +1939,15 @@ impl Worker {
                 self.io.take_outgoing(idle)
             };
             fast_wait = false;
+            // Rule 1615: the silence was one long call of this very link. The host's screen is drawn anew, without the line
+            // that said so, and its status is asked again and is news whatever it was.
+            if out.leaving.is_none() && self.spec.live.take_redraw() {
+                if let Err(e) = self.snapshot(link, tab) {
+                    self.spec.live.want_redraw();
+                    return self.failed(e);
+                }
+                self.status.attached();
+            }
             if let Some(how) = out.leaving {
                 let m = match how {
                     Leaving::Close => Method::RemoteClose,
