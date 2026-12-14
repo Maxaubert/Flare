@@ -719,9 +719,18 @@ fn removing_the_default_in_use_moves_its_tabs_to_the_next_account() {
     let io = with_accounts(&f);
     f.open_tabs(&["C:\\a"]);
     idle_claude(&f, "C:\\a");
+    let now = crate::usage_feed::unix_now();
+    let left = serde_json::json!({"weekly": {"used": 99, "resets_at": now + 86400}});
+    let left = crate::usage_feed::Report::from_params(&left, now);
+    assert!(f.ctl.borrow_mut().usage.report(left, now));
     remove_account(&f, crate::accounts::DEFAULT_ID);
     assert!(io.calls().contains(&"sign-out claude".to_string()));
     leaves(&f, "C:\\a");
+    assert_eq!(
+        f.ctl.borrow().usage.limits_at(),
+        None,
+        "the removed account's numbers are gone"
+    );
     f.pump_until("a's new shell", |f| f.made_with("C:\\a").len() == 2);
     let new = &f.made_with("C:\\a")[1];
     assert!(env_var(new, "CLAUDE_CONFIG_DIR").is_some_and(|v| v.ends_with("3fa9c2d1")));
