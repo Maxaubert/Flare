@@ -127,7 +127,7 @@ mod watch {
         fn take_turn(&self) -> bool;
         /// SIGCONT to that process, checked once more to be the same one.
         fn resume(&self, r: &Reading) -> bool;
-        fn sleep(&self, d: Duration);
+        fn sleep(&self, d: Duration); // sync-ok: the watch's own thread
     }
 
     /// How a silence ended.
