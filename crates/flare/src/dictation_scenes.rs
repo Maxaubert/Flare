@@ -122,11 +122,16 @@ pub fn css_size(name: &str) -> Option<(u32, u32)> {
 
 /// Draws the scene at `scale`: its physical size and straight RGBA pixels.
 pub fn render(name: &str, scale: f32) -> Result<(u32, u32, Vec<u8>), String> {
-    render_with(name, scale, true)
+    render_with(name, scale, true, None)
 }
 
-/// `render`, with the mark shown or not (the tests compare the two).
-pub fn render_with(name: &str, scale: f32, mark: bool) -> Result<(u32, u32, Vec<u8>), String> {
+/// `render`, with the mark shown or not (the tests compare the two) and the widget in a theme's inks (`--theme`).
+pub fn render_with(
+    name: &str,
+    scale: f32,
+    mark: bool,
+    inks: Option<crate::dictation_widget::Inks>,
+) -> Result<(u32, u32, Vec<u8>), String> {
     let css = css_size(name).ok_or_else(|| format!("no dictation component scene '{name}'"))?;
     let phys = (
         (css.0 as f32 * scale).round() as u32,
@@ -145,6 +150,9 @@ pub fn render_with(name: &str, scale: f32, mark: bool) -> Result<(u32, u32, Vec<
         let comp = DictationWidget::new().map_err(|e| format!("cannot create the widget: {e}"))?;
         let items = Rc::new(VecModel::<WidgetItem>::default());
         comp.set_items(ModelRc::from(items.clone()));
+        if let Some(i) = inks {
+            crate::dictation_widget::apply_inks(&comp, i);
+        }
         set_face(&comp, &items, &face_of(&state));
         if matches!(
             state,
@@ -335,8 +343,8 @@ mod tests {
             ("dictation-mark-sidebar", (226.0, 65.0)),
         ] {
             for scale in SCALES {
-                let (w, h, on) = render_with(name, scale, true).unwrap();
-                let (_, _, off) = render_with(name, scale, false).unwrap();
+                let (w, h, on) = render_with(name, scale, true, None).unwrap();
+                let (_, _, off) = render_with(name, scale, false, None).unwrap();
                 let (mut count, mut inside) = (0, true);
                 let (x0, y0) = (((bx - 1.0) * scale) as u32, ((by - 1.0) * scale) as u32);
                 let (x1, y1) = (

@@ -1925,7 +1925,15 @@ pub fn run_scene(args: &Args) -> Result<(), String> {
         return write_badge_sheet(path);
     }
     if crate::dictation_scenes::is_component_scene(name) {
-        let (w, h, rgba) = crate::dictation_scenes::render(name, args.scale)?;
+        // A widget scene with `--theme`: the inks the main window would hand over in that theme (N32).
+        let inks = if args.look.theme.is_some() && name.starts_with("dictation-widget-") {
+            let (saved, prep) = setup("dictation-pill-listening");
+            let scene = Scene::build_with(args, saved, prep, false, false)?;
+            Some(crate::dictation_widget::inks_of(&scene.app))
+        } else {
+            None
+        };
+        let (w, h, rgba) = crate::dictation_scenes::render_with(name, args.scale, true, inks)?;
         write_png(path, w, h, &rgba)?;
         println!("screenshot: {}", path.display());
         return Ok(());

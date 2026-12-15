@@ -346,6 +346,22 @@ pub struct Inks {
     pub light: bool,
 }
 
+/// Dresses the card in a theme's inks.
+pub fn apply_inks(c: &DictationWidget, i: Inks) {
+    c.set_surface(i.surface);
+    c.set_divider(i.divider);
+    c.set_line(i.line);
+    c.set_ink(i.text);
+    c.set_text_soft(i.text_soft);
+    c.set_dim(i.dim);
+    c.set_icon_ink(i.icon);
+    c.set_accent(i.accent);
+    c.set_accent_hi(i.accent_hi);
+    c.set_accent_ink(i.accent_ink);
+    c.set_failed(i.failed);
+    c.set_light(i.light);
+}
+
 /// The inks of the main window's theme now.
 pub fn inks_of(app: &crate::AppWindow) -> Inks {
     let t = app.global::<crate::Theme>();
@@ -1189,19 +1205,7 @@ impl Widget {
     }
 
     fn apply_inks(&self, i: Inks) {
-        let c = &self.comp;
-        c.set_surface(i.surface);
-        c.set_divider(i.divider);
-        c.set_line(i.line);
-        c.set_ink(i.text);
-        c.set_text_soft(i.text_soft);
-        c.set_dim(i.dim);
-        c.set_icon_ink(i.icon);
-        c.set_accent(i.accent);
-        c.set_accent_hi(i.accent_hi);
-        c.set_accent_ink(i.accent_ink);
-        c.set_failed(i.failed);
-        c.set_light(i.light);
+        apply_inks(&self.comp, i);
     }
 
     /// The chip shows a face: its clock runs while it listens or works; an end face holds, then leaves.

@@ -398,12 +398,6 @@ fn the_picker_is_256_wide_with_30_px_rows_and_its_digits() {
         close(h.comp.get_box_y(), 28.0, 0.01, "box y");
         assert_eq!(h.comp.get_rows_opacity(), 1.0);
         let f = h.render();
-        if std::env::var("FLARE_DUMP").is_ok() {
-            let _ = f.save_png(std::path::Path::new(&format!(
-                "{}/picker-{s}.png",
-                std::env::var("FLARE_DUMP").unwrap()
-            )));
-        }
         let surface = rgb(h.comp.get_surface());
         // The box's surface, between two rows' words.
         let p = f.px(
