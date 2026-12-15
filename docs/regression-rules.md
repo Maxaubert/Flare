@@ -6385,3 +6385,10 @@ read an empty list and Flare stopped shutting its simulators down), and a late w
 quit's empty save. Each save now takes a ticket from `BootedWrites` on the UI thread; a worker skips its write when a
 newer ticket was written, quit's save goes through the same gate, and the file is written by `write_atomic`. Held by
 `a_stale_booted_write_never_lands_over_a_newer_one` (`device_ctl.rs`).
+
+1631. **A line for the sim host sent while its writer opens is never stranded.** Audit 2026-12-15 #3: `spawn` took the
+queued lines under the state lock but set the new writer after it let go. A `send` in that gap saw no writer and
+queued its line after the queue was taken, so the request waited for the next restart. The queue and the writer are
+now one lock (`Outbox` in `flare-device/src/client.rs`): a line is queued before the writer takes the queue, or goes
+to the writer. Held by `a_line_sent_while_the_writer_opens_is_never_stranded` (`client.rs`, four senders against an
+opening writer, 300 rounds; the two-lock handoff failed it in round 0).
