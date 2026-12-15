@@ -8032,3 +8032,17 @@ systems on 2026-12-14 with default settings; a Claude that changes its curve, or
 `a_fast_spin_crosses_in_spaced_calls_and_a_key_after_it_comes_last` and `any_other_tabs_notch_stays_one_report`
 (`remote_link_tests.rs`). Source: Max, 2026-12-14 (remote sessions "have their own speed, it's the Mac scrolling. I'd
 like it to scroll like any other session on this machine").
+
+1623. **Extra Claude accounts inherit rejected API keys, and tabs on Claude's account-mismatch dialog still move.**
+When the OS environment carries `ANTHROPIC_API_KEY` and `~/.claude.json` already rejected it under
+`customApiKeyResponses.rejected`, `make` and `relink` copy those rejected entries into the extra account's
+`.claude.json` (never writing `~/.claude.json`, never overriding an explicit approval in the extra account, and leaving
+`may_hold_login` false on an unsigned folder). If a resumed tab still lands on Claude Code's "This session belongs to
+another account" dialog (`Exit Claude Code` / `n to exit`, with no prompt box), switching accounts or ending the
+session exits it with `n` (`SessionKey::AccountExit`) instead of stalling on `box-not-read`. Held by
+`rejected_api_keys_are_seeded_into_extra_claude_accounts` (`accounts.rs`),
+`the_account_mismatch_dialog_is_seen_without_a_prompt_box` (`flare-agent` `question.rs`),
+`the_session_keys_write_only_their_fixed_words` (`flare-term` `handle.rs`),
+`the_account_mismatch_dialog_exits_with_n` (`claude_sessions.rs`) and
+`a_tab_on_the_account_mismatch_dialog_moves_on_switch` (`account_moves.rs`). Source: Max, 2026-12-15 (new account
+approved `ANTHROPIC_API_KEY` and switching back stalled on `box-not-read`).

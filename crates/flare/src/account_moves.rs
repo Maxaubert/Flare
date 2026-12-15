@@ -146,6 +146,7 @@ fn at_rest(f: &TabFacts) -> Result<(), Why> {
     match f.prompt_box.as_deref() {
         Some("") => Ok(()),
         Some(_) => Err(Why::TextInBox),
+        None if f.account_dialog => Ok(()),
         None => Err(Why::BoxNotRead),
     }
 }
@@ -679,6 +680,28 @@ mod tests {
         assert_eq!(
             m.ended("a", &Outcome::Done).map(|r| r.to),
             Some(SIDE.to_string())
+        );
+    }
+
+    /// A tab sitting on Claude's account-mismatch dialog is not trapped on `BoxNotRead`: switching accounts hands it to
+    /// the runner (`n` to exit) and respawns it under the new account.
+    #[test]
+    fn a_tab_on_the_account_mismatch_dialog_moves_on_switch() {
+        let mut m = Moves::default();
+        let mut stuck = claude("a");
+        stuck.prompt_box = None;
+        stuck.account_dialog = true;
+        let tabs = [with(stuck, WORK)];
+        m.switch(DEF, &tabs);
+        let facts = |id: &str| tabs.iter().find(|t| t.0.id == id).cloned();
+        assert_eq!(m.step(&facts, &|_| None), vec!["a".to_string()]);
+        assert_eq!(
+            m.ended("a", &Outcome::Done),
+            Some(Respawn {
+                tab: "a".into(),
+                to: DEF.into(),
+                session: SID.into(),
+            })
         );
     }
 }

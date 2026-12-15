@@ -60,6 +60,10 @@ impl AppCtl {
                 )
             })
             .flatten();
+        let account_dialog = claude
+            && !busy
+            && prompt_box.is_none()
+            && flare_agent::question::account_mismatch_dialog(&h.screen_tail(24));
         TabFacts {
             id: id.to_string(),
             local: true,
@@ -70,6 +74,7 @@ impl AppCtl {
             question,
             held: false,
             prompt_box,
+            account_dialog,
             at_prompt: self.hub.at_prompt(id),
             shell: h.shell_id(),
             session: self.hub.last_claude_session(id).map(str::to_string),
@@ -398,6 +403,7 @@ impl AppCtl {
                         h.session_key(match key {
                             Press::Exit => SessionKey::Exit,
                             Press::Compact => SessionKey::Compact,
+                            Press::AccountExit => SessionKey::AccountExit,
                             Press::Enter => SessionKey::Enter,
                             Press::Interrupt => SessionKey::Interrupt,
                         });
