@@ -138,7 +138,7 @@ export component DictationWidget inherits Window {
     in property <color> accent: Theme.accent;
     in property <color> accent-hi: Theme.accent-hi;
     in property <color> accent-ink: Theme.accent-ink;
-    in property <color> failed: #e5484d;
+    in property <color> failed: Theme.failed;
     in property <bool> light: Theme.light;
 
     // Out, for the tests and Rust.
@@ -216,7 +216,7 @@ export component DictationWidget inherits Window {
         border-color: root.line;
         drop-shadow-offset-y: 10px;
         drop-shadow-blur: 28px;
-        drop-shadow-color: root.flat ? transparent : (root.light ? #3c1e0a47 : #0000006b);
+        drop-shadow-color: root.flat ? transparent : (root.light ? Theme.shadow-warm : #0000006b);
         clip: true;
         accessible-role: list;
         accessible-label: "Send to";

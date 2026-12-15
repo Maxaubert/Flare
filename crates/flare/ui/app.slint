@@ -1092,7 +1092,7 @@ export component AppWindow inherits Window {
     in property <bool> dict-note-closable: false;
     callback dict-note-close();
     // The theme's failed agent colour (mark_colours), for the chip's error face.
-    in property <color> dict-failed: #e5484d;
+    in property <color> dict-failed: Theme.failed;
     out property <length> scroll-strip-x: scroll-bar.strip-x;
     out property <length> scroll-strip-w: scroll-bar.strip-w;
     out property <length> scroll-thumb-x: scroll-bar.thumb-x;

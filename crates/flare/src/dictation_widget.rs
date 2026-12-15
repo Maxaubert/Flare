@@ -249,9 +249,9 @@ pub struct WidgetSize {
     pub foot: u32,
 }
 
-/// The window's size for a face: the chip (116 x 56), the chip with its toast (`max(116, toast_w + 36)` wide, 56 + 8
-/// + the toast's height, at most 480 wide), or the picker (`256 + 56` x `picker_h + 28 + 22`). A flat surface (no
-/// alpha) has no room for shadows: the boxes alone.
+/// The window's size for a face: the chip (116 x 56), the chip with its toast (`max(116, toast_w + 36)` wide, the
+/// toast's height plus 64 tall, at most 480 wide), or the picker (`256 + 56` x `picker_h + 28 + 22`). A flat surface
+/// (no alpha) has no room for shadows: the boxes alone.
 pub fn widget_size(picker: Option<u32>, toast: Option<(u32, u32)>, flat: bool) -> WidgetSize {
     match (picker, flat) {
         (Some(ph), false) => WidgetSize {

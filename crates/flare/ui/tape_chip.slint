@@ -63,7 +63,7 @@ export component TapeChip inherits Rectangle {
     in property <color> accent-hi: Theme.accent-hi;
     in property <color> dim: Theme.dim;
     in property <color> text-soft: Theme.text-soft;
-    in property <color> failed: #e5484d;
+    in property <color> failed: Theme.failed;
     in property <bool> light: Theme.light;
     // Reduced motion: faces swap at once, no slide, dots stand still at 70 percent.
     in property <bool> reduced: Motion.reduced;
@@ -76,10 +76,6 @@ export component TapeChip inherits Rectangle {
     out property <float> chip-opacity: box.opacity;
     out property <float> check-progress: root.check-p;
 
-    pure function d(ms: duration) -> duration {
-        return root.reduced ? 0ms : Motion.d(ms);
-    }
-
     // 1 while listening, 0 otherwise (the bars shrink and fade with it).
     property <float> wl: root.face == 1 ? 1 : 0;
     // 1 while transcribing or sending (the dots).
@@ -88,10 +84,10 @@ export component TapeChip inherits Rectangle {
     property <float> end-m: root.face >= 3 ? 1 : 0;
     // The check's stroke, 0 to 1 (from 100 ms, over 350 ms).
     property <float> check-p: root.face == 3 ? 1 : 0;
-    animate check-p { duration: root.d(350ms); delay: root.d(100ms); easing: ease-out; }
+    animate check-p { duration: Motion.d(350ms); delay: Motion.d(100ms); easing: ease-out; }
     // The clipboard's fade.
     property <float> kept-c: root.face == 4 ? 1 : 0;
-    animate kept-c { duration: root.d(350ms); delay: root.d(100ms); easing: ease-out; }
+    animate kept-c { duration: Motion.d(350ms); delay: Motion.d(100ms); easing: ease-out; }
 
     // Face 0 keeps the listening width, so a chip that enters grows from 86 percent of it.
     property <length> base-w: root.face == 2 ? 44px : root.face >= 3 ? 28px : 80px;
@@ -113,18 +109,18 @@ export component TapeChip inherits Rectangle {
         border-color: root.face == 5 ? root.failed.with-alpha(0.6) : root.edge;
         drop-shadow-offset-y: 4px;
         drop-shadow-blur: 14px;
-        drop-shadow-color: root.light ? #3c1e0a2e : #00000059;
+        drop-shadow-color: root.light ? Theme.shadow-warm-soft : #00000059;
         opacity: root.leaving ? 0 : (root.born || root.reduced ? 1 : 0);
         clip: true;
         accessible-role: text;
         accessible-label: root.label;
         accessible-description: root.description;
         animate width, height, border-radius {
-            duration: root.leaving ? root.d(330ms) : root.d(300ms);
+            duration: root.leaving ? Motion.d(330ms) : Motion.d(300ms);
             easing: ease-out;
         }
-        animate y { duration: root.d(330ms); easing: ease-in; }
-        animate opacity { duration: root.leaving ? root.d(330ms) : root.d(220ms); easing: ease-out; }
+        animate y { duration: Motion.d(330ms); easing: ease-in; }
+        animate opacity { duration: root.leaving ? Motion.d(330ms) : Motion.d(220ms); easing: ease-out; }
 
         // The content is drawn in the chip's own coordinates at full size and scaled with the leave.
         property <length> cx: self.width / 2;
@@ -136,7 +132,7 @@ export component TapeChip inherits Rectangle {
             width: box.width;
             height: box.height;
             opacity: root.wl;
-            animate opacity { duration: root.d(300ms); easing: ease-out; }
+            animate opacity { duration: Motion.d(300ms); easing: ease-out; }
             for v[j] in root.bars : Rectangle {
                 property <length> centre: box.width - 9px * box.k - (16 - j) * 4px * box.k
                     - (root.reduced ? 0px : root.frac * 4px * box.k);
@@ -157,9 +153,9 @@ export component TapeChip inherits Rectangle {
             width: box.width;
             height: box.height;
             property <float> m: root.end-m;
-            animate m { duration: root.d(300ms); easing: ease-out; }
+            animate m { duration: Motion.d(300ms); easing: ease-out; }
             opacity: root.face == 3 ? 1 - self.m : (root.reduced ? 0.7 : root.dots-on);
-            animate opacity { duration: root.d(300ms); delay: root.face == 2 ? root.d(120ms) : 0ms; easing: ease-out; }
+            animate opacity { duration: Motion.d(300ms); delay: root.face == 2 ? Motion.d(120ms) : 0ms; easing: ease-out; }
             for i in 3 : Rectangle {
                 property <length> rise: root.reduced || root.face != 2 ? 0px : 3.2px * max(0, sin((root.t * 7.5 - i * 0.9) * 1rad));
                 width: 4.4px * box.k;
@@ -265,7 +261,7 @@ export component DictToast inherits Rectangle {
         border-color: root.edge;
         drop-shadow-offset-y: 10px;
         drop-shadow-blur: 30px;
-        drop-shadow-color: root.light ? #3c1e0a2e : #00000073;
+        drop-shadow-color: root.light ? Theme.shadow-warm-soft : #00000073;
     }
 
     body := Text {
@@ -322,7 +318,7 @@ export component TapeChipPreview inherits Window {
     in-out property <string> description;
     in-out property <string> note;
     in-out property <bool> closable;
-    in-out property <color> failed: #e5484d;
+    in-out property <color> failed: Theme.failed;
     out property <length> chip-w: chip.chip-w;
     out property <length> chip-h: chip.chip-h;
     out property <length> chip-x: chip.chip-x;

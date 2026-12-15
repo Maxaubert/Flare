@@ -121,6 +121,7 @@ pub fn css_size(name: &str) -> Option<(u32, u32)> {
 }
 
 /// Draws the scene at `scale`: its physical size and straight RGBA pixels.
+#[cfg(test)]
 pub fn render(name: &str, scale: f32) -> Result<(u32, u32, Vec<u8>), String> {
     render_with(name, scale, true, None)
 }
