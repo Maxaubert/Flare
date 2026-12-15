@@ -6364,3 +6364,9 @@ to see) held Flare's quit until the disk answered. The canary now says when it e
 Remove finds a key only through its record. A failed save now takes the key out again (only a key that was not in
 before, with the admin rule of rule 1258) and refuses the viewer with "This computer's list of linked computers could
 not be saved.". Held by `a_key_whose_record_cannot_be_saved_comes_out_and_the_viewer_is_refused` (`pairing_tests.rs`).
+
+1628. **Superscript `COM` and `LPT` names are devices too.** Audit 2026-12-15 #4: `put_name` keeps any alphanumeric
+character, and superscript digits are numeric, so `COM¹.txt` passed. Windows takes `COM¹` to `COM³` and `LPT¹` to
+`LPT³` as devices, so a `remote.put` of that name wrote to a port. `is_device_name` now holds those six as well
+(`DEVICES_SUPERSCRIPT`), so a put file is kept as `_COM¹.txt`, a dropped folder's part of that name is refused and a
+fetch of it is refused. Held by `superscript_com_and_lpt_names_are_devices` (`flare-ctl/src/remote.rs`).
