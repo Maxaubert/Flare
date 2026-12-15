@@ -3575,8 +3575,8 @@ remove account, add new ones there too".
   extra account is a folder in the profile (`accounts/<ai>/<id>`), linked back to your setup by junctions (folders)
   and hard links made again before a session (files). New tabs get `CLAUDE_CONFIG_DIR` or `CODEX_HOME` for an extra
   account in use; the default adds no variable. A new Claude account starts already set up (2026-12-15): no theme or
-  setup screens, the folders you trusted are trusted, and your MCP servers and own themes are there (rule 1624); an MCP
-  server you sign in to asks for its sign-in once per account. The quick view's numbers follow the account in use. agy keeps one
+  setup screens, the folders you trusted are trusted, and your MCP servers and own themes are there (rule 1624).
+  The quick view's numbers follow the account in use. agy keeps one
   login on this PC for now, so it has no Add account.
 - **Open tabs follow the switch (Claude).** Max, 2026-12-13: "i want old tabs to update to the new account, i usually
   wanna use it when my weekly usage is up". Every account of an AI shares your conversations (Claude's `projects`,
