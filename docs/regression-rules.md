@@ -6819,9 +6819,10 @@ survive) and `remove_asks_then_removes_the_account` (`accounts_page.rs`). Source
 
 1539. **An extra account shares the user's setup, never the login.** (The conversations are shared too: rule 1543.) Claude: junctions for `hooks`,
 `skills`, `plugins`, `agents`, `commands`, `output-styles`, `themes`; hard links for `settings.json`, `settings.local.json`,
-`CLAUDE.md`, `keybindings.json` (made again at start, on a switch and each time a tab starts under the account, so a file the account's Claude rewrote by
-rename is the user's again; a copy on another drive). Codex: `prompts`, `rules`, `skills`; `config.toml`,
-`AGENTS.md`. Claude's `.claude.json` is never linked, it is filled (rule 1624). Nothing in `~/.claude` or `~/.codex` is ever written, moved or removed. Held by
+`CLAUDE.md`, `keybindings.json` (made again at start, on a switch and each time a tab starts under the account, since Claude saves by a
+rename, which breaks the link; a copy on another drive). What was changed in the account's copy: rule 1625. Codex: `prompts`, `rules`, `skills`; `config.toml`,
+`AGENTS.md`. Claude's `.claude.json` is never linked, it is filled (rule 1624). Nothing in `~/.claude` or `~/.codex` is written, moved or removed, but for Claude's `settings.json` and `settings.local.json`
+(rule 1625). Held by
 `the_shared_setup_links_back_and_main_is_never_touched` (`accounts.rs`). Source: Max, 2026-12-13 ("in settings add a new tab called accounts, here you can manage the account, change the avatar, you can see the status like is it logged in etc, you can delete or remove account, add new ones there too").
 
 1540. **The ⋯ menu is words only, with Remove in red after a rule.** "Change avatar…", "Use the default avatar",
@@ -7146,3 +7147,34 @@ meanwhile without its lock (its last one) is read again, never replaced. A fille
 `an_unused_default_account_seeds_nothing`, `a_seed_waits_for_claudes_lock` and
 `a_seed_never_loses_what_claude_saves_meanwhile` (`accounts.rs`). Source: Max, 2026-12-15 ("for each new account I have
 to set up Claude Code again").
+
+1625. **A setting changed in any Claude account applies to all of them.** Claude saves `settings.json` by a rename, so a
+change made in an extra account ends in a file of its own. Flare carries it into the user's `~/.claude/settings.json`
+(and `settings.local.json`), the only files there it writes, and links every account to it again.
+- **When.** At start, on an account switch, when a tab starts, when a Claude ends in a tab, when a tab closes and before
+an account is removed. On a worker, for every account in one go, never on a timer.
+- **The merge.** Both files are compared with the version they last had in common (`.flare-shared` in the account's folder,
+owner only, gone with the account), key by key and into objects. What one side changed, added or removed carries over.
+`permissions.allow`, `deny`, `ask` and `additionalDirectories` are merged entry by entry; any other list is one value.
+Where both changed the same key to something else the user's file wins (so between two extra accounts the one shared
+first), and the account's whole copy is kept as `settings.json.own`.
+- **No version in common** (an account an older Flare made): nothing tells a change from an old copy, and an old copy could
+bring a removed permission back. The user's file stays to the byte, a copy that differs is kept as `settings.json.own`,
+and changes are shared from then on.
+- **Never damaged.** A side that is not a JSON object, a write-protected file or a link to nothing: both files stay as
+they are and the next time tries again. The write is one rename, after a last look that neither file changed; the order
+of the keys, unknown keys, the indent, the line ends and who may read the file stay. The file before the write is kept
+once, owner only, as `accounts/claude/main-settings.json.bak` in the profile. A `settings.json` that is a link is written
+through. Nothing is written when no value changed. A file the user deleted is not made again. No key or value is logged.
+- **Removal.** The last change is shared first; one that cannot be stays in the folder as `settings.json.own`. Only an
+account the saved list names may write, so a folder made again after the removal never does.
+- `CLAUDE.md` and `keybindings.json` are never written: a copy changed in an account is kept as `CLAUDE.md.own` (it stays
+after a removal too). Codex's `config.toml` is as before: a change inside an extra account is replaced.
+
+Held by `crates/flare/src/account_settings.rs` (among them `a_setting_changed_in_one_account_reaches_all`,
+`the_merge_goes_key_by_key_and_rule_by_rule`, `without_a_remembered_version_the_users_file_stays`,
+`a_broken_file_leaves_both_as_they_are`, `a_save_that_comes_meanwhile_is_never_lost` and
+`a_removed_account_shares_its_last_change_and_nothing_after`), `a_claude_that_ends_has_its_settings_shared_once`
+(`appctl` `claude_sessions_tests.rs`) and `a_replacing_file_lets_in_the_same_ones` (`flare-win` `private_file.rs`). Source:
+Max, 2026-12-15 ("Share across accounts: a setting changed in any account applies to all of them. Flare would write the
+change into your main ~/.claude/settings.json").
