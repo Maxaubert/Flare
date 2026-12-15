@@ -13,6 +13,9 @@ use crate::claude_sessions::{
 };
 use crate::menus_ui::MenuRowData;
 
+/// The rows Claude's account dialog is looked for in: the whole dialog, with room for rows that wrap in a narrow tab.
+const ACCOUNT_DIALOG_ROWS: usize = 24;
+
 /// The busy question on the dialog: the tabs it is about (the idle ones too).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ClaudeAsk {
@@ -49,21 +52,22 @@ impl AppCtl {
         // The screen is read for a Claude tab only, and its box only when Claude is not busy (this runs on every
         // drained batch of terminal output while a job waits).
         let working = claude && self.hub.working(id);
+        // Looked for first: an old prompt box or question can still be on the screen above it (rule 1623).
+        let account_dialog = claude
+            && !working
+            && flare_agent::question::account_mismatch_dialog(&h.screen_tail(ACCOUNT_DIALOG_ROWS));
         let question = claude
+            && !account_dialog
             && (self.hub.question_up(id)
                 || (!working && flare_agent::question::looks_like_question(&h.question_rows())));
         let busy = working || question;
-        let prompt_box = (claude && !busy)
+        let prompt_box = (claude && !busy && !account_dialog)
             .then(|| {
                 flare_agent::question::prompt_text(
                     &h.typed_tail(flare_agent::indicator::SCREEN_TAIL_ROWS),
                 )
             })
             .flatten();
-        let account_dialog = claude
-            && !busy
-            && prompt_box.is_none()
-            && flare_agent::question::account_mismatch_dialog(&h.screen_tail(24));
         TabFacts {
             id: id.to_string(),
             local: true,

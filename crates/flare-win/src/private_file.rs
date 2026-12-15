@@ -49,7 +49,7 @@ pub fn make_private(path: &Path) -> io::Result<()> {
 /// BLOCKING: a new file at `path`, open for writing, that its owner alone may read from the moment it exists: mode 600
 /// off Windows; on Windows it is made with a protected DACL with one ACE, full control for the user, so no other
 /// account can ever open it (rule 1277). Fails when the file exists already.
-// sync-ok: only `pair_keys::write_private` calls it, on the `flare-pair-viewer` worker
+// sync-ok: only workers call it (`pair_keys::write_private`, and `accounts::write_owner_only`)
 pub fn create_private_new(path: &Path) -> io::Result<std::fs::File> {
     #[cfg(windows)]
     {

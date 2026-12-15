@@ -127,7 +127,7 @@ A past `expiresAt` alone is not "Login expired": that is only an old access toke
 Before every session start under an extra account (and right after it is made), Flare links the account folder back to
 the user's own setup. Never written into or moved in `~/.claude` or `~/.codex`:
 
-- Claude folders, as directory junctions: `hooks`, `skills`, `plugins`, `agents`, `commands`, `output-styles` (each only
+- Claude folders, as directory junctions: `hooks`, `skills`, `plugins`, `agents`, `commands`, `output-styles`, `themes` (each only
   when it exists in `~/.claude`).
 - Claude files, as hard links: `settings.json`, `settings.local.json`, `CLAUDE.md`, `keybindings.json`. A file symlink
   needs admin here, and Claude may save a file by writing a new one and renaming it, which turns a hard link into a
@@ -137,8 +137,29 @@ the user's own setup. Never written into or moved in `~/.claude` or `~/.codex`:
 - Codex: junctions `prompts`, `rules`, `skills`; hard links `config.toml`, `AGENTS.md`.
 - Not linked (the login stays per account): credentials, `.claude.json`, `auth.json`, caches, sqlite databases.
 - The conversations are shared too (rule 1543, below).
-- Open issue: `~/.claude.json` also holds `mcpServers` (user-scope MCP servers) next to `oauthAccount`, so it cannot be
-  linked; an extra Claude account starts without the user's own MCP servers.
+- `~/.claude.json` holds the setup next to `oauthAccount`, so it cannot be linked. It is filled instead (below).
+
+### Filled setup in `.claude.json` (rule 1624, 2026-12-15)
+
+Max: "for each new account I have to set up Claude Code again". With the links, Flare fills the account's own
+`.claude.json` from the default account's. What is and is not copied is in rule 1624. Seen with Claude Code 2.1.347 in
+throwaway folders with a made-up login and no network:
+
+- `hasCompletedOnboarding` alone decides the first-run screens; `lastOnboardingVersion` is not needed. The theme itself is
+  in `settings.json`, which is linked. `projects[path].hasTrustDialogAccepted` decides the trust question, and
+  `customApiKeyResponses` the API key question. A refused trust is not stored, so false is no answer. `/logout` sets
+  `hasCompletedOnboarding` to false again; the next relink fills it.
+- The fill comes before the sign-in: that is `claude auth login`, which shows its link the same with a filled file.
+- Claude saves by a temp file and a rename, under a lock: the folder `.claude.json.lock`. It waits about 1.3 s for a held
+  one, then saves anyway, and its save at exit takes none. So Flare also looks again just before it writes; only a save
+  in that last moment (microseconds) could be lost. A running Claude keeps names added from outside.
+- `settings.json` is saved by a rename too, so a setting changed inside an extra account (a theme picked in `/theme`) goes
+  in that account's copy and is replaced at the next relink. Known, not changed: change settings in the default account.
+- Not proven: the question about imports from outside a folder never came up in the trials, so its two flags are copied
+  without a seen effect.
+- Codex 0.177.4 showed no such problem: with the linked `config.toml` and a made-up key it started at its prompt, and
+  with no login it asks only for the login. It saves `config.toml` by a rename too, so what it saves inside an extra
+  account is replaced at the next relink.
 
 ### Shared conversations (rule 1543, 2026-12-13)
 

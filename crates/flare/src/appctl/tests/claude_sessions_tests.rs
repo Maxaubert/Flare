@@ -732,6 +732,60 @@ fn a_named_session_moves_and_ends() {
     f.pump_until("a's exit", |f| written(f, "C:\\a") == "/exit");
 }
 
+/// Claude's account dialog drawn at the bottom of the screen, then `below` under it.
+fn account_dialog(f: &Fx, cwd: &str, below: &str) {
+    let id = id_of(f, cwd);
+    let rows = [
+        "",
+        "",
+        "  This session belongs to another account",
+        "  Started as    old@example.com",
+        "",
+        "  \u{276f} Exit Claude Code",
+        "    Continue this session as new@example.com",
+        "",
+        "  enter to confirm \u{b7} n to exit",
+        below,
+    ];
+    f.say(cwd, &rows.join("\r\n"));
+    let last = if below.is_empty() { "n to exit" } else { below };
+    f.pump_until("the dialog", |f| {
+        let c = f.ctl.borrow();
+        let h = c.handle_of(&id).expect("a handle");
+        h.screen_tail(1)[0].ends_with(last)
+    });
+}
+
+/// Rule 1623: an account switch leaves Claude's account dialog with one `n`, though an old prompt box is still on the
+/// screen above it.
+#[test]
+fn a_switch_leaves_the_account_dialog_under_an_old_prompt_box() {
+    let f = fx();
+    with_accounts(&f);
+    f.open_tabs(&["C:\\a"]);
+    idle_claude(&f, "C:\\a");
+    account_dialog(&f, "C:\\a", "");
+    f.ctl.borrow_mut().quick_account_picked("3fa9c2d1");
+    f.pump_until("a key", |f| !written(f, "C:\\a").is_empty());
+    later(&f, 1000);
+    assert_eq!(written(&f, "C:\\a"), "n");
+}
+
+/// Rule 1623: the dialog's words quoted in a conversation, on a screen with no prompt box (the transcript view), get no
+/// key.
+#[test]
+fn a_switch_types_nothing_where_the_account_dialog_is_only_quoted() {
+    let f = fx();
+    with_accounts(&f);
+    f.open_tabs(&["C:\\a"]);
+    idle_claude(&f, "C:\\a");
+    f.say("C:\\a", "\x1b[2J\x1b[3J\x1b[H");
+    account_dialog(&f, "C:\\a", "  Showing detailed transcript");
+    f.ctl.borrow_mut().quick_account_picked("3fa9c2d1");
+    later(&f, 1000);
+    assert_eq!(written(&f, "C:\\a"), "");
+}
+
 /// Rule 1583: a tab that moved once, untouched since (its new Claude resumed by itself, nothing typed), moves again: the
 /// old shell's prompt never counts as the new shell's.
 #[test]

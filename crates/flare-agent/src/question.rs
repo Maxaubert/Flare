@@ -18,17 +18,28 @@ static PERMISSION_ASK: LazyLock<Regex> =
 pub(crate) static PERMISSION_YES: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?m)(^|\s)1\.\s+Yes\b").expect("PERMISSION_YES"));
 
-/// True when Claude shows its "This session belongs to another account" dialog instead of the prompt box:
-/// `Exit Claude Code` and `n to exit` sit on the screen with no prompt box below them. Pressing `n` exits Claude
-/// cleanly without approving an account move or copy.
+/// True when Claude shows its "This session belongs to another account" dialog (rule 1623): its title on a row of its
+/// own, its "Exit Claude Code" choice below that, and its footer on the last row with text. The same words quoted in a
+/// conversation have something else under them, so they are no dialog; an old prompt box above it does not matter.
+/// Pressing `n` exits Claude cleanly without approving an account move or copy.
 pub fn account_mismatch_dialog(rows: &[String]) -> bool {
-    if input_box_up(rows) {
+    let Some(last) = rows.iter().rposition(|r| !r.trim().is_empty()) else {
+        return false;
+    };
+    let footer = rows[last].trim();
+    if !(footer.starts_with("enter to confirm") && footer.ends_with("n to exit")) {
         return false;
     }
-    let text = rows.join("\n");
-    text.contains("This session belongs to another account")
-        && text.contains("Exit Claude Code")
-        && text.contains("n to exit")
+    let title = rows[..last]
+        .iter()
+        .rposition(|r| r.trim() == "This session belongs to another account");
+    title.is_some_and(|t| {
+        let body = &rows[t + 1..last];
+        !input_box_up(body)
+            && body
+                .iter()
+                .any(|r| r.trim().trim_start_matches('❯').trim_start() == "Exit Claude Code")
+    })
 }
 
 /// True when the rows show a question box: the question tool's footer, or a permission prompt.
@@ -614,5 +625,43 @@ mod tests {
         ]));
         assert!(!account_mismatch_dialog(&quoted));
         assert!(!account_mismatch_dialog(&finished()));
+    }
+
+    /// Rule 1623: the dialog is the last thing on the screen. Its words quoted above something else that has no prompt
+    /// box (the transcript view, a picker) are conversation, and an old prompt box above a live dialog hides nothing.
+    #[test]
+    fn the_account_mismatch_dialog_is_the_bottom_of_the_screen() {
+        let dialog = rows(&[
+            "  This session belongs to another account",
+            "  Started as    old@example.com",
+            "    Exit Claude Code",
+            "  ❯ Continue this session as new@example.com",
+            "  enter to confirm · n to exit",
+            "",
+        ]);
+        assert!(account_mismatch_dialog(&dialog));
+        let with = |above: &[&str], below: &[&str]| {
+            let mut r = rows(above);
+            r.extend(dialog.clone());
+            r.extend(rows(below));
+            r
+        };
+        let rule = "────────────────────────────────────";
+        assert!(account_mismatch_dialog(&with(&[rule, "❯ ", rule], &[])));
+        for below in [
+            &["  Showing detailed transcript · ctrl+o to toggle"][..],
+            &[
+                "  Select model",
+                "  ❯ 1. Opus",
+                "  enter to confirm · esc to cancel",
+            ][..],
+        ] {
+            assert!(!account_mismatch_dialog(&with(&[], below)), "{below:?}");
+        }
+        // Words in a sentence are no dialog, even on the last row.
+        assert!(!account_mismatch_dialog(&rows(&[
+            "● It says This session belongs to another account, with Exit Claude Code",
+            "  as a choice and the footer: enter to confirm · n to exit",
+        ])));
     }
 }
