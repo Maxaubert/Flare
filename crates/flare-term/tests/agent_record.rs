@@ -39,6 +39,14 @@ fn launch(
     for d in [&work, &home] {
         std::fs::create_dir_all(d).expect("folder");
     }
+    // The files the scripts' `@not` finds: without them Codex's file menu stays open on "see @not", and the steps after
+    // it fail (the prompt is rightly not read while the menu has the arrows).
+    for f in ["notes.txt", "nothing.txt"] {
+        let p = work.join(f);
+        if !p.exists() {
+            std::fs::write(p, "stand-in\n").expect("file");
+        }
+    }
     let work_s = work.to_string_lossy().replace('\\', "\\\\");
     for (path, text) in files {
         let p = home.join(path);

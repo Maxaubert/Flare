@@ -82,7 +82,7 @@ mod tests {
     }
 
     #[test]
-    fn newline_is_backslash_enter_for_codex_and_anything_else() {
+    fn newline_is_esc_enter_for_codex_and_backslash_enter_for_anything_else() {
         assert_eq!(newline_key(Some(AgentKind::Codex)), "\x1b\r");
         assert_eq!(newline_key(None), "\\\r");
     }

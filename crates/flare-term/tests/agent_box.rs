@@ -121,6 +121,23 @@ fn a_picker_is_no_prompt() {
     assert_eq!(t.text(), "see @not");
 }
 
+/// Their caret is the terminal's cursor: with it hidden there is none, and no key is planned (rule 1235).
+#[test]
+fn a_hidden_cursor_is_no_caret() {
+    for a in AGENTS {
+        let mut e = screen(a, "typed");
+        assert!(read_prompt(a, &e.prompt_screen()).is_ok(), "{}", a.name);
+        e.feed(b"\x1b[?25l");
+        // Codex's filled box is found by the cursor, so without it there is no box at all.
+        let got = read_prompt(a, &e.prompt_screen()).map(|t| t.text());
+        assert!(
+            matches!(got, Err(Unread::CursorHidden | Unread::NoRule)),
+            "{}: {got:?}",
+            a.name
+        );
+    }
+}
+
 /// A command picked in Codex's menu is one thing to its editor, as a paste is; a picked file is plain text.
 #[test]
 fn a_picked_command_is_one_step_in_codex() {

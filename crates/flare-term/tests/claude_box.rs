@@ -121,6 +121,24 @@ fn a_picker_is_no_prompt_with_the_native_cursor() {
     }
 }
 
+/// The terminal's cursor is the caret only while it is shown: the same recorded box with the cursor hidden is not read
+/// (rule 1618). Claude hides it on its pickers and questions, where keys must not be planned as prompt edits.
+#[test]
+fn a_hidden_cursor_is_no_caret() {
+    let mut e = screen("native-typed", 120);
+    assert!(read_box(&e.prompt_screen()).is_ok(), "the cursor shown");
+    e.feed(b"\x1b[?25l");
+    assert_eq!(
+        read_box(&e.prompt_screen()).map(|t| t.text()),
+        Err(Unread::CursorHidden)
+    );
+    e.feed(b"\x1b[?25h");
+    assert_eq!(
+        read_box(&e.prompt_screen()).map(|t| (t.text(), t.caret)),
+        Ok(("hello world".to_string(), 11))
+    );
+}
+
 /// A key may come while Claude draws: fed in small pieces, the box is never there without its caret (rule 1618). Claude
 /// hides the cursor while it draws, but inside a synchronized update, which the emulator holds back until it ends (its
 /// first frames at the start have none). So a hidden cursor needs no second guess.

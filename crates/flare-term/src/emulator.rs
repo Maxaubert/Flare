@@ -45,13 +45,14 @@ use crate::version::{ALACRITTY_TERMINAL_VERSION, FLARE_TERM_VERSION};
 use crate::word_at::word_range;
 use flare_theme::reports::{THEME_REPORTS_OFF, ThemeReports, note_theme_mode, theme_reports};
 
-/// The size handed to `Term::new` and `Term::resize`.
 /// The grey Claude writes a hint in (`#999999` on its dark theme, recorded on 2.1.346: the `[name]` after `/rename`; the
-/// range leaves room for a light theme's, which is not recorded): never typed text, which has the terminal's own ink or a colour (rule 1618).
+/// range leaves room for a light theme's, which is not recorded): never typed text, which has the terminal's own ink or a
+/// colour (rule 1618).
 fn is_hint_grey(r: u8, g: u8, b: u8) -> bool {
     r == g && g == b && (0x55..=0xaa).contains(&r)
 }
 
+/// The size handed to `Term::new` and `Term::resize`.
 pub struct Dims {
     pub cols: usize,
     pub rows: usize,

@@ -19,6 +19,6 @@ To record again (no window opens):
 FLARE_RECORD_AGENT=<empty folder> cargo test -p flare-term --test agent_record -- --ignored --nocapture record_the_fixtures_of_agy
 ```
 
-The `file-*` stages need files `notes.txt` and `nothing.txt` in `<empty folder>/proj`. `FLARE_RECORD_AGENT_EXE` names the
+The recorder writes `notes.txt` and `nothing.txt` into `<empty folder>/proj` for the `file-*` stages and the key script. `FLARE_RECORD_AGENT_EXE` names the
 program when it is not on PATH. After an update of the agent run `every_prompt_key_works_in_the_real_agy` the same way:
 it presses every prompt key and reads what came of it.
