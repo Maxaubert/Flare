@@ -13,12 +13,15 @@ pub fn image_paste_key(agent: Option<AgentKind>) -> &'static str {
     }
 }
 
-/// LF (Ctrl+J) for Claude; backslash then CR for everything else (Codex drops a bare LF; agy as Codex).
+/// LF (Ctrl+J) for Claude. ESC CR (Alt+Enter) for Codex: it drops a bare LF, and backslash then CR left the backslash in
+/// the prompt (measured on 0.177.4). Backslash then CR for agy (measured on 1.5.30: it takes the backslash away) and
+/// everything else.
 pub fn newline_key(agent: Option<AgentKind>) -> &'static str {
     match agent {
         Some(AgentKind::Claude) => "\n",
         Some(AgentKind::Agy) => "\\\r",
-        Some(AgentKind::Codex) | None => "\\\r",
+        Some(AgentKind::Codex) => "\x1b\r",
+        None => "\\\r",
     }
 }
 
@@ -79,8 +82,8 @@ mod tests {
     }
 
     #[test]
-    fn newline_is_backslash_enter_for_codex_and_anything_else() {
-        assert_eq!(newline_key(Some(AgentKind::Codex)), "\\\r");
+    fn newline_is_esc_enter_for_codex_and_backslash_enter_for_anything_else() {
+        assert_eq!(newline_key(Some(AgentKind::Codex)), "\x1b\r");
         assert_eq!(newline_key(None), "\\\r");
     }
 
