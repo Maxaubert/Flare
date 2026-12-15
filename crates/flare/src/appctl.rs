@@ -2634,6 +2634,12 @@ impl AppCtl {
             });
         }
         *self.handles.borrow_mut() = live;
+        // A Claude may have ended with its tab: the settings it changed are shared (rule 1625).
+        if !gone.is_empty()
+            && let Some(hub) = &self.accounts
+        {
+            hub.borrow().share_settings();
+        }
         for id in gone {
             self.hub.on_closed(&id);
             // Whatever was put on the tab goes with it.
@@ -3218,9 +3224,7 @@ impl AppCtl {
         let picks = crate::accounts::picks_of_env(&self.deps.host.tab_env_of(id));
         // Rule 1539: an extra account's shared setup is linked again as its session starts (a file Claude rewrote
         // whole is no longer the user's own until it is).
-        if !picks.is_empty()
-            && let Some(hub) = &self.accounts
-        {
+        if let Some(hub) = &self.accounts {
             hub.borrow().relink_all(&picks);
         }
         self.model.set_accounts(id, picks);
@@ -7032,12 +7036,23 @@ mod tests {
             Some(defs) => FakeShells::with(defs),
             None => FakeShells::new(),
         };
-        let host = TabHost::new(
+        // The tests may run in a Flare tab of an extra account: its variables are not the fake shells' (rule 1535).
+        let base_env = std::env::vars()
+            .filter(|(k, _)| {
+                let k = k.to_ascii_uppercase();
+                k != crate::accounts::CLAUDE_VAR && k != crate::accounts::CODEX_VAR
+            })
+            .collect();
+        let host = TabHost::with_options(
             sp.clone(),
             shells,
             prefs.clone(),
             waker,
             opts.plugin_dir.clone(),
+            flare_term::session::SessionOptions {
+                base_env: Some(base_env),
+                ..Default::default()
+            },
         );
         let clip = Arc::new(MemoryClipboard::new());
         let openers = Arc::new(RecordingOpeners::new());

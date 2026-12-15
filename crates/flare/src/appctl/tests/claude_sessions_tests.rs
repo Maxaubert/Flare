@@ -1159,3 +1159,50 @@ fn a_claude_started_in_a_deleted_accounts_shell_is_left_alone() {
     assert_eq!(f.made_with("C:\\a").len(), 1);
     crate::accounts::set_active_dir("claude", None);
 }
+
+/// Rule 1625: the settings are shared when a Claude ends, when a tab closes and when an account is picked, each time
+/// once, and never only because time passes.
+#[test]
+fn a_claude_that_ends_has_its_settings_shared_once() {
+    let f = fx_with(Opts {
+        shells: Some(vec![resume_pwsh()]),
+        ..Opts::default()
+    });
+    f.start_restore_and_wait();
+    let io = with_accounts(&f);
+    let shared = || io.calls().iter().filter(|c| *c == "share settings").count();
+    f.open_tabs(&["C:\\a"]);
+    idle_claude(&f, "C:\\a");
+    // The workers of the start and of the new tab.
+    f.pump_until("the first shares", |_| shared() >= 2);
+    later(&f, 1000);
+    let mut before = shared();
+    later(&f, 60_000);
+    assert_eq!(shared(), before, "time alone shares nothing");
+    let tab = id_of(&f, "C:\\a");
+    let kind = |f: &Fx| f.ctl.borrow().model.agent_kind(&tab);
+    assert_eq!(kind(&f), Some(AgentKind::Claude));
+    // Claude ended by itself: the process look finds it no more, its title goes and the shell is at its prompt.
+    f.say("C:\\a", "\x1b]0;\x07");
+    f.agent_exits(&tab);
+    prompt(&f, "C:\\a");
+    f.pump_until("the tab without its agent", |f| kind(f).is_none());
+    f.pump_until("the share at the end", |_| shared() > before);
+    later(&f, 1000);
+    assert_eq!(shared(), before + 1);
+    before = shared();
+    f.ctl.borrow_mut().quick_account_picked("3fa9c2d1");
+    f.pump_until("the share at a switch", |_| shared() > before);
+    f.ctl
+        .borrow_mut()
+        .quick_account_picked(crate::accounts::DEFAULT_ID);
+    f.pump_until("the share at a switch back", |_| shared() > before + 1);
+    later(&f, 1000);
+    before = shared();
+    f.ctl.borrow_mut().close_now(&tab);
+    f.pump_until("the share at a close", |f| {
+        f.ctl.borrow_mut().tick();
+        shared() > before
+    });
+    crate::accounts::set_active_dir("claude", None);
+}

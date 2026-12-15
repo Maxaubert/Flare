@@ -125,14 +125,15 @@ A past `expiresAt` alone is not "Login expired": that is only an old access toke
 ### Shared setup in a new account folder
 
 Before every session start under an extra account (and right after it is made), Flare links the account folder back to
-the user's own setup. Never written into or moved in `~/.claude` or `~/.codex`:
+the user's own setup. Nothing in `~/.claude` or `~/.codex` is written or moved, but for Claude's two settings files
+("Shared settings" below):
 
 - Claude folders, as directory junctions: `hooks`, `skills`, `plugins`, `agents`, `commands`, `output-styles`, `themes` (each only
   when it exists in `~/.claude`).
 - Claude files, as hard links: `settings.json`, `settings.local.json`, `CLAUDE.md`, `keybindings.json`. A file symlink
   needs admin here, and Claude may save a file by writing a new one and renaming it, which turns a hard link into a
-  separate copy; so the links are made again before each session start: the user's own file wins, and a change made to
-  the copy inside the account folder is replaced (the account folder is not where setup is edited). If a hard link
+  separate copy; so the links are made again before each session start. A change made to the settings in the account
+  folder is carried into the user's file first; a changed `CLAUDE.md` or `keybindings.json` is kept aside. If a hard link
   cannot be made (another drive), the file is copied instead.
 - Codex: junctions `prompts`, `rules`, `skills`; hard links `config.toml`, `AGENTS.md`.
 - Not linked (the login stays per account): credentials, `.claude.json`, `auth.json`, caches, sqlite databases.
@@ -154,12 +155,41 @@ throwaway folders with a made-up login and no network:
   one, then saves anyway, and its save at exit takes none. So Flare also looks again just before it writes; only a save
   in that last moment (microseconds) could be lost. A running Claude keeps names added from outside.
 - `settings.json` is saved by a rename too, so a setting changed inside an extra account (a theme picked in `/theme`) goes
-  in that account's copy and is replaced at the next relink. Known, not changed: change settings in the default account.
+  in that account's copy. Since 2026-12-15 it is shared (rule 1625, "Shared settings" below).
 - Not proven: the question about imports from outside a folder never came up in the trials, so its two flags are copied
   without a seen effect.
 - Codex 0.177.4 showed no such problem: with the linked `config.toml` and a made-up key it started at its prompt, and
   with no login it asks only for the login. It saves `config.toml` by a rename too, so what it saves inside an extra
   account is replaced at the next relink.
+
+### Shared settings (rule 1625, 2026-12-15)
+
+Max was asked what should happen to a setting changed inside an extra account and chose: "Share across accounts: a setting
+changed in any account applies to all of them. Flare would write the change into your main ~/.claude/settings.json, which
+it never does today." The rules of the merge, the refusals and the triggers are in rule 1625; the code is
+`crates/flare/src/account_settings.rs`. Why it is so:
+
+- **A remembered version, not the newest file.** A hard link also breaks when the user's own file is saved by a rename, so
+  an account can hold an old copy that nobody changed. The version in common, one per account, tells the two apart and
+  shows what was removed.
+- **The order is: user's file, the account's text remembered, link, the version in common remembered.** A stop right after
+  the first step only merges the same change again. A later one finds the account's text unchanged, so the user's file
+  wins. Remembering first would lose the change.
+- **The user's file wins a conflict.** It holds the hooks and permissions, so a guess never replaces what is there. The
+  account's copy is kept, so nothing is lost.
+- **No version in common: nothing is added either.** An account not used for weeks can hold a permission rule that was
+  removed since. Adding what only the account has would bring it back.
+- **The backup is in the profile, not in `~/.claude`.** That folder can be a dotfiles repo, and the file can hold secrets.
+- Seen with Claude Code 2.1.347 in throwaway folders: `claude plugin disable` under one account reaches the user's file and
+  the other account. A running Claude reads the file again before it saves, so a setting shared while its `/theme` menu
+  was open was not lost, and `/permissions` in it listed a rule added outside. Whether every setting takes effect in a
+  running session is not proven, so count on the next start.
+- Known limits: between the last look and the rename there is a moment (microseconds) in which a save could be lost. A value
+  edited in place in the user's file and then set back in an account to what it was before, with no share in between,
+  reads as unchanged: the user's file wins. The same way a rule added in place, saved along by an account's Claude and then
+  removed in the user's file comes back, when no share ran in between. Two Flares (Flare and StableFlare) that write in the
+  same moment are not kept apart by a lock.
+- Removing most settings at once inside an extra account is not shared: it looks like a file started over.
 
 ### Shared conversations (rule 1543, 2026-12-13)
 
@@ -178,7 +208,7 @@ session start under it, and on a switch):
   older sessions are then not resumed by Flare (they stay on disk, also when the account is removed: rule 1602).
 - sqlite files (Codex's `state_*.sqlite` and the like) are never linked: two programs on one database through a hard
   link would break its journal.
-- Nothing in `~/.claude` or `~/.codex` is written, moved or removed by Flare. Removing an account unlinks the junctions
+- None of this writes, moves or removes anything in `~/.claude` or `~/.codex`. Removing an account unlinks the junctions
   first; deleting its hard-link names never touches the user's files.
 - Claude resumes get `--allow-account-switch` (Claude Code's flag "When resuming, let your claude.ai account continue a
   session that was started with another account or an API key", `claude --help`, 2.1.346) whenever this PC has more

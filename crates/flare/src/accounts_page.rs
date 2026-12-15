@@ -362,6 +362,8 @@ impl AccountsHub {
                     io.relink(ai, id);
                 }
             }
+            // What was changed in any Claude account while Flare was closed (rule 1625).
+            io.share_settings();
             let mut left_over = Vec::new();
             for ai in crate::accounts::AIS.into_iter().filter(|a| multi(a)) {
                 for acc in &a.of(ai).map(|x| x.list.clone()).unwrap_or_default() {
@@ -668,7 +670,12 @@ impl AccountsHub {
         if id != DEFAULT_ID {
             self.unlinked.insert((ai.to_string(), id.clone()));
         }
+        let share = ai == "claude" && self.shares_settings();
         self.work("switch", move |io, post| {
+            // A setting changed in the account left behind is there before a tab starts in this one (rule 1625).
+            if share {
+                io.share_settings();
+            }
             if id != DEFAULT_ID {
                 let ok = io.relink(ai, &id);
                 Self::say(
@@ -858,7 +865,24 @@ impl AccountsHub {
         (!login).then_some(Why::NotSignedIn)
     }
 
-    /// Links the shared setup of these extra accounts again, on a worker (rule 1539): a tab starts under them.
+    /// Claude has an extra account, so a setting changed in one is to reach the others (rule 1625).
+    fn shares_settings(&self) -> bool {
+        let a = &self.store.claude;
+        self.loaded
+            && (a.list.iter().any(|x| x.id != DEFAULT_ID)
+                || !a.adding.is_empty()
+                || !a.leaving.is_empty())
+    }
+
+    /// A Claude ended or a tab closed: a setting changed there reaches the other accounts now (rule 1625). On a worker.
+    pub fn share_settings(&self) {
+        if self.shares_settings() {
+            self.work("settings", |io, _| io.share_settings());
+        }
+    }
+
+    /// Links the shared setup of these extra accounts again, on a worker (rule 1539): a tab starts under them. A tab
+    /// under the default account only has the settings shared first (rule 1625).
     pub fn relink_all(&self, picks: &[(String, String)]) {
         let picks: Vec<(&'static str, String)> = picks
             .iter()
@@ -868,9 +892,13 @@ impl AccountsHub {
             .filter_map(|(ai, id)| Some((ai_static(ai)?, id.clone())))
             .collect();
         if picks.is_empty() {
-            return;
+            return self.share_settings();
         }
+        let share = self.shares_settings();
         self.work("relink", move |io, _| {
+            if share {
+                io.share_settings();
+            }
             for (ai, id) in &picks {
                 io.relink(ai, id);
             }
