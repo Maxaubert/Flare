@@ -6818,10 +6818,10 @@ checks that no link is left anywhere under it, and only then deletes the folder.
 survive) and `remove_asks_then_removes_the_account` (`accounts_page.rs`). Source: Max, 2026-12-13 ("in settings add a new tab called accounts, here you can manage the account, change the avatar, you can see the status like is it logged in etc, you can delete or remove account, add new ones there too").
 
 1539. **An extra account shares the user's setup, never the login.** (The conversations are shared too: rule 1543.) Claude: junctions for `hooks`,
-`skills`, `plugins`, `agents`, `commands`, `output-styles`; hard links for `settings.json`, `settings.local.json`,
+`skills`, `plugins`, `agents`, `commands`, `output-styles`, `themes`; hard links for `settings.json`, `settings.local.json`,
 `CLAUDE.md`, `keybindings.json` (made again at start, on a switch and each time a tab starts under the account, so a file the account's Claude rewrote by
 rename is the user's again; a copy on another drive). Codex: `prompts`, `rules`, `skills`; `config.toml`,
-`AGENTS.md`. Nothing in `~/.claude` or `~/.codex` is ever written, moved or removed. Held by
+`AGENTS.md`. Claude's `.claude.json` is never linked, it is filled (rule 1624). Nothing in `~/.claude` or `~/.codex` is ever written, moved or removed. Held by
 `the_shared_setup_links_back_and_main_is_never_touched` (`accounts.rs`). Source: Max, 2026-12-13 ("in settings add a new tab called accounts, here you can manage the account, change the avatar, you can see the status like is it logged in etc, you can delete or remove account, add new ones there too").
 
 1540. **The ⋯ menu is words only, with Remove in red after a rule.** "Change avatar…", "Use the default avatar",
@@ -7124,3 +7124,20 @@ session exits it with `n` (`SessionKey::AccountExit`) instead of stalling on `bo
 `the_account_mismatch_dialog_exits_with_n` (`claude_sessions.rs`) and
 `a_tab_on_the_account_mismatch_dialog_moves_on_switch` (`account_moves.rs`). Source: Max, 2026-12-15 (new account
 approved `ANTHROPIC_API_KEY` and switching back stalled on `box-not-read`).
+
+1624. **A new Claude account starts already set up.** Claude keeps its first-run answers in `.claude.json`, one per
+account. `make` and each `relink` fill an extra account's file from the default account's (`~/.claude.json`, only read):
+`hasCompletedOnboarding`, the user's `mcpServers`, the rejected API keys (rule 1623) and, per folder, the accepted trust,
+`allowedTools`, `mcpServers`, `disabledMcpServers` and the answer about imports from outside the folder. Only these
+names: never `oauthAccount`, `primaryApiKey`, an approved API key, `userID`, `machineID`, a cache or a session's
+numbers. `enabledMcpjsonServers` and `disabledMcpjsonServers` are not copied: Claude moves them into the project's own
+`.claude/settings.local.json`, so every account sees them there, and an old copy would be added there again. Only what
+the account lacks is filled, and what Claude writes by itself (false, an empty list) counts as lacking; a choice made
+in the account stays. An MCP server removed in an extra account comes back at the next relink: remove it in the default
+account, or turn it off with `/mcp disable`, which stays. The file is read and written under Claude's own lock (the
+folder `.claude.json.lock`); held for 0.5 s, nothing is written and the next relink does it. A save Claude makes
+meanwhile without its lock (its last one) is read again, never replaced. A filled file still reads as signed out (rule
+1617). Held by `a_new_claude_account_starts_set_up`, `a_relink_fills_what_an_account_lacks_and_keeps_its_choices`,
+`an_unused_default_account_seeds_nothing`, `a_seed_waits_for_claudes_lock` and
+`a_seed_never_loses_what_claude_saves_meanwhile` (`accounts.rs`). Source: Max, 2026-12-15 ("for each new account I have
+to set up Claude Code again").
