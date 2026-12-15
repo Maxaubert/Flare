@@ -6358,3 +6358,9 @@ and the quit joins the watchdog, so a canary inside `std::fs::metadata` on a sta
 to see) held Flare's quit until the disk answered. The canary now says when it ended; the watchdog waits at most
 `CANARY_QUIT_WAIT_MS` (500 ms) for that, then lets the thread go. A call that comes back after the stop writes no
 `fs-slow` line. Held by `a_canary_stuck_in_a_disk_call_never_holds_the_quit` (`flare-diag/tests/stall_flow.rs`).
+
+1627. **A key whose record cannot be saved comes out again.** Audit 2026-12-15 #2: after `install_key` the host saved
+`machines_in.json` and only logged a failure, then told the viewer `ok`. The host then kept a key with no record, and
+Remove finds a key only through its record. A failed save now takes the key out again (only a key that was not in
+before, with the admin rule of rule 1258) and refuses the viewer with "This computer's list of linked computers could
+not be saved.". Held by `a_key_whose_record_cannot_be_saved_comes_out_and_the_viewer_is_refused` (`pairing_tests.rs`).
