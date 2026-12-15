@@ -2333,17 +2333,17 @@ mod flow {
             KeyOutcome::Consumed
         );
         w.wait_written(b"\x16\x1bvignored");
-        // Shift+Enter: a newline for Claude, a backslash and Enter for Codex, plain Enter elsewhere.
+        // Shift+Enter: a newline for Claude, Alt+Enter for Codex, plain Enter elsewhere.
         let enter = KeyEvent::new("Enter", "Enter").shift();
         assert_eq!(w.key(enter.clone()), KeyOutcome::Consumed);
         w.wait_written(b"\x16\x1bvignored\n");
         w.agent.0.set(Some(AgentKind::Codex));
         assert_eq!(w.key(enter.clone()), KeyOutcome::Consumed);
-        w.wait_written(b"\x16\x1bvignored\n\\\r");
+        w.wait_written(b"\x16\x1bvignored\n\x1b\r");
         w.agent.0.set(None);
         let n = w.written().len();
         assert_eq!(w.key(enter), KeyOutcome::Pty);
-        w.wait_written(&[&b"\x16\x1bvignored\n\\\r"[..], b"\r"].concat());
+        w.wait_written(&[&b"\x16\x1bvignored\n\x1b\r"[..], b"\r"].concat());
         assert_eq!(w.quiet().len(), n + 1);
     }
 
@@ -2647,6 +2647,14 @@ mod flow {
             assert_eq!(w.key(ctrl("a", "KeyA")), KeyOutcome::Consumed);
             assert_eq!(w.key(k("x").text("x")), KeyOutcome::Pty, "{agent:?}");
             assert!(w.quiet().ends_with(b"\x1b[F\x15x"), "{agent:?}");
+            // Ctrl+C over the selection copies it: a ^C would stop the agent.
+            w.feed(&draw("fix the bug"));
+            let before = w.quiet();
+            assert_eq!(w.key(ctrl("a", "KeyA")), KeyOutcome::Consumed);
+            assert_eq!(w.key(ctrl("c", "KeyC")), KeyOutcome::Consumed, "{agent:?}");
+            w.pump_until("the copy", |w| w.clip_text().is_some());
+            assert_eq!(w.clip_text().as_deref(), Some("fix the bug"), "{agent:?}");
+            assert_eq!(w.quiet(), before, "{agent:?}: no ^C");
             // With an empty prompt the selection keys are the agent's own, Ctrl+A too.
             w.feed(&draw(""));
             assert_eq!(w.key(k("ArrowLeft").shift()), KeyOutcome::Pty, "{agent:?}");

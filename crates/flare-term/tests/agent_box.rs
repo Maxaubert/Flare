@@ -147,3 +147,29 @@ fn each_agent_has_its_own_row() {
     let agy = screen(&AGY, "typed").prompt_screen();
     assert!(read_prompt(&CODEX, &agy).is_err());
 }
+
+/// A key may come while the agent draws: fed in small pieces, once the box is there it can be read at every piece, but for
+/// the time Codex's file menu has the arrows.
+#[test]
+fn the_box_can_be_read_at_every_piece_of_the_output() {
+    for a in AGENTS {
+        for stage in ["caret-inside", "running-typed"] {
+            let mut e = Emulator::new(120, 40);
+            let (mut read, mut wrong) = (0, Vec::new());
+            for (i, piece) in raw(a, stage).chunks(16).enumerate() {
+                e.feed(piece);
+                match read_prompt(a, &e.prompt_screen()) {
+                    Ok(_) => read += 1,
+                    Err(Unread::ArrowsTaken) if a.name == "codex" => {}
+                    Err(why) if read > 0 => wrong.push((i, why)),
+                    Err(_) => {}
+                }
+            }
+            assert!(
+                read > 50 && wrong.is_empty(),
+                "{} {stage}: {read} read, {wrong:?}",
+                a.name
+            );
+        }
+    }
+}

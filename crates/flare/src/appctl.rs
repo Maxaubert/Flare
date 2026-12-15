@@ -11514,7 +11514,7 @@ two",
             f.ctl.borrow().agent_view.armed(&f.ids()[0]) == Some(AgentKind::Codex)
         });
         assert_eq!(f.key(shift_enter()), KeyOutcome::Consumed);
-        wait_for(b"\\\r");
+        wait_for(b"\x1b\r");
     }
 
     /// Bytes recorded from the real Claude Code 2.1.346 (`flare-term/tests/fixtures/claude_box`, rule 1570).

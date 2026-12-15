@@ -85,7 +85,8 @@ struct EditorKeys {
     /// The word before the caret, where the agent runs on Windows and on a Mac.
     rubout: (&'static str, &'static str),
     delete_word: &'static str,
-    undo: &'static str,
+    /// Where the agent runs on Windows and on a Mac; None: the key is the agent's.
+    undo: (&'static str, Option<&'static str>),
     /// Empties a prompt of which rows are out of sight, once per row: backward, then forward.
     wipe: (&'static str, &'static str),
     /// All of a prompt of several rows goes by walking to its end, End, and more Backspaces than it can need: how many
@@ -126,7 +127,7 @@ pub static CLAUDE: AgentPrompt = AgentPrompt {
         // ^H is Claude's word rubout under Windows Terminal; ESC DEL is Option+Delete's.
         rubout: ("\x08", "\x1b\x7f"),
         delete_word: "\x1bd",
-        undo: "\x1f",
+        undo: ("\x1f", Some("\x1f")),
         // Claude's ^U deletes to the line's start and Backspace the break before it, ^K and Delete the same forward. The
         // pairs matter: a run of 62 ^U and 62 ^K in one write was dropped by Claude 2.1.346, these were not.
         wipe: ("\x15\x7f", "\x0b\x1b[3~"),
@@ -164,7 +165,7 @@ pub static CODEX: AgentPrompt = AgentPrompt {
         end: "\x1b[F",
         rubout: ("\x17", "\x17"),
         delete_word: "\x1b[3;5~",
-        undo: "\x1b[18~",
+        undo: ("\x1b[18~", Some("\x1b[18~")),
         wipe: ("\x15\x15", "\x1b[F\x1b[3~"),
         sweep: true,
     },
@@ -199,7 +200,8 @@ pub static AGY: AgentPrompt = AgentPrompt {
         end: "\x1b[F",
         rubout: ("\x17", "\x17"),
         delete_word: "\x1b[3;5~",
-        undo: "\x1b[95;5u",
+        // Not measured on a Mac, and it starts with an Escape, which clears the prompt.
+        undo: ("\x1b[95;5u", None),
         wipe: ("\x15\x15", "\x1b[F\x1b[3~"),
         sweep: true,
     },
@@ -644,8 +646,9 @@ fn is_mark(c: char) -> bool {
 /// The column the prompt's text starts in, on every row: after the mark and a blank.
 const TEXT_COL: usize = 2;
 
-/// Rows out of sight that the agent does not count: more than anybody types.
-const UNCOUNTED: usize = 300;
+/// Rows out of sight that the agent does not count. The keys that empty a tall prompt go once per row, and Codex takes
+/// some seconds for a few hundred of them, so a prompt with more rows out of sight keeps the rest (rule 1235).
+const UNCOUNTED: usize = 100;
 
 /// Codex's box on a ground of its own: the rows with a fill around the cursor, from a row with the mark that has an
 /// empty filled row above it, to the empty filled row at the bottom. The range of the text's rows. Sent messages look
@@ -1497,7 +1500,14 @@ pub fn plan(
             Some((a, b)) => delete_range(a, b),
             None => Plan::done(k.delete_word.into(), Highlight::Keep),
         },
-        Input::Key(P::Undo) => Plan::done(k.undo.into(), clear_if(range)),
+        Input::Key(P::Undo) => match if os.is_mac() {
+            k.undo.1
+        } else {
+            Some(k.undo.0)
+        } {
+            Some(undo) => Plan::done(undo.into(), clear_if(range)),
+            None => Plan::pass(Highlight::Keep),
+        },
         // The clipboard cannot have the rows out of sight, so a cut of them all would lose them: nothing is cut.
         Input::Key(P::Cut) if wipe => Plan {
             sel: sel.cloned(),
@@ -2292,5 +2302,27 @@ mod tests {
         assert_eq!(message_scroll(&marks, 10, 100, false), Some(-30));
         assert_eq!(message_scroll(&marks, 90, 100, false), Some(-10));
         assert_eq!(message_scroll(&marks, 100, 100, false), None);
+    }
+
+    /// Not measured on a Mac, and the bytes start with an Escape, which clears agy's prompt (rule 1235).
+    #[test]
+    fn agys_undo_is_its_own_on_a_mac() {
+        let lines = [
+            BoxLine::text(0, &"\u{2500}".repeat(40)),
+            BoxLine::text(1, "> fix"),
+            BoxLine::text(2, &"\u{2500}".repeat(40)),
+        ];
+        let mut lines = lines.to_vec();
+        lines[1].cells.resize(40, BoxCell::plain(' '));
+        let screen = BoxScreen {
+            lines,
+            cols: 40,
+            cursor: Some((1, 5)),
+        };
+        let t = read_prompt(&AGY, &screen).expect("a box");
+        let undo = |os| plan(Input::Key(PromptKey::Undo), &t, None, false, os);
+        assert_eq!(undo(KeyOs::Windows).send, "\x1b[95;5u");
+        let mac = undo(KeyOs::Mac);
+        assert!(mac.pass && mac.send.is_empty());
     }
 }

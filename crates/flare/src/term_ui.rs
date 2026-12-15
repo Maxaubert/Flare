@@ -4029,7 +4029,7 @@ mod tests {
         assert_eq!(r.wait_written(1), b"\n");
         r.agent.0.set(Some(AgentKind::Codex));
         r.key(KeyEvent::new("Enter", "Enter").shift());
-        assert_eq!(r.wait_written(3), b"\n\\\r");
+        assert_eq!(r.wait_written(3), b"\n\x1b\r");
     }
 
     #[test]

@@ -283,8 +283,9 @@ pub fn drive(launch: &Launch, script: &str) {
         wait_quiet(&rec, 2000, 20_000);
     }
     let read = || {
+        // A busy PC can hold an agent's frame back for a while: wait for a longer quiet than it takes.
         std::thread::sleep(Duration::from_millis(150)); // sync-ok: test
-        wait_quiet(&rec, 250, 5_000);
+        wait_quiet(&rec, 700, 10_000);
         let e = lk(&rec.emu);
         let app_cursor = e.mode().app_cursor;
         (
@@ -389,7 +390,12 @@ pub fn drive(launch: &Launch, script: &str) {
             "expect" => {
                 let (caret, text) = arg.split_once(' ').unwrap_or((arg, ""));
                 let want = (text.replace("\\n", "\n"), caret.parse().expect("a caret"));
-                let got = read().0.map(|t| (t.text(), t.caret));
+                // The agent may stop between two frames of one answer: what counts is where it ends.
+                let cap = Instant::now() + Duration::from_secs(15);
+                let mut got = read().0.map(|t| (t.text(), t.caret));
+                while got.as_ref() != Ok(&want) && Instant::now() < cap {
+                    got = read().0.map(|t| (t.text(), t.caret));
+                }
                 if got.as_ref() != Ok(&want) {
                     wrong.push(format!("line {}: want {want:?}, got {got:?}", nr + 1));
                 }

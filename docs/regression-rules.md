@@ -3864,12 +3864,16 @@ agy 1.5.30), and `agent_keys.script` presses the keys there.
   its Backspace takes the chip whole. Undo is Ctrl+_ in the encoded form: the plain byte did nothing.
 - **Never ^K to agy** (it approves a subagent's action). Never ^C, ^D, Enter, Tab or Escape to either.
 - With an empty prompt the selection keys go to the agent: Codex has its own use for Left and Shift+Left there.
+- Codex does not count the rows of a tall prompt out of sight. Flare takes 100 for clearing it; a prompt with more keeps
+  the rest.
 - Ctrl+Shift+Up and Down go to the agent: the mark of a sent message was not measured (that needs a model's answer).
 - The keys go to the agent as before in a picker, while Codex's file menu has Left and Right (`arrows-taken`), and in the
   vim modes the screen shows (`vim-mode`). agy shows nothing in its vim NORMAL mode, so Flare cannot tell it there.
-- The macOS bytes are from Codex's source and not measured; agy on macOS is not measured.
+- On a Mac: Codex's bytes are from its source, not measured. agy is not measured there; its undo starts with an Escape,
+  which clears its prompt if it is not understood, so on a Mac that key goes to agy as before.
+- Shift+Enter sends Codex ESC CR (Alt+Enter): the backslash and CR of before left the backslash in the prompt.
 
-Held by `flare-term/tests/agent_box.rs`, `every_prompt_key_works_in_codex_and_agy` (`ui_tests/term.rs`),
+Held by `flare-term/tests/agent_box.rs`, `agys_undo_is_its_own_on_a_mac` (`prompt_keys.rs`), `every_prompt_key_works_in_codex_and_agy` (`ui_tests/term.rs`),
 `ctrl_a_selects_a_recorded_codex_or_agy_prompt` (`appctl.rs`) and, by hand after an update of the agent,
 `every_prompt_key_works_in_the_real_codex` and `_agy` (`agent_record.rs`).
 
