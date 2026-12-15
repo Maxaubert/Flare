@@ -617,6 +617,93 @@ pub fn link_shared(ai: &str, main: &Path, acct: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Copies Claude Code's rejected `ANTHROPIC_API_KEY` choices (`customApiKeyResponses.rejected`) from the user's own
+/// `.claude.json` (`main_json`, read-only) into an extra account's `.claude.json` inside `acct`.
+///
+/// Without this, a user who has `ANTHROPIC_API_KEY` in the OS environment (rejected in `~/.claude.json`) is prompted
+/// again in every new Claude account; approving it makes Claude run as API key instead of the claude.ai login and
+/// blocks resuming sessions from other accounts. Keys already approved or rejected in `acct` are left as they are,
+/// `main_json` is never written, and a seeded file holds no `oauthAccount` or `primaryApiKey` (rule 1617 still reads
+/// an abandoned sign-in as signed out).
+pub fn seed_claude_api_key_rejections(main_json: &Path, acct: &Path) -> std::io::Result<bool> {
+    // sync-ok: the accounts worker or a tab's start worker
+    let Ok(main_text) = std::fs::read_to_string(main_json) else {
+        return Ok(false);
+    };
+    let Ok(main_val) = serde_json::from_str::<Value>(&main_text) else {
+        return Ok(false);
+    };
+    let rejected: Vec<String> = main_val
+        .pointer("/customApiKeyResponses/rejected")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    if rejected.is_empty() {
+        return Ok(false);
+    }
+    let dest = acct.join(".claude.json");
+    if is_link(&dest) {
+        return Ok(false);
+    }
+    // sync-ok: the accounts worker or a tab's start worker
+    let mut doc = match std::fs::read_to_string(&dest) {
+        Ok(text) => match serde_json::from_str::<Value>(&text) {
+            Ok(Value::Object(map)) => map,
+            _ => return Ok(false),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => serde_json::Map::new(),
+        Err(e) => return Err(e),
+    };
+    let resp_val = doc
+        .entry("customApiKeyResponses")
+        .or_insert_with(|| serde_json::json!({"approved": [], "rejected": []}));
+    let Some(resp) = resp_val.as_object_mut() else {
+        return Ok(false);
+    };
+    let approved_set: std::collections::HashSet<String> = match resp.get("approved") {
+        None => {
+            resp.insert("approved".to_string(), Value::Array(Vec::new()));
+            std::collections::HashSet::new()
+        }
+        Some(Value::Array(arr)) => arr
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect(),
+        Some(_) => return Ok(false),
+    };
+    let rej_val = resp
+        .entry("rejected")
+        .or_insert_with(|| Value::Array(Vec::new()));
+    let Some(rej_arr) = rej_val.as_array_mut() else {
+        return Ok(false);
+    };
+    let mut changed = false;
+    for key in rejected {
+        let already =
+            approved_set.contains(&key) || rej_arr.iter().any(|v| v.as_str() == Some(key.as_str()));
+        if !already {
+            rej_arr.push(Value::String(key));
+            changed = true;
+        }
+    }
+    if !changed {
+        return Ok(false);
+    }
+    // sync-ok: the accounts worker or a tab's start worker
+    std::fs::create_dir_all(acct)?;
+    let out = serde_json::to_string_pretty(&Value::Object(doc)).map_err(std::io::Error::other)?;
+    // sync-ok: the accounts worker or a tab's start worker
+    flare_settings::atomic::write_atomic(&dest, &out)?;
+    Ok(true)
+}
+
 /// Removes a link itself, never what it points at.
 fn remove_link(p: &Path) -> std::io::Result<()> {
     // A junction or a folder link goes with `remove_dir` (it removes the link only), a file link with `remove_file`.
@@ -1056,6 +1143,22 @@ impl RealIo {
         }
     }
 
+    fn claude_main_json(&self) -> Option<PathBuf> {
+        let home = self.home.as_deref()?;
+        let env = std::env::var_os(CLAUDE_VAR)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from);
+        Some(claude_paths(home, None, env.as_deref()).1)
+    }
+
+    fn seed_claude_api_key_rejections(&self, acct: &Path) {
+        if let Some(main_json) = self.claude_main_json()
+            && let Err(e) = seed_claude_api_key_rejections(&main_json, acct)
+        {
+            log::warn!("accounts: could not seed Claude API key rejections: {e}");
+        }
+    }
+
     /// The folder an account's login lives in (the default's: the user's own).
     fn login_dir(&self, ai: &str, id: &str) -> Option<PathBuf> {
         if id == DEFAULT_ID {
@@ -1250,7 +1353,11 @@ impl AccountsIo for RealIo {
         match self.main_dir(ai) {
             Some(main) => {
                 link_shared(ai, &main, &acct)?;
-                link_history(ai, &main, &acct)
+                link_history(ai, &main, &acct)?;
+                if ai == "claude" {
+                    self.seed_claude_api_key_rejections(&acct);
+                }
+                Ok(())
             }
             // sync-ok: the accounts worker
             None => std::fs::create_dir_all(&acct),
@@ -1271,6 +1378,9 @@ impl AccountsIo for RealIo {
         }
         if let Err(e) = link_shared(ai, &main, &acct) {
             log::warn!("accounts: the shared setup of a {ai} account could not be linked: {e}");
+        }
+        if ai == "claude" {
+            self.seed_claude_api_key_rejections(&acct);
         }
         match link_history(ai, &main, &acct) {
             Ok(()) => true,
@@ -2300,5 +2410,74 @@ mod tests {
         );
         assert_eq!(io.check("codex", DEFAULT_ID), Status::Expired);
         assert_eq!(io.load().claude.list.len(), 3);
+    }
+
+    /// Rejected `ANTHROPIC_API_KEY` choices from `~/.claude.json` are seeded into an extra account's `.claude.json`
+    /// without touching `main_json`, without overriding an explicit approval in the extra account, and without making
+    /// an unsigned folder look signed in (rule 1617).
+    #[test]
+    fn rejected_api_keys_are_seeded_into_extra_claude_accounts() {
+        let t = tempfile::tempdir().unwrap();
+        let main_json = t.path().join(".claude.json");
+        let acct = t.path().join("acct");
+        std::fs::create_dir_all(&acct).unwrap();
+
+        // No main file: nothing created.
+        assert!(!seed_claude_api_key_rejections(&main_json, &acct).unwrap());
+        assert!(!acct.join(".claude.json").exists());
+
+        // Main file has one rejected key: copied into a new `.claude.json`, and `may_hold_login` stays false.
+        let main_body = r#"{"customApiKeyResponses":{"approved":[],"rejected":["key-suffix-1"]}}"#;
+        std::fs::write(&main_json, main_body).unwrap();
+        assert!(seed_claude_api_key_rejections(&main_json, &acct).unwrap());
+        let seeded: Value =
+            serde_json::from_str(&std::fs::read_to_string(acct.join(".claude.json")).unwrap())
+                .unwrap();
+        assert_eq!(
+            seeded.pointer("/customApiKeyResponses/rejected"),
+            Some(&serde_json::json!(["key-suffix-1"]))
+        );
+        assert!(
+            !may_hold_login("claude", &acct),
+            "seeded rejections alone never count as a login (rule 1617)"
+        );
+        // Running again is a no-op.
+        assert!(!seed_claude_api_key_rejections(&main_json, &acct).unwrap());
+
+        // Existing oauthAccount and explicit approval are preserved; only new unapproved rejections merge in.
+        std::fs::write(
+            &main_json,
+            r#"{"customApiKeyResponses":{"approved":[],"rejected":["key-suffix-1","key-suffix-2"]}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            acct.join(".claude.json"),
+            r#"{"oauthAccount":{"emailAddress":"a@example.com"},"customApiKeyResponses":{"approved":["key-suffix-1"],"rejected":[]}}"#,
+        )
+        .unwrap();
+        assert!(seed_claude_api_key_rejections(&main_json, &acct).unwrap());
+        let merged: Value =
+            serde_json::from_str(&std::fs::read_to_string(acct.join(".claude.json")).unwrap())
+                .unwrap();
+        assert_eq!(
+            merged.pointer("/oauthAccount/emailAddress"),
+            Some(&serde_json::json!("a@example.com"))
+        );
+        assert_eq!(
+            merged.pointer("/customApiKeyResponses/approved"),
+            Some(&serde_json::json!(["key-suffix-1"]))
+        );
+        assert_eq!(
+            merged.pointer("/customApiKeyResponses/rejected"),
+            Some(&serde_json::json!(["key-suffix-2"]))
+        );
+
+        // Corrupt account file is never overwritten.
+        std::fs::write(acct.join(".claude.json"), "{ broken").unwrap();
+        assert!(!seed_claude_api_key_rejections(&main_json, &acct).unwrap());
+        assert_eq!(
+            std::fs::read_to_string(acct.join(".claude.json")).unwrap(),
+            "{ broken"
+        );
     }
 }

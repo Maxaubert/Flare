@@ -7110,3 +7110,17 @@ account's "Sign in again". It shows as "New account" then. Held by `an_account_b
 `a_hidden_session_keeps_an_unfinished_accounts_folder` and `a_restored_sign_in_tab_keeps_its_account_until_it_closes` (`appctl` `account_remove_tests.rs`) and
 `a_closed_sign_in_tab_with_no_login_leaves_nothing` (`appctl` `claude_sessions_tests.rs`). Source: Max, 2026-12-14 ("i
 only want the new account to show up after its added").
+
+1623. **Extra Claude accounts inherit rejected API keys, and tabs on Claude's account-mismatch dialog still move.**
+When the OS environment carries `ANTHROPIC_API_KEY` and `~/.claude.json` already rejected it under
+`customApiKeyResponses.rejected`, `make` and `relink` copy those rejected entries into the extra account's
+`.claude.json` (never writing `~/.claude.json`, never overriding an explicit approval in the extra account, and leaving
+`may_hold_login` false on an unsigned folder). If a resumed tab still lands on Claude Code's "This session belongs to
+another account" dialog (`Exit Claude Code` / `n to exit`, with no prompt box), switching accounts or ending the
+session exits it with `n` (`SessionKey::AccountExit`) instead of stalling on `box-not-read`. Held by
+`rejected_api_keys_are_seeded_into_extra_claude_accounts` (`accounts.rs`),
+`the_account_mismatch_dialog_is_seen_without_a_prompt_box` (`flare-agent` `question.rs`),
+`the_session_keys_write_only_their_fixed_words` (`flare-term` `handle.rs`),
+`the_account_mismatch_dialog_exits_with_n` (`claude_sessions.rs`) and
+`a_tab_on_the_account_mismatch_dialog_moves_on_switch` (`account_moves.rs`). Source: Max, 2026-12-15 (new account
+approved `ANTHROPIC_API_KEY` and switching back stalled on `box-not-read`).

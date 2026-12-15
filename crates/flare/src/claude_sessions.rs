@@ -31,6 +31,8 @@ pub struct TabFacts {
     /// The text in Claude's prompt box (`flare_agent::question::prompt_text`): None when no box is on the screen (a
     /// picker, a menu, the transcript view, an editor: "/exit" is typed only into an empty box). Read for Claude only.
     pub prompt_box: Option<String>,
+    /// Claude shows its "This session belongs to another account" dialog (`n to exit`), with no prompt box.
+    pub account_dialog: bool,
     /// The shell reported its prompt after the last key typed in the tab.
     pub at_prompt: bool,
     /// The tab's shell (`pwsh`, `cmd`, `zsh`...), when known.
@@ -224,6 +226,7 @@ pub fn ask_words(busy: usize) -> AskWords {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Press {
     Exit,
+    AccountExit,
     Enter,
     Interrupt,
 }
@@ -397,6 +400,23 @@ impl Runner {
                         continue;
                     }
                     match f.prompt_box.as_deref() {
+                        // Claude's account-mismatch dialog has no prompt box, and `n` exits it cleanly without
+                        // confirming any account move or copy.
+                        None if f.account_dialog => {
+                            acts.push(Act::Press {
+                                tab: id.clone(),
+                                key: Press::AccountExit,
+                            });
+                            look = true;
+                            self.set_phase(
+                                &id,
+                                Phase::Leaving {
+                                    after: f.prompts,
+                                    until: now + LEAVE_WAIT_MS,
+                                },
+                            );
+                            continue;
+                        }
                         // No box: Claude shows something else, where "/exit" would be keys of its own.
                         None => {
                             self.finish(&id, Outcome::NoPrompt);
@@ -665,7 +685,7 @@ mod tests {
                     match key {
                         Press::Exit => self.set(tab, |t| t.prompt_box = Some("/exit".into())),
                         Press::Enter => self.set(tab, |t| t.prompt_box = Some(String::new())),
-                        Press::Interrupt => {}
+                        Press::AccountExit | Press::Interrupt => {}
                     }
                 }
             }
@@ -968,5 +988,29 @@ mod tests {
             done.contains(&("c".to_string(), Outcome::GaveUp)),
             "{done:?}"
         );
+    }
+
+    /// A tab sitting on Claude's "This session belongs to another account" dialog exits with `n` (`Press::AccountExit`)
+    /// instead of "/exit", and finishes Done once the shell prompt returns.
+    #[test]
+    fn the_account_mismatch_dialog_exits_with_n() {
+        let mut a = claude("a");
+        a.prompt_box = None;
+        a.account_dialog = true;
+        let w = World::new(vec![a]);
+        let mut r = Runner::default();
+        assert_eq!(
+            w.end(&mut r, false, 0),
+            [press("a", Press::AccountExit), Act::LookSoon]
+        );
+        assert!(r.take_done().is_empty());
+        w.set("a", |t| {
+            t.claude = false;
+            t.account_dialog = false;
+            t.at_prompt = true;
+            t.prompts = 1;
+        });
+        assert_eq!(w.step(&mut r, 200), [Act::LookSoon]);
+        assert_eq!(r.take_done(), [("a".to_string(), Outcome::Done)]);
     }
 }
