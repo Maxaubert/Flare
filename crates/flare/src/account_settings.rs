@@ -590,13 +590,12 @@ fn link_own(main: &Path, own: &Path, expected: Option<&[u8]>, now: &[u8]) -> io:
         // sync-ok: another drive: a copy, made again when the user's file changes
         std::fs::copy(main, &tmp)?;
     }
-    let done = match (bytes_at(&tmp), bytes_at(own)) {
+    let same = bytes_at(&tmp)
+        .and_then(|new| Ok(new.as_deref() == Some(now) && bytes_at(own)?.as_deref() == expected));
+    let done = match same {
         // sync-ok: the account folder's own name only
-        (Ok(new), Ok(old)) if new.as_deref() == Some(now) && old.as_deref() == expected => {
-            std::fs::rename(&tmp, own).map(|()| true)
-        }
-        (Ok(_), Ok(_)) => Ok(false),
-        (Err(e), _) | (_, Err(e)) => Err(e),
+        Ok(true) => std::fs::rename(&tmp, own).map(|()| true),
+        other => other,
     };
     // sync-ok: the accounts worker or a tab's start worker; Flare's own temp name
     let _ = std::fs::remove_file(&tmp);
