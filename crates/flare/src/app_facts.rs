@@ -15,7 +15,7 @@ pub fn home() -> &'static str {
 }
 
 /// The variable that names the home folder on this platform.
-const HOME_VAR: &str = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+pub(crate) const HOME_VAR: &str = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
 
 #[cfg(test)]
 mod tests {

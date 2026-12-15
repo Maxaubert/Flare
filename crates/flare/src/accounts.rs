@@ -16,7 +16,9 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-type JsonMap = serde_json::Map<String, Value>;
+use crate::account_settings::{SETTINGS, is_kept, keep_unshared, link_plain, share_settings};
+
+pub(crate) type JsonMap = serde_json::Map<String, Value>;
 
 pub use flare_settings::accounts::{
     AIS, Accounts, DEFAULT_ID, Email, avatar_rel, dir_rel, initial, multi,
@@ -491,7 +493,7 @@ pub fn history_of(ai: &str) -> (&'static [&'static str], &'static [&'static str]
 }
 
 /// A free name for `name` kept aside in `acct` (`<name>.own`, `<name>.own-2`, ...).
-fn aside_name(acct: &Path, name: &str) -> PathBuf {
+pub(crate) fn aside_name(acct: &Path, name: &str) -> PathBuf {
     let first = acct.join(format!("{name}{OWN_SUFFIX}"));
     // sync-ok: the accounts worker or a tab's start worker
     if !first.exists() && !is_link(&first) {
@@ -572,8 +574,10 @@ pub fn is_link(p: &Path) -> bool {
 
 /// Links `acct` back to the user's own folder `main` (rule 1539): each shared folder that exists in `main` and is not
 /// in `acct` yet becomes a junction (a symbolic link on macOS); each shared file of `main` is linked again (a hard link,
-/// else a copy), so the user's own file always wins. Nothing in `main` is ever written, moved or removed. A shared
-/// name in `acct` that is a real folder (not a link) is left as it is.
+/// else a copy), so the user's own file wins. Nothing in `main` is written, moved or removed here. A shared
+/// name in `acct` that is a real folder (not a link) is left as it is. Claude's settings are not linked here but by
+/// [`share_settings`], which can carry a change into `main` (rule 1625), and a `CLAUDE.md` or `keybindings.json` the
+/// account changed is kept aside.
 pub fn link_shared(ai: &str, main: &Path, acct: &Path) -> std::io::Result<()> {
     let (dirs, files) = shared_of(ai);
     // sync-ok: the accounts worker or a tab's start worker
@@ -598,6 +602,18 @@ pub fn link_shared(ai: &str, main: &Path, acct: &Path) -> std::io::Result<()> {
         dir_link(&from, &to)?;
     }
     for f in files {
+        if ai == "claude" {
+            // One bad file (a link to nothing) never stops the others or a new account.
+            if !SETTINGS.contains(f)
+                && let Err(e) = link_plain(main, acct, f)
+            {
+                log::warn!(
+                    "accounts: {f} of a Claude account is not linked: {}",
+                    e.kind()
+                );
+            }
+            continue;
+        }
         let from = main.join(f);
         let to = acct.join(f);
         // sync-ok: the accounts worker or a tab's start worker
@@ -791,7 +807,7 @@ impl Drop for ClaudeLock {
 }
 
 /// The text of `file`, or None when there is no such file.
-fn text_at(file: &Path) -> std::io::Result<Option<String>> {
+pub(crate) fn text_at(file: &Path) -> std::io::Result<Option<String>> {
     // sync-ok: the accounts worker or a tab's start worker
     match std::fs::read_to_string(file) {
         Ok(t) => Ok(Some(t)),
@@ -870,19 +886,19 @@ fn seed_claude_setup_with(
     Ok(false)
 }
 
-/// Writes a new file only its owner may read: a `.claude.json` can hold an MCP server's keys.
-fn write_owner_only(path: &Path, text: &str) -> std::io::Result<()> {
+/// Writes a new file only its owner may read: a `.claude.json` can hold an MCP server's keys, settings an `env`.
+pub(crate) fn write_owner_only(path: &Path, text: impl AsRef<[u8]>) -> std::io::Result<()> {
     use std::io::Write as _;
     // sync-ok: the accounts worker or a tab's start worker; one a crash left behind
     let _ = std::fs::remove_file(path);
     // sync-ok: the accounts worker or a tab's start worker
     let mut f = flare_win::private_file::create_private_new(path)?;
     // sync-ok: the accounts worker or a tab's start worker
-    f.write_all(text.as_bytes()).and_then(|()| f.sync_all())
+    f.write_all(text.as_ref()).and_then(|()| f.sync_all())
 }
 
 /// Removes a link itself, never what it points at.
-fn remove_link(p: &Path) -> std::io::Result<()> {
+pub(crate) fn remove_link(p: &Path) -> std::io::Result<()> {
     // A junction or a folder link goes with `remove_dir` (it removes the link only), a file link with `remove_file`.
     // sync-ok: the accounts worker
     std::fs::remove_dir(p).or_else(|_| std::fs::remove_file(p)) // sync-ok: the accounts worker
@@ -1009,10 +1025,16 @@ fn is_own_history(ai: &str, p: &Path) -> bool {
 }
 
 /// Takes a removed account's folder away (rule 1602): its login, its links and all the rest. Conversations that are only
-/// there (`projects.own`, or a history folder that could not be linked) stay: nothing else has them.
+/// there (`projects.own`, or a history folder that could not be linked) stay: nothing else has them. So does a shared
+/// file kept aside (`settings.json.own`, rule 1625).
 pub fn remove_account(ai: &str, acct: &Path) -> std::io::Result<()> {
     // sync-ok: the accounts worker
-    if is_link(acct) || !acct.exists() || !own_conversations(ai, acct) {
+    if is_link(acct) || !acct.exists() {
+        return remove_account_dir(acct);
+    }
+    // sync-ok: the accounts worker
+    let kept = std::fs::read_dir(acct)?.any(|e| e.is_ok_and(|e| is_kept(&e.path())));
+    if !kept && !own_conversations(ai, acct) {
         return remove_account_dir(acct);
     }
     // sync-ok: the accounts worker
@@ -1022,12 +1044,14 @@ pub fn remove_account(ai: &str, acct: &Path) -> std::io::Result<()> {
             remove_link(&p)?;
         // sync-ok: the accounts worker
         } else if !p.is_dir() {
-            std::fs::remove_file(&p)?; // sync-ok: the accounts worker
+            if !is_kept(&p) {
+                std::fs::remove_file(&p)?; // sync-ok: the accounts worker
+            }
         } else if !is_own_history(ai, &p) {
             remove_account_dir(&p)?;
         }
     }
-    log::info!("accounts: a removed {ai} account's own conversations stay in its folder");
+    log::info!("accounts: what only a removed {ai} account had stays in its folder");
     Ok(())
 }
 
@@ -1072,7 +1096,8 @@ pub fn remove_ghost_dir(
     if is_link(acct) || may_hold_login(ai, acct) || own_conversations(ai, acct) || !signed_out() {
         return Ok(false);
     }
-    remove_account_dir(acct).map(|()| true)
+    // A settings copy kept aside when the account was removed stays (rule 1625).
+    remove_account(ai, acct).map(|()| true)
 }
 
 #[cfg(windows)]
@@ -1276,6 +1301,9 @@ pub trait AccountsIo: Send + Sync {
     /// Links an extra account's folder again before a session starts in it. BLOCKING (a tab's start worker). True
     /// when its shared conversations are linked (rule 1545); nothing is made for an account whose folder is gone.
     fn relink(&self, ai: &str, id: &str) -> bool;
+    /// Carries a setting changed in any extra Claude account into the user's own `~/.claude` and links the accounts to it
+    /// again (rule 1625). BLOCKING (small files).
+    fn share_settings(&self);
     /// Signs this PC out of `ai`'s default account with the AI's own command (rule 1600). Flare deletes and edits
     /// nothing there itself. BLOCKING (a program run, at most [`CHECK_MAX`], and a check).
     fn sign_out_default(&self, ai: &str) -> Result<(), String>;
@@ -1327,6 +1355,25 @@ impl RealIo {
             .filter(|v| !v.is_empty() && !cfg!(test))
             .map(PathBuf::from);
         Some(claude_paths(home, None, env.as_deref()).1)
+    }
+
+    /// The extra Claude accounts of the saved list: listed, not signed in yet, or removed while a tab still runs. None
+    /// while the list cannot be read: a removed account's folder would pass for one.
+    fn claude_ids(&self) -> Vec<String> {
+        if !list_reads(&self.profile, "claude") {
+            return Vec::new();
+        }
+        let a = self.load().claude;
+        let listed = a.list.into_iter().map(|x| x.id);
+        let mut ids: Vec<String> = listed.chain(a.adding).chain(a.leaving).collect();
+        ids.retain(|id| id != DEFAULT_ID);
+        ids
+    }
+
+    /// The settings of one Claude account (rule 1625); `main` is written only for one the saved list names.
+    fn share_one(&self, main: &Path, acct: &Path, id: &str) {
+        let listed = self.claude_ids().iter().any(|x| x == id);
+        share_settings(main, acct, listed);
     }
 
     fn seed_claude_setup(&self, acct: &Path) {
@@ -1514,6 +1561,30 @@ impl AccountsIo for RealIo {
         }
     }
 
+    fn share_settings(&self) {
+        let _one = LINKING.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(main) = self.main_dir("claude") else {
+            return;
+        };
+        let accts: Vec<PathBuf> = self
+            .claude_ids()
+            .iter()
+            .filter_map(|id| account_dir(&self.profile, "claude", id))
+            // sync-ok: the accounts worker or a tab's start worker
+            .filter(|d| !is_link(d) && d.is_dir())
+            .collect();
+        // Twice when something was written: an account looked at before that one gets it in the second round.
+        for _ in 0..2 {
+            let mut wrote = false;
+            for d in &accts {
+                wrote |= share_settings(&main, d, true).wrote;
+            }
+            if !wrote {
+                break;
+            }
+        }
+    }
+
     fn sign_out_default(&self, ai: &str) -> Result<(), String> {
         sign_out_with(
             ai,
@@ -1533,6 +1604,7 @@ impl AccountsIo for RealIo {
                 link_shared(ai, &main, &acct)?;
                 link_history(ai, &main, &acct)?;
                 if ai == "claude" {
+                    self.share_one(&main, &acct, id);
                     self.seed_claude_setup(&acct);
                 }
                 Ok(())
@@ -1558,6 +1630,7 @@ impl AccountsIo for RealIo {
             log::warn!("accounts: the shared setup of a {ai} account could not be linked: {e}");
         }
         if ai == "claude" {
+            self.share_one(&main, &acct, id);
             self.seed_claude_setup(&acct);
         }
         match link_history(ai, &main, &acct) {
@@ -1572,7 +1645,19 @@ impl AccountsIo for RealIo {
     fn remove(&self, ai: &str, id: &str) -> std::io::Result<()> {
         let _one = LINKING.lock().unwrap_or_else(PoisonError::into_inner);
         match account_dir(&self.profile, ai, id) {
-            Some(acct) => remove_account(ai, &acct),
+            Some(acct) => {
+                // Its last changes are shared first (rule 1625); one that cannot be is kept aside.
+                // sync-ok: the accounts worker
+                if ai == "claude"
+                    && !is_link(&acct)
+                    && acct.is_dir()
+                    && let Some(main) = self.main_dir(ai)
+                {
+                    self.share_one(&main, &acct, id);
+                    keep_unshared(&main, &acct)?;
+                }
+                remove_account(ai, &acct)
+            }
             None => Err(std::io::Error::other(
                 "the default account is never removed",
             )),
@@ -1763,6 +1848,10 @@ impl AccountsIo for FakeIo {
             .iter()
             .find(|(k, _)| *k == key)
             .map_or(Status::SignedOut, |(_, s)| s.clone())
+    }
+
+    fn share_settings(&self) {
+        self.note("share settings".to_string());
     }
 
     fn sign_out_default(&self, ai: &str) -> Result<(), String> {
@@ -2179,7 +2268,7 @@ mod tests {
         std::fs::create_dir_all(main.join("skills").join("one")).unwrap();
         std::fs::write(main.join("skills").join("one").join("SKILL.md"), "skill").unwrap();
         std::fs::create_dir_all(main.join("projects")).unwrap();
-        std::fs::write(main.join("settings.json"), "{\"a\":1}").unwrap();
+        std::fs::write(main.join("CLAUDE.md"), "rules").unwrap();
         std::fs::write(main.join(".credentials.json"), "LOGIN").unwrap();
         link_shared("claude", &main, &acct).unwrap();
         assert!(is_link(&acct.join("skills")));
@@ -2188,8 +2277,8 @@ mod tests {
             "skill"
         );
         assert_eq!(
-            std::fs::read_to_string(acct.join("settings.json")).unwrap(),
-            "{\"a\":1}"
+            std::fs::read_to_string(acct.join("CLAUDE.md")).unwrap(),
+            "rules"
         );
         assert!(
             !acct.join(".credentials.json").exists(),
@@ -2199,18 +2288,16 @@ mod tests {
             !acct.join("projects").exists(),
             "the setup links share no history (link_history does)"
         );
-        // The account's copy went its own way (a rename): the next link makes it the user's again.
-        std::fs::remove_file(acct.join("settings.json")).unwrap();
-        std::fs::write(acct.join("settings.json"), "{\"changed\":1}").unwrap();
+        // The account's own rules file went its own way (a rename): the next link makes it the user's again.
+        std::fs::remove_file(acct.join("CLAUDE.md")).unwrap();
+        std::fs::write(acct.join("CLAUDE.md"), "changed").unwrap();
         link_shared("claude", &main, &acct).unwrap();
-        assert_eq!(
-            std::fs::read_to_string(acct.join("settings.json")).unwrap(),
-            "{\"a\":1}"
-        );
-        assert_eq!(
-            std::fs::read_to_string(main.join("settings.json")).unwrap(),
-            "{\"a\":1}"
-        );
+        for dir in [&main, &acct] {
+            assert_eq!(
+                std::fs::read_to_string(dir.join("CLAUDE.md")).unwrap(),
+                "rules"
+            );
+        }
         // A second run changes nothing.
         link_shared("claude", &main, &acct).unwrap();
         assert!(is_link(&acct.join("skills")));

@@ -39,6 +39,9 @@ impl AccountsIo for FixtureIo {
     fn relink(&self, ai: &str, id: &str) -> bool {
         self.0.relink(ai, id)
     }
+    fn share_settings(&self) {
+        self.0.share_settings();
+    }
     fn sign_out_default(&self, _ai: &str) -> Result<(), String> {
         Err("never in a test".into())
     }

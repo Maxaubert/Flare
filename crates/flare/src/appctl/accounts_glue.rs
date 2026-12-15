@@ -479,6 +479,10 @@ impl AppCtl {
         if self.model.agent_kind(id) != Some(AgentKind::Claude) {
             return;
         }
+        // The settings it changed reach the other accounts (rule 1625).
+        if let Some(hub) = &self.accounts {
+            hub.borrow().share_settings();
+        }
         let session = self
             .model
             .session(id)
