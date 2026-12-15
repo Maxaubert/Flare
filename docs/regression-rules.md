@@ -6370,3 +6370,11 @@ character, and superscript digits are numeric, so `COM¹.txt` passed. Windows ta
 `LPT³` as devices, so a `remote.put` of that name wrote to a port. `is_device_name` now holds those six as well
 (`DEVICES_SUPERSCRIPT`), so a put file is kept as `_COM¹.txt`, a dropped folder's part of that name is refused and a
 fetch of it is refused. Held by `superscript_com_and_lpt_names_are_devices` (`flare-ctl/src/remote.rs`).
+
+1629. **A dropped folder counts only what it holds.** Audit 2026-12-15 #5: `Uploads::put_in` raised a dropped folder's
+file and byte count before it checked the chunk, so a refused chunk (no chunks, a chunk past the end, a chunk too big,
+one out of turn, a write that failed) still counted, and a file sent again counted twice, until the caps refused good
+files. The chunk is now checked before it is counted; a chunk refused later gives its count back, and a file that is
+dropped (out of turn, over `FILE_MAX` or `FOLDER_MAX`, a failed write or rename) gives back its earlier bytes and its
+place. A failed append now drops the file too, since part of the chunk may be in it. Held by
+`a_refused_chunk_or_a_dropped_file_counts_nothing_against_the_folder` (`remote_files.rs`).
