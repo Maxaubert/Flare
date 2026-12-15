@@ -6392,3 +6392,10 @@ queued its line after the queue was taken, so the request waited for the next re
 now one lock (`Outbox` in `flare-device/src/client.rs`): a line is queued before the writer takes the queue, or goes
 to the writer. Held by `a_line_sent_while_the_writer_opens_is_never_stranded` (`client.rs`, four senders against an
 opening writer, 300 rounds; the two-lock handoff failed it in round 0).
+
+1632. **The to-do sample takes no to-do it cannot show.** Audit 2026-12-15 #7: Flare shows at most 50 items in one
+sidebar section (`plugin_ui::MAX_ITEMS`), and open to-dos of closed tabs stay, so past 50 `add_todo` still answered an
+id for a to-do nobody would see. The page now holds at most 50: past them `add_todo` fails with "the list is full (50
+to-dos): tick some off first" and the tab menu's "Add to-do" adds nothing; the tool's description says so. Held by
+`the_todo_sample_refuses_a_to_do_past_the_fifty_it_shows` (`plugin_samples.rs`), which runs the page's script under
+Node with a stub `window.flare` (CI has Node; without it the test passes only off CI).
