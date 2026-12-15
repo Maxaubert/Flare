@@ -7160,7 +7160,17 @@ Where both changed the same key to something else the user's file wins (so betwe
 first), and the account's whole copy is kept as `settings.json.own`.
 - **No version in common** (an account an older Flare made): nothing tells a change from an old copy, and an old copy could
 bring a removed permission back. The user's file stays to the byte, a copy that differs is kept as `settings.json.own`,
-and changes are shared from then on.
+and changes are shared from then on. Where the user has no such file, it is not made from that copy either: the account
+keeps it, and its changes are shared once the user has a file again.
+- **A file started over is no change.** Claude takes an empty or missing `settings.json` for no settings and saves its one
+change alone (seen with 2.1.347). Read as removals that would empty the user's file. So a copy where more than half of the
+shared keys (two or more) are gone, or where none is as it was, one is gone and there is another difference, is kept as
+`settings.json.own` and the user's file stays.
+- **An edit in place is the user's.** It goes through the hard link, so it is in the account's file too. Flare remembers
+which file it linked (`.flare-shared/<name>.link`): while the account's is still that one, its text is never carried over,
+so a rule the user took out (or put back) by a later save stays so. A differing text is kept as `settings.json.own`.
+- **A change is shared once.** The account's text is remembered as soon as it is in the user's file, so when the link cannot
+be made (a program holds the file) it does not return after the user took it back.
 - **Never damaged.** A side that is not a JSON object, a write-protected file or a link to nothing: both files stay as
 they are and the next time tries again. The write is one rename, after a last look that neither file changed; the order
 of the keys, unknown keys, the indent, the line ends and who may read the file stay. The file before the write is kept
@@ -7173,7 +7183,9 @@ after a removal too). Codex's `config.toml` is as before: a change inside an ext
 
 Held by `crates/flare/src/account_settings.rs` (among them `a_setting_changed_in_one_account_reaches_all`,
 `the_merge_goes_key_by_key_and_rule_by_rule`, `without_a_remembered_version_the_users_file_stays`,
-`a_broken_file_leaves_both_as_they_are`, `a_save_that_comes_meanwhile_is_never_lost` and
+`a_broken_file_leaves_both_as_they_are`, `an_account_file_started_over_never_empties_the_users`,
+`an_edit_in_place_the_user_took_back_never_returns`, `a_change_shared_without_its_link_is_not_shared_twice`,
+`without_a_remembered_version_a_deleted_file_is_not_made_again`, `a_save_that_comes_meanwhile_is_never_lost` and
 `a_removed_account_shares_its_last_change_and_nothing_after`), `a_claude_that_ends_has_its_settings_shared_once`
 (`appctl` `claude_sessions_tests.rs`) and `a_replacing_file_lets_in_the_same_ones` (`flare-win` `private_file.rs`). Source:
 Max, 2026-12-15 ("Share across accounts: a setting changed in any account applies to all of them. Flare would write the

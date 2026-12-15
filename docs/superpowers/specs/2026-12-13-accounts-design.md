@@ -172,8 +172,9 @@ it never does today." The rules of the merge, the refusals and the triggers are 
 - **A remembered version, not the newest file.** A hard link also breaks when the user's own file is saved by a rename, so
   an account can hold an old copy that nobody changed. The version in common, one per account, tells the two apart and
   shows what was removed.
-- **The order is: user's file, link, remembered version.** A stop in between only merges the same change again. The other
-  order would read the user's changes as undone by the account.
+- **The order is: user's file, the account's text remembered, link, the version in common remembered.** A stop right after
+  the first step only merges the same change again. A later one finds the account's text unchanged, so the user's file
+  wins. Remembering first would lose the change.
 - **The user's file wins a conflict.** It holds the hooks and permissions, so a guess never replaces what is there. The
   account's copy is kept, so nothing is lost.
 - **No version in common: nothing is added either.** An account not used for weeks can hold a permission rule that was
@@ -185,7 +186,10 @@ it never does today." The rules of the merge, the refusals and the triggers are 
   running session is not proven, so count on the next start.
 - Known limits: between the last look and the rename there is a moment (microseconds) in which a save could be lost. A value
   edited in place in the user's file and then set back in an account to what it was before, with no share in between,
-  reads as unchanged: the user's file wins.
+  reads as unchanged: the user's file wins. The same way a rule added in place, saved along by an account's Claude and then
+  removed in the user's file comes back, when no share ran in between. Two Flares (Flare and StableFlare) that write in the
+  same moment are not kept apart by a lock.
+- Removing most settings at once inside an extra account is not shared: it looks like a file started over.
 
 ### Shared conversations (rule 1543, 2026-12-13)
 

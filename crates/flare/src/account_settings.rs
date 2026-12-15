@@ -132,6 +132,19 @@ fn merge_rules(
     Some(out)
 }
 
+/// Whether the account's file was started over and not changed: most of what `base` and `main` have is gone, or nothing
+/// of `base` is left as it was and there is more than one difference. Claude takes an empty or missing file for no
+/// settings and saves its one change alone, which would read as "the user removed all the rest".
+fn started_over(base: &JsonMap, main: &JsonMap, acct: &JsonMap) -> bool {
+    let gone = base
+        .keys()
+        .filter(|k| main.contains_key(*k) && !acct.contains_key(*k))
+        .count();
+    let kept = base.iter().filter(|(k, v)| acct.get(*k) == Some(v)).count();
+    let set = acct.iter().filter(|(k, v)| base.get(*k) != Some(v)).count();
+    (gone >= 2 && gone * 2 > base.len()) || (gone >= 1 && kept == 0 && gone + set >= 2)
+}
+
 const BOM: char = '\u{feff}';
 
 /// The settings in `text`; None when it is not a JSON object.
@@ -199,6 +212,42 @@ enum Step {
 /// The account's remembered copy of a shared file.
 fn base_file(acct: &Path, name: &str) -> PathBuf {
     acct.join(BASE_DIR).join(name)
+}
+
+/// What is remembered while neither side has the file: no setting in common.
+const NO_SETTINGS: &str = "{}";
+
+/// Which file the account's name was when Flare hard linked it to the user's ([`remember_link`]).
+fn link_file(acct: &Path, name: &str) -> PathBuf {
+    acct.join(BASE_DIR).join(format!("{name}.link"))
+}
+
+/// The account's file is still the one Flare linked, so Claude saved nothing there: a text of its own is an edit in
+/// place that was in the user's file too, until that one was replaced.
+fn still_linked_file(acct: &Path, name: &str) -> bool {
+    let was = text_at(&link_file(acct, name)).ok().flatten();
+    was.is_some() && was == file_id(&acct.join(name))
+}
+
+fn file_id(p: &Path) -> Option<String> {
+    // sync-ok: the accounts worker or a tab's start worker
+    let f = std::fs::File::open(p).ok()?;
+    flare_convo::tail::file_key(&f).map(|(volume, index)| format!("{volume}:{index}"))
+}
+
+/// Keeps which file the account's is now, when it is a hard link to the user's. A copy (another drive) has none: every
+/// change in it is the account's own.
+fn remember_link(main: &Path, acct: &Path, name: &str) {
+    let file = link_file(acct, name);
+    let id = file_id(main).filter(|id| file_id(&acct.join(name)).as_ref() == Some(id));
+    if text_at(&file).ok().flatten() == id {
+        return;
+    }
+    let kept = id.is_some_and(|id| write_owner_only(&file, id).is_ok());
+    if !kept {
+        // sync-ok: the accounts worker or a tab's start worker; Flare's own file
+        let _ = std::fs::remove_file(&file);
+    }
 }
 
 /// Carries the settings changed in the account `acct` into the user's own folder `main`, and links the account's files
@@ -275,12 +324,22 @@ fn share_one(
                 log::warn!("accounts: a Claude account's {name} is not JSON, it is not shared");
                 return Ok(Step::Left);
             };
-            match base_text.as_deref().and_then(parse) {
+            // After the read, so a save that came meanwhile never passes for the linked file.
+            let older = still_linked_file(acct, name);
+            if older && same_file(&main, &own) {
+                // One file with two texts: it is written to right now.
+                return Ok(Step::Again);
+            }
+            let base = base_text.as_deref().and_then(parse);
+            match base.filter(|b| !older && !started_over(b, &main_map, &acct_map)) {
                 Some(base) => {
                     let (merged, lost) = merge(&base, &main_map, &acct_map);
                     if merged != main_map {
                         if !write_main {
                             return Ok(Step::Left);
+                        }
+                        if lost > 0 {
+                            keep_aside(acct, name, text.as_bytes())?;
                         }
                         now = text_like(&merged, &main_text)?;
                         let texts = (main_text.as_str(), now.as_str(), text);
@@ -288,14 +347,17 @@ fn share_one(
                             return Ok(Step::Again);
                         }
                         *wrote = true;
+                        // The account's text is shared from here on, also when it cannot be linked now: shared again
+                        // later it would bring back what the user took out meanwhile.
+                        remember(acct, name, text.as_bytes());
                     }
                     if lost > 0 {
                         log::info!("accounts: {lost} settings changed in two places, kept aside");
                         keep_aside(acct, name, text.as_bytes())?;
                     }
                 }
-                // Nothing says what the account changed and what is only old here: the user's file stays as it is.
-                None if acct_map != main_map => {
+                // Nothing says what the account changed and what is only old or lost here: the user's file stays as it is.
+                None if acct_map != main_map && !acct_map.is_empty() => {
                     if !write_main {
                         return Ok(Step::Left);
                     }
@@ -308,14 +370,17 @@ fn share_one(
             }
         }
     }
-    if !link_own(&main, &own, acct_text.as_deref().map(str::as_bytes))? {
+    let mine = acct_text.as_deref().map(str::as_bytes);
+    if !link_own(&main, &own, mine, now.as_bytes())? {
         return Ok(Step::Again);
     }
     remember(acct, name, now.as_bytes());
+    remember_link(&main, acct, name);
     Ok(Step::Done)
 }
 
-/// The user has no such file. One the account made becomes it; one the user deleted is never brought back.
+/// The user has no such file. One the account made becomes it; one the user deleted is never brought back, nor one that
+/// was there before anything was remembered: it can be what the user deleted.
 fn share_first(
     main_dir: &Path,
     acct: &Path,
@@ -325,15 +390,31 @@ fn share_first(
 ) -> io::Result<Step> {
     let own = acct.join(name);
     let base = text_at(&base_file(acct, name)).unwrap_or(None);
-    let Some(text) = text_at(&own)?.filter(|t| Some(t) != base.as_ref()) else {
+    let Some(text) = text_at(&own)? else {
+        // From now on a file in the account is one it made.
+        if base.as_deref() != Some(NO_SETTINGS) {
+            remember(acct, name, NO_SETTINGS.as_bytes());
+        }
         return Ok(Step::Done);
     };
+    if base.as_ref() == Some(&text) {
+        return Ok(Step::Done);
+    }
     let map = parse(&text);
     if map.as_ref().is_some_and(JsonMap::is_empty) {
         return Ok(Step::Done);
     }
     // sync-ok: the accounts worker or a tab's start worker
-    if map.is_none() || base.is_some() || !write_main || !main_dir.is_dir() {
+    if map.is_none() || !write_main || !main_dir.is_dir() {
+        return Ok(Step::Left);
+    }
+    let Some(base) = base else {
+        log::info!("accounts: the user has no {name}, a Claude account's copy is kept aside");
+        keep_aside(acct, name, text.as_bytes())?;
+        remember(acct, name, text.as_bytes());
+        return Ok(Step::Done);
+    };
+    if parse(&base).is_none_or(|b| !b.is_empty()) {
         return Ok(Step::Left);
     }
     let main = main_dir.join(name);
@@ -351,10 +432,11 @@ fn share_first(
         Err(e) => return Err(e),
     }
     *wrote = true;
-    if !link_own(&main, &own, Some(text.as_bytes()))? {
+    remember(acct, name, text.as_bytes());
+    if !link_own(&main, &own, Some(text.as_bytes()), text.as_bytes())? {
         return Ok(Step::Again);
     }
-    remember(acct, name, text.as_bytes());
+    remember_link(&main, acct, name);
     Ok(Step::Done)
 }
 
@@ -380,7 +462,7 @@ pub fn link_plain(main_dir: &Path, acct: &Path, name: &str) -> io::Result<()> {
             log::info!("accounts: {name} of a Claude account was changed there, it is kept aside");
             keep_aside(acct, name, mine)?;
         }
-        if link_own(&main, &own, mine.as_deref())? {
+        if link_own(&main, &own, mine.as_deref(), &theirs)? {
             remember(acct, name, &theirs);
             return Ok(());
         }
@@ -488,17 +570,12 @@ fn replace_main(
 
 /// Whether two names are one file.
 fn same_file(a: &Path, b: &Path) -> bool {
-    let key = |p: &Path| {
-        // sync-ok: the accounts worker or a tab's start worker
-        let f = std::fs::File::open(p).ok()?;
-        flare_convo::tail::file_key(&f)
-    };
-    key(a).is_some_and(|k| key(b) == Some(k))
+    file_id(a).is_some_and(|id| file_id(b) == Some(id))
 }
 
-/// The account's file becomes a hard link to the user's (a copy on another drive), when it is still `expected`. False
-/// when it is not. One that is linked already is left alone.
-fn link_own(main: &Path, own: &Path, expected: Option<&[u8]>) -> io::Result<bool> {
+/// The account's file becomes a hard link to the user's (a copy on another drive), when it is still `expected` and the
+/// user's is still `now`. False when not. One that is linked already is left alone.
+fn link_own(main: &Path, own: &Path, expected: Option<&[u8]>, now: &[u8]) -> io::Result<bool> {
     if expected.is_some() && same_file(main, own) {
         return Ok(true);
     }
@@ -513,11 +590,13 @@ fn link_own(main: &Path, own: &Path, expected: Option<&[u8]>) -> io::Result<bool
         // sync-ok: another drive: a copy, made again when the user's file changes
         std::fs::copy(main, &tmp)?;
     }
-    let done = match bytes_at(own) {
+    let done = match (bytes_at(&tmp), bytes_at(own)) {
         // sync-ok: the account folder's own name only
-        Ok(now) if now.as_deref() == expected => std::fs::rename(&tmp, own).map(|()| true),
-        Ok(_) => Ok(false),
-        Err(e) => Err(e),
+        (Ok(new), Ok(old)) if new.as_deref() == Some(now) && old.as_deref() == expected => {
+            std::fs::rename(&tmp, own).map(|()| true)
+        }
+        (Ok(_), Ok(_)) => Ok(false),
+        (Err(e), _) | (_, Err(e)) => Err(e),
     };
     // sync-ok: the accounts worker or a tab's start worker; Flare's own temp name
     let _ = std::fs::remove_file(&tmp);
@@ -1140,6 +1219,168 @@ mod tests {
         pc.io.share_settings();
         assert_eq!(text(&pc.main()), before);
         assert_eq!(at(&pc.own(A))["theme"], "light");
+    }
+
+    /// Rule 1625: an edit in place (an editor) goes through the hard link, so it is in the account's file too. Taken back
+    /// in the user's file by a rename, it is the user's older text there, no change of the account: a removed rule stays
+    /// removed and one put back stays.
+    #[test]
+    fn an_edit_in_place_the_user_took_back_never_returns() {
+        for list in ["allow", "deny"] {
+            for (first, then) in [
+                (json!(["Bash(ls)", "New"]), json!(["Bash(ls)"])),
+                (json!([]), json!(["Bash(ls)"])),
+            ] {
+                let mut v = sample();
+                v["permissions"][list] = json!(["Bash(ls)"]);
+                let pc = Pc::new(&v);
+                v["permissions"][list] = first;
+                std::fs::write(pc.main(), pretty(&v)).unwrap();
+                assert_eq!(at(&pc.own(A)), v, "one file");
+                v["permissions"][list] = then;
+                save_text(&pc.main(), &pretty(&v));
+                pc.io.share_settings();
+                pc.all_are(&v);
+                // A change of the account is still one afterwards.
+                change(&pc.own(A), |v| v["theme"] = json!("light"));
+                pc.io.share_settings();
+                assert_eq!(at(&pc.main())["theme"], "light");
+            }
+        }
+    }
+
+    /// Rule 1625: the first run where the user has no such file any more. The account's copy can be what the user deleted,
+    /// so it is kept aside and not made the user's.
+    #[test]
+    fn without_a_remembered_version_a_deleted_file_is_not_made_again() {
+        let pc = Pc::new(&sample());
+        std::fs::remove_dir_all(pc.dir(A).join(BASE_DIR)).unwrap();
+        std::fs::remove_file(pc.main()).unwrap();
+        let copy = text(&pc.own(A));
+        pc.io.share_settings();
+        pc.io.share_settings();
+        assert!(!pc.main().exists());
+        assert_eq!(text(&pc.own(A)), copy, "the account works on with it");
+        assert_eq!(text(&pc.dir(A).join("settings.json.own")), copy);
+        // The user starts again: that is what every account gets.
+        std::fs::write(pc.main(), pretty(&json!({"theme": "light"}))).unwrap();
+        pc.io.share_settings();
+        pc.all_are(&json!({"theme": "light"}));
+    }
+
+    /// Rule 1625: an account's file that lost most of its settings was started over (Claude takes an empty file for no
+    /// settings and saves its one change). It never empties the user's file.
+    #[test]
+    fn an_account_file_started_over_never_empties_the_users() {
+        for small in [
+            json!({}),
+            json!({"theme": "light"}),
+            json!({"theme": "dark", "new": 1}),
+        ] {
+            let pc = Pc::new(&sample());
+            let before = text(&pc.main());
+            save_text(&pc.own(A), &pretty(&small));
+            pc.io.share_settings();
+            assert_eq!(text(&pc.main()), before, "{small}");
+            pc.all_are(&sample());
+            let aside = pc.dir(A).join("settings.json.own");
+            assert_eq!(aside.exists(), small != json!({}));
+        }
+    }
+
+    /// Rule 1625: what counts as started over, and what is a change.
+    #[test]
+    fn a_change_is_told_from_a_file_started_over() {
+        for (base, acct, over) in [
+            (json!({"a":1,"b":1}), json!({"a":2}), true),
+            (json!({"a":1,"b":1,"c":1}), json!({"a":1}), true),
+            (json!({"a":1}), json!({"n":1}), true),
+            (json!({"a":1}), json!({}), false),
+            (json!({"a":1,"b":1}), json!({"a":1}), false),
+            (json!({"a":1,"b":1,"c":1}), json!({"a":1,"b":2}), false),
+            (
+                json!({"a":1,"b":1,"c":1,"d":1}),
+                json!({"a":1,"b":1}),
+                false,
+            ),
+            (json!({"a":1}), json!({"a":2,"n":1}), false),
+            (json!({}), json!({"n":1}), false),
+        ] {
+            let o = |v: &Value| v.as_object().unwrap().clone();
+            let got = started_over(&o(&base), &o(&base), &o(&acct));
+            assert_eq!(got, over, "{base} {acct}");
+        }
+    }
+
+    /// Rule 1625: the user's file has the change but the account's could not be linked (a program holds it). Taken back by
+    /// the user before the next time, the change does not return.
+    #[cfg(windows)]
+    #[test]
+    fn a_change_shared_without_its_link_is_not_shared_twice() {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        let pc = Pc::new(&sample());
+        change(&pc.own(A), |v| {
+            v["permissions"]["allow"] = json!(["Read", "Bash(ls)", "New"])
+        });
+        // Others may read and write it, not rename over it.
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(3)
+            .open(pc.own(A))
+            .unwrap();
+        pc.io.share_settings();
+        assert_eq!(at(&pc.main())["permissions"]["allow"][2], "New");
+        assert!(!same_file(&pc.main(), &pc.own(A)), "it could not be linked");
+        change(&pc.main(), |v| {
+            v["permissions"]["allow"] = json!(["Read", "Bash(ls)"])
+        });
+        drop(held);
+        pc.io.share_settings();
+        pc.all_are(&sample());
+    }
+
+    /// Rule 1625: a user's file another program holds open stays as it is, nothing is left beside it, and the next time
+    /// works.
+    #[cfg(windows)]
+    #[test]
+    fn a_held_settings_file_is_left_for_the_next_time() {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        for share in [0, 1, 3] {
+            let pc = Pc::new(&sample());
+            change(&pc.own(A), |v| v["theme"] = json!("light"));
+            let held = std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(share)
+                .open(pc.main())
+                .unwrap();
+            let did = share_settings(&pc.home(), &pc.dir(A), true);
+            assert_eq!(
+                did,
+                Shared {
+                    wrote: false,
+                    left: true
+                }
+            );
+            assert_eq!(at(&pc.own(A))["theme"], "light");
+            assert_eq!(names(&pc.home()), ["settings.json"]);
+            drop(held);
+            assert_eq!(at(&pc.main()), sample());
+            pc.io.share_settings();
+            assert_eq!(at(&pc.own(B))["theme"], "light");
+        }
+    }
+
+    /// Rule 1625: a write keeps every number's value, and of a key written twice the last one, as Claude reads it.
+    #[test]
+    fn numbers_and_doubled_keys_keep_what_they_mean() {
+        let odd = r#"{"a":1.0,"b":1e3,"c":-0,"d":18446744073709551615,"e":0.1,"k":1,"k":2,"s":"\u0001 \" \\ \u00e9"}"#;
+        let out = text_like(&parse(odd).unwrap(), odd).unwrap();
+        let (was, is) = (parse(odd).unwrap(), parse(&out).unwrap());
+        assert_eq!(was, is);
+        assert_eq!((&is["k"], &is["d"]), (&json!(2), &json!(u64::MAX)));
+        for (k, n) in [("a", 1.0), ("b", 1000.0), ("c", 0.0), ("e", 0.1)] {
+            assert_eq!(is[k].as_f64(), Some(n));
+        }
     }
 
     /// Rule 1625 with the real Claude Code: a plugin turned off under one account is off in the user's settings and under
