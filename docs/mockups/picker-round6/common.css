@@ -1,0 +1,52 @@
+/* Shared frame for the round 6 tab pickers. Only the page around the picker, and the few picker atoms, live here. */
+:root{
+  --ui:"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%}
+body{
+  font:13px/1.4 var(--ui);color:var(--text);overflow:hidden;
+  /* A still of an out-of-focus desktop: mid-tone neutral, plain gradients only. The same in every file. */
+  background:
+    radial-gradient(60% 70% at 18% 22%, #7b8088 0%, transparent 70%),
+    radial-gradient(50% 60% at 85% 80%, #44484f 0%, transparent 70%),
+    radial-gradient(40% 45% at 70% 15%, #6f6a64 0%, transparent 70%),
+    linear-gradient(160deg,#666a71,#4d5057);
+}
+::selection{background:color-mix(in srgb,var(--accent) 40%,transparent)}
+.stage{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;gap:72px;padding:40px}
+.shot{display:flex;flex-direction:column;align-items:center;gap:10px}
+.shot .tag{font:500 11px var(--ui);color:#eef0f2;opacity:.75;letter-spacing:.02em}
+.x2{zoom:2}
+.cap{position:absolute;left:20px;bottom:16px;margin:0;font:400 12.5px var(--ui);color:#f1f2f3;background:rgba(18,19,21,.6);padding:5px 10px;border-radius:7px;max-width:calc(100% - 40px)}
+.cap b{font-weight:600}
+.seg{position:absolute;right:16px;top:14px;display:inline-flex;gap:2px;padding:2px;border-radius:8px;background:rgba(18,19,21,.6)}
+.seg a{font:500 12px var(--ui);color:#cfd2d6;text-decoration:none;border-radius:6px;padding:4px 10px}
+.seg a:hover{color:#fff}
+.seg a[aria-current=true]{background:rgba(255,255,255,.16);color:#fff}
+.seg a:focus-visible,.back:focus-visible{outline:2px solid #fff;outline-offset:1px}
+.back{position:absolute;left:16px;top:14px;font:500 12px var(--ui);color:#e6e8ea;text-decoration:none;background:rgba(18,19,21,.6);padding:4px 10px;border-radius:8px}
+
+/* Picker atoms. No status anywhere: every tab is pickable, nothing is dimmed, no dots, rings or reasons. */
+.pk{position:relative;font-family:var(--ui);color:var(--text);-webkit-font-smoothing:antialiased;
+  background:var(--sideflat);border:1px solid var(--line);box-shadow:0 10px 28px var(--sh);border-radius:10px;overflow:hidden}
+.nm{font:500 12.5px/16px var(--ui);color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+/* Digits: the UI face with even widths (Slint: a fixed-width Text). Quiet, but at dim so they still read (4.5:1). */
+.dg{font:500 11px/16px var(--ui);color:var(--dim);font-variant-numeric:tabular-nums;flex:none;text-align:center}
+.sp{flex:1 1 auto;min-width:6px}
+.row{position:relative;display:flex;align-items:center;min-width:0;white-space:nowrap}
+.ag{display:inline-grid;place-items:center;flex:none;color:var(--icon)}
+.ag-brand{color:var(--textsoft)}
+.ag svg{display:block}
+/* Light themes: a 55-60% accent outline falls to about 2:1 on Peach, under the 3:1 a picked-row edge needs. Use the full
+   accent there (3.7:1). Only rows that already draw a border are affected. */
+:root[data-light="1"] .pk.v .on{border-color:var(--accent)}
+/* The watermark sits under the rows; the window clips it (Slint: clip: true on the outer Rectangle). */
+.wm{position:absolute;pointer-events:none;line-height:0}
+/* Subtle life for the flame cursor (Slint: an animated opacity or height, 2.4 s ease-in-out, loop). The rest frame is
+   the full-strength one, so a still is always the legible state. */
+@keyframes breathe{0%,100%{opacity:1}50%{opacity:.62}}
+@keyframes flicker{0%,100%{transform:scaleY(1)}50%{transform:scaleY(1.09)}}
+.breathe{animation:breathe 2.4s ease-in-out infinite}
+.flicker{transform-origin:50% 100%;animation:flicker 1.8s ease-in-out infinite}
+@media (prefers-reduced-motion:reduce){.breathe,.flicker{animation:none}}

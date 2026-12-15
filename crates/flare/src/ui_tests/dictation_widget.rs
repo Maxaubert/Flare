@@ -97,7 +97,7 @@ fn rgb(c: slint::Color) -> [u8; 4] {
 // ---------------------------------------------------------------------------------------------------------------------
 
 #[test]
-fn the_faces_words_and_chips() {
+fn the_accessible_labels_keep_the_old_words() {
     use flare_dictation::tape::ChipFace;
     let f = face_of(&listening("hello", 0.2));
     assert_eq!(
@@ -248,7 +248,7 @@ fn the_inks_are_handed_over_at_each_outside_start_only() {
 /// The chip's bottom edge stays 22 css px above the work area's foot for every face at every scale, centred on a
 /// second monitor with its own origin.
 #[test]
-fn the_chip_keeps_one_anchor_at_every_scale_and_size() {
+fn the_bounds_follow_the_scale_of_the_monitor() {
     let scales = [1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5, 3.0_f64];
     for s in scales {
         let work = Bounds {
@@ -318,7 +318,7 @@ fn a_tall_face_stays_on_a_short_monitor() {
 // ---------------------------------------------------------------------------------------------------------------------
 
 #[test]
-fn the_chip_sits_bottom_centre_of_its_window_14_up() {
+fn the_window_fits_each_face_at_all_eight_scales() {
     for s in SCALES {
         let (h, _m) = card(s, &listening("", 0.3));
         assert_eq!(h.comp.get_chip_w(), 80.0, "scale {s}");
@@ -330,7 +330,41 @@ fn the_chip_sits_bottom_centre_of_its_window_14_up() {
         assert!(p[3] > 200, "scale {s}: no chip at its middle: {p:?}");
         // The window around it is clear (the shadow aside, far corners are empty).
         assert_eq!(f.px(0, 0)[3], 0, "scale {s}");
+        // The picker's box fits its own window with room for its shadow: 28 each side and above, 22 below.
+        let (h, _m) = card(s, &four());
+        close(h.comp.get_box_x(), 28.0, 0.01, "picker x");
+        close(h.comp.get_box_y(), 28.0, 0.01, "picker y");
+        let z = css_of(&four());
+        close(
+            h.comp.get_box_y() + h.comp.get_box_h(),
+            z.h as f32 - 22.0,
+            0.01,
+            "picker foot",
+        );
+        let f = h.render();
+        assert_eq!(
+            f.px(0, 0)[3],
+            0,
+            "scale {s}: the picker's window corner is clear"
+        );
+        let p = f.px(dev(s, 156.0) as u32, dev(s, 30.0) as u32);
+        assert!(p[3] > 200, "scale {s}: no picker box: {p:?}");
     }
+}
+
+/// A surface with no per-pixel alpha: the window is the box's ground, painted in the surface ink.
+#[test]
+fn a_flat_surface_paints_the_ground_behind_the_card() {
+    let (h, _m) = card(1.0, &listening("", 0.0));
+    h.comp.set_flat(true);
+    h.comp.set_surface(slint::Color::from_rgb_u8(10, 200, 30));
+    h.advance(0);
+    let f = h.render();
+    assert!(
+        Frame::near(f.px(1, 1), [10, 200, 30, 255], 4),
+        "{:?}",
+        f.px(1, 1)
+    );
 }
 
 #[test]
@@ -490,7 +524,7 @@ fn the_picked_and_hovered_rows_wear_the_accent_border() {
 }
 
 #[test]
-fn a_click_picks_a_row() {
+fn a_click_picks_any_row() {
     for s in [1.0_f32, 1.75, 3.0] {
         let (h, _m) = card(s, &four());
         let picked = Rc::new(RefCell::new(Vec::<String>::new()));
@@ -617,7 +651,7 @@ fn reduced_motion_opens_the_picker_at_once() {
 }
 
 #[test]
-fn the_picker_wears_the_inks_it_is_given() {
+fn the_card_wears_the_inks_it_is_given() {
     let (h, _m) = card(1.0, &four());
     h.comp.set_surface(slint::Color::from_rgb_u8(250, 248, 240));
     h.advance(0);
@@ -629,7 +663,7 @@ fn the_picker_wears_the_inks_it_is_given() {
 /// Rule 1344: in a window capped shorter than its picker the rows scroll, so the last row can still be clicked; a
 /// picker at its own height does not scroll.
 #[test]
-fn a_capped_picker_scrolls_its_rows() {
+fn a_capped_pick_card_scrolls_its_rows() {
     let rows: Vec<OverlayRow> = (1..=9)
         .map(|n| {
             row(

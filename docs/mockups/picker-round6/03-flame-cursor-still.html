@@ -1,0 +1,17 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Picker 03</title>
+<link rel="stylesheet" href="common.css">
+<style>
+.v{width:248px;padding:6px}
+.v .row{height:28px;padding:0 10px 0 8px;gap:9px;border-radius:6px}
+.v .slot{width:13px;height:16px;flex:none;display:grid;place-items:center}
+.v .on{background:var(--hoverhi)}
+.v .on .nm{font-weight:600}
+</style></head><body>
+<script src="art.js"></script>
+<script>
+window.VARIANT = { no: "03", name: "Flame cursor, two-tone", line: "Refined 05: on the picked row the two-tone flame (accent under accent-hi) takes the digit's place at 13 px. Still, no motion. Every other row keeps its quiet number.",
+  render: H => `<div class="pk v">${H.TABS.map(t => `<div class="row ${t.picked ? "on" : ""}"><span class="slot">${t.picked ? H.flame(13) : H.dg(t)}</span>${H.name(t)}</div>`).join("")}</div>` };
+</script>
+<script src="common.js"></script>
+</body></html>

@@ -1,0 +1,18 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Picker 07</title>
+<link rel="stylesheet" href="common.css">
+<style>
+.v{width:252px;padding:6px}
+.v .wm{right:-24px;bottom:-42px;opacity:.10}
+.v .row{height:28px;padding:0 10px 0 8px;gap:9px;border-radius:6px}
+.v .slot{width:12px;height:16px;flex:none;display:grid;place-items:center}
+.v .on{background:color-mix(in srgb,var(--accent) 13%,transparent)}
+.v .on .nm{font-weight:600}
+</style></head><body>
+<script src="art.js"></script>
+<script>
+window.VARIANT = { no: "07", name: "Watermark + flame cursor", line: "The faint two-tone flame rises from the bottom right (10 percent), and a small solid flame marks the picked row in the digit's place, so the brand reads twice at two scales. Picked row is a soft tint.",
+  render: H => `<div class="pk v"><span class="wm">${H.flame(116)}</span>${H.TABS.map(t => `<div class="row ${t.picked ? "on" : ""}"><span class="slot">${t.picked ? H.flame(12, {tone:"accent"}) : H.dg(t)}</span>${H.name(t)}</div>`).join("")}</div>` };
+</script>
+<script src="common.js"></script>
+</body></html>

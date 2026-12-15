@@ -1,0 +1,17 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Picker 06</title>
+<link rel="stylesheet" href="common.css">
+<style>
+.v{width:256px;padding:6px}
+.v .row{height:30px;padding:0 10px 0 9px;gap:9px;border-radius:7px;border:1px solid transparent}
+.v .on{background:color-mix(in srgb,var(--accent) 8%,transparent);border-color:color-mix(in srgb,var(--accent) 58%,transparent)}
+.v .on .nm{font-weight:600}
+.v .on .ag,.v .on .dg{color:var(--accentink)}
+</style></head><body>
+<script src="art.js"></script>
+<script>
+window.VARIANT = { no: "06", name: "Agent marks, theme-tinted", line: "Same layout as 05, but every agent mark is drawn in the theme's icon colour; agy's arch keeps its stripes as steps of one tone. The picked row's mark turns accent. Picked row: accent outline and a faint tint.",
+  render: H => `<div class="pk v">${H.TABS.map(t => `<div class="row ${t.picked ? "on" : ""}">${H.agent(t.agent, 15, "tint")}${H.name(t)}<span class="sp"></span>${H.dg(t)}</div>`).join("")}</div>` };
+</script>
+<script src="common.js"></script>
+</body></html>
