@@ -101,10 +101,23 @@ const DEVICES: [&str; 22] = [
     "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
 ];
 
+/// Windows also takes `COM` and `LPT` with a superscript 1, 2 or 3 as a device (rule 1628).
+const DEVICES_SUPERSCRIPT: [&str; 6] = [
+    "COM\u{b9}",
+    "COM\u{b2}",
+    "COM\u{b3}",
+    "LPT\u{b9}",
+    "LPT\u{b2}",
+    "LPT\u{b3}",
+];
+
 /// Whether a file name is one of Windows' device names (`NUL`, `con.txt`, `COM1.log`): never a file to read or write.
 pub fn is_device_name(name: &str) -> bool {
     let stem = name.split('.').next().unwrap_or_default().trim_end();
-    DEVICES.iter().any(|d| d.eq_ignore_ascii_case(stem))
+    DEVICES
+        .iter()
+        .chain(&DEVICES_SUPERSCRIPT)
+        .any(|d| d.eq_ignore_ascii_case(stem))
 }
 
 /// Pure: the name a `remote.put` file is kept under on the host (rule 304): only its last part, with every character
@@ -829,6 +842,27 @@ mod tests {
         assert_eq!(chunks_of(FILE_CHUNK as u64 + 1), 2);
         assert_eq!(chunks_of(FILE_MAX), FILE_CHUNKS_MAX);
         assert!(is_device_name("aux.c") && !is_device_name("auxiliary"));
+    }
+
+    /// Rule 1628 (audit 2026-12-15): Windows also takes `COM` and `LPT` with a superscript 1, 2 or 3 as a device, so
+    /// those names are devices too: a put file of that name is kept as a plain file and a dropped folder's part is
+    /// refused.
+    #[test]
+    fn superscript_com_and_lpt_names_are_devices() {
+        for d in [
+            "COM\u{b9}",
+            "com\u{b2}",
+            "COM\u{b3}",
+            "LPT\u{b9}",
+            "lpt\u{b2}",
+            "LPT\u{b3}",
+        ] {
+            assert!(is_device_name(d), "{d}");
+            assert!(is_device_name(&format!("{d}.txt")), "{d}.txt");
+            assert_eq!(put_name(&format!("{d}.txt")), format!("_{d}.txt"));
+            assert_eq!(under_parts(&format!("proj/{d}")), None, "{d}");
+        }
+        assert!(!is_device_name("COM\u{b9}x") && !is_device_name("COM\u{2074}"));
     }
 
     /// Rule 1213: a folder's place below the tab's upload folder is clean names joined by `/`, never `..`, an absolute

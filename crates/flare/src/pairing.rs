@@ -514,12 +514,8 @@ pub fn host_session(
         Some(i) => list[i] = entry,
         None => list.push(entry),
     }
-    if let Err(e) = ctx.io.save_in(&list) {
-        log::warn!("pairing: {e}");
-    }
-    // A failed step after the key went in takes it out again, and the entry with it.
-    let roll_back = |why: &str| {
-        log::info!("pairing: the request from {peer} is undone: {why}");
+    // A failed step after the key went in takes it out again.
+    let take_key_out = || {
         if !was_in {
             // After a turn off, its clean up removes the admin file's keys elevated, so no second prompt here, but only
             // while that clean up provably has not run: it waits for this request before it reads `adminKeys`. Once it
@@ -529,6 +525,24 @@ pub fn host_session(
                 log::warn!("pairing: the key could not be taken out again: {e}");
             }
         }
+    };
+    // Rule 1627 (audit 2026-12-15): a key with no record is one Remove cannot find, so a record that cannot be saved
+    // takes the key out again and refuses the viewer. The list on disk is as it was: nothing to save back.
+    if let Err(e) = ctx.io.save_in(&list) {
+        log::warn!("pairing: {e}");
+        log::info!("pairing: the request from {peer} is undone: the list could not be saved");
+        take_key_out();
+        refuse(
+            &mut ch,
+            s,
+            "This computer's list of linked computers could not be saved.",
+        );
+        return done(None, false);
+    }
+    // ... and the entry with it.
+    let roll_back = |why: &str| {
+        log::info!("pairing: the request from {peer} is undone: {why}");
+        take_key_out();
         if let Err(e) = ctx.io.save_in(&before) {
             log::warn!("pairing: {e}");
         }

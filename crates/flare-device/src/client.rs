@@ -246,6 +246,54 @@ pub fn text_steps(text: &str) -> Vec<TextStep> {
     }
 }
 
+/// The lines for the sim host: sent through its stdin writer while one runs, queued until the next one starts
+/// otherwise. The queue and the writer are under one lock (rule 1631, audit 2026-12-15): with two, a line sent between
+/// a new writer taking the queue and being set was queued after the queue was taken, and waited for the next restart.
+#[derive(Default)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) struct Outbox(std::sync::Mutex<OutboxState>);
+
+#[derive(Default)]
+struct OutboxState {
+    writer: Option<std::sync::mpsc::Sender<String>>,
+    queued: Vec<String>,
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+impl Outbox {
+    fn lock(&self) -> std::sync::MutexGuard<'_, OutboxState> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Sends `line` to the running sim host, or keeps it for the next one.
+    pub(crate) fn send(&self, line: String) {
+        let mut o = self.lock();
+        match o.writer.as_ref() {
+            Some(w) if w.send(line.clone()).is_ok() => {}
+            _ => o.queued.push(line),
+        }
+    }
+
+    /// A sim host started: the lines kept for it go first, then every new one.
+    pub(crate) fn open(&self, w: std::sync::mpsc::Sender<String>) {
+        let mut o = self.lock();
+        for l in std::mem::take(&mut o.queued) {
+            let _ = w.send(l);
+        }
+        o.writer = Some(w);
+    }
+
+    /// The sim host ended: lines are kept from now on.
+    pub(crate) fn close(&self) {
+        self.lock().writer = None;
+    }
+
+    /// Still mode: the kept lines go.
+    pub(crate) fn clear(&self) {
+        self.lock().queued.clear();
+    }
+}
+
 #[cfg(target_os = "macos")]
 pub use mac::{OnEvent, Shoot, SimConfig, SimFrames, SimSource};
 
@@ -343,8 +391,6 @@ pub(crate) mod mac {
         /// Still mode for the session, and why.
         broken: Option<String>,
         pending: HashMap<ReqId, Kind>,
-        /// Lines waiting for a sim host (between restarts).
-        queued: Vec<String>,
         attached: Vec<Att>,
         starts: u32,
         stills: HashMap<Target, Arc<AtomicBool>>,
@@ -355,7 +401,8 @@ pub(crate) mod mac {
         cfg: SimConfig,
         tx: Mutex<Sender<SourceEvent>>,
         state: Mutex<State>,
-        writer: Mutex<Option<Sender<String>>>,
+        /// The lines for the sim host, and its stdin writer (rule 1631).
+        out: super::Outbox,
         guard: Mutex<Option<flare_proc::guard::Guard>>,
         server: Option<Server>,
         expect_pid: AtomicI32,
@@ -447,10 +494,7 @@ pub(crate) mod mac {
             if let Some(k) = kind {
                 st.pending.insert(id, k);
             }
-            match lock(&self.writer).as_ref() {
-                Some(w) if w.send(line.clone()).is_ok() => {}
-                _ => st.queued.push(line),
-            }
+            self.out.send(line);
         }
 
         fn internal(&self) -> ReqId {
@@ -489,7 +533,7 @@ pub(crate) mod mac {
                         format!("Live view unavailable: {why}."),
                     );
                 }
-                st.queued.clear();
+                self.out.clear();
                 st.attached
                     .iter()
                     .filter(|a| !a.paused)
@@ -501,7 +545,7 @@ pub(crate) mod mac {
             if let Some(mut g) = lock(&self.guard).take() {
                 g.release();
             }
-            *lock(&self.writer) = None;
+            self.out.close();
             for t in targets {
                 self.start_still(&t);
             }
@@ -776,15 +820,8 @@ pub(crate) mod mac {
                 }
             });
         }
-        let queued = {
-            let mut st = lock(&sh.state);
-            st.starts += 1;
-            std::mem::take(&mut st.queued)
-        };
-        for l in queued {
-            let _ = wtx.send(l);
-        }
-        *lock(&sh.writer) = Some(wtx);
+        lock(&sh.state).starts += 1;
+        sh.out.open(wtx);
         Ok(child)
     }
 
@@ -826,7 +863,7 @@ pub(crate) mod mac {
                 }
             }
             let status = child.wait(); // sync-ok: its stdout closed, so it ended (or ends now)
-            *lock(&sh.writer) = None;
+            sh.out.close();
             sh.expect_pid.store(0, Ordering::Relaxed);
             *lock(&sh.peer) = None;
             if let Some(mut g) = lock(&sh.guard).take() {
@@ -935,7 +972,7 @@ pub(crate) mod mac {
                 cfg,
                 tx: Mutex::new(tx),
                 state: Mutex::new(State::default()),
-                writer: Mutex::new(None),
+                out: super::Outbox::default(),
                 guard: Mutex::new(None),
                 server: server.ok(),
                 expect_pid: AtomicI32::new(0),
@@ -1042,7 +1079,7 @@ pub(crate) mod mac {
             self.sh.stop.store(true, Ordering::Relaxed);
             let id = self.sh.internal();
             self.sh.send(Request::Quit, id, None);
-            *lock(&self.sh.writer) = None;
+            self.sh.out.close();
             if let Some(mut g) = lock(&self.sh.guard).take() {
                 g.release();
             }
@@ -1296,6 +1333,42 @@ pub(crate) mod mac {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Rule 1631 (audit 2026-12-15): a line sent while a new sim host's writer opens is never left in the queue. The
+    /// queue and the writer are one lock, so a line either goes in the queue before the writer takes it, or to the
+    /// writer.
+    #[test]
+    fn a_line_sent_while_the_writer_opens_is_never_stranded() {
+        for round in 0..300 {
+            let out = std::sync::Arc::new(Outbox::default());
+            let (w, r) = std::sync::mpsc::channel::<String>();
+            let start = std::sync::Arc::new(std::sync::Barrier::new(5));
+            let senders: Vec<_> = (0..4)
+                .map(|n| {
+                    let out = std::sync::Arc::clone(&out);
+                    let start = std::sync::Arc::clone(&start);
+                    std::thread::spawn(move || {
+                        start.wait();
+                        for i in 0..50 {
+                            out.send(format!("{n}-{i}"));
+                        }
+                    })
+                })
+                .collect();
+            start.wait();
+            out.open(w);
+            for s in senders {
+                s.join().unwrap();
+            }
+            let got = r.try_iter().count();
+            assert_eq!(
+                got,
+                200,
+                "round {round}: {} lines left in the queue",
+                200 - got
+            );
+        }
+    }
     use crate::wire::FrameRecord;
 
     fn rec(device: u32, slot: u32, seq: u64) -> FrameRecord {

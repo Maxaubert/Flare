@@ -6350,3 +6350,52 @@ idle sleep stays the keep-awake's (rules 296, 1302); under `--e2e` a counter sta
 options checked on macOS only) and `the_host_holds_app_nap_off_while_a_remote_viewer_follows_a_tab`
 (`ui_tests/agent_flows/remote_flows.rs`). Source: Max, 2026-11-28 ("when i type since it uses ssh, theres a big
 delay"; step 1 approved: measure and quick wins, no push protocol).
+
+## Audit fixes (2026-12-15)
+
+1626. **A canary stuck in a disk call never holds the quit.** Audit 2026-12-15 #1: the watchdog joined `flare-canary`,
+and the quit joins the watchdog, so a canary inside `std::fs::metadata` on a stalled profile disk (the case it exists
+to see) held Flare's quit until the disk answered. The canary now says when it ended; the watchdog waits at most
+`CANARY_QUIT_WAIT_MS` (500 ms) for that, then lets the thread go. A call that comes back after the stop writes no
+`fs-slow` line. Held by `a_canary_stuck_in_a_disk_call_never_holds_the_quit` (`flare-diag/tests/stall_flow.rs`).
+
+1627. **A key whose record cannot be saved comes out again.** Audit 2026-12-15 #2: after `install_key` the host saved
+`machines_in.json` and only logged a failure, then told the viewer `ok`. The host then kept a key with no record, and
+Remove finds a key only through its record. A failed save now takes the key out again (only a key that was not in
+before, with the admin rule of rule 1258) and refuses the viewer with "This computer's list of linked computers could
+not be saved.". Held by `a_key_whose_record_cannot_be_saved_comes_out_and_the_viewer_is_refused` (`pairing_tests.rs`).
+
+1628. **Superscript `COM` and `LPT` names are devices too.** Audit 2026-12-15 #4: `put_name` keeps any alphanumeric
+character, and superscript digits are numeric, so `COM¹.txt` passed. Windows takes `COM¹` to `COM³` and `LPT¹` to
+`LPT³` as devices, so a `remote.put` of that name wrote to a port. `is_device_name` now holds those six as well
+(`DEVICES_SUPERSCRIPT`), so a put file is kept as `_COM¹.txt`, a dropped folder's part of that name is refused and a
+fetch of it is refused. Held by `superscript_com_and_lpt_names_are_devices` (`flare-ctl/src/remote.rs`).
+
+1629. **A dropped folder counts only what it holds.** Audit 2026-12-15 #5: `Uploads::put_in` raised a dropped folder's
+file and byte count before it checked the chunk, so a refused chunk (no chunks, a chunk past the end, a chunk too big,
+one out of turn, a write that failed) still counted, and a file sent again counted twice, until the caps refused good
+files. The chunk is now checked before it is counted; a chunk refused later gives its count back, and a file that is
+dropped (out of turn, over `FILE_MAX` or `FOLDER_MAX`, a failed write or rename) gives back its earlier bytes and its
+place. A failed append now drops the file too, since part of the chunk may be in it. Held by
+`a_refused_chunk_or_a_dropped_file_counts_nothing_against_the_folder` (`remote_files.rs`).
+
+1630. **`booted.json` is written whole and in order.** Audit 2026-12-15 #6: each save spawned a worker that ran
+`fs::write` on the same file with no order, so two quick boots could leave mixed bytes (no valid JSON, so `Booted::load`
+read an empty list and Flare stopped shutting its simulators down), and a late worker could land its stale list after
+quit's empty save. Each save now takes a ticket from `BootedWrites` on the UI thread; a worker skips its write when a
+newer ticket was written, quit's save goes through the same gate, and the file is written by `write_atomic`. Held by
+`a_stale_booted_write_never_lands_over_a_newer_one` (`device_ctl.rs`).
+
+1631. **A line for the sim host sent while its writer opens is never stranded.** Audit 2026-12-15 #3: `spawn` took the
+queued lines under the state lock but set the new writer after it let go. A `send` in that gap saw no writer and
+queued its line after the queue was taken, so the request waited for the next restart. The queue and the writer are
+now one lock (`Outbox` in `flare-device/src/client.rs`): a line is queued before the writer takes the queue, or goes
+to the writer. Held by `a_line_sent_while_the_writer_opens_is_never_stranded` (`client.rs`, four senders against an
+opening writer, 300 rounds; the two-lock handoff failed it in round 0).
+
+1632. **The to-do sample takes no to-do it cannot show.** Audit 2026-12-15 #7: Flare shows at most 50 items in one
+sidebar section (`plugin_ui::MAX_ITEMS`), and open to-dos of closed tabs stay, so past 50 `add_todo` still answered an
+id for a to-do nobody would see. The page now holds at most 50: past them `add_todo` fails with "the list is full (50
+to-dos): tick some off first" and the tab menu's "Add to-do" adds nothing; the tool's description says so. Held by
+`the_todo_sample_refuses_a_to_do_past_the_fifty_it_shows` (`plugin_samples.rs`), which runs the page's script under
+Node with a stub `window.flare` (CI has Node; without it the test passes only off CI).
