@@ -737,10 +737,29 @@ fn fill_folder(from: &JsonMap, to: &mut JsonMap) {
     }
 }
 
+/// The user's own choices about Claude's screen (rule 1633), only where the account has no answer of its own: here a
+/// `false` is an answer, so a key that is there is never replaced.
+fn fill_ui_choices(from: &JsonMap, to: &mut JsonMap) {
+    // Claude opens its diff panel ("files changed") by itself at the first edit in a wide terminal unless this is false
+    // (seen with 2.1.347). Only the closed state is carried: open is Claude's own default.
+    const DIFF: &str = "diffSidebarOpen";
+    if from.get(DIFF) == Some(&Value::Bool(false)) && !to.contains_key(DIFF) {
+        to.insert(DIFF.to_string(), Value::Bool(false));
+    }
+    // "Auto-connect to IDE" in `/config`: either answer.
+    const IDE: &str = "autoConnectIde";
+    if let Some(v @ Value::Bool(_)) = from.get(IDE)
+        && !to.contains_key(IDE)
+    {
+        to.insert(IDE.to_string(), v.clone());
+    }
+}
+
 /// Fills an extra account's `.claude.json` (`to`) with the setup of the default account's (`from`), rule 1624: only what
 /// `to` lacks, and only the names written here. Anything tied to a login, an id or a cache is not one of them.
 fn fill_claude_setup(from: &JsonMap, to: &mut JsonMap) {
     fill_rejected_keys(from, to);
+    fill_ui_choices(from, to);
     const DONE: &str = "hasCompletedOnboarding";
     if from.get(DONE) == Some(&Value::Bool(true)) && no_choice(to.get(DONE)) {
         to.insert(DONE.to_string(), Value::Bool(true));
@@ -817,7 +836,8 @@ pub(crate) fn text_at(file: &Path) -> std::io::Result<Option<String>> {
 }
 
 /// Gives an extra Claude account the setup of the default one (rule 1624): the first-run screens count as done, a
-/// folder trusted there is trusted here, and the user's MCP servers and rejected API keys (rule 1623) are here too.
+/// folder trusted there is trusted here, the user's MCP servers and rejected API keys (rule 1623) are here too, and so
+/// are the user's choices about Claude's screen (rule 1633).
 /// `main_json`, the default account's `.claude.json`, is only read. True when the account's file was written.
 ///
 /// The account's file can belong to a running Claude, so it is read and written under Claude's own lock, and not at all
@@ -2851,6 +2871,55 @@ mod tests {
         io.make("claude", "3fa9c2d1").unwrap();
         let acct = account_dir(&io.profile, "claude", "3fa9c2d1").unwrap();
         assert!(!acct.join(".claude.json").exists());
+    }
+
+    /// Rule 1633: a closed diff panel and the IDE choice of the default account reach an account that has none of its
+    /// own; an account's own answer stays, and an open diff panel (Claude's own default) is never carried.
+    #[test]
+    fn the_users_claude_ui_choices_reach_an_account_that_lacks_them() {
+        let t = tempfile::tempdir().unwrap();
+        let main_json = t.path().join(".claude.json");
+        let acct = t.path().join("acct");
+        std::fs::create_dir_all(&acct).unwrap();
+        let file = acct.join(".claude.json");
+        let fresh = serde_json::json!({"numStartups": 1, "userID": "own-user"});
+
+        // A new account: both choices come over.
+        std::fs::write(
+            &main_json,
+            r#"{"diffSidebarOpen":false,"autoConnectIde":true,"userID":"main-user"}"#,
+        )
+        .unwrap();
+        std::fs::write(&file, fresh.to_string()).unwrap();
+        assert!(seed_claude_setup(&main_json, &acct).unwrap());
+        let got = json_at(&file);
+        assert_eq!(got["diffSidebarOpen"], false);
+        assert_eq!(got["autoConnectIde"], true);
+        assert_eq!(got["userID"], "own-user");
+
+        // The account's own answers stay, false included.
+        let own = serde_json::json!({"diffSidebarOpen": true, "autoConnectIde": false});
+        std::fs::write(&file, own.to_string()).unwrap();
+        assert!(!seed_claude_setup(&main_json, &acct).unwrap());
+        assert_eq!(json_at(&file), own);
+
+        // An open panel and an IDE choice of false: false is carried, open is not.
+        std::fs::write(
+            &main_json,
+            r#"{"diffSidebarOpen":true,"autoConnectIde":false}"#,
+        )
+        .unwrap();
+        std::fs::write(&file, fresh.to_string()).unwrap();
+        assert!(seed_claude_setup(&main_json, &acct).unwrap());
+        let got = json_at(&file);
+        assert!(got.get("diffSidebarOpen").is_none());
+        assert_eq!(got["autoConnectIde"], false);
+
+        // Not a bool: nothing.
+        std::fs::write(&main_json, r#"{"diffSidebarOpen":"no","autoConnectIde":1}"#).unwrap();
+        std::fs::write(&file, fresh.to_string()).unwrap();
+        assert!(!seed_claude_setup(&main_json, &acct).unwrap());
+        assert_eq!(json_at(&file), fresh);
     }
 
     /// Rule 1624: while a Claude holds its own lock on the file nothing is written, and the next relink does it.

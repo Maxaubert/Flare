@@ -7190,3 +7190,16 @@ Held by `crates/flare/src/account_settings.rs` (among them `a_setting_changed_in
 (`appctl` `claude_sessions_tests.rs`) and `a_replacing_file_lets_in_the_same_ones` (`flare-win` `private_file.rs`). Source:
 Max, 2026-12-15 ("Share across accounts: a setting changed in any account applies to all of them. Flare would write the
 change into your main ~/.claude/settings.json").
+
+1633. **A new Claude account keeps the user's choices about Claude's screen.** Claude 2.1.347 opens its own diff panel
+("files changed", "No changes this session") by itself at the first edit in a terminal wide enough for it, unless that
+account's `.claude.json` has `diffSidebarOpen: false`. That answer lives per account, so an extra account opened the panel
+again although the user had closed it for good (seen with the real Claude in a temp config dir at 160 columns: with the
+key false no panel after a Write, without it the panel opened). `make` and each `relink` (rule 1624) now also carry, only
+where the account has no answer of its own (a `false` there is an answer and stays): `diffSidebarOpen` when it is
+`false` in the default account (open is Claude's own default, never carried) and `autoConnectIde` (`/config` "Auto-connect
+to IDE"), either answer. Nothing else at the top level: the rest are counters, caches, per-login, per-org or consent
+keys, notices Claude marks seen by itself, or `autoUpdates`, which steers the one Claude install all accounts share.
+The panel itself is Claude's, drawn inside the terminal; Flare's panel launcher does not see it (rule 1384). Held by
+`the_users_claude_ui_choices_reach_an_account_that_lacks_them` (`accounts.rs`). Source: Max, 2026-12-15 ("i really just
+dont want that files changed panel").

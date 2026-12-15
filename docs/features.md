@@ -3576,7 +3576,8 @@ remove account, add new ones there too".
   extra account is a folder in the profile (`accounts/<ai>/<id>`), linked back to your setup by junctions (folders)
   and hard links made again before a session (files). New tabs get `CLAUDE_CONFIG_DIR` or `CODEX_HOME` for an extra
   account in use; the default adds no variable. A new Claude account starts already set up (2026-12-15): no theme or
-  setup screens, the folders you trusted are trusted, and your MCP servers and own themes are there (rule 1624).
+  setup screens, the folders you trusted are trusted, and your MCP servers and own themes are there (rule 1624). Claude's own "files changed" diff panel stays closed
+  there too when you closed it in your own account, and the IDE auto-connect choice comes along (rule 1633).
   The quick view's numbers follow the account in use. agy keeps one
   login on this PC for now, so it has no Add account.
 - **Settings are shared by all Claude accounts (2026-12-15).** A theme, a `/config` choice or a user-level permission rule
@@ -3600,4 +3601,4 @@ remove account, add new ones there too".
   in the "Claude sessions" menu stands: the tab is not started again. Removing the account in use moves the open
   Claude tabs to the default account, else to the next one.
 - **Spec.** `docs/superpowers/specs/2026-12-13-accounts-design.md`. Rules 1533 to 1546, 1582 to 1587 and
-  1600 to 1609, 1617 and 1623 to 1625.
+  1600 to 1609, 1617, 1623 to 1625 and 1633.
