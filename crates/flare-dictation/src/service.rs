@@ -13,8 +13,9 @@
 //!   recording remembers which window was in front.
 //! - Routing what was heard (N22): this copy's window in front pastes at its front tab, no Enter; another linked
 //!   copy's window in front pastes there; otherwise the list of every copy's Claude tabs, at most nine.
-//! - The picker (N23): a digit or a click picks a row; Esc, or 30 s with no pick, says "Not sent"; a disabled row
-//!   cannot be picked. While it is open the hook swallows digits and Esc.
+//! - The picker (N23): a digit or a click picks a row; Esc, or 30 s with no pick, says "Not sent". Every row can be
+//!   picked (2026-12-15); the send refuses a tab that cannot take the words. While it is open the hook swallows digits
+//!   and Esc.
 //! - The checked send (N24) is `route::type_checked`; the client's half is `dictation_answers` below.
 //! - Off means off (N13): no hook while dictation or "Dictate from any app" is off or the binding has no Windows
 //!   virtual key; under `--e2e` no hook is ever started (N16): lines arrive only as `SvcEvent::Hook`.
@@ -46,14 +47,10 @@ pub const NOTE_HIDE_MS: u64 = 3000;
 /// A warning stays this long: it says words were NOT sent or typed, and three seconds was too short to
 /// read it (review #93). The next press or the next face replaces it sooner.
 pub const WARN_HIDE_MS: u64 = 12_000;
-/// About how many characters of a note's message fit one line of the card.
-const NOTE_LINE_CHARS: usize = 34;
 /// The key feed's tick while a bare-modifier press is deciding (the hold time is up a little before it).
 pub const KEY_TICK_MS: u64 = 210;
 /// A hook that died is armed again after this long (N15; appHelper.ps1 HookLoop).
 pub const HOOK_REARM_MS: u64 = 1000;
-/// The widget is 480 css px wide.
-pub const WIDGET_WIDTH: u32 = 480;
 /// What separates two texts kept together: a blank line.
 const WAITING_JOIN: &str = "\n\n";
 /// What a heard text may be, and a message.
@@ -63,9 +60,6 @@ pub const MESSAGE_MAX: usize = 200;
 const BUSY_MAX_MS: f64 = 330_000.0;
 /// What a note adds when the words were copied.
 const COPIED: &str = ", copied";
-
-/// The line a disabled row carries (N19).
-pub const NO_PICK_REASON: &str = "Waiting on a question: answer it there first";
 
 /// The binding as this service reads it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -131,35 +125,6 @@ pub enum OverlayState {
         message: String,
         tone: Tone,
     },
-}
-
-impl OverlayState {
-    /// The widget's height in css px for a face (N18): 196 listening, 196 + 48 per row + 30 per group header when
-    /// picking, 104 otherwise.
-    pub fn height(&self) -> u32 {
-        match self {
-            OverlayState::Listening { .. } => 196,
-            OverlayState::Pick { rows, .. } => {
-                let mut groups: Vec<&str> = Vec::new();
-                for g in rows.iter().filter_map(|r| r.group.as_deref()) {
-                    if !groups.contains(&g) {
-                        groups.push(g);
-                    }
-                }
-                196 + 48 * rows.len() as u32 + 30 * groups.len() as u32
-            }
-            // A note wraps (up to four lines) and the card grows with it.
-            OverlayState::Note { message, .. } => {
-                let lines = message
-                    .chars()
-                    .count()
-                    .div_ceil(NOTE_LINE_CHARS)
-                    .clamp(1, 4) as u32;
-                104 + 22 * (lines - 1)
-            }
-            _ => 104,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1040,9 +1005,6 @@ impl Service {
         let Some(row) = p.rows.iter().find(|r| r.id == id) else {
             return;
         };
-        if row.disabled.is_some() {
-            return;
-        }
         let (rid, label, text) = (row.id.clone(), row.label.clone(), p.text.clone());
         fx.push(SvcEffect::Crumb(
             json!({ "pick": "picked", "row": row.n, "id": rid, "by": how }),
@@ -1813,6 +1775,7 @@ mod tests {
             .iter()
             .any(|e| matches!(e, SvcEffect::SetTimer(TimerId::HookRearm, _))));
     }
+
     #[test]
     fn a_digit_outside_the_picker_does_nothing() {
         let mut s = started();
@@ -2200,8 +2163,11 @@ mod tests {
         ));
     }
 
+    /// No row is disabled (2026-12-15): an asking tab can be picked, and the pick goes to the send, whose
+    /// `typeable` refuses a question (`dictation_answers_never_types_into_a_shell_or_a_question`), so nothing is typed
+    /// and the words are copied. PR 3 ("Wait, then send") holds them instead.
     #[test]
-    fn a_disabled_row_cannot_be_picked() {
+    fn an_asking_row_can_be_picked_and_the_send_decides() {
         let mut s = serving();
         let fx = open_picker(
             &mut s,
@@ -2209,11 +2175,12 @@ mod tests {
                 t.state = Some("question".into());
             })],
         );
-        let rows = rows_of(&fx);
-        assert_eq!(rows[0].disabled.as_deref(), Some(NO_PICK_REASON));
-        assert!(s.on(SvcEvent::Hook(HookEvent::Digit(1)), 30.0).is_empty());
-        assert!(s.on(SvcEvent::Pick("p1".into()), 31.0).is_empty());
-        assert!(s.picking());
+        assert_eq!(rows_of(&fx).len(), 1);
+        let fx = s.on(SvcEvent::Hook(HookEvent::Digit(1)), 30.0);
+        assert!(fx
+            .iter()
+            .any(|e| matches!(e, SvcEffect::SendLocal { id, .. } if id == "p1")));
+        assert!(!s.picking());
     }
 
     #[test]
@@ -2627,57 +2594,10 @@ mod tests {
             .is_empty());
     }
 
+    /// Review #93: a warning stays longer than a note. (The toast that shows a note is sized by the widget, which
+    /// measures it: `dictation_widget::widget_size`.)
     #[test]
-    fn the_widget_heights_follow_the_face() {
-        let row = |g: Option<&str>| OverlayRow {
-            id: "x".into(),
-            n: 1,
-            label: "l".into(),
-            folder: "f".into(),
-            state: None,
-            disabled: None,
-            lead: false,
-            group: g.map(String::from),
-        };
-        let pick = |rows| OverlayState::Pick {
-            text: "t".into(),
-            rows,
-        };
-        assert_eq!(
-            OverlayState::Listening {
-                text: String::new(),
-                level: 0.0,
-                starting: false
-            }
-            .height(),
-            196
-        );
-        assert_eq!(OverlayState::Transcribing.height(), 104);
-        assert_eq!(OverlayState::Sent { to: "x".into() }.height(), 104);
-        assert_eq!(pick(vec![row(None), row(None)]).height(), 196 + 96);
-        assert_eq!(
-            pick(vec![row(Some("A")), row(Some("A")), row(Some("B"))]).height(),
-            196 + 144 + 60
-        );
-    }
-
-    /// Review #93: a long note wraps and the card grows with it, and a warning stays longer than a note.
-    #[test]
-    fn a_long_note_grows_the_card_and_a_warning_is_held_longer() {
-        let note = |m: &str| OverlayState::Note {
-            message: m.into(),
-            tone: Tone::Warn,
-        };
-        assert_eq!(note("Not sent").height(), 104);
-        let long = "Not sent: Wind has unsent text in its prompt: send or clear it first";
-        assert!(
-            note(long).height() > 104,
-            "the card must grow for two lines"
-        );
-        assert!(
-            note(&"x".repeat(200)).height() <= 104 + 22 * 3,
-            "four lines at most"
-        );
+    fn a_warning_is_held_longer() {
         let mut s = serving();
         let fx = s.on(SvcEvent::PasteFailed, 1.0);
         assert!(

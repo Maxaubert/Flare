@@ -222,9 +222,7 @@ pub fn widget_json(s: &Snapshot) -> Value {
                 "n": i.n,
                 "label": i.label,
                 "folder": i.folder,
-                "chip": i.chip,
-                "reason": i.reason,
-                "disabled": i.disabled,
+                "agent": i.agent,
             })
         })
         .collect();
@@ -246,7 +244,10 @@ pub fn widget_json(s: &Snapshot) -> Value {
         "headers": headers,
         "bounds": { "x": s.bounds.x, "y": s.bounds.y, "w": s.bounds.w, "h": s.bounds.h },
         "parked": s.parked,
+        "width": s.width,
         "height": s.height,
+        "chip": s.chip,
+        "toast": s.toast,
     })
 }
 
@@ -596,9 +597,7 @@ mod tests {
             n: 0,
             label: label.into(),
             folder: String::new(),
-            chip: String::new(),
-            reason: String::new(),
-            disabled: false,
+            agent: 1,
         };
         let snap = Snapshot {
             exists: true,
@@ -616,7 +615,10 @@ mod tests {
                 h: 4,
             },
             parked: false,
+            width: 116,
             height: 80,
+            chip: 2,
+            toast: String::new(),
         };
         let v = widget_json(&snap);
         assert_eq!(v["rows"].as_array().unwrap().len(), 1);

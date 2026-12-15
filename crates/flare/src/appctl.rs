@@ -2693,9 +2693,17 @@ impl AppCtl {
         Arc::clone(&self.deps.term.clip_port)
     }
 
-    /// The tabs as the dictation send rules see them: the hub's, each named by its folder.
+    /// The tabs as the dictation send rules see them: the hub's, each named as the strip names it.
     pub(crate) fn dictation_tabs(&self) -> Vec<flare_dictation::route::SendTab> {
-        self.hub.send_tabs()
+        let strip: Vec<(String, String)> = self
+            .model
+            .state
+            .tabs
+            .iter()
+            .map(|t| t.id.clone())
+            .zip(self.model.labels())
+            .collect();
+        self.hub.send_tabs_named(&strip)
     }
 
     /// The live terminal of a tab (dictation pastes through it; window flow tests send keys through it).

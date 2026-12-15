@@ -1,27 +1,25 @@
-//! Tests of the dictation widget window's card at all eight scalings (M8 Task 26).
+//! Tests of the dictation widget window at all eight scalings: the Tape chip and picker 09 (2026-12-15 spec,
+//! sections 3, 7 and 9.2 to 9.3).
 //!
-//! Parity lines N18 (the window), N19 (the faces), N20 (the level), N23 (clicks) and N32 (the inks). The card is
-//! 480 css px wide with a 14 px margin, 10 px above and 14 px below; its height follows the face. Rendering is the
-//! headless software renderer; the Win32 half (`win`) is tested on a plain popup window parked off every monitor.
+//! Parity lines N18 (the window), N19 (the faces), N23 (clicks) and N32 (the inks). The window takes each face's size
+//! (`widget_size`) and keeps the chip's bottom edge 22 css px above the work area's foot. Rendering is the headless
+//! software renderer; the Win32 half (`win`) is tested on a plain popup window parked off every monitor.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
 use flare_dictation::route::OverlayRow;
 use flare_dictation::service::{OverlayState, Tone};
-use slint::{Model, ModelRc, VecModel};
+use slint::{ModelRc, VecModel};
 
 use crate::dictation_widget::{
-    Bounds, bar_scale, bounds_for, face_of, items_of, live_line, set_face, texts, wants_inks,
+    ANCHOR, Bounds, WidgetSize, agent_kind, bar_scale, bounds_for, face_of, items_of, picker_h,
+    set_face, texts, wants_inks, widget_size,
 };
 #[cfg(windows)]
 use crate::dictation_widget::{Display, win};
 use crate::ui_harness::{Frame, Harness, SCALES};
 use crate::{DictationWidget, WidgetItem};
-
-/// The component's default inks (the widget's .slint file): pt-default's `Theme.tabs` and `Theme.accent-hi`.
-const GROUND: [u8; 4] = [23, 23, 23, 255];
-const ACCENT: [u8; 4] = [246, 162, 91, 255];
 
 fn row(id: &str, n: u8, group: Option<&str>) -> OverlayRow {
     OverlayRow {
@@ -30,7 +28,7 @@ fn row(id: &str, n: u8, group: Option<&str>) -> OverlayRow {
         label: format!("tab {n}"),
         folder: "a/b".into(),
         state: None,
-        disabled: None,
+        agent: Some("claude".into()),
         lead: false,
         group: group.map(str::to_string),
     }
@@ -51,13 +49,33 @@ fn listening(text: &str, level: f32) -> OverlayState {
     }
 }
 
-/// A card for a face, drawn at `scale`, in a window as tall as the face needs.
+/// The window size a test card is drawn in: the face's own, and a roomy one for a toast (which the card measures).
+fn css_of(state: &OverlayState) -> WidgetSize {
+    let f = face_of(state);
+    if f.phase == 3 {
+        widget_size(Some(picker_h(&f.items)), None, false)
+    } else if f.toast.is_empty() {
+        widget_size(None, None, false)
+    } else {
+        WidgetSize {
+            w: 320,
+            h: 94,
+            foot: 14,
+        }
+    }
+}
+
+/// A card for a face, drawn at `scale`, in a window of the face's size.
 fn card(scale: f32, state: &OverlayState) -> (Harness<DictationWidget>, Rc<VecModel<WidgetItem>>) {
     let f = face_of(state);
-    let h = Harness::new(scale, 480, f.height, || DictationWidget::new().unwrap());
+    let z = css_of(state);
+    let h = Harness::new(scale, z.w, z.h, || DictationWidget::new().unwrap());
     let model = Rc::new(VecModel::<WidgetItem>::default());
     h.comp.set_items(ModelRc::from(model.clone()));
     set_face(&h.comp, &model, &f);
+    h.comp.set_win_w(z.w as f32);
+    h.comp.set_win_h(z.h as f32);
+    h.comp.set_foot(z.foot as f32);
     h.advance(500);
     (h, model)
 }
@@ -66,376 +84,147 @@ fn dev(scale: f32, css: f32) -> i64 {
     (css * scale).round() as i64
 }
 
-fn close(got: i64, want: i64, tol: i64, what: &str) {
-    assert!((got - want).abs() <= tol, "{what}: got {got}, want {want}");
+fn close(got: f32, want: f32, tol: f32, what: &str) {
+    assert!((got - want).abs() <= tol, "{what}: {got} vs {want}");
 }
 
-fn is_card(p: [u8; 4]) -> bool {
-    p[3] >= 240
-}
-
-// ---------------------------------------------------------------------------------------------------------------------
-// The window and the heights (N18)
-// ---------------------------------------------------------------------------------------------------------------------
-
-#[test]
-fn the_card_is_480_wide_and_the_heights_follow_the_state() {
-    let faces = [
-        (listening("", 0.0), 196u32),
-        (OverlayState::Transcribing, 104),
-        (OverlayState::Sending { to: "Web".into() }, 104),
-        (OverlayState::Sent { to: "Web".into() }, 104),
-        (
-            OverlayState::Note {
-                message: "Not sent".into(),
-                tone: Tone::Quiet,
-            },
-            104,
-        ),
-        (pick(vec![row("a", 1, None), row("b", 2, None)]), 196 + 96),
-        (
-            pick(vec![
-                row("a", 1, Some("Flare")),
-                row("b", 2, Some("Flare")),
-                row("c", 3, Some("Flare (2)")),
-            ]),
-            196 + 48 * 3 + 30 * 2,
-        ),
-    ];
-    for s in SCALES {
-        for (state, want_h) in &faces {
-            let (h, _m) = card(s, state);
-            assert_eq!(face_of(state).height, *want_h);
-            let f = h.render();
-            close(f.w as i64, dev(s, 480.0), 0, "window width");
-            close(f.h as i64, dev(s, *want_h as f32), 0, "window height");
-            // The card in css px, as the component lays it out.
-            assert!((h.comp.get_card_x() - 14.0).abs() < 0.01, "scale {s}");
-            assert!((h.comp.get_card_y() - 10.0).abs() < 0.01, "scale {s}");
-            assert!((h.comp.get_card_w() - 452.0).abs() < 0.01, "scale {s}");
-            assert!(
-                (h.comp.get_card_h() - (*want_h as f32 - 24.0)).abs() < 0.01,
-                "scale {s}"
-            );
-            // And as pixels: 14 in from each side, 10 down from the top, 14 up from the foot.
-            let (x0, y0, x1, y1) = f
-                .bbox_where(0, 0, f.w, f.h, is_card)
-                .unwrap_or_else(|| panic!("scale {s}: no card drawn"));
-            close(x0 as i64, dev(s, 14.0), 1, "card left");
-            close(y0 as i64, dev(s, 10.0), 1, "card top");
-            close((x1 + 1) as i64, dev(s, 466.0), 1, "card right");
-            close(
-                (y1 + 1) as i64,
-                dev(s, *want_h as f32 - 14.0),
-                1,
-                "card foot",
-            );
-            // Transparent outside the card (the alpha surface keeps its alpha).
-            assert_eq!(f.px(0, 0)[3], 0, "scale {s}: the corner is not clear");
-        }
-    }
-}
-
-#[test]
-fn a_flat_surface_paints_the_ground_behind_the_card() {
-    for s in [1.0_f32, 2.25] {
-        let (h, _m) = card(s, &listening("", 0.0));
-        h.comp.set_flat(true);
-        h.advance(0);
-        let f = h.render();
-        assert!(
-            Frame::near(f.px(0, 0), GROUND, 2),
-            "scale {s}: {:?}",
-            f.px(0, 0)
-        );
-    }
+fn rgb(c: slint::Color) -> [u8; 4] {
+    [c.red(), c.green(), c.blue(), 255]
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// The faces (N19) and the level (N20)
+// The words, the rows and the sizes
 // ---------------------------------------------------------------------------------------------------------------------
 
-/// The accent fill of the meter, as a fraction of the track, read from the pixels of the meter's middle row.
-fn meter_fill(f: &Frame, s: f32) -> f32 {
-    let y = dev(s, 10.0 + 60.0 + 2.0) as u32;
-    let x0 = dev(s, 14.0 + 16.0) as u32;
-    let run = f.run_len_h(y, x0 + 1, |p| Frame::near(p, ACCENT, 24)) + 1;
-    run as f32 / (420.0 * s)
-}
-
 #[test]
-fn the_level_bar_follows_max_0_04_min_1_level_x3() {
-    // The rule itself.
-    assert_eq!(bar_scale(0.0), 0.04);
-    assert_eq!(bar_scale(0.01), 0.04);
-    assert!((bar_scale(0.1) - 0.3).abs() < 1e-6);
-    assert!((bar_scale(0.2) - 0.6).abs() < 1e-6);
-    assert_eq!(bar_scale(0.5), 1.0);
-    assert_eq!(bar_scale(7.0), 1.0);
-    assert_eq!(bar_scale(f32::NAN), 0.04);
-    assert_eq!(bar_scale(-1.0), 0.04);
-    // The card draws it: the accent run along the 420 css px track.
-    for s in SCALES {
-        for level in [0.0_f32, 0.1, 0.2, 0.9] {
-            let (h, _m) = card(s, &listening("hello", level));
-            let got = meter_fill(&h.render(), s);
-            let want = bar_scale(level);
-            assert!(
-                (got - want).abs() <= 3.0 / (420.0 * s) + 0.005,
-                "scale {s}, level {level}: the bar is {got}, want {want}"
-            );
-        }
-    }
-}
-
-#[test]
-fn a_level_update_redraws_the_bar_only() {
-    let s = 2.25;
-    let (h, _m) = card(s, &listening("hello", 0.0));
-    let before = h.render();
-    h.comp.set_bar(bar_scale(0.2));
-    h.advance(200);
-    let after = h.render();
-    // Everything above the meter's row and below it is the same pixel for pixel.
-    let meter_top = dev(s, 10.0 + 60.0) as u32;
-    let meter_foot = dev(s, 10.0 + 60.0 + 4.0) as u32 + 1;
-    for y in (0..before.h).filter(|y| *y < meter_top || *y > meter_foot) {
-        for x in 0..before.w {
-            assert_eq!(before.px(x, y), after.px(x, y), "({x}, {y})");
-        }
-    }
-    assert_ne!(
-        meter_fill(&before, s),
-        meter_fill(&after, s),
-        "the bar did not move"
-    );
-}
-
-#[test]
-fn texts_are_pts() {
-    assert_eq!(texts::LISTENING, "Listening");
-    assert_eq!(texts::TRANSCRIBING, "Transcribing");
-    assert_eq!(texts::PICK_TITLE, "Send to");
-    assert_eq!(texts::LISTENING_HINT, "Let go to finish. Esc cancels.");
+fn the_faces_words_and_chips() {
+    use flare_dictation::tape::ChipFace;
+    let f = face_of(&listening("hello", 0.2));
     assert_eq!(
-        texts::PICK_HINT,
-        "Press a number or click. Esc keeps it unsent."
+        (f.phase, f.title.as_str(), f.chip),
+        (1, texts::LISTENING, ChipFace::Listening)
     );
-    assert_eq!(live_line("", true), "Starting the speech engine");
-    assert_eq!(live_line("", false), "Speak now");
-    assert_eq!(live_line("hello", true), "hello");
-    let titles = |s: OverlayState| face_of(&s).title;
+    let f = face_of(&OverlayState::Listening {
+        text: String::new(),
+        level: 0.0,
+        starting: true,
+    });
+    assert_eq!((f.title.as_str(), f.starting), (texts::STARTING, true));
+    let f = face_of(&OverlayState::Transcribing);
+    assert_eq!((f.phase, f.chip), (2, ChipFace::Working));
+    let f = face_of(&pick(vec![row("a", 1, None)]));
     assert_eq!(
-        titles(OverlayState::Sending { to: "Web".into() }),
-        "Sending to Web"
+        (f.phase, f.title.as_str(), f.chip),
+        (3, texts::PICK_TITLE, ChipFace::Working)
     );
+    let f = face_of(&OverlayState::Sending { to: "alpha".into() });
     assert_eq!(
-        titles(OverlayState::Sent { to: "Web".into() }),
-        "Sent to Web"
+        (f.phase, f.title.as_str(), f.chip),
+        (4, "Sending to alpha", ChipFace::Working)
     );
-    let note = |tone| OverlayState::Note {
-        message: "Not sent".into(),
-        tone,
+    let f = face_of(&OverlayState::Sent { to: "alpha".into() });
+    assert_eq!(
+        (f.phase, f.title.as_str(), f.chip, f.toast.as_str()),
+        (5, "Sent to alpha", ChipFace::Done, "")
+    );
+    // A note: the chip's end face and its toast (spec 4.1).
+    let note = |m: &str, tone| {
+        face_of(&OverlayState::Note {
+            message: m.into(),
+            tone,
+        })
     };
-    assert_eq!(titles(note(Tone::Quiet)), "Not sent");
-    assert!(face_of(&note(Tone::Warn)).warn);
-    assert!(!face_of(&note(Tone::Quiet)).warn);
-    // The .slint file says the same words (it cannot read them from here).
-    let slint = include_str!("../../ui/dictation_widget.slint");
-    for w in [
-        texts::LISTENING_HINT,
-        texts::PICK_HINT,
-        texts::STARTING,
-        texts::SPEAK_NOW,
-    ] {
-        assert!(slint.contains(w), "the card's words changed: {w}");
-    }
-    // What the card shows is what the face says.
-    let (h, _m) = card(1.0, &OverlayState::Sent { to: "Web".into() });
-    assert_eq!(h.comp.get_head(), "Sent to Web");
-    let (h, _m) = card(1.0, &listening("", 0.0));
-    assert_eq!(h.comp.get_head(), "Listening");
-    assert_eq!(h.comp.get_words(), "");
+    let f = note("Typed into the tab in front", Tone::Quiet);
+    assert_eq!((f.chip, f.toast.as_str()), (ChipFace::Done, ""));
+    let f = note("No Claude session, copied", Tone::Warn);
+    assert_eq!(
+        (f.chip, f.toast.as_str()),
+        (ChipFace::Kept, "No Claude session, copied")
+    );
+    let f = note("The speech model is missing", Tone::Warn);
+    assert_eq!(f.chip, ChipFace::Error);
+    let f = note("Cancelled", Tone::Quiet);
+    assert_eq!((f.chip, f.toast.as_str()), (ChipFace::Quiet, ""));
+    // The probe's meter number is unchanged (N19).
+    assert_eq!(bar_scale(0.1), 0.3_f32.max(0.04));
+    assert_eq!(bar_scale(f32::NAN), 0.04);
 }
 
-// ---------------------------------------------------------------------------------------------------------------------
-// The picker (N19, N23)
-// ---------------------------------------------------------------------------------------------------------------------
-
 #[test]
-fn pick_rows_are_numbered_with_headers_only_for_two_copies() {
-    // One copy: no group on any row, no header.
+fn pick_rows_are_numbered_with_headers_only_for_two_copies_and_carry_their_agent() {
     let one = items_of(&[row("a", 1, None), row("b", 2, None)]);
-    assert_eq!(one.len(), 2);
     assert!(one.iter().all(|i| !i.header));
-    assert_eq!((one[0].n, one[1].n), (1, 2));
-    // Two copies: a header before each group, numbers run on across the groups.
-    let rows = vec![
+    assert_eq!(one.iter().map(|i| i.n).collect::<Vec<_>>(), [1, 2]);
+    let two = items_of(&[
         row("a", 1, Some("Flare")),
         row("b", 2, Some("Flare")),
         row("c", 3, Some("Flare (2)")),
-    ];
-    let two = items_of(&rows);
-    let shape: Vec<(bool, &str)> = two.iter().map(|i| (i.header, i.label.as_str())).collect();
-    assert_eq!(
-        shape,
-        vec![
-            (true, "Flare"),
-            (false, "tab 1"),
-            (false, "tab 2"),
-            (true, "Flare (2)"),
-            (false, "tab 3"),
-        ]
-    );
-    assert_eq!(
-        two.iter()
-            .filter(|i| !i.header)
-            .map(|i| i.n)
-            .collect::<Vec<_>>(),
-        [1, 2, 3]
-    );
-    // The window height counts the same rows and headers (N18).
-    assert_eq!(face_of(&pick(rows)).height, 196 + 48 * 3 + 30 * 2);
-    // The card draws a header per group and a number per row: the model it was given has them.
-    let (h, m) = card(
-        1.0,
-        &pick(vec![
-            row("a", 1, Some("Flare")),
-            row("c", 2, Some("Flare (2)")),
-        ]),
-    );
-    assert_eq!(m.row_count(), 4);
-    assert_eq!(h.comp.get_head(), "Send to");
-}
-
-#[test]
-fn a_disabled_row_has_its_title() {
-    let mut asking = row("a", 1, None);
-    asking.disabled = Some("Waiting on a question: answer it there first".into());
-    let mut working = row("b", 2, None);
-    working.state = Some("working".into());
-    let items = items_of(&[asking, working, row("c", 3, None)]);
-    assert!(items[0].disabled);
-    assert_eq!(
-        items[0].reason,
-        "Waiting on a question: answer it there first"
-    );
-    assert_eq!(items[0].chip, "asking");
-    assert!(!items[1].disabled);
-    assert_eq!(items[1].reason, "");
-    assert_eq!(items[1].chip, "working");
-    assert_eq!(items[2].chip, "");
-    let mut lead = row("d", 4, None);
-    lead.lead = true;
-    assert_eq!(items_of(&[lead])[0].chip, "orchestrator");
-}
-
-/// The window y of the middle of item `i` (css px): the card's 10, the rows' 116, a 4 gap after each item.
-fn item_mid(items: &[crate::dictation_widget::Item], i: usize) -> f32 {
-    let above: f32 = items[..i]
+    ]);
+    let heads: Vec<_> = two
         .iter()
-        .map(|it| if it.header { 26.0 } else { 44.0 } + 4.0)
-        .sum();
-    let own = if items[i].header { 26.0 } else { 44.0 };
-    10.0 + 116.0 + above + own / 2.0
+        .filter(|i| i.header)
+        .map(|i| i.label.as_str())
+        .collect();
+    assert_eq!(heads, ["Flare", "Flare (2)"]);
+    assert_eq!(two.len(), 5);
+    assert_eq!(agent_kind(Some("claude")), 1);
+    assert_eq!(agent_kind(Some("codex")), 2);
+    assert_eq!(agent_kind(Some("agy")), 3);
+    assert_eq!(agent_kind(None), 1);
 }
 
+/// Spec 7: the chip's window is 116 x 56, a toast widens and heightens it (at most 480 wide), the picker's is 312
+/// wide and its box 2 + 12 + 30 per row + 20 per group line tall; nine rows of one copy make 284.
 #[test]
-fn a_click_picks_a_row_and_a_disabled_row_cannot_be_picked() {
-    for s in SCALES {
-        let mut asking = row("a", 1, Some("Flare"));
-        asking.disabled = Some("Waiting on a question: answer it there first".into());
-        let rows = vec![
-            asking,
-            row("b", 2, Some("Flare")),
-            row("c", 3, Some("Flare (2)")),
-        ];
-        let items = items_of(&rows);
-        let (h, _m) = card(s, &pick(rows));
-        let picked = Rc::new(RefCell::new(Vec::<String>::new()));
-        let sink = Rc::clone(&picked);
-        h.comp
-            .on_pick(move |id| sink.borrow_mut().push(id.to_string()));
-        // [header, a (disabled), b, header, c]
-        h.click(180.0, item_mid(&items, 1));
-        assert!(
-            picked.borrow().is_empty(),
-            "scale {s}: a disabled row was picked"
-        );
-        h.click(180.0, item_mid(&items, 0));
-        assert!(picked.borrow().is_empty(), "scale {s}: a header was picked");
-        h.click(180.0, item_mid(&items, 2));
-        assert_eq!(*picked.borrow(), ["b"], "scale {s}");
-        h.click(180.0, item_mid(&items, 4));
-        assert_eq!(*picked.borrow(), ["b", "c"], "scale {s}");
-    }
+fn the_window_takes_each_faces_size() {
+    assert_eq!(
+        widget_size(None, None, false),
+        WidgetSize {
+            w: 116,
+            h: 56,
+            foot: 14
+        }
+    );
+    assert_eq!(
+        widget_size(None, Some((60, 26)), false),
+        WidgetSize {
+            w: 116,
+            h: 90,
+            foot: 14
+        }
+    );
+    assert_eq!(widget_size(None, Some((200, 26)), false).w, 236);
+    assert_eq!(widget_size(None, Some((900, 26)), false).w, 480);
+    let nine: Vec<_> = (1..=9).map(|n| row(&format!("r{n}"), n, None)).collect();
+    assert_eq!(picker_h(&items_of(&nine)), 284);
+    let grouped = items_of(&[row("a", 1, Some("A")), row("b", 2, Some("B"))]);
+    assert_eq!(picker_h(&grouped), 2 + 12 + 60 + 40);
+    assert_eq!(
+        widget_size(Some(284), None, false),
+        WidgetSize {
+            w: 312,
+            h: 334,
+            foot: 22
+        }
+    );
+    // A flat surface: the boxes alone, on the anchor.
+    assert_eq!(
+        widget_size(Some(284), None, true),
+        WidgetSize {
+            w: 256,
+            h: 284,
+            foot: 0
+        }
+    );
+    assert_eq!(
+        widget_size(None, None, true),
+        WidgetSize {
+            w: 80,
+            h: 28,
+            foot: 0
+        }
+    );
 }
-
-// ---------------------------------------------------------------------------------------------------------------------
-// The icons (size tests for the stroked glyph)
-// ---------------------------------------------------------------------------------------------------------------------
-
-/// The accent-coloured bounding box (css px) inside the 19 px icon box at css (37.5, `icon_y`), slightly widened.
-fn glyph_box(f: &Frame, s: f32, icon_y: f32) -> (f32, f32, f32, f32) {
-    let x0 = dev(s, 37.5 - 3.0) as u32;
-    let x1 = dev(s, 37.5 + 19.0 + 3.0) as u32;
-    let y0 = dev(s, icon_y - 3.0) as u32;
-    let y1 = dev(s, icon_y + 19.0 + 3.0) as u32;
-    let (a, b, c, d) = f
-        .bbox_where(x0, y0, x1, y1, |p| Frame::near(p, ACCENT, 60))
-        .expect("the glyph is drawn");
-    (
-        a as f32 / s,
-        b as f32 / s,
-        (c + 1) as f32 / s,
-        (d + 1) as f32 / s,
-    )
-}
-
-fn assert_box(got: (f32, f32, f32, f32), want: (f32, f32, f32, f32), s: f32, what: &str) {
-    let tol = 1.2 + 1.5 / s;
-    for (g, w) in [got.0, got.1, got.2, got.3]
-        .iter()
-        .zip([want.0, want.1, want.2, want.3])
-    {
-        assert!(
-            (g - w).abs() <= tol,
-            "scale {s}, {what}: got {got:?}, want {want:?}"
-        );
-    }
-}
-
-#[test]
-fn the_mic_and_the_check_are_the_size_the_glyph_says() {
-    // 19 px icon in a 24-unit box: unit = 19/24 px. The mic spans x 6..18, y 3.5..20.5 with a 1.9 stroke; the check
-    // spans x 6..18, y 7.5..16.5 with a 2.6 stroke. The icon box sits at window (37.5, 31.5) with the head at 14, and
-    // at (37.5, 40.5) when the head is centred in an 80 px card (23).
-    let u = 19.0_f32 / 24.0;
-    for s in SCALES {
-        let (h, _m) = card(s, &listening("", 0.0));
-        let got = glyph_box(&h.render(), s, 31.5);
-        let want = (
-            37.5 + (6.0 - 0.95) * u,
-            31.5 + (3.5 - 0.95) * u,
-            37.5 + (18.0 + 0.95) * u,
-            31.5 + (20.5 + 0.95) * u,
-        );
-        assert_box(got, want, s, "mic");
-        let (h, _m) = card(s, &OverlayState::Sent { to: "x".into() });
-        let got = glyph_box(&h.render(), s, 40.5);
-        let want = (
-            37.5 + (6.0 - 1.3) * u,
-            40.5 + (7.5 - 1.3) * u,
-            37.5 + (18.0 + 1.3) * u,
-            40.5 + (16.5 + 1.3) * u,
-        );
-        assert_box(got, want, s, "check");
-    }
-}
-
-// ---------------------------------------------------------------------------------------------------------------------
-// The inks (N32) and where it sits (N18)
-// ---------------------------------------------------------------------------------------------------------------------
 
 #[test]
 fn the_inks_are_handed_over_at_each_outside_start_only() {
@@ -452,55 +241,59 @@ fn the_inks_are_handed_over_at_each_outside_start_only() {
     assert!(!wants_inks(true, Some(&l("")), &transcribing));
 }
 
-#[test]
-fn the_card_wears_the_inks_it_is_given() {
-    let (h, _m) = card(1.0, &listening("", 0.0));
-    h.comp.set_ground(slint::Color::from_rgb_u8(250, 250, 250));
-    h.advance(0);
-    let f = h.render();
-    // The card's fill follows the ground it was handed (alpha 0.96 over clear).
-    let p = f.px(dev(1.0, 30.0) as u32, dev(1.0, 150.0) as u32);
-    assert!(Frame::near(p, [250, 250, 250, 245], 6), "{p:?}");
-}
+// ---------------------------------------------------------------------------------------------------------------------
+// Where it sits
+// ---------------------------------------------------------------------------------------------------------------------
 
+/// The chip's bottom edge stays 22 css px above the work area's foot for every face at every scale, centred on a
+/// second monitor with its own origin.
 #[test]
-fn the_bounds_follow_the_scale_of_the_monitor() {
+fn the_chip_keeps_one_anchor_at_every_scale_and_size() {
     let scales = [1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5, 3.0_f64];
     for s in scales {
-        // A second monitor to the right of the first, at its own origin, with a taskbar at the foot.
         let work = Bounds {
             x: 2560,
             y: 0,
             w: 3840,
             h: 2100,
         };
-        for css_h in [104u32, 196, 196 + 48 * 3 + 30 * 2] {
-            let b = bounds_for(work, s, css_h);
-            assert_eq!(b.w, (480.0 * s).round() as i32, "scale {s}");
-            assert_eq!(b.h, (f64::from(css_h) * s).round() as i32, "scale {s}");
+        for z in [
+            widget_size(None, None, false),
+            widget_size(None, Some((200, 26)), false),
+            widget_size(Some(284), None, false),
+            widget_size(Some(74), None, true),
+        ] {
+            let b = bounds_for(work, s, z);
+            assert_eq!(b.w, (f64::from(z.w) * s).round() as i32, "scale {s}");
+            assert_eq!(b.h, (f64::from(z.h) * s).round() as i32, "scale {s}");
             let left = b.x - work.x;
             let right = work.x + work.w - (b.x + b.w);
             assert!((left - right).abs() <= 1, "scale {s}: {left} {right}");
-            assert_eq!(
-                work.y + work.h - (b.y + b.h),
-                (16.0 * s).round() as i32,
-                "scale {s}"
+            // The window's foot plus the face's own foot is the anchor.
+            let gap = work.y + work.h - (b.y + b.h);
+            let want = (f64::from(ANCHOR - z.foot) * s).round() as i32;
+            assert_eq!(gap, want, "scale {s} {z:?}");
+            let chip_bottom = b.y + b.h - (f64::from(z.foot) * s).round() as i32;
+            let anchor = work.y + work.h - (f64::from(ANCHOR) * s).round() as i32;
+            assert!(
+                (chip_bottom - anchor).abs() <= 1,
+                "scale {s} {z:?}: the chip moved"
             );
         }
     }
 }
 
-/// Rule 1344: a pick face taller than the work area (9 rows in 3 groups on a short screen) is capped to it and its
-/// top stays on the monitor, at every scale.
+/// Rule 1344: a picker taller than the work area (9 rows in 3 groups on a short screen) is capped to it and its top
+/// stays on the monitor, at every scale.
 #[test]
 fn a_tall_face_stays_on_a_short_monitor() {
-    let tall = 196 + 48 * 9 + 30 * 3;
+    let tall = widget_size(Some(2 + 12 + 30 * 9 + 20 * 3), None, false);
     for s in [1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5, 3.0_f64] {
         let work = Bounds {
             x: 0,
             y: 40,
             w: (1280.0 * s) as i32,
-            h: (600.0 * s) as i32,
+            h: (300.0 * s) as i32,
         };
         let b = bounds_for(work, s, tall);
         assert!(
@@ -520,10 +313,329 @@ fn a_tall_face_stays_on_a_short_monitor() {
     }
 }
 
-/// Rule 1344: in a window capped shorter than its face the pick rows scroll under the heard words, so the last row
-/// can still be clicked and the hint stays clear; a window at its own height does not scroll.
+// ---------------------------------------------------------------------------------------------------------------------
+// The chip in the widget
+// ---------------------------------------------------------------------------------------------------------------------
+
 #[test]
-fn a_capped_pick_card_scrolls_its_rows() {
+fn the_chip_sits_bottom_centre_of_its_window_14_up() {
+    for s in SCALES {
+        let (h, _m) = card(s, &listening("", 0.3));
+        assert_eq!(h.comp.get_chip_w(), 80.0, "scale {s}");
+        close(h.comp.get_chip_x(), 18.0, 0.5, "chip x");
+        close(h.comp.get_chip_y(), 56.0 - 14.0 - 28.0, 0.5, "chip y");
+        let f = h.render();
+        // The chip's surface fills its middle.
+        let p = f.px(dev(s, 58.0) as u32, dev(s, 20.0) as u32);
+        assert!(p[3] > 200, "scale {s}: no chip at its middle: {p:?}");
+        // The window around it is clear (the shadow aside, far corners are empty).
+        assert_eq!(f.px(0, 0)[3], 0, "scale {s}");
+    }
+}
+
+#[test]
+fn a_kept_note_shows_its_toast_8_px_above_the_chip() {
+    let state = OverlayState::Note {
+        message: "No Claude session, copied".into(),
+        tone: Tone::Warn,
+    };
+    for s in [1.0_f32, 1.5, 2.25] {
+        let (h, _m) = card(s, &state);
+        assert_eq!(h.comp.get_toast().as_str(), "No Claude session, copied");
+        let tw = h.comp.get_toast_w();
+        let th = h.comp.get_toast_h();
+        assert!(tw > 80.0 && th > 10.0, "scale {s}: {tw} x {th}");
+        // The window a real run would use holds the toast.
+        let z = widget_size(None, Some((tw.ceil() as u32, th.ceil() as u32)), false);
+        assert!(
+            z.w >= tw as u32 + 36 && z.h == 56 + 8 + th.ceil() as u32,
+            "{z:?}"
+        );
+        // The toast's foot is 8 px above the chip's top.
+        let toast_foot = 94.0 - 14.0 - 28.0 - 8.0;
+        let f = h.render();
+        let y = dev(s, toast_foot - th / 2.0) as u32;
+        let x = dev(s, 160.0) as u32;
+        assert!(f.px(x, y)[3] > 200, "scale {s}: no toast at its middle");
+        let gap = dev(s, toast_foot + 4.0) as u32;
+        assert!(
+            f.px(dev(s, 160.0 - tw / 2.0 - 12.0).max(0) as u32, gap)[3] < 60,
+            "scale {s}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Picker 09
+// ---------------------------------------------------------------------------------------------------------------------
+
+fn four() -> OverlayState {
+    let mut rows = vec![
+        row("a", 1, None),
+        row("b", 2, None),
+        row("c", 3, None),
+        row("d", 4, None),
+    ];
+    rows[0].agent = Some("codex".into());
+    rows[2].agent = Some("agy".into());
+    rows[1].label = "docs-site".into();
+    pick(rows)
+}
+
+/// The top of row `i` (no group lines) in a picker window: the box starts 28 down, then a hairline and 6 px.
+fn row_top(s: f32, i: usize) -> f32 {
+    28.0 + 1.0 / s + 6.0 + 30.0 * i as f32
+}
+
+#[test]
+fn the_picker_is_256_wide_with_30_px_rows_and_its_digits() {
+    for s in SCALES {
+        let (h, _m) = card(s, &four());
+        let ph = 2.0 + 12.0 + 4.0 * 30.0;
+        assert_eq!(h.comp.get_box_w(), 256.0, "scale {s}");
+        assert_eq!(h.comp.get_box_h(), ph, "scale {s}");
+        close(h.comp.get_box_x(), 28.0, 0.01, "box x");
+        close(h.comp.get_box_y(), 28.0, 0.01, "box y");
+        assert_eq!(h.comp.get_rows_opacity(), 1.0);
+        let f = h.render();
+        if std::env::var("FLARE_DUMP").is_ok() {
+            let _ = f.save_png(std::path::Path::new(&format!(
+                "{}/picker-{s}.png",
+                std::env::var("FLARE_DUMP").unwrap()
+            )));
+        }
+        let surface = rgb(h.comp.get_surface());
+        // The box's surface, between two rows' words.
+        let p = f.px(
+            dev(s, 28.0 + 128.0) as u32,
+            dev(s, row_top(s, 0) + 2.0) as u32,
+        );
+        assert!(
+            Frame::near(p, surface, 30),
+            "scale {s}: {p:?} vs {surface:?}"
+        );
+        // A digit's ink stands in its 8 px column, 10 px in from the box's right edge.
+        let x0 = dev(s, 28.0 + 256.0 - 10.0 - 8.0 - 1.0) as u32;
+        let x1 = dev(s, 28.0 + 256.0 - 10.0 + 1.0) as u32;
+        for i in 0..4 {
+            let y0 = dev(s, row_top(s, i) + 8.0) as u32;
+            let y1 = dev(s, row_top(s, i) + 22.0) as u32;
+            let ink = f.count_where(x0, y0, x1, y1, |p| !Frame::near(p, surface, 16));
+            assert!(ink > 0, "scale {s}: row {i} has no digit");
+        }
+    }
+}
+
+/// Spec 9.3: the marks wear the theme's icon ink (not the agents' own colours), and the picked row's the accent ink.
+#[test]
+fn the_agent_marks_are_tinted_with_the_theme() {
+    let green = slint::Color::from_rgb_u8(0, 255, 0);
+    let blue = slint::Color::from_rgb_u8(0, 0, 255);
+    for s in [1.0_f32, 2.0] {
+        let (h, _m) = card(s, &four());
+        h.comp.set_icon_ink(green);
+        h.comp.set_accent_ink(blue);
+        h.advance(0);
+        let f = h.render();
+        let mark = |i: usize, want: [u8; 4]| {
+            let x0 = dev(s, 28.0 + 7.0 + 9.0) as u32;
+            let x1 = dev(s, 28.0 + 7.0 + 9.0 + 15.0) as u32;
+            let y0 = dev(s, row_top(s, i) + 7.0) as u32;
+            let y1 = dev(s, row_top(s, i) + 23.0) as u32;
+            f.count_where(x0, y0, x1, y1, |p| {
+                Frame::near(p, want, 90) && p[1].max(p[2]) > 150
+            })
+        };
+        for i in 0..4 {
+            assert!(
+                mark(i, [0, 255, 0, 255]) > 3,
+                "scale {s}: row {i}'s mark is not in the icon ink"
+            );
+        }
+        // The picked row: its mark turns to the accent ink.
+        h.comp.set_chosen("b".into());
+        h.advance(0);
+        let f2 = h.render();
+        let x0 = dev(s, 28.0 + 7.0 + 9.0) as u32;
+        let x1 = dev(s, 28.0 + 7.0 + 9.0 + 15.0) as u32;
+        let y0 = dev(s, row_top(s, 1) + 7.0) as u32;
+        let y1 = dev(s, row_top(s, 1) + 23.0) as u32;
+        let blue_ink = f2.count_where(x0, y0, x1, y1, |p| p[2] > 150 && p[1] < 120);
+        assert!(
+            blue_ink > 3,
+            "scale {s}: the picked row's mark is not in the accent ink"
+        );
+    }
+}
+
+#[test]
+fn the_picked_and_hovered_rows_wear_the_accent_border() {
+    let s = 2.0;
+    let (h, _m) = card(s, &four());
+    let accent = rgb(h.comp.get_accent());
+    let edge_at = |f: &Frame, i: usize| {
+        // The row's left border, 1 px wide, at its middle.
+        let x0 = dev(s, 28.0 + 7.0 - 0.5) as u32;
+        let x1 = dev(s, 28.0 + 7.0 + 1.5) as u32;
+        let y = dev(s, row_top(s, i) + 15.0) as u32;
+        f.count_where(x0, y, x1, y + 1, |p| {
+            p[0] > 120 && Frame::near(p, accent, 110)
+        })
+    };
+    let f = h.render();
+    assert_eq!(edge_at(&f, 2), 0, "no border at rest");
+    h.comp.set_chosen("c".into());
+    h.advance(0);
+    let f = h.render();
+    assert!(edge_at(&f, 2) > 0, "the picked row has its border");
+    h.comp.set_chosen("".into());
+    h.move_to(140.0, row_top(s, 3) + 15.0);
+    h.advance(0);
+    let f = h.render();
+    assert!(edge_at(&f, 3) > 0, "the hovered row has its border");
+}
+
+#[test]
+fn a_click_picks_a_row() {
+    for s in [1.0_f32, 1.75, 3.0] {
+        let (h, _m) = card(s, &four());
+        let picked = Rc::new(RefCell::new(Vec::<String>::new()));
+        let sink = Rc::clone(&picked);
+        h.comp
+            .on_pick(move |id| sink.borrow_mut().push(id.to_string()));
+        h.click(140.0, row_top(s, 2) + 15.0);
+        h.click(140.0, row_top(s, 0) + 15.0);
+        assert_eq!(*picked.borrow(), ["c", "a"], "scale {s}");
+    }
+}
+
+/// Picker 09's watermark: the Flare flame, 168 px, its right edge 58 px past the box's and its foot 30 px under it,
+/// in the accent (accent-hi on a light theme) at 7 percent (9 on light).
+#[test]
+fn the_flame_watermark_is_theme_tinted_and_faint() {
+    let (h, _m) = card(1.0, &four());
+    close(h.comp.get_mark_x(), 28.0 + 256.0 - 110.0, 0.01, "mark x");
+    close(
+        h.comp.get_mark_y(),
+        28.0 + h.comp.get_box_h() - 138.0,
+        0.01,
+        "mark y",
+    );
+    close(h.comp.get_mark_opacity(), 0.07, 0.001, "dark opacity");
+    assert_eq!(h.comp.get_mark_fill(), h.comp.get_accent());
+    h.comp.set_light(true);
+    h.advance(0);
+    close(h.comp.get_mark_opacity(), 0.09, 0.001, "light opacity");
+    assert_eq!(h.comp.get_mark_fill(), h.comp.get_accent_hi());
+    // It shows, faintly, in the box's lower right and never past it.
+    h.comp.set_light(false);
+    h.comp.set_surface(slint::Color::from_rgb_u8(0, 0, 0));
+    h.comp.set_accent(slint::Color::from_rgb_u8(255, 255, 255));
+    h.advance(0);
+    let f = h.render();
+    let bh = h.comp.get_box_h() as u32;
+    let faint = f.count_where(28 + 146, 28, 28 + 256, 28 + bh, |p| p[0] > 8 && p[0] < 40);
+    let bright = f.count_where(28, 28, 28 + 256, 28 + bh, |p| {
+        p[0] >= 40 && p[1] >= 40 && p[2] >= 40
+    });
+    assert!(
+        faint > 500,
+        "the flame shows faintly in the lower right: {faint}"
+    );
+    // The left half of the box (the rows' words aside) carries no flame.
+    let left = f.count_where(28 + 2, 28 + 12, 28 + 7, 28 + bh - 12, |p| p[0] > 8);
+    assert_eq!(left, 0, "the flame reached the left edge");
+    let _ = bright;
+}
+
+#[test]
+fn group_lines_show_only_for_two_copies() {
+    let rows = vec![row("a", 1, Some("Flare")), row("b", 2, Some("Flare (2)"))];
+    let (h, _m) = card(1.0, &pick(rows));
+    assert_eq!(h.comp.get_box_h(), 2.0 + 12.0 + 60.0 + 40.0);
+    // A click on the first group line picks nothing; the row under it picks "a".
+    let picked = Rc::new(RefCell::new(Vec::<String>::new()));
+    let sink = Rc::clone(&picked);
+    h.comp
+        .on_pick(move |id| sink.borrow_mut().push(id.to_string()));
+    h.click(140.0, 28.0 + 7.0 + 10.0);
+    assert!(picked.borrow().is_empty());
+    h.click(140.0, 28.0 + 7.0 + 20.0 + 15.0);
+    assert_eq!(*picked.borrow(), ["a"]);
+}
+
+/// Spec 3: the chip's box grows into the picker about its bottom centre in 350 ms, and the rows fade in over the
+/// last 45 percent; folding goes back to 44 x 28.
+#[test]
+fn the_chip_grows_into_the_picker_and_folds_back() {
+    let (h, _m) = card(1.0, &four());
+    let ph = h.comp.get_box_h();
+    h.comp.set_open(false);
+    h.advance(400);
+    h.render();
+    assert_eq!((h.comp.get_box_w(), h.comp.get_box_h()), (44.0, 28.0));
+    assert_eq!(h.comp.get_rows_opacity(), 0.0);
+    let foot = h.comp.get_box_y() + h.comp.get_box_h();
+    h.comp.set_open(true);
+    h.render();
+    h.advance(150);
+    h.render();
+    let w = h.comp.get_box_w();
+    assert!(w > 44.0 && w < 256.0, "mid grow: {w}");
+    assert!(
+        h.comp.get_rows_opacity() < 0.05,
+        "the rows wait for the last 45 percent"
+    );
+    close(
+        h.comp.get_box_y() + h.comp.get_box_h(),
+        foot,
+        0.01,
+        "the foot stays",
+    );
+    close(
+        h.comp.get_box_x() + h.comp.get_box_w() / 2.0,
+        156.0,
+        0.01,
+        "the centre stays",
+    );
+    h.advance(300);
+    h.render();
+    assert_eq!((h.comp.get_box_w(), h.comp.get_box_h()), (256.0, ph));
+    assert_eq!(h.comp.get_rows_opacity(), 1.0);
+    h.comp.set_open(false);
+    h.render();
+    h.advance(400);
+    h.render();
+    assert_eq!((h.comp.get_box_w(), h.comp.get_box_h()), (44.0, 28.0));
+}
+
+#[test]
+fn reduced_motion_opens_the_picker_at_once() {
+    let (h, _m) = card(1.0, &four());
+    slint::ComponentHandle::global::<crate::Motion>(&h.comp).set_reduced(true);
+    h.comp.set_open(false);
+    h.advance(0);
+    h.render();
+    h.comp.set_open(true);
+    h.advance(1);
+    assert_eq!(h.comp.get_box_w(), 256.0);
+    assert_eq!(h.comp.get_rows_opacity(), 1.0);
+}
+
+#[test]
+fn the_picker_wears_the_inks_it_is_given() {
+    let (h, _m) = card(1.0, &four());
+    h.comp.set_surface(slint::Color::from_rgb_u8(250, 248, 240));
+    h.advance(0);
+    let f = h.render();
+    let p = f.px(28 + 128, 28 + 8);
+    assert!(Frame::near(p, [250, 248, 240, 255], 8), "{p:?}");
+}
+
+/// Rule 1344: in a window capped shorter than its picker the rows scroll, so the last row can still be clicked; a
+/// picker at its own height does not scroll.
+#[test]
+fn a_capped_picker_scrolls_its_rows() {
     let rows: Vec<OverlayRow> = (1..=9)
         .map(|n| {
             row(
@@ -533,37 +645,34 @@ fn a_capped_pick_card_scrolls_its_rows() {
             )
         })
         .collect();
-    let items = items_of(&rows);
-    let last = items.len() - 1;
     for s in [1.0_f32, 2.25] {
         let f = face_of(&pick(rows.clone()));
-        let h = Harness::new(s, 480, 400, || DictationWidget::new().unwrap());
+        let h = Harness::new(s, 312, 200, || DictationWidget::new().unwrap());
         let model = Rc::new(VecModel::<WidgetItem>::default());
         h.comp.set_items(ModelRc::from(model.clone()));
         set_face(&h.comp, &model, &f);
+        h.comp.set_win_w(312.0);
+        h.comp.set_win_h(200.0);
+        h.comp.set_foot(22.0);
         h.advance(500);
+        assert!(h.comp.get_box_h() < 200.0, "scale {s}: the box is capped");
         let picked = Rc::new(RefCell::new(Vec::<String>::new()));
         let sink = Rc::clone(&picked);
         h.comp
             .on_pick(move |id| sink.borrow_mut().push(id.to_string()));
-        // The hint line (card foot less 12, 18 tall) is not under a row: a click there picks nothing.
-        h.click(180.0, 400.0 - 14.0 - 12.0 - 9.0);
-        assert!(
-            picked.borrow().is_empty(),
-            "scale {s}: a row ran over the hint"
-        );
-        for _ in 0..12 {
-            h.wheel(180.0, 200.0, 0.0, -120.0);
+        for _ in 0..20 {
+            h.wheel(156.0, 100.0, 0.0, -120.0);
             h.advance(0);
         }
         let scroll = h.comp.get_rows_scroll();
         assert!(scroll > 0.0, "scale {s}: the rows did not scroll");
-        h.click(180.0, item_mid(&items, last) - scroll);
+        // The last row sits at the foot of the scrolled list.
+        let last = 2.0 + 12.0 + 30.0 * 9.0 + 20.0 * 3.0 - 1.0 - 6.0 - 15.0;
+        h.click(156.0, h.comp.get_box_y() + last - scroll);
         assert_eq!(*picked.borrow(), ["r9"], "scale {s}");
     }
-    // At its own height the card does not scroll.
-    let (h, _m) = card(1.0, &pick(rows));
-    h.wheel(180.0, 200.0, 0.0, -120.0);
+    let (h, _m) = card(1.0, &four());
+    h.wheel(156.0, 80.0, 0.0, -120.0);
     h.advance(0);
     assert_eq!(h.comp.get_rows_scroll(), 0.0);
 }
@@ -634,7 +743,9 @@ impl Rig {
             },
             move || Some(*displays.borrow()),
         );
-        crate::ui_harness::provide_window(480, 196);
+        crate::ui_harness::provide_window(116, 56);
+        // A surface with alpha: the chip and the picker with room for their shadows (nextest runs each test alone).
+        crate::dictation_widget::set_alpha_surface(true);
         Rig { popup, polls }
     }
 }
@@ -725,48 +836,58 @@ fn the_window_never_takes_focus() {
 
 #[test]
 #[cfg(windows)]
-fn a_height_change_keeps_the_monitor_it_opened_on() {
+fn a_size_change_keeps_the_monitor_it_opened_on() {
+    let chip = widget_size(None, None, false);
+    let picker = widget_size(Some(2 + 12 + 60), None, false);
     let displays = Rc::new(RefCell::new(monitor(0, 1.0)));
     let rig = Rig::new(0, Rc::clone(&displays));
     show(&listening("", 0.0));
     let first = crate::dictation_widget::snapshot().bounds;
-    assert_eq!(first, bounds_for(monitor(0, 1.0).work, 1.0, 196));
-    // The pointer goes to a second monitor at another scale; the card grows for the picker.
+    assert_eq!(first, bounds_for(monitor(0, 1.0).work, 1.0, chip));
+    // The pointer goes to a second monitor at another scale; the window grows for the picker.
     *displays.borrow_mut() = monitor(1920, 2.25);
     show(&pick(vec![row("a", 1, None), row("b", 2, None)]));
     let grown = crate::dictation_widget::snapshot().bounds;
     assert_eq!(
         grown,
-        bounds_for(monitor(0, 1.0).work, 1.0, 196 + 96),
+        bounds_for(monitor(0, 1.0).work, 1.0, picker),
         "the card jumped monitors in the middle of a session"
     );
     // The next show goes where the pointer is.
     crate::dictation_widget::hide();
     show(&listening("", 0.0));
     let again = crate::dictation_widget::snapshot().bounds;
-    assert_eq!(again, bounds_for(monitor(1920, 2.25).work, 2.25, 196));
+    assert_eq!(again, bounds_for(monitor(1920, 2.25).work, 2.25, chip));
     drop(rig);
 }
+
+/// Spec 3 and 7: the window takes the picker's size before the grow, and keeps it through the picked look (120 ms)
+/// and the fold (350 ms); only then does the chip show the next face and the window shrink to it.
 #[test]
-fn the_heard_words_have_their_bar_on_the_left() {
-    for s in SCALES {
-        let (h, _m) = card(s, &pick(vec![row("a", 1, None)]));
-        let f = h.render();
-        // The 1 px bar stands at the left edge of the words' box (card 14 + pad 16), 46 css px tall from y 70.
-        let y = dev(s, 10.0 + 60.0 + 23.0) as u32;
-        let x0 = dev(s, 14.0 + 16.0) as u32;
-        let near = |p: [u8; 4]| Frame::near(p, ACCENT, 80) && p[0] > 120;
-        let on_left = f.count_where(
-            x0.saturating_sub(2),
-            y,
-            x0 + dev(s, 2.0) as u32 + 1,
-            y + 1,
-            near,
-        );
-        assert!(on_left > 0, "scale {s}: no bar at the left edge");
-        let mid = f.count_where(dev(s, 200.0) as u32, y, dev(s, 260.0) as u32, y + 1, near);
-        assert_eq!(mid, 0, "scale {s}: a bar stands in the middle");
-    }
+#[cfg(windows)]
+fn the_window_grows_before_the_picker_and_shrinks_after_the_fold() {
+    let displays = Rc::new(RefCell::new(monitor(0, 1.0)));
+    let rig = Rig::new(0, displays);
+    show(&listening("", 0.0));
+    assert_eq!(crate::dictation_widget::snapshot().width, 116);
+    show(&pick(vec![row("a", 1, None), row("b", 2, None)]));
+    let s = crate::dictation_widget::snapshot();
+    assert_eq!((s.width, s.height), (312, 74 + 50), "the window grew first");
+    show(&OverlayState::Sending { to: "tab 2".into() });
+    let s = crate::dictation_widget::snapshot();
+    assert_eq!(s.width, 312, "the window waits for the fold");
+    crate::ui_harness::advance_clock(130);
+    crate::ui_harness::advance_clock(360);
+    crate::ui_harness::advance_clock(20);
+    let s = crate::dictation_widget::snapshot();
+    assert_eq!((s.width, s.height, s.phase), (116, 56, 4), "{s:?}");
+    assert_eq!(s.chip, flare_dictation::tape::ChipFace::Working.number());
+    show(&OverlayState::Sent { to: "tab 2".into() });
+    assert_eq!(
+        crate::dictation_widget::snapshot().chip,
+        flare_dictation::tape::ChipFace::Done.number()
+    );
+    drop(rig);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -805,7 +926,8 @@ mod mac_panel {
                     })
                 },
             );
-            crate::ui_harness::provide_window(480, 196);
+            crate::ui_harness::provide_window(116, 56);
+            crate::dictation_widget::set_alpha_surface(true);
             Rig
         }
     }
@@ -843,14 +965,14 @@ mod mac_panel {
             "clicks pass while listening: {p:?}"
         );
         assert!(!p.watching_away);
-        // Bottom centre of the visible frame, 16 pt up, 480 pt wide.
+        // Bottom centre of the visible frame, the chip's foot 22 pt up (the window's 8 pt), 116 x 56 pt.
         assert_eq!(
             p.placed,
             Some(Bounds {
-                x: 480,
-                y: 25 + 875 - 196 - 16,
-                w: 480,
-                h: 196
+                x: 662,
+                y: 25 + 875 - 56 - 8,
+                w: 116,
+                h: 56
             })
         );
         // The picker catches clicks and grows; it watches for a click in another app.
@@ -858,7 +980,7 @@ mod mac_panel {
         let p = panel();
         assert!(!p.through, "the picker must catch clicks");
         assert!(p.watching_away);
-        assert_eq!(p.placed.map(|b| b.h), Some(196 + 96));
+        assert_eq!(p.placed.map(|b| (b.w, b.h)), Some((312, 74 + 50)));
         let s = crate::dictation_widget::snapshot();
         assert_eq!(s.phase, 3);
         assert_eq!(

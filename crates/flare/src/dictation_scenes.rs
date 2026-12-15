@@ -10,12 +10,12 @@
 use std::rc::Rc;
 
 use flare_dictation::route::OverlayRow;
-use flare_dictation::service::{OverlayState, Tone, WIDGET_WIDTH};
+use flare_dictation::service::{OverlayState, Tone};
 use slint::platform::WindowEvent;
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::{ComponentHandle, ModelRc, PhysicalSize, VecModel};
 
-use crate::dictation_widget::{face_of, set_face};
+use crate::dictation_widget::{face_of, items_of, picker_h, set_face, widget_size};
 use crate::headless::{advance_scene_clock, offer_scene_window, straight_rgba};
 use crate::{DictationTabMarkScene, DictationWidget, WidgetItem};
 
@@ -47,18 +47,21 @@ pub fn is_component_scene(name: &str) -> bool {
     COMPONENT_SCENES.contains(&name)
 }
 
-fn row(id: &str, n: u8, group: &str) -> OverlayRow {
+fn row(id: &str, n: u8, label: &str, agent: &str, group: &str) -> OverlayRow {
     OverlayRow {
         id: id.into(),
         n,
-        label: format!("tab {n}"),
+        label: label.into(),
         folder: "Flare".into(),
         state: None,
-        disabled: None,
+        agent: Some(agent.into()),
         lead: false,
         group: Some(group.to_string()),
     }
 }
+
+/// The warning scene's window: wide and tall enough for its toast over the chip.
+const WARNING_CSS: (u32, u32) = (320, 94);
 
 /// The widget's state in a widget scene.
 fn widget_state(name: &str) -> Option<OverlayState> {
@@ -73,13 +76,21 @@ fn widget_state(name: &str) -> Option<OverlayState> {
             level: 0.0,
             starting: true,
         },
-        // Two groups: the Flare folder's two sessions and a second folder's one.
+        // Two copies: a Claude, a Codex and an agy tab in the first, a Claude in the second (the marks are drawn
+        // for every agent; PR 1 lists Claude tabs only in the app).
         "dictation-widget-pick" => OverlayState::Pick {
             text: SPOKEN.into(),
             rows: vec![
-                row("a", 1, "Flare"),
-                row("b", 2, "Flare"),
-                row("c", 3, "Flare (2)"),
+                row("a", 1, "api-server", "codex", "Flare"),
+                row("b", 2, "docs-site", "claude", "Flare"),
+                row("c", 3, "scratch", "agy", "Flare"),
+                row(
+                    "d",
+                    4,
+                    "billing-service-migration-long-name",
+                    "claude",
+                    "Flare (2)",
+                ),
             ],
         },
         "dictation-widget-sent" => OverlayState::Sent { to: "Flare".into() },
@@ -91,12 +102,21 @@ fn widget_state(name: &str) -> Option<OverlayState> {
     })
 }
 
-/// The scene's window size in css px: the widget is 480 wide and as tall as its face needs.
+/// The scene's window size in css px: the widget's window for its face (`widget_size`; the warning's toast is
+/// measured by the card, so its scene has a fixed size that holds it).
 pub fn css_size(name: &str) -> Option<(u32, u32)> {
     match name {
         "dictation-mark-strip" => Some(STRIP_CSS),
         "dictation-mark-sidebar" => Some(SIDEBAR_CSS),
-        _ => widget_state(name).map(|s| (WIDGET_WIDTH, face_of(&s).height)),
+        "dictation-widget-warning" => Some(WARNING_CSS),
+        _ => widget_state(name).map(|s| {
+            let picker = match &s {
+                OverlayState::Pick { rows, .. } => Some(picker_h(&items_of(rows))),
+                _ => None,
+            };
+            let z = widget_size(picker, None, false);
+            (z.w, z.h)
+        }),
     }
 }
 
@@ -126,6 +146,18 @@ pub fn render_with(name: &str, scale: f32, mark: bool) -> Result<(u32, u32, Vec<
         let items = Rc::new(VecModel::<WidgetItem>::default());
         comp.set_items(ModelRc::from(items.clone()));
         set_face(&comp, &items, &face_of(&state));
+        if matches!(
+            state,
+            OverlayState::Listening {
+                starting: false,
+                ..
+            }
+        ) {
+            comp.set_bars(ModelRc::new(VecModel::from(SAMPLE_BARS.to_vec())));
+            comp.set_frac(0.4);
+        }
+        comp.set_win_w(css.0 as f32);
+        comp.set_win_h(css.1 as f32);
         place(&win);
         comp.show()
             .map_err(|e| format!("cannot show the widget: {e}"))?;
@@ -284,8 +316,9 @@ mod tests {
                 let ink = (0..w * h)
                     .filter(|i| far(px(&rgba, w, i % w, i / w), ground, 40))
                     .count();
+                // The widget's chip faces are a small dark chip in a clear window: a 1 percent floor.
                 assert!(
-                    ink > (w * h / 50) as usize,
+                    ink > (w * h / 100) as usize,
                     "{name} at {scale}: {ink} inked"
                 );
             }

@@ -4,9 +4,10 @@
 //! never-focusable window above every window. Flare's is a second Slint window (`ui/dictation_widget.slint`) with the
 //! same rules (N18, N19, N20, N23, N32):
 //!
-//! - Created on first use, never before; shown with `SW_SHOWNOACTIVATE` at the work area's bottom centre, 16 css px up,
-//!   on the monitor under the pointer, 480 css px wide at THAT monitor's scale; hidden with `SW_HIDE` (never closed, so
-//!   the event loop never sees its last window go).
+//! - Created on first use, never before; shown with `SW_SHOWNOACTIVATE` at the work area's bottom centre on the
+//!   monitor under the pointer, at THAT monitor's scale, sized to each face (`widget_size`, 2026-12-15 spec section 7):
+//!   the chip's bottom edge always 22 css px above the work area's foot; hidden with `SW_HIDE` (never closed, so the
+//!   event loop never sees its last window go).
 //! - Never takes focus: the winit attributes ask for an inactive, undecorated, taskbar-less, always-on-top window parked
 //!   off every monitor, and the first thing done with the handle (which only exists once the event loop has made the real window, so it is fetched lazily) is `WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW |
 //!   WS_EX_TOPMOST` (and no `WS_EX_APPWINDOW`). Clicks pass through it (`WS_EX_TRANSPARENT | WS_EX_LAYERED`, set here and not through winit's `set_cursor_hittest`,
@@ -14,6 +15,8 @@
 //! - Under `--e2e` it is parked like the main window (M10 D4): it never leaves -32000,-32000, but the bounds it WOULD
 //!   have are computed and readable through [`snapshot`].
 //! - The faces wear the inks the main window hands over at each outside start (N32), not a theme of their own.
+//! - The faces are the Tape chip (tape_chip.slint) and, to pick a tab, picker 09: the chip's box grows into it and
+//!   folds back. The window takes the larger size before a grow and the smaller after a fold, so no resize is seen.
 //!
 //! macOS (rule 1139): the same Slint card in the same winit window, made a floating panel by `win` (through
 //! `flare_win::float_panel`): the status-window level on every Space and over full-screen apps, shown with
@@ -36,7 +39,8 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use flare_dictation::route::OverlayRow;
-use flare_dictation::service::{OverlayState, Tone, WIDGET_WIDTH};
+use flare_dictation::service::{OverlayState, Tone};
+use flare_dictation::tape::{self, BARS, ChipFace, LevelTape};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use slint::winit_030::WinitWindowAccessor;
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
@@ -44,28 +48,39 @@ use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use crate::{DictationWidget, Motion, WidgetItem};
 
 // ---------------------------------------------------------------------------------------------------------------------
-// The words and numbers of PT's widget
+// The words and numbers of the widget
 // ---------------------------------------------------------------------------------------------------------------------
 
-/// The card's words (PT `overlay.ts`).
+/// The faces' words: the chip's accessible label and the snapshot's title (`dict.widget` reads them).
 pub mod texts {
     pub const LISTENING: &str = "Listening";
     pub const TRANSCRIBING: &str = "Transcribing";
     pub const PICK_TITLE: &str = "Send to";
-    /// Shown under the live words' place while listening with no words yet and the engine still starting.
+    /// The label while listening with the engine still starting.
     pub const STARTING: &str = "Starting the speech engine";
-    /// Shown when listening with no words and the engine ready.
-    pub const SPEAK_NOW: &str = "Speak now";
-    pub const LISTENING_HINT: &str = "Let go to finish. Esc cancels.";
-    pub const PICK_HINT: &str = "Press a number or click. Esc keeps it unsent.";
 }
 
-/// The widget is 480 css px wide (N18).
-pub const WIDTH: u32 = WIDGET_WIDTH;
-/// It sits this many css px above the work area's foot (N18).
-pub const LIFT: u32 = 16;
+/// The chip's bottom edge sits this many css px above the work area's foot (Part A's widget window), whatever the
+/// face, so the chip never moves when the window changes size.
+pub const ANCHOR: u32 = 22;
+/// The chip's window: 18 css px each side of the 80 px chip, 14 above and 14 below it.
+pub const CHIP_W: u32 = 116;
+pub const CHIP_H: u32 = 56;
+pub const CHIP_FOOT: u32 = 14;
+/// The picker: 256 css px wide, with 28 px each side and above for its shadow, and 22 below (down to the foot).
+pub const PICKER_W: u32 = 256;
+pub const PICKER_SIDE: u32 = 28;
+pub const PICKER_FOOT: u32 = 22;
+/// A row is 30 css px, a group line 20; the box adds a 6 px padding and a hairline each side.
+pub const ROW_H: u32 = 30;
+pub const GROUP_H: u32 = 20;
+/// The widest the window grows for a long toast.
+pub const MAX_W: u32 = 480;
+/// The picker grows out of the chip and folds back in this long; a picked row keeps the picked look before.
+pub const MORPH_MS: u64 = 350;
+pub const PICKED_MS: u64 = 120;
 
-/// The level bar's scale: `max(0.04, min(1, level * 3))` (N19).
+/// The level meter as the probe reports it, 0.04 to 1 (`max(0.04, min(1, level * 3))`, N19).
 pub fn bar_scale(level: f32) -> f32 {
     if !level.is_finite() {
         return 0.04;
@@ -76,17 +91,25 @@ pub fn bar_scale(level: f32) -> f32 {
 /// One line of the picker, as the card draws it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Item {
-    /// A group's header (its name is in `label`), not a session.
+    /// A group's header (its name is in `label`), not a tab.
     pub header: bool,
     pub id: String,
     pub n: u8,
+    /// The tab's name as the strip shows it.
     pub label: String,
+    /// The tab's folder (the snapshot keeps it; the picker does not draw it).
     pub folder: String,
-    /// "working", "asking" or "orchestrator", or empty.
-    pub chip: String,
-    /// The row's title: why it cannot be picked. Empty for a row that can.
-    pub reason: String,
-    pub disabled: bool,
+    /// The AgentIcon kind: 1 Claude, 2 Codex, 3 agy.
+    pub agent: u8,
+}
+
+/// The AgentIcon kind of a row's agent word (Claude when unknown: PR 1 lists Claude tabs only).
+pub fn agent_kind(agent: Option<&str>) -> u8 {
+    match agent {
+        Some("codex") => 2,
+        Some("agy") => 3,
+        _ => 1,
+    }
 }
 
 /// The rows of a picker with a header before each new group (PT: `if (r.group && r.group !== group)`).
@@ -103,30 +126,17 @@ pub fn items_of(rows: &[OverlayRow]) -> Vec<Item> {
                 n: 0,
                 label: g.to_string(),
                 folder: String::new(),
-                chip: String::new(),
-                reason: String::new(),
-                disabled: false,
+                agent: 0,
             });
         }
         group = r.group.as_deref();
-        let chip = if r.lead {
-            "orchestrator"
-        } else if r.disabled.is_some() {
-            "asking"
-        } else if r.state.as_deref() == Some("working") {
-            "working"
-        } else {
-            ""
-        };
         out.push(Item {
             header: false,
             id: r.id.clone(),
             n: r.n,
             label: r.label.clone(),
             folder: r.folder.clone(),
-            chip: chip.to_string(),
-            reason: r.disabled.clone().unwrap_or_default(),
-            disabled: r.disabled.is_some(),
+            agent: agent_kind(r.agent.as_deref()),
         });
     }
     out
@@ -135,17 +145,21 @@ pub fn items_of(rows: &[OverlayRow]) -> Vec<Item> {
 /// A face, as the card is set to draw it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Face {
-    /// 1 listening, 2 transcribing, 3 pick, 4 sending, 5 sent, 6 note.
+    /// 1 listening, 2 transcribing, 3 pick, 4 sending, 5 sent, 6 note (the probe's numbers).
     pub phase: i32,
+    /// The face's words: the chip's accessible label ("Listening", "Sent to alpha", a note).
     pub title: String,
     pub starting: bool,
-    /// The live words (listening) or the heard words (pick).
+    /// The live words (listening) or the heard words (pick). Never drawn: the chip's description.
     pub text: String,
-    pub bar: f32,
+    /// The meter, 0 to 1.
+    pub level: f32,
     pub warn: bool,
     pub items: Vec<Item>,
-    /// The window's height in css px (N18).
-    pub height: u32,
+    /// The chip's face.
+    pub chip: ChipFace,
+    /// The toast above the chip ("" for none).
+    pub toast: String,
 }
 
 /// The face of a service state.
@@ -155,10 +169,11 @@ pub fn face_of(state: &OverlayState) -> Face {
         title: String::new(),
         starting: false,
         text: String::new(),
-        bar: 0.04,
+        level: 0.0,
         warn: false,
         items: Vec::new(),
-        height: state.height(),
+        chip: ChipFace::None,
+        toast: String::new(),
     };
     match state {
         OverlayState::Listening {
@@ -167,53 +182,113 @@ pub fn face_of(state: &OverlayState) -> Face {
             starting,
         } => {
             f.phase = 1;
-            f.title = texts::LISTENING.into();
+            f.title = if *starting {
+                texts::STARTING
+            } else {
+                texts::LISTENING
+            }
+            .into();
             f.text = text.clone();
-            f.bar = bar_scale(*level);
+            f.level = if level.is_finite() { *level } else { 0.0 };
             f.starting = *starting;
+            f.chip = ChipFace::Listening;
         }
         OverlayState::Transcribing => {
             f.phase = 2;
             f.title = texts::TRANSCRIBING.into();
+            f.chip = ChipFace::Working;
         }
         OverlayState::Pick { text, rows } => {
             f.phase = 3;
             f.title = texts::PICK_TITLE.into();
             f.text = text.clone();
             f.items = items_of(rows);
+            f.chip = ChipFace::Working;
         }
         OverlayState::Sending { to } => {
             f.phase = 4;
             f.title = format!("Sending to {to}");
+            f.chip = ChipFace::Working;
         }
         OverlayState::Sent { to } => {
             f.phase = 5;
             f.title = format!("Sent to {to}");
+            f.chip = ChipFace::Done;
         }
         OverlayState::Note { message, tone } => {
             f.phase = 6;
             f.title = message.clone();
             f.warn = *tone == Tone::Warn;
+            f.chip = ChipFace::of_end(tape::end_of_note(message, f.warn));
+            f.toast = tape::toast_of_note(message, f.warn).unwrap_or_default();
         }
     }
     f
-}
-
-/// The words the listening card shows: the live words, else "Starting the speech engine" or "Speak now" (N19).
-pub fn live_line(text: &str, starting: bool) -> &str {
-    if !text.is_empty() {
-        text
-    } else if starting {
-        texts::STARTING
-    } else {
-        texts::SPEAK_NOW
-    }
 }
 
 /// Whether showing `next` hands the card the inks of the theme in front (N32): at each outside start, which is the
 /// first listening face after anything else, and whenever the card was hidden.
 pub fn wants_inks(was_shown: bool, prev: Option<&Face>, next: &Face) -> bool {
     !was_shown || (next.phase == 1 && prev.is_none_or(|p| p.phase != 1))
+}
+
+/// The picker box's height in css px: two hairlines and 12 px of padding (counted as 14), 30 per row, 20 per group
+/// line. Nine rows of one copy: 284.
+pub fn picker_h(items: &[Item]) -> u32 {
+    let rows = items.iter().filter(|i| !i.header).count() as u32;
+    let groups = items.iter().filter(|i| i.header).count() as u32;
+    2 + 12 + ROW_H * rows + GROUP_H * groups
+}
+
+/// The window for a face (2026-12-15 spec, section 7), in css px, and the chip's anchor above the window's foot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WidgetSize {
+    pub w: u32,
+    pub h: u32,
+    /// The chip's (or the picker's) bottom edge this far above the window's bottom.
+    pub foot: u32,
+}
+
+/// The window's size for a face: the chip (116 x 56), the chip with its toast (`max(116, toast_w + 36)` wide, 56 + 8
+/// + the toast's height, at most 480 wide), or the picker (`256 + 56` x `picker_h + 28 + 22`). A flat surface (no
+/// alpha) has no room for shadows: the boxes alone.
+pub fn widget_size(picker: Option<u32>, toast: Option<(u32, u32)>, flat: bool) -> WidgetSize {
+    match (picker, flat) {
+        (Some(ph), false) => WidgetSize {
+            w: PICKER_W + 2 * PICKER_SIDE,
+            h: ph + PICKER_SIDE + PICKER_FOOT,
+            foot: PICKER_FOOT,
+        },
+        (Some(ph), true) => WidgetSize {
+            w: PICKER_W,
+            h: ph,
+            foot: 0,
+        },
+        (None, false) => match toast {
+            Some((tw, th)) => WidgetSize {
+                w: (tw + 36).clamp(CHIP_W, MAX_W),
+                h: CHIP_H + 8 + th,
+                foot: CHIP_FOOT,
+            },
+            None => WidgetSize {
+                w: CHIP_W,
+                h: CHIP_H,
+                foot: CHIP_FOOT,
+            },
+        },
+        (None, true) => match toast {
+            Some((tw, th)) => WidgetSize {
+                w: tw.clamp(80, MAX_W),
+                h: 28 + 8 + th,
+                foot: 0,
+            },
+            None => WidgetSize {
+                w: 80,
+                h: 28,
+                foot: 0,
+            },
+        },
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -229,13 +304,14 @@ pub struct Bounds {
     pub h: i32,
 }
 
-/// The widget's rectangle on a monitor: `work` is the monitor's work area, `scale` its scaling, `css_h` the face's
-/// height. Centred, `LIFT` css px above the work area's foot (N18). A face taller than the work area is capped
-/// to it and its top kept on the monitor (the pick list then scrolls in the card, rule 1344).
-pub fn bounds_for(work: Bounds, scale: f64, css_h: u32) -> Bounds {
-    let w = (f64::from(WIDTH) * scale).round() as i32;
-    let h = ((f64::from(css_h) * scale).round() as i32).min(work.h.max(0));
-    let lift = (f64::from(LIFT) * scale).round() as i32;
+/// The widget's rectangle on a monitor: `work` is the monitor's work area, `scale` its scaling, `size` the face's
+/// window. Centred, with the chip's bottom edge `ANCHOR` css px above the work area's foot whatever the face. A
+/// window taller than the work area is capped to it and its top kept on the monitor (the pick list then scrolls,
+/// rule 1344).
+pub fn bounds_for(work: Bounds, scale: f64, size: WidgetSize) -> Bounds {
+    let w = (f64::from(size.w) * scale).round() as i32;
+    let h = ((f64::from(size.h) * scale).round() as i32).min(work.h.max(0));
+    let lift = (f64::from(ANCHOR.saturating_sub(size.foot)) * scale).round() as i32;
     let x = work.x + (f64::from(work.w - w) / 2.0).round() as i32;
     let y = (work.y + work.h - h - lift).max(work.y);
     Bounds { x, y, w, h }
@@ -252,43 +328,40 @@ pub struct Display {
 // The inks
 // ---------------------------------------------------------------------------------------------------------------------
 
-/// The theme in front, as the card wears it (PT `look`: `--p-tabs`, `--p-text`, `--p-dim`, `--p-accent-hi`,
-/// `--p-divider`).
+/// The theme in front, as the chip and the picker wear it (2026-12-15 spec, section 7): every colour a theme token,
+/// the failed agent colour for the error face, and whether the theme is light (the shadows and the flame's tone).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Inks {
-    pub ground: slint::Color,
-    pub ink: slint::Color,
+    pub surface: slint::Color,
+    pub divider: slint::Color,
+    pub line: slint::Color,
+    pub text: slint::Color,
+    pub text_soft: slint::Color,
     pub dim: slint::Color,
+    pub icon: slint::Color,
     pub accent: slint::Color,
-    pub edge: slint::Color,
-    /// The warning glyph's ink, held to 3:1 on the ground.
-    pub warn: slint::Color,
-}
-
-/// A slint colour as `#rrggbb`.
-fn hex_of(c: slint::Color) -> String {
-    format!("#{:02x}{:02x}{:02x}", c.red(), c.green(), c.blue())
-}
-
-/// The amber warning, moved until it reads on this ground (it was one fixed colour in every theme).
-fn warn_on(base: slint::Color, ground: slint::Color) -> slint::Color {
-    let held = flare_theme::ansi::ensure_contrast(&hex_of(base), &hex_of(ground), 3.0);
-    match flare_render::color::Rgba::from_hex(&held) {
-        Some(c) => slint::Color::from_rgb_u8(c.r, c.g, c.b),
-        None => slint::Color::from_rgb_u8(0xf0, 0xb4, 0x5a),
-    }
+    pub accent_hi: slint::Color,
+    pub accent_ink: slint::Color,
+    pub failed: slint::Color,
+    pub light: bool,
 }
 
 /// The inks of the main window's theme now.
 pub fn inks_of(app: &crate::AppWindow) -> Inks {
     let t = app.global::<crate::Theme>();
     Inks {
-        ground: t.get_tabs(),
-        ink: t.get_text(),
+        surface: t.get_side_flat(),
+        divider: t.get_divider(),
+        line: t.get_line(),
+        text: t.get_text(),
+        text_soft: t.get_text_soft(),
         dim: t.get_dim(),
-        accent: t.get_accent_hi(),
-        edge: t.get_divider(),
-        warn: warn_on(t.get_widget_warn(), t.get_tabs()),
+        icon: t.get_icon(),
+        accent: t.get_accent(),
+        accent_hi: t.get_accent_hi(),
+        accent_ink: t.get_accent_ink(),
+        failed: app.get_dict_failed(),
+        light: t.get_light(),
     }
 }
 
@@ -806,7 +879,7 @@ pub struct Snapshot {
     pub topmost: bool,
     /// 0 when nothing shows, else the face (1 listening, 2 transcribing, 3 pick, 4 sending, 5 sent, 6 note).
     pub phase: i32,
-    /// The card's head line.
+    /// The face's words (the chip's accessible label).
     pub title: String,
     /// The live words or the heard words.
     pub text: String,
@@ -816,8 +889,12 @@ pub struct Snapshot {
     pub bounds: Bounds,
     /// Where it is now.
     pub parked: bool,
-    /// The face's height in css px.
+    /// The window's size in css px.
+    pub width: u32,
     pub height: u32,
+    /// The chip's face number (tape::ChipFace) and the toast above it.
+    pub chip: i32,
+    pub toast: String,
 }
 
 struct Widget {
@@ -826,17 +903,31 @@ struct Widget {
     shown: bool,
     face: Option<Face>,
     bounds: Bounds,
+    size: WidgetSize,
     e2e: bool,
     /// Whether clicks should pass through (wanted) and whether the window has been told so (applied).
     through: bool,
     applied_through: Option<bool>,
-    /// The monitor chosen at the last show: a height change keeps the card there (Appendix E).
+    /// The monitor chosen at the last show: a size change keeps the chip there (Appendix E).
     display: Option<Display>,
     model: Rc<VecModel<WidgetItem>>,
-    rise: slint::Timer,
+    bars: Rc<VecModel<f32>>,
     settle: slint::Timer,
     /// Polls for the real window until the event loop has made it.
     attach: slint::Timer,
+    /// The chip's frame clock (16 ms, or 390 ms with reduced motion) while it listens or works.
+    frame: slint::Timer,
+    /// The end face's hold, then the leave.
+    leave: slint::Timer,
+    /// The picker's grow and fold.
+    morph: slint::Timer,
+    tape: LevelTape,
+    /// The frame clock's own time, in ms (a frame adds its period), so the dots' phase is deterministic.
+    clock_ms: f64,
+    /// The picker is mounted (growing, open or folding).
+    picker: bool,
+    /// The face waiting for the fold to end.
+    pending: Option<Face>,
     /// The picker is on screen: on macOS a click in another app cancels it (rule 1139).
     picking: bool,
 }
@@ -932,23 +1023,47 @@ fn to_item(i: &Item) -> WidgetItem {
         id: SharedString::from(i.id.as_str()),
         n: i32::from(i.n),
         label: SharedString::from(i.label.as_str()),
-        folder: SharedString::from(i.folder.as_str()),
-        chip: SharedString::from(i.chip.as_str()),
-        reason: SharedString::from(i.reason.as_str()),
-        disabled: i.disabled,
+        agent: i32::from(i.agent),
     }
 }
 
-/// Sets every property of the card to a face (the whole card, not a level update).
-pub fn set_face(comp: &DictationWidget, model: &VecModel<WidgetItem>, f: &Face) {
-    comp.set_phase(f.phase);
-    comp.set_head(SharedString::from(f.title.as_str()));
+/// Puts a face's chip, words and toast on the card (not the picker).
+fn set_chip(comp: &DictationWidget, f: &Face) {
+    comp.set_face(f.chip.number());
     comp.set_starting(f.starting);
+    comp.set_head(SharedString::from(f.title.as_str()));
     comp.set_words(SharedString::from(f.text.as_str()));
-    comp.set_bar(f.bar);
-    comp.set_warn(f.warn);
+    comp.set_toast(SharedString::from(f.toast.as_str()));
+    comp.set_leaving(false);
+}
+
+/// Sets every property of the card to a face at once, with no motion: the scenes and the tests. A pick face shows
+/// the picker open.
+pub fn set_face(comp: &DictationWidget, model: &VecModel<WidgetItem>, f: &Face) {
+    let picking = f.phase == 3;
     model.set_vec(f.items.iter().map(to_item).collect::<Vec<_>>());
-    comp.set_face_h(f.height as f32);
+    comp.set_picker_h(picker_h(&f.items) as f32);
+    comp.set_picking(picking);
+    comp.set_open(picking);
+    set_chip(comp, f);
+    let size = size_of(comp, f, comp.get_flat());
+    comp.set_win_w(size.w as f32);
+    comp.set_win_h(size.h as f32);
+    comp.set_foot(size.foot as f32);
+}
+
+/// The window size a face needs (the toast measured by the card itself).
+fn size_of(comp: &DictationWidget, f: &Face, flat: bool) -> WidgetSize {
+    if f.phase == 3 {
+        return widget_size(Some(picker_h(&f.items)), None, flat);
+    }
+    let toast = (!f.toast.is_empty()).then(|| {
+        (
+            comp.get_toast_w().ceil() as u32,
+            comp.get_toast_h().ceil() as u32,
+        )
+    });
+    widget_size(None, toast, flat)
 }
 
 impl Widget {
@@ -968,6 +1083,8 @@ impl Widget {
         comp.set_flat(!ALPHA_SURFACE.load(Ordering::Relaxed));
         let model = Rc::new(VecModel::<WidgetItem>::default());
         comp.set_items(ModelRc::from(model.clone()));
+        let bars = Rc::new(VecModel::from(vec![0.0f32; BARS]));
+        comp.set_bars(ModelRc::from(bars.clone()));
         // untimed: a row click only posts one event-loop call and returns at once
         comp.on_pick(|id| on_row_click(id.to_string()));
         let shown = comp.show();
@@ -982,16 +1099,28 @@ impl Widget {
             shown: false,
             face: None,
             bounds: Bounds::default(),
+            size: widget_size(None, None, false),
             e2e,
             through: true,
             applied_through: None,
             display: None,
             model,
-            rise: slint::Timer::default(),
+            bars,
             settle: slint::Timer::default(),
             attach: slint::Timer::default(),
+            frame: slint::Timer::default(),
+            leave: slint::Timer::default(),
+            morph: slint::Timer::default(),
+            tape: LevelTape::new(),
+            clock_ms: 0.0,
+            picker: false,
+            pending: None,
             picking: false,
         })
+    }
+
+    fn reduced(&self) -> bool {
+        self.comp.global::<Motion>().get_reduced()
     }
 
     /// Takes the window's handle once the event loop has made the window (show() only registers it). Styles it, tells
@@ -1025,7 +1154,9 @@ impl Widget {
             move || {
                 tries.set(tries.get() + 1);
                 WIDGET.with(|cell| {
-                    let mut slot = cell.borrow_mut();
+                    let Ok(mut slot) = cell.try_borrow_mut() else {
+                        return;
+                    };
                     let Some(w) = slot.as_mut() else { return };
                     if w.attach() {
                         return;
@@ -1056,40 +1187,153 @@ impl Widget {
             win::prepare(h);
         }
     }
+
     fn apply_inks(&self, i: Inks) {
-        self.comp.set_ground(i.ground);
-        self.comp.set_ink(i.ink);
-        self.comp.set_dim(i.dim);
-        self.comp.set_accent(i.accent);
-        self.comp.set_edge(i.edge);
-        self.comp.set_warn_ink(i.warn);
+        let c = &self.comp;
+        c.set_surface(i.surface);
+        c.set_divider(i.divider);
+        c.set_line(i.line);
+        c.set_ink(i.text);
+        c.set_text_soft(i.text_soft);
+        c.set_dim(i.dim);
+        c.set_icon_ink(i.icon);
+        c.set_accent(i.accent);
+        c.set_accent_hi(i.accent_hi);
+        c.set_accent_ink(i.accent_ink);
+        c.set_failed(i.failed);
+        c.set_light(i.light);
     }
 
-    /// Sets the card to a face. A level or words update on the listening card changes those properties only.
-    fn draw(&mut self, f: &Face) {
-        let same_listening = self.shown
-            && self
-                .face
-                .as_ref()
-                .is_some_and(|p| p.phase == 1 && f.phase == 1);
-        if same_listening {
-            let p = self.face.as_ref();
-            if p.is_none_or(|p| p.text != f.text) {
-                self.comp.set_words(SharedString::from(f.text.as_str()));
-            }
-            if p.is_none_or(|p| p.starting != f.starting) {
-                self.comp.set_starting(f.starting);
-            }
-            self.comp.set_bar(f.bar);
-            self.face = Some(f.clone());
+    /// The chip shows a face: its clock runs while it listens or works; an end face holds, then leaves.
+    fn draw_chip(&mut self, f: &Face) {
+        let prev = self.comp.get_face();
+        if f.chip == ChipFace::Listening && prev != ChipFace::Listening.number() {
+            self.tape.clear();
+        }
+        let same = self
+            .face
+            .as_ref()
+            .is_some_and(|p| p.phase == f.phase && p.chip == f.chip && p.toast == f.toast)
+            && prev == f.chip.number();
+        if same {
+            // A level or words update: those properties only.
+            self.comp.set_words(SharedString::from(f.text.as_str()));
+            self.comp.set_starting(f.starting);
+            self.comp.set_head(SharedString::from(f.title.as_str()));
             return;
         }
-        set_face(&self.comp, &self.model, f);
-        self.face = Some(f.clone());
+        set_chip(&self.comp, f);
+        self.sync_frame(f.chip);
+        self.leave.stop();
+        let end = match f.chip {
+            ChipFace::Done => Some(tape::EndKind::Done),
+            ChipFace::Kept => Some(tape::EndKind::Kept),
+            ChipFace::Error => Some(tape::EndKind::Error),
+            ChipFace::Quiet => Some(tape::EndKind::Quiet),
+            _ => None,
+        };
+        if let Some(kind) = end {
+            let reduced = self.reduced();
+            let hold = tape::hold_ms(kind, reduced);
+            let gone = tape::leave_ms(reduced);
+            let weak = self.comp.as_weak();
+            let step = move || {
+                if let Some(c) = weak.upgrade() {
+                    c.set_leaving(true);
+                }
+            };
+            if hold == 0 {
+                step();
+            }
+            self.leave.start(
+                slint::TimerMode::SingleShot,
+                std::time::Duration::from_millis(hold.max(1)),
+                move || {
+                    step();
+                    WIDGET.with(|cell| {
+                        let Ok(slot) = cell.try_borrow() else { return };
+                        let Some(w) = slot.as_ref() else { return };
+                        let weak = w.comp.as_weak();
+                        w.leave.start(
+                            slint::TimerMode::SingleShot,
+                            std::time::Duration::from_millis(gone.max(1)),
+                            move || {
+                                // The chip is out of the tree; the toast keeps its own time.
+                                if let Some(c) = weak.upgrade() {
+                                    c.set_face(0);
+                                    c.set_leaving(false);
+                                }
+                            },
+                        );
+                    });
+                },
+            );
+        }
+    }
+
+    /// The frame clock runs only while the chip listens or works.
+    fn sync_frame(&mut self, chip: ChipFace) {
+        let want = matches!(chip, ChipFace::Listening | ChipFace::Working);
+        if !want {
+            self.frame.stop();
+            return;
+        }
+        if self.frame.running() {
+            return;
+        }
+        let every = if self.reduced() {
+            tape::REDUCED_MS as u64
+        } else {
+            16
+        };
+        self.frame.start(
+            slint::TimerMode::Repeated,
+            std::time::Duration::from_millis(every),
+            move || {
+                WIDGET.with(|cell| {
+                    let Ok(mut slot) = cell.try_borrow_mut() else {
+                        return;
+                    };
+                    if let Some(w) = slot.as_mut() {
+                        w.tick(every as f64);
+                    }
+                });
+            },
+        );
+    }
+
+    /// One frame of the chip's clock.
+    fn tick(&mut self, period_ms: f64) {
+        use slint::Model as _;
+        self.clock_ms += period_ms;
+        let now = self.clock_ms;
+        let level = self
+            .face
+            .as_ref()
+            .filter(|f| f.chip == ChipFace::Listening)
+            .map_or(0.0, |f| f.level);
+        let reduced = self.reduced();
+        if reduced {
+            self.tape.reduced_sample(level, now);
+        } else {
+            self.tape.frame(level, now);
+        }
+        for (i, b) in self.tape.bars().iter().enumerate() {
+            if self.bars.row_data(i) != Some(*b) {
+                self.bars.set_row_data(i, *b);
+            }
+        }
+        self.comp
+            .set_frac(if reduced { 0.0 } else { self.tape.frac(now) });
+        self.comp.set_t((now / 1000.0) as f32);
     }
 
     /// Computes where the widget goes on the monitor chosen at show and moves it there (parked under --e2e).
-    fn place(&mut self, height: u32) {
+    fn place(&mut self, size: WidgetSize) {
+        self.size = size;
+        self.comp.set_win_w(size.w as f32);
+        self.comp.set_win_h(size.h as f32);
+        self.comp.set_foot(size.foot as f32);
         let d = self.display.unwrap_or(Display {
             work: Bounds {
                 x: 0,
@@ -1099,7 +1343,7 @@ impl Widget {
             },
             scale: 1.0,
         });
-        self.bounds = bounds_for(d.work, d.scale, height);
+        self.bounds = bounds_for(d.work, d.scale, size);
         self.move_to_bounds();
         if self.shown {
             self.start_settle();
@@ -1107,13 +1351,7 @@ impl Widget {
     }
     fn move_to_bounds(&self) {
         let Some(h) = self.hwnd else { return };
-        let mut b = self.bounds;
-        if self.e2e {
-            let (px, py) = flare_win::window_park::parked_origin();
-            b.x = px;
-            b.y = py;
-        }
-        win::place(h, b);
+        win::place(h, self.bounds_applied());
     }
 
     fn click_through(&mut self, pass: bool) {
@@ -1152,6 +1390,110 @@ impl Widget {
             self.bounds
         }
     }
+
+    /// The picker opens: the window takes the picker's size first, then the chip's box grows into the picker.
+    fn open_picker(&mut self, f: &Face) {
+        self.model
+            .set_vec(f.items.iter().map(to_item).collect::<Vec<_>>());
+        self.comp.set_picker_h(picker_h(&f.items) as f32);
+        self.comp.set_chosen(SharedString::default());
+        self.comp.set_toast(SharedString::default());
+        self.comp.set_face(ChipFace::Working.number());
+        self.comp.set_head(SharedString::from(f.title.as_str()));
+        self.comp.set_words(SharedString::from(f.text.as_str()));
+        self.leave.stop();
+        self.frame.stop();
+        self.pending = None;
+        let flat = self.comp.get_flat();
+        self.place(widget_size(Some(picker_h(&f.items)), None, flat));
+        self.picker = true;
+        self.comp.set_picking(true);
+        if self.reduced() || flat {
+            self.comp.set_open(true);
+            return;
+        }
+        self.comp.set_open(false);
+        let weak = self.comp.as_weak();
+        self.morph.start(
+            slint::TimerMode::SingleShot,
+            std::time::Duration::from_millis(16),
+            move || {
+                if let Some(c) = weak.upgrade() {
+                    c.set_open(true);
+                }
+            },
+        );
+    }
+
+    /// The picker closes onto `f`: the picked row keeps the picked look for 120 ms, the box folds back in 350 ms,
+    /// then the chip shows `f` and the window takes the chip's size.
+    fn fold_picker(&mut self, f: &Face) {
+        if let Some(to) = f.title.strip_prefix("Sending to ")
+            && let Some(row) = f
+                .items
+                .iter()
+                .chain(
+                    self.face
+                        .as_ref()
+                        .map(|p| p.items.as_slice())
+                        .unwrap_or(&[])
+                        .iter(),
+                )
+                .find(|i| !i.header && i.label == to)
+        {
+            self.comp.set_chosen(SharedString::from(row.id.as_str()));
+        }
+        let first = self.pending.is_none();
+        self.pending = Some(f.clone());
+        if !first {
+            return;
+        }
+        if self.reduced() || self.comp.get_flat() {
+            self.end_fold();
+            return;
+        }
+        let weak = self.comp.as_weak();
+        self.morph.start(
+            slint::TimerMode::SingleShot,
+            std::time::Duration::from_millis(PICKED_MS),
+            move || {
+                if let Some(c) = weak.upgrade() {
+                    c.set_open(false);
+                }
+                WIDGET.with(|cell| {
+                    let Ok(slot) = cell.try_borrow() else { return };
+                    let Some(w) = slot.as_ref() else { return };
+                    w.morph.start(
+                        slint::TimerMode::SingleShot,
+                        std::time::Duration::from_millis(MORPH_MS),
+                        || {
+                            WIDGET.with(|cell| {
+                                let Ok(mut slot) = cell.try_borrow_mut() else {
+                                    return;
+                                };
+                                if let Some(w) = slot.as_mut() {
+                                    w.end_fold();
+                                }
+                            });
+                        },
+                    );
+                });
+            },
+        );
+    }
+
+    /// The fold is over: the chip shows the face that waited, the window shrinks to it.
+    fn end_fold(&mut self) {
+        self.morph.stop();
+        self.picker = false;
+        self.comp.set_picking(false);
+        self.comp.set_open(false);
+        if let Some(f) = self.pending.take() {
+            self.draw_chip(&f);
+            let size = size_of(&self.comp, &f, self.comp.get_flat());
+            self.place(size);
+        }
+    }
 }
 
 /// Shows `face` (or hides the widget for `None`). `inks` is asked only at an outside start (N32). UI thread only.
@@ -1173,38 +1515,41 @@ pub fn set(face: Option<&OverlayState>, inks: &dyn Fn() -> Option<Inks>, e2e: bo
         {
             w.apply_inks(i);
         }
-        let height_changed = w.face.as_ref().is_none_or(|p| p.height != f.height);
         if w.hwnd.is_none() {
             w.attach();
         } else {
             w.keep_style();
         }
-        w.draw(&f);
-        w.click_through(f.phase != 3);
-        if w.picking != (f.phase == 3) {
-            w.picking = f.phase == 3;
-            picking_changed(w.picking);
-        }
         if !was_shown {
             w.display = source_display();
         }
-        if !was_shown || height_changed {
-            w.place(f.height);
+        let pick = f.phase == 3;
+        if pick {
+            if !w.picker {
+                w.open_picker(&f);
+            }
+        } else if w.picker {
+            w.fold_picker(&f);
+        } else {
+            w.draw_chip(&f);
+            let size = size_of(&w.comp, &f, w.comp.get_flat());
+            if !was_shown || size != w.size {
+                w.place(size);
+            }
+        }
+        w.face = Some(f.clone());
+        w.click_through(!pick);
+        if w.picking != pick {
+            w.picking = pick;
+            picking_changed(pick);
         }
         if !was_shown {
             w.shown = true;
-            w.comp.set_risen(false);
+            if !pick {
+                let size = w.size;
+                w.place(size);
+            }
             w.show_now();
-            let weak = w.comp.as_weak();
-            w.rise.start(
-                slint::TimerMode::SingleShot,
-                std::time::Duration::from_millis(16),
-                move || {
-                    if let Some(c) = weak.upgrade() {
-                        c.set_risen(true);
-                    }
-                },
-            );
         }
         if w.hwnd.is_none() {
             w.start_attach_timer();
@@ -1225,11 +1570,19 @@ pub fn hide() {
             w.picking = false;
             picking_changed(false);
         }
-        w.rise.stop();
         w.settle.stop();
+        w.frame.stop();
+        w.leave.stop();
+        w.morph.stop();
+        w.picker = false;
+        w.pending = None;
         w.display = None;
         w.face = None;
-        w.comp.set_phase(0);
+        w.comp.set_face(0);
+        w.comp.set_picking(false);
+        w.comp.set_open(false);
+        w.comp.set_toast(SharedString::default());
+        w.comp.set_leaving(false);
         if let Some(h) = w.hwnd {
             win::hide(h);
         }
@@ -1244,6 +1597,9 @@ pub fn close() {
                 picking_changed(false);
             }
             w.attach.stop();
+            w.frame.stop();
+            w.leave.stop();
+            w.morph.stop();
             if let Some(h) = w.hwnd {
                 win::hide(h);
             }
@@ -1272,7 +1628,10 @@ pub fn snapshot() -> Snapshot {
             items: f.map(|f| f.items.clone()).unwrap_or_default(),
             bounds: w.bounds,
             parked: w.e2e,
-            height: f.map_or(0, |f| f.height),
+            width: if w.shown { w.size.w } else { 0 },
+            height: if w.shown { w.size.h } else { 0 },
+            chip: if w.shown { w.comp.get_face() } else { 0 },
+            toast: w.comp.get_toast().to_string(),
         }
     })
 }
