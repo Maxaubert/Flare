@@ -3574,7 +3574,9 @@ remove account, add new ones there too".
 - **How accounts work.** The default account is your own `~/.claude` or `~/.codex` and Flare never writes in it. An
   extra account is a folder in the profile (`accounts/<ai>/<id>`), linked back to your setup by junctions (folders)
   and hard links made again before a session (files). New tabs get `CLAUDE_CONFIG_DIR` or `CODEX_HOME` for an extra
-  account in use; the default adds no variable. The quick view's numbers follow the account in use. agy keeps one
+  account in use; the default adds no variable. A new Claude account starts already set up (2026-12-15): no theme or
+  setup screens, the folders you trusted are trusted, and your MCP servers and own themes are there (rule 1624).
+  The quick view's numbers follow the account in use. agy keeps one
   login on this PC for now, so it has no Add account.
 - **Open tabs follow the switch (Claude).** Max, 2026-12-13: "i want old tabs to update to the new account, i usually
   wanna use it when my weekly usage is up". Every account of an AI shares your conversations (Claude's `projects`,
@@ -3590,4 +3592,4 @@ remove account, add new ones there too".
   in the "Claude sessions" menu stands: the tab is not started again. Removing the account in use moves the open
   Claude tabs to the default account, else to the next one.
 - **Spec.** `docs/superpowers/specs/2026-12-13-accounts-design.md`. Rules 1533 to 1546, 1582 to 1587 and
-  1600 to 1609, and 1617.
+  1600 to 1609, 1617, 1623 and 1624.

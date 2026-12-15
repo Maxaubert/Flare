@@ -16,6 +16,8 @@ use std::time::Duration;
 
 use serde_json::Value;
 
+type JsonMap = serde_json::Map<String, Value>;
+
 pub use flare_settings::accounts::{
     AIS, Accounts, DEFAULT_ID, Email, avatar_rel, dir_rel, initial, multi,
 };
@@ -42,13 +44,14 @@ pub const AVATAR_MAX_BYTES: u64 = 20 * 1024 * 1024;
 /// The setup a new Claude account shares with the user's own `~/.claude` (rule 1539): folders as junctions, files as
 /// hard links made again before each session start. The login stays per account; the conversations are shared through
 /// [`link_history`] (rule 1543).
-pub const CLAUDE_SHARED_DIRS: [&str; 6] = [
+pub const CLAUDE_SHARED_DIRS: [&str; 7] = [
     "hooks",
     "skills",
     "plugins",
     "agents",
     "commands",
     "output-styles",
+    "themes",
 ];
 pub const CLAUDE_SHARED_FILES: [&str; 4] = [
     "settings.json",
@@ -617,91 +620,265 @@ pub fn link_shared(ai: &str, main: &Path, acct: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Copies Claude Code's rejected `ANTHROPIC_API_KEY` choices (`customApiKeyResponses.rejected`) from the user's own
-/// `.claude.json` (`main_json`, read-only) into an extra account's `.claude.json` inside `acct`.
-///
-/// Without this, a user who has `ANTHROPIC_API_KEY` in the OS environment (rejected in `~/.claude.json`) is prompted
-/// again in every new Claude account; approving it makes Claude run as API key instead of the claude.ai login and
-/// blocks resuming sessions from other accounts. Keys already approved or rejected in `acct` are left as they are,
-/// `main_json` is never written, and a seeded file holds no `oauthAccount` or `primaryApiKey` (rule 1617 still reads
-/// an abandoned sign-in as signed out).
-pub fn seed_claude_api_key_rejections(main_json: &Path, acct: &Path) -> std::io::Result<bool> {
-    // sync-ok: the accounts worker or a tab's start worker
-    let Ok(main_text) = std::fs::read_to_string(main_json) else {
-        return Ok(false);
-    };
-    let Ok(main_val) = serde_json::from_str::<Value>(&main_text) else {
-        return Ok(false);
-    };
-    let rejected: Vec<String> = main_val
-        .pointer("/customApiKeyResponses/rejected")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default();
-    if rejected.is_empty() {
-        return Ok(false);
+/// How long a seed waits for a Claude that is saving its `.claude.json` (a save takes a few ms), in steps of 25 ms.
+const SEED_WAIT_STEPS: u32 = 20;
+
+/// Whether `v` is what Claude writes by itself where nothing was chosen: nothing, false or empty.
+fn no_choice(v: Option<&Value>) -> bool {
+    match v {
+        None | Some(Value::Null | Value::Bool(false)) => true,
+        Some(Value::Array(a)) => a.is_empty(),
+        Some(Value::Object(o)) => o.is_empty(),
+        Some(_) => false,
     }
-    let dest = acct.join(".claude.json");
-    if is_link(&dest) {
-        return Ok(false);
+}
+
+/// Adds the MCP servers of `from` that `to` has no server of the same name for.
+fn fill_servers(from: &JsonMap, to: &mut JsonMap) {
+    let Some(servers) = from.get("mcpServers").and_then(Value::as_object) else {
+        return;
+    };
+    if servers.is_empty() {
+        return;
     }
-    // sync-ok: the accounts worker or a tab's start worker
-    let mut doc = match std::fs::read_to_string(&dest) {
-        Ok(text) => match serde_json::from_str::<Value>(&text) {
-            Ok(Value::Object(map)) => map,
-            _ => return Ok(false),
-        },
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => serde_json::Map::new(),
-        Err(e) => return Err(e),
-    };
-    let resp_val = doc
-        .entry("customApiKeyResponses")
-        .or_insert_with(|| serde_json::json!({"approved": [], "rejected": []}));
-    let Some(resp) = resp_val.as_object_mut() else {
-        return Ok(false);
-    };
-    let approved_set: std::collections::HashSet<String> = match resp.get("approved") {
-        None => {
-            resp.insert("approved".to_string(), Value::Array(Vec::new()));
-            std::collections::HashSet::new()
+    let own = to
+        .entry("mcpServers")
+        .or_insert_with(|| Value::Object(JsonMap::new()));
+    if let Some(own) = own.as_object_mut() {
+        for (name, server) in servers {
+            own.entry(name.as_str()).or_insert_with(|| server.clone());
         }
-        Some(Value::Array(arr)) => arr
-            .iter()
+    }
+}
+
+/// Adds the rejected API keys of `from` that `to` neither approved nor rejected (rule 1623).
+fn fill_rejected_keys(from: &JsonMap, to: &mut JsonMap) {
+    let words = |v: Option<&Value>| -> Vec<String> {
+        v.and_then(Value::as_array)
+            .into_iter()
+            .flatten()
             .filter_map(Value::as_str)
+            .filter(|s| !s.is_empty())
             .map(str::to_string)
-            .collect(),
-        Some(_) => return Ok(false),
+            .collect()
     };
-    let rej_val = resp
-        .entry("rejected")
-        .or_insert_with(|| Value::Array(Vec::new()));
-    let Some(rej_arr) = rej_val.as_array_mut() else {
-        return Ok(false);
-    };
-    let mut changed = false;
-    for key in rejected {
-        let already =
-            approved_set.contains(&key) || rej_arr.iter().any(|v| v.as_str() == Some(key.as_str()));
-        if !already {
-            rej_arr.push(Value::String(key));
-            changed = true;
+    const KEY: &str = "customApiKeyResponses";
+    let own = |list: &str| words(to.get(KEY).and_then(|r| r.get(list)));
+    let (approved, rejected) = (own("approved"), own("rejected"));
+    let new: Vec<_> = words(from.get(KEY).and_then(|r| r.get("rejected")))
+        .into_iter()
+        .filter(|k| !approved.contains(k) && !rejected.contains(k))
+        .map(Value::String)
+        .collect();
+    if new.is_empty() {
+        return;
+    }
+    let own = to
+        .entry(KEY)
+        .or_insert_with(|| serde_json::json!({"approved": [], "rejected": []}));
+    if let Some(own) = own.as_object_mut() {
+        let list = own
+            .entry("rejected")
+            .or_insert_with(|| Value::Array(Vec::new()));
+        if let Some(list) = list.as_array_mut() {
+            list.extend(new);
         }
     }
-    if !changed {
+}
+
+/// Fills one folder's entry (`projects.<path>`) from the default account's.
+fn fill_folder(from: &JsonMap, to: &mut JsonMap) {
+    let yes = |m: &JsonMap, k: &str| m.get(k).and_then(Value::as_bool) == Some(true);
+    const TRUST: &str = "hasTrustDialogAccepted";
+    if yes(from, TRUST) && no_choice(to.get(TRUST)) {
+        to.insert(TRUST.to_string(), Value::Bool(true));
+    }
+    const TOOLS: &str = "allowedTools";
+    if let Some(tools) = from.get(TOOLS)
+        && !no_choice(Some(tools))
+        && no_choice(to.get(TOOLS))
+    {
+        to.insert(TOOLS.to_string(), tools.clone());
+    }
+    fill_servers(from, to);
+    // Claude never writes this one by itself: an empty list is a server turned on again.
+    const OFF: &str = "disabledMcpServers";
+    if let Some(off) = from.get(OFF)
+        && !no_choice(Some(off))
+        && !to.contains_key(OFF)
+    {
+        to.insert(OFF.to_string(), off.clone());
+    }
+    // One question with two flags: an answer of either kind is the account's own.
+    const INCLUDES: [&str; 2] = [
+        "hasClaudeMdExternalIncludesApproved",
+        "hasClaudeMdExternalIncludesWarningShown",
+    ];
+    if INCLUDES.iter().any(|k| yes(from, k)) && INCLUDES.iter().all(|k| no_choice(to.get(*k))) {
+        for k in INCLUDES {
+            to.insert(k.to_string(), Value::Bool(yes(from, k)));
+        }
+    }
+}
+
+/// Fills an extra account's `.claude.json` (`to`) with the setup of the default account's (`from`), rule 1624: only what
+/// `to` lacks, and only the names written here. Anything tied to a login, an id or a cache is not one of them.
+fn fill_claude_setup(from: &JsonMap, to: &mut JsonMap) {
+    fill_rejected_keys(from, to);
+    const DONE: &str = "hasCompletedOnboarding";
+    if from.get(DONE) == Some(&Value::Bool(true)) && no_choice(to.get(DONE)) {
+        to.insert(DONE.to_string(), Value::Bool(true));
+    }
+    fill_servers(from, to);
+    let Some(folders) = from.get("projects").and_then(Value::as_object) else {
+        return;
+    };
+    let mut own = match to.get("projects") {
+        None => JsonMap::new(),
+        Some(Value::Object(o)) => o.clone(),
+        Some(_) => return,
+    };
+    for (path, folder) in folders {
+        let Some(folder) = folder.as_object() else {
+            continue;
+        };
+        let mut entry = match own.get(path) {
+            None => JsonMap::new(),
+            Some(Value::Object(o)) => o.clone(),
+            Some(_) => continue,
+        };
+        fill_folder(folder, &mut entry);
+        if !entry.is_empty() {
+            own.insert(path.clone(), Value::Object(entry));
+        }
+    }
+    if !own.is_empty() {
+        to.insert("projects".to_string(), Value::Object(own));
+    }
+}
+
+/// Claude Code's own lock on a `.claude.json`: the folder `.claude.json.lock` beside it, made before a save and removed
+/// after it (seen with 2.1.347). Claude waits about 1.3 s for one that is held, and takes over one left behind.
+struct ClaudeLock(PathBuf);
+
+impl ClaudeLock {
+    /// None while another program holds it. One that is there is never taken away.
+    fn take(file: &Path) -> std::io::Result<Option<ClaudeLock>> {
+        let mut name = file.as_os_str().to_os_string();
+        name.push(".lock");
+        let lock = PathBuf::from(name);
+        for step in 0..SEED_WAIT_STEPS {
+            if step > 0 {
+                // sync-ok: the accounts worker or a tab's start worker
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            // sync-ok: the accounts worker or a tab's start worker
+            match std::fs::create_dir(&lock) {
+                Ok(()) => return Ok(Some(ClaudeLock(lock))),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(None)
+    }
+}
+
+impl Drop for ClaudeLock {
+    fn drop(&mut self) {
+        // sync-ok: the accounts worker or a tab's start worker
+        let _ = std::fs::remove_dir(&self.0);
+    }
+}
+
+/// The text of `file`, or None when there is no such file.
+fn text_at(file: &Path) -> std::io::Result<Option<String>> {
+    // sync-ok: the accounts worker or a tab's start worker
+    match std::fs::read_to_string(file) {
+        Ok(t) => Ok(Some(t)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Gives an extra Claude account the setup of the default one (rule 1624): the first-run screens count as done, a
+/// folder trusted there is trusted here, and the user's MCP servers and rejected API keys (rule 1623) are here too.
+/// `main_json`, the default account's `.claude.json`, is only read. True when the account's file was written.
+///
+/// The account's file can belong to a running Claude, so it is read and written under Claude's own lock, and not at all
+/// when that stays held: the next relink does it. A file that is not JSON, or that is a link, is left alone.
+pub fn seed_claude_setup(main_json: &Path, acct: &Path) -> std::io::Result<bool> {
+    seed_claude_setup_with(main_json, acct, &mut || {})
+}
+
+/// [`seed_claude_setup`], with `before_save` run just before the account's file is looked at for the last time (a test
+/// seam).
+fn seed_claude_setup_with(
+    main_json: &Path,
+    acct: &Path,
+    before_save: &mut dyn FnMut(),
+) -> std::io::Result<bool> {
+    let Some(Ok(Value::Object(main))) = text_at(main_json)?.map(|t| serde_json::from_str(&t))
+    else {
+        return Ok(false);
+    };
+    let dest = acct.join(".claude.json");
+    // sync-ok: the accounts worker or a tab's start worker
+    if !acct.is_dir() || is_link(&dest) {
         return Ok(false);
     }
+    let Some(_lock) = ClaudeLock::take(&dest)? else {
+        log::info!("accounts: a Claude account's setup waits, its file is in use");
+        return Ok(false);
+    };
+    let tmp = acct.join(".claude.json.flare.tmp");
+    // Claude saves without its lock when it ends: a file that changed since it was read is read again.
+    for _ in 0..3 {
+        let old = text_at(&dest)?;
+        let own = match old.as_deref().map(serde_json::from_str::<Value>) {
+            None => JsonMap::new(),
+            Some(Ok(Value::Object(own))) => own,
+            Some(_) => return Ok(false),
+        };
+        let mut new = own.clone();
+        fill_claude_setup(&main, &mut new);
+        if new == own {
+            return Ok(false);
+        }
+        let text = serde_json::to_string_pretty(&new).map_err(std::io::Error::other)?;
+        write_owner_only(&tmp, &text)?;
+        before_save();
+        let saved = match old {
+            // A link never replaces a file that came meanwhile, a rename would.
+            // sync-ok: the accounts worker or a tab's start worker
+            None => match std::fs::hard_link(&tmp, &dest) {
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+                r => r.map(|()| true),
+            },
+            Some(old) => match text_at(&dest) {
+                // sync-ok: the accounts worker or a tab's start worker
+                Ok(Some(now)) if now == old => std::fs::rename(&tmp, &dest).map(|()| true),
+                Ok(_) => Ok(false),
+                Err(e) => Err(e),
+            },
+        };
+        // sync-ok: the accounts worker or a tab's start worker; Flare's own temp file
+        let _ = std::fs::remove_file(&tmp);
+        if saved? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Writes a new file only its owner may read: a `.claude.json` can hold an MCP server's keys.
+fn write_owner_only(path: &Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write as _;
+    // sync-ok: the accounts worker or a tab's start worker; one a crash left behind
+    let _ = std::fs::remove_file(path);
     // sync-ok: the accounts worker or a tab's start worker
-    std::fs::create_dir_all(acct)?;
-    let out = serde_json::to_string_pretty(&Value::Object(doc)).map_err(std::io::Error::other)?;
+    let mut f = flare_win::private_file::create_private_new(path)?;
     // sync-ok: the accounts worker or a tab's start worker
-    flare_settings::atomic::write_atomic(&dest, &out)?;
-    Ok(true)
+    f.write_all(text.as_bytes()).and_then(|()| f.sync_all())
 }
 
 /// Removes a link itself, never what it points at.
@@ -1145,17 +1322,18 @@ impl RealIo {
 
     fn claude_main_json(&self) -> Option<PathBuf> {
         let home = self.home.as_deref()?;
+        // The tests never read the folder of the account they happen to run under.
         let env = std::env::var_os(CLAUDE_VAR)
-            .filter(|v| !v.is_empty())
+            .filter(|v| !v.is_empty() && !cfg!(test))
             .map(PathBuf::from);
         Some(claude_paths(home, None, env.as_deref()).1)
     }
 
-    fn seed_claude_api_key_rejections(&self, acct: &Path) {
+    fn seed_claude_setup(&self, acct: &Path) {
         if let Some(main_json) = self.claude_main_json()
-            && let Err(e) = seed_claude_api_key_rejections(&main_json, acct)
+            && let Err(e) = seed_claude_setup(&main_json, acct)
         {
-            log::warn!("accounts: could not seed Claude API key rejections: {e}");
+            log::warn!("accounts: the setup of a Claude account could not be filled: {e}");
         }
     }
 
@@ -1355,7 +1533,7 @@ impl AccountsIo for RealIo {
                 link_shared(ai, &main, &acct)?;
                 link_history(ai, &main, &acct)?;
                 if ai == "claude" {
-                    self.seed_claude_api_key_rejections(&acct);
+                    self.seed_claude_setup(&acct);
                 }
                 Ok(())
             }
@@ -1380,7 +1558,7 @@ impl AccountsIo for RealIo {
             log::warn!("accounts: the shared setup of a {ai} account could not be linked: {e}");
         }
         if ai == "claude" {
-            self.seed_claude_api_key_rejections(&acct);
+            self.seed_claude_setup(&acct);
         }
         match link_history(ai, &main, &acct) {
             Ok(()) => true,
@@ -2412,6 +2590,240 @@ mod tests {
         assert_eq!(io.load().claude.list.len(), 3);
     }
 
+    /// A home with a default Claude account and an empty profile beside it: temp folders and made-up words only.
+    fn seed_home(t: &Path, main: &Value) -> RealIo {
+        let home = t.join("home");
+        std::fs::create_dir_all(home.join(".claude").join("themes")).unwrap();
+        std::fs::create_dir_all(home.join(".claude").join("projects")).unwrap();
+        std::fs::write(home.join(".claude.json"), main.to_string()).unwrap();
+        RealIo {
+            profile: t.join("profile"),
+            home: Some(home),
+        }
+    }
+
+    fn json_at(p: &Path) -> Value {
+        serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap()
+    }
+
+    /// What Claude writes for a folder by itself, with nothing chosen but the trust (2.1.347).
+    fn claudes_own_entry(trust: bool) -> Value {
+        serde_json::json!({
+            "allowedTools": [], "mcpContextUris": [], "mcpServers": {}, "enabledMcpjsonServers": [],
+            "disabledMcpjsonServers": [], "hasTrustDialogAccepted": trust,
+            "hasClaudeMdExternalIncludesApproved": false, "hasClaudeMdExternalIncludesWarningShown": false,
+        })
+    }
+
+    /// Rule 1624: a new Claude account has the first-run answers, the MCP servers and the per-folder choices of the
+    /// default one, nothing tied to a login, and still reads as signed out (rule 1617).
+    #[test]
+    fn a_new_claude_account_starts_set_up() {
+        let t = tempfile::tempdir().unwrap();
+        let main = serde_json::json!({
+            "hasCompletedOnboarding": true,
+            "lastOnboardingVersion": "2.1.63",
+            "numStartups": 7,
+            "oauthAccount": {"emailAddress": "main@example.com"},
+            "primaryApiKey": "not-a-key",
+            "userID": "main-user",
+            "machineID": "main-machine",
+            "knownAccounts": {"a": 1},
+            "cachedGrowthBookFeatures": {"a": 1},
+            "customApiKeyResponses": {"approved": ["yes-suffix"], "rejected": ["no-suffix"]},
+            "mcpServers": {"one": {"command": "one", "env": {"A": "b"}}},
+            "projects": {
+                "C:/work/app": {
+                    "hasTrustDialogAccepted": true,
+                    "allowedTools": ["Bash(npm test:*)"],
+                    "mcpServers": {"local": {"command": "local"}},
+                    "disabledMcpServers": ["one"],
+                    "hasClaudeMdExternalIncludesApproved": false,
+                    "hasClaudeMdExternalIncludesWarningShown": true,
+                    "enabledMcpjsonServers": ["old"],
+                    "disabledMcpjsonServers": ["older"],
+                    "lastSessionId": "s",
+                    "lastCost": 1.5,
+                },
+                "c:/work/app": {"hasTrustDialogAccepted": true},
+                "C:/not/accepted": claudes_own_entry(false),
+            },
+        });
+        let io = seed_home(t.path(), &main);
+        let main_json = t.path().join("home").join(".claude.json");
+        let before = std::fs::read(&main_json).unwrap();
+        io.make("claude", "3fa9c2d1").unwrap();
+        let acct = account_dir(&io.profile, "claude", "3fa9c2d1").unwrap();
+        assert_eq!(
+            json_at(&acct.join(".claude.json")),
+            serde_json::json!({
+                "customApiKeyResponses": {"approved": [], "rejected": ["no-suffix"]},
+                "hasCompletedOnboarding": true,
+                "mcpServers": {"one": {"command": "one", "env": {"A": "b"}}},
+                "projects": {
+                    "C:/work/app": {
+                        "hasTrustDialogAccepted": true,
+                        "allowedTools": ["Bash(npm test:*)"],
+                        "mcpServers": {"local": {"command": "local"}},
+                        "disabledMcpServers": ["one"],
+                        "hasClaudeMdExternalIncludesApproved": false,
+                        "hasClaudeMdExternalIncludesWarningShown": true,
+                    },
+                    "c:/work/app": {"hasTrustDialogAccepted": true},
+                },
+            })
+        );
+        assert_eq!(std::fs::read(&main_json).unwrap(), before);
+        assert!(is_link(&acct.join("themes")), "the user's own themes too");
+        assert!(!acct.join(".claude.json.lock").exists());
+        assert!(!may_hold_login("claude", &acct));
+        assert_eq!(
+            io.discard_with("claude", "3fa9c2d1", &|| Some(false))
+                .unwrap(),
+            Login::No
+        );
+        assert!(!acct.exists(), "a given-up sign-in leaves nothing");
+        assert!(
+            t.path()
+                .join("home")
+                .join(".claude")
+                .join("themes")
+                .is_dir()
+        );
+    }
+
+    /// Rule 1624: what Claude writes by itself is no choice and is filled; every choice made in the account stays.
+    #[test]
+    fn a_relink_fills_what_an_account_lacks_and_keeps_its_choices() {
+        let t = tempfile::tempdir().unwrap();
+        let main = serde_json::json!({
+            "hasCompletedOnboarding": true,
+            "mcpServers": {"one": {"command": "main"}, "two": {"command": "two"}},
+            "projects": {
+                "C:/default": {
+                    "hasTrustDialogAccepted": true, "allowedTools": ["A"], "mcpServers": {"l": {"command": "l"}},
+                    "hasClaudeMdExternalIncludesApproved": true, "hasClaudeMdExternalIncludesWarningShown": true,
+                },
+                "C:/chosen": {
+                    "hasTrustDialogAccepted": true, "allowedTools": ["A"], "mcpServers": {"l": {"command": "main"}},
+                    "disabledMcpServers": ["one"],
+                    "hasClaudeMdExternalIncludesApproved": true, "hasClaudeMdExternalIncludesWarningShown": true,
+                },
+            },
+        });
+        let io = seed_home(t.path(), &main);
+        io.make("claude", "3fa9c2d1").unwrap();
+        let file = account_dir(&io.profile, "claude", "3fa9c2d1")
+            .unwrap()
+            .join(".claude.json");
+        let chosen = serde_json::json!({
+            "hasTrustDialogAccepted": true, "allowedTools": ["B"], "mcpServers": {"l": {"command": "own"}},
+            "disabledMcpServers": [],
+            "hasClaudeMdExternalIncludesApproved": false, "hasClaudeMdExternalIncludesWarningShown": true,
+        });
+        // "/logout" in Claude sets `hasCompletedOnboarding` to false.
+        let own = serde_json::json!({
+            "hasCompletedOnboarding": false,
+            "oauthAccount": {"emailAddress": "own@example.com"},
+            "userID": "own-user",
+            "mcpServers": {"one": {"command": "own"}},
+            "projects": {"C:/default": claudes_own_entry(true), "C:/chosen": chosen, "C:/own": {"lastCost": 2}},
+        });
+        std::fs::write(&file, own.to_string()).unwrap();
+        assert!(io.relink("claude", "3fa9c2d1"));
+        let got = json_at(&file);
+        assert_eq!(got["hasCompletedOnboarding"], true);
+        assert_eq!(got["oauthAccount"], own["oauthAccount"]);
+        assert_eq!(got["userID"], "own-user");
+        assert_eq!(
+            got["mcpServers"],
+            serde_json::json!({"one": {"command": "own"}, "two": {"command": "two"}})
+        );
+        assert_eq!(got["projects"]["C:/chosen"], own["projects"]["C:/chosen"]);
+        assert_eq!(got["projects"]["C:/own"], own["projects"]["C:/own"]);
+        let filled = &got["projects"]["C:/default"];
+        assert_eq!(filled["allowedTools"], serde_json::json!(["A"]));
+        assert_eq!(filled["mcpServers"]["l"]["command"], "l");
+        assert_eq!(filled["hasClaudeMdExternalIncludesApproved"], true);
+        assert_eq!(filled["hasClaudeMdExternalIncludesWarningShown"], true);
+        // Nothing is lacking now: the file is not written again.
+        let stamp = std::fs::metadata(&file).unwrap().modified().unwrap();
+        assert!(io.relink("claude", "3fa9c2d1"));
+        assert_eq!(std::fs::metadata(&file).unwrap().modified().unwrap(), stamp);
+    }
+
+    /// Rule 1624: a default account that answered nothing gives nothing.
+    #[test]
+    fn an_unused_default_account_seeds_nothing() {
+        let t = tempfile::tempdir().unwrap();
+        let main = serde_json::json!({
+            "hasCompletedOnboarding": false, "mcpServers": {}, "userID": "u",
+            "projects": {"C:/a": claudes_own_entry(false)},
+        });
+        let io = seed_home(t.path(), &main);
+        io.make("claude", "3fa9c2d1").unwrap();
+        let acct = account_dir(&io.profile, "claude", "3fa9c2d1").unwrap();
+        assert!(!acct.join(".claude.json").exists());
+    }
+
+    /// Rule 1624: while a Claude holds its own lock on the file nothing is written, and the next relink does it.
+    #[test]
+    fn a_seed_waits_for_claudes_lock() {
+        let t = tempfile::tempdir().unwrap();
+        let main = serde_json::json!({"hasCompletedOnboarding": true});
+        let io = seed_home(t.path(), &main);
+        let acct = account_dir(&io.profile, "claude", "3fa9c2d1").unwrap();
+        let lock = acct.join(".claude.json.lock");
+        std::fs::create_dir_all(&lock).unwrap();
+        assert!(io.relink("claude", "3fa9c2d1"));
+        assert!(!acct.join(".claude.json").exists());
+        assert!(lock.is_dir(), "another program's lock is never taken away");
+        std::fs::remove_dir(&lock).unwrap();
+        assert!(io.relink("claude", "3fa9c2d1"));
+        assert_eq!(
+            json_at(&acct.join(".claude.json"))["hasCompletedOnboarding"],
+            true
+        );
+        assert!(!lock.exists());
+    }
+
+    /// Rule 1624: a save that Claude makes between the read and the write (its last one takes no lock) is never lost,
+    /// and neither is the seed.
+    #[test]
+    fn a_seed_never_loses_what_claude_saves_meanwhile() {
+        let t = tempfile::tempdir().unwrap();
+        let main_json = t.path().join("main.json");
+        std::fs::write(&main_json, r#"{"hasCompletedOnboarding":true}"#).unwrap();
+        for before in [None, Some(r#"{"numStartups":1}"#)] {
+            let acct = t.path().join(if before.is_some() { "old" } else { "new" });
+            std::fs::create_dir_all(&acct).unwrap();
+            let file = acct.join(".claude.json");
+            if let Some(b) = before {
+                std::fs::write(&file, b).unwrap();
+            }
+            let mut saves = 0;
+            let mut claude = || {
+                saves += 1;
+                if saves == 1 {
+                    std::fs::write(&file, r#"{"numStartups":2}"#).unwrap();
+                }
+            };
+            assert!(seed_claude_setup_with(&main_json, &acct, &mut claude).unwrap());
+            assert_eq!(
+                json_at(&file),
+                serde_json::json!({"numStartups": 2, "hasCompletedOnboarding": true})
+            );
+            let left: Vec<_> = std::fs::read_dir(&acct).unwrap().flatten().collect();
+            assert_eq!(left.len(), 1, "no temp file and no lock stay");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+                assert_eq!(mode & 0o777, 0o600);
+            }
+        }
+    }
+
     /// Rejected `ANTHROPIC_API_KEY` choices from `~/.claude.json` are seeded into an extra account's `.claude.json`
     /// without touching `main_json`, without overriding an explicit approval in the extra account, and without making
     /// an unsigned folder look signed in (rule 1617).
@@ -2423,13 +2835,13 @@ mod tests {
         std::fs::create_dir_all(&acct).unwrap();
 
         // No main file: nothing created.
-        assert!(!seed_claude_api_key_rejections(&main_json, &acct).unwrap());
+        assert!(!seed_claude_setup(&main_json, &acct).unwrap());
         assert!(!acct.join(".claude.json").exists());
 
         // Main file has one rejected key: copied into a new `.claude.json`, and `may_hold_login` stays false.
         let main_body = r#"{"customApiKeyResponses":{"approved":[],"rejected":["key-suffix-1"]}}"#;
         std::fs::write(&main_json, main_body).unwrap();
-        assert!(seed_claude_api_key_rejections(&main_json, &acct).unwrap());
+        assert!(seed_claude_setup(&main_json, &acct).unwrap());
         let seeded: Value =
             serde_json::from_str(&std::fs::read_to_string(acct.join(".claude.json")).unwrap())
                 .unwrap();
@@ -2442,7 +2854,7 @@ mod tests {
             "seeded rejections alone never count as a login (rule 1617)"
         );
         // Running again is a no-op.
-        assert!(!seed_claude_api_key_rejections(&main_json, &acct).unwrap());
+        assert!(!seed_claude_setup(&main_json, &acct).unwrap());
 
         // Existing oauthAccount and explicit approval are preserved; only new unapproved rejections merge in.
         std::fs::write(
@@ -2455,7 +2867,7 @@ mod tests {
             r#"{"oauthAccount":{"emailAddress":"a@example.com"},"customApiKeyResponses":{"approved":["key-suffix-1"],"rejected":[]}}"#,
         )
         .unwrap();
-        assert!(seed_claude_api_key_rejections(&main_json, &acct).unwrap());
+        assert!(seed_claude_setup(&main_json, &acct).unwrap());
         let merged: Value =
             serde_json::from_str(&std::fs::read_to_string(acct.join(".claude.json")).unwrap())
                 .unwrap();
@@ -2474,7 +2886,7 @@ mod tests {
 
         // Corrupt account file is never overwritten.
         std::fs::write(acct.join(".claude.json"), "{ broken").unwrap();
-        assert!(!seed_claude_api_key_rejections(&main_json, &acct).unwrap());
+        assert!(!seed_claude_setup(&main_json, &acct).unwrap());
         assert_eq!(
             std::fs::read_to_string(acct.join(".claude.json")).unwrap(),
             "{ broken"
