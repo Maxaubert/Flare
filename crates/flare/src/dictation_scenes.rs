@@ -165,6 +165,10 @@ pub fn render_with(
             comp.set_bars(ModelRc::new(VecModel::from(SAMPLE_BARS.to_vec())));
             comp.set_frac(0.4);
         }
+        if name == "dictation-widget-pick" {
+            // The picked look on the second row, as the picker 09 mockup shows it.
+            comp.set_chosen("b".into());
+        }
         comp.set_win_w(css.0 as f32);
         comp.set_win_h(css.1 as f32);
         place(&win);

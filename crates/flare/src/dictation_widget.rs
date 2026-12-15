@@ -1236,7 +1236,9 @@ impl Widget {
             ChipFace::Quiet => Some(tape::EndKind::Quiet),
             _ => None,
         };
-        if let Some(kind) = end {
+        // With a toast up the chip stays beside it, and both leave when the service hides the widget (spec 7: "the
+        // toast for 3 s above it, then both leave").
+        if let Some(kind) = end.filter(|_| f.toast.is_empty()) {
             let reduced = self.reduced();
             let hold = tape::hold_ms(kind, reduced);
             let gone = tape::leave_ms(reduced);
@@ -1429,6 +1431,26 @@ impl Widget {
         );
     }
 
+    /// A new list while the picker is up (or folding): the rows, the height and the window follow it, and a fold
+    /// under way is called off.
+    fn refresh_picker(&mut self, f: &Face) {
+        if self.pending.take().is_some() {
+            self.morph.stop();
+            self.comp.set_open(true);
+        }
+        self.comp.set_chosen(SharedString::default());
+        self.model
+            .set_vec(f.items.iter().map(to_item).collect::<Vec<_>>());
+        self.comp.set_picker_h(picker_h(&f.items) as f32);
+        self.comp.set_head(SharedString::from(f.title.as_str()));
+        self.comp.set_words(SharedString::from(f.text.as_str()));
+        let flat = self.comp.get_flat();
+        let size = widget_size(Some(picker_h(&f.items)), None, flat);
+        if size != self.size {
+            self.place(size);
+        }
+    }
+
     /// The picker closes onto `f`: the picked row keeps the picked look for 120 ms, the box folds back in 350 ms,
     /// then the chip shows `f` and the window takes the chip's size.
     fn fold_picker(&mut self, f: &Face) {
@@ -1531,6 +1553,8 @@ pub fn set(face: Option<&OverlayState>, inks: &dyn Fn() -> Option<Inks>, e2e: bo
         if pick {
             if !w.picker {
                 w.open_picker(&f);
+            } else {
+                w.refresh_picker(&f);
             }
         } else if w.picker {
             w.fold_picker(&f);

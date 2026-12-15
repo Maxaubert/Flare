@@ -918,6 +918,77 @@ fn the_window_grows_before_the_picker_and_shrinks_after_the_fold() {
     drop(rig);
 }
 
+/// A new list while the picker is up (a second recording finished): the rows and the window follow it, and a fold
+/// under way is called off.
+#[test]
+#[cfg(windows)]
+fn a_new_list_while_picking_updates_the_rows_and_the_window() {
+    let displays = Rc::new(RefCell::new(monitor(0, 1.0)));
+    let rig = Rig::new(0, displays);
+    show(&pick(vec![row("a", 1, None), row("b", 2, None)]));
+    assert_eq!(crate::dictation_widget::snapshot().height, 74 + 50);
+    show(&pick(vec![row("c", 1, None)]));
+    let s = crate::dictation_widget::snapshot();
+    assert_eq!(s.height, 44 + 50, "the window follows the new list");
+    assert_eq!(
+        s.items.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(),
+        ["c"]
+    );
+    // A list arriving during the fold calls it off: the picker stays.
+    show(&OverlayState::Sending { to: "tab 1".into() });
+    show(&pick(vec![row("d", 1, None), row("e", 2, None)]));
+    for _ in 0..6 {
+        crate::ui_harness::advance_clock(100);
+    }
+    let s = crate::dictation_widget::snapshot();
+    assert_eq!((s.phase, s.width, s.height), (3, 312, 74 + 50), "{s:?}");
+    drop(rig);
+}
+
+/// A note from another app: the window grows for its measured toast, and the chip stays beside the toast until the
+/// service hides the widget; a note with no toast leaves after its hold.
+#[test]
+#[cfg(windows)]
+fn a_note_sizes_the_window_for_its_toast_and_a_plain_end_leaves() {
+    use flare_dictation::tape::ChipFace;
+    let displays = Rc::new(RefCell::new(monitor(0, 1.0)));
+    let rig = Rig::new(0, displays);
+    show(&listening("", 0.0));
+    show(&OverlayState::Note {
+        message: "No Claude session, copied".into(),
+        tone: Tone::Warn,
+    });
+    let s = crate::dictation_widget::snapshot();
+    assert!(s.width > 116, "the window is wider for the toast: {s:?}");
+    assert!(s.height > 56 + 8 + 10, "and taller: {s:?}");
+    assert_eq!(s.toast, "No Claude session, copied");
+    for _ in 0..20 {
+        crate::ui_harness::advance_clock(100);
+    }
+    assert_eq!(
+        crate::dictation_widget::snapshot().chip,
+        ChipFace::Kept.number(),
+        "the chip stays beside its toast"
+    );
+    // Sent: no toast, the check holds 920 ms then leaves in 330 ms.
+    show(&listening("", 0.0));
+    show(&OverlayState::Sent { to: "tab 1".into() });
+    let s = crate::dictation_widget::snapshot();
+    assert_eq!(
+        (s.width, s.height, s.chip),
+        (116, 56, ChipFace::Done.number())
+    );
+    for _ in 0..14 {
+        crate::ui_harness::advance_clock(100);
+    }
+    assert_eq!(
+        crate::dictation_widget::snapshot().chip,
+        0,
+        "the chip has left"
+    );
+    drop(rig);
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // macOS: the floating picker panel (rule 1139), with a stand-in playing the window: nothing is shown, no focus taken
 // ---------------------------------------------------------------------------------------------------------------------
