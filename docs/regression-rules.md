@@ -6350,3 +6350,11 @@ idle sleep stays the keep-awake's (rules 296, 1302); under `--e2e` a counter sta
 options checked on macOS only) and `the_host_holds_app_nap_off_while_a_remote_viewer_follows_a_tab`
 (`ui_tests/agent_flows/remote_flows.rs`). Source: Max, 2026-11-28 ("when i type since it uses ssh, theres a big
 delay"; step 1 approved: measure and quick wins, no push protocol).
+
+## Audit fixes (2026-12-15)
+
+1626. **A canary stuck in a disk call never holds the quit.** Audit 2026-12-15 #1: the watchdog joined `flare-canary`,
+and the quit joins the watchdog, so a canary inside `std::fs::metadata` on a stalled profile disk (the case it exists
+to see) held Flare's quit until the disk answered. The canary now says when it ended; the watchdog waits at most
+`CANARY_QUIT_WAIT_MS` (500 ms) for that, then lets the thread go. A call that comes back after the stop writes no
+`fs-slow` line. Held by `a_canary_stuck_in_a_disk_call_never_holds_the_quit` (`flare-diag/tests/stall_flow.rs`).

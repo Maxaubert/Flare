@@ -31,6 +31,9 @@ pub const FRAME_CRUMBS: usize = 5;
 pub const CRUMB_MAX: usize = 50;
 /// The "never beaten" and "nothing recorded" marker of the atomics.
 const NONE: u64 = u64::MAX;
+/// How long the watchdog waits at its end for a canary still inside its disk call, before it lets the canary go
+/// (rule 1626: a stalled disk never holds the quit).
+pub const CANARY_QUIT_WAIT_MS: u64 = 500;
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -368,6 +371,9 @@ struct Inner {
     canary_busy: AtomicBool,
     stopped: Mutex<bool>,
     wake: Condvar,
+    /// The canary thread has ended (rule 1626).
+    canary_ended: Mutex<bool>,
+    canary_end: Condvar,
 }
 
 /// The watchdog. Cloning shares it.
@@ -394,6 +400,8 @@ impl StallWatch {
                 canary_busy: AtomicBool::new(false),
                 stopped: Mutex::new(false),
                 wake: Condvar::new(),
+                canary_ended: Mutex::new(false),
+                canary_end: Condvar::new(),
             }),
         }
     }
@@ -564,7 +572,8 @@ impl StallWatch {
         let _ = catch_unwind(AssertUnwindSafe(|| (i.deps.canary)()));
         let ms = i.deps.clock.now_ms().saturating_sub(t0);
         i.canary_busy.store(false, Ordering::SeqCst);
-        if ms >= i.deps.canary_slow_ms && !self.quiet() {
+        // A call that came back after the stop writes nothing: the log may be closed by now (rule 1626).
+        if ms >= i.deps.canary_slow_ms && !self.quiet() && !*lock(&i.stopped) {
             let mut f = Map::new();
             f.insert("ms".to_owned(), json!(ms));
             self.emit("fs-slow", f);
@@ -586,8 +595,27 @@ impl StallWatch {
         *guard
     }
 
+    /// The canary thread says it ended.
+    fn canary_done(&self) {
+        *lock(&self.inner.canary_ended) = true;
+        self.inner.canary_end.notify_all();
+    }
+
+    /// Waits at most `ms` for the canary thread to end; true when it did.
+    fn wait_canary(&self, ms: u64) -> bool {
+        let i = &self.inner;
+        let guard = lock(&i.canary_ended);
+        let (guard, _) = i
+            .canary_end
+            .wait_timeout_while(guard, Duration::from_millis(ms), |ended| !*ended) // sync-ok: the watchdog's end, bounded by CANARY_QUIT_WAIT_MS
+            .unwrap_or_else(PoisonError::into_inner);
+        *guard
+    }
+
     /// Starts thread `flare-watchdog` (a step every tick) and, under it, `flare-canary`. Joining the
-    /// returned handle waits for both.
+    /// returned handle waits for the watchdog, and for the canary at most [`CANARY_QUIT_WAIT_MS`]: a canary
+    /// still inside its disk call then (the disk stalls, the case it exists to see) is let go, so it never
+    /// holds the quit (rule 1626).
     pub fn spawn(self) -> JoinHandle<()> {
         let watch = self;
         std::thread::Builder::new()
@@ -600,13 +628,16 @@ impl StallWatch {
                         while !c.pause(c.inner.deps.canary_ms) {
                             c.canary_once();
                         }
+                        c.canary_done();
                     })
                     .ok();
                 while !watch.pause(watch.inner.deps.tick_ms) {
                     let _ = catch_unwind(AssertUnwindSafe(|| watch.step()));
                 }
                 if let Some(h) = canary {
-                    let _ = h.join(); // sync-ok: the watchdog thread ends its canary thread
+                    if watch.wait_canary(CANARY_QUIT_WAIT_MS) {
+                        let _ = h.join(); // sync-ok: the canary said it ended, so this returns at once
+                    }
                 }
             })
             .expect("a thread can be spawned") // sync-ok: startup only
