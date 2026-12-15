@@ -1000,6 +1000,34 @@ fn a_note_sizes_the_window_for_its_toast_and_a_plain_end_leaves() {
     drop(rig);
 }
 
+/// A quiet end with a toast ("Heard nothing"): the chip has no glyph, so it leaves at once (spec 2.2) and the toast
+/// stays on its own (review of #413: an empty 28 px box sat under the toast for 3 s).
+#[test]
+#[cfg(windows)]
+fn a_quiet_note_leaves_the_chip_and_keeps_its_toast() {
+    use flare_dictation::tape::ChipFace;
+    let displays = Rc::new(RefCell::new(monitor(0, 1.0)));
+    let rig = Rig::new(0, displays);
+    show(&listening("", 0.0));
+    show(&OverlayState::Note {
+        message: "Heard nothing".into(),
+        tone: Tone::Quiet,
+    });
+    let s = crate::dictation_widget::snapshot();
+    assert_eq!(s.toast, "Heard nothing");
+    for _ in 0..5 {
+        crate::ui_harness::advance_clock(100);
+    }
+    let s = crate::dictation_widget::snapshot();
+    assert_eq!(
+        s.chip,
+        ChipFace::None.number(),
+        "the quiet chip has left: {s:?}"
+    );
+    assert_eq!(s.toast, "Heard nothing", "the toast stays");
+    drop(rig);
+}
+
 /// Hidden, the widget runs no clock: not the chip's frame clock (hidden while listening), not an end face's leave,
 /// not a picker's fold (2026-12-15 review: nothing ticks behind a hidden window).
 #[test]

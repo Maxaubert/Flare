@@ -1237,8 +1237,9 @@ impl Widget {
             _ => None,
         };
         // With a toast up the chip stays beside it, and both leave when the service hides the widget (spec 7: "the
-        // toast for 3 s above it, then both leave").
-        if let Some(kind) = end.filter(|_| f.toast.is_empty()) {
+        // toast for 3 s above it, then both leave"). A quiet end has no glyph to show beside it: it leaves at once
+        // (spec 2.2) and the toast stays.
+        if let Some(kind) = end.filter(|k| f.toast.is_empty() || *k == tape::EndKind::Quiet) {
             let reduced = self.reduced();
             let hold = tape::hold_ms(kind, reduced);
             let gone = tape::leave_ms(reduced);
@@ -1618,7 +1619,7 @@ pub fn hide() {
 }
 
 /// Which of the widget's clocks run: (frame, leave, morph). For the tests: a hidden widget runs none.
-#[cfg(test)]
+#[cfg(all(test, windows))]
 pub fn clocks() -> (bool, bool, bool) {
     WIDGET.with(|cell| {
         cell.borrow().as_ref().map_or((false, false, false), |w| {
