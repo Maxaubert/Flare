@@ -18,6 +18,19 @@ static PERMISSION_ASK: LazyLock<Regex> =
 static PERMISSION_YES: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?m)(^|\s)1\.\s+Yes\b").expect("PERMISSION_YES"));
 
+/// True when Claude shows its "This session belongs to another account" dialog instead of the prompt box:
+/// `Exit Claude Code` and `n to exit` sit on the screen with no prompt box below them. Pressing `n` exits Claude
+/// cleanly without approving an account move or copy.
+pub fn account_mismatch_dialog(rows: &[String]) -> bool {
+    if input_box_up(rows) {
+        return false;
+    }
+    let text = rows.join("\n");
+    text.contains("This session belongs to another account")
+        && text.contains("Exit Claude Code")
+        && text.contains("n to exit")
+}
+
 /// True when the rows show a question box: the question tool's footer, or a permission prompt.
 pub fn looks_like_question(rows: &[String]) -> bool {
     // A question box takes the place of the prompt box. With the empty input box up, between its two
@@ -437,5 +450,42 @@ mod tests {
     fn the_box_fits_the_16_rows() {
         assert!(a_box().len() <= 16);
         assert!(g2_box().len() <= 16);
+    }
+
+    #[test]
+    fn the_account_mismatch_dialog_is_seen_without_a_prompt_box() {
+        let api_key_dialog = rows(&[
+            "  This session belongs to another account",
+            "",
+            "  Started as    another account",
+            "  Using         API key (ANTHROPIC_API_KEY)",
+            "",
+            "  To go back, exit, turn the API key on or off (shell, settings, or /config in a new session), then resume.",
+            "",
+            "  ❯ Exit Claude Code",
+            "    Copy to API key (ANTHROPIC_API_KEY) and continue",
+            "",
+            "  enter to confirm · n to exit",
+        ]);
+        assert!(account_mismatch_dialog(&api_key_dialog));
+        let oauth_dialog = rows(&[
+            "  This session belongs to another account",
+            "  Started as    old@example.com",
+            "  Using         new@example.com",
+            "  ❯ Exit Claude Code",
+            "    Continue this session as new@example.com",
+            "    Continue, and don't ask again for old@example.com",
+            "  enter to confirm · n to exit",
+        ]);
+        assert!(account_mismatch_dialog(&oauth_dialog));
+        // Quoted inside a conversation above an open prompt box: not a live dialog.
+        let mut quoted = api_key_dialog.clone();
+        quoted.extend(rows(&[
+            "────────────────────────────────────",
+            "❯ ",
+            "────────────────────────────────────",
+        ]));
+        assert!(!account_mismatch_dialog(&quoted));
+        assert!(!account_mismatch_dialog(&finished()));
     }
 }

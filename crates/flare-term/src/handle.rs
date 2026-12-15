@@ -45,12 +45,14 @@ pub enum PluginInput<'a> {
 }
 
 /// What the tab menu's "Claude sessions" rows type (rules 2 and 1381): fixed words, never caller text. `Exit` ends an
-/// idle Claude the way the person's `/exit` does (its Enter is a separate `Enter`, a moment later); `Interrupt` is
+/// idle Claude the way the person's `/exit` does (its Enter is a separate `Enter`, a moment later); `AccountExit`
+/// presses `n` on Claude's "This session belongs to another account" dialog (`n to exit`); `Interrupt` is
 /// Claude's own Escape ("esc to interrupt"); `Start` types the start line of
 /// `flare_shells::resume::typed_start_line` and its Enter at a shell's prompt, the id checked again here.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SessionKey<'a> {
     Exit,
+    AccountExit,
     Enter,
     Interrupt,
     Start {
@@ -853,6 +855,7 @@ impl TermHandle {
         let line;
         let bytes: &[u8] = match key {
             SessionKey::Exit => b"/exit",
+            SessionKey::AccountExit => b"n",
             SessionKey::Enter => b"\r",
             SessionKey::Interrupt => b"\x1b",
             SessionKey::Start {
@@ -1978,12 +1981,18 @@ mod tests {
         let t = T::started();
         t.h.drain_events();
         assert!(t.h.session_key(SessionKey::Exit));
+        assert!(t.h.session_key(SessionKey::AccountExit));
         assert!(t.h.session_key(SessionKey::Enter));
         assert!(t.h.session_key(SessionKey::Interrupt));
-        wait_until("the keys", || t.fake().written() == b"/exit\r\x1b");
+        wait_until("the keys", || t.fake().written() == b"/exitn\r\x1b");
         assert_eq!(
             t.h.drain_events(),
-            vec![TermEvent::Typed, TermEvent::Typed, TermEvent::Typed]
+            vec![
+                TermEvent::Typed,
+                TermEvent::Typed,
+                TermEvent::Typed,
+                TermEvent::Typed,
+            ]
         );
         let id = "5a1d0c2e-1111-4222-8333-94445555a666";
         assert!(t.h.session_key(SessionKey::Start {
@@ -2001,7 +2010,7 @@ mod tests {
             resume: None,
             switch: false,
         }));
-        let want = format!("/exit\r\x1bclaude --resume {id}\rclaude\r");
+        let want = format!("/exitn\r\x1bclaude --resume {id}\rclaude\r");
         wait_until("the lines", || t.fake().written() == want.as_bytes());
         std::thread::sleep(std::time::Duration::from_millis(50)); // sync-ok: test code only
         assert_eq!(
