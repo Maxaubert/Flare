@@ -7116,10 +7116,15 @@ When the OS environment carries `ANTHROPIC_API_KEY` and `~/.claude.json` already
 `customApiKeyResponses.rejected`, `make` and `relink` copy those rejected entries into the extra account's
 `.claude.json` (never writing `~/.claude.json`, never overriding an explicit approval in the extra account, and leaving
 `may_hold_login` false on an unsigned folder). If a resumed tab still lands on Claude Code's "This session belongs to
-another account" dialog (`Exit Claude Code` / `n to exit`, with no prompt box), switching accounts or ending the
-session exits it with `n` (`SessionKey::AccountExit`) instead of stalling on `box-not-read`. Held by
+another account" dialog, switching accounts or ending the session exits it with one `n` (`SessionKey::AccountExit`)
+instead of stalling on `box-not-read`. The dialog is only its title on a row of its own, its `Exit Claude Code` choice
+and its `n to exit` footer as the last row with text: the same words quoted in a conversation get no key, and an old
+prompt box still on the screen above the dialog never gets a "/exit" typed into it. Held by
 `rejected_api_keys_are_seeded_into_extra_claude_accounts` (`accounts.rs`),
-`the_account_mismatch_dialog_is_seen_without_a_prompt_box` (`flare-agent` `question.rs`),
+`the_account_mismatch_dialog_is_seen_without_a_prompt_box` and
+`the_account_mismatch_dialog_is_the_bottom_of_the_screen` (`flare-agent` `question.rs`),
+`a_switch_leaves_the_account_dialog_under_an_old_prompt_box` and
+`a_switch_types_nothing_where_the_account_dialog_is_only_quoted` (`appctl` `claude_sessions_tests.rs`),
 `the_session_keys_write_only_their_fixed_words` (`flare-term` `handle.rs`),
 `the_account_mismatch_dialog_exits_with_n` (`claude_sessions.rs`) and
 `a_tab_on_the_account_mismatch_dialog_moves_on_switch` (`account_moves.rs`). Source: Max, 2026-12-15 (new account
