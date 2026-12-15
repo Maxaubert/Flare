@@ -3850,15 +3850,42 @@ let go and ^U went out from the walked caret, deleting more than the selection (
 Option as Meta" on, an Option key without Ctrl is no typed text (`classify` takes the setting): Option+B, F and D go out
 as ESC and the letter and let the selection go, never erase it first; with the setting off Option still types (Option+2
 is @ on a Norwegian layout) and replaces the selection. Shift+Enter (rule 6) and the image
-key (rule 5) already did what Max asked and are unchanged. Codex, agy and a plain shell keep every key: Flare knows no
-other agent's editor keys. Native: `flare_term::prompt_keys` (`prompt_key_of`, `read_box`, `plan`, `message_scroll`,
+key (rule 5) already did what Max asked and are unchanged. A plain shell keeps every key.
+
+**Codex and Antigravity (agy) too** (Max, 2026-12-14: "agent hotkeys are still not working inside Claude Code and
+probably not other AI harnesses"). Each agent Flare can arm has a row of `AgentPrompt` (`prompt_keys.rs`): its marks, its
+box, where it wraps, its chips, its tall prompt, its words and the bytes of its editor's keys. `term_key` gives the armed
+agent to `prompt_key`; there is no `if` per agent. Every row is measured on the real program on Windows (Codex 0.177.4,
+agy 1.5.30), and `agent_keys.script` presses the keys there.
+
+- Codex: the mark is `›`, or `!` in shell mode. The box is rows with a background of their own, or two rules when the
+  terminal does not say its background colour. The caret is the terminal's cursor. The text is three columns narrower
+  than the window. Undo is F7 (its Ctrl+Z is the undo on Windows only).
+- agy: the mark is `>` or `!`, between two rules. The text has the same width. Its arrows walk through a chip's letters,
+  its Backspace takes the chip whole. Undo is Ctrl+_ in the encoded form: the plain byte did nothing.
+- **Never ^K to agy** (it approves a subagent's action). Never ^C, ^D, Enter, Tab or Escape to either.
+- With an empty prompt the selection keys go to the agent: Codex has its own use for Left and Shift+Left there.
+- Codex does not count the rows of a tall prompt out of sight. Flare takes 100 for clearing it; a prompt with more keeps
+  the rest.
+- Ctrl+Shift+Up and Down go to the agent: the mark of a sent message was not measured (that needs a model's answer).
+- The keys go to the agent as before in a picker, while Codex's file menu has Left and Right (`arrows-taken`), and in the
+  vim modes the screen shows (`vim-mode`). agy shows nothing in its vim NORMAL mode, so Flare cannot tell it there.
+- On a Mac: Codex's bytes are from its source, not measured. agy is not measured there; its undo starts with an Escape,
+  which clears its prompt if it is not understood, so on a Mac that key goes to agy as before.
+- Shift+Enter sends Codex ESC CR (Alt+Enter): the backslash and CR of before left the backslash in the prompt.
+
+Held by `flare-term/tests/agent_box.rs`, `agys_undo_is_its_own_on_a_mac` (`prompt_keys.rs`), `every_prompt_key_works_in_codex_and_agy` (`ui_tests/term.rs`),
+`ctrl_a_selects_a_recorded_codex_or_agy_prompt` (`appctl.rs`) and, by hand after an update of the agent,
+`every_prompt_key_works_in_the_real_codex` and `_agy` (`agent_record.rs`).
+
+Native: `flare_term::prompt_keys` (`prompt_key_of`, `read_box`, `plan`, `message_scroll`,
 `prompt_key_label`), `Emulator::{prompt_lines, marked_rows, sel_cells}`, `TermUi::{prompt_key, message_key,
 prompt_tick}`, the check in `AppCtl::term_key`; Settings lists the keys on the Flare hotkeys sheet (rule 1262). Held by the
 `prompt_keys` unit tests, `the_prompt_keys_are_no_chords`, `the_mac_prompt_keys_are_no_chords`,
 the hotkeys sheet's tests (rule 1262) and the UI tests
 `ctrl_a_selects_the_claude_prompt_and_typing_replaces_it`,
 `shift_arrows_grow_the_highlight_and_it_survives_the_agents_repaint`,
-`the_prompt_keys_are_claudes_only_and_only_with_agent_hotkeys_on` and
+`the_prompt_keys_are_the_armed_agents_and_only_with_agent_hotkeys_on` and
 `ctrl_shift_up_and_down_step_through_your_messages`. Source: Max, 2026-11-14.
 
 ## File links: fallback folders (2026-11-14)
@@ -7548,6 +7575,51 @@ Held by `every_recorded_box_reads_its_text_and_caret`, `the_recorded_shapes` (`f
 `ctrl_a_selects_a_recorded_claude_prompt_armed_by_detection` (`appctl.rs`: the recorded bytes arm Claude by its title,
 or by the poll with the titles taken out). Re-record with `claude_record.rs` when Claude's box changes. Source: Max,
 2026-12-13 (Ctrl+A goes to the line's start, not select all).
+
+1618. **The prompt box's caret is the reverse-video cell, or the terminal's own cursor when Claude shows that one.** Max,
+2026-12-14: with the fix of rule 1570 in his build, Ctrl+A still went to the line's start. His Claude Code has the server
+flag `tengu_native_cursor` on (its cached flags say so; CLAUDE_CODE_NATIVE_CURSOR=1 does the same): it draws no
+reverse-video cell and puts the terminal's cursor on the caret, so the reader found a box with no caret. The recordings of
+rule 1570 could not show it: the recorder turns non-essential traffic off, and with that the flags. Now `read_box` takes
+the screen with its cursor (`Emulator::prompt_screen`, one read, so the key, the tick and the message keys all have it):
+one reverse-video cell in the box is the caret, else the cursor if it is shown and in the box's text. A hidden cursor is
+no caret: Claude hides it on its pickers and questions, and while it draws, but that inside a synchronized update the
+emulator holds back (`the_caret_is_there_at_every_piece_of_the_output`). Focus, a running command and an open menu change
+nothing. A hint's grey (`#999999` on the dark theme) is ghost ink like dim. On a remote tab the cursor comes with the snapshot
+(rule 293). Held by `every_box_with_the_native_cursor_reads_its_text_and_caret` (`flare-term/tests/claude_box.rs`),
+`the_terminals_cursor_is_the_caret_when_none_is_drawn`, `ghost_text_under_the_cursor_is_no_text` (`prompt_keys.rs`),
+`ctrl_a_selects_a_recorded_claude_prompt_armed_by_detection` (`appctl.rs`),
+`every_prompt_key_works_with_claudes_native_cursor` and `a_remote_tab_on_a_mac_gets_the_macs_word_keys_from_a_pc`
+(`ui_tests/term.rs`).
+
+1619. **Only Claude's own marks make a prompt box.** A question also stands between two plain rules, its first row starts
+with `←` or `☐`, and its "Type something" shows the cursor: with the cursor as a caret (rule 1618) any sign would have
+made it a prompt. The mark is in the first column and one of `❯ ! > # &`, followed by a blank. A dim mark counts: Claude dims it while
+something runs (the `running-typed` recording), and the reader refused the prompt then. Held by
+`a_question_between_two_rules_is_no_prompt` and `a_picker_is_no_prompt_with_the_native_cursor`.
+
+1620. **The reader counts the prompt as Claude's editor does.** Measured on the real 2.1.346. Claude wraps at `cols - 4`.
+The space it wraps at is a character (it was left out: a wrapped prompt was never deleted whole); a word longer than a row
+is cut with none; a row filled to its last cell has only the caret on the row after it. A chip (`[Pasted text #1 +11
+lines]`, `[Image #1]`) is one character for the arrows and for Backspace. Blanks at a line's end are drawn as nothing once
+the caret leaves them: a selection made from there still stands and takes them along (`PromptText::still`). All of a prompt
+of one row is deleted with ^E and ^U, one edit: Claude takes a run of Backspaces as two, and its undo then left the last
+letter out. Held by `a_wrap_keeps_its_space_and_a_cut_word_has_none`, `a_chip_is_one_character`,
+`a_selection_survives_the_blanks_its_caret_left` and, by hand against the real Claude,
+`every_prompt_key_does_its_work_in_the_real_claude` (`claude_record.rs`, steps in `claude_keys.script`).
+
+1621. **A prompt taller than its box is still the prompt.** Claude scrolls it and counts the rows out of sight in the
+rules (`─── ↑ 16 more ──`, `─── ↓ 2 more ──`); the first row then has no mark. Ctrl+A shows the rows on the screen as
+selected and stands for all of them: typing, Backspace and the clear key empty the whole prompt (`wipe_keys`). A cut does
+nothing there, since the clipboard could not have the rows out of sight; a copy has the rows on the screen only (and, as
+everywhere, the grid's text with the box's indent: `a_copy_of_the_native_prompt_never_stops_the_agent`). Held by
+`a_tall_prompts_rules_count_the_rows_out_of_sight` and the `tall` recordings.
+
+1622. **The `prompt-box-unread` crumb says why.** `why` is `no-rule`, `one-rule`, `empty-box`, `no-mark`, `cursor-hidden`
+or `cursor-outside`, for Codex and agy also `arrows-taken`, `vim-mode` or `in-chip` (`Unread`), `agent` the armed agent, `key` the prompt key that was pressed, `shape` the last 16 rows (`U` and `D`: a rule with
+a count, `F`: a row with a background of its own), `cols` the width; never a character of the screen. One a minute per tab and reason, and only for a prompt key:
+typing into a question is no failure. Held by `the_shape_names_rows_never_their_text`.
+Source for 1618 to 1622: Max, 2026-12-14 ("it still just moves to the start if I click Ctrl+A").
 
 ## Compact context and remote Compact (2026-12-13)
 

@@ -45,6 +45,13 @@ use crate::version::{ALACRITTY_TERMINAL_VERSION, FLARE_TERM_VERSION};
 use crate::word_at::word_range;
 use flare_theme::reports::{THEME_REPORTS_OFF, ThemeReports, note_theme_mode, theme_reports};
 
+/// The grey Claude writes a hint in (`#999999` on its dark theme, recorded on 2.1.346: the `[name]` after `/rename`; the
+/// range leaves room for a light theme's, which is not recorded): never typed text, which has the terminal's own ink or a
+/// colour (rule 1618).
+fn is_hint_grey(r: u8, g: u8, b: u8) -> bool {
+    r == g && g == b && (0x55..=0xaa).contains(&r)
+}
+
 /// The size handed to `Term::new` and `Term::resize`.
 pub struct Dims {
     pub cols: usize,
@@ -1155,14 +1162,15 @@ impl Emulator {
         }));
     }
 
-    /// The live screen's rows as the prompt reader takes them (rule 1235): each cell's character, width, reverse
-    /// video (Claude's caret) and ghost ink (dim or grey: a placeholder or a suggestion), whatever the view shows.
-    pub fn prompt_lines(&self) -> Vec<crate::prompt_keys::BoxLine> {
-        use crate::prompt_keys::{BoxCell, BoxLine};
+    /// The live screen as the prompt reader takes it (rule 1235): each cell's character, width, reverse video and
+    /// ghost ink (dim or grey: a placeholder or a suggestion), and the cursor while it is shown (Claude's caret is one
+    /// or the other, rule 1618), whatever the view shows.
+    pub fn prompt_screen(&self) -> crate::prompt_keys::BoxScreen {
+        use crate::prompt_keys::{BoxCell, BoxLine, BoxScreen};
         use alacritty_terminal::vte::ansi::{Color, NamedColor};
         let grid = self.term.grid();
         let hist = self.history_size();
-        (0..self.rows())
+        let lines = (0..self.rows())
             .map(|r| {
                 let line = Line(i32::try_from(r).unwrap_or(0));
                 let cells = (0..self.cols())
@@ -1179,7 +1187,12 @@ impl Emulator {
                             1
                         };
                         BoxCell {
-                            c: if cell.c == '\0' { ' ' } else { cell.c },
+                            // A tab that jumped over blank cells leaves its sign in the first (agy draws with tabs).
+                            c: if matches!(cell.c, '\0' | '\t') {
+                                ' '
+                            } else {
+                                cell.c
+                            },
                             width,
                             caret: cell.flags.contains(Flags::INVERSE),
                             ghost: cell.flags.contains(Flags::DIM)
@@ -1187,7 +1200,13 @@ impl Emulator {
                                     cell.fg,
                                     Color::Named(NamedColor::BrightBlack | NamedColor::DimBlack)
                                         | Color::Indexed(8)
-                                ),
+                                )
+                                || matches!(cell.fg, Color::Spec(c) if is_hint_grey(c.r, c.g, c.b)),
+                            fill: cell.bg != Color::Named(NamedColor::Background),
+                            cyan: matches!(
+                                cell.fg,
+                                Color::Named(NamedColor::Cyan) | Color::Indexed(6)
+                            ),
                         }
                     })
                     .collect();
@@ -1196,7 +1215,16 @@ impl Emulator {
                     cells,
                 }
             })
-            .collect()
+            .collect();
+        let (row, col) = self.cursor();
+        BoxScreen {
+            lines,
+            cols: self.cols(),
+            cursor: usize::try_from(row)
+                .ok()
+                .filter(|_| self.mode().cursor_visible)
+                .map(|r| (r, col)),
+        }
     }
 
     /// The absolute rows, scrollback and screen, whose first cell is `mark` and second a blank: where Claude
@@ -2498,7 +2526,7 @@ mod tests {
             e.feed(
                 format!("\u{276f} hi\r\ndone\r\n{rule}\r\n{input}\r\n{rule}\r\n  auto").as_bytes(),
             );
-            (read_box(&e.prompt_lines(), e.cols()), e)
+            (read_box(&e.prompt_screen()).ok(), e)
         };
         let (t, e) = read("\u{276f} fix \u{65e5}\x1b[7mx\x1b[0m");
         let t = t.expect("a box");
@@ -2517,7 +2545,7 @@ mod tests {
         );
         let mut e = Emulator::new(60, 8);
         e.feed(b"PS C:\\> dir");
-        assert_eq!(read_box(&e.prompt_lines(), e.cols()), None);
+        assert!(read_box(&e.prompt_screen()).is_err());
         // The selection the reader's cells make is the prompt's text.
         let (t, mut e) = read("\u{276f} fix it\x1b[7m \x1b[0m");
         let (s, end) = t.expect("a box").cells_of(0, 6).expect("cells");
