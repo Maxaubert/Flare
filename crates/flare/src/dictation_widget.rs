@@ -1617,6 +1617,16 @@ pub fn hide() {
     });
 }
 
+/// Which of the widget's clocks run: (frame, leave, morph). For the tests: a hidden widget runs none.
+#[cfg(test)]
+pub fn clocks() -> (bool, bool, bool) {
+    WIDGET.with(|cell| {
+        cell.borrow().as_ref().map_or((false, false, false), |w| {
+            (w.frame.running(), w.leave.running(), w.morph.running())
+        })
+    })
+}
+
 /// Quit: the widget goes with the app.
 pub fn close() {
     WIDGET.with(|cell| {

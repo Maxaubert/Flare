@@ -510,12 +510,23 @@ fn the_picked_and_hovered_rows_wear_the_accent_border() {
             p[0] > 120 && Frame::near(p, accent, 110)
         })
     };
+    // The row's digit (8 px wide, 10 px from the row's right end) in accent-ink, only when picked (spec 3.1).
+    let ink = rgb(h.comp.get_accent_ink());
+    let digit_at = |f: &Frame, i: usize| {
+        let x0 = dev(s, 28.0 + 6.0 + 226.0) as u32;
+        let x1 = dev(s, 28.0 + 6.0 + 234.0) as u32;
+        let y0 = dev(s, row_top(s, i) + 8.0) as u32;
+        let y1 = dev(s, row_top(s, i) + 22.0) as u32;
+        f.count_where(x0, y0, x1, y1, |p| Frame::near(p, ink, 40))
+    };
     let f = h.render();
     assert_eq!(edge_at(&f, 2), 0, "no border at rest");
+    assert_eq!(digit_at(&f, 2), 0, "a digit at rest is dim");
     h.comp.set_chosen("c".into());
     h.advance(0);
     let f = h.render();
     assert!(edge_at(&f, 2) > 0, "the picked row has its border");
+    assert!(digit_at(&f, 2) > 0, "the picked row's digit is accent-ink");
     h.comp.set_chosen("".into());
     h.move_to(140.0, row_top(s, 3) + 15.0);
     h.advance(0);
@@ -985,6 +996,48 @@ fn a_note_sizes_the_window_for_its_toast_and_a_plain_end_leaves() {
         crate::dictation_widget::snapshot().chip,
         0,
         "the chip has left"
+    );
+    drop(rig);
+}
+
+/// Hidden, the widget runs no clock: not the chip's frame clock (hidden while listening), not an end face's leave,
+/// not a picker's fold (2026-12-15 review: nothing ticks behind a hidden window).
+#[test]
+#[cfg(windows)]
+fn a_hidden_widget_runs_no_clock() {
+    let displays = Rc::new(RefCell::new(monitor(0, 1.0)));
+    let rig = Rig::new(0, displays);
+    show(&listening("", 0.4));
+    assert!(
+        crate::dictation_widget::clocks().0,
+        "the frame clock runs while listening"
+    );
+    crate::dictation_widget::hide();
+    assert_eq!(
+        crate::dictation_widget::clocks(),
+        (false, false, false),
+        "hidden while listening"
+    );
+    show(&listening("", 0.4));
+    show(&OverlayState::Sent { to: "tab 1".into() });
+    assert!(
+        crate::dictation_widget::clocks().1,
+        "the check's leave is timed"
+    );
+    crate::dictation_widget::hide();
+    assert_eq!(
+        crate::dictation_widget::clocks(),
+        (false, false, false),
+        "hidden during an end face"
+    );
+    show(&pick(vec![row("a", 1, None), row("b", 2, None)]));
+    show(&OverlayState::Sending { to: "tab 1".into() });
+    assert!(crate::dictation_widget::clocks().2, "the fold is timed");
+    crate::dictation_widget::hide();
+    assert_eq!(
+        crate::dictation_widget::clocks(),
+        (false, false, false),
+        "hidden during the fold"
     );
     drop(rig);
 }
