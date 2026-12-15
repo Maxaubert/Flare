@@ -6378,3 +6378,10 @@ files. The chunk is now checked before it is counted; a chunk refused later give
 dropped (out of turn, over `FILE_MAX` or `FOLDER_MAX`, a failed write or rename) gives back its earlier bytes and its
 place. A failed append now drops the file too, since part of the chunk may be in it. Held by
 `a_refused_chunk_or_a_dropped_file_counts_nothing_against_the_folder` (`remote_files.rs`).
+
+1630. **`booted.json` is written whole and in order.** Audit 2026-12-15 #6: each save spawned a worker that ran
+`fs::write` on the same file with no order, so two quick boots could leave mixed bytes (no valid JSON, so `Booted::load`
+read an empty list and Flare stopped shutting its simulators down), and a late worker could land its stale list after
+quit's empty save. Each save now takes a ticket from `BootedWrites` on the UI thread; a worker skips its write when a
+newer ticket was written, quit's save goes through the same gate, and the file is written by `write_atomic`. Held by
+`a_stale_booted_write_never_lands_over_a_newer_one` (`device_ctl.rs`).
