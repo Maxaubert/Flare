@@ -157,6 +157,7 @@ fn tour_tool(f: &Fx, w: &World, slot: &Slot, tab: &str) {
 fn the_todo_sample_refuses_a_to_do_past_the_fifty_it_shows() {
     if std::process::Command::new("node") // sync-ok: test code only, never the app
         .arg("--version")
+        // sync-ok: test code only, never the app
         .output()
         .is_err()
     {
@@ -175,6 +176,7 @@ fn the_todo_sample_refuses_a_to_do_past_the_fifty_it_shows() {
     let out = std::process::Command::new("node") // sync-ok: test code only, never the app
         .arg(&harness)
         .arg(&page)
+        // sync-ok: test code only, never the app
         .output()
         .unwrap();
     let text = String::from_utf8_lossy(&out.stdout);
