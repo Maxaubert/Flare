@@ -18,7 +18,7 @@ import { PluginsDropdown } from "plugin_sections.slint";
 import { FindBar } from "find.slint";
 import { CopiedBadge } from "badge.slint";
 import { TermScrollbar } from "scrollbar.slint";
-import { DictationPill } from "dictation_pill.slint";
+import { TapeChip, DictToast } from "tape_chip.slint";
 import { MarkMotion } from "tabmark.slint";
 import { ResumeSkeleton } from "skeleton.slint";
 import { SettingsView, SettingsBridge } from "settings/view.slint";
@@ -40,7 +40,7 @@ import { UpdateChip, UpdateNotice, UpdateWindow, UpdateBridge, UpdateChipPreview
 
 export { Theme, Px, Motion, SettingsFixed } from "theme.slint";
 export { MarkMotion, MarkPreview, DictationTabMarkPreview, DictationTabMarkScene } from "tabmark.slint";
-export { DictationPillPreview } from "dictation_pill.slint";
+export { TapeChipPreview } from "tape_chip.slint";
 export { DictationWidget } from "dictation_widget.slint";
 export { DictationPageControls } from "settings/dictation.slint";
 export { SkeletonPreview } from "skeleton.slint";
@@ -1077,12 +1077,22 @@ export component AppWindow inherits Window {
     in property <float> scroll-top: 0;
     in property <float> scroll-len: 1;
     in property <bool> scroll-back: false;
-    // The dictation pill (M8): fed from dictation_ctl::view() by dictation_ctl's host; 0 mounts nothing.
-    in property <int> dict-phase: 0;
+    // The dictation chip (2026-12-15, the Tape): fed from dictation_ctl::view() by dictation_ctl's host; face 0
+    // mounts nothing. The face numbers are flare_dictation::tape::ChipFace's.
+    in property <int> dict-face: 0;
     in property <bool> dict-starting: false;
+    in property <[float]> dict-bars: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    in property <float> dict-frac: 0;
+    in property <float> dict-t: 0;
+    in property <bool> dict-leaving: false;
+    in property <string> dict-label;
     in property <string> dict-live-text;
-    in property <string> dict-message;
-    in property <float> dict-level: 0;
+    // The in-tab toast above the chip ("" hides it), and its close button (used by "Wait, then send").
+    in property <string> dict-note;
+    in property <bool> dict-note-closable: false;
+    callback dict-note-close();
+    // The theme's failed agent colour (mark_colours), for the chip's error face.
+    in property <color> dict-failed: #e5484d;
     out property <length> scroll-strip-x: scroll-bar.strip-x;
     out property <length> scroll-strip-w: scroll-bar.strip-w;
     out property <length> scroll-thumb-x: scroll-bar.thumb-x;
@@ -1446,16 +1456,28 @@ export component AppWindow inherits Window {
                             len: root.scroll-len;
                             back: root.scroll-back;
                         }
-                        dict-pill := DictationPill {
+                        dict-chip := TapeChip {
                             x: 0px;
                             y: 0px;
                             width: parent.width;
                             height: parent.height;
-                            phase: root.dict-phase;
+                            face: root.dict-face;
                             starting: root.dict-starting;
-                            live-text: root.dict-live-text;
-                            message: root.dict-message;
-                            level: root.dict-level;
+                            bars: root.dict-bars;
+                            frac: root.dict-frac;
+                            t: root.dict-t;
+                            leaving: root.dict-leaving;
+                            label: root.dict-label;
+                            description: root.dict-live-text;
+                            failed: root.dict-failed;
+                        }
+                        // The toast: centred on the terminal area, its bottom 8 px above the chip's top.
+                        dict-note-box := DictToast {
+                            x: Px.snap((parent.width - self.width) / 2);
+                            y: Px.snap(parent.height - 16px - 28px - 8px - self.height);
+                            text: root.dict-note;
+                            closable: root.dict-note-closable;
+                            close => { root.dict-note-close(); }
                         }
                         // A remote tab's fitted conversation view, over the terminal (remote sessions PR 7).
                         rconvo := RemoteConvoView {

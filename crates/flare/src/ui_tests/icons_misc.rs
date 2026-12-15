@@ -780,7 +780,9 @@ const SIZED: [(&str, usize); 18] = [
     ("find.slint", 1),
     ("app.slint", 1),
     ("update.slint", 1),
-    ("dictation_pill.slint", 1),
+    // The chip's clipboard and struck mic share one (`kept_draws_the_clipboard_and_error_the_struck_mic_with_a_failed_edge`)
+    // and the check is the other (`done_draws_the_check_whole_after_450_ms`), ui_tests/dictation_chip.rs.
+    ("tape_chip.slint", 2),
     ("dictation_widget.slint", 1),
     // The third is "Open in" (rule 1388): `the_launchers_glyphs_and_open_in_draw_at_full_size_at_every_scale`.
     ("panel.slint", 3),

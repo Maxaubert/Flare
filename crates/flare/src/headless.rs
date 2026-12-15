@@ -1710,18 +1710,24 @@ impl Scene {
         let app = &self.app;
         match name {
             "dictation-pill-listening" => {
-                app.set_dict_phase(1);
+                app.set_dict_face(1);
                 app.set_dict_live_text("the newest words of a long sentence".into());
-                app.set_dict_level(0.5);
+                app.set_dict_bars(slint::ModelRc::from(std::rc::Rc::new(
+                    slint::VecModel::from(crate::dictation_scenes::SAMPLE_BARS.to_vec()),
+                )));
+                app.set_dict_frac(0.4);
             }
             "dictation-pill-starting" => {
-                app.set_dict_phase(1);
+                app.set_dict_face(1);
                 app.set_dict_starting(true);
             }
-            "dictation-pill-transcribing" => app.set_dict_phase(2),
+            "dictation-pill-transcribing" => {
+                app.set_dict_face(2);
+                app.set_dict_t(0.35);
+            }
             "dictation-pill-message" => {
-                app.set_dict_phase(3);
-                app.set_dict_message("Typed into the tab in front".into());
+                app.set_dict_face(4);
+                app.set_dict_note("That tab has closed, copied".into());
             }
             _ => return Err(format!("no dictation pill scene '{name}'")),
         }

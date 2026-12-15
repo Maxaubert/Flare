@@ -2520,6 +2520,8 @@ impl AppCtl {
     fn push_rainbow(app: &AppWindow, marks: &UiMarks) {
         app.global::<MarkMotion>()
             .set_rainbow(ModelRc::new(VecModel::from(marks.rainbow.clone())));
+        // The dictation chip's error face wears the theme's failed colour (2026-12-15 spec, 7).
+        app.set_dict_failed(marks.failed);
     }
 
     /// The theme, the indicator, a pick or a switch changed: the marks wear the new colours, and the

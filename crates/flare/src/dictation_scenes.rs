@@ -34,6 +34,11 @@ pub const COMPONENT_SCENES: [&str; 7] = [
 pub const STRIP_CSS: (u32, u32) = (400, 36);
 pub const SIDEBAR_CSS: (u32, u32) = (260, 148);
 
+/// A voice's last second, as the chip's bars draw it (soft curve applied, oldest first).
+pub const SAMPLE_BARS: [f32; 17] = [
+    0.05, 0.12, 0.3, 0.55, 0.42, 0.2, 0.08, 0.15, 0.48, 0.8, 0.62, 0.35, 0.5, 0.92, 0.7, 0.4, 0.58,
+];
+
 /// The words the widget scenes dictate.
 const SPOKEN: &str = "check the build";
 
@@ -337,7 +342,8 @@ mod tests {
         ] {
             for scale in SCALES {
                 let (scene, with) = staged(name, scale);
-                scene.app.set_dict_phase(0);
+                scene.app.set_dict_face(0);
+                scene.app.set_dict_note("".into());
                 let without = scene.render();
                 let w = scene.phys.0;
                 let (mut x0, mut x1, mut y0, mut y1, mut n) = (u32::MAX, 0, u32::MAX, 0, 0);
