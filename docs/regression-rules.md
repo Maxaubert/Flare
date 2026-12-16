@@ -6501,6 +6501,17 @@ Copied."). Native: `held.rs`, `route.rs` (`SendDecision::Wait`, `Held`, `deliver
 `an_asking_row_can_be_picked_and_its_words_are_held` (`service.rs`) and
 `a_held_answer_crosses_the_link_and_an_older_peer_still_says_no` (`tests/link.rs`). Source: Max, 2026-12-15;
 docs/superpowers/specs/2026-12-15-dictation-chip-and-picker-design.md, sections 4.1 and 6.
+Review of PR #414 (2026-12-16): a delivery of held words never types blind. A Claude box that cannot be read at the
+delivery, or a draft that appeared, puts the words back to wait (a question can open between the last look and the
+delivery); a box that showed the words and is gone right before the Enter holds the Enter back (it would answer a
+question box). A cancel, a switch-off or a quit closes the holds' own gate, so a delivery that is out writes nothing
+after it (the words were copied), and each delivery's answer names its round, so a late answer never ends newer words
+held for the same tab. Held by `held_words_wait_again_when_the_box_cannot_be_read_or_holds_a_draft`,
+`held_words_get_no_enter_once_the_box_that_showed_them_is_gone`,
+`codex_gets_no_enter_when_the_box_stops_showing_the_words_right_before_it` (`route.rs`),
+`a_late_answer_of_an_ended_delivery_never_touches_the_next_one` (`held.rs`),
+`a_cancel_stops_a_delivery_that_is_out_and_its_late_answer_leaves_newer_words_alone` and
+`held_words_wait_while_claudes_box_cannot_be_read_or_codex_still_works` (`dictation_ctl.rs`).
 
 1651. **Dictation types into an agent only through its measured prompt reader.** Claude keeps its own box check (a timed
 Enter when no box can be read, as before); Codex and agy are typed into only when `read_prompt` with their `AgentPrompt`
