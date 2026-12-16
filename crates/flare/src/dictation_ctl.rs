@@ -268,7 +268,11 @@ pub enum DictMsg {
     /// A call a link thread wants run on the UI thread.
     Call(Box<dyn FnOnce(&mut Dict) + Send>),
     /// The delivery of held words for `tab` answered (never the widget: Max, Q6).
-    Delivered { tab: String, decision: SendDecision },
+    Delivered {
+        tab: String,
+        round: u64,
+        decision: SendDecision,
+    },
 }
 
 /// The stored text of a dictation key, or nothing.
@@ -777,6 +781,9 @@ pub struct Dict {
     paste_end: Option<EndKind>,
     /// Whether the 250 ms look at held tabs runs.
     held_clock: bool,
+    /// The gate the deliveries of held words hold: closed when the holds end (a cancel, a switch-off, a quit) or the
+    /// link threads are let go.
+    held_gate: Arc<AtomicBool>,
 }
 
 /// Prism Terminal's second lock against an Enter (`pasteSpokenText`, parity 576): every run of line breaks (CR, LF,
@@ -858,6 +865,7 @@ impl Dict {
             held_flash: None,
             paste_end: None,
             held_clock: false,
+            held_gate: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -1012,6 +1020,8 @@ impl Dict {
     fn rotate_gate(&mut self) {
         self.gate.store(true, Ordering::SeqCst);
         self.gate = Arc::new(AtomicBool::new(false));
+        self.held_gate.store(true, Ordering::SeqCst);
+        self.held_gate = Arc::new(AtomicBool::new(false));
     }
 
     /// Quit: the machinery stops before the shells are killed.
@@ -1295,7 +1305,11 @@ impl Dict {
                 fallback,
             } => self.on_copied(ok, shown, fallback),
             DictMsg::Call(f) => f(self),
-            DictMsg::Delivered { tab, decision } => self.on_delivered(&tab, decision),
+            DictMsg::Delivered {
+                tab,
+                round,
+                decision,
+            } => self.on_delivered(&tab, round, decision),
         }
     }
 
@@ -5256,6 +5270,51 @@ mod tests {
         r.d.apply_prefs();
         assert_eq!(*r.host.copies.borrow(), ["one "]);
         assert!(r.d.held_now().is_empty());
+    }
+
+    /// A cancel while a delivery is out: the words are copied once and that delivery writes nothing after it. New
+    /// words held for the same tab go out on their own, and a late answer of the first delivery leaves them alone.
+    #[test]
+    fn a_cancel_stops_a_delivery_that_is_out_and_its_late_answer_leaves_newer_words_alone() {
+        let mut r = Rig::on_with_model(true);
+        r.host.claude_screen.set(true);
+        *r.host.tabs.borrow_mut() = vec![asking("t1", "Wind")];
+        r.d.paste("t1", "one ");
+        answer(&mut r, "t1");
+        let first = r.d.holds.get("t1").map(|h| h.round()).expect("out");
+        r.d.cancel_held();
+        assert_eq!(*r.host.copies.borrow(), ["one "]);
+        for _ in 0..20 {
+            r.pump();
+            std::thread::sleep(Duration::from_millis(10)); // test: let the delivery's worker run
+        }
+        assert!(
+            r.host.writes.borrow().is_empty(),
+            "nothing is written after the cancel"
+        );
+        // New words for the tab, held and sent out in turn.
+        r.host.tabs.borrow_mut()[0].state = Some("question".into());
+        r.d.paste("t1", "two ");
+        answer(&mut r, "t1");
+        assert!(r.d.holds.get("t1").is_some_and(|h| h.round() != first));
+        // The first delivery's answer comes late: it is not this one's.
+        r.d.on_msg(DictMsg::Delivered {
+            tab: "t1".into(),
+            round: first,
+            decision: SendDecision::Ok(claude_tab("t1", "Wind")),
+        });
+        assert_eq!(r.d.held_now(), vec![("t1".to_string(), "two ".to_string())]);
+        pump_until(&mut r, "placed", |r| !r.host.writes.borrow().is_empty());
+        pump_until(&mut r, "answered", |r| r.d.held_now().is_empty());
+        assert_eq!(
+            *r.host.writes.borrow(),
+            [("t1".to_string(), "\u{1b}[200~two \u{1b}[201~".to_string())]
+        );
+        assert_eq!(
+            r.host.copies.borrow().len(),
+            1,
+            "copied once, the first words"
+        );
     }
 
     /// A second dictation for the same tab joins the held words with a blank line, one delivery; past the send cap

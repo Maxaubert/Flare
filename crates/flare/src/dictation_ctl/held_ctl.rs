@@ -6,6 +6,7 @@
 
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use flare_dictation::held::{self, Delivered, Held, HoldMode, Holding, Look, Step, Why, toast};
 use flare_dictation::route::{self, Deliver, PromptBox, SendDecision, SendTab};
@@ -212,17 +213,19 @@ impl Dict {
                 ("chars", json!(h.text.chars().count())),
             ],
         );
+        // The holds' own gate: a cancel, a switch-off or a quit closes it, so a delivery out writes nothing after it.
         let bridge = Bridge::new(
             Arc::clone(&self.post),
             Arc::clone(&self.probe),
-            Arc::clone(&self.gate),
+            Arc::clone(&self.held_gate),
         );
         let post = Arc::clone(&self.post);
         let how = match h.mode {
             HoldMode::Send => Deliver::Send,
             HoldMode::Place => Deliver::Place,
         };
-        let (tab, text, identity) = (h.tab.clone(), h.text.clone(), h.identity.clone());
+        let (tab, text, identity, round) =
+            (h.tab.clone(), h.text.clone(), h.identity.clone(), h.round());
         let spawned = std::thread::Builder::new()
             .name("flare-dictation-held".into())
             .spawn(move || {
@@ -233,17 +236,31 @@ impl Dict {
                     how,
                     identity.as_deref(),
                 );
-                post(DictMsg::Delivered { tab, decision });
+                post(DictMsg::Delivered {
+                    tab,
+                    round,
+                    decision,
+                });
             });
         if spawned.is_err() {
-            self.on_delivered(&h.tab, SendDecision::No("the send could not start".into()));
+            self.on_delivered(
+                &h.tab,
+                round,
+                SendDecision::No("the send could not start".into()),
+            );
         }
     }
 
     /// A delivery answered.
-    pub(super) fn on_delivered(&mut self, tab: &str, decision: SendDecision) {
-        let Some(h) = self.holds.get(tab).cloned() else {
-            // Cancelled, switched off or quit while it was out: those words were already copied.
+    pub(super) fn on_delivered(&mut self, tab: &str, round: u64, decision: SendDecision) {
+        let Some(h) = self
+            .holds
+            .get(tab)
+            .filter(|h| h.delivering() && h.round() == round)
+            .cloned()
+        else {
+            // Cancelled, switched off or quit while it was out: those words were already copied (and newer words held
+            // for the tab since are not this delivery's).
             return;
         };
         let how = match &decision {
@@ -270,7 +287,7 @@ impl Dict {
             self.host.crumb("dictate-held", &[("why", json!(r))]);
         }
         let now = self.host.now_ms();
-        let steps = self.holds.answered(tab, how, now);
+        let steps = self.holds.answered(tab, round, how, now);
         match &decision {
             SendDecision::Ok(_) if h.mode == HoldMode::Place => {
                 self.flash_held(format!("Words placed in {}", toast::name(&h.label)), false);
@@ -291,6 +308,9 @@ impl Dict {
     /// Every hold ends (a cancel, a switch-off, a quit). On a quit the words are copied on this thread, within a short
     /// bound, before the window closes: no worker outlives the process.
     pub(super) fn end_holds(&mut self, why: Why) {
+        // A delivery out stops here: its next look or write finds the gate closed. Its words are copied below.
+        self.held_gate.store(true, Ordering::SeqCst);
+        self.held_gate = Arc::new(AtomicBool::new(false));
         let steps = self.holds.end_all(why);
         if steps.is_empty() {
             return;

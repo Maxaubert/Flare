@@ -51,6 +51,8 @@ pub struct Held {
     delivering: bool,
     /// Words held for this tab while its delivery was out: they wait again once it answers.
     more: Option<String>,
+    /// Which delivery is out for these words: a late answer of an earlier one (cancelled, then held again) is not this.
+    round: u64,
 }
 
 impl Held {
@@ -74,12 +76,18 @@ impl Held {
             clear: 0,
             delivering: false,
             more: None,
+            round: 0,
         }
     }
 
     /// Whether a delivery is out for it.
     pub fn delivering(&self) -> bool {
         self.delivering
+    }
+
+    /// The delivery out for these words (its answer names it).
+    pub fn round(&self) -> u64 {
+        self.round
     }
 }
 
@@ -149,6 +157,8 @@ pub enum Delivered {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct HeldSends {
     list: Vec<Held>,
+    /// The last delivery sent out (each gets the next number).
+    rounds: u64,
 }
 
 impl HeldSends {
@@ -230,6 +240,8 @@ impl HeldSends {
                     if h.clear >= CLEAR_LOOKS {
                         h.clear = 0;
                         h.delivering = true;
+                        self.rounds += 1;
+                        h.round = self.rounds;
                         steps.push(Step::Deliver(h.clone()));
                     }
                     keep.push(h);
@@ -240,11 +252,15 @@ impl HeldSends {
         steps
     }
 
-    /// The delivery for `tab` answered. Returns the words to copy, if any; words held while it was out wait again
-    /// (from `now_ms`). An answer for a tab no longer held (cancelled, switched off) does nothing: those words were
-    /// already handed back.
-    pub fn answered(&mut self, tab: &str, how: Delivered, now_ms: f64) -> Vec<Step> {
-        let Some(i) = self.list.iter().position(|h| h.tab == tab && h.delivering) else {
+    /// The delivery `round` for `tab` answered. Returns the words to copy, if any; words held while it was out wait again
+    /// (from `now_ms`). An answer for a tab no longer held (cancelled, switched off), or of an earlier delivery whose
+    /// words were already handed back, does nothing.
+    pub fn answered(&mut self, tab: &str, round: u64, how: Delivered, now_ms: f64) -> Vec<Step> {
+        let Some(i) = self
+            .list
+            .iter()
+            .position(|h| h.tab == tab && h.delivering && h.round == round)
+        else {
             return Vec::new();
         };
         if how == Delivered::Again {
@@ -435,7 +451,14 @@ mod tests {
                 "a hold out for delivery is not looked at"
             ))
             .is_empty());
-        assert!(s.answered("t1", Delivered::Sent, 1200.0).is_empty());
+        assert!(s
+            .answered(
+                "t1",
+                s.get("t1").map_or(0, Held::round),
+                Delivered::Sent,
+                1200.0
+            )
+            .is_empty());
         assert!(s.is_empty());
     }
 
@@ -562,7 +585,13 @@ mod tests {
             assert_eq!(HeldSends::joined(&steps), "one\n\ntwo");
             assert!(s.is_empty());
             assert!(
-                s.answered("t1", Delivered::Refused, 900.0).is_empty(),
+                s.answered(
+                    "t1",
+                    s.get("t1").map_or(0, Held::round),
+                    Delivered::Refused,
+                    900.0
+                )
+                .is_empty(),
                 "the late answer copies nothing more"
             );
             assert!(s.end_all(why).is_empty());
@@ -575,7 +604,14 @@ mod tests {
         s.hold(h("t1", "fix it", 0.0));
         s.poll(250.0, &mut |_| Look::Clear);
         s.poll(500.0, &mut |_| Look::Clear);
-        assert!(s.answered("t1", Delivered::Again, 600.0).is_empty());
+        assert!(s
+            .answered(
+                "t1",
+                s.get("t1").map_or(0, Held::round),
+                Delivered::Again,
+                600.0
+            )
+            .is_empty());
         assert!(
             s.get("t1").is_some_and(|x| !x.delivering()),
             "waiting again"
@@ -583,7 +619,12 @@ mod tests {
         s.poll(750.0, &mut |_| Look::Clear);
         s.poll(1000.0, &mut |_| Look::Clear);
         assert_eq!(
-            texts(&s.answered("t1", Delivered::Refused, 1100.0)),
+            texts(&s.answered(
+                "t1",
+                s.get("t1").map_or(0, Held::round),
+                Delivered::Refused,
+                1100.0
+            )),
             vec![("fix it".to_string(), Some(Why::Refused))]
         );
         assert!(s.is_empty());
@@ -596,7 +637,14 @@ mod tests {
         s.poll(250.0, &mut |_| Look::Clear);
         s.poll(500.0, &mut |_| Look::Clear);
         assert_eq!(s.hold(h("t1", "two", 600.0)), Holding::Joined);
-        assert!(s.answered("t1", Delivered::Sent, 700.0).is_empty());
+        assert!(s
+            .answered(
+                "t1",
+                s.get("t1").map_or(0, Held::round),
+                Delivered::Sent,
+                700.0
+            )
+            .is_empty());
         let w = s.get("t1").expect("the later words wait");
         assert_eq!(
             (w.text.as_str(), w.since_ms, w.delivering()),
@@ -609,13 +657,50 @@ mod tests {
         s.poll(500.0, &mut |_| Look::Clear);
         s.hold(h("t1", "two", 600.0));
         assert_eq!(
-            texts(&s.answered("t1", Delivered::Closed, 700.0)),
+            texts(&s.answered(
+                "t1",
+                s.get("t1").map_or(0, Held::round),
+                Delivered::Closed,
+                700.0
+            )),
             vec![
                 ("one".to_string(), Some(Why::Closed)),
                 ("two".to_string(), Some(Why::Closed))
             ]
         );
         assert!(s.is_empty());
+    }
+
+    /// A cancel copies words whose delivery is out; new words for the same tab are held and go out in turn. The late
+    /// answer of the first delivery is not the second's: it neither drops the new words nor copies them.
+    #[test]
+    fn a_late_answer_of_an_ended_delivery_never_touches_the_next_one() {
+        let mut s = HeldSends::new();
+        s.hold(h("t1", "one", 0.0));
+        s.poll(250.0, &mut |_| Look::Clear);
+        let first = match s.poll(500.0, &mut |_| Look::Clear).as_slice() {
+            [Step::Deliver(d)] => d.round(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(s.end_all(Why::Cancelled).len(), 1);
+        s.hold(h("t1", "two", 600.0));
+        s.poll(850.0, &mut |_| Look::Clear);
+        let second = match s.poll(1100.0, &mut |_| Look::Clear).as_slice() {
+            [Step::Deliver(d)] => d.round(),
+            other => panic!("{other:?}"),
+        };
+        assert_ne!(first, second);
+        for how in [Delivered::Sent, Delivered::Refused, Delivered::Again] {
+            assert!(s.answered("t1", first, how.clone(), 1200.0).is_empty());
+            assert!(
+                s.get("t1").is_some_and(Held::delivering),
+                "{how:?}: the second delivery is still out"
+            );
+        }
+        assert_eq!(
+            texts(&s.answered("t1", second, Delivered::Refused, 1300.0)),
+            vec![("two".to_string(), Some(Why::Refused))]
+        );
     }
 
     #[test]
