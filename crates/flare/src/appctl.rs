@@ -595,6 +595,13 @@ pub struct AppCtl {
     decor: Decors,
     /// How each agent's icon moves while it works: the plugins' picks (`agents.motion.*`, owner 2026-10-26).
     pub(crate) motions: MotionPicks,
+    /// The plugins' tints of the top bar (`chrome.tint`, rule 1680): the newest wins.
+    pub(crate) tints: crate::plugin_chrome::Newest<crate::plugin_chrome::TintColour>,
+    /// The plugins' limits on the tabs' programs (`limits.set`, rule 1682): the newest wins.
+    pub(crate) limit_picks: crate::plugin_chrome::Newest<u8>,
+    /// What puts the limit in force: the real limiter in the window (`surfaces7::install`), none in the tests and
+    /// under `--e2e` (the picks are kept and answered all the same; nothing touches a process).
+    pub(crate) limiter: Option<flare_term::limits::Limiter>,
     /// The tabs as the plugins last heard of them (plugins phase 3): the next refresh tells them what changed.
     /// None while no page listens.
     plugin_seen: Option<Vec<crate::appctl::mods_glue::TabFact>>,
@@ -1194,6 +1201,9 @@ impl AppCtl {
             hub_known: HashSet::new(),
             decor: Decors::default(),
             motions: MotionPicks::new(),
+            tints: crate::plugin_chrome::Newest::default(),
+            limit_picks: crate::plugin_chrome::Newest::default(),
+            limiter: None,
             plugin_seen: None,
             handles,
             marks,
@@ -4736,6 +4746,20 @@ impl AppCtl {
                 generation,
             } => self.ctl_motion_set(plugin, agent, motion, generation),
             CtlOp::MotionClear { plugin, agent } => self.ctl_motion_clear(plugin, agent),
+            // A plugin's tint of the top bar and its limit on the tabs' programs (rules 1680, 1682): checked on the
+            // worker, applied in `plugins_glue`.
+            CtlOp::TintSet {
+                plugin,
+                colour,
+                generation,
+            } => self.ctl_tint_set(&plugin, colour, generation),
+            CtlOp::TintClear { plugin } => self.ctl_tint_clear(&plugin),
+            CtlOp::LimitsSet {
+                plugin,
+                cpu,
+                generation,
+            } => self.ctl_limits_set(&plugin, cpu, generation),
+            CtlOp::LimitsClear { plugin } => self.ctl_limits_clear(&plugin),
             // A plugin's notice (rule 1275): checked on the worker, shown in `notice_glue`.
             CtlOp::NoticeShow {
                 plugin,
@@ -5778,6 +5802,9 @@ impl AppCtl {
         // The browser goes before the window does (rule 28): its views are closed and its calls answered
         // while the window and the COM apartment are still up, so no callback lands during the teardown.
         self.mods_shutdown();
+        // A plugin's limit on the tabs' programs is lifted before the shells go (rule 1682): the limiter's drop waits
+        // for its worker to put every program back (2 s at most), so nothing opened from a tab stays held back.
+        self.limiter = None;
         self.web.close_all();
         // The sim host goes, and the simulators Flare booted are shut down, detached (rule 1319).
         self.device_quit();

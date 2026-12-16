@@ -6,7 +6,7 @@ allow it, a program of its own. It runs on your PC and gets exactly the permissi
 approve. This file is the contract, for plugin authors and for the Prism Terminal port, which must keep the same rules.
 
 - Samples: `../../sample-plugins/` (`manifest-tour`, `browser-badge`, `todo`, `what-next`, `sonara-bar`,
-  `session-buttons`, `look`, `agent-moves`). Every folder there loads as a valid plugin in
+  `session-buttons`, `look`, `agent-moves`, `game-mode`). Every folder there loads as a valid plugin in
   `flare_mods::discover::tests::the_sample_plugins_are_valid`, so a sample that breaks a rule fails the build.
 - Protocol 1 mods (`mod.json`, the older format) keep working unchanged; their own notes, the stage 8 rules this file
   builds on and the port's test vectors are in `mods.md`. Every rule there holds for a plugin too, unless this file
@@ -88,7 +88,7 @@ spaces, bidi overrides, the BOM).
 | `panel` | Optional. `{"entry": "panel.html", "title": "To-dos"}`, the plugin's page in a tab's panel. Goes with `panel`, both ways. |
 | `bar` | Optional. `{"entry": "bar.html", "height": 48}`, the strip under a tab's terminal, height 24 to 160. Goes with `bar`, both ways. |
 | `contributes.sidebar` | At most 2 `{key, title}`; keys 1 to 24 of `a-z0-9-`, unique. Goes with `sidebar`, both ways. |
-| `contributes.actions` | At most 8 `{key, title, icon?, where}`; `where` lists places from `tab-menu`, `tab-hover` (one action per plugin), `top-bar` (one per plugin) and `session-bar` (needs a `bar`). `icon` is a built-in badge or one of `contributes.icons`. Goes with `actions`, both ways. |
+| `contributes.actions` | At most 8 `{key, title, icon?, where, label?}`; `where` lists places from `tab-menu`, `tab-hover` (one action per plugin), `top-bar` (one per plugin) and `session-bar` (needs a `bar`). `icon` is a built-in badge or one of `contributes.icons`. `label: true` (only with `top-bar`) shows the title beside the icon in the top bar (rule 1681). Goes with `actions`, both ways. |
 | `contributes.icons` | At most 32 `name: path`. A name is a key that is not a built-in badge; the path is an SVG path on the 24-unit box, drawn as a stroke in the chip's one colour: it starts with `M` or `m`, is at most 2 KB and 256 commands, every number within -1000 to 1000, and holds path commands, numbers, signs, dots, commas and spaces only. |
 | `helper` | Optional. `{"command": "bin\\helper.exe", "args": []}`: an `.exe` in the folder, at most 16 arguments of 200 characters. Goes with `process`, both ways. |
 | `helpers` | Optional (macOS port phase 6). A program per system: `{"macos": {"command": "bin/helper", "args": []}, "windows": {...}}`, each with the rules of `helper`. `helpers.windows` is `helper` by another name (name it once); `helpers.macos` is an executable file in the folder with `/` separators and no Windows extension (`.exe`, `.bat`, `.cmd`, `.com`, `.ps1`): a Mach-O program or a `#!` script. Each system starts only its own program; a plugin with none for the system it runs on has no helper there (its pages run, and tools only its helper answers are left out with a sentence). `process` goes with a helper of any system, both ways. **Needs a Flare build with the macOS port (phase 6) or later:** older Windows builds check top-level keys strictly and refuse the whole manifest ("unknown key `helpers`"), so a plugin that must also load on those builds names its Windows program with `helper` and leaves `helpers` out. |
@@ -185,6 +185,8 @@ else, and nothing after it is turned off.
 | `network` | Its pages may reach public https addresses (no method). | Use the internet | can change what it does from the internet |
 | `process` | Flare runs its `helper` program as you (no method). | Run its own program on this PC (full access) | Full control, and it can leave things behind outside Flare |
 | `agent-looks` | How each agent's tab icon moves while it works (`agents.motion.*`), a motion from Flare's list. | Change how agent icons move while they work | |
+| `chrome` | Colour Flare's top bar in a colour of Flare's theme (`chrome.tint`). | Colour Flare's top bar | |
+| `limits` | Hold the programs in Flare's tabs back: a CPU cap and the lowest priorities (`limits.set`, `limits.clear`), Windows only. | Slow down the programs in your tabs | It can slow down the programs in your tabs until you turn it off. |
 | `fill` | Fill a saved login into a tab's web page after you approve each fill (`browser.fill`, `browser.fill.page`), and ask you for a secret in Flare's own masked field (`secret.ask`). | Fill logins into your web panel | Can type passwords into pages, after you approve each one; with `network`: can send the passwords you type for it to the internet |
 
 The words are `flare_mods::hub::permission_words`, the warnings `permission_warnings` (the details sheet does not show them).
@@ -283,6 +285,8 @@ worker, and every limit spent there, before the window hears of it.
 | Notice (`actions`) | `notice.show {text, kind?}` | 3 in 10 seconds per plugin; one notice a plugin |
 | Bar (`bar`) | `bar.show {tab?}`, `bar.hide {tab?}` | once a second per tab; one bar a tab (`busy`) |
 | Agents (`agent-looks`) | `agents.motion.set {agent, motion}`, `agents.motion.clear {agent}` | 10 a second per plugin per agent |
+| Chrome (`chrome`) | `chrome.tint {color}` or `chrome.tint {off: true}` | 10 a second per plugin |
+| Limits (`limits`) | `limits.set {cpu}`, `limits.clear {}` | 2 a second per plugin |
 | Session (`sessions`) | `session.read {tab?}` | once a second per tab; the last 200 entries |
 | Input (`input`) | `tabs.input {tab?, text, enter?}` | 2 a second per tab; 4096 bytes |
 | Storage (none, plugins only) | `storage.get {key?}`, `storage.set {key?, value}` | 1 MB as written; written to disk at most twice a second |
@@ -373,7 +377,9 @@ Sample: `../../sample-plugins/todo/`.
   one of Flare's items) and the plugin's name as its hint when the title does not name it; one with more has a flyout
   under its name whose entry wears the logo (Flare's chip without a brand). A plugin titles its item by state with `actions.set`. `tab-hover`: a
   small button in Flare's outlined chip on a hovered tab (named tabs of 110 px or more, and sidebar rows), never over
-  the agent's ring. `top-bar`: a button left of the window buttons. `session-bar`: a chip at the right end of the
+  the agent's ring. `top-bar`: a button left of the window buttons; with `"label": true` (2026-12-16, rule 1681) it shows
+  its title beside its icon (Max's pick "icon + word") and has no tooltip, since it has words; checked on a tinted bar
+  it is a pill filled with the bar's ink. `session-bar`: a chip at the right end of the
   plugin's own bar (at most 4). An action without an icon shows its title's first letter.
 - **Notices** (2026-11-17, rule 1275). `notice.show {text, kind?}` puts one short line under the title bar, at the top
   right, where Flare's "Build ready" toast sits and in its look and size: the plugin's logo (its brand's, or Flare's chip),
@@ -456,6 +462,32 @@ sends the agent's artwork, never draws a check or a dot, and the agent's marks (
   message lists what fits. A protocol 1 mod cannot ask for `agent-looks`.
 - Sample: `../../sample-plugins/agent-moves/` sets the owner's picks (Claude `hop-blink`, Codex `spin-fade`, agy
   `rainbow-flow`) from its background page. It has no panel and adds nothing to a tab's menu (owner, 2026-11-13).
+
+## The top bar's tint and the tabs' limits (game mode)
+
+Max, 2026-12-16: "i toggle it, the top toolbar goes orange or the accent colour, then i'm in game mode" and "i should
+be clearly able to see in the terminal that i'm in game mode since it's bad if it's left on". Two general features
+came from it; `../../sample-plugins/game-mode/` uses both. Spec: `../superpowers/specs/2026-12-16-game-mode-design.md`.
+
+- **`chrome.tint {color}` and `chrome.tint {off: true}` (`chrome`, rule 1680).** `color` is a name of Flare's, never a
+  hex: `accent` (the theme's accent), `warn` (amber) or `danger` (red). The whole top bar takes the colour in both
+  layouts (the horizontal bar, and the sidebar layout's title row), with the mark's corner, the tabs, the window
+  buttons, the plugins' buttons and the update chip on it. Flare picks the inks on it so each reads (4.5:1 for words,
+  the active tab's line and a checked button), and paints them again on a theme change. The body under the bar keeps
+  the theme's colours. One tint per plugin; the newest wins; a plugin that clears its tint, is turned off or removed, or
+  whose background page ends takes it with it, and an older one shows again. Answers `{color}` (the tint in force
+  now), or `{cleared, color}` for `off`; a colour not on the list is `bad_params` and the message lists the names.
+  The agent never can.
+- **`limits.set {cpu}` and `limits.clear {}` (`limits`, rule 1682).** While a plugin holds a limit, every program in
+  Flare's tabs (what each shell starts, grandchildren included; the shells themselves are left as they are, so no
+  program inherits the idle class from one and keeps it after off) gets the idle priority class and low memory
+  and disk priority, and they share a hard CPU cap of `cpu` percent of the machine (5 to
+  100) through a Windows job object of Flare's own. Programs that start while it holds are held too (Flare looks every
+  second). `limits.clear`, the plugin turned off or removed, or its page ending puts each program back as it was (a
+  program that started while it held gets the normal priorities). Flare itself and its WebView2 pages are never held.
+  Flare holds the limit, not a helper, so a plugin that crashes cannot leave the tabs held back; Flare quitting lifts
+  it too. Newest wins, as for the tint. Answers `{cpu}` (the limit in force now) or `{cleared, cpu}`. Off Windows
+  `limits.set` answers `unavailable` ("Limits on the tabs' programs are on Windows only."). The agent never can.
 
 ## Filling logins (`fill`)
 

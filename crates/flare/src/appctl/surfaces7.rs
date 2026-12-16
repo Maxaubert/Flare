@@ -701,6 +701,10 @@ pub fn install(rc: &Rc<RefCell<AppCtl>>, post: Post, e2e: bool) {
             TreeLook::Nobody | TreeLook::Unreadable => PortLook::Nobody,
         }
     }));
+    // The limits on the tabs' programs (rule 1682): the real limiter, never under `--e2e`.
+    if !e2e {
+        c.install_limiter();
+    }
     if e2e {
         c.set_toast_sink(Rc::new(|t: &Toast| {
             crate::e2e_probes::surf7::record_toast(&t.tab, &t.title, &t.body);

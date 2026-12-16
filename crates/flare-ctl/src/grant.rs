@@ -54,11 +54,17 @@ pub enum Permission {
     /// (`browser.fill`, `browser.fill.page`), and ask the person for a secret in Flare's own masked field
     /// (`secret.ask`). Plugins only, never the agent's: the values go to the page, never to the agent.
     Fill,
+    /// Flare's whole top bar in a colour from Flare's own list (`chrome.tint`, 2026-12-16): a name, never a hex.
+    /// Plugins only.
+    Chrome,
+    /// Holds back the programs in Flare's tabs (`limits.set`, `limits.clear`, 2026-12-16): a CPU cap and low
+    /// priorities, lifted when the plugin asks or is turned off. Plugins only.
+    Limits,
 }
 
 impl Permission {
     /// Every permission, in documentation order.
-    pub const ALL: [Permission; 17] = [
+    pub const ALL: [Permission; 19] = [
         Permission::Panel,
         Permission::View,
         Permission::Browser,
@@ -76,6 +82,8 @@ impl Permission {
         Permission::Process,
         Permission::AgentLooks,
         Permission::Fill,
+        Permission::Chrome,
+        Permission::Limits,
     ];
 
     pub fn name(self) -> &'static str {
@@ -97,6 +105,8 @@ impl Permission {
             Permission::Process => "process",
             Permission::AgentLooks => "agent-looks",
             Permission::Fill => "fill",
+            Permission::Chrome => "chrome",
+            Permission::Limits => "limits",
         }
     }
 
@@ -242,7 +252,10 @@ impl Grant {
                 | N::Agents
                 | N::Fill
                 // A notice on the person's screen is a plugin's answer to its own button, never the agent's.
-                | N::Notice => false,
+                | N::Notice
+                // Flare's top bar and the limits on the tabs' programs are a plugin's, never the agent's.
+                | N::Chrome
+                | N::Limits => false,
                 N::Hello | N::Tabs | N::Ui | N::Remote => unreachable!("handled above"),
             },
             Grant::Mod {
@@ -569,7 +582,7 @@ mod tests {
         assert_eq!(Permission::parse("root"), None);
         // The remote grant's name is no manifest permission: a mod.json cannot ask for it.
         assert_eq!(Permission::parse("remote"), None);
-        assert_eq!(Permission::ALL.len(), 17);
+        assert_eq!(Permission::ALL.len(), 19);
         assert_eq!(Permission::parse("fill"), Some(P::Fill));
         assert_eq!(Permission::parse("agent-looks"), Some(P::AgentLooks));
         let mut names: Vec<&str> = Permission::ALL.iter().map(|p| p.name()).collect();
@@ -629,6 +642,8 @@ mod tests {
                     Namespace::Bar => "bar",
                     Namespace::Agents => "agent-looks",
                     Namespace::Fill => "fill",
+                    Namespace::Chrome => "chrome",
+                    Namespace::Limits => "limits",
                     Namespace::Session => "sessions",
                     Namespace::Input => "input",
                     // Every plugin keeps its own store and the app reaches it; a protocol 1 mod and the agent never do.
@@ -807,6 +822,8 @@ mod tests {
                 Namespace::Agents,
                 Namespace::Fill,
                 Namespace::Notice,
+                Namespace::Chrome,
+                Namespace::Limits,
                 Namespace::Remote,
             ] {
                 assert!(!g.may_enter(ns), "{ns:?}");
@@ -911,6 +928,54 @@ mod tests {
             );
         }
         assert!(Grant::Ui.may_call(Method::NoticeShow));
+    }
+
+    /// Rule 1680: `chrome` opens `chrome.tint` and `limits` opens `limits.*`, each alone; nothing else opens them, and
+    /// the agent, a remote link and the bridge never have them.
+    #[test]
+    fn chrome_and_limits_each_open_their_own_methods_only() {
+        for (perm, ns, methods) in [
+            (P::Chrome, Namespace::Chrome, vec![Method::ChromeTint]),
+            (
+                P::Limits,
+                Namespace::Limits,
+                vec![Method::LimitsSet, Method::LimitsClear],
+            ),
+        ] {
+            let g = mod_with(&[perm]);
+            for m in Method::ALL {
+                let want = matches!(
+                    m.namespace(),
+                    Namespace::Hello | Namespace::Tabs | Namespace::Storage
+                ) || m.namespace() == ns;
+                assert_eq!(g.may_call(m), want, "{}", m.name());
+            }
+            let rest: Vec<Permission> =
+                Permission::ALL.into_iter().filter(|p| *p != perm).collect();
+            for m in methods {
+                assert_eq!(m.namespace(), ns);
+                assert!(!mod_with(&rest).may_call(m), "{}", m.name());
+                for other in [
+                    Grant::agent(),
+                    Grant::Agent { eval: true },
+                    Grant::Remote,
+                    Grant::Bridge,
+                ] {
+                    assert_eq!(
+                        other.check(m).unwrap_err().code,
+                        code::FORBIDDEN,
+                        "{} {}",
+                        other.kind(),
+                        m.name()
+                    );
+                }
+                assert!(Grant::Ui.may_call(m));
+            }
+        }
+        assert_eq!(Permission::parse("chrome"), Some(P::Chrome));
+        assert_eq!(Permission::parse("limits"), Some(P::Limits));
+        assert_eq!(serde_json::to_string(&P::Chrome).unwrap(), "\"chrome\"");
+        assert_eq!(serde_json::to_string(&P::Limits).unwrap(), "\"limits\"");
     }
 
     /// Rule 276: the remote grant reaches its own `remote.*` methods and nothing else. No shell input (neither

@@ -46,6 +46,7 @@ fn every_sample_plugin_loads_turns_on_and_answers_one_round_trip_of_its_protocol
         [
             "agent-moves",
             "browser-badge",
+            "game-mode",
             "look",
             "manifest-tour",
             "session-buttons",
@@ -67,13 +68,14 @@ fn every_sample_plugin_loads_turns_on_and_answers_one_round_trip_of_its_protocol
     assert_eq!(snap.mods.len(), ids.len());
     let tab = f.ctl.borrow().front_id().unwrap();
     // One call each page makes, with the parameters it sends.
-    let calls: [(&str, &str, Value); 7] = [
+    let calls: [(&str, &str, Value); 8] = [
         ("agent-moves", "storage.get", json!({"key": "picks"})),
         (
             "browser-badge",
             "tabs.badge.set",
             json!({"tab": tab, "key": "browser", "icon": "globe", "tip": "A browser panel is open"}),
         ),
+        ("game-mode", "chrome.tint", json!({"color": "accent"})),
         (
             "look",
             "tabs.progress.set",
@@ -109,6 +111,9 @@ fn every_sample_plugin_loads_turns_on_and_answers_one_round_trip_of_its_protocol
                 reply.get("error").is_none_or(Value::is_null) && reply.get("result").is_some(),
                 "{id} {method}: {reply}"
             );
+            if id == "game-mode" {
+                game_tool(&f, &w, &slot, &tab);
+            }
         } else {
             assert_eq!(id, "manifest-tour", "every other sample has its call above");
             tour_tool(&f, &w, &slot, &tab);
@@ -145,5 +150,35 @@ fn tour_tool(f: &Fx, w: &World, slot: &Slot, tab: &str) {
     assert_eq!(
         answer_of(f, &rx).unwrap(),
         json!({"result": {"added": "x"}})
+    );
+}
+
+/// Game mode's tool reaches its background page as `game_mode {on}` and the page's answer goes back to Claude.
+fn game_tool(f: &Fx, w: &World, slot: &Slot, tab: &str) {
+    let rx = call_on_thread(
+        &w.dispatcher,
+        agent_in(tab),
+        Method::ModsCall,
+        json!({"name": "mod_game_mode_game_mode", "input": {"on": true}}),
+    );
+    f.pump_until("the game_mode tool event", |_| {
+        bg_posts(slot, "game-mode").iter().any(|v| v["t"] == "tool")
+    });
+    let ev = bg_posts(slot, "game-mode")
+        .into_iter()
+        .find(|v| v["t"] == "tool")
+        .unwrap();
+    assert_eq!(ev["tool"], "game_mode");
+    assert_eq!(ev["input"], json!({"on": true}));
+    bg_message(
+        f,
+        slot,
+        "game-mode",
+        &json!({"t": "respond", "call_id": ev["callId"], "result": {"on": true, "cpu": 25}})
+            .to_string(),
+    );
+    assert_eq!(
+        answer_of(f, &rx).unwrap(),
+        json!({"result": {"on": true, "cpu": 25}})
     );
 }

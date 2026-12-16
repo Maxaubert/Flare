@@ -58,6 +58,7 @@ mod start;
 mod strip;
 mod term;
 mod thumb;
+mod top_tint;
 mod update_chip;
 mod update_flows;
 mod update_window;

@@ -141,6 +141,7 @@ impl AppCtl {
                     tip: b.tip.as_str().into(),
                     checked: b.checked,
                     enabled: b.enabled,
+                    label: "".into(),
                 })
                 .collect();
             sync_model(&self.bar_chips_model, &rows);

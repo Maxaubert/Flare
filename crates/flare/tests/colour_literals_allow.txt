@@ -62,3 +62,10 @@ crates/flare/src/appctl/tests/mods_tests/plugin_surfaces.rs | #175ddc | a test p
 crates/flare/src/appctl/tests/mods_tests/plugin_surfaces.rs | #2a6a2a | a second test plugin's brand colour in its manifest, checked on its flyout entry
 crates/flare/src/ui_tests/settings_mods.rs | #175ddc | a test plugin's brand colour in its manifest and on its card
 crates/flare/src/headless.rs | #1f1f1f | the --scene badge sheet's fixed grey ground, a dev-only picture of the taskbar disc; never a theme value
+// Game mode (2026-12-16, rule 1680): the plugin tint's fixed colours and the last-resort inks of its contrast pick.
+crates/flare/src/plugin_chrome.rs | #e0a84b | the `warn` tint on a dark theme: Flare's own warning amber (SettingsFixed.warn-dark), the same on every theme
+crates/flare/src/plugin_chrome.rs | #a46400 | the `warn` tint on a light theme: Flare's own warning amber (SettingsFixed.warn-light)
+crates/flare/src/plugin_chrome.rs | #b4353f | the `danger` tint: Flare's own danger red (Theme.danger-fill), the same on every theme
+crates/flare/src/plugin_chrome.rs | #ffffff | the last-resort ink on a tint when neither the theme's text nor its on-accent reads at 4.5:1
+crates/flare/src/plugin_chrome.rs | #000000 | the last-resort ink on a tint, and the backdrop an alpha ground is composited on
+crates/flare/src/appctl/tests/mods_tests/plugin_chrome.rs | #ff8800 | a hex a plugin sends to chrome.tint, which the test checks is refused (a tint is a theme colour by name)
