@@ -328,6 +328,8 @@ pub struct AccountsHub {
     relay: Option<Vec<(String, String)>>,
     /// A live switch runs (one at a time).
     live_busy: bool,
+    /// A pick made while a live switch ran: it runs when that one is done, the latest pick winning.
+    live_next: Option<String>,
     /// The live-file watch (rule 1665), whether a look runs, and when the last one started.
     watch: Arc<Mutex<Watch>>,
     watching: bool,
@@ -374,6 +376,7 @@ impl AccountsHub {
             )),
             relay: None,
             live_busy: false,
+            live_next: None,
             watch: Arc::new(Mutex::new(Watch::default())),
             watching: false,
             watched_at: i64::MIN / 2,
@@ -923,7 +926,11 @@ impl AccountsHub {
         };
         // With the relay on, a Claude pick switches the live login first (rule 1660); the store follows once it is done.
         if ai == CLAUDE && self.live_mode() {
-            self.live_switch(id, false);
+            if self.live_busy {
+                self.live_next = Some(id.to_string());
+            } else {
+                self.live_switch(id, false);
+            }
             return Effect::Nothing;
         }
         if self.store.active_id(ai) == id || !self.store.set_active(ai, id) {
@@ -1505,7 +1512,7 @@ impl AccountsHub {
                 result,
             } => {
                 self.live_busy = false;
-                match result {
+                let effect = match result {
                     Ok(done) => {
                         let changed = self.store.active_id(CLAUDE) != to;
                         if changed && self.store.set_active(CLAUDE, &to) {
@@ -1538,7 +1545,11 @@ impl AccountsHub {
                             Effect::LiveFailed { still_on: from }
                         }
                     }
+                };
+                if let Some(next) = self.live_next.take() {
+                    self.live_switch(&next, false);
                 }
+                effect
             }
             AccountsMsg::LiveWatched(w) => {
                 self.watching = false;
@@ -2761,6 +2772,34 @@ mod tests {
             })
             .count();
         assert_eq!(makes, 1);
+    }
+
+    /// A pick made while a live switch runs (the start's own, or an earlier pick) is not lost: the latest one runs once
+    /// that switch is done (rule 1660).
+    #[test]
+    fn a_pick_while_a_live_switch_runs_follows_it() {
+        let (mut h, io, seen) = live_hub();
+        assert!(h.live_switch("3fa9c2d1", false));
+        assert_eq!(h.switch("claude", "5be0a7c4"), Effect::Nothing);
+        assert_eq!(h.switch("claude", DEFAULT_ID), Effect::Nothing);
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while h.store().active_id("claude") != DEFAULT_ID || h.live_busy {
+            settle(&mut h, &seen);
+            assert!(std::time::Instant::now() < end, "the later pick never ran");
+        }
+        let calls = io.calls();
+        let makes: Vec<&String> = calls
+            .iter()
+            .filter(|c| c.starts_with("make-live claude"))
+            .collect();
+        assert_eq!(
+            makes[makes.len() - 2..],
+            ["make-live claude 3fa9c2d1", "make-live claude default"]
+        );
+        assert!(
+            !calls.iter().any(|c| c == "make-live claude 5be0a7c4"),
+            "only the latest pick runs"
+        );
     }
 
     /// Without the relay a pick is the old switch: the store at once, the tabs move the old way (rule 1544).

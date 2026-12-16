@@ -7212,7 +7212,9 @@ session's (`x-claude-code-session-id`) next `/v1/messages` or `/v1/complete` cal
 call is passed on unchanged, the answer streamed back chunk by chunk. Held by
 `a_switch_refuses_each_session_once_after_the_settle_time`, `after_a_switch_each_session_gets_one_401_then_goes_on`,
 `a_call_is_forwarded_byte_for_byte`, `an_answer_streams_and_is_never_held_whole` (`claude_relay_tests.rs`) and
-`a_live_switch_never_ends_a_relay_tab_and_moves_an_old_one_once` (`appctl` `live_switch_tests.rs`). Source: Max,
+`a_live_switch_never_ends_a_relay_tab_and_moves_an_old_one_once` (`appctl` `live_switch_tests.rs`). A pick made while a
+switch runs (the start's own included) is kept, and the latest one runs after it
+(`a_pick_while_a_live_switch_runs_follows_it`). Source: Max,
 2026-12-16 ("all tabs cahgne, they dont close and resume").
 
 1661. **The relay binds loopback only and refuses a Host that is not its own loopback port** (DNS rebinding), with 403
