@@ -990,6 +990,9 @@ impl Dict {
         for k in TimerKey::all() {
             self.host.clear_timer(k);
         }
+        // The timer that clears a short toast of held words is gone: the toast goes with it.
+        self.held_flash = None;
+        self.show_held();
         self.partial_on = false;
         self.widget = None;
         self.host.widget(None);
@@ -5365,6 +5368,21 @@ mod tests {
             r.d.holds.get("t1").is_some_and(|h| h.delivering()),
             "the turn ended: out for delivery"
         );
+    }
+
+    /// A switch-off clears the window's toast of held words: the timer that would have cleared it is gone with the
+    /// machinery, so a short toast must not stay on screen for good.
+    #[test]
+    fn a_switch_off_clears_the_held_toast() {
+        let mut r = Rig::on_with_model(true);
+        *r.host.tabs.borrow_mut() = vec![asking("t1", "Wind")];
+        r.d.paste("t1", "one ");
+        r.d.cancel_held();
+        assert_eq!(r.d.view.held_note, "Cancelled. Words copied.");
+        r.set("flare.dictation.enabled", "0");
+        r.d.apply_prefs();
+        assert_eq!(r.d.view.held_note, "");
+        assert!(!r.d.view.held_close);
     }
 
     /// A second dictation for the same tab joins the held words with a blank line, one delivery; past the send cap
