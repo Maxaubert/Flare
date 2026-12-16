@@ -3928,6 +3928,37 @@ impl Parts for RealParts {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Spec 4.1 and 6: the held words' toast reaches the window's toast with its close button; a chip note of the
+    /// moment shows over it, with no close button, and the held toast comes back after it.
+    #[test]
+    fn the_held_toast_reaches_the_window_with_its_close_button_and_a_chip_note_shows_over_it() {
+        let h = crate::ui_harness::Harness::new(1.0, 1000, 640, || {
+            crate::AppWindow::new().expect("the window builds")
+        });
+        let mut v = DictView {
+            held_note: flare_dictation::held::toast::HELD.into(),
+            held_close: true,
+            ..DictView::default()
+        };
+        push_chip(&h.comp, &v);
+        assert_eq!(
+            h.comp.get_dict_note().as_str(),
+            "Question open. Sends after you answer."
+        );
+        assert!(h.comp.get_dict_note_closable());
+        v.message = Some("Heard nothing".into());
+        push_chip(&h.comp, &v);
+        assert_eq!(h.comp.get_dict_note().as_str(), "Heard nothing");
+        assert!(!h.comp.get_dict_note_closable());
+        v.message = None;
+        push_chip(&h.comp, &v);
+        assert_eq!(
+            h.comp.get_dict_note().as_str(),
+            "Question open. Sends after you answer."
+        );
+        assert!(h.comp.get_dict_note_closable());
+    }
     use flare_dictation::hotkey::Hotkey;
     use std::collections::VecDeque;
 

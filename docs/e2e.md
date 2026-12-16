@@ -92,7 +92,7 @@ dictation scenarios, listed under "Dictation scenarios" below.
 
 Five scenarios from Prism Terminal's suite at `e5848cb` are ported in `tools/e2e/src/scenarios/dictation.rs`
 (`dictation`, `dictationPage`, `dictationParakeet`) and `anywhere.rs` (`dictateAnywhere`, `dictateTwoCopies`).
-Together they make 87 checks, one `ctx.ok` per PT `ok(`, in order (`docs/test-port.md`, "E2E map: the dictation
+Together they make 89 checks (87 ported, 2 new in `dictateAnywhere` for wait, then send), one `ctx.ok` per PT `ok(`, in order (`docs/test-port.md`, "E2E map: the dictation
 scenarios"). Run them by name, one at a time, like the others:
 
 ```powershell
