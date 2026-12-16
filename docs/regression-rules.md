@@ -7235,8 +7235,8 @@ does for the account folder. Held by `inherited_relay_variables_are_told_from_th
 start, tabs keep what they had and a pick is the old switch (rule 1544). The same under `--e2e` and on macOS (the live
 login there is a keychain item). Held by `without_the_relay_a_pick_is_the_old_switch`.
 
-1665. **The live login is copied, never parsed, logged or shown; a failed switch restores it; a wrong account's refresh is
-parked.** A switch (`live_switch.rs`, after Hats' AccountStore+Activate) parks the live bytes under the account whose
+1665. **The live login is copied whole and never logged or shown; its token is read only for the watch's profile call; a
+failed switch restores it; a wrong account's refresh is parked.** A switch (`live_switch.rs`, after Hats' AccountStore+Activate) parks the live bytes under the account whose
 email `~/.claude.json` names (a live login no account owns is never overwritten: "Couldn't switch. Still on X."), writes
 the incoming login and its `oauthAccount` (only that key of `~/.claude.json`), reads both back, and puts the old bytes back
 on any failure. An account with no parked login or identity is refused untouched. Every 15 s the live file is looked at:
