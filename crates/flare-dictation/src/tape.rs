@@ -258,6 +258,8 @@ pub fn leave_ms(reduced: bool) -> u64 {
 /// is an error.
 pub fn end_of_note(message: &str, warn: bool) -> EndKind {
     if message.ends_with(", copied")
+        || message.ends_with(". Copied.")
+        || message.ends_with("Words copied.")
         || message == "Not sent"
         || message.ends_with("that tab has closed")
     {
@@ -433,10 +435,10 @@ mod tests {
                 Some("Heard nothing"),
             ),
             (
-                "No Claude session to send to, copied",
+                "No agent tab to send to, copied",
                 true,
                 EndKind::Kept,
-                Some("No Claude session to send to, copied"),
+                Some("No agent tab to send to, copied"),
             ),
             (
                 "Not typed: that tab has closed",

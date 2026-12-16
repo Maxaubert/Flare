@@ -9,7 +9,7 @@ builds it; `docs/parity.md` holds the matching checklist lines.
 ## What reaches a shell
 
 1. **Input to a shell is inert until the user acts.** Strip every ESC and C0 control except TAB, LF, CR (plus DEL and C1 CSI) before any paste; quote each dropped path with a per-shell function (PowerShell single quotes with doubling, bash escape, cmd double quotes); start Windows tools by absolute System32 path. Native: pure functions `sanitize_paste` and `quote_path` in `flare-shells`, `Command::new` with absolute paths only, one unit test per quoting rule. Source: regression-rules.md inert-input (#1, #5); core/renderer/lib/termPaste.ts; core/main/sysTools.ts.
-2. **The only commands written into a shell are the agent resume, dictated text, and (open decision O1) the idle-prompt cd line.** The resume is the shell's startup command, built from argv Flare owns, with the id validated and carried in `FLARE_RESUME_ID`; dictation is one bracketed paste with a trailing space, never Enter. Exception (M8, N30; rule 182): dictation from another app types into a RUNNING Claude prompt and presses Enter, through the checked send only; inside the Flare window dictation only pastes at the cursor and never presses Enter; words for a copy whose window was in front are only pasted. Exception (plugins phase 5, 2026-10-26): a plugin that holds `input`, which the person approved in Settings as full control, types into a tab it may see (its own, any with `tabs`, one a click gave it) through `tabs.input`: one paste the way the person's paste goes (bracketed when the program asked; a control character other than tab and line breaks is refused, not stripped; at most 4 KB; 2 a second per tab) and, when asked, one Enter 300 ms later; the tab, the plugin's generation and its `input` are checked again before each write. The agent never has it (rule 188). Exception (rule 1381, 2026-11-28): the tab menu's "Claude sessions" rows, picked by the person, type only fixed words: `/exit` and a separate Enter into an idle Claude, Escape into a busy one after the person's End now, and the start line `claude [--resume <id>]` at a shell's prompt. Native: no generic "send text to shell" path in the tab code; the pty write API takes typed intents (the plugin's is `TermHandle::plugin_input` with `PluginInput::Paste` or `PluginInput::Enter`, called only by `AppCtl::ctl_tab_input` and `AppCtl::plugin_enter`; the session rows' is `TermHandle::session_key` with `SessionKey`, called only by the session runner in `appctl/claude_glue.rs`). Held for the plugin exception by `tabs_input_types_as_a_paste_with_its_checks_and_the_enter_comes_after`, `the_enter_is_not_pressed_once_the_plugin_is_off_and_a_closed_tab_takes_nothing` and `typing_is_refused_when_empty_too_long_or_holding_a_control_character`. Source: core/main/terminal.ts withResume; core/main/agentResume.ts validResume; core/renderer/lib/dictation.ts finishStop; core/shared/termCwd.ts cdCommand.
+2. **The only commands written into a shell are the agent resume, dictated text, and (open decision O1) the idle-prompt cd line.** The resume is the shell's startup command, built from argv Flare owns, with the id validated and carried in `FLARE_RESUME_ID`; dictation is one bracketed paste with a trailing space, never Enter. Exception (M8, N30; rule 182): dictation from another app types into a RUNNING Claude, Codex or agy prompt and presses Enter, through the checked send only; words for a tab whose agent asks a question are held and typed only after the answer, through the same checks (rule 1650); inside the Flare window dictation only pastes at the cursor and never presses Enter; words for a copy whose window was in front are only pasted. Exception (plugins phase 5, 2026-10-26): a plugin that holds `input`, which the person approved in Settings as full control, types into a tab it may see (its own, any with `tabs`, one a click gave it) through `tabs.input`: one paste the way the person's paste goes (bracketed when the program asked; a control character other than tab and line breaks is refused, not stripped; at most 4 KB; 2 a second per tab) and, when asked, one Enter 300 ms later; the tab, the plugin's generation and its `input` are checked again before each write. The agent never has it (rule 188). Exception (rule 1381, 2026-11-28): the tab menu's "Claude sessions" rows, picked by the person, type only fixed words: `/exit` and a separate Enter into an idle Claude, Escape into a busy one after the person's End now, and the start line `claude [--resume <id>]` at a shell's prompt. Native: no generic "send text to shell" path in the tab code; the pty write API takes typed intents (the plugin's is `TermHandle::plugin_input` with `PluginInput::Paste` or `PluginInput::Enter`, called only by `AppCtl::ctl_tab_input` and `AppCtl::plugin_enter`; the session rows' is `TermHandle::session_key` with `SessionKey`, called only by the session runner in `appctl/claude_glue.rs`). Held for the plugin exception by `tabs_input_types_as_a_paste_with_its_checks_and_the_enter_comes_after`, `the_enter_is_not_pressed_once_the_plugin_is_off_and_a_closed_tab_takes_nothing` and `typing_is_refused_when_empty_too_long_or_holding_a_control_character`. Source: core/main/terminal.ts withResume; core/main/agentResume.ts validResume; core/renderer/lib/dictation.ts finishStop; core/shared/termCwd.ts cdCommand.
 3. **The resume id travels in the environment, and every shell of a kind has the same command line.** Defender judges each new command line inside CreateProcess (700 ms each in Prism Terminal, 3 ms when repeated). Native: set `FLARE_RESUME_ID`, clear it in the startup line before the agent starts, keep each shell kind's command line constant, spawn on a worker, measure a cold restored Claude tab on the release build. Source: regression-rules.md same-command-line (#180); core/main/terminal.ts.
 4. **A claude resume is the newest interactive session of that folder; nothing is guessed.** `--continue` once resumed the wrong conversation. Native: read each transcript's first 4096 bytes, drop a queue-operation first line or a non-cli entrypoint, no session means a plain shell; the lookup runs on a worker, 16 stats at a time. Since rule 1286 this is only the fallback for a Claude tab that saved no session of its own (a file from before the `session` key, or the hooks off); a tab with no session left now comes back as a new blank Claude, and a tab that saved one never takes another. Source: core/main/agentResume.ts; two-apps.md IT RESUMES ONLY YOUR OWN CONVERSATIONS (#87).
 5. **One Ctrl+V is one paste; one image key per agent.** The native paste and the app's paste both ran once. Native: the key handler consumes Ctrl+V and returns handled; the image key is a single lookup by agent kind (ESC v for Claude, ^V otherwise); a test asserts one pty write per key. Source: two-apps.md ONE CTRL+V IS ONE PASTE; core/renderer/lib/termPaste.ts imagePasteKey (#170).
@@ -314,7 +314,13 @@ dictated text with an Enter. Native: `route.rs` (`decide_into`, `type_checked`) 
 with the Windows check through the process tree. Held by `type_checked_types_nothing_where_windows_says_no_claude_runs`,
 `type_checked_types_nothing_when_the_tab_changed_while_windows_was_asked`,
 `type_checked_never_presses_enter_after_words_that_were_not_written`, `type_checked_holds_the_enter_back_when_a_question_opened_before_it`,
-`never_types_into_a_shell_or_into_a_question` and `dictation_answers_never_types_into_a_shell_or_a_question`. Source:
+`never_types_into_a_shell_or_into_a_question` and `dictation_answers_never_types_into_a_shell_or_a_question`. Since the
+2026-12-15 dictation spec (sections 5 and 6) an asking tab is held, never typed into: `typeable` answers `Wait`, the copy
+that owns the tab holds the words and delivers them through every check after the answer (rule 1650). The send types into
+Claude, Codex and agy, each through its own measured `AgentPrompt` reader (rule 1651): the process check wants the tab's own
+agent ("no Codex is running in X"), and Codex's and agy's identity is the agent's process id, so a restart between the
+checks holds the Enter back (`a_new_codex_process_before_the_enter_holds_it_back`,
+`type_checked_types_nothing_where_the_system_says_no_codex_or_agy_runs`). Source:
 orchestratorSend.ts decideInto and typeable; dictationClient.ts typeChecked (N24, N30).
 183. **The link is authenticated both ways.** Two copies prove the shared key with HMAC-SHA256 over fresh nonces, compared
 in constant time; a peer that has not proved itself within 5000 ms, or that fails the proof, is answered nothing and
@@ -629,8 +635,13 @@ on a worker through `DictHost::copy_text`, `dictation_ctl.rs`). Held by `nothing
 `a_refused_send_keeps_its_own_words_and_one_that_lands_after_switch_off_too` and
 `a_remote_send_with_no_machinery_answers_no_and_keeps_the_words` (`dictation_ctl.rs`), plus
 `a_paste_with_no_shell_in_front_goes_on_to_the_list_and_never_claims_it_typed` and
-`two_sends_in_flight_each_copy_their_own_words` (`service.rs`). Quitting the app while words wait is not covered: the
-process is ending.
+`two_sends_in_flight_each_copy_their_own_words` (`service.rs`). Since the 2026-12-15 dictation spec the in-tab notes
+are toasts with the same words, "No Claude session" became "No agent tab to send to" (Codex and agy tabs are listed too),
+and words held for a question (rule 1650) that end unsent are copied once: the tab closed, the agent ended, ten minutes,
+the toast's close button, a refused delivery, switching off, and quitting. Quitting copies every held text on the quit
+path before the window closes, joined with a blank line, with a 500 ms bound on the clipboard
+(`cancel_quit_and_switch_off_copy_every_held_text_once`, `dictation_ctl.rs`). Other words still waiting when the app quits
+are not covered: the process is ending.
 
 ## Agent claims and background work
 
@@ -3854,15 +3865,42 @@ let go and ^U went out from the walked caret, deleting more than the selection (
 Option as Meta" on, an Option key without Ctrl is no typed text (`classify` takes the setting): Option+B, F and D go out
 as ESC and the letter and let the selection go, never erase it first; with the setting off Option still types (Option+2
 is @ on a Norwegian layout) and replaces the selection. Shift+Enter (rule 6) and the image
-key (rule 5) already did what Max asked and are unchanged. Codex, agy and a plain shell keep every key: Flare knows no
-other agent's editor keys. Native: `flare_term::prompt_keys` (`prompt_key_of`, `read_box`, `plan`, `message_scroll`,
+key (rule 5) already did what Max asked and are unchanged. A plain shell keeps every key.
+
+**Codex and Antigravity (agy) too** (Max, 2026-12-14: "agent hotkeys are still not working inside Claude Code and
+probably not other AI harnesses"). Each agent Flare can arm has a row of `AgentPrompt` (`prompt_keys.rs`): its marks, its
+box, where it wraps, its chips, its tall prompt, its words and the bytes of its editor's keys. `term_key` gives the armed
+agent to `prompt_key`; there is no `if` per agent. Every row is measured on the real program on Windows (Codex 0.177.4,
+agy 1.5.30), and `agent_keys.script` presses the keys there.
+
+- Codex: the mark is `›`, or `!` in shell mode. The box is rows with a background of their own, or two rules when the
+  terminal does not say its background colour. The caret is the terminal's cursor. The text is three columns narrower
+  than the window. Undo is F7 (its Ctrl+Z is the undo on Windows only).
+- agy: the mark is `>` or `!`, between two rules. The text has the same width. Its arrows walk through a chip's letters,
+  its Backspace takes the chip whole. Undo is Ctrl+_ in the encoded form: the plain byte did nothing.
+- **Never ^K to agy** (it approves a subagent's action). Never ^C, ^D, Enter, Tab or Escape to either.
+- With an empty prompt the selection keys go to the agent: Codex has its own use for Left and Shift+Left there.
+- Codex does not count the rows of a tall prompt out of sight. Flare takes 100 for clearing it; a prompt with more keeps
+  the rest.
+- Ctrl+Shift+Up and Down go to the agent: the mark of a sent message was not measured (that needs a model's answer).
+- The keys go to the agent as before in a picker, while Codex's file menu has Left and Right (`arrows-taken`), and in the
+  vim modes the screen shows (`vim-mode`). agy shows nothing in its vim NORMAL mode, so Flare cannot tell it there.
+- On a Mac: Codex's bytes are from its source, not measured. agy is not measured there; its undo starts with an Escape,
+  which clears its prompt if it is not understood, so on a Mac that key goes to agy as before.
+- Shift+Enter sends Codex ESC CR (Alt+Enter): the backslash and CR of before left the backslash in the prompt.
+
+Held by `flare-term/tests/agent_box.rs`, `agys_undo_is_its_own_on_a_mac` (`prompt_keys.rs`), `every_prompt_key_works_in_codex_and_agy` (`ui_tests/term.rs`),
+`ctrl_a_selects_a_recorded_codex_or_agy_prompt` (`appctl.rs`) and, by hand after an update of the agent,
+`every_prompt_key_works_in_the_real_codex` and `_agy` (`agent_record.rs`).
+
+Native: `flare_term::prompt_keys` (`prompt_key_of`, `read_box`, `plan`, `message_scroll`,
 `prompt_key_label`), `Emulator::{prompt_lines, marked_rows, sel_cells}`, `TermUi::{prompt_key, message_key,
 prompt_tick}`, the check in `AppCtl::term_key`; Settings lists the keys on the Flare hotkeys sheet (rule 1262). Held by the
 `prompt_keys` unit tests, `the_prompt_keys_are_no_chords`, `the_mac_prompt_keys_are_no_chords`,
 the hotkeys sheet's tests (rule 1262) and the UI tests
 `ctrl_a_selects_the_claude_prompt_and_typing_replaces_it`,
 `shift_arrows_grow_the_highlight_and_it_survives_the_agents_repaint`,
-`the_prompt_keys_are_claudes_only_and_only_with_agent_hotkeys_on` and
+`the_prompt_keys_are_the_armed_agents_and_only_with_agent_hotkeys_on` and
 `ctrl_shift_up_and_down_step_through_your_messages`. Source: Max, 2026-11-14.
 
 ## File links: fallback folders (2026-11-14)
@@ -6371,3 +6409,126 @@ widget window has no theme of its own: the inks are handed over at each outside 
 `pick_rows_numbers_the_rows_and_disables_none_not_even_an_asking_tab` (`flare-dictation/src/route.rs`). Source: Max,
 2026-12-15 (picker 09: "minimal, clean, sleek, shows tab names, theme-adaptive with the Flare logo, no finished or
 question status"; docs/superpowers/specs/2026-12-15-dictation-chip-and-picker-design.md).
+
+1570. **The prompt reader takes a named session's box: the top rule may carry the session's name.** Claude Code
+2.1.346 draws a named session's top rule as `──── name ─`, or ` long name… ─` with no dash before a long name it cuts
+(recorded headless, `flare-term/tests/fixtures/claude_box`). Max's live sessions all carry a name (four of four on
+2026-12-13, set by him or by Claude), so the reader found no box and Ctrl+A went to Claude, which moved to the line's start. The bottom rule
+stays plain dashes; the top one is plain, or dashes up to a blank, the name, a blank and one dash at the right edge;
+with no dash before the name, the name must end in `…`. A typed row that ends in a dash is never a rule. When Claude is
+armed and the box still cannot be read, one `prompt-box-unread` crumb a minute per tab says the shape of the screen's
+last rows (`box_shape`: a letter per row and the reverse-video count, never a character of the screen) and the width.
+Held by `every_recorded_box_reads_its_text_and_caret`, `the_recorded_shapes` (`flare-term/tests/claude_box.rs`),
+`a_rule_with_the_sessions_name_is_the_boxs_top`, `a_dash_in_the_text_is_no_rule`,
+`the_shape_names_rows_never_their_text` (`prompt_keys.rs`) and
+`ctrl_a_selects_a_recorded_claude_prompt_armed_by_detection` (`appctl.rs`: the recorded bytes arm Claude by its title,
+or by the poll with the titles taken out). Re-record with `claude_record.rs` when Claude's box changes. Source: Max,
+2026-12-13 (Ctrl+A goes to the line's start, not select all).
+
+1618. **The prompt box's caret is the reverse-video cell, or the terminal's own cursor when Claude shows that one.** Max,
+2026-12-14: with the fix of rule 1570 in his build, Ctrl+A still went to the line's start. His Claude Code has the server
+flag `tengu_native_cursor` on (its cached flags say so; CLAUDE_CODE_NATIVE_CURSOR=1 does the same): it draws no
+reverse-video cell and puts the terminal's cursor on the caret, so the reader found a box with no caret. The recordings of
+rule 1570 could not show it: the recorder turns non-essential traffic off, and with that the flags. Now `read_box` takes
+the screen with its cursor (`Emulator::prompt_screen`, one read, so the key, the tick and the message keys all have it):
+one reverse-video cell in the box is the caret, else the cursor if it is shown and in the box's text. A hidden cursor is
+no caret: Claude hides it on its pickers and questions, and while it draws, but that inside a synchronized update the
+emulator holds back (`the_caret_is_there_at_every_piece_of_the_output`). Focus, a running command and an open menu change
+nothing. A hint's grey (`#999999` on the dark theme) is ghost ink like dim. On a remote tab the cursor comes with the snapshot
+(rule 293). Held by `every_box_with_the_native_cursor_reads_its_text_and_caret` (`flare-term/tests/claude_box.rs`),
+`the_terminals_cursor_is_the_caret_when_none_is_drawn`, `ghost_text_under_the_cursor_is_no_text` (`prompt_keys.rs`),
+`ctrl_a_selects_a_recorded_claude_prompt_armed_by_detection` (`appctl.rs`),
+`every_prompt_key_works_with_claudes_native_cursor` and `a_remote_tab_on_a_mac_gets_the_macs_word_keys_from_a_pc`
+(`ui_tests/term.rs`).
+
+1619. **Only Claude's own marks make a prompt box.** A question also stands between two plain rules, its first row starts
+with `←` or `☐`, and its "Type something" shows the cursor: with the cursor as a caret (rule 1618) any sign would have
+made it a prompt. The mark is in the first column and one of `❯ ! > # &`, followed by a blank. A dim mark counts: Claude dims it while
+something runs (the `running-typed` recording), and the reader refused the prompt then. Held by
+`a_question_between_two_rules_is_no_prompt` and `a_picker_is_no_prompt_with_the_native_cursor`.
+
+1620. **The reader counts the prompt as Claude's editor does.** Measured on the real 2.1.346. Claude wraps at `cols - 4`.
+The space it wraps at is a character (it was left out: a wrapped prompt was never deleted whole); a word longer than a row
+is cut with none; a row filled to its last cell has only the caret on the row after it. A chip (`[Pasted text #1 +11
+lines]`, `[Image #1]`) is one character for the arrows and for Backspace. Blanks at a line's end are drawn as nothing once
+the caret leaves them: a selection made from there still stands and takes them along (`PromptText::still`). All of a prompt
+of one row is deleted with ^E and ^U, one edit: Claude takes a run of Backspaces as two, and its undo then left the last
+letter out. Held by `a_wrap_keeps_its_space_and_a_cut_word_has_none`, `a_chip_is_one_character`,
+`a_selection_survives_the_blanks_its_caret_left` and, by hand against the real Claude,
+`every_prompt_key_does_its_work_in_the_real_claude` (`claude_record.rs`, steps in `claude_keys.script`).
+
+1621. **A prompt taller than its box is still the prompt.** Claude scrolls it and counts the rows out of sight in the
+rules (`─── ↑ 16 more ──`, `─── ↓ 2 more ──`); the first row then has no mark. Ctrl+A shows the rows on the screen as
+selected and stands for all of them: typing, Backspace and the clear key empty the whole prompt (`wipe_keys`). A cut does
+nothing there, since the clipboard could not have the rows out of sight; a copy has the rows on the screen only (and, as
+everywhere, the grid's text with the box's indent: `a_copy_of_the_native_prompt_never_stops_the_agent`). Held by
+`a_tall_prompts_rules_count_the_rows_out_of_sight` and the `tall` recordings.
+
+1622. **The `prompt-box-unread` crumb says why.** `why` is `no-rule`, `one-rule`, `empty-box`, `no-mark`, `cursor-hidden`
+or `cursor-outside`, for Codex and agy also `arrows-taken`, `vim-mode` or `in-chip` (`Unread`), `agent` the armed agent, `key` the prompt key that was pressed, `shape` the last 16 rows (`U` and `D`: a rule with
+a count, `F`: a row with a background of its own), `cols` the width; never a character of the screen. One a minute per tab and reason, and only for a prompt key:
+typing into a question is no failure. Held by `the_shape_names_rows_never_their_text`.
+Source for 1618 to 1622: Max, 2026-12-14 ("it still just moves to the start if I click Ctrl+A").
+
+## Dictation: wait, then send (2026-12-15 dictation spec, PR 2)
+
+1650. **Held words: never typed into a question; delivered once answered; copied on every other end.** Max, 2026-12-15
+(Q8: "wait, then send", also inside Flare's window). A pick of a tab whose agent asks a question (Claude by its hooks and
+the question watch, Codex by its `Action Required` title, agy by OSC 7501 `blocked`), and a dictation inside the window
+into such a tab, types nothing: the copy that owns the tab holds the words (`flare-dictation/src/held.rs`, one hold per
+tab). A look every 250 ms runs only while something is held; "answered" is two looks in a row with no question and an
+empty prompt (a chained question keeps them waiting, and so does the person's own draft). Codex and agy also wait while
+a turn runs, until a recording proves that their Enter queues. Then the words go in on the send worker through every
+check of rule 182: from another app the checked send with one Enter; inside the window one paste, never Enter (rules 2
+and 86); only to the session or agent process they waited for. A second dictation for the tab is joined with a blank
+line; past 8000 characters the new words are copied ("Too long to join. Copied."). The tab closing, the agent ending
+or changing, ten minutes after the first hold, the toast's close button, a refused delivery, switching off and quitting
+each copy the words exactly once. Over the link a service asks to hold (`hold`) and a copy answers `held`; an older copy
+is never asked and refuses as before, so the words are copied once, never held and copied. The toasts are 3 to 8 words
+("Question open. Sends after you answer.", "Sent to X", "X closed. Words copied." and the rest of spec 4.1) in the
+window's toast; the widget says it once for 3 s and never comes back for a delivery (Q6); a later failure flashes the
+taskbar button. agy behind its gate (rule 1651) is never held: its words are copied at once ("Can't type into agy yet.
+Copied."). Native: `held.rs`, `route.rs` (`SendDecision::Wait`, `Held`, `deliver`), `service.rs` (`ClientHost::hold`,
+`deliver_held`), `link.rs` (`hold`, `held`), `dictation_ctl/held_ctl.rs`. Held by the `held.rs` tests
+(`a_hold_waits_while_the_question_is_open_and_is_delivered_after_two_clear_looks`, `a_chained_question_keeps_the_words_waiting`,
+`a_draft_in_the_prompt_keeps_the_words_waiting_until_it_is_sent_or_cleared`, `a_join_past_the_send_cap_copies_the_new_words_and_keeps_the_held_ones`,
+`ten_minutes_after_the_first_hold_the_words_are_copied`, `cancel_switch_off_and_quit_copy_every_hold_once_even_one_out_for_delivery`,
+`every_toast_is_three_to_eight_words`), `an_any_app_pick_of_an_asking_tab_is_held_and_sent_after_the_answer`,
+`an_in_tab_paste_into_an_asking_tab_is_held_and_placed_without_enter`,
+`held_words_are_copied_once_when_the_tab_closes_the_agent_ends_or_ten_minutes_pass`,
+`cancel_quit_and_switch_off_copy_every_held_text_once`, `a_second_dictation_joins_and_one_too_long_is_copied`
+(`dictation_ctl.rs`), `dictation_answers_holds_an_asking_tabs_words_only_when_asked_to_and_able`,
+`an_asking_row_can_be_picked_and_its_words_are_held` (`service.rs`) and
+`a_held_answer_crosses_the_link_and_an_older_peer_still_says_no` (`tests/link.rs`). Source: Max, 2026-12-15;
+docs/superpowers/specs/2026-12-15-dictation-chip-and-picker-design.md, sections 4.1 and 6.
+Review of PR #414 (2026-12-16): a delivery of held words never types blind. A Claude box that cannot be read at the
+delivery, or a draft that appeared, puts the words back to wait (a question can open between the last look and the
+delivery); a box that showed the words and is gone right before the Enter holds the Enter back (it would answer a
+question box). A cancel, a switch-off or a quit closes the holds' own gate, so a delivery that is out writes nothing
+after it (the words were copied), and each delivery's answer names its round, so a late answer never ends newer words
+held for the same tab. Held by `held_words_wait_again_when_the_box_cannot_be_read_or_holds_a_draft`,
+`held_words_get_no_enter_once_the_box_that_showed_them_is_gone`,
+`codex_gets_no_enter_when_the_box_stops_showing_the_words_right_before_it` (`route.rs`),
+`a_late_answer_of_an_ended_delivery_never_touches_the_next_one` (`held.rs`),
+`a_cancel_stops_a_delivery_that_is_out_and_its_late_answer_leaves_newer_words_alone` and
+`held_words_wait_while_claudes_box_cannot_be_read_or_codex_still_works` (`dictation_ctl.rs`).
+
+1651. **Dictation types into an agent only through its measured prompt reader.** Claude keeps its own box check (a timed
+Enter when no box can be read, as before); Codex and agy are typed into only when `read_prompt` with their `AgentPrompt`
+row (rule 1235, `flare_term::prompt_keys`) reads their box empty: no box to read means nothing is typed (no timed Enter),
+a draft is refused, `!` and `/` at the start are refused (shell mode, the command menu), the box must read the pasted
+words (agy: exactly; one chip stands for a long paste) before the Enter and again right before it (a menu or a vim mode
+that took the keys reads `Unread`: no Enter), and the Enter took only when the box reads empty again (a box that is gone
+is `Typed`, not sent). agy shows nothing in its vim NORMAL mode, so its gate (`route::AGY_OPEN`) stays shut until a
+recording proves a bracketed paste there is text: while shut, agy rows stay listed (Q10) and a pick copies the words.
+The recorded send stages are `paste-lines`, `paste-sent`, `paste-working*` and `paste-vim-normal` (`agent_send.script`,
+`agent_vim.script`; fixtures in `flare-term/tests/fixtures/codex_box` and `agy_box`); a stage not recorded and tested
+stays on the safe side (hold, refuse or copy, never type). Held by `codex_and_agy_with_no_box_to_read_type_nothing_not_even_a_timed_enter`,
+`codex_and_agy_take_the_words_and_one_enter_through_their_reader`, `codex_and_agy_refuse_words_that_open_shell_mode_or_the_command_menu`,
+`a_menu_or_a_vim_mode_that_takes_the_keys_gets_no_enter`, `agy_needs_its_box_to_read_the_exact_words_and_codex_the_same_words`,
+`a_codex_box_that_is_gone_after_the_enter_is_typed_not_sent`, `agys_gate_shut_copies_every_pick_and_open_types_through_its_reader`,
+`a_working_codex_or_agy_tab_waits_until_its_enter_is_proven_to_queue` (`route.rs`),
+`dictation_route_lists_claude_codex_and_agy_tabs_the_orchestrator_first_nine_at_most`,
+`a_pick_of_an_agy_tab_is_copied_while_its_gate_is_shut` (`service.rs`) and
+`an_asking_agy_tab_behind_its_gate_copies_the_words_at_once` (`dictation_ctl.rs`). Source: Max, 2026-12-15 (Q1: every
+agent tab is listed; Q10: agy rows stay listed and copy until the gate is proven).

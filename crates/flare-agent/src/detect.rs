@@ -289,6 +289,28 @@ pub fn tab_agent_kind(rows: &[ProcRow], root_pid: u32) -> Option<DetectedAgent> 
     }
 }
 
+/// The process of the agent `kind` in the tab whose shell is `root_pid`: the shell itself after `exec`, else the first
+/// one found under it, nearest first. Dictation uses it as Codex's and agy's identity (2026-12-15 spec, 5.2): a restart
+/// is a new process, so held words never go to another agent than the one they waited for.
+pub fn tab_agent_pid(rows: &[ProcRow], root_pid: u32, kind: DetectedAgent) -> Option<u32> {
+    let own = rows
+        .iter()
+        .find(|r| r.pid == root_pid)
+        .and_then(|r| classify(&r.cmd));
+    if own == Some(kind) {
+        return Some(root_pid);
+    }
+    let mut found = None;
+    for_each_descendant(rows, root_pid, |child| {
+        let hit = classify(&child.cmd) == Some(kind);
+        if hit {
+            found = Some(child.pid);
+        }
+        hit
+    });
+    found
+}
+
 /// The order [`tree_agent_kind`] prefers the agents in.
 fn rank(kind: DetectedAgent) -> u8 {
     match kind {
@@ -817,6 +839,21 @@ mod tests {
         assert!(prefilter("gemini"));
         assert!(!prefilter("pwsh.exe -NoLogo"));
         assert_eq!(AgentKind::parse("claude"), Some(AgentKind::Claude));
+    }
+
+    #[test]
+    fn the_agents_process_is_its_identity_nearest_first() {
+        let rows = vec![
+            row(10, 1, "pwsh.exe"),
+            row(11, 10, CODEX),
+            row(12, 11, CODEX),
+            row(13, 10, "cmd.exe"),
+        ];
+        assert_eq!(tab_agent_pid(&rows, 10, DetectedAgent::Codex), Some(11));
+        assert_eq!(tab_agent_pid(&rows, 10, DetectedAgent::Claude), None);
+        // After `exec codex` the shell's own process is the agent.
+        let rows = vec![row(20, 1, CODEX)];
+        assert_eq!(tab_agent_pid(&rows, 20, DetectedAgent::Codex), Some(20));
     }
 
     #[test]

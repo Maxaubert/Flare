@@ -828,9 +828,15 @@ tag `v<version>` with no in-place replacement (D15), and the placeholder icon (D
   shown and is sent (rule 1150). After a refused start or the 5-minute cap the next press starts a recording.
 - **Words that cannot be sent are kept** (owner, 2026-10-23, "Yes, build it"). A finished transcript that ends unsent
   (no Claude session, Esc or the 30 s timeout on the picker, a refused send, a copy of the app that has closed) is
-  copied to the clipboard and the note says so: "No Claude session, copied", "Not sent, copied", "Not sent: <why>,
+  copied to the clipboard and the note says so: "No agent tab to send to, copied", "Not sent, copied", "Not sent: <why>,
   copied". A failed copy keeps the old note. "Cancelled", "Heard nothing", pastes and successful sends copy nothing.
   Rule 186 lists every path and the tests (`SvcEffect::CopyText`).
+- **Wait, then send** (Max, 2026-12-15, Q8). Words for a tab whose agent asks a question are never typed into it: the
+  copy that owns the tab holds them and sends them once the question is answered (from another app with Enter; inside
+  the window placed at the prompt, never Enter). A short toast says so ("Question open. Sends after you answer.") with a
+  close button that copies the words; ten minutes, a closed tab, an ended agent, switching off and quitting copy them.
+  Claude, Codex and Antigravity (agy) tabs are listed; Codex and agy are typed into only through their measured prompt
+  reader, and agy picks copy until its vim mode can be read (rules 1650, 1651).
 - **One dictation for every Flare copy.** Copies talk over a local pipe that proves a shared key both ways. The pipe,
   lock and key are Flare's own; Prism and Prism Terminal are not on them (DIFF-20).
 - **The engine.** The bundled whisper.cpp engine (pinned, Authenticode-checked runtime DLLs, MIT notice), and Parakeet
@@ -1971,7 +1977,7 @@ Flare names an agent: `C:\Users\Admin\Documents\Claude\research\flare\2026-10-26
   (the picked mock `docs/surfaces/agy-icon-mock.html` has 32, not the 46 the spec guessed), one Slint `Path` per colour
   (`Glyphs.agy`, `Theme.agy`), pinned to `flare_agent::icon::{AGY_PIXELS, AGY_COLOURS, agy_paths}` by
   `ui_text_marks.rs`. It stands still unless a plugin picks a motion (Part 2, "Agent icons that move").
-- **Keys.** agy takes Codex's image paste (^V) and newline (backslash, CR) until they are measured. Ctrl+Backspace sends ^W (0x17) while agy runs: agy deletes a word on ^W or Alt+Backspace and ignores ^H and every encoded Ctrl+Backspace (measured on 1.4.8), and Flare keeps Ctrl+W for closing a tab. Every other program still gets ^H.
+- **Keys.** agy takes Codex's image paste (^V) until it is measured. Shift+Enter sends a backslash and CR to agy (measured on 1.5.30: a new line, the backslash goes) and Alt+Enter (ESC CR) to Codex, where the backslash stayed in the prompt (measured on 0.177.4). Ctrl+Backspace sends ^W (0x17) while agy runs: agy deletes a word on ^W or Alt+Backspace and ignores ^H and every encoded Ctrl+Backspace (measured on 1.4.8), and Flare keeps Ctrl+W for closing a tab. Every other program still gets ^H.
 - **Not in this PR.** Hooks for agy, Flare's MCP server in agy's config (`agy mcp add` writes the user's global file),
   dictation routing, answering the `OSC 7501 ; ?` query (the spec's reply is
   `OSC 7501 ; ? : states=idle,working,done,blocked,error : kinds=permission,question,auth ST`; agy's own check is not
@@ -2892,8 +2898,8 @@ Four gaps of a remote tab closed, owner approved 2026-11-13 (rule 1213). Contrac
 
 ## The agent prompt as a text box, 2026-11-14
 
-With Settings > Terminal > Flare hotkeys on (the default; it was called Agent hotkeys) and Claude in the tab in front, Claude's prompt edits like
-a text box (rule 1235). Windows keys first, the Mac's in brackets.
+With Settings > Terminal > Flare hotkeys on (the default; it was called Agent hotkeys) and Claude, Codex or Antigravity (agy) in the tab in
+front, the agent's prompt edits like a text box (rule 1235). Windows keys first, the Mac's in brackets.
 
 - **Select:** Ctrl+A (Cmd+A) selects the whole prompt. Shift+Left and Right select by letter, Ctrl+Shift+Left and Right
   (Option+Shift) by word, Shift+Home and End (Cmd+Shift+Left and Right) to the line's start or end. The selection shows
@@ -2901,14 +2907,16 @@ a text box (rule 1235). Windows keys first, the Mac's in brackets.
 - **Over a selection:** typing or pasting replaces it, Backspace and Delete delete it, Ctrl+X (Cmd+X) cuts it, Left or
   Right alone go to its start or end, Ctrl+C copies it as before.
 - **Move and delete:** Ctrl+Left and Right (Option) jump a word, Home and End (Cmd+Left and Right) go to the line's
-  ends, Ctrl+Backspace and Ctrl+Delete (Option+Backspace and Option+Delete) delete a word, Ctrl+Z (Cmd+Z) is Claude's
+  ends, Ctrl+Backspace and Ctrl+Delete (Option+Backspace and Option+Delete) delete a word, Ctrl+Z (Cmd+Z) is the agent's
   undo, Ctrl+Shift+Backspace (Cmd+Shift+Backspace) clears the prompt without stopping the agent.
-- **Your messages:** Ctrl+Shift+Up and Down (Cmd+Shift) scroll to your previous and next message.
+- **Your messages:** Ctrl+Shift+Up and Down (Cmd+Shift) scroll to your previous and next message (Claude only).
 - Shift+Enter (a new line) and Ctrl+V with an image (Claude's Alt+V) already worked and are unchanged.
 - Settings lists every key on the Flare hotkeys sheet (see below), built from the key tables.
-- **Limits:** Claude only (Flare knows no other agent's editor keys). The prompt is read from the screen: a typed line
-  break where the next word would not have fitted reads as a wrap, so a selection across it is one character short;
-  a pasted-text chip (`[Pasted text #1 +40 lines]`) counts as the characters it shows.
+- **Limits:** The prompt is read from the screen. A typed line break where the next word would not have fitted reads as a
+  wrap; a selection across it has the right length. In Codex and agy two cases can be a character off: more than one space
+  at a wrap, and in Codex a row cut after `?` or `|`. Select all still takes everything.
+- **Codex and agy:** measured on Windows (Codex 0.177.4, agy 1.5.30), not on a Mac. With an empty prompt the selection
+  keys are the agent's own. agy does not show its vim NORMAL mode, so do not use these keys in it.
 
 ## The Flare hotkeys sheet, 2026-11-14
 

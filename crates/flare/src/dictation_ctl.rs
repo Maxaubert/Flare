@@ -39,6 +39,7 @@ use flare_dictation::controller::{
 };
 use flare_dictation::cues::Cue;
 use flare_dictation::engine::{Engine, EngineConfig, Reason, TranscribeRequest, TranscribeResult};
+use flare_dictation::held::HeldSends;
 use flare_dictation::hotkey::{
     HOST_TICK_MS, Hotkey, KeyAction, KeyChord, KeyConfig, KeyEvt, KeyState, Phase as KeyPhase,
     extra_cancel, format_hotkey_here, parse_hotkey_from_event, reduce_key, usable_hotkey_here,
@@ -50,7 +51,7 @@ use flare_dictation::link::{self, LinkClient, LinkService};
 use flare_dictation::media::{MediaPause, Token};
 use flare_dictation::mic::{self, Capture, CaptureFailure, DoneFn, FrameFn, LostFn, MicSource};
 use flare_dictation::prefs::{self, DictPrefs, read as read_prefs};
-use flare_dictation::route::{RemoteCopy, SendDecision, SendTab, merge_tabs};
+use flare_dictation::route::{PromptBox, RemoteCopy, SendDecision, SendTab, merge_tabs};
 use flare_dictation::service::{
     AnywhereConfig, ClientHost, LivePhase, LiveView, OverlayState, Service, ServiceOpts, SvcEffect,
     SvcEvent, TimerId, Tone, dictation_answers,
@@ -67,6 +68,8 @@ use slint::ComponentHandle;
 use crate::AppWindow;
 use crate::appctl::AppCtl;
 use crate::config::Args;
+
+mod held_ctl;
 
 // ---------------------------------------------------------------------------------------------------------------------
 // What the chip, the tab mark and the widget read
@@ -103,6 +106,11 @@ pub struct DictView {
     pub leaving: bool,
     /// The chip's accessible label.
     pub a11y: String,
+    /// The toast of "Wait, then send" (2026-12-15 spec, 4.1 and 6.6): held words, or what became of them. Shown when the
+    /// controller has nothing to say.
+    pub held_note: String,
+    /// The held toast carries its close button (cancel and copy): words are waiting.
+    pub held_close: bool,
 }
 
 thread_local! {
@@ -180,7 +188,14 @@ fn push_chip(app: &AppWindow, v: &DictView) {
     app.set_dict_leaving(v.leaving);
     app.set_dict_label(v.a11y.as_str().into());
     app.set_dict_live_text(v.live_text.as_str().into());
-    app.set_dict_note(chip_note(v).as_str().into());
+    let note = chip_note(v);
+    if note.is_empty() {
+        app.set_dict_note(v.held_note.as_str().into());
+        app.set_dict_note_closable(v.held_close);
+    } else {
+        app.set_dict_note(note.as_str().into());
+        app.set_dict_note_closable(false);
+    }
 }
 
 /// Counts every change of the view, so a drawing loop redraws only when it moved.
@@ -252,6 +267,12 @@ pub enum DictMsg {
     },
     /// A call a link thread wants run on the UI thread.
     Call(Box<dyn FnOnce(&mut Dict) + Send>),
+    /// The delivery of held words for `tab` answered (never the widget: Max, Q6).
+    Delivered {
+        tab: String,
+        round: u64,
+        decision: SendDecision,
+    },
 }
 
 /// The stored text of a dictation key, or nothing.
@@ -321,6 +342,10 @@ pub enum TimerKey {
     ChipLeave,
     /// The chip has left: out of the tree.
     ChipGone,
+    /// Held words: a look at each held tab (250 ms, only while something is held).
+    Held,
+    /// A short toast of "Wait, then send" has been read.
+    HeldNote,
 }
 
 impl TimerKey {
@@ -337,10 +362,12 @@ impl TimerKey {
             TimerKey::ChipFrame => "dictation.chip-frame",
             TimerKey::ChipLeave => "dictation.chip-leave",
             TimerKey::ChipGone => "dictation.chip-gone",
+            TimerKey::Held => "dictation.held",
+            TimerKey::HeldNote => "dictation.held-note",
         }
     }
 
-    fn all() -> [TimerKey; 10] {
+    fn all() -> [TimerKey; 12] {
         [
             TimerKey::WindowKey,
             TimerKey::Partial,
@@ -352,6 +379,8 @@ impl TimerKey {
             TimerKey::ChipFrame,
             TimerKey::ChipLeave,
             TimerKey::ChipGone,
+            TimerKey::Held,
+            TimerKey::HeldNote,
         ]
     }
 }
@@ -380,8 +409,18 @@ pub trait DictHost {
     fn prompt_draft(&self, _tab: &str) -> Option<bool> {
         None
     }
+    /// Codex's or agy's prompt box in this tab (`kind`), read with its measured reader (`read_prompt`).
+    fn prompt_box(&self, _tab: &str, _kind: &str) -> PromptBox {
+        PromptBox::Unread("no-reader".into())
+    }
     /// This copy's tabs, as the send rules see them.
     fn send_tabs(&self) -> Vec<SendTab>;
+    /// A later failure of held words: the taskbar button flashes if the window is not in front (no widget, Max Q6).
+    fn flash(&self) {}
+    /// Puts words on the clipboard now, on this thread, within a short bound (the quit path: no worker outlives it).
+    fn copy_now(&self, _text: &str) -> bool {
+        false
+    }
     fn set_timer(&self, key: TimerKey, ms: u64, repeat: bool);
     fn clear_timer(&self, key: TimerKey);
     /// A bare Alt key-up was swallowed: the window menu it would open must not open.
@@ -466,6 +505,10 @@ pub trait Parts {
 /// What Windows says runs under a tab's shell. Called on link threads.
 pub trait AgentProbe: Send + Sync {
     fn agent_under(&self, tab: &str) -> Option<String>;
+    /// The agent process under the tab's shell, as `<kind>:<pid>` (Codex's and agy's identity).
+    fn agent_id(&self, _tab: &str) -> Option<String> {
+        None
+    }
 }
 
 /// What the machines need to know about this run.
@@ -539,12 +582,15 @@ impl Bridge {
         let (tx, rx) = channel();
         let state = Arc::new(AtomicU8::new(CALL_PENDING));
         let theirs = Arc::clone(&state);
+        let gate = Arc::clone(&self.gate);
         (self.post)(DictMsg::Call(Box::new(move |d| {
             // A call the caller already gave up on does not run: a late write of the words or of the Enter
-            // would land outside the check that was made right before it.
-            if theirs
-                .compare_exchange(CALL_PENDING, CALL_TAKEN, Ordering::SeqCst, Ordering::SeqCst)
-                .is_ok()
+            // would land outside the check that was made right before it. Nor does one past a closed gate (the
+            // caller is let go: a cancel of held words, a switch-off, a quit), even before the caller has seen it.
+            if !gate.load(Ordering::SeqCst)
+                && theirs
+                    .compare_exchange(CALL_PENDING, CALL_TAKEN, Ordering::SeqCst, Ordering::SeqCst)
+                    .is_ok()
             {
                 let _ = tx.send(f(d));
             }
@@ -611,6 +657,29 @@ impl ClientHost for Bridge {
     fn prompt_draft(&self, id: &str) -> Option<bool> {
         let id = id.to_string();
         self.call(move |d| d.host.prompt_draft(&id)).flatten()
+    }
+
+    fn prompt_box(&self, id: &str) -> PromptBox {
+        let id = id.to_string();
+        self.call(move |d| d.prompt_box_of(&id))
+            .unwrap_or_else(|| PromptBox::Unread("busy".into()))
+    }
+
+    fn agent_id(&self, id: &str) -> Option<String> {
+        self.probe.agent_id(id)
+    }
+
+    fn hold(&self, t: &SendTab, text: &str) -> bool {
+        // The identity is read here, off the UI thread (the process tree); the hold itself is the UI thread's, and
+        // `held` is answered only once it took the words.
+        let identity = if t.agent.as_deref() == Some("claude") {
+            t.session.clone()
+        } else {
+            self.probe.agent_id(&t.id)
+        };
+        let (t, text) = (t.clone(), text.to_string());
+        self.call(move |d| d.hold_words(&t, text, identity, flare_dictation::held::HoldMode::Send))
+            .unwrap_or(false)
     }
 
     fn stage(&self, what: &str, n: u64) {
@@ -707,6 +776,17 @@ pub struct Dict {
     chip_end: Option<ChipEnd>,
     /// Whether the chip's frame clock runs.
     chip_clock: bool,
+    /// Words held for asking tabs ("Wait, then send", `held_ctl.rs`).
+    holds: HeldSends,
+    /// A short toast of "Wait, then send" and whether it warns, until `TimerKey::HeldNote`.
+    held_flash: Option<(String, bool)>,
+    /// The in-tab paste just held its words (or copied them): the chip's end is this, not the check.
+    paste_end: Option<EndKind>,
+    /// Whether the 250 ms look at held tabs runs.
+    held_clock: bool,
+    /// The gate the deliveries of held words hold: closed when the holds end (a cancel, a switch-off, a quit) or the
+    /// link threads are let go.
+    held_gate: Arc<AtomicBool>,
 }
 
 /// Prism Terminal's second lock against an Enter (`pasteSpokenText`, parity 576): every run of line breaks (CR, LF,
@@ -784,6 +864,11 @@ impl Dict {
             tape: LevelTape::new(),
             chip_end: None,
             chip_clock: false,
+            holds: HeldSends::new(),
+            held_flash: None,
+            paste_end: None,
+            held_clock: false,
+            held_gate: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -884,6 +969,12 @@ impl Dict {
 
     /// Drops the machinery.
     fn tear_down(&mut self, quit: bool) {
+        // Held words are copied before anything stops (rule 224): on a quit at once, on this thread.
+        self.end_holds(if quit {
+            flare_dictation::held::Why::Quit
+        } else {
+            flare_dictation::held::Why::Off
+        });
         // First: the link threads stop waiting on this thread, so nothing below waits for them.
         self.rotate_gate();
         for p in self.media.pending.values() {
@@ -902,6 +993,9 @@ impl Dict {
         for k in TimerKey::all() {
             self.host.clear_timer(k);
         }
+        // The timer that clears a short toast of held words is gone: the toast goes with it.
+        self.held_flash = None;
+        self.show_held();
         self.partial_on = false;
         self.widget = None;
         self.host.widget(None);
@@ -932,6 +1026,8 @@ impl Dict {
     fn rotate_gate(&mut self) {
         self.gate.store(true, Ordering::SeqCst);
         self.gate = Arc::new(AtomicBool::new(false));
+        self.held_gate.store(true, Ordering::SeqCst);
+        self.held_gate = Arc::new(AtomicBool::new(false));
     }
 
     /// Quit: the machinery stops before the shells are killed.
@@ -1153,6 +1249,11 @@ impl Dict {
                     self.publish_view();
                 }
             }
+            TimerKey::Held => self.poll_held(),
+            TimerKey::HeldNote => {
+                self.held_flash = None;
+                self.show_held();
+            }
         }
     }
 
@@ -1210,6 +1311,11 @@ impl Dict {
                 fallback,
             } => self.on_copied(ok, shown, fallback),
             DictMsg::Call(f) => f(self),
+            DictMsg::Delivered {
+                tab,
+                round,
+                decision,
+            } => self.on_delivered(&tab, round, decision),
         }
     }
 
@@ -1295,6 +1401,13 @@ impl Dict {
             self.host.clear_timer(TimerKey::ChipGone);
         }
         let mut leaving = was.leaving && !listening && !transcribing;
+        let mut v = v;
+        if let Some(kind) = self.paste_end.take() {
+            // The paste held its words (a quiet end) or copied them (kept): no check for words that are not in.
+            if v.end == Some(EndKind::Done) {
+                v.end = Some(kind);
+            }
+        }
         match v.end {
             Some(kind) if was.active || self.chip_end.is_none_or(|e| e.kind != kind) => {
                 self.start_end(kind, now);
@@ -1336,6 +1449,8 @@ impl Dict {
             tape_at_ms: now,
             leaving,
             a11y: chip_label(face, v.starting, v.message.as_deref()),
+            held_note: was.held_note.clone(),
+            held_close: was.held_close,
         };
         self.sync_chip_clock();
         self.publish_view();
@@ -1620,6 +1735,10 @@ impl Dict {
         // Typed as text: the transcript's controls and escapes never reach the shell as keystrokes.
         let clean = one_line(&flare_shells::paste::sanitize_paste(text));
         if clean.is_empty() {
+            return;
+        }
+        // An agent that asks a question in this tab: the words wait for the answer (Max, Q8), never typed into it.
+        if self.hold_in_tab(session, &clean) {
             return;
         }
         match self.host.paste(session, &clean) {
@@ -1930,6 +2049,19 @@ impl Dict {
         self.paste_gone = false;
         let fx = self.ctl_on(Event::PasteFront(text.clone()));
         self.run(fx);
+        // The tab in front asks a question: its words wait (or, for agy behind its gate, were copied). The widget says
+        // so; no view follows here, so the end the paste left is cleared.
+        if let Some(end) = self.paste_end.take() {
+            let (message, warn) = if end == EndKind::Quiet {
+                (flare_dictation::held::toast::HELD, false)
+            } else {
+                (flare_dictation::held::toast::AGY_GATE, true)
+            };
+            return self.svc_on(SvcEvent::Note {
+                message: message.into(),
+                warn,
+            });
+        }
         if !had {
             self.svc_on(SvcEvent::Pasted(false));
         } else if self.paste_gone {
@@ -2044,7 +2176,8 @@ impl Dict {
         let spawned = std::thread::Builder::new()
             .name("flare-dictation-send".into())
             .spawn(move || {
-                let d = handlers.send(&id, &text);
+                // This copy shows held words, so an asking tab's words are held here.
+                let d = handlers.send(&id, &text, true);
                 post(DictMsg::Sent(d, text));
             });
         if spawned.is_err() {
@@ -3108,6 +3241,10 @@ pub fn install(app: &AppWindow, ctl: &Rc<RefCell<AppCtl>>, args: &Args) {
         },
     };
     DICT.with(|c| *c.borrow_mut() = Some(Dict::new(deps)));
+    // The held toast's close button: cancel and copy (2026-12-15 spec, 4.1).
+    app.on_dict_note_close(|| {
+        with_dict(Dict::cancel_held);
+    });
     let subs: Vec<flare_settings::kv::Subscription> = prefs::KEYS
         .iter()
         .map(|k| {
@@ -3258,6 +3395,60 @@ impl DictHost for AppHost {
         }
     }
 
+    fn prompt_box(&self, tab: &str, kind: &str) -> PromptBox {
+        let busy = || PromptBox::Unread("busy".into());
+        let Some(agent) = flare_agent::kinds::AgentKind::parse(kind) else {
+            return PromptBox::Unread("no-agent".into());
+        };
+        let Some(rc) = self.ctl.upgrade() else {
+            return busy();
+        };
+        let Ok(c) = rc.try_borrow() else {
+            return busy();
+        };
+        let Some(h) = c.handle_of(tab) else {
+            return PromptBox::Unread("no-tab".into());
+        };
+        prompt_box_of(agent, &h.with_emu_quiet(|em| em.prompt_screen()))
+    }
+
+    fn flash(&self) {
+        if let Some(c) = self
+            .ctl
+            .upgrade()
+            .as_ref()
+            .and_then(|rc| rc.try_borrow().ok())
+        {
+            c.dictation_flash();
+        }
+    }
+
+    fn copy_now(&self, text: &str) -> bool {
+        let fresh = self
+            .ctl
+            .upgrade()
+            .and_then(|rc| rc.try_borrow().ok().map(|c| c.dictation_clip()));
+        let Some(port) = fresh.or_else(|| self.clip.borrow().clone()) else {
+            return false;
+        };
+        let (tx, rx) = channel();
+        let text = text.to_string();
+        let spawned = std::thread::Builder::new()
+            .name("flare-dictation-quit-copy".into())
+            .spawn(move || {
+                let _ = tx.send(
+                    port.write_text(&text, flare_win::clipboard_port::COPY_MAX)
+                        .is_ok(),
+                );
+            });
+        if spawned.is_err() {
+            return false;
+        }
+        // sync-ok: the quit path waits at most 500 ms for the clipboard, so held words are not lost (spec 6.5)
+        rx.recv_timeout(Duration::from_millis(QUIT_COPY_MS))
+            .unwrap_or(false)
+    }
+
     fn set_timer(&self, key: TimerKey, ms: u64, repeat: bool) {
         crate::timer_registry::set(key.name(), ms, repeat, move || {
             with_dict(|d| d.on_timer(key));
@@ -3324,10 +3515,57 @@ impl DictHost for AppHost {
     }
 }
 
+/// How long the quit path waits for the clipboard to take held words.
+const QUIT_COPY_MS: u64 = 500;
+
+/// What an agent's measured reader reads in a prompt screen, as the send rules take it: a chip as `route::CHIP`.
+pub fn prompt_box_of(
+    agent: flare_agent::kinds::AgentKind,
+    screen: &flare_term::prompt_keys::BoxScreen,
+) -> PromptBox {
+    use flare_term::prompt_keys as pk;
+    match pk::read_prompt(pk::agent_prompt(agent), screen) {
+        Ok(t) if t.is_empty() => PromptBox::Empty,
+        Ok(t) => PromptBox::Draft(
+            t.chars
+                .iter()
+                .map(|p| {
+                    if p.c == pk::CHIP {
+                        flare_dictation::route::CHIP
+                    } else {
+                        p.c
+                    }
+                })
+                .collect(),
+        ),
+        Err(why) => PromptBox::Unread(why.name().into()),
+    }
+}
+
 /// The process tree under a tab's shell (and on macOS its foreground job).
 struct MgrProbe(Arc<flare_term::session::SessionManager>);
 
 impl AgentProbe for MgrProbe {
+    fn agent_id(&self, tab: &str) -> Option<String> {
+        let pid = self
+            .0
+            .live_pids()
+            .into_iter()
+            .find(|(id, _)| id == tab)
+            .map(|(_, pid)| pid)?;
+        let rows = crate::agent_hub::tab_process_rows(&self.0, &[pid])?;
+        use flare_agent::kinds::DetectedAgent;
+        let kind = flare_agent::detect::tab_agent_kind(&rows, pid)?;
+        let word = match kind {
+            DetectedAgent::Claude => "claude",
+            DetectedAgent::Codex => "codex",
+            DetectedAgent::Agy => "agy",
+            DetectedAgent::Other => return None,
+        };
+        let agent = flare_agent::detect::tab_agent_pid(&rows, pid, kind)?;
+        Some(format!("{word}:{agent}"))
+    }
+
     fn agent_under(&self, tab: &str) -> Option<String> {
         let pid = self
             .0
@@ -3710,6 +3948,37 @@ impl Parts for RealParts {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Spec 4.1 and 6: the held words' toast reaches the window's toast with its close button; a chip note of the
+    /// moment shows over it, with no close button, and the held toast comes back after it.
+    #[test]
+    fn the_held_toast_reaches_the_window_with_its_close_button_and_a_chip_note_shows_over_it() {
+        let h = crate::ui_harness::Harness::new(1.0, 1000, 640, || {
+            crate::AppWindow::new().expect("the window builds")
+        });
+        let mut v = DictView {
+            held_note: flare_dictation::held::toast::HELD.into(),
+            held_close: true,
+            ..DictView::default()
+        };
+        push_chip(&h.comp, &v);
+        assert_eq!(
+            h.comp.get_dict_note().as_str(),
+            "Question open. Sends after you answer."
+        );
+        assert!(h.comp.get_dict_note_closable());
+        v.message = Some("Heard nothing".into());
+        push_chip(&h.comp, &v);
+        assert_eq!(h.comp.get_dict_note().as_str(), "Heard nothing");
+        assert!(!h.comp.get_dict_note_closable());
+        v.message = None;
+        push_chip(&h.comp, &v);
+        assert_eq!(
+            h.comp.get_dict_note().as_str(),
+            "Question open. Sends after you answer."
+        );
+        assert!(h.comp.get_dict_note_closable());
+    }
     use flare_dictation::hotkey::Hotkey;
     use std::collections::VecDeque;
 
@@ -3734,6 +4003,13 @@ mod tests {
         writes: RefCell<Vec<(String, String)>>,
         asks: Cell<u32>,
         reduced: Cell<bool>,
+        /// Claude's prompt box reads: empty, then the words once a paste is the last write, empty again after an Enter.
+        claude_screen: Cell<bool>,
+        /// What the quit path copied, on the UI thread.
+        quit_copies: RefCell<Vec<String>>,
+        flashes: Cell<u32>,
+        /// Codex's box reads empty (else it cannot be read).
+        codex_empty: Cell<bool>,
     }
 
     impl FakeHost {
@@ -3755,6 +4031,10 @@ mod tests {
                 writes: RefCell::default(),
                 asks: Cell::new(0),
                 reduced: Cell::new(false),
+                claude_screen: Cell::new(false),
+                quit_copies: RefCell::default(),
+                flashes: Cell::new(0),
+                codex_empty: Cell::new(false),
             })
         }
     }
@@ -3787,6 +4067,32 @@ mod tests {
         }
         fn send_tabs(&self) -> Vec<SendTab> {
             self.tabs.borrow().clone()
+        }
+        fn prompt_box(&self, _tab: &str, _kind: &str) -> PromptBox {
+            if self.codex_empty.get() {
+                PromptBox::Empty
+            } else {
+                PromptBox::Unread("no-rule".into())
+            }
+        }
+        fn prompt_draft(&self, tab: &str) -> Option<bool> {
+            if !self.claude_screen.get() {
+                return None;
+            }
+            let w = self.writes.borrow();
+            let last = w
+                .iter()
+                .rev()
+                .find(|(t, _)| t == tab)
+                .map(|(_, b)| b.as_str());
+            Some(last.is_some_and(|b| b != "\r"))
+        }
+        fn flash(&self) {
+            self.flashes.set(self.flashes.get() + 1);
+        }
+        fn copy_now(&self, text: &str) -> bool {
+            self.quit_copies.borrow_mut().push(text.to_string());
+            true
         }
         fn set_timer(&self, key: TimerKey, ms: u64, repeat: bool) {
             self.timers.borrow_mut().insert(key, (ms, repeat));
@@ -4772,6 +5078,335 @@ mod tests {
         );
     }
 
+    /// A Claude tab that asks a question.
+    fn asking(id: &str, label: &str) -> SendTab {
+        SendTab {
+            state: Some("question".into()),
+            ..claude_tab(id, label)
+        }
+    }
+
+    /// Pumps until `done`, at most 5 s.
+    fn pump_until(r: &mut Rig, what: &str, done: impl Fn(&Rig) -> bool) {
+        let end = Instant::now() + Duration::from_secs(5);
+        while !done(r) {
+            r.pump();
+            assert!(Instant::now() < end, "never: {what}");
+        }
+    }
+
+    /// The question is answered: two clear looks in a row.
+    fn answer(r: &mut Rig, id: &str) {
+        for t in r.host.tabs.borrow_mut().iter_mut().filter(|t| t.id == id) {
+            t.state = None;
+        }
+        r.d.on_timer(TimerKey::Held);
+        r.d.on_timer(TimerKey::Held);
+    }
+
+    /// 2026-12-15 spec, 6: a pick of an asking tab from another app types nothing into the question, the widget says
+    /// so for 3 s with a quiet end, the window's toast keeps it with its close button, and once the question is answered
+    /// the words and one Enter go in. The widget never comes back for it (Max, Q6): Flare's toast says "Sent to Web".
+    #[test]
+    fn an_any_app_pick_of_an_asking_tab_is_held_and_sent_after_the_answer() {
+        let mut r = Rig::on_with_model(true);
+        r.set("flare.dictation.anywhere", "1");
+        r.d.apply_prefs();
+        r.d.on_msg(DictMsg::Hook(HookEvent::Ready));
+        r.host.claude_screen.set(true);
+        *r.host.tabs.borrow_mut() = vec![claude_tab("t1", "Wind"), asking("t2", "Web")];
+        assert!(r.d.e2e_route("check the build".into(), Some(777)));
+        r.pump();
+        r.d.on_msg(DictMsg::Pick("t2".into()));
+        pump_until(&mut r, "held", |r| !r.d.held_now().is_empty());
+        pump_until(&mut r, "the widget's note", |r| {
+            note_now(r).as_deref() == Some("Question open. Sends after you answer.")
+        });
+        assert!(
+            r.host.writes.borrow().is_empty(),
+            "nothing is typed into a question"
+        );
+        assert!(r.host.copies.borrow().is_empty(), "held, not copied");
+        assert_eq!(r.d.view.held_note, "Question open. Sends after you answer.");
+        assert!(r.d.view.held_close);
+        assert_eq!(
+            r.host.timers.borrow().get(&TimerKey::Held),
+            Some(&(250, true))
+        );
+        // Still asking: nothing moves.
+        r.d.on_timer(TimerKey::Held);
+        r.d.on_timer(TimerKey::Held);
+        r.pump();
+        assert!(r.host.writes.borrow().is_empty());
+        let widget = r.host.faces.borrow().clone();
+        answer(&mut r, "t2");
+        pump_until(&mut r, "the Enter", |r| {
+            r.host.writes.borrow().iter().any(|(_, b)| b == "\r")
+        });
+        pump_until(&mut r, "sent", |r| r.d.view.held_note == "Sent to Web");
+        assert_eq!(
+            *r.host.writes.borrow(),
+            [
+                (
+                    "t2".to_string(),
+                    "\u{1b}[200~check the build\u{1b}[201~".to_string()
+                ),
+                ("t2".to_string(), "\r".to_string()),
+            ]
+        );
+        assert!(r.d.held_now().is_empty());
+        assert!(
+            !r.host.timers.borrow().contains_key(&TimerKey::Held),
+            "the look stops"
+        );
+        assert_eq!(
+            *r.host.faces.borrow(),
+            widget,
+            "no widget pops up for the delivery (Q6)"
+        );
+        assert!(r.host.copies.borrow().is_empty());
+    }
+
+    /// Max, Q8: inside the window, an asking tab gets nothing pasted; once answered the words are placed at its prompt,
+    /// never with an Enter. The chip takes a quiet end, not the check.
+    #[test]
+    fn an_in_tab_paste_into_an_asking_tab_is_held_and_placed_without_enter() {
+        let mut r = Rig::on_with_model(true);
+        r.host.claude_screen.set(true);
+        *r.host.tabs.borrow_mut() = vec![asking("t1", "Wind")];
+        r.d.paste("t1", "fix it ");
+        assert!(
+            r.host.pastes.borrow().is_empty(),
+            "nothing at the cursor of a question"
+        );
+        assert_eq!(
+            r.d.held_now(),
+            vec![("t1".to_string(), "fix it ".to_string())]
+        );
+        assert_eq!(r.d.paste_end, Some(EndKind::Quiet));
+        assert_eq!(r.d.view.held_note, "Question open. Sends after you answer.");
+        answer(&mut r, "t1");
+        pump_until(&mut r, "placed", |r| !r.host.writes.borrow().is_empty());
+        pump_until(&mut r, "toast", |r| {
+            r.d.view.held_note == "Words placed in Wind"
+        });
+        assert_eq!(
+            *r.host.writes.borrow(),
+            [(
+                "t1".to_string(),
+                "\u{1b}[200~fix it \u{1b}[201~".to_string()
+            )],
+            "one paste, never Enter"
+        );
+        // A tab that does not ask is pasted at the cursor as today.
+        *r.host.tabs.borrow_mut() = vec![claude_tab("t1", "Wind")];
+        r.d.paste("t1", "more ");
+        assert_eq!(r.host.pastes.borrow().len(), 1);
+    }
+
+    /// Spec 5.4: agy's vim NORMAL mode cannot be seen, so while its gate is shut words for an asking agy tab are copied
+    /// at once (a hold could never deliver), with their toast and the kept face.
+    #[test]
+    fn an_asking_agy_tab_behind_its_gate_copies_the_words_at_once() {
+        let mut r = Rig::on_with_model(true);
+        *r.host.tabs.borrow_mut() = vec![SendTab {
+            agent: Some("agy".into()),
+            session: None,
+            ..asking("t1", "Web")
+        }];
+        r.d.paste("t1", "fix it ");
+        assert!(r.host.pastes.borrow().is_empty());
+        assert!(r.d.held_now().is_empty());
+        assert_eq!(*r.host.copies.borrow(), ["fix it "]);
+        assert_eq!(r.d.view.held_note, "Can't type into agy yet. Copied.");
+        assert_eq!(r.d.paste_end, Some(EndKind::Kept));
+    }
+
+    /// Spec 6.5: every end that is not a delivery copies the words exactly once and says why in 3 to 8 words.
+    #[test]
+    fn held_words_are_copied_once_when_the_tab_closes_the_agent_ends_or_ten_minutes_pass() {
+        type End = (&'static str, fn(&mut Rig));
+        let ends: [End; 3] = [
+            ("Wind closed. Words copied.", |r| {
+                r.host.tabs.borrow_mut().clear()
+            }),
+            ("Wind ended. Words copied.", |r| {
+                r.host.tabs.borrow_mut()[0].session = Some("another".into())
+            }),
+            ("Question still open. Words copied.", |r| {
+                r.at(1000.0 + 600_000.0)
+            }),
+        ];
+        for (toast, end) in ends {
+            let mut r = Rig::on_with_model(true);
+            *r.host.tabs.borrow_mut() = vec![asking("t1", "Wind")];
+            r.d.paste("t1", "fix it ");
+            end(&mut r);
+            r.d.on_timer(TimerKey::Held);
+            r.d.on_timer(TimerKey::Held);
+            assert_eq!(*r.host.copies.borrow(), ["fix it "], "{toast}");
+            assert_eq!(r.d.view.held_note, toast);
+            assert!(!r.d.view.held_close);
+            assert_eq!(
+                r.host.flashes.get(),
+                1,
+                "{toast}: the taskbar flashes (no widget)"
+            );
+            assert!(r.host.writes.borrow().is_empty());
+            assert!(r.host.pastes.borrow().is_empty());
+        }
+    }
+
+    /// The close button copies every held text once; a quit copies on its own thread before the window closes; a
+    /// switch-off copies too.
+    #[test]
+    fn cancel_quit_and_switch_off_copy_every_held_text_once() {
+        let mut r = Rig::on_with_model(true);
+        *r.host.tabs.borrow_mut() = vec![asking("t1", "Wind"), asking("t2", "Web")];
+        r.d.paste("t1", "one ");
+        r.d.paste("t2", "two ");
+        assert_eq!(r.d.view.held_note, "2 questions open. Sends after answers.");
+        r.d.cancel_held();
+        assert_eq!(*r.host.copies.borrow(), ["one \n\ntwo "]);
+        assert_eq!(r.d.view.held_note, "Cancelled. Words copied.");
+        r.d.cancel_held();
+        assert_eq!(r.host.copies.borrow().len(), 1, "never twice");
+
+        let mut r = Rig::on_with_model(true);
+        *r.host.tabs.borrow_mut() = vec![asking("t1", "Wind")];
+        r.d.paste("t1", "one ");
+        r.d.stop();
+        assert_eq!(*r.host.quit_copies.borrow(), ["one "]);
+        assert!(r.host.copies.borrow().is_empty());
+
+        let mut r = Rig::on_with_model(true);
+        *r.host.tabs.borrow_mut() = vec![asking("t1", "Wind")];
+        r.d.paste("t1", "one ");
+        r.set("flare.dictation.enabled", "0");
+        r.d.apply_prefs();
+        assert_eq!(*r.host.copies.borrow(), ["one "]);
+        assert!(r.d.held_now().is_empty());
+    }
+
+    /// A cancel while a delivery is out: the words are copied once and that delivery writes nothing after it. New
+    /// words held for the same tab go out on their own, and a late answer of the first delivery leaves them alone.
+    #[test]
+    fn a_cancel_stops_a_delivery_that_is_out_and_its_late_answer_leaves_newer_words_alone() {
+        let mut r = Rig::on_with_model(true);
+        r.host.claude_screen.set(true);
+        *r.host.tabs.borrow_mut() = vec![asking("t1", "Wind")];
+        r.d.paste("t1", "one ");
+        answer(&mut r, "t1");
+        let first = r.d.holds.get("t1").map(|h| h.round()).expect("out");
+        r.d.cancel_held();
+        assert_eq!(*r.host.copies.borrow(), ["one "]);
+        for _ in 0..20 {
+            r.pump();
+            std::thread::sleep(Duration::from_millis(10)); // test: let the delivery's worker run
+        }
+        assert!(
+            r.host.writes.borrow().is_empty(),
+            "nothing is written after the cancel"
+        );
+        // New words for the tab, held and sent out in turn.
+        r.host.tabs.borrow_mut()[0].state = Some("question".into());
+        r.d.paste("t1", "two ");
+        answer(&mut r, "t1");
+        assert!(r.d.holds.get("t1").is_some_and(|h| h.round() != first));
+        // The first delivery's answer comes late: it is not this one's.
+        r.d.on_msg(DictMsg::Delivered {
+            tab: "t1".into(),
+            round: first,
+            decision: SendDecision::Ok(claude_tab("t1", "Wind")),
+        });
+        assert_eq!(r.d.held_now(), vec![("t1".to_string(), "two ".to_string())]);
+        pump_until(&mut r, "placed", |r| !r.host.writes.borrow().is_empty());
+        pump_until(&mut r, "answered", |r| r.d.held_now().is_empty());
+        assert_eq!(
+            *r.host.writes.borrow(),
+            [("t1".to_string(), "\u{1b}[200~two \u{1b}[201~".to_string())]
+        );
+        assert_eq!(
+            r.host.copies.borrow().len(),
+            1,
+            "copied once, the first words"
+        );
+    }
+
+    /// A held tab is not delivered to while its question may still stand: a Claude box that cannot be read, or a Codex
+    /// turn that still runs after the answer (its Enter is not proven to queue).
+    #[test]
+    fn held_words_wait_while_claudes_box_cannot_be_read_or_codex_still_works() {
+        let mut r = Rig::on_with_model(true);
+        *r.host.tabs.borrow_mut() = vec![asking("t1", "Wind")];
+        r.d.paste("t1", "one ");
+        answer(&mut r, "t1");
+        r.d.on_timer(TimerKey::Held);
+        assert!(
+            r.d.holds.get("t1").is_some_and(|h| !h.delivering()),
+            "no box to read: still waiting"
+        );
+
+        let mut r = Rig::on_with_model(true);
+        r.host.codex_empty.set(true);
+        *r.host.tabs.borrow_mut() = vec![SendTab {
+            agent: Some("codex".into()),
+            session: None,
+            ..asking("t1", "Api")
+        }];
+        r.d.paste("t1", "one ");
+        assert_eq!(r.d.held_now().len(), 1);
+        r.host.tabs.borrow_mut()[0].state = Some("working".into());
+        for _ in 0..3 {
+            r.d.on_timer(TimerKey::Held);
+        }
+        assert!(
+            r.d.holds.get("t1").is_some_and(|h| !h.delivering()),
+            "a turn still runs: still waiting"
+        );
+        r.host.tabs.borrow_mut()[0].state = None;
+        r.d.on_timer(TimerKey::Held);
+        r.d.on_timer(TimerKey::Held);
+        assert!(
+            r.d.holds.get("t1").is_some_and(|h| h.delivering()),
+            "the turn ended: out for delivery"
+        );
+    }
+
+    /// A switch-off clears the window's toast of held words: the timer that would have cleared it is gone with the
+    /// machinery, so a short toast must not stay on screen for good.
+    #[test]
+    fn a_switch_off_clears_the_held_toast() {
+        let mut r = Rig::on_with_model(true);
+        *r.host.tabs.borrow_mut() = vec![asking("t1", "Wind")];
+        r.d.paste("t1", "one ");
+        r.d.cancel_held();
+        assert_eq!(r.d.view.held_note, "Cancelled. Words copied.");
+        r.set("flare.dictation.enabled", "0");
+        r.d.apply_prefs();
+        assert_eq!(r.d.view.held_note, "");
+        assert!(!r.d.view.held_close);
+    }
+
+    /// A second dictation for the same tab joins the held words with a blank line, one delivery; past the send cap
+    /// the new words are copied instead.
+    #[test]
+    fn a_second_dictation_joins_and_one_too_long_is_copied() {
+        let mut r = Rig::on_with_model(true);
+        *r.host.tabs.borrow_mut() = vec![asking("t1", "Wind")];
+        r.d.paste("t1", "one ");
+        r.d.paste("t1", "two ");
+        assert_eq!(
+            r.d.held_now(),
+            vec![("t1".to_string(), "one \n\ntwo ".to_string())]
+        );
+        let long = "a".repeat(8000);
+        r.d.paste("t1", &long);
+        assert_eq!(r.host.copies.borrow().len(), 1);
+        assert_eq!(r.d.view.held_note, "Too long to join. Copied.");
+        assert_eq!(r.d.held_now()[0].1, "one \n\ntwo ");
+    }
+
     /// Rule 1139: a click in another app while the picker is open cancels it like Esc: nothing is typed and the
     /// words are kept on the clipboard.
     #[test]
@@ -4799,7 +5434,10 @@ mod tests {
         let mut r = Rig::on_with_model(true);
         heard_with_no_session(&mut r);
         assert_eq!(*r.host.copies.borrow(), ["what I said"]);
-        assert_eq!(note_now(&r).as_deref(), Some("No Claude session, copied"));
+        assert_eq!(
+            note_now(&r).as_deref(),
+            Some("No agent tab to send to, copied")
+        );
     }
 
     #[test]
@@ -4808,10 +5446,7 @@ mod tests {
         r.host.copy_ok.set(false);
         heard_with_no_session(&mut r);
         assert_eq!(*r.host.copies.borrow(), ["what I said"]);
-        assert_eq!(
-            note_now(&r).as_deref(),
-            Some("No Claude session to send to")
-        );
+        assert_eq!(note_now(&r).as_deref(), Some("No agent tab to send to"));
     }
 
     fn note_of(message: &str) -> OverlayState {
@@ -4833,24 +5468,21 @@ mod tests {
         );
         assert_eq!(note_now(&r), None);
         // A newer ", copied" note of another event is not replaced by the earlier fallback.
-        r.d.widget = Some(note_of("No Claude session, copied"));
+        r.d.widget = Some(note_of("No agent tab to send to, copied"));
         r.d.on_copied(
             false,
             Some(note_of("Not sent, copied")),
             Some(note_of("Not sent")),
         );
         assert_eq!(note_now(&r), None, "the host was not told");
-        assert_eq!(r.d.widget, Some(note_of("No Claude session, copied")));
+        assert_eq!(r.d.widget, Some(note_of("No agent tab to send to, copied")));
         // The same note still showing: the plain one goes back.
         r.d.on_copied(
             false,
-            Some(note_of("No Claude session, copied")),
-            Some(note_of("No Claude session to send to")),
+            Some(note_of("No agent tab to send to, copied")),
+            Some(note_of("No agent tab to send to")),
         );
-        assert_eq!(
-            note_now(&r).as_deref(),
-            Some("No Claude session to send to")
-        );
+        assert_eq!(note_now(&r).as_deref(), Some("No agent tab to send to"));
     }
 
     #[test]
@@ -4880,7 +5512,10 @@ mod tests {
         r.pump();
         assert!(r.host.pastes.borrow().is_empty());
         assert_eq!(*r.host.copies.borrow(), ["no shell here"]);
-        assert_eq!(note_now(&r).as_deref(), Some("No Claude session, copied"));
+        assert_eq!(
+            note_now(&r).as_deref(),
+            Some("No agent tab to send to, copied")
+        );
     }
 
     #[test]
@@ -5261,6 +5896,36 @@ mod tests {
         // And a call made after the gate closed is not even posted.
         assert_eq!(b.call(|_d| 2), None);
         assert_eq!(q.lock().unwrap().len(), 1, "only the first was posted");
+    }
+
+    /// A call posted before the gate closed and taken by the UI thread right after it (before the waiting thread saw
+    /// the gate) does not run: a delivery that was out writes nothing once its holds ended.
+    #[test]
+    fn a_call_taken_after_the_gate_closed_never_runs() {
+        let gate = Arc::new(AtomicBool::new(false));
+        let (b, q) = bridge(&gate, 3000);
+        let ran = Arc::new(AtomicBool::new(false));
+        let r2 = Arc::clone(&ran);
+        let h = std::thread::spawn(move || {
+            b.call(move |_d| {
+                r2.store(true, Ordering::SeqCst);
+                1
+            })
+        });
+        let m = loop {
+            if let Some(m) = q.lock().unwrap().pop_front() {
+                break m;
+            }
+            std::thread::sleep(Duration::from_millis(1)); // test: the call thread posts
+        };
+        gate.store(true, Ordering::SeqCst);
+        let mut rig = Rig::new(false);
+        rig.d.on_msg(m);
+        assert_eq!(h.join().unwrap(), None);
+        assert!(
+            !ran.load(Ordering::SeqCst),
+            "nothing runs past a closed gate"
+        );
     }
 
     #[test]
