@@ -231,3 +231,42 @@ fn record_the_fixtures_of_agy() {
         agent_drive::drive(&l, &(AGY_FIRST.to_string() + &steps_for("agy", STAGES)));
     }
 }
+
+const SEND: &str = include_str!("agent_send.script");
+const VIM: &str = include_str!("agent_vim.script");
+
+/// The stages of the dictation send (2026-12-15 dictation spec, 5.3): a paste with a line break, its Enter, and an Enter
+/// while a shell command runs. No model is needed: the message is sent to a closed port and fails there.
+#[test]
+#[ignore = "records the real Codex: by hand with FLARE_RECORD_AGENT=<folder>"]
+fn record_the_send_fixtures_of_codex() {
+    if let Some(l) = codex() {
+        agent_drive::drive(&l, &steps_for("codex", SEND));
+    }
+}
+
+#[test]
+#[ignore = "records the real agy: by hand with FLARE_RECORD_AGENT=<folder>"]
+fn record_the_send_fixtures_of_agy() {
+    if let Some(l) = agy() {
+        agent_drive::drive(&l, &(AGY_FIRST.to_string() + &steps_for("agy", SEND)));
+    }
+}
+
+/// A bracketed paste in vim NORMAL mode (spec 5.4, agy's gate). Run with vim on in the recorder's own settings:
+/// `FLARE_RECORD_AGENT_CONFIG` = `[tui]` `vim_mode_default = true` for Codex, `,"vim":true` for agy.
+#[test]
+#[ignore = "records the real Codex: by hand with FLARE_RECORD_AGENT=<folder>"]
+fn record_the_vim_fixtures_of_codex() {
+    if let Some(l) = codex() {
+        agent_drive::drive(&l, &steps_for("codex", VIM));
+    }
+}
+
+#[test]
+#[ignore = "records the real agy: by hand with FLARE_RECORD_AGENT=<folder>"]
+fn record_the_vim_fixtures_of_agy() {
+    if let Some(l) = agy() {
+        agent_drive::drive(&l, &(AGY_FIRST.to_string() + &steps_for("agy", VIM)));
+    }
+}

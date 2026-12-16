@@ -3393,10 +3393,13 @@ impl DictHost for AppHost {
     }
 
     fn flash(&self) {
-        if let Some(rc) = self.ctl.upgrade() {
-            if let Ok(c) = rc.try_borrow() {
-                c.dictation_flash();
-            }
+        if let Some(c) = self
+            .ctl
+            .upgrade()
+            .as_ref()
+            .and_then(|rc| rc.try_borrow().ok())
+        {
+            c.dictation_flash();
         }
     }
 
@@ -5161,7 +5164,8 @@ mod tests {
     /// Spec 6.5: every end that is not a delivery copies the words exactly once and says why in 3 to 8 words.
     #[test]
     fn held_words_are_copied_once_when_the_tab_closes_the_agent_ends_or_ten_minutes_pass() {
-        let ends: [(&str, fn(&mut Rig)); 3] = [
+        type End = (&'static str, fn(&mut Rig));
+        let ends: [End; 3] = [
             ("Wind closed. Words copied.", |r| {
                 r.host.tabs.borrow_mut().clear()
             }),

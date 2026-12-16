@@ -22,3 +22,12 @@ FLARE_RECORD_AGENT=<empty folder> cargo test -p flare-term --test agent_record -
 The recorder writes `notes.txt` and `nothing.txt` into `<empty folder>/proj` for the `file-*` stages and the key script. `FLARE_RECORD_AGENT_EXE` names the
 program when it is not on PATH. After an update of the agent run `every_prompt_key_works_in_the_real_agy` the same way:
 it presses every prompt key and reads what came of it.
+
+## The dictation send's stages (2026-12-16)
+
+`paste-lines`, `paste-sent`, `paste-working-typed` and `paste-working` come from `record_the_send_fixtures_of_*`
+(`../../agent_send.script`): a bracketed paste with a line break, its Enter (the message goes to the closed port and
+fails there), then words pasted and sent while a `!ping` shell command runs (the Enter queues them). `paste-vim-normal`
+and the `vim-*` stages come from `record_the_vim_fixtures_of_*` (`../../agent_vim.script`) with vim on in the recorder's
+own settings (`FLARE_RECORD_AGENT_CONFIG`). Same sandbox: own home, stand-in key, no login, nothing sent. Codex 0.177.4,
+agy 1.5.31. agy did not turn vim on from `"vim": true`, so its NORMAL mode is still not recorded.

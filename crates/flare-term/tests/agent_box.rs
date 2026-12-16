@@ -190,3 +190,49 @@ fn the_box_can_be_read_at_every_piece_of_the_output() {
         }
     }
 }
+
+/// The dictation send's stages (2026-12-15 dictation spec, 5.3; `agent_send.script`, recorded 2026-12-16 with
+/// Codex 0.177.4 and agy 1.5.31): a sent prompt reads empty again, and so does one whose Enter was queued while a
+/// shell command ran (Codex lists it under "Queued follow-up inputs", agy as a `▸` row). The words before that Enter
+/// read as typed.
+#[test]
+fn a_sent_or_queued_prompt_reads_empty_and_the_words_before_it_read_as_typed() {
+    for a in AGENTS {
+        for (stage, text) in [
+            ("paste-sent", ""),
+            ("paste-working", ""),
+            ("paste-working-typed", "queued words"),
+        ] {
+            let s = screen(a, stage).prompt_screen();
+            let t = read_prompt(a, &s)
+                .unwrap_or_else(|w| panic!("{} {stage}: {w:?}; {}", a.name, box_shape(&s.lines)));
+            assert_eq!(t.text(), text, "{} {stage}", a.name);
+        }
+    }
+}
+
+/// A pasted line break: Codex keeps two lines; agy 1.5.31 writes it as the text `[13;5u` (spec 5.4: agy's gate stays
+/// shut, and a later opening must send one line).
+#[test]
+fn a_pasted_line_break_is_two_lines_in_codex_and_stray_text_in_agy() {
+    let t = read_prompt(&CODEX, &screen(&CODEX, "paste-lines").prompt_screen()).expect("codex");
+    assert_eq!(t.text(), "fix the build\nthen run the tests");
+    let t = read_prompt(&AGY, &screen(&AGY, "paste-lines").prompt_screen()).expect("agy");
+    assert_eq!(t.text(), "fix the build[13;5uthen run the tests");
+}
+
+/// Codex in vim NORMAL mode takes a paste as keys (`hello world` became ` world` on a new line): the box before it
+/// must read as no prompt, so nothing is pasted. agy 1.5.31 did not turn vim on from `"vim": true` in its settings
+/// (Escape, then `i`, typed an `i`), so its NORMAL mode is still not recorded and its gate stays shut.
+#[test]
+fn codex_in_vim_normal_mode_is_no_prompt_and_agys_vim_mode_is_not_yet_recorded() {
+    let before = screen(&CODEX, "vim-normal-before").prompt_screen();
+    assert_eq!(
+        read_prompt(&CODEX, &before).map(|t| t.text()),
+        Err(Unread::VimMode)
+    );
+    let after = read_prompt(&AGY, &screen(&AGY, "vim-insert-after").prompt_screen()).expect("agy");
+    assert_eq!(after.text(), "hello worldi");
+    let pasted = read_prompt(&AGY, &screen(&AGY, "paste-vim-normal").prompt_screen()).expect("agy");
+    assert_eq!(pasted.text(), "hello world");
+}
