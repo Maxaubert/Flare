@@ -62,6 +62,7 @@ mod temp_helper;
 mod term;
 mod term_green;
 mod thumb;
+mod top_tint;
 mod update_chip;
 mod update_flows;
 mod update_window;

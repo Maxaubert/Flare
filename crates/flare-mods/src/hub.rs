@@ -63,6 +63,8 @@ pub fn permission_words(p: Permission) -> &'static str {
         Permission::Process => "Run its own program on this PC (full access)",
         Permission::AgentLooks => "Change how agent icons move while they work",
         Permission::Fill => "Fill logins into your web panel",
+        Permission::Chrome => "Colour Flare's top bar",
+        Permission::Limits => "Slow down the programs in your tabs",
     }
 }
 
@@ -85,6 +87,9 @@ pub const WARN_NETWORK_FILL: &str = "It can send the passwords you type for it t
 pub const WARN_NETWORK: &str = "It can change what it does from the internet.";
 /// `fill`: the card says what it can do, and that Flare asks each time.
 pub const WARN_FILL: &str = "Can type passwords into pages, after you approve each one.";
+
+/// `limits`: what it can do to the person's own work, said plainly.
+pub const WARN_LIMITS: &str = "It can slow down the programs in your tabs until you turn it off.";
 
 /// The warnings Settings shows with a plugin's permissions, most serious first: the full-control ones for `process`
 /// and `input`, then the combinations that reach further than either permission alone, then `network`'s own, then
@@ -115,6 +120,9 @@ pub fn permission_warnings(perms: &[Permission]) -> Vec<&'static str> {
     }
     if has(Permission::Fill) {
         out.push(WARN_FILL);
+    }
+    if has(Permission::Limits) {
+        out.push(WARN_LIMITS);
     }
     out
 }
@@ -1480,10 +1488,20 @@ mod tests {
                 WARN_NETWORK_TABS,
                 WARN_NETWORK_FILL,
                 WARN_NETWORK,
-                WARN_FILL
+                WARN_FILL,
+                WARN_LIMITS
             ]
         );
         assert_eq!(permission_warnings(&[P::Fill]), [WARN_FILL]);
+        // Rule 1680: `chrome` is a look and warns of nothing; `limits` says it can slow the tabs' programs.
+        assert!(permission_warnings(&[P::Chrome]).is_empty());
+        assert_eq!(permission_words(P::Chrome), "Colour Flare's top bar");
+        assert_eq!(permission_warnings(&[P::Limits]), [WARN_LIMITS]);
+        assert_eq!(
+            permission_words(P::Limits),
+            "Slow down the programs in your tabs"
+        );
+        assert!(!is_full_control(&[P::Chrome, P::Limits]));
         assert_eq!(permission_words(P::Fill), "Fill logins into your web panel");
         assert!(!is_full_control(&[P::Fill]));
         for w in permission_warnings(&crate::manifest::ASKABLE_V2) {

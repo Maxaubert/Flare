@@ -890,5 +890,44 @@ mod tests {
             assert!(page.contains(uses), "the agent-moves page uses {uses}");
         }
         assert!(!page.contains("panel.open") && !page.contains("'action'"));
+        // Game mode (2026-12-16, rules 1680 to 1682): a labelled top-bar button and a tab-menu item, the bar's tint and
+        // the tabs' limit, and Claude's game_mode tool. No helper program: Flare holds the limit.
+        let (game, page) = sample("game-mode");
+        assert_eq!(
+            game.manifest.permissions,
+            [P::Actions, P::Chrome, P::Limits, P::Tools]
+        );
+        assert!(game.manifest.helper.is_none() && game.entry.is_none() && game.bar.is_none());
+        assert_eq!(places(game, "game"), [W::TopBar]);
+        assert_eq!(places(game, "menu"), [W::TabMenu]);
+        let labelled: Vec<bool> = game
+            .manifest
+            .contributes
+            .actions
+            .iter()
+            .map(|a| a.label)
+            .collect();
+        assert_eq!(labelled, [true, false]);
+        assert_eq!(tools(game), ["game_mode"]);
+        for uses in [
+            "limits.set",
+            "limits.clear",
+            "'chrome.tint'",
+            "color: 'accent'",
+            "off: true",
+            "notice.show",
+            "'Turn off game mode'",
+            "'Turn on game mode'",
+            "Game mode on. Flare\\'s tabs are capped at ",
+            "'Game mode off.'",
+            "Game mode is for Windows only.",
+            "'tool'",
+            "'action'",
+            // A click flips from where the turns before it left game mode, not from where it was at the click.
+            "turn('flip')",
+            "asked === 'flip' ? !on : asked",
+        ] {
+            assert!(page.contains(uses), "the game-mode page uses {uses}");
+        }
     }
 }

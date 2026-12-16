@@ -98,6 +98,14 @@ pub enum Method {
     /// A short notice from a plugin under the title bar (`notice.show`, 2026-11-17): one line, its logo, a close button,
     /// gone after 6 s. Under `actions`, never the agent's.
     NoticeShow,
+    /// Flare's whole top bar in one colour from Flare's own list (`chrome.tint {color}` or `{off: true}`, 2026-12-16),
+    /// under `chrome`. A name, never a hex; the newest tint wins and a plugin turned off takes its tint with it.
+    ChromeTint,
+    /// Holds back every program in Flare's tabs (`limits.set {cpu}`, 2026-12-16), under `limits`: a CPU cap for all of
+    /// them together, the idle priority class, low memory and very low I/O priority. Windows only. The newest wins.
+    LimitsSet,
+    /// Takes the caller's limit away (`limits.clear`); another plugin's older one then holds, else nothing.
+    LimitsClear,
     /// Reserved: what Flare knows about the conversation of the tab.
     ConvoState,
     /// The agent's own hooks report the question its tab is about to show or shows (question bridge, phase 2): the
@@ -238,6 +246,10 @@ pub enum Namespace {
     /// A plugin's short notice under the title bar (`notice.show`), under `actions`: the answer to what the person
     /// clicked. Never the agent's.
     Notice,
+    /// Flare's top bar in a colour of Flare's list (`chrome.tint`), under `chrome`. Never the agent's.
+    Chrome,
+    /// The limits on the programs in Flare's tabs (`limits.set`, `limits.clear`), under `limits`. Never the agent's.
+    Limits,
     /// A remote link's methods (`remote.*`, remote sessions): only the remote grant, which only the serve stdio path
     /// issues, enters it. No permission opens it, so no mod or plugin can ask for it.
     Remote,
@@ -261,7 +273,7 @@ pub enum Namespace {
 
 impl Namespace {
     /// Every namespace.
-    pub const ALL: [Namespace; 25] = [
+    pub const ALL: [Namespace; 27] = [
         Namespace::Hello,
         Namespace::Tabs,
         Namespace::Decor,
@@ -281,6 +293,8 @@ impl Namespace {
         Namespace::Agents,
         Namespace::Fill,
         Namespace::Notice,
+        Namespace::Chrome,
+        Namespace::Limits,
         Namespace::Remote,
         Namespace::Open,
         Namespace::Device,
@@ -319,13 +333,15 @@ impl Namespace {
             // A notice is the answer to a plugin's own button or menu item, so it rides on `actions` (2026-11-17): a
             // new permission would make a plugin that asks for it fail to install on every older Flare.
             Namespace::Notice => Some(Permission::Actions),
+            Namespace::Chrome => Some(Permission::Chrome),
+            Namespace::Limits => Some(Permission::Limits),
         }
     }
 }
 
 impl Method {
     /// Every method, in documentation order.
-    pub const ALL: [Method; 84] = [
+    pub const ALL: [Method; 87] = [
         Method::Hello,
         Method::TabsList,
         Method::TabsBadgeSet,
@@ -369,6 +385,9 @@ impl Method {
         Method::SecretAsk,
         Method::SecretResult,
         Method::NoticeShow,
+        Method::ChromeTint,
+        Method::LimitsSet,
+        Method::LimitsClear,
         Method::ConvoState,
         Method::ConvoQuestion,
         Method::ToolsRespond,
@@ -458,6 +477,9 @@ impl Method {
             Method::SecretAsk => "secret.ask",
             Method::SecretResult => "secret.result",
             Method::NoticeShow => "notice.show",
+            Method::ChromeTint => "chrome.tint",
+            Method::LimitsSet => "limits.set",
+            Method::LimitsClear => "limits.clear",
             Method::ConvoState => "convo.state",
             Method::ConvoQuestion => "convo.question",
             Method::ToolsRespond => "tools.respond",
@@ -545,6 +567,8 @@ impl Method {
             | Method::SecretAsk
             | Method::SecretResult => Namespace::Fill,
             Method::NoticeShow => Namespace::Notice,
+            Method::ChromeTint => Namespace::Chrome,
+            Method::LimitsSet | Method::LimitsClear => Namespace::Limits,
             Method::ConvoState | Method::ConvoQuestion => Namespace::Convo,
             Method::ToolsRespond => Namespace::Tools,
             Method::ModsTools | Method::ModsCall => Namespace::AgentTools,
@@ -662,6 +686,8 @@ mod tests {
                 Namespace::Agents => prefix == "agents",
                 Namespace::Fill => matches!(prefix, "browser" | "secret"),
                 Namespace::Notice => prefix == "notice",
+                Namespace::Chrome => prefix == "chrome",
+                Namespace::Limits => prefix == "limits",
                 Namespace::Remote => prefix == "remote",
                 Namespace::Open => prefix == "open",
                 Namespace::Device => prefix == "device",
@@ -713,8 +739,8 @@ mod tests {
 
     #[test]
     fn every_method_and_namespace_is_listed_once() {
-        assert_eq!(Method::ALL.len(), 84);
-        assert_eq!(Namespace::ALL.len(), 25);
+        assert_eq!(Method::ALL.len(), 87);
+        assert_eq!(Namespace::ALL.len(), 27);
         for (i, ns) in Namespace::ALL.iter().enumerate() {
             assert!(!Namespace::ALL[..i].contains(ns), "{ns:?} twice");
         }

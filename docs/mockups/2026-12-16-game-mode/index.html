@@ -1,0 +1,417 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Game mode: tinted top bar, toggle, notice</title>
+<style>
+  :root{
+    --page:#121212; --page-2:#1a1a1a; --page-line:#262626; --page-text:#e8e6e3; --page-soft:#b9b6b1; --page-dim:#8a8782;
+    --ok:#56d364; --bad:#ff7b72;
+    --ui:"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;
+    --mono:"Cascadia Mono","Cascadia Code",Consolas,monospace;
+  }
+  *{box-sizing:border-box}
+  ::selection{background:#fe8f3466}
+  body{margin:0;background:var(--page);color:var(--page-text);font:13px/1.45 var(--ui);padding:26px 32px 90px}
+  header{display:flex;align-items:flex-end;gap:28px;flex-wrap:wrap;margin-bottom:8px}
+  h1{font-size:19px;font-weight:600;margin:0 0 3px}
+  .lead{color:var(--page-soft);margin:0;max-width:820px}
+  .switch-row{display:flex;gap:18px;margin-left:auto;flex-wrap:wrap}
+  .seg{display:flex;background:var(--page-2);border:1px solid var(--page-line);border-radius:7px;padding:3px;gap:2px}
+  .seg a{color:var(--page-soft);text-decoration:none;padding:4px 11px;border-radius:5px;font-size:12.5px}
+  .seg a:hover{background:#ffffff10;color:var(--page-text)}
+  .seg a.on{background:#2d2d2d;color:var(--page-text)}
+  .seg a:focus-visible{outline:2px solid #f6a25b;outline-offset:1px}
+  .seglabel{font-size:11.5px;color:var(--page-dim);margin:0 0 4px}
+  h2{font-size:15px;font-weight:600;margin:46px 0 4px;padding-top:18px;border-top:1px solid var(--page-line)}
+  h2 + p{color:var(--page-soft);margin:0 0 14px;max-width:900px}
+  .note{background:#1c1a17;border:1px solid #3a3226;border-radius:8px;padding:9px 13px;color:#e8d9c2;max-width:1000px;margin:14px 0 0}
+  .v{margin:26px 0 0}
+  .v h3{font-size:13.5px;font-weight:600;margin:0 0 2px}
+  .v > p{color:var(--page-dim);margin:0 0 10px;font-size:12.5px;max-width:980px}
+  .pair{display:flex;gap:22px;flex-wrap:wrap;align-items:flex-start}
+  figure{margin:0}
+  figcaption{font-size:11.5px;color:var(--page-dim);margin:0 0 5px;letter-spacing:.02em}
+  figcaption b{color:var(--page-soft);font-weight:600}
+  .cr{display:flex;flex-wrap:wrap;gap:4px 12px;margin-top:7px;font-size:11.5px;color:var(--page-soft);max-width:640px}
+  .cr span{white-space:nowrap;font-variant-numeric:tabular-nums}
+  .cr .p{color:var(--ok)} .cr .f{color:var(--bad);font-weight:600}
+  .rec{background:#16201a;border:1px solid #2d4a36;border-radius:8px;padding:12px 15px;max-width:1000px;margin-top:14px}
+  .rec h3{margin:0 0 4px;font-size:14px}
+  .rec p{margin:4px 0;color:#cfe3d4}
+
+  /* ---------- the Flare window ---------- */
+  .win{position:relative;width:640px;border-radius:8px;overflow:hidden;box-shadow:0 10px 30px #00000080,0 0 0 1px #ffffff14;font-family:var(--ui)}
+  .win.light{box-shadow:0 10px 30px #00000060,0 0 0 1px #00000030}
+  .bar{position:relative;height:36px;display:flex;align-items:stretch}
+  .bar .hair{position:absolute;left:0;right:0;bottom:0;height:1px}
+  .markbox{width:43px;flex:none;display:flex;align-items:center;justify-content:flex-start;padding-left:14px;position:relative}
+  .markbox .vline{position:absolute;right:0;top:0;bottom:1px;width:1px}
+  .strip{flex:1;display:flex;align-items:stretch;min-width:0;position:relative;height:35px}
+  .tab{position:relative;width:124px;flex:none;display:flex;align-items:center;gap:7px;padding:0 9px 0 11px;font-size:12px;white-space:nowrap;overflow:hidden}
+  .tab .t{overflow:hidden;text-overflow:ellipsis;flex:1}
+  .tab .rd{position:absolute;right:0;top:0;bottom:0;width:1px}
+  .tab .am{position:absolute;left:0;right:0;top:0;height:2px}
+  .dot{width:7px;height:7px;border-radius:50%;flex:none}
+  .plus{width:28px;display:flex;align-items:center;justify-content:center;flex:none}
+  .right{display:flex;align-items:center;flex:none}
+  .tbtn{width:32px;height:28px;display:flex;align-items:center;justify-content:center;border-radius:4px}
+  .tbtns{display:flex;gap:4px;padding:0 6px 0 8px}
+  .tg{display:flex;align-items:center;margin-right:10px;position:relative}
+  .body{display:flex;height:212px}
+  .side{width:170px;flex:none;padding:8px 6px;display:flex;flex-direction:column;gap:2px}
+  .srow{height:30px;border-radius:5px;display:flex;align-items:center;gap:8px;padding:0 9px;font-size:12px}
+  .term{flex:1;padding:8px 12px;font:11.5px/1.55 var(--mono);white-space:pre;overflow:hidden;position:relative}
+  .tip{position:absolute;top:31px;right:-8px;background:#2e2d2b;color:#f0ede8;font-size:11.5px;padding:4px 8px;border-radius:4px;white-space:nowrap;box-shadow:0 4px 12px #00000066;z-index:3}
+  .notice{position:absolute;top:44px;right:8px;display:flex;align-items:center;gap:8px;padding:7px 11px 7px 8px;border-radius:6px;font-size:11.5px;z-index:4;box-shadow:0 6px 18px #00000059}
+  .logo{width:18px;height:18px;border-radius:5px;display:flex;align-items:center;justify-content:center;flex:none}
+  .menu{position:absolute;top:30px;left:178px;width:218px;border-radius:6px;padding:4px;z-index:5;font-size:12px;box-shadow:0 10px 26px #00000070}
+  .mi{height:26px;display:flex;align-items:center;gap:8px;padding:0 8px;border-radius:4px}
+  .mi .k{margin-left:auto;font-size:11px}
+  .msep{height:1px;margin:4px 4px}
+  .crop{width:400px;border-radius:8px;overflow:visible;position:relative}
+  .crop .bar{border-radius:8px}
+  .tgrid{display:grid;grid-template-columns:repeat(3,auto);gap:22px 26px;justify-content:start}
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>Game mode: the top bar tints while it is on</h1>
+    <p class="lead">A Flare plugin. Its toggle sits left of the window buttons. When on, Flare tints the top bar with a theme colour the plugin asked for (a new general feature, <code>chrome.tint</code>), and caps Flare's tabs at 25% CPU. Every window shows OFF on the left and ON on the right. Contrast numbers are computed live from the theme's tokens.</p>
+  </div>
+  <div class="switch-row">
+    <div><p class="seglabel">Theme</p><div class="seg" id="themeSeg"></div></div>
+    <div><p class="seglabel">Tab layout</p><div class="seg" id="layoutSeg"></div></div>
+  </div>
+</header>
+<div id="themeNote"></div>
+<main id="out"></main>
+
+<script>
+/* ---------- theme tokens (crates/flare-theme/tests/fixtures/chrome_presets.json; warn from quick_tones) ---------- */
+const THEMES = {
+  stock: {name:"Dark (stock)", light:false, tabs:"#171717", secondary:"#0d0d0d", ground:"#171717", text:"#dedacf", soft:"#c2bfb5", dim:"#929089", icon:"#929089",
+          accent:"#fe8f34", accentHi:"#f6a25b", onAccent:"#0b0b0f", divider:"#ffffff12", sideFlat:"#1f1f1e", hoverHi:"#ffffff1c", warn:"#ebd99c", danger:"#ff615a",
+          tGreen:"#b1e969", tBlue:"#5da9f6", tRed:"#ff615a", tYellow:"#ebd99c"},
+  paper: {name:"Paper (light)", light:true, tabs:"#f6f4ee", secondary:"#e7e5df", ground:"#f6f4ee", text:"#2a2620", soft:"#47433d", dim:"#63605a", icon:"#4f4b45",
+          accent:"#3f8ccb", accentHi:"#3a73a0", onAccent:"#0b0b0f", divider:"#00000026", sideFlat:"#eeece6", hoverHi:"#0000001f", warn:"#7f642d", danger:"#b8434d",
+          tGreen:"#2b7a3d", tBlue:"#3a73a0", tRed:"#b8434d", tYellow:"#7f642d"},
+  tokyo: {name:"Tokyo Night", light:false, tabs:"#1a1b26", secondary:"#101119", ground:"#1a1b26", text:"#c0caf5", soft:"#a9b2d8", dim:"#8188a6", icon:"#8188a6",
+          accent:"#7aa2f7", accentHi:"#8cacf7", onAccent:"#0b0b0f", divider:"#ffffff12", sideFlat:"#21222e", hoverHi:"#ffffff1c", warn:"#e0af68", danger:"#f7768e",
+          tGreen:"#9ece6a", tBlue:"#7aa2f7", tRed:"#f7768e", tYellow:"#e0af68"}
+};
+const CLAWD = "#d77757";
+
+/* ---------- colour maths (WCAG, alpha composited first) ---------- */
+function rgba(h){h=h.replace('#','');const a=h.length===8?parseInt(h.slice(6,8),16)/255:1;return [parseInt(h.slice(0,2),16),parseInt(h.slice(2,4),16),parseInt(h.slice(4,6),16),a];}
+function hex(r,g,b){return '#'+[r,g,b].map(x=>Math.max(0,Math.min(255,Math.round(x))).toString(16).padStart(2,'0')).join('');}
+function over(fg,bg){const f=rgba(fg),b=rgba(bg);return hex(f[0]*f[3]+b[0]*(1-f[3]),f[1]*f[3]+b[1]*(1-f[3]),f[2]*f[3]+b[2]*(1-f[3]));}
+function mix(a,b,t){const A=rgba(a),B=rgba(b);return hex(A[0]+(B[0]-A[0])*t,A[1]+(B[1]-A[1])*t,A[2]+(B[2]-A[2])*t);}
+function alpha(c,a){const x=rgba(c);return `rgba(${x[0]},${x[1]},${x[2]},${a})`;}
+function alphaHex(c,a){return c.slice(0,7)+Math.round(a*255).toString(16).padStart(2,'0');}
+function lum(h){const [r,g,b]=rgba(h);const f=n=>{n/=255;return n<=0.03928?n/12.92:Math.pow((n+0.055)/1.055,2.4)};return .2126*f(r)+.7152*f(g)+.0722*f(b);}
+function cr(a,b){const x=lum(a),y=lum(b);return (Math.max(x,y)+.05)/(Math.min(x,y)+.05);}
+/* Flare's ink on a tint: the theme's text when it reads at 4.5, else on-accent, else black or white. */
+function inkOn(bg,T){
+  if(cr(T.text,bg)>=4.5) return T.text;
+  if(cr(T.onAccent,bg)>=4.5) return T.onAccent;
+  return cr('#ffffff',bg)>=cr('#000000',bg)?'#ffffff':'#000000';
+}
+/* A softer ink for inactive tab titles: pulled toward the fill, but never under 4.5. */
+function softOn(ink,bg){let t=0.3;while(t>0&&cr(mix(ink,bg,t),bg)<4.5)t-=0.05;return mix(ink,bg,Math.max(0,t));}
+
+/* ---------- icons (24-unit viewbox, round strokes, as Flare's TitleButton) ---------- */
+const P = {
+  pad:"M6 11h4M8 9v4M15 12h.01M18 10h.01M17.32 5H6.68a4 4 0 0 0-3.98 3.59l-.9 7.9A2.5 2.5 0 0 0 6.37 18.5L8.5 16h7l2.13 2.5a2.5 2.5 0 0 0 4.57-2.01l-.9-7.9A4 4 0 0 0 17.32 5z",
+  cog:"M15 12a3 3 0 1 1-6 0a3 3 0 1 1 6 0z M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z",
+  min:"M6 12h12",
+  max:"M7.5 6h9a1.5 1.5 0 0 1 1.5 1.5v9a1.5 1.5 0 0 1-1.5 1.5h-9a1.5 1.5 0 0 1-1.5-1.5v-9a1.5 1.5 0 0 1 1.5-1.5z",
+  close:"M7 7l10 10M17 7L7 17",
+  plus:"M12 5v14M5 12h14",
+  x:"M8 8l8 8M16 8l-8 8"
+};
+function svg(d,size,col,sw){return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="${col}" stroke-width="${sw||1.8}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${d}"/></svg>`;}
+function flame(col){return `<svg width="17" height="17" viewBox="0 0 24 24" aria-hidden="true"><path fill="${col}" d="M12.6 2.2c.4 3.1 2.6 4.6 4 6.6 1.3 1.8 1.9 3.6 1.4 5.9-.7 3.4-3.4 5.6-6.2 5.6-3.4 0-6-2.6-6-6 0-2.1 1-3.8 2.4-5 .1 1.6.8 2.9 2 3.5-.4-3.6 1-7.4 2.4-10.6z"/></svg>`;}
+
+/* ---------- the six tints ---------- */
+const VARIANTS = [
+  {id:1, name:"Full accent fill", desc:"The whole bar is the theme's accent. Text, tabs and window buttons switch to the ink that reads on it (here on-accent). The active tab gets a soft ink wash and an ink top line, as the usual accent line would vanish."},
+  {id:2, name:"Theme warn fill (the \"orange\")", desc:"The bar takes the theme's warn token, the colour the quick view uses from 80%. Note: warn is an INK token held at 4.5:1 on the sidebar, so it is pale yellow in stock dark, dark brown in Paper and amber in Tokyo Night. It is not a reliable orange."},
+  {id:3, name:"Accent fill, darker tab strip", desc:"The mark corner, the toggle and the window buttons sit on the accent. The tab strip sits on a deeper shade of it (accent mixed 34% toward black), so the tabs read as their own band."},
+  {id:4, name:"50% accent wash", desc:"The accent at half strength over the bar's own colour. Quieter. In the sidebar layout it lies over Secondary, so its numbers differ per layout."},
+  {id:5, name:"Accent with subtle diagonal stripes", desc:"Full accent with 7% ink stripes at 45 degrees, a hazard-tape hint that something is held back. Contrast is measured on the stripe, the worse of the two."},
+  {id:6, name:"Accent gradient from the toggle", desc:"The accent is full at the toggle and the window buttons and fades to the bar's own colour toward the left. Each element takes the ink that reads on the colour under it; contrast is shown at both ends."}
+];
+
+let T, LAYOUT;
+const W = 640, BTNS_W = 154;
+
+function toggleW(kind){return kind==='t1'?26:kind==='t2'?64:49;}
+
+/* The colour under a point of the bar (x from the left), for a tint variant. */
+function fillAt(v,x,base,o){
+  if(!v) return base;
+  const A=T.accent;
+  switch(v.id){
+    case 1: case 5: return A;
+    case 2: return T.warn;
+    case 3: return (o.inStrip(x))?mix(A,'#000000',0.34):A;
+    case 4: return over(alphaHex(A,0.5),base);
+    case 6: {const x0=W*0.26, x1=o.tgX-24; const t=Math.max(0,Math.min(1,(x-x0)/(x1-x0))); return mix(base,A,t);}
+  }
+}
+
+function barBg(v,base,o){
+  if(!v) return base;
+  const A=T.accent;
+  switch(v.id){
+    case 1: return A;
+    case 2: return T.warn;
+    case 3: return A;
+    case 4: return over(alphaHex(A,0.5),base);
+    case 5: {const ink=inkOn(A,T); return `repeating-linear-gradient(135deg, ${A} 0 9px, ${over(alphaHex(ink,0.07),A)} 9px 18px)`;}
+    case 6: {const x0=Math.round(W*0.26), x1=o.tgX-24; return `linear-gradient(to right, ${base} 0px, ${base} ${x0}px, ${A} ${x1}px, ${A} 100%)`;}
+  }
+}
+/* The worst-case colour under x (stripes: the stripe). */
+function worstAt(v,x,base,o){
+  const f=fillAt(v,x,base,o);
+  if(v&&v.id===5){const ink=inkOn(T.accent,T);return over(alphaHex(ink,0.07),T.accent);}
+  return f;
+}
+
+/* ---------- a toggle in the bar ---------- */
+function toggleHTML(kind,on,ink,fill,hover){
+  let h='';
+  if(kind==='t1'){
+    const bd=on?ink:alpha(ink,0.38), bg=on?ink:(hover?T.hoverHi:'transparent'), ic=on?fill:ink;
+    h=`<div style="width:26px;height:22px;border-radius:11px;border:1px solid ${bd};background:${bg};display:flex;align-items:center;justify-content:center" role="button" aria-pressed="${on}" aria-label="Game mode">${svg(P.pad,14,ic,1.9)}</div>`;
+    if(hover) h+=`<div class="tip">Game mode</div>`;
+  } else if(kind==='t2'){
+    const bd=on?ink:alpha(ink,0.38), bg=on?ink:'transparent', ic=on?fill:ink;
+    h=`<div style="height:22px;border-radius:11px;border:1px solid ${bd};background:${bg};display:flex;align-items:center;gap:5px;padding:0 9px 0 7px;color:${ic};font-size:11.5px;font-weight:${on?600:400}" role="button" aria-pressed="${on}">${svg(P.pad,14,ic,1.9)}<span>Game</span></div>`;
+  } else {
+    const trackBg=on?ink:'transparent', trackBd=on?ink:alpha(ink,0.5), knob=on?fill:alpha(ink,0.7);
+    h=`<div style="display:flex;align-items:center;gap:8px" role="switch" aria-checked="${on}" aria-label="Game mode">${svg(P.pad,14,ink,1.9)}<div style="width:26px;height:14px;border-radius:7px;border:1px solid ${trackBd};background:${trackBg};position:relative"><div style="position:absolute;top:2px;left:${on?14:2}px;width:8px;height:8px;border-radius:50%;background:${knob}"></div></div></div>`;
+    if(hover) h+=`<div class="tip">Game mode</div>`;
+  }
+  return `<div class="tg">${h}</div>`;
+}
+
+/* ---------- the window ---------- */
+const TABS = [
+  {t:"Flare", dot:"accent", active:true},
+  {t:"Hugin", dot:"green"},
+  {t:"flare-browser", dot:null}
+];
+const SIDE_ROWS = [
+  {t:"Flare", dot:"accent", active:true},
+  {t:"Hugin", dot:"green"},
+  {t:"flare-browser"},
+  {t:"zsh"}
+];
+function dotCol(d){return d==='accent'?T.accent:d==='green'?T.tGreen:null;}
+
+function termLines(kind){
+  const d=T.dim, g=T.tGreen, fg=T.text, c=CLAWD;
+  const L=(s,col)=>`<span style="color:${col||fg}">${s}</span>`;
+  if(kind==='game-on') return [
+    L('&gt; ',d)+L('/game on'),
+    '',
+    L('● ',c)+L("Game mode on. Flare's tabs are capped at 25% CPU."),
+    '',
+    L('&gt; ',d)+L('_',d)
+  ].join('\n');
+  if(kind==='game-off') return [
+    L('&gt; ',d)+L('/game off'),
+    '',
+    L('● ',c)+L('Game mode off.'),
+    '',
+    L('&gt; ',d)+L('_',d)
+  ].join('\n');
+  return [
+    L('&gt; ',d)+L('fix the flaky resize test in frame_ctl'),
+    '',
+    L('● ',fg)+L('Read')+L('(crates/flare/src/frame_ctl.rs)',d),
+    L('  ⎿  Read 212 lines',d),
+    L('● ',fg)+L('Update')+L('(crates/flare/src/frame_ctl.rs)',d),
+    L('  ⎿  ',d)+L('+4',g)+L(' ',d)+L('-2',T.tRed)+L(' lines',d),
+    L('● ',fg)+L('Bash')+L('(cargo test -p flare frame_ctl)',d),
+    L('  ⎿  test result: ',d)+L('ok',g)+L('. 18 passed',d),
+    '',
+    L('✻ Running tests... ',c)+L('(41s, esc to interrupt)',d)
+  ].join('\n');
+}
+
+/* opts: {v, on, toggle, hover, notice, menu, term, layout} -> {html, report} */
+function win(o){
+  const layout=o.layout||LAYOUT, side=layout==='side';
+  const base= side?T.secondary:T.tabs;
+  const v=o.on?o.v:null;
+  const tgW=toggleW(o.toggle);
+  const tgX=W-BTNS_W-10-tgW;
+  const stripX0=43, stripX1=tgX-10;
+  const geo={tgX, inStrip:x=>!side && x>=stripX0 && x<stripX1};
+  const normalInk= side?T.text:T.text, normalIcon=T.icon;
+  // inks per region
+  const inkAt=x=>{ if(!v) return null; return inkOn(worstAt(v,x,base,geo),T); };
+  const report=[];
+  const R=(label,fg,bg,floor)=>{const n=cr(fg,bg);report.push({label,n,floor});};
+
+  // bar
+  let bar='';
+  const bg=barBg(v,base,geo);
+  // mark
+  const markX=22, markBg=worstAt(v,markX,base,geo), markInk=v?inkAt(markX):null;
+  const markCol=v?markInk:T.accent;
+  const hairCol=v?alpha(markInk,0.18):T.divider;
+  if(!side){
+    bar+=`<div class="markbox">${flame(markCol)}<div class="vline" style="background:${hairCol}"></div></div>`;
+    // strip
+    let strip='';
+    if(v&&v.id===3) strip+=`<div style="position:absolute;inset:0;background:${mix(T.accent,'#000000',0.34)}"></div>`;
+    let x=stripX0;
+    TABS.forEach((tb,i)=>{
+      const cx=x+62, under=worstAt(v,cx,base,geo);
+      let ink=v?inkOn(under,T):T.text;
+      // the active tab sits on an ink wash: pick its ink again on that wash
+      if(v&&tb.active){ ink=inkOn(over(alphaHex(ink,0.12),under),T); }
+      const soft=v?softOn(ink,under):T.soft;
+      const titleCol=tb.active?ink:soft;
+      const washInk=v?inkOn(under,T):null; const tabBg=tb.active?(v?alpha(washInk,0.12):T.tabs):'transparent';
+      const mark=tb.active?`<div class="am" style="background:${v?ink:T.accentHi}"></div>`:'';
+      const dc=dotCol(tb.dot);
+      const ring=v?`box-shadow:0 0 0 1.5px ${T.tabs}`:'';
+      const dot=dc?`<span class="dot" style="background:${dc};${ring}"></span>`:'';
+      const cls=tb.active?svg(P.x,12,v?ink:T.icon,2):'';
+      strip+=`<div class="tab" style="background:${tabBg}">${mark}${dot}<span class="t" style="color:${titleCol}">${tb.t}</span>${cls}<div class="rd" style="background:${v?alpha(ink,0.18):T.divider}"></div></div>`;
+      if(v){ if(tb.active) R('Active tab title',titleCol,over(alphaHex(washInk,0.12),under),4.5); else if(i===1) R('Other tab title',titleCol,under,4.5); }
+      x+=124;
+    });
+    const plusUnder=worstAt(v,x+14,base,geo), plusInk=v?inkOn(plusUnder,T):T.icon;
+    strip+=`<div class="plus">${svg(P.plus,13,plusInk,2)}</div>`;
+    bar+=`<div class="strip">${strip}</div>`;
+    if(v){ const dc=T.accent; R('Agent dot (ringed)',dc,T.tabs,3); }
+  } else {
+    bar+=`<div style="width:43px;display:flex;align-items:center;padding-left:16px">${flame(markCol)}</div><div style="flex:1"></div>`;
+  }
+  // toggle + buttons
+  const tgUnder=worstAt(v,tgX+tgW/2,base,geo);
+  const tgInk=v?inkOn(tgUnder,T):(side?T.text:T.text);
+  const tgFill=fillAt(v,tgX+tgW/2,base,geo);
+  bar+=`<div class="right">${toggleHTML(o.toggle,!!o.on,tgInk,tgFill,o.hover)}`;
+  const bx=W-80, bUnder=worstAt(v,bx,base,geo), bInk=v?inkOn(bUnder,T):T.icon;
+  bar+=`<div class="tbtns">`+[['cog',15,1.7],['min',13,1.8],['max',13,1.8],['close',13,1.8]].map(([k,s,w])=>`<div class="tbtn">${svg(P[k],s,bInk,w)}</div>`).join('')+`</div></div>`;
+  bar+=`<div class="hair" style="background:${v?alpha(bInk,0.16):T.divider}"></div>`;
+  if(v){
+    R('Window buttons',bInk,bUnder,3);
+    R('Toggle (on)',tgFill,tgInk,3);
+    if(side) R('Mark',markInk,markBg,3);
+    if(v.id===6 && !side){ R('Left end: tab title',inkOn(worstAt(v,stripX0+62,base,geo),T),worstAt(v,stripX0+62,base,geo),4.5); }
+    if(v.id===6 && side){ R('Left end: mark',markInk,markBg,3); }
+  }
+
+  // body
+  let body='';
+  const termBg=T.ground;
+  if(side){
+    let rows='';
+    SIDE_ROWS.forEach(r=>{
+      const dc=dotCol(r.dot);
+      rows+=`<div class="srow" style="background:${r.active?T.hoverHi:'transparent'};color:${r.active?T.text:T.soft}">${dc?`<span class="dot" style="background:${dc}"></span>`:`<span class="dot" style="background:transparent;border:1px solid ${T.dim}"></span>`}<span>${r.t}</span></div>`;
+    });
+    body+=`<div class="side" style="background:${T.secondary};border-right:1px solid ${T.divider}">${rows}</div>`;
+  }
+  body+=`<div class="term" style="background:${termBg}">${termLines(o.term||'work')}</div>`;
+
+  // overlays
+  let extra='';
+  if(o.notice){
+    extra+=`<div class="notice" style="background:${T.sideFlat};color:${T.text};border:1px solid ${T.divider}"><span class="logo" style="border:1px solid ${alpha(T.text,0.3)}">${svg(P.pad,12,T.text,2)}</span><span>${o.notice}</span></div>`;
+  }
+  if(o.menu){
+    const item=o.on?'Turn off game mode':'Turn on game mode';
+    extra+=`<div class="menu" style="background:${T.sideFlat};color:${T.text};border:1px solid ${T.divider}">
+      <div class="mi"><span>Rename tab</span><span class="k" style="color:${T.dim}">F2</span></div>
+      <div class="mi"><span>Duplicate tab</span></div>
+      <div class="mi"><span>Split right</span></div>
+      <div class="msep" style="background:${T.divider}"></div>
+      <div class="mi" style="background:${T.hoverHi}"><span class="logo" style="border:1px solid ${alpha(T.text,0.3)};width:16px;height:16px">${svg(P.pad,11,T.text,2)}</span><span>${item}</span></div>
+      <div class="msep" style="background:${T.divider}"></div>
+      <div class="mi"><span>Close tab</span><span class="k" style="color:${T.dim}">Ctrl+W</span></div>
+    </div>`;
+  }
+
+  const html=`<div class="win ${T.light?'light':''}" style="width:${W}px;${o.crop?'overflow:visible;border-radius:0;box-shadow:none':''}"><div class="bar" style="background:${bg}">${bar}</div>${o.crop?'':`<div class="body">${body}</div>`}${extra}</div>`;
+  return {html,report};
+}
+
+function reportHTML(rep){
+  if(!rep.length) return '';
+  return `<div class="cr">`+rep.map(r=>`<span>${r.label} <span class="${r.n>=r.floor?'p':'f'}">${r.n.toFixed(1)}:1</span>${r.n>=r.floor?'':` (needs ${r.floor})`}</span>`).join('')+`</div>`;
+}
+function pair(v,extraOff,extraOn,toggle){
+  const off=win(Object.assign({v,on:false,toggle:toggle||'t1'},extraOff||{}));
+  const on=win(Object.assign({v,on:true,toggle:toggle||'t1'},extraOn||{}));
+  return `<div class="pair"><figure><figcaption><b>OFF</b></figcaption>${off.html}</figure><figure><figcaption><b>ON</b></figcaption>${on.html}${reportHTML(on.report)}</figure></div>`;
+}
+
+/* ---------- a crop of the bar's right end, for the toggle study ---------- */
+function crop(kind,on,hover,vid){
+  const v=VARIANTS[(vid||1)-1];
+  const full=win({v,on,toggle:kind,hover,layout:'top',crop:true});
+  return `<div style="width:400px;height:36px;overflow-x:clip;overflow-y:visible;border-radius:8px;position:relative;margin-bottom:${hover?34:0}px;box-shadow:0 0 0 1px ${T.light?'#00000030':'#ffffff14'}"><div style="position:absolute;right:0;top:0">${full.html}</div></div>${on?reportHTML(full.report.filter(r=>r.label==='Toggle (on)')):''}`;
+}
+
+/* ---------- page ---------- */
+function render(){
+  const q=new URLSearchParams(location.hash.slice(1));
+  const tk=THEMES[q.get('theme')]?q.get('theme'):'stock';
+  LAYOUT=q.get('layout')==='side'?'side':'top';
+  T=THEMES[tk];
+  document.getElementById('themeSeg').innerHTML=Object.entries(THEMES).map(([k,t])=>`<a href="#theme=${k}&layout=${LAYOUT}" class="${k===tk?'on':''}">${t.name}</a>`).join('');
+  document.getElementById('layoutSeg').innerHTML=[['top','Tabs on top'],['side','Tabs in sidebar']].map(([k,l])=>`<a href="#theme=${tk}&layout=${k}" class="${k===LAYOUT?'on':''}">${l}</a>`).join('');
+  document.getElementById('themeNote').innerHTML = tk==='stock'
+    ? `<p class="note">Stock dark: the accent is orange (#fe8f34) and the theme's warn is a pale yellow (#ebd99c). Switch to Tokyo Night or Paper to see accent and "orange" pull apart.</p>`
+    : tk==='tokyo' ? `<p class="note">Tokyo Night: the accent is blue (#7aa2f7). Variant 2 shows the theme's warn (#e0af68), the nearest thing to orange a theme token gives.</p>`
+    : `<p class="note">Paper: the accent is blue (#3f8ccb). Its warn token is held dark for text (#7f642d), so as a fill it turns brown and the ink flips to light.</p>`;
+
+  let h='';
+  h+=`<h2>1. The tinted top bar</h2><p>Six ways the bar looks while game mode is on. The toggle here is variant A (icon only). Agent dots get a 1.5 px ring in the bar's own colour so an accent dot still reads on an accent bar.</p>`;
+  VARIANTS.forEach(v=>{ const sideNote=(v.id===3&&LAYOUT==='side')?' In the sidebar layout there is no tab strip in the bar, so this looks the same as tint 1.':'';
+    h+=`<section class="v"><h3>${v.id}. ${v.name}</h3><p>${v.desc}${sideNote}</p>${pair(v)}</section>`; });
+
+  h+=`<h2>2. The toggle next to the window buttons</h2><p>Three looks for the plugin's top-bar button. OFF on the normal bar, ON on tint 1, then hovered. Only the controls without words get a tooltip. A is today's plugin top-bar chip; B and C would need a new general option on top-bar actions (a label, or a switch).</p>`;
+  h+=`<div class="tgrid">`;
+  [['t1','A. Controller icon only'],['t2','B. Icon plus "Game"'],['t3','C. Small switch']].forEach(([k,n])=>{
+    h+=`<figure><figcaption><b>${n}</b> OFF</figcaption>${crop(k,false,false)}</figure>`;
+    h+=`<figure><figcaption><b>${n}</b> ON</figcaption>${crop(k,true,false)}</figure>`;
+    h+=`<figure><figcaption><b>${n}</b> ${k==='t2'?'OFF, hover (no tooltip: it has words)':'OFF, hover'}</figcaption>${crop(k,false,k!=='t2')}</figure>`;
+  });
+  h+=`</div>`;
+
+  h+=`<h2>3. The notice on turn on and turn off</h2><p>Flare's notice (notice.show): one line under the title bar at the top right, the plugin's logo on the left, gone after a few seconds.</p>`;
+  h+=`<div class="pair"><figure><figcaption><b>Turned on</b></figcaption>${win({v:VARIANTS[0],on:true,toggle:'t1',notice:"Game mode on. Flare's tabs are capped at 25% CPU."}).html}</figure>`;
+  h+=`<figure><figcaption><b>Turned off</b></figcaption>${win({v:VARIANTS[0],on:false,toggle:'t1',notice:"Game mode off."}).html}</figure></div>`;
+
+  h+=`<h2>4. The tab menu and the /game command</h2><p>The plugin's one tab-menu action, shown flat with its logo; its title follows the state. In a Claude tab, /game on and /game off do the same and Claude answers in one line.</p>`;
+  h+=`<div class="pair"><figure><figcaption><b>Tab menu, game mode off</b></figcaption>${win({v:VARIANTS[0],on:false,toggle:'t1',menu:true,layout:'top'}).html}</figure>`;
+  h+=`<figure><figcaption><b>Tab menu, game mode on</b></figcaption>${win({v:VARIANTS[0],on:true,toggle:'t1',menu:true,layout:'top'}).html}</figure></div>`;
+  h+=`<div class="pair" style="margin-top:22px"><figure><figcaption><b>/game on</b></figcaption>${win({v:VARIANTS[0],on:true,toggle:'t1',term:'game-on'}).html}</figure>`;
+  h+=`<figure><figcaption><b>/game off</b></figcaption>${win({v:VARIANTS[0],on:false,toggle:'t1',term:'game-off'}).html}</figure></div>`;
+
+  h+=`<h2>5. Recommendation</h2>
+  <div class="rec"><h3>Tint 1 (full accent fill) with toggle A (controller icon)</h3>
+  <p>A full fill is the one you cannot miss when game mode is left on, and the accent is the only theme token that is a real fill colour in every theme. In stock dark it IS the orange.</p>
+  <p>Skip the warn token (tint 2): it is a text ink, so it comes out pale yellow in stock dark and brown in Paper. If you want orange whatever the theme, that needs a new fill token, not warn.</p>
+  <p>Toggle A is today's top-bar chip, so it needs no new option. On the tint it inverts (ink fill, tint-coloured icon), which reads as "pressed" at a glance.</p>
+  <p>The new general feature: <code>chrome.tint {color: "accent" | "warn" | "danger", off}</code> behind a <code>chrome</code> permission. Theme names only, never a hex. Flare picks the ink, keeps the active tab readable and rings the agent dots.</p></div>`;
+
+  document.getElementById('out').innerHTML=h;
+}
+window.addEventListener('hashchange',render);
+render();
+</script>
+</body>
+</html>

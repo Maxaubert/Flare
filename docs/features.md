@@ -3754,3 +3754,35 @@ rules 1660 to 1667. Based on Hats by Filip Sushko (MIT, `NOTICE`).
   their own parked logins while it is on.
 - **Credit.** `NOTICE`, the README's Credits and a line on Settings > About.
 
+## Game mode: a plugin's top-bar tint, labelled top-bar buttons and limits on the tabs' programs, 2026-12-16
+
+Rules 1680 to 1682. Max, 2026-12-16: "the plugin adds a toggle somewhere in the main ui, for example next to the window
+buttons. i toggle it, the top toolbar goes orange or the accent colour, then i'm in game mode" and "i should be clearly
+able to see in the terminal that i'm in game mode since it's bad if it's left on". From the mockup
+(`docs/mockups/2026-12-16-game-mode/`) he picked tint 1 "Full accent fill" and toggle B "icon + 'Game'". Spec:
+`docs/superpowers/specs/2026-12-16-game-mode-design.md`.
+
+- **`chrome.tint` (the `chrome` permission, rule 1680).** A plugin colours Flare's whole top bar with a colour of the
+  theme (`accent`, `warn` or `danger`; never a hex), in both layouts. Flare picks the inks on the fill (window buttons,
+  tab titles, the active tab's line and wash, the plugins' buttons, the update chip) so each reads at 4.5:1, and paints
+  them again on a theme change. Newest wins; a plugin turned off takes its tint with it. Code: `plugin_chrome.rs`, the
+  `BarTint` global in `ui/theme.slint`, `app.slint`, `tabs.slint`, `update.slint`.
+- **Labelled top-bar buttons (rule 1681).** An action in `top-bar` with `"label": true` shows its title beside its icon,
+  with no tooltip; checked on a tinted bar it is a pill filled with the bar's ink. The plugins' corner holds three
+  fixed slots, each as wide as its words. Code: `TopChip` and `PluginBar` in `app.slint`, `plugin_ui.rs`.
+- **`limits.set` and `limits.clear` (the `limits` permission, rule 1682, Windows only).** While a plugin holds a limit,
+  every program under the tabs' shells gets the idle priority class, low memory priority and very low I/O priority
+  (the shells themselves are left as they are, so nothing inherits the idle class from them), and is put in a job
+  object of Flare's own with a hard CPU cap (5 to 100 percent). A worker
+  looks every second for new programs. Clearing it, or the plugin going, puts each program back as it was. Flare holds
+  the limit (no helper program), so a crashed plugin cannot leave it on, and quitting Flare lifts it. Code:
+  `flare-term/src/limits.rs` (`Limiter`), `appctl/plugins_glue.rs`.
+- **The `game-mode` sample.** A "Game" button with a controller icon in the top bar, "Turn on game mode" / "Turn off
+  game mode" in a tab's menu, the notices "Game mode on. Flare's tabs are capped at 25% CPU." and "Game mode off.", and
+  Claude's `game_mode {on, cpu?}` tool. Off each time Flare starts; the cap (10, 25 or 50) is kept in its store. Off
+  Windows it says "Game mode is for Windows only."
+- **Tests.** `flare-term` `limits::tests` (a dummy tree held and put back, a program that comes while on, the parent
+  walk, the worker), `plugin_chrome::tests` (contrast of every tint on every stock theme), `ui_tests::top_tint` (the fill
+  in both layouts on three themes, the active tab, a theme change, the labelled button), `appctl::tests::mods_tests::
+  plugin_chrome` (params, permissions, newest wins, a plugin turned off), the manifest and grant tests in `flare-mods`
+  and `flare-ctl`, and `the_sample_plugins_are_valid`.

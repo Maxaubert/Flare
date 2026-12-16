@@ -8342,3 +8342,44 @@ blob (`ChipGeo.reach`, 38 px above the slot's foot), and the picker folds back i
 (`ui_tests/dictation_widget.rs`). Source: Max, 2026-12-16 (installed #413 build: "the dictation widget moves around:
 the recording widget and the done widget or sent widget, they're all in different places, some sitting a bit higher
 than others").
+
+## Game mode: the top bar's tint, labelled top-bar buttons and limits on the tabs (2026-12-16)
+
+1680. **A plugin tints the whole top bar with a theme colour by name, every ink on it reads, and the tint goes with the
+plugin.** `chrome.tint {color}` (permission `chrome`, protocol 2 only, never the agent) takes `accent`, `warn` or
+`danger` and nothing else (no hex). The bar's fill covers the horizontal bar and the sidebar layout's title row with
+the mark's corner; the body under it keeps the theme's colours. The inks on it (`BarTint` in `ui/bar_tint.slint`,
+picked in `plugin_chrome::tint_look`) are 4.5:1 or more on the fill for the window buttons, the tab titles, the active
+tab's line and a checked button, on every stock theme, over both `--p-tabs` and `--p-secondary`. A hovered tab or
+button lies on `BarTint.hover`, the fill moved away from the ink (a wash of the ink itself fell to 3.7:1 on Paper's
+warn, review of 2026-12-16, `the_ink_reads_on_the_hover_wash_on_every_theme`); a theme change paints them
+again (`chrome_apply::apply_chrome` calls `plugin_chrome::repaint`). One tint per plugin, the newest wins, and
+`chrome.tint {off: true}`, the plugin turned off or removed, or its page ending puts back the older one or none. Held by
+`plugin_chrome::tests`, `ui_tests::top_tint` and `appctl::tests::mods_tests::plugin_chrome`. Source: Max, 2026-12-16
+("the top toolbar goes orange or the accent colour"; picked tint 1 "Full accent fill").
+
+1681. **A top-bar action with `"label": true` shows its words beside its icon and has no tooltip.** The manifest takes
+`label` only as a bool and only on an action whose `where` holds `top-bar`. The chip is as wide as its words (7 + 14 +
+5 + the words + 9 px, or 9 + the words + 9 px with no icon), the plugins' corner keeps its 10 px gap from the window buttons, and the corner's width is known
+before the first frame (three fixed slots, not a repeater). The words stop at 120 px, cut with an ellipsis, so three
+long titles never push the tabs off the bar (`long_labels_are_cut_so_the_tabs_keep_their_room`). Hover asks for no
+tooltip (tooltips are for icons only).
+Checked on a tinted bar it is a pill filled with the bar's ink, its icon and words in the fill's colour. An icon chip
+stays 26 px with its tooltip. Held by `ui_tests::top_tint`, `ui_tests::plugin_surfaces`, `plugin_ui::tests` and the
+manifest tests. Source: Max, 2026-12-16 (picked toggle B, "icon + 'Game'").
+
+1682. **A plugin's limit holds every program in the tabs back, Flare holds it, and lifting it puts each program back.**
+`limits.set {cpu}` (permission `limits`, 5 to 100, Windows only, else `unavailable`) gives every program under the
+tabs' shells the idle priority class, memory priority low and I/O priority very low, and puts them in a job object of
+Flare's own (never the shells' kill-on-close job, which they break away from) with a hard CPU cap. The shells
+themselves are left as they are: Windows hands a parent's idle class, low memory and very low I/O priority to every
+child, so a held shell would give them to a program no walk sees (one that came in the last second, or whose parent
+ended at once, as `code .` and `start` do), which kept them after off (review of 2026-12-16,
+`a_program_no_walk_saw_is_not_left_idle_after_off`). A worker walks the tabs' trees every second; a reused pid (a
+process that started after its parent) is skipped. Lifting it (clear, the plugin off or removed, its page ending,
+Flare quitting) lifts the cap and puts back each program's own values from before, or the normal ones for a program
+that started while held; a touched process is matched by its start time as well as its pid, so a later process that
+got the pid (a game at its own class) is left alone (`off_never_resets_a_later_process_that_got_a_touched_pid`). Flare's own process and
+its WebView2 pages are never held. No helper program does it: a helper killed while holding would leave the limits on
+(tested 2026-12-16: a process stays in a job after the last handle closes). Held by `flare-term` `limits::tests` and
+`appctl::tests::mods_tests::plugin_chrome`. Source: Max, 2026-12-16 (game mode approved, "Yes, build it").

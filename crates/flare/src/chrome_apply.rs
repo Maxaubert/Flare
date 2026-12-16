@@ -153,6 +153,8 @@ pub fn apply_chrome(app: &AppWindow, look: &AppliedLook) {
     if let Ok(mut slot) = TEXT_INK.lock() {
         *slot = ink_of(look);
     }
+    // A plugin's tint of the top bar takes the new theme's inks (rule 1680).
+    crate::plugin_chrome::repaint(app);
 }
 
 /// The grid's palette for a resolved theme. Background, foreground and cursor are opaque; the selection keeps its

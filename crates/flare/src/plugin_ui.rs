@@ -366,6 +366,8 @@ pub struct Button {
     pub tip: String,
     pub checked: bool,
     pub enabled: bool,
+    /// The words a labelled top-bar button shows beside its icon (its title now), "" for an icon chip (rule 1681).
+    pub label: String,
 }
 
 /// What a plugin's action places need to know of it.
@@ -377,6 +379,8 @@ pub struct ActionDecl {
     pub title: String,
     pub icon: Option<String>,
     pub places: Vec<flare_mods::manifest::Place>,
+    /// `"label": true`: in the top bar, its title beside its icon.
+    pub label: bool,
 }
 
 fn button(a: &ActionDecl, s: &ActionState, glyph: &dyn Fn(&str, &str) -> String) -> Button {
@@ -396,6 +400,11 @@ fn button(a: &ActionDecl, s: &ActionState, glyph: &dyn Fn(&str, &str) -> String)
             .unwrap_or_default(),
         letter,
         tip: format!("{}: {title}", a.plugin_name),
+        label: if a.label {
+            title.clone()
+        } else {
+            String::new()
+        },
         title,
         checked: s.checked == Some(true),
         enabled: s.enabled != Some(false),
@@ -625,7 +634,33 @@ mod tests {
             title: format!("do {key}"),
             icon: (key != "bare").then(|| "plus".to_string()),
             places: places.to_vec(),
+            label: key == "worded",
         }
+    }
+
+    /// Rule 1681: a labelled action carries its title (as set now) as the words its top-bar button shows; others none.
+    #[test]
+    fn a_labelled_action_carries_its_title_as_its_words() {
+        let decls = vec![
+            action("p", "worded", &[Place::TopBar]),
+            action("q", "a", &[Place::TopBar]),
+        ];
+        let mut ui = PluginUi::default();
+        let none = |_: &str, _: &str| String::new();
+        let b = buttons(&decls, &ui, Place::TopBar, None, TOP_BAR_MAX, &none);
+        assert_eq!(b[0].label, "do worded");
+        assert_eq!(b[1].label, "");
+        ui.set_action(
+            "p",
+            "worded",
+            None,
+            &ActionState {
+                title: Some("Game".into()),
+                ..ActionState::default()
+            },
+        );
+        let b = buttons(&decls, &ui, Place::TopBar, None, TOP_BAR_MAX, &none);
+        assert_eq!(b[0].label, "Game");
     }
 
     #[test]

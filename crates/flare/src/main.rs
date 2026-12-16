@@ -80,6 +80,7 @@ mod picker_ctl;
 mod plugin_answer;
 mod plugin_ask;
 mod plugin_bar;
+mod plugin_chrome;
 mod plugin_install;
 mod plugin_look;
 mod plugin_notice;

@@ -149,6 +149,8 @@ pub fn label(p: Permission, m: Option<&Manifest>) -> &'static str {
         Permission::Process => "Access",
         Permission::AgentLooks => "Agent icons",
         Permission::Fill => "Fills logins",
+        Permission::Chrome => "Top bar",
+        Permission::Limits => "Tab programs",
     }
 }
 
@@ -278,6 +280,8 @@ fn detail(p: Permission, m: &Manifest) -> String {
             .map(|p| p.title.clone())
             .unwrap_or_default(),
         Permission::Network => "Public https sites only".to_string(),
+        Permission::Chrome => "A colour from Flare's theme".to_string(),
+        Permission::Limits => "CPU cap and low priority, Windows only".to_string(),
         _ => String::new(),
     }
 }

@@ -190,6 +190,7 @@ fn top(n: usize) -> Vec<PluginButton> {
             tip: format!("Plugin {i}: do").into(),
             checked: i == 1,
             enabled: true,
+            label: "".into(),
         })
         .collect()
 }

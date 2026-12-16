@@ -33,6 +33,7 @@ fn chips(n: usize) -> ModelRc<PluginButton> {
             tip: format!("Plugin player: chip {i}").into(),
             checked: false,
             enabled: true,
+            label: "".into(),
         })
         .collect();
     ModelRc::new(VecModel::from(v))

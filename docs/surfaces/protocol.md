@@ -19,7 +19,8 @@ for the agent's own tab; plugins phase 3 lets a plugin that holds `tabs` name an
 plugins phase 5 adds `session.read`, `tabs.input`, `storage.get` and `storage.set`; plugins phase 6 adds `bar.show`,
 `bar.hide` and `view.audio`; the 3D viewer (issue #36) adds `view.model`; the agent motions (2026-10-26) add `agents.motion.set` and `agents.motion.clear`; the `fill` permission (2026-10-28) adds
 `browser.fill`, `browser.fill.page` and `secret.ask`, and the `tool` event to a plugin's helper (`secret.result` and `secret.ask`'s `verify`, 2026-11-16, rule 1274); the plugin notice (2026-11-17,
-rule 1275) adds `notice.show` under `actions`. Remote sessions PR 1
+rule 1275) adds `notice.show` under `actions`; game mode (2026-12-16, rules 1680 and 1682) adds `chrome.tint` (`chrome`)
+and `limits.set` and `limits.clear` (`limits`). Remote sessions PR 1
 (2026-11-12) adds the remote link in `flare-ctl` only: the stdio transport, the `remote` grant and `remote.hello` (section
 1 "Remote link", section 4, section 5 `remote.hello`); remote sessions PR 2 (2026-11-12) adds `flare --serve-remote` (the
 host's bridge), the `bridge` grant and `remote.open`, `remote.ls`, `remote.tabs`, `remote.attach`, `remote.detach`,
@@ -384,6 +385,8 @@ so without `tabs` it can name none (`forbidden`) and with it, it must name one (
 | `storage.get`, `storage.set` | **no** | (always, a protocol 2 plugin's own store; a protocol 1 mod is refused by the dispatcher) | yes |
 | `bar.show`, `bar.hide` | **no** | `bar` | yes |
 | `agents.motion.set`, `agents.motion.clear` | **no** | `agent-looks` (a `mod.json` cannot ask for it) | yes |
+| `chrome.tint` | **no** | `chrome` (a `mod.json` cannot ask for it) | yes |
+| `limits.set`, `limits.clear` | **no** | `limits` (a `mod.json` cannot ask for it) | yes |
 | `browser.fill`, `browser.fill.page`, `secret.ask`, `secret.result` | **no** (the values must never reach the agent) | `fill` (a `mod.json` cannot ask for it; `browser` does not open them) | yes |
 | `tools.respond` | no | `tools` | yes |
 | `mods.tools`, `mods.call` | yes | **no** | yes |
@@ -744,6 +747,36 @@ in the tab, a mini-app or a plugin's page, a page not up in a browser), `busy` (
 `rate_limited` (6 asks a minute per plugin, `browser.fill` and `secret.ask` together; a refused ask counts),
 `interrupted` (the page moved to another address before it was filled), `unavailable` (the page could not be filled),
 `timeout`, `unauthorized` (the plugin was turned off while asking).
+
+### chrome.tint (the top bar's tint, 2026-12-16, rule 1680)
+
+Namespace `Chrome` (permission `chrome`); the agent never enters it and the dispatcher refuses any caller that is not a
+plugin. Listed in `capabilities` when the run has a mods hub. The contract is in `plugins.md` ("The top bar's tint and
+the tabs' limits").
+
+| Method | Params | Result |
+|---|---|---|
+| `chrome.tint` | exactly one of `color` (`"accent"`, `"warn"` or `"danger"`: a name of Flare's, never a hex) or `off: true` | `{color}`: the tint in force now (this one); for `off`, `{cleared, color}`: whether the plugin had one, and the tint in force now (an older one of another plugin, or `null`) |
+
+One tint per plugin; the newest wins, and a plugin turned off (or whose background page ended) takes its tint with it.
+10 changes a second per plugin (`rate_limited`). Errors: `bad_params` (a colour not on the list, both or neither of
+`color` and `off`, a field that is not one), `forbidden` (no permission, the agent, a protocol 1 mod), `rate_limited`,
+`unauthorized` (switched off since the call was checked).
+
+### limits.set, limits.clear (the tabs' limits, 2026-12-16, rule 1682)
+
+Namespace `Limits` (permission `limits`); the agent never enters it and the dispatcher refuses any caller that is not a
+plugin. Listed in `capabilities` when the run has a mods hub.
+
+| Method | Params | Result |
+|---|---|---|
+| `limits.set` | `cpu`: a whole number from 5 to 100, the CPU cap in percent of the machine | `{cpu}`: the limit in force now (this one) |
+| `limits.clear` | none | `{cleared, cpu}`: whether the plugin had a limit, and the limit in force now (an older one of another plugin, or `null`) |
+
+One limit per plugin; the newest wins, and a plugin turned off (or whose background page ended) takes its limit with
+it. Flare applies and lifts the limit on a worker of its own, so the answer comes before every program is held.
+2 changes a second per plugin (`rate_limited`). Errors: `bad_params`, `forbidden`, `rate_limited`, `unauthorized`,
+`unavailable` (not Windows: "Limits on the tabs' programs are on Windows only.", checked before the window is asked).
 
 ### notice.show (the plugin notice, 2026-11-17, rule 1275)
 
