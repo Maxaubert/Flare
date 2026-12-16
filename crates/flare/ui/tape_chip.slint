@@ -102,7 +102,11 @@ export component TapeChip inherits Rectangle {
         width: root.base-w * root.shrink * self.enter;
         height: 28px * root.shrink * self.enter;
         x: (root.width - self.width) / 2;
-        y: root.height - root.lift - 14px - self.height / 2 + (root.leaving ? 6px : 0px);
+        // Only the leave's 6 px drop is animated, never the anchor: when the box the chip sits in changes height (the
+        // widget's window resized for a toast or after the picker), the chip stays on its spot (rule 1395).
+        property <length> drop: root.leaving ? 6px : 0px;
+        animate drop { duration: Motion.d(330ms); easing: ease-in; }
+        y: root.height - root.lift - 14px - self.height / 2 + self.drop;
         border-radius: 7px * root.shrink * self.enter;
         background: root.surface;
         border-width: Px.hair();
@@ -119,7 +123,6 @@ export component TapeChip inherits Rectangle {
             duration: root.leaving ? Motion.d(330ms) : Motion.d(300ms);
             easing: ease-out;
         }
-        animate y { duration: Motion.d(330ms); easing: ease-in; }
         animate opacity { duration: root.leaving ? Motion.d(330ms) : Motion.d(220ms); easing: ease-out; }
 
         // The content is drawn in the chip's own coordinates at full size and scaled with the leave.

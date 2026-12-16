@@ -305,16 +305,30 @@ pub struct Bounds {
 }
 
 /// The widget's rectangle on a monitor: `work` is the monitor's work area, `scale` its scaling, `size` the face's
-/// window. Centred, with the chip's bottom edge `ANCHOR` css px above the work area's foot whatever the face. A
-/// window taller than the work area is capped to it and its top kept on the monitor (the pick list then scrolls,
-/// rule 1344).
+/// window. Every face shares one anchor on the monitor, in whole device pixels (rule 1395): the chip's centre on
+/// `work.x + work.w / 2` and its bottom edge `round(ANCHOR * scale)` above the work area's foot. The window is an even
+/// number of device pixels wide, so its centre (where the card centres the chip, the toast and the picker) is a whole
+/// pixel, and its foot sits `round(foot * scale)` under the anchor ([`foot_css`] hands the card the same rounding). A
+/// window taller than the work area is capped to it and its top kept on the monitor (the pick list then scrolls, rule
+/// 1344).
 pub fn bounds_for(work: Bounds, scale: f64, size: WidgetSize) -> Bounds {
     let w = (f64::from(size.w) * scale).round() as i32;
+    let w = w + (w & 1);
     let h = ((f64::from(size.h) * scale).round() as i32).min(work.h.max(0));
-    let lift = (f64::from(ANCHOR.saturating_sub(size.foot)) * scale).round() as i32;
-    let x = work.x + (f64::from(work.w - w) / 2.0).round() as i32;
-    let y = (work.y + work.h - h - lift).max(work.y);
+    let anchor = (f64::from(ANCHOR) * scale).round() as i32;
+    let foot = (f64::from(size.foot) * scale).round() as i32;
+    let x = work.x + work.w.div_euclid(2) - w / 2;
+    let y = (work.y + work.h - anchor + foot - h).max(work.y);
     Bounds { x, y, w, h }
+}
+
+/// The face's foot as the card draws it, in css px: `size.foot` rounded to whole device pixels the way
+/// [`bounds_for`] rounds it, so the chip's bottom edge lands on the anchor's pixel at every scale.
+pub fn foot_css(scale: f64, size: WidgetSize) -> f32 {
+    if scale <= 0.0 {
+        return size.foot as f32;
+    }
+    ((f64::from(size.foot) * scale).round() / scale) as f32
 }
 
 /// The monitor under the pointer: its work area and scale.
@@ -440,10 +454,10 @@ pub mod win {
     };
     use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GWL_EXSTYLE, GetCursorPos, GetWindowLongPtrW, HWND_TOPMOST, IsWindowVisible, SW_HIDE,
-        SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SetWindowLongPtrW, SetWindowPos,
-        ShowWindow, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-        WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+        GWL_EXSTYLE, GetCursorPos, GetWindowLongPtrW, GetWindowRect, HWND_TOPMOST, IsWindowVisible,
+        SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SetWindowLongPtrW,
+        SetWindowPos, ShowWindow, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+        WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
     };
 
     fn raw(hwnd: isize) -> HWND {
@@ -497,6 +511,27 @@ pub mod win {
                 SWP_NOACTIVATE | SWP_NOOWNERZORDER,
             );
         }
+    }
+
+    /// The window's rectangle as Windows keeps it, in device pixels. Windows can refuse a size: winit's undecorated
+    /// window keeps `WS_CAPTION`, so the system's minimum tracking height applies (about 35 css px).
+    pub fn rect(hwnd: isize) -> Option<Bounds> {
+        let mut r = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        // SAFETY: `r` is a valid RECT for the call to fill; a stale handle just fails.
+        if unsafe { GetWindowRect(raw(hwnd), &mut r) } == 0 {
+            return None;
+        }
+        Some(Bounds {
+            x: r.left,
+            y: r.top,
+            w: r.right - r.left,
+            h: r.bottom - r.top,
+        })
     }
 
     /// Shows the window without activating it and puts it on top again.
@@ -718,6 +753,11 @@ pub mod win {
         );
     }
 
+    /// The panel takes the size it is given.
+    pub fn rect(_hwnd: isize) -> Option<Bounds> {
+        None
+    }
+
     /// Shows the panel above the app in front, never activating Flare.
     pub fn show(hwnd: isize) {
         #[cfg(test)]
@@ -850,6 +890,10 @@ pub mod win {
     }
 
     pub fn place(_hwnd: isize, _b: Bounds) {}
+
+    pub fn rect(_hwnd: isize) -> Option<Bounds> {
+        None
+    }
 
     pub fn show(_hwnd: isize) {}
 
@@ -1065,7 +1109,7 @@ pub fn set_face(comp: &DictationWidget, model: &VecModel<WidgetItem>, f: &Face) 
     let size = size_of(comp, f, comp.get_flat());
     comp.set_win_w(size.w as f32);
     comp.set_win_h(size.h as f32);
-    comp.set_foot(size.foot as f32);
+    comp.set_foot(foot_css(f64::from(comp.get_win_scale()), size));
 }
 
 /// The window size a face needs (the toast measured by the card itself).
@@ -1338,9 +1382,6 @@ impl Widget {
     /// Computes where the widget goes on the monitor chosen at show and moves it there (parked under --e2e).
     fn place(&mut self, size: WidgetSize) {
         self.size = size;
-        self.comp.set_win_w(size.w as f32);
-        self.comp.set_win_h(size.h as f32);
-        self.comp.set_foot(size.foot as f32);
         let d = self.display.unwrap_or(Display {
             work: Bounds {
                 x: 0,
@@ -1350,14 +1391,34 @@ impl Widget {
             },
             scale: 1.0,
         });
+        self.comp.set_win_w(size.w as f32);
+        self.comp.set_win_h(size.h as f32);
+        self.comp.set_foot(foot_css(d.scale, size));
         self.bounds = bounds_for(d.work, d.scale, size);
         self.move_to_bounds();
         if self.shown {
             self.start_settle();
         }
     }
-    fn move_to_bounds(&self) {
+    /// Moves the window to its bounds. Should Windows keep it bigger than asked (its minimum tracking size), the
+    /// bounds grow about the same anchor, up and to both sides, and the window is put there: the card lays out from
+    /// the size it really has, so the chip stays on its spot (rule 1395).
+    fn move_to_bounds(&mut self) {
         let Some(h) = self.hwnd else { return };
+        let want = self.bounds_applied();
+        win::place(h, want);
+        let Some(got) = win::rect(h) else { return };
+        let (dw, dh) = (got.w - want.w, got.h - want.h);
+        if (dw, dh) == (0, 0) || dw < 0 || dh < 0 {
+            return;
+        }
+        // An odd excess is split down, keeping the centre on the anchor's pixel only when it is even.
+        self.bounds = Bounds {
+            x: self.bounds.x - dw / 2,
+            y: self.bounds.y - dh,
+            w: got.w,
+            h: got.h,
+        };
         win::place(h, self.bounds_applied());
     }
 
@@ -1367,7 +1428,7 @@ impl Widget {
     }
     fn show_now(&mut self) {
         let Some(h) = self.hwnd else { return };
-        win::place(h, self.bounds_applied());
+        self.move_to_bounds();
         win::show(h);
         self.start_settle();
     }
@@ -1673,4 +1734,59 @@ pub fn snapshot() -> Snapshot {
             toast: w.comp.get_toast().to_string(),
         }
     })
+}
+
+/// Where the card draws its parts, in css px inside the window (tests only): the chip's box, the picker's box and
+/// the toast, with the window's bounds and the face it shows.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug)]
+pub struct Geometry {
+    pub bounds: Bounds,
+    pub face: i32,
+    pub leaving: bool,
+    pub picking: bool,
+    /// x, y, w, h.
+    pub chip: (f32, f32, f32, f32),
+    pub picker: (f32, f32, f32, f32),
+    pub toast: Option<(f32, f32, f32, f32)>,
+}
+
+#[cfg(test)]
+pub fn geometry() -> Option<Geometry> {
+    WIDGET.with(|cell| {
+        let slot = cell.borrow();
+        let w = slot.as_ref()?;
+        let c = &w.comp;
+        Some(Geometry {
+            bounds: w.bounds,
+            face: c.get_face(),
+            leaving: c.get_leaving(),
+            picking: c.get_picking(),
+            chip: (
+                c.get_chip_x(),
+                c.get_chip_y(),
+                c.get_chip_w(),
+                c.get_chip_h(),
+            ),
+            picker: (c.get_box_x(), c.get_box_y(), c.get_box_w(), c.get_box_h()),
+            toast: (!c.get_toast().is_empty()).then(|| {
+                (
+                    c.get_toast_x(),
+                    c.get_toast_y(),
+                    c.get_toast_w(),
+                    c.get_toast_h(),
+                )
+            }),
+        })
+    })
+}
+
+/// Turns the card's motion on whatever the system says, so a test sees every animation (tests only).
+#[cfg(test)]
+pub fn force_motion() {
+    WIDGET.with(|cell| {
+        if let Some(w) = cell.borrow().as_ref() {
+            w.comp.global::<Motion>().set_reduced(false);
+        }
+    });
 }

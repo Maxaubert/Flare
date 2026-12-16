@@ -6384,3 +6384,20 @@ front" (spec section 4). Native: `dictation_ctl::chip_face`, `Dict::set_view`, `
 (`dictation_ctl.rs`, each step asserts that the two never show together) and
 `the_chip_face_follows_the_state_and_transcribing_wins_over_listening` (`e2e_probes/dictation.rs`). Source: Max,
 2026-12-16 (screenshot of the installed #413 build: "there are two widgets when doing dictation").
+
+1395. **The dictation widget's chip never moves between faces.** From show to hide, the any-app widget's chip keeps its
+centre and its bottom edge on the same device pixel for every face: listening (80 px), working (44 px), the end faces
+(28 px), beside a toast, and the picker's box as it grows and folds. A toast grows up above the chip, and the picker
+grows up from it. The anchor is the monitor's, chosen once at show: centre `work.x + work.w / 2`, bottom
+`round(22 * scale)` device pixels above the work area's foot. The window is an even number of device pixels wide,
+centred on that pixel, and its foot sits `round(foot * scale)` under the anchor (`bounds_for`), the same rounding the
+card draws with (`foot_css`). The chip's y is never animated, only the leave's 6 px drop (`TapeChip`'s `drop`): an
+animated y slid the chip in from where the last window size had it. Should Windows keep the window bigger than asked
+(winit's undecorated window keeps `WS_CAPTION`, so its minimum tracking height applies to a flat 28 px chip), the
+widget reads the rectangle back and grows the bounds up about the anchor (`move_to_bounds`). The leave's drop is the
+only motion. Native: `crates/flare/src/dictation_widget.rs` (`bounds_for`, `foot_css`, `move_to_bounds`,
+`win::rect`), `crates/flare/ui/tape_chip.slint`. Held by `the_chip_holds_one_spot_for_every_face_at_all_eight_scales`,
+`a_window_windows_keeps_taller_grows_up_and_the_chip_stays` and `the_bounds_follow_the_scale_of_the_monitor`
+(`ui_tests/dictation_widget.rs`). Source: Max, 2026-12-16 (installed #413 build: "the dictation widget moves around:
+the recording widget and the done widget or sent widget, they're all in different places, some sitting a bit higher
+than others").
