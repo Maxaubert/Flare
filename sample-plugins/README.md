@@ -47,5 +47,11 @@ per system: `helper` (or `helpers.windows`) for the Windows `.exe`, `helpers.mac
   Windows' "animation effects" switch, or "Reduce motion" on a Mac. On a Mac: copy the folder to
   `~/Library/Application Support/Flare/plugins/agent-moves/`, or zip it (`cd sample-plugins && zip -r
   agent-moves.zip agent-moves`) and use Settings > Plugins > "Install from file"; then turn it on there.
+- `game-mode/`: `actions`, `chrome`, `limits`, `tools`. Windows only. A "Game" button with a controller icon in the
+  top bar, and "Turn on game mode" in a tab's menu. On: every program in Flare's tabs runs at the lowest priority and
+  shares a CPU cap (25 % by default), and the whole top bar turns the theme's accent colour so a game mode left on is
+  seen. Off: all of it is put back. Claude's `game_mode {on, cpu?}` does the same (`cpu` 10, 25 or 50, kept for next
+  time). It is off each time Flare starts. To install: copy the folder to `%APPDATA%\Flare\plugins\game-mode\`, or zip
+  it and use Settings > Plugins > "Install from file"; then turn it on there.
 
 The contract is `docs/surfaces/plugins.md`; the protocol 1 sample mod is `docs/surfaces/sample-mod/`.

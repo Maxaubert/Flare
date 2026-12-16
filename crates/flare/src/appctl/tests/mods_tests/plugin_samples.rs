@@ -46,6 +46,7 @@ fn every_sample_plugin_loads_turns_on_and_answers_one_round_trip_of_its_protocol
         [
             "agent-moves",
             "browser-badge",
+            "game-mode",
             "look",
             "manifest-tour",
             "session-buttons",
@@ -67,13 +68,14 @@ fn every_sample_plugin_loads_turns_on_and_answers_one_round_trip_of_its_protocol
     assert_eq!(snap.mods.len(), ids.len());
     let tab = f.ctl.borrow().front_id().unwrap();
     // One call each page makes, with the parameters it sends.
-    let calls: [(&str, &str, Value); 7] = [
+    let calls: [(&str, &str, Value); 8] = [
         ("agent-moves", "storage.get", json!({"key": "picks"})),
         (
             "browser-badge",
             "tabs.badge.set",
             json!({"tab": tab, "key": "browser", "icon": "globe", "tip": "A browser panel is open"}),
         ),
+        ("game-mode", "chrome.tint", json!({"color": "accent"})),
         (
             "look",
             "tabs.progress.set",

@@ -2,7 +2,7 @@
 // Task 25 fills the window. Every colour comes from Theme (theme.slint); no hex literal lives here
 // except the notice's shadow, which Prism Terminal fixes the same way.
 // Source: PT core/renderer/components/UpdateChip.tsx (Appendix C of the plan).
-import { Theme, Px, Motion } from "theme.slint";
+import { Theme, Px, Motion, BarTint } from "theme.slint";
 import { PlatformFonts } from "platform_fonts.slint";
 import { NoteSection } from "types.slint";
 import { DialogButton } from "dialog.slint";
@@ -48,6 +48,9 @@ export component UpdateChip inherits Rectangle {
         height: root.height;
         border-radius: 6px;
         background: touch.has-hover ? Theme.sel-bg.brighter(0.1) : Theme.sel-bg;
+        // On a plugin's tint of the bar (rule 1680) an accent chip would melt into an accent fill: an ink edge keeps it.
+        border-width: BarTint.on ? 1.5px : 0px;
+        border-color: BarTint.ink;
 
         // Slint's Path fits its geometry into its box LESS the stroke width (and shifts it by half the
         // stroke), so the box is the 11 px icon grown by one stroke: the 24 units then map onto 11 px

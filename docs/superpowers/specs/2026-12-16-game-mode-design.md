@@ -24,8 +24,8 @@ While it is on, every program in Flare's tabs (the shells, Claude Code, cargo, t
 Turning it off puts back every process's own priority, memory priority and I/O priority, as each had it, and lifts
 the cap. A program started while game mode is on is held back too; while it is off nothing is.
 
-Flare's own window process, its web views (WebView2) and other plugins' helpers are never held back: they are not in
-Flare's shell job.
+Flare's own window process, its web views (WebView2) and other plugins' helpers are never held back: they are not
+under the tabs' shells.
 
 Game mode is **off when Flare starts**, whatever it was when Flare closed: a game mode left on by mistake is the worse
 outcome (Max: "it's bad if it's left on").
@@ -61,7 +61,7 @@ Memory rule: a Flare change for one plugin is a general, data-driven feature.
 
 - `limits.set {cpu}` holds back every program in Flare's tabs: `cpu` is the cap for all of them together, 5 to 100
   percent of the machine; they run at the idle priority class with low memory and very low I/O priority. Answers
-  `{cpu, processes}`.
+  `{cpu}`: Flare applies it on a worker of its own, so the answer comes before every program is held.
 - `limits.clear {}` takes the plugin's limit away. Answers `{cleared, cpu}` (`cpu` the limit still on, from another
   plugin, or null).
 - One limit at a time, the newest wins, and a plugin turned off or removed takes it with it, as for the tint.
@@ -80,10 +80,15 @@ So "close the job handle and the limits lift" does not hold. A helper is ended w
 plugin is turned off, updated or removed, with no time to lift anything: the cap would stay on with the tint gone,
 which is the worst case Max named. A helper that crashed could not reach its job again either.
 
-Flare itself holds the limit instead (feature 3): every tab's shell is already in Flare's own kill-on-close job, so
-Flare sets the cap on that job and lifts it when the plugin asks, is turned off or removed. If Flare itself ends, the
-tabs end with it, so no limit can outlive the window that shows it. The plugin needs no `process` (full control), and
-no tab's process id leaves Flare.
+Flare itself holds the limit instead (feature 3) and lifts it when the plugin asks, is turned off or removed, and when
+Flare quits. The plugin needs no `process` (full control), and no tab's process id leaves Flare.
+
+Found while building: the shells' kill-on-close job allows silent breakaway, so the programs a shell starts (cargo,
+claude) are not in it, and a cap on it would hold only the shells. So Flare makes a second job of its own (not
+kill-on-close, not nested) for the programs under the shells, and a worker walks the tabs' process trees every second
+(by parent pid, skipping a reused pid) to put new programs in it. The shells get the priorities only. If Flare
+crashes while game mode is on, a program that broke away from the tabs' job (a window opened from a tab, say) keeps
+the cap until it ends: the job's handle is gone with Flare. A normal quit lifts everything.
 
 ## The plugin: `sample-plugins/game-mode/`
 
@@ -104,7 +109,7 @@ no tab's process id leaves Flare.
 2. `flare-ctl`: permissions `chrome` and `limits`, methods `chrome.tint`, `limits.set`, `limits.clear`, their
    namespaces, grant tests.
 3. `flare-mods`: the manifest's `label`, the permission words, tiles and the catalog; manifest tests.
-4. `flare-term`: the shell job's limit (`limits`), tested on dummy processes in a job of the test's own.
+4. `flare-term`: the tabs' limiter (`limits`), tested on a tree of dummy processes the test starts and ends.
 5. `flare`: the dispatcher's checks, newest-wins stacks for the tint and the limit, the tint's inks (`bar_tint`), the
    Slint top bar in both layouts, the labelled button; UI tests across the stock, Paper and Tokyo Night themes.
 6. The sample plugin, the docs (`plugins.md`, `protocol.md`, `features.md`, regression rules from 1680).

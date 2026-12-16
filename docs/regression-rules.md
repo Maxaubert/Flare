@@ -6350,3 +6350,35 @@ idle sleep stays the keep-awake's (rules 296, 1302); under `--e2e` a counter sta
 options checked on macOS only) and `the_host_holds_app_nap_off_while_a_remote_viewer_follows_a_tab`
 (`ui_tests/agent_flows/remote_flows.rs`). Source: Max, 2026-11-28 ("when i type since it uses ssh, theres a big
 delay"; step 1 approved: measure and quick wins, no push protocol).
+
+## Game mode: the top bar's tint, labelled top-bar buttons and limits on the tabs (2026-12-16)
+
+1680. **A plugin tints the whole top bar with a theme colour by name, every ink on it reads, and the tint goes with the
+plugin.** `chrome.tint {color}` (permission `chrome`, protocol 2 only, never the agent) takes `accent`, `warn` or
+`danger` and nothing else (no hex). The bar's fill covers the horizontal bar and the sidebar layout's title row with
+the mark's corner; the body under it keeps the theme's colours. The inks on it (`BarTint` in `ui/theme.slint`, picked
+in `plugin_chrome::tint_look`) are 4.5:1 or more on the fill for the window buttons, the tab titles, the active tab's
+line and a checked button, on every stock theme, over both `--p-tabs` and `--p-secondary`; a theme change paints them
+again (`chrome_apply::apply_chrome` calls `plugin_chrome::repaint`). One tint per plugin, the newest wins, and
+`chrome.tint {off: true}`, the plugin turned off or removed, or its page ending puts back the older one or none. Held by
+`plugin_chrome::tests`, `ui_tests::top_tint` and `appctl::tests::mods_tests::plugin_chrome`. Source: Max, 2026-12-16
+("the top toolbar goes orange or the accent colour"; picked tint 1 "Full accent fill").
+
+1681. **A top-bar action with `"label": true` shows its words beside its icon and has no tooltip.** The manifest takes
+`label` only as a bool and only on an action whose `where` holds `top-bar`. The chip is as wide as its words (7 + 14 +
+5 + the words + 9 px), the plugins' corner keeps its 10 px gap from the window buttons, and the corner's width is known
+before the first frame (three fixed slots, not a repeater). Hover asks for no tooltip (tooltips are for icons only).
+Checked on a tinted bar it is a pill filled with the bar's ink, its icon and words in the fill's colour. An icon chip
+stays 26 px with its tooltip. Held by `ui_tests::top_tint`, `ui_tests::plugin_surfaces`, `plugin_ui::tests` and the
+manifest tests. Source: Max, 2026-12-16 (picked toggle B, "icon + 'Game'").
+
+1682. **A plugin's limit holds every program in the tabs back, Flare holds it, and lifting it puts each program back.**
+`limits.set {cpu}` (permission `limits`, 5 to 100, Windows only, else `unavailable`) gives the shells and every
+program under them the idle priority class, memory priority low and I/O priority very low, and puts the programs under
+the shells in a job object of Flare's own (never the shells' kill-on-close job, which they break away from) with a hard
+CPU cap. A worker walks the tabs' trees every second; a reused pid (a process that started after its parent) is
+skipped. Lifting it (clear, the plugin off or removed, its page ending, Flare quitting) lifts the cap and puts back each
+program's own values from before, or the normal ones for a program that started while held. Flare's own process and
+its WebView2 pages are never held. No helper program does it: a helper killed while holding would leave the limits on
+(tested 2026-12-16: a process stays in a job after the last handle closes). Held by `flare-term` `limits::tests` and
+`appctl::tests::mods_tests::plugin_chrome`. Source: Max, 2026-12-16 (game mode approved, "Yes, build it").

@@ -283,6 +283,30 @@ pub enum CtlOp {
         plugin: String,
         agent: AgentKind,
     },
+    /// `chrome.tint {color}` (rule 1680): the plugin's tint of the top bar, a colour of Flare's list checked on the
+    /// call's thread; the newest tint wins. Answered with `{color}`, the tint in force now.
+    TintSet {
+        plugin: String,
+        colour: crate::plugin_chrome::TintColour,
+        /// As for `BadgeSet`.
+        generation: u64,
+    },
+    /// `chrome.tint {off: true}`: the plugin's tint goes (an older one of another plugin shows again).
+    TintClear {
+        plugin: String,
+    },
+    /// `limits.set {cpu}` (rule 1682): the plugin's limit on the tabs' programs, the cap checked on the call's thread;
+    /// the newest limit wins. Answered with `{cpu}`, the limit in force now.
+    LimitsSet {
+        plugin: String,
+        cpu: u8,
+        /// As for `BadgeSet`.
+        generation: u64,
+    },
+    /// `limits.clear`: the plugin's limit goes. Answered with `{cleared, cpu}`.
+    LimitsClear {
+        plugin: String,
+    },
     /// `browser.fill.page` (the `fill` permission): the address of the tab's web page (never a mini-app's or a
     /// plugin's page). Answered with `{tab, url, host}`.
     FillPage {
@@ -479,6 +503,10 @@ impl std::fmt::Debug for CtlRequestBox {
             CtlOp::BarHide { .. } => "CtlOp::BarHide",
             CtlOp::MotionSet { .. } => "CtlOp::MotionSet",
             CtlOp::MotionClear { .. } => "CtlOp::MotionClear",
+            CtlOp::TintSet { .. } => "CtlOp::TintSet",
+            CtlOp::TintClear { .. } => "CtlOp::TintClear",
+            CtlOp::LimitsSet { .. } => "CtlOp::LimitsSet",
+            CtlOp::LimitsClear { .. } => "CtlOp::LimitsClear",
             CtlOp::FillPage { .. } => "CtlOp::FillPage",
             CtlOp::Fill { .. } => "CtlOp::Fill",
             CtlOp::SecretAsk { .. } => "CtlOp::SecretAsk",
@@ -1420,6 +1448,86 @@ impl AppDispatcher {
             flare_ctl::decor::RATE_PER_TAB,
             "motion changes for one agent",
         )?;
+        self.ask(op)
+    }
+
+    /// `chrome.tint {color}` or `chrome.tint {off: true}` (rule 1680): Flare's top bar in a colour of Flare's own list,
+    /// by name and never a hex. A plugin's only (`chrome`); every param is checked here and the call is spent from the
+    /// plugin's second before the window is asked.
+    fn tint_call(&self, ctx: &CallContext, params: &Value) -> Result<Value, CtlError> {
+        use crate::plugin_chrome::TintColour;
+        let bad = |m: String| CtlError::new(code::BAD_PARAMS, m);
+        let generation = self.generation_of(ctx);
+        let plugin = Self::plugin_caller(ctx, "the top bar's tint")?;
+        only_fields(params, &["color", "off"], "chrome.tint")?;
+        let off = bool_param(params, "off")?.unwrap_or(false);
+        let colour = str_param(params, "color")?;
+        let op = match (colour, off) {
+            (Some(_), true) => return Err(bad("give color or off, not both".into())),
+            (None, false) => {
+                return Err(bad(format!(
+                    "color is required (one of {}), or off: true",
+                    TintColour::names()
+                )));
+            }
+            (None, true) => CtlOp::TintClear {
+                plugin: plugin.clone(),
+            },
+            (Some(c), false) => CtlOp::TintSet {
+                plugin: plugin.clone(),
+                colour: TintColour::parse(c).ok_or_else(|| {
+                    bad(format!(
+                        "color is a name of Flare's, one of {}",
+                        TintColour::names()
+                    ))
+                })?,
+                generation,
+            },
+        };
+        self.spend_surface(
+            format!("chrome.tint:{plugin}"),
+            flare_ctl::decor::RATE_PER_TAB,
+            "tint changes",
+        )?;
+        self.ask(op)
+    }
+
+    /// `limits.set {cpu}` and `limits.clear {}` (rule 1682): the plugin's limit on the programs in Flare's tabs. A
+    /// plugin's only (`limits`); the cap is 5 to 100 (percent of the machine), checked here; Windows only, else
+    /// `unavailable` before the window is asked.
+    fn limits_call(
+        &self,
+        ctx: &CallContext,
+        method: Method,
+        params: &Value,
+    ) -> Result<Value, CtlError> {
+        use flare_term::limits::{CPU_MAX, CPU_MIN, Limiter, UNSUPPORTED};
+        let generation = self.generation_of(ctx);
+        let plugin = Self::plugin_caller(ctx, "a limit on the tabs' programs")?;
+        let op = if method == Method::LimitsSet {
+            only_fields(params, &["cpu"], "limits.set")?;
+            let range = || format!("cpu is a whole percent from {CPU_MIN} to {CPU_MAX}");
+            let cpu = params
+                .get("cpu")
+                .and_then(Value::as_u64)
+                .and_then(|c| u8::try_from(c).ok())
+                .filter(|c| (CPU_MIN..=CPU_MAX).contains(c))
+                .ok_or_else(|| CtlError::new(code::BAD_PARAMS, range()))?;
+            if !Limiter::supported() {
+                return Err(CtlError::new(code::UNAVAILABLE, UNSUPPORTED));
+            }
+            CtlOp::LimitsSet {
+                plugin: plugin.clone(),
+                cpu,
+                generation,
+            }
+        } else {
+            only_fields(params, &[], "limits.clear")?;
+            CtlOp::LimitsClear {
+                plugin: plugin.clone(),
+            }
+        };
+        self.spend_surface(format!("limits:{plugin}"), 2.0, "limit changes")?;
         self.ask(op)
     }
 
@@ -3195,6 +3303,9 @@ impl Dispatcher for AppDispatcher {
                 Method::SecretAsk,
                 Method::SecretResult,
                 Method::NoticeShow,
+                Method::ChromeTint,
+                Method::LimitsSet,
+                Method::LimitsClear,
             ]);
         }
         all
@@ -3445,6 +3556,8 @@ impl AppDispatcher {
             Method::SecretAsk => self.secret_ask(ctx, &params),
             Method::SecretResult => self.secret_result(ctx, &params),
             Method::NoticeShow => self.notice_show(ctx, &params),
+            Method::ChromeTint => self.tint_call(ctx, &params),
+            Method::LimitsSet | Method::LimitsClear => self.limits_call(ctx, method, &params),
             Method::ViewHtml => self.view_html(ctx, &params),
             Method::ViewDiagram => self.view_diagram(ctx, &params),
             Method::ViewImage => self.view_file(ctx, PanelKind::Image, &params),

@@ -2,7 +2,7 @@
 // Tab edges come from Rust in DEVICE pixels (row.x, row.w) and are placed at `n * 1phx`, so every
 // edge, divider and rule is a whole number of device pixels at any display scaling.
 import { TabRow, StripGeom } from "types.slint";
-import { Theme, Px, Motion } from "theme.slint";
+import { Theme, Px, Motion, BarTint } from "theme.slint";
 import { Glyphs } from "glyphs.slint";
 import { MarkMotion, MarkRing, MarkBar, AgentIcon } from "tabmark.slint";
 import { DecorPill, PluginChip } from "decor.slint";
@@ -11,6 +11,8 @@ import { DecorPill, PluginChip } from "decor.slint";
 // once a second. It exists only while loading, so nothing animates at rest. The turn is the window's one
 // mark clock (MarkMotion.spin); under MarkMotion.still two quarters stand.
 export component LoadingRing inherits Rectangle {
+    // On a plugin's tint of the top bar (rule 1680) the ring and its quarter are in the bar's ink.
+    in property <bool> tinted: false;
     property <angle> arc-from: MarkMotion.still ? -135deg : MarkMotion.spin - 135deg;
     property <angle> arc-to: MarkMotion.still ? 44.9deg : MarkMotion.spin - 45deg;
     Path {
@@ -22,7 +24,7 @@ export component LoadingRing inherits Rectangle {
         viewbox-height: 9;
         commands: "M4.5 0.75A3.75 3.75 0 1 1 4.499 0.75Z";
         fill: transparent;
-        stroke: Theme.text.with-alpha(0.22);
+        stroke: root.tinted ? BarTint.ink.with-alpha(0.3) : Theme.text.with-alpha(0.22);
         stroke-width: 1.5px;
     }
     Path {
@@ -35,7 +37,7 @@ export component LoadingRing inherits Rectangle {
         commands: "M" + (4.5 + 3.75 * cos(root.arc-from)) + " " + (4.5 + 3.75 * sin(root.arc-from))
             + "A3.75 3.75 0 0 1 " + (4.5 + 3.75 * cos(root.arc-to)) + " " + (4.5 + 3.75 * sin(root.arc-to));
         fill: transparent;
-        stroke: Theme.accent-solid;
+        stroke: root.tinted ? BarTint.ink : Theme.accent-solid;
         stroke-width: 1.5px;
         stroke-line-cap: round;
     }
@@ -55,6 +57,8 @@ export component TabEnd inherits Rectangle {
     // A remote tab's machine (remote sessions PR 7, owner pick Horizontal 4): its system's logo after the ring and
     // before the X. 1 a Mac, 2 a PC; anything else draws none.
     in property <int> machine: 0;
+    // In the tinted top bar (rule 1680): the X and the loading ring in the bar's inks.
+    in property <bool> tinted: false;
     out property <bool> hovered: xta.has-hover;
     callback closed();
     callback menu(length, length);
@@ -83,6 +87,7 @@ export component TabEnd inherits Rectangle {
     }
 
     if root.loading : LoadingRing {
+        tinted: root.tinted;
         x: 0px;
         y: 0px;
         width: root.box;
@@ -107,7 +112,7 @@ export component TabEnd inherits Rectangle {
             width: root.box;
             height: root.box;
             border-radius: 2px;
-            background: xta.has-hover ? Theme.hover-hi : transparent;
+            background: xta.has-hover ? (root.tinted ? BarTint.hover : Theme.hover-hi) : transparent;
             Path {
                 x: (parent.width - root.glyph) / 2 - (2.4 * root.glyph / 24) / 2;
                 y: (parent.height - root.glyph) / 2 - (2.4 * root.glyph / 24) / 2;
@@ -117,7 +122,7 @@ export component TabEnd inherits Rectangle {
                 viewbox-height: 24;
                 commands: Glyphs.close;
                 fill: transparent;
-                stroke: xta.has-hover ? Theme.text : Theme.icon;
+                stroke: root.tinted ? root.ink : xta.has-hover ? Theme.text : Theme.icon;
                 stroke-width: 2.4 * root.glyph / 24;
                 stroke-line-cap: round;
                 stroke-line-join: round;
@@ -166,14 +171,15 @@ export component TabStrip inherits Rectangle {
         // the decor and never over the end box (its ring); the name gives them room.
         property <bool> hov-shown: tab.hov && row.mode == 0 && row.hov-count > 0 && row.w * 1phx >= 110px && !root.carrying;
         property <length> hov-w: tab.hov-shown ? row.hov-count * 22px + (row.hov-count - 1) * 3px : 0px;
-        property <color> ink: (row.active || tab.hov) ? Theme.text : Theme.dim;
+        // A plugin's tint of the bar (rule 1680): the inks picked on the fill; the active tab on its wash.
+        property <color> ink: BarTint.on ? (row.active ? BarTint.active-ink : tab.hov ? BarTint.ink : BarTint.soft) : (row.active || tab.hov) ? Theme.text : Theme.dim;
         x: row.x * 1phx + row.offset;
         y: 0px;
         width: row.w * 1phx;
         height: parent.height;
         visible: row.mode != 2;
         z: row.carried ? 5 : 0;
-        background: row.active ? Theme.tab-active : (tab.hov ? Theme.hover : transparent);
+        background: BarTint.on ? (row.active ? BarTint.wash : tab.hov ? BarTint.hover : transparent) : row.active ? Theme.tab-active : (tab.hov ? Theme.hover : transparent);
         // The tab's name is its accessible label (an icon tab has no text to read).
         accessible-role: AccessibleRole.tab;
         accessible-label: row.label != "" ? row.label : row.tip;
@@ -287,6 +293,7 @@ export component TabStrip inherits Rectangle {
             ink: tab.ink;
             row-hover: tab.hov;
             machine: row.machine;
+            tinted: BarTint.on;
             closed => { root.closed(row.id); }
             menu(mx, my) => { root.tab-menu(row.id, mx, my); }
         }
@@ -306,7 +313,7 @@ export component TabStrip inherits Rectangle {
                 width: 15px;
                 height: 15px;
                 border-radius: 7.5px;
-                background: Theme.tabs;
+                background: BarTint.on ? BarTint.fill : Theme.tabs;
                 MarkRing {
                     x: Px.snap((parent.width - self.width) / 2);
                     y: Px.snap((parent.height - self.height) / 2);
@@ -316,6 +323,15 @@ export component TabStrip inherits Rectangle {
             }
         }
 
+        // On a tint the agent's bar mark lies on a line of the bar's ink, so an accent mark still reads on an accent
+        // fill (rule 1680).
+        if BarTint.on && row.mark-kind >= 2 : Rectangle {
+            x: 0px;
+            y: parent.height - 4px;
+            width: parent.width;
+            height: 4px;
+            background: BarTint.ink;
+        }
         // The Bar mark along the tab's foot: over the background, under the divider. Pointer-transparent.
         if row.mark-kind >= 2 : MarkBar {
             x: 0px;
@@ -333,7 +349,7 @@ export component TabStrip inherits Rectangle {
             y: 0px;
             width: parent.width;
             height: Px.snap(2px);
-            background: Theme.accent-hi;
+            background: BarTint.on ? BarTint.active-ink : Theme.accent-hi;
         }
 
         // The right divider, on every tab (the last too).
@@ -342,7 +358,7 @@ export component TabStrip inherits Rectangle {
             y: 0px;
             width: Px.hair();
             height: parent.height;
-            background: Theme.divider;
+            background: BarTint.on ? BarTint.line : Theme.divider;
         }
     }
 
@@ -353,7 +369,7 @@ export component TabStrip inherits Rectangle {
         width: root.geom.more-w * 1phx;
         height: parent.height - 8px;
         border-radius: 4px;
-        background: (mta.has-hover || root.list-open) ? Theme.hover-hi : transparent;
+        background: (mta.has-hover || root.list-open) ? (BarTint.on ? BarTint.hover : Theme.hover-hi) : transparent;
         accessible-role: button;
         accessible-label: root.geom.more-count + " more tabs";
         accessible-action-default => {
@@ -367,7 +383,7 @@ export component TabStrip inherits Rectangle {
                 font-size: 12px;
                 font-weight: 600;
                 font-family: Theme.font-ui;
-                color: (mta.has-hover || root.list-open) ? Theme.text : Theme.text-soft;
+                color: BarTint.on ? BarTint.ink : (mta.has-hover || root.list-open) ? Theme.text : Theme.text-soft;
                 vertical-alignment: center;
             }
             // No dots, no slot: an empty one would add a second 6 px gap before the chevron.
@@ -396,7 +412,7 @@ export component TabStrip inherits Rectangle {
                     viewbox-height: 24;
                     commands: Glyphs.chevron-down;
                     fill: transparent;
-                    stroke: (mta.has-hover || root.list-open) ? Theme.text : Theme.text-soft;
+                    stroke: BarTint.on ? BarTint.ink : (mta.has-hover || root.list-open) ? Theme.text : Theme.text-soft;
                     stroke-width: 2.2 * 11px / 24;
                     stroke-line-cap: round;
                     stroke-line-join: round;
@@ -424,7 +440,7 @@ export component TabStrip inherits Rectangle {
         width: root.geom.plus-w * 1phx;
         height: parent.height - 8px;
         border-radius: 4px;
-        background: pta.has-hover ? Theme.hover-hi : transparent;
+        background: pta.has-hover ? (BarTint.on ? BarTint.hover : Theme.hover-hi) : transparent;
         accessible-role: button;
         accessible-label: root.new-tab-title;
         accessible-action-default => { root.new-tab(); }
@@ -437,7 +453,7 @@ export component TabStrip inherits Rectangle {
             viewbox-height: 24;
             commands: Glyphs.plus;
             fill: transparent;
-            stroke: pta.has-hover ? Theme.text : Theme.icon;
+            stroke: BarTint.on ? BarTint.ink : pta.has-hover ? Theme.text : Theme.icon;
             stroke-width: 2 * 13px / 24;
             stroke-line-cap: round;
             stroke-line-join: round;
