@@ -314,7 +314,6 @@ fn the_real_limiter_holds_a_tabs_program_and_lets_go_when_the_plugin_goes() {
     use std::os::windows::process::CommandExt;
     use std::process::{Command, Stdio};
     const IDLE: u32 = 0x40;
-    const NORMAL: u32 = 0x20;
     /// The test's own dummy tree, ended by pid when the test ends, passed or not.
     struct Dummy(std::process::Child, Option<u32>);
     impl Drop for Dummy {
@@ -348,7 +347,9 @@ fn the_real_limiter_holds_a_tabs_program_and_lets_go_when_the_plugin_goes() {
     };
     dummy.1 = Some(kid);
     let ping = Proc::open(kid).expect("open ping");
-    assert_eq!(ping.class(), NORMAL);
+    // Its own class: normal here, below normal on a CI runner (it takes the test runner's).
+    let own = ping.class();
+    assert_ne!(own, IDLE);
 
     let (f, _a, _b) = two_tabs();
     let slot = with_fake(&f);
@@ -371,7 +372,7 @@ fn the_real_limiter_holds_a_tabs_program_and_lets_go_when_the_plugin_goes() {
 
     turn(&f, "game", false);
     wait("the cap is lifted", &|| applied(&f).is_none());
-    wait("the program is back", &|| ping.class() == NORMAL);
+    wait("the program is back", &|| ping.class() == own);
 
     drop(dummy);
 }

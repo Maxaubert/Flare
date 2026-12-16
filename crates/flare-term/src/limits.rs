@@ -791,9 +791,12 @@ mod tests {
         let root = child.id();
         let k = Proc::open(kid).expect("open ping");
         assert!(k.set_class(BELOW_NORMAL_PRIORITY_CLASS));
+        // Its own memory and I/O priority: the test runner's (normal here, lower on a CI runner).
+        let (k_mem, k_io) = (k.memory(), k.io());
         let r = Proc::open(root).expect("open cmd");
         let (root_class, root_mem, root_io) = (r.class(), r.memory(), r.io());
-        assert_eq!(root_class, NORMAL_PRIORITY_CLASS);
+        // The root starts at whatever the test runner has (normal here, below normal on a CI runner).
+        assert_ne!(root_class, IDLE_PRIORITY_CLASS);
         // A moment, so both started before the limit came on.
         std::thread::sleep(Duration::from_millis(20)); // sync-ok: test code only
 
@@ -817,8 +820,11 @@ mod tests {
         h.off().expect("off");
         assert_eq!(h.job.cap(), None);
         assert_eq!(k.class(), BELOW_NORMAL_PRIORITY_CLASS, "its own class back");
-        assert_eq!(k.memory(), Some(MEMORY_PRIORITY_NORMAL));
-        assert_eq!(k.io(), Some(IO_NORMAL));
+        assert_eq!(
+            (k.memory(), k.io()),
+            (k_mem, k_io),
+            "its own memory and I/O back"
+        );
         assert_eq!(
             (r.class(), r.memory(), r.io()),
             (root_class, root_mem, root_io)
@@ -875,6 +881,9 @@ mod tests {
             .spawn()
             .expect("cmd starts");
         let rid = root.id();
+        // What a child of the shell gets from it when nothing holds it back (the test runner's own: normal here,
+        // below normal on a CI runner).
+        let shell = Proc::open(rid).map(|p| (p.class(), p.memory(), p.io()));
         std::thread::sleep(Duration::from_millis(200)); // sync-ok: test code only
         let mut h = Hold::new().expect("job");
         h.on(25, &[rid]).expect("on");
@@ -922,14 +931,11 @@ mod tests {
         end_pid(late);
         let _ = root.kill();
         let _ = root.wait(); // sync-ok: test code only
+        let shell = shell.expect("open the shell");
+        assert_ne!(shell.0, IDLE_PRIORITY_CLASS);
         assert_eq!(
-            classes,
-            [(
-                NORMAL_PRIORITY_CLASS,
-                Some(MEMORY_PRIORITY_NORMAL),
-                Some(IO_NORMAL)
-            ); 2],
-            "the orphan and the shell's late program"
+            classes, [shell; 2],
+            "the orphan and the shell's late program have the shell's own priorities"
         );
     }
 
