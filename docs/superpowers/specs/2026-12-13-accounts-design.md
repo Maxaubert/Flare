@@ -348,3 +348,21 @@ text above differ, this section holds (rules 1600 to 1609 and 1617 in `docs/regr
 - An extra account's folder is deleted once no tab's shell names it (rule 1602). A shell at its prompt starts again on the
   account in use (rule 1608); one made again by a program is deleted when it holds no login and no conversations (1609).
 - "/login" in a Claude tab opens Flare's own sign-in (issue #402), and a changed or shared login is said on its row.
+
+## Changed 2026-12-16: one live Claude login and the relay (spec `2026-12-16-live-account-switch-design.md`)
+
+On Windows, with the relay running, these sections above change:
+
+- **Which account a session uses:** every Claude tab runs with `~/.claude` (no `CLAUDE_CONFIG_DIR`) and the relay's three
+  variables. The account in use is whichever login is live there. An extra account's folder holds its parked login and
+  identity; the default's parked copy is `accounts/claude/default`, made on its first switch away.
+- **Reading an account:** the live account is read from the home files, a parked default from
+  `accounts/claude/default`, an extra one from its folder (`claude_read_dir`). `accounts/claude/live` names the live one.
+- **Moving open tabs:** a pick no longer ends tabs. Only a Claude tab without the relay's variables (older than this
+  build, or from another Flare) moves, once, the rule 1544 way. Codex is unchanged.
+- **Adding an account / sign-in:** the live account signs in at home; any other into its parked folder.
+- **Removing an account:** the one in use leaves the list, the next one is made live (its login parked in the removed
+  one's folder, which goes as before). Signing out a parked default deletes its parked login only.
+- **Privacy:** the login file is copied whole between the live place and the parked folders; it is never parsed for
+  anything but the one profile call of the watch (rule 1665), never logged or shown.
+

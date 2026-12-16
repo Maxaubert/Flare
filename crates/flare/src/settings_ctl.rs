@@ -1509,7 +1509,14 @@ impl SettingsCtl {
                 self.accounts_sign_in(ai, &id);
             }
             // Only the window reads the store at start, picks an account and hears a sign-in tab end.
-            Effect::Loaded | Effect::Added(_) | Effect::Switched(_) | Effect::Listed(_) => {
+            Effect::Loaded
+            | Effect::Added(_)
+            | Effect::Switched(_)
+            | Effect::Listed(_)
+            | Effect::LiveSwitched { .. }
+            | Effect::LiveFailed { .. }
+            | Effect::LiveRestored
+            | Effect::AllAtLimit => {
                 self.rebuild();
             }
         }

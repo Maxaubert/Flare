@@ -16,6 +16,8 @@ const TASKBAR_BADGE: &str = "flare.window.taskbarBadge";
 const AGENT_GUARD: &str = "flare.window.agentGuard";
 const NOTIFY_ASK: &str = "flare.window.notifyAsk";
 const DEVICE_SHUTDOWN: &str = "flare.device.shutdown_on_quit";
+/// Switching the Claude account by itself at the limit (rule 1666): off unless stored on.
+const AUTO_SWITCH: &str = "flare.accounts.autoSwitch";
 
 /// The look keys the marks follow, for one subscription: M4's four plus M6's three attention
 /// switches and the rainbow.
@@ -107,6 +109,15 @@ pub fn agent_guard(s: &PrefStore) -> bool {
 
 pub fn set_agent_guard(s: &PrefStore, on: bool) {
     bool_pref_set(s, AGENT_GUARD, on);
+}
+
+/// Switch the Claude account by itself at the limit (rule 1666). Off by default.
+pub fn auto_switch_on(s: &PrefStore) -> bool {
+    bool_pref_get(s, AUTO_SWITCH, false)
+}
+
+pub fn set_auto_switch_on(s: &PrefStore, on: bool) {
+    bool_pref_set(s, AUTO_SWITCH, on);
 }
 
 /// Any of `AGENT_LOOK_KEYS` changed.

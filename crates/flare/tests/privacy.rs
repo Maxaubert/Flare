@@ -25,6 +25,12 @@ pub const INVENTORY: &[(&str, &str)] = &[
     // The quick view's usage limits: Claude's account source, Codex's, and the setup page's address (opened only on
     // a click).
     ("flare/src/usage_api.rs", "Usage limits"),
+    // The Claude relay (rules 1660 to 1666): 127.0.0.1 only, passes Claude's calls on to Anthropic unchanged.
+    ("flare/src/claude_relay.rs", "Switching a Claude account"),
+    (
+        "flare/src/claude_relay_tests.rs",
+        "Switching a Claude account",
+    ),
     ("flare/src/codex_usage.rs", "Usage limits"),
     ("flare/src/appctl/quickview_glue.rs", "Links"),
     // The e2e scenarios: address literals typed into a terminal, shown in a fixture row or offered by

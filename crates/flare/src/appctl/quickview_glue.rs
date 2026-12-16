@@ -958,6 +958,16 @@ impl AppCtl {
                 Err((f, a.retry_unix))
             }
             Ok(r) => {
+                // The account in use's use, for switching by itself (rule 1666).
+                if let Some(h) = &self.accounts {
+                    let p = |l: Option<crate::usage_feed::Limit>| {
+                        l.map(|l| l.used.round().clamp(0.0, 100.0) as u8)
+                    };
+                    h.borrow_mut().usage_seen(crate::auto_switch::Reading {
+                        five_hour: p(r.report.five_hour),
+                        weekly: p(r.report.weekly),
+                    });
+                }
                 self.default_account_seen(AgentKind::Claude);
                 self.quick_saw(AgentKind::Claude);
                 self.usage.account(r.report, a.at_unix);

@@ -137,6 +137,8 @@ fn main() {
     ship_ctl::bootstrap();
     // A Flare started from a Flare tab never takes that tab's account for the user's own (rule 1607). Before any thread.
     accounts::forget_inherited_accounts();
+    // Nor another Flare's relay for the person's own base URL (rule 1663).
+    claude_relay::forget_inherited();
     startup_trace::mark(startup_trace::Phase::Main);
     let start = std::time::Instant::now();
     // `ureq_proto` traces the raw bytes of every request, headers and all: the wrapper drops its debug and trace records

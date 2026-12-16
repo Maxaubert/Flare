@@ -859,12 +859,17 @@ fn the_section_and_header_rhythm_matches() {
                 first.panel_w,
                 panel.2
             );
-            // (Flare's About panel also holds the "Made with Slint" badge, decision O9, and its Window panel the
-            // app icon picker, rule 1230; Prism Terminal has neither, so the height is compared without them.)
+            // (Flare's About panel also holds the "Made with Slint" badge, decision O9, and the Hats credit line, rule
+            // 1667, and its Window panel the app icon picker, rule 1230; Prism Terminal has none of them, so the height
+            // is compared without them.)
             let badge: f64 = first
                 .rows
                 .iter()
-                .filter(|r| r.block == LayoutBlock::Slint || r.id == "app-icon")
+                .filter(|r| {
+                    r.block == LayoutBlock::Slint
+                        || r.id == "app-icon"
+                        || (page == "about" && r.block == LayoutBlock::Note)
+                })
                 .map(|r| r.h)
                 .sum();
             assert!(

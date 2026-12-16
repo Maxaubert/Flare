@@ -46,6 +46,25 @@ pub fn parked_dir(profile: &Path, id: &str) -> PathBuf {
     profile.join("accounts").join("claude").join(id)
 }
 
+/// The note of which account a switch made live: `<profile>/accounts/claude/live`, the id alone. None before the first
+/// switch: the home's login is then the default account's, as before the relay.
+pub const LIVE_FILE: &str = "live";
+
+pub fn read_live_id(profile: &Path) -> Option<String> {
+    let file = profile.join("accounts").join("claude").join(LIVE_FILE);
+    // sync-ok: the accounts worker
+    let t = std::fs::read_to_string(file).ok()?;
+    let id = t.trim();
+    flare_settings::accounts::valid_id(id).then(|| id.to_string())
+}
+
+pub fn write_live_id(profile: &Path, id: &str) -> std::io::Result<()> {
+    write_verified(
+        &profile.join("accounts").join("claude").join(LIVE_FILE),
+        id.as_bytes(),
+    )
+}
+
 /// Why a switch did not happen. The live files are as they were.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fail {
@@ -277,6 +296,7 @@ pub struct Watch {
 
 impl Watch {
     /// Remembers the live file as it is now (after a switch Flare made).
+    #[cfg(test)]
     pub fn seen(&mut self, live: &Live) {
         self.last = read(&live.creds).ok().flatten().map(|b| sha_hex(&b));
     }

@@ -13,7 +13,6 @@
 use std::collections::{HashSet, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -212,6 +211,7 @@ impl Refusal {
     }
 
     /// The 401s given so far.
+    #[cfg(test)]
     pub fn refusals(&self) -> u64 {
         self.lock().refusals
     }
@@ -269,7 +269,6 @@ struct Ctx {
     refusal: Refusal,
     agent: ureq::Agent,
     sink: Option<Sink>,
-    stop: AtomicBool,
 }
 
 /// A running relay.
@@ -303,7 +302,6 @@ impl Relay {
             refusal: Refusal::new(settle),
             agent,
             sink,
-            stop: AtomicBool::new(false),
         });
         let c = Arc::clone(&ctx);
         std::thread::Builder::new()
@@ -331,14 +329,9 @@ impl Relay {
         self.ctx.refusal.switched();
     }
 
+    #[cfg(test)]
     pub fn refusals(&self) -> u64 {
         self.ctx.refusal.refusals()
-    }
-
-    /// Stops taking new connections (tests).
-    pub fn stop(&self) {
-        self.ctx.stop.store(true, Ordering::SeqCst);
-        let _ = TcpStream::connect(("127.0.0.1", self.ctx.port));
     }
 }
 
@@ -399,6 +392,11 @@ pub fn launch() -> Option<&'static Relay> {
                 log::info!("claude relay: ANTHROPIC_BASE_URL is set; tabs keep it and are moved the old way");
                 return None;
             }
+            // The person's own Claude folder: the live login is not `~/.claude`'s, so the old way stays.
+            if std::env::var_os(crate::accounts::CLAUDE_VAR).is_some_and(|v| !v.is_empty()) {
+                log::info!("claude relay: CLAUDE_CONFIG_DIR is set; tabs are moved the old way");
+                return None;
+            }
             let sink: Sink = Arc::new(|s: Seen| {
                 let mut v = SEEN.lock().unwrap_or_else(PoisonError::into_inner);
                 v.push(s);
@@ -431,9 +429,6 @@ pub fn take_seen() -> Vec<Seen> {
 
 fn accept_loop(listener: TcpListener, ctx: Arc<Ctx>) {
     for conn in listener.incoming() {
-        if ctx.stop.load(Ordering::SeqCst) {
-            break;
-        }
         let Ok(stream) = conn else { continue };
         // Loopback only: the listener is bound to 127.0.0.1, and a peer from elsewhere is closed.
         if !stream.peer_addr().is_ok_and(|a| a.ip().is_loopback()) {
@@ -732,6 +727,7 @@ fn forward(
     let Ok(resp) = sent else {
         return respond(w, 502, &error_body("Anthropic could not be reached"), close).is_ok();
     };
+    // sync-ok: an HTTP status read, on the relay's connection thread
     let status = resp.status().as_u16();
     let (parts, rbody) = resp.into_parts();
     let mut usage = Vec::new();

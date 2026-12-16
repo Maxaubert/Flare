@@ -732,6 +732,9 @@ fn set_overlay(c: &AppWindow, which: Overlay, on: bool) {
         Overlay::StagedToast => {
             c.set_staged_toast(if on { "Installed abc1234" } else { "" }.into())
         }
+        Overlay::AccountToast => {
+            c.set_account_toast(if on { "Switched to a@example.com." } else { "" }.into())
+        }
         Overlay::PluginNotice => c.set_plugin_notices(if on {
             slint::ModelRc::new(slint::VecModel::from(vec![crate::PluginNoticeRow {
                 id: "vault".into(),
@@ -875,6 +878,7 @@ fn overlay_open_is_read_only_for_rust_and_computed_in_the_window_file() {
         "root.sidebar-over-slot",
         "root.quick-pop-open",
         "root.quick-account-open",
+        "root.account-toast",
     ] {
         assert!(line.contains(term), "overlay-open misses {term}");
     }
