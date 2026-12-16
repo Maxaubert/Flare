@@ -332,7 +332,7 @@ Native: `crates/flare/src/dictation_widget.rs` (`show_now`, `click_through`, `ke
 `the_window_never_takes_focus`, `the_style_is_never_active_off_the_taskbar_and_on_top`,
 `the_window_fits_each_face_at_all_eight_scales`, `the_window_takes_each_faces_size` and
 `the_bounds_follow_the_scale_of_the_monitor`. Since the 2026-12-15 chip spec the window is not 480 wide: it fits each
-face (the chip 116 x 56, the chip with its toast, the picker 312 wide) and keeps the chip's bottom edge 22 css px above
+face (the blob 80 x 72 since 2026-12-16, the blob with its toast, the picker 312 wide) and keeps the chip's bottom edge 22 css px above
 the work area's foot (`widget_size`, `bounds_for`); it grows before the picker opens and shrinks after it folds
 (`the_window_grows_before_the_picker_and_shrinks_after_the_fold`).
 Source: overlay.ts, overlay.css (N18).
@@ -6371,6 +6371,14 @@ widget window has no theme of its own: the inks are handed over at each outside 
 `pick_rows_numbers_the_rows_and_disables_none_not_even_an_asking_tab` (`flare-dictation/src/route.rs`). Source: Max,
 2026-12-15 (picker 09: "minimal, clean, sleek, shows tab names, theme-adaptive with the Flare logo, no finished or
 question status"; docs/superpowers/specs/2026-12-15-dictation-chip-and-picker-design.md).
+Amended 2026-12-16 (Max picked the swelling blob, variant 1 of `docs/mockups/2026-12-16-chip-siri-2/index.html`): the
+chip itself is NOT a theme token. It is one blob in the browser's fixed Siri palette (`#bc82f3 #f5b9ea #8d9fff
+#ff6778 #ffba71 #c686ff`, `tape::SIRI`), drained to `#ff3b3b` on an error, with a white check, clipboard or struck
+microphone on a theme-independent near-black disc (`ChipInk` in `theme.slint`), and a dark hairline and soft shadow on
+a light ground (always in the widget, whose ground is another app). The toast and picker 09 still wear the theme. The
+blob is painted by Rust (`tape::paint`) because Slint's software renderer cannot round a gradient or clip to a
+circle. Held by `the_blob_wears_the_siri_palette_in_every_theme` (`ui_tests/dictation_chip.rs`) and the paint tests in
+`flare-dictation/src/tape.rs`.
 
 1394. **Only one dictation chip is ever on screen.** A recording started by the "Dictate from any app" key is drawn by
 the widget window alone, wherever the key was pressed: with another app in front, and with Flare itself in front (the
@@ -6395,7 +6403,13 @@ card draws with (`foot_css`). The chip's y is never animated, only the leave's 6
 animated y slid the chip in from where the last window size had it. Should Windows keep the window bigger than asked
 (winit's undecorated window keeps `WS_CAPTION`, so its minimum tracking height applies to a flat 28 px chip), the
 widget reads the rectangle back and grows the bounds up about the anchor (`move_to_bounds`). The leave's drop is the
-only motion. Native: `crates/flare/src/dictation_widget.rs` (`bounds_for`, `foot_css`, `move_to_bounds`,
+only motion. Amended 2026-12-16 (the swelling blob): the chip is a fixed 28 px slot (`chip-x/y/w/h`) whose bottom edge
+is the anchor and whose centre is the blob's; the blob swells (25 to 48 px), breathes and blooms about that centre and
+never moves it. The blob's window is sized once for the largest blob and its glow (80 x 72, the slot's foot 22 px up;
+52 x 52 with the foot 11 px up on a flat surface), so the level never resizes it; a toast sits 8 px above the largest
+blob (`ChipGeo.reach`, 38 px above the slot's foot), and the picker folds back into the 28 px slot. Held as well by
+`the_anchor_never_moves_across_faces_at_all_eight_scales` and `the_blob_is_centred_on_the_slot_16px_up_at_all_eight_scales`
+(`ui_tests/dictation_chip.rs`). Native: `crates/flare/src/dictation_widget.rs` (`bounds_for`, `foot_css`, `move_to_bounds`,
 `win::rect`), `crates/flare/ui/tape_chip.slint`. Held by `the_chip_holds_one_spot_for_every_face_at_all_eight_scales`,
 `a_window_windows_keeps_taller_grows_up_and_the_chip_stays` and `the_bounds_follow_the_scale_of_the_monitor`
 (`ui_tests/dictation_widget.rs`). Source: Max, 2026-12-16 (installed #413 build: "the dictation widget moves around:

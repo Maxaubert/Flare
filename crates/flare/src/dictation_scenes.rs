@@ -34,11 +34,6 @@ pub const COMPONENT_SCENES: [&str; 7] = [
 pub const STRIP_CSS: (u32, u32) = (400, 36);
 pub const SIDEBAR_CSS: (u32, u32) = (260, 148);
 
-/// A voice's last second, as the chip's bars draw it (soft curve applied, oldest first).
-pub const SAMPLE_BARS: [f32; 17] = [
-    0.05, 0.12, 0.3, 0.55, 0.42, 0.2, 0.08, 0.15, 0.48, 0.8, 0.62, 0.35, 0.5, 0.92, 0.7, 0.4, 0.58,
-];
-
 /// The words the widget scenes dictate.
 const SPOKEN: &str = "check the build";
 
@@ -61,7 +56,7 @@ fn row(id: &str, n: u8, label: &str, agent: &str, group: &str) -> OverlayRow {
 }
 
 /// The warning scene's window: wide and tall enough for its toast over the chip.
-const WARNING_CSS: (u32, u32) = (320, 94);
+const WARNING_CSS: (u32, u32) = (320, 112);
 
 /// The widget's state in a widget scene.
 fn widget_state(name: &str) -> Option<OverlayState> {
@@ -154,17 +149,8 @@ pub fn render_with(
         if let Some(i) = inks {
             crate::dictation_widget::apply_inks(&comp, i);
         }
+        // The blob as the frame clock draws it for the face, its level held steady (the listening scene's 0.5).
         set_face(&comp, &items, &face_of(&state));
-        if matches!(
-            state,
-            OverlayState::Listening {
-                starting: false,
-                ..
-            }
-        ) {
-            comp.set_bars(ModelRc::new(VecModel::from(SAMPLE_BARS.to_vec())));
-            comp.set_frac(0.4);
-        }
         if name == "dictation-widget-pick" {
             // The picked look on the second row, as the picker 09 mockup shows it.
             comp.set_chosen("b".into());

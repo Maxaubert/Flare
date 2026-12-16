@@ -1,25 +1,20 @@
-//! Pixel and geometry tests of the dictation chip (the Tape, 2026-12-15 spec section 2) and the dictation tab mark,
-//! at all eight scalings. The chip replaced the pill (M8 Task 23): it is absolutely placed over the terminal and
-//! never takes layout, so the grid's pixels do not move when it appears.
+//! Pixel and geometry tests of the dictation chip (the swelling blob, Max's pick 2026-12-16; the 2026-12-15 spec
+//! section 2 as amended) and the dictation tab mark, at all eight scalings. The chip replaced the pill (M8 Task 23): it
+//! is absolutely placed over the terminal and never takes layout, so the grid's pixels do not move when it appears.
+//! The blob's numbers come from `flare_dictation::tape::blob_look`, as the frame clock hands them over.
 
+use crate::dictation_widget::{TAB_LIFT, blob_cap, chip_blob};
 use crate::ui_harness::{Frame, Harness, SCALES};
 use crate::{DictationTabMarkPreview, Motion, TapeChipPreview, Theme};
-use slint::{ComponentHandle, ModelRc, VecModel};
+use flare_dictation::tape::{self, BlobLevel, ChipFace, blob_look};
+use slint::ComponentHandle;
 
 /// `Theme.ground` (the window behind the grid).
 const GROUND: [u8; 4] = [23, 23, 23, 255];
 /// `Theme.control`: the tab in front of the paste target.
 const CONTROL: [u8; 4] = [30, 30, 29, 255];
-/// `Theme.side-flat`: the chip's opaque fill.
-const SIDE_FLAT: [u8; 4] = [31, 31, 30, 255];
-/// `Theme.accent-hi`: the bars, the dots, the check and the tab mark.
+/// `Theme.accent-hi`: the tab mark.
 const ACCENT_HI: [u8; 4] = [246, 162, 91, 255];
-/// `Theme.dim`: the bars while the engine starts.
-const DIM: [u8; 4] = [146, 144, 137, 255];
-/// `Theme.text-soft`: the clipboard of a kept dictation.
-const TEXT_SOFT: [u8; 4] = [194, 191, 181, 255];
-/// The failed colour the preview is given.
-const FAILED: [u8; 4] = [229, 72, 77, 255];
 /// The preview's grid rows (the stripes the chip must not move).
 const STRIPE: [u8; 4] = [94, 92, 89, 255];
 
@@ -27,25 +22,47 @@ fn chip(scale: f32) -> Harness<TapeChipPreview> {
     Harness::new(scale, 400, 300, || TapeChipPreview::new().unwrap())
 }
 
-fn full_bars(h: &Harness<TapeChipPreview>, v: f32) {
-    h.comp.set_bars(ModelRc::new(VecModel::from(
-        vec![v; flare_dictation::tape::BARS],
-    )));
+/// Shows `face` with the blob the frame clock would draw at `now_ms` for a level held at `level`.
+fn show(h: &Harness<TapeChipPreview>, face: ChipFace, level: f32, now_ms: f64, face_ms: f64) {
+    let reduced = h.comp.global::<Motion>().get_reduced();
+    h.comp.set_face(face.number());
+    h.comp.set_blob(chip_blob(
+        &blob_look(
+            face,
+            h.comp.get_starting(),
+            &BlobLevel::steady(level),
+            now_ms,
+            face_ms,
+            reduced,
+        ),
+        h.comp.get_light(),
+        h.scale(),
+        blob_cap(TAB_LIFT),
+    ));
 }
 
-fn is_fill(p: [u8; 4]) -> bool {
-    Frame::near(p, SIDE_FLAT, 2)
+/// A strongly coloured pixel: the blob's body (the glow is faint, the ground and the stripes are grey).
+fn is_body(p: [u8; 4]) -> bool {
+    let hi = p[0].max(p[1]).max(p[2]);
+    let lo = p[0].min(p[1]).min(p[2]);
+    hi > 120 && hi - lo > 40
 }
 
-/// The chip's box in device pixels: (x0, y0, x1, y1), from its out properties.
-fn chip_box(h: &Harness<TapeChipPreview>) -> (u32, u32, u32, u32) {
-    let x = h.phys(h.comp.get_chip_x());
-    let y = h.phys(h.comp.get_chip_y());
+/// Any ink that is not the preview's own ground or grid rows.
+fn is_ink(p: [u8; 4]) -> bool {
+    !Frame::near(p, GROUND, 3) && !Frame::near(p, STRIPE, 3)
+}
+
+/// Near-white: the check, the clipboard and the microphone.
+fn is_white(p: [u8; 4]) -> bool {
+    p[0] > 238 && p[1] > 238 && p[2] > 238
+}
+
+/// The blob's centre in device pixels, from its out properties.
+fn centre(h: &Harness<TapeChipPreview>) -> (f32, f32) {
     (
-        x,
-        y,
-        x + h.phys(h.comp.get_chip_w()),
-        y + h.phys(h.comp.get_chip_h()),
+        h.comp.get_blob_cx() * h.scale(),
+        h.comp.get_blob_cy() * h.scale(),
     )
 }
 
@@ -57,47 +74,54 @@ fn nothing_is_mounted_while_idle() {
         h.advance(0);
         let f = h.render();
         assert_eq!(
-            f.count_where(0, 0, f.w, f.h, is_fill),
+            f.count_where(0, 0, f.w, f.h, is_ink),
             0,
             "scale {s}: the chip is drawn while idle"
         );
     }
 }
 
+/// The slot is a fixed 28 px square, bottom centre and 16 px up; the blob is round about its centre.
 #[test]
-fn the_chip_is_bottom_centre_16px_up_and_28px_tall() {
+fn the_blob_is_centred_on_the_slot_16px_up_at_all_eight_scales() {
     for s in SCALES {
         let h = chip(s);
-        h.comp.set_face(1);
+        show(&h, ChipFace::Listening, 0.0, 0.0, 0.0);
         h.advance(500);
-        assert_eq!(h.comp.get_chip_h(), 28.0, "scale {s}");
+        assert_eq!(
+            (h.comp.get_chip_w(), h.comp.get_chip_h()),
+            (28.0, 28.0),
+            "scale {s}"
+        );
+        assert_eq!(h.comp.get_chip_x(), 186.0, "scale {s}");
+        assert_eq!(h.comp.get_chip_y(), 300.0 - 16.0 - 28.0, "scale {s}");
+        assert_eq!(
+            (h.comp.get_blob_cx(), h.comp.get_blob_cy()),
+            (200.0, 300.0 - 16.0 - 14.0)
+        );
         let f = h.render();
         let (x0, y0, x1, y1) = f
-            .bbox_where(0, 0, f.w, f.h, is_fill)
-            .unwrap_or_else(|| panic!("scale {s}: no chip drawn"));
-        let centre = (x0 + x1 + 1) as f32 / 2.0;
+            .bbox_where(0, 0, f.w, f.h, is_body)
+            .unwrap_or_else(|| panic!("scale {s}: no blob drawn"));
+        let (cx, cy) = centre(&h);
+        let mid = ((x0 + x1 + 1) as f32 / 2.0, (y0 + y1 + 1) as f32 / 2.0);
         assert!(
-            (centre - f.w as f32 / 2.0).abs() <= 1.0,
-            "scale {s}: centre {centre} of width {}",
-            f.w
+            (mid.0 - cx).abs() <= 1.5 && (mid.1 - cy).abs() <= 1.5,
+            "scale {s}: drawn about {mid:?}, centre ({cx}, {cy})"
         );
-        let want = f.h - (16.0 * s).round() as u32;
+        let d = (x1 + 1 - x0) as f32;
+        let want = h.comp.get_blob_d() * s;
         assert!(
-            (y1 + 1).abs_diff(want) <= 2,
-            "scale {s}: bottom {}, want {want}",
-            y1 + 1
+            (d - want).abs() <= 2.0 + s,
+            "scale {s}: drawn {d} px wide, want {want}"
         );
-        assert!(
-            (y1 + 1 - y0).abs_diff((28.0 * s).round() as u32) <= 2,
-            "scale {s}: height {}",
-            y1 + 1 - y0
-        );
+        assert!(((y1 + 1 - y0) as f32 - d).abs() <= 2.0, "scale {s}: round");
     }
 }
 
-/// The first row of the chip's band (its shadow included), in device pixels: rows above it are the grid.
+/// The first row of the chip's band (the glow included), in device pixels: rows above it are the grid.
 fn band_top(f: &Frame, s: f32) -> u32 {
-    f.h - (70.0 * s).round() as u32
+    f.h - ((16.0 + 14.0 + 30.0 + 1.0) * s).ceil() as u32
 }
 
 #[test]
@@ -111,8 +135,7 @@ fn the_chip_never_moves_the_grid() {
             without.count_where(0, 0, without.w, without.h, |p| Frame::near(p, STRIPE, 2)) > 0,
             "scale {s}: the grid rows are not drawn"
         );
-        h.comp.set_face(1);
-        full_bars(&h, 0.8);
+        show(&h, ChipFace::Listening, 1.0, 850.0, 0.0);
         h.advance(500);
         let with = h.render();
         assert_eq!(with.w, without.w);
@@ -129,216 +152,366 @@ fn the_chip_never_moves_the_grid() {
     }
 }
 
+/// The blob grows with the level, between a 23 px pebble and a 48 px swell, and its glow never passes the box's foot.
 #[test]
-fn the_width_follows_the_face() {
-    let h = chip(1.0);
-    for (face, w) in [
-        (1, 80.0),
-        (2, 44.0),
-        (3, 28.0),
-        (4, 28.0),
-        (5, 28.0),
-        (6, 28.0),
-    ] {
-        h.comp.set_face(face);
-        h.advance(600);
-        assert_eq!(h.comp.get_chip_w(), w, "face {face}");
-    }
-}
-
-#[test]
-fn the_width_morphs_over_300_ms() {
-    let h = chip(1.0);
-    h.comp.set_face(1);
-    h.advance(600);
-    // An animation starts from a frame that was drawn.
-    h.render();
-    h.comp.set_face(2);
-    h.advance(100);
-    h.render();
-    let mid = h.comp.get_chip_w();
-    assert!(mid < 80.0 && mid > 44.0, "the width jumped: {mid}");
-    h.advance(300);
-    assert_eq!(h.comp.get_chip_w(), 44.0);
-}
-
-#[test]
-fn listening_draws_accent_bars_and_starting_draws_them_dim() {
+fn the_blob_size_follows_the_level_within_bounds() {
     for s in [1.0_f32, 2.0] {
         let h = chip(s);
-        h.comp.set_face(1);
-        full_bars(&h, 1.0);
+        let mut last = 0.0;
+        for k in 0..=4 {
+            let level = k as f32 / 4.0;
+            // On a breath's zero crossing, so the level alone decides.
+            show(&h, ChipFace::Listening, level, 3400.0, 0.0);
+            h.advance(500);
+            let d = h.comp.get_blob_d();
+            assert!(d > last, "scale {s}, level {level}: {d} after {last}");
+            assert!(
+                (2.0 * tape::R_MIN..=2.0 * tape::R_MAX).contains(&d),
+                "scale {s}: {d}"
+            );
+            let f = h.render();
+            let (x0, _, x1, _) = f.bbox_where(0, 0, f.w, f.h, is_body).unwrap();
+            let drawn = (x1 + 1 - x0) as f32 / s;
+            assert!(
+                (drawn - d).abs() <= 2.0,
+                "scale {s}, level {level}: drawn {drawn}, d {d}"
+            );
+            last = d;
+        }
+        assert!(last > 45.0, "a loud voice swells it to about 46 px: {last}");
+    }
+}
+
+/// Silence breathes: 0.9 px of radius either way, over 3.4 s.
+#[test]
+fn silence_breathes() {
+    let h = chip(1.0);
+    show(&h, ChipFace::Listening, 0.0, 850.0, 0.0);
+    h.advance(500);
+    let big = h.comp.get_blob_d();
+    show(&h, ChipFace::Listening, 0.0, 2550.0, 0.0);
+    h.advance(16);
+    let small = h.comp.get_blob_d();
+    assert!(
+        (big - small - 4.0 * tape::R_BREATH).abs() < 0.01,
+        "{big} {small}"
+    );
+}
+
+/// Brighter with the voice: the core and the glow lighten as the level rises, at any one size.
+#[test]
+fn the_blob_brightens_with_the_level() {
+    let h = chip(2.0);
+    h.comp.global::<Motion>().set_reduced(true);
+    let light = |level: f32| {
+        show(&h, ChipFace::Listening, level, 0.0, 0.0);
+        h.advance(16);
+        let f = h.render();
+        let (cx, cy) = centre(&h);
+        let (cx, cy) = (cx as u32, cy as u32);
+        let r = h.phys(30.0);
+        let mut sum = 0u64;
+        for y in cy - r..cy + r {
+            for x in cx - r..cx + r {
+                let p = f.px(x, y);
+                sum += u64::from(p[0]) + u64::from(p[1]) + u64::from(p[2]);
+            }
+        }
+        sum
+    };
+    let quiet = light(0.0);
+    let loud = light(1.0);
+    assert!(loud > quiet + quiet / 20, "quiet {quiet}, loud {loud}");
+}
+
+/// Reduced motion: a steady blob. Whatever the clock and the level, it keeps one size and one turn.
+#[test]
+fn reduced_motion_holds_the_blob_still() {
+    for s in [1.0_f32, 1.5] {
+        let h = chip(s);
+        h.comp.global::<Motion>().set_reduced(true);
+        show(&h, ChipFace::Listening, 0.4, 0.0, 0.0);
+        h.advance(0);
+        assert_eq!(h.comp.get_chip_opacity(), 1.0, "no enter fade");
+        assert_eq!(h.comp.get_blob_d(), 2.0 * tape::R_STILL, "no enter scale");
+        let a = h.render();
+        show(&h, ChipFace::Listening, 0.4, 1777.0, 0.0);
+        h.advance(390);
+        let b = h.render();
+        assert_eq!(
+            a.rgba, b.rgba,
+            "scale {s}: the blob moved with reduced motion"
+        );
+        show(&h, ChipFace::Listening, 1.0, 2500.0, 0.0);
+        h.advance(390);
+        assert_eq!(
+            h.comp.get_blob_d(),
+            2.0 * tape::R_STILL,
+            "the level does not swell it"
+        );
+        let c = h.render();
+        assert_eq!(
+            a.bbox_where(0, 0, a.w, a.h, is_body),
+            c.bbox_where(0, 0, c.w, c.h, is_body),
+            "scale {s}: the size held"
+        );
+    }
+}
+
+/// Rule 1395 in a tab: the slot and the blob's centre stay put across every face and level, at all eight scales.
+#[test]
+fn the_anchor_never_moves_across_faces_at_all_eight_scales() {
+    for s in SCALES {
+        let h = chip(s);
+        show(&h, ChipFace::Listening, 0.0, 0.0, 0.0);
+        h.advance(500);
+        let home = (
+            h.comp.get_chip_x(),
+            h.comp.get_chip_y(),
+            h.comp.get_blob_cx(),
+            h.comp.get_blob_cy(),
+        );
+        let (hx, hy) = centre(&h);
+        for (face, level, face_ms) in [
+            (ChipFace::Listening, 1.0, 0.0),
+            (ChipFace::Working, 0.0, 0.0),
+            (ChipFace::Done, 0.0, 200.0),
+            (ChipFace::Done, 0.0, 900.0),
+            (ChipFace::Kept, 0.0, 900.0),
+            (ChipFace::Error, 0.0, 1500.0),
+            (ChipFace::Quiet, 0.0, 0.0),
+        ] {
+            show(&h, face, level, 1700.0, face_ms);
+            h.advance(400);
+            let now = (
+                h.comp.get_chip_x(),
+                h.comp.get_chip_y(),
+                h.comp.get_blob_cx(),
+                h.comp.get_blob_cy(),
+            );
+            assert_eq!(now, home, "scale {s}: {face:?} moved the chip");
+            let f = h.render();
+            let (x0, y0, x1, y1) = f
+                .bbox_where(0, 0, f.w, f.h, is_body)
+                .unwrap_or_else(|| panic!("scale {s}: {face:?} drew no blob"));
+            let mid = ((x0 + x1 + 1) as f32 / 2.0, (y0 + y1 + 1) as f32 / 2.0);
+            assert!(
+                (mid.0 - hx).abs() <= 1.5 && (mid.1 - hy).abs() <= 1.5,
+                "scale {s}: {face:?} drawn about {mid:?}, centre ({hx}, {hy})"
+            );
+        }
+    }
+}
+
+/// Starting: a silent blob, dimmed.
+#[test]
+fn starting_draws_a_dim_silent_blob() {
+    let h = chip(2.0);
+    show(&h, ChipFace::Listening, 0.0, 0.0, 0.0);
+    h.advance(500);
+    let (cx, cy) = centre(&h);
+    let lit = h.render().px(cx as u32, cy as u32);
+    h.comp.set_starting(true);
+    show(&h, ChipFace::Listening, 1.0, 0.0, 0.0);
+    h.advance(16);
+    assert_eq!(
+        h.comp.get_blob_d(),
+        2.0 * tape::R_REST,
+        "the level is ignored"
+    );
+    let dim = h.render().px(cx as u32, cy as u32);
+    let sum = |p: [u8; 4]| u32::from(p[0]) + u32::from(p[1]) + u32::from(p[2]);
+    assert!(sum(dim) + 60 < sum(lit), "lit {lit:?}, starting {dim:?}");
+}
+
+/// The blob's colours are the fixed Siri palette, never theme tokens (rule 1393 as amended): the same pixels in
+/// pt-default, Peach and Tokyo Night over the same ground. The toast still wears the theme.
+#[test]
+fn the_blob_wears_the_siri_palette_in_every_theme() {
+    // (side-flat, light)
+    let themes: [([u8; 3], bool); 3] = [
+        ([0x1f, 0x1f, 0x1e], false),
+        ([0xf5, 0xe6, 0xdb], true),
+        ([0x21, 0x22, 0x2e], false),
+    ];
+    let mut frames = Vec::new();
+    for (flat, light) in themes {
+        let h = chip(2.0);
+        let t = h.comp.global::<Theme>();
+        let c = |v: [u8; 3]| slint::Color::from_rgb_u8(v[0], v[1], v[2]);
+        t.set_side_flat(c(flat));
+        t.set_light(light);
+        t.set_accent_hi(c([light as u8 * 200, 20, 20]));
+        // One ground and one rim for all three, so only the theme differs.
+        h.comp.set_ground(slint::Color::from_rgb_u8(20, 20, 20));
+        h.comp.set_light(false);
+        show(&h, ChipFace::Listening, 0.6, 1200.0, 0.0);
+        h.comp.set_note("Not sent, copied".into());
         h.advance(500);
         let f = h.render();
-        let (x0, y0, x1, y1) = chip_box(&h);
+        let (cx, cy) = centre(&h);
+        let r = h.phys(30.0);
+        let (cx, cy) = (cx as u32, cy as u32);
+        let blob: Vec<[u8; 4]> = (cy - r..cy + r)
+            .flat_map(|y| (cx - r..cx + r).map(move |x| (x, y)))
+            .map(|(x, y)| f.px(x, y))
+            .collect();
+        let tx = h.phys(h.comp.get_toast_x() + 4.0);
+        let ty = h.phys(h.comp.get_toast_y() + 4.0);
         assert!(
-            f.count_where(x0, y0, x1, y1, |p| Frame::near(p, ACCENT_HI, 10)) > 0,
-            "scale {s}: no accent-hi bar"
+            Frame::near(f.px(tx, ty), [flat[0], flat[1], flat[2], 255], 3),
+            "the toast is side-flat: {:?}",
+            f.px(tx, ty)
         );
-        // Full bars are 20.5 px tall: an accent column that high stands in the chip.
-        let tall = (x0..x1).any(|x| {
-            f.count_where(x, y0, x + 1, y1, |p| Frame::near(p, ACCENT_HI, 12)) as f32 >= 18.0 * s
-        });
-        assert!(tall, "scale {s}: the newest bar is not full height");
-        h.comp.set_starting(true);
-        h.advance(100);
-        let f = h.render();
-        // At 1x the 2.5 px starting bars are mostly edge; their full ink shows at 2x.
-        if s < 2.0 {
-            continue;
-        }
-        assert_eq!(
-            f.count_where(x0, y0, x1, y1, |p| Frame::near(p, ACCENT_HI, 10)),
-            0,
-            "scale {s}: accent bars while starting"
-        );
-        assert!(
-            f.count_where(x0, y0, x1, y1, |p| Frame::near(p, DIM, 50)) > 0,
-            "scale {s}: no dim bars while starting"
-        );
+        frames.push(blob);
     }
-}
-
-#[test]
-fn bars_left_of_8px_are_not_drawn_and_the_slide_moves_them_left() {
-    let h = chip(2.0);
-    h.comp.set_face(1);
-    full_bars(&h, 1.0);
-    h.advance(500);
-    let f = h.render();
-    let (x0, y0, _, y1) = chip_box(&h);
-    // Nothing accent in the first 7 css px of the chip.
-    assert_eq!(
-        f.count_where(x0, y0, x0 + h.phys(7.0), y1, |p| Frame::near(
-            p, ACCENT_HI, 60
-        )),
-        0
+    assert!(
+        frames[0] == frames[1] && frames[1] == frames[2],
+        "the blob changed with the theme"
     );
-    let right_of = |f: &Frame| {
-        (0..f.w)
-            .rev()
-            .find(|&x| f.count_where(x, y0, x + 1, y1, |p| Frame::near(p, ACCENT_HI, 20)) > 0)
-            .unwrap()
+    // And it is the palette: lilac, pink, blue, coral and peach all show in the body.
+    let f = &frames[0];
+    let has = |c: [u8; 3]| {
+        f.iter()
+            .any(|p| Frame::near(*p, [c[0], c[1], c[2], 255], 40))
     };
-    let before = right_of(&f);
-    h.comp.set_frac(0.5);
+    assert!(tape::SIRI.iter().filter(|c| has(**c)).count() >= 4);
+}
+
+#[test]
+fn done_blooms_then_draws_a_white_check_on_a_dark_disc() {
+    let h = chip(2.0);
+    show(&h, ChipFace::Working, 0.0, 1000.0, 0.0);
+    h.advance(600);
+    let work_d = h.comp.get_blob_d();
+    show(&h, ChipFace::Done, 0.0, 1200.0, tape::DONE_CYCLE_MS * 0.1);
     h.advance(16);
-    let after = right_of(&h.render());
-    assert_eq!(before - after, h.phys(2.0), "a half step is 2 css px");
-}
-
-#[test]
-fn transcribing_draws_three_accent_dots() {
-    let h = chip(2.0);
-    h.comp.set_face(2);
-    h.advance(600);
-    let f = h.render();
-    let (x0, y0, x1, y1) = chip_box(&h);
-    // Three separate runs of accent along the middle row.
-    let y = (y0 + y1) / 2;
-    let mut runs = 0;
-    let mut inside = false;
-    for x in x0..x1 {
-        let on = Frame::near(f.px(x, y), ACCENT_HI, 40);
-        if on && !inside {
-            runs += 1;
-        }
-        inside = on;
-    }
-    assert_eq!(runs, 3, "dots on the middle row");
-}
-
-#[test]
-fn done_draws_the_check_whole_after_450_ms() {
-    let h = chip(2.0);
-    h.comp.set_face(2);
-    h.advance(600);
-    h.render();
-    h.comp.set_face(3);
-    h.advance(50);
-    h.render();
-    assert!(h.comp.get_check_progress() < 0.05, "the check waits 100 ms");
-    h.advance(500);
+    assert!(h.comp.get_blob_d() > work_d + 15.0, "the bloom swells it");
+    assert_eq!(
+        h.comp.get_check_progress(),
+        0.0,
+        "the check waits for the bloom"
+    );
+    show(&h, ChipFace::Done, 0.0, 1800.0, tape::DONE_CYCLE_MS * 0.4);
+    h.advance(16);
     assert_eq!(h.comp.get_check_progress(), 1.0);
     let f = h.render();
-    let (x0, y0, x1, y1) = chip_box(&h);
-    assert!(f.count_where(x0, y0, x1, y1, |p| Frame::near(p, ACCENT_HI, 20)) as f32 > 20.0);
+    let (cx, cy) = centre(&h);
+    let r = h.phys(11.0);
+    let (cx, cy) = (cx as u32, cy as u32);
+    assert!(
+        f.count_where(cx - r, cy - r, cx + r, cy + r, is_white) > 30,
+        "no white check"
+    );
+    // The disc: dark pixels inside the blob, beside the check.
+    let dark = |p: [u8; 4]| p[0] < 50 && p[1] < 50 && p[2] < 60;
+    assert!(
+        f.count_where(cx - r, cy - r, cx + r, cy + r, dark) > 100,
+        "no dark disc"
+    );
 }
 
 #[test]
-fn kept_draws_the_clipboard_and_error_the_struck_mic_with_a_failed_edge() {
+fn kept_draws_a_white_clipboard_on_a_dark_disc() {
     let h = chip(2.0);
-    h.comp.set_face(4);
+    show(&h, ChipFace::Kept, 0.0, 1800.0, 900.0);
     h.advance(600);
     let f = h.render();
-    let (x0, y0, x1, y1) = chip_box(&h);
-    assert!(f.count_where(x0, y0, x1, y1, |p| Frame::near(p, TEXT_SOFT, 20)) > 20);
-    assert_eq!(
-        f.count_where(x0, y0, x1, y1, |p| Frame::near(p, ACCENT_HI, 20)),
-        0
-    );
+    let (cx, cy) = centre(&h);
+    let r = h.phys(11.0);
+    let (cx, cy) = (cx as u32, cy as u32);
+    assert!(f.count_where(cx - r, cy - r, cx + r, cy + r, is_white) > 30);
+}
 
+#[test]
+fn an_error_drains_to_red_then_draws_a_struck_mic_on_a_dark_disc() {
     let h = chip(2.0);
-    h.comp.set_face(5);
+    // Drained before the microphone shows: the whole body is red, nothing blue is left.
+    show(
+        &h,
+        ChipFace::Error,
+        0.0,
+        1800.0,
+        tape::ERROR_CYCLE_MS * 0.29,
+    );
     h.advance(600);
     let f = h.render();
-    let (x0, y0, x1, y1) = chip_box(&h);
-    assert!(f.count_where(x0, y0, x1, y1, |p| Frame::near(p, FAILED, 30)) > 20);
-    // The edge's middle-left pixel leans to the failed colour (60 percent over side-flat).
-    let edge = f.px(x0, (y0 + y1) / 2);
-    assert!(edge[0] > edge[1] + 30, "edge {edge:?}");
+    let (cx, cy) = centre(&h);
+    let (cx, cy) = (cx as u32, cy as u32);
+    let red = |p: [u8; 4]| p[0] > 200 && p[1] < 150 && p[2] < 150;
+    let r = h.phys(14.0);
+    let body = f.count_where(cx - r, cy - r, cx + r, cy + r, red);
+    assert!(body > 200, "the blob did not drain to red: {body}");
+    assert!(
+        f.count_where(0, 0, f.w, f.h, |p| is_body(p)
+            && u16::from(p[2]) > u16::from(p[0]) + 20)
+            == 0,
+        "blue is left after the drain"
+    );
+    // Then the struck microphone, white on its dark disc, inside a red rim.
+    show(&h, ChipFace::Error, 0.0, 1800.0, tape::ERROR_CYCLE_MS * 0.6);
+    h.advance(16);
+    let f = h.render();
+    let r = h.phys(12.0);
+    assert!(
+        f.count_where(cx - r, cy - r, cx + r, cy + r, is_white) > 30,
+        "no mic"
+    );
+    let dark = |p: [u8; 4]| p[0] < 50 && p[1] < 50 && p[2] < 60;
+    assert!(
+        f.count_where(cx - r, cy - r, cx + r, cy + r, dark) > 100,
+        "no dark disc"
+    );
 }
 
 #[test]
 fn a_quiet_end_draws_no_glyph() {
     let h = chip(2.0);
-    h.comp.set_face(6);
+    show(&h, ChipFace::Quiet, 0.0, 1800.0, 900.0);
     h.advance(600);
     let f = h.render();
-    let (x0, y0, x1, y1) = chip_box(&h);
-    let inner = h.phys(3.0);
+    let (cx, cy) = centre(&h);
+    let (cx, cy) = (cx as u32, cy as u32);
+    let r = h.phys(8.0);
+    let dark = |p: [u8; 4]| p[0] < 50 && p[1] < 50 && p[2] < 60;
     assert_eq!(
-        f.count_where(
-            x0 + inner,
-            y0 + inner,
-            x1 - inner,
-            y1 - inner,
-            |p| !is_fill(p)
-        ),
+        f.count_where(cx - r, cy - r, cx + r, cy + r, dark),
         0,
-        "only the fill inside a quiet end"
+        "a disc on a quiet end"
     );
 }
 
 #[test]
 fn the_leave_shrinks_to_60_percent_sinks_6px_and_fades_in_330_ms() {
     let h = chip(1.0);
-    h.comp.set_face(3);
+    show(&h, ChipFace::Done, 0.0, 1800.0, 900.0);
     h.advance(600);
     h.render();
-    let y = h.comp.get_chip_y();
+    let d = h.comp.get_blob_d();
+    let cy = h.comp.get_blob_cy();
     h.comp.set_leaving(true);
     h.advance(340);
     h.render();
-    assert!((h.comp.get_chip_w() - 28.0 * 0.6).abs() < 0.01);
-    assert!((h.comp.get_chip_h() - 28.0 * 0.6).abs() < 0.01);
+    assert!(
+        (h.comp.get_blob_d() - d * 0.6).abs() < 0.01,
+        "{}",
+        h.comp.get_blob_d()
+    );
     assert_eq!(h.comp.get_chip_opacity(), 0.0);
-    // The centre sank 6 px: the box's top moved down by 6 plus half the lost height.
-    assert!((h.comp.get_chip_y() - (y + 6.0 + 28.0 * 0.2)).abs() < 0.01);
+    assert!(
+        (h.comp.get_blob_cy() - (cy + 6.0)).abs() < 0.01,
+        "the centre sank 6 px"
+    );
 }
 
 #[test]
 fn reduced_motion_swaps_faces_at_once() {
     let h = chip(1.0);
     h.comp.global::<Motion>().set_reduced(true);
-    h.comp.set_face(1);
+    show(&h, ChipFace::Listening, 0.0, 0.0, 0.0);
     h.advance(0);
-    assert_eq!(h.comp.get_chip_w(), 80.0);
     assert_eq!(h.comp.get_chip_opacity(), 1.0);
-    h.comp.set_face(2);
-    h.advance(0);
-    assert_eq!(h.comp.get_chip_w(), 44.0);
-    h.comp.set_face(3);
+    show(&h, ChipFace::Done, 0.0, 0.0, 0.0);
     h.advance(0);
     assert_eq!(h.comp.get_check_progress(), 1.0, "the check appears whole");
 }
@@ -347,60 +520,33 @@ fn reduced_motion_swaps_faces_at_once() {
 fn the_enter_grows_from_86_percent() {
     let h = chip(1.0);
     h.render();
-    h.comp.set_face(1);
+    show(&h, ChipFace::Listening, 0.0, 0.0, 0.0);
     h.advance(1);
     h.render();
-    assert!(h.comp.get_chip_w() < 80.0, "{}", h.comp.get_chip_w());
+    assert!(h.comp.get_blob_d() < 25.0 * 0.9, "{}", h.comp.get_blob_d());
     h.advance(400);
-    assert_eq!(h.comp.get_chip_w(), 80.0);
+    assert!(
+        (h.comp.get_blob_d() - 25.0).abs() < 0.01,
+        "{}",
+        h.comp.get_blob_d()
+    );
     assert_eq!(h.comp.get_chip_opacity(), 1.0);
 }
 
-/// The chip's colours are the theme's in pt-default, Peach and Tokyo Night (the mockup's tokens).
 #[test]
-fn every_colour_is_a_theme_token_in_three_themes() {
-    // (side-flat, accent-hi, divider, light)
-    let themes: [([u8; 3], [u8; 3], bool); 3] = [
-        ([0x1f, 0x1f, 0x1e], [0xf6, 0xa2, 0x5b], false),
-        ([0xf5, 0xe6, 0xdb], [0x9b, 0x4f, 0x27], true),
-        ([0x21, 0x22, 0x2e], [0x8c, 0xac, 0xf7], false),
-    ];
-    for (flat, accent, light) in themes {
-        let h = chip(2.0);
-        let t = h.comp.global::<Theme>();
-        let c = |v: [u8; 3]| slint::Color::from_rgb_u8(v[0], v[1], v[2]);
-        t.set_side_flat(c(flat));
-        t.set_accent_hi(c(accent));
-        t.set_light(light);
-        h.comp.set_face(1);
-        full_bars(&h, 1.0);
-        h.advance(500);
-        let f = h.render();
-        let (x0, y0, x1, y1) = chip_box(&h);
-        let px = |v: [u8; 3]| [v[0], v[1], v[2], 255];
-        assert!(
-            f.count_where(x0, y0, x1, y1, |p| Frame::near(p, px(flat), 2)) > 100,
-            "theme {flat:?}: the fill is not side-flat"
-        );
-        assert!(
-            f.count_where(x0, y0, x1, y1, |p| Frame::near(p, px(accent), 8)) > 20,
-            "theme {flat:?}: the bars are not accent-hi"
-        );
-    }
-}
-
-#[test]
-fn the_toast_sits_8px_above_the_chip_centred() {
+fn the_toast_sits_8px_above_the_largest_blob_centred() {
     for s in [1.0_f32, 1.5, 2.0] {
         let h = chip(s);
-        h.comp.set_face(4);
+        show(&h, ChipFace::Kept, 0.0, 0.0, 900.0);
         h.comp.set_note("That tab has closed, copied".into());
         h.advance(600);
         let toast_bottom = h.comp.get_toast_y() + h.comp.get_toast_h();
         assert!(
-            (toast_bottom - (300.0 - 16.0 - 28.0 - 8.0)).abs() <= 1.0 / s,
+            (toast_bottom - (300.0 - 16.0 - 38.0 - 8.0)).abs() <= 1.0 / s,
             "scale {s}: toast bottom {toast_bottom}"
         );
+        // Clear of the largest blob.
+        assert!(toast_bottom + 8.0 <= h.comp.get_blob_cy() - tape::R_MAX + 0.5);
         let mid = h.comp.get_toast_x() + h.comp.get_toast_w() / 2.0;
         assert!((mid - 200.0).abs() <= 1.0, "scale {s}: toast centre {mid}");
     }
@@ -422,6 +568,107 @@ fn the_toasts_close_button_shows_only_when_asked_and_counts_a_click() {
     h.click(x, y);
     h.advance(16);
     assert_eq!(h.comp.get_closes(), 1);
+}
+
+/// The headless screenshots for the review (not a check): every face in pt-default, Peach and Tokyo Night, over a
+/// dark and a light ground, at 2x. Written only when `FLARE_BLOB_SHOTS` names a folder.
+#[test]
+fn blob_screenshots() {
+    let Some(dir) = std::env::var_os("FLARE_BLOB_SHOTS") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).unwrap(); // sync-ok: test screenshots
+    // (name, ground, side-flat, light)
+    let themes: [(&str, [u8; 3], [u8; 3], bool); 3] = [
+        ("pt-default", [0x17, 0x17, 0x17], [0x1f, 0x1f, 0x1e], false),
+        ("peach", [0xfb, 0xf1, 0xe9], [0xf5, 0xe6, 0xdb], true),
+        ("tokyo-night", [0x1a, 0x1b, 0x26], [0x21, 0x22, 0x2e], false),
+    ];
+    type Ground = Option<([u8; 3], bool)>;
+    let grounds: [(&str, Ground); 3] = [
+        ("theme", None),
+        ("dark", Some(([0x14, 0x14, 0x14], false))),
+        ("light", Some(([0xff, 0xff, 0xff], true))),
+    ];
+    let faces: [(&str, ChipFace, bool, f32, f64); 9] = [
+        ("1-silent", ChipFace::Listening, false, 0.0, 0.0),
+        ("2-talk", ChipFace::Listening, false, 0.5, 0.0),
+        ("3-loud", ChipFace::Listening, false, 1.0, 0.0),
+        ("4-starting", ChipFace::Listening, true, 0.0, 0.0),
+        ("5-working", ChipFace::Working, false, 0.0, 0.0),
+        (
+            "6-done-bloom",
+            ChipFace::Done,
+            false,
+            0.0,
+            tape::DONE_CYCLE_MS * 0.1,
+        ),
+        ("7-done", ChipFace::Done, false, 0.0, 900.0),
+        ("8-kept", ChipFace::Kept, false, 0.0, 900.0),
+        ("9-error", ChipFace::Error, false, 0.0, 1500.0),
+    ];
+    for (theme, ground, flat, light) in themes {
+        for (gname, g) in grounds {
+            for (fname, face, starting, level, face_ms) in faces {
+                let h = chip(2.0);
+                let t = h.comp.global::<Theme>();
+                let c = |v: [u8; 3]| slint::Color::from_rgb_u8(v[0], v[1], v[2]);
+                t.set_side_flat(c(flat));
+                t.set_ground(c(ground));
+                t.set_light(light);
+                let (gc, gl) = g.unwrap_or((ground, light));
+                h.comp.set_ground(c(gc));
+                h.comp.set_light(gl);
+                h.comp.set_starting(starting);
+                show(&h, face, level, 1200.0, face_ms);
+                h.advance(600);
+                h.render()
+                    .save_png(&dir.join(format!("{theme}-{gname}-{fname}.png")))
+                    .unwrap();
+            }
+        }
+    }
+    // The widget's card (its window is see-through: the PNGs keep the alpha), each face in its window's size.
+    use crate::dictation_widget::{face_of, set_face};
+    use flare_dictation::service::{OverlayState, Tone};
+    let states = [
+        (
+            "listening",
+            OverlayState::Listening {
+                text: "check the build".into(),
+                level: 0.5,
+                starting: false,
+            },
+        ),
+        ("transcribing", OverlayState::Transcribing),
+        ("sent", OverlayState::Sent { to: "Flare".into() }),
+        (
+            "warning",
+            OverlayState::Note {
+                message: "No Claude session, copied".into(),
+                tone: Tone::Warn,
+            },
+        ),
+    ];
+    for (name, state) in states {
+        let f = face_of(&state);
+        let (w, hgt) = if f.toast.is_empty() {
+            (80, 72)
+        } else {
+            (320, 112)
+        };
+        let h = Harness::new(2.0, w, hgt, || crate::DictationWidget::new().unwrap());
+        let model = std::rc::Rc::new(slint::VecModel::<crate::WidgetItem>::default());
+        h.comp.set_items(slint::ModelRc::from(model.clone()));
+        set_face(&h.comp, &model, &f);
+        h.comp.set_win_w(w as f32);
+        h.comp.set_win_h(hgt as f32);
+        h.advance(600);
+        h.render()
+            .save_png(&dir.join(format!("widget-{name}.png")))
+            .unwrap();
+    }
 }
 
 fn mark(scale: f32) -> Harness<DictationTabMarkPreview> {
@@ -480,15 +727,28 @@ fn the_chip_is_mounted_in_the_window_over_the_terminal_area() {
         let top = h.phys(h.comp.get_grid_top());
         let below = top + h.phys(300.0);
         assert_eq!(
-            idle.count_where(left, below, idle.w, idle.h, is_fill),
+            idle.count_where(left, below, idle.w, idle.h, is_body),
             0,
             "scale {s}: a chip is drawn while idle"
         );
         h.comp.set_dict_face(1);
+        h.comp.set_dict_blob(chip_blob(
+            &blob_look(
+                ChipFace::Listening,
+                false,
+                &BlobLevel::new(),
+                0.0,
+                0.0,
+                false,
+            ),
+            false,
+            s,
+            blob_cap(TAB_LIFT),
+        ));
         h.advance(500);
         let on = h.render();
-        let (x0, _, x1, y1) = on
-            .bbox_where(left, below, on.w, on.h, is_fill)
+        let (x0, y0, x1, y1) = on
+            .bbox_where(left, below, on.w, on.h, is_body)
             .unwrap_or_else(|| panic!("scale {s}: the window draws no chip"));
         let centre = (x0 + x1 + 1) as f32 / 2.0;
         let area_mid = (left + on.w) as f32 / 2.0;
@@ -496,11 +756,12 @@ fn the_chip_is_mounted_in_the_window_over_the_terminal_area() {
             (centre - area_mid).abs() <= 2.0,
             "scale {s}: centre {centre}, area middle {area_mid}"
         );
-        let want = on.h - (16.0 * s).round() as u32;
+        // The blob's centre is the slot's: 16 + 14 px above the terminal area's foot.
+        let mid = (y0 + y1 + 1) as f32 / 2.0;
+        let want = on.h as f32 - 30.0 * s;
         assert!(
-            (y1 + 1).abs_diff(want) <= 2,
-            "scale {s}: bottom {}, want {want}",
-            y1 + 1
+            (mid - want).abs() <= 2.0,
+            "scale {s}: centre row {mid}, want {want}"
         );
     }
 }

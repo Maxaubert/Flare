@@ -56,7 +56,7 @@ use flare_dictation::service::{
     SvcEvent, TimerId, Tone, dictation_answers,
 };
 use flare_dictation::store::{Store, default_root};
-use flare_dictation::tape::{self, BARS, ChipEnd, ChipFace, EndKind, LevelTape};
+use flare_dictation::tape::{self, BlobLevel, BlobLook, ChipEnd, ChipFace, EndKind};
 use flare_e2e_proto::RouteResult as WireRouteResult;
 use flare_term::keys::KeyEvent;
 use flare_win::names;
@@ -93,12 +93,8 @@ pub struct DictView {
     pub level: f32,
     /// The chip's face (2026-12-15 spec, 2.2).
     pub face: ChipFace,
-    /// The bars' levels, oldest first, soft curve applied (tape.rs).
-    pub bars: [f32; BARS],
-    /// How far the bars have slid toward the next push, 0 to 1.
-    pub frac: f32,
-    /// The dots' phase in seconds, from the same frame clock.
-    pub tape_at_ms: f64,
+    /// The blob as the chip draws it this frame (tape.rs, `blob_look`).
+    pub blob: BlobLook,
     /// The chip is leaving (330 ms), then it is out of the tree.
     pub leaving: bool,
     /// The chip's accessible label.
@@ -154,32 +150,16 @@ pub fn chip_note(v: &DictView) -> String {
     }
 }
 
-thread_local! {
-    /// The bars' model, kept and written in place (no new model a frame).
-    static BARS_MODEL: RefCell<Option<Rc<slint::VecModel<f32>>>> = const { RefCell::new(None) };
-}
-
 /// Feeds the chip mounted over the terminal area, and its toast, from the view.
 fn push_chip(app: &AppWindow, v: &DictView) {
-    use slint::Model as _;
     app.set_dict_face(chip_face(v));
     app.set_dict_starting(v.starting);
-    let model = BARS_MODEL.with(|m| {
-        m.borrow_mut()
-            .get_or_insert_with(|| {
-                let model = Rc::new(slint::VecModel::from(vec![0.0f32; BARS]));
-                app.set_dict_bars(slint::ModelRc::from(model.clone()));
-                model
-            })
-            .clone()
-    });
-    for (i, b) in v.bars.iter().enumerate() {
-        if model.row_data(i) != Some(*b) {
-            model.set_row_data(i, *b);
-        }
+    if chip_face(v) != 0 {
+        use crate::dictation_widget::{TAB_LIFT, blob_cap, chip_blob};
+        let light = app.global::<crate::Theme>().get_light();
+        let scale = app.window().scale_factor();
+        app.set_dict_blob(chip_blob(&v.blob, light, scale, blob_cap(TAB_LIFT)));
     }
-    app.set_dict_frac(v.frac);
-    app.set_dict_t((v.tape_at_ms / 1000.0) as f32);
     app.set_dict_leaving(v.leaving);
     app.set_dict_label(v.a11y.as_str().into());
     app.set_dict_live_text(v.live_text.as_str().into());
@@ -704,8 +684,8 @@ pub struct Dict {
     rec_session: Option<String>,
     /// The last paste found its tab gone.
     paste_gone: bool,
-    /// The chip's level history (tape.rs).
-    tape: LevelTape,
+    /// The chip's level filter (tape.rs): fast attack, slow release, and the heard total that turns the blob.
+    blob: BlobLevel,
     /// The chip's end face, while it shows.
     chip_end: Option<ChipEnd>,
     /// Whether the chip's frame clock runs.
@@ -784,7 +764,7 @@ impl Dict {
             stopped: false,
             rec_session: None,
             paste_gone: false,
-            tape: LevelTape::new(),
+            blob: BlobLevel::new(),
             chip_end: None,
             chip_clock: false,
         }
@@ -1153,6 +1133,7 @@ impl Dict {
                     self.end_chip();
                     self.view.face = ChipFace::None;
                     self.view.a11y.clear();
+                    self.sync_chip_clock();
                     self.publish_view();
                 }
             }
@@ -1291,8 +1272,8 @@ impl Dict {
         let was = self.view.clone();
         let now = self.host.now_ms();
         if listening && !was.listening {
-            // A new recording: a fresh tape, and whatever end face was showing goes at once.
-            self.tape.clear();
+            // A new recording: a silent blob, and whatever end face was showing goes at once.
+            self.blob.clear();
             self.chip_end = None;
             self.host.clear_timer(TimerKey::ChipLeave);
             self.host.clear_timer(TimerKey::ChipGone);
@@ -1333,13 +1314,7 @@ impl Dict {
             message: v.message.clone(),
             level: if listening { self.level } else { 0.0 },
             face,
-            bars: self.tape.bars(),
-            frac: if self.host.reduced_motion() {
-                0.0
-            } else {
-                self.tape.frac(now)
-            },
-            tape_at_ms: now,
+            blob: self.look(face, v.starting, now),
             leaving,
             a11y: chip_label(face, v.starting, v.message.as_deref()),
         };
@@ -1379,10 +1354,43 @@ impl Dict {
         self.host.clear_timer(TimerKey::ChipGone);
     }
 
-    /// The frame clock runs only while the in-tab chip listens or transcribes (never for the widget's recording).
+    /// The blob for a face now: an end face counts from when it began.
+    fn look(&self, face: ChipFace, starting: bool, now: f64) -> BlobLook {
+        let face_ms = self
+            .chip_end
+            .filter(|_| {
+                matches!(
+                    face,
+                    ChipFace::Done | ChipFace::Kept | ChipFace::Error | ChipFace::Quiet
+                )
+            })
+            .map_or(0.0, |e| now - e.began_ms as f64);
+        tape::blob_look(
+            face,
+            starting,
+            &self.blob,
+            now,
+            face_ms,
+            self.host.reduced_motion(),
+        )
+    }
+
+    /// Whether the in-tab chip's blob moves now: while it listens or transcribes, and while an end face blooms or
+    /// drains (full motion only: with reduced motion an end face stands still). Never for the widget's recording.
+    fn chip_moves(&self) -> bool {
+        if self.view.session.as_deref() == Some(OUTSIDE) {
+            return false;
+        }
+        self.view.listening
+            || self.view.transcribing
+            || (self.chip_end.is_some()
+                && self.view.face != ChipFace::None
+                && !self.host.reduced_motion())
+    }
+
+    /// The frame clock runs only while the in-tab chip's blob moves (never for the widget's recording).
     fn sync_chip_clock(&mut self) {
-        let want = (self.view.listening || self.view.transcribing)
-            && self.view.session.as_deref() != Some(OUTSIDE);
+        let want = self.chip_moves();
         if want == self.chip_clock {
             return;
         }
@@ -1391,7 +1399,7 @@ impl Dict {
             let every = if self.host.reduced_motion() {
                 tape::REDUCED_MS as u64
             } else {
-                16
+                tape::FRAME_MS
             };
             self.host.set_timer(TimerKey::ChipFrame, every, true);
         } else {
@@ -1399,26 +1407,15 @@ impl Dict {
         }
     }
 
-    /// One frame of the chip's clock: the tape takes the level, the bars slide, the dots move.
+    /// One frame of the chip's clock: the filter takes the level, the blob swells, breathes and turns.
     fn chip_frame(&mut self) {
-        if !(self.view.listening || self.view.transcribing)
-            || self.view.session.as_deref() == Some(OUTSIDE)
-        {
+        if !self.chip_moves() {
             return;
         }
         let now = self.host.now_ms();
-        let reduced = self.host.reduced_motion();
         let level = if self.view.listening { self.level } else { 0.0 };
-        if self.view.listening {
-            if reduced {
-                self.tape.reduced_sample(level, now);
-            } else {
-                self.tape.frame(level, now);
-            }
-        }
-        self.view.bars = self.tape.bars();
-        self.view.frac = if reduced { 0.0 } else { self.tape.frac(now) };
-        self.view.tape_at_ms = now;
+        self.blob.frame(level, now);
+        self.view.blob = self.look(self.view.face, self.view.starting, now);
         self.publish_frame();
     }
 
@@ -1461,7 +1458,7 @@ impl Dict {
         self.host.view_changed();
     }
 
-    /// A frame of the chip only: the view's bars and clock move, the epoch (which the marks read) does not.
+    /// A frame of the chip only: the view's blob moves, the epoch (which the marks read) does not.
     fn publish_frame(&self) {
         let v = self.view.clone();
         VIEW.with(|c| *c.borrow_mut() = v);
@@ -4345,7 +4342,7 @@ mod tests {
             Some(&(16, true)),
             "the frame clock runs while listening"
         );
-        // Loud frames; the clock's frames push bars into the tape.
+        // Loud frames; the clock's frames swell the blob.
         let mut on_frame = r.s.on_frame.borrow_mut().take().expect("a frame callback");
         for _ in 0..120 {
             on_frame(&[0.9f32; 160]);
@@ -4356,20 +4353,31 @@ mod tests {
             r.d.on_timer(TimerKey::ChipFrame);
         }
         assert!(
-            r.d.view.bars[BARS - 1] > 0.0,
-            "the newest bar holds the level: {:?}",
-            r.d.view.bars
+            r.d.view.blob.v > 0.5 && r.d.view.blob.r > tape::R_REST + tape::R_BREATH,
+            "the blob swells with the level: {:?}",
+            r.d.view.blob
         );
-        assert!(view().bars == r.d.view.bars, "the frame is published");
+        assert!(view().blob == r.d.view.blob, "the frame is published");
         r.at(2400.0);
         r.key("AltRight", true);
         assert_eq!(chip_face(&r.d.view), 2);
         r.pump();
-        // Pasted: the check, held 920 ms; the frame clock stops.
+        // Pasted: the bloom and the check, held 920 ms; the frame clock runs on for the bloom.
         assert_eq!(r.d.view.face, ChipFace::Done);
         assert_eq!(chip_face(&r.d.view), 3);
         assert_eq!(r.d.view.a11y, "Pasted");
-        assert!(!r.host.timers.borrow().contains_key(&TimerKey::ChipFrame));
+        assert_eq!(
+            r.host.timers.borrow().get(&TimerKey::ChipFrame),
+            Some(&(16, true)),
+            "the frame clock runs while the done face blooms"
+        );
+        r.at(2400.0 + tape::DONE_CYCLE_MS * 0.4);
+        r.d.on_timer(TimerKey::ChipFrame);
+        assert_eq!(
+            r.d.view.blob.check, 1.0,
+            "the check is whole: {:?}",
+            r.d.view.blob
+        );
         assert_eq!(
             r.host.timers.borrow().get(&TimerKey::ChipLeave),
             Some(&(920, false))
@@ -4386,6 +4394,10 @@ mod tests {
         assert_eq!(chip_face(&r.d.view), 0);
         assert!(!r.d.view.leaving);
         assert_eq!(chip_note(&r.d.view), "", "a paste says nothing");
+        assert!(
+            !r.host.timers.borrow().contains_key(&TimerKey::ChipFrame),
+            "the frame clock stops once the chip is gone"
+        );
     }
 
     /// An error holds 1600 ms and its words go to the toast; a quiet end leaves at once.
@@ -4455,7 +4467,7 @@ mod tests {
     }
 
     #[test]
-    fn reduced_motion_samples_the_tape_every_390_ms() {
+    fn reduced_motion_holds_the_blob_still_and_samples_every_390_ms() {
         // The pure rule (tape.rs) is tested there; here the clock period follows the host.
         let mut r = Rig::on_with_model(false);
         r.host.reduced.set(true);
@@ -4470,8 +4482,17 @@ mod tests {
             r.host.timers.borrow().get(&TimerKey::ChipFrame),
             Some(&(390, true))
         );
+        r.at(1500.0);
         r.d.on_timer(TimerKey::ChipFrame);
-        assert_eq!(r.d.view.frac, 0.0, "no slide with reduced motion");
+        let a = r.d.view.blob;
+        r.at(1890.0);
+        r.d.on_timer(TimerKey::ChipFrame);
+        assert_eq!(a.r, tape::R_STILL, "no swell with reduced motion");
+        assert_eq!(
+            (r.d.view.blob.r, r.d.view.blob.spin),
+            (a.r, a.spin),
+            "no breath, no turn"
+        );
     }
 
     #[test]

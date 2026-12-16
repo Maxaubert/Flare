@@ -18,7 +18,7 @@ import { PluginsDropdown } from "plugin_sections.slint";
 import { FindBar } from "find.slint";
 import { CopiedBadge } from "badge.slint";
 import { TermScrollbar } from "scrollbar.slint";
-import { TapeChip, DictToast } from "tape_chip.slint";
+import { TapeChip, DictToast, ChipBlob, ChipGeo } from "tape_chip.slint";
 import { MarkMotion } from "tabmark.slint";
 import { ResumeSkeleton } from "skeleton.slint";
 import { SettingsView, SettingsBridge } from "settings/view.slint";
@@ -40,7 +40,7 @@ import { UpdateChip, UpdateNotice, UpdateWindow, UpdateBridge, UpdateChipPreview
 
 export { Theme, Px, Motion, SettingsFixed } from "theme.slint";
 export { MarkMotion, MarkPreview, DictationTabMarkPreview, DictationTabMarkScene } from "tabmark.slint";
-export { TapeChipPreview } from "tape_chip.slint";
+export { TapeChipPreview, ChipBlob } from "tape_chip.slint";
 export { DictationWidget } from "dictation_widget.slint";
 export { DictationPageControls } from "settings/dictation.slint";
 export { SkeletonPreview } from "skeleton.slint";
@@ -1081,9 +1081,8 @@ export component AppWindow inherits Window {
     // mounts nothing. The face numbers are flare_dictation::tape::ChipFace's.
     in property <int> dict-face: 0;
     in property <bool> dict-starting: false;
-    in property <[float]> dict-bars: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-    in property <float> dict-frac: 0;
-    in property <float> dict-t: 0;
+    // The chip's blob, one frame of it (flare_dictation::tape::BlobLook, from the chip's frame clock).
+    in property <ChipBlob> dict-blob: { side: 60, r: 12.5 };
     in property <bool> dict-leaving: false;
     in property <string> dict-label;
     in property <string> dict-live-text;
@@ -1463,18 +1462,15 @@ export component AppWindow inherits Window {
                             height: parent.height;
                             face: root.dict-face;
                             starting: root.dict-starting;
-                            bars: root.dict-bars;
-                            frac: root.dict-frac;
-                            t: root.dict-t;
+                            blob: root.dict-blob;
                             leaving: root.dict-leaving;
                             label: root.dict-label;
                             description: root.dict-live-text;
-                            failed: root.dict-failed;
                         }
-                        // The toast: centred on the terminal area, its bottom 8 px above the chip's top.
+                        // The toast: centred on the terminal area, its bottom 8 px above the largest blob.
                         dict-note-box := DictToast {
                             x: Px.snap((parent.width - self.width) / 2);
-                            y: Px.snap(parent.height - 16px - 28px - 8px - self.height);
+                            y: Px.snap(parent.height - 16px - ChipGeo.reach - 8px - self.height);
                             text: root.dict-note;
                             closable: root.dict-note-closable;
                             close => { root.dict-note-close(); }
