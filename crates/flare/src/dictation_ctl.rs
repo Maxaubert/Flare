@@ -4002,6 +4002,8 @@ mod tests {
         /// What the quit path copied, on the UI thread.
         quit_copies: RefCell<Vec<String>>,
         flashes: Cell<u32>,
+        /// Codex's box reads empty (else it cannot be read).
+        codex_empty: Cell<bool>,
     }
 
     impl FakeHost {
@@ -4026,6 +4028,7 @@ mod tests {
                 claude_screen: Cell::new(false),
                 quit_copies: RefCell::default(),
                 flashes: Cell::new(0),
+                codex_empty: Cell::new(false),
             })
         }
     }
@@ -4058,6 +4061,13 @@ mod tests {
         }
         fn send_tabs(&self) -> Vec<SendTab> {
             self.tabs.borrow().clone()
+        }
+        fn prompt_box(&self, _tab: &str, _kind: &str) -> PromptBox {
+            if self.codex_empty.get() {
+                PromptBox::Empty
+            } else {
+                PromptBox::Unread("no-rule".into())
+            }
         }
         fn prompt_draft(&self, tab: &str) -> Option<bool> {
             if !self.claude_screen.get() {
@@ -5314,6 +5324,46 @@ mod tests {
             r.host.copies.borrow().len(),
             1,
             "copied once, the first words"
+        );
+    }
+
+    /// A held tab is not delivered to while its question may still stand: a Claude box that cannot be read, or a Codex
+    /// turn that still runs after the answer (its Enter is not proven to queue).
+    #[test]
+    fn held_words_wait_while_claudes_box_cannot_be_read_or_codex_still_works() {
+        let mut r = Rig::on_with_model(true);
+        *r.host.tabs.borrow_mut() = vec![asking("t1", "Wind")];
+        r.d.paste("t1", "one ");
+        answer(&mut r, "t1");
+        r.d.on_timer(TimerKey::Held);
+        assert!(
+            r.d.holds.get("t1").is_some_and(|h| !h.delivering()),
+            "no box to read: still waiting"
+        );
+
+        let mut r = Rig::on_with_model(true);
+        r.host.codex_empty.set(true);
+        *r.host.tabs.borrow_mut() = vec![SendTab {
+            agent: Some("codex".into()),
+            session: None,
+            ..asking("t1", "Api")
+        }];
+        r.d.paste("t1", "one ");
+        assert_eq!(r.d.held_now().len(), 1);
+        r.host.tabs.borrow_mut()[0].state = Some("working".into());
+        for _ in 0..3 {
+            r.d.on_timer(TimerKey::Held);
+        }
+        assert!(
+            r.d.holds.get("t1").is_some_and(|h| !h.delivering()),
+            "a turn still runs: still waiting"
+        );
+        r.host.tabs.borrow_mut()[0].state = None;
+        r.d.on_timer(TimerKey::Held);
+        r.d.on_timer(TimerKey::Held);
+        assert!(
+            r.d.holds.get("t1").is_some_and(|h| h.delivering()),
+            "the turn ended: out for delivery"
         );
     }
 

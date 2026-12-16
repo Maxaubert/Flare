@@ -1806,6 +1806,30 @@ mod tests {
         );
     }
 
+    /// Codex: the box showed the words, then a menu or a vim mode took the keys right before the Enter: no Enter.
+    #[test]
+    fn codex_gets_no_enter_when_the_box_stops_showing_the_words_right_before_it() {
+        let host = Fake {
+            agent: Some("codex".into()),
+            boxes: RefCell::new(vec![
+                PromptBox::Empty,
+                PromptBox::Draft("hello".into()),
+                PromptBox::Unread("vim-mode".into()),
+            ]),
+            ..Default::default()
+        };
+        let decide = || typeable_with(&codex(), true);
+        assert!(matches!(
+            type_checked(&decide, "hello", &host),
+            SendDecision::No(_)
+        ));
+        assert_eq!(
+            *host.written.borrow(),
+            vec!["\x1b[200~hello\x1b[201~".to_string()],
+            "the words, never the Enter"
+        );
+    }
+
     #[test]
     fn placed_words_take_no_enter_and_need_an_empty_box_to_read() {
         let host = Fake {
