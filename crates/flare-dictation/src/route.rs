@@ -417,6 +417,10 @@ pub fn deliver(
         }
         other => other,
     };
+    // Held words (a delivery after a question) go in only where the box reads empty: the box was read empty a moment
+    // ago, so one that cannot be read now (a question or a picker stands there) or that holds a draft puts them back
+    // to wait, never a blind Enter.
+    let is_held = held.is_some() || how == Deliver::Place;
     // Claude reads a leading "!" as a shell command and "#" as a memory note; Codex and agy read "!" as shell mode and
     // "/" as their command menu. Dictated words are none of these.
     let mut readable = false;
@@ -436,6 +440,7 @@ pub fn deliver(
                 ))
             } else if kind == "claude" {
                 match host.prompt_draft(&t.id) {
+                    None | Some(true) if held.is_some() => SendDecision::Wait(t),
                     Some(true) => SendDecision::No(format!(
                         "{} has unsent text in its prompt: send or clear it first",
                         t.label
@@ -455,6 +460,7 @@ pub fn deliver(
                         readable = true;
                         SendDecision::Ok(t)
                     }
+                    PromptBox::Draft(_) if is_held => SendDecision::Wait(t),
                     PromptBox::Draft(_) => SendDecision::No(format!(
                         "{} has unsent text in its prompt: send or clear it first",
                         t.label
@@ -557,7 +563,10 @@ pub fn deliver(
     if waited < SEND_ENTER_MS {
         host.pause(SEND_ENTER_MS - waited);
     }
-    if !still_there() {
+    // Held words: a box that showed them and cannot be read now has something in its place (a question box that
+    // opened right after the paste), and an Enter would answer it.
+    let gone = is_held && shown == "words shown" && host.prompt_draft(&t.id) != Some(true);
+    if gone || !still_there() {
         return held_back();
     }
     if !host.write(&t.id, "\r") {
@@ -1742,6 +1751,61 @@ mod tests {
         );
     }
 
+    /// Held words go in only where the box reads empty: a box that cannot be read at the delivery (a question or a
+    /// picker opened between the last look and the delivery) or a draft that appeared puts them back to wait, never a
+    /// blind Enter.
+    #[test]
+    fn held_words_wait_again_when_the_box_cannot_be_read_or_holds_a_draft() {
+        let decide = || SendDecision::Ok(tab());
+        for read in [None, Some(true)] {
+            let host = Fake {
+                agent: Some("claude".into()),
+                reads: RefCell::new(vec![read]),
+                ..Default::default()
+            };
+            assert_eq!(
+                deliver(&decide, "hello", &host, Deliver::Send, Some(A)),
+                SendDecision::Wait(tab()),
+                "{read:?}"
+            );
+            assert!(host.written.borrow().is_empty(), "{read:?}");
+        }
+        // Codex: a draft that appeared waits too.
+        let host = Fake {
+            agent: Some("codex".into()),
+            boxes: RefCell::new(vec![PromptBox::Draft("mine".into())]),
+            ids: RefCell::new(vec![Some("codex:42".into())]),
+            ..Default::default()
+        };
+        let decide = || typeable_with(&codex(), true);
+        assert_eq!(
+            deliver(&decide, "hello", &host, Deliver::Send, Some("codex:42")),
+            SendDecision::Wait(codex())
+        );
+        assert!(host.written.borrow().is_empty());
+    }
+
+    /// Held words: the box showed them, then something stood in its place (a question box opened right after the
+    /// paste): no Enter, which would answer that question.
+    #[test]
+    fn held_words_get_no_enter_once_the_box_that_showed_them_is_gone() {
+        let host = Fake {
+            agent: Some("claude".into()),
+            reads: RefCell::new(vec![Some(false), Some(true), None]),
+            ..Default::default()
+        };
+        let decide = || SendDecision::Ok(tab());
+        assert!(matches!(
+            deliver(&decide, "hello", &host, Deliver::Send, Some(A)),
+            SendDecision::No(_)
+        ));
+        assert_eq!(
+            *host.written.borrow(),
+            vec!["\x1b[200~hello\x1b[201~".to_string()],
+            "the words, never the Enter"
+        );
+    }
+
     #[test]
     fn placed_words_take_no_enter_and_need_an_empty_box_to_read() {
         let host = Fake {
@@ -1758,14 +1822,14 @@ mod tests {
             *host.written.borrow(),
             vec!["\x1b[200~hello\x1b[201~".to_string()]
         );
-        // Claude with no box to read: placed words are not typed blind.
+        // Claude with no box to read: placed words are not typed blind, they wait again.
         let host = Fake {
             agent: Some("claude".into()),
             ..Default::default()
         };
         assert!(matches!(
             deliver(&decide, "hello", &host, Deliver::Place, Some(A)),
-            SendDecision::No(_)
+            SendDecision::Wait(_)
         ));
         assert!(host.written.borrow().is_empty());
         // Codex: placed, no Enter.
