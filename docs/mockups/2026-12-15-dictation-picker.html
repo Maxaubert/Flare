@@ -1,0 +1,723 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Flare dictation: the Tape chip and 10 session pickers</title>
+<style>
+:root{
+  --ui:"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;
+  --mono:"Cascadia Mono","Cascadia Code",Consolas,monospace;
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--secondary);color:var(--text);font:13px/1.45 var(--ui);padding:24px 20px 60px}
+::selection{background:color-mix(in srgb,var(--accent) 45%,transparent)}
+header{max-width:1700px;margin:0 0 22px}
+h1{font-size:19px;font-weight:600;margin:0 0 4px;letter-spacing:-.01em}
+h2.part{font-size:17px;font-weight:600;margin:34px 0 4px}
+.lead{color:var(--dim);margin:0 0 10px;max-width:100ch}
+.notes{margin:0 0 14px;padding:0 0 0 18px;max-width:120ch;color:var(--textsoft);font-size:12.5px}
+.notes li{margin:2px 0}
+.notes b{color:var(--text);font-weight:600}
+.controls{display:flex;flex-wrap:wrap;gap:18px;align-items:center}
+.seg{display:inline-flex;gap:2px;background:var(--ground);border:1px solid var(--line);border-radius:7px;padding:2px}
+.seg button{font:500 12px var(--ui);color:var(--dim);background:transparent;border:0;border-radius:5px;padding:4px 10px;cursor:pointer}
+.seg button:hover{color:var(--text)}
+.seg button[aria-pressed=true]{background:var(--sideflat);color:var(--text);box-shadow:0 1px 2px var(--sh2)}
+.seg button:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.ctl-label{color:var(--dim);font-size:12px;margin-right:6px}
+section.v{max-width:1720px;margin:0 0 38px;padding-top:20px;border-top:1px solid var(--line)}
+.about{max-width:1648px;margin:0 0 12px}
+.about h3{font-size:16px;font-weight:600;margin:0 0 4px}
+.about .idea{margin:0 0 8px;max-width:115ch;color:var(--textsoft)}
+.about dl{margin:0;display:grid;grid-template-columns:auto 1fr;gap:3px 14px;font-size:12px;max-width:135ch}
+.about dt{color:var(--dim)}
+.about dd{margin:0;color:var(--textsoft)}
+.about .cost{color:var(--accentink)}
+.vrow{display:flex;flex-wrap:wrap;gap:16px;margin-top:12px;align-items:flex-start}
+.cell{display:flex;flex-direction:column;gap:6px}
+.cap{font-size:11.5px;color:var(--dim)}
+.themed{background:var(--secondary);color:var(--text);padding:10px;border-radius:8px;border:1px solid var(--line)}
+.themed > .tname{font:600 12.5px var(--ui);color:var(--text);margin:0 0 8px}
+.colA{display:flex;flex-direction:column;gap:10px}
+.grid2{display:grid;grid-template-columns:repeat(2,186px);gap:8px}
+.stage{position:relative;width:400px;height:200px;background:var(--ground);border:1px solid var(--line);border-radius:6px;overflow:hidden}
+.stage.mini{width:186px;height:96px}
+.colA .stage:not(.mini){width:380px}
+.stage.wide{width:816px;height:340px}
+.stage.wide.tall{height:560px}
+.stage.desk{background:#5a6470}
+.film{display:flex;gap:8px}
+.film .fz{zoom:.4}
+.film .cap{width:327px}
+/* the fake terminal */
+.term{position:absolute;inset:0;font:13px/18px var(--mono);color:var(--tfg);white-space:pre}
+.stage.mini .term{top:-108px}
+.term .r{position:absolute;left:4px;right:4px;height:18px;overflow:hidden}
+.term .g{color:var(--tgreen)}.term .rd{color:var(--tred)}.term .m{color:var(--tmute)}.term .b{color:var(--tblue)}.term .y{color:var(--tyellow)}
+.term .box{position:absolute;left:4px;right:4px;top:136px;height:38px;border:1px solid var(--tmute);border-radius:6px;padding:9px 9px;color:var(--tfg)}
+.term .caret{display:inline-block;width:8px;height:16px;vertical-align:-3px;background:var(--tfg);opacity:.85}
+/* another app behind the "Dictate from any app" window: neutral, not themed (it is not Flare) */
+.app{position:absolute;left:40px;top:18px;right:40px;bottom:-20px;background:#f3f3f1;border-radius:8px;box-shadow:0 10px 30px rgba(0,0,0,.35);overflow:hidden}
+.app .tb{height:30px;background:#e4e4e1;border-bottom:1px solid #d2d2ce}
+.app .tb i{position:absolute;top:11px;width:9px;height:9px;border-radius:50%;background:#c9c9c4}
+.app .ln{position:absolute;left:40px;height:8px;border-radius:4px;background:#d6d6d2}
+.app .hd{position:absolute;left:40px;top:52px;width:230px;height:14px;border-radius:5px;background:#bdbdb8}
+.winbox{position:absolute;border:1px dashed rgba(0,0,0,.4);border-radius:4px;pointer-events:none}
+.winbox span{position:absolute;left:0;top:-16px;font:400 10.5px var(--ui);color:#55595f;white-space:nowrap}
+.ovl{position:absolute;inset:0;pointer-events:none}
+.keyhint{position:absolute;right:10px;top:10px;display:flex;gap:6px;align-items:center;font:400 11.5px var(--ui);color:#fff;background:rgba(0,0,0,.45);padding:4px 8px;border-radius:6px}
+.keyhint .kc{background:#fff;color:#222;box-shadow:inset 0 -1.5px 0 rgba(0,0,0,.25)}
+/* the Tape chip */
+.chip{position:absolute;left:0;top:0}
+.chip svg{position:absolute;left:0;top:0;overflow:visible}
+.s-filled{background:var(--sideflat);box-shadow:inset 0 0 0 1px var(--divider),0 4px 14px var(--sh)}
+.s-err{background:var(--sideflat);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--afailed) 60%,transparent),0 4px 14px var(--sh)}
+/* the picker box: the chip's own surface, grown */
+.pkb{position:absolute;left:0;top:0;overflow:hidden;background:var(--sideflat);box-shadow:inset 0 0 0 1px var(--divider),0 8px 22px var(--sh)}
+.pin{position:absolute;bottom:0}
+.pin *{box-sizing:border-box}
+/* shared picker parts */
+.kc{display:inline-flex;align-items:center;justify-content:center;flex:none;min-width:18px;height:18px;padding:0 4px;border-radius:5px;background:var(--ground);box-shadow:inset 0 0 0 1px var(--line),inset 0 -1.5px 0 var(--line);font:600 11px/1 var(--ui);color:var(--text);font-variant-numeric:tabular-nums}
+.kc.off{background:transparent;color:var(--dim);box-shadow:inset 0 0 0 1px var(--divider)}
+.kc.dn{background:color-mix(in srgb,var(--accent) 34%,var(--ground));box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent) 65%,transparent);transform:translateY(1px)}
+.kc.w{font-weight:500;font-size:10.5px;padding:0 5px}
+.nm{font:500 12.5px/16px var(--ui);color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.nm.off{color:var(--dim)}
+.fd{font:400 11.5px/16px var(--ui);color:var(--dim);white-space:nowrap;flex:none}
+.why{font:400 11.5px/15px var(--ui);color:var(--textsoft)}
+.gh{font:600 10.5px/14px var(--ui);color:var(--dim)}
+.hint{font:400 11px/14px var(--ui);color:var(--dim);display:flex;gap:5px;align-items:center;justify-content:center;white-space:nowrap}
+.on{background:color-mix(in srgb,var(--accent) 18%,transparent)}
+/* on the picked or pointed row, dim text drops under 4.5:1, so it steps up to text-soft (and the orchestrator tag to text) */
+.on .fd,.on .tag,.on .why{color:var(--textsoft)} .on .tag.orch{color:var(--text)}
+.sd{display:inline-block;flex:none;border-radius:50%}
+.tag{font:400 11px/16px var(--ui);color:var(--dim);white-space:nowrap;flex:none}
+.tag.orch{color:var(--accentink)}
+.hair{height:1px;background:var(--divider)}
+/* today (variant 0): dictation_widget.slint numbers */
+.c0{position:absolute;border-radius:14px;background:var(--ground);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--divider) 20%,var(--text) 20%),0 8px 24px var(--sh);overflow:hidden;font-family:var(--ui)}
+.c0 .bd{position:absolute;left:16px;width:34px;height:34px;border-radius:17px;background:color-mix(in srgb,var(--accenthi) 22%,transparent)}
+.c0 .bd svg{position:absolute;left:7.5px;top:7.5px}
+.c0 .tt{position:absolute;left:62px;right:16px;height:34px;line-height:34px;font-size:17px;font-weight:600;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.c0 .heard{position:absolute;left:16px;right:16px;top:60px;height:46px;padding-left:13px;font-size:17px;line-height:23px;color:var(--dim);overflow:hidden}
+.c0 .heard::before{content:"";position:absolute;left:0;top:0;bottom:0;width:1px;background:color-mix(in srgb,var(--accenthi) 70%,transparent)}
+.c0 .rows{position:absolute;left:16px;right:16px;top:116px;display:flex;flex-direction:column;gap:4px}
+.c0 .hd0{height:26px;padding:6px 4px 0;font-size:13px;font-weight:600;color:var(--dim)}
+.c0 .hd0.first{padding-top:2px}
+.c0 .rw{position:relative;height:44px;border-radius:9px;background:color-mix(in srgb,var(--text) 5%,transparent)}
+.c0 .rw.hv{background:color-mix(in srgb,var(--accenthi) 16%,transparent);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accenthi) 45%,transparent)}
+.c0 .rw .n0{position:absolute;left:10px;top:9px;width:26px;height:26px;border-radius:7px;background:color-mix(in srgb,var(--accenthi) 24%,transparent);font-size:15px;font-weight:700;line-height:26px;text-align:center;color:var(--text)}
+.c0 .rw .l0{position:absolute;left:48px;top:4px;height:20px;line-height:20px;font-size:15px;font-weight:600;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.c0 .rw .f0{position:absolute;left:48px;top:24px;height:16px;line-height:16px;font-size:12.5px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.c0 .rw .ch0{position:absolute;right:10px;top:12px;height:20px;line-height:18px;padding:0 9px;border-radius:10px;border:1px solid color-mix(in srgb,var(--text) 18%,transparent);font-size:12px;color:var(--dim)}
+.c0 .rw .ch0.o{border-color:color-mix(in srgb,var(--accenthi) 55%,transparent);color:var(--accenthi)}
+.c0 .rw.off .n0,.c0 .rw.off .l0{color:var(--dim)}
+.c0 .h0{position:absolute;left:16px;right:16px;bottom:12px;height:18px;font-size:13px;color:var(--dim);white-space:nowrap}
+.c0 .tr0{position:absolute;left:16px;right:16px;top:60px;height:4px;border-radius:2px;background:color-mix(in srgb,var(--text) 10%,transparent);overflow:hidden}
+.c0 .tr0 i{display:block;height:4px;border-radius:2px;background:var(--accenthi)}
+.c0 .w0{position:absolute;left:16px;right:16px;top:74px;font-size:17px;line-height:23px;color:var(--text);height:46px;overflow:hidden}
+.c0 .dots0{position:absolute;left:62px;top:60px;display:flex;gap:8px}
+.c0 .dots0 i{width:6px;height:6px;border-radius:3px;background:var(--accenthi)}
+</style></head>
+<body>
+<header>
+  <h1>Dictation, round 3: the Tape chip, and 10 session pickers</h1>
+  <p class="lead">Part A is variant 4 (Tape) from round 2, made final: always at the bottom centre, every colour from the theme, shown in four themes at once. Part B is the session picker of "Dictate from any app": today's card (0), then 10 pickers that grow out of the centred Tape chip and fold back into it for the check. The theme switch below drives Part B; Part A always shows all four themes.</p>
+  <ul class="notes">
+    <li><b>Same sample everywhere:</b> two groups (two Flare copies, "Flare" and "Flare (2)"), six sessions numbered 1 to 6 across the groups. 1 api-server is working. 3 has a long tab name and is the orchestrator. 4 scratch is asking, so it cannot be picked: "Waiting on a question: answer it there first". 5 mobile-app is working. These are the rows <code>pick_rows</code> builds (route.rs).</li>
+    <li><b>Each loop runs twice:</b> first you press a number (or Enter where the variant offers it) and the picker folds into the chip, which shows the check. The second time you press Esc: the picker folds back the same way, the chip shows a clipboard mark (kept unsent and copied), then it leaves. A dark tag in the stage corner shows the key you pressed; it is not part of the design.</li>
+    <li><b>Keys today:</b> the widget never takes keyboard focus. Keys 1 to 9 and Esc come in as global hot keys, and a click in another app cancels like Esc (dictation_widget.rs). Variants that use Enter, arrows or typing need focus or more hot keys. Each says so in its cost line.</li>
+    <li><b>Theme colours only:</b> surface side-flat, edge divider, text text / text-soft / dim, bars, dots and check accent-hi, numbers on the ground colour as keycaps. The status dots use the theme's own agent colours (working and question in <code>agent_colours</code>), and the error mark uses the theme's failed colour. The dashed "widget window" outline is a note for you, not part of the design.</li>
+    <li><b>Agent icons</b> (variants 6 and 10) are Flare's real shapes (Clawd, the OpenAI mark, agy's arch from flare-agent icon.rs), drawn here in one theme ink. In Flare they have fixed colours of their own; the page keeps them in the theme on purpose.</li>
+    <li><b>Slint:</b> everything is Rectangles, Paths and Text, with animated width, height, x, y and opacity. No blur, no CSS filters, no masks. Reduced motion: the picker appears and leaves with no morph, the loader dots stand still, the status dots do not pulse.</li>
+    <li><b>URL options:</b> <code>?theme=paper</code>, <code>?rm=1</code>, <code>?t=12.3</code> (freeze the clock), <code>?only=a,0,3</code> (Part A and chosen variants).</li>
+  </ul>
+  <div class="controls">
+    <span><span class="ctl-label">Theme (Part B)</span><span class="seg" id="themes"></span></span>
+    <span><span class="ctl-label">Motion</span><span class="seg" id="motion"><button data-rm="0" aria-pressed="true">Full</button><button data-rm="1" aria-pressed="false">Reduced</button></span></span>
+    <span><span class="ctl-label">Clock</span><span class="seg" id="clock"><button data-p="0" aria-pressed="true">Running</button><button data-p="1" aria-pressed="false">Paused</button></span></span>
+  </div>
+</header>
+<main id="main"></main>
+<script>
+"use strict";
+// ---------- themes: real derived tokens (crates/flare-theme/tests/fixtures/chrome_presets.json) ----------
+// aworking / aquestion / afailed: the theme's agent colours (crates/flare-theme/tests/fixtures/agent_colours.json).
+const THEMES = {
+  "pt-default": {name:"PT Default", light:false, ground:"#171717", sideflat:"#1f1f1e", secondary:"#0d0d0d", text:"#dedacf", textsoft:"#c2bfb5", dim:"#929089", dim2:"#716f6a",
+    accent:"#fe8f34", accentsolid:"#fe8f34", accenthi:"#f6a25b", accentink:"#f6a25b", onaccent:"#0b0b0f", divider:"#ffffff12", line:"#ffffff17",
+    aworking:"#fe8f34", aquestion:"#3b82f6", afailed:"#ff615a", sh:"rgba(0,0,0,.35)", sh2:"rgba(0,0,0,.3)",
+    tfg:"#dedacf", tmute:"#6b6b6b", tgreen:"#b1e969", tred:"#ff615a", tblue:"#5da9f6", tyellow:"#ebd99c"},
+  "tokyonight": {name:"Tokyo Night", light:false, ground:"#1a1b26", sideflat:"#21222e", secondary:"#101119", text:"#c0caf5", textsoft:"#a9b2d8", dim:"#8188a6", dim2:"#71768d",
+    accent:"#7aa2f7", accentsolid:"#7aa2f7", accenthi:"#8cacf7", accentink:"#8cacf7", onaccent:"#0b0b0f", divider:"#ffffff12", line:"#ffffff17",
+    aworking:"#7aa2f7", aquestion:"#3b82f6", afailed:"#f7768e", sh:"rgba(0,0,0,.35)", sh2:"rgba(0,0,0,.3)",
+    tfg:"#c0caf5", tmute:"#565f89", tgreen:"#9ece6a", tred:"#f7768e", tblue:"#7aa2f7", tyellow:"#e0af68"},
+  "paper": {name:"Paper (light)", light:true, ground:"#f6f4ee", sideflat:"#eeece6", secondary:"#e7e5df", text:"#2a2620", textsoft:"#47433d", dim:"#63605a", dim2:"#64625c",
+    accent:"#3f8ccb", accentsolid:"#3f8ccb", accenthi:"#3a73a0", accentink:"#2f6590", onaccent:"#0b0b0f", divider:"#00000026", line:"#0000002b",
+    aworking:"#3f8ccb", aquestion:"#3b82f6", afailed:"#e05561", sh:"rgba(40,30,10,.18)", sh2:"rgba(40,30,10,.14)",
+    tfg:"#2a2620", tmute:"#8a867e", tgreen:"#3d7a1f", tred:"#b3352f", tblue:"#2f62b0", tyellow:"#8a6500"},
+  "peach": {name:"Peach (light)", light:true, ground:"#fdeee3", sideflat:"#f5e6db", secondary:"#eddfd5", text:"#3e2a20", textsoft:"#59453b", dim:"#6a5950", dim2:"#665952",
+    accent:"#ba5b29", accentsolid:"#ba5b29", accenthi:"#9b4f27", accentink:"#8f4521", onaccent:"#ffffff", divider:"#00000026", line:"#0000002b",
+    aworking:"#ba5b29", aquestion:"#3b82f6", afailed:"#e05561", sh:"rgba(60,30,10,.18)", sh2:"rgba(60,30,10,.14)",
+    tfg:"#3e2a20", tmute:"#9a8679", tgreen:"#4f7a1f", tred:"#b3352f", tblue:"#2f62b0", tyellow:"#8a6500"},
+};
+const Q = new URLSearchParams(location.search);
+let theme = THEMES[Q.get("theme")] ? Q.get("theme") : "pt-default";
+let RM = Q.get("rm") === "1" || matchMedia("(prefers-reduced-motion: reduce)").matches;
+let paused = false;
+const FROZEN = Q.has("t") ? parseFloat(Q.get("t")) : null;
+const ONLY = Q.has("only") ? Q.get("only").split(",") : null;
+const want = id => !ONLY || ONLY.includes(String(id));
+
+function varsOf(key){ return Object.entries(THEMES[key]).filter(([k])=>k!=="name"&&k!=="light").map(([k,v])=>`--${k}:${v}`).join(";"); }
+let dirty = true;
+function applyTheme(){
+  const t = THEMES[theme];
+  for (const [k,v] of Object.entries(t)) if (k!=="name"&&k!=="light") document.documentElement.style.setProperty("--"+k, v);
+  document.querySelectorAll("#themes button").forEach(b=>b.setAttribute("aria-pressed", b.dataset.t===theme));
+  document.querySelectorAll("[data-opp]").forEach(el=>{ const o=opposite(); el.setAttribute("style", varsOf(o)); const c=el.closest(".cell").querySelector(".cap"); if (c) c.textContent=c.dataset.base+" ("+THEMES[o].name+")"; });
+  dirty = true;
+}
+const opposite = () => THEMES[theme].light ? "tokyonight" : "peach";
+const themesEl = document.getElementById("themes");
+for (const [k,t] of Object.entries(THEMES)){ const b=document.createElement("button"); b.textContent=t.name; b.dataset.t=k; b.onclick=()=>{theme=k;applyTheme();}; themesEl.append(b); }
+function seg(id, attr, on){ document.querySelectorAll(`#${id} button`).forEach(b=>b.onclick=()=>{ on(b.dataset[attr]); document.querySelectorAll(`#${id} button`).forEach(x=>x.setAttribute("aria-pressed",x===b)); }); }
+seg("motion","rm",v=>{RM=v==="1"; dirty=true;});
+seg("clock","p",v=>{paused=v==="1";});
+function syncButtons(){ document.querySelectorAll("#motion button").forEach(b=>b.setAttribute("aria-pressed",(b.dataset.rm==="1")===RM)); }
+
+// ---------- helpers ----------
+const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+const lerp=(a,b,k)=>a+(b-a)*k;
+const E=k=>{k=clamp(k,0,1); return 1-Math.pow(1-k,3);};          // ease-out
+const EI=k=>{k=clamp(k,0,1); return k*k*k;};                       // ease-in (exits)
+const f2=n=>(+n).toFixed(2);
+const C=n=>`var(--${n})`;
+function bar(cx,cy,w,h,col,op=1){ h=Math.max(w,h); return `<rect x="${f2(cx-w/2)}" y="${f2(cy-h/2)}" width="${f2(w)}" height="${f2(h)}" rx="${f2(w/2)}" style="fill:${col};opacity:${f2(op)}"/>`; }
+function dot(cx,cy,r,col,op=1){ return `<circle cx="${f2(cx)}" cy="${f2(cy)}" r="${f2(r)}" style="fill:${col};opacity:${f2(op)}"/>`; }
+function stroke(d,col,sw,op=1,extra=""){ return `<path d="${d}" style="fill:none;stroke:${col};stroke-width:${sw};stroke-linecap:round;stroke-linejoin:round;opacity:${f2(op)}" ${extra}/>`; }
+function check(cx,cy,size,prog,col,sw=2){
+  if (prog<=0) return ""; const s=size/12;
+  const d=`M${f2(cx-5*s)} ${f2(cy+.2*s)}L${f2(cx-1.6*s)} ${f2(cy+3.6*s)}L${f2(cx+5*s)} ${f2(cy-3.6*s)}`;
+  return stroke(d,col,sw,1,`pathLength="1" stroke-dasharray="${f2(prog)} 2"`);
+}
+// Esc: kept unsent and copied. A drawn clipboard (24-unit box), faded in.
+function clip(cx,cy,size,col,op){
+  if (op<=0) return ""; const s=size/24, X=v=>f2(cx+(v-12)*s), Y=v=>f2(cy+(v-12)*s);
+  const d=`M${X(9)} ${Y(3.5)}H${X(15)}V${Y(6.5)}H${X(9)}Z M${X(8)} ${Y(5)}H${X(6.5)}Q${X(5)} ${Y(5)} ${X(5)} ${Y(6.5)}V${Y(19.5)}Q${X(5)} ${Y(21)} ${X(6.5)} ${Y(21)}H${X(17.5)}Q${X(19)} ${Y(21)} ${X(19)} ${Y(19.5)}V${Y(6.5)}Q${X(19)} ${Y(5)} ${X(17.5)} ${Y(5)}H${X(16)} M${X(8.5)} ${Y(11.5)}H${X(15.5)} M${X(8.5)} ${Y(15)}H${X(13.5)}`;
+  return stroke(d,col,1.7,op);
+}
+function micOff(cx,cy,size,col,sw=1.8){
+  const s=size/24, X=v=>f2(cx+(v-12)*s), Y=v=>f2(cy+(v-12)*s);
+  const d=`M${X(9)} ${Y(9)}V${Y(5)}A${3*s} ${3*s} 0 0 1 ${X(15)} ${Y(5)}V${Y(10)} M${X(15)} ${Y(14.5)}A${3*s} ${3*s} 0 0 1 ${X(9)} ${Y(12)} M${X(5.5)} ${Y(11)}A${6.5*s} ${6.5*s} 0 0 0 ${X(16.8)} ${Y(16.4)} M${X(18.5)} ${Y(11)}A${6.5*s} ${6.5*s} 0 0 1 ${X(18)} ${Y(13.5)} M${X(12)} ${Y(17.5)}V${Y(21)} M${X(4)} ${Y(3)}L${X(20)} ${Y(20)}`;
+  return stroke(d,col,sw*s*24/18);
+}
+
+// ---------- agent icons: flare-agent icon.rs shapes, one theme ink ----------
+const CLAWD = (()=>{ const px=[[3,0],[3,1],[4,0],[5,0],[4,1],[12,0],[13,0],[13,1],[14,0],[14,1],[1,2],[2,2],[3,2],[3,3],[14,2],[15,2],[14,3],[16,2],[4,4],[6,4],[11,4],[13,4]];
+  for (let x=6;x<=11;x++){px.push([x,0]);px.push([x,1]);} for (let x=4;x<=13;x++){px.push([x,2]);px.push([x,3]);}
+  return px.map(([x,y])=>`M${x} ${y*2}h1.02v2.04h-1.02z`).join(""); })();
+const AGY = [[4,0],[5,0],[3,1],[4,1],[5,1],[6,1],[2,2],[3,2],[4,2],[5,2],[6,2],[7,2],[2,3],[3,3],[6,3],[7,3],[1,4],[2,4],[7,4],[8,4],[1,5],[2,5],[7,5],[8,5],[0,6],[1,6],[8,6],[9,6],[0,7],[1,7],[8,7],[9,7]].map(([x,y])=>`M${x} ${y}h1.02v1.02h-1.02z`).join("");
+const OPENAI = "M22.2819 9.8211a5.9847 5.9847 0 0 0-.5157-4.9108 6.0462 6.0462 0 0 0-6.5098-2.9A6.0651 6.0651 0 0 0 4.9807 4.1818a5.9847 5.9847 0 0 0-3.9977 2.9 6.0462 6.0462 0 0 0 .7427 7.0966 5.98 5.98 0 0 0 .511 4.9107 6.051 6.051 0 0 0 6.5146 2.9001A5.9847 5.9847 0 0 0 13.2599 24a6.0557 6.0557 0 0 0 5.7718-4.2058 5.9894 5.9894 0 0 0 3.9977-2.9001 6.0557 6.0557 0 0 0-.7475-7.0729zm-9.022 12.6081a4.4755 4.4755 0 0 1-2.8764-1.0408l.1419-.0804 4.7783-2.7582a.7948.7948 0 0 0 .3927-.6813v-6.7369l2.02 1.1686a.071.071 0 0 1 .038.052v5.5826a4.504 4.504 0 0 1-4.4945 4.4944zm-9.6607-4.1254a4.4708 4.4708 0 0 1-.5346-3.0137l.142.0852 4.783 2.7582a.7712.7712 0 0 0 .7806 0l5.8428-3.3685v2.3324a.0804.0804 0 0 1-.0332.0615L9.74 19.9502a4.4992 4.4992 0 0 1-6.1408-1.6464zM2.3408 7.8956a4.485 4.485 0 0 1 2.3655-1.9728V11.6a.7664.7664 0 0 0 .3879.6765l5.8144 3.3543-2.0201 1.1685a.0757.0757 0 0 1-.071 0l-4.8303-2.7865A4.504 4.504 0 0 1 2.3408 7.872zm16.5963 3.8558L13.1038 8.364 15.1192 7.2a.0757.0757 0 0 1 .071 0l4.8303 2.7913a4.4944 4.4944 0 0 1-.6765 8.1042v-5.6772a.79.79 0 0 0-.407-.667zm2.0107-3.0231l-.142-.0852-4.7735-2.7818a.7759.7759 0 0 0-.7854 0L9.409 9.2297V6.8974a.0662.0662 0 0 1 .0284-.0615l4.8303-2.7866a4.4992 4.4992 0 0 1 6.6802 4.66zM8.3065 12.863l-2.02-1.1638a.0804.0804 0 0 1-.038-.0567V6.0742a4.4992 4.4992 0 0 1 7.3757-3.4537l-.142.0805L8.704 5.459a.7948.7948 0 0 0-.3927.6813zm1.0976-2.3654l2.602-1.4998 2.6069 1.4998v2.9994l-2.5974 1.4997-2.6067-1.4997Z";
+function aicon(kind,size,col){
+  const vb = kind==="claude"?"0.5 -2.5 17 17":kind==="agy"?"-0.5 -1.5 11 11":"0 0 24 24";
+  const d = kind==="claude"?CLAWD:kind==="agy"?AGY:OPENAI;
+  return `<svg width="${size}" height="${size}" viewBox="${vb}" style="flex:none;display:block"><path d="${d}" style="fill:${col}"/></svg>`;
+}
+
+// ---------- the simulated mic (same as rounds 1 and 2) ----------
+function hash(n){ const x=Math.sin(n*127.1+311.7)*43758.5453; return x-Math.floor(x); }
+function lvl(t){
+  const w = Math.sin(t*1.9) + Math.sin(t*0.63+1.3)*0.8;
+  const gate = w > -0.95 ? 1 : 0.06;
+  const syl = Math.pow(Math.abs(Math.sin(t*Math.PI*3.7 + Math.sin(t*2.3)*1.6)), 0.7);
+  const amp = 0.5 + 0.35*Math.sin(t*0.9+0.4);
+  return clamp(gate*(syl*amp*1.15 + hash(Math.floor(t*33))*0.12) + 0.02, 0, 1);
+}
+const WORDS = "move the retry logic into its own function and add a test for the timeout case then run the whole suite again".split(" ");
+const HEARD = WORDS.join(" ");
+const DT = 0.03;
+
+// ---------- phases (pure functions of time, so ?t= freezes any frame) ----------
+const LOOP = {g0:0.6, lis:4.4, tr:2.0, T:9.0};
+const DONE = {CK0:0.1, CK:0.35, X0:0.92, X:0.33};
+function phaseA(kind, t){
+  if (kind==="loop"||kind==="any"){ const tt=((t%LOOP.T)+LOOP.T)%LOOP.T; let a=tt;
+    if (a<LOOP.g0) return {ph:"gone", a}; a-=LOOP.g0;
+    if (a<LOOP.lis) return {ph:"listen", a, starting:a<0.7, wa:a}; a-=LOOP.lis;
+    if (a<LOOP.tr) return {ph:"trans", a}; a-=LOOP.tr;
+    if (a<DONE.X0+DONE.X) return {ph:"done", a};
+    return {ph:"gone", a}; }
+  if (kind==="listen") return {ph:"listen", a:5+t, wa:5+t};
+  if (kind==="trans") return {ph:"trans", a:1+t};
+  if (kind==="done"){ const T=2.7, tt=((t%T)+T)%T;
+    if (tt<0.7) return {ph:"trans", a:1.3+tt};
+    if (tt<0.7+DONE.X0+DONE.X) return {ph:"done", a:tt-0.7};
+    return {ph:"gone", a:0}; }
+  if (kind==="donestill") return {ph:"done", a:0.6};
+  return {ph:"error", a:5+t};
+}
+// The widget with the picker. Each odd cycle ends with Esc instead of a pick.
+const PK = {g0:.4, lis:2.6, tr:1.2, op:.35, hold:1.9, key:1.35, cl:.35, dn:1.3, gone:.45};
+PK.T = PK.g0+PK.lis+PK.tr+PK.op+PK.hold+PK.cl+PK.dn+PK.gone;
+function wphase(t, rm){
+  const T=PK.T, cyc=Math.floor(t/T), esc=((cyc%2)+2)%2===1; let a=t-cyc*T;
+  if (a<PK.g0) return {ph:"gone",a,esc}; a-=PK.g0;
+  if (a<PK.lis) return {ph:"listen",a,wa:a,starting:a<.4,esc}; a-=PK.lis;
+  if (a<PK.tr) return {ph:"trans",a,esc}; a-=PK.tr;
+  const P=PK.op+PK.hold+PK.cl;
+  if (a<P){ const closing=a>PK.op+PK.hold, ka=a-PK.op;
+    const k = rm ? 1 : a<PK.op ? E(a/PK.op) : !closing ? 1 : 1-E((a-PK.op-PK.hold)/PK.cl);
+    return {ph:"pick",a,k,closing,ka,pressed:ka>=PK.key,down:ka>=PK.key&&ka<PK.key+.28,esc}; }
+  a-=P; if (a<PK.dn) return {ph:"done",a,fromPick:true,esc};
+  return {ph:"gone",a,esc};
+}
+const tAt = { trans: PK.g0+PK.lis+.7, opening: PK.g0+PK.lis+PK.tr+PK.op*.45, open: PK.g0+PK.lis+PK.tr+PK.op+1.0,
+  closing: PK.g0+PK.lis+PK.tr+PK.op+PK.hold+PK.cl*.45, check: PK.g0+PK.lis+PK.tr+PK.op+PK.hold+PK.cl+.6 };
+function mixes(s){
+  const rm=s.rm, a=s.a;
+  s.e=1; s.w=0; s.l=0; s.c=0; s.m=0; s.x=0; s.lt=0;
+  if (s.ph==="listen"){ s.e=rm?1:E(a/0.22); s.w=1; }
+  else if (s.ph==="trans"){ s.w=rm?0:1-E(a/0.3); s.l=rm?1:E((a-0.12)/0.3); s.lt=a; }
+  else if (s.ph==="done"){ s.lt=99; s.l=s.fromPick?0:(rm?0:1-E(a/0.2)); s.c=rm?1:E((a-DONE.CK0)/DONE.CK); s.m=s.fromPick?1:(rm?1:E(a/0.3));
+    s.x=rm?(a>=DONE.X0+DONE.X-0.05?1:0):EI((a-DONE.X0)/DONE.X); }
+  else if (s.ph==="error"){ s.m=1; }
+  return s;
+}
+
+// ---------- the Tape chip, final ----------
+// 28 px tall, 7 px corners; 80 px wide listening, 44 loading, 28 for the check. Always bottom centre.
+const TAPE = {H:28, wL:80, wT:44, wD:28, rad:7};
+function tapeGeom(s){
+  let w = lerp(TAPE.wL, TAPE.wT, 1-s.w);
+  if (s.ph==="done"||s.ph==="error") w = lerp(TAPE.wT, TAPE.wD, s.m);
+  return {w, h:TAPE.H, r:TAPE.rad, cx:w/2, cy:TAPE.H/2};
+}
+function tapeDraw(s,g){
+  let o=""; const n=17, pitch=4, right=g.w-9;
+  if (s.w>0){ const frac = s.rm?0:s.frac;
+    for (let j=0;j<n;j++){ const v=s.L(n-1-j); const x=right-(n-1-j)*pitch - frac*pitch; if (x<8) continue;
+      const h=(s.starting?2.5:2.5+v*18)*lerp(.2,1,s.w); o += bar(x, g.cy, 2, h, s.starting?C("dim"):C("accenthi"), (.22+.78*j/(n-1))*s.w); } }
+  if (s.l>0 || (s.ph==="done"&&!s.fromPick)){ for (let i=0;i<3;i++){ let x=g.cx+(i-1)*7, y=g.cy;
+      if (!s.rm && s.ph!=="done") y -= 3.2*Math.max(0,Math.sin(s.lt*7.5-i*0.9));
+      if (s.ph==="done") x = lerp(x, g.cx, s.m);
+      const op = s.ph==="done" ? 1-s.m : s.l*(s.rm?.7:1);
+      o += dot(x,y,2.2,C("accenthi"),op); } }
+  if (s.ph==="done" && s.esc) return o + clip(g.cx,g.cy,15,C("textsoft"),s.c);
+  return o + check(g.cx,g.cy,12,s.c,C("accenthi"),2);
+}
+// The centred exit: the chip shrinks about its own centre and sinks 6 px as it fades. No sideways slide.
+function tapeExit(s){ return {sx:1-.4*s.x, sy:1-.4*s.x, ty:6*s.x, op:1-s.x}; }
+
+function drawChip(el, svg, s, cx, by){
+  if (s.ph==="gone"){ el.style.display="none"; return; }
+  const g=tapeGeom(s), err=s.ph==="error";
+  el.className = "chip " + (err ? "s-err" : "s-filled");
+  const ex = s.ph==="done" ? tapeExit(s) : {};
+  const ent = s.ph==="listen" ? s.e : 1;
+  const sx=(ex.sx??1)*(.86+.14*ent), sy=(ex.sy??1)*(.86+.14*ent), op=(ex.op??1)*ent;
+  Object.assign(el.style,{display:"",width:f2(g.w)+"px",height:f2(g.h)+"px",borderRadius:g.r+"px",opacity:f2(op),
+    transform:`translate(${f2(cx-g.w/2)}px,${f2(by-g.h+(ex.ty||0))}px) scale(${f2(sx)},${f2(sy)})`});
+  svg.setAttribute("width",f2(g.w)); svg.setAttribute("height",f2(g.h));
+  svg.innerHTML = err ? micOff(g.cx,g.cy,16,C("afailed"),1.8) : tapeDraw(s,g);
+}
+
+// ---------- the sample sessions (route.rs pick_rows) ----------
+const ITEMS = [
+  {header:true, label:"Flare"},
+  {n:1, label:"api-server", folder:"backend", agent:"claude", state:"working", chip:"working"},
+  {n:2, label:"docs-site", folder:"web", agent:"codex", state:"", chip:""},
+  {n:3, label:"Refactor the retry and backoff handling in the ingest worker", folder:"ingest-worker", agent:"claude", state:"working", chip:"orchestrator", lead:true},
+  {n:4, label:"scratch", folder:"tmp", agent:"claude", state:"question", chip:"asking", disabled:true, reason:"Waiting on a question: answer it there first"},
+  {header:true, label:"Flare (2)"},
+  {n:5, label:"mobile-app", folder:"app", agent:"agy", state:"working", chip:"working"},
+  {n:6, label:"infra", folder:"deploy", agent:"codex", state:"", chip:""},
+];
+const ROWS = ITEMS.filter(i=>!i.header);
+const GROUPS = [{label:"Flare", rows:ROWS.slice(0,4)},{label:"Flare (2)", rows:ROWS.slice(4)}];
+const PICKED = 2;
+function pulse(c){ return c.rm ? 1 : .55+.45*(.5+.5*Math.sin(c.t*4.2)); }
+function sdot(it,c,size=6,ring=false){
+  if (it.state!=="working" && it.state!=="question") return "";
+  const col = it.state==="working" ? C("aworking") : C("aquestion");
+  const op = it.state==="working" ? pulse(c) : 1;
+  return `<i class="sd" style="width:${size}px;height:${size}px;background:${col};opacity:${f2(op)}${ring?";box-shadow:0 0 0 2px var(--sideflat)":""}"></i>`;
+}
+// The key state of a row: is it the picked one, and is the key down right now?
+function keyOf(it,c){ if (it.disabled) return "off"; if (!c.esc && c.sel===it.n && c.down) return "dn"; return ""; }
+const isOn = (it,c) => !c.esc && c.sel===it.n;
+function kc(it,c,extra=""){ return `<span class="kc ${keyOf(it,c)} ${extra}">${it.n}</span>`; }
+function escHint(c, text="keeps it, copied"){ return `<span class="kc w ${c.escDown?"dn":""}">Esc</span><span>${text}</span>`; }
+const tagOf = it => it.chip==="orchestrator" ? `<span class="tag orch">orchestrator</span>` : it.chip==="working" ? `<span class="tag">working</span>` : "";
+
+// ---------- the variants ----------
+// Each picker variant gives html(c) -> {W, H, r, inner}. The renderer grows the chip's own box (side-flat, divider edge)
+// from the chip's size to W x H about the bottom centre, and fades the content in once the box is most of the way open.
+const V = [];
+
+V.push({n:0, name:"Today", today:true,
+  idea:"The card as it ships: 480 px window, a 34 px badge and a 17 px title, the heard words in a 46 px block with a 1 px accent bar, then 44 px rows with a number chip, the tab name, the folder and a text chip.",
+  slint:"crates/flare/ui/dictation_widget.slint as it is (rows-y 116 px, 26 px headers, 44 px rows, 4 px spacing).",
+  cost:"Nothing new; for size. With six sessions and two groups the card is 494 px tall.", nine:"About 680 px tall: taller than many work areas, so the rows scroll."});
+
+// 1. Stack -----------------------------------------------------------------------------------------------------
+V.push({n:1, name:"Stack", key:"2",
+  idea:"A compact list that rises out of the chip and stays fused to it: one surface, the chip's corner radius grown to 10 px. Keycap number, name, folder in dim, a status word at the end. The asking row keeps its reason on a second line in the soft ink.",
+  slint:"One Rectangle (side-flat, 1 px divider edge) whose width and height animate from the chip; a VerticalLayout of 26 px rows (HorizontalLayout: keycap, name with overflow elide, folder, status). Window about 328 x 270 in flat mode.",
+  cost:"None: numbers and Esc as today.", nine:"About 370 px tall; still one column.",
+  html(c){ const W=300; let h=`<div style="padding:6px 6px 0">`;
+    ITEMS.forEach((it,i)=>{
+      if (it.header){ h += `${i?`<div class="hair" style="margin:4px 4px 0"></div>`:""}<div class="gh" style="height:20px;padding:4px 6px 0">${it.label}</div>`; return; }
+      h += `<div class="${isOn(it,c)?"on":""}" style="border-radius:6px;padding:4px 6px"><div style="display:flex;align-items:center;gap:8px;height:18px">${kc(it,c)}<span class="nm ${it.disabled?"off":""}">${it.label}</span><span class="fd">${it.folder}</span><span style="flex:1"></span>${it.disabled?sdot(it,c):(it.state==="working"&&!it.lead?`<span style="display:flex;gap:5px;align-items:center">${sdot(it,c)}${tagOf(it)}</span>`:tagOf(it))}</div>${it.disabled?`<div class="why" style="padding:2px 0 0 26px">${it.reason}</div>`:""}</div>`;
+    });
+    h += `</div><div class="hint" style="height:30px">${escHint(c)}</div>`;
+    return {W, H:292, r:10, inner:h}; }});
+
+// 2. Tab strip -------------------------------------------------------------------------------------------------
+V.push({n:2, name:"Tab strip", key:"2",
+  idea:"The chip opens sideways into a strip of tabs that look like Flare's own tab strip: keycap, name, status dot. The two copies sit side by side with their names above. The asking tab's reason is always written out on the line under the strip, with Esc at the end.",
+  slint:"A HorizontalLayout of tab Rectangles (26 px, radius 5) inside the grown chip; names elide at 76 px. Tabs fade in from the centre outwards (opacity per index from one progress value). Window about 720 x 110 in flat mode: the widest variant.",
+  cost:"None. The long name is cut hard at 76 px, so two long names could read alike.", nine:"About 1000 px wide: wider than a small screen. It would need a second row.",
+  html(c){ const W=692; let tabs=""; let gl=""; let idx=0;
+    GROUPS.forEach((g,gi)=>{
+      if (gi){ tabs += `<span style="width:1px;height:18px;background:var(--divider);margin:0 6px;flex:none"></span>`; }
+      let grp="";
+      g.rows.forEach(it=>{ const d=Math.abs(idx-2.5); idx++; const op = c.rm?1:clamp((c.k-.45-d*.07)/.3,0,1);
+        grp += `<div class="${isOn(it,c)?"on":""}" style="display:flex;align-items:center;gap:6px;height:28px;padding:0 9px 0 5px;border-radius:6px;opacity:${f2(op)};${!isOn(it,c)&&!it.disabled?"background:color-mix(in srgb,var(--text) 5%,transparent);":""}flex:none">${kc(it,c)}<span class="nm ${it.disabled?"off":""}" style="max-width:76px">${it.label}</span>${sdot(it,c)}</div>`; });
+      tabs += `<div style="display:flex;flex-direction:column;gap:3px"><div class="gh" style="padding-left:6px">${g.label}</div><div style="display:flex;gap:4px">${grp}</div></div>`;
+    });
+    const dis=ROWS.find(r=>r.disabled);
+    const h = `<div style="display:flex;justify-content:center;align-items:flex-end;padding:7px 10px 0">${tabs}</div>
+      <div style="display:flex;justify-content:space-between;align-items:center;height:30px;padding:0 14px 0 16px"><span class="why" style="display:flex;align-items:center;gap:6px">${sdot(dis,c)}<span><b style="font-weight:600;color:var(--text)">${dis.n} ${dis.label}:</b> ${dis.reason}</span></span><span class="hint">${escHint(c)}</span></div>`;
+    return {W, H:84, r:10, inner:h}; }});
+
+// 3. Arc -------------------------------------------------------------------------------------------------------
+V.push({n:3, name:"Arc", key:"2",
+  idea:"Numbered round targets fan out from the chip on an arc, Flare on the left, Flare (2) on the right after a gap. Each name sits outside the arc, beside its circle. The chip stays in the middle and turns into the Esc key; the asking target is hollow, and its reason is written in the arc's middle.",
+  slint:"Six round Rectangles placed on the arc by a pure function (x, y from an angle table), each moving out from the chip's centre with one progress value; a name Text beside each (outside the arc) with elide. Window about 548 x 224 in flat mode, which is a big empty ground square around an arc.",
+  cost:"A wide flat window (548 x 224) that is mostly empty ground. Names are short (92 px).", nine:"Crowded: nine circles on the arc leave no room for names beside them.",
+  html(c){ const W=520, H=196, ox=W/2, oy=H-18, RX=150, RY=110; const angs=[165,138,111,84,48,20]; let h="";
+    ROWS.forEach((it,i)=>{ const a=angs[i]*Math.PI/180, ca=Math.cos(a), px=ox+RX*ca, py=oy-RY*Math.sin(a);
+      const kk = c.rm?1:E(clamp((c.k-.25-i*.05)/.55,0,1)); const x=lerp(ox,px,kk), y=lerp(oy,py,kk);
+      const on=isOn(it,c), dn=keyOf(it,c)==="dn";
+      const bg = it.disabled?"transparent":on?"color-mix(in srgb,var(--accent) 30%,var(--ground))":"var(--ground)";
+      const bs = it.disabled?"inset 0 0 0 1px var(--line)":on?"inset 0 0 0 1px color-mix(in srgb,var(--accent) 65%,transparent)":"inset 0 0 0 1px var(--line),inset 0 -2px 0 var(--line)";
+      h += `<div style="position:absolute;left:${f2(x-15)}px;top:${f2(y-15+(dn?1:0))}px;width:30px;height:30px;border-radius:15px;background:${bg};box-shadow:${bs};display:grid;place-items:center;font:600 13px var(--ui);color:${it.disabled?C("dim"):C("text")};opacity:${f2(kk)}">${it.n}${it.state?`<span style="position:absolute;right:-1px;top:-1px;line-height:0">${sdot(it,c,7,true)}</span>`:""}</div>`;
+      // the name sits outside the arc: left of the left targets, right of the right ones, above the top one
+      const lo = clamp((kk-.6)/.4,0,1), LW=92;
+      const pos = ca<-.3 ? `left:${f2(x-20-LW)}px;top:${f2(y-8)}px;text-align:right` : ca>.3 ? `left:${f2(x+20)}px;top:${f2(y-8)}px;text-align:left` : `left:${f2(x-LW/2)}px;top:${f2(y-36)}px;text-align:center`;
+      h += `<div class="nm ${it.disabled?"off":""}" style="position:absolute;${pos};width:${LW}px;font-size:12px;opacity:${f2(lo)}">${it.label}</div>`;
+    });
+    const dis=ROWS.find(r=>r.disabled);
+    h += `<div class="why" style="position:absolute;left:${ox-80}px;top:${oy-78}px;width:160px;text-align:center;font-size:11px;line-height:14px"><b style="font-weight:600;color:var(--text)">${dis.n} ${dis.label}</b><br>${dis.reason}</div>`;
+    h += `<div class="gh" style="position:absolute;left:${ox-RX-40}px;bottom:8px">Flare</div><div class="gh" style="position:absolute;left:${ox+RX-10}px;bottom:8px">Flare (2)</div>`;
+    h += `<div style="position:absolute;left:${ox-30}px;top:${oy-12}px;width:60px;height:24px;display:flex;justify-content:center;align-items:center"><span class="kc w ${c.escDown?"dn":""}">Esc</span></div>`;
+    return {W, H, r:14, inner:h, fixedH:true}; }});
+
+// 4. Palette ---------------------------------------------------------------------------------------------------
+V.push({n:4, name:"Palette", key:"Enter",
+  idea:"A command palette turned upside down: the chip becomes a filter field and the list sits above it. Type a few letters to narrow the list, Enter sends to the top match, a number still sends straight away. The status sits at the right edge like a palette's key column.",
+  slint:"The grown chip holds a 34 px field (Text plus a 1.5 px caret Rectangle) and a list filtered in Rust; the box's height animates as the list shrinks. Match letters in accent-ink, weight 600.",
+  cost:"Needs keyboard focus for typing and Enter: today the widget never takes focus. A click elsewhere still cancels.", nine:"About 380 px tall unfiltered; typing shortens it.",
+  html(c){ const W=340; const q=c.typed||""; const m=it=>!q||it.label.toLowerCase().includes(q)||it.folder.includes(q);
+    let h=`<div style="padding:6px 6px 4px">`, rows=0, heads=0, dis=0, top=null;
+    GROUPS.forEach(g=>{ const rs=g.rows.filter(m); if (!rs.length) return; heads++;
+      h += `<div class="gh" style="height:20px;padding:4px 8px 0">${g.label}</div>`;
+      rs.forEach(it=>{ rows++; if (it.disabled) dis++; const first = q && !it.disabled && !top; if (first) top=it;
+        let nm=it.label; if (q){ const i=nm.toLowerCase().indexOf(q); if (i>=0) nm=nm.slice(0,i)+`<b style="color:var(--accentink);font-weight:600">${nm.slice(i,i+q.length)}</b>`+nm.slice(i+q.length); }
+        const on = first || isOn(it,c);
+        h += `<div class="${on?"on":""}" style="border-radius:6px;padding:4px 8px"><div style="display:flex;align-items:center;gap:8px;height:18px">${kc(it,c)}<span class="nm ${it.disabled?"off":""}">${nm}</span><span class="fd">${it.folder}</span><span style="flex:1"></span>${first?`<span class="kc w ${c.down&&!c.esc?"dn":""}">Enter</span>`:it.disabled?`<span class="tag">asking</span>`:it.chip?`<span class="tag ${it.lead?"orch":""}">${it.chip}</span>`:""}</div>${it.disabled?`<div class="why" style="padding:2px 0 0 26px">${it.reason}</div>`:""}</div>`; }); });
+    const caretOn = c.rm || Math.floor(c.t*2)%2===0;
+    h += `</div><div class="hair"></div><div style="display:flex;align-items:center;gap:8px;height:34px;padding:0 10px 0 12px"><span style="font:400 12.5px var(--ui);color:${q?C("text"):C("dim")};white-space:nowrap">${q||"Filter, or press 1 to 6"}</span><i style="width:1.5px;height:15px;background:var(--accenthi);opacity:${caretOn?1:0};margin-left:-6px"></i><span style="flex:1"></span>${escHint(c,"")}</div>`;
+    const H = 6+4+heads*20+rows*26+dis*15+1+34;
+    return {W, H, r:10, inner:h}; }});
+
+// 5. Lines ----------------------------------------------------------------------------------------------------
+V.push({n:5, name:"Lines", key:"2",
+  idea:"No rows and no boxes: each Flare copy is one short paragraph of sessions, read left to right like a sentence. Number in accent ink, name, a small status dot; two sessions to a line, so the block stays narrow. The asking session is dim in its line, and its reason is the last line of the picker.",
+  slint:"Each copy is a GridLayout of two columns beside its name Text (a token is a number Text, a name Text with elide at 150 px and a 5 px dot), one grid row per two sessions. Window about 408 x 150 in flat mode.",
+  cost:"None. Two to a line means the eye reads in a zigzag, not straight down, and the long name is cut at 150 px.", nine:"Five lines when all nine are in one copy; about 210 px tall, still the shortest list.",
+  html(c){ const W=380; let h=`<div style="padding:8px 10px 0;display:flex;flex-direction:column;gap:6px">`;
+    GROUPS.forEach(g=>{
+      const toks = g.rows.map(it=>{ const on=isOn(it,c), dn=keyOf(it,c)==="dn";
+        return `<span class="${on?"on":""}" style="display:inline-flex;align-items:center;gap:5px;height:22px;padding:0 6px;margin-left:-6px;border-radius:5px;max-width:170px;min-width:0"><span style="font:600 12.5px var(--ui);font-variant-numeric:tabular-nums;color:${it.disabled?C("dim"):on?C("text"):C("accentink")};${dn?"transform:translateY(1px)":""}">${it.n}</span><span class="nm ${it.disabled?"off":""}" style="font-weight:${it.lead?600:500}">${it.label}</span>${sdot(it,c,5)}</span>`; }).join("");
+      h += `<div style="display:flex;gap:10px;align-items:flex-start"><span class="gh" style="width:52px;flex:none;line-height:22px">${g.label}</span><div style="display:grid;grid-template-columns:minmax(0,176px) minmax(0,1fr);gap:0 12px;min-width:0;flex:1">${toks}</div></div>`;
+    });
+    const dis=ROWS.find(r=>r.disabled);
+    h += `</div><div class="why" style="padding:8px 12px 0 72px;font-size:11px;line-height:14px">${dis.n} ${dis.label}: ${dis.reason}</div><div class="hint" style="height:30px">${escHint(c)}</div>`;
+    return {W, H:0, r:10, inner:h}; }});
+
+// 6. Grid ------------------------------------------------------------------------------------------------------
+V.push({n:6, name:"Grid", key:"2",
+  idea:"Small cards in a grid, one row per Flare copy: keycap and agent icon on top, the name, then the folder. A card that is asking says why in its own body, in two lines. Big targets for the mouse; the numbers still work.",
+  slint:"Two HorizontalLayouts of 140 x 84 card Rectangles (ground colour, 1 px line edge, radius 8) inside the grown chip; the agent icon is its Path in text-soft with a 7 px status dot. Window about 630 x 270 in flat mode.",
+  cost:"Wide (602 px). With nine sessions in one copy the row would wrap.", nine:"A copy with five or more sessions wraps to a second row of cards.",
+  html(c){ const W=604; let h=`<div style="padding:6px 12px 0">`;
+    GROUPS.forEach((g,gi)=>{ h += `<div class="gh" style="height:20px;padding-top:${gi?6:2}px">${g.label}</div><div style="display:flex;gap:6px">`;
+      g.rows.forEach((it,i)=>{ const on=isOn(it,c); const op = c.rm?1:clamp((c.k-.5-(gi*4+i)*.04)/.3,0,1);
+        h += `<div class="${on?"on":""}" style="width:140px;height:${gi?76:84}px;border-radius:8px;padding:8px;background:${on?"":it.disabled?"transparent":"var(--ground)"};box-shadow:inset 0 0 0 1px ${on?"color-mix(in srgb,var(--accent) 50%,transparent)":"var(--line)"};display:flex;flex-direction:column;gap:3px;opacity:${f2(op)}">
+          <div style="display:flex;align-items:center;justify-content:space-between;height:18px;margin-bottom:3px">${kc(it,c)}<span style="position:relative;display:block">${aicon(it.agent,15,it.disabled?C("dim"):C("textsoft"))}${it.state?`<span style="position:absolute;right:-3px;bottom:-3px;line-height:0">${sdot(it,c,7,true)}</span>`:""}</span></div>
+          <span class="nm ${it.disabled?"off":""}" style="font-weight:600">${it.label}</span>
+          ${it.disabled?`<span class="why" style="font-size:11px;line-height:13px">${it.reason}</span>`:`<span style="display:flex;gap:6px;min-width:0"><span class="fd" style="flex:0 1 auto;overflow:hidden;text-overflow:ellipsis;min-width:0">${it.folder}</span>${it.lead?`<span class="tag orch" style="margin-left:auto">orchestrator</span>`:""}</span>`}</div>`; });
+      h += `</div>`; });
+    h += `</div><div class="hint" style="height:30px">${escHint(c)}</div>`;
+    return {W, H:6+22+84+26+76+30, r:12, inner:h}; }});
+
+// 7. Ready -----------------------------------------------------------------------------------------------------
+V.push({n:7, name:"Ready", key:"Enter",
+  idea:"The last-used session is already chosen: the chip grows into one line that reads Enter, docs-site. The other sessions sit above it in two small columns, one per Flare copy, for when you want another. One key when you send to the same tab again, which is most of the time.",
+  slint:"The grown chip's bottom line is the default (an Enter keycap, name, folder, 'last used' in dim); above it a GridLayout of 22 px tokens and one reason Text. Rust keeps the last target per copy. Window about 344 x 200 in flat mode.",
+  cost:"Needs Enter as one more global hot key while the picker is open. If the last tab is closed or asking, the line falls back to plain 'Press a number'.", nine:"Up to four rows per column; the default line stays one line.",
+  html(c){ const W=316; const last=ROWS.find(r=>r.n===PICKED); const col=(g)=>g.rows.filter(r=>r!==last).map(it=>`<div class="${isOn(it,c)?"on":""}" style="display:flex;align-items:center;gap:6px;height:22px;padding:0 6px;border-radius:5px">${kc(it,c)}<span class="nm ${it.disabled?"off":""}" style="font-size:12px">${it.label}</span>${sdot(it,c,5)}</div>`).join("");
+    const dis=ROWS.find(r=>r.disabled);
+    const on = !c.esc && c.pressed;
+    const h = `<div style="display:grid;grid-template-columns:1fr 1fr;gap:0 8px;padding:8px 8px 0"><div class="gh" style="padding:0 6px 3px">Flare</div><div class="gh" style="padding:0 6px 3px">Flare (2)</div><div style="min-width:0">${col(GROUPS[0])}</div><div style="min-width:0">${col(GROUPS[1])}</div></div>
+      <div class="why" style="padding:6px 14px 8px;font-size:11px;line-height:14px"><b style="font-weight:600;color:var(--text)">${dis.n} ${dis.label}:</b> ${dis.reason}</div>
+      <div class="hair"></div>
+      <div class="${on?"on":""}" style="display:flex;align-items:center;gap:6px;height:38px;padding:0 12px"><span class="kc w ${c.down&&!c.esc?"dn":""}">Enter</span><span class="tag">or</span>${kc(last,c)}<span style="width:2px"></span><span class="nm" style="font-weight:600">${last.label}</span><span class="fd">${last.folder}</span><span style="flex:1"></span><span class="tag">last used</span><span class="kc w ${c.escDown?"dn":""}" style="margin-left:4px">Esc</span></div>`;
+    return {W, H:8+17+66+36+1+38, r:10, inner:h}; }});
+
+// 8. Keys ------------------------------------------------------------------------------------------------------
+V.push({n:8, name:"Keys", key:"2",
+  idea:"The number keys are the hero: a row of real keycaps, 1 to 6, each with its tab name under it, the two copies split by a gap and named above. The key you press goes down. The asking key is flat with no lip, and its reason is written under the row.",
+  slint:"Each key is two Rectangles (the 3 px lip behind, the face on top) so pressing is the face's y moving down; names elide at 56 px. Keys rise in from the chip with a small stagger. Window about 452 x 190 in flat mode.",
+  cost:"Names are short (56 px), so the long tab name shows only its first word or two.", nine:"Nine keys are about 600 px wide, and the names get shorter.",
+  html(c){ const W=424; let h=`<div style="display:flex;justify-content:center;gap:20px;padding:8px 10px 0">`; let idx=0;
+    GROUPS.forEach(g=>{ h += `<div style="display:flex;flex-direction:column;align-items:stretch"><div class="gh" style="text-align:center;padding-bottom:5px;display:flex;align-items:center;gap:6px"><span class="hair" style="flex:1"></span>${g.label}<span class="hair" style="flex:1"></span></div><div style="display:flex;gap:4px">`;
+      g.rows.forEach(it=>{ const d=Math.abs(idx-2.5); idx++; const kk = c.rm?1:E(clamp((c.k-.35-d*.06)/.45,0,1));
+        const dn=keyOf(it,c)==="dn", on=isOn(it,c);
+        const face = it.disabled?"transparent":on?"color-mix(in srgb,var(--accent) 30%,var(--ground))":it.lead?"color-mix(in srgb,var(--accent) 10%,var(--ground))":"var(--ground)";
+        const sh = it.disabled?"inset 0 0 0 1px var(--line)":on?`inset 0 0 0 1px color-mix(in srgb,var(--accent) 65%,transparent),inset 0 -${dn?1:3}px 0 color-mix(in srgb,var(--accent) 45%,transparent)`:"inset 0 0 0 1px var(--line),inset 0 -3px 0 var(--line)";
+        h += `<div style="width:60px;display:flex;flex-direction:column;align-items:center;gap:5px;opacity:${f2(kk)};transform:translateY(${f2((1-kk)*14)}px)"><div style="position:relative;width:42px;height:42px;border-radius:8px;background:${face};box-shadow:${sh};display:grid;place-items:center;font:600 16px var(--ui);color:${it.disabled?C("dim"):C("text")};${dn?"transform:translateY(2px)":""}">${it.n}${it.state?`<span style="position:absolute;right:4px;top:4px;line-height:0">${sdot(it,c,6)}</span>`:""}</div><span class="nm ${it.disabled?"off":""}" style="font-size:11.5px;max-width:58px">${it.label}</span></div>`; });
+      h += `</div></div>`; });
+    const dis=ROWS.find(r=>r.disabled);
+    h += `</div><div class="why" style="text-align:center;padding:8px 10px 0;font-size:11px">${dis.n} ${dis.label}: ${dis.reason}</div><div class="hint" style="height:32px">${escHint(c)}</div>`;
+    return {W, H:8+19+42+5+16+8+15+32, r:12, inner:h}; }});
+
+// 9. Echo ------------------------------------------------------------------------------------------------------
+V.push({n:9, name:"Echo", key:"2",
+  idea:"The tape becomes a line of what you said, dimmed and cut from the start, so you see what you are sending. Under it, one column per Flare copy with numbered names and status dots; the asking row says why under it.",
+  slint:"The grown chip holds a heard-words Text (one line, elided at the start by Rust, since Slint elides only the end), a 1 px divider and two VerticalLayouts side by side. Window about 412 x 210 in flat mode.",
+  cost:"None. Slint has no start elide, so Rust cuts the words to fit.", nine:"Two columns of up to nine rows; one copy alone fills one column and leaves the other empty.",
+  html(c){ const W=384; const col=g=>g.rows.map(it=>`<div class="${isOn(it,c)?"on":""}" style="border-radius:5px;padding:3px 6px"><div style="display:flex;align-items:center;gap:7px;height:18px">${kc(it,c)}<span class="nm ${it.disabled?"off":""}" style="font-size:12px">${it.label}</span>${sdot(it,c,5)}</div>${it.disabled?`<div class="why" style="padding:2px 0 0 25px;font-size:11px;line-height:14px">${it.reason}</div>`:""}</div>`).join("");
+    const h = `<div style="height:34px;display:flex;align-items:center;padding:0 14px"><div style="direction:rtl;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font:400 12.5px var(--ui);color:var(--dim);width:100%"><bdi>${HEARD}</bdi></div></div><div class="hair"></div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:0 6px;padding:6px 6px 0"><div style="min-width:0"><div class="gh" style="padding:0 6px 3px">Flare</div>${col(GROUPS[0])}</div><div style="min-width:0"><div class="gh" style="padding:0 6px 3px">Flare (2)</div>${col(GROUPS[1])}</div></div>
+      <div class="hint" style="height:30px">${escHint(c)}</div>`;
+    return {W, H:34+1+6+17+24*4+28+30, r:10, inner:h}; }});
+
+// 10. Agents ---------------------------------------------------------------------------------------------------
+V.push({n:10, name:"Agents", key:"2",
+  idea:"Each row leads with the agent's own icon (Clawd, the OpenAI mark, agy's arch) with a status dot on its corner, instead of text chips. The orchestrator's icon sits on a small accent tile. The number keycap moves to the right end, where the hand reads it last.",
+  slint:"Rows of 28 px: the icon Path in text-soft (16 px) with a 7 px dot Rectangle on its corner (2 px side-flat ring), the name, the folder, then the keycap. Window about 332 x 280 in flat mode.",
+  cost:"Readers must learn the dot colours (working, asking); there are no words.", nine:"About 360 px tall; one column.",
+  html(c){ const W=304; let h=`<div style="padding:6px 6px 0">`;
+    ITEMS.forEach((it,i)=>{
+      if (it.header){ h += `<div class="gh" style="height:20px;padding:4px 8px 0">${it.label}</div>`; return; }
+      h += `<div class="${isOn(it,c)?"on":""}" style="border-radius:6px;padding:5px 6px 5px 4px"><div style="display:flex;align-items:center;gap:9px;height:18px"><span style="position:relative;width:22px;height:22px;border-radius:6px;display:grid;place-items:center;flex:none;${it.lead?"background:color-mix(in srgb,var(--accent) 20%,transparent)":""}">${aicon(it.agent,15,it.disabled?C("dim"):C("textsoft"))}${it.state?`<span style="position:absolute;right:-1px;bottom:-1px;line-height:0">${sdot(it,c,7,true)}</span>`:""}</span><span class="nm ${it.disabled?"off":""}">${it.label}</span><span class="fd">${it.folder}</span><span style="flex:1"></span>${kc(it,c)}</div>${it.disabled?`<div class="why" style="padding:3px 0 0 31px">${it.reason}</div>`:""}</div>`;
+    });
+    h += `</div><div class="hint" style="height:30px">${escHint(c)}</div>`;
+    return {W, H:6+40+28*6+17+30, r:10, inner:h}; }});
+
+// ---------- the fake terminal and the other app ----------
+function termHTML(){
+  const rows = [
+    `<span class="m">  Updated </span><span>src/retry.rs</span><span class="m"> with 12 additions and 4 removals</span>`,
+    `<span class="m">     41 </span><span class="g">+    let backoff = Backoff::new(cfg.base, cfg.max);</span>`,
+    `<span class="m">     42 </span><span class="g">+    for attempt in 0..cfg.tries {</span>`,
+    `<span class="m">     43 </span><span class="rd">-    loop {</span>`,
+    ``,
+    `<span>  The retry loop now stops after the configured number of tries.</span>`,
+    `<span>  Next I can add a test for the timeout case.</span>`,
+  ];
+  let h = rows.map((r,i)=>`<div class="r" style="top:${4+18*i}px">${r}</div>`).join("");
+  h += `<div class="box"><span class="b">&gt;</span> <span class="caret"></span></div>`;
+  h += `<div class="r m" style="top:178px">  ? for shortcuts</div>`;
+  return `<div class="term">${h}</div>`;
+}
+function appHTML(){
+  let h = `<div class="app"><div class="tb"><i style="left:12px"></i><i style="left:27px"></i><i style="left:42px"></i></div><div class="hd"></div>`;
+  [[80,520],[98,470],[116,560],[134,300],[164,500],[182,540],[200,410],[230,480],[248,380],[278,520],[296,440],[326,500],[344,360],[374,520],[392,470],[422,300],[440,500],[470,540],[488,410]].forEach(([y,w])=>h+=`<div class="ln" style="top:${y}px;width:${w}px"></div>`);
+  return h+`</div>`;
+}
+
+// ---------- build the page ----------
+const STAGES = [];      // live, redrawn every frame
+const STILLS = [];      // redrawn when the theme or motion changes
+const main = document.getElementById("main");
+let sid=0;
+function mkStage(parent, cls, cap, inner, opts={}){
+  const cell=document.createElement("div"); cell.className="cell";
+  cell.innerHTML=`<div class="cap">${cap}</div><div class="stage ${cls}">${inner}<div class="ovl"></div></div>`;
+  parent.append(cell);
+  const stage=cell.querySelector(".stage"), ovl=stage.querySelector(".ovl");
+  const st=Object.assign({id:sid++, stage, ovl, cell, shown:0, rmLv:0, k:-1, hist:new Array(40).fill(0), hidx:0}, opts);
+  return st;
+}
+
+// Part A
+if (want("a")){
+  const h=document.createElement("h2"); h.className="part"; h.textContent="Part A. Tape, final: bottom centre, theme colours"; main.append(h);
+  const sec=document.createElement("section"); sec.className="v"; sec.id="a";
+  sec.innerHTML = `<div class="about"><p class="idea">The same Tape as round 2: the last second and a half of your voice scrolls in from the right, older bars fading to the left; on release the tape folds into three bouncing dots; the dots meet in the middle and become the check. Two changes. It always sits at the bottom centre of the tab (and of the widget window). And it leaves in place: after the check it shrinks about its own centre and sinks 6 px as it fades, so nothing slides toward a corner.</p>
+    <dl><dt>Colours</dt><dd>Surface side-flat; edge divider; bars, dots and check accent-hi; the bars while the engine starts are dim; the Esc clipboard mark is text-soft; the error mic is the theme's failed colour, and the chip's edge takes that colour at 60 percent. The one value that is not a theme token is the drop shadow: black (dark themes) or a warm brown (light themes) at low alpha, as on Flare's other floating surfaces.</dd>
+    <dt>In Slint</dt><dd>17 bar Rectangles from the level history (moved left by a fraction of one step per tick), three dot Rectangles with y bound to a Timer phase, the check a partial Path. Exit: width, height and y animate to 60 percent about the centre while opacity goes to 0 (Motion.d, ease-in, 330 ms).</dd>
+    <dt>Size</dt><dd>28 px tall, radius 7; 80 px wide listening, 44 loading, 28 for the check. 16 px above the tab's bottom edge, centred on the tab's width.</dd></dl></div><div class="vrow" id="acols"></div>`;
+  main.append(sec);
+  const cols = sec.querySelector("#acols");
+  for (const key of Object.keys(THEMES)){
+    const col=document.createElement("div"); col.className="themed colA"; col.setAttribute("style", varsOf(key));
+    col.innerHTML = `<div class="tname">${THEMES[key].name}</div>`;
+    cols.append(col);
+    STAGES.push(mkStage(col, "", "In a tab: listen, transcribe, check, leave (9 s)", termHTML(), {part:"A", kind:"loop", W:380, H:200, by:200-16}));
+    const g=document.createElement("div"); g.className="grid2"; col.append(g);
+    for (const [k,cap] of [["listen","Listening"],["trans","Transcribing"],["donestill","The check"],["error","Error: no microphone"]])
+      STAGES.push(mkStage(g, "mini", cap, termHTML(), {part:"A", kind:k, W:186, H:96, by:96-16}));
+    STAGES.push(mkStage(col, "desk", "Dictate from any app: centred in its window", appHTML()+`<div class="winbox" style="left:${190-58}px;top:${200-22-14-28-14}px;width:116px;height:56px"><span>widget window</span></div>`, {part:"A", kind:"any", W:380, H:200, by:200-22-14}));
+  }
+  for (const st of STAGES) if (st.part==="A"){ st.ovl.innerHTML=`<div class="chip"><svg></svg></div>`; st.chip=st.ovl.querySelector(".chip"); st.svg=st.chip.querySelector("svg"); }
+}
+
+// Part B
+const BSECS = [];
+{
+  const h=document.createElement("h2"); h.className="part"; h.textContent="Part B. The session picker of Dictate from any app"; if (V.some(v=>want(v.n))) main.append(h);
+}
+for (const v of V){
+  if (!want(v.n)) continue;
+  const sec=document.createElement("section"); sec.className="v"; sec.id="v"+v.n;
+  sec.innerHTML = `<div class="about"><h3>${v.n}. ${v.name}</h3><p class="idea">${v.idea}</p><dl><dt>In Slint</dt><dd>${v.slint}</dd><dt>Cost</dt><dd class="cost">${v.cost}</dd><dt>At nine</dt><dd>${v.nine}</dd>${v.key&&v.key!=="2"?`<dt>Send key</dt><dd>${v.key} (numbers still send)</dd>`:""}</dl></div><div class="vrow r1"></div><div class="vrow r2"></div><div class="film r3" style="margin-top:12px"></div>`;
+  main.append(sec);
+  const r1=sec.querySelector(".r1"), r2=sec.querySelector(".r2"), r3=sec.querySelector(".r3");
+  const tall = v.today ? " tall" : "";
+  const H = v.today ? 560 : 340;
+  const base = {part:"B", v, W:816, H, by:H-22};
+  STAGES.push(mkStage(r1, "wide desk"+tall, `Live: chip, picker, chip, check; every second loop ends with Esc (${f2(PK.T)} s per loop)`, appHTML(), Object.assign({kind:"loop"}, base)));
+  STILLS.push(mkStage(r1, "wide desk"+tall, "The open picker", appHTML(), Object.assign({kind:"open", hover:null}, base)));
+  const oppCell = mkStage(r2, "wide desk"+tall, "", appHTML(), Object.assign({kind:"open", hover:null}, base));
+  oppCell.stage.setAttribute("data-opp",""); oppCell.cell.querySelector(".cap").dataset.base = v.n===4 ? "The open picker, other mode, after typing do" : "The open picker, other mode";
+  STILLS.push(oppCell);
+  if (!v.today) STILLS.push(mkStage(r2, "desk", "Esc: folded back, kept and copied", appHTML(), Object.assign({kind:"escstill"}, base, {W:400, H:200, by:200-22})));
+  const frames = [["trans","Transcribing"],["opening","Opening out of the chip"],["open","Open, the key goes down"],["closing","Folding back into the chip"],["check","The check"]];
+  for (const [k,cap] of frames){
+    const st = mkStage(r3, "wide desk"+tall, cap, appHTML(), Object.assign({kind:"frame", ft:tAt[k]+(k==="open"?PK.key+.1-1.0:0)}, base));
+    st.stage.parentElement.querySelector(".stage").classList.add("fz"); st.cell.querySelector(".cap").style.width="327px";
+    STILLS.push(st);
+  }
+}
+for (const st of [...STAGES, ...STILLS]) if (st.part==="B"){
+  st.ovl.innerHTML = st.v.today ? `<div class="c0"></div>` : `<div class="pkb"><div class="pin"></div></div><div class="chip"><svg></svg></div>`;
+  st.ovl.insertAdjacentHTML("beforeend", `<div class="keyhint" style="display:none"></div>`);
+  st.chip=st.ovl.querySelector(".chip"); st.svg=st.chip&&st.chip.querySelector("svg"); st.pkb=st.ovl.querySelector(".pkb"); st.pin=st.pkb&&st.pkb.querySelector(".pin");
+  st.c0=st.ovl.querySelector(".c0"); st.kh=st.ovl.querySelector(".keyhint");
+}
+
+// ---------- the level history ----------
+function step(st, t, kindFn){
+  if (st.k<0 || t - st.k*DT > 4 || t < st.k*DT) { st.k = Math.floor((t-3)/DT); st.shown=0; }
+  while ((st.k+1)*DT <= t){
+    st.k++; const ts=st.k*DT; const p=kindFn(ts);
+    const lv = p.ph==="listen" && !p.starting ? lvl(ts) : 0;
+    st.shown = lv > st.shown ? lv : st.shown*0.82 + lv*0.18;
+    if (st.k%2===0){ st.hist.push(st.shown); st.hist.shift(); st.hidx++; }
+    if (st.k%13===0) st.rmLv = st.shown;
+  }
+}
+const RMSHAPE=[1,.8,.6,.9,.7,.5,.85,.65,.75,.55];
+function levels(st, s, t){
+  const H=st.hist, soft=x=>Math.pow(x,1.3);
+  s.lv = soft(RM ? st.rmLv : st.shown);
+  s.L = RM ? (k=>soft(st.rmLv)*RMSHAPE[k%RMSHAPE.length]) : (k=>soft(H[H.length-1-Math.min(k,H.length-1)]));
+  s.frac = ((st.k%2)+ (t-st.k*DT)/DT)/2;
+}
+
+// ---------- renderers ----------
+function renderA(st, t){
+  const fn = ts=>phaseA(st.kind, ts);
+  step(st, t, fn);
+  const s = mixes(Object.assign({t, rm:RM}, fn(t))); levels(st, s, t);
+  drawChip(st.chip, st.svg, s, st.W/2, st.by);
+}
+function keyHint(st, p, v){
+  if (p.ph==="pick" && p.ka>PK.key-.15 && p.ka<PK.key+.9){ st.kh.style.display=""; st.kh.innerHTML=`You press <span class="kc w">${p.esc?"Esc":v.key||"2"}</span>`; }
+  else st.kh.style.display="none";
+}
+function renderB(st, t, still){
+  const v=st.v; let p;
+  if (st.kind==="open") p = {ph:"pick", a:1, k:1, ka:.6, pressed:false, down:false, esc:false};
+  else if (st.kind==="escstill") p = {ph:"done", a:.6, fromPick:true, esc:true};
+  else p = wphase(st.kind==="frame" ? st.ft : t, RM);
+  const tt = st.kind==="frame" ? st.ft : t;
+  if (v.today) return renderToday(st, p, tt);
+  keyHint(st, p, v);
+  const cx = st.W/2, by = st.by;
+  if (p.ph==="pick" && p.k>0.001){
+    st.chip.style.display="none";
+    const c = {k:p.k, t:tt, rm:RM, esc:p.esc, sel:(!p.esc && p.pressed)?PICKED:null, down:!p.esc&&p.down, pressed:p.pressed, escDown:p.esc&&p.down, hover:st.hover||null};
+    if (v.key==="Enter") c.sel = (!p.esc && p.pressed) ? PICKED : null;
+    if (v.n===4) c.typed = p.esc ? "" : (p.ka>.75||st.kind==="open" ? "do" : p.ka>.4 ? "d" : "");
+    if (v.n===4 && st.kind==="open") c.typed = st.stage.hasAttribute("data-opp") ? "do" : "";
+    const o = v.html(c);
+    if (!o.fixedH) o.H = measure(o);   // Arc places everything absolutely, so it keeps its own height
+    const base = p.closing ? TAPE.wD : TAPE.wT;
+    const w = lerp(base, o.W, p.k), h = lerp(TAPE.H, o.H, p.k), r = lerp(TAPE.rad, o.r, p.k);
+    const ro = RM ? 1 : clamp((p.k-.55)/.45,0,1);
+    Object.assign(st.pkb.style,{display:"",width:f2(w)+"px",height:f2(h)+"px",borderRadius:f2(r)+"px",transform:`translate(${f2(cx-w/2)}px,${f2(by-h)}px)`});
+    Object.assign(st.pin.style,{width:o.W+"px",height:o.H+"px",left:f2((w-o.W)/2)+"px",opacity:f2(ro)});
+    st.pin.innerHTML = o.inner;
+    return;
+  }
+  st.pkb.style.display="none";
+  const fn = ts=>wphase(ts, RM);
+  step(st, tt, fn);
+  let q = p;
+  if (p.ph==="pick") q = {ph:"done", a:0, fromPick:true, esc:p.esc};   // the instant at either end of the morph
+  const s = mixes(Object.assign({t:tt, rm:RM}, q)); levels(st, s, tt);
+  if (p.ph==="pick"){ s.c=0; s.x=0; }
+  drawChip(st.chip, st.svg, s, cx, by);
+}
+// Heights are measured, not summed: the content is laid out once at its width and its height read back.
+let MEAS=null;
+function measure(o){
+  if (!MEAS){ MEAS=document.createElement("div"); MEAS.style.cssText="position:absolute;left:-4000px;top:0;visibility:hidden"; document.body.append(MEAS); }
+  MEAS.style.width=o.W+"px"; MEAS.innerHTML=o.inner; return Math.ceil(MEAS.offsetHeight);
+}
+// Variant 0: today's card (dictation_widget.slint), every face.
+const MIC = "M12 3.5a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0v-5a3 3 0 0 0-3-3z M6 11.5a6 6 0 0 0 12 0 M12 17.5v3";
+function badge(y, d, wt=1.9){ return `<div class="bd" style="top:${y}px"><svg width="19" height="19" viewBox="0 0 24 24"><path d="${d}" style="fill:none;stroke:var(--accenthi);stroke-width:${wt};stroke-linecap:round;stroke-linejoin:round"/></svg></div>`; }
+function renderToday(st, p, t){
+  keyHint(st, p, {key:"2"});
+  const c=st.c0; let h, inner;
+  if (p.ph==="gone" || (p.ph==="done" && (p.esc || p.a>1.1))){ c.style.display="none"; return; }
+  c.style.display="";
+  const n = Math.min(WORDS.length, Math.floor((p.wa||0)*4));
+  if (p.ph==="listen"){ h=150; const lv=p.starting?.04:clamp(lvl(t)*1.2,.04,1);
+    inner = badge(14,MIC)+`<div class="tt" style="top:14px">${p.starting?"Starting":"Listening"}</div><div class="tr0"><i style="width:${f2(lv*100)}%"></i></div><div class="w0">${p.starting?`<span style="color:var(--dim)">Starting the speech engine</span>`:WORDS.slice(0,n).join(" ")}</div><div class="h0">Let go to finish. Esc cancels.</div>`; }
+  else if (p.ph==="trans"){ h=84; const k=RM?-1:Math.floor(t/.3)%3;
+    inner = badge(14,MIC)+`<div class="tt" style="top:14px">Transcribing</div><div class="dots0">${[0,1,2].map(i=>`<i style="opacity:${RM||k===i?1:.35}"></i>`).join("")}</div>`; }
+  else if (p.ph==="pick"){ h=494;
+    const sel = !p.esc && p.pressed;
+    let rows=""; let first=true;
+    for (const it of ITEMS){
+      if (it.header){ rows += `<div class="hd0 ${first?"first":""}">${it.label}</div>`; first=false; continue; }
+      rows += `<div class="rw ${it.disabled?"off":""} ${sel&&it.n===PICKED?"hv":""}" title="${it.reason||""}"><div class="n0">${it.n}</div><div class="l0" style="right:${it.chip?(it.chip.length*7+40):10}px">${it.label}</div><div class="f0" style="right:${it.chip?(it.chip.length*7+40):10}px">${it.folder}</div>${it.chip?`<div class="ch0 ${it.chip==="orchestrator"?"o":""}">${it.chip}</div>`:""}</div>`;
+    }
+    inner = badge(14,MIC)+`<div class="tt" style="top:14px">Send to</div><div class="heard">${HEARD}</div><div class="rows">${rows}</div><div class="h0">Press a number or click. Esc keeps it unsent.</div>`; }
+  else { h=62; inner = badge(14,"M6 12.5l4 4 8-9",2.6)+`<div class="tt" style="top:14px">Sent to docs-site</div>`; }
+  if (c.dataset.k!==p.ph+(p.pressed?1:0)+(p.ph==="listen"?n+String(p.starting):"")+(p.ph==="trans"?Math.floor(t/.3)%3:"")+theme){ c.innerHTML=inner; c.dataset.k=p.ph+(p.pressed?1:0)+(p.ph==="listen"?n+String(p.starting):"")+(p.ph==="trans"?Math.floor(t/.3)%3:"")+theme; }
+  if (p.ph==="listen"){ const lv=p.starting?.04:clamp(lvl(t)*1.2,.04,1); const i=c.querySelector(".tr0 i"); if (i) i.style.width=f2(lv*100)+"%"; }
+  const W=452;
+  Object.assign(c.style,{left:(st.W-W)/2+"px", top:(st.H-14-h)+"px", width:W+"px", height:h+"px"});
+}
+
+// ---------- the clock ----------
+let simT = FROZEN ?? 0, last = performance.now();
+function frame(now){
+  const dt = Math.min(.1,(now-last)/1000); last=now;
+  if (FROZEN===null && !paused) simT += dt;
+  for (const st of STAGES) st.part==="A" ? renderA(st, simT) : renderB(st, simT);
+  if (dirty){ for (const st of STILLS){ st.k=-1; renderB(st, st.kind==="frame"?st.ft:0, true); } dirty=false; }
+  requestAnimationFrame(frame);
+}
+applyTheme(); syncButtons();
+document.fonts.ready.then(()=>requestAnimationFrame(frame));
+</script>
+</body></html>

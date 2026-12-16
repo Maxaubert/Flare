@@ -1,0 +1,18 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Picker 04</title>
+<link rel="stylesheet" href="common.css">
+<style>
+/* Slint: the flame Path height animates 14 px to 15.3 px from its base, 1.8 s ease-in-out, loop. */
+.v{width:248px;padding:6px}
+.v .row{height:28px;padding:0 9px 0 11px;gap:10px;border-radius:6px}
+.v .slot{width:14px;height:16px;flex:none;display:grid;place-items:center}
+.v .on{background:color-mix(in srgb,var(--accent) 12%,transparent)}
+.v .on .nm{font-weight:600}
+</style></head><body>
+<script src="art.js"></script>
+<script>
+window.VARIANT = { no: "04", name: "Flame cursor, right side, flickers", line: "Name leads every row. The digits sit at the right edge, and on the picked row the flame stands in for the digit and flickers very slightly (height grows 9 percent and back, 1.8 s). Picked row is an accent tint.",
+  render: H => `<div class="pk v">${H.TABS.map(t => `<div class="row ${t.picked ? "on" : ""}">${H.name(t)}<span class="sp"></span><span class="slot">${t.picked ? H.flame(14, {cls:"flicker"}) : H.dg(t)}</span></div>`).join("")}</div>` };
+</script>
+<script src="common.js"></script>
+</body></html>

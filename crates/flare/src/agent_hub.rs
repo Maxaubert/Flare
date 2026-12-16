@@ -1111,6 +1111,19 @@ impl AgentHub {
             .collect()
     }
 
+    /// `send_tabs`, each named as the strip names it (`flare_tabs::tab_labels`: two "api" tabs read "api - backend"
+    /// and "api - web"), so the dictation picker shows the tab's name (2026-12-15 spec, 3.1). `strip` pairs each tab
+    /// id with its label; a tab the strip does not name keeps its folder's name.
+    pub fn send_tabs_named(&self, strip: &[(String, String)]) -> Vec<SendTab> {
+        let mut tabs = self.send_tabs();
+        for t in &mut tabs {
+            if let Some((_, label)) = strip.iter().find(|(id, l)| *id == t.tab && !l.is_empty()) {
+                t.label = label.clone();
+            }
+        }
+        tabs
+    }
+
     pub fn set_looking(&mut self, active: Option<&str>, focused: bool) {
         let now = self.now();
         self.ind.set_looking(now, active, focused);
@@ -2226,6 +2239,25 @@ mod tests {
         // The tabs come in the order they opened.
         let order: Vec<String> = r.hub.send_tabs().into_iter().map(|t| t.tab).collect();
         assert_eq!(order, vec!["a", "b", "c"]);
+    }
+
+    /// The dictation picker names a tab as the strip does (2026-12-15 spec, 3.1).
+    #[test]
+    fn the_send_tabs_take_the_strips_names() {
+        let mut r = Rig::new();
+        r.open("a", Some(ID));
+        r.open("b", None);
+        let strip = vec![
+            ("a".to_string(), "api - backend".to_string()),
+            ("b".to_string(), String::new()),
+        ];
+        let tabs = r.hub.send_tabs_named(&strip);
+        assert_eq!(tabs[0].label, "api - backend");
+        assert_eq!(
+            tabs[1].label,
+            tab_of(&r.hub, "b").label,
+            "an empty strip name keeps the folder's"
+        );
     }
 
     /// Rule 1286: a tab started as a new blank Claude (`claude:new`) is a Claude tab from its first moment, holds no

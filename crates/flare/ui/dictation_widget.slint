@@ -1,383 +1,262 @@
-// The dictation widget (M8 Task 26): the card of the second window that shows for "Dictate from any app"
-// (PT overlay.ts and overlay.css at e5848cb). The window is 480 css px wide and as tall as the face needs (Rust
-// sets `face-h` from `OverlayState::height`); the card sits 14 px in from the sides, 10 px under the top and 14 px
-// above the foot. It wears the inks the main window handed over at the outside start (N32): this window has no theme
-// store of its own, so every ink is an `in` property that Rust sets (the defaults are pt-default's, for the tests).
-// Faces (`phase`): 0 nothing, 1 listening, 2 transcribing, 3 pick, 4 sending, 5 sent, 6 note.
-import { Motion, Theme } from "theme.slint";
+// The dictation widget (2026-12-15 spec, sections 3 and 7): the second window that shows for "Dictate from any app".
+// It is the same Tape chip as in a tab, at the bottom centre of its window, and when a tab must be picked the chip's
+// box grows into picker 09 (docs/mockups/picker-round6/09-watermark-marks-tinted.html): one row per tab with a tinted
+// agent mark, the tab's name and a quiet digit, over a faint theme-tinted Flare flame. Then it folds back into the
+// chip. No title, no heard words, no hint, no status: every row can be picked.
+//
+// Rust (dictation_widget.rs) sizes the window to each face (`widget_size`) and keeps the chip's bottom edge on one
+// anchor: `foot` css px above the window's bottom (14 for the chip, 22 for the picker, 0 on a flat surface). This
+// window has no theme store of its own, so every ink is an `in` property Rust hands over at each outside start (N32);
+// the defaults are pt-default's, for the tests.
+import { Motion, Theme, Px } from "theme.slint";
+import { TapeChip, DictToast } from "tape_chip.slint";
+import { AgentIcon } from "tabmark.slint";
+import { AppMark } from "mark.slint";
 
-// One line of the picker: a group header (`header`, the group's name in `label`) or a numbered session row.
+// One line of the picker: a group header (`header`, the copy's name in `label`) or a numbered tab row. `agent` is
+// the AgentIcon kind: 1 Claude, 2 Codex, 3 agy.
 export struct WidgetItem {
     header: bool,
     id: string,
     n: int,
     label: string,
-    folder: string,
-    // "working", "asking" or "orchestrator", or empty.
-    chip: string,
-    // Why the row cannot be picked (it is also the row's title); empty for a row that can.
-    reason: string,
-    disabled: bool,
+    agent: int,
 }
 
-// A stroked glyph in a 24-unit box drawn at `size`. Slint fits a stroked Path into its box less one stroke, so the
-// Path is one stroke wider than the mark and moved back by half a stroke (the Task 50 pattern, icons_tabs.rs).
-component WidgetIcon inherits Rectangle {
-    in property <string> commands;
-    in property <color> ink;
-    in property <float> weight: 1.9;
-    in property <length> size: 19px;
-    width: root.size;
-    height: root.size;
-
-    Path {
-        property <length> sw: root.weight * root.size / 24;
-        x: -self.sw / 2;
-        y: -self.sw / 2;
-        width: root.size + self.sw;
-        height: root.size + self.sw;
-        viewbox-width: 24;
-        viewbox-height: 24;
-        commands: root.commands;
-        fill: transparent;
-        stroke: root.ink;
-        stroke-width: self.sw;
-        stroke-line-cap: round;
-        stroke-line-join: round;
-    }
-}
-
-// A numbered session row, 44 px tall (PT .row).
+// A tab row, 30 px tall (picker 09): the tinted mark, the name, the digit.
 component WidgetRow inherits Rectangle {
     in property <WidgetItem> item;
+    in property <bool> picked;
     in property <color> ink;
     in property <color> dim;
+    in property <color> icon;
     in property <color> accent;
+    in property <color> accent-ink;
+    in property <bool> light;
     callback chosen(string);
-    height: 44px;
-    border-radius: 9px;
+    height: 30px;
+    border-radius: 7px;
     border-width: 1px;
-    property <bool> live: touch.has-hover && !root.item.disabled;
-    background: root.live ? root.accent.with-alpha(0.16) : root.ink.with-alpha(0.05);
-    border-color: root.live ? root.accent.with-alpha(0.45) : transparent;
-    // A row that cannot be picked is told by its inks (the dim ink, held to the ground), not by fading the
-    // whole row: a 0.55 opacity took text and number under the floor (a review finding).
+    property <bool> on: root.picked || touch.has-hover;
+    out property <bool> looks-picked: root.on;
+    background: root.on ? root.accent.with-alpha(0.07) : transparent;
+    border-color: root.on ? (root.light ? root.accent : root.accent.with-alpha(0.55)) : transparent;
     accessible-role: button;
-    accessible-label: root.item.n + ". " + root.item.label + " " + root.item.folder;
-    accessible-description: root.item.reason;
+    accessible-label: root.item.n + ". " + root.item.label + ", "
+        + (root.item.agent == 2 ? "Codex" : root.item.agent == 3 ? "Antigravity" : "Claude");
+    accessible-action-default => { root.chosen(root.item.id); }
 
-    // The number chip.
-    Rectangle {
-        x: 10px;
-        y: (parent.height - self.height) / 2;
-        width: 26px;
-        height: 26px;
-        border-radius: 7px;
-        background: root.accent.with-alpha(0.24);
-        Text {
-            width: parent.width;
-            height: parent.height;
-            horizontal-alignment: center;
-            vertical-alignment: center;
-            text: root.item.n;
-            font-family: Theme.font-ui;
-            font-size: 15px;
-            font-weight: 700;
-            color: root.item.disabled ? root.dim : root.ink;
-        }
+    mark := AgentIcon {
+        x: 9px;
+        y: (root.height - self.height) / 2;
+        size: 15px;
+        kind: root.item.agent;
+        tint: true;
+        ink: root.on ? root.accent-ink : root.icon;
+        accessible-role: none;
     }
-
-    property <length> chip-w: root.item.chip == "" ? 0px : chip-t.preferred-width + 18px;
     Text {
-        x: 48px;
-        y: 4px;
-        width: root.width - 48px - 10px - (root.item.chip == "" ? 0px : root.chip-w + 12px);
-        height: 20px;
+        x: 9px + 15px + 9px;
+        y: 0px;
+        width: root.width - self.x - 9px - 8px - 10px;
+        height: root.height;
         vertical-alignment: center;
         text: root.item.label;
         font-family: Theme.font-ui;
-        font-size: 15px;
-        font-weight: 600;
-        color: root.item.disabled ? root.dim : root.ink;
+        font-size: 12.5px;
+        font-weight: root.on ? 600 : 500;
+        color: root.ink;
         overflow: elide;
         wrap: no-wrap;
+        accessible-role: none;
     }
     Text {
-        x: 48px;
-        y: 24px;
-        width: root.width - 48px - 10px - (root.item.chip == "" ? 0px : root.chip-w + 12px);
-        height: 16px;
+        x: root.width - 10px - 8px;
+        y: 0px;
+        width: 8px;
+        height: root.height;
+        horizontal-alignment: center;
         vertical-alignment: center;
-        text: root.item.folder;
+        text: root.item.n;
         font-family: Theme.font-ui;
-        font-size: 12.5px;
-        color: root.dim;
-        overflow: elide;
-        wrap: no-wrap;
-    }
-    if root.item.chip != "" : Rectangle {
-        x: root.width - 10px - self.width;
-        y: (parent.height - self.height) / 2;
-        width: root.chip-w;
-        height: 20px;
-        border-radius: 10px;
-        border-width: 1px;
-        border-color: root.item.chip == "orchestrator" ? root.accent.with-alpha(0.55) : root.ink.with-alpha(0.18);
-    }
-    chip-t := Text {
-        visible: root.item.chip != "";
-        x: root.width - 10px - root.chip-w + 9px;
-        y: (root.height - 20px) / 2;
-        height: 20px;
-        vertical-alignment: center;
-        text: root.item.chip;
-        font-family: Theme.font-ui;
-        font-size: 12px;
-        color: root.item.chip == "orchestrator" ? root.accent : root.dim;
-        wrap: no-wrap;
+        font-size: 11px;
+        font-weight: 500;
+        color: root.on ? root.accent-ink : root.dim;
+        accessible-role: none;
     }
 
     touch := TouchArea {
-        enabled: !root.item.disabled;
         clicked => { root.chosen(root.item.id); }
     }
 }
 
 export component DictationWidget inherits Window {
     no-frame: true;
-    background: root.flat ? root.ground : transparent;
-    preferred-width: 480px;
-    preferred-height: root.face-h;
+    background: root.flat ? root.surface : transparent;
+    preferred-width: root.win-w;
+    preferred-height: root.win-h;
 
-    // The face. The title is the head's line (PT: "Listening", "Send to", "Sent to <tab>", a note's message).
-    in property <int> phase;
-    in property <string> head;
-    in property <bool> starting;
-    // The live words (listening) or the heard words (pick).
-    in property <string> words;
-    // The bar's scale, 0.04 to 1 (Rust: max(0.04, min(1, level * 3))).
-    in property <float> bar: 0.04;
-    in property <bool> warn;
-    // The warning's ink, held to 3:1 on the ground by Rust (it was a fixed amber on every theme).
-    in property <color> warn-ink: Theme.widget-warn;
-    // The surface has no per-pixel alpha (no glass): the window is the ground colour and the card has no shadow.
+    // The window's size in css px for this face (Rust, `widget_size`) and the chip's anchor above its foot.
+    in property <length> win-w: 116px;
+    in property <length> win-h: 56px;
+    in property <length> foot: 14px;
+    // The surface has no per-pixel alpha: the window is the boxes' ground, square, with no shadow and no morph.
     in property <bool> flat: false;
+
+    // The chip (tape::ChipFace), its level history and clock.
+    in property <int> face;
+    in property <bool> starting;
+    in property <[float]> bars: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    in property <float> frac;
+    in property <float> t;
+    in property <bool> leaving;
+    // The accessible label of the chip: the face's words ("Listening", "Sent to alpha", a note).
+    in property <string> head;
+    // The live words while listening (the chip's accessible description).
+    in property <string> words;
+    // The toast above the chip ("" hides it).
+    in property <string> toast;
+
+    // The picker: mounted while `picking`, grown while `open` (Rust flips it a frame after mounting, and back a fold
+    // before it unmounts). `chosen` is the row that takes the picked look (a digit or a click) before the fold.
+    in property <bool> picking;
+    in property <bool> open;
+    in property <string> chosen;
     in property <[WidgetItem]> items;
-    // The window's height in css px for this face (N18).
-    in property <length> face-h: 104px;
-    // The inks of the theme in front (N32).
-    in property <color> ground: Theme.tabs;
-    in property <color> ink: Theme.text;
-    in property <color> dim: Theme.dim;
-    in property <color> accent: Theme.accent-hi;
-    in property <color> edge: Theme.divider;
-    // The card rises into place on each show (160 ms); Rust sets it false at a show and true a moment later.
-    in property <bool> risen: true;
+    // The picker's full height (2 + 12 + 30 per row + 20 per group line), from Rust.
+    in property <length> picker-h: 14px;
     callback pick(string);
 
-    out property <length> card-x: card.x;
-    out property <length> card-y: card.y;
-    out property <length> card-w: card.width;
-    out property <length> card-h: card.height;
-    out property <length> rows-y: 116px;
-    // How far the pick rows are scrolled (0 unless the window was capped to a short work area).
+    // The inks of the theme in front (N32).
+    in property <color> surface: Theme.side-flat;
+    in property <color> divider: Theme.divider;
+    in property <color> line: Theme.line;
+    in property <color> ink: Theme.text;
+    in property <color> text-soft: Theme.text-soft;
+    in property <color> dim: Theme.dim;
+    in property <color> icon-ink: Theme.icon;
+    in property <color> accent: Theme.accent;
+    in property <color> accent-hi: Theme.accent-hi;
+    in property <color> accent-ink: Theme.accent-ink;
+    in property <color> failed: Theme.failed;
+    in property <bool> light: Theme.light;
+
+    // Out, for the tests and Rust.
+    out property <length> toast-w: note.toast-w;
+    out property <length> toast-h: note.toast-h;
+    out property <length> chip-w: chip.chip-w;
+    out property <length> chip-x: chip.chip-x;
+    out property <length> chip-y: chip.chip-y;
+    out property <length> box-x: box.x;
+    out property <length> box-y: box.y;
+    out property <length> box-w: box.width;
+    out property <length> box-h: box.height;
+    out property <float> rows-opacity: rows.opacity;
+    out property <length> rows-y: box.y + 6px + Px.hair();
+    // How far the rows are scrolled (0 unless the window was capped to a short work area).
     out property <length> rows-scroll: 0px;
+    out property <length> mark-x: box.x + wm.x;
+    out property <length> mark-y: box.y + wm.y;
+    out property <float> mark-opacity: wm.opacity;
+    out property <color> mark-fill: wm.fill;
+    out property <float> win-scale: 1px / 1phx;
+    changed win-scale => { Px.scale = root.win-scale; }
+    init => { Px.scale = root.win-scale; }
 
-    property <length> head-y: root.phase >= 4 ? (card.height - 34px) / 2 : 14px;
-    property <string> placeholder: root.starting ? "Starting the speech engine" : "Speak now";
-    property <bool> breath-hi: false;
-    property <int> step: 0;
+    property <length> side: root.flat ? 0px : 28px;
+    // The box's bottom edge: on the chip's anchor.
+    property <length> bottom: root.height - root.foot;
 
-    Timer {
-        interval: 700ms;
-        running: root.phase == 1 && !Motion.reduced;
-        triggered => { root.breath-hi = !root.breath-hi; }
+    chip := TapeChip {
+        width: root.width;
+        height: root.height;
+        visible: !root.picking;
+        lift: root.foot;
+        face: root.face;
+        starting: root.starting;
+        bars: root.bars;
+        frac: root.frac;
+        t: root.t;
+        leaving: root.leaving;
+        label: root.head;
+        description: root.words;
+        surface: root.surface;
+        edge: root.divider;
+        accent-hi: root.accent-hi;
+        dim: root.dim;
+        text-soft: root.text-soft;
+        failed: root.failed;
+        light: root.light;
     }
-    Timer {
-        interval: 300ms;
-        running: root.phase == 2 && !Motion.reduced;
-        triggered => { root.step = Math.mod(root.step + 1, 3); }
+
+    // The toast, 8 px above the chip, centred.
+    note := DictToast {
+        x: Px.snap((root.width - self.width) / 2);
+        y: Px.snap(root.bottom - 28px - 8px - self.height);
+        visible: root.toast != "" && !root.picking;
+        text: root.toast;
+        surface: root.surface;
+        edge: root.divider;
+        ink: root.ink;
+        dim: root.dim;
+        light: root.light;
     }
 
-    card := Rectangle {
-        x: 14px;
-        y: 10px + (root.risen ? 0px : 10px);
-        width: root.width - 28px;
-        height: root.height - 24px;
-        border-radius: 14px;
-        background: root.ground.with-alpha(0.96);
-        border-width: 1px;
-        border-color: root.edge.mix(root.ink, 0.8);
-        drop-shadow-blur: 24px;
-        drop-shadow-color: root.flat ? transparent : black.with-alpha(0.5);
-        drop-shadow-offset-y: 8px;
-        opacity: root.risen ? 1.0 : 0.0;
-        visible: root.phase != 0;
-        animate y { duration: Motion.d(160ms); easing: cubic-bezier(0.16, 1, 0.3, 1); }
-        animate opacity { duration: Motion.d(160ms); easing: cubic-bezier(0.16, 1, 0.3, 1); }
-        accessible-role: text;
-        accessible-label: root.head;
+    // The picker: the chip's box grown to 256 x picker-h about the bottom centre (350 ms ease-out), radius 7 to 10.
+    box := Rectangle {
+        visible: root.picking;
+        property <length> full-h: min(root.picker-h, root.height - root.foot - (root.flat ? 0px : 28px));
+        width: root.open ? (root.flat ? root.width : 256px) : 44px;
+        height: root.open ? self.full-h : 28px;
+        x: (root.width - self.width) / 2;
+        y: root.bottom - self.height;
+        border-radius: root.flat ? 0px : (root.open ? 10px : 7px);
+        background: root.surface;
+        border-width: root.flat ? 0px : Px.hair();
+        border-color: root.line;
+        drop-shadow-offset-y: 10px;
+        drop-shadow-blur: 28px;
+        drop-shadow-color: root.flat ? transparent : (root.light ? Theme.shadow-warm : #0000006b);
+        clip: true;
+        accessible-role: list;
+        accessible-label: "Send to";
+        animate width, height, border-radius { duration: Motion.d(350ms); easing: ease-out; }
 
-        // The head: the badge (a breathing ring while listening) and the title.
-        if root.ring-on : Rectangle {
-            x: 16px - 4px - (root.breath-hi ? 2.5px : 0px);
-            y: root.head-y - 4px - (root.breath-hi ? 2.5px : 0px);
-            width: 42px + (root.breath-hi ? 5px : 0px);
-            height: 42px + (root.breath-hi ? 5px : 0px);
-            border-radius: self.width / 2;
-            border-width: 2px;
-            border-color: root.accent;
-            opacity: root.breath-hi ? 0.15 : 0.55;
-            animate width { duration: Motion.d(700ms); easing: ease-in-out; }
-            animate height { duration: Motion.d(700ms); easing: ease-in-out; }
-            animate x { duration: Motion.d(700ms); easing: ease-in-out; }
-            animate y { duration: Motion.d(700ms); easing: ease-in-out; }
-            animate opacity { duration: Motion.d(700ms); easing: ease-in-out; }
-        }
-        Rectangle {
-            x: 16px;
-            y: root.head-y;
-            width: 34px;
-            height: 34px;
-            border-radius: 17px;
-            background: root.accent.with-alpha(0.22);
-            WidgetIcon {
-                x: 7.5px;
-                y: 7.5px;
-                size: 19px;
-                weight: root.phase == 5 ? 2.6 : 1.9;
-                ink: root.warn && root.phase == 6 ? root.warn-ink : root.accent;
-                commands: root.phase == 5 ? "M6 12.5l4 4 8-9"
-                    : (root.warn && root.phase == 6 ? "M12 4l9 16H3z M12 10v4 M12 17.2v.1"
-                    : "M12 3.5a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0v-5a3 3 0 0 0-3-3z M6 11.5a6 6 0 0 0 12 0 M12 17.5v3");
-            }
-        }
-        // A note's message wraps (the card grows with it); every other face keeps one elided line.
-        Text {
-            x: 62px;
-            y: root.phase == 6 ? 10px : root.head-y;
-            width: card.width - 62px - 16px;
-            height: root.phase == 6 ? card.height - 20px : 34px;
-            vertical-alignment: center;
-            text: root.head;
-            font-family: Theme.font-ui;
-            font-size: 17px;
-            font-weight: 600;
-            color: root.ink;
-            overflow: elide;
-            wrap: root.phase == 6 ? word-wrap : no-wrap;
+        // The watermark: the flame, 168 px, its right edge 58 px past the box's and its foot 30 px under it, clipped.
+        wm := AppMark {
+            size: 168px;
+            x: parent.width + 58px - 168px;
+            y: parent.height + 30px - 168px;
+            fill: root.light ? root.accent-hi : root.accent;
+            opacity: root.light ? 0.09 : 0.07;
+            accessible-role: none;
         }
 
-        // Listening: the 4 px level bar, the live words, the hint.
-        if root.phase == 1 : Rectangle {
-            x: 16px;
-            y: 60px;
-            width: card.width - 32px;
-            height: 4px;
-            border-radius: 2px;
-            background: root.ink.with-alpha(0.10);
-            clip: true;
-            Rectangle {
-                x: 0px;
-                width: parent.width * root.bar;
-                height: parent.height;
-                border-radius: 2px;
-                background: root.accent;
-                animate width { duration: Motion.d(90ms); easing: linear; }
-            }
-        }
-        if root.phase == 1 : Text {
-            x: 16px;
-            y: 74px;
-            width: card.width - 32px;
-            height: 68px;
-            vertical-alignment: top;
-            text: root.words != "" ? root.words : root.placeholder;
-            font-family: Theme.font-ui;
-            font-size: 17px;
-            color: root.ink;
-            wrap: word-wrap;
-            overflow: elide;
-        }
-        if root.phase == 1 : Text {
-            x: 16px;
-            y: card.height - 12px - 18px;
-            width: card.width - 32px;
-            height: 18px;
-            text: "Let go to finish. Esc cancels.";
-            font-family: Theme.font-ui;
-            font-size: 13px;
-            color: root.dim;
-            wrap: no-wrap;
-        }
-
-        // Transcribing: three dots under the title.
-        if root.phase == 2 : Rectangle {
-            x: 62px;
-            y: 60px;
-            width: 42px;
-            height: 6px;
-            for i in 3 : Rectangle {
-                x: i * 14px;
-                width: 6px;
-                height: 6px;
-                border-radius: 3px;
-                background: root.accent;
-                opacity: Motion.reduced || root.step == i ? 1.0 : 0.35;
-            }
-        }
-
-        // Pick: the heard words, the numbered rows, the hint.
-        if root.phase == 3 : Rectangle {
-            x: 16px;
-            y: 60px;
-            width: card.width - 32px;
-            height: 46px;
-            Rectangle {
-                x: 0px;
-                y: 0px;
-                width: 1px;
-                height: parent.height;
-                background: root.accent.with-alpha(0.7);
-            }
-            Text {
-                x: 13px;
-                width: parent.width - 13px;
-                height: parent.height;
-                vertical-alignment: top;
-                text: root.words;
-                font-family: Theme.font-ui;
-                font-size: 17px;
-                color: root.dim;
-                wrap: word-wrap;
-                overflow: elide;
-            }
-        }
-        // The rows scroll when the window was capped to a short work area (rule 1344); at its own height the face has
-        // room for every row and nothing moves.
-        if root.phase == 3 : Flickable {
-            x: 16px;
-            y: root.rows-y;
-            width: card.width - 32px;
-            height: max(0px, card.height - root.rows-y - 12px - 18px - 4px);
-            content-width: self.width;
-            content-height: max(self.height, rows-col.preferred-height);
+        // The rows fade in over the last 45 percent of the grow.
+        rows := Flickable {
+            x: 6px + Px.hair();
+            y: 6px + Px.hair();
+            width: 244px;
+            height: max(0px, parent.height - 12px - 2 * Px.hair());
+            content-height: max(self.height, col.preferred-height);
             interactive: false;
+            opacity: root.open ? 1 : 0;
+            animate opacity { duration: Motion.d(158ms); delay: Motion.d(192ms); easing: ease-out; }
             changed content-y => { root.rows-scroll = -self.content-y; }
-            rows-col := VerticalLayout {
+            col := VerticalLayout {
                 width: parent.width;
-                spacing: 4px;
+                spacing: 0px;
                 alignment: start;
-                for item[i] in root.items : Rectangle {
-                    height: item.header ? 26px : 44px;
+                for item in root.items : Rectangle {
+                    height: item.header ? 20px : 30px;
                     if item.header : Text {
-                        x: 4px;
-                        y: i == 0 ? 2px : 6px;
-                        width: parent.width - 8px;
-                        height: 18px;
+                        x: 9px;
+                        width: parent.width - 18px;
+                        height: parent.height;
+                        vertical-alignment: center;
                         text: item.label;
                         font-family: Theme.font-ui;
-                        font-size: 13px;
+                        font-size: 10.5px;
                         font-weight: 600;
                         color: root.dim;
                         overflow: elide;
@@ -386,26 +265,17 @@ export component DictationWidget inherits Window {
                     if !item.header : WidgetRow {
                         width: parent.width;
                         item: item;
+                        picked: root.chosen == item.id;
                         ink: root.ink;
                         dim: root.dim;
+                        icon: root.icon-ink;
                         accent: root.accent;
+                        accent-ink: root.accent-ink;
+                        light: root.light;
                         chosen(id) => { root.pick(id); }
                     }
                 }
             }
         }
-        if root.phase == 3 : Text {
-            x: 16px;
-            y: card.height - 12px - 18px;
-            width: card.width - 32px;
-            height: 18px;
-            text: "Press a number or click. Esc keeps it unsent.";
-            font-family: Theme.font-ui;
-            font-size: 13px;
-            color: root.dim;
-            wrap: no-wrap;
-        }
     }
-
-    property <bool> ring-on: root.phase == 1;
 }

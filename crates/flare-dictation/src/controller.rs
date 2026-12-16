@@ -29,6 +29,7 @@ use crate::engine::{Reason, TranscribeRequest, TranscribeResult};
 use crate::hotkey::KeyAction;
 use crate::mic::{CaptureFailure, TARGET_RATE};
 use crate::prefs::DictPrefs;
+use crate::tape::EndKind;
 use crate::wav::{encode_wav, tail_samples};
 
 /// The session id of a recording that belongs to no tab (a recording from another app).
@@ -200,6 +201,9 @@ pub struct View {
     pub starting: bool,
     /// A short line for the pill when something needs saying.
     pub message: Option<String>,
+    /// How the last in-tab recording ended, for the chip's end face (2026-12-15 spec, 2.2). Set with the idle view
+    /// that ends it; `None` for an outside recording (the widget has its own) and once a message expires.
+    pub end: Option<EndKind>,
 }
 
 impl View {
@@ -210,6 +214,15 @@ impl View {
             live_text: String::new(),
             starting: false,
             message: None,
+            end: None,
+        }
+    }
+
+    /// The idle view that ends an in-tab recording.
+    pub fn ended(kind: EndKind) -> Self {
+        View {
+            end: Some(kind),
+            ..View::idle()
         }
     }
 }
@@ -455,6 +468,7 @@ impl Controller {
                 if self.view.phase == Phase::Idle && self.view.message.is_some() {
                     let mut v = self.view.clone();
                     v.message = None;
+                    v.end = None;
                     self.show(fx, v);
                 }
             }
@@ -563,7 +577,7 @@ impl Controller {
             Target::Session(session) => {
                 if r.gone {
                     fx.push(Effect::Keep(text));
-                    self.say(fx, now, TAB_CLOSED);
+                    self.say(fx, now, TAB_CLOSED, EndKind::Kept);
                 } else {
                     // A trailing space, so the next dictation (or the next typed word) does not run into this
                     // one. Never a newline: that is Enter.
@@ -571,7 +585,7 @@ impl Controller {
                         session,
                         text: format!("{text} "),
                     });
-                    self.show(fx, View::idle());
+                    self.show(fx, View::ended(EndKind::Done));
                 }
             }
         }
@@ -634,7 +648,7 @@ impl Controller {
             return;
         }
         if self.prefs.model.is_empty() {
-            self.say(fx, now, NO_MODEL);
+            self.say(fx, now, NO_MODEL, EndKind::Error);
             return;
         }
         let paused = self.prefs.pause_media;
@@ -665,6 +679,7 @@ impl Controller {
                 live_text: String::new(),
                 starting: false,
                 message: None,
+                end: None,
             },
         );
         // The engine may have stood down: it warms while you speak, so the words are not waiting on it when
@@ -720,11 +735,19 @@ impl Controller {
         if self.prefs.sounds {
             fx.push(Effect::Cue(Cue::Cancel));
         }
-        if r.target.is_outside() {
+        let outside = r.target.is_outside();
+        if outside {
             fx.push(Effect::Route(RouteResult::Message(CANCELLED.into())));
         }
         self.message_until = None;
-        self.show(fx, View::idle());
+        self.show(
+            fx,
+            if outside {
+                View::idle()
+            } else {
+                View::ended(EndKind::Quiet)
+            },
+        );
     }
 
     fn finish_stop(&mut self, fx: &mut Vec<Effect>) {
@@ -738,16 +761,25 @@ impl Controller {
             .is_some_and(|r| r.samples.len() as f64 >= MIN_SECONDS * f64::from(TARGET_RATE));
         if !long_enough {
             // A brush of the key: dropped silently (the sink is told, the tab is not).
+            let mut outside = false;
             if let Some(r) = self.rec.take() {
                 if r.paused {
                     fx.push(Effect::ResumeMedia);
                 }
-                if r.target.is_outside() {
+                outside = r.target.is_outside();
+                if outside {
                     fx.push(Effect::Route(RouteResult::Message(HEARD_NOTHING.into())));
                 }
             }
             self.message_until = None;
-            self.show(fx, View::idle());
+            self.show(
+                fx,
+                if outside {
+                    View::idle()
+                } else {
+                    View::ended(EndKind::Quiet)
+                },
+            );
             return;
         }
         let id = self.take_id();
@@ -794,12 +826,17 @@ impl Controller {
             self.message_until = None;
             self.show(fx, View::idle());
         } else {
-            self.say(fx, now, message);
+            let kind = if message == HEARD_NOTHING {
+                EndKind::Quiet
+            } else {
+                EndKind::Error
+            };
+            self.say(fx, now, message, kind);
         }
     }
 
-    fn say(&mut self, fx: &mut Vec<Effect>, now: f64, message: &str) {
-        let mut v = View::idle();
+    fn say(&mut self, fx: &mut Vec<Effect>, now: f64, message: &str, end: EndKind) {
+        let mut v = View::ended(end);
         v.message = Some(message.to_string());
         self.message_until = Some(now + MESSAGE_MS);
         self.show(fx, v);
@@ -1438,6 +1475,63 @@ mod tests {
         h.at(10_000.0);
         let fx = h.heard(id, "still here");
         assert_eq!(pastes(&fx), vec![(TAB.into(), "still here ".into())]);
+    }
+
+    #[test]
+    fn an_in_tab_recording_ends_with_the_chips_end_kind() {
+        // Pasted: the check.
+        let mut h = H::new();
+        let id = h.dictate(2.0);
+        h.heard(id, "words");
+        assert_eq!(h.c.view().end, Some(EndKind::Done));
+        // Nothing heard: a quiet end that still says so.
+        let mut h = H::new();
+        let id = h.dictate(2.0);
+        h.heard(id, "[BLANK_AUDIO]");
+        assert_eq!(h.c.view().end, Some(EndKind::Quiet));
+        assert_eq!(message(&h).as_deref(), Some("Heard nothing"));
+        // An engine that fails: the error face.
+        let mut h = H::new();
+        let id = h.dictate(2.0);
+        h.fail(id, Reason::NoEngine);
+        assert_eq!(h.c.view().end, Some(EndKind::Error));
+        // The tab closed: kept and copied.
+        let mut h = H::new();
+        let id = h.dictate(2.0);
+        h.ev(Event::TabGone(TAB.into()));
+        h.heard(id, "words");
+        assert_eq!(h.c.view().end, Some(EndKind::Kept));
+        // Cancelled, and a brush of the key: quiet, no words.
+        let mut h = H::new();
+        h.listen();
+        h.ev(Event::Key(KeyAction::Cancel));
+        assert_eq!(h.c.view().end, Some(EndKind::Quiet));
+        assert_eq!(h.c.view().message, None);
+        let mut h = H::new();
+        h.listen();
+        h.ev(Event::Key(KeyAction::Stop));
+        assert_eq!(h.c.view().end, Some(EndKind::Quiet));
+        // A new recording clears the end; an outside recording never sets one.
+        h.listen();
+        assert_eq!(h.c.view().end, None);
+        let mut h = H::new();
+        h.listen_outside();
+        h.speak(2.0);
+        let fx = h.ev(Event::Outside(OutsideAction::Stop));
+        let id = final_id(&fx).expect("a final");
+        h.heard(id, "words");
+        assert_eq!(h.c.view().end, None);
+    }
+
+    #[test]
+    fn a_message_expiring_clears_the_end() {
+        let mut h = H::new();
+        let id = h.dictate(2.0);
+        h.fail(id, Reason::NoEngine);
+        assert_eq!(h.c.view().end, Some(EndKind::Error));
+        h.at(MESSAGE_MS + 1.0).tick();
+        assert_eq!(h.c.view().end, None);
+        assert_eq!(h.c.view().message, None);
     }
 
     #[test]

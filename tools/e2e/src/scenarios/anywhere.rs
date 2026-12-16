@@ -44,10 +44,11 @@ fn pause(ctx: &mut Ctx, ms: u64) {
     });
 }
 
-/// PT's `card.textContent`: the widget's head line, words, rows (number, label, folder, chip) and headers, joined.
+/// The widget's words: its face's label, the words, the toast, the picker's group lines and rows (number, tab name,
+/// folder), joined. The picker draws only the number and the name; the probe still reports the rest.
 pub fn widget_text_of(w: &Value) -> String {
     let mut parts: Vec<String> = Vec::new();
-    for key in ["title", "text"] {
+    for key in ["title", "text", "toast"] {
         if let Some(s) = w[key].as_str() {
             parts.push(s.to_string());
         }
@@ -61,7 +62,7 @@ pub fn widget_text_of(w: &Value) -> String {
         if let Some(n) = r["n"].as_i64() {
             parts.push(n.to_string());
         }
-        for key in ["label", "folder", "chip", "reason"] {
+        for key in ["label", "folder"] {
             if let Some(s) = r[key].as_str() {
                 parts.push(s.to_string());
             }
@@ -517,7 +518,8 @@ mod tests {
             "title": "Send to",
             "text": "hello",
             "headers": ["Flare (Dev)"],
-            "rows": [{"n": 1, "label": "alpha", "folder": "dir", "chip": "", "reason": ""}],
+            "toast": "",
+            "rows": [{"n": 1, "label": "alpha", "folder": "dir", "agent": 1}],
         });
         let t = widget_text_of(&w);
         assert!(t.contains("Send to") && t.contains("hello") && t.contains("Flare (Dev)"));

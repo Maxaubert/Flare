@@ -466,9 +466,9 @@ Flare-only tests (not in Appendix C), the same count method:
 | `flare/src/dictation_page.rs` | 4 | 24 | the `DictationPage` provider |
 | `flare/src/dictation_ctl.rs` | 37 | 22, 25, 27 | the controller on the UI thread: key path, paste, pill, Settings actions, the e2e seams |
 | `flare/src/dictation_widget.rs` | (in `ui_tests`) | 26 | the widget window (its tests are in the next rows) |
-| `flare/src/ui_tests/dictation_pill.rs` | 8 | 23 | the pill and the tab mark at all eight scales |
+| `flare/src/ui_tests/dictation_chip.rs` | 21 | 23, chip spec 2026-12-15 | the Tape chip, its toast and the tab mark at all eight scales |
 | `flare/src/ui_tests/dictation_page.rs` | 9 | 25 | the page's controls at all eight scales |
-| `flare/src/ui_tests/dictation_widget.rs` | 16 | 26 | the widget's card, faces, inks and focus, at all eight scales |
+| `flare/src/ui_tests/dictation_widget.rs` | 28 | 26, chip spec 2026-12-15 | the widget's chip and picker 09, sizes, inks and focus, at all eight scales |
 | `flare/src/e2e_probes/dictation.rs` | 17 | 27 | the dictation probes the e2e reads |
 | `flare-dictation/tests/host.rs` | (1 ignored) | 14 | `the_real_host_answers_like_parakeet_cli` needs `vendor/whisper` and the q4 model |
 

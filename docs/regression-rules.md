@@ -114,7 +114,7 @@ builds it; `docs/parity.md` holds the matching checklist lines.
 
 ## Dictation
 
-86. **Only the final text is pasted; partials are shown only; never Enter.** Native: the pill reads partials from the engine channel; only the final result reaches the pty write path, through the paste sanitiser with bracketed markers; a test asserts no CR, LF or ESC reaches the pty. Source: core/renderer/lib/dictation.ts; dictationClean.ts.
+86. **Only the final text is pasted; partials are shown only; never Enter.** Native: the chip reads partials from the engine channel and gives them to screen readers as its accessible description, never drawn (2026-12-15 chip spec; held by `the_live_words_are_the_chips_description`); only the final result reaches the pty write path, through the paste sanitiser with bracketed markers; a test asserts no CR, LF or ESC reaches the pty. Source: core/renderer/lib/dictation.ts; dictationClean.ts.
 87. **Off means off.** Native: no key handler, process or download while off; switching off or quitting kills whisper-server, parakeet-cli and the media helper, via a Job Object with kill-on-close so a crashed Flare orphans nothing. Source: dictation.ts armDictation; dictationEngine.ts.
 88. **The hotkey is a solo hold for bare modifiers so AltGr typing never records, and its Alt keyup is always swallowed.** Native: read physical key codes (winit `KeyCode` or Win32 scan codes), ControlLeft within 50 ms of AltRight is forgiven, the Alt key-up and key-down for the dictation key are consumed so no lone Alt reaches DefWindowProc; verify on a Norwegian layout. Source: core/renderer/lib/dictationKey.ts.
 89. **A dictation key is never a key that types or a chord the terminal owns.** Native: `usable_hotkey` is checked on capture and on read from settings. Source: dictationKey.ts usableHotkey (#27).
@@ -330,7 +330,11 @@ above the other windows, never navigates, and lets clicks through except while t
 focus from the app in front, so the key keeps working where you are. It takes the scaling of the monitor it opens on.
 Native: `crates/flare/src/dictation_widget.rs` (`show_now`, `click_through`, `keep_style`). Held by
 `the_window_never_takes_focus`, `the_style_is_never_active_off_the_taskbar_and_on_top`,
-`the_card_is_480_wide_and_the_heights_follow_the_state` (at all eight scales) and `the_bounds_follow_the_scale_of_the_monitor`.
+`the_window_fits_each_face_at_all_eight_scales`, `the_window_takes_each_faces_size` and
+`the_bounds_follow_the_scale_of_the_monitor`. Since the 2026-12-15 chip spec the window is not 480 wide: it fits each
+face (the chip 116 x 56, the chip with its toast, the picker 312 wide) and keeps the chip's bottom edge 22 css px above
+the work area's foot (`widget_size`, `bounds_for`); it grows before the picker opens and shrinks after it folds
+(`the_window_grows_before_the_picker_and_shrinks_after_the_fold`).
 Source: overlay.ts, overlay.css (N18).
 185. **The e2e never installs the keyboard hook.** A run under `--e2e` starts no hook; the scenario's keys reach the
 reducer only through the test seam (`DictLine` lines and `DictRoute`), and every key still takes the one path the real key
@@ -595,7 +599,8 @@ platform-3); rule 41.
 
 224. **Dictated words that cannot be sent are kept, never dropped** (owner, 2026-10-23: the owner dictated 1m42s from
 outside Flare, no Claude tab was open, the note said "No Claude session to send to" and the words were gone). Every
-finished transcript that ends unsent is copied to the clipboard and the widget note says so: no Claude session, Esc or
+finished transcript that ends unsent is copied to the clipboard and the toast above the chip says so, in the same
+words (the 2026-12-15 chip spec turned the notes into toasts; `toast_of_note` in `flare-dictation/src/tape.rs`): no Claude session, Esc or
 the 30 s timeout on the picker, a refused or failed checked send, a copy of the app that has closed. A picker that is
 dismissed, a new recording that replaces words still waiting, a newer text over an older one, and switching dictation
 off with words waiting copy them too, with no note. "Cancelled", "Heard nothing", a paste and a successful send copy
@@ -2233,7 +2238,7 @@ authorization with `+[AVCaptureDevice authorizationStatusForMediaType:]` only (n
 silence, which would read as "Heard nothing"); never asked lets the open go ahead, and the system's own question then
 comes once, worded by the bundle's `NSMicrophoneUsageDescription` (phase 8's Info.plist). The Settings row says
 "Microphone access is off. Turn it on in System Settings > Privacy & Security > Microphone." when the page lists the
-microphones and when a Test is refused; the pill keeps Prism Terminal's words. Held by
+microphones and when a Test is refused; the toast above the chip keeps Prism Terminal's words. Held by
 `access_that_is_off_refuses_before_any_device_is_touched`, `the_authorization_status_means_what_apple_says`,
 `reading_the_access_asks_nothing_and_answers`, `access_that_is_off_names_the_settings_pane_and_nothing_else_is_a_problem`
 and `the_mac_microphone_records_from_input_only_and_never_asks_by_itself`. Source: macOS port phase 7 (2026-11-09).
@@ -5637,7 +5642,9 @@ fake `security` and `codesign`. Held by `the_mac_stage_script_refuses_a_bundle_t
 `the_mac_stage_script_signs_with_the_keychains_developer_id_and_prefers_the_owners_team` and
 `the_mac_stage_script_refuses_to_build_ad_hoc_unless_allowed` and
 `the_mac_stage_script_refuses_a_partly_signed_or_broken_developer_id_bundle` (`crates/flare-update/tests/stage_script.rs`).
-1344. **The dictation pick card never leaves the top of a short screen.** Audit #18 (issue #306): a pick face is
+1344. **The dictation pick card never leaves the top of a short screen.** (Amended 2026-12-15 by the chip spec: the
+picker is 2 + 12 + 30 per row + 20 per group line tall in a window 50 px taller, with no title, words or hint; the cap
+and the scroll stay, held by the same two tests.) Audit #18 (issue #306): a pick face is
 196 + 48 per row + 30 per group tall, and `bounds_for` put it 16 px above the work area's foot with no floor, so 9 rows
 on a short screen pushed the title and the heard words off the top or onto the monitor above. `bounds_for`
 (`crates/flare/src/dictation_widget.rs`) now caps the height to the work area and keeps the top at or under its top.
@@ -8174,3 +8181,17 @@ id for a to-do nobody would see. The page now holds at most 50: past them `add_t
 to-dos): tick some off first" and the tab menu's "Add to-do" adds nothing; the tool's description says so. Held by
 `the_todo_sample_refuses_a_to_do_past_the_fifty_it_shows` (`plugin_samples.rs`), which runs the page's script under
 Node with a stub `window.flare` (CI has Node; without it the test passes only off CI).
+
+1393. **The dictation chip and picker follow the theme.** Every colour the Tape chip, its toast and picker 09 draw is a
+theme token (`side-flat`, `divider`, `line`, `text`, `text-soft`, `dim`, `icon`, `accent`, `accent-hi`, `accent-ink`) or
+the failed agent colour, the Flare flame watermark included (accent at 7 percent on dark, accent-hi at 9 percent on
+light); the agent marks in a picker row are one tone in the icon ink (the accent ink on the picked row), never their
+brand colours; no status (working, asking, disabled) shows anywhere in the picker, and every row can be picked. The
+widget window has no theme of its own: the inks are handed over at each outside start (N32). Native:
+`crates/flare/ui/tape_chip.slint`, `crates/flare/ui/dictation_widget.slint`, `AgentIcon`'s `tint` in `tabmark.slint`,
+`dictation_widget::inks_of`. Held by `every_colour_is_a_theme_token_in_three_themes` (`ui_tests/dictation_chip.rs`),
+`the_agent_marks_are_tinted_with_the_theme`, `the_flame_watermark_is_theme_tinted_and_faint`,
+`the_card_wears_the_inks_it_is_given` (`ui_tests/dictation_widget.rs`) and
+`pick_rows_numbers_the_rows_and_disables_none_not_even_an_asking_tab` (`flare-dictation/src/route.rs`). Source: Max,
+2026-12-15 (picker 09: "minimal, clean, sleek, shows tab names, theme-adaptive with the Flare logo, no finished or
+question status"; docs/superpowers/specs/2026-12-15-dictation-chip-and-picker-design.md).

@@ -1,0 +1,18 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Picker 11</title>
+<link rel="stylesheet" href="common.css">
+<style>
+.v{width:256px;padding:6px}
+.v .wm{right:-28px;bottom:-46px;opacity:.09}
+.v .row{height:30px;padding:0 9px;gap:9px;border-radius:7px;border:1px solid transparent}
+.v .slot{width:13px;height:16px;flex:none;display:grid;place-items:center}
+.v .on{background:color-mix(in srgb,var(--accent) 8%,transparent);border-color:color-mix(in srgb,var(--accent) 55%,transparent)}
+.v .on .nm{font-weight:600}
+</style></head><body>
+<script src="art.js"></script>
+<script>
+window.VARIANT = { no: "11", name: "All three, brand on the pick", line: "Every mark is theme-tinted until its row is picked; then it shows its own colours. The flame takes the picked digit, a faint flame (9 percent) rises bottom right, and the picked row has an accent outline. Colour only where your eyes are.",
+  render: H => `<div class="pk v"><span class="wm">${H.flame(120)}</span>${H.TABS.map(t => `<div class="row ${t.picked ? "on" : ""}">${H.agent(t.agent, 15, t.picked ? "brand" : "tint")}${H.name(t)}<span class="sp"></span><span class="slot">${t.picked ? H.flame(13) : H.dg(t)}</span></div>`).join("")}</div>` };
+</script>
+<script src="common.js"></script>
+</body></html>

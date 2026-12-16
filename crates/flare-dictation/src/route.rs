@@ -54,8 +54,10 @@ pub enum Route {
     Pick(Vec<SendTab>),
 }
 
-/// One row of the picker. `disabled` names why a row cannot be picked; `group` is the copy's name when the list has
-/// more than one copy (the header), else `None`.
+/// One row of the picker. Every row can be picked (2026-12-15: no status, no disabled rows); a tab that cannot take
+/// the words when picked is refused by the send (`typeable`) and the words are copied. `state` stays out of the UI
+/// (the crumb may log it). `agent` is the tab's agent (`claude`, `codex`, `agy`), for the row's mark. `group` is
+/// the copy's name when the list has more than one copy (the header), else `None`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OverlayRow {
     pub id: String,
@@ -63,7 +65,7 @@ pub struct OverlayRow {
     pub label: String,
     pub folder: String,
     pub state: Option<String>,
-    pub disabled: Option<String>,
+    pub agent: Option<String>,
     pub lead: bool,
     pub group: Option<String>,
 }
@@ -157,8 +159,8 @@ pub fn paste_of(text: &str) -> String {
     format!("\u{1b}[200~{}\u{1b}[201~", sanitize_paste(&lf))
 }
 
-/// The picker's rows: grouped by copy in the order the copies first appear, numbered 1 to 9 across the groups, a row
-/// that is asking disabled.
+/// The picker's rows: grouped by copy in the order the copies first appear, numbered 1 to 9 across the groups. No row
+/// is disabled: an asking tab is listed like any other, and the send refuses it when picked (the words are copied).
 pub fn pick_rows(tabs: &[SendTab]) -> Vec<OverlayRow> {
     let mut order: Vec<Option<String>> = Vec::new();
     for t in tabs {
@@ -178,8 +180,7 @@ pub fn pick_rows(tabs: &[SendTab]) -> Vec<OverlayRow> {
             label: t.label.clone(),
             folder: folder_tail(&t.cwd),
             state: t.state.clone(),
-            disabled: (t.state.as_deref() == Some("question"))
-                .then(|| "Waiting on a question: answer it there first".to_string()),
+            agent: t.agent.clone(),
             lead: t.orchestrator,
             group: if many { t.copy.clone() } else { None },
         })
@@ -519,7 +520,7 @@ mod tests {
     }
 
     #[test]
-    fn pick_rows_numbers_the_rows_and_disables_a_tab_that_is_asking() {
+    fn pick_rows_numbers_the_rows_and_disables_none_not_even_an_asking_tab() {
         let web = SendTab {
             id: "p2".into(),
             label: "Web".into(),
@@ -541,7 +542,7 @@ mod tests {
                     r.n,
                     r.label.as_str(),
                     r.folder.as_str(),
-                    r.disabled.is_some(),
+                    r.agent.as_deref() == Some("claude"),
                     r.lead,
                 )
             })
@@ -549,7 +550,7 @@ mod tests {
         assert_eq!(
             got,
             vec![
-                (1, "Wind", "src\\wind", false, true),
+                (1, "Wind", "src\\wind", true, true),
                 (2, "Web", "b\\web", true, false)
             ]
         );

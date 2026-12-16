@@ -31,4 +31,5 @@ pub mod privacy;
 pub mod route;
 pub mod service;
 pub mod store;
+pub mod tape;
 pub mod wav;
