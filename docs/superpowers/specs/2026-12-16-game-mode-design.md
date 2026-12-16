@@ -14,7 +14,8 @@ Plan: at the end of this file.
 
 ## What game mode does
 
-While it is on, every program in Flare's tabs (the shells, Claude Code, cargo, tests, everything they started):
+While it is on, every program in Flare's tabs (Claude Code, cargo, tests, everything the shells started; the shells
+themselves are left as they are, see "Found while building" below):
 
 - runs at the lowest CPU priority (the idle class),
 - is held to a hard CPU cap together: 25 percent of the machine by default; 10, 25 or 50 in the plugin's store

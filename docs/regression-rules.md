@@ -6368,7 +6368,7 @@ again (`chrome_apply::apply_chrome` calls `plugin_chrome::repaint`). One tint pe
 
 1681. **A top-bar action with `"label": true` shows its words beside its icon and has no tooltip.** The manifest takes
 `label` only as a bool and only on an action whose `where` holds `top-bar`. The chip is as wide as its words (7 + 14 +
-5 + the words + 9 px), the plugins' corner keeps its 10 px gap from the window buttons, and the corner's width is known
+5 + the words + 9 px, or 9 + the words + 9 px with no icon), the plugins' corner keeps its 10 px gap from the window buttons, and the corner's width is known
 before the first frame (three fixed slots, not a repeater). The words stop at 120 px, cut with an ellipsis, so three
 long titles never push the tabs off the bar (`long_labels_are_cut_so_the_tabs_keep_their_room`). Hover asks for no
 tooltip (tooltips are for icons only).

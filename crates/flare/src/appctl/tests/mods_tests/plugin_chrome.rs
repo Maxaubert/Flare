@@ -150,6 +150,69 @@ fn limits_need_their_permission_a_cap_in_range_and_go_with_their_plugin() {
     );
 }
 
+/// Rules 1680 and 1682: the person holds `limits` (or `chrome`) back on the plugin's details sheet while it holds a
+/// limit and a tint: both go at once (its token is renewed and its pages restart), and a set without the permission is
+/// forbidden after.
+#[test]
+fn holding_a_permission_back_in_settings_lifts_the_limit_and_the_tint() {
+    let (f, _a, _b) = two_tabs();
+    let slot = with_fake(&f);
+    let _w = world(&f, |r| chrome_plugin(r, "game", &["chrome", "limits"]));
+    turn(&f, "game", true);
+    bg_up(&f, &slot, "game");
+    let held = flare_term::limits::Limiter::supported();
+    bg_call(
+        &f,
+        &slot,
+        "game",
+        1,
+        "chrome.tint",
+        json!({"color": "accent"}),
+    );
+    if held {
+        bg_call(&f, &slot, "game", 2, "limits.set", json!({"cpu": 25}));
+        assert_eq!(f.ctl.borrow().limit_picks.now(), Some(25));
+    }
+    assert_eq!(tinted(&f), (true, 1));
+    for key in ["limits", "chrome"] {
+        if key == "chrome" {
+            // Its page started again without `limits`: it tints once more, then `chrome` is held back too.
+            bg_call(
+                &f,
+                &slot,
+                "game",
+                3,
+                "chrome.tint",
+                json!({"color": "warn"}),
+            );
+            assert_eq!(tinted(&f), (true, 2));
+        }
+        mods_msg(
+            &f,
+            ModsMsg::SetChoice {
+                id: "game".into(),
+                key: key.into(),
+                value: "off".into(),
+            },
+        );
+        f.pump();
+        assert_eq!(
+            f.ctl.borrow().limit_picks.now(),
+            None,
+            "{key} off: no limit"
+        );
+        assert_eq!(tinted(&f), (false, 0), "{key} off: the bar is plain");
+        bg_up(&f, &slot, "game");
+        let (m, p) = if key == "limits" {
+            ("limits.set", json!({"cpu": 25}))
+        } else {
+            ("chrome.tint", json!({"color": "accent"}))
+        };
+        let r = bg_call(&f, &slot, "game", 10, m, p);
+        assert_eq!(code_of(&r), "forbidden", "{key} held back: {r}");
+    }
+}
+
 #[test]
 fn the_agent_never_tints_the_bar_or_limits_the_tabs() {
     let (f, a, _b) = two_tabs();
