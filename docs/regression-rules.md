@@ -6371,3 +6371,16 @@ widget window has no theme of its own: the inks are handed over at each outside 
 `pick_rows_numbers_the_rows_and_disables_none_not_even_an_asking_tab` (`flare-dictation/src/route.rs`). Source: Max,
 2026-12-15 (picker 09: "minimal, clean, sleek, shows tab names, theme-adaptive with the Flare logo, no finished or
 question status"; docs/superpowers/specs/2026-12-15-dictation-chip-and-picker-design.md).
+
+1394. **Only one dictation chip is ever on screen.** A recording started by the "Dictate from any app" key is drawn by
+the widget window alone, wherever the key was pressed: with another app in front, and with Flare itself in front (the
+hook reads the key there too). Flare's in-tab Tape chip shows nothing for it (`chip_face` is 0 for an `OUTSIDE`
+session) and its frame clock does not run. The window's own key (no "any app") shows the in-tab chip only, never the
+widget. With Flare in front the words still go to the front tab, and the widget ends with "Typed into the tab in
+front" (spec section 4). Native: `dictation_ctl::chip_face`, `Dict::set_view`, `Dict::sync_chip_clock`. Held by
+`the_any_app_key_with_another_app_in_front_shows_one_chip_the_widget`,
+`the_any_app_key_with_flare_in_front_shows_one_chip_and_types_into_the_front_tab`,
+`the_any_app_key_with_flare_in_front_and_no_shell_picks_in_the_widget_only`, `the_window_key_shows_the_in_tab_chip_only`
+(`dictation_ctl.rs`, each step asserts that the two never show together) and
+`the_chip_face_follows_the_state_and_transcribing_wins_over_listening` (`e2e_probes/dictation.rs`). Source: Max,
+2026-12-16 (screenshot of the installed #413 build: "there are two widgets when doing dictation").
