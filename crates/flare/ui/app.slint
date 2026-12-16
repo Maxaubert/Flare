@@ -171,8 +171,10 @@ component TopChip inherits Rectangle {
     property <bool> tinted: BarTint.on;
     // What the icon and the words are drawn in.
     property <color> face: root.on ? (root.tinted ? BarTint.fill : Theme.accent-hi) : root.ink;
+    // The words stop at 120 px, cut with an ellipsis: three long titles must not push the tabs off the bar.
+    property <length> words-w: min(words.preferred-width, 120px);
     // Its width: the layout it sits in reads it from here (a `width` set inside a component is not its preferred one).
-    out property <length> want-w: root.worded ? Px.snap(7px + 14px + 5px + words.preferred-width + 9px) : 26px;
+    out property <length> want-w: root.worded ? Px.snap((root.cmd != "" ? 7px + 14px + 5px : 9px) + root.words-w + 9px) : 26px;
     height: 22px;
     border-radius: 11px;
     border-width: Px.hair();
@@ -210,8 +212,10 @@ component TopChip inherits Rectangle {
     words := Text {
         visible: root.worded;
         x: root.cmd != "" ? Px.snap(7px + 14px + 5px) : Px.snap(9px);
+        width: root.words-w;
         height: root.height;
         text: root.label;
+        overflow: elide;
         font-family: Theme.font-ui;
         font-size: 11.5px;
         font-weight: root.on ? 600 : 400;

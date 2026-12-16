@@ -86,7 +86,9 @@ Flare quits. The plugin needs no `process` (full control), and no tab's process 
 Found while building: the shells' kill-on-close job allows silent breakaway, so the programs a shell starts (cargo,
 claude) are not in it, and a cap on it would hold only the shells. So Flare makes a second job of its own (not
 kill-on-close, not nested) for the programs under the shells, and a worker walks the tabs' process trees every second
-(by parent pid, skipping a reused pid) to put new programs in it. The shells get the priorities only. If Flare
+(by parent pid, skipping a reused pid) to put new programs in it. The shells themselves are left as they are
+(review, 2026-12-16): Windows hands a parent's idle class and low memory and I/O priority to every child, so a held
+shell would leave a program no walk saw (one whose parent ended at once, as `code .` does) at idle after off. If Flare
 crashes while game mode is on, a program that broke away from the tabs' job (a window opened from a tab, say) keeps
 the cap until it ends: the job's handle is gone with Flare. A normal quit lifts everything.
 

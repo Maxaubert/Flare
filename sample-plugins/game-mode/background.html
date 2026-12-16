@@ -32,9 +32,12 @@
     ]).catch(function () {});
   }
 
-  // Turns game mode to `want`, with a new cap when one is given. Resolves with {on, cpu} or rejects with a reason.
-  function turn(want, cap) {
+  // Turns game mode to `want` (true, false, or 'flip': the other way from where the turns before it left it), with a
+  // new cap when one is given. Resolves with {on, cpu} or rejects with a reason.
+  function turn(asked, cap) {
     var run = function () {
+      // A flip is read when its turn comes, so two quick clicks are on and then off, not on twice.
+      var want = asked === 'flip' ? !on : asked;
       if (CAPS.indexOf(cap) >= 0 && cap !== cpu) {
         cpu = cap;
         flare.call('storage.set', { key: 'cpu', value: cpu }).catch(function () {});
@@ -79,7 +82,7 @@
   }
 
   flare.on('action', function (e) {
-    if (e && (e.key === 'game' || e.key === 'menu')) { turn(!on).catch(function () {}); }
+    if (e && (e.key === 'game' || e.key === 'menu')) { turn('flip').catch(function () {}); }
   });
 
   flare.on('tool', function (call) {

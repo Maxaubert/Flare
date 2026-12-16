@@ -209,6 +209,28 @@ fn labelled(checked: bool) -> Vec<PluginButton> {
     }]
 }
 
+/// Rule 1681: a labelled button's words stop at 120 px (cut with an ellipsis), so three plugins with long titles (80
+/// characters each is allowed) never push the tabs off the bar.
+#[test]
+fn long_labels_are_cut_so_the_tabs_keep_their_room() {
+    for vertical in [false, true] {
+        let h = window(vertical, "pt-default");
+        let long: Vec<PluginButton> = (0..3)
+            .map(|i| PluginButton {
+                label: format!("{i} {}", "Words ".repeat(13)).into(),
+                ..labelled(false).remove(0)
+            })
+            .collect();
+        h.comp
+            .set_plugin_top_buttons(ModelRc::new(VecModel::from(long)));
+        h.advance(0);
+        let w = h.comp.get_plugin_bar_w();
+        // Three chips of 7 + 14 + 5 + 120 + 9 px, 4 px apart, and the 10 px gap.
+        let most = 3.0 * (7.0 + 14.0 + 5.0 + 120.0 + 9.0) + 2.0 * 4.0 + 10.0;
+        assert!(w <= most + 1.0, "{vertical}: {w} > {most}");
+    }
+}
+
 #[test]
 fn a_labelled_button_is_wider_shows_its_words_and_asks_for_no_tooltip() {
     for vertical in [false, true] {

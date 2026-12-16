@@ -3481,8 +3481,9 @@ able to see in the terminal that i'm in game mode since it's bad if it's left on
   with no tooltip; checked on a tinted bar it is a pill filled with the bar's ink. The plugins' corner holds three
   fixed slots, each as wide as its words. Code: `TopChip` and `PluginBar` in `app.slint`, `plugin_ui.rs`.
 - **`limits.set` and `limits.clear` (the `limits` permission, rule 1682, Windows only).** While a plugin holds a limit,
-  every program in Flare's tabs gets the idle priority class, low memory priority and very low I/O priority; the
-  programs under the shells are put in a job object of Flare's own with a hard CPU cap (5 to 100 percent). A worker
+  every program under the tabs' shells gets the idle priority class, low memory priority and very low I/O priority
+  (the shells themselves are left as they are, so nothing inherits the idle class from them), and is put in a job
+  object of Flare's own with a hard CPU cap (5 to 100 percent). A worker
   looks every second for new programs. Clearing it, or the plugin going, puts each program back as it was. Flare holds
   the limit (no helper program), so a crashed plugin cannot leave it on, and quitting Flare lifts it. Code:
   `flare-term/src/limits.rs` (`Limiter`), `appctl/plugins_glue.rs`.

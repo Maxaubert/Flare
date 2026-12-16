@@ -923,6 +923,9 @@ mod tests {
             "Game mode is for Windows only.",
             "'tool'",
             "'action'",
+            // A click flips from where the turns before it left game mode, not from where it was at the click.
+            "turn('flip')",
+            "asked === 'flip' ? !on : asked",
         ] {
             assert!(page.contains(uses), "the game-mode page uses {uses}");
         }

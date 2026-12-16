@@ -479,8 +479,9 @@ came from it; `../../sample-plugins/game-mode/` uses both. Spec: `../superpowers
   now), or `{cleared, color}` for `off`; a colour not on the list is `bad_params` and the message lists the names.
   The agent never can.
 - **`limits.set {cpu}` and `limits.clear {}` (`limits`, rule 1682).** While a plugin holds a limit, every program in
-  Flare's tabs (each shell and what it starts, grandchildren included) gets the idle priority class and low memory
-  and disk priority, and the programs under the shells share a hard CPU cap of `cpu` percent of the machine (5 to
+  Flare's tabs (what each shell starts, grandchildren included; the shells themselves are left as they are, so no
+  program inherits the idle class from one and keeps it after off) gets the idle priority class and low memory
+  and disk priority, and they share a hard CPU cap of `cpu` percent of the machine (5 to
   100) through a Windows job object of Flare's own. Programs that start while it holds are held too (Flare looks every
   second). `limits.clear`, the plugin turned off or removed, or its page ending puts each program back as it was (a
   program that started while it held gets the normal priorities). Flare itself and its WebView2 pages are never held.

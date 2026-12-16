@@ -7,9 +7,11 @@
 //!   no job of Flare's. They are put in the limit's own job: one per Flare process, made at the first limit, never
 //!   kill-on-close (Flare's end must not end a program the person opened from a tab) and never nested under the shell
 //!   job. What a member starts later is a member too, so a build's compilers are held from their first instruction.
-//!   The shells themselves get the priorities but stay out of the job (putting them in would nest it under the shell
-//!   job and make every program in it end with Flare). Flare's own process, its web views and the plugins' helpers
-//!   are no shell's children and are never touched.
+//!   The shells themselves are left alone: out of the job (putting them in would nest it under the shell job and make
+//!   every program in it end with Flare), and at their own priorities, because Windows hands a parent's idle class,
+//!   low memory and very low I/O priority to every child, and a child no walk saw would keep them after off (tested
+//!   2026-12-16). Flare's own process, its web views and the plugins' helpers are no shell's children and are never
+//!   touched.
 //! - **The walk.** While a limit is on, a worker walks the process table once a second: every process whose parent
 //!   is a root or a process already found (and that was born after that parent, so a reused pid is no parent) joins
 //!   the job and gets the priorities. A program whose parent ended before the walk saw it is missed (a daemon a
@@ -435,10 +437,11 @@ mod imp {
         pub job: Job,
         pub cap: Option<u8>,
         /// When the limit came on (process start-time units): a process older than this is recorded.
-        on_since: u64,
+        pub(super) on_since: u64,
         own: HashMap<u32, Own>,
-        /// The pids touched while on (to put back the ones that are not recorded).
-        touched: HashSet<u32>,
+        /// The processes touched while on, by pid with their start time (to put back the ones that are not recorded,
+        /// and never a later process that got the pid).
+        pub(super) touched: HashMap<u32, u64>,
     }
 
     /// Now, in the units of a process's start time.
@@ -457,7 +460,7 @@ mod imp {
                 cap: None,
                 on_since: 0,
                 own: HashMap::new(),
-                touched: HashSet::new(),
+                touched: HashMap::new(),
             })
         }
 
@@ -472,8 +475,8 @@ mod imp {
             Ok(())
         }
 
-        /// One walk while on: every root gets the priorities, every program under one joins the job too. A process is
-        /// recorded at its first sight if it was running before the limit came on.
+        /// One walk while on: every program under a root joins the job and gets the priorities; the roots are left
+        /// alone. A process is recorded at its first sight if it was running before the limit came on.
         pub fn walk(&mut self, roots: &[u32]) {
             if self.cap.is_none() {
                 return;
@@ -484,10 +487,11 @@ mod imp {
                 .copied()
                 .filter(|r| rows.iter().any(|x| x.pid == *r))
                 .collect();
+            // The shells themselves are left as they are: Windows hands a parent's idle class, low memory and very
+            // low I/O priority to every child it starts, so a shell held back would give them to a program no walk
+            // ever sees (one that comes in the last second, or whose parent ends at once, as `code .` and `start`
+            // do), and that program would keep them after off (tested 2026-12-16).
             let under = descendants(&rows, &live_roots, &started_of);
-            for pid in live_roots.iter().copied() {
-                self.hold_one(pid, false);
-            }
             for pid in under {
                 self.hold_one(pid, true);
             }
@@ -500,9 +504,7 @@ mod imp {
         fn hold_one(&mut self, pid: u32, join: bool) {
             let Some(p) = Proc::open(pid) else { return };
             let started = p.started();
-            if !self.touched.contains(&pid)
-                || self.own.get(&pid).is_some_and(|o| o.started != started)
-            {
+            if self.touched.get(&pid) != Some(&started) {
                 if started != 0 && started < self.on_since {
                     self.own.insert(
                         pid,
@@ -516,7 +518,7 @@ mod imp {
                 } else {
                     self.own.remove(&pid);
                 }
-                self.touched.insert(pid);
+                self.touched.insert(pid, started);
             }
             if join && !p.in_job(&self.job) {
                 // Refused when it is in a job of another tree: it still gets the priorities.
@@ -537,15 +539,19 @@ mod imp {
         /// normal priorities.
         pub fn off(&mut self) -> std::io::Result<()> {
             let r = self.job.set_cap(None);
-            let mut pids: HashSet<u32> = std::mem::take(&mut self.touched);
-            pids.extend(self.job.pids());
-            for pid in pids {
+            // The job's members are ours whatever their pid (0: no start time to match).
+            let mut pids: HashMap<u32, u64> = std::mem::take(&mut self.touched);
+            for pid in self.job.pids() {
+                pids.insert(pid, 0);
+            }
+            for (pid, seen) in pids {
                 let Some(p) = Proc::open(pid) else { continue };
-                let own = self
-                    .own
-                    .get(&pid)
-                    .copied()
-                    .filter(|o| o.started == p.started());
+                let started = p.started();
+                // A touched process that ended, its pid now another's: that one is left as it is.
+                if seen != 0 && started != seen {
+                    continue;
+                }
+                let own = self.own.get(&pid).copied().filter(|o| o.started == started);
                 match own {
                     Some(o) => {
                         p.set_class(o.class);
@@ -710,8 +716,9 @@ mod imp {
                 shared.cv.notify_all();
                 return;
             }
-            // Wake for a change of what is wanted, or walk again in a second while on.
-            if st.want == want {
+            // Wake for a change of what is wanted, or walk again in a second while on. A stop that came while this
+            // pass worked (its wake-up was missed) is taken now, not after the wait: the quit waits 2 s at most.
+            if st.want == want && !st.stop {
                 let wait = if want.is_some() {
                     WALK_EVERY
                 } else {
@@ -726,6 +733,7 @@ mod imp {
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
+    use std::collections::HashSet;
     use std::os::windows::process::CommandExt;
     use std::process::{Child, Command, Stdio};
     use std::time::{Duration, Instant};
@@ -774,8 +782,9 @@ mod tests {
         let _ = child.wait(); // sync-ok: test code only
     }
 
-    /// Rule 1682: on, the root gets the idle class, low memory and very low I/O; its program also joins the job,
-    /// which has the hard cap; off, the cap is gone and each is as it was (the program's own below-normal class back).
+    /// Rule 1682: on, the root's program gets the idle class, low memory and very low I/O and joins the job, which has
+    /// the hard cap, and the root itself is left as it was; off, the cap is gone and each is as it was (the program's
+    /// own below-normal class back).
     #[test]
     fn a_limit_holds_a_tree_back_and_off_puts_each_back_as_it_was() {
         let (child, kid) = tree();
@@ -793,11 +802,14 @@ mod tests {
         assert_eq!(h.job.cap(), Some(25));
         assert!(k.in_job(&h.job), "the program joins the job");
         assert!(!r.in_job(&h.job), "the root stays out of it");
-        for p in [&k, &r] {
-            assert_eq!(p.class(), IDLE_PRIORITY_CLASS);
-            assert_eq!(p.memory(), Some(MEMORY_PRIORITY_LOW));
-            assert_eq!(p.io(), Some(IO_VERY_LOW));
-        }
+        assert_eq!(k.class(), IDLE_PRIORITY_CLASS);
+        assert_eq!(k.memory(), Some(MEMORY_PRIORITY_LOW));
+        assert_eq!(k.io(), Some(IO_VERY_LOW));
+        assert_eq!(
+            (r.class(), r.memory(), r.io()),
+            (root_class, root_mem, root_io),
+            "the root (a tab's shell) is left as it was"
+        );
         // A changed cap is the new one.
         h.on(10, &[root]).expect("on again");
         assert_eq!(h.job.cap(), Some(10));
@@ -834,6 +846,108 @@ mod tests {
         h.walk(&[root]);
         assert_eq!(k.class(), NORMAL_PRIORITY_CLASS);
         end(child, kid);
+    }
+
+    /// Ends a dummy of ours by pid.
+    fn end_pid(pid: u32) {
+        if let Some(p) = Proc::open(pid) {
+            // SAFETY: a live handle to our own dummy, opened with terminate access.
+            unsafe { windows_sys::Win32::System::Threading::TerminateProcess(p.raw(), 1) };
+        }
+    }
+
+    /// Rule 1682: a program a tab's shell starts while the limit is on, and that no walk saw before the limit went (it
+    /// came in the last second, or its parent ended at once, as `code .` or `start` do), is not left at the idle class
+    /// after off. Windows hands a parent's idle class to every child, so the shells themselves never take it.
+    #[test]
+    fn a_program_no_walk_saw_is_not_left_idle_after_off() {
+        // The shell (`root`) starts an inner cmd that starts `waitfor` and ends a second later, leaving it an orphan,
+        // then a last `ping`. Each is found through its parent only, so nothing but this test's own is ended.
+        let tag = format!("FlareLimits{}", std::process::id());
+        let mut root = Command::new("cmd.exe")
+            .raw_arg(format!(
+                "/d /c \"ping -n 2 127.0.0.1 >nul & cmd /d /c start \"\" /b waitfor.exe /t 30 {tag} ^& ping -n 2 127.0.0.1 ^>nul & ping -n 30 127.0.0.1 >nul\""
+            ))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(NO_WINDOW)
+            .spawn()
+            .expect("cmd starts");
+        let rid = root.id();
+        std::thread::sleep(Duration::from_millis(200)); // sync-ok: test code only
+        let mut h = Hold::new().expect("job");
+        h.on(25, &[rid]).expect("on");
+        let after = |p: u32| started_of(p) > h.on_since;
+        // Polled with no walk: the inner cmd's children while it runs, then, once it has ended, the one of them still
+        // running (the orphan) and the shell's last program.
+        let until = Instant::now() + Duration::from_secs(20);
+        let mut inner: Option<u32> = None;
+        let mut its: HashSet<u32> = HashSet::new();
+        let (orphan, late) = loop {
+            assert!(Instant::now() < until, "the dummies never started");
+            std::thread::sleep(Duration::from_millis(20)); // sync-ok: test code only
+            let rows = table();
+            let alive = |p: u32| rows.iter().any(|r| r.pid == p);
+            if inner.is_none() {
+                inner = rows
+                    .iter()
+                    .find(|r| {
+                        r.parent == rid
+                            && after(r.pid)
+                            && descendants(&rows, &[r.pid], &started_of).len() >= 2
+                    })
+                    .map(|r| r.pid);
+            }
+            let Some(i) = inner else { continue };
+            if alive(i) {
+                its.extend(descendants(&rows, &[i], &started_of));
+                continue;
+            }
+            let orphan = its.iter().copied().find(|&p| alive(p));
+            let late = rows
+                .iter()
+                .find(|r| r.parent == rid && r.pid != i && after(r.pid))
+                .map(|r| r.pid);
+            if let (Some(o), Some(l)) = (orphan, late) {
+                break (o, l);
+            }
+        };
+        h.off().expect("off");
+        let classes: Vec<(u32, Option<u32>, Option<u32>)> = [orphan, late]
+            .iter()
+            .map(|&p| Proc::open(p).map_or((0, None, None), |p| (p.class(), p.memory(), p.io())))
+            .collect();
+        end_pid(orphan);
+        end_pid(late);
+        let _ = root.kill();
+        let _ = root.wait(); // sync-ok: test code only
+        assert_eq!(
+            classes,
+            [(
+                NORMAL_PRIORITY_CLASS,
+                Some(MEMORY_PRIORITY_NORMAL),
+                Some(IO_NORMAL)
+            ); 2],
+            "the orphan and the shell's late program"
+        );
+    }
+
+    /// Rule 1682: a process the limit touched ends while on and a later one, not the tabs', gets its pid (a game, say,
+    /// at its own class): off leaves the later one as it is.
+    #[test]
+    fn off_never_resets_a_later_process_that_got_a_touched_pid() {
+        let (child, kid) = tree();
+        let k = Proc::open(kid).expect("open ping");
+        assert!(k.set_class(BELOW_NORMAL_PRIORITY_CLASS));
+        let mut h = Hold::new().expect("job");
+        h.on(25, &[]).expect("on");
+        // As if a process that started at time 1 had the pid when a walk touched it.
+        h.touched.insert(kid, 1);
+        h.off().expect("off");
+        let class = k.class();
+        end(child, kid);
+        assert_eq!(class, BELOW_NORMAL_PRIORITY_CLASS);
     }
 
     /// A pid reused by a process older than the parent is no child; a child is found through its parent.

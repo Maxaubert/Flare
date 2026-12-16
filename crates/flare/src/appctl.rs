@@ -5804,7 +5804,7 @@ impl AppCtl {
         self.mods_shutdown();
         // A plugin's limit on the tabs' programs is lifted before the shells go (rule 1682): the limiter's drop waits
         // for its worker to put every program back (2 s at most), so nothing opened from a tab stays held back.
-        drop(self.limiter.take());
+        self.limiter = None;
         self.web.close_all();
         // The sim host goes, and the simulators Flare booted are shut down, detached (rule 1319).
         self.device_quit();

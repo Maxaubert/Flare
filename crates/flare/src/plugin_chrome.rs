@@ -11,7 +11,7 @@
 //! - **Who wins.** [`Newest`]: one pick per plugin, the newest wins; a plugin that clears, stops or is removed takes its
 //!   pick with it, and an older one shows again.
 
-use flare_theme::ansi::{contrast_ratio, mix_hex};
+use flare_theme::ansi::{contrast_ratio, luminance, mix_hex};
 use flare_theme::colour_contrast::composite;
 use slint::{Color, Global};
 
@@ -90,10 +90,15 @@ pub struct TintLook {
     pub soft: String,
     /// The active tab's title and close, on the 12 percent wash of [`TintLook::ink`].
     pub active: String,
+    /// Under a hovered tab or button: the fill moved 14 percent away from the ink (toward black under a light ink,
+    /// toward white under a dark one), so the ink reads better on it than on the fill, never worse.
+    pub hover: String,
 }
 
 /// The wash the active tab wears, as a share of the ink.
 pub const WASH: f64 = 0.12;
+/// How far a hovered tab or button's ground (`BarTint.hover`) moves from the fill, away from the ink.
+pub const HOVER: f64 = 0.14;
 
 fn ink_on(bg: &str, t: &ThemeInks) -> String {
     let text = composite(&t.text, bg);
@@ -132,11 +137,18 @@ pub fn tint_look(colour: TintColour, t: &ThemeInks) -> TintLook {
     let soft = soft_on(&ink, &fill);
     let wash = mix_hex(&fill, &ink, WASH);
     let active = ink_on(&wash, t);
+    let away = if luminance(&ink) > luminance(&fill) {
+        "#000000"
+    } else {
+        "#ffffff"
+    };
+    let hover = mix_hex(&fill, away, HOVER);
     TintLook {
         fill,
         ink,
         soft,
         active,
+        hover,
     }
 }
 
@@ -172,6 +184,7 @@ pub fn paint(app: &AppWindow, colour: Option<TintColour>) {
     bar.set_ink(c(&look.ink));
     bar.set_soft(c(&look.soft));
     bar.set_active_ink(c(&look.active));
+    bar.set_hover(c(&look.hover));
     bar.set_on(true);
 }
 
@@ -276,6 +289,28 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Rule 1680: a hovered tab or button on the tint shows the ink on `BarTint.hover`: it still reads at 4.5:1 on
+    /// every preset (a wash of the ink itself fell to 3.7:1 on Paper's warn).
+    #[test]
+    fn the_ink_reads_on_the_hover_wash_on_every_theme() {
+        let mut bad = Vec::new();
+        for (name, t) in presets() {
+            for c in TintColour::ALL {
+                let l = tint_look(c, &t);
+                let hover = &l.hover;
+                let r = contrast_ratio(&l.ink, hover);
+                if r < 4.5 {
+                    bad.push(format!(
+                        "{name} {}: {} on {hover} is {r:.2}",
+                        c.name(),
+                        l.ink
+                    ));
+                }
+            }
+        }
+        assert!(bad.is_empty(), "{bad:#?}");
     }
 
     /// The stock theme's accent is the fill, its on-accent ink the words (the mockup's tint 1).

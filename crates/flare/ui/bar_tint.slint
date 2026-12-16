@@ -11,8 +11,9 @@ export global BarTint {
     in property <color> ink: Theme.text;
     in property <color> soft: Theme.text;
     in property <color> active-ink: Theme.text;
-    // The hairlines, a hover and the active tab's wash: the ink at a little strength.
+    // Under a hovered tab or button: the fill moved away from the ink, picked in Rust so the ink reads at 4.5:1 on it.
+    in property <color> hover: Theme.hover-hi;
+    // The hairlines and the active tab's wash: the ink at a little strength.
     out property <color> line: root.ink.with-alpha(0.18);
-    out property <color> hover: root.ink.with-alpha(0.14);
     out property <color> wash: root.ink.with-alpha(0.12);
 }
