@@ -4998,6 +4998,10 @@ mod tests {
         *r.host.tabs.borrow_mut() = vec![claude_tab("t1", "Wind"), claude_tab("t2", "Web")];
         hook_listen(&mut r, Some(777), 2000.0);
         assert_eq!(chips(&r), (false, true), "the widget, not the in-tab chip");
+        assert!(
+            !r.host.timers.borrow().contains_key(&TimerKey::ChipFrame),
+            "the in-tab chip's frame clock does not run for the widget's recording"
+        );
         hook_release(&mut r, 3500.0);
         assert!(
             matches!(&*r.host.faces.borrow(), Some(OverlayState::Pick { .. })),
