@@ -1720,28 +1720,47 @@ impl Scene {
     }
 
     /// The pill scenes: the window's own pill properties, as `dictation_ctl` feeds them, over the front tab. The
-    /// spinner is pinned to its start and the clock runs on so the pill's fade and the bars have settled.
+    /// spinner is pinned to its start and the clock runs on so the chip's enter has settled. The blob is the one the
+    /// frame clock would draw for the face (`tape::blob_look`), its level held steady.
     fn stage_pill(&self, name: &str) -> Result<(), String> {
+        use flare_dictation::tape::{BlobLevel, ChipFace, blob_look};
         let app = &self.app;
+        use crate::dictation_widget::{TAB_LIFT, blob_cap, chip_blob};
+        let light = app.global::<crate::Theme>().get_light();
+        let scale = app.window().scale_factor();
+        let blob = |face: ChipFace, starting: bool, level: f32, face_ms: f64| {
+            chip_blob(
+                &blob_look(
+                    face,
+                    starting,
+                    &BlobLevel::steady(level),
+                    1200.0,
+                    face_ms,
+                    false,
+                ),
+                light,
+                scale,
+                blob_cap(TAB_LIFT),
+            )
+        };
         match name {
             "dictation-pill-listening" => {
                 app.set_dict_face(1);
                 app.set_dict_live_text("the newest words of a long sentence".into());
-                app.set_dict_bars(slint::ModelRc::from(std::rc::Rc::new(
-                    slint::VecModel::from(crate::dictation_scenes::SAMPLE_BARS.to_vec()),
-                )));
-                app.set_dict_frac(0.4);
+                app.set_dict_blob(blob(ChipFace::Listening, false, 0.6, 0.0));
             }
             "dictation-pill-starting" => {
                 app.set_dict_face(1);
                 app.set_dict_starting(true);
+                app.set_dict_blob(blob(ChipFace::Listening, true, 0.0, 0.0));
             }
             "dictation-pill-transcribing" => {
                 app.set_dict_face(2);
-                app.set_dict_t(0.35);
+                app.set_dict_blob(blob(ChipFace::Working, false, 0.0, 0.0));
             }
             "dictation-pill-message" => {
                 app.set_dict_face(4);
+                app.set_dict_blob(blob(ChipFace::Kept, false, 0.0, 900.0));
                 app.set_dict_note("That tab has closed, copied".into());
             }
             _ => return Err(format!("no dictation pill scene '{name}'")),

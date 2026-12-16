@@ -1,17 +1,23 @@
-// The Tape chip (2026-12-15 spec, section 2; Part A of docs/mockups/2026-12-15-dictation-picker.html): one small,
-// textless chip for every dictation face, at the bottom centre of the box it is placed in. It replaces the pill over
-// the terminal area and is the widget window's chip too. It never takes layout and has no TouchArea, so clicks reach
-// the terminal. It is in the tree only while it has a face (face 0 mounts nothing).
+// The dictation chip (2026-12-15 spec, section 2, amended 2026-12-16 by Max's pick): the swelling blob, variant 1 of
+// docs/mockups/2026-12-16-chip-siri-2/index.html. One small, textless gradient blob for every dictation face, in the
+// browser's fixed Siri palette, over the bottom centre of the box it is placed in. It is the in-tab chip and the widget
+// window's chip. It never takes layout and has no TouchArea, so clicks reach the terminal. Face 0 draws nothing.
 //
-// Faces (`face`, flare_dictation::tape::ChipFace): 0 none, 1 listening (`starting`: the engine is warming), 2
-// transcribing or sending, 3 done (the check), 4 kept (the clipboard), 5 error (the struck microphone), 6 quiet end
-// (no glyph: the chip just leaves). The level history (`bars`, 17 levels with the soft curve applied, oldest first),
-// the slide (`frac`) and the dots' phase (`t`, seconds) come from Rust's frame clock, so they stand still when
+// Faces (`face`, flare_dictation::tape::ChipFace): 0 none, 1 listening (`starting`: the engine is warming, a dim
+// silent blob), 2 transcribing or sending (a calm slow spin), 3 done (a bloom, then a white check on a dark disc), 4
+// kept (a white clipboard on a dark disc), 5 error (the palette drains to red, then a struck microphone on a dark
+// disc), 6 quiet end (no glyph: the blob just leaves). Every number that moves (`blob`: radius, brightness, turn,
+// bloom, glyphs, the drained palette) comes from Rust's frame clock (`tape::blob_look`), so it stands still when
 // animations are off. `leaving` runs the 330 ms leave; Rust takes the chip out of the tree after it.
 //
-// Every colour is an `in` property with the theme token as its default: the main window's Theme drives them in a
-// tab, and the widget window (which has no theme store) hands its inks over.
-import { Theme, Px, Motion } from "theme.slint";
+// Where it sits (rule 1395): a fixed 28 px slot (`chip-x/y/w/h`) whose bottom edge is `lift` above the box's foot and
+// whose centre is the blob's centre. The blob swells and breathes about that centre; the slot never moves.
+//
+// The blob itself (its glow, the body's turning gradient, the wandering spots, the white core, the gloss, and on a
+// light ground the hairline and the soft shadow) is one image Rust paints each frame (`tape::paint`), as the mockup's
+// canvas draws it: Slint's software renderer (the fallback and every test) cannot round a gradient or clip to a
+// circle, and Slint has no conic gradient or blur filter. The glyphs and their dark disc are Slint items.
+import { Theme, Px, Motion, ChipInk } from "theme.slint";
 
 // A stroked glyph in a 24-unit box drawn at `size` (the WidgetIcon pattern: Slint fits a stroked Path into its box
 // less one stroke, so the Path is one stroke wider and moved back by half a stroke). `stroke` is in css px.
@@ -39,140 +45,161 @@ component ChipGlyph inherits Rectangle {
     }
 }
 
-// The glyphs' paths in a 24-unit box (the mockup's clip() and micOff()).
+// A glyph drawn white over a soft dark outline (the mockup's `glyphLine`: a dark stroke 2.4 px wider underneath).
+component OutlinedGlyph inherits Rectangle {
+    in property <string> commands;
+    in property <length> stroke: 1.7px;
+    in property <length> outline: 2.4px;
+    in property <length> size: 15px;
+    width: root.size;
+    height: root.size;
+    ChipGlyph {
+        size: root.size;
+        stroke: root.stroke + root.outline;
+        ink: ChipInk.outline;
+        commands: root.commands;
+    }
+    ChipGlyph {
+        size: root.size;
+        stroke: root.stroke;
+        ink: white;
+        commands: root.commands;
+    }
+}
+
+// A straight stroke in a 28-unit box about its centre (14, 14), drawn from `a` to `a + (b - a) * p` (no dash array
+// in Slint): the check's legs and the strike.
+component ChipStroke inherits Rectangle {
+    in property <string> commands;
+    in property <color> ink;
+    in property <length> stroke;
+    in property <float> s: 1;
+    Path {
+        property <float> w: root.stroke / 1px / root.s;
+        x: -root.stroke / 2;
+        y: -root.stroke / 2;
+        width: root.width + root.stroke;
+        height: root.height + root.stroke;
+        viewbox-x: -self.w / 2;
+        viewbox-y: -self.w / 2;
+        viewbox-width: 28 + self.w;
+        viewbox-height: 28 + self.w;
+        commands: root.commands;
+        fill: transparent;
+        stroke: root.ink;
+        stroke-width: root.stroke;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+    }
+}
+
+// The glyphs' paths in a 24-unit box (the mockup's clip() and micD()).
 export global ChipArt {
     out property <string> clip: "M9 3.5H15V6.5H9Z M8 5H6.5Q5 5 5 6.5V19.5Q5 21 6.5 21H17.5Q19 21 19 19.5V6.5Q19 5 17.5 5H16 M8.5 11.5H15.5 M8.5 15H13.5";
-    out property <string> mic-off: "M9 9V5A3 3 0 0 1 15 5V10 M15 14.5A3 3 0 0 1 9 12 M5.5 11A6.5 6.5 0 0 0 16.8 16.4 M18.5 11A6.5 6.5 0 0 1 18 13.5 M12 17.5V21 M4 3L20 20";
+    out property <string> mic: "M9 9V5A3 3 0 0 1 15 5V10 M15 14.5A3 3 0 0 1 9 12 M5.5 11A6.5 6.5 0 0 0 16.8 16.4 M18.5 11A6.5 6.5 0 0 1 18 13.5 M12 17.5V21";
+}
+
+// The chip's geometry for the toasts: the largest blob reaches this far above the slot's bottom (14 + 24 css px).
+export global ChipGeo {
+    out property <length> reach: 38px;
+}
+
+// One frame of the blob, from Rust (`flare_dictation::tape::BlobLook`, painted by `tape::paint`): the painted square
+// (`side` css px, centred on the slot), the radius it was painted with, and the glyphs' progress.
+export struct ChipBlob {
+    body: image,
+    side: float,
+    r: float,
+    check: float,
+    mark: float,
+    strike: float,
+    disc: float,
 }
 
 export component TapeChip inherits Rectangle {
     in property <int> face;
     in property <bool> starting;
-    in property <[float]> bars: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-    in property <float> frac;
-    in property <float> t;
+    in property <ChipBlob> blob: { side: 60, r: 12.5 };
     in property <bool> leaving;
-    // The chip's bottom edge this far above the box's bottom (16 px in a tab, 14 px in the widget).
+    // The slot's bottom edge this far above the box's bottom (16 px in a tab, the widget's foot in the widget).
     in property <length> lift: 16px;
     // The accessible words: the face's label and, while listening, the live words.
     in property <string> label;
     in property <string> description;
-    // The inks.
-    in property <color> surface: Theme.side-flat;
-    in property <color> edge: Theme.divider;
-    in property <color> accent-hi: Theme.accent-hi;
-    in property <color> dim: Theme.dim;
-    in property <color> text-soft: Theme.text-soft;
-    in property <color> failed: Theme.failed;
-    in property <bool> light: Theme.light;
-    // Reduced motion: faces swap at once, no slide, dots stand still at 70 percent.
+    // Reduced motion: faces swap at once, no enter scale (the blob's own stillness is Rust's).
     in property <bool> reduced: Motion.reduced;
 
-    // Out, for the tests.
+    // Out, for the tests: the fixed slot, and the blob as drawn.
     out property <length> chip-w: box.width;
     out property <length> chip-h: box.height;
     out property <length> chip-x: box.x;
     out property <length> chip-y: box.y;
     out property <float> chip-opacity: box.opacity;
-    out property <float> check-progress: root.check-p;
+    out property <float> check-progress: root.face == 3 ? root.blob.check : 0;
+    out property <length> blob-d: 2 * box.rr;
+    out property <length> blob-cx: box.x + 14px;
+    out property <length> blob-cy: box.y + 14px;
 
-    // 1 while listening, 0 otherwise (the bars shrink and fade with it).
-    property <float> wl: root.face == 1 ? 1 : 0;
-    // 1 while transcribing or sending (the dots).
-    property <float> dots-on: root.face == 2 ? 1 : 0;
-    // 1 once an end face shows (the dots meet in the centre, the width goes to 28).
-    property <float> end-m: root.face >= 3 ? 1 : 0;
-    // The check's stroke, 0 to 1 (from 100 ms, over 350 ms).
-    property <float> check-p: root.face == 3 ? 1 : 0;
-    animate check-p { duration: Motion.d(350ms); delay: Motion.d(100ms); easing: ease-out; }
-    // The clipboard's fade.
-    property <float> kept-c: root.face == 4 ? 1 : 0;
-    animate kept-c { duration: Motion.d(350ms); delay: Motion.d(100ms); easing: ease-out; }
-
-    // Face 0 keeps the listening width, so a chip that enters grows from 86 percent of it.
-    property <length> base-w: root.face == 2 ? 44px : root.face >= 3 ? 28px : 80px;
     property <float> shrink: root.leaving ? 0.6 : 1.0;
-
     // The enter: scale 0.86 to 1 and opacity 0 to 1 (220 ms, ease-out) as a face first shows.
     property <bool> born: root.face != 0;
+    property <float> enter: root.born || root.reduced ? 1.0 : 0.86;
+    property <float> k: root.shrink * root.enter;
+    animate k {
+        duration: root.leaving ? Motion.d(330ms) : Motion.d(220ms);
+        easing: root.leaving ? ease-in : ease-out;
+    }
 
     box := Rectangle {
         visible: root.face != 0;
-        property <float> enter: root.born || root.reduced ? 1.0 : 0.86;
-        width: root.base-w * root.shrink * self.enter;
-        height: 28px * root.shrink * self.enter;
+        // Always 28 px; it reads `k` so the renderer evaluates the scale while the chip is hidden too, and the enter
+        // animates from 0.86 (an animation starts from the last value read).
+        width: root.k >= 0 ? 28px : 0px;
+        height: 28px;
         x: (root.width - self.width) / 2;
-        y: root.height - root.lift - 14px - self.height / 2 + (root.leaving ? 6px : 0px);
-        border-radius: 7px * root.shrink * self.enter;
-        background: root.surface;
-        border-width: Px.hair();
-        border-color: root.face == 5 ? root.failed.with-alpha(0.6) : root.edge;
-        drop-shadow-offset-y: 4px;
-        drop-shadow-blur: 14px;
-        drop-shadow-color: root.light ? Theme.shadow-warm-soft : #00000059;
+        // Only the leave's 6 px drop is animated, never the anchor: when the box the chip sits in changes height (the
+        // widget's window resized for a toast or after the picker), the chip stays on its spot (rule 1395).
+        property <length> drop: root.leaving ? 6px : 0px;
+        animate drop { duration: Motion.d(330ms); easing: ease-in; }
+        y: root.height - root.lift - self.height + self.drop;
         opacity: root.leaving ? 0 : (root.born || root.reduced ? 1 : 0);
-        clip: true;
+        animate opacity { duration: root.leaving ? Motion.d(330ms) : Motion.d(220ms); easing: ease-out; }
         accessible-role: text;
         accessible-label: root.label;
         accessible-description: root.description;
-        animate width, height, border-radius {
-            duration: root.leaving ? Motion.d(330ms) : Motion.d(300ms);
-            easing: ease-out;
-        }
-        animate y { duration: Motion.d(330ms); easing: ease-in; }
-        animate opacity { duration: root.leaving ? Motion.d(330ms) : Motion.d(220ms); easing: ease-out; }
 
-        // The content is drawn in the chip's own coordinates at full size and scaled with the leave.
-        property <length> cx: self.width / 2;
-        property <length> cy: self.height / 2;
-        property <float> k: root.shrink * self.enter;
+        // The radius as drawn (the image is scaled with the enter and the leave).
+        property <length> rr: root.blob.r * 1px * root.k;
 
-        // Listening: 17 bars, 2 px wide, 4 px pitch; the newest bar's centre 9 px from the right edge.
-        if root.face == 1 || root.face == 2 : Rectangle {
-            width: box.width;
-            height: box.height;
-            opacity: root.wl;
-            animate opacity { duration: Motion.d(300ms); easing: ease-out; }
-            for v[j] in root.bars : Rectangle {
-                property <length> centre: box.width - 9px * box.k - (16 - j) * 4px * box.k
-                    - (root.reduced ? 0px : root.frac * 4px * box.k);
-                property <length> bar-h: (root.starting ? 2.5px : max(2px, 2.5px + v * 18px)) * (0.2 + 0.8 * root.wl) * box.k;
-                visible: self.centre >= 8px * box.k;
-                x: self.centre - 1px * box.k;
-                y: box.cy - self.height / 2;
-                width: 2px * box.k;
-                height: max(2px * box.k, self.bar-h);
-                border-radius: 1px * box.k;
-                background: root.starting ? root.dim : root.accent-hi;
-                opacity: 0.22 + 0.78 * j / 16;
-            }
+        // The blob, painted by Rust, centred on the slot; dimmed while the engine starts.
+        Image {
+            property <length> side: root.blob.side * 1px * root.k;
+            x: 14px - self.side / 2;
+            y: 14px - self.side / 2;
+            width: self.side;
+            height: self.side;
+            source: root.blob.body;
+            image-fit: fill;
+            opacity: root.starting && root.face == 1 ? 0.55 : 1;
+            accessible-role: none;
         }
 
-        // Transcribing or sending: three dots, radius 2.2, 7 px apart; each rises 3.2 * max(0, sin(t * 7.5 - i * 0.9)).
-        if root.face == 2 || root.face == 3 : Rectangle {
-            width: box.width;
-            height: box.height;
-            property <float> m: root.end-m;
-            animate m { duration: Motion.d(300ms); easing: ease-out; }
-            opacity: root.face == 3 ? 1 - self.m : (root.reduced ? 0.7 : root.dots-on);
-            animate opacity { duration: Motion.d(300ms); delay: root.face == 2 ? Motion.d(120ms) : 0ms; easing: ease-out; }
-            for i in 3 : Rectangle {
-                property <length> rise: root.reduced || root.face != 2 ? 0px : 3.2px * max(0, sin((root.t * 7.5 - i * 0.9) * 1rad));
-                width: 4.4px * box.k;
-                height: 4.4px * box.k;
-                border-radius: 2.2px * box.k;
-                x: box.cx + (i - 1) * 7px * box.k * (1 - parent.m) - 2.2px * box.k;
-                y: box.cy - self.rise - 2.2px * box.k;
-                background: root.accent-hi;
-            }
+        // The dark disc behind a glyph: 11 px for the check and the clipboard, 12 px for the microphone.
+        if root.face >= 3 && root.face <= 5 : Rectangle {
+            property <length> dr: (root.face == 5 ? 12px : 11px) * root.k;
+            x: 14px - self.dr;
+            y: 14px - self.dr;
+            width: 2 * self.dr;
+            height: 2 * self.dr;
+            border-radius: self.dr;
+            background: ChipInk.disc;
+            opacity: 0.85 * root.blob.disc;
         }
 
-        // Done: the check (12 px, 2 px round stroke), drawn from computed segment ends (no dash array in Slint). It is
-        // mounted from the working face on, so its stroke animates from nothing.
-        if root.face >= 2 && root.face <= 4 : Rectangle {
-            property <float> p: root.check-p;
-            property <float> s: box.k;
-            // The points (-5, 0.2), (-1.6, 3.6), (5, -3.6) about the centre (14, 14) of a 28-unit box.
+        // Done: the check, 2.2 px white over its dark outline, drawn from computed segment ends. The points
+        // (-5, 0.2), (-1.6, 3.6), (5, -3.6) about the centre (14, 14) of a 28-unit box.
+        if root.face == 3 && root.blob.check > 0.001 : Rectangle {
+            property <float> p: root.blob.check;
             property <float> ax: 14 - 5;
             property <float> ay: 14 + 0.2;
             property <float> bx: 14 - 1.6;
@@ -183,52 +210,76 @@ export component TapeChip inherits Rectangle {
             property <float> f1: 0.32989;
             property <float> k1: min(1, self.p / self.f1);
             property <float> k2: max(0, (self.p - self.f1) / (1 - self.f1));
-            x: box.cx - 14px * self.s;
-            y: box.cy - 14px * self.s;
-            width: 28px * self.s;
-            height: 28px * self.s;
-            visible: self.p > 0.001 && root.face == 3;
-            Path {
-                x: -1px * parent.s;
-                y: -1px * parent.s;
-                width: parent.width + 2px * parent.s;
-                height: parent.height + 2px * parent.s;
-                viewbox-x: -1;
-                viewbox-y: -1;
-                viewbox-width: 30;
-                viewbox-height: 30;
-                commands: "M" + parent.ax + " " + parent.ay
-                    + " L" + (parent.ax + (parent.bx - parent.ax) * parent.k1) + " " + (parent.ay + (parent.by - parent.ay) * parent.k1)
-                    + (parent.k2 > 0 ? " L" + (parent.bx + (parent.qx - parent.bx) * parent.k2) + " " + (parent.by + (parent.qy - parent.by) * parent.k2) : "");
-                fill: transparent;
-                stroke: root.accent-hi;
-                stroke-width: 2px * parent.s;
-                stroke-line-cap: round;
-                stroke-line-join: round;
+            property <string> path: "M" + self.ax + " " + self.ay
+                + " L" + (self.ax + (self.bx - self.ax) * self.k1) + " " + (self.ay + (self.by - self.ay) * self.k1)
+                + (self.k2 > 0 ? " L" + (self.bx + (self.qx - self.bx) * self.k2) + " " + (self.by + (self.qy - self.by) * self.k2) : "");
+            x: 14px - 14px * root.k;
+            y: 14px - 14px * root.k;
+            width: 28px * root.k;
+            height: 28px * root.k;
+            ChipStroke {
+                width: parent.width;
+                height: parent.height;
+                s: root.k;
+                commands: parent.path;
+                ink: ChipInk.outline;
+                stroke: 4.6px * root.k;
+            }
+            ChipStroke {
+                width: parent.width;
+                height: parent.height;
+                s: root.k;
+                commands: parent.path;
+                ink: white;
+                stroke: 2.2px * root.k;
             }
         }
 
-        // Kept: a 15 px clipboard (stroke 1.7) in text-soft, faded in.
-        if root.face >= 2 && root.face <= 4 : ChipGlyph {
-            property <float> c: root.kept-c;
-            visible: self.c >= 0 && root.face == 4;
-            size: 15px * box.k;
-            stroke: 1.7px * box.k;
-            x: box.cx - self.width / 2;
-            y: box.cy - self.height / 2;
-            ink: root.text-soft;
-            opacity: self.c;
+        // Kept: a 15 px white clipboard (stroke 1.7) on its disc, faded in.
+        if root.face == 4 : OutlinedGlyph {
+            size: 15px * root.k;
+            stroke: 1.7px * root.k;
+            outline: 2.4px * root.k;
+            x: 14px - self.width / 2;
+            y: 14px - self.height / 2;
+            opacity: root.blob.mark;
             commands: ChipArt.clip;
         }
 
-        // Error: a 16 px struck microphone (stroke 1.6, the mockup's 1.8 * 16 / 18) in the failed colour.
-        if root.face == 5 : ChipGlyph {
-            size: 16px * box.k;
-            stroke: 1.6px * box.k;
-            x: box.cx - self.width / 2;
-            y: box.cy - self.height / 2;
-            ink: root.failed;
-            commands: ChipArt.mic-off;
+        // Error: a 15 px white microphone (stroke 1.5) that grows from 80 percent as it fades in, then the strike
+        // (1.8 px) draws across it from top left.
+        if root.face == 5 : OutlinedGlyph {
+            size: 15px * (0.8 + 0.2 * root.blob.mark) * root.k;
+            stroke: 1.5px * root.k;
+            outline: 2.1px * root.k;
+            x: 14px - self.width / 2;
+            y: 14px - self.height / 2;
+            opacity: root.blob.mark;
+            commands: ChipArt.mic;
+        }
+        if root.face == 5 && root.blob.strike > 0.001 : Rectangle {
+            property <float> p: root.blob.strike;
+            property <string> path: "M" + (14 - 6.5) + " " + (14 - 7) + " L" + (14 - 6.5 + 13 * self.p) + " " + (14 - 7 + 14 * self.p);
+            x: 14px - 14px * root.k;
+            y: 14px - 14px * root.k;
+            width: 28px * root.k;
+            height: 28px * root.k;
+            ChipStroke {
+                width: parent.width;
+                height: parent.height;
+                s: root.k;
+                commands: parent.path;
+                ink: ChipInk.outline;
+                stroke: 4.2px * root.k;
+            }
+            ChipStroke {
+                width: parent.width;
+                height: parent.height;
+                s: root.k;
+                commands: parent.path;
+                ink: white;
+                stroke: 1.8px * root.k;
+            }
         }
     }
 }
@@ -306,25 +357,28 @@ export component DictToast inherits Rectangle {
 export component TapeChipPreview inherits Window {
     preferred-width: 400px;
     preferred-height: 300px;
-    background: Theme.ground;
+    background: root.ground;
 
     in-out property <int> face;
     in-out property <bool> starting;
-    in-out property <[float]> bars: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-    in-out property <float> frac;
-    in-out property <float> t;
+    in-out property <ChipBlob> blob: { side: 60, r: 12.5 };
     in-out property <bool> leaving;
     in-out property <string> label;
     in-out property <string> description;
     in-out property <string> note;
     in-out property <bool> closable;
-    in-out property <color> failed: Theme.failed;
+    // The ground behind the chip (the theme's by default; the screenshots set dark and light grounds).
+    in-out property <color> ground: Theme.ground;
+    in-out property <bool> light: Theme.light;
     out property <length> chip-w: chip.chip-w;
     out property <length> chip-h: chip.chip-h;
     out property <length> chip-x: chip.chip-x;
     out property <length> chip-y: chip.chip-y;
     out property <float> chip-opacity: chip.chip-opacity;
     out property <float> check-progress: chip.check-progress;
+    out property <length> blob-d: chip.blob-d;
+    out property <length> blob-cx: chip.blob-cx;
+    out property <length> blob-cy: chip.blob-cy;
     out property <length> toast-x: toast.x;
     out property <length> toast-y: toast.y;
     out property <length> toast-w: toast.toast-w;
@@ -348,19 +402,16 @@ export component TapeChipPreview inherits Window {
         height: root.height;
         face: root.face;
         starting: root.starting;
-        bars: root.bars;
-        frac: root.frac;
-        t: root.t;
+        blob: root.blob;
         leaving: root.leaving;
         label: root.label;
         description: root.description;
-        failed: root.failed;
     }
 
-    // The in-tab toast: centred, its bottom 8 px above the chip's top (16 + 28 + 8 from the bottom).
+    // The in-tab toast: centred, its bottom 8 px above the largest blob (16 + 38 + 8 from the bottom).
     toast := DictToast {
         x: Px.snap((root.width - self.width) / 2);
-        y: Px.snap(root.height - 16px - 28px - 8px - self.height);
+        y: Px.snap(root.height - 16px - ChipGeo.reach - 8px - self.height);
         text: root.note;
         closable: root.closable;
         close => { root.closes += 1; }

@@ -59,8 +59,8 @@ fn css_of(state: &OverlayState) -> WidgetSize {
     } else {
         WidgetSize {
             w: 320,
-            h: 94,
-            foot: 14,
+            h: 112,
+            foot: 22,
         }
     }
 }
@@ -173,26 +173,29 @@ fn pick_rows_are_numbered_with_headers_only_for_two_copies_and_carry_their_agent
     assert_eq!(agent_kind(None), 1);
 }
 
-/// Spec 7: the chip's window is 116 x 56, a toast widens and heightens it (at most 480 wide), the picker's is 312
-/// wide and its box 2 + 12 + 30 per row + 20 per group line tall; nine rows of one copy make 284.
+/// Spec 7 as amended by the blob (2026-12-16): the blob's window is 80 x 72 (sized for the largest blob and its glow),
+/// a toast widens and heightens it (at most 480 wide), the picker's is 312 wide and its box 2 + 12 + 30 per row + 20
+/// per group line tall; nine rows of one copy make 284.
 #[test]
 fn the_window_takes_each_faces_size() {
     assert_eq!(
         widget_size(None, None, false),
         WidgetSize {
-            w: 116,
-            h: 56,
-            foot: 14
+            w: 80,
+            h: 72,
+            foot: 22
         }
     );
+    // The toast's foot 8 px above the largest blob (22 + 38 + 8), 14 px above it for its shadow.
     assert_eq!(
         widget_size(None, Some((60, 26)), false),
         WidgetSize {
-            w: 116,
-            h: 90,
-            foot: 14
+            w: 96,
+            h: 22 + 38 + 8 + 26 + 14,
+            foot: 22
         }
     );
+    assert_eq!(widget_size(None, Some((20, 26)), false).w, 80);
     assert_eq!(widget_size(None, Some((200, 26)), false).w, 236);
     assert_eq!(widget_size(None, Some((900, 26)), false).w, 480);
     let nine: Vec<_> = (1..=9).map(|n| row(&format!("r{n}"), n, None)).collect();
@@ -219,9 +222,9 @@ fn the_window_takes_each_faces_size() {
     assert_eq!(
         widget_size(None, None, true),
         WidgetSize {
-            w: 80,
-            h: 28,
-            foot: 0
+            w: 52,
+            h: 52,
+            foot: 11
         }
     );
 }
@@ -246,39 +249,54 @@ fn the_inks_are_handed_over_at_each_outside_start_only() {
 // ---------------------------------------------------------------------------------------------------------------------
 
 /// The chip's bottom edge stays 22 css px above the work area's foot for every face at every scale, centred on a
-/// second monitor with its own origin.
+/// second monitor with its own origin. Rule 1395: the anchor is whole device pixels and the same for every face (the
+/// window an even number of pixels wide, centred on the work area's middle pixel; the foot rounded like the card's).
 #[test]
 fn the_bounds_follow_the_scale_of_the_monitor() {
+    use crate::dictation_widget::foot_css;
     let scales = [1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5, 3.0_f64];
     for s in scales {
-        let work = Bounds {
-            x: 2560,
-            y: 0,
-            w: 3840,
-            h: 2100,
-        };
-        for z in [
-            widget_size(None, None, false),
-            widget_size(None, Some((200, 26)), false),
-            widget_size(Some(284), None, false),
-            widget_size(Some(74), None, true),
+        for work in [
+            Bounds {
+                x: 2560,
+                y: 0,
+                w: 3840,
+                h: 2100,
+            },
+            Bounds {
+                x: -1915,
+                y: 7,
+                w: 1915,
+                h: 1033,
+            },
         ] {
-            let b = bounds_for(work, s, z);
-            assert_eq!(b.w, (f64::from(z.w) * s).round() as i32, "scale {s}");
-            assert_eq!(b.h, (f64::from(z.h) * s).round() as i32, "scale {s}");
-            let left = b.x - work.x;
-            let right = work.x + work.w - (b.x + b.w);
-            assert!((left - right).abs() <= 1, "scale {s}: {left} {right}");
-            // The window's foot plus the face's own foot is the anchor.
-            let gap = work.y + work.h - (b.y + b.h);
-            let want = (f64::from(ANCHOR - z.foot) * s).round() as i32;
-            assert_eq!(gap, want, "scale {s} {z:?}");
-            let chip_bottom = b.y + b.h - (f64::from(z.foot) * s).round() as i32;
+            let mid = work.x + work.w.div_euclid(2);
             let anchor = work.y + work.h - (f64::from(ANCHOR) * s).round() as i32;
-            assert!(
-                (chip_bottom - anchor).abs() <= 1,
-                "scale {s} {z:?}: the chip moved"
-            );
+            for z in [
+                widget_size(None, None, false),
+                widget_size(None, Some((200, 26)), false),
+                widget_size(None, Some((201, 27)), false),
+                widget_size(Some(284), None, false),
+                widget_size(Some(74), None, true),
+                widget_size(None, None, true),
+            ] {
+                let b = bounds_for(work, s, z);
+                let w = (f64::from(z.w) * s).round() as i32;
+                assert_eq!(b.w, w + (w & 1), "scale {s}: an even width");
+                assert_eq!(b.h, (f64::from(z.h) * s).round() as i32, "scale {s}");
+                assert_eq!(b.x + b.w / 2, mid, "scale {s} {z:?}: the centre moved");
+                // The card's foot, in device pixels, is whole and lands on the anchor.
+                let foot = f64::from(foot_css(s, z)) * s;
+                assert!(
+                    (foot - foot.round()).abs() < 1e-3,
+                    "scale {s} {z:?}: foot {foot}"
+                );
+                assert_eq!(
+                    b.y + b.h - foot.round() as i32,
+                    anchor,
+                    "scale {s} {z:?}: the chip moved"
+                );
+            }
         }
     }
 }
@@ -321,13 +339,13 @@ fn a_tall_face_stays_on_a_short_monitor() {
 fn the_window_fits_each_face_at_all_eight_scales() {
     for s in SCALES {
         let (h, _m) = card(s, &listening("", 0.3));
-        assert_eq!(h.comp.get_chip_w(), 80.0, "scale {s}");
-        close(h.comp.get_chip_x(), 18.0, 0.5, "chip x");
-        close(h.comp.get_chip_y(), 56.0 - 14.0 - 28.0, 0.5, "chip y");
+        assert_eq!(h.comp.get_chip_w(), 28.0, "scale {s}");
+        close(h.comp.get_chip_x(), 26.0, 0.5, "chip x");
+        close(h.comp.get_chip_y(), 72.0 - 22.0 - 28.0, 0.5, "chip y");
         let f = h.render();
-        // The chip's surface fills its middle.
-        let p = f.px(dev(s, 58.0) as u32, dev(s, 20.0) as u32);
-        assert!(p[3] > 200, "scale {s}: no chip at its middle: {p:?}");
+        // The blob fills its middle.
+        let p = f.px(dev(s, 40.0) as u32, dev(s, 36.0) as u32);
+        assert!(p[3] > 200, "scale {s}: no blob at its middle: {p:?}");
         // The window around it is clear (the shadow aside, far corners are empty).
         assert_eq!(f.px(0, 0)[3], 0, "scale {s}");
         // The picker's box fits its own window with room for its shadow: 28 each side and above, 22 below.
@@ -382,11 +400,11 @@ fn a_kept_note_shows_its_toast_8_px_above_the_chip() {
         // The window a real run would use holds the toast.
         let z = widget_size(None, Some((tw.ceil() as u32, th.ceil() as u32)), false);
         assert!(
-            z.w >= tw as u32 + 36 && z.h == 56 + 8 + th.ceil() as u32,
+            z.w >= tw as u32 + 36 && z.h == 82 + th.ceil() as u32,
             "{z:?}"
         );
-        // The toast's foot is 8 px above the chip's top.
-        let toast_foot = 94.0 - 14.0 - 28.0 - 8.0;
+        // The toast's foot is 8 px above the largest blob's top.
+        let toast_foot = 112.0 - 22.0 - 38.0 - 8.0;
         let f = h.render();
         let y = dev(s, toast_foot - th / 2.0) as u32;
         let x = dev(s, 160.0) as u32;
@@ -612,7 +630,7 @@ fn the_chip_grows_into_the_picker_and_folds_back() {
     h.comp.set_open(false);
     h.advance(400);
     h.render();
-    assert_eq!((h.comp.get_box_w(), h.comp.get_box_h()), (44.0, 28.0));
+    assert_eq!((h.comp.get_box_w(), h.comp.get_box_h()), (28.0, 28.0));
     assert_eq!(h.comp.get_rows_opacity(), 0.0);
     let foot = h.comp.get_box_y() + h.comp.get_box_h();
     h.comp.set_open(true);
@@ -620,7 +638,7 @@ fn the_chip_grows_into_the_picker_and_folds_back() {
     h.advance(150);
     h.render();
     let w = h.comp.get_box_w();
-    assert!(w > 44.0 && w < 256.0, "mid grow: {w}");
+    assert!(w > 28.0 && w < 256.0, "mid grow: {w}");
     assert!(
         h.comp.get_rows_opacity() < 0.05,
         "the rows wait for the last 45 percent"
@@ -645,7 +663,7 @@ fn the_chip_grows_into_the_picker_and_folds_back() {
     h.render();
     h.advance(400);
     h.render();
-    assert_eq!((h.comp.get_box_w(), h.comp.get_box_h()), (44.0, 28.0));
+    assert_eq!((h.comp.get_box_w(), h.comp.get_box_h()), (28.0, 28.0));
 }
 
 #[test]
@@ -736,7 +754,14 @@ fn the_style_is_never_active_off_the_taskbar_and_on_top() {
 /// Makes a plain popup Win32 window at the parking spot: no monitor ever shows it.
 #[cfg(windows)]
 fn parked_popup() -> isize {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, WS_POPUP};
+    parked_window(windows_sys::Win32::UI::WindowsAndMessaging::WS_POPUP)
+}
+
+/// A window of the system's STATIC class at the parking spot with `style`: `WS_POPUP` for a plain popup, or winit's
+/// undecorated style (`WS_CAPTION` kept), which Windows holds to its minimum tracking size. Never shown.
+#[cfg(windows)]
+fn parked_window(style: u32) -> isize {
+    use windows_sys::Win32::UI::WindowsAndMessaging::CreateWindowExW;
     let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
     let (x, y) = flare_win::window_park::parked_origin();
     // SAFETY: creates a window of the system's STATIC class on this thread, at the parking spot; the test destroys
@@ -746,7 +771,7 @@ fn parked_popup() -> isize {
             0,
             class.as_ptr(),
             std::ptr::null(),
-            WS_POPUP,
+            style,
             x,
             y,
             480,
@@ -767,12 +792,18 @@ fn parked_popup() -> isize {
 struct Rig {
     popup: isize,
     polls: Rc<std::cell::Cell<u32>>,
+    /// The software window the card draws in (a real run's winit window follows the hwnd's size and scale).
+    win: Rc<slint::platform::software_renderer::MinimalSoftwareWindow>,
 }
 
 #[cfg(windows)]
 impl Rig {
     fn new(late_by: u32, displays: Rc<RefCell<Display>>) -> Rig {
-        let popup = parked_popup();
+        Rig::with(late_by, displays, parked_popup(), true)
+    }
+
+    /// A rig on the window `popup`, on a surface with or without alpha.
+    fn with(late_by: u32, displays: Rc<RefCell<Display>>, popup: isize, alpha: bool) -> Rig {
         let polls = Rc::new(std::cell::Cell::new(0u32));
         let p = Rc::clone(&polls);
         crate::dictation_widget::test_sources(
@@ -782,10 +813,10 @@ impl Rig {
             },
             move || Some(*displays.borrow()),
         );
-        crate::ui_harness::provide_window(116, 56);
+        let win = crate::ui_harness::provide_window(80, 72);
         // A surface with alpha: the chip and the picker with room for their shadows (nextest runs each test alone).
-        crate::dictation_widget::set_alpha_surface(true);
-        Rig { popup, polls }
+        crate::dictation_widget::set_alpha_surface(alpha);
+        Rig { popup, polls, win }
     }
 }
 
@@ -908,7 +939,7 @@ fn the_window_grows_before_the_picker_and_shrinks_after_the_fold() {
     let displays = Rc::new(RefCell::new(monitor(0, 1.0)));
     let rig = Rig::new(0, displays);
     show(&listening("", 0.0));
-    assert_eq!(crate::dictation_widget::snapshot().width, 116);
+    assert_eq!(crate::dictation_widget::snapshot().width, 80);
     show(&pick(vec![row("a", 1, None), row("b", 2, None)]));
     let s = crate::dictation_widget::snapshot();
     assert_eq!((s.width, s.height), (312, 74 + 50), "the window grew first");
@@ -919,7 +950,7 @@ fn the_window_grows_before_the_picker_and_shrinks_after_the_fold() {
     crate::ui_harness::advance_clock(360);
     crate::ui_harness::advance_clock(20);
     let s = crate::dictation_widget::snapshot();
-    assert_eq!((s.width, s.height, s.phase), (116, 56, 4), "{s:?}");
+    assert_eq!((s.width, s.height, s.phase), (80, 72, 4), "{s:?}");
     assert_eq!(s.chip, flare_dictation::tape::ChipFace::Working.number());
     show(&OverlayState::Sent { to: "tab 2".into() });
     assert_eq!(
@@ -970,8 +1001,8 @@ fn a_note_sizes_the_window_for_its_toast_and_a_plain_end_leaves() {
         tone: Tone::Warn,
     });
     let s = crate::dictation_widget::snapshot();
-    assert!(s.width > 116, "the window is wider for the toast: {s:?}");
-    assert!(s.height > 56 + 8 + 10, "and taller: {s:?}");
+    assert!(s.width > 80, "the window is wider for the toast: {s:?}");
+    assert!(s.height > 72 + 8 + 10, "and taller: {s:?}");
     assert_eq!(s.toast, "No Claude session, copied");
     for _ in 0..20 {
         crate::ui_harness::advance_clock(100);
@@ -987,7 +1018,7 @@ fn a_note_sizes_the_window_for_its_toast_and_a_plain_end_leaves() {
     let s = crate::dictation_widget::snapshot();
     assert_eq!(
         (s.width, s.height, s.chip),
-        (116, 56, ChipFace::Done.number())
+        (80, 72, ChipFace::Done.number())
     );
     for _ in 0..14 {
         crate::ui_harness::advance_clock(100);
@@ -1070,6 +1101,263 @@ fn a_hidden_widget_runs_no_clock() {
     drop(rig);
 }
 
+/// Once an end face's chip has left (face 0), its frame clock stops at once, though the window stays up until the
+/// service hides it (review of the swelling blob, 2026-12-16: the blob was painted at 60 fps, unseen, for up to 1.75 s
+/// after "Sent to" left).
+#[test]
+#[cfg(windows)]
+fn the_frame_clock_stops_when_the_chip_has_left() {
+    use flare_dictation::tape::ChipFace;
+    let displays = Rc::new(RefCell::new(monitor(0, 1.0)));
+    let rig = Rig::new(0, displays);
+    show(&listening("", 0.4));
+    show(&OverlayState::Sent { to: "tab 1".into() });
+    assert!(
+        crate::dictation_widget::clocks().0,
+        "the check blooms on the frame clock"
+    );
+    for _ in 0..14 {
+        crate::ui_harness::advance_clock(100);
+    }
+    let s = crate::dictation_widget::snapshot();
+    assert_eq!(s.chip, ChipFace::None.number(), "the chip has left: {s:?}");
+    assert_eq!(
+        crate::dictation_widget::clocks(),
+        (false, false, false),
+        "nothing ticks for a chip that is gone"
+    );
+    // The next recording starts the clock again.
+    show(&listening("", 0.4));
+    assert!(crate::dictation_widget::clocks().0);
+    drop(rig);
+}
+
+/// The card's window as Windows leaves it after a `place`: the hwnd's size, at the monitor's scale. The clock moves on
+/// by `ms` (a timer may place the window again: the window follows at once), then the parts are read.
+#[cfg(windows)]
+fn settle_and_read(rig: &Rig, scale: f32, ms: u64) -> crate::dictation_widget::Geometry {
+    let follow = || {
+        let g = crate::dictation_widget::geometry().expect("the widget exists");
+        rig.win
+            .dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged {
+                scale_factor: scale,
+            });
+        rig.win.set_size(slint::PhysicalSize::new(
+            g.bounds.w as u32,
+            g.bounds.h as u32,
+        ));
+    };
+    follow();
+    crate::ui_harness::advance_clock(ms);
+    follow();
+    crate::ui_harness::advance_clock(0);
+    crate::dictation_widget::geometry().expect("the widget exists")
+}
+
+/// Where a part's bottom centre lands on the screen, in device pixels: (2 x centre x, bottom y). The centre is doubled
+/// so a half pixel shows.
+#[cfg(windows)]
+fn foot_on_screen(b: Bounds, scale: f32, r: (f32, f32, f32, f32)) -> (f64, f64) {
+    let s = f64::from(scale);
+    let (x, y, w, h) = (
+        f64::from(r.0),
+        f64::from(r.1),
+        f64::from(r.2),
+        f64::from(r.3),
+    );
+    (
+        2.0 * f64::from(b.x) + s * (2.0 * x + w),
+        f64::from(b.y) + s * (y + h),
+    )
+}
+
+/// Rule 1395 (Max, 2026-12-16: "the recording widget and the done widget or sent widget, they're all in different
+/// places, some sitting a bit higher than others"): from show to hide the chip's centre and bottom edge sit on the
+/// same device pixel for every face, at all eight scales: listening (80 px), working (44 px), the end faces (28 px),
+/// beside a toast of either width parity, the picker's closed box, and a show that follows a taller face. The toast
+/// grows up above the chip and the picker grows up from it; nothing moves the chip.
+#[test]
+#[cfg(windows)]
+fn the_chip_holds_one_spot_for_every_face_at_all_eight_scales() {
+    for s in SCALES {
+        let s64 = f64::from(s);
+        // A second monitor with an odd work-area width.
+        let work = Bounds {
+            x: 2560,
+            y: 0,
+            w: (1920.0 * s64) as i32 | 1,
+            h: (1040.0 * s64) as i32,
+        };
+        let displays = Rc::new(RefCell::new(Display { work, scale: s64 }));
+        let rig = Rig::new(0, displays);
+        let mut anchor: Option<(f64, f64)> = None;
+        let mut check = |what: &str, ms: &[u64]| {
+            for &t in ms {
+                let g = settle_and_read(&rig, s, t);
+                let at = format!("scale {s}, {what}, {t} ms");
+                if g.picking {
+                    let got = foot_on_screen(g.bounds, s, g.picker);
+                    let a = anchor.expect("a chip face comes first");
+                    assert!(
+                        (got.0 - a.0).abs() < 0.02 && (got.1 - a.1).abs() < 0.02,
+                        "{at}: the picker's box left the chip's spot: {got:?} vs {a:?} ({g:?})"
+                    );
+                    continue;
+                }
+                if g.face != 0 && !g.leaving {
+                    let got = foot_on_screen(g.bounds, s, g.chip);
+                    let a = *anchor.get_or_insert(got);
+                    assert!(
+                        (got.0 - a.0).abs() < 0.02 && (got.1 - a.1).abs() < 0.02,
+                        "{at}: the chip moved: {got:?} vs {a:?} ({g:?})"
+                    );
+                }
+                if let Some(r) = g.toast {
+                    let a = anchor.expect("a chip face comes first");
+                    let got = foot_on_screen(g.bounds, s, r);
+                    // Doubled units: the toast is snapped to whole pixels, so its centre may be half a pixel off.
+                    assert!(
+                        (got.0 - a.0).abs() <= 1.0 + 1e-3,
+                        "{at}: the toast is off the chip's centre: {got:?} vs {a:?}"
+                    );
+                    let want = a.1 - 46.0 * s64;
+                    assert!(
+                        (got.1 - want).abs() <= 1.0,
+                        "{at}: the toast's foot is not 8 px above the largest blob: {} vs {want}",
+                        got.1
+                    );
+                }
+            }
+        };
+        let steps: &[u64] = &[0, 16, 50, 120, 400];
+        // One dictation: starting, listening, working, the picker, the fold, sending and sent.
+        show(&OverlayState::Listening {
+            text: String::new(),
+            level: 0.0,
+            starting: true,
+        });
+        crate::dictation_widget::force_motion();
+        check("starting", steps);
+        show(&listening("hello", 0.6));
+        check("listening", steps);
+        show(&OverlayState::Transcribing);
+        check("transcribing", steps);
+        show(&pick(vec![
+            row("a", 1, None),
+            row("b", 2, None),
+            row("c", 3, None),
+        ]));
+        check("the picker", &[0, 8, 16, 100, 400]);
+        show(&OverlayState::Sending { to: "tab 2".into() });
+        check("the fold", &[0, 130, 360, 20, 16, 100, 400]);
+        show(&OverlayState::Sent { to: "tab 2".into() });
+        check("sent", &[0, 16, 50, 120, 400]);
+        crate::dictation_widget::hide();
+        // The anchor is the monitor's, the same at the next show.
+        for (i, msg) in [
+            "No Claude session, copied",
+            "Typed into Web, press Enter there",
+            "Not sent, copied!",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            show(&listening("", 0.2));
+            check("listening again", steps);
+            show(&OverlayState::Note {
+                message: msg.into(),
+                tone: Tone::Warn,
+            });
+            check(&format!("note {i}"), steps);
+            crate::dictation_widget::hide();
+        }
+        // A show after a taller face: the chip does not slide in from where the last face had it.
+        show(&listening("", 0.2));
+        check("listening after a toast", steps);
+        show(&OverlayState::Transcribing);
+        check("transcribing after a toast", steps);
+        show(&OverlayState::Note {
+            message: "Heard nothing".into(),
+            tone: Tone::Quiet,
+        });
+        check("a quiet note", steps);
+        let a = anchor.expect("measured");
+        // On a whole device pixel, within a pixel of the work area's centre and 22 css px above its foot.
+        assert!(
+            (a.0 - a.0.round()).abs() < 0.02 && (a.0.round() as i64) % 2 == 0,
+            "scale {s}: centre {a:?}"
+        );
+        assert!((a.1 - a.1.round()).abs() < 0.02, "scale {s}: bottom {a:?}");
+        let mid2 = 2.0 * f64::from(work.x) + f64::from(work.w);
+        assert!(
+            (a.0 - mid2).abs() <= 2.0,
+            "scale {s}: {a:?} vs the centre {mid2}"
+        );
+        let foot = f64::from(work.y + work.h) - (22.0 * s64).round();
+        assert!(
+            (a.1 - foot).abs() < 0.02,
+            "scale {s}: bottom {} vs {foot}",
+            a.1
+        );
+        drop(rig);
+    }
+}
+
+/// Rule 1395: winit's undecorated window keeps `WS_CAPTION`, so Windows holds it to its minimum tracking size and a
+/// flat blob's 52 px window can come out bigger. The widget reads the rectangle back and grows its bounds
+/// upward, so the chip's bottom edge stays on the anchor, at all eight scales.
+#[test]
+#[cfg(windows)]
+fn a_window_windows_keeps_taller_grows_up_and_the_chip_stays() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        WS_BORDER, WS_CAPTION, WS_CLIPSIBLINGS, WS_SYSMENU,
+    };
+    let mut grown = 0;
+    for s in SCALES {
+        let s64 = f64::from(s);
+        let display = monitor(0, s64);
+        let displays = Rc::new(RefCell::new(display));
+        let style = WS_CAPTION | WS_BORDER | WS_CLIPSIBLINGS | WS_SYSMENU;
+        let rig = Rig::with(0, displays, parked_window(style), false);
+        show(&listening("", 0.2));
+        let want = bounds_for(display.work, s64, widget_size(None, None, true));
+        let g = crate::dictation_widget::geometry().expect("shown");
+        let real = win::rect(rig.popup).expect("a rect");
+        // Under --e2e the window stays parked; the bounds it would have are what it reads back, grown about the anchor.
+        assert_eq!(
+            (real.w, real.h),
+            (g.bounds.w, g.bounds.h),
+            "scale {s}: the bounds are the window's"
+        );
+        assert_eq!(
+            g.bounds.x + g.bounds.w / 2,
+            want.x + want.w / 2,
+            "scale {s}: the centre moved"
+        );
+        assert_eq!(
+            g.bounds.y + g.bounds.h,
+            want.y + want.h,
+            "scale {s}: the foot moved"
+        );
+        if real.h > want.h || real.w > want.w {
+            grown += 1;
+        }
+        let g = settle_and_read(&rig, s, 400);
+        let foot = foot_on_screen(g.bounds, s, g.chip);
+        let anchor = f64::from(display.work.y + display.work.h) - (22.0 * s64).round();
+        assert!(
+            (foot.1 - anchor).abs() < 0.02,
+            "scale {s}: the chip's foot {} vs {anchor}",
+            foot.1
+        );
+        crate::dictation_widget::hide();
+        drop(rig);
+    }
+    // Since the blob (2026-12-16) the flat window is 52 x 52 css px, above Windows' minimum tracking size at every
+    // scale, so it is usually kept as asked; the read-back still holds the anchor should Windows keep it bigger.
+    let _ = grown;
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // macOS: the floating picker panel (rule 1139), with a stand-in playing the window: nothing is shown, no focus taken
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1106,7 +1394,7 @@ mod mac_panel {
                     })
                 },
             );
-            crate::ui_harness::provide_window(116, 56);
+            crate::ui_harness::provide_window(80, 72);
             crate::dictation_widget::set_alpha_surface(true);
             Rig
         }
@@ -1145,14 +1433,14 @@ mod mac_panel {
             "clicks pass while listening: {p:?}"
         );
         assert!(!p.watching_away);
-        // Bottom centre of the visible frame, the chip's foot 22 pt up (the window's 8 pt), 116 x 56 pt.
+        // Bottom centre of the visible frame, the chip's foot 22 pt up (the window's on the frame's foot), 80 x 72 pt.
         assert_eq!(
             p.placed,
             Some(Bounds {
-                x: 662,
-                y: 25 + 875 - 56 - 8,
-                w: 116,
-                h: 56
+                x: 680,
+                y: 25 + 875 - 72,
+                w: 80,
+                h: 72
             })
         );
         // The picker catches clicks and grows; it watches for a click in another app.

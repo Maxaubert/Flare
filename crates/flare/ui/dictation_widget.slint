@@ -4,12 +4,13 @@
 // agent mark, the tab's name and a quiet digit, over a faint theme-tinted Flare flame. Then it folds back into the
 // chip. No title, no heard words, no hint, no status: every row can be picked.
 //
-// Rust (dictation_widget.rs) sizes the window to each face (`widget_size`) and keeps the chip's bottom edge on one
-// anchor: `foot` css px above the window's bottom (14 for the chip, 22 for the picker, 0 on a flat surface). This
+// Rust (dictation_widget.rs) sizes the window to each face (`widget_size`) and keeps the chip's slot on one anchor: its
+// bottom edge `foot` css px above the window's bottom (22 for the blob and the picker, 11 for the blob and 0 for the
+// picker on a flat surface). The blob window is sized for the largest blob and its glow, so the level never resizes it. This
 // window has no theme store of its own, so every ink is an `in` property Rust hands over at each outside start (N32);
 // the defaults are pt-default's, for the tests.
 import { Motion, Theme, Px } from "theme.slint";
-import { TapeChip, DictToast } from "tape_chip.slint";
+import { TapeChip, DictToast, ChipBlob, ChipGeo } from "tape_chip.slint";
 import { AgentIcon } from "tabmark.slint";
 import { AppMark } from "mark.slint";
 
@@ -97,18 +98,16 @@ export component DictationWidget inherits Window {
     preferred-height: root.win-h;
 
     // The window's size in css px for this face (Rust, `widget_size`) and the chip's anchor above its foot.
-    in property <length> win-w: 116px;
-    in property <length> win-h: 56px;
-    in property <length> foot: 14px;
+    in property <length> win-w: 80px;
+    in property <length> win-h: 72px;
+    in property <length> foot: 22px;
     // The surface has no per-pixel alpha: the window is the boxes' ground, square, with no shadow and no morph.
     in property <bool> flat: false;
 
-    // The chip (tape::ChipFace), its level history and clock.
+    // The chip (tape::ChipFace) and its blob, one frame of it (tape::BlobLook, from the widget's frame clock).
     in property <int> face;
     in property <bool> starting;
-    in property <[float]> bars: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-    in property <float> frac;
-    in property <float> t;
+    in property <ChipBlob> blob: { side: 72, r: 12.5 };
     in property <bool> leaving;
     // The accessible label of the chip: the face's words ("Listening", "Sent to alpha", a note).
     in property <string> head;
@@ -147,6 +146,9 @@ export component DictationWidget inherits Window {
     out property <length> chip-w: chip.chip-w;
     out property <length> chip-x: chip.chip-x;
     out property <length> chip-y: chip.chip-y;
+    out property <length> chip-h: chip.chip-h;
+    out property <length> toast-x: note.x;
+    out property <length> toast-y: note.y;
     out property <length> box-x: box.x;
     out property <length> box-y: box.y;
     out property <length> box-w: box.width;
@@ -174,25 +176,16 @@ export component DictationWidget inherits Window {
         lift: root.foot;
         face: root.face;
         starting: root.starting;
-        bars: root.bars;
-        frac: root.frac;
-        t: root.t;
+        blob: root.blob;
         leaving: root.leaving;
         label: root.head;
         description: root.words;
-        surface: root.surface;
-        edge: root.divider;
-        accent-hi: root.accent-hi;
-        dim: root.dim;
-        text-soft: root.text-soft;
-        failed: root.failed;
-        light: root.light;
     }
 
-    // The toast, 8 px above the chip, centred.
+    // The toast, 8 px above the largest blob, centred.
     note := DictToast {
         x: Px.snap((root.width - self.width) / 2);
-        y: Px.snap(root.bottom - 28px - 8px - self.height);
+        y: Px.snap(root.bottom - ChipGeo.reach - 8px - self.height);
         visible: root.toast != "" && !root.picking;
         text: root.toast;
         surface: root.surface;
@@ -202,15 +195,17 @@ export component DictationWidget inherits Window {
         light: root.light;
     }
 
-    // The picker: the chip's box grown to 256 x picker-h about the bottom centre (350 ms ease-out), radius 7 to 10.
+    // The picker: the chip's 28 px slot grown to 256 x picker-h about the bottom centre (350 ms ease-out), radius 14
+    // to 10.
     box := Rectangle {
         visible: root.picking;
         property <length> full-h: min(root.picker-h, root.height - root.foot - (root.flat ? 0px : 28px));
-        width: root.open ? (root.flat ? root.width : 256px) : 44px;
+        // Closed, it is the blob's 28 px slot: a round box on the chip's spot.
+        width: root.open ? (root.flat ? root.width : 256px) : 28px;
         height: root.open ? self.full-h : 28px;
         x: (root.width - self.width) / 2;
         y: root.bottom - self.height;
-        border-radius: root.flat ? 0px : (root.open ? 10px : 7px);
+        border-radius: root.flat ? 0px : (root.open ? 10px : 14px);
         background: root.surface;
         border-width: root.flat ? 0px : Px.hair();
         border-color: root.line;

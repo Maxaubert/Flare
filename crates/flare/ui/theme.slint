@@ -259,3 +259,13 @@ export global Motion {
         return reduced ? 0ms : ms;
     }
 }
+
+// The dictation chip's glyph inks (tape_chip.slint): fixed, not theme tokens, so the chip reads the same on every theme
+// and over every app behind the widget (rule 1393 as amended 2026-12-16, Max's swelling blob). The blob's own Siri
+// palette is painted by Rust (flare_dictation::tape::SIRI).
+export global ChipInk {
+    // The dark disc behind the check, the clipboard and the microphone (the mockup's near-black, at 85 percent).
+    out property <color> disc: #0b0a10;
+    // A glyph's soft dark outline (rgba(10, 8, 16, .55)).
+    out property <color> outline: #0a08168c;
+}

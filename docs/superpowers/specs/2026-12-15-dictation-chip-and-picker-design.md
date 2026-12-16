@@ -53,6 +53,10 @@ Sections 1 to 10 are the spec. Section 11 is the plan. Section 12 lists the open
 
 ## 2. The chip (in a tab and in the widget)
 
+> **Superseded for the look (2026-12-16):** Max picked the swelling blob (section 13.1, "Swelling blob"). The bars,
+> the dots and the 80 / 44 / 28 px box below are the PR 1 build and no longer drawn; the faces, the timers, the
+> toasts and the accessibility text stay.
+
 Source: Part A of `2026-12-15-dictation-picker.html` (`TAPE`, `tapeDraw`, `mixes`, `tapeExit`, `DONE`, `LOOP`).
 
 ### 2.1 Box
@@ -648,3 +652,36 @@ Max approved the spec ("Approve, build it") and answered the open questions befo
 - **Q10 (agy):** agy rows stay listed; a pick copies with the toast until the vim NORMAL-mode gate is proven.
 
 The PR 1 build notes, assumptions and deviations are in the PR 1 description.
+
+### 13.1 Swelling blob (Max's pick, 2026-12-16)
+
+After the installed #413 build Max found the bars on a dark chip too hard to see. Two rounds of mockups followed
+(`docs/mockups/2026-12-16-chip-siri/` and `docs/mockups/2026-12-16-chip-siri-2/index.html`). Max: "we can only have
+one indicator so no soundwaves, use the siri thing to indicate sound", then picked **variant 1, Swelling blob**.
+
+What was built (`flare-dictation/src/tape.rs`, `crates/flare/ui/tape_chip.slint`):
+
+| What | Value |
+|---|---|
+| Element | one gradient blob, nothing else, in the fixed Siri palette `#bc82f3 #f5b9ea #8d9fff #ff6778 #ffba71 #c686ff` (not theme tokens; rule 1393 amended) |
+| Size | radius `12.5 + 10.5 * v + 0.9 * breath`: a 25 px pebble in silence, about 46 px loud (23.2 to 47.8 px with the breath) |
+| Level | the browser's filter: `shown += (level - shown) * (1 - exp(-dt * k))`, k 22 rising, 9 falling, dt at most 0.1 s |
+| Brightness | the white core `0.08 + 0.3 v (+ 0.4 bloom)` and the glow `0.16 + 0.36 v` |
+| Silence | a slow breath (3.4 s, 0.9 px of radius) and a slow turn (0.45 rad/s, plus 2.8 times the level heard) |
+| Working | a calm slow spin (0.32 rad/s), brightness `0.1 + 0.06 sin(1.6 t)` |
+| Done | a bloom (peak at 140 ms), then a white check (2.2 px, dark outline) on a near-black disc, whole at 504 ms |
+| Kept | a white clipboard on the disc, faded in from 100 ms over 350 ms |
+| Error | the palette drains to `#ff3b3b` (240 to 920 ms), a white microphone on the disc fades in, the strike draws (whole at 1160 ms) |
+| Light ground | a dark hairline and a soft shadow (always in the widget: its ground is another app) |
+| Reduced motion | a steady 26 px blob: no swell, breath or turn; the level shows by brightness only; glyphs whole at once |
+| Place | a fixed 28 px slot (rule 1395): centre and bottom never move, the blob grows about the centre |
+| Widget window | 80 x 72 css px, the slot's foot 22 px up (the anchor), sized for the largest blob and its glow; a toast 8 px above the largest blob; flat surface 52 x 52 |
+
+Deviations from the mockup, and why:
+- The done and error curves are the mockup's, run over 1.4 s and 2.0 s (the mockup loops 2.8 s and 3.2 s), so the
+  glyph is whole at least 400 ms before the 920 ms and 1600 ms holds end.
+- The glow stops at the box's foot (30 px under the centre in a tab, 36 in the widget); the mockup's reaches 1.9 radii.
+- The blob is a small image Rust paints every frame (`tape::paint`), the mockup's canvas drawing ported: Slint's
+  software renderer (the fallback and every test) cannot round a gradient or clip to a circle, and Slint has no conic
+  gradient or blur filter. The glyphs and the disc are Slint items.
+- Kept, starting (a dim silent blob) and quiet (no glyph) have no face in the mockup; they follow done by analogy.

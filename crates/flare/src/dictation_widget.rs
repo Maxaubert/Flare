@@ -40,12 +40,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use flare_dictation::route::OverlayRow;
 use flare_dictation::service::{OverlayState, Tone};
-use flare_dictation::tape::{self, BARS, ChipFace, LevelTape};
+use flare_dictation::tape::{self, BlobLevel, BlobLook, ChipFace};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use slint::winit_030::WinitWindowAccessor;
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
-use crate::{DictationWidget, Motion, WidgetItem};
+use crate::{ChipBlob, DictationWidget, Motion, WidgetItem};
 
 // ---------------------------------------------------------------------------------------------------------------------
 // The words and numbers of the widget
@@ -60,13 +60,24 @@ pub mod texts {
     pub const STARTING: &str = "Starting the speech engine";
 }
 
-/// The chip's bottom edge sits this many css px above the work area's foot (Part A's widget window), whatever the
-/// face, so the chip never moves when the window changes size.
+/// The chip's slot (its bottom edge) sits this many css px above the work area's foot (Part A's widget window),
+/// whatever the face, so the chip never moves when the window changes size. The blob's centre is 14 px above it.
 pub const ANCHOR: u32 = 22;
-/// The chip's window: 18 css px each side of the 80 px chip, 14 above and 14 below it.
-pub const CHIP_W: u32 = 116;
-pub const CHIP_H: u32 = 56;
-pub const CHIP_FOOT: u32 = 14;
+/// The blob's window (Max's pick, 2026-12-16): sized once for the largest blob and its glow, so the level never resizes
+/// it. The slot's foot is 22 css px above the window's (the window's foot on the work area's), so the glow has 36 px
+/// below the centre, and 36 above it; 80 wide.
+pub const CHIP_W: u32 = 80;
+pub const CHIP_H: u32 = 72;
+pub const CHIP_FOOT: u32 = 22;
+/// On a flat surface (no alpha) the window is the blob's own square ground: 52 x 52, the slot's foot 11 px up, so the
+/// largest blob (24 px of radius and its hairline) fits.
+pub const FLAT_W: u32 = 52;
+pub const FLAT_H: u32 = 52;
+pub const FLAT_FOOT: u32 = 11;
+/// A toast's bottom edge sits 8 px above the largest blob (`tape::REACH` above the slot's foot), with 14 px above it
+/// for its shadow.
+pub const TOAST_GAP: u32 = 8;
+pub const TOAST_TOP: u32 = 14;
 /// The picker: 256 css px wide, with 28 px each side and above for its shadow, and 22 below (down to the foot).
 pub const PICKER_W: u32 = 256;
 pub const PICKER_SIDE: u32 = 28;
@@ -249,9 +260,9 @@ pub struct WidgetSize {
     pub foot: u32,
 }
 
-/// The window's size for a face: the chip (116 x 56), the chip with its toast (`max(116, toast_w + 36)` wide, the
-/// toast's height plus 64 tall, at most 480 wide), or the picker (`256 + 56` x `picker_h + 28 + 22`). A flat surface
-/// (no alpha) has no room for shadows: the boxes alone.
+/// The window's size for a face: the blob (80 x 72), the blob with its toast (`max(80, toast_w + 36)` wide, the
+/// toast's height plus 82 tall, at most 480 wide), or the picker (`256 + 56` x `picker_h + 28 + 22`). A flat surface
+/// (no alpha) has no room for shadows: the boxes alone (the blob on a 52 px square).
 pub fn widget_size(picker: Option<u32>, toast: Option<(u32, u32)>, flat: bool) -> WidgetSize {
     match (picker, flat) {
         (Some(ph), false) => WidgetSize {
@@ -267,7 +278,7 @@ pub fn widget_size(picker: Option<u32>, toast: Option<(u32, u32)>, flat: bool) -
         (None, false) => match toast {
             Some((tw, th)) => WidgetSize {
                 w: (tw + 36).clamp(CHIP_W, MAX_W),
-                h: CHIP_H + 8 + th,
+                h: CHIP_FOOT + tape::REACH as u32 + TOAST_GAP + th + TOAST_TOP,
                 foot: CHIP_FOOT,
             },
             None => WidgetSize {
@@ -278,14 +289,14 @@ pub fn widget_size(picker: Option<u32>, toast: Option<(u32, u32)>, flat: bool) -
         },
         (None, true) => match toast {
             Some((tw, th)) => WidgetSize {
-                w: tw.clamp(80, MAX_W),
-                h: 28 + 8 + th,
-                foot: 0,
+                w: tw.clamp(FLAT_W, MAX_W),
+                h: FLAT_FOOT + tape::REACH as u32 + TOAST_GAP + th,
+                foot: FLAT_FOOT,
             },
             None => WidgetSize {
-                w: 80,
-                h: 28,
-                foot: 0,
+                w: FLAT_W,
+                h: FLAT_H,
+                foot: FLAT_FOOT,
             },
         },
     }
@@ -305,16 +316,30 @@ pub struct Bounds {
 }
 
 /// The widget's rectangle on a monitor: `work` is the monitor's work area, `scale` its scaling, `size` the face's
-/// window. Centred, with the chip's bottom edge `ANCHOR` css px above the work area's foot whatever the face. A
-/// window taller than the work area is capped to it and its top kept on the monitor (the pick list then scrolls,
-/// rule 1344).
+/// window. Every face shares one anchor on the monitor, in whole device pixels (rule 1395): the chip's centre on
+/// `work.x + work.w / 2` and its bottom edge `round(ANCHOR * scale)` above the work area's foot. The window is an even
+/// number of device pixels wide, so its centre (where the card centres the chip, the toast and the picker) is a whole
+/// pixel, and its foot sits `round(foot * scale)` under the anchor ([`foot_css`] hands the card the same rounding). A
+/// window taller than the work area is capped to it and its top kept on the monitor (the pick list then scrolls, rule
+/// 1344).
 pub fn bounds_for(work: Bounds, scale: f64, size: WidgetSize) -> Bounds {
     let w = (f64::from(size.w) * scale).round() as i32;
+    let w = w + (w & 1);
     let h = ((f64::from(size.h) * scale).round() as i32).min(work.h.max(0));
-    let lift = (f64::from(ANCHOR.saturating_sub(size.foot)) * scale).round() as i32;
-    let x = work.x + (f64::from(work.w - w) / 2.0).round() as i32;
-    let y = (work.y + work.h - h - lift).max(work.y);
+    let anchor = (f64::from(ANCHOR) * scale).round() as i32;
+    let foot = (f64::from(size.foot) * scale).round() as i32;
+    let x = work.x + work.w.div_euclid(2) - w / 2;
+    let y = (work.y + work.h - anchor + foot - h).max(work.y);
     Bounds { x, y, w, h }
+}
+
+/// The face's foot as the card draws it, in css px: `size.foot` rounded to whole device pixels the way
+/// [`bounds_for`] rounds it, so the chip's bottom edge lands on the anchor's pixel at every scale.
+pub fn foot_css(scale: f64, size: WidgetSize) -> f32 {
+    if scale <= 0.0 {
+        return size.foot as f32;
+    }
+    ((f64::from(size.foot) * scale).round() / scale) as f32
 }
 
 /// The monitor under the pointer: its work area and scale.
@@ -440,10 +465,10 @@ pub mod win {
     };
     use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GWL_EXSTYLE, GetCursorPos, GetWindowLongPtrW, HWND_TOPMOST, IsWindowVisible, SW_HIDE,
-        SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SetWindowLongPtrW, SetWindowPos,
-        ShowWindow, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-        WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+        GWL_EXSTYLE, GetCursorPos, GetWindowLongPtrW, GetWindowRect, HWND_TOPMOST, IsWindowVisible,
+        SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SetWindowLongPtrW,
+        SetWindowPos, ShowWindow, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+        WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
     };
 
     fn raw(hwnd: isize) -> HWND {
@@ -497,6 +522,27 @@ pub mod win {
                 SWP_NOACTIVATE | SWP_NOOWNERZORDER,
             );
         }
+    }
+
+    /// The window's rectangle as Windows keeps it, in device pixels. Windows can refuse a size: winit's undecorated
+    /// window keeps `WS_CAPTION`, so the system's minimum tracking height applies (about 35 css px).
+    pub fn rect(hwnd: isize) -> Option<Bounds> {
+        let mut r = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        // SAFETY: `r` is a valid RECT for the call to fill; a stale handle just fails.
+        if unsafe { GetWindowRect(raw(hwnd), &mut r) } == 0 {
+            return None;
+        }
+        Some(Bounds {
+            x: r.left,
+            y: r.top,
+            w: r.right - r.left,
+            h: r.bottom - r.top,
+        })
     }
 
     /// Shows the window without activating it and puts it on top again.
@@ -718,6 +764,11 @@ pub mod win {
         );
     }
 
+    /// The panel takes the size it is given.
+    pub fn rect(_hwnd: isize) -> Option<Bounds> {
+        None
+    }
+
     /// Shows the panel above the app in front, never activating Flare.
     pub fn show(hwnd: isize) {
         #[cfg(test)]
@@ -851,6 +902,10 @@ pub mod win {
 
     pub fn place(_hwnd: isize, _b: Bounds) {}
 
+    pub fn rect(_hwnd: isize) -> Option<Bounds> {
+        None
+    }
+
     pub fn show(_hwnd: isize) {}
 
     pub fn hide(_hwnd: isize) {}
@@ -927,19 +982,21 @@ struct Widget {
     /// The monitor chosen at the last show: a size change keeps the chip there (Appendix E).
     display: Option<Display>,
     model: Rc<VecModel<WidgetItem>>,
-    bars: Rc<VecModel<f32>>,
     settle: slint::Timer,
     /// Polls for the real window until the event loop has made it.
     attach: slint::Timer,
-    /// The chip's frame clock (16 ms, or 390 ms with reduced motion) while it listens or works.
+    /// The chip's frame clock (16 ms, or 390 ms with reduced motion) while the blob moves.
     frame: slint::Timer,
     /// The end face's hold, then the leave.
     leave: slint::Timer,
     /// The picker's grow and fold.
     morph: slint::Timer,
-    tape: LevelTape,
-    /// The frame clock's own time, in ms (a frame adds its period), so the dots' phase is deterministic.
+    /// The level filter (fast attack, slow release) and the heard total that turns the blob.
+    blob: BlobLevel,
+    /// The frame clock's own time, in ms (a frame adds its period), so the breath and the turn are deterministic.
     clock_ms: f64,
+    /// When the chip's face last changed, on that clock (the end faces' bloom and drain count from it).
+    face_at_ms: f64,
     /// The picker is mounted (growing, open or folding).
     picker: bool,
     /// The face waiting for the fold to end.
@@ -1043,6 +1100,78 @@ fn to_item(i: &Item) -> WidgetItem {
     }
 }
 
+/// The in-tab chip's slot sits this far above the terminal area's foot (`TapeChip`'s default `lift`).
+pub const TAB_LIFT: f32 = 16.0;
+
+/// The room below the blob's centre for a slot `lift` css px above its box's foot: the painted square is twice that.
+pub fn blob_cap(lift: f32) -> f32 {
+    lift + tape::SLOT / 2.0
+}
+
+/// What a blob was painted from: the look, the light ground, the scale's and the cap's bits.
+type PaintKey = (BlobLook, bool, u32, u32);
+
+thread_local! {
+    /// The last blob painted and what it was painted from: a look that did not change is not painted again.
+    static PAINTED: RefCell<Option<(PaintKey, slint::Image)>> = const { RefCell::new(None) };
+}
+
+/// One frame of the blob as the Slint chip takes it: painted at the window's `scale` (`tape::paint`), with the
+/// hairline and the shadow on a `light` ground, in a square `2 * cap` css px wide.
+pub fn chip_blob(b: &BlobLook, light: bool, scale: f32, cap: f32) -> ChipBlob {
+    let key = (*b, light, scale.to_bits(), cap.to_bits());
+    let body = PAINTED.with(|c| {
+        let mut c = c.borrow_mut();
+        if let Some((_, img)) = c.as_ref().filter(|(k, _)| *k == key) {
+            return img.clone();
+        }
+        let p = tape::paint(b, light, scale, cap);
+        let buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
+            &p.rgba, p.side, p.side,
+        );
+        let img = slint::Image::from_rgba8_premultiplied(buf);
+        *c = Some((key, img.clone()));
+        img
+    });
+    let side = {
+        let s = if scale.is_finite() && scale > 0.0 {
+            scale
+        } else {
+            1.0
+        };
+        let mut n = (2.0 * cap.max(1.0) * s).ceil() as u32;
+        n += n & 1;
+        n as f32 / s
+    };
+    ChipBlob {
+        body,
+        side,
+        r: b.r,
+        check: b.check,
+        mark: b.mark,
+        strike: b.strike,
+        disc: b.disc,
+    }
+}
+
+/// The blob a face shows at rest (the scenes and `set_face`): its level held steady, the end faces' glyphs whole.
+pub fn still_blob(f: &Face, reduced: bool) -> BlobLook {
+    tape::blob_look(
+        f.chip,
+        f.starting,
+        &BlobLevel::steady(f.level),
+        0.0,
+        5000.0,
+        reduced,
+    )
+}
+
+/// Whether the widget's blob wears the light ground's hairline and shadow: always on a see-through window (its ground
+/// is whatever app is behind it), the theme's own on a flat one.
+fn widget_light(comp: &DictationWidget) -> bool {
+    !comp.get_flat() || comp.get_light()
+}
+
 /// Puts a face's chip, words and toast on the card (not the picker).
 fn set_chip(comp: &DictationWidget, f: &Face) {
     comp.set_face(f.chip.number());
@@ -1063,9 +1192,16 @@ pub fn set_face(comp: &DictationWidget, model: &VecModel<WidgetItem>, f: &Face) 
     comp.set_open(picking);
     set_chip(comp, f);
     let size = size_of(comp, f, comp.get_flat());
+    let scale = comp.get_win_scale();
+    comp.set_blob(chip_blob(
+        &still_blob(f, comp.global::<Motion>().get_reduced()),
+        widget_light(comp),
+        scale,
+        blob_cap(foot_css(f64::from(scale), size)),
+    ));
     comp.set_win_w(size.w as f32);
     comp.set_win_h(size.h as f32);
-    comp.set_foot(size.foot as f32);
+    comp.set_foot(foot_css(f64::from(comp.get_win_scale()), size));
 }
 
 /// The window size a face needs (the toast measured by the card itself).
@@ -1099,8 +1235,6 @@ impl Widget {
         comp.set_flat(!ALPHA_SURFACE.load(Ordering::Relaxed));
         let model = Rc::new(VecModel::<WidgetItem>::default());
         comp.set_items(ModelRc::from(model.clone()));
-        let bars = Rc::new(VecModel::from(vec![0.0f32; BARS]));
-        comp.set_bars(ModelRc::from(bars.clone()));
         // untimed: a row click only posts one event-loop call and returns at once
         comp.on_pick(|id| on_row_click(id.to_string()));
         let shown = comp.show();
@@ -1121,14 +1255,14 @@ impl Widget {
             applied_through: None,
             display: None,
             model,
-            bars,
             settle: slint::Timer::default(),
             attach: slint::Timer::default(),
             frame: slint::Timer::default(),
             leave: slint::Timer::default(),
             morph: slint::Timer::default(),
-            tape: LevelTape::new(),
+            blob: BlobLevel::new(),
             clock_ms: 0.0,
+            face_at_ms: 0.0,
             picker: false,
             pending: None,
             picking: false,
@@ -1208,11 +1342,11 @@ impl Widget {
         apply_inks(&self.comp, i);
     }
 
-    /// The chip shows a face: its clock runs while it listens or works; an end face holds, then leaves.
+    /// The chip shows a face: its clock runs while the blob moves; an end face holds, then leaves.
     fn draw_chip(&mut self, f: &Face) {
         let prev = self.comp.get_face();
         if f.chip == ChipFace::Listening && prev != ChipFace::Listening.number() {
-            self.tape.clear();
+            self.blob.clear();
         }
         let same = self
             .face
@@ -1227,6 +1361,8 @@ impl Widget {
             return;
         }
         set_chip(&self.comp, f);
+        self.face_at_ms = self.clock_ms;
+        self.push_blob(f);
         self.sync_frame(f.chip);
         self.leave.stop();
         let end = match f.chip {
@@ -1270,6 +1406,14 @@ impl Widget {
                                     c.set_face(0);
                                     c.set_leaving(false);
                                 }
+                                // Nothing to paint for a chip that is gone: its frame clock stops too.
+                                WIDGET.with(|cell| {
+                                    if let Ok(slot) = cell.try_borrow()
+                                        && let Some(w) = slot.as_ref()
+                                    {
+                                        w.frame.stop();
+                                    }
+                                });
                             },
                         );
                     });
@@ -1278,9 +1422,32 @@ impl Widget {
         }
     }
 
-    /// The frame clock runs only while the chip listens or works.
+    /// The blob for the face on the card now.
+    fn push_blob(&self, f: &Face) {
+        let look = tape::blob_look(
+            f.chip,
+            f.starting,
+            &self.blob,
+            self.clock_ms,
+            self.clock_ms - self.face_at_ms,
+            self.reduced(),
+        );
+        self.comp.set_blob(chip_blob(
+            &look,
+            widget_light(&self.comp),
+            self.comp.get_win_scale(),
+            blob_cap(self.comp.get_foot()),
+        ));
+    }
+
+    /// The frame clock runs only while the blob moves: listening, working, and (full motion only) the end faces'
+    /// bloom and drain.
     fn sync_frame(&mut self, chip: ChipFace) {
-        let want = matches!(chip, ChipFace::Listening | ChipFace::Working);
+        let want = match chip {
+            ChipFace::Listening | ChipFace::Working => true,
+            ChipFace::Done | ChipFace::Kept | ChipFace::Error => !self.reduced(),
+            ChipFace::Quiet | ChipFace::None => false,
+        };
         if !want {
             self.frame.stop();
             return;
@@ -1291,7 +1458,7 @@ impl Widget {
         let every = if self.reduced() {
             tape::REDUCED_MS as u64
         } else {
-            16
+            tape::FRAME_MS
         };
         self.frame.start(
             slint::TimerMode::Repeated,
@@ -1311,36 +1478,21 @@ impl Widget {
 
     /// One frame of the chip's clock.
     fn tick(&mut self, period_ms: f64) {
-        use slint::Model as _;
         self.clock_ms += period_ms;
         let now = self.clock_ms;
-        let level = self
-            .face
-            .as_ref()
-            .filter(|f| f.chip == ChipFace::Listening)
-            .map_or(0.0, |f| f.level);
-        let reduced = self.reduced();
-        if reduced {
-            self.tape.reduced_sample(level, now);
+        let Some(f) = self.face.clone() else { return };
+        let level = if f.chip == ChipFace::Listening {
+            f.level
         } else {
-            self.tape.frame(level, now);
-        }
-        for (i, b) in self.tape.bars().iter().enumerate() {
-            if self.bars.row_data(i) != Some(*b) {
-                self.bars.set_row_data(i, *b);
-            }
-        }
-        self.comp
-            .set_frac(if reduced { 0.0 } else { self.tape.frac(now) });
-        self.comp.set_t((now / 1000.0) as f32);
+            0.0
+        };
+        self.blob.frame(level, now);
+        self.push_blob(&f);
     }
 
     /// Computes where the widget goes on the monitor chosen at show and moves it there (parked under --e2e).
     fn place(&mut self, size: WidgetSize) {
         self.size = size;
-        self.comp.set_win_w(size.w as f32);
-        self.comp.set_win_h(size.h as f32);
-        self.comp.set_foot(size.foot as f32);
         let d = self.display.unwrap_or(Display {
             work: Bounds {
                 x: 0,
@@ -1350,14 +1502,41 @@ impl Widget {
             },
             scale: 1.0,
         });
+        self.comp.set_win_w(size.w as f32);
+        self.comp.set_win_h(size.h as f32);
+        self.comp.set_foot(foot_css(d.scale, size));
         self.bounds = bounds_for(d.work, d.scale, size);
         self.move_to_bounds();
         if self.shown {
             self.start_settle();
         }
     }
-    fn move_to_bounds(&self) {
+    /// Moves the window to its bounds. Should Windows keep it bigger than asked (its minimum tracking size), the
+    /// bounds grow about the same anchor, up and to both sides, and the window is put there: the card lays out from
+    /// the size it really has, so the chip stays on its spot (rule 1395). A move onto a monitor of another scale can
+    /// also come back resized (winit's answer to WM_DPICHANGED, which the settle timer undoes): the window is placed a
+    /// second time, on the same monitor now, and only what Windows keeps then is taken.
+    fn move_to_bounds(&mut self) {
         let Some(h) = self.hwnd else { return };
+        let want = self.bounds_applied();
+        let kept = |got: Option<Bounds>| got.is_none_or(|g| (g.w, g.h) == (want.w, want.h));
+        win::place(h, want);
+        if kept(win::rect(h)) {
+            return;
+        }
+        win::place(h, want);
+        let Some(got) = win::rect(h) else { return };
+        let (dw, dh) = (got.w - want.w, got.h - want.h);
+        if (dw, dh) == (0, 0) || dw < 0 || dh < 0 {
+            return;
+        }
+        // An odd excess is split down, keeping the centre on the anchor's pixel only when it is even.
+        self.bounds = Bounds {
+            x: self.bounds.x - dw / 2,
+            y: self.bounds.y - dh,
+            w: got.w,
+            h: got.h,
+        };
         win::place(h, self.bounds_applied());
     }
 
@@ -1367,7 +1546,7 @@ impl Widget {
     }
     fn show_now(&mut self) {
         let Some(h) = self.hwnd else { return };
-        win::place(h, self.bounds_applied());
+        self.move_to_bounds();
         win::show(h);
         self.start_settle();
     }
@@ -1673,4 +1852,59 @@ pub fn snapshot() -> Snapshot {
             toast: w.comp.get_toast().to_string(),
         }
     })
+}
+
+/// Where the card draws its parts, in css px inside the window (tests only): the chip's box, the picker's box and
+/// the toast, with the window's bounds and the face it shows.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug)]
+pub struct Geometry {
+    pub bounds: Bounds,
+    pub face: i32,
+    pub leaving: bool,
+    pub picking: bool,
+    /// x, y, w, h.
+    pub chip: (f32, f32, f32, f32),
+    pub picker: (f32, f32, f32, f32),
+    pub toast: Option<(f32, f32, f32, f32)>,
+}
+
+#[cfg(test)]
+pub fn geometry() -> Option<Geometry> {
+    WIDGET.with(|cell| {
+        let slot = cell.borrow();
+        let w = slot.as_ref()?;
+        let c = &w.comp;
+        Some(Geometry {
+            bounds: w.bounds,
+            face: c.get_face(),
+            leaving: c.get_leaving(),
+            picking: c.get_picking(),
+            chip: (
+                c.get_chip_x(),
+                c.get_chip_y(),
+                c.get_chip_w(),
+                c.get_chip_h(),
+            ),
+            picker: (c.get_box_x(), c.get_box_y(), c.get_box_w(), c.get_box_h()),
+            toast: (!c.get_toast().is_empty()).then(|| {
+                (
+                    c.get_toast_x(),
+                    c.get_toast_y(),
+                    c.get_toast_w(),
+                    c.get_toast_h(),
+                )
+            }),
+        })
+    })
+}
+
+/// Turns the card's motion on whatever the system says, so a test sees every animation (tests only).
+#[cfg(test)]
+pub fn force_motion() {
+    WIDGET.with(|cell| {
+        if let Some(w) = cell.borrow().as_ref() {
+            w.comp.global::<Motion>().set_reduced(false);
+        }
+    });
 }
