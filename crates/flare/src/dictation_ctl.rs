@@ -119,9 +119,12 @@ pub fn view() -> DictView {
 }
 
 /// The chip's face as the window's dict-face counts it (`tape::ChipFace`): 0 nothing (no chip in the tree), 1
-/// listening, 2 transcribing, 3 done, 4 kept, 5 error, 6 quiet end. Transcribing wins over listening.
+/// listening, 2 transcribing, 3 done, 4 kept, 5 error, 6 quiet end. Transcribing wins over listening. A recording
+/// from the any-app key (`OUTSIDE`) is drawn by the widget alone, so the in-tab chip shows nothing (rule 1394).
 pub fn chip_face(v: &DictView) -> i32 {
-    if v.transcribing {
+    if v.session.as_deref() == Some(OUTSIDE) {
+        ChipFace::None.number()
+    } else if v.transcribing {
         ChipFace::Working.number()
     } else if v.listening {
         ChipFace::Listening.number()
@@ -1309,7 +1312,10 @@ impl Dict {
             }
             None => {}
         }
-        let face = if transcribing {
+        // Rule 1394: one chip on screen. The any-app key's recording is the widget's, wherever it was pressed.
+        let face = if outside {
+            ChipFace::None
+        } else if transcribing {
             ChipFace::Working
         } else if listening {
             ChipFace::Listening
@@ -1373,9 +1379,10 @@ impl Dict {
         self.host.clear_timer(TimerKey::ChipGone);
     }
 
-    /// The frame clock runs only while the chip listens or transcribes.
+    /// The frame clock runs only while the in-tab chip listens or transcribes (never for the widget's recording).
     fn sync_chip_clock(&mut self) {
-        let want = self.view.listening || self.view.transcribing;
+        let want = (self.view.listening || self.view.transcribing)
+            && self.view.session.as_deref() != Some(OUTSIDE);
         if want == self.chip_clock {
             return;
         }
@@ -1394,7 +1401,9 @@ impl Dict {
 
     /// One frame of the chip's clock: the tape takes the level, the bars slide, the dots move.
     fn chip_frame(&mut self) {
-        if !(self.view.listening || self.view.transcribing) {
+        if !(self.view.listening || self.view.transcribing)
+            || self.view.session.as_deref() == Some(OUTSIDE)
+        {
             return;
         }
         let now = self.host.now_ms();
@@ -4910,6 +4919,151 @@ mod tests {
         assert_eq!(r.host.pastes.borrow().len(), 1);
         assert!(r.host.copies.borrow().is_empty());
         assert_eq!(note_now(&r).as_deref(), Some("Typed into the tab in front"));
+    }
+
+    /// Which chips are on screen: (the in-tab chip, the widget).
+    fn chips(r: &Rig) -> (bool, bool) {
+        (chip_face(&view()) != 0, r.host.faces.borrow().is_some())
+    }
+
+    /// Rule 1394: never two chips at once.
+    fn one_chip_at_most(r: &Rig, step: &str) {
+        let (tab, widget) = chips(r);
+        assert!(
+            !(tab && widget),
+            "{step}: the in-tab chip ({}) and the widget ({:?}) both show",
+            chip_face(&view()),
+            r.host.faces.borrow()
+        );
+    }
+
+    /// Dictation on with "Dictate from any app": the hook is ready, so the hook reads the key in every app.
+    fn any_app_rig() -> Rig {
+        let mut r = Rig::on_with_model(false);
+        r.set("flare.dictation.anywhere", "1");
+        r.d.apply_prefs();
+        r.d.on_msg(DictMsg::Hook(HookEvent::Ready));
+        r.pump();
+        assert!(!r.d.window_reads_key(), "the hook has the key");
+        r
+    }
+
+    /// The any-app key held with `front` in front, through the hook, until the microphone opens and listens.
+    fn hook_listen(r: &mut Rig, front: Option<u32>, at: f64) {
+        r.at(at);
+        r.d.on_msg(DictMsg::Hook(HookEvent::Key {
+            down: true,
+            code: "AltRight".into(),
+            front,
+        }));
+        one_chip_at_most(r, "key down");
+        r.at(at + HOST_TICK_MS as f64);
+        r.d.on_timer(TimerKey::SvcKey);
+        one_chip_at_most(r, "the hold armed");
+        let done = r.s.done.borrow_mut().take().expect("open_mic gave a done");
+        done(Ok(Box::new(FakeCapture)));
+        r.pump();
+        one_chip_at_most(r, "listening");
+        let mut on_frame = r.s.on_frame.borrow_mut().take().expect("a frame callback");
+        for _ in 0..120 {
+            on_frame(&[0.5f32; 160]);
+        }
+        r.pump();
+        one_chip_at_most(r, "listening with a level");
+        assert!(r.d.view.listening, "the recording listens");
+        let (tab, widget) = chips(r);
+        assert!(tab || widget, "a chip shows while listening");
+    }
+
+    /// The key let go: transcribing, then the words go where the front says.
+    fn hook_release(r: &mut Rig, at: f64) {
+        r.at(at);
+        r.d.on_msg(DictMsg::Hook(HookEvent::Key {
+            down: false,
+            code: "AltRight".into(),
+            front: None,
+        }));
+        one_chip_at_most(r, "key up, transcribing");
+        for _ in 0..5 {
+            r.pump();
+            one_chip_at_most(r, "after the words came back");
+        }
+    }
+
+    /// Rule 1394: the any-app key pressed with another app in front shows the widget only, never Flare's in-tab
+    /// chip as well (Max, 2026-12-16: "there are two widgets when doing dictation").
+    #[test]
+    fn the_any_app_key_with_another_app_in_front_shows_one_chip_the_widget() {
+        let mut r = any_app_rig();
+        *r.host.tabs.borrow_mut() = vec![claude_tab("t1", "Wind"), claude_tab("t2", "Web")];
+        hook_listen(&mut r, Some(777), 2000.0);
+        assert_eq!(chips(&r), (false, true), "the widget, not the in-tab chip");
+        assert!(
+            !r.host.timers.borrow().contains_key(&TimerKey::ChipFrame),
+            "the in-tab chip's frame clock does not run for the widget's recording"
+        );
+        hook_release(&mut r, 3500.0);
+        assert!(
+            matches!(&*r.host.faces.borrow(), Some(OverlayState::Pick { .. })),
+            "the picker: {:?}",
+            r.host.faces.borrow()
+        );
+        assert_eq!(chip_face(&view()), 0);
+    }
+
+    /// Rule 1394: the any-app key pressed with Flare itself in front (the hook reads the key there too) shows one
+    /// chip, the widget, whose "Typed into the tab in front" ends it (spec section 4); the words go to the front tab.
+    #[test]
+    fn the_any_app_key_with_flare_in_front_shows_one_chip_and_types_into_the_front_tab() {
+        let mut r = any_app_rig();
+        hook_listen(&mut r, Some(4242), 2000.0);
+        assert_eq!(chips(&r), (false, true), "the widget, not the in-tab chip");
+        hook_release(&mut r, 3500.0);
+        assert_eq!(
+            *r.host.pastes.borrow(),
+            [("t1".to_string(), "hello there ".to_string())]
+        );
+        assert_eq!(note_now(&r).as_deref(), Some("Typed into the tab in front"));
+        assert_eq!(chip_face(&view()), 0);
+        // A second press right after, with the note still up: still one chip.
+        hook_listen(&mut r, Some(4242), 6000.0);
+        assert_eq!(chips(&r), (false, true));
+        hook_release(&mut r, 7500.0);
+    }
+
+    /// Rule 1394: Flare in front with no shell there: the words go on to the picker, in the widget only.
+    #[test]
+    fn the_any_app_key_with_flare_in_front_and_no_shell_picks_in_the_widget_only() {
+        let mut r = any_app_rig();
+        *r.host.tabs.borrow_mut() = vec![claude_tab("t1", "Wind"), claude_tab("t2", "Web")];
+        *r.host.front.borrow_mut() = None;
+        hook_listen(&mut r, Some(4242), 2000.0);
+        hook_release(&mut r, 3500.0);
+        assert!(
+            matches!(&*r.host.faces.borrow(), Some(OverlayState::Pick { .. })),
+            "the picker: {:?}",
+            r.host.faces.borrow()
+        );
+        assert_eq!(chip_face(&view()), 0);
+    }
+
+    /// Rule 1394: the window's own key (no "any app") shows the in-tab chip only, never the widget.
+    #[test]
+    fn the_window_key_shows_the_in_tab_chip_only() {
+        let mut r = Rig::on_with_model(false);
+        r.at(1000.0);
+        r.key("AltRight", false);
+        r.at(1210.0);
+        r.d.on_timer(TimerKey::WindowKey);
+        let done = r.s.done.borrow_mut().take().expect("open_mic gave a done");
+        done(Ok(Box::new(FakeCapture)));
+        r.pump();
+        assert_eq!(chips(&r), (true, false));
+        r.at(2400.0);
+        r.key("AltRight", true);
+        one_chip_at_most(&r, "transcribing");
+        r.pump();
+        assert_eq!(chips(&r), (true, false), "the done face, in the tab");
     }
 
     #[test]

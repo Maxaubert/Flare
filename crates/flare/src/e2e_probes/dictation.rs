@@ -429,6 +429,14 @@ mod tests {
             ..DictView::default()
         };
         assert_eq!(pill_face(&transcribing), 2);
+        // Rule 1394: the any-app key's recording is the widget's; the in-tab chip draws nothing for it.
+        let outside = DictView {
+            active: true,
+            listening: true,
+            session: Some(OUTSIDE.into()),
+            ..DictView::default()
+        };
+        assert_eq!(pill_face(&outside), 0);
         // The end faces are the chip's (tape::ChipFace): a message alone draws no face.
         let message = DictView {
             message: Some("Heard nothing".into()),

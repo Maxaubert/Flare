@@ -8298,3 +8298,16 @@ runs on Windows only and never over the person's own `ANTHROPIC_BASE_URL` or `CL
 `the_relay_never_runs_over_the_persons_own_base_url_or_folder`. Checked by hand with the real interactive `claude`
 2.1.348 through the relay in front of a fake server (`tools/live-switch-spike/relay_drive.py`): streamed replies, one
 401 after the switch, the next call on the new login, no second 401.
+
+1394. **Only one dictation chip is ever on screen.** A recording started by the "Dictate from any app" key is drawn by
+the widget window alone, wherever the key was pressed: with another app in front, and with Flare itself in front (the
+hook reads the key there too). Flare's in-tab Tape chip shows nothing for it (`chip_face` is 0 for an `OUTSIDE`
+session) and its frame clock does not run. The window's own key (no "any app") shows the in-tab chip only, never the
+widget. With Flare in front the words still go to the front tab, and the widget ends with "Typed into the tab in
+front" (spec section 4). Native: `dictation_ctl::chip_face`, `Dict::set_view`, `Dict::sync_chip_clock`. Held by
+`the_any_app_key_with_another_app_in_front_shows_one_chip_the_widget`,
+`the_any_app_key_with_flare_in_front_shows_one_chip_and_types_into_the_front_tab`,
+`the_any_app_key_with_flare_in_front_and_no_shell_picks_in_the_widget_only`, `the_window_key_shows_the_in_tab_chip_only`
+(`dictation_ctl.rs`, each step asserts that the two never show together) and
+`the_chip_face_follows_the_state_and_transcribing_wins_over_listening` (`e2e_probes/dictation.rs`). Source: Max,
+2026-12-16 (screenshot of the installed #413 build: "there are two widgets when doing dictation").
