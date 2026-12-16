@@ -220,10 +220,10 @@ mod imp {
         }
 
         /// Whether it is in `job`.
-        pub fn in_job(&self, job: HANDLE) -> bool {
+        pub fn in_job(&self, job: &Job) -> bool {
             let mut r = 0;
             // SAFETY: two live handles and a live out value.
-            let ok = unsafe { IsProcessInJob(self.0, job, &mut r) };
+            let ok = unsafe { IsProcessInJob(self.0, job.0, &mut r) };
             ok != 0 && r != 0
         }
     }
@@ -518,7 +518,7 @@ mod imp {
                 }
                 self.touched.insert(pid);
             }
-            if join && !p.in_job(self.job.raw()) {
+            if join && !p.in_job(&self.job) {
                 // Refused when it is in a job of another tree: it still gets the priorities.
                 let _ = self.job.assign(&p);
             }
@@ -537,7 +537,7 @@ mod imp {
         /// normal priorities.
         pub fn off(&mut self) -> std::io::Result<()> {
             let r = self.job.set_cap(None);
-            let mut pids: HashSet<u32> = self.touched.drain().collect();
+            let mut pids: HashSet<u32> = std::mem::take(&mut self.touched);
             pids.extend(self.job.pids());
             for pid in pids {
                 let Some(p) = Proc::open(pid) else { continue };
@@ -661,7 +661,7 @@ mod imp {
                 st = self
                     .shared
                     .cv
-                    .wait_timeout(st, left)
+                    .wait_timeout(st, left) // sync-ok: the limiter's drop at quit waits for its own worker, 2 s at most
                     .map(|(g, _)| g)
                     .unwrap_or_else(|e| e.into_inner().0);
             }
@@ -717,7 +717,7 @@ mod imp {
                 } else {
                     std::time::Duration::from_secs(3600)
                 };
-                let _ = shared.cv.wait_timeout(st, wait);
+                let _ = shared.cv.wait_timeout(st, wait); // sync-ok: the limiter's own worker thread, never the UI thread
             }
         }
     }
@@ -737,8 +737,10 @@ mod tests {
     const NO_WINDOW: u32 = 0x0800_0000;
 
     /// A dummy tree of our own: `cmd` (the root) waiting on `ping` (its program), both headless.
+    // The child is handed to the caller, which ends and waits for it in `end`.
+    #[allow(clippy::zombie_processes)]
     fn tree() -> (Child, u32) {
-        let child = Command::new("cmd.exe")
+        let mut child = Command::new("cmd.exe")
             .args(["/d", "/c", "ping -n 60 127.0.0.1 >nul"])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -753,8 +755,12 @@ mod tests {
             if let Some(&k) = kids.first() {
                 return (child, k);
             }
-            assert!(Instant::now() < until, "ping never started under cmd");
-            std::thread::sleep(Duration::from_millis(20));
+            if Instant::now() >= until {
+                let _ = child.kill();
+                let _ = child.wait(); // sync-ok: test code only
+                panic!("ping never started under cmd");
+            }
+            std::thread::sleep(Duration::from_millis(20)); // sync-ok: test code only
         }
     }
 
@@ -765,7 +771,7 @@ mod tests {
             unsafe { windows_sys::Win32::System::Threading::TerminateProcess(p.raw(), 1) };
         }
         let _ = child.kill();
-        let _ = child.wait();
+        let _ = child.wait(); // sync-ok: test code only
     }
 
     /// Rule 1682: on, the root gets the idle class, low memory and very low I/O; its program also joins the job,
@@ -780,13 +786,13 @@ mod tests {
         let (root_class, root_mem, root_io) = (r.class(), r.memory(), r.io());
         assert_eq!(root_class, NORMAL_PRIORITY_CLASS);
         // A moment, so both started before the limit came on.
-        std::thread::sleep(Duration::from_millis(20));
+        std::thread::sleep(Duration::from_millis(20)); // sync-ok: test code only
 
         let mut h = Hold::new().expect("job");
         h.on(25, &[root]).expect("on");
         assert_eq!(h.job.cap(), Some(25));
-        assert!(k.in_job(h.job.raw()), "the program joins the job");
-        assert!(!r.in_job(h.job.raw()), "the root stays out of it");
+        assert!(k.in_job(&h.job), "the program joins the job");
+        assert!(!r.in_job(&h.job), "the root stays out of it");
         for p in [&k, &r] {
             assert_eq!(p.class(), IDLE_PRIORITY_CLASS);
             assert_eq!(p.memory(), Some(MEMORY_PRIORITY_LOW));
@@ -818,7 +824,7 @@ mod tests {
         let root = child.id();
         h.walk(&[root]);
         let k = Proc::open(kid).expect("open ping");
-        assert!(k.in_job(h.job.raw()));
+        assert!(k.in_job(&h.job));
         assert_eq!(k.class(), IDLE_PRIORITY_CLASS);
         h.off().expect("off");
         assert_eq!(k.class(), NORMAL_PRIORITY_CLASS);
@@ -859,7 +865,7 @@ mod tests {
             let until = Instant::now() + Duration::from_secs(5);
             while l.applied() != want {
                 assert!(Instant::now() < until, "never {want:?}");
-                std::thread::sleep(Duration::from_millis(10));
+                std::thread::sleep(Duration::from_millis(10)); // sync-ok: test code only
             }
         };
         l.set(Some(25)).unwrap();

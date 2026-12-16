@@ -1484,11 +1484,14 @@ impl AppDispatcher {
                 generation,
             },
         };
-        self.spend_surface(
-            format!("chrome.tint:{plugin}"),
-            flare_ctl::decor::RATE_PER_TAB,
-            "tint changes",
-        )?;
+        // Taking a tint away is never refused for rate: a plugin turning off must always be able to.
+        if !off {
+            self.spend_surface(
+                format!("chrome.tint:{plugin}"),
+                flare_ctl::decor::RATE_PER_TAB,
+                "tint changes",
+            )?;
+        }
         self.ask(op)
     }
 
@@ -1527,7 +1530,10 @@ impl AppDispatcher {
                 plugin: plugin.clone(),
             }
         };
-        self.spend_surface(format!("limits:{plugin}"), 2.0, "limit changes")?;
+        // Lifting a limit is never refused for rate (rule 1682): only a set is spent.
+        if method == Method::LimitsSet {
+            self.spend_surface(format!("limits:{plugin}"), 2.0, "limit changes")?;
+        }
         self.ask(op)
     }
 

@@ -66,7 +66,7 @@ Memory rule: a Flare change for one plugin is a general, data-driven feature.
   plugin, or null).
 - One limit at a time, the newest wins, and a plugin turned off or removed takes it with it, as for the tint.
 - Windows only. Elsewhere `limits.set` answers `unavailable` ("Limits on the tabs' programs are on Windows only.").
-- Permission words: "Slow down the programs in your tabs". Tile: "Tab programs". No warning.
+- Permission words: "Slow down the programs in your tabs". Tile: "Tab programs". Warning on the card: "It can slow down the programs in your tabs until you turn it off."
 
 ## Deviation from the plan: no helper program
 
@@ -110,6 +110,6 @@ the cap until it ends: the job's handle is gone with Flare. A normal quit lifts 
    namespaces, grant tests.
 3. `flare-mods`: the manifest's `label`, the permission words, tiles and the catalog; manifest tests.
 4. `flare-term`: the tabs' limiter (`limits`), tested on a tree of dummy processes the test starts and ends.
-5. `flare`: the dispatcher's checks, newest-wins stacks for the tint and the limit, the tint's inks (`bar_tint`), the
+5. `flare`: the dispatcher's checks, newest-wins stacks for the tint and the limit, the tint's inks (`plugin_chrome`), the
    Slint top bar in both layouts, the labelled button; UI tests across the stock, Paper and Tokyo Night themes.
 6. The sample plugin, the docs (`plugins.md`, `protocol.md`, `features.md`, regression rules from 1680).

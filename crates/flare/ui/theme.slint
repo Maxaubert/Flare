@@ -74,23 +74,6 @@ export global Theme {
     out property <color> widget-warn: #f0b45a;
 }
 
-// A plugin's tint of the top bar (`chrome.tint`, 2026-12-16, rule 1680): the whole bar in one fill from Flare's list,
-// and the inks picked on it in Rust (`plugin_chrome::tint_look`: 4.5:1 for words, the active tab's ink picked again on
-// its wash). `on` false draws the bar as the theme has it. `kind` is the colour's number (0 none), read back when the
-// theme changes.
-export global BarTint {
-    in property <bool> on: false;
-    in property <int> kind: 0;
-    in property <color> fill: #fe8f34;
-    in property <color> ink: #0b0b0f;
-    in property <color> soft: #0b0b0f;
-    in property <color> active-ink: #0b0b0f;
-    // The hairlines, a hover and the active tab's wash: the ink at a little strength.
-    out property <color> line: root.ink.with-alpha(0.18);
-    out property <color> hover: root.ink.with-alpha(0.14);
-    out property <color> wash: root.ink.with-alpha(0.12);
-}
-
 // Device-pixel helpers (Task 19). A global cannot use phx, so the window sets Px.scale from
 // `1px / 1phx` (the window's scale factor) once at start and on every scale change.
 export global Px {

@@ -40,16 +40,21 @@
         flare.call('storage.set', { key: 'cpu', value: cpu }).catch(function () {});
       }
       if (!want) {
-        return Promise.all([
-          flare.call('limits.clear', {}).catch(function () {}),
-          flare.call('chrome.tint', { off: true }).catch(function () {})
-        ]).then(function () {
+        // The limit goes first; the tint and the tick go only once it has, so the bar never says off while the tabs
+        // are still held back.
+        return flare.call('limits.clear', {}).then(function () {
+          return flare.call('chrome.tint', { off: true }).catch(function () {});
+        }).then(function () {
           var was = on;
           on = false;
           return show().then(function () {
             if (was) { notice('Game mode off.'); }
             return { on: false, cpu: cpu };
           });
+        }, function (err) {
+          var why = 'Game mode could not turn off: ' + ((err && err.message) || 'unknown error') + '. Try again.';
+          notice(why, 'error');
+          throw new Error(why);
         });
       }
       return flare.call('limits.set', { cpu: cpu }).then(function () {
