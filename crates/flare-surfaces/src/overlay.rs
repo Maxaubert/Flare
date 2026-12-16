@@ -79,7 +79,7 @@ pub enum Overlay {
 
 impl Overlay {
     /// All of them.
-    pub const ALL: [Overlay; 31] = [
+    pub const ALL: [Overlay; 32] = [
         Overlay::Menu,
         Overlay::Overflow,
         Overlay::PluginsDropdown,

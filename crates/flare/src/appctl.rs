@@ -6910,8 +6910,8 @@ mod tests {
     mod device_input_tests;
     mod key_release_tests;
     mod launcher_tests;
-    mod mark_heal_tests;
     mod live_switch_tests;
+    mod mark_heal_tests;
     mod md_tests;
     mod mods_tests;
     mod page_keys_tests;
