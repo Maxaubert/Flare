@@ -1406,6 +1406,14 @@ impl Widget {
                                     c.set_face(0);
                                     c.set_leaving(false);
                                 }
+                                // Nothing to paint for a chip that is gone: its frame clock stops too.
+                                WIDGET.with(|cell| {
+                                    if let Ok(slot) = cell.try_borrow()
+                                        && let Some(w) = slot.as_ref()
+                                    {
+                                        w.frame.stop();
+                                    }
+                                });
                             },
                         );
                     });

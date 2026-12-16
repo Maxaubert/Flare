@@ -1101,6 +1101,37 @@ fn a_hidden_widget_runs_no_clock() {
     drop(rig);
 }
 
+/// Once an end face's chip has left (face 0), its frame clock stops at once, though the window stays up until the
+/// service hides it (review of the swelling blob, 2026-12-16: the blob was painted at 60 fps, unseen, for up to 1.75 s
+/// after "Sent to" left).
+#[test]
+#[cfg(windows)]
+fn the_frame_clock_stops_when_the_chip_has_left() {
+    use flare_dictation::tape::ChipFace;
+    let displays = Rc::new(RefCell::new(monitor(0, 1.0)));
+    let rig = Rig::new(0, displays);
+    show(&listening("", 0.4));
+    show(&OverlayState::Sent { to: "tab 1".into() });
+    assert!(
+        crate::dictation_widget::clocks().0,
+        "the check blooms on the frame clock"
+    );
+    for _ in 0..14 {
+        crate::ui_harness::advance_clock(100);
+    }
+    let s = crate::dictation_widget::snapshot();
+    assert_eq!(s.chip, ChipFace::None.number(), "the chip has left: {s:?}");
+    assert_eq!(
+        crate::dictation_widget::clocks(),
+        (false, false, false),
+        "nothing ticks for a chip that is gone"
+    );
+    // The next recording starts the clock again.
+    show(&listening("", 0.4));
+    assert!(crate::dictation_widget::clocks().0);
+    drop(rig);
+}
+
 /// The card's window as Windows leaves it after a `place`: the hwnd's size, at the monitor's scale. The clock moves on
 /// by `ms` (a timer may place the window again: the window follows at once), then the parts are read.
 #[cfg(windows)]
