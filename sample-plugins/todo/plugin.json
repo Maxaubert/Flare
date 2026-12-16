@@ -15,7 +15,7 @@
   "tools": [
     {
       "name": "add_todo",
-      "description": "Adds a to-do for the person to check, shown in Flare's sidebar under the session's tab. Answers with the to-do's id, which todo_done takes.",
+      "description": "Adds a to-do for the person to check, shown in Flare's sidebar under the session's tab. Answers with the to-do's id, which todo_done takes. The list holds at most 50 to-dos; when it is full the call fails until some are ticked off.",
       "input_schema": {
         "type": "object",
         "properties": {
