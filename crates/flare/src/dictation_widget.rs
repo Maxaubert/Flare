@@ -1402,10 +1402,17 @@ impl Widget {
     }
     /// Moves the window to its bounds. Should Windows keep it bigger than asked (its minimum tracking size), the
     /// bounds grow about the same anchor, up and to both sides, and the window is put there: the card lays out from
-    /// the size it really has, so the chip stays on its spot (rule 1395).
+    /// the size it really has, so the chip stays on its spot (rule 1395). A move onto a monitor of another scale can
+    /// also come back resized (winit's answer to WM_DPICHANGED, which the settle timer undoes): the window is placed a
+    /// second time, on the same monitor now, and only what Windows keeps then is taken.
     fn move_to_bounds(&mut self) {
         let Some(h) = self.hwnd else { return };
         let want = self.bounds_applied();
+        let kept = |got: Option<Bounds>| got.is_none_or(|g| (g.w, g.h) == (want.w, want.h));
+        win::place(h, want);
+        if kept(win::rect(h)) {
+            return;
+        }
         win::place(h, want);
         let Some(got) = win::rect(h) else { return };
         let (dw, dh) = (got.w - want.w, got.h - want.h);
