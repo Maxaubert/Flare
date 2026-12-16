@@ -3726,3 +3726,31 @@ the PC showed the tabs as working.
   while it loads older messages, on both systems, which this does not change.
 - **Not yet.** A PC's session shown on a Mac, or on another PC (there the link's bunching slows a quick spin); Codex and
   Antigravity were not measured. The numbers are one version's and need a new measurement when Claude changes its curve.
+
+## Live account switch for Claude tabs, after Hats, 2026-12-16
+
+Max, 2026-12-16: "i basically want his syste entirely all tabs cahgne, they dont close and resume etc all that stuff",
+"Yes, swap it", "a toggle to auto swithc at the limit". Spec `docs/superpowers/specs/2026-12-16-live-account-switch-design.md`,
+rules 1660 to 1667. Based on Hats by Filip Sushko (MIT, `NOTICE`).
+
+- **One live login (Windows).** Every Claude tab reads `~/.claude/.credentials.json` and `oauthAccount` in
+  `~/.claude.json`. Each account keeps a parked copy in its folder (`accounts/claude/<id>`, the default's in
+  `accounts/claude/default`). A pick in the quick view parks the live login under its owner (found by the identity's
+  email, never guessed), writes the incoming one and its identity, reads both back and puts the old bytes back on any
+  failure. `accounts/claude/live` notes which account is live.
+- **The relay.** `127.0.0.1` on a port Windows picks; new tabs get `ANTHROPIC_BASE_URL`,
+  `_CLAUDE_CODE_ASSUME_FIRST_PARTY_BASE_URL=1` and `CLAUDE_GATEWAY_ALLOW_LOOPBACK=1` and no `CLAUDE_CONFIG_DIR`. It
+  passes every call on unchanged and streams the answer; 35 s after a switch it answers each session's next inference
+  call once with 401, and Claude Code reads the new login and goes on. Nothing closes. Not used when the person set
+  `ANTHROPIC_BASE_URL` or `CLAUDE_CONFIG_DIR`, under `--e2e`, or on macOS (the old move stays there).
+- **Old tabs.** A Claude tab without the relay's variables (from before this build) moves once the old way (rule
+  1544, `/exit` and resume) and comes back with them. Codex tabs are not changed.
+- **Toast** (mockup B1, the StagedToast look): "Switched to <account>. Tabs follow in 35 s." with Undo; "Limit reached on
+  <account>. Switched to <account2>." after a switch by itself; "Couldn't switch. Still on <account>." on a failure.
+- **Switch account at the limit** (Settings > Accounts, one switch, off by default): at 100% of the 5-hour or weekly
+  window (or a call the relay saw refused for the limit), the first signed-in account in the table's order under 100%
+  on both is made live; one whose use cannot be read is tried last; none with room says "All accounts are at their
+  limit." once. 5 minutes at least between two such switches. The other accounts' use is read every 10 minutes with
+  their own parked logins while it is on.
+- **Credit.** `NOTICE`, the README's Credits and a line on Settings > About.
+

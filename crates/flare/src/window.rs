@@ -1774,6 +1774,12 @@ fn run_window_with(
                 accounts_io,
                 Arc::clone(&post),
             )));
+            // The Claude relay (rules 1660 to 1666): Claude tabs follow an account switch live. Never under --e2e.
+            if !e2e::global().on()
+                && let Some(relay) = crate::claude_relay::launch()
+            {
+                accounts.borrow_mut().set_relay(Some(relay.env()));
+            }
             {
                 // "Change avatar…" (rule 1541): the system's Open dialog for a PNG or JPG, parented to the window.
                 // Under --e2e an unset seam is a cancel: no real dialog shows.

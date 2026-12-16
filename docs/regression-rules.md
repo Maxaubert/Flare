@@ -8195,3 +8195,106 @@ widget window has no theme of its own: the inks are handed over at each outside 
 `pick_rows_numbers_the_rows_and_disables_none_not_even_an_asking_tab` (`flare-dictation/src/route.rs`). Source: Max,
 2026-12-15 (picker 09: "minimal, clean, sleek, shows tab names, theme-adaptive with the Flare logo, no finished or
 question status"; docs/superpowers/specs/2026-12-15-dictation-chip-and-picker-design.md).
+
+1660. **A pick moves every relay tab without closing it, and a tab never gets two 401s for one switch.** Claude Code
+rereads `~/.claude/.credentials.json` after a 401 and goes on in the same session (spike 2, 2026-12-16, interactive,
+2.1.348). The relay (`claude_relay.rs`, after Hats' GatewayRefusal) waits 35 s after a switch, then answers each
+session's (`x-claude-code-session-id`) next `/v1/messages` or `/v1/complete` call once with 401
+`authentication_error`; a call with no token (an API key's) is never refused; 256 sessions are remembered. Every other
+call is passed on unchanged, the answer streamed back chunk by chunk. Held by
+`a_switch_refuses_each_session_once_after_the_settle_time`, `after_a_switch_each_session_gets_one_401_then_goes_on`,
+`a_call_is_forwarded_byte_for_byte`, `an_answer_streams_and_is_never_held_whole` (`claude_relay_tests.rs`) and
+`a_live_switch_never_ends_a_relay_tab_and_moves_an_old_one_once` (`appctl` `live_switch_tests.rs`). A pick made while a
+switch runs (the start's own included) is kept, and the latest one runs after it
+(`a_pick_while_a_live_switch_runs_follows_it`). Source: Max,
+2026-12-16 ("all tabs cahgne, they dont close and resume").
+
+1661. **The relay binds loopback only and refuses a Host that is not its own loopback port** (DNS rebinding), with 403
+and nothing sent upstream. A request body over 64 MiB is refused unread (413). Held by `a_foreign_host_is_refused`,
+`the_host_must_be_this_loopback_port` and `a_body_over_the_limit_is_refused_unread`.
+
+1662. **New tabs get the relay's three variables and no `CLAUDE_CONFIG_DIR`; tabs without them move once the old way.**
+`ANTHROPIC_BASE_URL=http://127.0.0.1:<port>`, `_CLAUDE_CODE_ASSUME_FIRST_PARTY_BASE_URL=1`,
+`CLAUDE_GATEWAY_ALLOW_LOOPBACK=1`. A tab whose base URL is this Flare's relay is never ended for a switch; one without
+it (from before this build, or another Flare's port) counts as on no account and moves once with rule 1544 (only when
+there is more than one Claude account). Codex keeps `CODEX_HOME`. Held by
+`with_the_relay_new_tabs_get_its_variables_and_no_claude_folder`, `live_env_drops_the_claude_folder_and_adds_the_relay`
+and `a_live_switch_never_ends_a_relay_tab_and_moves_an_old_one_once`.
+
+1663. **A Flare started from a Flare tab drops the relay variables it inherited.** A loopback `http` base URL with both
+flags set is another Flare's relay, never the person's own; `main` removes the three before any thread, as rule 1607
+does for the account folder. Held by `inherited_relay_variables_are_told_from_the_persons_own`.
+
+1664. **Tabs with the person's own `ANTHROPIC_BASE_URL` (or `CLAUDE_CONFIG_DIR`) are never changed.** The relay does not
+start, tabs keep what they had and a pick is the old switch (rule 1544). The same under `--e2e` and on macOS (the live
+login there is a keychain item). Held by `without_the_relay_a_pick_is_the_old_switch`.
+
+1665. **The live login is copied whole and never logged or shown; its token is read only for the watch's profile call; a
+failed switch restores it; a wrong account's refresh is parked.** A switch (`live_switch.rs`, after Hats' AccountStore+Activate) parks the live bytes under the account whose
+email `~/.claude.json` names (a live login no account owns is never overwritten: "Couldn't switch. Still on X."), writes
+the incoming login and its `oauthAccount` (only that key of `~/.claude.json`), reads both back, and puts the old bytes back
+on any failure. An account with no parked login or identity is refused untouched. Every 15 s the live file is looked at:
+a change is asked about once with its access token (`api.anthropic.com/api/oauth/profile`, in memory); the live
+account's own refresh is parked again, another account's is parked under that account and the live login is written
+back (the relay then answers each session once more); when the owner is not certain nothing is touched. Logs carry an
+8-hex fingerprint at most. Held by `a_switch_parks_the_outgoing_login_and_makes_the_incoming_one_live`,
+`a_failed_identity_write_rolls_the_login_back`, `a_failed_login_write_leaves_the_live_files_as_they_were`,
+`an_account_with_no_parked_login_or_identity_is_refused_untouched`,
+`a_wrong_accounts_refresh_is_parked_and_the_live_account_restored`,
+`the_live_accounts_own_refresh_is_parked_and_an_unsure_owner_touches_nothing`,
+`after_a_live_switch_each_account_is_read_from_its_own_place` and `a_failed_live_switch_says_it_is_still_on_the_account`.
+
+1666. **"Switch account at the limit" (Settings > Accounts, off by default).** At 100% of the 5-hour or weekly window of
+the account in use (the usage API's reading or the relay's `anthropic-ratelimit-unified-*` headers), or a call refused
+for the limit, the first signed-in account in the table's order under 100% on both is made live; one whose use cannot
+be read is tried last; none with room: "All accounts are at their limit." once. At least 5 minutes between two such
+switches. The others' use is read every 10 minutes with their own parked logins, only while it is on. No thresholds and
+no reorder list (Max, 2026-12-16). Held by `auto_switch.rs`'s tests, `at_the_limit_the_next_account_with_room_takes_over`
+and `with_no_room_anywhere_it_says_so_once`.
+
+1667. **The switch toast and the credit.** After a pick: "Switched to <account>. Tabs follow in 35 s." with Undo (back to
+the account before); after a switch by itself: "Limit reached on <account>. Switched to <account2>." with Undo; the
+StagedToast look and spot (mockup B1, `docs/mockups/2026-12-16-live-switch/index.html`), gone after 8 s. Settings >
+About says "Live account switching is based on Hats by Filip Sushko (github.com/zyuzka/hats), MIT licence."; `NOTICE`
+holds the licence. Held by `a_live_switch_never_ends_a_relay_tab_and_moves_an_old_one_once` and
+`about_is_the_card_the_version_pill_and_the_slint_badge`.
+
+
+1668. **A live login is parked only under its real owner (review, 2026-12-16).** A switch finds the owner of the live
+login by its bytes first: when they are byte for byte one account's parked copy, that account owns it, whatever
+`~/.claude.json`'s identity says (a running session or another Flare can leave it stale). Only otherwise the identity's
+email decides, and a login no account has is never touched. The live note (`accounts/claude/live`) is written before
+the files and put back when the switch fails, so a failed switch never leaves a note that names the wrong account.
+Held by `a_stale_identity_never_parks_one_accounts_login_under_another`,
+`a_live_login_that_is_a_parked_copy_belongs_to_that_account`, `a_switch_whose_note_cannot_be_written_changes_nothing`
+and `a_failed_switch_puts_the_note_back`.
+
+1669. **`~/.claude.json` is merged as it is at the moment of the write (review, 2026-12-16).** Running Claude sessions
+write it all the time: the identity is merged into the file read right before the write, only the identity is checked
+after, and a failed switch puts back the identity alone. Temp files carry the process id, so two Flare copies never
+share one. Held by `a_sessions_write_to_claude_json_during_a_switch_is_kept` and
+`a_failed_switch_puts_back_the_identity_and_keeps_a_sessions_write`.
+
+1670. **The live-file watch never fights and never polls (review, 2026-12-16).** It runs only with two or more Claude
+accounts, under the same lock as a switch, and only while the account it looks for is still the live one. Each new login
+is asked about once (one profile call per change of the file). When the identity changed together with the login
+(another Flare copy switched, or a sign-in by hand) it is left alone; only a login-only change (a stray token refresh)
+is parked and the live account written back, and never over a newer write. Held by
+`a_look_for_an_account_no_longer_live_touches_nothing`, `an_unknown_owner_is_asked_once_per_change`,
+`a_login_whose_identity_changed_too_is_never_fought` and `a_write_while_the_owner_is_asked_is_never_overwritten`.
+
+1671. **Switches never overlap and are never dropped (review, 2026-12-16).** A pick, an Undo or the removal of the
+account in use asked for while a switch runs waits and runs right after it (the latest wins); a removed account's
+folder is not deleted while a switch may still park into it. For 45 s after the live login changed, a limit the relay
+or the usage call reports is the old login's and is not taken for the new account's. Held by
+`an_undo_pressed_while_a_switch_runs_still_goes_back`, `an_undo_while_a_switch_runs_follows_it`,
+`removing_the_account_in_use_during_a_switch_waits_for_it` and `the_old_logins_limit_right_after_a_switch_is_not_the_new_ones`.
+
+1672. **The relay never reads without bound (review, 2026-12-16).** A chunk size that would overflow or pass 64 MiB is
+a 413; a head line, chunk-size line or trailer longer than 64 KiB is a 400, never read whole into memory. The relay
+runs on Windows only and never over the person's own `ANTHROPIC_BASE_URL` or `CLAUDE_CONFIG_DIR`. Held by
+`a_huge_chunk_size_is_refused_not_overflowed`, `an_overflowing_chunk_is_a_413_on_the_wire`,
+`chunks_past_the_limit_are_refused`, `a_line_with_no_end_is_cut_at_the_heads_limit` and
+`the_relay_never_runs_over_the_persons_own_base_url_or_folder`. Checked by hand with the real interactive `claude`
+2.1.348 through the relay in front of a fake server (`tools/live-switch-spike/relay_drive.py`): streamed replies, one
+401 after the switch, the next call on the new login, no second 401.

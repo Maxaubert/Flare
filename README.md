@@ -174,6 +174,10 @@ Development tools in `tools/`, never shipped in the installer:
 
 A push to `main` with a new `version` in the root `Cargo.toml` publishes a GitHub release `v<version>` (the workflow is `.github/workflows/release.yml`). The steps, the gates, the installer and the signing state are in [docs/shipping.md](docs/shipping.md).
 
+## Credits
+
+Live account switching for Claude tabs is based on [Hats](https://github.com/zyuzka/hats) by Filip Sushko, MIT licence. The licence text and what was ported are in [NOTICE](NOTICE).
+
 ## Licence
 
-Proprietary, see [LICENSE](LICENSE).
+Proprietary, see [LICENSE](LICENSE). The parts based on Hats keep its MIT notice ([NOTICE](NOTICE)).

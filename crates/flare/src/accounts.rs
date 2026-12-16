@@ -7,8 +7,10 @@
 //! `<profile>/accounts/<ai>/<id>/`: Claude runs with `CLAUDE_CONFIG_DIR` there, Codex with `CODEX_HOME`. The default
 //! account adds no variable at all.
 //!
-//! Emails never leave this PC and are never logged ([`Email`]'s `Debug` hides them); tokens are never read here: only
-//! `loggedIn`, the email and the plan.
+//! Emails never leave this PC and are never logged ([`Email`]'s `Debug` hides them). Tokens are not read here: only
+//! `loggedIn`, the email and the plan. With the relay on (rules 1660 to 1666, `live_switch`), a switch copies a login
+//! file whole between the live place and the accounts' parked folders; its bytes are never parsed, logged or shown,
+//! except the access token one profile call reads in memory to tell whose a refreshed login is (rule 1665).
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
@@ -135,6 +137,33 @@ pub fn tab_env(
             Some((var.to_string(), dir.to_string_lossy().into_owned()))
         })
         .collect()
+}
+
+/// The variables a new tab gets with the relay on (rule 1662): no `CLAUDE_CONFIG_DIR` (every Claude tab reads the one
+/// live login in `~/.claude`), and the relay's three variables instead. Codex's are kept. With the relay off
+/// (`relay` None) `env` is as it was.
+pub fn live_env(
+    env: Vec<(String, String)>,
+    relay: Option<&[(String, String)]>,
+) -> Vec<(String, String)> {
+    let Some(relay) = relay else {
+        return env;
+    };
+    env.into_iter()
+        .filter(|(k, _)| k != CLAUDE_VAR)
+        .chain(relay.iter().cloned())
+        .collect()
+}
+
+/// Where a Claude account's login and identity are read from (rule 1660): `None` for the user's own home, else a
+/// folder. With no live account noted (`live_switch::read_live_id`) it is as before: the default's is the home, an extra
+/// one's its folder. With one live, the live account's is the home and the default's (when not live) its parked folder.
+pub fn claude_read_dir(profile: &Path, id: &str, live: Option<&str>) -> Option<PathBuf> {
+    match live {
+        Some(l) if l == id => None,
+        Some(_) if id == DEFAULT_ID => Some(crate::live_switch::parked_dir(profile, DEFAULT_ID)),
+        _ => account_dir(profile, "claude", id),
+    }
 }
 
 /// The accounts a tab runs under (rule 1609): its own pick of each AI, the account in use where that one is not listed
@@ -1350,6 +1379,30 @@ pub trait AccountsIo: Send + Sync {
     fn folder(&self, ai: &str, id: &str) -> Option<PathBuf>;
     /// agy's program is on this PC. BLOCKING (a PATH look).
     fn agy_here(&self) -> bool;
+    /// Makes Claude account `target`'s parked login live (rule 1660). The live login's owner is found by its email
+    /// among `emails` (id, email). BLOCKING (small files).
+    fn make_live(
+        &self,
+        _target: &str,
+        _emails: &[(String, Option<String>)],
+    ) -> Result<crate::live_switch::Done, crate::live_switch::Fail> {
+        Err(crate::live_switch::Fail::Write)
+    }
+    /// Looks at the live login for a refresh of another account's (rule 1665). BLOCKING (a file, and a profile call
+    /// when it changed).
+    fn watch_live(
+        &self,
+        _watch: &mut crate::live_switch::Watch,
+        _live: &str,
+        _emails: &[(String, Option<String>)],
+    ) -> crate::live_switch::Watched {
+        crate::live_switch::Watched::Same
+    }
+    /// An account's use, read with its own login (rule 1666): its parked one, or the live one when it is live.
+    /// BLOCKING (one usage call).
+    fn usage_of(&self, _id: &str, _live: &str) -> Option<crate::auto_switch::Reading> {
+        None
+    }
 }
 
 /// The real door.
@@ -1406,6 +1459,12 @@ impl RealIo {
 
     /// The folder an account's login lives in (the default's: the user's own).
     fn login_dir(&self, ai: &str, id: &str) -> Option<PathBuf> {
+        if ai == "claude"
+            && let Some(live) = crate::live_switch::read_live_id(&self.profile)
+        {
+            return claude_read_dir(&self.profile, id, Some(&live))
+                .or_else(|| self.home.as_deref().map(|h| h.join(".claude")));
+        }
         if id == DEFAULT_ID {
             match ai {
                 "claude" => {
@@ -1511,10 +1570,10 @@ impl AccountsIo for RealIo {
                 let env = std::env::var_os(CLAUDE_VAR)
                     .filter(|v| !v.is_empty())
                     .map(PathBuf::from);
-                let dir = (id != DEFAULT_ID)
-                    .then(|| account_dir(&self.profile, ai, id))
-                    .flatten();
-                if id != DEFAULT_ID && dir.is_none() {
+                // With the relay on, the live account is read at home and a parked default in its folder (rule 1660).
+                let live = crate::live_switch::read_live_id(&self.profile);
+                let dir = claude_read_dir(&self.profile, id, live.as_deref());
+                if id != DEFAULT_ID && dir.is_none() && live.as_deref() != Some(id) {
                     return AccountRead::default();
                 }
                 let (cfg, json) = claude_paths(home, dir.as_deref(), env.as_deref());
@@ -1606,6 +1665,20 @@ impl AccountsIo for RealIo {
     }
 
     fn sign_out_default(&self, ai: &str) -> Result<(), String> {
+        // The default account parked while another is live (rule 1660): its own command would sign the live one out.
+        // Its parked login is deleted instead.
+        if ai == "claude"
+            && crate::live_switch::read_live_id(&self.profile).is_some_and(|l| l != DEFAULT_ID)
+        {
+            let creds = crate::live_switch::parked_dir(&self.profile, DEFAULT_ID)
+                .join(crate::live_switch::CREDS);
+            // sync-ok: the accounts worker
+            return match std::fs::remove_file(creds) {
+                Ok(()) => Ok(()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(_) => Err("Couldn't delete its login.".to_string()),
+            };
+        }
         sign_out_with(
             ai,
             program_here(ai, self.home.as_deref()).as_deref(),
@@ -1732,6 +1805,120 @@ impl AccountsIo for RealIo {
     fn agy_here(&self) -> bool {
         program_here("agy", self.home.as_deref()).is_some()
     }
+
+    fn make_live(
+        &self,
+        target: &str,
+        emails: &[(String, Option<String>)],
+    ) -> Result<crate::live_switch::Done, crate::live_switch::Fail> {
+        use crate::live_switch::{
+            CREDS, Fail, Live, Outgoing, email_in, make_live, outgoing_of, parked_dir, read,
+            read_live_id, write_live_id,
+        };
+        let _one = LINKING.lock().unwrap_or_else(PoisonError::into_inner);
+        let home = self.home.as_deref().ok_or(Fail::Write)?;
+        let live = Live::of_home(home);
+        let live_bytes = read(&live.creds)
+            .map_err(|_| Fail::Write)?
+            .filter(|b| !b.is_empty());
+        let email = text_at(&live.state)
+            .ok()
+            .flatten()
+            .and_then(|t| email_in(&t));
+        // The parked copies, so a live login that is byte for byte one of them is parked back there, whatever a stale
+        // identity says.
+        let parked: Vec<(String, Option<Vec<u8>>)> = emails
+            .iter()
+            .map(|(id, _)| {
+                let b = read(&parked_dir(&self.profile, id).join(CREDS))
+                    .ok()
+                    .flatten();
+                (id.clone(), b)
+            })
+            .collect();
+        let owner = match outgoing_of(
+            live_bytes.as_deref(),
+            email.as_deref(),
+            target,
+            emails,
+            &parked,
+        )? {
+            Outgoing::Nobody => None,
+            Outgoing::Target => Some(parked_dir(&self.profile, target)),
+            Outgoing::Another(id) => Some(parked_dir(&self.profile, &id)),
+        };
+        // The note first: a switch whose note cannot be written does not happen, and a failed switch puts it back.
+        let note_before = read_live_id(&self.profile);
+        write_live_id(&self.profile, target).map_err(|_| Fail::Write)?;
+        let done = make_live(&live, owner.as_deref(), &parked_dir(&self.profile, target));
+        if done.is_err() {
+            let back = match &note_before {
+                Some(id) => write_live_id(&self.profile, id),
+                None => crate::live_switch::forget_live_id(&self.profile),
+            };
+            if let Err(e) = back {
+                log::warn!("live switch: the live note could not be put back: {e}");
+            }
+        }
+        done
+    }
+
+    fn watch_live(
+        &self,
+        watch: &mut crate::live_switch::Watch,
+        live_id: &str,
+        emails: &[(String, Option<String>)],
+    ) -> crate::live_switch::Watched {
+        use crate::live_switch::{Live, Watched, parked_dir};
+        let Some(home) = self.home.as_deref() else {
+            return Watched::Same;
+        };
+        // One at a time with a switch, and only while `live_id` is still the one live: a look that started before a
+        // switch never writes the old account's login back over it.
+        let _one = LINKING.lock().unwrap_or_else(PoisonError::into_inner);
+        if crate::live_switch::read_live_id(&self.profile).as_deref() != Some(live_id) {
+            return Watched::Same;
+        }
+        let Some(email) = emails
+            .iter()
+            .find(|(id, _)| id == live_id)
+            .and_then(|(_, e)| e.clone())
+        else {
+            return Watched::Unsure;
+        };
+        let profile = self.profile.clone();
+        let owner_of = |b: &[u8]| crate::usage_api::profile_email(&String::from_utf8_lossy(b));
+        let parked_of = |e: &str| {
+            emails
+                .iter()
+                .find(|(_, x)| x.as_deref().is_some_and(|x| x.eq_ignore_ascii_case(e)))
+                .map(|(id, _)| (id.clone(), parked_dir(&profile, id)))
+        };
+        watch.look(
+            &Live::of_home(home),
+            &parked_dir(&self.profile, live_id),
+            &email,
+            &owner_of,
+            &parked_of,
+        )
+    }
+
+    fn usage_of(&self, id: &str, live: &str) -> Option<crate::auto_switch::Reading> {
+        let home = self.home.as_deref()?;
+        let creds = if id == live {
+            crate::live_switch::Live::of_home(home).creds
+        } else {
+            crate::live_switch::parked_dir(&self.profile, id).join(crate::live_switch::CREDS)
+        };
+        let text = text_at(&creds).ok().flatten()?;
+        let r = crate::usage_api::fetch_once(text).ok()?;
+        let p =
+            |l: Option<crate::usage_feed::Limit>| l.map(|l| l.used.round().clamp(0.0, 100.0) as u8);
+        Some(crate::auto_switch::Reading {
+            five_hour: p(r.five_hour),
+            weekly: p(r.weekly),
+        })
+    }
 }
 
 /// The door for the tests, `--e2e` and the scenes: placeholder addresses, set statuses, an in-memory store. Nothing on
@@ -1747,6 +1934,11 @@ pub struct FakeIo {
     pub sign_out_fails: Mutex<Option<String>>,
     /// The account folders there are, listed or not.
     pub folders: Mutex<Vec<(String, String)>>,
+    /// The Claude account whose login is live (rule 1660), and why the next live switches fail (`None`: they work).
+    pub live: Mutex<String>,
+    pub live_fails: Mutex<Option<crate::live_switch::Fail>>,
+    /// The use each account's usage call gives (rule 1666).
+    pub usages: Mutex<Vec<(String, crate::auto_switch::Reading)>>,
 }
 
 impl FakeIo {
@@ -1759,6 +1951,9 @@ impl FakeIo {
             calls: Mutex::new(Vec::new()),
             sign_out_fails: Mutex::new(None),
             folders: Mutex::new(Vec::new()),
+            live: Mutex::new(DEFAULT_ID.to_string()),
+            live_fails: Mutex::new(None),
+            usages: Mutex::new(Vec::new()),
         }
     }
 
@@ -1961,6 +2156,37 @@ impl AccountsIo for FakeIo {
 
     fn agy_here(&self) -> bool {
         true
+    }
+
+    fn make_live(
+        &self,
+        target: &str,
+        _emails: &[(String, Option<String>)],
+    ) -> Result<crate::live_switch::Done, crate::live_switch::Fail> {
+        self.note(format!("make-live claude {target}"));
+        if let Some(f) = *self
+            .live_fails
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+        {
+            return Err(f);
+        }
+        let mut live = self.live.lock().unwrap_or_else(PoisonError::into_inner);
+        if *live == target {
+            return Ok(crate::live_switch::Done::AlreadyLive);
+        }
+        *live = target.to_string();
+        Ok(crate::live_switch::Done::Switched)
+    }
+
+    fn usage_of(&self, id: &str, _live: &str) -> Option<crate::auto_switch::Reading> {
+        self.note(format!("usage claude {id}"));
+        self.usages
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .find(|(i, _)| i == id)
+            .map(|(_, r)| *r)
     }
 }
 
@@ -3047,5 +3273,244 @@ mod tests {
             std::fs::read_to_string(acct.join(".claude.json")).unwrap(),
             "{ broken"
         );
+    }
+}
+
+#[cfg(test)]
+mod live_tests {
+    //! Rules 1660 and 1662: the tab variables with the relay on, and the reads after a live switch (a temp home and
+    //! profile; never the real `~/.claude`).
+    use super::*;
+    use crate::live_switch::{CREDS, Done, Live, parked_dir};
+    use std::fs;
+
+    #[test]
+    fn live_env_drops_the_claude_folder_and_adds_the_relay() {
+        let env = vec![
+            (
+                CLAUDE_VAR.to_string(),
+                "C:/p/accounts/claude/3fa9c2d1".to_string(),
+            ),
+            (
+                CODEX_VAR.to_string(),
+                "C:/p/accounts/codex/5be0a7c4".to_string(),
+            ),
+        ];
+        let relay = crate::claude_relay::env_for("http://127.0.0.1:4545");
+        let live = live_env(env.clone(), Some(&relay));
+        assert!(live.iter().all(|(k, _)| k != CLAUDE_VAR));
+        assert!(live.iter().any(|(k, _)| k == CODEX_VAR));
+        assert!(
+            live.iter()
+                .any(|(k, v)| k == "ANTHROPIC_BASE_URL" && v == "http://127.0.0.1:4545")
+        );
+        assert_eq!(live_env(env.clone(), None), env, "relay off: as before");
+    }
+
+    #[test]
+    fn the_read_place_follows_the_live_account() {
+        let p = Path::new("C:/p");
+        assert_eq!(claude_read_dir(p, DEFAULT_ID, None), None);
+        assert_eq!(
+            claude_read_dir(p, "3fa9c2d1", None),
+            account_dir(p, "claude", "3fa9c2d1")
+        );
+        assert_eq!(claude_read_dir(p, "3fa9c2d1", Some("3fa9c2d1")), None);
+        assert_eq!(
+            claude_read_dir(p, DEFAULT_ID, Some("3fa9c2d1")),
+            Some(parked_dir(p, DEFAULT_ID))
+        );
+        assert_eq!(claude_read_dir(p, DEFAULT_ID, Some(DEFAULT_ID)), None);
+    }
+
+    fn oauth(email: &str) -> String {
+        serde_json::json!({"oauthAccount": {"emailAddress": email, "accountUuid": "u"}, "numStartups": 3}).to_string()
+    }
+
+    /// Rule 1660 through the real door: a switch notes the live account, the default is read from its parked copy
+    /// afterwards and the live one from home, and signing the parked default out never touches the live login.
+    #[test]
+    fn after_a_live_switch_each_account_is_read_from_its_own_place() {
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path().join("home");
+        let profile = t.path().join("profile");
+        let live = Live::of_home(&home);
+        fs::create_dir_all(live.creds.parent().unwrap()).unwrap();
+        fs::write(
+            &live.creds,
+            br#"{"claudeAiOauth":{"accessToken":"FAKE-A","subscriptionType":"pro"}}"#,
+        )
+        .unwrap();
+        fs::write(&live.state, oauth("a@example.com")).unwrap();
+        let x = parked_dir(&profile, "3fa9c2d1");
+        fs::create_dir_all(&x).unwrap();
+        fs::write(
+            x.join(CREDS),
+            br#"{"claudeAiOauth":{"accessToken":"FAKE-B","subscriptionType":"max"}}"#,
+        )
+        .unwrap();
+        fs::write(x.join(".claude.json"), oauth("b@example.com")).unwrap();
+        let io = RealIo {
+            profile: profile.clone(),
+            home: Some(home.clone()),
+        };
+        assert_eq!(
+            io.read("claude", DEFAULT_ID).email,
+            Email::new("a@example.com")
+        );
+        let emails = vec![
+            (DEFAULT_ID.to_string(), Some("a@example.com".to_string())),
+            ("3fa9c2d1".to_string(), Some("b@example.com".to_string())),
+        ];
+        assert_eq!(io.make_live("3fa9c2d1", &emails), Ok(Done::Switched));
+        assert_eq!(
+            crate::live_switch::read_live_id(&profile).as_deref(),
+            Some("3fa9c2d1")
+        );
+        assert_eq!(
+            io.read("claude", DEFAULT_ID).email,
+            Email::new("a@example.com")
+        );
+        assert!(io.read("claude", DEFAULT_ID).login);
+        assert_eq!(
+            io.read("claude", "3fa9c2d1").email,
+            Email::new("b@example.com")
+        );
+        // A stranger's login by hand (a login no account has parked, and its identity) is never overwritten.
+        let b_live = fs::read(&live.creds).unwrap();
+        fs::write(
+            &live.creds,
+            br#"{"claudeAiOauth":{"accessToken":"FAKE-STRANGER"}}"#,
+        )
+        .unwrap();
+        fs::write(&live.state, oauth("stranger@example.com")).unwrap();
+        assert_eq!(
+            io.make_live(DEFAULT_ID, &emails),
+            Err(crate::live_switch::Fail::OwnerUnknown)
+        );
+        fs::write(&live.creds, &b_live).unwrap();
+        fs::write(&live.state, oauth("b@example.com")).unwrap();
+        // The parked default signs out: its parked login goes, the live one stays.
+        let before = fs::read(&live.creds).unwrap();
+        assert_eq!(io.sign_out_default("claude"), Ok(()));
+        assert!(!parked_dir(&profile, DEFAULT_ID).join(CREDS).exists());
+        assert_eq!(fs::read(&live.creds).unwrap(), before);
+    }
+
+    /// A temp home and profile with A live and B parked, the door, and the accounts' emails.
+    type TwoAccounts = (
+        tempfile::TempDir,
+        RealIo,
+        Live,
+        PathBuf,
+        Vec<(String, Option<String>)>,
+    );
+
+    fn two_accounts() -> TwoAccounts {
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path().join("home");
+        let profile = t.path().join("profile");
+        let live = Live::of_home(&home);
+        fs::create_dir_all(live.creds.parent().unwrap()).unwrap();
+        fs::write(
+            &live.creds,
+            br#"{"claudeAiOauth":{"accessToken":"FAKE-A"}}"#,
+        )
+        .unwrap();
+        fs::write(&live.state, oauth("a@example.com")).unwrap();
+        let x = parked_dir(&profile, "3fa9c2d1");
+        fs::create_dir_all(&x).unwrap();
+        fs::write(
+            x.join(CREDS),
+            br#"{"claudeAiOauth":{"accessToken":"FAKE-B"}}"#,
+        )
+        .unwrap();
+        fs::write(x.join(".claude.json"), oauth("b@example.com")).unwrap();
+        let io = RealIo {
+            profile: profile.clone(),
+            home: Some(home),
+        };
+        let emails = vec![
+            (DEFAULT_ID.to_string(), Some("a@example.com".to_string())),
+            ("3fa9c2d1".to_string(), Some("b@example.com".to_string())),
+        ];
+        (t, io, live, profile, emails)
+    }
+
+    /// A session still on A wrote A's identity back into `~/.claude.json` after the switch to B. The next switch must
+    /// park the live login (B's, byte for byte its parked copy) under B, never over A's parked login.
+    #[test]
+    fn a_stale_identity_never_parks_one_accounts_login_under_another() {
+        let (_t, io, live, profile, emails) = two_accounts();
+        assert_eq!(io.make_live("3fa9c2d1", &emails), Ok(Done::Switched));
+        let a_parked = fs::read(parked_dir(&profile, DEFAULT_ID).join(CREDS)).unwrap();
+        fs::write(&live.state, oauth("a@example.com")).unwrap();
+        // Back to the default (A): its parked login must be what goes live, and B's stays B's.
+        assert_eq!(io.make_live(DEFAULT_ID, &emails), Ok(Done::Switched));
+        assert_eq!(fs::read(&live.creds).unwrap(), a_parked, "A live again");
+        assert_eq!(
+            fs::read(parked_dir(&profile, DEFAULT_ID).join(CREDS)).unwrap(),
+            a_parked,
+            "A's parked login never overwritten with B's"
+        );
+        assert_eq!(
+            fs::read(parked_dir(&profile, "3fa9c2d1").join(CREDS)).unwrap(),
+            br#"{"claudeAiOauth":{"accessToken":"FAKE-B"}}"#
+        );
+    }
+
+    /// The live note cannot be written: the switch does not happen and the live login is as it was.
+    #[test]
+    fn a_switch_whose_note_cannot_be_written_changes_nothing() {
+        let (_t, io, live, profile, emails) = two_accounts();
+        let before = fs::read(&live.creds).unwrap();
+        fs::create_dir_all(
+            profile
+                .join("accounts")
+                .join("claude")
+                .join(crate::live_switch::LIVE_FILE)
+                .join("x"),
+        )
+        .unwrap();
+        assert_eq!(
+            io.make_live("3fa9c2d1", &emails),
+            Err(crate::live_switch::Fail::Write)
+        );
+        assert_eq!(fs::read(&live.creds).unwrap(), before);
+        assert_eq!(
+            crate::live_switch::email_in(&fs::read_to_string(&live.state).unwrap()).as_deref(),
+            Some("a@example.com")
+        );
+    }
+
+    /// A failed switch puts the live note back: the reads still find each account where its login is.
+    #[test]
+    fn a_failed_switch_puts_the_note_back() {
+        let (_t, io, _live, profile, emails) = two_accounts();
+        assert_eq!(io.make_live(DEFAULT_ID, &emails), Ok(Done::AlreadyLive));
+        // The incoming account has no identity: the switch fails after the note was written.
+        fs::remove_file(parked_dir(&profile, "3fa9c2d1").join(".claude.json")).unwrap();
+        assert_eq!(
+            io.make_live("3fa9c2d1", &emails),
+            Err(crate::live_switch::Fail::NoIdentity)
+        );
+        assert_eq!(
+            crate::live_switch::read_live_id(&profile).as_deref(),
+            Some(DEFAULT_ID)
+        );
+    }
+
+    /// A look that started for an account no longer live (a switch ran meanwhile) touches nothing and asks nobody.
+    #[test]
+    fn a_look_for_an_account_no_longer_live_touches_nothing() {
+        let (_t, io, live, _profile, emails) = two_accounts();
+        assert_eq!(io.make_live("3fa9c2d1", &emails), Ok(Done::Switched));
+        let before = fs::read(&live.creds).unwrap();
+        let mut w = crate::live_switch::Watch::default();
+        assert_eq!(
+            io.watch_live(&mut w, DEFAULT_ID, &emails),
+            crate::live_switch::Watched::Same
+        );
+        assert_eq!(fs::read(&live.creds).unwrap(), before);
     }
 }

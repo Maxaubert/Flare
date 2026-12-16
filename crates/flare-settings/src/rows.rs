@@ -379,7 +379,7 @@ pub const DIAGNOSTICS_OPTIONS: [RowDef; 3] = [
 ];
 
 /// This app's own rows, in draw order (section by section, as the pages draw them).
-pub const APP_OPTIONS: [RowDef; 31] = [
+pub const APP_OPTIONS: [RowDef; 32] = [
     RowDef {
         id: "tab-layout",
         label: "Tab position",
@@ -797,6 +797,21 @@ pub const APP_OPTIONS: [RowDef; 31] = [
         source: Source::App,
         only_nvidia: false,
     },
+    // Switching by itself at the limit (rule 1666; Max, 2026-12-16: "a toggle to auto switch at the limit"): the one row
+    // under the Accounts table, off by default.
+    RowDef {
+        id: "accounts-auto-switch",
+        label: "Switch account at the limit",
+        sub: "Moves Claude to another account at its limit.",
+        section: "accounts",
+        page: "accounts",
+        icon: "flag",
+        keywords: "account accounts auto automatic switch limit usage weekly 5-hour rate claude",
+        keys: &["flare.accounts.autoSwitch"],
+        kind: RowKind::Switch,
+        source: Source::App,
+        only_nvidia: false,
+    },
     RowDef {
         id: "app-version",
         label: "Version",
@@ -813,7 +828,7 @@ pub const APP_OPTIONS: [RowDef; 31] = [
 ];
 
 /// The row ids in draw order (Appendix C, the `#` column), with Flare's own rows where their pages draw them.
-pub const ROW_ORDER: [&str; 55] = [
+pub const ROW_ORDER: [&str; 56] = [
     "tab-layout",
     "tab-switch",
     "window-edges",
@@ -865,6 +880,7 @@ pub const ROW_ORDER: [&str; 55] = [
     "machines-sharing",
     "machines-add",
     "accounts-add",
+    "accounts-auto-switch",
     "diag-verbose",
     "diag-folder",
     "diag-mark",
@@ -926,14 +942,14 @@ mod tests {
     #[test]
     fn the_tables_name_the_46_rows_in_row_order() {
         let ids: Vec<&str> = table_order().iter().map(|r| r.id).collect();
-        assert_eq!(ids.len(), 55);
+        assert_eq!(ids.len(), 56);
         let mut sorted_tables = ids.clone();
         sorted_tables.sort_unstable();
         let mut sorted_order: Vec<&str> = ROW_ORDER.to_vec();
         sorted_order.sort_unstable();
         assert_eq!(sorted_tables, sorted_order);
         let distinct: BTreeSet<&str> = ROW_ORDER.iter().copied().collect();
-        assert_eq!(distinct.len(), 55);
+        assert_eq!(distinct.len(), 56);
         let drawn: Vec<&str> = all_rows().map(|r| r.id).collect();
         assert_eq!(drawn, ROW_ORDER.to_vec());
     }
@@ -1069,10 +1085,11 @@ mod tests {
                 "machines-sharing=flare.machines.sharing",
                 "machines-add=",
                 "accounts-add=",
+                "accounts-auto-switch=flare.accounts.autoSwitch",
                 "app-version=",
             ]
         );
-        assert_eq!(app.len(), 31);
+        assert_eq!(app.len(), 32);
     }
 
     #[test]

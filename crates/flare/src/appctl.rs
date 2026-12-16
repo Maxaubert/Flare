@@ -757,6 +757,8 @@ pub struct AppCtl {
     claude_run: crate::claude_sessions::Runner,
     /// Open Claude tabs on their way to the account in use (rule 1544).
     account_moves: crate::account_moves::Moves,
+    /// The account the account toast's Undo goes back to (rule 1667).
+    account_undo: Option<String>,
     /// The tabs to leave a removed account: their checks, and the resumes that failed (rules 1608 and 1609).
     leaving: accounts_glue::Leaving,
     /// The busy Claude sessions question while it is on the dialog (rule 1382).
@@ -1318,6 +1320,7 @@ impl AppCtl {
             app_asks: crate::app_ask::AppAsks::default(),
             claude_run: crate::claude_sessions::Runner::default(),
             account_moves: crate::account_moves::Moves::default(),
+            account_undo: None,
             leaving: accounts_glue::Leaving::default(),
             claude_ask: None,
             remote_compact: std::collections::HashMap::new(),
@@ -1662,6 +1665,8 @@ impl AppCtl {
         bind!(app, rc, on_staged_chip_clicked, |c| c.staged_chip_clicked());
         bind!(app, rc, on_staged_toast_clicked, |c| c
             .staged_toast_clicked());
+        bind!(app, rc, on_account_toast_clicked, |c| c
+            .account_toast_clicked());
         bind!(app, rc, on_plugin_notice_closed, |c, id: SharedString| c
             .plugin_notice_closed(&id));
         bind!(
@@ -6906,6 +6911,7 @@ mod tests {
     mod key_release_tests;
     mod launcher_tests;
     mod mark_heal_tests;
+    mod live_switch_tests;
     mod md_tests;
     mod mods_tests;
     mod page_keys_tests;
