@@ -238,7 +238,7 @@ impl AppCtl {
             return;
         };
         if let Some(hub) = self.accounts.clone() {
-            hub.borrow_mut().live_switch(&back, false);
+            hub.borrow_mut().pick_live(&back);
         }
     }
 

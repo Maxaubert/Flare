@@ -603,3 +603,61 @@ fn an_unreachable_upstream_is_a_502() {
     let reply = call(r.port(), &messages(r.port(), "s1", "{}"));
     assert_eq!(reply.status, 502);
 }
+
+// ---- review (2026-12-16): what a break-it pass found ----
+
+fn chunked_head() -> Head {
+    Head {
+        method: "POST".into(),
+        target: "/v1/messages".into(),
+        headers: vec![("Transfer-Encoding".into(), "chunked".into())],
+    }
+}
+
+/// A chunk size near `usize::MAX` after a first chunk is a 413, never an overflow (a panic in the connection's thread).
+#[test]
+fn a_huge_chunk_size_is_refused_not_overflowed() {
+    let raw = b"1\r\nx\r\nffffffffffffffff\r\n";
+    let mut r = BufReader::new(&raw[..]);
+    assert!(matches!(read_body(&mut r, &chunked_head()), Body::TooBig));
+    let raw = b"ffffffffffffffff\r\n";
+    let mut r = BufReader::new(&raw[..]);
+    assert!(matches!(read_body(&mut r, &chunked_head()), Body::TooBig));
+}
+
+/// Chunks that add up past the limit are refused too.
+#[test]
+fn chunks_past_the_limit_are_refused() {
+    let raw = format!("{:x}\r\n", BODY_MAX + 1);
+    let mut r = BufReader::new(raw.as_bytes());
+    assert!(matches!(read_body(&mut r, &chunked_head()), Body::TooBig));
+}
+
+/// A size line, a trailer or a head line with no end is never read whole into memory.
+#[test]
+fn a_line_with_no_end_is_cut_at_the_heads_limit() {
+    let long = vec![b'a'; HEAD_MAX * 4];
+    let mut r = BufReader::new(&long[..]);
+    assert!(matches!(read_body(&mut r, &chunked_head()), Body::Bad));
+    let mut head = b"GET /".to_vec();
+    head.extend(std::iter::repeat_n(b'a', HEAD_MAX * 4));
+    let mut r = BufReader::new(&head[..]);
+    assert!(matches!(read_head(&mut r), super::Got::Bad));
+    let mut trailer = b"0\r\n".to_vec();
+    trailer.extend(std::iter::repeat_n(b'a', HEAD_MAX * 4));
+    let mut r = BufReader::new(&trailer[..]);
+    assert!(matches!(read_body(&mut r, &chunked_head()), Body::Bad));
+}
+
+/// Through the socket: the overflowing chunk is answered 413 and nothing goes upstream.
+#[test]
+fn an_overflowing_chunk_is_a_413_on_the_wire() {
+    let (up, got) = upstream(ok_answer("{}", ""));
+    let r = relay(&up, SETTLE, None);
+    let p = r.port();
+    let raw = format!(
+        "POST /v1/messages HTTP/1.1\r\nHost: 127.0.0.1:{p}\r\nTransfer-Encoding: chunked\r\n\r\n1\r\nx\r\nffffffffffffffff\r\n"
+    );
+    assert_eq!(call(p, &raw).status, 413);
+    assert!(got.lock().unwrap().is_empty());
+}

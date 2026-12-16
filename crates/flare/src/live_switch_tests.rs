@@ -281,3 +281,161 @@ fn a_log_fingerprint_is_eight_hex() {
     assert!(f.bytes().all(|c| c.is_ascii_hexdigit()));
     assert!(!f.contains("FAKE"));
 }
+
+// ---- review (2026-12-16): what a break-it pass found ----
+
+thread_local! {
+    /// Runs right before `~/.claude.json` is read for the identity merge: a running Claude session's write.
+    static BEFORE_STATE: std::cell::RefCell<Option<Box<dyn Fn(&Path)>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Called by `set_identity` in tests only.
+pub(super) fn before_state_write(path: &Path) {
+    BEFORE_STATE.with(|h| {
+        if let Some(f) = h.borrow().as_ref() {
+            f(path);
+        }
+    });
+}
+
+/// A running session writes `~/.claude.json` while a switch runs: its write is kept, the identity is the incoming one.
+#[test]
+fn a_sessions_write_to_claude_json_during_a_switch_is_kept() {
+    let w = world();
+    let def = parked_dir(&w.profile, "default");
+    let b = parked_dir(&w.profile, "3fa9c2d1");
+    BEFORE_STATE.with(|h| {
+        *h.borrow_mut() = Some(Box::new(|p: &Path| {
+            let mut v: Value = serde_json::from_slice(&fs::read(p).unwrap()).unwrap();
+            v["numStartups"] = 8.into();
+            v["tipsHistory"] = serde_json::json!({"t": 1});
+            fs::write(p, serde_json::to_vec(&v).unwrap()).unwrap();
+        }));
+    });
+    let r = make_live(&w.live, Some(&def), &b);
+    BEFORE_STATE.with(|h| *h.borrow_mut() = None);
+    assert_eq!(r, Ok(Done::Switched));
+    let st = state(&w.live.state);
+    assert_eq!(st["oauthAccount"], ident("b@example.com"));
+    assert_eq!(st["numStartups"], 8, "the session's write kept");
+    assert_eq!(st["tipsHistory"]["t"], 1);
+}
+
+/// A failed identity write puts back the identity only: what a session wrote meanwhile stays.
+#[test]
+fn a_failed_switch_puts_back_the_identity_and_keeps_a_sessions_write() {
+    let w = world();
+    let def = parked_dir(&w.profile, "default");
+    let b = parked_dir(&w.profile, "3fa9c2d1");
+    BEFORE_STATE.with(|h| {
+        *h.borrow_mut() = Some(Box::new(|p: &Path| {
+            // The session's write, then the state file's place is taken by a folder for the merge (a write failure).
+            let mut v: Value = serde_json::from_slice(&fs::read(p).unwrap()).unwrap();
+            if v.get("fresh").is_none() {
+                v["fresh"] = true.into();
+                fs::write(p, serde_json::to_vec(&v).unwrap()).unwrap();
+                let mut tmp = p.as_os_str().to_os_string();
+                tmp.push(format!(".flare-{}.tmp", std::process::id()));
+                fs::create_dir_all(PathBuf::from(tmp).join("x")).unwrap();
+            }
+        }));
+    });
+    let r = make_live(&w.live, Some(&def), &b);
+    BEFORE_STATE.with(|h| *h.borrow_mut() = None);
+    assert_eq!(r, Err(Fail::Write));
+    assert_eq!(fs::read(&w.live.creds).unwrap(), A, "the login put back");
+    let st = state(&w.live.state);
+    assert_eq!(st["oauthAccount"], ident("a@example.com"));
+    assert_eq!(st["fresh"], true, "the session's write kept");
+}
+
+/// The parked bytes tell the owner before a stale identity does.
+#[test]
+fn a_live_login_that_is_a_parked_copy_belongs_to_that_account() {
+    let a = accounts();
+    let parked = vec![
+        ("default".to_string(), Some(A.to_vec())),
+        ("3fa9c2d1".to_string(), Some(B.to_vec())),
+        ("5be0a7c4".to_string(), None),
+    ];
+    // The identity says A (stale), the bytes are B's parked copy.
+    assert_eq!(
+        outgoing_of(Some(B), Some("a@example.com"), "default", &a, &parked),
+        Ok(Outgoing::Another("3fa9c2d1".into()))
+    );
+    assert_eq!(
+        outgoing_of(Some(B), Some("a@example.com"), "3fa9c2d1", &a, &parked),
+        Ok(Outgoing::Target)
+    );
+    // No parked copy matches (a refreshed token): the identity decides, as before.
+    assert_eq!(
+        outgoing_of(Some(A2), Some("a@example.com"), "3fa9c2d1", &a, &parked),
+        Ok(Outgoing::Another("default".into()))
+    );
+    // Two accounts with the same bytes: not certain, so the identity decides.
+    let twice = vec![
+        ("default".to_string(), Some(B.to_vec())),
+        ("3fa9c2d1".to_string(), Some(B.to_vec())),
+    ];
+    assert_eq!(owner_by_bytes(B, &twice), None);
+    assert_eq!(
+        outgoing_of(None, None, "3fa9c2d1", &a, &parked),
+        Ok(Outgoing::Nobody)
+    );
+}
+
+/// An owner that cannot be told is asked about once per change of the file, never at every look.
+#[test]
+fn an_unknown_owner_is_asked_once_per_change() {
+    let w = world();
+    let b = parked_dir(&w.profile, "3fa9c2d1");
+    let calls = std::cell::Cell::new(0);
+    let nobody = |_: &[u8]| {
+        calls.set(calls.get() + 1);
+        None
+    };
+    let none = |_: &str| None;
+    let mut watch = Watch::default();
+    assert_eq!(
+        watch.look(&w.live, &b, "b@example.com", &nobody, &none),
+        Watched::Unsure
+    );
+    for _ in 0..3 {
+        assert_eq!(
+            watch.look(&w.live, &b, "b@example.com", &nobody, &none),
+            Watched::Same
+        );
+    }
+    assert_eq!(calls.get(), 1);
+    fs::write(&w.live.creds, A2).unwrap();
+    let _ = watch.look(&w.live, &b, "b@example.com", &nobody, &none);
+    assert_eq!(calls.get(), 2, "a new login is asked about");
+}
+
+/// Another Flare copy switched, or someone signed in by hand: login and identity both changed. The watch leaves it
+/// alone (two copies never fight over the live login).
+#[test]
+fn a_login_whose_identity_changed_too_is_never_fought() {
+    let w = world();
+    let def = parked_dir(&w.profile, "default");
+    let b = parked_dir(&w.profile, "3fa9c2d1");
+    make_live(&w.live, Some(&def), &b).unwrap();
+    let mut watch = Watch::default();
+    watch.seen(&w.live);
+    // The other copy makes A live again: its login and its identity.
+    fs::write(&w.live.creds, A2).unwrap();
+    let mut st = state(&w.live.state);
+    st["oauthAccount"] = ident("a@example.com");
+    fs::write(&w.live.state, serde_json::to_vec(&st).unwrap()).unwrap();
+    let parked_of = |e: &str| (e == "a@example.com").then(|| ("default".to_string(), def.clone()));
+    assert_eq!(
+        watch.look(&w.live, &b, "b@example.com", &owner, &parked_of),
+        Watched::Unsure
+    );
+    assert_eq!(
+        fs::read(&w.live.creds).unwrap(),
+        A2,
+        "left as the other copy wrote it"
+    );
+    assert_eq!(fs::read(b.join(CREDS)).unwrap(), B);
+}

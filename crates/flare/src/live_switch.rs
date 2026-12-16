@@ -65,6 +65,16 @@ pub fn write_live_id(profile: &Path, id: &str) -> std::io::Result<()> {
     )
 }
 
+/// Takes the live note away (a first switch that failed: as before any switch).
+pub fn forget_live_id(profile: &Path) -> std::io::Result<()> {
+    let file = profile.join("accounts").join("claude").join(LIVE_FILE);
+    // sync-ok: the accounts worker
+    match std::fs::remove_file(file) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
 /// Why a switch did not happen. The live files are as they were.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fail {
@@ -128,7 +138,37 @@ pub fn outgoing(
     })
 }
 
-fn read(p: &Path) -> std::io::Result<Option<Vec<u8>>> {
+/// The account whose parked login is byte for byte the live one (`parked`: id and parked bytes). The bytes are the
+/// surest owner: `~/.claude.json`'s identity can be stale (a session or another Flare wrote it), a parked copy cannot
+/// lie about whose it is. None when no account's, or more than one's, matches.
+pub fn owner_by_bytes(live: &[u8], parked: &[(String, Option<Vec<u8>>)]) -> Option<String> {
+    let mut hits = parked
+        .iter()
+        .filter(|(_, b)| b.as_deref().is_some_and(|b| !b.is_empty() && b == live));
+    let first = hits.next()?;
+    hits.next().is_none().then(|| first.0.clone())
+}
+
+/// [`outgoing`], the parked bytes first: when the live login is byte for byte one account's parked copy, that account
+/// owns it, whatever the identity says.
+pub fn outgoing_of(
+    live: Option<&[u8]>,
+    live_email: Option<&str>,
+    target: &str,
+    accounts: &[(String, Option<String>)],
+    parked: &[(String, Option<Vec<u8>>)],
+) -> Result<Outgoing, Fail> {
+    if let Some(owner) = live.and_then(|b| owner_by_bytes(b, parked)) {
+        return Ok(if owner == target {
+            Outgoing::Target
+        } else {
+            Outgoing::Another(owner)
+        });
+    }
+    outgoing(live.is_some(), live_email, target, accounts)
+}
+
+pub(crate) fn read(p: &Path) -> std::io::Result<Option<Vec<u8>>> {
     // sync-ok: the accounts worker
     match std::fs::read(p) {
         Ok(b) => Ok(Some(b)),
@@ -139,12 +179,44 @@ fn read(p: &Path) -> std::io::Result<Option<Vec<u8>>> {
 
 /// Writes `bytes` to `path` through a temp file beside it and a rename, then reads it back.
 fn write_verified(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    write_renamed(path, bytes)?;
+    if read(path)?.as_deref() != Some(bytes) {
+        return Err(std::io::Error::other("read back differs"));
+    }
+    Ok(())
+}
+
+/// Sets the identity in the `.claude.json` at `path` (None: takes it out), every other key as it is NOW: the file is
+/// read again right before, as running Claude sessions write it all the time, and only the identity is checked after
+/// (a session's write right after ours is theirs to make). Nothing is written when it is set already.
+fn set_identity(path: &Path, identity: Option<&Value>) -> std::io::Result<()> {
+    #[cfg(test)]
+    tests::before_state_write(path);
+    let now = read(path)?;
+    if identity_of(now.as_deref()).as_ref() == identity {
+        return Ok(());
+    }
+    let new = match identity {
+        Some(id) => with_identity(now.as_deref(), id),
+        None => without_identity(now.as_deref()),
+    }
+    .ok_or_else(|| std::io::Error::other("a .claude.json that is not a JSON object"))?;
+    write_renamed(path, &new)?;
+    if identity_of(read(path)?.as_deref()).as_ref() != identity {
+        return Err(std::io::Error::other("the identity read back differs"));
+    }
+    Ok(())
+}
+
+/// Writes `bytes` to `path` through a temp file beside it and a rename.
+fn write_renamed(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         // sync-ok: the accounts worker
         std::fs::create_dir_all(dir)?;
     }
+    // The temp name is this process's own: another Flare copy on the same home never writes into it.
     let mut tmp = path.as_os_str().to_os_string();
-    tmp.push(".flare.tmp");
+    tmp.push(format!(".flare-{}.tmp", std::process::id()));
     let tmp = PathBuf::from(tmp);
     write_owner_only(&tmp, bytes)?;
     // sync-ok: the accounts worker
@@ -153,11 +225,7 @@ fn write_verified(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         // sync-ok: the accounts worker; Flare's own temp file
         let _ = std::fs::remove_file(&tmp);
     }
-    renamed?;
-    if read(path)?.as_deref() != Some(bytes) {
-        return Err(std::io::Error::other("read back differs"));
-    }
-    Ok(())
+    renamed
 }
 
 /// Puts `before` back at `path` (removes the file when there was none).
@@ -195,6 +263,20 @@ fn with_identity(state: Option<&[u8]>, identity: &Value) -> Option<Vec<u8>> {
     };
     map.insert(IDENTITY_KEY.to_string(), identity.clone());
     serde_json::to_vec_pretty(&Value::Object(map)).ok()
+}
+
+/// `state` without its identity. None when `state` is not a JSON object.
+fn without_identity(state: Option<&[u8]>) -> Option<Vec<u8>> {
+    let Some(b) = state else {
+        return Some(b"{}".to_vec());
+    };
+    match serde_json::from_slice::<Value>(b).ok()? {
+        Value::Object(mut m) => {
+            m.remove(IDENTITY_KEY);
+            serde_json::to_vec_pretty(&Value::Object(m)).ok()
+        }
+        _ => None,
+    }
 }
 
 /// Parks `creds` and `identity` in `dir`: the login file whole, the identity merged into its `.claude.json`.
@@ -240,13 +322,13 @@ pub fn make_live(live: &Live, owner: Option<&Path>, target_dir: &Path) -> Result
         restore(&live.creds, live_before.as_deref());
         return Err(Fail::Write);
     }
-    let Some(new_state) = with_identity(state_before.as_deref(), &incoming_id) else {
+    // The identity is merged into `~/.claude.json` as it is now, not as it was read above: running sessions write it.
+    if set_identity(&live.state, Some(&incoming_id)).is_err() {
         restore(&live.creds, live_before.as_deref());
-        return Err(Fail::Write);
-    };
-    if write_verified(&live.state, &new_state).is_err() {
-        restore(&live.creds, live_before.as_deref());
-        restore(&live.state, state_before.as_deref());
+        // Only the identity goes back; whatever else a session wrote meanwhile stays.
+        if let Err(e) = set_identity(&live.state, identity_of(state_before.as_deref()).as_ref()) {
+            log::warn!("live switch: the identity could not be put back: {e}");
+        }
         return Err(Fail::Write);
     }
     log::info!(
@@ -319,15 +401,26 @@ impl Watch {
         if self.last.as_ref() == Some(&h) {
             return Watched::Same;
         }
+        // Each login is asked about once: an owner that cannot be told is not asked again every look (one profile call
+        // per change of the file, never a call every few seconds with the person's token).
+        self.last = Some(h);
         let Some(who) = owner_of(&now) else {
             return Watched::Unsure;
         };
         if who.eq_ignore_ascii_case(email) {
-            self.last = Some(h);
             return match park(live_dir, &now, None) {
                 Ok(()) => Watched::Kept,
                 Err(_) => Watched::Unsure,
             };
+        }
+        // A session's token refresh writes the login only. When the identity changed too, the change was made on
+        // purpose (another Flare copy switched, or someone signed in by hand): it is left alone, never fought.
+        let identity = read(&live.state)
+            .ok()
+            .flatten()
+            .and_then(|b| email_in(&String::from_utf8_lossy(&b)));
+        if identity.is_some_and(|e| !e.eq_ignore_ascii_case(email)) {
+            return Watched::Unsure;
         }
         let Some((other, other_dir)) = parked_of(&who) else {
             return Watched::Unsure;

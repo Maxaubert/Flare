@@ -239,6 +239,23 @@ struct AutoState {
     readings: HashMap<String, Reading>,
     read_at: Option<i64>,
     reading: bool,
+    /// When the live login last changed: until the relay's settle time is over, calls still under way run on the old
+    /// login, so what they say of the use is not the account in use's.
+    moved_at: Option<i64>,
+}
+
+/// How long after a switch the use the relay and the usage call report is not taken for the account in use (rule
+/// 1666): the relay's settle time, and a little more for the calls under way to end.
+pub const READINGS_WAIT_S: i64 = crate::claude_relay::SETTLE.as_secs() as i64 + 10;
+
+/// A live switch waiting for the one under way (rule 1660).
+#[derive(Debug)]
+struct NextLive {
+    to: String,
+    quiet: bool,
+    /// The emails to tell the live login's owner by, taken when it was asked for (a removed account's included); None:
+    /// the list as it is when it runs.
+    emails: Option<Vec<(String, Option<String>)>>,
 }
 
 /// How long Flare waits before it tries again to delete a removed account's folder (rule 1602), in seconds.
@@ -328,8 +345,9 @@ pub struct AccountsHub {
     relay: Option<Vec<(String, String)>>,
     /// A live switch runs (one at a time).
     live_busy: bool,
-    /// A pick made while a live switch ran: it runs when that one is done, the latest pick winning.
-    live_next: Option<String>,
+    /// A switch asked for while a live switch ran (a pick, an Undo, a removal): it runs when that one is done, the
+    /// latest winning.
+    live_next: Option<NextLive>,
     /// The live-file watch (rule 1665), whether a look runs, and when the last one started.
     watch: Arc<Mutex<Watch>>,
     watching: bool,
@@ -448,6 +466,19 @@ impl AccountsHub {
         true
     }
 
+    /// A person's pick or Undo (rule 1667): it runs now, or right after the switch under way (never dropped).
+    pub fn pick_live(&mut self, to: &str) {
+        if self.live_busy {
+            self.live_next = Some(NextLive {
+                to: to.to_string(),
+                quiet: false,
+                emails: None,
+            });
+        } else {
+            self.live_switch(to, false);
+        }
+    }
+
     fn live_switch_with(
         &mut self,
         to: &str,
@@ -490,10 +521,12 @@ impl AccountsHub {
     /// The window's timer (rule 1665): the live login is looked at every [`WATCH_S`], one look at a time.
     pub fn live_tick(&mut self) {
         let now = (self.clock)();
+        // With one Claude account there is no other account's login to tell apart: no look, no profile call.
         if !self.live_mode()
             || !self.loaded
             || self.watching
             || self.live_busy
+            || self.store.claude.list.len() < 2
             || now - self.watched_at < WATCH_S
         {
             return;
@@ -514,6 +547,9 @@ impl AccountsHub {
 
     /// The account in use's use, from the quick view's usage call (rule 1666).
     pub fn usage_seen(&mut self, r: Reading) {
+        if self.readings_stale() {
+            return;
+        }
         self.auto.live_reading = Some(r);
         if !r.spent() {
             self.auto.said_full = false;
@@ -522,8 +558,22 @@ impl AccountsHub {
 
     /// The relay saw the account in use refused for its limit (rule 1666): the other accounts are read again now.
     pub fn limit_seen(&mut self) {
+        if self.readings_stale() {
+            return;
+        }
+        // The other accounts are read again once per stretch at the limit, not at every refused call.
+        if !self.auto.rejected {
+            self.auto.read_at = None;
+        }
         self.auto.rejected = true;
-        self.auto.read_at = None;
+    }
+
+    /// Right after a switch: a reading may still be the old login's.
+    fn readings_stale(&self) -> bool {
+        let now = (self.clock)();
+        self.auto
+            .moved_at
+            .is_some_and(|t| now - t < READINGS_WAIT_S)
     }
 
     /// Switching by itself, on the window's timer (rule 1666): the other accounts' use is read every
@@ -926,11 +976,7 @@ impl AccountsHub {
         };
         // With the relay on, a Claude pick switches the live login first (rule 1660); the store follows once it is done.
         if ai == CLAUDE && self.live_mode() {
-            if self.live_busy {
-                self.live_next = Some(id.to_string());
-            } else {
-                self.live_switch(id, false);
-            }
+            self.pick_live(id);
             return Effect::Nothing;
         }
         if self.store.active_id(ai) == id || !self.store.set_active(ai, id) {
@@ -1372,8 +1418,16 @@ impl AccountsHub {
             // one's folder, which goes once no tab names it).
             if ai == CLAUDE && self.live_mode() && self.store.claude.active().is_some() {
                 let to = self.store.active_id(ai).to_string();
-                self.live_busy = false;
-                self.live_switch_with(&to, false, true, emails);
+                if self.live_busy {
+                    // Never two switches at once: this one runs right after the one under way.
+                    self.live_next = Some(NextLive {
+                        to,
+                        quiet: true,
+                        emails: Some(emails),
+                    });
+                } else {
+                    self.live_switch_with(&to, false, true, emails);
+                }
             }
         }
         Effect::Removed(ai, was_active)
@@ -1408,6 +1462,10 @@ impl AccountsHub {
                 .map(|a| a.leaving.clone())
                 .unwrap_or_default();
             // Never the user's own folder (it has no path there either, `account_dir`).
+            // A live switch may still park a login in a removed Claude account's folder: it goes after.
+            if ai == CLAUDE && self.live_busy {
+                continue;
+            }
             for id in ids.into_iter().filter(|id| id != DEFAULT_ID) {
                 let key = (ai.to_string(), id.clone());
                 let due = self
@@ -1525,6 +1583,7 @@ impl AccountsHub {
                         if moved {
                             self.auto.live_reading = None;
                             self.auto.rejected = false;
+                            self.auto.moved_at = Some((self.clock)());
                         }
                         if !auto && !quiet {
                             self.auto.said_full = false;
@@ -1546,8 +1605,18 @@ impl AccountsHub {
                         }
                     }
                 };
-                if let Some(next) = self.live_next.take() {
-                    self.live_switch(&next, false);
+                match self.live_next.take() {
+                    Some(NextLive {
+                        to,
+                        quiet,
+                        emails: Some(emails),
+                    }) if self.store.claude.find(&to).is_some() => {
+                        self.live_switch_with(&to, false, quiet, emails);
+                    }
+                    Some(next) => {
+                        self.live_switch(&next.to, false);
+                    }
+                    None => {}
                 }
                 effect
             }
@@ -1559,6 +1628,7 @@ impl AccountsHub {
                             "accounts: a refreshed login of another account was parked (rule 1665)"
                         );
                         self.logins.insert((CLAUDE.to_string(), id), true);
+                        self.auto.moved_at = Some((self.clock)());
                         Effect::LiveRestored
                     }
                     _ => Effect::Nothing,
@@ -2878,5 +2948,113 @@ mod tests {
         assert_eq!(h.auto_step(true), Effect::AllAtLimit);
         assert_eq!(h.auto_step(true), Effect::Nothing, "said once");
         assert_eq!(h.store().active_id("claude"), DEFAULT_ID);
+    }
+
+    // ---- review (2026-12-16): what a break-it pass found ----
+
+    /// An Undo (or a pick) made while a switch runs is never dropped: it runs right after.
+    #[test]
+    fn an_undo_while_a_switch_runs_follows_it() {
+        let (mut h, io, seen) = live_hub();
+        assert!(h.live_switch("3fa9c2d1", false));
+        h.pick_live(DEFAULT_ID);
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            settle(&mut h, &seen);
+            if !h.live_busy && h.live_next.is_none() {
+                break;
+            }
+            assert!(std::time::Instant::now() < end, "the Undo never ran");
+        }
+        assert_eq!(h.store().active_id("claude"), DEFAULT_ID);
+        assert_eq!(io.live.lock().unwrap().as_str(), DEFAULT_ID);
+        crate::accounts::set_active_dir("claude", None);
+    }
+
+    /// Removing the account in use while a switch runs never starts a second switch at the same time: it waits, and the
+    /// live login and the store end on the same account.
+    #[test]
+    fn removing_the_account_in_use_during_a_switch_waits_for_it() {
+        let (mut h, io, seen) = live_hub();
+        h.pick_live("3fa9c2d1");
+        settle(&mut h, &seen);
+        assert_eq!(h.store().active_id("claude"), "3fa9c2d1");
+        assert!(h.live_switch("5be0a7c4", false));
+        h.remove("claude", "3fa9c2d1");
+        assert!(h.live_busy, "one switch at a time");
+        assert!(h.live_next.is_some(), "the removal's switch waits");
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            settle(&mut h, &seen);
+            if !h.live_busy && h.live_next.is_none() {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < end,
+                "the removal's switch never ran"
+            );
+        }
+        assert_eq!(
+            io.live.lock().unwrap().as_str(),
+            h.store().active_id("claude"),
+            "the live login is the account in use"
+        );
+        crate::accounts::set_active_dir("claude", None);
+    }
+
+    /// Rule 1666: right after a switch, the old login's calls still under way say it is at its limit. That is not the
+    /// new account's limit: no second switch, no "All accounts are at their limit".
+    #[test]
+    fn the_old_logins_limit_right_after_a_switch_is_not_the_new_ones() {
+        let now = Arc::new(std::sync::atomic::AtomicI64::new(1_000_000));
+        let io = Arc::new(FakeIo::sample(PathBuf::from("prof")));
+        let seen: Seen = Arc::new(Mutex::new(Vec::new()));
+        let s = Arc::clone(&seen);
+        let post: Post = Arc::new(move |m| s.lock().unwrap().push(m));
+        let n = Arc::clone(&now);
+        let mut h = AccountsHub::new(io.clone(), post).with_clock(Arc::new(move || {
+            n.load(std::sync::atomic::Ordering::SeqCst)
+        }));
+        h.set_relay(Some(crate::claude_relay::env_for(RELAY_URL)));
+        h.start();
+        settle(&mut h, &seen);
+        signed_in_all(&mut h);
+        for id in [DEFAULT_ID, "3fa9c2d1", "5be0a7c4"] {
+            io.usages.lock().unwrap().push((
+                id.into(),
+                Reading {
+                    five_hour: Some(10),
+                    weekly: Some(10),
+                },
+            ));
+        }
+        h.limit_seen();
+        h.auto_step(true);
+        settle(&mut h, &seen);
+        h.auto_step(true);
+        settle(&mut h, &seen);
+        assert_eq!(h.store().active_id("claude"), "3fa9c2d1");
+        // Within the settle time the old login's calls still end at the limit; then the cool-down passes.
+        now.fetch_add(10, std::sync::atomic::Ordering::SeqCst);
+        h.limit_seen();
+        h.usage_seen(Reading {
+            five_hour: Some(100),
+            weekly: Some(100),
+        });
+        now.fetch_add(
+            crate::auto_switch::COOL_DOWN_S,
+            std::sync::atomic::Ordering::SeqCst,
+        );
+        for _ in 0..3 {
+            let e = h.auto_step(true);
+            settle(&mut h, &seen);
+            assert_eq!(e, Effect::Nothing);
+        }
+        assert_eq!(
+            h.store().active_id("claude"),
+            "3fa9c2d1",
+            "no second switch"
+        );
+        crate::accounts::set_active_dir("claude", None);
     }
 }

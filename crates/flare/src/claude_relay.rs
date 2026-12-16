@@ -473,7 +473,9 @@ fn read_head(r: &mut impl BufRead) -> Got {
     let mut total = 0usize;
     loop {
         let mut line = Vec::new();
-        match r.read_until(b'\n', &mut line) {
+        // Never more than the head's limit in memory, even for one line with no end.
+        let room = (HEAD_MAX + 1).saturating_sub(total) as u64;
+        match r.by_ref().take(room).read_until(b'\n', &mut line) {
             Ok(0) if lines.is_empty() => return Got::Closed,
             Ok(0) | Err(_) => {
                 return if lines.is_empty() {
@@ -538,28 +540,29 @@ fn read_body(r: &mut impl BufRead, h: &Head) -> Body {
     if chunked {
         let mut out = Vec::new();
         loop {
-            let mut size = String::new();
-            if r.read_line(&mut size).is_err() {
+            let Some(size) = bounded_line(r) else {
                 return Body::Bad;
-            }
+            };
             let hex = size.trim().split(';').next().unwrap_or("");
             let Ok(n) = usize::from_str_radix(hex, 16) else {
                 return Body::Bad;
             };
             if n == 0 {
                 // Trailers, up to the empty line.
+                let mut taken = 0usize;
                 loop {
-                    let mut t = String::new();
-                    match r.read_line(&mut t) {
-                        Ok(0) => break,
-                        Ok(_) if t.trim().is_empty() => break,
-                        Ok(_) => {}
-                        Err(_) => return Body::Bad,
+                    let Some(t) = bounded_line(r) else {
+                        return Body::Bad;
+                    };
+                    taken += t.len();
+                    if t.trim().is_empty() || taken > HEAD_MAX {
+                        break;
                     }
                 }
                 return Body::Ok(out);
             }
-            if out.len() + n > BODY_MAX {
+            // Checked: a size line of `ffffffffffffffff` must be a 413, never an overflow.
+            if out.len().checked_add(n).is_none_or(|t| t > BODY_MAX) {
                 return Body::TooBig;
             }
             let start = out.len();
@@ -588,6 +591,19 @@ fn read_body(r: &mut impl BufRead, h: &Head) -> Body {
         return Body::Bad;
     }
     Body::Ok(out)
+}
+
+/// One line of at most [`HEAD_MAX`] bytes (a chunk size or a trailer). None when it is longer, cut off or not text.
+fn bounded_line(r: &mut impl BufRead) -> Option<String> {
+    let mut line = Vec::new();
+    r.by_ref()
+        .take(HEAD_MAX as u64 + 1)
+        .read_until(b'\n', &mut line)
+        .ok()?;
+    if line.len() > HEAD_MAX {
+        return None;
+    }
+    String::from_utf8(line).ok()
 }
 
 fn reason(code: u16) -> &'static str {
