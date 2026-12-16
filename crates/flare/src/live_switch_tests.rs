@@ -284,9 +284,12 @@ fn a_log_fingerprint_is_eight_hex() {
 
 // ---- review (2026-12-16): what a break-it pass found ----
 
+/// A hook on a path.
+type PathHook = Option<Box<dyn Fn(&Path)>>;
+
 thread_local! {
     /// Runs right before `~/.claude.json` is read for the identity merge: a running Claude session's write.
-    static BEFORE_STATE: std::cell::RefCell<Option<Box<dyn Fn(&Path)>>> = const { std::cell::RefCell::new(None) };
+    static BEFORE_STATE: std::cell::RefCell<PathHook> = const { std::cell::RefCell::new(None) };
 }
 
 /// Called by `set_identity` in tests only.

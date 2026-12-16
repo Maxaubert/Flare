@@ -680,3 +680,29 @@ fn the_relay_never_runs_over_the_persons_own_base_url_or_folder() {
         "an empty folder is none"
     );
 }
+
+/// By hand only (ignored): a relay in front of the upstream `FLARE_RELAY_UPSTREAM` for `FLARE_RELAY_SECS` seconds, for
+/// a run with the real `claude` against a fake server (`tools/live-switch-spike/relay_drive.py`). Its port goes to the
+/// file `FLARE_RELAY_PORT_FILE`; the file `FLARE_RELAY_SWITCH_FILE` appearing is a switch; the 401s given so far are
+/// written to `<port file>.refusals`. Settle time: `FLARE_RELAY_SETTLE_S`.
+#[test]
+#[ignore = "by hand: drives the real claude through the relay"]
+fn by_hand_relay_for_the_real_claude() {
+    let var = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("{k} not set"));
+    let settle = Duration::from_secs(var("FLARE_RELAY_SETTLE_S").parse().unwrap());
+    let r = Relay::start(&var("FLARE_RELAY_UPSTREAM"), settle, None).unwrap();
+    let port_file = var("FLARE_RELAY_PORT_FILE");
+    std::fs::write(&port_file, r.port().to_string()).unwrap();
+    let switch = var("FLARE_RELAY_SWITCH_FILE");
+    let end =
+        std::time::Instant::now() + Duration::from_secs(var("FLARE_RELAY_SECS").parse().unwrap());
+    let mut switched = false;
+    while std::time::Instant::now() < end {
+        if !switched && std::path::Path::new(&switch).exists() {
+            r.switched();
+            switched = true;
+        }
+        std::fs::write(format!("{port_file}.refusals"), r.refusals().to_string()).unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}

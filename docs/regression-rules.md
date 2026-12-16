@@ -7267,3 +7267,42 @@ About says "Live account switching is based on Hats by Filip Sushko (github.com/
 holds the licence. Held by `a_live_switch_never_ends_a_relay_tab_and_moves_an_old_one_once` and
 `about_is_the_card_the_version_pill_and_the_slint_badge`.
 
+
+1668. **A live login is parked only under its real owner (review, 2026-12-16).** A switch finds the owner of the live
+login by its bytes first: when they are byte for byte one account's parked copy, that account owns it, whatever
+`~/.claude.json`'s identity says (a running session or another Flare can leave it stale). Only otherwise the identity's
+email decides, and a login no account has is never touched. The live note (`accounts/claude/live`) is written before
+the files and put back when the switch fails, so a failed switch never leaves a note that names the wrong account.
+Held by `a_stale_identity_never_parks_one_accounts_login_under_another`,
+`a_live_login_that_is_a_parked_copy_belongs_to_that_account`, `a_switch_whose_note_cannot_be_written_changes_nothing`
+and `a_failed_switch_puts_the_note_back`.
+
+1669. **`~/.claude.json` is merged as it is at the moment of the write (review, 2026-12-16).** Running Claude sessions
+write it all the time: the identity is merged into the file read right before the write, only the identity is checked
+after, and a failed switch puts back the identity alone. Temp files carry the process id, so two Flare copies never
+share one. Held by `a_sessions_write_to_claude_json_during_a_switch_is_kept` and
+`a_failed_switch_puts_back_the_identity_and_keeps_a_sessions_write`.
+
+1670. **The live-file watch never fights and never polls (review, 2026-12-16).** It runs only with two or more Claude
+accounts, under the same lock as a switch, and only while the account it looks for is still the live one. Each new login
+is asked about once (one profile call per change of the file). When the identity changed together with the login
+(another Flare copy switched, or a sign-in by hand) it is left alone; only a login-only change (a stray token refresh)
+is parked and the live account written back, and never over a newer write. Held by
+`a_look_for_an_account_no_longer_live_touches_nothing`, `an_unknown_owner_is_asked_once_per_change`,
+`a_login_whose_identity_changed_too_is_never_fought` and `a_write_while_the_owner_is_asked_is_never_overwritten`.
+
+1671. **Switches never overlap and are never dropped (review, 2026-12-16).** A pick, an Undo or the removal of the
+account in use asked for while a switch runs waits and runs right after it (the latest wins); a removed account's
+folder is not deleted while a switch may still park into it. For 45 s after the live login changed, a limit the relay
+or the usage call reports is the old login's and is not taken for the new account's. Held by
+`an_undo_pressed_while_a_switch_runs_still_goes_back`, `an_undo_while_a_switch_runs_follows_it`,
+`removing_the_account_in_use_during_a_switch_waits_for_it` and `the_old_logins_limit_right_after_a_switch_is_not_the_new_ones`.
+
+1672. **The relay never reads without bound (review, 2026-12-16).** A chunk size that would overflow or pass 64 MiB is
+a 413; a head line, chunk-size line or trailer longer than 64 KiB is a 400, never read whole into memory. The relay
+runs on Windows only and never over the person's own `ANTHROPIC_BASE_URL` or `CLAUDE_CONFIG_DIR`. Held by
+`a_huge_chunk_size_is_refused_not_overflowed`, `an_overflowing_chunk_is_a_413_on_the_wire`,
+`chunks_past_the_limit_are_refused`, `a_line_with_no_end_is_cut_at_the_heads_limit` and
+`the_relay_never_runs_over_the_persons_own_base_url_or_folder`. Checked by hand with the real interactive `claude`
+2.1.348 through the relay in front of a fake server (`tools/live-switch-spike/relay_drive.py`): streamed replies, one
+401 after the switch, the next call on the new login, no second 401.

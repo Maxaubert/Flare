@@ -3397,13 +3397,16 @@ mod live_tests {
         assert_eq!(fs::read(&live.creds).unwrap(), before);
     }
 
-    fn two_accounts() -> (
+    /// A temp home and profile with A live and B parked, the door, and the accounts' emails.
+    type TwoAccounts = (
         tempfile::TempDir,
         RealIo,
         Live,
         PathBuf,
         Vec<(String, Option<String>)>,
-    ) {
+    );
+
+    fn two_accounts() -> TwoAccounts {
         let t = tempfile::tempdir().unwrap();
         let home = t.path().join("home");
         let profile = t.path().join("profile");

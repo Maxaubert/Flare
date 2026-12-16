@@ -467,6 +467,7 @@ impl AccountsHub {
     }
 
     /// A live switch runs.
+    #[cfg(test)]
     pub fn live_busy(&self) -> bool {
         self.live_busy
     }
