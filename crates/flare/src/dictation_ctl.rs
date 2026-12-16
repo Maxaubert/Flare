@@ -582,12 +582,15 @@ impl Bridge {
         let (tx, rx) = channel();
         let state = Arc::new(AtomicU8::new(CALL_PENDING));
         let theirs = Arc::clone(&state);
+        let gate = Arc::clone(&self.gate);
         (self.post)(DictMsg::Call(Box::new(move |d| {
             // A call the caller already gave up on does not run: a late write of the words or of the Enter
-            // would land outside the check that was made right before it.
-            if theirs
-                .compare_exchange(CALL_PENDING, CALL_TAKEN, Ordering::SeqCst, Ordering::SeqCst)
-                .is_ok()
+            // would land outside the check that was made right before it. Nor does one past a closed gate (the
+            // caller is let go: a cancel of held words, a switch-off, a quit), even before the caller has seen it.
+            if !gate.load(Ordering::SeqCst)
+                && theirs
+                    .compare_exchange(CALL_PENDING, CALL_TAKEN, Ordering::SeqCst, Ordering::SeqCst)
+                    .is_ok()
             {
                 let _ = tx.send(f(d));
             }
@@ -5893,6 +5896,36 @@ mod tests {
         // And a call made after the gate closed is not even posted.
         assert_eq!(b.call(|_d| 2), None);
         assert_eq!(q.lock().unwrap().len(), 1, "only the first was posted");
+    }
+
+    /// A call posted before the gate closed and taken by the UI thread right after it (before the waiting thread saw
+    /// the gate) does not run: a delivery that was out writes nothing once its holds ended.
+    #[test]
+    fn a_call_taken_after_the_gate_closed_never_runs() {
+        let gate = Arc::new(AtomicBool::new(false));
+        let (b, q) = bridge(&gate, 3000);
+        let ran = Arc::new(AtomicBool::new(false));
+        let r2 = Arc::clone(&ran);
+        let h = std::thread::spawn(move || {
+            b.call(move |_d| {
+                r2.store(true, Ordering::SeqCst);
+                1
+            })
+        });
+        let m = loop {
+            if let Some(m) = q.lock().unwrap().pop_front() {
+                break m;
+            }
+            std::thread::sleep(Duration::from_millis(1)); // test: the call thread posts
+        };
+        gate.store(true, Ordering::SeqCst);
+        let mut rig = Rig::new(false);
+        rig.d.on_msg(m);
+        assert_eq!(h.join().unwrap(), None);
+        assert!(
+            !ran.load(Ordering::SeqCst),
+            "nothing runs past a closed gate"
+        );
     }
 
     #[test]
