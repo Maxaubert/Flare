@@ -215,11 +215,26 @@ pub fn copy_name(exe: &Path) -> String {
 /// What the service may say.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ToClient {
-    Nonce { n: String },
-    Proof { mac: String },
-    TabsAsk { rid: u64 },
-    Send { rid: u64, id: String, text: String },
-    Paste { text: String },
+    Nonce {
+        n: String,
+    },
+    Proof {
+        mac: String,
+    },
+    TabsAsk {
+        rid: u64,
+    },
+    /// `hold`: the service can show held words (2026-12-15 spec, 6.3), so an asking tab may answer `held` instead of a
+    /// refusal. An older service never says it, and its sends are answered as before.
+    Send {
+        rid: u64,
+        id: String,
+        text: String,
+        hold: bool,
+    },
+    Paste {
+        text: String,
+    },
 }
 
 /// What a client may say.
@@ -320,8 +335,11 @@ pub fn parse_to_service(line: &str) -> Option<ToService> {
             let r = m.get("res")?.as_object()?;
             if r.get("ok") == Some(&Value::Bool(true)) {
                 let target = tab_of(r.get("target")?)?;
-                // `entered: false`: typed, but the Enter did not send it. An older copy says nothing: sent.
-                let res = if r.get("entered") == Some(&Value::Bool(false)) {
+                // `entered: false`: typed, but the Enter did not send it. An older copy says nothing: sent. `held`: the
+                // copy holds the words until its tab's question is answered (it says so only when asked to hold).
+                let res = if r.get("held") == Some(&Value::Bool(true)) {
+                    SendDecision::Held(target)
+                } else if r.get("entered") == Some(&Value::Bool(false)) {
                     SendDecision::Typed(target)
                 } else {
                     SendDecision::Ok(target)
@@ -356,6 +374,7 @@ pub fn parse_to_client(line: &str) -> Option<ToClient> {
             rid: int(m.get("rid")?)?,
             id: str_max(m.get("id")?, 128)?,
             text: str_max(m.get("text")?, MAX_TEXT)?,
+            hold: m.get("hold") == Some(&Value::Bool(true)),
         }),
         "paste" => Some(ToClient::Paste {
             text: str_max(m.get("text")?, MAX_TEXT)?,
@@ -370,8 +389,13 @@ pub fn encode_to_client(m: &ToClient) -> String {
         ToClient::Nonce { n } => json!({"t": "nonce", "n": n}),
         ToClient::Proof { mac } => json!({"t": "proof", "mac": mac}),
         ToClient::TabsAsk { rid } => json!({"t": "tabs?", "rid": rid}),
-        ToClient::Send { rid, id, text } => {
-            json!({"t": "send", "rid": rid, "id": id, "text": text})
+        ToClient::Send {
+            rid,
+            id,
+            text,
+            hold,
+        } => {
+            json!({"t": "send", "rid": rid, "id": id, "text": text, "hold": hold})
         }
         ToClient::Paste { text } => json!({"t": "paste", "text": text}),
     };
@@ -394,6 +418,13 @@ pub fn encode_to_service(m: &ToService) -> String {
                 // An older service reads only `ok`: to it this is a send, as it always was.
                 SendDecision::Typed(t) => {
                     json!({"ok": true, "target": tab_json(t), "entered": false})
+                }
+                SendDecision::Held(t) => {
+                    json!({"ok": true, "target": tab_json(t), "held": true})
+                }
+                // `Wait` never leaves the copy that owns the tab; should one get here, nothing was typed.
+                SendDecision::Wait(t) => {
+                    json!({"ok": false, "reason": format!("{} is waiting on a question", t.label)})
                 }
                 SendDecision::No(r) => json!({"ok": false, "reason": r}),
             };
@@ -1099,10 +1130,12 @@ impl LinkService {
             return rx;
         };
         let (idc, textc) = (id.to_string(), text.to_string());
+        // This service shows held words, so the copy may hold them for an asking tab.
         let Some((rid, answers)) = self.shared.ask(&peer, |rid| ToClient::Send {
             rid,
             id: idc,
             text: textc,
+            hold: true,
         }) else {
             let _ = tx.send(closed());
             return rx;
@@ -1351,8 +1384,9 @@ fn peer_loop(shared: &Arc<Shared>, peer: &Arc<Peer>) {
 pub trait ClientHandlers: Send + Sync + 'static {
     /// This copy's tabs.
     fn tabs(&self) -> Vec<SendTab>;
-    /// Sends `text` into the tab `id` through this copy's checked path.
-    fn send(&self, id: &str, text: &str) -> SendDecision;
+    /// Sends `text` into the tab `id` through this copy's checked path. `hold`: the asker can show held words, so an
+    /// asking tab's words may be held here and answered `Held` (else that tab is refused, as before).
+    fn send(&self, id: &str, text: &str, hold: bool) -> SendDecision;
     /// Pastes `text` into the front tab (no Enter). Must not block.
     fn paste(&self, text: &str);
 }
@@ -1525,12 +1559,17 @@ fn session(
                             }
                         });
                 }
-                ToClient::Send { rid, id, text } => {
+                ToClient::Send {
+                    rid,
+                    id,
+                    text,
+                    hold,
+                } => {
                     let (h, c, s) = (Arc::clone(handlers), Arc::clone(conn), Arc::clone(shared));
                     let _ = std::thread::Builder::new()
                         .name("flare-link-send".into())
                         .spawn(move || {
-                            let res = h.send(&id, &text);
+                            let res = h.send(&id, &text, hold);
                             if !s.closed.load(Ordering::SeqCst) {
                                 let _ = c.write(
                                     encode_to_service(&ToService::Sent { rid, res }).as_bytes(),

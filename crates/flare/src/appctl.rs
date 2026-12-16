@@ -2688,6 +2688,11 @@ impl AppCtl {
         self.deps.host.handle(&t.id).map(|_| t.id.clone())
     }
 
+    /// Flashes the taskbar button unless the window is in front (a later failure of held dictated words).
+    pub(crate) fn dictation_flash(&self) {
+        (self.flash)()
+    }
+
     /// The clipboard dictation keeps unsent words on.
     pub(crate) fn dictation_clip(&self) -> Arc<dyn ClipboardPort> {
         Arc::clone(&self.deps.term.clip_port)

@@ -7,6 +7,7 @@ publish = false
 
 [dependencies]
 flare-shells = { path = "../flare-shells" }
+flare-agent = { path = "../flare-agent" }
 flare-win = { path = "../flare-win" }
 sha2.workspace = true
 serde.workspace = true

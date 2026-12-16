@@ -4,10 +4,14 @@
 //! Flare has no orchestrator (D9): `dictation_route` is called with `orchestrator_on = false` and `SendTab::orchestrator`
 //! is always false, so a later port of the orchestrator is one switch.
 //!
-//! Typing into a tab is the rule 2 exception: a running Claude that is not asking, never a shell. It is checked three
-//! times: by the tab's mark and session (`typeable`), by Windows' process tree (`SendHost::agent_under`), and by the same
-//! tab and session right before the paste and again before the Enter (`type_checked`).
+//! Typing into a tab is the rule 2 exception: a running agent (Claude, Codex or agy, 2026-12-15 spec section 5) that is
+//! not asking, never a shell. It is checked three times: by the tab's mark and session (`typeable`), by the system's
+//! process tree (`SendHost::agent_under`), and by the same tab, session or agent process right before the paste and
+//! again before the Enter (`type_checked`). Codex and agy are typed into only through their measured prompt reader
+//! (`SendHost::prompt_box`): with no box to read, nothing is typed. An asking tab answers `Wait`: the words are held
+//! by the copy that owns the tab and delivered after the answer (`held.rs`), never typed into the question.
 
+use flare_agent::kinds::AgentKind;
 use flare_shells::paste::sanitize_paste;
 
 /// What the send rules need of one tab: a Claude tab, or a shell that the rules refuse.
@@ -33,11 +37,45 @@ pub struct SendTab {
 
 /// Whether a tab may take dictated text, and the tab when it may. After a send: `Ok` the words were sent,
 /// `Typed` they are in the tab's prompt but the Enter did not send them, `No` they were not typed.
+///
+/// `Wait`: the tab's agent asks a question (or, for Codex and agy, a turn still runs), so nothing is typed now; the copy
+/// that owns the tab holds the words. `Held`: it did, and delivers them after the answer (spec 6.3). `Wait` never leaves
+/// the copy that owns the tab: over the link it is `Held` (or `No` from a copy that cannot hold).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SendDecision {
     Ok(SendTab),
     Typed(SendTab),
+    Wait(SendTab),
+    Held(SendTab),
     No(String),
+}
+
+/// agy's gate (spec 5.4). agy shows nothing in its vim NORMAL mode, so Flare cannot tell it from no vim at all, and in
+/// NORMAL mode pasted letters may be commands. Shut until a recording proves that a bracketed paste in NORMAL mode is
+/// typed as text, or Flare can read agy's vim setting (Q10). While shut, a pick of an agy tab is copied, never typed.
+pub const AGY_OPEN: bool = false;
+
+/// The refusal while agy's gate is shut (the toast is `held::toast::AGY_GATE`).
+pub const AGY_SHUT: &str = "can't type into agy yet";
+
+/// The name an agent goes by in a refusal ("Claude", "Codex", "Antigravity").
+pub fn agent_name(kind: &str) -> &'static str {
+    AgentKind::parse(kind).map_or("agent", AgentKind::display_name)
+}
+
+/// What a chip (`[Pasted Content 1204 chars]`, `[Pasted text #1 +11 lines]`) is in `PromptBox::Draft`'s text: one
+/// character (the same as `flare_term::prompt_keys::CHIP`).
+pub const CHIP: char = '\u{fffc}';
+
+/// An agent's prompt box as its measured reader reads it (`flare_term::prompt_keys::read_prompt`), built by the host.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PromptBox {
+    /// The box is there and empty (a dim placeholder is no text).
+    Empty,
+    /// The box holds this text, a chip as `CHIP`, line breaks as `\n`.
+    Draft(String),
+    /// The box cannot be read now: the reader's reason (`no-rule`, `arrows-taken`, `vim-mode`, ...).
+    Unread(String),
 }
 
 /// A linked copy of the app: its process id and its name in the list.
@@ -99,6 +137,14 @@ pub trait SendHost {
     fn prompt_draft(&self, _id: &str) -> Option<bool> {
         None
     }
+    /// Codex's and agy's prompt box, read with their measured reader. The default reads nothing, so nothing is typed.
+    fn prompt_box(&self, _id: &str) -> PromptBox {
+        PromptBox::Unread("no-reader".into())
+    }
+    /// Which agent process runs under the tab's shell (`codex:<pid>`): a restart is a new one. Called off the UI thread.
+    fn agent_id(&self, _id: &str) -> Option<String> {
+        None
+    }
     /// Run `f` after `ms` milliseconds. The real host sleeps on the send's worker, then calls `f`.
     fn later(&self, ms: u64, f: Box<dyn FnOnce() + '_>);
     /// Wait `ms` milliseconds (on the send's worker).
@@ -109,20 +155,44 @@ pub trait SendHost {
     fn stage(&self, _what: &str, _n: u64) {}
 }
 
-/// Whether the app may type into this tab at all: a Claude session that is not asking.
+/// Whether the app may type into this tab at all: a Claude session, a Codex or an agy (agy only while its gate is
+/// open), not asking. An asking tab answers `Wait`, and so does a Codex or agy tab whose turn still runs: whether its
+/// Enter queues the message is not proven yet (spec 5.3, `paste-working`).
 pub fn typeable(t: &SendTab) -> SendDecision {
-    // Only into a Claude Code prompt: never a shell, where the text would run as a command.
-    if t.agent.as_deref() != Some("claude") || t.session.is_none() {
-        return SendDecision::No(format!("{} has no Claude session running", t.label));
+    typeable_with(t, AGY_OPEN)
+}
+
+/// `typeable` with agy's gate given (`AGY_OPEN` in the app; the tests try both).
+pub fn typeable_with(t: &SendTab, agy_open: bool) -> SendDecision {
+    let kind = t.agent.as_deref().and_then(AgentKind::parse);
+    // Only into an agent's prompt: never a shell, where the text would run as a command.
+    match kind {
+        Some(AgentKind::Claude) if t.session.is_some() => {}
+        Some(AgentKind::Claude) => {
+            return SendDecision::No(format!("{} has no Claude session running", t.label))
+        }
+        Some(AgentKind::Codex) => {}
+        Some(AgentKind::Agy) if agy_open => {}
+        Some(AgentKind::Agy) => return SendDecision::No(AGY_SHUT.into()),
+        None => return SendDecision::No(format!("{} has no agent running", t.label)),
     }
-    // A question or permission box would take the text as its answer.
+    // A question or permission box would take the text as its answer: the words wait for the answer.
     if t.state.as_deref() == Some("question") {
-        return SendDecision::No(format!(
-            "{} is waiting on a question: answer it there first",
-            t.label
-        ));
+        return SendDecision::Wait(t.clone());
+    }
+    if kind != Some(AgentKind::Claude) && t.state.as_deref() == Some("working") {
+        return SendDecision::Wait(t.clone());
     }
     SendDecision::Ok(t.clone())
+}
+
+/// Whether the picker lists this tab: a tab that runs Claude with a session, or Codex, or agy (spec 5.2).
+pub fn listed(t: &SendTab) -> bool {
+    match t.agent.as_deref().and_then(AgentKind::parse) {
+        Some(AgentKind::Claude) => t.session.is_some(),
+        Some(_) => true,
+        None => false,
+    }
 }
 
 /// The tab the picked id names, if it may take text now.
@@ -133,8 +203,8 @@ pub fn decide_into(id: &str, tabs: &[SendTab]) -> SendDecision {
     }
 }
 
-/// Where dictated text goes: the lead when the orchestrator is on and its Claude can take it, else the tabs with a
-/// Claude and a session, the lead first, nine at most. Flare passes `orchestrator_on = false` (D9).
+/// Where dictated text goes: the lead when the orchestrator is on and its Claude can take it, else the tabs with an
+/// agent (`listed`), the lead first, nine at most. Flare passes `orchestrator_on = false` (D9).
 pub fn dictation_route(tabs: &[SendTab], orchestrator_on: bool) -> Route {
     if orchestrator_on {
         if let Some(lead) = tabs.iter().find(|t| t.orchestrator) {
@@ -145,7 +215,7 @@ pub fn dictation_route(tabs: &[SendTab], orchestrator_on: bool) -> Route {
     }
     let (mut lead, rest): (Vec<SendTab>, Vec<SendTab>) = tabs
         .iter()
-        .filter(|t| t.agent.as_deref() == Some("claude") && t.session.is_some())
+        .filter(|t| listed(t))
         .cloned()
         .partition(|t| t.orchestrator);
     lead.extend(rest);
@@ -236,65 +306,183 @@ pub fn folder_tail(p: &str) -> String {
     parts[parts.len().saturating_sub(2)..].join("\\")
 }
 
-/// Types into a tab, checked. `decide` names the tab and its limits; then Windows is asked whether Claude runs there,
-/// `decide` is asked again (the same tab and session must win), the paste is written, and the Enter is written only
-/// if `decide` still names the same tab and session and Windows still says Claude runs there.
+/// Types into a tab, checked. `decide` names the tab and its limits; then the system is asked whether the tab's agent
+/// runs there, `decide` is asked again (the same tab, session and agent process must win), the paste is written, and
+/// the Enter is written only if `decide` still names the same tab and session, the same agent process runs there and
+/// the system still says so.
 ///
 /// The answer is honest: with a prompt box to read, the send waits until the words show in it (a bound that grows
 /// with their length), then writes the Enter at least `SEND_ENTER_MS` after them, then waits until the prompt is
-/// empty. `Ok` only when it emptied; `Typed` when the words stayed there; `No` when they never showed. With no box
-/// to read, the Enter follows after `SEND_ENTER_MS` and a written Enter is `Ok`.
+/// empty. `Ok` only when it emptied; `Typed` when the words stayed there; `No` when they never showed. Claude with no
+/// box to read: the Enter follows after `SEND_ENTER_MS` and a written Enter is `Ok`. Codex and agy with no box to read:
+/// nothing is typed. A tab that asks answers `Wait`, and nothing is typed.
 pub fn type_checked(
     decide: &dyn Fn() -> SendDecision,
     text: &str,
     host: &dyn SendHost,
 ) -> SendDecision {
+    deliver(decide, text, host, Deliver::Send, None)
+}
+
+/// How held words go in (`held::HoldMode`): `Send` with one Enter, `Place` with none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Deliver {
+    Send,
+    Place,
+}
+
+/// Why a delivery of held words found that the agent it waited for is gone (the toast says "X ended").
+pub fn ended(label: &str) -> String {
+    format!("{label} ended: another agent or none runs there now")
+}
+
+/// Who must still be there: Claude's session, or the agent's process (`codex:<pid>`) for Codex and agy.
+fn identity(t: &SendTab, host: &dyn SendHost) -> Option<String> {
+    if t.agent.as_deref() == Some("claude") {
+        t.session.clone()
+    } else {
+        host.agent_id(&t.id)
+    }
+}
+
+/// The words the box should show once the paste has landed: as `paste_of` types them, without the frame.
+fn landed(text: &str) -> String {
+    let lf = text.replace("\r\n", "\n").replace('\r', "\n");
+    sanitize_paste(&lf)
+}
+
+/// Whether the box's text is the pasted words: for Codex the same words (its wrap is not measured to the blank), for
+/// agy the same text exactly; for both, one chip stands for a long paste (spec 5.2, "Words shown before the Enter").
+fn shows(kind: &str, boxed: &str, words: &str) -> bool {
+    let chip = boxed.trim() == CHIP.to_string();
+    if chip {
+        return true;
+    }
+    if kind == "agy" {
+        return boxed.trim_end() == words.trim_end();
+    }
+    let flat = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    flat(boxed) == flat(words)
+}
+
+/// `type_checked` for every path: `how` says whether an Enter follows, `held` is the session or agent process the
+/// words waited for (a delivery of held words), which must still be there.
+pub fn deliver(
+    decide: &dyn Fn() -> SendDecision,
+    text: &str,
+    host: &dyn SendHost,
+    how: Deliver,
+    held: Option<&str>,
+) -> SendDecision {
+    let kind_of = |t: &SendTab| t.agent.clone().unwrap_or_default();
     let said = match decide() {
-        SendDecision::Ok(t) if host.agent_under(&t.id).as_deref() != Some("claude") => {
-            SendDecision::No(format!(
-                "no Claude is running in {} (checked with {SYSTEM})",
-                t.label
-            ))
+        SendDecision::Ok(t) if host.agent_under(&t.id).as_deref() != Some(kind_of(&t).as_str()) => {
+            match held {
+                Some(_) => SendDecision::No(ended(&t.label)),
+                None => SendDecision::No(format!(
+                    "no {} is running in {} (checked with {SYSTEM})",
+                    agent_name(&kind_of(&t)),
+                    t.label
+                )),
+            }
         }
         other => other,
     };
+    let mut who = None;
     let said = match said {
-        SendDecision::Ok(was) => match decide() {
-            SendDecision::Ok(now) if now.id == was.id && now.session == was.session => {
+        SendDecision::Ok(was) => {
+            let first = identity(&was, host);
+            match decide() {
                 SendDecision::Ok(now)
+                    if now.id == was.id
+                        && now.session == was.session
+                        && identity(&now, host) == first =>
+                {
+                    match held {
+                        Some(h) if first.as_deref() != Some(h) => {
+                            SendDecision::No(ended(&now.label))
+                        }
+                        _ => {
+                            who = first;
+                            SendDecision::Ok(now)
+                        }
+                    }
+                }
+                SendDecision::Wait(now) => SendDecision::Wait(now),
+                _ => SendDecision::No(format!(
+                    "{} changed while it was checked: send again",
+                    was.label
+                )),
             }
-            _ => SendDecision::No(format!(
-                "{} changed while it was checked: send again",
-                was.label
-            )),
-        },
+        }
         other => other,
     };
-    // Claude reads a leading "!" as a shell command and "#" as a memory note: dictated words are neither.
+    // Claude reads a leading "!" as a shell command and "#" as a memory note; Codex and agy read "!" as shell mode and
+    // "/" as their command menu. Dictated words are none of these.
     let mut readable = false;
     let said = match said {
-        SendDecision::Ok(t) if text.trim_start().starts_with(['!', '#']) => SendDecision::No(
-            format!("{}: words that start with ! or # are not typed", t.label),
-        ),
-        SendDecision::Ok(t) => match host.prompt_draft(&t.id) {
-            Some(true) => SendDecision::No(format!(
-                "{} has unsent text in its prompt: send or clear it first",
-                t.label
-            )),
-            seen => {
-                readable = seen.is_some();
-                SendDecision::Ok(t)
+        SendDecision::Ok(t) => {
+            let kind = kind_of(&t);
+            let refused: &[char] = if kind == "claude" {
+                &['!', '#']
+            } else {
+                &['!', '/']
+            };
+            if text.trim_start().starts_with(refused) {
+                let signs = if kind == "claude" { "! or #" } else { "! or /" };
+                SendDecision::No(format!(
+                    "{}: words that start with {signs} are not typed",
+                    t.label
+                ))
+            } else if kind == "claude" {
+                match host.prompt_draft(&t.id) {
+                    Some(true) => SendDecision::No(format!(
+                        "{} has unsent text in its prompt: send or clear it first",
+                        t.label
+                    )),
+                    // Placed words go in only where the prompt can be read and is empty.
+                    None if how == Deliver::Place => {
+                        SendDecision::No(format!("{}'s prompt cannot be read", t.label))
+                    }
+                    seen => {
+                        readable = seen.is_some();
+                        SendDecision::Ok(t)
+                    }
+                }
+            } else {
+                match host.prompt_box(&t.id) {
+                    PromptBox::Empty => {
+                        readable = true;
+                        SendDecision::Ok(t)
+                    }
+                    PromptBox::Draft(_) => SendDecision::No(format!(
+                        "{} has unsent text in its prompt: send or clear it first",
+                        t.label
+                    )),
+                    PromptBox::Unread(why) => {
+                        host.stage(&format!("prompt unread: {why}"), 0);
+                        SendDecision::No(format!("{}'s prompt cannot be read", t.label))
+                    }
+                }
             }
-        },
+        }
         other => other,
     };
     let t = match said {
         SendDecision::Ok(t) => t,
         other => {
-            host.stage("refused", 0);
+            host.stage(
+                if matches!(other, SendDecision::Wait(_)) {
+                    "waits"
+                } else {
+                    "refused"
+                },
+                0,
+            );
             return other;
         }
     };
+    let kind = kind_of(&t);
     let len = text.chars().count() as u64;
     host.stage(
         if readable {
@@ -309,14 +497,21 @@ pub fn type_checked(
         host.stage("words refused", len);
         return SendDecision::No(format!("{} could not take the words: send again", t.label));
     }
-    // The same tab, the same session, and Windows still says Claude runs there: if Claude quit while the words
-    // were landing, the shell's line editor holds them, and an Enter now would run them as a command.
+    if how == Deliver::Place {
+        // Placed at the prompt, never Enter (rules 2 and 86): the person sends them.
+        host.stage("placed", len);
+        return SendDecision::Ok(t);
+    }
+    // The same tab, the same session or agent process, and the system still says the agent runs there: if it quit
+    // while the words were landing, the shell's line editor holds them, and an Enter now would run them as a command.
     let still_there = || {
         let same = match decide() {
-            SendDecision::Ok(still) => still.id == t.id && still.session == t.session,
+            SendDecision::Ok(still) => {
+                still.id == t.id && still.session == t.session && identity(&still, host) == who
+            }
             _ => false,
         };
-        same && host.agent_under(&t.id).as_deref() == Some("claude")
+        same && host.agent_under(&t.id).as_deref() == Some(kind.as_str())
     };
     let held_back = || {
         host.stage("enter held back", 0);
@@ -333,6 +528,9 @@ pub fn type_checked(
         }
         host.stage("enter written, unseen", SEND_ENTER_MS);
         return SendDecision::Ok(t);
+    }
+    if kind != "claude" {
+        return enter_read(&t, &kind, text, host, &still_there, &held_back);
     }
     // The words show in the prompt first: an Enter before Claude has taken in the paste is lost.
     let bound = (WORDS_BASE_MS + WORDS_PER_CHAR_MS * len).min(WORDS_MAX_MS);
@@ -391,6 +589,76 @@ pub fn type_checked(
         SendDecision::Ok(t)
     } else {
         SendDecision::Typed(t)
+    }
+}
+
+/// Codex's and agy's Enter, with their reader (spec 5.2): the box must read the pasted words (or one chip for them)
+/// before the Enter, and still read them right before it (a menu or a vim mode that took the keys reads `Unread`: no
+/// Enter). The Enter took when the box reads empty again; a box that is gone is `Typed`, not `Ok`.
+fn enter_read(
+    t: &SendTab,
+    kind: &str,
+    text: &str,
+    host: &dyn SendHost,
+    still_there: &dyn Fn() -> bool,
+    held_back: &dyn Fn() -> SendDecision,
+) -> SendDecision {
+    let words = landed(text);
+    let len = text.chars().count() as u64;
+    let bound = (WORDS_BASE_MS + WORDS_PER_CHAR_MS * len).min(WORDS_MAX_MS);
+    let mut waited = 0;
+    let shown = loop {
+        host.pause(PROMPT_POLL_MS);
+        waited += PROMPT_POLL_MS;
+        if let PromptBox::Draft(b) = host.prompt_box(&t.id) {
+            if shows(kind, &b, &words) {
+                break true;
+            }
+        }
+        if waited >= bound {
+            break false;
+        }
+    };
+    if !shown {
+        host.stage("words not shown", waited);
+        return SendDecision::No(format!("the words did not show in {}", t.label));
+    }
+    host.stage("words shown", waited);
+    if waited < SEND_ENTER_MS {
+        host.pause(SEND_ENTER_MS - waited);
+    }
+    let still_shown =
+        matches!(host.prompt_box(&t.id), PromptBox::Draft(b) if shows(kind, &b, &words));
+    if !still_shown || !still_there() {
+        return held_back();
+    }
+    if !host.write(&t.id, "\r") {
+        host.stage("enter refused", 0);
+        return SendDecision::Typed(t.clone());
+    }
+    let mut waited = 0;
+    let taken = loop {
+        host.pause(PROMPT_POLL_MS);
+        waited += PROMPT_POLL_MS;
+        if host.prompt_box(&t.id) == PromptBox::Empty {
+            break true;
+        }
+        if waited >= ENTER_TAKE_MS {
+            break false;
+        }
+    };
+    host.stage(
+        if taken {
+            "enter taken"
+        } else {
+            "enter not taken"
+        },
+        waited,
+    );
+    if taken {
+        SendDecision::Ok(t.clone())
+    } else {
+        SendDecision::Typed(t.clone())
     }
 }
 
@@ -463,9 +731,40 @@ mod tests {
         refuse: bool,
         written: RefCell<Vec<String>>,
         delays: RefCell<Vec<u64>>,
+        /// What each read of Codex's or agy's box says, in turn; the last one stays. Empty: no box to read.
+        boxes: RefCell<Vec<PromptBox>>,
+        /// Codex's or agy's box reads empty, then the words once they are written, then empty once an Enter is.
+        agent_screen: bool,
+        /// What each question for the agent's process says, in turn; the last one stays.
+        ids: RefCell<Vec<Option<String>>>,
     }
 
     impl SendHost for Fake {
+        fn prompt_box(&self, _id: &str) -> PromptBox {
+            if self.agent_screen {
+                let w = self.written.borrow();
+                return match w.len() {
+                    1 => PromptBox::Draft(landed(
+                        &w[0].replace("\x1b[200~", "").replace("\x1b[201~", ""),
+                    )),
+                    _ => PromptBox::Empty,
+                };
+            }
+            let mut b = self.boxes.borrow_mut();
+            match b.len() {
+                0 => PromptBox::Unread("no-rule".into()),
+                1 => b[0].clone(),
+                _ => b.remove(0),
+            }
+        }
+        fn agent_id(&self, _id: &str) -> Option<String> {
+            let mut i = self.ids.borrow_mut();
+            match i.len() {
+                0 => None,
+                1 => i[0].clone(),
+                _ => i.remove(0),
+            }
+        }
         fn agent_under(&self, _id: &str) -> Option<String> {
             let n = self.asked.get();
             self.asked.set(n + 1);
@@ -510,7 +809,10 @@ mod tests {
             state: Some("question".into()),
             ..tab()
         };
-        assert!(matches!(decide_into("p1", &[asking]), SendDecision::No(_)));
+        assert!(matches!(
+            decide_into("p1", &[asking]),
+            SendDecision::Wait(_)
+        ));
         let shell = SendTab {
             agent: None,
             session: None,
@@ -720,13 +1022,33 @@ mod tests {
     }
 
     #[test]
-    fn dictation_route_lists_only_tabs_with_a_claude_the_orchestrator_first_nine_at_most() {
-        let mut tabs = vec![SendTab {
-            id: "sh".into(),
-            agent: None,
-            session: None,
-            ..tab()
-        }];
+    fn dictation_route_lists_claude_codex_and_agy_tabs_the_orchestrator_first_nine_at_most() {
+        let mut tabs = vec![
+            SendTab {
+                id: "sh".into(),
+                agent: None,
+                session: None,
+                ..tab()
+            },
+            SendTab {
+                id: "nosession".into(),
+                session: None,
+                ..tab()
+            },
+            SendTab {
+                id: "other".into(),
+                agent: Some("other".into()),
+                ..tab()
+            },
+            SendTab {
+                id: "cx".into(),
+                ..codex()
+            },
+            SendTab {
+                id: "ag".into(),
+                ..agy()
+            },
+        ];
         tabs.extend((0..12).map(|i| SendTab {
             id: format!("p{i}"),
             label: format!("t{i}"),
@@ -745,7 +1067,8 @@ mod tests {
             let ids: Vec<&str> = p.iter().map(|t| t.id.as_str()).collect();
             assert_eq!(
                 ids,
-                vec!["L", "p0", "p1", "p2", "p3", "p4", "p5", "p6", "p7"]
+                vec!["L", "cx", "ag", "p0", "p1", "p2", "p3", "p4", "p5"],
+                "agy is listed even while its gate is shut (Q10): a pick copies"
             );
         }
     }
@@ -1085,20 +1408,377 @@ mod tests {
         };
         assert_eq!(
             typeable(&shell),
-            SendDecision::No("Wind has no Claude session running".into())
+            SendDecision::No("Wind has no agent running".into())
         );
-        let asking = SendTab {
-            state: Some("question".into()),
+        let no_session = SendTab {
+            session: None,
             ..tab()
         };
         assert_eq!(
-            typeable(&asking),
-            SendDecision::No("Wind is waiting on a question: answer it there first".into())
+            typeable(&no_session),
+            SendDecision::No("Wind has no Claude session running".into())
         );
+        // A question answers Wait for every agent: the words are held, never typed into it.
+        for kind in flare_agent::kinds::RESUMABLE_AGENTS.map(AgentKind::as_str) {
+            let asking = SendTab {
+                agent: Some(kind.into()),
+                state: Some("question".into()),
+                ..tab()
+            };
+            assert_eq!(
+                typeable_with(&asking, true),
+                SendDecision::Wait(asking.clone()),
+                "{kind}"
+            );
+            let host = Fake {
+                agent: Some(kind.into()),
+                agent_screen: true,
+                ..Default::default()
+            };
+            let decide = || typeable_with(&asking, true);
+            assert!(
+                matches!(type_checked(&decide, "hello", &host), SendDecision::Wait(_)),
+                "{kind}"
+            );
+            assert!(
+                host.written.borrow().is_empty(),
+                "{kind}: nothing is typed into a question"
+            );
+        }
         let working = SendTab {
             state: Some("working".into()),
             ..tab()
         };
-        assert!(matches!(typeable(&working), SendDecision::Ok(_)));
+        assert!(
+            matches!(typeable(&working), SendDecision::Ok(_)),
+            "Claude queues it"
+        );
+    }
+
+    fn codex() -> SendTab {
+        SendTab {
+            id: "c1".into(),
+            label: "Api".into(),
+            agent: Some("codex".into()),
+            session: None,
+            ..tab()
+        }
+    }
+
+    fn agy() -> SendTab {
+        SendTab {
+            agent: Some("agy".into()),
+            ..codex()
+        }
+    }
+
+    #[test]
+    fn a_working_codex_or_agy_tab_waits_until_its_enter_is_proven_to_queue() {
+        for t in [codex(), agy()] {
+            let working = SendTab {
+                state: Some("working".into()),
+                ..t
+            };
+            assert!(matches!(
+                typeable_with(&working, true),
+                SendDecision::Wait(_)
+            ));
+        }
+    }
+
+    #[test]
+    fn agys_gate_shut_copies_every_pick_and_open_types_through_its_reader() {
+        assert_eq!(
+            typeable_with(&agy(), false),
+            SendDecision::No(AGY_SHUT.into())
+        );
+        let asking = SendTab {
+            state: Some("question".into()),
+            ..agy()
+        };
+        assert_eq!(
+            typeable_with(&asking, false),
+            SendDecision::No(AGY_SHUT.into()),
+            "a shut gate never holds: the words could never go in"
+        );
+        assert!(matches!(typeable_with(&agy(), true), SendDecision::Ok(_)));
+        assert_eq!(typeable(&agy()), typeable_with(&agy(), AGY_OPEN));
+    }
+
+    #[test]
+    fn codex_and_agy_with_no_box_to_read_type_nothing_not_even_a_timed_enter() {
+        for t in [codex(), agy()] {
+            let kind = t.agent.clone().unwrap_or_default();
+            let host = Fake {
+                agent: Some(kind.clone()),
+                ..Default::default()
+            };
+            let decide = || typeable_with(&t, true);
+            assert_eq!(
+                type_checked(&decide, "hello", &host),
+                SendDecision::No("Api's prompt cannot be read".into()),
+                "{kind}"
+            );
+            assert!(host.written.borrow().is_empty(), "{kind}");
+            assert!(host.delays.borrow().is_empty(), "{kind}");
+        }
+    }
+
+    #[test]
+    fn codex_and_agy_take_the_words_and_one_enter_through_their_reader() {
+        for t in [codex(), agy()] {
+            let kind = t.agent.clone().unwrap_or_default();
+            let host = Fake {
+                agent: Some(kind.clone()),
+                agent_screen: true,
+                ids: RefCell::new(vec![Some(format!("{kind}:42"))]),
+                ..Default::default()
+            };
+            let decide = || typeable_with(&t, true);
+            assert_eq!(
+                type_checked(&decide, "fix it\r\nthen test", &host),
+                SendDecision::Ok(t.clone())
+            );
+            assert_eq!(
+                *host.written.borrow(),
+                vec!["\x1b[200~fix it\nthen test\x1b[201~".to_string(), "\r".to_string()],
+                "{kind}: one paste with the line break inside it, then one Enter (never a newline key)"
+            );
+        }
+    }
+
+    #[test]
+    fn codex_and_agy_refuse_words_that_open_shell_mode_or_the_command_menu() {
+        for t in [codex(), agy()] {
+            for text in ["!ls", "/model", "  /quit"] {
+                let host = Fake {
+                    agent: t.agent.clone(),
+                    agent_screen: true,
+                    ..Default::default()
+                };
+                let decide = || typeable_with(&t, true);
+                assert!(
+                    matches!(type_checked(&decide, text, &host), SendDecision::No(_)),
+                    "{text}"
+                );
+                assert!(host.written.borrow().is_empty(), "{text}");
+            }
+        }
+        // Claude still takes a slash: its menu needs it at the start of an empty prompt and Enter on a pick.
+        let host = Fake {
+            agent: Some("claude".into()),
+            ..Default::default()
+        };
+        let decide = || SendDecision::Ok(tab());
+        assert!(matches!(
+            type_checked(&decide, "hello", &host),
+            SendDecision::Ok(_)
+        ));
+    }
+
+    #[test]
+    fn a_draft_in_codexs_box_is_refused_and_never_sent_with_the_words() {
+        let host = Fake {
+            agent: Some("codex".into()),
+            boxes: RefCell::new(vec![PromptBox::Draft("my own words".into())]),
+            ..Default::default()
+        };
+        let decide = || typeable_with(&codex(), true);
+        assert_eq!(
+            type_checked(&decide, "hello", &host),
+            SendDecision::No("Api has unsent text in its prompt: send or clear it first".into())
+        );
+        assert!(host.written.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_menu_or_a_vim_mode_that_takes_the_keys_gets_no_enter() {
+        for why in ["arrows-taken", "vim-mode"] {
+            let host = Fake {
+                agent: Some("codex".into()),
+                boxes: RefCell::new(vec![PromptBox::Empty, PromptBox::Unread(why.into())]),
+                ..Default::default()
+            };
+            let decide = || typeable_with(&codex(), true);
+            assert_eq!(
+                type_checked(&decide, "hello", &host),
+                SendDecision::No("the words did not show in Api".into()),
+                "{why}"
+            );
+            assert_eq!(
+                host.written.borrow().len(),
+                1,
+                "{why}: the words, never an Enter"
+            );
+        }
+    }
+
+    #[test]
+    fn agy_needs_its_box_to_read_the_exact_words_and_codex_the_same_words() {
+        let host = Fake {
+            agent: Some("agy".into()),
+            boxes: RefCell::new(vec![PromptBox::Empty, PromptBox::Draft("fix i".into())]),
+            ..Default::default()
+        };
+        let decide = || typeable_with(&agy(), true);
+        assert_eq!(
+            type_checked(&decide, "fix it", &host),
+            SendDecision::No("the words did not show in Api".into())
+        );
+        assert_eq!(host.written.borrow().len(), 1);
+        assert!(
+            shows("codex", "fix\nit  now", "fix it now"),
+            "Codex: the same words"
+        );
+        assert!(!shows("agy", "fix\nit  now", "fix it now"), "agy: exactly");
+        assert!(shows("agy", "fix it now", "fix it now"));
+        assert!(
+            shows("agy", &CHIP.to_string(), "a long paste"),
+            "one chip stands for a long paste"
+        );
+    }
+
+    #[test]
+    fn a_codex_box_that_is_gone_after_the_enter_is_typed_not_sent() {
+        let host = Fake {
+            agent: Some("codex".into()),
+            boxes: RefCell::new(vec![
+                PromptBox::Empty,
+                PromptBox::Draft("hello".into()),
+                PromptBox::Draft("hello".into()),
+                PromptBox::Unread("no-rule".into()),
+            ]),
+            ..Default::default()
+        };
+        let decide = || typeable_with(&codex(), true);
+        assert_eq!(
+            type_checked(&decide, "hello", &host),
+            SendDecision::Typed(codex())
+        );
+        assert_eq!(host.written.borrow().len(), 2);
+    }
+
+    #[test]
+    fn a_new_codex_process_before_the_enter_holds_it_back() {
+        let host = Fake {
+            agent: Some("codex".into()),
+            agent_screen: true,
+            // The two checks see process 42; at the Enter a restarted Codex is 43.
+            ids: RefCell::new(vec![
+                Some("codex:42".into()),
+                Some("codex:42".into()),
+                Some("codex:43".into()),
+            ]),
+            ..Default::default()
+        };
+        let decide = || typeable_with(&codex(), true);
+        assert_eq!(
+            type_checked(&decide, "hello", &host),
+            SendDecision::No("Api changed before the Enter".into())
+        );
+        assert_eq!(host.written.borrow().len(), 1, "no Enter");
+    }
+
+    #[test]
+    fn type_checked_types_nothing_where_the_system_says_no_codex_or_agy_runs() {
+        for t in [codex(), agy()] {
+            let host = Fake {
+                agent: Some("pwsh".into()),
+                agent_screen: true,
+                ..Default::default()
+            };
+            let decide = || typeable_with(&t, true);
+            let name = agent_name(t.agent.as_deref().unwrap_or(""));
+            assert_eq!(
+                type_checked(&decide, "hello", &host),
+                SendDecision::No(format!(
+                    "no {name} is running in Api (checked with {SYSTEM})"
+                ))
+            );
+            assert!(host.written.borrow().is_empty());
+        }
+    }
+
+    #[test]
+    fn held_words_go_only_to_the_agent_they_waited_for() {
+        // Claude: another session (a /clear or a resume) is another agent.
+        let host = Fake {
+            agent: Some("claude".into()),
+            ..Default::default()
+        };
+        let decide = || SendDecision::Ok(tab());
+        assert_eq!(
+            deliver(
+                &decide,
+                "hello",
+                &host,
+                Deliver::Send,
+                Some("other-session")
+            ),
+            SendDecision::No(ended("Wind"))
+        );
+        assert!(host.written.borrow().is_empty());
+        // Codex: a new process.
+        let host = Fake {
+            agent: Some("codex".into()),
+            agent_screen: true,
+            ids: RefCell::new(vec![Some("codex:43".into())]),
+            ..Default::default()
+        };
+        let decide = || typeable_with(&codex(), true);
+        assert_eq!(
+            deliver(&decide, "hello", &host, Deliver::Send, Some("codex:42")),
+            SendDecision::No(ended("Api"))
+        );
+        assert!(host.written.borrow().is_empty());
+        // The agent exited: the shell is alone.
+        let host = Fake {
+            agent: Some("pwsh".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            deliver(&decide, "hello", &host, Deliver::Send, Some("codex:42")),
+            SendDecision::No(ended("Api"))
+        );
+    }
+
+    #[test]
+    fn placed_words_take_no_enter_and_need_an_empty_box_to_read() {
+        let host = Fake {
+            agent: Some("claude".into()),
+            reads: RefCell::new(vec![Some(false)]),
+            ..Default::default()
+        };
+        let decide = || SendDecision::Ok(tab());
+        assert_eq!(
+            deliver(&decide, "hello", &host, Deliver::Place, Some(A)),
+            SendDecision::Ok(tab())
+        );
+        assert_eq!(
+            *host.written.borrow(),
+            vec!["\x1b[200~hello\x1b[201~".to_string()]
+        );
+        // Claude with no box to read: placed words are not typed blind.
+        let host = Fake {
+            agent: Some("claude".into()),
+            ..Default::default()
+        };
+        assert!(matches!(
+            deliver(&decide, "hello", &host, Deliver::Place, Some(A)),
+            SendDecision::No(_)
+        ));
+        assert!(host.written.borrow().is_empty());
+        // Codex: placed, no Enter.
+        let host = Fake {
+            agent: Some("codex".into()),
+            agent_screen: true,
+            ..Default::default()
+        };
+        let decide = || typeable_with(&codex(), true);
+        assert!(matches!(
+            deliver(&decide, "hello", &host, Deliver::Place, None),
+            SendDecision::Ok(_)
+        ));
+        assert_eq!(host.written.borrow().len(), 1);
     }
 }

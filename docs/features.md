@@ -828,7 +828,7 @@ tag `v<version>` with no in-place replacement (D15), and the placeholder icon (D
   shown and is sent (rule 1150). After a refused start or the 5-minute cap the next press starts a recording.
 - **Words that cannot be sent are kept** (owner, 2026-10-23, "Yes, build it"). A finished transcript that ends unsent
   (no Claude session, Esc or the 30 s timeout on the picker, a refused send, a copy of the app that has closed) is
-  copied to the clipboard and the note says so: "No Claude session, copied", "Not sent, copied", "Not sent: <why>,
+  copied to the clipboard and the note says so: "No agent tab to send to, copied", "Not sent, copied", "Not sent: <why>,
   copied". A failed copy keeps the old note. "Cancelled", "Heard nothing", pastes and successful sends copy nothing.
   Rule 186 lists every path and the tests (`SvcEffect::CopyText`).
 - **One dictation for every Flare copy.** Copies talk over a local pipe that proves a shared key both ways. The pipe,
