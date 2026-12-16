@@ -1,0 +1,388 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark"><head><meta charset="utf-8">
+<title>Live account switching: Settings and toast</title>
+<style>
+:root{
+ --page:#0f0f0e; --ground:#171717; --rail:#141413; --secondary:#0d0d0d; --control:#1e1e1d; --flat:#1f1f1e;
+ --text:#dedacf; --soft:#c2bfb5; --dim:#959390; --dim2:#716f6a;
+ --line:#ffffff17; --divider:#ffffff12; --hover:#ffffff0f; --hover-hi:#ffffff1c; --pressed:#3d3c39;
+ --accent:#fe8f34; --accent-hi:#f6a25b; --on-accent:#0b0b0f; --track-off:#5e5c59; --knob:#0b0b0f;
+ --clawd:#d77757; --menu:#222; --menu-line:#333; --menu-hover:#2d2d2d;
+ --ok:#5fbf7a; --ok-ink:#a9dfb8; --out:#f06a5f; --out-ink:#f5a39b;
+ --fill:#bdb9b3; --warm:#f0a429; --hot:#f06a5f; --t10:rgba(222,218,207,.10); --panel:rgba(222,218,207,.036);
+ --av-bg:#e8e6e3; --av-ink:#1a1a1a; --term:#121212; --shadow:#00000073; --menu-shadow:rgba(0,0,0,.6);
+}
+[data-theme=paper]{
+ --page:#dcd9d1; --ground:#f6f4ee; --rail:#efede6; --secondary:#e7e5df; --control:#ebe8e1; --flat:#fbfaf6;
+ --text:#2a2620; --soft:#4a453d; --dim:#6b655c; --dim2:#857e73;
+ --line:#2a26201f; --divider:#2a26201a; --hover:#2a262012; --hover-hi:#2a262021; --pressed:#d3cfc6;
+ --accent:#c4600f; --accent-hi:#b8601c; --on-accent:#ffffff; --track-off:#a59e92; --knob:#ffffff;
+ --clawd:#c4623f; --menu:#fbfaf6; --menu-line:#2a26201f; --menu-hover:#2a262012;
+ --ok:#1f8a4c; --ok-ink:#1f7a44; --out:#c4282e; --out-ink:#b02a2f;
+ --fill:#8a8276; --warm:#b87a10; --hot:#c8402c; --t10:rgba(42,38,32,.10); --panel:rgba(42,38,32,.035);
+ --av-bg:#2a2620; --av-ink:#f6f4ee; --term:#fbfaf6; --shadow:#2a262040; --menu-shadow:rgba(42,38,32,.18);
+}
+*{box-sizing:border-box}
+html{background:var(--page)}
+body{margin:0;background:var(--page);color:var(--text);font:13px/1.45 "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;padding:28px 36px 90px;font-variant-numeric:tabular-nums}
+::selection{background:color-mix(in srgb,var(--accent) 45%,transparent)}
+header{display:flex;align-items:flex-start;gap:24px;max-width:1040px;margin-bottom:26px}
+header>div{flex:1}
+h1{font-size:18px;font-weight:600;margin:0 0 4px}
+.lede{color:var(--dim);margin:0;max-width:78ch;font-size:12.5px}
+.seg{display:inline-flex;height:32px;border-radius:16px;background:var(--flat);border:1px solid var(--divider);padding:3px;gap:2px;flex:none}
+.seg button{border:0;background:transparent;padding:0 12px;border-radius:12px;font:600 11.5px "Segoe UI",sans-serif;color:var(--dim);cursor:pointer}
+.seg button.on{background:var(--pressed);color:var(--text)}
+button:focus-visible,.sw:focus-visible{outline:2px solid var(--accent-hi);outline-offset:2px}
+h2.part{font-size:15px;font-weight:600;margin:40px 0 2px}
+p.part{color:var(--dim);margin:0 0 20px;font-size:12.5px;max-width:80ch}
+.v{margin-bottom:34px}
+.v h3{font-size:13px;font-weight:600;margin:0 0 2px}
+.v h3 b{color:var(--accent-hi);margin-right:6px}
+.v>p{color:var(--dim);margin:0 0 10px;font-size:12px}
+
+/* settings window, as in 2026-12-13-settings-accounts.html */
+.win{width:1060px;background:var(--ground);border:1px solid var(--line);border-radius:10px;display:flex;position:relative}
+.rail{width:170px;background:var(--rail);padding:14px 8px;border-right:1px solid var(--line);border-radius:10px 0 0 10px;flex:none}
+.rail div{padding:7px 12px;border-radius:7px;color:var(--dim);margin-bottom:2px}
+.rail div.on{background:var(--hover);color:var(--text)}
+.page{flex:1;padding:22px 26px 24px;position:relative;min-width:0}
+.page>h4{font-size:16px;margin:0 0 4px;font-weight:600}
+.page>.sub{color:var(--dim);font-size:12px;margin:0 0 16px}
+.tbl{width:100%;border-collapse:collapse}
+.tbl th{text-align:left;font-weight:500;color:var(--dim);font-size:11.5px;padding:6px 8px;border-bottom:1px solid var(--line);white-space:nowrap}
+.tbl td{padding:8px 8px;border-bottom:1px solid var(--line);vertical-align:middle;position:relative;white-space:nowrap}
+.tbl tr.row{transition:background .12s}
+.tbl tr.row:hover,.tbl tr.row.hl{background:var(--hover)}
+.tbl tr.row.dragging{opacity:.4}
+.tbl tr.row.mute td{color:var(--dim2)}
+.aic{color:var(--dim);font-size:12px}
+.aic .lg{display:inline-block;width:14px;text-align:center;margin-right:4px}
+.claude{color:var(--clawd)}
+.av{width:26px;height:26px;border-radius:7px;display:inline-flex;align-items:center;justify-content:center;font-weight:700;font-size:12px;background:var(--av-bg);color:var(--av-ink)}
+.av.sm{width:20px;height:20px;border-radius:50%;font-size:10.5px}
+.inuse,.tag{margin-left:8px;font-size:10.5px;color:var(--dim);border:1px solid var(--line);border-radius:4px;padding:0 5px;vertical-align:1px}
+.tag.next{color:var(--accent-hi);border-color:color-mix(in srgb,var(--accent) 45%,transparent)}
+.st{display:inline-flex;align-items:center;gap:8px;font-size:12.5px;font-weight:500}
+.st .d{width:8px;height:8px;border-radius:50%;position:relative}
+.st .d::after{content:"";position:absolute;inset:-4px;border-radius:50%;opacity:.22;background:inherit}
+.st.ok{color:var(--ok-ink)}.st.ok .d{background:var(--ok)}
+.st.out{color:var(--out-ink)}.st.out .d{background:var(--out)}
+.icon{width:26px;height:26px;border-radius:6px;display:inline-flex;align-items:center;justify-content:center;color:var(--dim);cursor:pointer;transition:background .12s,color .12s;border:0;background:transparent;padding:0}
+.icon:hover,.icon.open{background:var(--hover-hi);color:var(--text)}
+.icon svg{width:14px;height:14px}
+.grip{color:var(--dim2);cursor:grab;display:inline-flex;opacity:.55;transition:opacity .12s}
+.tbl tr.row:hover .grip{opacity:1}
+.grip svg{width:10px;height:16px}
+.ord{display:inline-flex;width:20px;height:20px;border-radius:5px;align-items:center;justify-content:center;font-size:11.5px;font-weight:600;background:var(--hover-hi);color:var(--soft)}
+.add{display:flex;align-items:center;gap:10px;padding:8px 10px;color:var(--dim);border-radius:7px;margin-top:6px;width:max-content;cursor:pointer}
+.add:hover{background:var(--hover);color:var(--text)}
+.add .pi{font-size:18px;font-weight:300;line-height:1;width:26px;text-align:center}
+.dash{color:var(--dim2)}
+
+/* usage */
+.use{display:inline-flex;align-items:center;gap:7px}
+.mini{display:inline-flex;gap:2px;width:40px;height:6px}
+.mini i{flex:1;background:var(--t10);border-radius:1px}
+.mini i.f{background:var(--fill)}
+.mini.warm i.f{background:var(--warm)} .mini.hot i.f{background:var(--hot)}
+.pc{font-size:12px;font-weight:600;min-width:30px;text-align:right;color:var(--soft)}
+.pc.warm{color:var(--warm)} .pc.hot{color:var(--hot)}
+.room{display:grid;grid-template-columns:auto 40px 30px;gap:2px 6px;align-items:center;font-size:11px;color:var(--dim)}
+.room .pc{font-size:11px;min-width:0}
+.tb{position:relative;width:70px;height:6px;border-radius:3px;background:var(--t10)}
+.tb>i{position:absolute;left:0;top:0;bottom:0;border-radius:3px;background:var(--fill)}
+.tb.warm>i{background:var(--warm)} .tb.hot>i{background:var(--hot)}
+.tb>b{position:absolute;top:-3px;width:2px;height:12px;border-radius:1px;background:var(--text);opacity:.7;transform:translateX(-1px);transition:left .15s}
+.off .tb>b{display:none}
+
+/* controls */
+.sw{width:36px;height:20px;border-radius:10px;background:var(--track-off);position:relative;cursor:pointer;flex:none;border:0;padding:0;transition:background .15s}
+.sw::after{content:"";position:absolute;left:2px;top:2px;width:16px;height:16px;border-radius:50%;background:var(--knob);transition:transform .18s cubic-bezier(.2,.8,.2,1)}
+[data-theme=dark] .sw:not(.on)::after{background:#dedacf}
+.sw.on{background:var(--accent)}
+.sw.on::after{transform:translateX(16px)}
+.lbl{font-weight:500}
+.hint{color:var(--dim);font-size:12px}
+.num{display:inline-flex;align-items:center;height:26px;border:1px solid var(--line);background:var(--control);border-radius:6px;padding:0 2px 0 8px;gap:4px;font-size:12.5px}
+.num b{font-weight:600;min-width:18px;text-align:right;margin-right:-4px}
+.num .u{color:var(--dim)}
+.stp{display:inline-flex;flex-direction:column;margin-left:2px}
+.stp button{border:0;background:transparent;color:var(--dim);width:16px;height:11px;padding:0;display:flex;align-items:center;justify-content:center;border-radius:3px;cursor:pointer}
+.stp button:hover{background:var(--hover-hi);color:var(--text)}
+.stp svg{width:8px;height:8px}
+.sel{display:inline-flex;align-items:center;justify-content:space-between;gap:10px;height:32px;min-width:120px;padding:0 10px 0 12px;border:1px solid var(--line);background:var(--control);border-radius:6px;cursor:pointer;font:inherit;color:var(--text)}
+.sel:hover{background:var(--hover-hi)}
+.sel svg{width:10px;height:10px;color:var(--dim)}
+.sel.sm{height:26px;min-width:0;padding:0 8px 0 9px;gap:6px}
+.dep{transition:opacity .15s}
+.off .dep{opacity:.42;pointer-events:none}
+.off .tag.next{display:none}
+.rng{appearance:none;-webkit-appearance:none;width:168px;height:18px;background:transparent;cursor:pointer;margin:0}
+.rng::-webkit-slider-runnable-track{height:6px;border-radius:3px;background:linear-gradient(var(--accent),var(--accent)) 0/var(--p,50%) 100% no-repeat,var(--t10)}
+.rng::-webkit-slider-thumb{-webkit-appearance:none;width:18px;height:18px;border-radius:50%;background:var(--flat);border:1px solid var(--line);margin-top:-6px;box-shadow:0 1px 3px var(--menu-shadow)}
+.rng::-moz-range-track{height:6px;border-radius:3px;background:var(--t10)}
+.rng::-moz-range-progress{height:6px;border-radius:3px;background:var(--accent)}
+.rng::-moz-range-thumb{width:18px;height:18px;border-radius:50%;background:var(--flat);border:1px solid var(--line)}
+
+/* blocks per variant */
+.auto1{margin-top:18px;border-top:1px solid var(--line);padding-top:14px;display:flex;flex-direction:column;gap:12px}
+.auto1 .r{display:flex;align-items:center;gap:10px}
+.auto1 .r .sp{flex:1}
+.split{display:flex;gap:16px;align-items:flex-start}
+.split .tbl th,.split .tbl td{padding-left:6px;padding-right:6px}
+.split>.tw{flex:1;min-width:0}
+.panel{width:216px;flex:none;background:var(--panel);border:1px solid var(--divider);border-radius:5px;padding:14px}
+.panel .r{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.panel .r+.r{margin-top:12px}
+.panel .nx{margin-top:14px;padding-top:12px;border-top:1px solid var(--line);font-size:12px;color:var(--dim);display:flex;align-items:center;gap:8px}
+.panel .nx b{color:var(--text);font-weight:500}
+.sl{display:grid;grid-template-columns:150px 168px 44px;align-items:center;gap:12px}
+.sl .val{font-weight:600;text-align:right}
+.srow{display:flex;align-items:center;gap:16px;min-height:58px;border-bottom:1px solid var(--line);padding:8px 2px}
+.srow:last-child{border-bottom:0}
+.srow .tx{flex:1}
+.srow .tx div:first-child{font-weight:500}
+.srow .tx div+div{color:var(--dim);font-size:12px}
+.sentence{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:16px;padding:12px 2px 0;border-top:1px solid var(--line)}
+.sentence .w{color:var(--soft)}
+.mv{display:inline-flex;gap:2px;opacity:0;transition:opacity .12s}
+.tbl tr.row:hover .mv{opacity:1}
+.strip{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:0 0 16px}
+.pill{display:inline-flex;align-items:center;gap:8px;height:34px;padding:0 10px 0 6px;border:1px solid var(--line);border-radius:8px;background:var(--panel);cursor:grab;transition:background .12s,border-color .12s}
+.pill:hover{background:var(--hover)}
+.pill.cur{border-color:color-mix(in srgb,var(--accent) 50%,transparent)}
+.pill.skip{opacity:.5;cursor:default;border-style:dashed}
+.pill .em{font-size:12.5px}
+.pill .us{font-size:11px;color:var(--dim)}
+.pill .us .pc{font-size:11px;min-width:0}
+.pill.dragging{opacity:.35}
+.chev{color:var(--dim2);display:inline-flex}
+.chev svg{width:10px;height:10px}
+.head6{display:flex;align-items:center;gap:12px;margin:0 0 12px}
+.head6 .sp{flex:1}
+.menu{position:absolute;background:var(--menu);border:1px solid var(--menu-line);border-radius:9px;padding:5px;box-shadow:0 12px 34px var(--menu-shadow);z-index:9;width:200px;text-align:left}
+.mi{display:flex;align-items:center;gap:9px;height:30px;padding:0 10px;border-radius:6px;cursor:pointer;white-space:nowrap;color:var(--text)}
+.mi:hover,.mi.hov{background:var(--menu-hover)}
+.mi .k{margin-left:auto;color:var(--dim2);font-size:11.5px}
+.mi.red{color:var(--out)}
+.msep{border-top:1px solid var(--menu-line);margin:4px 2px}
+
+/* Part B: a slice of the Flare window */
+.pair{display:flex;gap:22px;flex-wrap:wrap}
+.cap{font-size:11.5px;color:var(--dim);margin:0 0 6px}
+.fw{position:relative;width:560px;height:190px;background:var(--term);border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.bar{height:36px;background:var(--ground);border-bottom:1px solid var(--divider);display:flex;align-items:center;padding:0 8px;gap:2px}
+.tab{height:28px;display:flex;align-items:center;gap:7px;padding:0 10px;border-radius:6px;color:var(--dim);font-size:12px;max-width:120px;white-space:nowrap}
+.tab.on{background:var(--hover);color:var(--text)}
+.tab .mk{width:12px;height:12px;flex:none;display:inline-flex;align-items:center;justify-content:center;color:var(--clawd);font-size:11px;position:relative}
+.tab .ring{position:absolute;inset:-3px;border-radius:50%;border:1.5px solid var(--dim2);border-top-color:transparent;animation:spin 1s linear infinite}
+.tab .done{position:absolute;right:-5px;bottom:-4px;width:9px;height:9px;border-radius:50%;background:var(--av-bg);color:var(--av-ink);font-size:6.5px;font-weight:700;display:flex;align-items:center;justify-content:center;box-shadow:0 0 0 1.5px var(--ground)}
+@keyframes spin{to{transform:rotate(360deg)}}
+.btns{margin-left:auto;display:flex;gap:14px;color:var(--dim2);padding-right:6px}
+.btns i{width:10px;height:1.5px;background:currentColor;display:block}
+.lines{padding:12px 14px;font:12px/1.6 "Cascadia Mono",Consolas,monospace;color:var(--dim2)}
+.toast{position:absolute;right:10px;top:44px;background:var(--flat);border:1px solid var(--divider);border-radius:6px;box-shadow:0 10px 30px var(--shadow);display:flex;align-items:center;gap:10px;padding:6px 6px 6px 10px;font-size:11.5px;color:var(--text);white-space:nowrap;animation:tin .32s cubic-bezier(.16,1,.3,1)}
+.toast.nb{padding-right:10px;min-height:30px}
+@keyframes tin{from{opacity:0;transform:translateY(-6px)}}
+.dbtn{height:30px;border-radius:8px;background:var(--hover);border:1px solid var(--divider);color:var(--text);font:inherit;font-size:12px;padding:0 14px;cursor:pointer}
+.dbtn:hover{background:var(--hover-hi)}
+.toast .two{display:flex;flex-direction:column;line-height:1.35}
+.toast .two small{color:var(--dim);font-size:11px}
+.toast .fl{display:inline-flex;align-items:center;gap:4px}
+.toast .fl svg{width:10px;height:10px;color:var(--dim)}
+.toast .av.sm.from{opacity:.55}
+.pips{display:inline-flex;gap:3px}
+.pips i{width:6px;height:6px;border-radius:50%;background:var(--t10);transition:background .2s}
+.pips i.f{background:var(--accent)}
+.em2{color:var(--text);font-weight:500}
+</style></head>
+<body>
+<header><div>
+ <h1>Live account switching</h1>
+ <p class="lede">Part A: the Settings &gt; Accounts page with the new "Switch by itself" area (6 variants). Part B: the toast after a switch (3 variants, each with a pick and an automatic switch). Toggles, steppers, sliders and drag work. Limits: 5-hour 90%, weekly 95%. max@example.com is in use; side@example.com is full for the week, so work@example.com is next. All data is fake.</p>
+</div>
+<div class="seg" role="group" aria-label="Theme"><button class="on" data-t="dark">Dark (stock)</button><button data-t="paper">Paper (light)</button></div>
+</header>
+
+<h2 class="part">Part A: Settings &gt; Accounts</h2>
+<p class="part">The table's order is the switching order. Only Claude accounts switch; the Codex row stays out of the order.</p>
+<div id="partA"></div>
+
+<h2 class="part">Part B: Toast after a switch</h2>
+<p class="part">The StagedToast look: the flat side colour, a hairline edge, 6 px corners, 11.5 px text, under the title bar on the right.</p>
+<div id="partB"></div>
+
+<script>
+const SVG = {
+ grip:`<svg viewBox="0 0 10 16" fill="currentColor"><circle cx="3" cy="3" r="1.3"/><circle cx="7" cy="3" r="1.3"/><circle cx="3" cy="8" r="1.3"/><circle cx="7" cy="8" r="1.3"/><circle cx="3" cy="13" r="1.3"/><circle cx="7" cy="13" r="1.3"/></svg>`,
+ up:`<svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 6.5 5 4l2.5 2.5"/></svg>`,
+ dn:`<svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 3.5 5 6l2.5-2.5"/></svg>`,
+ right:`<svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 2 6.5 5l-3 3"/></svg>`,
+ arrow:`<svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M1.5 5h7M6 2.5 8.5 5 6 7.5"/></svg>`,
+ more:`<svg viewBox="0 0 14 14" fill="currentColor"><circle cx="3" cy="7" r="1.3"/><circle cx="7" cy="7" r="1.3"/><circle cx="11" cy="7" r="1.3"/></svg>`,
+};
+const ACC = [
+ {e:"max@example.com",  i:"M", plan:"Max 20x", h:86, w:61, use:true},
+ {e:"work@example.com", i:"W", plan:"Pro",     h:12, w:40},
+ {e:"side@example.com", i:"S", plan:"Max 5x",  h:4,  w:97},
+ {e:"team@example.com", i:"T", plan:"Team",    out:true},
+];
+const CODEX = {e:"max@example.com", i:"M", plan:"Pro"};
+
+const S = []; // per-variant state
+const mk = (on=true) => ({on, h5:90, wk:95, order:[0,1,2,3], menu:-1});
+const lvl = (v,t) => v>=t ? "hot" : v>=t-20 ? "warm" : "";
+const mini = (v,t) => `<span class="mini ${lvl(v,t)}">${Array.from({length:10},(_,k)=>`<i class="${k<Math.round(v/10)?'f':''}"></i>`).join('')}</span>`;
+const pc = (v,t) => `<span class="pc ${lvl(v,t)}">${v}%</span>`;
+const use = (v,t) => `<span class="use">${mini(v,t)}${pc(v,t)}</span>`;
+const tb = (v,t) => `<span class="use"><span class="tb ${lvl(v,t)}"><i style="width:${v}%"></i><b style="left:${t}%"></b></span>${pc(v,t)}</span>`;
+const av = a => `<span class="av">${a.i}</span>`;
+const st = a => a.out ? `<span class="st out"><span class="d"></span>Signed out</span>` : `<span class="st ok"><span class="d"></span>Signed in</span>`;
+const sw = s => `<button class="sw${s.on?' on':''}" role="switch" aria-checked="${s.on}" aria-label="Switch by itself" data-act="on"></button>`;
+const num = (s,key,unit) => `<span class="num dep"><b>${s[key]}</b><span class="u">%</span>${unit?`<span class="u">${unit}</span>`:''}<span class="stp"><button data-act="${key}+" aria-label="Up">${SVG.up}</button><button data-act="${key}-" aria-label="Down">${SVG.dn}</button></span></span>`;
+const sel = (s,key,cls='') => `<button class="sel dep ${cls}" data-act="${key}c">${s[key]}%${SVG.dn}</button>`;
+function nextOf(s){
+ const o = s.order, cur = o.findIndex(k=>ACC[k].use);
+ for(let n=1;n<o.length;n++){ const a = ACC[o[(cur+n)%o.length]]; if(!a.out && a.h<s.h5 && a.w<s.wk) return a; }
+ return null;
+}
+const codexRow = (cols) => `<tr class="row mute">${cols}</tr>`;
+
+/* A table builder with a few switches */
+function table(s, c){
+ const nx = s.on ? nextOf(s) : null;
+ const head = `<tr>${c.lead?`<th style="width:${c.leadW||24}px"></th>`:''}<th style="width:36px"></th><th>Account</th>${c.ai?'<th>AI</th>':''}<th>Plan</th>${c.cols?`<th>5-hour</th><th>Weekly</th>`:''}${c.room?'<th>Used</th>':''}${c.text?'<th>5-hour · weekly</th>':''}<th>Status</th><th style="width:${c.mv?78:36}px"></th></tr>`;
+ const rows = s.order.map((k,pos)=>{
+  const a = ACC[k];
+  const lead = c.lead==="grip" ? `<td><span class="grip">${SVG.grip}</span></td>` : c.lead==="num" ? `<td>${a.out?'<span class="dash">&ndash;</span>':`<span class="ord">${pos+1}</span>`}</td>` : '';
+  const usage = a.out ? (c.cols?'<td class="dash">&ndash;</td><td class="dash">&ndash;</td>':c.room||c.text?'<td class="dash">&ndash;</td>':'')
+   : (c.cols ? `<td>${(c.ticks?tb:use)(a.h,s.h5)}</td><td>${(c.ticks?tb:use)(a.w,s.wk)}</td>` : '')
+   + (c.room ? `<td><span class="room"><span>5h</span>${mini(a.h,s.h5)}${pc(a.h,s.h5)}<span>Wk</span>${mini(a.w,s.wk)}${pc(a.w,s.wk)}</span></td>` : '')
+   + (c.text ? `<td>${pc(a.h,s.h5)} <span class="dash">·</span> ${pc(a.w,s.wk)}</td>` : '');
+  const tags = (a.use?'<span class="inuse">In use</span>':'') + (c.next && nx===a ? '<span class="tag next">Next</span>' : '');
+  const menu = s.menu===pos ? `<div class="menu" style="right:4px;top:38px"><div class="mi hov">Move up<span class="k">Alt+↑</span></div><div class="mi">Move down<span class="k">Alt+↓</span></div><div class="msep"></div><div class="mi">Change avatar…</div><div class="mi">Sign in again</div><div class="mi">Open its folder</div><div class="msep"></div><div class="mi red">Remove account</div></div>` : '';
+  const mv = c.mv ? `<span class="mv"><button class="icon" data-act="up:${pos}" aria-label="Move up">${SVG.up}</button><button class="icon" data-act="dn:${pos}" aria-label="Move down">${SVG.dn}</button></span>` : '';
+  return `<tr class="row${s.menu===pos?' hl':''}" ${c.lead==="grip"?`draggable="true" data-drag="${pos}"`:''}>${lead}<td>${av(a)}</td><td>${a.e}${tags}</td>${c.ai?`<td class="aic"><span class="lg claude">✳</span>Claude</td>`:''}<td>${c.ai?'':'<span class="claude" style="margin-right:5px">✳</span>'}${a.plan}</td>${usage}<td>${st(a)}</td><td style="text-align:right">${mv}<button class="icon${s.menu===pos?' open':''}" data-act="menu:${pos}" aria-label="More">${SVG.more}</button>${menu}</td></tr>`;
+ }).join('');
+ const n = (c.cols?2:0)+(c.room?1:0)+(c.text?1:0);
+ const cx = codexRow(`${c.lead?'<td></td>':''}<td>${av(CODEX)}</td><td>${CODEX.e}<span class="inuse">In use</span></td>${c.ai?'<td class="aic"><span class="lg">◎</span>Codex</td>':''}<td>${c.ai?'':'<span style="margin-right:5px">◎</span>'}${CODEX.plan}</td>${'<td class="dash">&ndash;</td>'.repeat(n)}<td>${st(CODEX)}</td><td></td>`);
+ return `<table class="tbl">${head}${rows}${cx}</table>`;
+}
+const shell = (inner) => `<div class="win"><div class="rail"><div>Appearance</div><div>Terminal</div><div>Agents</div><div class="on">Accounts</div><div>Dictation</div><div>Plugins</div><div>Machines</div><div>Diagnostics</div><div style="margin-top:120px">About</div></div><div class="page"><h4>Accounts</h4><div class="sub">One account in use per AI: new sessions and the quick view use it.</div>${inner}</div></div>`;
+const addRow = `<div class="add"><span class="pi">+</span>Add account…</div>`;
+
+const A = [
+ ["Drag handles, usage columns, settings under the table",
+  "A grip on each row sets the order. 5-hour and Weekly get their own columns. The toggle and two steppers sit under a hairline.",
+  s => shell(table(s,{lead:"grip",ai:true,cols:true,next:true}) + addRow +
+   `<div class="auto1${s.on?'':' off'}"><div class="r"><span class="lbl">Switch by itself</span><span class="sp"></span>${sw(s)}</div>
+    <div class="r dep"><span class="hint" style="width:120px">Switch at</span>${num(s,'h5')}<span class="hint">of 5-hour, or</span>${num(s,'wk')}<span class="hint">weekly</span><span class="sp"></span><span class="hint">Top of the list goes first. Drag to reorder.</span></div></div>`)],
+ ["Numbers for order, settings in a side panel",
+  "Rows carry 1, 2, 3. A small panel beside the table holds the toggle, two selects and who comes next.",
+  s => { const nx = nextOf(s); return shell(`<div class="split${s.on?'':' off'}"><div class="tw">${table(s,{lead:"num",room:true})}${addRow}</div>
+   <div class="panel"><div class="r"><span class="lbl">Switch by itself</span>${sw(s)}</div>
+    <div class="r dep"><span class="hint">5-hour limit</span>${sel(s,'h5','sm')}</div>
+    <div class="r dep"><span class="hint">Weekly limit</span>${sel(s,'wk','sm')}</div>
+    <div class="nx dep">Next${nx?`<span class="av sm">${nx.i}</span><b>${nx.e}</b>`:'<b>none with room</b>'}</div></div></div>`); }],
+ ["Limit ticks on the usage bars",
+  "Each usage bar shows a tick at the limit. Move a slider and the ticks move with it, so you see who is near.",
+  s => shell(`<div class="${s.on?'':'off'}">${table(s,{lead:"grip",ai:false,cols:true,ticks:true,next:true})}${addRow}
+   <div class="auto1"><div class="r"><span class="lbl">Switch by itself</span><span class="sp"></span>${sw(s)}</div>
+   <div class="sl dep"><span class="hint">5-hour limit</span><input class="rng" type="range" min="50" max="100" step="5" value="${s.h5}" data-act="rh5" style="--p:${(s.h5-50)*2}%" aria-label="5-hour limit"><span class="val">${s.h5}%</span></div>
+   <div class="sl dep"><span class="hint">Weekly limit</span><input class="rng" type="range" min="50" max="100" step="5" value="${s.wk}" data-act="rwk" style="--p:${(s.wk-50)*2}%" aria-label="Weekly limit"><span class="val">${s.wk}%</span></div></div></div>`)],
+ ["Flare settings rows, order in the row menu (shown off)",
+  "Three standard settings rows under the table. Move up and Move down live in the ⋯ menu. Off by default, so the limits are dimmed.",
+  s => shell(`<div class="${s.on?'':'off'}">${table(s,{ai:true,cols:true,next:true})}${addRow}
+   <div style="margin-top:10px;border-top:1px solid var(--line)">
+    <div class="srow"><div class="tx"><div>Switch by itself</div><div>When an account nears a limit, use the next one with room.</div></div>${sw(s)}</div>
+    <div class="srow dep"><div class="tx"><div>5-hour limit</div></div>${sel(s,'h5')}</div>
+    <div class="srow dep"><div class="tx"><div>Weekly limit</div></div>${sel(s,'wk')}</div></div></div>`)],
+ ["One sentence under the table, arrows on hover",
+  "Toggle and limits read as one line. Up and down arrows show on row hover. Usage is plain numbers, coloured near the limit.",
+  s => shell(`<div class="${s.on?'':'off'}">${table(s,{ai:true,text:true,next:true,mv:true})}${addRow}
+   <div class="sentence">${sw(s)}<span class="lbl">Switch by itself</span><span class="w dep">when 5-hour passes</span>${sel(s,'h5','sm')}<span class="w dep">or weekly passes</span>${sel(s,'wk','sm')}</div></div>`)],
+ ["Order as a chain above the table",
+  "The header row holds the toggle and limits. Below it, a chain of account pills with usage, dragged to set the order. The table stays as it is today.",
+  s => { const nx = s.on?nextOf(s):null; return shell(`<div class="${s.on?'':'off'}"><div class="head6">${sw(s)}<span class="lbl">Switch by itself</span><span class="sp"></span><span class="hint dep">Limits</span>${num(s,'h5','5-hour')}${num(s,'wk','weekly')}</div>
+   <div class="strip dep" data-chain>${s.order.map((k,pos)=>{const a=ACC[k]; return `${pos?`<span class="chev">${SVG.right}</span>`:''}<span class="pill${a.use?' cur':''}${a.out?' skip':''}" ${a.out?'':`draggable="true" data-drag="${pos}"`}><span class="av sm">${a.i}</span><span class="em">${a.e}</span><span class="us">${a.out?'signed out, skipped':`${pc(a.h,s.h5)} · ${pc(a.w,s.wk)}`}</span>${nx===a?'<span class="tag next" style="margin-left:0">Next</span>':''}</span>`;}).join('')}</div>
+   <div class="hint dep" style="margin:-6px 0 14px">Drag to change the order. Numbers are 5-hour · weekly.</div>
+   ${table(s,{ai:true})}${addRow}</div>`); }],
+];
+const START = [mk(true), mk(true), mk(true), mk(false), mk(true), mk(true)];
+START[3].menu = 1;
+START.forEach(s=>S.push(s));
+
+function drawA(k){
+ const el = document.getElementById('a'+k);
+ el.querySelector('.body').innerHTML = A[k][2](S[k]);
+}
+document.getElementById('partA').innerHTML = A.map(([t,d],k)=>`<section class="v" id="a${k}" data-v="${k}"><h3><b>A${k+1}</b>${t}</h3><p>${d}</p><div class="body"></div></section>`).join('');
+A.forEach((_,k)=>drawA(k));
+
+const STEPS = [80,85,90,95,100];
+document.getElementById('partA').addEventListener('click', e=>{
+ const b = e.target.closest('[data-act]'); if(!b || b.tagName==='INPUT') return;
+ const k = +b.closest('[data-v]').dataset.v, s = S[k], a = b.dataset.act;
+ if(a==='on') s.on = !s.on;
+ else if(/^(h5|wk)[+-]$/.test(a)){ const key=a.slice(0,2); s[key] = Math.max(50,Math.min(100,s[key]+(a.endsWith('+')?5:-5))); }
+ else if(/^(h5|wk)c$/.test(a)){ const key=a.slice(0,2); s[key] = STEPS[(STEPS.indexOf(s[key])+1)%STEPS.length]; }
+ else if(a.startsWith('menu:')){ const p=+a.slice(5); s.menu = s.menu===p?-1:p; }
+ else if(a.startsWith('up:')||a.startsWith('dn:')){ const p=+a.slice(3), q=a.startsWith('up')?p-1:p+1; if(q>=0&&q<s.order.length){ [s.order[p],s.order[q]]=[s.order[q],s.order[p]]; } }
+ drawA(k);
+});
+document.getElementById('partA').addEventListener('input', e=>{
+ const r = e.target; if(!r.dataset.act) return;
+ const k = +r.closest('[data-v]').dataset.v; S[k][r.dataset.act.slice(1)] = +r.value; drawA(k);
+ document.querySelector(`#a${k} [data-act="${r.dataset.act}"]`).focus();
+});
+let drag = null;
+document.addEventListener('dragstart', e=>{ const d = e.target.closest('[data-drag]'); if(!d) return; drag = {k:+d.closest('[data-v]').dataset.v, p:+d.dataset.drag}; d.classList.add('dragging'); e.dataTransfer.effectAllowed='move'; });
+document.addEventListener('dragover', e=>{ if(drag && e.target.closest('[data-drag]')) e.preventDefault(); });
+document.addEventListener('drop', e=>{ const d = e.target.closest('[data-drag]'); if(!drag||!d) return; e.preventDefault();
+ const k = +d.closest('[data-v]').dataset.v; if(k!==drag.k) return; const o = S[k].order; const [m] = o.splice(drag.p,1); o.splice(+d.dataset.drag,0,m); drag=null; drawA(k); });
+document.addEventListener('dragend', ()=>{ if(drag){ const k=drag.k; drag=null; drawA(k);} });
+
+/* Part B */
+const tabs = (moved) => `<div class="bar">${["api","web","docs","infra"].map((n,k)=>`<div class="tab${k===0?' on':''}"><span class="mk">✳${moved==null?'':k<moved?'<span class="done">W</span>':'<span class="ring"></span>'}</span>${n}</div>`).join('')}<div class="btns"><i></i><i></i><i></i></div></div>`;
+const term = `<div class="lines">&gt; Refactor the auth module<br>● Reading src/auth/session.rs<br>● Editing 3 files</div>`;
+const fw = (inner, moved) => `<div class="fw">${tabs(moved)}${term}${inner}</div>`;
+const B = [
+ ["The StagedToast as it is",
+  "One line, the same component and spot as the build toast. Undo switches back.",
+  () => [ ["You pick work@example.com", fw(`<div class="toast">Switched to work@example.com. Tabs follow in 35 s.<button class="dbtn">Undo</button></div>`)],
+          ["Switch by itself", fw(`<div class="toast">Limit reached on max@example.com. Switched to work@example.com.<button class="dbtn">Undo</button></div>`)] ]],
+ ["A live count with one dot per tab",
+  "The text counts the tabs as they move, and each tab mark shows a spinner, then the new account's letter. No button.",
+  () => [ ["You pick work@example.com", fw(`<div class="toast nb" data-live="pick"></div>`, 0)],
+          ["Switch by itself", fw(`<div class="toast nb" data-live="auto"></div>`, 0)] ]],
+ ["Two lines with the from and to chips",
+  "Chips show the move at a glance. The second line says when tabs follow or which limit was hit.",
+  () => [ ["You pick work@example.com", fw(`<div class="toast"><span class="fl"><span class="av sm from">M</span>${SVG.arrow}<span class="av sm">W</span></span><span class="two"><span>Switched to <span class="em2">work@example.com</span></span><small>Tabs follow in 35 s.</small></span><button class="dbtn">Undo</button></div>`)],
+          ["Switch by itself", fw(`<div class="toast"><span class="fl"><span class="av sm from">M</span>${SVG.arrow}<span class="av sm">W</span></span><span class="two"><span>Limit reached on <span class="em2">max@example.com</span></span><small>5-hour at 90%. Switched to work@example.com.</small></span><button class="dbtn">Undo</button></div>`)] ]],
+];
+document.getElementById('partB').innerHTML = B.map(([t,d,f],k)=>`<section class="v"><h3><b>B${k+1}</b>${t}</h3><p>${d}</p><div class="pair">${f().map(([c,h])=>`<div><div class="cap">${c}</div>${h}</div>`).join('')}</div></section>`).join('');
+
+// B2: compress 35 s into about 6 s, then hold and loop
+let moved = 0;
+function tickB2(){
+ document.querySelectorAll('[data-live]').forEach(t=>{
+  const fwEl = t.closest('.fw');
+  fwEl.querySelector('.bar').outerHTML = tabs(moved);
+  const pips = `<span class="pips">${[0,1,2,3].map(k=>`<i class="${k<moved?'f':''}"></i>`).join('')}</span>`;
+  const done = moved>=4;
+  t.innerHTML = t.dataset.live==='pick'
+   ? (done ? `${pips}All 4 tabs on work@example.com.` : `${pips}Switched to work@example.com. ${moved} of 4 tabs moved.`)
+   : (done ? `${pips}All 4 tabs on work@example.com.` : `${pips}Limit reached on max@example.com. ${moved} of 4 moved to work@example.com.`);
+ });
+ moved = moved>=6 ? 0 : moved+1;
+}
+tickB2(); setInterval(tickB2, 1200);
+
+document.querySelector('.seg').addEventListener('click', e=>{
+ const b = e.target.closest('button'); if(!b) return;
+ document.documentElement.dataset.theme = b.dataset.t;
+ document.querySelectorAll('.seg button').forEach(x=>x.classList.toggle('on', x===b));
+});
+</script>
+</body></html>
