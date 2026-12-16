@@ -466,6 +466,11 @@ impl AccountsHub {
         true
     }
 
+    /// A live switch runs.
+    pub fn live_busy(&self) -> bool {
+        self.live_busy
+    }
+
     /// A person's pick or Undo (rule 1667): it runs now, or right after the switch under way (never dropped).
     pub fn pick_live(&mut self, to: &str) {
         if self.live_busy {

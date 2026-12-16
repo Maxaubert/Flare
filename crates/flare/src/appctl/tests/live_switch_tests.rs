@@ -114,3 +114,28 @@ fn a_failed_live_switch_says_it_is_still_on_the_account() {
     assert_eq!(f.h.comp.get_account_toast_button().as_str(), "");
     assert_eq!(active(&f), crate::accounts::DEFAULT_ID);
 }
+
+/// Rule 1667: Undo pressed while another switch still runs is never dropped: it runs once that one is done.
+#[test]
+fn an_undo_pressed_while_a_switch_runs_still_goes_back() {
+    let f = fx_with(Opts::default());
+    f.start_restore_and_wait();
+    let io = with_live_accounts(&f);
+    f.ctl.borrow_mut().quick_account_picked("3fa9c2d1");
+    f.pump_until("the switch", |f| active(f) == "3fa9c2d1");
+    assert_eq!(f.h.comp.get_account_toast_button().as_str(), "Undo");
+    // Another pick starts a switch; Undo is pressed before it is done.
+    f.ctl.borrow_mut().quick_account_picked("5be0a7c4");
+    f.ctl.borrow_mut().account_toast_clicked();
+    f.pump_until("back to the default", |f| {
+        active(f) == crate::accounts::DEFAULT_ID
+            && f.ctl
+                .borrow()
+                .accounts_hub()
+                .is_some_and(|h| !h.borrow().live_busy())
+    });
+    assert_eq!(
+        io.live.lock().unwrap().as_str(),
+        crate::accounts::DEFAULT_ID
+    );
+}

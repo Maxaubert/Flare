@@ -379,22 +379,33 @@ static SEEN: Mutex<Vec<Seen>> = Mutex::new(Vec::new());
 /// The most usage answers kept until the window takes them.
 const SEEN_MAX: usize = 64;
 
+/// Whether this Flare runs the relay (rules 1663 and 1664): Windows only, and never when the person set their own
+/// `ANTHROPIC_BASE_URL` (their tabs keep it) or `CLAUDE_CONFIG_DIR` (the live login is then not `~/.claude`'s). Else
+/// why not, for the diag line.
+pub fn launch_allowed(
+    windows: bool,
+    get: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+) -> Result<(), &'static str> {
+    if !windows {
+        return Err("not on this system; tabs are moved the old way");
+    }
+    if get(BASE_VAR).is_some() {
+        return Err("ANTHROPIC_BASE_URL is set; tabs keep it and are moved the old way");
+    }
+    if get(crate::accounts::CLAUDE_VAR).is_some_and(|v| !v.is_empty()) {
+        return Err("CLAUDE_CONFIG_DIR is set; tabs are moved the old way");
+    }
+    Ok(())
+}
+
 /// Starts the app's relay once (Windows; the macOS login lives in the keychain, and the old move stays there). None
 /// when the person set their own `ANTHROPIC_BASE_URL` (their tabs are left alone, rule 1664) or the port failed (the
 /// old move is used, a diag line says so).
 pub fn launch() -> Option<&'static Relay> {
     RELAY
         .get_or_init(|| {
-            if !cfg!(windows) {
-                return None;
-            }
-            if std::env::var_os(BASE_VAR).is_some() {
-                log::info!("claude relay: ANTHROPIC_BASE_URL is set; tabs keep it and are moved the old way");
-                return None;
-            }
-            // The person's own Claude folder: the live login is not `~/.claude`'s, so the old way stays.
-            if std::env::var_os(crate::accounts::CLAUDE_VAR).is_some_and(|v| !v.is_empty()) {
-                log::info!("claude relay: CLAUDE_CONFIG_DIR is set; tabs are moved the old way");
+            if let Err(why) = launch_allowed(cfg!(windows), &|k| std::env::var_os(k)) {
+                log::info!("claude relay: {why}");
                 return None;
             }
             let sink: Sink = Arc::new(|s: Seen| {

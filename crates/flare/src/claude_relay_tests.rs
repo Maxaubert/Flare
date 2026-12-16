@@ -661,3 +661,22 @@ fn an_overflowing_chunk_is_a_413_on_the_wire() {
     assert_eq!(call(p, &raw).status, 413);
     assert!(got.lock().unwrap().is_empty());
 }
+
+/// Rules 1663 and 1664: the relay runs on Windows only, and never over the person's own base URL or Claude folder.
+#[test]
+fn the_relay_never_runs_over_the_persons_own_base_url_or_folder() {
+    use std::ffi::OsString;
+    let none = |_: &str| None::<OsString>;
+    assert_eq!(launch_allowed(true, &none), Ok(()));
+    assert!(launch_allowed(false, &none).is_err());
+    let base = |k: &str| (k == BASE_VAR).then(|| OsString::from("https://proxy.example"));
+    assert!(launch_allowed(true, &base).is_err());
+    let dir = |k: &str| (k == "CLAUDE_CONFIG_DIR").then(|| OsString::from("D:/claude"));
+    assert!(launch_allowed(true, &dir).is_err());
+    let empty = |k: &str| (k == "CLAUDE_CONFIG_DIR").then(OsString::new);
+    assert_eq!(
+        launch_allowed(true, &empty),
+        Ok(()),
+        "an empty folder is none"
+    );
+}

@@ -439,3 +439,28 @@ fn a_login_whose_identity_changed_too_is_never_fought() {
     );
     assert_eq!(fs::read(b.join(CREDS)).unwrap(), B);
 }
+
+/// The live file changed again while its owner was asked about: the newer write is never overwritten (it is looked at
+/// next time).
+#[test]
+fn a_write_while_the_owner_is_asked_is_never_overwritten() {
+    let w = world();
+    let def = parked_dir(&w.profile, "default");
+    let b = parked_dir(&w.profile, "3fa9c2d1");
+    make_live(&w.live, Some(&def), &b).unwrap();
+    let mut watch = Watch::default();
+    watch.seen(&w.live);
+    fs::write(&w.live.creds, A2).unwrap();
+    let newer = br#"{"claudeAiOauth":{"accessToken":"sk-ant-oat01-FAKE-B3"}}"#;
+    let creds = w.live.creds.clone();
+    let asked = |bytes: &[u8]| {
+        fs::write(&creds, newer).unwrap();
+        owner(bytes)
+    };
+    let parked_of = |e: &str| (e == "a@example.com").then(|| ("default".to_string(), def.clone()));
+    assert_eq!(
+        watch.look(&w.live, &b, "b@example.com", &asked, &parked_of),
+        Watched::Unsure
+    );
+    assert_eq!(fs::read(&w.live.creds).unwrap(), newer);
+}
