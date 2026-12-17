@@ -30,11 +30,12 @@ Phase 0 showed that ChatGPT does **not** ask before it calls a write tool. So Fl
   passed on. A box with no top border on screen, or taller than 120 rows, cannot be answered.
 - **Only reported options.** An AskUserQuestion answer must be one of the options the hooks reported, and the options on
   screen must match them. A digit is pressed only while the cursor is on one of them.
-- **Forms, one page at a time, each key checked** (2026-12-06, rules 1500 to 1511). A form shows one question at a
+- **Forms, one page at a time, each key checked** (2026-12-06, rules 1500 to 1511 and 1683). A form shows one question at a
   time under its tab row, then a review. `list_sessions` says which page shows (`index` of `total`, the `tabs`, the
   `form` key). A question with several answers takes the options to tick: Flare moves the cursor with Down or Up,
-  ticks with Space, then moves on with Right. It never unticks, and refuses the answer when an option is ticked that
-  was not asked for. A question with one answer can take a typed answer in its "Type something" row (one line, at most
+  ticks with Space, then moves on: Right on Claude Code 2.1.301, Down onto "Next" and Enter on 2.1.351 (on a form of
+  one question that row is "Submit", and Enter sends the answer). It never unticks, and refuses the answer when an option is ticked that
+  was not asked for. A question with one answer can take a typed answer in its "Type something" row ("Type something else" on 2.1.351) (one line, at most
   500 characters, the rules of a message, not starting with a digit or a space). Its first character goes alone and must
   show in the row before the rest is typed; Enter only once the row shows exactly that text. The review takes its own
   Submit (only when it reads as complete: every question answered and listed) or Cancel, for the same form only. A
@@ -114,20 +115,40 @@ command is clearly safe and read-only; otherwise deny or tell me. Never send a m
 - That `/`, `!` and `#` are all of Claude Code's input prefixes that do something other than send a message.
 - One digit picks an AskUserQuestion option: verified live on 2026-12-06 (Max's dot answered Blue for Color, and the
   form moved on to its next question).
-- Form keys (2026-12-06). Measured (`crates/flare-agent/tests/fixtures/question_widget_screens.json`, Claude Code
-  2.1.301): Space ticks the cursor's row, Right shows the next question, typed text stands in the "Type something"
-  row, the review's rows. Not measured, only derived (`form_screens.json`, labelled derived): Down and Up move the
-  cursor one option, Right keeps the ticks of a question with several answers, Enter on the review presses the
-  cursor's row, typed text goes into the "Type something" row as soon as the cursor stands on it, and a single
-  question with several answers also gets a tab row. If any of these differs, the step check stops the answer after
-  that key (the safe direction). Check by hand once with a three-question test form: several answers, a typed answer,
-  then submit. To measure, re-run the probe of `research/sonara/2026-10-16-question-widget-probe.md` (a hidden ConPTY,
-  pyte) with a multi-select question, Down presses and the review; no such harness is in this repo.
-- Forms, also unknown: whether a form with a single question has a tab row (without one nothing is answerable, the
-  safe direction); whether a long typed answer shows in its row as itself (a stand-in would stop the answer before its
-  Enter). A typed answer that stops after its text was typed leaves that text in the row: the person clears it, and the
-  bridge refuses a typed answer while the row holds words. A review question longer than 500 characters cannot be
-  matched with the hooks' cut words, so that review is not answerable.
+- Forms: MEASURED on 2026-12-17 with Claude Code 2.1.351 (`tools/question-probe`: a hidden ConPTY, pyte, a fake local
+  API, outside traffic blocked; fixtures `crates/flare-agent/tests/fixtures/question_screens_measured.json` and
+  `crates/flare-term/tests/fixtures/question_form3_raw.json`). Max's live test that day failed because 2.1.351 redrew
+  the widget, and every reader matched only the 2.1.301 tab row, so a page had no digest. What 2.1.351 does:
+  - The tab row has no glyphs: `  Ask  Fruits ✔   Colour   Days   Submit`, an answered tab ending in `✔`, straight
+    under a full-width rule. A form of one question shows `  Ask · Fruits`: no Submit tab, no review; its page with
+    several answers ends in a "Submit" row that sends the answer, and a digit or Enter on a one-answer lone question
+    sends it at once.
+  - No "Chat about this" row and no rule under the options; the typed row reads "Type something else".
+  - The hint changes with the cursor's row and the width ("↑/↓ to navigate · ←/→ to switch · space to toggle · esc to
+    cancel" on an option with a check box, "enter to confirm · ctrl+g to edit in Notepad" on the typed row, "enter to
+    confirm" on Next, "enter to select" on a one-answer option); none says "Enter to select" on a page with several
+    answers. The digest leaves the hint out.
+  - Down and Up move the cursor one row (as derived). Down goes on from the typed row to Next and stops there; Up on
+    the first option wraps to the typed row.
+  - Space ticks the cursor's row and its tab gets `✔` at once. A digit on a page with several answers toggles that
+    option (it does not move on); on a one-answer page it picks and moves on. Enter on an option with a check box
+    toggles it; Enter on Next moves on; Enter on the empty typed row moves the cursor to Next.
+  - Right moves on only from an option's row (with or without ticks); on the typed row or Next it does nothing, and on
+    a form of one question it moves the cursor onto "Submit". Left back onto a page keeps its ticks (as derived).
+  - Typing on the typed row replaces "Type something else" at once (no Enter or Space first); on a page with several
+    answers the row ticks itself. Enter there sends a one-answer page's typed text and moves on. A long typed answer
+    wraps onto indented rows.
+  - The review has no heading and no warning: `  Fruits:  Apple, Cherry` rows by tab label (a question left out reads
+    "Not answered", a long answer wraps), then "1. Submit answers" and "2. Cancel". A one-answer question answered
+    earlier shows its option as `Small ✔` when you go back to it.
+  - End to end: `crates/flare-term/examples/question_drive.rs`, run by `tools/question-probe/drive.py`, drove a real
+    claude with Flare's own pty, terminal model, reader and planner, each key checked by `check_step`; the fake API got
+    Apple+Cherry, "teal" and Monday+Friday (and Apple+Cherry for a form of one question, and at 80 columns).
+  - Still unknown: the active tab's highlight (colour only, not read); narrower tabs than 70 columns; the permission
+    box of 2.1.351 (not re-measured). The 2.1.301 layout is still read as before.
+- Forms, also unknown: a typed answer that stops after its text was typed leaves that text in the row: the person
+  clears it, and the bridge refuses a typed answer while the row holds words. A review question longer than 500
+  characters cannot be matched with the hooks' cut words, so that review is not answerable.
 - `tabs.send` answers `enter: true` when the Enter is scheduled, not pressed. A skipped Enter is logged and leaves a
   draft, and later sends are `busy` until it is cleared.
 - The permission box's layout: that its top border is a solid rule from the first column and every row inside it is
@@ -145,5 +166,7 @@ command is clearly safe and read-only; otherwise deny or tell me. Never send a m
   the pipe and the link to Flare), the plugin manifest (`plugin/plugin.json`) and `pack.ps1`.
 - Flare's side: `tabs.answer` and `tabs.send` (`docs/surfaces/protocol.md`), `crates/flare/src/plugin_answer.rs`,
   `crates/flare/src/appctl/answer_glue.rs`, `crates/flare-agent/src/live_prompt.rs`, and for forms
-  `crates/flare-agent/src/form_widget.rs` (the page reader, the key plans and the step check).
-- Regression rules 1444 to 1452 and 1500 to 1506 (`docs/regression-rules.md`).
+  `crates/flare-agent/src/form_widget.rs` (the page reader, the key plans and the step check), and
+  `crates/flare-agent/src/question_widget.rs` (the tab row and review of both layouts).
+- `tools/question-probe/`: measures Claude Code's form screens and drives a real claude end to end (README there).
+- Regression rules 1444 to 1452, 1500 to 1511 and 1683 (`docs/regression-rules.md`).

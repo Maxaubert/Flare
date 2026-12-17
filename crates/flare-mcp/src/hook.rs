@@ -458,8 +458,9 @@ pub fn tool_preview(tool: &str, input: &Value) -> Option<String> {
 /// The `convo.question` report of a hook's input (question bridge, phase 2), or None when it names no question: an
 /// AskUserQuestion's questions and options (from its `PreToolUse` or `PermissionRequest` input), or a permission
 /// prompt's tool and a preview of its input (`PermissionRequest`). Field names from Claude Code's hooks reference
-/// (`tool_name`, `tool_input`, `hook_event_name`; AskUserQuestion's `questions[].question`, `options[].label`,
-/// `options[].description`, `multiSelect`), read 2026-12-05. Anything missing or odd is left out, never an error.
+/// (`tool_name`, `tool_input`, `hook_event_name`; AskUserQuestion's `questions[].question`, `questions[].header`,
+/// `options[].label`, `options[].description`, `multiSelect`), read 2026-12-05. The header is the question's tab label,
+/// which the 2.1.351 review lists answers by. Anything missing or odd is left out, never an error.
 pub fn question_report(input: &str) -> Option<Value> {
     let v: Value = serde_json::from_str(input).ok()?;
     let tool = v.get("tool_name").and_then(Value::as_str)?;
@@ -488,7 +489,11 @@ pub fn question_report(input: &str) -> Option<Value> {
                     })
                     .unwrap_or_default();
                 let multi = q.get("multiSelect").and_then(Value::as_bool) == Some(true);
-                Some(json!({"text": text, "options": options, "multi": multi}))
+                let mut out = json!({"text": text, "options": options, "multi": multi});
+                if let Some(h) = q.get("header").and_then(Value::as_str) {
+                    out["header"] = json!(h);
+                }
+                Some(out)
             })
             .collect();
         return (!questions.is_empty()).then(|| json!({"kind": "choice", "questions": questions}));
@@ -1089,8 +1094,8 @@ mod tests {
         );
     }
 
-    /// Rule 1442: the question hook sends an AskUserQuestion's questions and options as Claude Code's hook input names
-    /// them, and prints nothing (it never decides).
+    /// Rules 1442 and 1683: the question hook sends an AskUserQuestion's questions, their tab labels (headers) and
+    /// options as Claude Code's hook input names them, and prints nothing (it never decides).
     #[test]
     fn the_question_hook_reports_an_ask_and_its_options() {
         let input = json!({
@@ -1112,7 +1117,7 @@ mod tests {
             vec![(
                 Method::ConvoQuestion,
                 json!({"kind": "choice", "questions": [
-                    {"text": "Which framework?", "multi": false, "options": [
+                    {"text": "Which framework?", "header": "Framework", "multi": false, "options": [
                         {"label": "React", "description": "Component library"}, {"label": "Vue"}]},
                     {"text": "Which tests?", "multi": true, "options": [{"label": "Unit"}]}
                 ]})

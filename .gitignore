@@ -16,3 +16,6 @@ docs/screenshots/visual/**/frames/
 *.p12
 *.p8
 AuthKey_*
+
+# The question probe's Python cache (tools/question-probe).
+__pycache__/

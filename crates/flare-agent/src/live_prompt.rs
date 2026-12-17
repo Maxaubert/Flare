@@ -36,9 +36,6 @@ use crate::question_widget::{ShownQuestion, extract_question};
 /// A numbered choice row: `❯ 1. Yes`, `  2. [ ] Linux`.
 static OPTION_ROW: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^\s*(?:❯\s*)?([0-9]{1,2})\.\s+(.*?)\s*$").expect("OPTION_ROW"));
-/// The widget's tab row, as `question_widget` reads it.
-static TAB_ROW: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^\s*←.*✔\s*Submit\s*→\s*$").expect("TAB_ROW"));
 /// A check box in front of an option: the question takes several answers.
 static CHECKBOX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\[.\]").expect("CHECKBOX"));
 
@@ -185,7 +182,7 @@ pub fn live_prompt(rows: &[String]) -> Option<LivePrompt> {
         return None;
     }
     if let Some(ShownQuestion::Review) = extract_question(rows) {
-        let tab = rows.iter().rposition(|r| TAB_ROW.is_match(r))?;
+        let (tab, _) = crate::question_widget::tab_row(rows)?;
         let last = tab + rows[tab..].iter().rposition(|r| option_of(r).is_some())?;
         let block = &rows[tab..=last];
         let options = numbered(block.iter().filter_map(|r| option_of(r)).collect())?;
@@ -199,10 +196,11 @@ pub fn live_prompt(rows: &[String]) -> Option<LivePrompt> {
         });
     }
     if let Some(ShownQuestion::Text(text)) = extract_question(rows) {
-        let tab = rows.iter().rposition(|r| TAB_ROW.is_match(r))?;
+        let (tab, _) = crate::question_widget::tab_row(rows)?;
         // Only while the widget is the lowest thing on the rows (rule 1507): no key goes to a box under it.
         let hint = crate::question_widget::lowest_hint(rows, tab)?;
-        let block = &rows[tab..=hint];
+        // The hint is left out: 2.1.351 words it after the cursor's row, and the cursor must not change the digest.
+        let block = &rows[tab..hint];
         let options = numbered(block.iter().filter_map(|r| option_of(r)).collect())?;
         let (digest, read) = digest_of(PromptKind::Choice, block);
         return Some(LivePrompt {

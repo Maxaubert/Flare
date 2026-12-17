@@ -6,7 +6,10 @@
   "rows of Max's live test of 2026-12-06 (a form Color, Features, Name; Features asks 'Which bridge features should I",
   "test? (pick any)' with options shown as '1. [ ] Single choice ... 5. [ ] Type something', then 'Next', then",
   "'6. Chat about this'). Option descriptions are left out where the live test did not show them. Re-measure these in",
-  "a headless probe (see docs/session-bridge.md, Not verified yet) before trusting a detail they add."
+  "a headless probe (see docs/session-bridge.md, Not verified yet) before trusting a detail they add.",
+  "2026-12-17: these stand for the 2.1.301 layout only. Claude Code 2.1.351 draws another one, MEASURED in",
+  "question_screens_measured.json (tools/question-probe); there Down, Up, ticks kept across pages, Enter on the review and",
+  "the typed row were measured, and Right was found to leave only from an option's row."
  ],
  "derived-features-multi": [
   "❯ Test the bridge with a small form.",

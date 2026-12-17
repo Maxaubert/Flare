@@ -657,10 +657,12 @@ impl AppCtl {
                         "the review on screen belongs to another form, so nothing was pressed",
                     ));
                 }
-                let asked: Vec<&str> = pending["questions"]
-                    .as_array()
-                    .map(|a| a.iter().filter_map(Value::as_str).collect())
-                    .unwrap_or_default();
+                // The review lists each answer by its question's words (2.1.301) or by its tab label (2.1.351).
+                let asked: Vec<&str> = ["questions", "headers"]
+                    .iter()
+                    .filter_map(|k| pending[*k].as_array())
+                    .flat_map(|a| a.iter().filter_map(Value::as_str))
+                    .collect();
                 let FormPage::Review { answers, .. } = &screen.page else {
                     return Err(refuse(code::NOT_FOUND, "the screen shows no review"));
                 };
@@ -911,7 +913,7 @@ fn add_form(q: &mut Value, form: Option<&FormScreen>) {
                 let free = f.options.get(reported.len()).is_some_and(|o| {
                     o.tick.is_none()
                         && o.more.is_empty()
-                        && flare_agent::form_widget::norm(&o.label) == "type something"
+                        && flare_agent::form_widget::is_type_row(&o.label)
                 });
                 q["typed_answer"] = json!(free);
             }

@@ -13,6 +13,14 @@ static FOOTER_SELECT: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)Enter to select").expect("FOOTER_SELECT"));
 static FOOTER_CANCEL: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)Esc to cancel").expect("FOOTER_CANCEL"));
+/// The question widget's hint of Claude Code 2.1.351, one row from its opening to "esc to cancel" (measured
+/// 2026-12-17): it words the hint after the cursor's row, and a page with several answers has no "Enter to select".
+static FOOTER_ROW: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?im)^\s*(?:↑/↓ to navigate|enter to (?:select|confirm|submit)|space to toggle|←/→ to switch)\b.*\besc to cancel\s*$",
+    )
+    .expect("FOOTER_ROW")
+});
 static PERMISSION_ASK: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)Do you want to [^\n]*\?").expect("PERMISSION_ASK"));
 pub(crate) static PERMISSION_YES: LazyLock<Regex> =
@@ -28,7 +36,9 @@ pub fn looks_like_question(rows: &[String]) -> bool {
     }
     let text = rows.join("\n");
     // The question tool's footer.
-    if FOOTER_SELECT.is_match(&text) && FOOTER_CANCEL.is_match(&text) {
+    if (FOOTER_SELECT.is_match(&text) && FOOTER_CANCEL.is_match(&text))
+        || FOOTER_ROW.is_match(&text)
+    {
         return true;
     }
     // A permission prompt: the question and its first, numbered answer.
@@ -73,7 +83,7 @@ pub(crate) static RULE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^\s*─{20,}\s*$").expect("RULE"));
 
 /// The prompt box is on the screen: a rule, the `❯` input row (and any more rows of a draft), a rule.
-pub(crate) fn input_box_up(rows: &[String]) -> bool {
+pub fn input_box_up(rows: &[String]) -> bool {
     rows.iter().enumerate().any(|(i, r)| {
         RULE.is_match(r)
             && rows.get(i + 1).is_some_and(|p| p.starts_with('❯'))
