@@ -723,7 +723,7 @@ fn body_centroid(f: &Frame) -> (f32, f32) {
 
 /// Rule 1685: each form sits on its own fixed slot (its centre 96 css px above the foot, so the painted square ends
 /// on it) and grows about that centre from a small drop to about 140 px (its bright colour alone, the deep rim left
-/// out, measures 105 or more), at all eight scales.
+/// out, measures 120 or more), at all eight scales.
 #[test]
 fn each_form_grows_about_its_fixed_centre_at_all_eight_scales() {
     for look in FORMS {
@@ -750,7 +750,7 @@ fn each_form_grows_about_its_fixed_centre_at_all_eight_scales() {
                 widths.push((x1 + 1 - x0) as f32 / s);
             }
             assert!(
-                widths[0] < 60.0 && widths[2] > 105.0 && widths[2] < 170.0,
+                widths[0] < 60.0 && widths[2] > 120.0 && widths[2] < 170.0,
                 "{look:?} scale {s}: widths {widths:?}"
             );
             assert!(widths[0] < widths[1] && widths[1] < widths[2], "{widths:?}");

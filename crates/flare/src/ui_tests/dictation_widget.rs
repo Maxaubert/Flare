@@ -1577,3 +1577,61 @@ mod mac_panel {
         assert!(!p.active);
     }
 }
+
+/// Rule 1684: the widget is made once and kept, so a look picked between dictations (or during one) must reach the
+/// window already made: its square, its foot on the work area and the slot's anchor follow the look on the next show,
+/// and on the next frame while it shows.
+#[test]
+#[cfg(windows)]
+fn a_look_picked_after_the_widget_was_made_takes_its_own_square() {
+    use crate::dictation_widget::{anchor_of, set_look};
+    use flare_dictation::tape::ChipLook;
+    let s = 1.5f32;
+    let displays = Rc::new(RefCell::new(monitor(0, f64::from(s))));
+    let work = displays.borrow().work;
+    let rig = Rig::new(0, displays);
+    let expect = |look: ChipLook, at: &str| {
+        let g = settle_and_read(&rig, s, 120);
+        let side = if look == ChipLook::Blob {
+            (80, 72)
+        } else {
+            (192, 192)
+        };
+        let want = (
+            (f64::from(side.0) * f64::from(s)).round() as i32,
+            (f64::from(side.1) * f64::from(s)).round() as i32,
+        );
+        assert!(
+            (g.bounds.w - want.0).abs() <= 1 && (g.bounds.h - want.1).abs() <= 1,
+            "{at}: {look:?} window {:?}, want {want:?}",
+            g.bounds
+        );
+        assert_eq!(
+            g.bounds.y + g.bounds.h,
+            work.y + work.h,
+            "{at}: the window stands on the work area's foot"
+        );
+        let foot = foot_on_screen(g.bounds, s, g.chip).1;
+        let want = f64::from(work.y + work.h) - f64::from(anchor_of(look)) * f64::from(s);
+        assert!(
+            (foot - want).abs() <= 1.0,
+            "{at}: {look:?} slot foot {foot}, want {want}"
+        );
+    };
+    set_look(ChipLook::Blob);
+    show(&listening("", 0.0));
+    expect(ChipLook::Blob, "first show");
+    crate::dictation_widget::set(None, &|| None, true);
+    crate::ui_harness::advance_clock(800);
+    set_look(ChipLook::Lava);
+    show(&listening("", 0.0));
+    expect(ChipLook::Lava, "shown again after the switch");
+    // Switched while it shows: the next frame takes the pill's square (the same as Lava's) and back to the blob's.
+    set_look(ChipLook::Blob);
+    show(&listening("", 0.3));
+    expect(ChipLook::Blob, "switched back while showing");
+    set_look(ChipLook::Pill);
+    show(&listening("", 0.3));
+    expect(ChipLook::Pill, "switched to the pill while showing");
+    set_look(ChipLook::Blob);
+}

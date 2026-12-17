@@ -6442,7 +6442,7 @@ that fades as the voice rises. Each look has its own fixed slot (rule 1395 per l
 css px up so the 192 px painted square ends on the foot; the widget's window is 192 x 192 (160 x 160 flat) standing on
 the work area's foot with the slot's foot 82 px up (`anchor_of`), and a toast sits 8 px above the 90 px reach. Reduced
 motion holds the shape still and shows the level by the body's opacity. Paint cost at the loudest size and scale 2.0,
-release, on a busy machine: Lava 1.7 to 2.1 ms, the pill 1.6 to 1.8 ms per frame (the blob 0.45 to 0.55 ms on the same runs;
+release: Lava about 1.3 ms, the pill about 1.3 ms per frame (the blob about 0.35 ms on the same runs;
 `form::tests::paint_cost`). Native:
 `crates/flare-dictation/src/form.rs` (`form_look`, `Pill`, `Lava`, `raster`), `tape::FORM_CAP`, `tape::FORM_REACH`,
 `dictation_widget::chip_box`, `widget_size_for`, `bounds_at`, `crates/flare/ui/tape_chip.slint`. Held by

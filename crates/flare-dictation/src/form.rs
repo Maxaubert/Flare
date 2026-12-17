@@ -50,7 +50,7 @@ pub const DONE_SPEED: f64 = 1.5;
 pub const R_SILENT: f32 = 24.0;
 pub const R_PILL_SWELL: f32 = 40.0;
 /// Lava's droplets spread past the base radius, so its swell is smaller for the same 140 px or so across.
-pub const R_LAVA_SWELL: f32 = 26.0;
+pub const R_LAVA_SWELL: f32 = 30.0;
 
 const PI: f32 = std::f32::consts::PI;
 const TAU: f32 = std::f32::consts::TAU;
@@ -881,36 +881,64 @@ impl Lava {
                     [body[0] * a, body[1] * a, body[2] * a, a];
             }
         }
-        // Reads the grid between its nodes: the alpha first, the colours only where there is some.
-        let read = |x: f32, y: f32| -> Option<[f32; 4]> {
-            let (u, v) = (x / G + n as f32, y / G + n as f32);
-            if u < 0.0 || v < 0.0 || u >= (gw - 1) as f32 || v >= (gw - 1) as f32 {
-                return None;
-            }
-            let (i, j) = (u as usize, v as usize);
-            let (fu, fv) = (u - i as f32, v - j as f32);
-            let (c00, c10) = (&grid[j * gw + i], &grid[j * gw + i + 1]);
-            let (c01, c11) = (&grid[(j + 1) * gw + i], &grid[(j + 1) * gw + i + 1]);
-            let lerp = |q: usize| {
-                let top = c00[q] + (c10[q] - c00[q]) * fu;
-                let bot = c01[q] + (c11[q] - c01[q]) * fu;
-                top + (bot - top) * fv
-            };
-            let a = lerp(3);
-            if a < 0.02 {
-                return None;
-            }
-            Some([lerp(0), lerp(1), lerp(2), a])
-        };
+        // Reads the grid between its nodes. The column's node and fraction are worked out once per column, and the
+        // grid is first read between its rows once per pixel row (`band`), so a pixel only reads between two nodes.
+        let last = (gw - 1) as f32;
+        let mut band = vec![[0.0f32; 4]; gw];
+        let mut band_y = f32::NAN;
+        let mut band_on = false;
         raster(
             scale,
             cap,
             (hx, hy),
-            |xr| xr - b.dx,
-            |&x, y| {
+            |xr| {
+                let x = xr - b.dx;
+                let u = x / G + n as f32;
+                let i = if u >= 0.0 && u < last {
+                    u as usize
+                } else {
+                    usize::MAX
+                };
+                (x, i, u - i as f32)
+            },
+            |&(x, i, fu), y| {
+                if y != band_y {
+                    band_y = y;
+                    let v = y / G + n as f32;
+                    band_on = v >= 0.0 && v < last;
+                    if band_on {
+                        let j = v as usize;
+                        let fv = v - j as f32;
+                        let (top, bot) = (
+                            &grid[j * gw..(j + 1) * gw],
+                            &grid[(j + 1) * gw..(j + 2) * gw],
+                        );
+                        for ((o, t), d) in band.iter_mut().zip(top).zip(bot) {
+                            for q in 0..4 {
+                                o[q] = t[q] + (d[q] - t[q]) * fv;
+                            }
+                        }
+                    }
+                }
+                let read = || -> Option<[f32; 4]> {
+                    if !band_on || i == usize::MAX {
+                        return None;
+                    }
+                    let (l, r) = (&band[i], &band[i + 1]);
+                    let a = l[3] + (r[3] - l[3]) * fu;
+                    if a < 0.02 {
+                        return None;
+                    }
+                    Some([
+                        l[0] + (r[0] - l[0]) * fu,
+                        l[1] + (r[1] - l[1]) * fu,
+                        l[2] + (r[2] - l[2]) * fu,
+                        a,
+                    ])
+                };
                 let mut out = [0.0f32; 4];
                 over(&mut out, shadow.col, shadow.alpha(x, y));
-                if let Some(f) = read(x, y) {
+                if let Some(f) = read() {
                     let a = f[3];
                     let inv = 1.0 / a;
                     let mut body = [f[0] * inv, f[1] * inv, f[2] * inv];
