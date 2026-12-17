@@ -6420,7 +6420,11 @@ than others").
 Dictation, While dictating, "Dictation look" offers Swelling blob (the default), Lava and Living pill; it is stored as
 `flare.dictation.look` (`blob`, `lava`, `pill`; anything else reads as the blob) and read on every change of the key, so
 the next frame of the in-tab chip and of the any-app widget wears the new look with no restart. Both chips take the
-same look; one chip still shows at a time (rule 1394). The blob's numbers are unchanged by the other looks. Native:
+same look; one chip still shows at a time (rule 1394). A look picked while the widget shows reaches it at once: the
+widget is shown again with its face, so its window takes the look's own square and its body is painted for that square
+even when no frame clock runs (an end face at reduced motion). The blob's numbers are unchanged by the other looks.
+Also held by `a_look_picked_while_the_widget_shows_reaches_it_at_once` (`dictation_ctl.rs`) and
+`a_look_picked_while_a_still_end_face_shows_paints_the_new_body_at_once` (`ui_tests/dictation_widget.rs`). Native:
 `flare_dictation::tape::ChipLook`, `tape::chip_look`, `prefs::KEYS[9]`, `dictation_ctl::page_choose`,
 `Dict::apply_prefs` (`dictation_widget::set_look`), `flare_settings::page::dictation::look_row`. Held by
 `the_chip_wears_the_stored_look_read_live` and `the_switches_and_the_choices_write_their_own_keys` (`dictation_ctl.rs`),

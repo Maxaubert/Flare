@@ -804,9 +804,14 @@ impl Dict {
         let kv = Rc::clone(&self.kv);
         let p = read_prefs(&*kv, &[]);
         let changed = self.prefs != p;
+        let new_look = self.prefs.look != p.look;
         self.prefs = p.clone();
-        // Rule 1684: the widget's chip wears the same look as the in-tab chip, read live.
+        // Rule 1684: the widget's chip wears the same look as the in-tab chip, read live. A widget on screen is
+        // shown again at once, so its window takes the look's own square (a level frame alone never re-places it).
         crate::dictation_widget::set_look(p.look);
+        if new_look && let Some(face) = self.widget.clone() {
+            self.host.widget(Some(&face));
+        }
         if p.enabled {
             self.bring_up();
         }
@@ -4363,6 +4368,31 @@ mod tests {
         r.at(1332.0);
         r.d.on_timer(TimerKey::ChipFrame);
         assert_eq!(r.d.view.blob.kind, tape::ChipLook::Blob);
+        crate::dictation_widget::set_look(tape::ChipLook::Blob);
+    }
+
+    /// Rule 1684: a look picked while the widget shows reaches it at once (its window takes the look's own square),
+    /// not at the widget's next state; the widget is not shown again when the look stays or nothing shows.
+    #[test]
+    fn a_look_picked_while_the_widget_shows_reaches_it_at_once() {
+        let mut r = Rig::on_with_model(false);
+        let face = note_of("Typed into the tab in front");
+        r.d.widget = Some(face.clone());
+        *r.host.faces.borrow_mut() = None;
+        r.d.apply_prefs();
+        assert!(r.host.faces.borrow().is_none(), "the look did not change");
+        r.set("flare.dictation.look", "lava");
+        r.d.apply_prefs();
+        assert_eq!(
+            *r.host.faces.borrow(),
+            Some(face),
+            "the widget shows again in the new look"
+        );
+        r.d.widget = None;
+        *r.host.faces.borrow_mut() = None;
+        r.set("flare.dictation.look", "pill");
+        r.d.apply_prefs();
+        assert!(r.host.faces.borrow().is_none(), "no widget, nothing shown");
         crate::dictation_widget::set_look(tape::ChipLook::Blob);
     }
 

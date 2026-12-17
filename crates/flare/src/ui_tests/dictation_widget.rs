@@ -1635,3 +1635,33 @@ fn a_look_picked_after_the_widget_was_made_takes_its_own_square() {
     expect(ChipLook::Pill, "switched to the pill while showing");
     set_look(ChipLook::Blob);
 }
+
+/// Rule 1684: a look picked while an end face holds still (reduced motion, so no frame clock) paints the new look's
+/// body for its new square at once, not the old look's body in the new window.
+#[test]
+#[cfg(windows)]
+fn a_look_picked_while_a_still_end_face_shows_paints_the_new_body_at_once() {
+    use crate::dictation_widget::set_look;
+    use flare_dictation::tape::ChipLook;
+    let s = 1.0f32;
+    let displays = Rc::new(RefCell::new(monitor(0, f64::from(s))));
+    let rig = Rig::new(0, displays);
+    set_look(ChipLook::Blob);
+    show(&listening("", 0.0));
+    crate::dictation_widget::force_reduced();
+    let done = OverlayState::Sent { to: "tab 2".into() };
+    show(&done);
+    let g = settle_and_read(&rig, s, 120);
+    assert!(!g.blob_form, "the blob first");
+    let blob_side = g.blob_side;
+    set_look(ChipLook::Lava);
+    show(&done);
+    let g = settle_and_read(&rig, s, 120);
+    assert!(g.blob_form, "Lava's body, painted at once");
+    assert!(
+        g.blob_side > blob_side,
+        "Lava's square ({}) is the blob's ({blob_side}) or smaller",
+        g.blob_side
+    );
+    set_look(ChipLook::Blob);
+}

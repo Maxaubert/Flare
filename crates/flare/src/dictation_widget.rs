@@ -1844,6 +1844,11 @@ pub fn set(face: Option<&OverlayState>, inks: &dyn Fn() -> Option<Inks>, e2e: bo
             let size = size_of(&w.comp, &f, w.comp.get_flat());
             if !was_shown || size != w.size {
                 w.place(size);
+                // A new look's square (rule 1684): its blob is painted for the new slot now, even with the frame
+                // clock stopped (an end face at reduced motion).
+                if was_shown && w.comp.get_face() != 0 {
+                    w.push_blob(&f);
+                }
             }
         }
         w.face = Some(f.clone());
@@ -1968,6 +1973,9 @@ pub struct Geometry {
     pub chip: (f32, f32, f32, f32),
     pub picker: (f32, f32, f32, f32),
     pub toast: Option<(f32, f32, f32, f32)>,
+    /// Whether the painted body on the card is one of the forms (rule 1684), and its square's side.
+    pub blob_form: bool,
+    pub blob_side: f32,
 }
 
 #[cfg(test)]
@@ -1996,8 +2004,20 @@ pub fn geometry() -> Option<Geometry> {
                     c.get_toast_h(),
                 )
             }),
+            blob_form: c.get_blob().form,
+            blob_side: c.get_blob().side,
         })
     })
+}
+
+/// Holds the card still whatever the system says (tests only).
+#[cfg(test)]
+pub fn force_reduced() {
+    WIDGET.with(|cell| {
+        if let Some(w) = cell.borrow().as_ref() {
+            w.comp.global::<Motion>().set_reduced(true);
+        }
+    });
 }
 
 /// Turns the card's motion on whatever the system says, so a test sees every animation (tests only).
