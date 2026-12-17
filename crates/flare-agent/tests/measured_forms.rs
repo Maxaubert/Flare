@@ -458,3 +458,64 @@ fn an_ask_row_without_the_rule_above_is_no_form() {
         assert!(extract_question(&rows).is_none(), "{name}");
     }
 }
+
+/// Rule 1507 on 2.1.351's measured pages: a stale frame of a form page with newer output under it (the session's own
+/// rows after the form ended, a permission box, a tool line) gives no question, no form and no choice or review prompt,
+/// so no digest covers it and no key goes to it. A stale page above a newer page reads as the newer one.
+#[test]
+fn a_stale_2_1_351_page_above_newer_output_is_no_question() {
+    let after: Vec<String> = at("form3/final")
+        .into_iter()
+        .skip_while(|r| !r.starts_with("● Answered"))
+        .collect();
+    assert!(after.len() > 5, "the rows after the form");
+    let permission = words(&[
+        "╭──────────────────────────────────────────╮",
+        "│ Bash command                             │",
+        "│   rm -rf build                           │",
+        "│ Do you want to proceed?                  │",
+        "│ ❯ 1. Yes                                 │",
+        "│   2. Yes, and don't ask again            │",
+        "│   3. No                                  │",
+        "╰──────────────────────────────────────────╯",
+    ]);
+    for page in [
+        "form3/q1-initial",
+        "form3/q2-right",
+        "form3/review-right",
+        "max150/q1-00-start",
+        "max150/review-00-start",
+        "plan1/m1-00-start",
+    ] {
+        let page_rows = at(page);
+        assert!(extract_question(&page_rows).is_some(), "{page} alone reads");
+        for (what, under) in [
+            ("the rows after the form", after.clone()),
+            ("a permission box", permission.clone()),
+            ("a tool line", words(&["● Bash(rm -rf build)"])),
+        ] {
+            let mut rows = page_rows.clone();
+            rows.extend(under);
+            assert_eq!(extract_question(&rows), None, "{page} under {what}");
+            assert!(read_form(&rows).is_none(), "{page} under {what}");
+            assert!(
+                live_prompt(&rows)
+                    .is_none_or(|p| !matches!(p.kind, PromptKind::Choice | PromptKind::Review)),
+                "{page} under {what}"
+            );
+        }
+    }
+    let mut both = at("form3/q1-initial");
+    both.extend(at("form3/q2-right"));
+    assert_eq!(
+        extract_question(&both),
+        Some(ShownQuestion::Text(
+            "What is your favourite colour? Type it if it is not listed.".to_string()
+        ))
+    );
+    let live = live_prompt(&both).expect("the newer page's prompt");
+    assert_eq!(
+        live.digest,
+        live_prompt(&at("form3/q2-right")).unwrap().digest
+    );
+}
