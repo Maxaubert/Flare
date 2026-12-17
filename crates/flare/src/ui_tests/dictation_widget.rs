@@ -229,6 +229,69 @@ fn the_window_takes_each_faces_size() {
     );
 }
 
+/// Rule 1690: a form's window is its own square, 96 px each side of the centre (80 flat), the slot's foot 82 px up
+/// (66 flat), and its anchor is that foot, so the window stands on the work area's foot. A toast sits 8 px above the
+/// form's 90 px reach; the picker keeps its own size.
+#[test]
+fn a_form_takes_its_own_square_and_anchor() {
+    use crate::dictation_widget::{anchor_of, widget_size_for};
+    use flare_dictation::tape::ChipLook;
+    for look in [ChipLook::Lava, ChipLook::Pill] {
+        assert_eq!(
+            widget_size_for(look, None, None, false),
+            WidgetSize {
+                w: 192,
+                h: 192,
+                foot: 82
+            }
+        );
+        assert_eq!(anchor_of(look), 82);
+        assert_eq!(
+            widget_size_for(look, None, Some((300, 26)), false),
+            WidgetSize {
+                w: 336,
+                h: 82 + 90 + 8 + 26 + 14,
+                foot: 82
+            }
+        );
+        assert_eq!(widget_size_for(look, None, Some((20, 26)), false).w, 192);
+        assert_eq!(
+            widget_size_for(look, None, None, true),
+            WidgetSize {
+                w: 160,
+                h: 160,
+                foot: 66
+            }
+        );
+        assert_eq!(
+            widget_size_for(look, Some(284), None, false),
+            widget_size(Some(284), None, false)
+        );
+        // The window's foot is the work area's: the anchor less the window's own foot.
+        let work = Bounds {
+            x: 0,
+            y: 0,
+            w: 1920,
+            h: 1040,
+        };
+        for s in SCALES {
+            let s = f64::from(s);
+            let b = crate::dictation_widget::bounds_at(
+                work,
+                s,
+                widget_size_for(look, None, None, false),
+                anchor_of(look),
+            );
+            assert_eq!(b.y + b.h, 1040, "scale {s}");
+        }
+    }
+    assert_eq!(anchor_of(ChipLook::Blob), 22);
+    assert_eq!(
+        widget_size_for(ChipLook::Blob, None, None, false),
+        widget_size(None, None, false)
+    );
+}
+
 #[test]
 fn the_inks_are_handed_over_at_each_outside_start_only() {
     let transcribing = face_of(&OverlayState::Transcribing);
@@ -1179,6 +1242,28 @@ fn foot_on_screen(b: Bounds, scale: f32, r: (f32, f32, f32, f32)) -> (f64, f64) 
 #[test]
 #[cfg(windows)]
 fn the_chip_holds_one_spot_for_every_face_at_all_eight_scales() {
+    one_spot_for_every_face(flare_dictation::tape::ChipLook::Blob);
+}
+
+/// Rule 1691 with rule 1395: Lava and the Living pill hold one spot too, their slot's foot on the look's own anchor
+/// (82 css px up, so the window stands on the work area's foot and the loudest body fits about the centre), and the
+/// toast sits 8 px above the look's reach, at all eight scales.
+#[test]
+#[cfg(windows)]
+fn each_form_holds_one_spot_for_every_face_at_all_eight_scales() {
+    for look in [
+        flare_dictation::tape::ChipLook::Lava,
+        flare_dictation::tape::ChipLook::Pill,
+    ] {
+        one_spot_for_every_face(look);
+    }
+}
+
+#[cfg(windows)]
+fn one_spot_for_every_face(look: flare_dictation::tape::ChipLook) {
+    crate::dictation_widget::set_look(look);
+    let lift = f64::from(crate::dictation_widget::anchor_of(look));
+    let above = f64::from(look.reach()) + 8.0;
     for s in SCALES {
         let s64 = f64::from(s);
         // A second monitor with an odd work-area width.
@@ -1220,7 +1305,7 @@ fn the_chip_holds_one_spot_for_every_face_at_all_eight_scales() {
                         (got.0 - a.0).abs() <= 1.0 + 1e-3,
                         "{at}: the toast is off the chip's centre: {got:?} vs {a:?}"
                     );
-                    let want = a.1 - 46.0 * s64;
+                    let want = a.1 - above * s64;
                     assert!(
                         (got.1 - want).abs() <= 1.0,
                         "{at}: the toast's foot is not 8 px above the largest blob: {} vs {want}",
@@ -1293,7 +1378,7 @@ fn the_chip_holds_one_spot_for_every_face_at_all_eight_scales() {
             (a.0 - mid2).abs() <= 2.0,
             "scale {s}: {a:?} vs the centre {mid2}"
         );
-        let foot = f64::from(work.y + work.h) - (22.0 * s64).round();
+        let foot = f64::from(work.y + work.h) - (lift * s64).round();
         assert!(
             (a.1 - foot).abs() < 0.02,
             "scale {s}: bottom {} vs {foot}",
@@ -1301,6 +1386,7 @@ fn the_chip_holds_one_spot_for_every_face_at_all_eight_scales() {
         );
         drop(rig);
     }
+    crate::dictation_widget::set_look(flare_dictation::tape::ChipLook::Blob);
 }
 
 /// Rule 1395: winit's undecorated window keeps `WS_CAPTION`, so Windows holds it to its minimum tracking size and a
@@ -1490,4 +1576,103 @@ mod mac_panel {
         assert_eq!(p.handed_back, vec![777]);
         assert!(!p.active);
     }
+}
+
+/// Rule 1690: the widget is made once and kept, so a look picked between dictations (or during one) must reach the
+/// window already made: its square, its foot on the work area and the slot's anchor follow the look on the next show,
+/// and on the next frame while it shows.
+#[test]
+#[cfg(windows)]
+fn a_look_picked_after_the_widget_was_made_takes_its_own_square() {
+    use crate::dictation_widget::{anchor_of, set_look};
+    use flare_dictation::tape::ChipLook;
+    let s = 1.5f32;
+    let displays = Rc::new(RefCell::new(monitor(0, f64::from(s))));
+    let work = displays.borrow().work;
+    let rig = Rig::new(0, displays);
+    let expect = |look: ChipLook, at: &str| {
+        let g = settle_and_read(&rig, s, 120);
+        let side = if look == ChipLook::Blob {
+            (80, 72)
+        } else {
+            (192, 192)
+        };
+        let want = (
+            (f64::from(side.0) * f64::from(s)).round() as i32,
+            (f64::from(side.1) * f64::from(s)).round() as i32,
+        );
+        assert!(
+            (g.bounds.w - want.0).abs() <= 1 && (g.bounds.h - want.1).abs() <= 1,
+            "{at}: {look:?} window {:?}, want {want:?}",
+            g.bounds
+        );
+        assert_eq!(
+            g.bounds.y + g.bounds.h,
+            work.y + work.h,
+            "{at}: the window stands on the work area's foot"
+        );
+        let foot = foot_on_screen(g.bounds, s, g.chip).1;
+        let want = f64::from(work.y + work.h) - f64::from(anchor_of(look)) * f64::from(s);
+        assert!(
+            (foot - want).abs() <= 1.0,
+            "{at}: {look:?} slot foot {foot}, want {want}"
+        );
+    };
+    set_look(ChipLook::Blob);
+    show(&listening("", 0.0));
+    expect(ChipLook::Blob, "first show");
+    crate::dictation_widget::set(None, &|| None, true);
+    crate::ui_harness::advance_clock(800);
+    set_look(ChipLook::Lava);
+    show(&listening("", 0.0));
+    expect(ChipLook::Lava, "shown again after the switch");
+    // Switched while it shows: the next frame takes the pill's square (the same as Lava's) and back to the blob's.
+    set_look(ChipLook::Blob);
+    show(&listening("", 0.3));
+    expect(ChipLook::Blob, "switched back while showing");
+    set_look(ChipLook::Pill);
+    show(&listening("", 0.3));
+    expect(ChipLook::Pill, "switched to the pill while showing");
+    set_look(ChipLook::Blob);
+}
+
+/// Rule 1690: a look picked while the widget shows reaches it at once, with no new state from the service: its window
+/// takes the look's own square, a still end face (reduced motion, so no frame clock) is painted in the new look for
+/// that square, and a chip that has already left beside its toast does not come back.
+#[test]
+#[cfg(windows)]
+fn a_look_picked_while_the_widget_shows_reaches_it_at_once() {
+    use crate::dictation_widget::set_look;
+    use flare_dictation::service::Tone;
+    use flare_dictation::tape::ChipLook;
+    let s = 1.0f32;
+    let displays = Rc::new(RefCell::new(monitor(0, f64::from(s))));
+    let rig = Rig::new(0, displays);
+    set_look(ChipLook::Blob);
+    show(&listening("", 0.0));
+    crate::dictation_widget::force_reduced();
+    show(&OverlayState::Sent { to: "tab 2".into() });
+    let g = settle_and_read(&rig, s, 120);
+    assert!(!g.blob_form, "the blob first");
+    assert_eq!(g.bounds.w, 80, "the blob's square: {:?}", g.bounds);
+    let blob_side = g.blob_side;
+    set_look(ChipLook::Lava);
+    let g = settle_and_read(&rig, s, 120);
+    assert!(g.blob_form, "Lava's body, painted at once");
+    assert!(
+        g.blob_side > blob_side,
+        "Lava's square ({}) is the blob's ({blob_side}) or smaller",
+        g.blob_side
+    );
+    assert_eq!(g.bounds.w, 192, "Lava's own square: {:?}", g.bounds);
+    // A quiet end: the chip leaves at once and its toast stays; a new look leaves the chip gone.
+    show(&OverlayState::Note {
+        message: "Still transcribing".into(),
+        tone: Tone::Quiet,
+    });
+    crate::ui_harness::advance_clock(800);
+    assert_eq!(settle_and_read(&rig, s, 120).face, 0, "the quiet chip left");
+    set_look(ChipLook::Pill);
+    assert_eq!(settle_and_read(&rig, s, 120).face, 0, "the chip stays gone");
+    set_look(ChipLook::Blob);
 }

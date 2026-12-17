@@ -29,6 +29,8 @@ objc2.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+# The chip looks' previews (an ignored test writes them as PNG).
+png.workspace = true
 
 [[bin]]
 name = "flare-parakeet-host"

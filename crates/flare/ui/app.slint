@@ -1285,6 +1285,10 @@ export component AppWindow inherits Window {
     in property <bool> dict-starting: false;
     // The chip's blob, one frame of it (flare_dictation::tape::BlobLook, from the chip's frame clock).
     in property <ChipBlob> dict-blob: { side: 60, r: 12.5 };
+    // The look's slot (rule 1690): its foot above the terminal area's foot, and how far above it the largest body
+    // reaches (the toast sits 8 px above that). The blob's 16 and 38 px; a form's slot sits higher.
+    in property <length> dict-lift: 16px;
+    in property <length> dict-reach: ChipGeo.reach;
     in property <bool> dict-leaving: false;
     in property <string> dict-label;
     in property <string> dict-live-text;
@@ -1668,14 +1672,15 @@ export component AppWindow inherits Window {
                             face: root.dict-face;
                             starting: root.dict-starting;
                             blob: root.dict-blob;
+                            lift: root.dict-lift;
                             leaving: root.dict-leaving;
                             label: root.dict-label;
                             description: root.dict-live-text;
                         }
-                        // The toast: centred on the terminal area, its bottom 8 px above the largest blob.
+                        // The toast: centred on the terminal area, its bottom 8 px above the largest body.
                         dict-note-box := DictToast {
                             x: Px.snap((parent.width - self.width) / 2);
-                            y: Px.snap(parent.height - 16px - ChipGeo.reach - 8px - self.height);
+                            y: Px.snap(parent.height - root.dict-lift - root.dict-reach - 8px - self.height);
                             text: root.dict-note;
                             closable: root.dict-note-closable;
                             close => { root.dict-note-close(); }

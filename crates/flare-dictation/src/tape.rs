@@ -10,6 +10,11 @@
 //! microphone draws on a dark disc. Reduced motion: a steady blob, the level shown by brightness only.
 //!
 //! Source: the mockup's `faceState`, `stepLevels` and `VARIANTS[0].draw` (2026-12-16).
+//!
+//! The chip wears one of three looks (the "Dictation look" setting, rule 1690): the swelling blob (the default), Lava
+//! or the Living pill (Max's picks of round 4, 2026-12-17, variants 12 and 10 of
+//! `docs/mockups/2026-12-17-chip-round4/index.html`). The two newer looks are painted by [`crate::form`] through the
+//! same [`paint`]; [`chip_look`] picks the look's numbers for a face.
 
 /// The Siri palette, fixed (not theme tokens: rule 1393 is amended for the blob).
 pub const SIRI: [[u8; 3]; 6] = [
@@ -65,6 +70,79 @@ pub const GONE_MS: u64 = 330;
 pub const REDUCED_CUT_MS: u64 = 1200;
 
 const TAU: f64 = std::f64::consts::TAU;
+
+/// The chip's look, as the "Dictation look" setting stores it (`flare.dictation.look`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ChipLook {
+    /// The swelling blob (Max's pick of 2026-12-16): the default.
+    #[default]
+    Blob,
+    /// Six coloured droplets that melt into one gooey body (round 4, variant 12).
+    Lava,
+    /// A drop of flowing rainbow that stretches into a wide pill (round 4, variant 10).
+    Pill,
+}
+
+/// The room below (and around) the centre of a Lava or Living pill chip, in css px: the painted square is twice
+/// this, so the loudest body (about 150 px across) and its aura fit about one fixed centre.
+pub const FORM_CAP: f32 = 96.0;
+/// How far above the slot's bottom the largest Lava or Living pill body reaches: a toast sits 8 px above it.
+pub const FORM_REACH: f32 = 90.0;
+
+impl ChipLook {
+    /// The three looks, in the setting's order.
+    pub const ALL: [ChipLook; 3] = [ChipLook::Blob, ChipLook::Lava, ChipLook::Pill];
+
+    /// The stored value.
+    pub fn id(self) -> &'static str {
+        match self {
+            ChipLook::Blob => "blob",
+            ChipLook::Lava => "lava",
+            ChipLook::Pill => "pill",
+        }
+    }
+
+    /// The setting's words for it.
+    pub fn name(self) -> &'static str {
+        match self {
+            ChipLook::Blob => "Swelling blob",
+            ChipLook::Lava => "Lava",
+            ChipLook::Pill => "Living pill",
+        }
+    }
+
+    /// The look a stored value names; anything else (missing, damaged, an older build's) is the blob.
+    pub fn of_id(id: &str) -> ChipLook {
+        ChipLook::ALL
+            .into_iter()
+            .find(|l| l.id() == id)
+            .unwrap_or_default()
+    }
+
+    /// Lava and the Living pill: the round 4 forms, painted by [`crate::form`].
+    pub fn is_form(self) -> bool {
+        self != ChipLook::Blob
+    }
+
+    /// The in-tab slot's bottom edge above the terminal area's foot: 16 px for the blob; for a form, high enough that
+    /// the painted square (`FORM_CAP` below the centre) ends on the foot.
+    pub fn tab_lift(self) -> f32 {
+        if self.is_form() {
+            FORM_CAP - SLOT / 2.0
+        } else {
+            16.0
+        }
+    }
+
+    /// How far above the slot's bottom the largest body reaches (the toast sits 8 px above it).
+    pub fn reach(self) -> f32 {
+        if self.is_form() {
+            FORM_REACH
+        } else {
+            REACH
+        }
+    }
+}
 
 /// The smoothed level and how much of it has been heard (the spin's fuel).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -151,6 +229,39 @@ pub struct BlobLook {
     pub palette: [[u8; 3]; 6],
     /// The glow's colour: the palette entry the spin is on.
     pub glow: [u8; 3],
+    /// The look it is painted in; the fields below are the forms' own (Lava and the Living pill).
+    pub kind: ChipLook,
+    /// The face, for the forms' palette and glyph.
+    pub face: ChipFace,
+    /// The forms' clock, in seconds (frozen at 0 with reduced motion).
+    pub t: f64,
+    /// The forms' size level, 0 to 1: the voice while listening, the face's own swell otherwise (the mockup's
+    /// `stateLevel`).
+    pub lv: f32,
+    /// The voice level while listening (the pill's mic fades as it rises), 0 to 1.
+    pub voice: f32,
+    /// The glyph's progress: the check's stroke, the clipboard's fade, the working dots' phase (seconds).
+    pub gp: f32,
+    /// The error's shake, in css px across.
+    pub dx: f32,
+    /// The body's opacity, 0 to 1 (below 1 only with reduced motion, where it carries the level).
+    pub fade: f32,
+}
+
+/// The chip for a face in a `look`: the blob's numbers ([`blob_look`]) or a form's ([`crate::form::form_look`]).
+pub fn chip_look(
+    look: ChipLook,
+    face: ChipFace,
+    starting: bool,
+    level: &BlobLevel,
+    now_ms: f64,
+    face_ms: f64,
+    reduced: bool,
+) -> BlobLook {
+    match look {
+        ChipLook::Blob => blob_look(face, starting, level, now_ms, face_ms, reduced),
+        _ => crate::form::form_look(look, face, starting, level, now_ms, face_ms, reduced),
+    }
 }
 
 /// The blob for a face: `now_ms` is the frame clock (breath and spin), `face_ms` how long the face has shown.
@@ -269,6 +380,9 @@ pub struct Painted {
 /// round a gradient or clip to a circle, so the chip shows this image instead of building the blob from Slint
 /// gradients. `cap` is the room below the centre in css px: the square is `2 * cap` wide and the glow stops there.
 pub fn paint(look: &BlobLook, light: bool, scale: f32, cap: f32) -> Painted {
+    if look.kind.is_form() {
+        return crate::form::paint(look, light, scale, cap);
+    }
     let scale = if scale.is_finite() && scale > 0.0 {
         scale
     } else {
@@ -395,7 +509,7 @@ fn erfc(x: f32) -> f32 {
 }
 
 /// The mockup's ease: cubic out, clamped.
-fn ease(x: f64) -> f64 {
+pub(crate) fn ease(x: f64) -> f64 {
     1.0 - (1.0 - x.clamp(0.0, 1.0)).powi(3)
 }
 

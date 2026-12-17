@@ -274,7 +274,7 @@ mod tests {
         // Rule 1470 added the two recent folder rows.
         assert_eq!(
             n,
-            54 + usize::from(crate::page::agents::device_section_drawn())
+            55 + usize::from(crate::page::agents::device_section_drawn())
         );
         assert!(
             settings_index(&IndexEnv {
@@ -520,9 +520,9 @@ mod tests {
         };
         assert_eq!(count(true, false), 0);
         assert_eq!(count(false, false), 0);
-        // Eight dictation rows, From any app (N12, N31), and the GPU row with NVIDIA.
-        assert_eq!(count(false, true), 9);
-        assert_eq!(count(true, true), 10);
+        // Nine dictation rows (the look since 2026-12-17), From any app (N12, N31), and the GPU row with NVIDIA.
+        assert_eq!(count(false, true), 10);
+        assert_eq!(count(true, true), 11);
     }
 
     #[test]

@@ -91,6 +91,8 @@ pub struct Prefs {
     /// The active model's id, `""` when none was chosen.
     pub model: String,
     pub anywhere: bool,
+    /// The chip's look: `blob`, `lava` or `pill` (rule 1690).
+    pub look: String,
 }
 
 impl Default for Prefs {
@@ -105,6 +107,7 @@ impl Default for Prefs {
             sounds: true,
             model: String::new(),
             anywhere: true,
+            look: "blob".to_string(),
         }
     }
 }
@@ -356,7 +359,39 @@ fn while_rows(d: &DictationData) -> Vec<BlockModel> {
             switch_row(def("dictation-sounds"), d.prefs.sounds),
             on,
         )),
+        BlockModel::Row(dimmed(look_row(d), on)),
     ]
+}
+
+/// The look the chip wears while you dictate (rule 1690): the swelling blob, Lava or the Living pill. A value the
+/// list does not know reads as the blob.
+pub const LOOKS: [(&str, &str); 3] = [
+    ("blob", "Swelling blob"),
+    ("lava", "Lava"),
+    ("pill", "Living pill"),
+];
+
+fn look_row(d: &DictationData) -> RowModel {
+    let value = if LOOKS.iter().any(|(id, _)| *id == d.prefs.look) {
+        d.prefs.look.clone()
+    } else {
+        "blob".to_string()
+    };
+    plain_row(
+        def("dictation-look"),
+        Control::Select {
+            value,
+            options: LOOKS
+                .iter()
+                .map(|(id, name)| Opt {
+                    id: id.to_string(),
+                    name: name.to_string(),
+                    face: String::new(),
+                    vendor: String::new(),
+                })
+                .collect(),
+        },
+    )
 }
 
 /// The media pause switch: off and dimmed, with the reason as its sub, where the system cannot pause (macOS).
@@ -644,6 +679,65 @@ mod tests {
             }
         }
         out
+    }
+
+    /// Rule 1690: the look row sits in While dictating with the three looks; a stored value it does not know reads as
+    /// the blob, and it dims with dictation off like its neighbours.
+    #[test]
+    fn the_look_row_offers_the_blob_lava_and_the_living_pill() {
+        with_env(true, |env| {
+            for (stored, shown) in [
+                ("blob", "blob"),
+                ("lava", "lava"),
+                ("pill", "pill"),
+                ("sun", "blob"),
+                ("", "blob"),
+            ] {
+                let mut d = data(true);
+                d.prefs.look = stored.to_string();
+                let s = sections(env, &d);
+                let while_ids: Vec<&str> = s
+                    .iter()
+                    .find(|x| x.id == "while")
+                    .unwrap()
+                    .blocks
+                    .iter()
+                    .filter_map(|b| match b {
+                        BlockModel::Row(r) => Some(r.id),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(
+                    while_ids,
+                    [
+                        "dictation-pause-media",
+                        "dictation-sounds",
+                        "dictation-look"
+                    ]
+                );
+                let row = rows(&s)
+                    .into_iter()
+                    .find(|r| r.id == "dictation-look")
+                    .unwrap();
+                assert_eq!(row.label, "Dictation look");
+                match &row.control {
+                    Control::Select { value, options } => {
+                        assert_eq!(value, shown, "{stored}");
+                        let names: Vec<&str> = options.iter().map(|o| o.name.as_str()).collect();
+                        assert_eq!(names, ["Swelling blob", "Lava", "Living pill"]);
+                    }
+                    other => panic!("not a select: {other:?}"),
+                }
+                assert!(!row.off);
+            }
+            let s = sections(env, &data(false));
+            let row = rows(&s)
+                .into_iter()
+                .find(|r| r.id == "dictation-look")
+                .unwrap();
+            assert!(row.off, "dims with dictation off");
+        });
+        assert_eq!(Prefs::default().look, "blob");
     }
 
     #[test]

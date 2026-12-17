@@ -685,3 +685,44 @@ Deviations from the mockup, and why:
   software renderer (the fallback and every test) cannot round a gradient or clip to a circle, and Slint has no conic
   gradient or blur filter. The glyphs and the disc are Slint items.
 - Kept, starting (a dim silent blob) and quiet (no glyph) have no face in the mockup; they follow done by analogy.
+
+### 13.2 Lava and the Living pill: the "Dictation look" setting (Max, 2026-12-17)
+
+After round 4 of mockups (`docs/mockups/2026-12-17-chip-round4/index.html`) Max picked **12 Lava** and **10 Living
+pill** and asked for both to be built as options beside the blob. Settings, Dictation, While dictating, "Dictation
+look": Swelling blob (default), Lava, Living pill (`flare.dictation.look`, rule 1690). Both chips use the chosen look.
+
+What was built (`crates/flare-dictation/src/form.rs`, painted through `tape::paint` like the blob):
+
+| What | Lava | Living pill |
+|---|---|---|
+| Form | a centre disc and six droplets, each blurred (sigma `max(5, 0.24 R)`), laid over each other and cut at 0.34 to 0.60 of the field's alpha, colour saturated 1.45 | a capsule `R (1 + 0.1 e)` by `R (1 - 0.5 e)` whose top and bottom ripple with the voice, filled with two runs of the palette sliding right |
+| Size | `R = 24 + 30 v`: about 46 px silent, about 140 px loud (the droplets spread past R) | `R = 24 + 40 v`: a 48 px drop silent, about 141 x 64 px loud |
+| Centre | the droplets are moved by their area-weighted centre, then by the opaque body's own centre (2 px grid): within 2 px of the anchor | symmetric about the anchor |
+| Inside | a lit spot up left and a deep rim (the two-circle radial shade), a tinted glint | a tinted top light and deep bottom, a pale and a deep voice ribbon, a tinted glint |
+| Around | an aura of the body blurred again behind it, a tinted under-shadow | a colour aura hugging the skin, a tinted under-shadow |
+| Silence | a small round drop | a round drop with a small dark mic that fades as the voice rises (`0.78 (1 - ease(1.6 v))`) |
+| Working | droplets turn faster at a fixed spread, three dark dots | a calm ripple, three dark dots |
+| Done | mint palette, a pop, a dark check (whole at 400 ms: the mockup's curve run 1.5 times faster) | the same |
+| Error | ember palette, a short shake (6 px, gone in under a second), a dark '!' | the same |
+| Kept | the listening palette, a dark clipboard faded in (not in the mockup) | the same |
+| Quiet, starting | a calm drop, no glyph; starting is dimmed by the chip as for the blob | the same |
+| Reduced motion | still: one size per face, no shake, glyphs whole; the level is the body's opacity (0.6 to 1) | the same |
+
+Placement: each look has its own fixed slot. A form needs about 96 css px of room about its centre, so in a tab the
+slot's foot is 82 px up (the blob's is 16), and the widget's window is 192 x 192 (160 x 160 on a flat surface)
+standing on the work area's foot with the slot's foot 82 px up; the blob keeps 80 x 72 and 22 px. A toast sits 8 px
+above the form's 90 px reach.
+
+Deviations from the mockup, and why:
+- Lava's body drifted off its anchor in the mockup (its droplets' centre of mass wandered); here it is held on it.
+- Lava swells by `30 v` instead of `40 v`: the droplets spread past R, so `40 v` made it about 190 px across (`30 v` is about 136 px on average, 145 at most).
+- The canvas blurs are approximated: a disc blurred by sigma is a smoothstep over 4 sigma; the auras and the glint
+  are soft steps of a distance. Lava's field is taken on a 2 css px grid and read between, to stay under 2 ms.
+- The glyphs are painted into the image (dark tinted glass), not drawn by Slint.
+- Kept and quiet have no face in the mockup; they follow listening.
+
+Previews beside the mockup: `docs/mockups/2026-12-17-chip-round4/rust-previews/` holds `lava-sheet.png`,
+`pill-sheet.png` and `blob-sheet.png` (silent, talking, loud, working, done, error and kept over the mockup's dark and
+light grounds). `cargo test -p flare-dictation --lib form::tests::write_previews -- --ignored` writes them again, plus
+one file per state and ground that is not committed.

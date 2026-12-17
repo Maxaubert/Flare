@@ -861,6 +861,7 @@ mod tests {
             sounds: false,
             model: "tiny".into(),
             anywhere: true,
+            look: Default::default(),
         }
     }
 

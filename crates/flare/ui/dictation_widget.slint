@@ -101,6 +101,9 @@ export component DictationWidget inherits Window {
     in property <length> win-w: 80px;
     in property <length> win-h: 72px;
     in property <length> foot: 22px;
+    // How far above the slot's foot the look's largest body reaches (Rust, `ChipLook::reach`): the toast sits 8 px
+    // above it.
+    in property <length> reach: ChipGeo.reach;
     // The surface has no per-pixel alpha: the window is the boxes' ground, square, with no shadow and no morph.
     in property <bool> flat: false;
 
@@ -182,10 +185,10 @@ export component DictationWidget inherits Window {
         description: root.words;
     }
 
-    // The toast, 8 px above the largest blob, centred.
+    // The toast, 8 px above the largest body, centred.
     note := DictToast {
         x: Px.snap((root.width - self.width) / 2);
-        y: Px.snap(root.bottom - ChipGeo.reach - 8px - self.height);
+        y: Px.snap(root.bottom - root.reach - 8px - self.height);
         visible: root.toast != "" && !root.picking;
         text: root.toast;
         surface: root.surface;

@@ -479,8 +479,9 @@ mod tests {
             }
             let w = scene.phys.0;
             let s = |css: f32| (css * scale).round() as u32;
-            // Every model row has its name and sub line: two bands of ink each, in the name column.
-            let runs = ink_runs(&pixels, w, (s(348.0), s(520.0)), (s(160.0), s(480.0)));
+            // Every model row has its name and sub line: two bands of ink each, in the name column (the band reaches
+            // 60 px further down since While dictating gained the look row, rule 1690).
+            let runs = ink_runs(&pixels, w, (s(348.0), s(520.0)), (s(160.0), s(540.0)));
             assert!(
                 runs >= 10,
                 "the models card holds {runs} lines of ink at {scale}"

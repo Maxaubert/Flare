@@ -17,6 +17,10 @@
 // light ground the hairline and the soft shadow) is one image Rust paints each frame (`tape::paint`), as the mockup's
 // canvas draws it: Slint's software renderer (the fallback and every test) cannot round a gradient or clip to a
 // circle, and Slint has no conic gradient or blur filter. The glyphs and their dark disc are Slint items.
+//
+// The "Dictation look" setting (rule 1690) may pick Lava or the Living pill instead (flare_dictation::form): the same
+// painted image, larger, in its own slot (`lift` from Rust: 82 px in a tab), with its dark glyphs painted into it, so
+// the white glyphs and the disc below stay out (`blob.form`).
 import { Theme, Px, Motion, ChipInk } from "theme.slint";
 
 // A stroked glyph in a 24-unit box drawn at `size` (the WidgetIcon pattern: Slint fits a stroked Path into its box
@@ -109,6 +113,9 @@ export global ChipGeo {
 export struct ChipBlob {
     body: image,
     side: float,
+    // Lava or the Living pill (rule 1690): Rust paints the glyphs into `body` as dark tinted glass, so the white
+    // glyphs and their dark disc below stay out.
+    form: bool,
     r: float,
     check: float,
     mark: float,
@@ -185,7 +192,7 @@ export component TapeChip inherits Rectangle {
         }
 
         // The dark disc behind a glyph: 11 px for the check and the clipboard, 12 px for the microphone.
-        if root.face >= 3 && root.face <= 5 : Rectangle {
+        if !root.blob.form && root.face >= 3 && root.face <= 5 : Rectangle {
             property <length> dr: (root.face == 5 ? 12px : 11px) * root.k;
             x: 14px - self.dr;
             y: 14px - self.dr;
@@ -198,7 +205,7 @@ export component TapeChip inherits Rectangle {
 
         // Done: the check, 2.2 px white over its dark outline, drawn from computed segment ends. The points
         // (-5, 0.2), (-1.6, 3.6), (5, -3.6) about the centre (14, 14) of a 28-unit box.
-        if root.face == 3 && root.blob.check > 0.001 : Rectangle {
+        if !root.blob.form && root.face == 3 && root.blob.check > 0.001 : Rectangle {
             property <float> p: root.blob.check;
             property <float> ax: 14 - 5;
             property <float> ay: 14 + 0.2;
@@ -236,7 +243,7 @@ export component TapeChip inherits Rectangle {
         }
 
         // Kept: a 15 px white clipboard (stroke 1.7) on its disc, faded in.
-        if root.face == 4 : OutlinedGlyph {
+        if !root.blob.form && root.face == 4 : OutlinedGlyph {
             size: 15px * root.k;
             stroke: 1.7px * root.k;
             outline: 2.4px * root.k;
@@ -248,7 +255,7 @@ export component TapeChip inherits Rectangle {
 
         // Error: a 15 px white microphone (stroke 1.5) that grows from 80 percent as it fades in, then the strike
         // (1.8 px) draws across it from top left.
-        if root.face == 5 : OutlinedGlyph {
+        if !root.blob.form && root.face == 5 : OutlinedGlyph {
             size: 15px * (0.8 + 0.2 * root.blob.mark) * root.k;
             stroke: 1.5px * root.k;
             outline: 2.1px * root.k;
@@ -257,7 +264,7 @@ export component TapeChip inherits Rectangle {
             opacity: root.blob.mark;
             commands: ChipArt.mic;
         }
-        if root.face == 5 && root.blob.strike > 0.001 : Rectangle {
+        if !root.blob.form && root.face == 5 && root.blob.strike > 0.001 : Rectangle {
             property <float> p: root.blob.strike;
             property <string> path: "M" + (14 - 6.5) + " " + (14 - 7) + " L" + (14 - 6.5 + 13 * self.p) + " " + (14 - 7 + 14 * self.p);
             x: 14px - 14px * root.k;
@@ -366,6 +373,9 @@ export component TapeChipPreview inherits Window {
     in-out property <string> label;
     in-out property <string> description;
     in-out property <string> note;
+    // The look's slot and reach (rule 1690): the blob's 16 and 38 px by default.
+    in-out property <length> lift: 16px;
+    in-out property <length> reach: ChipGeo.reach;
     in-out property <bool> closable;
     // The ground behind the chip (the theme's by default; the screenshots set dark and light grounds).
     in-out property <color> ground: Theme.ground;
@@ -403,15 +413,16 @@ export component TapeChipPreview inherits Window {
         face: root.face;
         starting: root.starting;
         blob: root.blob;
+        lift: root.lift;
         leaving: root.leaving;
         label: root.label;
         description: root.description;
     }
 
-    // The in-tab toast: centred, its bottom 8 px above the largest blob (16 + 38 + 8 from the bottom).
+    // The in-tab toast: centred, its bottom 8 px above the largest body (16 + 38 + 8 from the bottom for the blob).
     toast := DictToast {
         x: Px.snap((root.width - self.width) / 2);
-        y: Px.snap(root.height - 16px - ChipGeo.reach - 8px - self.height);
+        y: Px.snap(root.height - root.lift - root.reach - 8px - self.height);
         text: root.note;
         closable: root.closable;
         close => { root.closes += 1; }

@@ -631,7 +631,7 @@ fn every_other_row_key_reaches_the_main_window() {
     }
     // The help and dictation groups are named, so a key moved between owners is a deliberate edit.
     assert_eq!(flare_settings::help_prefs::HELP_KEYS.len(), 3);
-    assert_eq!(flare_dictation::prefs::KEYS.len(), 9);
+    assert_eq!(flare_dictation::prefs::KEYS.len(), 10);
 }
 
 /// Pumps until `done` (the accounts' workers answer through the queue).
