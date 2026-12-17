@@ -6684,3 +6684,9 @@ answered. Held by `an_unread_question_leaves_one_diag_line_with_shapes_and_no_wo
 `a_row_shape_keeps_no_words` and `unread_shape_says_where_the_widget_stops_and_what_is_under_it` (`question_widget.rs`)
 and `the_planner_answers_the_form_in_a_max_like_fullscreen_session` (`measured_forms.rs`). Source: Max's live test,
 2026-12-17.
+
+1695. **The question watch looks within 1 s even when the screen never stops redrawing.** Each output puts the look
+150 ms off, but never past `MAX_WAIT_MS` (1000 ms) after the first output not yet looked at, so a tab that redraws
+without pause (a spinner, a Remote Control status) is still read and its question gets a digest. Held by
+`a_screen_that_never_stops_redrawing_is_still_read_within_the_max_wait` (`question_watch.rs`). Source: Max's live test
+2026-12-17, where the dot got no digest and a sandbox copy of his setup could not reproduce it.
