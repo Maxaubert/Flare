@@ -6390,10 +6390,17 @@ the swatch shows. The card under the pointer, the icon band and the settings ico
 text as before (3, 2 and 2.4 percent). The settings form control (`--p-control`) is the same step off the surface it
 takes off the ground (held so the text reads at 4.5), and on a dark theme the chosen segment (`--p-pressed`) follows
 it with its ink held at 4.5. Every other token is unchanged. They paint the sidebar's tab cards (not the chosen one,
-which keeps the accent pill), the Tab layout preview, the settings cards (`SettingsInk.panel-fill`) and icon tiles
+which keeps the accent tint), the Tab layout preview, the settings cards (`SettingsInk.panel-fill`) and icon tiles
 (`tile-fill`); the quick view's cards are to read `SurfaceInk.card` too. Menus, dialogs and tips keep `--p-side-flat`,
 and the horizontal strip keeps its one-sheet look. Held by `a_picked_surface_is_worn_and_every_ink_on_a_card_still_reads`
 (every preset, twelve picks from pure red to white, black, mid greys and the preset's own accent) and
 `a_readable_surface_pick_is_kept_exactly_and_its_steps_go_toward_the_text` (`chrome.rs`). Source: Max, 2026-12-17 ("a
 last colour option picker that would be for the colour that applies to the tab backgrounds, setting card backgrounds,
 quick view background etc").
+
+1705. **The chosen tab card's icon band is not the Surface.** The chosen sidebar card is the accent tint
+(`Theme.accent-hi` at 14 percent), not the Surface, so its icon band stays the text at 5 percent over that tint, as
+before a Surface existed; only the other cards' bands read `SurfaceInk.band`. The same holds for the Tab layout
+preview's first (chosen) card. A Surface band on the chosen card drew a Surface-coloured square on the accent tint.
+Held by `the_chosen_tab_cards_band_keeps_the_text_over_the_accent_tint` (`tests/theme_slint_text.rs`). Source: review
+of PR 417, 2026-12-17.

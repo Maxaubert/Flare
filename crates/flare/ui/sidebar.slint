@@ -93,12 +93,13 @@ component SideRow inherits Rectangle {
             }
         }
 
-        // The icon band: a square the card's height, a shade lighter than the card.
+        // The icon band: a square the card's height, a shade lighter than the card. The chosen card is the accent
+        // tint, not the Surface, so its band stays the text over that tint (rule 1705).
         Rectangle {
             x: 0px;
             width: 46px;
             height: 46px;
-            background: SurfaceInk.band;
+            background: root.tab.active ? Theme.text.with-alpha(0.05) : SurfaceInk.band;
             AgentIcon {
                 x: (46px - 18px) / 2;
                 y: (46px - 18px) / 2;

@@ -504,7 +504,7 @@ export component DictationTabMarkScene inherits Window {
                 y: 0px;
                 width: 46px;
                 height: 46px;
-                background: SurfaceInk.band;
+                background: i == 0 ? Theme.text.with-alpha(0.05) : SurfaceInk.band;
                 AgentIcon { x: 14px; y: 14px; kind: 0; ink: Theme.side-text; }
             }
             VerticalLayout {

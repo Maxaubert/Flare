@@ -182,3 +182,27 @@ fn there_is_no_segment_property() {
         .collect();
     assert!(seg.is_empty(), "no segment property: {seg:?}");
 }
+
+/// Rule 1705: the chosen tab card is the accent tint, not the Surface, so its icon band stays the text over that tint;
+/// only the other cards' bands take the Surface band (sidebar and its Tab layout preview).
+#[test]
+fn the_chosen_tab_cards_band_keeps_the_text_over_the_accent_tint() {
+    let ui = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui");
+    for (file, line) in [
+        (
+            "sidebar.slint",
+            "background: root.tab.active ? Theme.text.with-alpha(0.05) : SurfaceInk.band;",
+        ),
+        (
+            "tabmark.slint",
+            "background: i == 0 ? Theme.text.with-alpha(0.05) : SurfaceInk.band;",
+        ),
+    ] {
+        let text = fs::read_to_string(ui.join(file)).expect("read the .slint");
+        assert!(text.contains(line), "{file}: {line}");
+        assert!(
+            !text.contains("background: SurfaceInk.band;"),
+            "{file}: no band paints the Surface on the chosen card"
+        );
+    }
+}
