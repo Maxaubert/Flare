@@ -8,6 +8,7 @@ pub mod badge;
 pub mod clock;
 pub mod close;
 pub mod detect;
+pub mod form_widget;
 pub mod hook_state;
 pub mod icon;
 pub mod icon_motion;

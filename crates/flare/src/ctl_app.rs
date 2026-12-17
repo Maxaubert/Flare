@@ -275,6 +275,13 @@ pub enum CtlOp {
         /// As for `BadgeSet`.
         generation: u64,
     },
+    /// The next step of a form answer that `TabAnswer` started (`{"running": run}`): the call's thread asks for it after
+    /// a short wait, until the answer is done or stops (`answer_glue::ctl_tab_answer_step`).
+    TabAnswerStep {
+        plugin: String,
+        tab: String,
+        run: u64,
+    },
     /// `tabs.send` (session bridge, phase 3): one checked line for a Claude tab that waits for a message, then its
     /// Enter, both checked again on the UI thread.
     TabSend {
@@ -516,6 +523,7 @@ impl std::fmt::Debug for CtlRequestBox {
             CtlOp::SessionOf { .. } => "CtlOp::SessionOf",
             CtlOp::TabInput { .. } => "CtlOp::TabInput",
             CtlOp::TabAnswer { .. } => "CtlOp::TabAnswer",
+            CtlOp::TabAnswerStep { .. } => "CtlOp::TabAnswerStep",
             CtlOp::TabSend { .. } => "CtlOp::TabSend",
             CtlOp::LogRefused { .. } => "CtlOp::LogRefused",
             CtlOp::BarShow { .. } => "CtlOp::BarShow",
@@ -1377,14 +1385,31 @@ impl AppDispatcher {
     /// `tabs.answer {tab, id, digest, kind, answer?, tool?, index?, label?}` (session bridge, phase 3): a plugin that
     /// holds `input`, `tabs` and `sessions` answers the question a tab shows. Here the params are checked; the window
     /// checks the tab, the id, the screen and the key just before it presses one digit (`answer_glue`).
+    /// A form answer (several ticks, a typed answer, the review) comes back `{"running": n}` after its first key: this
+    /// thread then waits [`crate::plugin_answer::FORM_STEP_MS`] and asks for the next step, until it is done or stops.
     fn tabs_answer(&self, ctx: &CallContext, params: &Value) -> Result<Value, CtlError> {
-        match self.tabs_answer_op(ctx, params) {
-            Ok(op) => self.ask(op),
+        let op = match self.tabs_answer_op(ctx, params) {
+            Ok(op) => op,
             Err(e) => {
                 self.log_refused(ctx, "answer", params, &e);
-                Err(e)
+                return Err(e);
             }
+        };
+        let (plugin, tab) = match &op {
+            CtlOp::TabAnswer { plugin, tab, .. } => (plugin.clone(), tab.clone()),
+            _ => (String::new(), String::new()),
+        };
+        let mut reply = self.ask(op)?;
+        while let Some(run) = reply.get("running").and_then(Value::as_u64) {
+            // sync-ok: a worker thread of the control channel waits between two looks at the screen
+            std::thread::sleep(Duration::from_millis(crate::plugin_answer::FORM_STEP_MS));
+            reply = self.ask(CtlOp::TabAnswerStep {
+                plugin: plugin.clone(),
+                tab: tab.clone(),
+                run,
+            })?;
         }
+        Ok(reply)
     }
 
     /// The checked `tabs.answer`, or why it is refused here (logged by [`Self::tabs_answer`]). Spent from two buckets:
@@ -1397,7 +1422,8 @@ impl AppDispatcher {
         only_fields(
             params,
             &[
-                "tab", "id", "digest", "kind", "answer", "tool", "index", "label",
+                "tab", "id", "digest", "kind", "answer", "tool", "index", "label", "labels",
+                "text", "action", "form",
             ],
             "tabs.answer",
         )?;
@@ -1464,7 +1490,12 @@ impl AppDispatcher {
             let pick = match (params.get("index"), s("label")) {
                 (Some(i), _) => format!(" option {i}"),
                 (None, l) if !l.is_empty() => format!(" option \"{l}\""),
-                _ => String::new(),
+                _ => match (params.get("labels"), params.get("text"), s("action")) {
+                    (Some(l), _, _) => format!(" options {l}"),
+                    (None, Some(t), _) => format!(" typed {t}"),
+                    (None, None, a) if !a.is_empty() => format!(" {a} ({})", s("form")),
+                    _ => String::new(),
+                },
             };
             format!(
                 "{} {} ({}){pick} to {}",

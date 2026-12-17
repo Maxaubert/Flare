@@ -12,7 +12,7 @@ A ChatGPT dot (or any MCP client) reaches Flare through OpenAI's Secure MCP Tunn
 | `list_sessions` | Each Claude tab: id, title, folder, state, and its pending question (id, digest, kind, text, tool, options, allowed answers) | no |
 | `read_session` | The last 1 to 50 entries of a tab's conversation, each cut to 1000 characters | no |
 | `send_message` | One line (up to 2000 characters) into a Claude tab that waits for a message | yes |
-| `answer_question` | Picks one reported option of an AskUserQuestion | yes |
+| `answer_question` | Answers one page of an AskUserQuestion form: one option, several options, a typed answer, or the review's Submit or Cancel | yes |
 | `answer_permission` | `allow_once` or `deny` on a permission prompt | yes |
 
 Phase 0 showed that ChatGPT does **not** ask before it calls a write tool. So Flare holds every gate itself:
@@ -29,7 +29,22 @@ Phase 0 showed that ChatGPT does **not** ask before it calls a write tool. So Fl
   the very text the digest covers (the tool, the whole command or edit, the choices). The hook's short preview is not
   passed on. A box with no top border on screen, or taller than 120 rows, cannot be answered.
 - **Only reported options.** An AskUserQuestion answer must be one of the options the hooks reported, and the options on
-  screen must match them. Questions with several answers are refused.
+  screen must match them. A digit is pressed only while the cursor is on one of them.
+- **Forms, one page at a time, each key checked** (2026-12-06, rules 1500 to 1511, 1683 and 1684). A form shows one question at a
+  time under its tab row, then a review. `list_sessions` says which page shows (`index` of `total`, the `tabs`, the
+  `form` key). A question with several answers takes the options to tick: Flare moves the cursor with Down or Up,
+  ticks with Space, then moves on: Right on Claude Code 2.1.301, Down onto "Next" and Enter on 2.1.351 (on a form of
+  one question that row is "Submit", and Enter sends the answer). It never unticks, and refuses the answer when an option is ticked that
+  was not asked for. A question with one answer can take a typed answer in its "Type something" row ("Type something else" on 2.1.351) (one line, at most
+  500 characters, the rules of a message, not starting with a digit or a space). Its first character goes alone and must
+  show in the row before the rest is typed; Enter only once the row shows exactly that text. The review takes its own
+  Submit (only when it reads as complete: every question answered and listed) or Cancel, for the same form only. A
+  page counts only while the widget is the lowest thing on screen: with anything under it, such as a permission box,
+  nothing is pressed. Flare plans all keys from one
+  reading of the screen, logs the plan before the first key, and checks the screen after every key: anything but the
+  expected screen stops the answer with nothing more pressed. While an answer runs, the tab takes no other answer,
+  message or input from a plugin. Not supported: notes on an option, a typed answer on a question with several
+  answers, "Chat about this".
 - **Only to a waiting Claude.** A message goes only into Claude's empty prompt box while it neither works nor asks. One
   line, no control or invisible characters, and never starting with `/`, `!` or `#`. Its Enter follows only when the
   box holds that text.
@@ -98,8 +113,64 @@ command is clearly safe and read-only; otherwise deny or tell me. Never send a m
 - That `PermissionRequest` fires for every permission prompt. A permission answer needs the hook's tool; without it
   Flare refuses (the safe direction).
 - That `/`, `!` and `#` are all of Claude Code's input prefixes that do something other than send a message.
-- That one digit picks an AskUserQuestion option: the measured widget screens record Enter, arrows, space and typing,
-  never a digit. Check this first. A question with several parts ends on a review screen, which the bridge does not answer.
+- One digit picks an AskUserQuestion option: verified live on 2026-12-06 (Max's dot answered Blue for Color, and the
+  form moved on to its next question).
+- Forms: MEASURED on 2026-12-17 with Claude Code 2.1.351 (`tools/question-probe`: a hidden ConPTY, pyte, a fake local
+  API, outside traffic blocked; fixtures `crates/flare-agent/tests/fixtures/question_screens_measured.json` and
+  `crates/flare-term/tests/fixtures/question_form3_raw.json`). Max's live test that day failed because 2.1.351 redrew
+  the widget, and every reader matched only the 2.1.301 tab row, so a page had no digest. What 2.1.351 does:
+  - The tab row has no glyphs: `  Ask  Fruits ✔   Colour   Days   Submit`, an answered tab ending in `✔`, straight
+    under a full-width rule. A form of one question shows `  Ask · Fruits`: no Submit tab, no review; its page with
+    several answers ends in a "Submit" row that sends the answer, and a digit or Enter on a one-answer lone question
+    sends it at once.
+  - No "Chat about this" row and no rule under the options; the typed row reads "Type something else".
+  - The hint changes with the cursor's row and the width ("↑/↓ to navigate · ←/→ to switch · space to toggle · esc to
+    cancel" on an option with a check box, "enter to confirm · ctrl+g to edit in Notepad" on the typed row, "enter to
+    confirm" on Next, "enter to select" on a one-answer option); none says "Enter to select" on a page with several
+    answers. The digest leaves the hint out.
+  - Down and Up move the cursor one row (as derived). Down goes on from the typed row to Next and stops there; Up on
+    the first option wraps to the typed row.
+  - Space ticks the cursor's row and its tab gets `✔` at once. A digit on a page with several answers toggles that
+    option (it does not move on); on a one-answer page it picks and moves on. Enter on an option with a check box
+    toggles it; Enter on Next moves on; Enter on the empty typed row moves the cursor to Next.
+  - Right moves on only from an option's row (with or without ticks); on the typed row or Next it does nothing, and on
+    a form of one question it moves the cursor onto "Submit". Left back onto a page keeps its ticks (as derived).
+  - Typing on the typed row replaces "Type something else" at once (no Enter or Space first); on a page with several
+    answers the row ticks itself. Enter there sends a one-answer page's typed text and moves on. A long typed answer
+    wraps onto indented rows.
+  - The review has no heading and no warning: `  Fruits:  Apple, Cherry` rows by tab label (a question left out reads
+    "Not answered", a long answer wraps), then "1. Submit answers" and "2. Cancel". A one-answer question answered
+    earlier shows its option as `Small ✔` when you go back to it.
+  - End to end: `crates/flare-term/examples/question_drive.rs`, run by `tools/question-probe/drive.py`, drove a real
+    claude with Flare's own pty, terminal model, reader and planner, each key checked by `check_step`; the fake API got
+    Apple+Cherry, "teal" and Monday+Friday (and Apple+Cherry for a form of one question, and at 80 columns).
+  - Review of 2026-12-17: the same run with `"tui": "fullscreen"` in the sandbox settings (Max's own setting) adds
+    blank rows between the tab row, the question, the options and the hint; it reads the same, and `drive.py` drove it
+    to the same answers at 120 and 60 columns and for a form of one question. At 60 columns the hint wraps ("... esc
+    to" / "cancel"); it fits at 70 and 80. `looks_like_question` now takes the wrapped hint (rule 1683). `probe.py`
+    cannot set `tui` yet: the review ran it through a wrapper over `probe.sandbox`, and no fixture holds a fullscreen
+    shot.
+  - Still unknown: the active tab's highlight (colour only, not read); the permission box of 2.1.351 (not
+    re-measured). The 2.1.301 layout is still read as before.
+  - Live miss of 2026-12-17, NOT reproduced (rule 1684). On build 49ae9f57 Max's real tab (fullscreen, auto mode,
+    about 150 columns) showed a three-question form, and `tabs.list` gave only `id`, `kind` `choice` and `tool`: the
+    screen read as `unknown`. `probe.py --like-max` and `drive.py --like-max` then ran his own `settings.json` (hooks
+    made inert, `tui` fullscreen), a copy of the installed Flare claude-plugin (without flare-mcp), `--permission-mode
+    auto` and `default`, at 150 by 45, 42 and 24 rows, and with a long reply before the form; a background shell and
+    a background subagent running while the form showed only in `default` mode (in auto mode the fake gateway's
+    classifier blocks the tool call). Every page had nothing under the hint (the auto-mode footer and the prompt box are hidden
+    while the form shows), and the hub's own watch (`QuestionWatch` on Flare's emulator, in `question_drive`) read
+    each page within 150 ms, with no output while the form waited. Fixture run `max150`. Not covered by the sandbox:
+    Remote Control connected, a real login and model, flare-mcp's hooks and MCP server, his real hooks and his other
+    plugins. So a
+    question that reads `unknown` now writes one `question-unread` line to `diag.jsonl` (once a question, when a plugin
+    reads it after a settled look or 2 s into the question): whether the watch looked since the question began,
+    whether a look is pending, the alternate screen, where the tab row and the hint are (or a tab row's words without
+    the rule above), and the shapes of the rows under the hint (letters `a`, digits `9`, no words). The next miss says
+    which of these it is.
+- Forms, also unknown: a typed answer that stops after its text was typed leaves that text in the row: the person
+  clears it, and the bridge refuses a typed answer while the row holds words. A review question longer than 500
+  characters cannot be matched with the hooks' cut words, so that review is not answerable.
 - `tabs.send` answers `enter: true` when the Enter is scheduled, not pressed. A skipped Enter is logged and leaves a
   draft, and later sends are `busy` until it is cleared.
 - The permission box's layout: that its top border is a solid rule from the first column and every row inside it is
@@ -116,5 +187,8 @@ command is clearly safe and read-only; otherwise deny or tell me. Never send a m
 - `crates/flare-session-bridge/`: the program (`src/mcp.rs` the MCP side, `src/relay.rs` the five tools, `src/link.rs`
   the pipe and the link to Flare), the plugin manifest (`plugin/plugin.json`) and `pack.ps1`.
 - Flare's side: `tabs.answer` and `tabs.send` (`docs/surfaces/protocol.md`), `crates/flare/src/plugin_answer.rs`,
-  `crates/flare/src/appctl/answer_glue.rs`, `crates/flare-agent/src/live_prompt.rs`.
-- Regression rules 1444 to 1452 (`docs/regression-rules.md`).
+  `crates/flare/src/appctl/answer_glue.rs`, `crates/flare-agent/src/live_prompt.rs`, and for forms
+  `crates/flare-agent/src/form_widget.rs` (the page reader, the key plans and the step check), and
+  `crates/flare-agent/src/question_widget.rs` (the tab row and review of both layouts).
+- `tools/question-probe/`: measures Claude Code's form screens and drives a real claude end to end (README there).
+- Regression rules 1444 to 1452, 1500 to 1511 and 1683 (`docs/regression-rules.md`).

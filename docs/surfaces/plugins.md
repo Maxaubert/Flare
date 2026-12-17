@@ -285,7 +285,7 @@ worker, and every limit spent there, before the window hears of it.
 | Agents (`agent-looks`) | `agents.motion.set {agent, motion}`, `agents.motion.clear {agent}` | 10 a second per plugin per agent |
 | Session (`sessions`) | `session.read {tab?}` | once a second per tab; the last 200 entries |
 | Input (`input`) | `tabs.input {tab?, text, enter?}` | 2 a second per tab; 4096 bytes |
-| Input (`input` with `tabs` and `sessions`) | `tabs.answer {tab, id, digest, kind, answer?, tool?, index?, label?}` (a permission prompt: `allow_once` or `deny` only), `tabs.send {tab, text}` (one line into Claude's empty prompt box) | 2 a second per tab; 2000 characters; every call logged in `plugins-logs\<id>.actions.log` (`protocol.md`) |
+| Input (`input` with `tabs` and `sessions`) | `tabs.answer {tab, id, digest, kind, answer?, tool?, index?, label?, labels?, text?, action?, form?}` (a permission prompt: `allow_once` or `deny` only; a form page: one option, the options to tick, a typed answer, or the review's submit or cancel, each key checked on screen), `tabs.send {tab, text}` (one line into Claude's empty prompt box) | 2 a second per tab; 2000 characters; every call logged in `plugins-logs\<id>.actions.log` (`protocol.md`) |
 | Storage (none, plugins only) | `storage.get {key?}`, `storage.set {key?, value}` | 1 MB as written; written to disk at most twice a second |
 | Panel (`panel`) | `panel.open {kind: "mod:<own id>", tab?}`, `panel.close`, `panel.state` | on another tab, a panel showing something else answers `busy` |
 | View (`view`) | `view.image`, `view.file`, `view.text`, `view.html`, `view.diagram`, `view.audio` (a `url` needs `network` too), `view.model` | as for the agent |

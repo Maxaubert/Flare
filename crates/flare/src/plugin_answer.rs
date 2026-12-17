@@ -15,6 +15,7 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+use flare_agent::form_widget::{FormPlan, ReviewAction};
 use flare_agent::live_prompt::{ChoicePick, PermissionAnswer};
 use flare_ctl::proto::{CtlError, code};
 use flare_ctl::text::{clean_text, invisible};
@@ -33,6 +34,34 @@ pub const REFUSED_MAX: u64 = 256 * 1024;
 pub const ANSWER_QUIET_MS: u64 = 1000;
 /// How many answered prompts the window remembers, so the same prompt is never answered twice.
 pub const ANSWERED_KEPT: usize = 256;
+
+/// How long the call's thread waits between two looks at a form answer's screen (ms): one key, then a look.
+pub const FORM_STEP_MS: u64 = 120;
+/// How many looks a key's result may take to show before the answer stops (about 1.5 s with [`FORM_STEP_MS`]).
+pub const FORM_WAITS: u32 = 12;
+/// How long a whole form answer may run (ms); past it the answer stops and the tab is free again.
+pub const FORM_RUN_MS: u64 = 12_000;
+
+/// A form answer being typed into a tab (several ticks, a typed answer, the review): its plan, made from one reading of
+/// the screen and logged before its first key, and how far it got. While one runs, the tab takes no other answer,
+/// message or input from a plugin (`busy`).
+pub struct FormRun {
+    /// The run's number, the call's thread names it at each step.
+    pub run: u64,
+    pub plugin: String,
+    pub generation: u64,
+    /// What was asked, for the log.
+    pub what: String,
+    pub digest: String,
+    pub plan: FormPlan,
+    /// The step whose result is looked for next (its key was pressed).
+    pub next: usize,
+    /// Looks at the current step so far.
+    pub waits: u32,
+    /// When this run's last key was written: typing after it is someone else's, and stops the run.
+    pub last_key: std::time::Instant,
+    pub deadline: std::time::Instant,
+}
 
 /// Whether `s` is Claude Code's stand-in for a long paste in its prompt box: `[Pasted text #<n> ...]`, alone.
 fn paste_stand_in(s: &str) -> bool {
@@ -55,7 +84,16 @@ pub enum AnswerReq {
     },
     /// An AskUserQuestion: one of its reported options.
     Choice(ChoicePick),
+    /// A question that takes several answers: the reported options to tick (words), then on to the next page.
+    Several(Vec<String>),
+    /// A typed answer in the "Type something" row of a question that takes one answer.
+    Typed(String),
+    /// The review of a form's answers: its own Submit or Cancel, for the form `tabs.list` named (its `form` key).
+    Review { action: ReviewAction, form: String },
 }
+
+/// The most options one answer with several ticks names.
+pub const SEVERAL_MAX: usize = crate::pending_question::OPTIONS_MAX;
 
 impl AnswerReq {
     /// The answer of a `tabs.answer` call's params (`kind`, and `answer` and `tool`, or `index` or `label`).
@@ -64,9 +102,12 @@ impl AnswerReq {
         let s = |k: &str| params.get(k).and_then(Value::as_str);
         match s("kind") {
             Some("permission") => {
-                if params.get("index").is_some() || params.get("label").is_some() {
+                if ["index", "label", "labels", "text", "action", "form"]
+                    .iter()
+                    .any(|k| params.get(*k).is_some())
+                {
                     return Err(bad(
-                        "a permission prompt takes answer, never index or label",
+                        "a permission prompt takes answer, never index, label, labels, text, action or form",
                     ));
                 }
                 let answer = s("answer")
@@ -81,33 +122,90 @@ impl AnswerReq {
                 Ok(AnswerReq::Permission { answer, tool })
             }
             Some("choice") => {
-                if params.get("answer").is_some() {
-                    return Err(bad("a choice takes index or label, never answer"));
+                if ["answer", "action", "form"]
+                    .iter()
+                    .any(|k| params.get(*k).is_some())
+                {
+                    return Err(bad(
+                        "a choice takes index, label, labels or text, never answer, action or form",
+                    ));
                 }
-                match (params.get("index"), s("label")) {
-                    (Some(i), None) => i
+                let given = ["index", "label", "labels", "text"]
+                    .iter()
+                    .filter(|k| params.get(**k).is_some())
+                    .count();
+                if given != 1 {
+                    return Err(bad(
+                        "a choice takes exactly one of index, label, labels and text",
+                    ));
+                }
+                if let Some(i) = params.get("index") {
+                    return i
                         .as_u64()
                         .filter(|i| (1..=9).contains(i))
                         .map(|i| AnswerReq::Choice(ChoicePick::Index(i as u8)))
-                        .ok_or_else(|| bad("index is an option's number, 1 to 9")),
-                    (None, Some(l)) => {
-                        let l = clean_text(l, crate::pending_question::LABEL_MAX);
-                        if l.is_empty() {
-                            return Err(bad("label is an option's words"));
-                        }
-                        Ok(AnswerReq::Choice(ChoicePick::Label(l)))
-                    }
-                    _ => Err(bad("a choice takes exactly one of index and label")),
+                        .ok_or_else(|| bad("index is an option's number, 1 to 9"));
                 }
+                if let Some(l) = s("label") {
+                    let l = clean_text(l, crate::pending_question::LABEL_MAX);
+                    if l.is_empty() {
+                        return Err(bad("label is an option's words"));
+                    }
+                    return Ok(AnswerReq::Choice(ChoicePick::Label(l)));
+                }
+                if let Some(v) = params.get("labels") {
+                    let list = v
+                        .as_array()
+                        .filter(|a| (1..=SEVERAL_MAX).contains(&a.len()))
+                        .ok_or_else(|| {
+                            bad(&format!(
+                                "labels is a list of 1 to {SEVERAL_MAX} options' words"
+                            ))
+                        })?;
+                    let mut out = Vec::new();
+                    for l in list {
+                        let l = l
+                            .as_str()
+                            .map(|l| clean_text(l, crate::pending_question::LABEL_MAX))
+                            .filter(|l| !l.is_empty())
+                            .ok_or_else(|| bad("each of labels is an option's words"))?;
+                        out.push(l);
+                    }
+                    return Ok(AnswerReq::Several(out));
+                }
+                let text = s("text").ok_or_else(|| bad("text is a typed answer: one line"))?;
+                if let Some(why) = answer_text_refusal(text) {
+                    return Err(bad(&why));
+                }
+                Ok(AnswerReq::Typed(text.to_string()))
             }
-            _ => Err(bad("kind must be permission or choice")),
+            Some("review") => {
+                if ["answer", "tool", "index", "label", "labels", "text"]
+                    .iter()
+                    .any(|k| params.get(*k).is_some())
+                {
+                    return Err(bad("a review takes action and form only"));
+                }
+                let action = s("action")
+                    .and_then(ReviewAction::parse)
+                    .ok_or_else(|| bad("action must be submit or cancel"))?;
+                let form = s("form")
+                    .filter(|f| !f.is_empty() && f.len() <= 40 && f.is_ascii())
+                    .ok_or_else(|| bad("form is required: the form key tabs.list gave"))?;
+                Ok(AnswerReq::Review {
+                    action,
+                    form: form.to_string(),
+                })
+            }
+            _ => Err(bad("kind must be permission, choice or review")),
         }
     }
 
     pub fn kind(&self) -> &'static str {
         match self {
             AnswerReq::Permission { .. } => "permission",
-            AnswerReq::Choice(_) => "choice",
+            AnswerReq::Choice(_) | AnswerReq::Several(_) | AnswerReq::Typed(_) => "choice",
+            AnswerReq::Review { .. } => "review",
         }
     }
 
@@ -117,6 +215,11 @@ impl AnswerReq {
             AnswerReq::Permission { answer, tool } => format!("{} ({tool})", answer.name()),
             AnswerReq::Choice(ChoicePick::Index(i)) => format!("option {i}"),
             AnswerReq::Choice(ChoicePick::Label(l)) => format!("option \"{l}\""),
+            AnswerReq::Several(l) => {
+                format!("options {}", serde_json::to_string(l).unwrap_or_default())
+            }
+            AnswerReq::Typed(t) => format!("typed \"{t}\""),
+            AnswerReq::Review { action, form } => format!("{} ({form})", action.name()),
         }
     }
 }
@@ -125,11 +228,21 @@ impl AnswerReq {
 /// character at all (the Enter is Flare's own, after it), and no start that Claude Code reads as a command instead of
 /// a message: `/` (a slash command, `/permissions` among them), `!` (bash mode runs a shell command) or `#` (memory).
 pub fn send_refusal(text: &str) -> Option<String> {
+    line_refusal(text, SEND_MAX)
+}
+
+/// Why a typed answer (the "Type something" row of a form's question) may not be typed, or None: the rules of a
+/// message ([`send_refusal`]), at most [`flare_agent::form_widget::TEXT_MAX`] characters.
+pub fn answer_text_refusal(text: &str) -> Option<String> {
+    line_refusal(text, flare_agent::form_widget::TEXT_MAX)
+}
+
+fn line_refusal(text: &str, max: usize) -> Option<String> {
     if text.trim().is_empty() {
         return Some("text is required".into());
     }
-    if text.chars().count() > SEND_MAX {
-        return Some(format!("text is at most {SEND_MAX} characters"));
+    if text.chars().count() > max {
+        return Some(format!("text is at most {max} characters"));
     }
     if let Some(c) = text.chars().find(|&c| {
         let n = c as u32;
@@ -277,6 +390,50 @@ mod tests {
             AnswerReq::from_params(&json!({"kind": "choice", "label": " Red "})).unwrap(),
             AnswerReq::Choice(ChoicePick::Label("Red".into()))
         );
+    }
+
+    /// Rule 1506: a form answer takes several labels, a typed text with a message's rules (at most 500 characters), or
+    /// the review's submit or cancel with its form key; never two of them, never with a permission's fields.
+    #[test]
+    fn form_answers_are_checked_on_the_calls_thread() {
+        assert_eq!(
+            AnswerReq::from_params(&json!({"kind": "choice", "labels": ["A", " B "]})).unwrap(),
+            AnswerReq::Several(vec!["A".into(), "B".into()])
+        );
+        assert_eq!(
+            AnswerReq::from_params(&json!({"kind": "choice", "text": "Dot run one"})).unwrap(),
+            AnswerReq::Typed("Dot run one".into())
+        );
+        assert_eq!(
+            AnswerReq::from_params(&json!({"kind": "review", "action": "cancel", "form": "f1"}))
+                .unwrap(),
+            AnswerReq::Review {
+                action: ReviewAction::Cancel,
+                form: "f1".into()
+            }
+        );
+        let many: Vec<String> = (0..=SEVERAL_MAX).map(|i| format!("o{i}")).collect();
+        for bad in [
+            json!({"kind": "choice", "labels": []}),
+            json!({"kind": "choice", "labels": many}),
+            json!({"kind": "choice", "labels": ["A", ""]}),
+            json!({"kind": "choice", "labels": "A"}),
+            json!({"kind": "choice", "labels": ["A"], "index": 1}),
+            json!({"kind": "choice", "text": "x", "label": "A"}),
+            json!({"kind": "choice", "text": "two\nlines"}),
+            json!({"kind": "choice", "text": "\u{1b}[200~paste"}),
+            json!({"kind": "choice", "text": "/exit"}),
+            json!({"kind": "choice", "text": "zero\u{200B}width"}),
+            json!({"kind": "choice", "text": "x".repeat(flare_agent::form_widget::TEXT_MAX + 1)}),
+            json!({"kind": "choice", "action": "submit", "form": "f1"}),
+            json!({"kind": "review", "action": "submit"}),
+            json!({"kind": "review", "action": "chat", "form": "f1"}),
+            json!({"kind": "review", "action": "submit", "form": "f1", "index": 1}),
+            json!({"kind": "permission", "answer": "deny", "tool": "Bash", "labels": ["A"]}),
+        ] {
+            assert!(AnswerReq::from_params(&bad).is_err(), "{bad}");
+        }
+        assert!(answer_text_refusal(&"x".repeat(flare_agent::form_widget::TEXT_MAX)).is_none());
     }
 
     /// Rule 1448: a message is one short line with no control character and no command start.

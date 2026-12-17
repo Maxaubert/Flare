@@ -49,6 +49,8 @@ pub struct HookOption {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HookAsk {
     pub text: String,
+    /// The question's tab label (AskUserQuestion's `header`), when the hook gave one.
+    pub header: Option<String>,
     pub options: Vec<HookOption>,
     pub multi: bool,
 }
@@ -107,6 +109,7 @@ impl HookQuestion {
                             .unwrap_or_default();
                         Some(HookAsk {
                             text: text_field(q, "text", MATCH_MAX)?,
+                            header: text_field(q, "header", LABEL_MAX),
                             options,
                             multi: q.get("multi").and_then(Value::as_bool) == Some(true),
                         })
@@ -188,16 +191,36 @@ pub fn pending_json(
             if let Some(HookQuestion::Choice { questions }) = hook {
                 v["tool"] = json!("AskUserQuestion");
                 // Exactly one: two reported questions with the same words cannot be told apart on screen.
-                let mut matched = questions.iter().filter(|q| same_words(&q.text, t));
-                if let (Some(ask), None) = (matched.next(), matched.next()) {
+                let mut matched = questions
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, q)| same_words(&q.text, t));
+                if let (Some((i, ask)), None) = (matched.next(), matched.next()) {
                     set_choice(&mut v, ask);
+                    // Which of the form's questions this is (rule 1504): 1-based, of how many.
+                    v["index"] = json!(i + 1);
+                    v["total"] = json!(questions.len());
                 }
             }
         }
         Screen::Review => {
             v["kind"] = json!("review");
-            if let Some(HookQuestion::Choice { .. }) = hook {
+            if let Some(HookQuestion::Choice { questions }) = hook {
                 v["tool"] = json!("AskUserQuestion");
+                // The form's questions, so a review answer can check that the review lists only them (rule 1505).
+                v["questions"] = json!(
+                    questions
+                        .iter()
+                        .map(|q| clean_text(&q.text, TEXT_MAX))
+                        .collect::<Vec<_>>()
+                );
+                // Their tab labels: Claude Code 2.1.351 lists the review's answers by these (rule 1683).
+                v["headers"] = json!(
+                    questions
+                        .iter()
+                        .filter_map(|q| q.header.as_deref())
+                        .collect::<Vec<_>>()
+                );
             }
         }
         Screen::Permission(line) => {
@@ -362,6 +385,19 @@ mod tests {
             hook.as_ref(),
         );
         assert!(v.get("tool").is_none() && v.get("options").is_none());
+    }
+
+    /// Rule 1683: the review carries the form's tab labels (the hooks' headers), which Claude Code 2.1.351 lists the
+    /// answers by; a question without one adds none.
+    #[test]
+    fn the_review_carries_the_tab_labels() {
+        let hook = HookQuestion::from_params(&json!({"kind": "choice", "questions": [
+            {"text": "Which fruits?", "header": "Fruits", "options": [{"label": "Apple"}], "multi": true},
+            {"text": "Which colour?", "options": [{"label": "Red"}]},
+        ]}));
+        let v = pending_json("t", 1, 0, Screen::Review, hook.as_ref());
+        assert_eq!(v["questions"], json!(["Which fruits?", "Which colour?"]));
+        assert_eq!(v["headers"], json!(["Fruits"]));
     }
 
     /// Rules 1440 and 1442: what each screen gives, with and without a report.

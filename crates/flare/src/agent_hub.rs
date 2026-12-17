@@ -156,6 +156,10 @@ fn kind_word(k: DetectedAgent) -> String {
     .to_string()
 }
 
+/// How long into a question state a read that still gives nothing (`unknown`) is logged even with no settled look
+/// (`AgentHub::log_unread`).
+const UNREAD_STALE_MS: u64 = 2_000;
+
 /// The production Sonara post: a short-lived thread per post, so the UI thread never waits on the
 /// network (rule 34). `env` is how a test points it at a fake `runtime.json`.
 pub fn threaded_post(
@@ -226,6 +230,8 @@ struct QuestionRec {
     seq: u64,
     /// The last words seen on screen (the widget's question or the permission line), and when they first showed.
     words: Option<(String, u64)>,
+    /// The `seq` a `question-unread` line was written for (one a question, however often a plugin asks).
+    unread_logged: std::cell::Cell<Option<u64>>,
 }
 
 pub struct AgentHub {
@@ -473,6 +479,7 @@ impl AgentHub {
                         since: now,
                         seq: self.question_count,
                         words: None,
+                        unread_logged: std::cell::Cell::new(None),
                     },
                 );
                 if self
@@ -630,7 +637,63 @@ impl AgentHub {
             .get(tab)
             .filter(|(_, _, mixed)| !mixed)
             .map(|(_, q, _)| q);
-        Some(pending_json(tab, since, seq, self.shown(tab), hook))
+        let shown = self.shown(tab);
+        if shown == crate::pending_question::Screen::Unknown {
+            self.log_unread(tab);
+        }
+        Some(pending_json(tab, since, seq, shown, hook))
+    }
+
+    /// A plugin read `tab`'s question and the screen gave nothing (`unknown`): one `question-unread` line a question
+    /// says why (no look since the state began, a look pending, or what the reader found), with row shapes only
+    /// (`question_widget::unread_shape`), never words. Only a settled read counts (a look since the state began and none
+    /// pending) or a stale one ([`UNREAD_STALE_MS`] into the state): a read before the form is painted or looked at is
+    /// no miss. 2026-12-17: a live form read as `unknown` and no sandbox run could repeat it; this line is how the next
+    /// one is explained.
+    fn log_unread(&self, tab: &str) {
+        let Some(rec) = self.question_recs.get(tab) else {
+            return;
+        };
+        if self.remote.contains(tab) || rec.unread_logged.get() == Some(rec.seq) {
+            return;
+        }
+        let now = self.now();
+        let watch = self.watches.get(tab);
+        let looked = watch.and_then(QuestionWatch::looked_at);
+        let looked_since = looked.is_some_and(|at| at >= rec.since);
+        let due = watch.is_some_and(|w| w.next_due().is_some());
+        let since_ms = now.saturating_sub(rec.since);
+        if !(looked_since && !due) && since_ms < UNREAD_STALE_MS {
+            return;
+        }
+        rec.unread_logged.set(Some(rec.seq));
+        let handle = (self.deps.handle)(tab);
+        let rows = handle
+            .as_ref()
+            .map(|h| h.question_rows())
+            .unwrap_or_default();
+        let (why, under) = flare_agent::question_widget::unread_shape(&rows);
+        let mut fields = vec![
+            ("id", DiagValue::Str(tab.to_string())),
+            ("seq", DiagValue::Num(rec.seq)),
+            ("claude", DiagValue::Bool(self.is_claude(tab))),
+            ("watch", DiagValue::Bool(watch.is_some())),
+            ("lookedSinceStart", DiagValue::Bool(looked_since)),
+            ("lookDue", DiagValue::Bool(due)),
+            (
+                "altScreen",
+                DiagValue::Bool(handle.is_some_and(|h| h.mode().alt_screen)),
+            ),
+            ("sinceMs", DiagValue::Num(since_ms)),
+            ("why", DiagValue::Str(why)),
+            ("under", DiagValue::List(under)),
+        ];
+        if let Some(at) = looked {
+            fields.push(("lookMs", DiagValue::Num(now.saturating_sub(at))));
+        }
+        self.deps
+            .diag
+            .record("question-unread", &fields, epoch_ms());
     }
 
     /// Diagnostics for what the indicator just logged, and the mark moves.
@@ -2996,6 +3059,52 @@ mod tests {
         assert_eq!(r.hub.pending_question("front"), None);
         r.hub.on_closed("a");
         assert_eq!(r.hub.pending_question("a"), None);
+    }
+
+    /// Rule 1684: a question the screen gives nothing for (`unknown`) leaves one `question-unread` diagnostics line a
+    /// question state, with where the reader stopped and the row shapes under the hint, never their words.
+    #[test]
+    fn an_unread_question_leaves_one_diag_line_with_shapes_and_no_words() {
+        let mut r = claude_rig();
+        r.print("a", &osc("working"));
+        let mut rows = screens("run2-01-question-1");
+        rows.push("SECRET status words 42".to_string());
+        r.print("a", &paint(&rows));
+        r.hub.on_host_events(&[signal("a", "question")]);
+        // Read before the look: no line yet, and the one line is not spent on it.
+        assert_eq!(
+            r.hub.pending_question("a").expect("asking")["kind"],
+            "unknown"
+        );
+        assert!(r.lines("question-unread").is_empty());
+        r.advance(150);
+        let q = r.hub.pending_question("a").expect("asking");
+        assert_eq!(q["kind"], "unknown");
+        r.hub.pending_question("a");
+        let lines = r.lines("question-unread");
+        assert_eq!(lines.len(), 1, "one line a question state: {lines:?}");
+        let l = &lines[0];
+        assert!(
+            l.text("why").is_some_and(|w| w.contains("tab row")),
+            "{l:?}"
+        );
+        assert_eq!(
+            l.get("under"),
+            Some(&DiagValue::List(vec!["a a a 9".to_string()]))
+        );
+        assert_eq!(l.get("lookedSinceStart"), Some(&DiagValue::Bool(true)));
+        assert!(!format!("{lines:?}").contains("SECRET"));
+        // A question that reads gives no line.
+        let mut b = claude_rig();
+        b.print("a", &osc("working"));
+        b.print("a", &paint(&screens("run2-01-question-1")));
+        b.hub.on_host_events(&[signal("a", "question")]);
+        b.advance(150);
+        assert_eq!(
+            b.hub.pending_question("a").expect("asking")["kind"],
+            "choice"
+        );
+        assert!(b.lines("question-unread").is_empty());
     }
 
     /// Rule 1440: in one question state, a prompt whose line on screen differs from the last one is the next question:

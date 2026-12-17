@@ -13,6 +13,16 @@ static FOOTER_SELECT: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)Enter to select").expect("FOOTER_SELECT"));
 static FOOTER_CANCEL: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)Esc to cancel").expect("FOOTER_CANCEL"));
+/// The question widget's hint of Claude Code 2.1.351, from its opening at the start of a row to "esc to cancel" at the
+/// end of one (measured 2026-12-17): it words the hint after the cursor's row, and a page with several answers has no
+/// "Enter to select". In a narrow tab the hint wraps over up to two more rows, "cancel" alone on the last (measured at
+/// 60 columns).
+static FOOTER_ROW: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?im)^[ \t]*(?:↑/↓ to navigate|enter to (?:select|confirm|submit)|space to toggle|←/→ to switch)\b[^\n]*(?:\n[^\n]*){0,2}?\besc(?:[ \t]+|[ \t]*\n[ \t]*)to(?:[ \t]+|[ \t]*\n[ \t]*)cancel[ \t]*$",
+    )
+    .expect("FOOTER_ROW")
+});
 static PERMISSION_ASK: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)Do you want to [^\n]*\?").expect("PERMISSION_ASK"));
 pub(crate) static PERMISSION_YES: LazyLock<Regex> =
@@ -28,7 +38,9 @@ pub fn looks_like_question(rows: &[String]) -> bool {
     }
     let text = rows.join("\n");
     // The question tool's footer.
-    if FOOTER_SELECT.is_match(&text) && FOOTER_CANCEL.is_match(&text) {
+    if (FOOTER_SELECT.is_match(&text) && FOOTER_CANCEL.is_match(&text))
+        || FOOTER_ROW.is_match(&text)
+    {
         return true;
     }
     // A permission prompt: the question and its first, numbered answer.
@@ -101,6 +113,12 @@ pub fn prompt_draft(rows: &[String]) -> Option<bool> {
             .trim_matches(|c: char| c.is_whitespace() || c == '\u{a0}')
             .is_empty()
     }))
+}
+
+/// Claude's prompt box is up: a rule, a `❯` row under it, and a rule a few rows below. Unlike [`prompt_text`] (any two
+/// rules), never true for a question widget's page (rule 1510).
+pub fn prompt_box_up(rows: &[String]) -> bool {
+    input_box_up(rows)
 }
 
 /// The text in Claude's prompt box (its rows between the two rules, the `❯` mark and blank rows dropped, joined by
@@ -394,6 +412,49 @@ mod tests {
     #[test]
     fn a_key_that_answers_nothing_is_not() {
         assert!(!question_answered("\x1b[B", &finished()));
+    }
+
+    /// Rule 1683: Claude Code 2.1.351's hint wraps in a narrow tab (measured 2026-12-17, tools/question-probe, 60
+    /// columns, `tui: fullscreen`): "esc to" ends one row and "cancel" stands alone on the next. The question is still on
+    /// screen, so a key typed there (a digit in the typed row) must not read as the box gone.
+    #[test]
+    fn a_wrapped_2_1_351_hint_is_still_a_question() {
+        let typed_row = rows(&[
+            "  Ask  Fruits ✔   Colour   Days   Submit",
+            "",
+            "  │ What is your favourite colour? Type it if it is not",
+            "  │ listed.",
+            "    1. Red",
+            "       Warm.",
+            "    2. Blue",
+            "       Cool.",
+            "  ❯ 3. t",
+            "",
+            "  enter to submit · ctrl+g to edit in Notepad · esc to",
+            "  cancel",
+        ]);
+        assert!(looks_like_question(&typed_row));
+        assert!(!question_answered("1", &typed_row));
+        let multi_typed_row = rows(&[
+            "    4. [ ] Mango",
+            "           Tropical.",
+            "  ❯ 5. [ ] Type something else",
+            "       Next",
+            "",
+            "  enter to confirm · ctrl+g to edit in Notepad · esc to",
+            "  cancel",
+        ]);
+        assert!(looks_like_question(&multi_typed_row));
+        // The hint's words inside a line of conversation (not opening a row, not ending one) are not one, even with no
+        // prompt box on the rows.
+        assert!(!looks_like_question(&rows(&[
+            "● The hint says enter to submit, and esc to",
+            "  cancel the form.",
+        ])));
+        assert!(!looks_like_question(&rows(&[
+            "● Press enter to submit · then esc to",
+            "  cancel",
+        ])));
     }
 
     #[test]

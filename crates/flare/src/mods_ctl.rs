@@ -256,6 +256,11 @@ pub struct ModCtl {
     /// The prompts a plugin answered (tab, question id, digest), newest last, at most `plugin_answer::ANSWERED_KEPT`:
     /// one prompt is answered once, so a repeated call never presses a second digit into the next prompt.
     pub answered: std::collections::VecDeque<(String, String, String)>,
+    /// The form answers being typed, by tab (`plugin_answer::FormRun`): at most one per tab, and while it runs the tab
+    /// takes no other plugin answer, message or input.
+    pub form_runs: std::collections::HashMap<String, crate::plugin_answer::FormRun>,
+    /// Source of form run numbers.
+    pub form_seq: u64,
     /// Where events for a plugin's helper go (the channel); None without it.
     pub owner_events: Option<OwnerEvents>,
     /// The file picker of Install from file; None in a run without a window (the tests answer through it too).
@@ -285,6 +290,8 @@ impl ModCtl {
             helpers: None,
             actions_logs: None,
             answered: std::collections::VecDeque::new(),
+            form_runs: std::collections::HashMap::new(),
+            form_seq: 0,
             owner_events: None,
             pick_zip: None,
         }
