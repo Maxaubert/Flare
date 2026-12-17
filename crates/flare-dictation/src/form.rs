@@ -1,11 +1,11 @@
 //! The round 4 dictation looks (Max's picks, 2026-12-17): Lava (variant 12) and the Living pill (variant 10) of
 //! `docs/mockups/2026-12-17-chip-round4/index.html`, ported from `form.html`'s `drawLava` and `drawPill`. They are
-//! the "Dictation look" setting's two other choices beside the swelling blob (rule 1684), painted through the same
+//! the "Dictation look" setting's two other choices beside the swelling blob (rule 1690), painted through the same
 //! [`crate::tape::paint`] into one premultiplied square that the Slint chip shows.
 //!
 //! Both are one object in deep, saturated colour with no white centre and no hard border: a soft edge, a colour aura
 //! hugging it and a tinted under-shadow. Silent they are a 48 px drop; a loud voice swells them to about 140 px about
-//! the SAME centre (rule 1685): the pill stretches into a wide capsule whose skin ripples, the lava's six droplets
+//! the SAME centre (rule 1691): the pill stretches into a wide capsule whose skin ripples, the lava's six droplets
 //! push apart so the gooey body bulges. Lava's body is a field of seven blurred discs cut at a threshold with a soft
 //! edge (the mockup's metaball pass); its discs are moved so their area-weighted centre stays on the anchor (the
 //! mockup's body drifted off it). Working is a calm turn with three dots, Done a mint pop with a dark check, an error

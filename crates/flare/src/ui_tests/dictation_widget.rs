@@ -229,7 +229,7 @@ fn the_window_takes_each_faces_size() {
     );
 }
 
-/// Rule 1684: a form's window is its own square, 96 px each side of the centre (80 flat), the slot's foot 82 px up
+/// Rule 1690: a form's window is its own square, 96 px each side of the centre (80 flat), the slot's foot 82 px up
 /// (66 flat), and its anchor is that foot, so the window stands on the work area's foot. A toast sits 8 px above the
 /// form's 90 px reach; the picker keeps its own size.
 #[test]
@@ -1245,7 +1245,7 @@ fn the_chip_holds_one_spot_for_every_face_at_all_eight_scales() {
     one_spot_for_every_face(flare_dictation::tape::ChipLook::Blob);
 }
 
-/// Rule 1685 with rule 1395: Lava and the Living pill hold one spot too, their slot's foot on the look's own anchor
+/// Rule 1691 with rule 1395: Lava and the Living pill hold one spot too, their slot's foot on the look's own anchor
 /// (82 css px up, so the window stands on the work area's foot and the loudest body fits about the centre), and the
 /// toast sits 8 px above the look's reach, at all eight scales.
 #[test]
@@ -1578,7 +1578,7 @@ mod mac_panel {
     }
 }
 
-/// Rule 1684: the widget is made once and kept, so a look picked between dictations (or during one) must reach the
+/// Rule 1690: the widget is made once and kept, so a look picked between dictations (or during one) must reach the
 /// window already made: its square, its foot on the work area and the slot's anchor follow the look on the next show,
 /// and on the next frame while it shows.
 #[test]
@@ -1636,7 +1636,7 @@ fn a_look_picked_after_the_widget_was_made_takes_its_own_square() {
     set_look(ChipLook::Blob);
 }
 
-/// Rule 1684: a look picked while the widget shows reaches it at once, with no new state from the service: its window
+/// Rule 1690: a look picked while the widget shows reaches it at once, with no new state from the service: its window
 /// takes the look's own square, a still end face (reduced motion, so no frame clock) is painted in the new look for
 /// that square, and a chip that has already left beside its toast does not come back.
 #[test]

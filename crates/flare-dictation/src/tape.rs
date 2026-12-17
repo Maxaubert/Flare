@@ -11,7 +11,7 @@
 //!
 //! Source: the mockup's `faceState`, `stepLevels` and `VARIANTS[0].draw` (2026-12-16).
 //!
-//! The chip wears one of three looks (the "Dictation look" setting, rule 1684): the swelling blob (the default), Lava
+//! The chip wears one of three looks (the "Dictation look" setting, rule 1690): the swelling blob (the default), Lava
 //! or the Living pill (Max's picks of round 4, 2026-12-17, variants 12 and 10 of
 //! `docs/mockups/2026-12-17-chip-round4/index.html`). The two newer looks are painted by [`crate::form`] through the
 //! same [`paint`]; [`chip_look`] picks the look's numbers for a face.

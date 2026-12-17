@@ -672,7 +672,7 @@ fn blob_screenshots() {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// Lava and the Living pill (rules 1684, 1685): the same chip at all eight scales, in the look's own slot
+// Lava and the Living pill (rules 1690, 1691): the same chip at all eight scales, in the look's own slot
 // ---------------------------------------------------------------------------------------------------------------------
 
 const FORMS: [tape::ChipLook; 2] = [tape::ChipLook::Lava, tape::ChipLook::Pill];
@@ -721,7 +721,7 @@ fn body_centroid(f: &Frame) -> (f32, f32) {
     ((sx / n) as f32, (sy / n) as f32)
 }
 
-/// Rule 1685: each form sits on its own fixed slot (its centre 96 css px above the foot, so the painted square ends
+/// Rule 1691: each form sits on its own fixed slot (its centre 96 css px above the foot, so the painted square ends
 /// on it) and grows about that centre from a small drop to about 140 px (its bright colour alone, the deep rim left
 /// out, measures 120 or more), at all eight scales.
 #[test]
@@ -785,7 +785,7 @@ fn a_forms_ink_stays_in_its_square_at_all_eight_scales() {
 }
 
 /// No white anywhere: the forms' glyphs are dark tinted glass painted into the body, and the blob's white glyphs and
-/// their disc stay out (rule 1685). Done is mint, an error ember red.
+/// their disc stay out (rule 1691). Done is mint, an error ember red.
 #[test]
 fn the_forms_draw_dark_glyphs_and_no_white_at_all_eight_scales() {
     for look in FORMS {

@@ -91,7 +91,7 @@ pub struct Prefs {
     /// The active model's id, `""` when none was chosen.
     pub model: String,
     pub anywhere: bool,
-    /// The chip's look: `blob`, `lava` or `pill` (rule 1684).
+    /// The chip's look: `blob`, `lava` or `pill` (rule 1690).
     pub look: String,
 }
 
@@ -363,7 +363,7 @@ fn while_rows(d: &DictationData) -> Vec<BlockModel> {
     ]
 }
 
-/// The look the chip wears while you dictate (rule 1684): the swelling blob, Lava or the Living pill. A value the
+/// The look the chip wears while you dictate (rule 1690): the swelling blob, Lava or the Living pill. A value the
 /// list does not know reads as the blob.
 pub const LOOKS: [(&str, &str); 3] = [
     ("blob", "Swelling blob"),
@@ -679,7 +679,7 @@ mod tests {
         out
     }
 
-    /// Rule 1684: the look row sits in While dictating with the three looks; a stored value it does not know reads as
+    /// Rule 1690: the look row sits in While dictating with the three looks; a stored value it does not know reads as
     /// the blob, and it dims with dictation off like its neighbours.
     #[test]
     fn the_look_row_offers_the_blob_lava_and_the_living_pill() {

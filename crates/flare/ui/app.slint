@@ -1083,7 +1083,7 @@ export component AppWindow inherits Window {
     in property <bool> dict-starting: false;
     // The chip's blob, one frame of it (flare_dictation::tape::BlobLook, from the chip's frame clock).
     in property <ChipBlob> dict-blob: { side: 60, r: 12.5 };
-    // The look's slot (rule 1684): its foot above the terminal area's foot, and how far above it the largest body
+    // The look's slot (rule 1690): its foot above the terminal area's foot, and how far above it the largest body
     // reaches (the toast sits 8 px above that). The blob's 16 and 38 px; a form's slot sits higher.
     in property <length> dict-lift: 16px;
     in property <length> dict-reach: ChipGeo.reach;

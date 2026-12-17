@@ -158,7 +158,7 @@ fn push_chip(app: &AppWindow, v: &DictView) {
         use crate::dictation_widget::{blob_cap, chip_blob};
         let light = app.global::<crate::Theme>().get_light();
         let scale = app.window().scale_factor();
-        // The look's own slot (rule 1684): a form's slot sits higher so its painted square ends on the foot.
+        // The look's own slot (rule 1690): a form's slot sits higher so its painted square ends on the foot.
         let lift = v.blob.kind.tab_lift();
         app.set_dict_lift(lift);
         app.set_dict_reach(v.blob.kind.reach());
@@ -805,7 +805,7 @@ impl Dict {
         let p = read_prefs(&*kv, &[]);
         let changed = self.prefs != p;
         self.prefs = p.clone();
-        // Rule 1684: the widget's chip wears the same look as the in-tab chip, read live.
+        // Rule 1690: the widget's chip wears the same look as the in-tab chip, read live.
         crate::dictation_widget::set_look(p.look);
         if p.enabled {
             self.bring_up();
@@ -2751,7 +2751,7 @@ pub fn page_choose(row: &str, option: &str) -> bool {
         "dictation-language" if flare_dictation::catalog::valid_language(option) == option => {
             page_put(4, option);
         }
-        // Rule 1684: the chip's look, read live by both chips.
+        // Rule 1690: the chip's look, read live by both chips.
         "dictation-look" if tape::ChipLook::of_id(option).id() == option => page_put(9, option),
         _ => return false,
     }
@@ -4332,7 +4332,7 @@ mod tests {
         assert!(!r.d.view.active);
     }
 
-    /// Rule 1684: the chip wears the look the setting names, read live: a change of `flare.dictation.look` reaches the
+    /// Rule 1690: the chip wears the look the setting names, read live: a change of `flare.dictation.look` reaches the
     /// next frame of the in-tab chip and the widget's look, and a value it does not know is the blob.
     #[test]
     fn the_chip_wears_the_stored_look_read_live() {
@@ -6080,7 +6080,7 @@ mod page_tests {
         assert_eq!(p.prefs.get(prefs::KEYS[4]).as_deref(), Some("no"));
         assert!(!page_choose("dictation-language", "klingon"));
         assert_eq!(p.prefs.get(prefs::KEYS[4]).as_deref(), Some("no"));
-        // Rule 1684: the look takes the three looks only.
+        // Rule 1690: the look takes the three looks only.
         assert!(page_choose("dictation-look", "lava"));
         assert_eq!(p.prefs.get(prefs::KEYS[9]).as_deref(), Some("lava"));
         assert!(page_choose("dictation-look", "pill"));

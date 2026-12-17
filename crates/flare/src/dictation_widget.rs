@@ -260,7 +260,7 @@ pub struct WidgetSize {
     pub foot: u32,
 }
 
-/// A look's own chip window (rule 1684): its size, the slot's foot above the window's (and above the work area's,
+/// A look's own chip window (rule 1690): its size, the slot's foot above the window's (and above the work area's,
 /// the anchor), and the reach of its largest body above the slot's foot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ChipBox {
@@ -1179,13 +1179,13 @@ fn to_item(i: &Item) -> WidgetItem {
 pub const TAB_LIFT: f32 = 16.0;
 
 thread_local! {
-    /// The chip's look as the "Dictation look" setting says (rule 1684), set by dictation's preferences.
+    /// The chip's look as the "Dictation look" setting says (rule 1690), set by dictation's preferences.
     static LOOK: std::cell::Cell<tape::ChipLook> = const { std::cell::Cell::new(tape::ChipLook::Blob) };
 }
 
 /// The widget's chip takes this look from its next frame on (the in-tab chip reads it from the same preferences). A
 /// widget on screen takes the look's own square at once, and a chip on it is painted for that square even with no
-/// frame clock running (an end face at reduced motion); a chip that has left stays gone (rule 1684).
+/// frame clock running (an end face at reduced motion); a chip that has left stays gone (rule 1690).
 pub fn set_look(look: tape::ChipLook) {
     if LOOK.with(|l| l.replace(look)) == look {
         return;
@@ -1988,7 +1988,7 @@ pub struct Geometry {
     pub chip: (f32, f32, f32, f32),
     pub picker: (f32, f32, f32, f32),
     pub toast: Option<(f32, f32, f32, f32)>,
-    /// Whether the painted body on the card is one of the forms (rule 1684), and its square's side.
+    /// Whether the painted body on the card is one of the forms (rule 1690), and its square's side.
     pub blob_form: bool,
     pub blob_side: f32,
 }

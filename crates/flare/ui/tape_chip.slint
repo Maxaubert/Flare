@@ -18,7 +18,7 @@
 // canvas draws it: Slint's software renderer (the fallback and every test) cannot round a gradient or clip to a
 // circle, and Slint has no conic gradient or blur filter. The glyphs and their dark disc are Slint items.
 //
-// The "Dictation look" setting (rule 1684) may pick Lava or the Living pill instead (flare_dictation::form): the same
+// The "Dictation look" setting (rule 1690) may pick Lava or the Living pill instead (flare_dictation::form): the same
 // painted image, larger, in its own slot (`lift` from Rust: 82 px in a tab), with its dark glyphs painted into it, so
 // the white glyphs and the disc below stay out (`blob.form`).
 import { Theme, Px, Motion, ChipInk } from "theme.slint";
@@ -113,7 +113,7 @@ export global ChipGeo {
 export struct ChipBlob {
     body: image,
     side: float,
-    // Lava or the Living pill (rule 1684): Rust paints the glyphs into `body` as dark tinted glass, so the white
+    // Lava or the Living pill (rule 1690): Rust paints the glyphs into `body` as dark tinted glass, so the white
     // glyphs and their dark disc below stay out.
     form: bool,
     r: float,
@@ -373,7 +373,7 @@ export component TapeChipPreview inherits Window {
     in-out property <string> label;
     in-out property <string> description;
     in-out property <string> note;
-    // The look's slot and reach (rule 1684): the blob's 16 and 38 px by default.
+    // The look's slot and reach (rule 1690): the blob's 16 and 38 px by default.
     in-out property <length> lift: 16px;
     in-out property <length> reach: ChipGeo.reach;
     in-out property <bool> closable;

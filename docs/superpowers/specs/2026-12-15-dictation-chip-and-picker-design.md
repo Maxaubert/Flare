@@ -690,7 +690,7 @@ Deviations from the mockup, and why:
 
 After round 4 of mockups (`docs/mockups/2026-12-17-chip-round4/index.html`) Max picked **12 Lava** and **10 Living
 pill** and asked for both to be built as options beside the blob. Settings, Dictation, While dictating, "Dictation
-look": Swelling blob (default), Lava, Living pill (`flare.dictation.look`, rule 1684). Both chips use the chosen look.
+look": Swelling blob (default), Lava, Living pill (`flare.dictation.look`, rule 1690). Both chips use the chosen look.
 
 What was built (`crates/flare-dictation/src/form.rs`, painted through `tape::paint` like the blob):
 

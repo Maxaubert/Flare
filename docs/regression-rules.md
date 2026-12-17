@@ -6416,7 +6416,7 @@ blob (`ChipGeo.reach`, 38 px above the slot's foot), and the picker folds back i
 the recording widget and the done widget or sent widget, they're all in different places, some sitting a bit higher
 than others").
 
-1684. **The dictation chip wears the look the "Dictation look" setting names, read live, in both chips.** Settings,
+1690. **The dictation chip wears the look the "Dictation look" setting names, read live, in both chips.** Settings,
 Dictation, While dictating, "Dictation look" offers Swelling blob (the default), Lava and Living pill; it is stored as
 `flare.dictation.look` (`blob`, `lava`, `pill`; anything else reads as the blob) and read on every change of the key, so
 the next frame of the in-tab chip and of the any-app widget wears the new look with no restart. Both chips take the
@@ -6433,7 +6433,7 @@ and `every_dictation_key_has_a_reader` (`prefs.rs`), `the_look_ids_read_back_and
 `the_blob_look_is_unchanged_by_the_forms` (`form.rs`). Source: Max, 2026-12-17 ("12 Lava, 10 Living pill ... start
 building these two, we'll have some options for the users' dictation").
 
-1685. **Lava and the Living pill are one vivid object that grows about a fixed centre, with no white and no hard
+1691. **Lava and the Living pill are one vivid object that grows about a fixed centre, with no white and no hard
 edge.** Each is a 48 px drop in silence and swells to about 140 px loud (125 to 160 px by its opaque alpha) about the
 SAME centre: the pill stretches into a wide capsule, Lava's droplets push apart, and Lava's opaque body keeps its centre
 of mass within 2 css px of the anchor (its droplets are moved by their area-weighted centre, then by the thresholded
