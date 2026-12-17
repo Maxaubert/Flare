@@ -119,6 +119,13 @@ FORMS = {
 PORT = int(sys.argv[1])
 LOG = sys.argv[2]
 SHAPE = sys.argv[3]
+# BEFORE (optional 4th argument): "bg" starts a background shell first (a long `node` wait, which the person's own allow
+# rules let through without a prompt), so the form shows while a background task runs, as in a busy real session.
+BEFORE = sys.argv[4] if len(sys.argv) > 4 else ""
+BG_COMMAND = "node -e \"setTimeout(()=>{},900000)\""
+# "agent": a background subagent first; its own requests (they carry this marker, and tools but not AskUserQuestion)
+# are held open, so it stays running while the form shows. "long": a long reply before the form.
+AGENT_MARK = "PROBE-SUBAGENT"
 
 
 def log(rec):
@@ -207,10 +214,41 @@ class H(http.server.BaseHTTPRequestHandler):
         model = body.get("model", "claude-probe")
         tools = [t.get("name") for t in body.get("tools") or [] if isinstance(t, dict)]
         results = last_tool_results(body)
-        if results is not None:
+        if (BEFORE == "agent" and "AskUserQuestion" not in tools and len(tools) > 3
+                and AGENT_MARK in json.dumps(body.get("messages"))):
+            log({"path": path, "subagent_held": True})
+            time.sleep(600)
+        bg_done = results is not None and all(str(r.get("tool_use_id", "")).startswith("toolu_bg_") for r in results)
+        if bg_done and "AskUserQuestion" in tools:
+            log({"path": path, "bg_result": results, "ask": SHAPE})
+            content = [{"type": "text", "text": "Here is the form."},
+                       {"type": "tool_use", "id": f"toolu_probe_{int(time.time() * 1000)}", "name": "AskUserQuestion",
+                        "input": {"questions": FORMS[SHAPE]}}]
+            stop = "tool_use"
+        elif results is not None:
             log({"path": path, "tool_result": results})
             content = [{"type": "text", "text": "Thanks, noted."}]
             stop = "end_turn"
+        elif "AskUserQuestion" in tools and BEFORE == "agent":
+            log({"path": path, "agent": True})
+            content = [{"type": "tool_use", "id": f"toolu_bg_{int(time.time() * 1000)}", "name": "Agent",
+                        "input": {"description": "Probe helper", "prompt": f"{AGENT_MARK}: wait.",
+                                  "subagent_type": "general-purpose", "run_in_background": True}}]
+            stop = "tool_use"
+        elif "AskUserQuestion" in tools and BEFORE == "bg":
+            log({"path": path, "bg": True})
+            content = [{"type": "tool_use", "id": f"toolu_bg_{int(time.time() * 1000)}", "name": "Bash",
+                        "input": {"command": BG_COMMAND, "description": "Wait in the background",
+                                  "run_in_background": True}}]
+            stop = "tool_use"
+        elif "AskUserQuestion" in tools and BEFORE == "long":
+            # A long reply before the form: the transcript runs well past one screen, as in a long session.
+            log({"path": path, "ask": SHAPE, "long": True})
+            text = "\n\n".join(f"Line {i}: some earlier words of a long session, enough to fill a row." for i in range(120))
+            content = [{"type": "text", "text": text},
+                       {"type": "tool_use", "id": f"toolu_probe_{int(time.time() * 1000)}", "name": "AskUserQuestion",
+                        "input": {"questions": FORMS[SHAPE]}}]
+            stop = "tool_use"
         elif "AskUserQuestion" in tools:
             log({"path": path, "ask": SHAPE})
             content = [{"type": "tool_use", "id": f"toolu_probe_{int(time.time() * 1000)}", "name": "AskUserQuestion",

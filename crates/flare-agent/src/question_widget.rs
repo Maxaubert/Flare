@@ -274,6 +274,94 @@ pub fn extract_question(rows: &[String]) -> Option<ShownQuestion> {
     }
 }
 
+/// The longest row shape written to the diagnostics log (characters).
+const SHAPE_MAX: usize = 60;
+/// The most row shapes one diagnostics line holds.
+const SHAPE_ROWS: usize = 6;
+
+/// A row's shape for the diagnostics log: a run of letters becomes `a`, a run of digits `9`, a run of more than three
+/// of one other character `c(n)` (a full-width rule is `─(150)`, so a stray glyph at its end still shows), every other
+/// character stays; trimmed and cut to [`SHAPE_MAX`] characters. No words are left in it.
+pub fn row_shape(row: &str) -> String {
+    let mut runs: Vec<(char, usize)> = Vec::new();
+    for c in row.trim().chars() {
+        let m = if c.is_alphabetic() {
+            'a'
+        } else if c.is_numeric() {
+            '9'
+        } else {
+            c
+        };
+        match runs.last_mut() {
+            Some((p, n)) if *p == m => *n += 1,
+            _ => runs.push((m, 1)),
+        }
+    }
+    let mut out = String::new();
+    for (c, n) in runs {
+        if matches!(c, 'a' | '9') || n == 1 {
+            out.push(c);
+        } else if n <= 3 {
+            out.extend(std::iter::repeat_n(c, n));
+        } else {
+            out.push_str(&format!("{c}({n})"));
+        }
+    }
+    out.chars().take(SHAPE_MAX).collect()
+}
+
+/// Why [`extract_question`] reads no question on these rows, for the diagnostics log: where the tab row, the hint and
+/// the last non-blank row are, and the shapes ([`row_shape`]) of the rows under the hint (or the last rows when there
+/// is no tab row or no hint). Row shapes only, never words.
+pub fn unread_shape(rows: &[String]) -> (String, Vec<String>) {
+    let Some(last) = rows.iter().rposition(|r| !r.trim().is_empty()) else {
+        return (format!("{} rows, all blank", rows.len()), Vec::new());
+    };
+    let shapes = |from: usize| -> Vec<String> {
+        let mut v: Vec<String> = rows[from.min(last + 1)..=last]
+            .iter()
+            .filter(|r| !r.trim().is_empty())
+            .map(|r| row_shape(r))
+            .collect();
+        let cut = v.len().saturating_sub(SHAPE_ROWS);
+        v.drain(..cut);
+        v
+    };
+    let Some((tab, style)) = tab_row(rows) else {
+        // A row that would be a tab row but for the rule above it: where it is, and the row above's shape.
+        let unruled = rows
+            .iter()
+            .rposition(|r| TAB_ROW.is_match(r) || ASK_ROW.is_match(r) || ASK_LONE_ROW.is_match(r));
+        let why = match unruled {
+            Some(i) => format!(
+                "no tab row; a tab row's words at {i} under [{}]; {} rows, last non-blank {last}",
+                i.checked_sub(1)
+                    .map_or(String::new(), |p| row_shape(&rows[p])),
+                rows.len()
+            ),
+            None => format!("no tab row; {} rows, last non-blank {last}", rows.len()),
+        };
+        return (why, shapes(0));
+    };
+    match rows[tab..].iter().position(|r| HINT.is_match(r)) {
+        None => (
+            format!(
+                "tab row {tab} ({style:?}), no hint under it; {} rows, last non-blank {last}",
+                rows.len()
+            ),
+            shapes(tab),
+        ),
+        Some(h) => (
+            format!(
+                "tab row {tab} ({style:?}), hint {}; {} rows, last non-blank {last}",
+                tab + h,
+                rows.len()
+            ),
+            shapes(tab + h + 1),
+        ),
+    }
+}
+
 /// A row with its leading `│` frame (and one space after it) removed, and trimmed.
 fn strip_frame(row: &str) -> String {
     let trimmed_start = row.trim_start();
@@ -399,6 +487,36 @@ mod tests {
             ShownQuestion::checked_text(&"a".repeat(2000)),
             text(&"a".repeat(2000))
         );
+    }
+
+    #[test]
+    fn a_row_shape_keeps_no_words() {
+        assert_eq!(
+            row_shape("  ⏵⏵ auto mode on (shift+tab to cycle) 12 · x"),
+            "⏵⏵ a a a (a+a a a) 9 · a"
+        );
+        assert_eq!(row_shape(&format!("{}┐", "─".repeat(150))), "─(150)┐");
+        assert_eq!(row_shape("a -- b ...."), "a -- a .(4)");
+    }
+
+    #[test]
+    fn unread_shape_says_where_the_widget_stops_and_what_is_under_it() {
+        let mut rows = at("run2-01-question-1");
+        assert_eq!(extract_question(&rows), text("Pick a colour?"));
+        rows.push("Secret words of a status line 42".to_string());
+        assert_eq!(extract_question(&rows), None);
+        let (why, under) = unread_shape(&rows);
+        assert!(why.contains("tab row") && why.contains("hint"), "{why}");
+        assert_eq!(under, vec!["a a a a a a 9".to_string()]);
+        let (why, _) = unread_shape(&["plain".to_string()]);
+        assert_eq!(why, "no tab row; 1 rows, last non-blank 0");
+        let unruled = vec![
+            format!("{}x", "─".repeat(30)),
+            "  Ask  Fruits   Colour   Submit".to_string(),
+        ];
+        let (why, _) = unread_shape(&unruled);
+        assert!(why.contains("tab row's words at 1 under [─(30)a]"), "{why}");
+        assert!(unread_shape(&[]).0.contains("all blank"));
     }
 
     #[test]

@@ -18,7 +18,7 @@ ROOT = os.path.dirname(os.path.dirname(HERE))
 SCREENS = os.path.join(ROOT, "crates", "flare-agent", "tests", "fixtures", "question_screens_measured.json")
 RAW = os.path.join(ROOT, "crates", "flare-term", "tests", "fixtures", "question_form3_raw.json")
 
-# (run name, shape, script, cols)
+# (run name, shape, script, cols, extra probe.py arguments)
 RUNS = [
     ("form3", "form3", "form3", 120),
     ("plan3", "form3", "plan3", 120),
@@ -32,14 +32,19 @@ RUNS = [
     ("single1", "single1", "single1", 120),
     ("single1-digit", "single1", "single1-digit", 120),
     ("long1-70", "long1", "long1", 70),
+    # The person's own setup (probe.py --like-max: their settings with hooks inert, fullscreen, Flare's claude-plugin)
+    # in auto mode at the size of their tab. Kept from the old fixture when this PC has no ~/.claude/settings.json.
+    ("max150", "form3", "plan3", 150, ["--like-max", "--mode", "auto", "--rows", "42"]),
 ]
+LIKE_MAX_OK = os.path.exists(os.path.join(os.path.expanduser("~"), ".claude", "settings.json"))
 
 
 def run(spec, tmp):
-    name, shape, script, cols = spec
+    name, shape, script, cols, *extra = spec
+    extra = extra[0] if extra else []
     out = os.path.join(tmp, f"{name}.json")
     argv = [sys.executable, os.path.join(HERE, "probe.py"), "--shape", shape, "--script", script,
-            "--cols", str(cols), "--out", out]
+            "--cols", str(cols), "--out", out, *extra]
     if name == "form3":
         argv += ["--raw", os.path.join(tmp, "raw.json")]
     subprocess.run(argv, check=True)
@@ -55,8 +60,11 @@ def trimmed(rows):
 
 def main():
     tmp = tempfile.mkdtemp(prefix="qprobe-collect-")
+    runs = [r for r in RUNS if LIKE_MAX_OK or "--like-max" not in (r[4] if len(r) > 4 else [])]
     with ThreadPoolExecutor(4) as pool:
-        results = list(pool.map(lambda s: run(s, tmp), RUNS))
+        results = list(pool.map(lambda s: run(s, tmp), runs))
+    with open(SCREENS, encoding="utf-8") as f:
+        old = json.load(f)
     about = None
     screens = {}
     answers = {}
@@ -68,6 +76,9 @@ def main():
         for k, v in shots.items():
             if not k.startswith("_") and k != "boot":
                 screens[f"{name}/{k}"] = trimmed(v)
+    for name in {r[0] for r in RUNS} - {r[0] for r in runs}:
+        answers[name] = old["_about"]["answers_sent"].get(name, [])
+        screens.update({k: v for k, v in old.items() if k.startswith(f"{name}/")})
     head = {
         "claude": about["claude"],
         "measured": about["measured"],

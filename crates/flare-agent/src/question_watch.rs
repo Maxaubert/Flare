@@ -16,6 +16,9 @@ pub trait RowSource {
     fn live_rows(&self) -> Vec<String>;
 }
 
+/// The longest a look waits for output to settle (ms), counted from the first output not yet looked at (rule 1695).
+pub const MAX_WAIT_MS: u64 = 1000;
+
 /// The watch state for one tab.
 pub struct QuestionWatch {
     /// The question last reported or seen; None once the widget is gone.
@@ -29,6 +32,9 @@ pub struct QuestionWatch {
     due: Option<u64>,
     /// How long output must settle before a look (150 in the app).
     delay_ms: u64,
+    /// When the first output still waiting for a look came (ms), None when none waits. A look is never put off past
+    /// `MAX_WAIT_MS` after it (rule 1695), so a tab that redraws without pause is still read.
+    pending_since: Option<u64>,
     /// Set by `dispose`: no more looks report.
     disposed: bool,
 }
@@ -42,14 +48,18 @@ impl QuestionWatch {
             looked: None,
             due: None,
             delay_ms,
+            pending_since: None,
             disposed: false,
         }
     }
 
-    /// Output arrived at `now`: (re)arms the look at `now + delay_ms`, so a later output pushes it later.
+    /// Output arrived at `now`: (re)arms the look at `now + delay_ms`, so a later output pushes it later, but never
+    /// past `MAX_WAIT_MS` after the first output not yet looked at (rule 1695: a session that redraws every few
+    /// ms, such as a spinner or a Remote Control status, would otherwise never be read).
     pub fn on_output(&mut self, now: u64) {
         if !self.disposed {
-            self.due = Some(now + self.delay_ms);
+            let since = *self.pending_since.get_or_insert(now);
+            self.due = Some((now + self.delay_ms).min(since + MAX_WAIT_MS.max(self.delay_ms)));
         }
     }
 
@@ -68,6 +78,7 @@ impl QuestionWatch {
             _ => return None,
         }
         self.due = None;
+        self.pending_since = None;
         self.looked = Some(now);
         let rows = src.live_rows();
         let current = extract_question(&rows);
@@ -211,6 +222,26 @@ mod tests {
                 ShownQuestion::Review
             ]
         );
+    }
+
+    #[test]
+    fn a_screen_that_never_stops_redrawing_is_still_read_within_the_max_wait() {
+        // Rule 1695: output every 50 ms (under the 150 ms settle) used to put the look off for ever.
+        let mut h = Harness::new(40);
+        for _ in 0..(MAX_WAIT_MS / 50 + 4) {
+            h.write(at("run2-01-question-1"));
+            h.advance(50);
+        }
+        assert_eq!(h.got, vec![text("Pick a colour?")]);
+        // The next burst gets its own wait, from its first output.
+        let start = h.now;
+        h.write(at("run2-02-right"));
+        while h.got.len() < 2 && h.now - start <= MAX_WAIT_MS + 50 {
+            h.advance(50);
+            h.write(at("run2-02-right"));
+        }
+        assert_eq!(h.got[1], text("Pick a size?"));
+        assert!(h.now - start <= MAX_WAIT_MS + 50);
     }
 
     #[test]
