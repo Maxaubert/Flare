@@ -1636,12 +1636,14 @@ fn a_look_picked_after_the_widget_was_made_takes_its_own_square() {
     set_look(ChipLook::Blob);
 }
 
-/// Rule 1684: a look picked while an end face holds still (reduced motion, so no frame clock) paints the new look's
-/// body for its new square at once, not the old look's body in the new window.
+/// Rule 1684: a look picked while the widget shows reaches it at once, with no new state from the service: its window
+/// takes the look's own square, a still end face (reduced motion, so no frame clock) is painted in the new look for
+/// that square, and a chip that has already left beside its toast does not come back.
 #[test]
 #[cfg(windows)]
-fn a_look_picked_while_a_still_end_face_shows_paints_the_new_body_at_once() {
+fn a_look_picked_while_the_widget_shows_reaches_it_at_once() {
     use crate::dictation_widget::set_look;
+    use flare_dictation::service::Tone;
     use flare_dictation::tape::ChipLook;
     let s = 1.0f32;
     let displays = Rc::new(RefCell::new(monitor(0, f64::from(s))));
@@ -1649,13 +1651,12 @@ fn a_look_picked_while_a_still_end_face_shows_paints_the_new_body_at_once() {
     set_look(ChipLook::Blob);
     show(&listening("", 0.0));
     crate::dictation_widget::force_reduced();
-    let done = OverlayState::Sent { to: "tab 2".into() };
-    show(&done);
+    show(&OverlayState::Sent { to: "tab 2".into() });
     let g = settle_and_read(&rig, s, 120);
     assert!(!g.blob_form, "the blob first");
+    assert_eq!(g.bounds.w, 80, "the blob's square: {:?}", g.bounds);
     let blob_side = g.blob_side;
     set_look(ChipLook::Lava);
-    show(&done);
     let g = settle_and_read(&rig, s, 120);
     assert!(g.blob_form, "Lava's body, painted at once");
     assert!(
@@ -1663,5 +1664,15 @@ fn a_look_picked_while_a_still_end_face_shows_paints_the_new_body_at_once() {
         "Lava's square ({}) is the blob's ({blob_side}) or smaller",
         g.blob_side
     );
+    assert_eq!(g.bounds.w, 192, "Lava's own square: {:?}", g.bounds);
+    // A quiet end: the chip leaves at once and its toast stays; a new look leaves the chip gone.
+    show(&OverlayState::Note {
+        message: "Still transcribing".into(),
+        tone: Tone::Quiet,
+    });
+    crate::ui_harness::advance_clock(800);
+    assert_eq!(settle_and_read(&rig, s, 120).face, 0, "the quiet chip left");
+    set_look(ChipLook::Pill);
+    assert_eq!(settle_and_read(&rig, s, 120).face, 0, "the chip stays gone");
     set_look(ChipLook::Blob);
 }

@@ -1183,10 +1183,30 @@ thread_local! {
     static LOOK: std::cell::Cell<tape::ChipLook> = const { std::cell::Cell::new(tape::ChipLook::Blob) };
 }
 
-/// The widget's chip takes this look from its next frame and its next size on (the in-tab chip reads it from the
-/// same preferences).
+/// The widget's chip takes this look from its next frame on (the in-tab chip reads it from the same preferences). A
+/// widget on screen takes the look's own square at once, and a chip on it is painted for that square even with no
+/// frame clock running (an end face at reduced motion); a chip that has left stays gone (rule 1684).
 pub fn set_look(look: tape::ChipLook) {
-    LOOK.with(|l| l.set(look));
+    if LOOK.with(|l| l.replace(look)) == look {
+        return;
+    }
+    WIDGET.with(|cell| {
+        let Ok(mut slot) = cell.try_borrow_mut() else {
+            return;
+        };
+        let Some(w) = slot.as_mut() else { return };
+        if !w.shown || w.picker {
+            return;
+        }
+        let Some(f) = w.face.clone() else { return };
+        let size = size_of(&w.comp, &f, w.comp.get_flat());
+        if size != w.size {
+            w.place(size);
+        }
+        if w.comp.get_face() != 0 {
+            w.push_blob(&f);
+        }
+    });
 }
 
 /// The look the widget's chip wears.
@@ -1844,11 +1864,6 @@ pub fn set(face: Option<&OverlayState>, inks: &dyn Fn() -> Option<Inks>, e2e: bo
             let size = size_of(&w.comp, &f, w.comp.get_flat());
             if !was_shown || size != w.size {
                 w.place(size);
-                // A new look's square (rule 1684): its blob is painted for the new slot now, even with the frame
-                // clock stopped (an end face at reduced motion).
-                if was_shown && w.comp.get_face() != 0 {
-                    w.push_blob(&f);
-                }
             }
         }
         w.face = Some(f.clone());
