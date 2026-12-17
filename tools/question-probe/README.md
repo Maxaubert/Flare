@@ -9,6 +9,8 @@ reader and planner. Nothing appears on screen: `claude` runs in a hidden ConPTY.
   read or written.
 - `ANTHROPIC_BASE_URL` points at `stub_api.py`, a fake Messages API on 127.0.0.1 that answers with a scripted
   `AskUserQuestion` and logs the `tool_result` Claude sends back.
+- No `FLARE_*` variable reaches `claude`: run from a Flare tab, the plugin copy's modules would otherwise talk to that
+  Flare with the tab's token.
 - Every other request goes to a dead proxy: `HTTPS_PROXY` / `HTTP_PROXY` = `http://127.0.0.1:9`, `NO_PROXY` =
   `127.0.0.1,localhost`. An earlier spike without it sent fake tokens to Anthropic.
 
@@ -44,7 +46,9 @@ uv run --with pyte --with pywinpty python tools/question-probe/drive.py <target>
 - `--before`: `bg` runs a background shell first, `agent` a background subagent (its requests are held open), `long`
   writes a long reply before the form.
 
-So it differs from the real tab in: no login or real model, no Remote Control, no flare-mcp, inert hooks. Its shots
+So it differs from the real tab in: no login or real model, no Remote Control, no flare-mcp, inert hooks, none of the
+person's other plugins, and in auto mode a classifier that cannot judge (the fake gateway answers it with plain text,
+so a tool call that needs it is blocked: `--before agent` starts no subagent in auto mode). Its shots
 hold no personal data (check before committing a new fixture). Example, at the size of Max's tab:
 
 ```

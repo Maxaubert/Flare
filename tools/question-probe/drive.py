@@ -55,6 +55,10 @@ def main():
         with open(log, encoding="utf-8") as f:
             recs = [json.loads(x) for x in f if x.strip()]
             sent = [r["tool_result"][0]["content"] for r in recs if "tool_result" in r]
+            # What the fake API saw, in order: which turn it answered how (no contents).
+            print("stub log:", ", ".join("+".join(k for k in r if k not in ("path", "t", "tool_result", "bg_result"))
+                                         + ("+result" if "tool_result" in r or "bg_result" in r else "")
+                                         for r in recs))
     shutil.rmtree(home, ignore_errors=True)
     print("driver exit", code)
     print("the fake API got:", json.dumps(sent, ensure_ascii=False))

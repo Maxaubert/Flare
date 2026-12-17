@@ -156,15 +156,18 @@ command is clearly safe and read-only; otherwise deny or tell me. Never send a m
     about 150 columns) showed a three-question form, and `tabs.list` gave only `id`, `kind` `choice` and `tool`: the
     screen read as `unknown`. `probe.py --like-max` and `drive.py --like-max` then ran his own `settings.json` (hooks
     made inert, `tui` fullscreen), a copy of the installed Flare claude-plugin (without flare-mcp), `--permission-mode
-    auto` and `default`, at 150 by 45, 42 and 24 rows, with a background shell, a background subagent, or a long
-    reply before the form. Every page had nothing under the hint (the auto-mode footer and the prompt box are hidden
+    auto` and `default`, at 150 by 45, 42 and 24 rows, and with a long reply before the form; a background shell and
+    a background subagent running while the form showed only in `default` mode (in auto mode the fake gateway's
+    classifier blocks the tool call). Every page had nothing under the hint (the auto-mode footer and the prompt box are hidden
     while the form shows), and the hub's own watch (`QuestionWatch` on Flare's emulator, in `question_drive`) read
     each page within 150 ms, with no output while the form waited. Fixture run `max150`. Not covered by the sandbox:
-    Remote Control connected, a real login and model, flare-mcp's hooks and MCP server, and his real hooks. So a
-    question that reads `unknown` now writes one `question-unread` line to `diag.jsonl` (once a question state, when a
-    plugin reads it): whether the watch looked since the question began, whether a look is pending, where the tab row
-    and the hint are, and the shapes of the rows under the hint (letters `a`, digits `9`, no words). The next miss
-    says which of these it is.
+    Remote Control connected, a real login and model, flare-mcp's hooks and MCP server, his real hooks and his other
+    plugins. So a
+    question that reads `unknown` now writes one `question-unread` line to `diag.jsonl` (once a question, when a plugin
+    reads it after a settled look or 2 s into the question): whether the watch looked since the question began,
+    whether a look is pending, the alternate screen, where the tab row and the hint are (or a tab row's words without
+    the rule above), and the shapes of the rows under the hint (letters `a`, digits `9`, no words). The next miss says
+    which of these it is.
 - Forms, also unknown: a typed answer that stops after its text was typed leaves that text in the row: the person
   clears it, and the bridge refuses a typed answer while the row holds words. A review question longer than 500
   characters cannot be matched with the hooks' cut words, so that review is not answerable.

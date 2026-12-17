@@ -279,11 +279,11 @@ const SHAPE_MAX: usize = 60;
 /// The most row shapes one diagnostics line holds.
 const SHAPE_ROWS: usize = 6;
 
-/// A row's shape for the diagnostics log: a run of letters becomes `a`, a run of digits `9`, every other character
-/// stays; trimmed and cut to [`SHAPE_MAX`] characters. No words are left in it.
+/// A row's shape for the diagnostics log: a run of letters becomes `a`, a run of digits `9`, a run of more than three
+/// of one other character `c(n)` (a full-width rule is `─(150)`, so a stray glyph at its end still shows), every other
+/// character stays; trimmed and cut to [`SHAPE_MAX`] characters. No words are left in it.
 pub fn row_shape(row: &str) -> String {
-    let mut out = String::new();
-    let mut prev = ' ';
+    let mut runs: Vec<(char, usize)> = Vec::new();
     for c in row.trim().chars() {
         let m = if c.is_alphabetic() {
             'a'
@@ -292,10 +292,20 @@ pub fn row_shape(row: &str) -> String {
         } else {
             c
         };
-        if !(matches!(m, 'a' | '9') && m == prev) {
-            out.push(m);
+        match runs.last_mut() {
+            Some((p, n)) if *p == m => *n += 1,
+            _ => runs.push((m, 1)),
         }
-        prev = m;
+    }
+    let mut out = String::new();
+    for (c, n) in runs {
+        if matches!(c, 'a' | '9') || n == 1 {
+            out.push(c);
+        } else if n <= 3 {
+            out.extend(std::iter::repeat_n(c, n));
+        } else {
+            out.push_str(&format!("{c}({n})"));
+        }
     }
     out.chars().take(SHAPE_MAX).collect()
 }
@@ -318,10 +328,20 @@ pub fn unread_shape(rows: &[String]) -> (String, Vec<String>) {
         v
     };
     let Some((tab, style)) = tab_row(rows) else {
-        return (
-            format!("no tab row; {} rows, last non-blank {last}", rows.len()),
-            shapes(0),
-        );
+        // A row that would be a tab row but for the rule above it: where it is, and the row above's shape.
+        let unruled = rows
+            .iter()
+            .rposition(|r| TAB_ROW.is_match(r) || ASK_ROW.is_match(r) || ASK_LONE_ROW.is_match(r));
+        let why = match unruled {
+            Some(i) => format!(
+                "no tab row; a tab row's words at {i} under [{}]; {} rows, last non-blank {last}",
+                i.checked_sub(1)
+                    .map_or(String::new(), |p| row_shape(&rows[p])),
+                rows.len()
+            ),
+            None => format!("no tab row; {} rows, last non-blank {last}", rows.len()),
+        };
+        return (why, shapes(0));
     };
     match rows[tab..].iter().position(|r| HINT.is_match(r)) {
         None => (
@@ -475,7 +495,8 @@ mod tests {
             row_shape("  ⏵⏵ auto mode on (shift+tab to cycle) 12 · x"),
             "⏵⏵ a a a (a+a a a) 9 · a"
         );
-        assert_eq!(row_shape(&"─".repeat(100)).chars().count(), 60);
+        assert_eq!(row_shape(&format!("{}┐", "─".repeat(150))), "─(150)┐");
+        assert_eq!(row_shape("a -- b ...."), "a -- a .(4)");
     }
 
     #[test]
@@ -488,7 +509,13 @@ mod tests {
         assert!(why.contains("tab row") && why.contains("hint"), "{why}");
         assert_eq!(under, vec!["a a a a a a 9".to_string()]);
         let (why, _) = unread_shape(&["plain".to_string()]);
-        assert!(why.starts_with("no tab row"), "{why}");
+        assert_eq!(why, "no tab row; 1 rows, last non-blank 0");
+        let unruled = vec![
+            format!("{}x", "─".repeat(30)),
+            "  Ask  Fruits   Colour   Submit".to_string(),
+        ];
+        let (why, _) = unread_shape(&unruled);
+        assert!(why.contains("tab row's words at 1 under [─(30)a]"), "{why}");
         assert!(unread_shape(&[]).0.contains("all blank"));
     }
 

@@ -156,6 +156,10 @@ fn kind_word(k: DetectedAgent) -> String {
     .to_string()
 }
 
+/// How long into a question state a read that still gives nothing (`unknown`) is logged even with no settled look
+/// (`AgentHub::log_unread`).
+const UNREAD_STALE_MS: u64 = 2_000;
+
 /// The production Sonara post: a short-lived thread per post, so the UI thread never waits on the
 /// network (rule 34). `env` is how a test points it at a fake `runtime.json`.
 pub fn threaded_post(
@@ -226,8 +230,8 @@ struct QuestionRec {
     seq: u64,
     /// The last words seen on screen (the widget's question or the permission line), and when they first showed.
     words: Option<(String, u64)>,
-    /// A `question-unread` line was written for this question state (one a state, however often a plugin asks).
-    unread_logged: std::cell::Cell<bool>,
+    /// The `seq` a `question-unread` line was written for (one a question, however often a plugin asks).
+    unread_logged: std::cell::Cell<Option<u64>>,
 }
 
 pub struct AgentHub {
@@ -475,7 +479,7 @@ impl AgentHub {
                         since: now,
                         seq: self.question_count,
                         words: None,
-                        unread_logged: std::cell::Cell::new(false),
+                        unread_logged: std::cell::Cell::new(None),
                     },
                 );
                 if self
@@ -641,20 +645,31 @@ impl AgentHub {
     }
 
     /// A plugin read `tab`'s question and the screen gave nothing (`unknown`): one `question-unread` line a question
-    /// state says why (no look since the state began, a look pending, or what the reader found), with row shapes only
-    /// (`question_widget::unread_shape`), never words. 2026-12-17: a live form read as `unknown` and no sandbox run
-    /// could repeat it; this line is how the next one is explained.
+    /// says why (no look since the state began, a look pending, or what the reader found), with row shapes only
+    /// (`question_widget::unread_shape`), never words. Only a settled read counts (a look since the state began and none
+    /// pending) or a stale one ([`UNREAD_STALE_MS`] into the state): a read before the form is painted or looked at is
+    /// no miss. 2026-12-17: a live form read as `unknown` and no sandbox run could repeat it; this line is how the next
+    /// one is explained.
     fn log_unread(&self, tab: &str) {
         let Some(rec) = self.question_recs.get(tab) else {
             return;
         };
-        if self.remote.contains(tab) || rec.unread_logged.replace(true) {
+        if self.remote.contains(tab) || rec.unread_logged.get() == Some(rec.seq) {
             return;
         }
         let now = self.now();
         let watch = self.watches.get(tab);
         let looked = watch.and_then(QuestionWatch::looked_at);
-        let rows = (self.deps.handle)(tab)
+        let looked_since = looked.is_some_and(|at| at >= rec.since);
+        let due = watch.is_some_and(|w| w.next_due().is_some());
+        let since_ms = now.saturating_sub(rec.since);
+        if !(looked_since && !due) && since_ms < UNREAD_STALE_MS {
+            return;
+        }
+        rec.unread_logged.set(Some(rec.seq));
+        let handle = (self.deps.handle)(tab);
+        let rows = handle
+            .as_ref()
             .map(|h| h.question_rows())
             .unwrap_or_default();
         let (why, under) = flare_agent::question_widget::unread_shape(&rows);
@@ -663,15 +678,13 @@ impl AgentHub {
             ("seq", DiagValue::Num(rec.seq)),
             ("claude", DiagValue::Bool(self.is_claude(tab))),
             ("watch", DiagValue::Bool(watch.is_some())),
+            ("lookedSinceStart", DiagValue::Bool(looked_since)),
+            ("lookDue", DiagValue::Bool(due)),
             (
-                "lookedSinceStart",
-                DiagValue::Bool(looked.is_some_and(|at| at >= rec.since)),
+                "altScreen",
+                DiagValue::Bool(handle.is_some_and(|h| h.mode().alt_screen)),
             ),
-            (
-                "lookDue",
-                DiagValue::Bool(watch.is_some_and(|w| w.next_due().is_some())),
-            ),
-            ("sinceMs", DiagValue::Num(now.saturating_sub(rec.since))),
+            ("sinceMs", DiagValue::Num(since_ms)),
             ("why", DiagValue::Str(why)),
             ("under", DiagValue::List(under)),
         ];
@@ -3058,6 +3071,12 @@ mod tests {
         rows.push("SECRET status words 42".to_string());
         r.print("a", &paint(&rows));
         r.hub.on_host_events(&[signal("a", "question")]);
+        // Read before the look: no line yet, and the one line is not spent on it.
+        assert_eq!(
+            r.hub.pending_question("a").expect("asking")["kind"],
+            "unknown"
+        );
+        assert!(r.lines("question-unread").is_empty());
         r.advance(150);
         let q = r.hub.pending_question("a").expect("asking");
         assert_eq!(q["kind"], "unknown");

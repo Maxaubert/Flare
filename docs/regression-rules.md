@@ -6668,3 +6668,19 @@ planner's keys drove a real claude to send Apple+Cherry, "teal" and Monday+Frida
 `the_2_1_351_form_is_answered_page_by_page` (`mods_tests/plugin_answer/ask_layout.rs`),
 `a_wrapped_2_1_351_hint_is_still_a_question` (`question.rs`), `the_review_carries_the_tab_labels` (`pending_question.rs`) and `the_question_hook_reports_an_ask_and_its_options`
 (`hook.rs`). Source: Max's live test, 2026-12-17.
+
+Live test on build 49ae9f57 (2026-12-17): a three-question form in Max's fullscreen, auto-mode tab read as `unknown` in
+`tabs.list` (only `id`, `kind`, `tool`). A sandbox with his own settings, fullscreen, Flare's plugin and auto mode
+(`probe.py --like-max`, run `max150`) did not repeat it: nothing stood under the hint and the watch read every page.
+
+1684. **A question that reads as `unknown` says why in `diag.jsonl`, in shapes only.** When a plugin reads a local tab's
+pending question and the screen gives nothing, after a settled look (one since the question state began and none
+pending) or 2 s into the state, the hub writes one `question-unread` line a question (`seq`): whether the tab is
+Claude, has a watch, looked since the state began, has a look pending, is on the alternate screen, how long the state
+has lasted, where the tab row and hint are (or a tab row's words with no rule above, and that row's shape), and the
+shapes of the rows under the hint. A shape keeps no words: letters `a`, digits `9`, a long run of one character
+`c(n)`. A read before the look writes nothing and does not spend the line. The Max-like measured run reads and is
+answered. Held by `an_unread_question_leaves_one_diag_line_with_shapes_and_no_words` (`agent_hub.rs`),
+`a_row_shape_keeps_no_words` and `unread_shape_says_where_the_widget_stops_and_what_is_under_it` (`question_widget.rs`)
+and `the_planner_answers_the_form_in_a_max_like_fullscreen_session` (`measured_forms.rs`). Source: Max's live test,
+2026-12-17.

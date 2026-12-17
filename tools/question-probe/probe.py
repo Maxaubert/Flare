@@ -4,7 +4,8 @@
 
 Safety (all mandatory): a throwaway home and CLAUDE_CONFIG_DIR with a fake API key, the real ~/.claude never read or
 written; ANTHROPIC_BASE_URL on the local stub (stub_api.py); every other request sent to a dead proxy
-(HTTPS_PROXY=http://127.0.0.1:9). See README.md.
+(HTTPS_PROXY=http://127.0.0.1:9); no FLARE_* variable, so a probe run from a Flare tab never reaches that Flare. See
+README.md.
 """
 
 import argparse
@@ -212,7 +213,7 @@ def sandbox(port, like_max=False):
         settings = max_like_settings(home) if like_max else {"permissions": {"allow": []}, "spinnerTipsEnabled": False}
         json.dump(settings, f)
     env = {k: v for k, v in os.environ.items()
-           if not k.upper().startswith(("ANTHROPIC_", "CLAUDE", "OTEL_")) and k.upper() not in ("HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "ALL_PROXY")}
+           if not k.upper().startswith(("ANTHROPIC_", "CLAUDE", "OTEL_", "FLARE_")) and k.upper() not in ("HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "ALL_PROXY")}
     env.update({
         "HOME": home,
         "USERPROFILE": home,
