@@ -671,6 +671,207 @@ fn blob_screenshots() {
     }
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// Lava and the Living pill (rules 1684, 1685): the same chip at all eight scales, in the look's own slot
+// ---------------------------------------------------------------------------------------------------------------------
+
+const FORMS: [tape::ChipLook; 2] = [tape::ChipLook::Lava, tape::ChipLook::Pill];
+
+/// Shows `face` in a form `look`, in the look's slot (the lift and reach the window hands the chip).
+fn show_look(
+    h: &Harness<TapeChipPreview>,
+    look: tape::ChipLook,
+    face: ChipFace,
+    level: f32,
+    now_ms: f64,
+    face_ms: f64,
+) {
+    let reduced = h.comp.global::<Motion>().get_reduced();
+    h.comp.set_lift(look.tab_lift());
+    h.comp.set_reach(look.reach());
+    h.comp.set_face(face.number());
+    h.comp.set_blob(chip_blob(
+        &tape::chip_look(
+            look,
+            face,
+            h.comp.get_starting(),
+            &BlobLevel::steady(level),
+            now_ms,
+            face_ms,
+            reduced,
+        ),
+        h.comp.get_light(),
+        h.scale(),
+        blob_cap(look.tab_lift()),
+    ));
+}
+
+/// The opaque body's centre of mass, in device pixels.
+fn body_centroid(f: &Frame) -> (f32, f32) {
+    let (mut sx, mut sy, mut n) = (0.0f64, 0.0f64, 0.0f64);
+    for y in 0..f.h {
+        for x in 0..f.w {
+            if is_body(f.px(x, y)) {
+                sx += f64::from(x) + 0.5;
+                sy += f64::from(y) + 0.5;
+                n += 1.0;
+            }
+        }
+    }
+    ((sx / n) as f32, (sy / n) as f32)
+}
+
+/// Rule 1685: each form sits on its own fixed slot (its centre 96 css px above the foot, so the painted square ends
+/// on it) and grows about that centre from a small drop to about 140 px (its bright colour alone, the deep rim left
+/// out, measures 105 or more), at all eight scales.
+#[test]
+fn each_form_grows_about_its_fixed_centre_at_all_eight_scales() {
+    for look in FORMS {
+        for s in SCALES {
+            let h = chip(s);
+            let mut widths = Vec::new();
+            for level in [0.0, 0.5, 1.0] {
+                show_look(&h, look, ChipFace::Listening, level, 2000.0, 0.0);
+                h.advance(500);
+                assert_eq!(h.comp.get_chip_y(), 300.0 - look.tab_lift() - 28.0);
+                assert_eq!(
+                    (h.comp.get_blob_cx(), h.comp.get_blob_cy()),
+                    (200.0, 300.0 - tape::FORM_CAP),
+                    "{look:?} scale {s}"
+                );
+                let f = h.render();
+                let (cx, cy) = centre(&h);
+                let (mx, my) = body_centroid(&f);
+                assert!(
+                    (mx - cx).abs() <= 2.0 * s + 1.0 && (my - cy).abs() <= 2.0 * s + 1.0,
+                    "{look:?} scale {s} level {level}: body about ({mx}, {my}), centre ({cx}, {cy})"
+                );
+                let (x0, _, x1, _) = f.bbox_where(0, 0, f.w, f.h, is_body).unwrap();
+                widths.push((x1 + 1 - x0) as f32 / s);
+            }
+            assert!(
+                widths[0] < 60.0 && widths[2] > 105.0 && widths[2] < 170.0,
+                "{look:?} scale {s}: widths {widths:?}"
+            );
+            assert!(widths[0] < widths[1] && widths[1] < widths[2], "{widths:?}");
+        }
+    }
+}
+
+/// A form's ink never reaches above its square (the grid there is untouched) and never runs past the foot.
+#[test]
+fn a_forms_ink_stays_in_its_square_at_all_eight_scales() {
+    for look in FORMS {
+        for s in SCALES {
+            let h = chip(s);
+            h.comp.set_face(0);
+            h.advance(0);
+            let without = h.render();
+            show_look(&h, look, ChipFace::Listening, 1.0, 1234.0, 0.0);
+            h.advance(500);
+            let with = h.render();
+            let top = with.h - (2.0 * tape::FORM_CAP * s).ceil() as u32 - 1;
+            for y in 0..top {
+                for x in 0..with.w {
+                    assert_eq!(
+                        with.px(x, y),
+                        without.px(x, y),
+                        "{look:?} scale {s}: ink above the square at ({x}, {y})"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// No white anywhere: the forms' glyphs are dark tinted glass painted into the body, and the blob's white glyphs and
+/// their disc stay out (rule 1685). Done is mint, an error ember red.
+#[test]
+fn the_forms_draw_dark_glyphs_and_no_white_at_all_eight_scales() {
+    for look in FORMS {
+        for s in SCALES {
+            let h = chip(s);
+            for (face, face_ms) in [
+                (ChipFace::Working, 0.0),
+                (ChipFace::Done, 500.0),
+                (ChipFace::Kept, 900.0),
+                (ChipFace::Error, 1500.0),
+            ] {
+                show_look(&h, look, face, 0.0, 3000.0, face_ms);
+                h.advance(400);
+                let f = h.render();
+                assert_eq!(
+                    f.count_where(0, 0, f.w, f.h, is_white),
+                    0,
+                    "{look:?} scale {s}: white in {face:?}"
+                );
+                let (cx, cy) = centre(&h);
+                let r = h.phys(10.0);
+                let dark = f.count_where(
+                    cx as u32 - r,
+                    cy as u32 - r,
+                    cx as u32 + r,
+                    cy as u32 + r,
+                    |p| p[0] < 90 && p[1] < 90 && p[2] < 90,
+                );
+                assert!(dark > 4, "{look:?} scale {s}: no dark glyph in {face:?}");
+            }
+            show_look(&h, look, ChipFace::Done, 0.0, 3000.0, 500.0);
+            h.advance(400);
+            let (cx, cy) = centre(&h);
+            let p = h.render().px(cx as u32 + h.phys(16.0), cy as u32);
+            assert!(p[1] > p[0], "{look:?} scale {s}: done is mint, {p:?}");
+            show_look(&h, look, ChipFace::Error, 0.0, 3000.0, 1500.0);
+            h.advance(400);
+            let p = h.render().px(cx as u32 + h.phys(16.0), cy as u32);
+            assert!(p[0] > p[1] + 60, "{look:?} scale {s}: error is red, {p:?}");
+        }
+    }
+}
+
+/// The toast sits 8 px above the form's reach, clear of its loudest body.
+#[test]
+fn the_toast_sits_8px_above_a_forms_reach() {
+    for look in FORMS {
+        for s in [1.0_f32, 1.5, 2.0] {
+            let h = chip(s);
+            show_look(&h, look, ChipFace::Kept, 0.0, 0.0, 900.0);
+            h.comp.set_note("That tab has closed, copied".into());
+            h.advance(600);
+            let toast_bottom = h.comp.get_toast_y() + h.comp.get_toast_h();
+            let want = 300.0 - look.tab_lift() - look.reach() - 8.0;
+            assert!(
+                (toast_bottom - want).abs() <= 1.0 / s,
+                "{look:?} scale {s}: toast bottom {toast_bottom} vs {want}"
+            );
+            // Clear of the loudest body.
+            show_look(&h, look, ChipFace::Listening, 1.0, 777.0, 0.0);
+            h.advance(100);
+            let f = h.render();
+            let (_, y0, _, _) = f.bbox_where(0, 0, f.w, f.h, is_body).unwrap();
+            assert!(
+                (toast_bottom * s) < y0 as f32,
+                "{look:?} scale {s}: the toast overlaps the body"
+            );
+        }
+    }
+}
+
+/// Reduced motion: a form holds still whatever the clock.
+#[test]
+fn reduced_motion_holds_each_form_still() {
+    for look in FORMS {
+        let h = chip(1.5);
+        h.comp.global::<Motion>().set_reduced(true);
+        show_look(&h, look, ChipFace::Listening, 0.6, 0.0, 0.0);
+        h.advance(0);
+        let a = h.render();
+        show_look(&h, look, ChipFace::Listening, 0.6, 4321.0, 0.0);
+        h.advance(390);
+        assert_eq!(a.rgba, h.render().rgba, "{look:?} moved");
+    }
+}
+
 fn mark(scale: f32) -> Harness<DictationTabMarkPreview> {
     Harness::new(scale, 400, 36, || DictationTabMarkPreview::new().unwrap())
 }

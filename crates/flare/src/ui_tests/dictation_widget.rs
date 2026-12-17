@@ -229,6 +229,69 @@ fn the_window_takes_each_faces_size() {
     );
 }
 
+/// Rule 1684: a form's window is its own square, 96 px each side of the centre (80 flat), the slot's foot 82 px up
+/// (66 flat), and its anchor is that foot, so the window stands on the work area's foot. A toast sits 8 px above the
+/// form's 90 px reach; the picker keeps its own size.
+#[test]
+fn a_form_takes_its_own_square_and_anchor() {
+    use crate::dictation_widget::{anchor_of, widget_size_for};
+    use flare_dictation::tape::ChipLook;
+    for look in [ChipLook::Lava, ChipLook::Pill] {
+        assert_eq!(
+            widget_size_for(look, None, None, false),
+            WidgetSize {
+                w: 192,
+                h: 192,
+                foot: 82
+            }
+        );
+        assert_eq!(anchor_of(look), 82);
+        assert_eq!(
+            widget_size_for(look, None, Some((300, 26)), false),
+            WidgetSize {
+                w: 336,
+                h: 82 + 90 + 8 + 26 + 14,
+                foot: 82
+            }
+        );
+        assert_eq!(widget_size_for(look, None, Some((20, 26)), false).w, 192);
+        assert_eq!(
+            widget_size_for(look, None, None, true),
+            WidgetSize {
+                w: 160,
+                h: 160,
+                foot: 66
+            }
+        );
+        assert_eq!(
+            widget_size_for(look, Some(284), None, false),
+            widget_size(Some(284), None, false)
+        );
+        // The window's foot is the work area's: the anchor less the window's own foot.
+        let work = Bounds {
+            x: 0,
+            y: 0,
+            w: 1920,
+            h: 1040,
+        };
+        for s in SCALES {
+            let s = f64::from(s);
+            let b = crate::dictation_widget::bounds_at(
+                work,
+                s,
+                widget_size_for(look, None, None, false),
+                anchor_of(look),
+            );
+            assert_eq!(b.y + b.h, 1040, "scale {s}");
+        }
+    }
+    assert_eq!(anchor_of(ChipLook::Blob), 22);
+    assert_eq!(
+        widget_size_for(ChipLook::Blob, None, None, false),
+        widget_size(None, None, false)
+    );
+}
+
 #[test]
 fn the_inks_are_handed_over_at_each_outside_start_only() {
     let transcribing = face_of(&OverlayState::Transcribing);
@@ -1179,6 +1242,28 @@ fn foot_on_screen(b: Bounds, scale: f32, r: (f32, f32, f32, f32)) -> (f64, f64) 
 #[test]
 #[cfg(windows)]
 fn the_chip_holds_one_spot_for_every_face_at_all_eight_scales() {
+    one_spot_for_every_face(flare_dictation::tape::ChipLook::Blob);
+}
+
+/// Rule 1685 with rule 1395: Lava and the Living pill hold one spot too, their slot's foot on the look's own anchor
+/// (82 css px up, so the window stands on the work area's foot and the loudest body fits about the centre), and the
+/// toast sits 8 px above the look's reach, at all eight scales.
+#[test]
+#[cfg(windows)]
+fn each_form_holds_one_spot_for_every_face_at_all_eight_scales() {
+    for look in [
+        flare_dictation::tape::ChipLook::Lava,
+        flare_dictation::tape::ChipLook::Pill,
+    ] {
+        one_spot_for_every_face(look);
+    }
+}
+
+#[cfg(windows)]
+fn one_spot_for_every_face(look: flare_dictation::tape::ChipLook) {
+    crate::dictation_widget::set_look(look);
+    let lift = f64::from(crate::dictation_widget::anchor_of(look));
+    let above = f64::from(look.reach()) + 8.0;
     for s in SCALES {
         let s64 = f64::from(s);
         // A second monitor with an odd work-area width.
@@ -1220,7 +1305,7 @@ fn the_chip_holds_one_spot_for_every_face_at_all_eight_scales() {
                         (got.0 - a.0).abs() <= 1.0 + 1e-3,
                         "{at}: the toast is off the chip's centre: {got:?} vs {a:?}"
                     );
-                    let want = a.1 - 46.0 * s64;
+                    let want = a.1 - above * s64;
                     assert!(
                         (got.1 - want).abs() <= 1.0,
                         "{at}: the toast's foot is not 8 px above the largest blob: {} vs {want}",
@@ -1293,7 +1378,7 @@ fn the_chip_holds_one_spot_for_every_face_at_all_eight_scales() {
             (a.0 - mid2).abs() <= 2.0,
             "scale {s}: {a:?} vs the centre {mid2}"
         );
-        let foot = f64::from(work.y + work.h) - (22.0 * s64).round();
+        let foot = f64::from(work.y + work.h) - (lift * s64).round();
         assert!(
             (a.1 - foot).abs() < 0.02,
             "scale {s}: bottom {} vs {foot}",
@@ -1301,6 +1386,7 @@ fn the_chip_holds_one_spot_for_every_face_at_all_eight_scales() {
         );
         drop(rig);
     }
+    crate::dictation_widget::set_look(flare_dictation::tape::ChipLook::Blob);
 }
 
 /// Rule 1395: winit's undecorated window keeps `WS_CAPTION`, so Windows holds it to its minimum tracking size and a

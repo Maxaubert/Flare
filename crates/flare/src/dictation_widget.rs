@@ -260,10 +260,80 @@ pub struct WidgetSize {
     pub foot: u32,
 }
 
-/// The window's size for a face: the blob (80 x 72), the blob with its toast (`max(80, toast_w + 36)` wide, the
-/// toast's height plus 82 tall, at most 480 wide), or the picker (`256 + 56` x `picker_h + 28 + 22`). A flat surface
-/// (no alpha) has no room for shadows: the boxes alone (the blob on a 52 px square).
+/// A look's own chip window (rule 1684): its size, the slot's foot above the window's (and above the work area's,
+/// the anchor), and the reach of its largest body above the slot's foot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChipBox {
+    pub w: u32,
+    pub h: u32,
+    pub foot: u32,
+    pub reach: u32,
+}
+
+/// The chip's window for a look, see-through or `flat`: the blob's 80 x 72 (52 x 52 flat); a form's square, twice
+/// `tape::FORM_CAP` (192 x 192, the slot's foot 82 px up so the centre has 96 px all round; 160 x 160 with the foot 66
+/// px up when flat).
+pub fn chip_box(look: tape::ChipLook, flat: bool) -> ChipBox {
+    let reach = look.reach() as u32;
+    match (look.is_form(), flat) {
+        (false, false) => ChipBox {
+            w: CHIP_W,
+            h: CHIP_H,
+            foot: CHIP_FOOT,
+            reach,
+        },
+        (false, true) => ChipBox {
+            w: FLAT_W,
+            h: FLAT_H,
+            foot: FLAT_FOOT,
+            reach,
+        },
+        (true, false) => {
+            let cap = tape::FORM_CAP as u32;
+            ChipBox {
+                w: 2 * cap,
+                h: 2 * cap,
+                foot: cap - tape::SLOT as u32 / 2,
+                reach,
+            }
+        }
+        (true, true) => ChipBox {
+            w: 2 * FORM_FLAT_CAP,
+            h: 2 * FORM_FLAT_CAP,
+            foot: FORM_FLAT_CAP - tape::SLOT as u32 / 2,
+            reach,
+        },
+    }
+}
+
+/// On a flat surface a form's ground is a square 80 px each side of the centre (its loudest body fits).
+pub const FORM_FLAT_CAP: u32 = 80;
+
+/// The slot's foot above the work area's foot for a look (rule 1395, per look): 22 px for the blob, so its window's
+/// foot is the work area's; a form's window stands on the work area's foot too.
+pub fn anchor_of(look: tape::ChipLook) -> u32 {
+    if look.is_form() {
+        chip_box(look, false).foot
+    } else {
+        ANCHOR
+    }
+}
+
+/// The window's size for a face in the blob's look ([`widget_size_for`]).
 pub fn widget_size(picker: Option<u32>, toast: Option<(u32, u32)>, flat: bool) -> WidgetSize {
+    widget_size_for(tape::ChipLook::Blob, picker, toast, flat)
+}
+
+/// The window's size for a face: the look's chip box (the blob's 80 x 72), the box with its toast (`max(box, toast_w +
+/// 36)` wide, the toast 8 px above the largest body, at most 480 wide), or the picker (`256 + 56` x `picker_h + 28 +
+/// 22`). A flat surface (no alpha) has no room for shadows: the boxes alone.
+pub fn widget_size_for(
+    look: tape::ChipLook,
+    picker: Option<u32>,
+    toast: Option<(u32, u32)>,
+    flat: bool,
+) -> WidgetSize {
+    let cb = chip_box(look, flat);
     match (picker, flat) {
         (Some(ph), false) => WidgetSize {
             w: PICKER_W + 2 * PICKER_SIDE,
@@ -277,26 +347,26 @@ pub fn widget_size(picker: Option<u32>, toast: Option<(u32, u32)>, flat: bool) -
         },
         (None, false) => match toast {
             Some((tw, th)) => WidgetSize {
-                w: (tw + 36).clamp(CHIP_W, MAX_W),
-                h: CHIP_FOOT + tape::REACH as u32 + TOAST_GAP + th + TOAST_TOP,
-                foot: CHIP_FOOT,
+                w: (tw + 36).clamp(cb.w, MAX_W),
+                h: (cb.foot + cb.reach + TOAST_GAP + th + TOAST_TOP).max(cb.h),
+                foot: cb.foot,
             },
             None => WidgetSize {
-                w: CHIP_W,
-                h: CHIP_H,
-                foot: CHIP_FOOT,
+                w: cb.w,
+                h: cb.h,
+                foot: cb.foot,
             },
         },
         (None, true) => match toast {
             Some((tw, th)) => WidgetSize {
-                w: tw.clamp(FLAT_W, MAX_W),
-                h: FLAT_FOOT + tape::REACH as u32 + TOAST_GAP + th,
-                foot: FLAT_FOOT,
+                w: tw.clamp(cb.w, MAX_W),
+                h: (cb.foot + cb.reach + TOAST_GAP + th).max(cb.h),
+                foot: cb.foot,
             },
             None => WidgetSize {
-                w: FLAT_W,
-                h: FLAT_H,
-                foot: FLAT_FOOT,
+                w: cb.w,
+                h: cb.h,
+                foot: cb.foot,
             },
         },
     }
@@ -323,10 +393,15 @@ pub struct Bounds {
 /// window taller than the work area is capped to it and its top kept on the monitor (the pick list then scrolls, rule
 /// 1344).
 pub fn bounds_for(work: Bounds, scale: f64, size: WidgetSize) -> Bounds {
+    bounds_at(work, scale, size, ANCHOR)
+}
+
+/// [`bounds_for`] with the look's own anchor (`anchor_of`): the slot's foot `anchor` css px above the work area's.
+pub fn bounds_at(work: Bounds, scale: f64, size: WidgetSize, anchor: u32) -> Bounds {
     let w = (f64::from(size.w) * scale).round() as i32;
     let w = w + (w & 1);
     let h = ((f64::from(size.h) * scale).round() as i32).min(work.h.max(0));
-    let anchor = (f64::from(ANCHOR) * scale).round() as i32;
+    let anchor = (f64::from(anchor) * scale).round() as i32;
     let foot = (f64::from(size.foot) * scale).round() as i32;
     let x = work.x + work.w.div_euclid(2) - w / 2;
     let y = (work.y + work.h - anchor + foot - h).max(work.y);
@@ -1103,6 +1178,22 @@ fn to_item(i: &Item) -> WidgetItem {
 /// The in-tab chip's slot sits this far above the terminal area's foot (`TapeChip`'s default `lift`).
 pub const TAB_LIFT: f32 = 16.0;
 
+thread_local! {
+    /// The chip's look as the "Dictation look" setting says (rule 1684), set by dictation's preferences.
+    static LOOK: std::cell::Cell<tape::ChipLook> = const { std::cell::Cell::new(tape::ChipLook::Blob) };
+}
+
+/// The widget's chip takes this look from its next frame and its next size on (the in-tab chip reads it from the
+/// same preferences).
+pub fn set_look(look: tape::ChipLook) {
+    LOOK.with(|l| l.set(look));
+}
+
+/// The look the widget's chip wears.
+pub fn look() -> tape::ChipLook {
+    LOOK.with(std::cell::Cell::get)
+}
+
 /// The room below the blob's centre for a slot `lift` css px above its box's foot: the painted square is twice that.
 pub fn blob_cap(lift: f32) -> f32 {
     lift + tape::SLOT / 2.0
@@ -1146,6 +1237,7 @@ pub fn chip_blob(b: &BlobLook, light: bool, scale: f32, cap: f32) -> ChipBlob {
     ChipBlob {
         body,
         side,
+        form: b.kind.is_form(),
         r: b.r,
         check: b.check,
         mark: b.mark,
@@ -1156,7 +1248,8 @@ pub fn chip_blob(b: &BlobLook, light: bool, scale: f32, cap: f32) -> ChipBlob {
 
 /// The blob a face shows at rest (the scenes and `set_face`): its level held steady, the end faces' glyphs whole.
 pub fn still_blob(f: &Face, reduced: bool) -> BlobLook {
-    tape::blob_look(
+    tape::chip_look(
+        look(),
         f.chip,
         f.starting,
         &BlobLevel::steady(f.level),
@@ -1202,12 +1295,13 @@ pub fn set_face(comp: &DictationWidget, model: &VecModel<WidgetItem>, f: &Face) 
     comp.set_win_w(size.w as f32);
     comp.set_win_h(size.h as f32);
     comp.set_foot(foot_css(f64::from(comp.get_win_scale()), size));
+    comp.set_reach(look().reach());
 }
 
 /// The window size a face needs (the toast measured by the card itself).
 fn size_of(comp: &DictationWidget, f: &Face, flat: bool) -> WidgetSize {
     if f.phase == 3 {
-        return widget_size(Some(picker_h(&f.items)), None, flat);
+        return widget_size_for(look(), Some(picker_h(&f.items)), None, flat);
     }
     let toast = (!f.toast.is_empty()).then(|| {
         (
@@ -1215,7 +1309,7 @@ fn size_of(comp: &DictationWidget, f: &Face, flat: bool) -> WidgetSize {
             comp.get_toast_h().ceil() as u32,
         )
     });
-    widget_size(None, toast, flat)
+    widget_size_for(look(), None, toast, flat)
 }
 
 impl Widget {
@@ -1249,7 +1343,7 @@ impl Widget {
             shown: false,
             face: None,
             bounds: Bounds::default(),
-            size: widget_size(None, None, false),
+            size: widget_size_for(look(), None, None, false),
             e2e,
             through: true,
             applied_through: None,
@@ -1424,7 +1518,8 @@ impl Widget {
 
     /// The blob for the face on the card now.
     fn push_blob(&self, f: &Face) {
-        let look = tape::blob_look(
+        let look = tape::chip_look(
+            look(),
             f.chip,
             f.starting,
             &self.blob,
@@ -1505,7 +1600,8 @@ impl Widget {
         self.comp.set_win_w(size.w as f32);
         self.comp.set_win_h(size.h as f32);
         self.comp.set_foot(foot_css(d.scale, size));
-        self.bounds = bounds_for(d.work, d.scale, size);
+        self.comp.set_reach(look().reach());
+        self.bounds = bounds_at(d.work, d.scale, size, anchor_of(look()));
         self.move_to_bounds();
         if self.shown {
             self.start_settle();
@@ -1591,7 +1687,12 @@ impl Widget {
         self.frame.stop();
         self.pending = None;
         let flat = self.comp.get_flat();
-        self.place(widget_size(Some(picker_h(&f.items)), None, flat));
+        self.place(widget_size_for(
+            look(),
+            Some(picker_h(&f.items)),
+            None,
+            flat,
+        ));
         self.picker = true;
         self.comp.set_picking(true);
         if self.reduced() || flat {
@@ -1625,7 +1726,7 @@ impl Widget {
         self.comp.set_head(SharedString::from(f.title.as_str()));
         self.comp.set_words(SharedString::from(f.text.as_str()));
         let flat = self.comp.get_flat();
-        let size = widget_size(Some(picker_h(&f.items)), None, flat);
+        let size = widget_size_for(look(), Some(picker_h(&f.items)), None, flat);
         if size != self.size {
             self.place(size);
         }

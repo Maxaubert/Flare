@@ -1,0 +1,320 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Flare dictation, round 4: forms</title>
+<style>
+:root{--form-ui:"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;--form-mono:"Cascadia Mono",Consolas,monospace}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:#17171a;color:#e8e8ec;font:13px/1.45 var(--form-ui);padding:24px 22px 64px}
+.form-h1{font-size:19px;font-weight:600;margin:0 0 6px}
+.form-lead{color:#a9a9b3;margin:0 0 12px;max-width:110ch}
+.form-controls{display:flex;flex-wrap:wrap;gap:20px;align-items:center;position:sticky;top:0;z-index:5;background:#17171a;padding:10px 0;border-bottom:1px solid #2a2a30;margin-bottom:16px}
+.form-seg{display:inline-flex;gap:2px;background:#0f0f12;border:1px solid #2a2a30;border-radius:7px;padding:2px}
+.form-seg button{font:500 12px var(--form-ui);color:#8d8d97;background:transparent;border:0;border-radius:5px;padding:4px 10px;cursor:pointer}
+.form-seg button[aria-pressed=true]{background:#2b2b33;color:#fff}
+.form-lbl{color:#8d8d97;font-size:12px;margin-right:6px}
+.form-mic{font:500 12px var(--form-ui);background:#2b2b33;color:#fff;border:1px solid #3a3a44;border-radius:6px;padding:4px 10px;cursor:pointer}
+.form-vu{display:inline-block;width:110px;height:6px;border-radius:3px;background:#2a2a30;vertical-align:middle;overflow:hidden}
+.form-vu i{display:block;height:100%;width:0;background:linear-gradient(90deg,#9b5cff,#4f7dff,#ff3d7f,#ff9a3d)}
+.form-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(560px,1fr));gap:14px}
+.form-card{border:1px solid #2a2a30;border-radius:10px;background:#111114;padding:10px 12px 12px}
+.form-card h2{font-size:14px;font-weight:600;margin:0 0 2px}
+.form-card h2 .form-num{color:#8d8d97;font-weight:500;margin-right:6px}
+.form-card p{color:#a9a9b3;font-size:12.5px;margin:0 0 10px;min-height:2.9em}
+.form-stages{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.form-stage{position:relative;height:250px;border-radius:7px;overflow:hidden}
+.form-stage.form-dark{background:#0c0c0e}
+.form-stage.form-light{background:#f6f5f1}
+.form-stage pre{margin:0;padding:8px 10px;font:11px/1.5 var(--form-mono);white-space:pre;opacity:.6}
+.form-stage.form-dark pre{color:#c9c9d1}
+.form-stage.form-light pre{color:#3a3a40}
+.form-stage canvas{position:absolute;inset:0;width:100%;height:100%}
+#form-measure{font:11px/1.4 var(--form-mono);color:#8d8d97;white-space:pre}
+</style></head><body>
+<div id="form-root"></div>
+<script>
+/* Flare dictation chip, round 4, designer "form".
+   Export: window.chipForm = { variants:[{id,name,note,draw}], mount(rootEl) }.
+   draw(c, cx, cy, R, level, t, st, light): R is the base radius (24 silent .. 64 loud),
+   st = {k:"listen"|"working"|"done"|"error", t:seconds in that state}. Only argument-driven. */
+(function(){
+"use strict";
+const TAU=Math.PI*2;
+// pushed-past-Siri palette: deeper, more saturated tones that hold on a light page too
+const SIRI=["#a855ff","#ff4fb8","#5b7cff","#ff4d6d","#ff9a3d","#c06bff"];
+const MINT=["#14d39a","#19c3e6","#46e07a","#0fb5a8","#35e0c0","#2a9dff"];
+const EMBER=["#ff3b5c","#ff6a3d","#ff2d87","#e8213f","#ff8c42","#ff4f6e"];
+const pal=st=>st.k==="done"?MINT:st.k==="error"?EMBER:SIRI;
+const hex=h=>{const n=parseInt(h.slice(1),16);return[n>>16,(n>>8)&255,n&255]};
+const rgba=(h,a)=>{const[r,g,b]=hex(h);return`rgba(${r},${g},${b},${a})`};
+const mix=(a,b,f)=>{const A=hex(a),B=hex(b);return"#"+A.map((v,i)=>Math.round(v*(1-f)+B[i]*f).toString(16).padStart(2,"0")).join("")};
+const palAt=(P,x)=>{x=((x%1)+1)%1*P.length;const i=Math.floor(x);return mix(P[i],P[(i+1)%P.length],x-i)};
+const deep=(h,f)=>mix(h,"#1a0630",f);
+const clamp=(x,a,b)=>Math.max(a,Math.min(b,x));
+const ease=x=>1-Math.pow(1-clamp(x,0,1),3);
+
+// a short success pop and an error shake, shared by every variant
+function stateLevel(st,level){
+  if(st.k==="listen")return level;
+  if(st.k==="working")return 0.22+0.05*Math.sin(st.t*2.2);
+  if(st.k==="done"){const p=st.t%2.6;return 0.2+0.5*Math.exp(-Math.pow((p-0.32)/0.2,2))+0.12*ease(p/0.5)}
+  return 0.3+0.06*Math.sin(st.t*3);
+}
+const shake=st=>st.k==="error"?Math.sin(st.t*46)*Math.exp(-((st.t%2.2)*4))*6:0;
+
+// glyphs, drawn as cut-outs in deep tinted glass (never white)
+function glyph(c,kind,x,y,s,col,p){
+  c.save();c.strokeStyle=col;c.fillStyle=col;c.lineCap="round";c.lineJoin="round";c.lineWidth=Math.max(2.2,s*0.11);
+  if(kind==="mic"){
+    c.beginPath();c.roundRect(x-s*0.2,y-s*0.52,s*0.4,s*0.64,s*0.2);c.fill();
+    c.beginPath();c.arc(x,y-s*0.06,s*0.34,0.05*Math.PI,0.95*Math.PI);c.stroke();
+    c.beginPath();c.moveTo(x,y+s*0.3);c.lineTo(x,y+s*0.46);c.stroke();
+  }else if(kind==="check"){
+    const q=ease(p);const pts=[[-0.32,0.02],[-0.08,0.26],[0.36,-0.24]];
+    const l1=Math.hypot(0.24,0.24),l2=Math.hypot(0.44,0.5),L=(l1+l2)*q;
+    c.lineWidth=Math.max(2.6,s*0.14);c.beginPath();c.moveTo(x+pts[0][0]*s,y+pts[0][1]*s);
+    if(L<=l1){const f=L/l1;c.lineTo(x+(pts[0][0]+0.24*f)*s,y+(pts[0][1]+0.24*f)*s)}
+    else{c.lineTo(x+pts[1][0]*s,y+pts[1][1]*s);const f=(L-l1)/l2;c.lineTo(x+(pts[1][0]+0.44*f)*s,y+(pts[1][1]-0.5*f)*s)}
+    c.stroke();
+  }else if(kind==="bang"){
+    c.lineWidth=Math.max(2.6,s*0.14);c.beginPath();c.moveTo(x,y-s*0.36);c.lineTo(x,y+s*0.08);c.stroke();
+    c.beginPath();c.arc(x,y+s*0.32,c.lineWidth*0.62,0,TAU);c.fill();
+  }else if(kind==="dots"){
+    for(let i=0;i<3;i++){const b=Math.max(0,Math.sin(p*5-i*0.9));c.beginPath();c.arc(x+(i-1)*s*0.3,y-b*s*0.14,s*0.085+b*s*0.02,0,TAU);c.fill()}
+  }
+  c.restore();
+}
+const glyphFor=st=>st.k==="done"?"check":st.k==="error"?"bang":st.k==="working"?"dots":"mic";
+const glyphP=st=>st.k==="done"?clamp(((st.t%2.6)-0.15)/0.45,0,1):st.t;
+
+// soft tinted under-shadow so the widget lifts off a light terminal; invisible on dark
+function underShadow(c,x,y,r,light,col){
+  c.save();c.globalCompositeOperation="destination-over";
+  const g=c.createRadialGradient(x,y+r*0.12,0,x,y+r*0.12,r);
+  g.addColorStop(0,rgba(deep(col,0.7),light?0.22:0.5));g.addColorStop(0.55,rgba(deep(col,0.7),light?0.08:0.22));g.addColorStop(1,rgba(deep(col,0.7),0));
+  c.fillStyle=g;c.beginPath();c.arc(x,y+r*0.12,r,0,TAU);c.fill();c.restore();
+}
+function tintedGlint(c,x,y,rx,ry,col,a,blur){
+  c.save();c.globalCompositeOperation="source-atop";c.filter=`blur(${blur}px)`;
+  c.fillStyle=rgba(mix(col,"#ffffff",0.45),a);c.beginPath();c.ellipse(x,y,rx,ry,-0.5,0,TAU);c.fill();c.restore();
+}
+function shadeAtop(c,x,y,r,light){
+  c.save();c.globalCompositeOperation="source-atop";
+  const g=c.createRadialGradient(x-r*0.3,y-r*0.35,r*0.05,x,y,r*1.05);
+  g.addColorStop(0,"rgba(255,230,250,0.10)");g.addColorStop(0.5,"rgba(40,8,70,0)");g.addColorStop(1,"rgba(26,4,52,0.42)");
+  c.fillStyle=g;c.fillRect(x-r*2,y-r*2,r*4,r*4);c.restore();
+}
+
+/* 1. IRIS: a flower of colour petals that blooms open with the voice */
+function drawIris(c,x,y,R,lv,t,st,light){
+  const P=pal(st);x+=shake(st);
+  const work=st.k==="working";
+  const spin=work?st.t*1.3:t*0.22;
+  const L=R*(1.3-0.18*lv), open=work?0.62:0.8+0.2*lv;
+  c.save();c.filter=`blur(${Math.max(0.8,R*0.035)}px)`;
+  const layers=[{n:7,len:L,w:0.5,off:0,a:0.92,col:0},{n:7,len:L*0.68,w:0.55,off:Math.PI/7,a:0.95,col:3}];
+  for(const ly of layers){
+    for(let i=0;i<ly.n;i++){
+      const a=i/ly.n*TAU+spin+ly.off;
+      let len=ly.len*open*(1+(st.k==="listen"?0.16*lv*Math.sin(t*7.3+i*1.9):0));
+      if(st.k==="error")len*=0.85+0.08*Math.sin(st.t*5+i);
+      let alpha=ly.a;
+      if(work){const ph=((st.t*0.9-i/ly.n)%1+1)%1;alpha*=0.55+0.45*Math.pow(1-ph,2)}
+      const col=P[(i+ly.col)%P.length],w=len*ly.w;
+      c.save();c.translate(x,y);c.rotate(a);
+      const g=c.createLinearGradient(0,0,len,0);
+      g.addColorStop(0,rgba(deep(col,0.55),alpha));g.addColorStop(0.42,rgba(col,alpha));
+      g.addColorStop(0.78,rgba(mix(col,P[(i+ly.col+1)%P.length],0.5),alpha*0.92));g.addColorStop(1,rgba(col,0));
+      c.fillStyle=g;c.beginPath();c.moveTo(0,0);
+      c.bezierCurveTo(len*0.28,-w,len*0.86,-w*0.72,len,0);c.bezierCurveTo(len*0.86,w*0.72,len*0.28,w,0,0);c.fill();
+      c.restore();
+    }
+  }
+  c.restore();
+  // pupil: deep glass core with a tinted glint
+  const cr=R*0.36*(st.k==='listen'?1:1.4);
+  const g=c.createRadialGradient(x,y,0,x,y,cr);
+  g.addColorStop(0,st.k==="done"?"#063a2f":st.k==="error"?"#3d0614":"#1c0838");g.addColorStop(0.6,rgba(st.k==="done"?"#0a5a48":st.k==="error"?"#5a0a20":"#34106a",0.95));g.addColorStop(1,rgba(st.k==="done"?"#0a5a48":st.k==="error"?"#5a0a20":"#34106a",0));
+  c.fillStyle=g;c.beginPath();c.arc(x,y,cr,0,TAU);c.fill();
+  c.save();c.filter=`blur(${Math.max(0.6,R*0.02)}px)`;c.fillStyle=rgba(mix(P[1],"#ffffff",0.35),0.7);c.beginPath();c.ellipse(x-cr*0.28,y-cr*0.32,cr*0.2,cr*0.12,-0.6,0,TAU);c.fill();c.restore();
+  if(st.k!=="listen")glyph(c,glyphFor(st),x,y,cr*1.15,rgba(mix(P[0],"#ffffff",0.55),0.95),glyphP(st));
+  underShadow(c,x,y,L*1.05,light,P[0]);
+}
+
+/* 2. LIVING PILL: a capsule that stretches wide with the voice; its skin ripples */
+function pillPath(c,x,y,hw,hh,amp,t){
+  const r=hh,steps=48;c.beginPath();
+  const wav=(u,s)=>amp*Math.sin(u*0.11+t*s)*Math.sin(u*0.037-t*2.3);
+  const x0=x-hw+r,x1=x+hw-r;
+  for(let i=0;i<=steps;i++){const px=x0+(x1-x0)*i/steps;const edge=Math.sin(Math.PI*i/steps);const py=y-hh-wav(px-x,9.1)*edge;i?c.lineTo(px,py):c.moveTo(px,py)}
+  c.arc(x1,y,r,-Math.PI/2,Math.PI/2);
+  for(let i=steps;i>=0;i--){const px=x0+(x1-x0)*i/steps;const edge=Math.sin(Math.PI*i/steps);const py=y+hh+wav(px-x+40,7.7)*edge;c.lineTo(px,py)}
+  c.arc(x0,y,r,Math.PI/2,Math.PI*1.5);c.closePath();
+}
+function drawPill(c,x,y,R,lv,t,st,light){
+  const P=pal(st);x+=shake(st);
+  const e=ease(lv);
+  const hw=R*(1.0+0.1*e), hh=R*(1.0-0.5*e)*(st.k==="working"?0.95:1);  // 48x48 circle silent, ~150x46 when loud
+  const amp=st.k==="listen"?hh*0.32*lv:st.k==="working"?hh*0.08:0;
+  const span=Math.max(hw*2.4,90),sh=((t*0.35)%1)*span;
+  const g=c.createLinearGradient(x-hw-sh,0,x-hw-sh+span*2,0);
+  for(let k=0;k<=12;k++)g.addColorStop(k/12,P[k%P.length]);
+  c.save();c.filter=`blur(${Math.max(0.9,R*0.03)}px)`;c.fillStyle=g;pillPath(c,x,y,hw,hh,amp,t);c.fill();c.restore();
+  // depth: tinted top light, deep bottom
+  c.save();c.globalCompositeOperation="source-atop";
+  const v=c.createLinearGradient(0,y-hh,0,y+hh);v.addColorStop(0,"rgba(255,225,245,0.30)");v.addColorStop(0.4,"rgba(255,255,255,0)");v.addColorStop(1,"rgba(28,4,56,0.5)");
+  c.fillStyle=v;c.fillRect(x-hw-4,y-hh-20,hw*2+8,hh*2+40);
+  // voice ribbons inside the skin
+  if(st.k==="listen"||st.k==="working"){
+    c.filter=`blur(${Math.max(1,hh*0.08)}px)`;
+    for(let j=0;j<2;j++){c.strokeStyle=rgba(j?"#2a0a55":"#ffffff",j?0.32:0.16);c.lineWidth=Math.max(1.5,hh*0.12);c.beginPath();
+      for(let i=0;i<=40;i++){const px=x-hw+hw*2*i/40,u=(i/40-0.5);const env=Math.cos(u*Math.PI);
+        const py=y+(st.k==="working"?Math.sin(i*0.5-st.t*4+j*2)*hh*0.12:Math.sin(i*0.55+t*(8+j*3)+j*1.7)*hh*0.55*lv*env)+(j?hh*0.18:-hh*0.12);
+        i?c.lineTo(px,py):c.moveTo(px,py)}c.stroke()}
+  }
+  c.restore();
+  tintedGlint(c,x-hw*0.35,y-hh*0.55,Math.max(6,hw*0.32),Math.max(2,hh*0.14),P[1],0.55,Math.max(1,hh*0.1));
+  if(st.k!=="listen")glyph(c,glyphFor(st),x,y,Math.min(hh*1.5,40),"rgba(22,4,40,0.78)",glyphP(st));
+  else{c.save();c.globalAlpha=0.78*(1-ease(lv*1.6));glyph(c,"mic",x,y,hh*1.15,"#1d0636",0);c.restore()}
+  // colour aura hugging the skin, then the lift shadow
+  c.save();c.globalCompositeOperation="destination-over";c.filter=`blur(${Math.max(4,hh*0.45)}px)`;c.globalAlpha=light?0.55:0.75;c.fillStyle=g;pillPath(c,x,y,hw*1.02,hh*1.05,0,t);c.fill();c.restore();
+  underShadow(c,x,y,Math.min(hw*1.1,hh*2.2),light,P[0]);
+}
+
+/* 3. INK MIC: a liquid gem of rainbow ink with the mic carved into it as dark glass */
+function blobPath(c,x,y,R,lv,t,st){
+  c.beginPath();const k=st.k==="listen"?lv:0.15;
+  for(let i=0;i<=72;i++){const a=i/72*TAU;
+    const r=R*(1+0.035*Math.sin(t*1.7+a*2)+k*(0.11*Math.sin(a*3+t*3.1)+0.08*Math.sin(a*5-t*4.3)+0.05*Math.sin(a*2+t*7)));
+    const px=x+Math.cos(a)*r,py=y+Math.sin(a)*r;i?c.lineTo(px,py):c.moveTo(px,py)}
+  c.closePath();
+}
+function drawInk(c,x,y,R,lv,t,st,light){
+  const P=pal(st);x+=shake(st);
+  const r=R*0.98;
+  const g=c.createConicGradient(t*(st.k==="working"?1.4:0.5),x,y);
+  P.concat(P[0]).forEach((p,i)=>g.addColorStop(i/P.length,p));
+  c.save();c.filter=`blur(${Math.max(1,R*0.04)}px)`;c.fillStyle=g;blobPath(c,x,y,r,lv,t,st);c.fill();c.restore();
+  // swirl: a second, offset conic layer gives the ink a marbled depth
+  c.save();c.globalCompositeOperation="source-atop";c.filter=`blur(${Math.max(1.5,R*0.08)}px)`;
+  const g2=c.createConicGradient(-t*0.8+1,x+r*0.25*Math.cos(t*0.7),y+r*0.25*Math.sin(t*0.9));
+  P.concat(P[0]).forEach((p,i)=>g2.addColorStop(i/P.length,rgba(P[(i+3)%P.length],0.38)));
+  c.fillStyle=g2;c.fillRect(x-r*1.5,y-r*1.5,r*3,r*3);c.restore();
+  shadeAtop(c,x,y,r,light);
+  tintedGlint(c,x-r*0.42,y-r*0.5,r*0.3,r*0.13,P[1],0.6,Math.max(1,r*0.06));
+  const gs=Math.min(r*1.05,46);
+  glyph(c,glyphFor(st),x,y+gs*0.02,gs,"rgba(20,4,38,0.80)",glyphP(st));
+  c.save();c.globalCompositeOperation="destination-over";c.filter=`blur(${Math.max(5,R*0.22)}px)`;c.globalAlpha=light?0.6:0.8;c.fillStyle=g;blobPath(c,x,y,r*1.04,lv,t,st);c.fill();c.restore();
+  underShadow(c,x,y,r*1.3,light,P[0]);
+}
+
+/* 4. LAVA: coloured droplets that merge into one gooey body (metaballs); voice pushes them apart */
+const LAVA_S=220;let lavaCv=null,lavaCx=null;
+function drawLava(c,x,y,R,lv,t,st,light){
+  const P=pal(st);x+=shake(st);
+  if(!lavaCv){lavaCv=document.createElement("canvas");lavaCv.width=lavaCv.height=LAVA_S;lavaCx=lavaCv.getContext("2d",{willReadFrequently:true})}
+  const o=lavaCx,S=LAVA_S,h=S/2;o.setTransform(1,0,0,1,0,0);o.globalCompositeOperation="source-over";o.filter="none";o.clearRect(0,0,S,S);
+  const blur=Math.max(5,R*0.24);o.filter=`blur(${blur}px)`;
+  const work=st.k==="working";
+  const spread=work?0.28:(0.12+0.42*lv);
+  o.fillStyle=rgba(P[5],1);o.beginPath();o.arc(h,h,R*0.74,0,TAU);o.fill();
+  for(let i=0;i<6;i++){
+    const sp=(work?1.6:0.55)+0.12*i,a=i/6*TAU+t*sp*(i%2?1:-0.8);
+    const d=R*spread*(0.88+0.14*Math.sin(t*1.3+i*2.1))+R*0.18;
+    const rb=R*(0.48+0.08*Math.sin(t*2.1+i*1.4)+(st.k==="listen"?0.1*lv*Math.sin(t*8+i):0));
+    o.fillStyle=P[i];o.beginPath();o.arc(h+Math.cos(a)*d,h+Math.sin(a)*d,rb,0,TAU);o.fill();
+  }
+  o.filter="none";
+  const img=o.getImageData(0,0,S,S),D=img.data;
+  for(let p=0;p<D.length;p+=4){
+    const a=D[p+3]/255;if(a<0.02){D[p+3]=0;continue}
+    let k=(a-0.34)/0.26;k=k<0?0:k>1?1:k*k*(3-2*k);
+    const r=D[p],g=D[p+1],b=D[p+2],m=(r+g+b)/3;
+    D[p]=clamp(m+(r-m)*1.45,0,255);D[p+1]=clamp(m+(g-m)*1.45,0,255);D[p+2]=clamp(m+(b-m)*1.45,0,255);
+    D[p+3]=k*255;
+  }
+  o.putImageData(img,0,0);
+  shadeAtop(o,h,h,R*1.05,light);
+  tintedGlint(o,h-R*0.42,h-R*0.5,R*0.28,R*0.12,P[1],0.55,Math.max(1,R*0.06));
+  if(st.k!=="listen")glyph(o,glyphFor(st),h,h,Math.min(R*1.0,44),"rgba(20,4,38,0.80)",glyphP(st));
+  c.drawImage(lavaCv,x-h,y-h);
+  c.save();c.globalCompositeOperation="destination-over";c.filter=`blur(${Math.max(5,R*0.2)}px)`;c.globalAlpha=light?0.5:0.75;c.drawImage(lavaCv,x-h,y-h);c.restore();
+  underShadow(c,x,y,R*1.35,light,P[0]);
+}
+
+const variants=[
+ {id:"form-iris",name:"Iris",note:"A flower of colour petals around a dark glass pupil, turning slowly. Your voice opens the petals wide and makes them flutter; in silence it closes to a small bud.",draw:drawIris},
+ {id:"form-pill",name:"Living pill",note:"A round drop of flowing rainbow that stretches into a wide pill as you talk, its skin rippling with your words. Silent it is a calm round drop with a small dark mic inside.",draw:drawPill},
+ {id:"form-ink",name:"Ink mic",note:"A liquid gem of marbled rainbow ink with the mic carved into it like dark glass. Your voice makes the whole gem swell and its edge wobble like a drop of ink.",draw:drawInk},
+ {id:"form-lava",name:"Lava",note:"Six coloured droplets that melt into one gooey body, like a lava lamp seen from above. Talking pushes them apart so the body grows and bulges; silence pulls them back into a small round drop.",draw:drawLava},
+];
+
+const TERM=`$ cargo build --release
+   Compiling flare v0.1.0
+   Compiling flare-agent v0.1.0
+    Finished release in 41.2s
+> add the game mode toggle to the
+  top bar next to the window
+  buttons, and tint the bar
+  orange while it is on`;
+
+function mount(root){
+  const Q=new URLSearchParams(location.search);
+  let voiceMode=Q.get("voice")||"cycle",stateK=Q.get("state")||"listen",stateT0=performance.now()/1000;
+  const frozen=Q.has("t")?+Q.get("t"):null,forcedLevel=Q.has("level")?+Q.get("level"):null,solo=Q.has("solo")?+Q.get("solo"):null;
+  root.innerHTML=`<h1 class="form-h1">Dictation chip, round 4: playful forms</h1>
+<p class="form-lead">Four shapes with character, all one solid object with no border. Each is a small 48 px drop in silence and swells to about 130 px around the same spot when you talk loudly. Deeper, saturated colours, dark glass details, and no white centre. Try the states too: Working (transcribing), Done and Error.</p>
+<div class="form-controls">
+ <span><span class="form-lbl">Voice</span><span class="form-seg" data-k="voice"></span></span>
+ <span><span class="form-lbl">State</span><span class="form-seg" data-k="state"></span></span>
+ <span><button class="form-mic">Use my mic</button></span>
+ <span><span class="form-lbl">Level</span><span class="form-vu"><i></i></span></span>
+</div><div class="form-grid"></div>${Q.has("measure")?'<pre id="form-measure"></pre>':""}`;
+  const seg=(k,items,get,set)=>{const el=root.querySelector(`.form-seg[data-k=${k}]`);const upd=()=>el.querySelectorAll("button").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.v===get())));for(const[v,n]of items){const b=document.createElement("button");b.textContent=n;b.dataset.v=v;b.onclick=()=>{set(v);upd()};el.append(b)}upd()};
+  seg("voice",[["cycle","Cycle"],["silent","Silent"],["talk","Talking"],["loud","Loud"]],()=>voiceMode,v=>voiceMode=v);
+  seg("state",[["listen","Listening"],["working","Working"],["done","Done"],["error","Error"]],()=>stateK,v=>{stateK=v;stateT0=performance.now()/1000});
+  let an=null,buf=null;const micB=root.querySelector(".form-mic");
+  micB.onclick=async()=>{try{const s=await navigator.mediaDevices.getUserMedia({audio:true});const ac=new AudioContext();an=ac.createAnalyser();an.fftSize=1024;buf=new Float32Array(an.fftSize);ac.createMediaStreamSource(s).connect(an);micB.textContent="Mic on"}catch(e){micB.textContent="Mic blocked"}};
+  function target(t){
+    if(an){an.getFloatTimeDomainData(buf);let q=0;for(const x of buf)q+=x*x;return clamp((20*Math.log10(Math.sqrt(q/buf.length)+1e-6)+55)/40,0,1)}
+    let m=voiceMode;if(m==="cycle"){const c=t%12;m=c<3?"silent":c<8.5?"talk":c<10.5?"loud":"silent"}
+    if(m==="silent")return 0.02+0.015*Math.sin(t*3.1);
+    const syl=Math.max(0,Math.sin(t*9.3)*Math.sin(t*2.7+1)+0.35*Math.sin(t*23));
+    if(m==="loud")return clamp(0.78+0.3*syl,0,1);
+    const pause=Math.sin(t*0.9)>0.75?0.1:1;return clamp(0.6*syl*pause+0.06,0,1);
+  }
+  const grid=root.querySelector(".form-grid"),cans=[];
+  variants.forEach((d,i)=>{if(solo&&solo!==i+1)return;const card=document.createElement("div");card.className="form-card";card.id=d.id;
+    card.innerHTML=`<h2><span class="form-num">#</span>${d.name}</h2><p>${d.note}</p><div class="form-stages"><div class="form-stage form-dark"><pre>${TERM}</pre><canvas></canvas></div><div class="form-stage form-light"><pre>${TERM}</pre><canvas></canvas></div></div>`;
+    grid.append(card);card.querySelectorAll("canvas").forEach((cv,j)=>cans.push({cv,d,light:j===1}))});
+  const vu=root.querySelector(".form-vu i");
+  let lvl=0,last=performance.now()/1000;
+  const follow=(tg,dt)=>{lvl+=(tg-lvl)*(1-Math.exp(-(tg>lvl?22:9)*dt))};
+  if(frozen!==null){for(let s=frozen-4;s<frozen;s+=1/60)follow(target(s),1/60)}
+  function render(t,st){
+    const dpr=devicePixelRatio||1,lines=[];
+    for(const o of cans){const cv=o.cv,w=cv.clientWidth,h=cv.clientHeight;if(cv.width!==Math.round(w*dpr)){cv.width=Math.round(w*dpr);cv.height=Math.round(h*dpr)}
+      const c=cv.getContext("2d",{willReadFrequently:!!Q.has("measure")});c.setTransform(dpr,0,0,dpr,0,0);c.globalCompositeOperation="source-over";c.filter="none";c.clearRect(0,0,w,h);
+      const L=stateLevel(st,lvl),R=24+40*L;c.save();o.d.draw(c,w-95,h-95,R,L,t,st,o.light);c.restore();
+      if(Q.has("measure")){const im=c.getImageData(0,0,cv.width,cv.height).data;let x0=1e9,x1=-1,y0=1e9,y1=-1,sx=0,sy=0,n=0,white=0;
+        for(let yy=0;yy<cv.height;yy++)for(let xx=0;xx<cv.width;xx++){const p=(yy*cv.width+xx)*4;if(im[p+3]>38){x0=Math.min(x0,xx);x1=Math.max(x1,xx);y0=Math.min(y0,yy);y1=Math.max(y1,yy);sx+=xx;sy+=yy;n++}
+          if(im[p+3]>230&&Math.min(im[p],im[p+1],im[p+2])>225)white++}
+        lines.push(`${o.d.name.padEnd(12)} ${o.light?"light":"dark "} level=${L.toFixed(2)} diam=${((Math.max(x1-x0,y1-y0))/dpr).toFixed(0)}px centroid=(${(sx/n/dpr-(w-95)).toFixed(1)},${(sy/n/dpr-(h-95)).toFixed(1)}) nearWhitePx=${white}`)}}
+    if(lines.length)document.getElementById("form-measure").textContent=lines.join("\n");
+  }
+  function frame(nowMs){const now=nowMs/1000,dt=Math.min(0.05,now-last);last=now;
+    const t=frozen!==null?frozen:now;
+    if(frozen===null)follow(target(t),dt);
+    if(forcedLevel!==null)lvl=forcedLevel;
+    vu.style.width=(lvl*100)+"%";
+    const st={k:stateK,t:frozen!==null?frozen:now-stateT0};
+    render(t,st);
+    if(frozen===null)requestAnimationFrame(frame);
+  }
+  if(frozen!==null){frame(0)}else requestAnimationFrame(frame);
+}
+window.chipForm={variants,mount};
+const r=document.getElementById("form-root");if(r)mount(r);
+})();
+</script></body></html>

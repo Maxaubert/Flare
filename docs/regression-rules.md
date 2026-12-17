@@ -6415,3 +6415,46 @@ blob (`ChipGeo.reach`, 38 px above the slot's foot), and the picker folds back i
 (`ui_tests/dictation_widget.rs`). Source: Max, 2026-12-16 (installed #413 build: "the dictation widget moves around:
 the recording widget and the done widget or sent widget, they're all in different places, some sitting a bit higher
 than others").
+
+1684. **The dictation chip wears the look the "Dictation look" setting names, read live, in both chips.** Settings,
+Dictation, While dictating, "Dictation look" offers Swelling blob (the default), Lava and Living pill; it is stored as
+`flare.dictation.look` (`blob`, `lava`, `pill`; anything else reads as the blob) and read on every change of the key, so
+the next frame of the in-tab chip and of the any-app widget wears the new look with no restart. Both chips take the
+same look; one chip still shows at a time (rule 1394). The blob's numbers are unchanged by the other looks. Native:
+`flare_dictation::tape::ChipLook`, `tape::chip_look`, `prefs::KEYS[9]`, `dictation_ctl::page_choose`,
+`Dict::apply_prefs` (`dictation_widget::set_look`), `flare_settings::page::dictation::look_row`. Held by
+`the_chip_wears_the_stored_look_read_live` and `the_switches_and_the_choices_write_their_own_keys` (`dictation_ctl.rs`),
+`the_look_row_offers_the_blob_lava_and_the_living_pill` (`page/dictation.rs`), `the_flags_mode_and_strings_read_as_stored`
+and `every_dictation_key_has_a_reader` (`prefs.rs`), `the_look_ids_read_back_and_anything_else_is_the_blob` and
+`the_blob_look_is_unchanged_by_the_forms` (`form.rs`). Source: Max, 2026-12-17 ("12 Lava, 10 Living pill ... start
+building these two, we'll have some options for the users' dictation").
+
+1685. **Lava and the Living pill are one vivid object that grows about a fixed centre, with no white and no hard
+edge.** Each is a 48 px drop in silence and swells to about 140 px loud (125 to 160 px by its opaque alpha) about the
+SAME centre: the pill stretches into a wide capsule, Lava's droplets push apart, and Lava's opaque body keeps its centre
+of mass within 2 css px of the anchor (its droplets are moved by their area-weighted centre, then by the thresholded
+body's own; the mockup's body drifted). The colours are the round 4 palette, deep and saturated; no pixel is near
+white (alpha over 230 and every channel over 225), the glyphs are dark tinted glass painted into the body (the blob's
+white glyphs and disc stay out, `ChipBlob.form`), and the edge falls off over at least 2 css px with a colour aura
+behind it. Working shows three dots, Done is mint with a dark check whole 400 ms before the 920 ms leave, an error is
+ember red with a dark '!' and a short shake, kept unsent a dark clipboard; the pill shows a small dark mic in silence
+that fades as the voice rises. Each look has its own fixed slot (rule 1395 per look): in a tab the slot's foot is 82
+css px up so the 192 px painted square ends on the foot; the widget's window is 192 x 192 (160 x 160 flat) standing on
+the work area's foot with the slot's foot 82 px up (`anchor_of`), and a toast sits 8 px above the 90 px reach. Reduced
+motion holds the shape still and shows the level by the body's opacity. Paint cost at the loudest size and scale 2.0,
+release, on a busy machine: Lava 1.7 to 2.1 ms, the pill 1.6 to 1.8 ms per frame (the blob 0.45 to 0.55 ms on the same runs;
+`form::tests::paint_cost`). Native:
+`crates/flare-dictation/src/form.rs` (`form_look`, `Pill`, `Lava`, `raster`), `tape::FORM_CAP`, `tape::FORM_REACH`,
+`dictation_widget::chip_box`, `widget_size_for`, `bounds_at`, `crates/flare/ui/tape_chip.slint`. Held by
+`each_form_grows_with_the_level_from_a_48px_drop_to_about_140px`, `each_form_keeps_its_centre_on_the_anchor_within_2px`,
+`no_form_has_a_white_centre`, `each_form_has_a_soft_edge_and_is_clear_outside`,
+`done_is_mint_with_a_dark_check_whole_400ms_before_the_leave`,
+`an_error_is_ember_red_with_a_dark_mark_and_a_short_shake`, `working_turns_with_dots_and_kept_fades_its_clipboard_in`,
+`the_living_pill_shows_a_dark_mic_in_silence_that_fades_with_the_voice`,
+`reduced_motion_holds_each_form_still_and_shows_the_level_by_opacity` (`form.rs`),
+`each_form_grows_about_its_fixed_centre_at_all_eight_scales`, `a_forms_ink_stays_in_its_square_at_all_eight_scales`,
+`the_forms_draw_dark_glyphs_and_no_white_at_all_eight_scales`, `the_toast_sits_8px_above_a_forms_reach`,
+`reduced_motion_holds_each_form_still` (`ui_tests/dictation_chip.rs`), `a_form_takes_its_own_square_and_anchor` and
+`each_form_holds_one_spot_for_every_face_at_all_eight_scales` (`ui_tests/dictation_widget.rs`). Source: Max,
+2026-12-17 (round 4 picks, variants 12 and 10 of `docs/mockups/2026-12-17-chip-round4/index.html`; earlier rounds: "it
+doesn't grow ... I want it to expand", "not like a sun in the middle", "the colours are too dull").

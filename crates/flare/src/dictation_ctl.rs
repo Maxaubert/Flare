@@ -155,10 +155,14 @@ fn push_chip(app: &AppWindow, v: &DictView) {
     app.set_dict_face(chip_face(v));
     app.set_dict_starting(v.starting);
     if chip_face(v) != 0 {
-        use crate::dictation_widget::{TAB_LIFT, blob_cap, chip_blob};
+        use crate::dictation_widget::{blob_cap, chip_blob};
         let light = app.global::<crate::Theme>().get_light();
         let scale = app.window().scale_factor();
-        app.set_dict_blob(chip_blob(&v.blob, light, scale, blob_cap(TAB_LIFT)));
+        // The look's own slot (rule 1684): a form's slot sits higher so its painted square ends on the foot.
+        let lift = v.blob.kind.tab_lift();
+        app.set_dict_lift(lift);
+        app.set_dict_reach(v.blob.kind.reach());
+        app.set_dict_blob(chip_blob(&v.blob, light, scale, blob_cap(lift)));
     }
     app.set_dict_leaving(v.leaving);
     app.set_dict_label(v.a11y.as_str().into());
@@ -801,6 +805,8 @@ impl Dict {
         let p = read_prefs(&*kv, &[]);
         let changed = self.prefs != p;
         self.prefs = p.clone();
+        // Rule 1684: the widget's chip wears the same look as the in-tab chip, read live.
+        crate::dictation_widget::set_look(p.look);
         if p.enabled {
             self.bring_up();
         }
@@ -1365,7 +1371,8 @@ impl Dict {
                 )
             })
             .map_or(0.0, |e| now - e.began_ms as f64);
-        tape::blob_look(
+        tape::chip_look(
+            self.prefs.look,
             face,
             starting,
             &self.blob,
@@ -2744,6 +2751,8 @@ pub fn page_choose(row: &str, option: &str) -> bool {
         "dictation-language" if flare_dictation::catalog::valid_language(option) == option => {
             page_put(4, option);
         }
+        // Rule 1684: the chip's look, read live by both chips.
+        "dictation-look" if tape::ChipLook::of_id(option).id() == option => page_put(9, option),
         _ => return false,
     }
     true
@@ -4321,6 +4330,40 @@ mod tests {
         );
         assert!(r.d.view.message.is_none());
         assert!(!r.d.view.active);
+    }
+
+    /// Rule 1684: the chip wears the look the setting names, read live: a change of `flare.dictation.look` reaches the
+    /// next frame of the in-tab chip and the widget's look, and a value it does not know is the blob.
+    #[test]
+    fn the_chip_wears_the_stored_look_read_live() {
+        let mut r = Rig::on_with_model(false);
+        assert_eq!(crate::dictation_widget::look(), tape::ChipLook::Blob);
+        r.set("flare.dictation.look", "lava");
+        r.d.apply_prefs();
+        assert_eq!(crate::dictation_widget::look(), tape::ChipLook::Lava);
+        r.at(1000.0);
+        r.key("AltRight", false);
+        r.at(1210.0);
+        r.d.on_timer(TimerKey::WindowKey);
+        let done = r.s.done.borrow_mut().take().expect("open_mic gave a done");
+        done(Ok(Box::new(FakeCapture)));
+        r.pump();
+        r.at(1300.0);
+        r.d.on_timer(TimerKey::ChipFrame);
+        assert_eq!(r.d.view.blob.kind, tape::ChipLook::Lava);
+        // Switched while listening: the next frame wears the pill.
+        r.set("flare.dictation.look", "pill");
+        r.d.apply_prefs();
+        r.at(1316.0);
+        r.d.on_timer(TimerKey::ChipFrame);
+        assert_eq!(r.d.view.blob.kind, tape::ChipLook::Pill);
+        assert_eq!(crate::dictation_widget::look(), tape::ChipLook::Pill);
+        r.set("flare.dictation.look", "sun");
+        r.d.apply_prefs();
+        r.at(1332.0);
+        r.d.on_timer(TimerKey::ChipFrame);
+        assert_eq!(r.d.view.blob.kind, tape::ChipLook::Blob);
+        crate::dictation_widget::set_look(tape::ChipLook::Blob);
     }
 
     /// The chip (2026-12-15 spec, 2): listening runs the frame clock and fills the tape, transcribing shows the
@@ -6037,6 +6080,15 @@ mod page_tests {
         assert_eq!(p.prefs.get(prefs::KEYS[4]).as_deref(), Some("no"));
         assert!(!page_choose("dictation-language", "klingon"));
         assert_eq!(p.prefs.get(prefs::KEYS[4]).as_deref(), Some("no"));
+        // Rule 1684: the look takes the three looks only.
+        assert!(page_choose("dictation-look", "lava"));
+        assert_eq!(p.prefs.get(prefs::KEYS[9]).as_deref(), Some("lava"));
+        assert!(page_choose("dictation-look", "pill"));
+        assert_eq!(p.prefs.get(prefs::KEYS[9]).as_deref(), Some("pill"));
+        assert!(!page_choose("dictation-look", "sun"));
+        assert_eq!(p.prefs.get(prefs::KEYS[9]).as_deref(), Some("pill"));
+        assert!(page_choose("dictation-look", "blob"));
+        assert_eq!(p.prefs.get(prefs::KEYS[9]).as_deref(), Some("blob"));
         // Off: nothing waits, listens or asks.
         start_capture_field();
         PAGE.with(|q| q.borrow_mut().ask = Some("parakeet-v3".into()));

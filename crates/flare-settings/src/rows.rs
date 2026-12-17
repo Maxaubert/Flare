@@ -255,7 +255,7 @@ pub const MARK_OPTIONS: [RowDef; 1] = [RowDef {
 }];
 
 /// The dictation rows. The GPU row is offered only with an NVIDIA adapter.
-pub const DICTATION_OPTIONS: [RowDef; 10] = [
+pub const DICTATION_OPTIONS: [RowDef; 11] = [
     RowDef {
         id: "dictation-enabled",
         label: "Use dictation",
@@ -344,6 +344,19 @@ pub const DICTATION_OPTIONS: [RowDef; 10] = [
         keywords: "beep chime audio",
         keys: &["flare.dictation.sounds"],
         kind: RowKind::Switch,
+        source: Source::Dictation,
+        only_nvidia: false,
+    },
+    RowDef {
+        id: "dictation-look",
+        label: "Dictation look",
+        sub: "How the dictation chip looks while you talk.",
+        section: "while",
+        page: "dictation",
+        icon: "brush",
+        keywords: "chip widget blob lava pill style animation colour color appearance",
+        keys: &["flare.dictation.look"],
+        kind: RowKind::Choice,
         source: Source::Dictation,
         only_nvidia: false,
     },
@@ -774,7 +787,7 @@ pub const APP_OPTIONS: [RowDef; 24] = [
 ];
 
 /// The row ids in draw order (Appendix C, the `#` column), with Flare's own rows where their pages draw them.
-pub const ROW_ORDER: [&str; 53] = [
+pub const ROW_ORDER: [&str; 54] = [
     "tab-layout",
     "tab-switch",
     "window-edges",
@@ -819,6 +832,7 @@ pub const ROW_ORDER: [&str; 53] = [
     "dictation-language",
     "dictation-pause-media",
     "dictation-sounds",
+    "dictation-look",
     "dictation-model",
     "dictation-gpu",
     "dictation-anywhere",
@@ -892,14 +906,14 @@ mod tests {
     #[test]
     fn the_tables_name_the_46_rows_in_row_order() {
         let ids: Vec<&str> = table_order().iter().map(|r| r.id).collect();
-        assert_eq!(ids.len(), 53);
+        assert_eq!(ids.len(), 54);
         let mut sorted_tables = ids.clone();
         sorted_tables.sort_unstable();
         let mut sorted_order: Vec<&str> = ROW_ORDER.to_vec();
         sorted_order.sort_unstable();
         assert_eq!(sorted_tables, sorted_order);
         let distinct: BTreeSet<&str> = ROW_ORDER.iter().copied().collect();
-        assert_eq!(distinct.len(), 53);
+        assert_eq!(distinct.len(), 54);
         let drawn: Vec<&str> = all_rows().map(|r| r.id).collect();
         assert_eq!(drawn, ROW_ORDER.to_vec());
     }
@@ -932,7 +946,7 @@ mod tests {
 
     #[test]
     fn dictation_has_one_key_per_option_under_flare_dictation_and_only_gpu_has_none() {
-        assert_eq!(DICTATION_OPTIONS.len(), 10);
+        assert_eq!(DICTATION_OPTIONS.len(), 11);
         let mut keys: Vec<&str> = Vec::new();
         for r in DICTATION_OPTIONS.iter() {
             if r.id == "dictation-gpu" {
@@ -995,6 +1009,7 @@ mod tests {
                 "dictation-language=flare.dictation.language",
                 "dictation-pause-media=flare.dictation.pauseMedia",
                 "dictation-sounds=flare.dictation.sounds",
+                "dictation-look=flare.dictation.look",
                 "dictation-model=flare.dictation.model",
                 "dictation-gpu=",
                 "dictation-anywhere=flare.dictation.anywhere",
@@ -1004,7 +1019,7 @@ mod tests {
                 "diag-mark=",
             ]
         );
-        assert_eq!(core.len(), 29);
+        assert_eq!(core.len(), 30);
 
         let app: Vec<String> = APP_OPTIONS.iter().map(store_line).collect();
         assert_eq!(
