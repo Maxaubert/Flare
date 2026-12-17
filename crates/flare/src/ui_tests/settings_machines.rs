@@ -112,6 +112,7 @@ fn fx_full(
             accent: String::new(),
             background: String::new(),
             secondary: String::new(),
+            surface: String::new(),
         }),
         agent_colours: Rc::new(|| [String::new(), String::new(), String::new()]),
         post: Arc::clone(&post),
@@ -1298,6 +1299,7 @@ fn paint_select(h: &Harness<crate::SelectPreview>, id: &str) {
         background: None,
         accent: None,
         secondary: None,
+        surface: None,
         edges: DEFAULT_WINDOW_EDGES,
     });
     let tok = |n: &str| colour(&l.chrome.vars[n]);
@@ -1409,6 +1411,7 @@ fn paint_app(h: &Harness<AppWindow>, id: &str) {
         background: None,
         accent: None,
         secondary: None,
+        surface: None,
         edges: DEFAULT_WINDOW_EDGES,
     });
     crate::chrome_apply::apply_chrome(&h.comp, &l);

@@ -189,6 +189,8 @@ pub struct ThemeColours {
     pub accent: String,
     pub background: String,
     pub secondary: String,
+    /// The theme's own raised surface, flat (`flare_theme::chrome::own_surface`).
+    pub surface: String,
 }
 
 /// Everything a page is built from. Pages read it and change nothing.
@@ -408,6 +410,7 @@ pub(crate) mod test_env {
                 accent: String::new(),
                 background: String::new(),
                 secondary: String::new(),
+                surface: String::new(),
             },
             agent_colours: [String::new(), String::new(), String::new()],
             face_of,
@@ -441,6 +444,7 @@ pub(crate) mod test_env {
                 accent: String::new(),
                 background: String::new(),
                 secondary: String::new(),
+                surface: String::new(),
             },
             agent_colours: [String::new(), String::new(), String::new()],
             face_of,
@@ -477,6 +481,7 @@ pub(crate) mod test_env {
                 accent: String::new(),
                 background: String::new(),
                 secondary: String::new(),
+                surface: String::new(),
             },
             agent_colours: [String::new(), String::new(), String::new()],
             face_of,

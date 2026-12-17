@@ -128,8 +128,9 @@ fn ink_uses_mix_with_the_right_factor() {
         );
     }
     let expect = [
-        ("panel-fill", "Theme.text.with-alpha(0.036)"),
-        ("tile-fill", "Theme.text.with-alpha(0.06)"),
+        // The card and the tile are raised surfaces: SurfaceInk keeps PT's mix while no Surface is picked (rule 1703).
+        ("panel-fill", "SurfaceInk.panel"),
+        ("tile-fill", "SurfaceInk.tile"),
         ("sub", "Theme.dim.mix(Theme.text, 0.72)"),
         ("flash", "Theme.accent-hi.with-alpha(0.16)"),
         (
@@ -142,6 +143,35 @@ fn ink_uses_mix_with_the_right_factor() {
             property_value(&body, name).as_deref(),
             Some(value),
             "SettingsInk.{name}"
+        );
+    }
+    let surface = global_body(&text, "SurfaceInk");
+    for (name, value) in [
+        (
+            "panel",
+            "Theme.surface-picked ? Theme.surface : Theme.text.with-alpha(0.036)",
+        ),
+        (
+            "tile",
+            "Theme.surface-picked ? Theme.surface-tile : Theme.text.with-alpha(0.06)",
+        ),
+        (
+            "card",
+            "Theme.surface-picked ? Theme.surface : Theme.text.with-alpha(0.03)",
+        ),
+        (
+            "card-hover",
+            "Theme.surface-picked ? Theme.surface-hover : Theme.text.with-alpha(0.06)",
+        ),
+        (
+            "band",
+            "Theme.surface-picked ? Theme.surface-band : Theme.text.with-alpha(0.05)",
+        ),
+    ] {
+        assert_eq!(
+            property_value(&surface, name).as_deref(),
+            Some(value),
+            "SurfaceInk.{name}"
         );
     }
 }

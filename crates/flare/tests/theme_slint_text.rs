@@ -129,6 +129,10 @@ fn the_token_names_are_the_chrome_tokens_minus_the_prefix() {
         "hover-ink",
         "pressed-text",
         "track-off",
+        "surface",
+        "surface-hover",
+        "surface-band",
+        "surface-tile",
     ] {
         expected.insert(name.to_string());
     }

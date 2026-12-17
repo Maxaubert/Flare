@@ -71,21 +71,65 @@ pub struct ChromeTokens {
     /// Flare's own inks, beside PT's 31 (which stay byte for byte PT's, the oracle holds them): the inks
     /// for the surfaces PT's single floor chain leaves short. Names are in `FLARE_EXTRA_TOKENS`.
     pub extra: BTreeMap<&'static str, String>,
+    /// A Surface colour is picked (and differs from the theme's own): the window paints its raised surfaces
+    /// (the sidebar tab cards, the settings cards and icon tiles, the quick view's cards) with the `--f-surface*`
+    /// fills. False paints them as before, with the text at a low alpha over what lies under them.
+    pub surface_picked: bool,
 }
 
 /// Flare's own colour tokens (not PT's): each is an ink floored on the very fill it is drawn on.
 /// `--f-secondary-text` and `--f-secondary-icon` sit on the picked Secondary (the bar beside the
 /// sidebar, its buttons); `--f-accent-ink` is the accent as small TEXT (4.5:1); `--f-hover-ink` is the
 /// text on the chosen rail page (`--p-hover-hi`); `--f-pressed-ink` is the text on `--p-pressed`;
-/// `--f-track` is the OFF switch track held at 3:1 on the ground.
-pub const FLARE_EXTRA_TOKENS: [&str; 6] = [
+/// `--f-track` is the OFF switch track held at 3:1 on the ground. `--f-surface` is the raised surface (a card at
+/// rest), `--f-surface-hover` a card under the pointer, `--f-surface-band` the icon band of a sidebar card and
+/// `--f-surface-tile` a settings icon tile: the picked Surface and steps toward the text from it, or, with nothing
+/// picked, the theme's own (the text at 3.6 percent on the ground, what a settings card shows).
+pub const FLARE_EXTRA_TOKENS: [&str; 10] = [
     "--f-secondary-text",
     "--f-secondary-icon",
     "--f-accent-ink",
     "--f-hover-ink",
     "--f-pressed-ink",
     "--f-track",
+    "--f-surface",
+    "--f-surface-hover",
+    "--f-surface-band",
+    "--f-surface-tile",
 ];
+
+/// The theme's own surface, flat: the text at 3.6 percent on the ground (a settings card's fill, PT's
+/// `color-mix(text 3.6%, transparent)` seen on the solid ground). What the Surface row shows while nothing is picked.
+pub fn own_surface(bg: &str, fg: &str) -> String {
+    mix_hex(bg, fg, 0.036)
+}
+
+/// The steps from a surface toward its text, the same steps the unpicked look takes with its text overlays: a card
+/// at rest is the text at 3 percent and under the pointer at 6 (3 more), the icon band at 5 (2 more), the settings
+/// panel at 3.6 and its icon tile at 6 (2.4 more).
+const SURFACE_HOVER_STEP: f64 = 0.03;
+const SURFACE_BAND_STEP: f64 = 0.02;
+const SURFACE_TILE_STEP: f64 = 0.024;
+
+/// A picked surface held for the inks drawn on it: kept when every ink reads at `floor`, else mixed away from the
+/// inks (toward white under dark inks, black under light ones) in small steps, only as far as they all read. A pure
+/// lightness move cannot do this for a vivid pick (its chroma leaves the gamut before it is light enough).
+fn hold_surface(pick: &str, inks: &[&str], floor: f64) -> String {
+    let reads = |c: &str| inks.iter().all(|i| contrast_ratio(i, c) >= floor);
+    let away = if luminance(inks[0]) < 0.18 {
+        "#ffffff"
+    } else {
+        "#000000"
+    };
+    let mut c = pick.to_string();
+    for i in 0..=50 {
+        if reads(&c) {
+            break;
+        }
+        c = mix_hex(pick, away, f64::from(i + 1) * 0.02);
+    }
+    c
+}
 
 /// A percentage of the mode's ink as the two hex digits of an alpha (PT `pctHex`).
 fn pct_hex(pct: f64) -> String {
@@ -105,6 +149,30 @@ pub fn chrome_tokens(
     edges: WindowEdges,
     chosen_accent: Option<&str>,
     chosen_secondary: Option<&str>,
+) -> ChromeTokens {
+    chrome_tokens_with_surface(
+        theme,
+        wanted_accent,
+        edges,
+        chosen_accent,
+        chosen_secondary,
+        None,
+    )
+}
+
+/// [`chrome_tokens`] with the Surface colour the user chose (the raised surfaces: tab cards, settings cards, the
+/// quick view's cards). `None`, an empty string, junk, or the theme's own surface ([`own_surface`]) follow the theme,
+/// and then every token is exactly [`chrome_tokens`]'s. A pick is opaque (its alpha is dropped) and is kept when the
+/// text, the soft and dim inks read on it at their floors, else it is only moved by lightness as far as those floors
+/// (the way a chosen accent is held). The settings control fill (`--p-control`) and, on a dark theme, the chosen
+/// segment (`--p-pressed`) follow it as the same steps off it that they take off the ground.
+pub fn chrome_tokens_with_surface(
+    theme: &TermTheme,
+    wanted_accent: Option<&str>,
+    edges: WindowEdges,
+    chosen_accent: Option<&str>,
+    chosen_secondary: Option<&str>,
+    chosen_surface: Option<&str>,
 ) -> ChromeTokens {
     // Flattened before any maths: a theme may publish rgba() or #rrggbbaa, which is fine to paint and
     // wrong to measure.
@@ -296,7 +364,49 @@ pub fn chrome_tokens(
         &bg,
         QUIET_FLOOR,
     );
+    // The raised surfaces. Unpicked (or picked as the theme's own), nothing below changes.
+    let own_surf = own_surface(&bg, &fg);
+    let surface_pick = chosen_surface
+        .filter(|c| !c.is_empty())
+        .and_then(crate::colour::parse_colour)
+        .map(|c| crate::colour::to_stored(&crate::colour::Rgba { a: 1.0, ..c }))
+        .filter(|c| *c != own_surf);
+    let mut control = mix_hex(&bg, &fg, if light { 0.09 } else { 0.035 });
+    let (mut pressed, mut pressed_held) = (pressed, pressed_held);
+    let surfaces = match &surface_pick {
+        None => [
+            own_surf.clone(),
+            mix_hex(&own_surf, &fg, SURFACE_HOVER_STEP),
+            mix_hex(&own_surf, &fg, SURFACE_BAND_STEP),
+            mix_hex(&own_surf, &fg, SURFACE_TILE_STEP),
+        ],
+        Some(pick) => {
+            // Kept when every ink drawn on a card reads on it, else moved by lightness only as far as that.
+            let body = hold_surface(pick, &[&fg, &text_soft, &side_text, &side_dim], TEXT_FLOOR);
+            let quiet_floor = if light { TEXT_FLOOR } else { QUIET_FLOOR };
+            let s = hold_surface(&body, &[&dim, &dim2, &icon], quiet_floor);
+            // The form control: the same step off the surface it takes off the ground, held for the text.
+            let step = if light { 0.09 - 0.036 } else { 0.0 };
+            control = hold_surface(&mix_hex(&s, &fg, step), &[&fg], TEXT_FLOOR);
+            if !light {
+                pressed = mix_hex(&control, &fg, 0.16);
+                pressed_held = ensure_contrast(&pressed_ink, &pressed, TEXT_FLOOR);
+            }
+            [
+                s.clone(),
+                mix_hex(&s, &fg, SURFACE_HOVER_STEP),
+                mix_hex(&s, &fg, SURFACE_BAND_STEP),
+                mix_hex(&s, &fg, SURFACE_TILE_STEP),
+            ]
+        }
+    };
+    let surface_picked = surface_pick.is_some();
     let mut extra: BTreeMap<&'static str, String> = BTreeMap::new();
+    let [surf, surf_hover, surf_band, surf_tile] = surfaces;
+    extra.insert("--f-surface", surf);
+    extra.insert("--f-surface-hover", surf_hover);
+    extra.insert("--f-surface-band", surf_band);
+    extra.insert("--f-surface-tile", surf_tile);
     extra.insert("--f-secondary-text", secondary_text);
     extra.insert("--f-secondary-icon", secondary_icon);
     extra.insert("--f-accent-ink", accent_ink);
@@ -335,10 +445,7 @@ pub fn chrome_tokens(
     put("--p-divider", format!("{ink}{}", pct_hex(divider_pct)));
     put("--p-line", format!("{ink}{}", pct_hex(line_pct)));
     put("--p-preview", stage.clone());
-    put(
-        "--p-control",
-        mix_hex(&bg, &fg, if light { 0.09 } else { 0.035 }),
-    );
+    put("--p-control", control);
     put(
         "--p-track",
         mix_hex(&stage, &fg, if light { 0.5 } else { 0.26 }),
@@ -350,7 +457,12 @@ pub fn chrome_tokens(
     put("--p-pressed-ink", pressed_ink);
     put("--p-side-text", side_text);
     put("--p-side-dim", side_dim);
-    ChromeTokens { mode, vars, extra }
+    ChromeTokens {
+        mode,
+        vars,
+        extra,
+        surface_picked,
+    }
 }
 
 #[cfg(test)]
@@ -1019,5 +1131,104 @@ mod tests {
                 p.id
             );
         }
+    }
+
+    fn surfaced(p: &Preset, surface: Option<&str>) -> ChromeTokens {
+        chrome_tokens_with_surface(&resolve_preset(p), p.accent, HAIR, None, None, surface)
+    }
+
+    #[test]
+    fn with_no_surface_picked_every_token_of_every_preset_is_unchanged() {
+        for p in presets() {
+            let plain = of(p);
+            assert!(!plain.surface_picked, "{}", p.id);
+            let own = v(&plain, "--p-bg-solid");
+            let own_surf = own_surface(own, v(&plain, "--p-text"));
+            assert_eq!(plain.extra["--f-surface"], own_surf, "{}", p.id);
+            let upper = own_surf.to_ascii_uppercase();
+            let with_alpha = format!("{own_surf}ff");
+            for none in [
+                None,
+                Some(""),
+                Some("junk"),
+                Some(own_surf.as_str()),
+                Some(upper.as_str()),
+                Some(with_alpha.as_str()),
+            ] {
+                assert_eq!(surfaced(p, none), plain, "{} {none:?}", p.id);
+            }
+        }
+    }
+
+    #[test]
+    fn a_picked_surface_is_worn_and_every_ink_on_a_card_still_reads() {
+        let picks = [
+            "#ff0000", "#00c8ff", "#ffd000", "#7a00ff", "#2a2a2a", "#e6e6e6", "#ffffff", "#000000",
+            "#3a1f5c",
+        ];
+        for p in presets() {
+            let plain = of(p);
+            for pick in picks {
+                let c = surfaced(p, Some(pick));
+                if !c.surface_picked {
+                    assert_eq!(c, plain, "{} {pick}", p.id);
+                    continue;
+                }
+                // Only the surfaces, the control and the chosen segment move.
+                for (name, value) in &c.vars {
+                    if !["--p-control", "--p-pressed"].contains(name) {
+                        assert_eq!(value, v(&plain, name), "{} {pick} {name}", p.id);
+                    }
+                }
+                let light = c.mode == Mode::Light;
+                for fill in [
+                    "--f-surface",
+                    "--f-surface-hover",
+                    "--f-surface-band",
+                    "--f-surface-tile",
+                ] {
+                    let f = &c.extra[fill];
+                    assert!(is_hex(f) && f.len() == 7, "{} {pick} {fill} {f}", p.id);
+                    for (ink, floor) in [
+                        ("--p-text", 4.5),
+                        ("--p-text-soft", 4.4),
+                        ("--p-side-text", 4.4),
+                        ("--p-dim", if light { 4.3 } else { 2.9 }),
+                        ("--p-icon", if light { 4.3 } else { 2.9 }),
+                    ] {
+                        let r = ratio(v(&c, ink), f);
+                        let floor = if fill == "--f-surface" {
+                            floor
+                        } else {
+                            floor - 0.35
+                        };
+                        assert!(r >= floor, "{} {pick} {ink} on {fill} {f}: {r:.2}", p.id);
+                    }
+                }
+                assert!(
+                    ratio(v(&c, "--p-text"), v(&c, "--p-control")) >= 4.5,
+                    "{} {pick}",
+                    p.id
+                );
+                assert!(
+                    ratio(&c.extra["--f-pressed-ink"], v(&c, "--p-pressed")) >= 4.5,
+                    "{} {pick}",
+                    p.id
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_readable_surface_pick_is_kept_exactly_and_its_steps_go_toward_the_text() {
+        let c = surfaced(preset("prism"), Some("#2B1745"));
+        assert!(c.surface_picked);
+        assert_eq!(c.extra["--f-surface"], "#2b1745");
+        let s = "#2b1745";
+        let fg = v(&c, "--p-text");
+        assert_eq!(c.extra["--f-surface-hover"], mix_hex(s, fg, 0.03));
+        assert_eq!(c.extra["--f-surface-band"], mix_hex(s, fg, 0.02));
+        assert_eq!(c.extra["--f-surface-tile"], mix_hex(s, fg, 0.024));
+        assert_eq!(v(&c, "--p-control"), s);
     }
 }

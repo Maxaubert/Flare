@@ -142,6 +142,7 @@ mod tests {
             background: None,
             accent: None,
             secondary: None,
+            surface: None,
             edges: WindowEdges::Hairline,
         })
     }

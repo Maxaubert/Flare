@@ -78,6 +78,7 @@ fn fx_sized(scale: f32, prefs: PrefStore, w: u32, restart: Arc<FakeShellRestart>
             accent: String::new(),
             background: String::new(),
             secondary: String::new(),
+            surface: String::new(),
         }),
         agent_colours: Rc::new(|| [String::new(), String::new(), String::new()]),
         post,

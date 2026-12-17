@@ -1,7 +1,7 @@
 // The tab marks (M6 Task 24). Source: PT TabMark.tsx, AgentIcon.tsx, marks.css.
 // Every thickness and edge is a whole number of device pixels (Px.snap); the motion values come from
 // the Rust mark clock through MarkMotion, so a still window draws a still mark.
-import { Theme, Px } from "theme.slint";
+import { Theme, Px, SurfaceInk } from "theme.slint";
 import { Glyphs } from "glyphs.slint";
 
 // Slint fits a Path's viewbox into (width - stroke) x (height - stroke), inset by half the stroke, so a stroked
@@ -498,13 +498,13 @@ export component DictationTabMarkScene inherits Window {
             height: 46px;
             border-radius: 8px;
             clip: true;
-            background: i == 0 ? Theme.accent-hi.with-alpha(0.14) : Theme.text.with-alpha(0.03);
+            background: i == 0 ? Theme.accent-hi.with-alpha(0.14) : SurfaceInk.card;
             Rectangle {
                 x: 0px;
                 y: 0px;
                 width: 46px;
                 height: 46px;
-                background: Theme.text.with-alpha(0.05);
+                background: SurfaceInk.band;
                 AgentIcon { x: 14px; y: 14px; kind: 0; ink: Theme.side-text; }
             }
             VerticalLayout {
