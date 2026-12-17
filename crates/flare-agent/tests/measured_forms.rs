@@ -387,3 +387,48 @@ fn keys_the_planner_avoids_would_stop_a_plan() {
     assert_eq!(right.page, form("multi1/m1-space-cherry").page);
     assert_eq!(right.cursor, Some(FormCursor::Next));
 }
+
+/// Rule 1508: a review is complete only on a positive reading. Even with every tab marked answered, a row that reads
+/// "Not answered" keeps Submit refused.
+#[test]
+fn a_not_answered_row_keeps_the_review_incomplete() {
+    let rows: Vec<String> = at("form2/f2-q2-enter-small")
+        .into_iter()
+        .map(|r| r.replace("  Ask  Days   Size ✔", "  Ask  Days ✔   Size ✔"))
+        .collect();
+    let s = read_form(&rows).expect("the review reads");
+    assert!(s.tabs.iter().all(|t| t.answered));
+    assert!(matches!(
+        s.page,
+        FormPage::Review {
+            complete: false,
+            ..
+        }
+    ));
+    assert!(plan_review(&s, ReviewAction::Submit).is_err());
+}
+
+/// Rule 1683: a 2.1.351 tab row counts only straight under the full-width rule the widget draws. The same words
+/// anywhere else (Claude's own output quoting a form) give no form, no prompt and no digest.
+#[test]
+fn an_ask_row_without_the_rule_above_is_no_form() {
+    for name in [
+        "form3/q1-initial",
+        "form3/review-right",
+        "plan1/m1-00-start",
+    ] {
+        let rows: Vec<String> = at(name)
+            .into_iter()
+            .map(|r| {
+                if r.starts_with("───") {
+                    String::new()
+                } else {
+                    r
+                }
+            })
+            .collect();
+        assert!(read_form(&rows).is_none(), "{name}");
+        assert!(live_prompt(&rows).is_none(), "{name}");
+        assert!(extract_question(&rows).is_none(), "{name}");
+    }
+}

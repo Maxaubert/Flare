@@ -6656,7 +6656,8 @@ labels two or more spaces apart, `Submit` last, an answered tab ending in `✔`,
 (`Ask · Label` for a form of one question: no Submit tab and no review; its several-answer page ends in a "Submit" row
 that sends the answer). The hint is worded after the cursor's row ("↑/↓ to navigate · ←/→ to switch · space to toggle ·
 esc to cancel", "enter to confirm ...", "enter to submit ..."), so it is left out of the choice digest and the cursor
-never changes it; `looks_like_question` takes such a hint row too. The typed row reads "Type something else"; an answer
+never changes it; `looks_like_question` takes such a hint too, also wrapped over up to two more rows in a narrow tab
+("esc to" / "cancel", measured at 60 columns). The typed row reads "Type something else"; an answer
 given to a one-answer question shows a trailing `✔`, left out of its words; a wrapped option label matches its
 reported words. Several answers leave by Down onto "Next" and Enter (Right leaves only from an option's row, and on a
 lone question it moves onto "Submit"). The review has no heading: `Label:  answer` rows by tab label, then "1. Submit
@@ -6665,5 +6666,5 @@ fixtures are measured (`question_screens_measured.json`, `question_form3_raw.jso
 planner's keys drove a real claude to send Apple+Cherry, "teal" and Monday+Friday. Held by `measured_forms.rs`
 (flare-agent), `flares_terminal_reads_the_measured_form_as_measured` (flare-term),
 `the_2_1_351_form_is_answered_page_by_page` (`mods_tests/plugin_answer/ask_layout.rs`),
-`the_review_carries_the_tab_labels` (`pending_question.rs`) and `the_question_hook_reports_an_ask_and_its_options`
+`a_wrapped_2_1_351_hint_is_still_a_question` (`question.rs`), `the_review_carries_the_tab_labels` (`pending_question.rs`) and `the_question_hook_reports_an_ask_and_its_options`
 (`hook.rs`). Source: Max's live test, 2026-12-17.
