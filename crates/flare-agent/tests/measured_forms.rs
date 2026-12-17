@@ -10,7 +10,7 @@ use flare_agent::form_widget::{
     plan_review, plan_text, read_form,
 };
 use flare_agent::live_prompt::{ChoicePick, PromptKind, choice_key, live_prompt};
-use flare_agent::question::{input_box_up, looks_like_question};
+use flare_agent::question::{looks_like_question, prompt_box_up};
 use flare_agent::question_widget::{ShownQuestion, TabStyle, extract_question};
 use serde_json::Value;
 use std::sync::LazyLock;
@@ -180,7 +180,7 @@ fn every_measured_question_page_reads() {
 }
 
 fn input_box_up_rows(rows: &[String]) -> bool {
-    input_box_up(rows)
+    prompt_box_up(rows)
 }
 
 /// Rule 1683: a page with one answer: options without boxes, the answer given marked with a trailing `✔` (left out of
@@ -288,7 +288,8 @@ fn replay(run: &str, page: &str, plan: &FormPlan) {
     );
     for (k, (name, rows)) in names.iter().enumerate() {
         let now = read_form(rows);
-        let gone = input_box_up(rows);
+        // As the glue reads it (rule 1510): no form, and Claude's prompt box up.
+        let gone = now.is_none() && prompt_box_up(rows);
         assert_eq!(
             check_step(plan, k, now.as_ref(), gone),
             StepCheck::Done,

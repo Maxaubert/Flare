@@ -501,13 +501,16 @@ plugin without `sessions`, never for the agent (rule S3):
   "No".
 - The review (`kind` `review`, session bridge forms 2026-12-06, rule 1503) has a `digest` and `screen` too: its rows
   from the tab row to its last choice, the answers listed among them. With the hooks' report it has `questions`, the
-  form's question words (a review answer checks the review lists only those).
+  form's question words, and `headers`, their tab labels (a review answer checks the review lists only those: Claude Code
+  2.1.301 lists answers by question words, 2.1.351 by tab label, rule 1683).
 - Forms (session bridge forms 2026-12-06, rules 1504 and 1505), on a `choice` or `review` whose form page Flare reads
   whole: `form` (`f` and 16 hex, a keyed digest of the tab labels: the same on every page of one form, another for
-  another form), `tabs` (`[{label, answered}]`, `answered` when its box is `☒`). On a `choice` the hooks matched:
+  another form), `tabs` (`[{label, answered}]`, `answered` when its box is `☒`, or on Claude Code 2.1.351 when its label
+  ends in `✔`). On a `choice` the hooks matched:
   `index` and `total` (which of how many questions, 1-based, kept only when `total` equals the tabs on screen); with
   `multi` true `ticked` (the options ticked now); with `multi` false `typed_answer` (true when its "Type something" row
-  is on screen and empty). On a `review`: `review_answers` (`[{question, answer}]` as listed), `complete` (true only when no
+  ("Type something else" on 2.1.351) is on screen and empty). On a `review`: `review_answers` (`[{question, answer}]` as
+  listed; `question` is the tab label on 2.1.351), `complete` (true only when no
   warning shows, every tab is answered and one non-empty answer is listed for each, rule 1508) and `actions` (`submit` only when complete, and `cancel`).
 
 ### tabs.badge.set, tabs.badge.clear, tabs.progress.set, tabs.progress.clear (plugins phase 1)
@@ -608,12 +611,14 @@ Claude Code's own rows ("Type something.", "Chat about this") are never picked b
 (several answers) takes `labels` instead, and a digit is pressed only while the cursor stands on a reported option (on
 the "Type something" row a digit would be typed into it: `busy`). `unknown` cannot be answered.
 
-Form answers (session bridge forms 2026-12-06, rules 1500 to 1511): `labels`, `text` and `review` pass every check
+Form answers (session bridge forms 2026-12-06, rules 1500 to 1511 and 1683): `labels`, `text` and `review` pass every check
 above (the digest, the id, answered once, the quiet second), then Flare reads the form's page and plans every key from
 that one reading (`flare_agent::form_widget`), each with what the screen must show after it:
 - `labels`: each option to tick is reached with Down or Up and ticked with Space; one already ticked gets no key; an
   option or the "Type something" row ticked on screen that was not named refuses the whole answer (Flare never unticks);
-  a name that is not one reported option is refused. Then Right moves to the next page.
+  a name that is not one reported option is refused. Then Right moves to the next page (Claude Code 2.1.301), or the
+  cursor goes down onto "Next" and Enter presses it (2.1.351: Right leaves only from an option's row). On a 2.1.351 form
+  of one question that row is "Submit", and Enter sends the answer (there is no review).
 - `text`: the cursor is moved onto the empty "Type something" row, the first character typed alone as a key, the rest
   only once the row shows exactly it, and Enter pressed once that row shows exactly the text (wrapped rows joined).
   Refused on a question with check boxes, when the row already holds words, and for a text that starts with a digit or

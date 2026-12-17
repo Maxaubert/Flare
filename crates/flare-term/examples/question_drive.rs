@@ -13,7 +13,7 @@ use flare_agent::form_widget::{
     plan_review, plan_text, read_form,
 };
 use flare_agent::live_prompt::live_prompt;
-use flare_agent::question::input_box_up;
+use flare_agent::question::prompt_box_up;
 use flare_term::emulator::{Emulator, TermEvent};
 use flare_term::pty::{PortablePty, PtyProcess, SpawnSpec};
 use std::io::{Read, Write};
@@ -118,7 +118,9 @@ fn run_plan(tab: &mut Tab, plan: &FormPlan) {
             tab.pump(60);
             let rows = tab.rows();
             let now = read_form(&rows);
-            match check_step(plan, k, now.as_ref(), input_box_up(&rows)) {
+            // As the glue reads it (rule 1510): no form, and Claude's prompt box up.
+            let gone = now.is_none() && prompt_box_up(&rows);
+            match check_step(plan, k, now.as_ref(), gone) {
                 StepCheck::Done => break,
                 StepCheck::Wait if Instant::now() < end => {}
                 StepCheck::Wait => {
@@ -134,7 +136,21 @@ fn run_plan(tab: &mut Tab, plan: &FormPlan) {
     }
 }
 
+/// Refuses to start unless the environment is drive.py's sandbox: the API on loopback and every other request sent to
+/// the dead proxy. A direct run would hand the real account's login to `claude`.
+fn sandboxed() -> bool {
+    let var = |k: &str| std::env::var(k).unwrap_or_default();
+    var("ANTHROPIC_BASE_URL").starts_with("http://127.0.0.1:")
+        && var("HTTPS_PROXY") == "http://127.0.0.1:9"
+        && var("HTTP_PROXY") == "http://127.0.0.1:9"
+        && !var("CLAUDE_CONFIG_DIR").is_empty()
+}
+
 fn main() {
+    if !sandboxed() {
+        eprintln!("question_drive runs only inside tools/question-probe/drive.py's sandbox");
+        std::process::exit(2);
+    }
     let args: Vec<String> = std::env::args().collect();
     let (exe, cwd, shape) = (&args[1], &args[2], args[3].as_str());
     let cols: u16 = args.get(4).map_or(120, |c| c.parse().expect("cols"));
@@ -166,7 +182,7 @@ fn main() {
         writer,
         _pty: pty,
     };
-    tab.wait("Claude's prompt box", 60, input_box_up);
+    tab.wait("Claude's prompt box", 60, prompt_box_up);
     tab.pump(1500);
     tab.write(b"Ask me the probe questions.");
     tab.pump(500);
@@ -204,7 +220,7 @@ fn main() {
         .unwrap_or_else(|e| panic!("refused: {e}"));
         run_plan(&mut tab, &plan);
     }
-    tab.wait("Claude's prompt box after the form", 30, input_box_up);
+    tab.wait("Claude's prompt box after the form", 30, prompt_box_up);
     tab.pump(3000);
     println!("done: every page answered, the prompt box is back");
 }

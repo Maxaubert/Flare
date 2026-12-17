@@ -83,7 +83,7 @@ pub(crate) static RULE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^\s*─{20,}\s*$").expect("RULE"));
 
 /// The prompt box is on the screen: a rule, the `❯` input row (and any more rows of a draft), a rule.
-pub fn input_box_up(rows: &[String]) -> bool {
+pub(crate) fn input_box_up(rows: &[String]) -> bool {
     rows.iter().enumerate().any(|(i, r)| {
         RULE.is_match(r)
             && rows.get(i + 1).is_some_and(|p| p.starts_with('❯'))
