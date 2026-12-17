@@ -111,18 +111,18 @@ const SURFACE_HOVER_STEP: f64 = 0.03;
 const SURFACE_BAND_STEP: f64 = 0.02;
 const SURFACE_TILE_STEP: f64 = 0.024;
 
-/// A picked surface held for the inks drawn on it: kept when every ink reads at `floor`, else mixed away from the
-/// inks (toward white under dark inks, black under light ones) in small steps, only as far as they all read. A pure
-/// lightness move cannot do this for a vivid pick (its chroma leaves the gamut before it is light enough).
-fn hold_surface(pick: &str, inks: &[&str], floor: f64) -> String {
-    let reads = |c: &str| inks.iter().all(|i| contrast_ratio(i, c) >= floor);
-    let away = if luminance(inks[0]) < 0.18 {
-        "#ffffff"
-    } else {
-        "#000000"
+/// A picked surface held for the inks drawn on it: kept when every ink reads at `floor` on it and on its furthest
+/// step toward the text (`toward`, the card under the pointer), else mixed away from the text (`away`: black on a
+/// dark theme, white on a light one) in small steps, only as far as they all read. A pure lightness move cannot do
+/// this for a vivid pick (its chroma leaves the gamut before it is light enough).
+fn hold_surface(pick: &str, inks: &[&str], floor: f64, toward: &str, away: &str) -> String {
+    let reads = |c: &str| {
+        let step = mix_hex(c, toward, SURFACE_HOVER_STEP);
+        inks.iter()
+            .all(|i| contrast_ratio(i, c) >= floor && contrast_ratio(i, &step) >= floor)
     };
     let mut c = pick.to_string();
-    for i in 0..=50 {
+    for i in 0..50 {
         if reads(&c) {
             break;
         }
@@ -382,12 +382,21 @@ pub fn chrome_tokens_with_surface(
         ],
         Some(pick) => {
             // Kept when every ink drawn on a card reads on it, else moved by lightness only as far as that.
-            let body = hold_surface(pick, &[&fg, &text_soft, &side_text, &side_dim], TEXT_FLOOR);
+            // Away from the text: darker on a dark theme, lighter on a light one.
+            let away = if light { "#ffffff" } else { "#000000" };
+            let body = hold_surface(
+                pick,
+                &[&fg, &text_soft, &side_text, &side_dim, &accent_ink],
+                TEXT_FLOOR,
+                &fg,
+                away,
+            );
             let quiet_floor = if light { TEXT_FLOOR } else { QUIET_FLOOR };
-            let s = hold_surface(&body, &[&dim, &dim2, &icon], quiet_floor);
+            let s = hold_surface(&body, &[&dim, &dim2, &icon], quiet_floor, &fg, away);
+            let s = hold_surface(&s, &[&accent_hi, &track_held], QUIET_FLOOR, &fg, away);
             // The form control: the same step off the surface it takes off the ground, held for the text.
             let step = if light { 0.09 - 0.036 } else { 0.0 };
-            control = hold_surface(&mix_hex(&s, &fg, step), &[&fg], TEXT_FLOOR);
+            control = hold_surface(&mix_hex(&s, &fg, step), &[&fg], TEXT_FLOOR, &fg, away);
             if !light {
                 pressed = mix_hex(&control, &fg, 0.16);
                 pressed_held = ensure_contrast(&pressed_ink, &pressed, TEXT_FLOOR);
@@ -1162,12 +1171,14 @@ mod tests {
 
     #[test]
     fn a_picked_surface_is_worn_and_every_ink_on_a_card_still_reads() {
-        let picks = [
+        let fixed = [
             "#ff0000", "#00c8ff", "#ffd000", "#7a00ff", "#2a2a2a", "#e6e6e6", "#ffffff", "#000000",
-            "#3a1f5c",
+            "#3a1f5c", "#5a5a5a", "#808080",
         ];
         for p in presets() {
             let plain = of(p);
+            let own_accent = v(&plain, "--p-accent-solid").to_string();
+            let picks = fixed.iter().copied().chain([own_accent.as_str()]);
             for pick in picks {
                 let c = surfaced(p, Some(pick));
                 if !c.surface_picked {
@@ -1189,19 +1200,20 @@ mod tests {
                 ] {
                     let f = &c.extra[fill];
                     assert!(is_hex(f) && f.len() == 7, "{} {pick} {fill} {f}", p.id);
+                    let quiet = if light { 4.5 } else { 3.0 };
                     for (ink, floor) in [
-                        ("--p-text", 4.5),
-                        ("--p-text-soft", 4.4),
-                        ("--p-side-text", 4.4),
-                        ("--p-dim", if light { 4.3 } else { 2.9 }),
-                        ("--p-icon", if light { 4.3 } else { 2.9 }),
+                        (v(&c, "--p-text"), 4.5),
+                        (v(&c, "--p-text-soft"), 4.5),
+                        (v(&c, "--p-side-text"), 4.5),
+                        (v(&c, "--p-side-dim"), 4.5),
+                        (c.extra["--f-accent-ink"].as_str(), 4.5),
+                        (v(&c, "--p-dim"), quiet),
+                        (v(&c, "--p-dim2"), quiet),
+                        (v(&c, "--p-icon"), quiet),
+                        (v(&c, "--p-accent-hi"), 3.0),
+                        (c.extra["--f-track"].as_str(), 3.0),
                     ] {
-                        let r = ratio(v(&c, ink), f);
-                        let floor = if fill == "--f-surface" {
-                            floor
-                        } else {
-                            floor - 0.35
-                        };
+                        let r = ratio(ink, f);
                         assert!(r >= floor, "{} {pick} {ink} on {fill} {f}: {r:.2}", p.id);
                     }
                 }
@@ -1221,10 +1233,15 @@ mod tests {
 
     #[test]
     fn a_readable_surface_pick_is_kept_exactly_and_its_steps_go_toward_the_text() {
-        let c = surfaced(preset("prism"), Some("#2B1745"));
+        // #2b1745 is held to #1d0f2e on that preset (for the accent ink), which then reads and is kept as it is.
+        assert_eq!(
+            surfaced(preset("prism"), Some("#2b1745")).extra["--f-surface"],
+            "#1d0f2e"
+        );
+        let c = surfaced(preset("prism"), Some("#1D0F2E"));
         assert!(c.surface_picked);
-        assert_eq!(c.extra["--f-surface"], "#2b1745");
-        let s = "#2b1745";
+        assert_eq!(c.extra["--f-surface"], "#1d0f2e");
+        let s = "#1d0f2e";
         let fg = v(&c, "--p-text");
         assert_eq!(c.extra["--f-surface-hover"], mix_hex(s, fg, 0.03));
         assert_eq!(c.extra["--f-surface-band"], mix_hex(s, fg, 0.02));

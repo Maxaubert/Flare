@@ -6358,7 +6358,8 @@ colour again (Max picked `#000000` on a theme whose Background is `#000000`) is 
 pick with the colour the row shows for the theme through `same_colour` (case, `#rgb` against `#rrggbb` and an `ff` alpha
 against none compare equal; `window_colours.rs`). This holds for Background, Secondary, Accent and Surface. Held by
 `reset_hides_when_the_pick_is_the_themes_own_colour` (fails on the old `picked.is_some()`) and
-`same_colour_ignores_case_short_form_and_an_opaque_alpha` (`page/appearance.rs`). Source: Max, 2026-12-17 ("it says
+`same_colour_ignores_case_short_form_and_an_opaque_alpha` (`page/appearance.rs`) and, through the controller and the
+picker's commit, `picking_the_themes_own_colour_offers_no_reset_another_does` (`ui_tests/settings_flows.rs`). Source: Max, 2026-12-17 ("it says
 reset even though you choose the same colour as it was").
 
 1701. **A pick equal to the theme's own colour does not light Save changes.** `extra_dirty` reads each pick, and each
@@ -6381,16 +6382,18 @@ for a settings card and 6 for a settings icon tile. Held by `with_no_surface_pic
 (`chrome.rs`) and the existing oracle tests.
 
 1704. **A picked Surface paints the raised surfaces and keeps their text readable.** With a pick (`--surface` for one
-run), `--f-surface` is the pick, opaque, kept when the text, soft text, sidebar text and its dim read at 4.5 on it and
-the dim inks and icons at their floor (3 on dark, 4.5 on light), else mixed away from the inks only as far as that
-(`hold_surface`). The card under the pointer, the icon band and the settings icon tile are the same steps toward the
+run), `--f-surface` is the pick, opaque, kept when the text, soft text, sidebar text and its dim and the accent as text
+(`--f-accent-ink`) read at 4.5, the dim inks and icons at their floor (3 on dark, 4.5 on light) and the accent line and
+the OFF switch track at 3, both on it and on its hover step, else mixed away from the text (darker on a dark theme,
+lighter on a light one) only as far as that (`hold_surface`). So a vivid pick may be painted darker or lighter than
+the swatch shows. The card under the pointer, the icon band and the settings icon tile are the same steps toward the
 text as before (3, 2 and 2.4 percent). The settings form control (`--p-control`) is the same step off the surface it
 takes off the ground (held so the text reads at 4.5), and on a dark theme the chosen segment (`--p-pressed`) follows
 it with its ink held at 4.5. Every other token is unchanged. They paint the sidebar's tab cards (not the chosen one,
 which keeps the accent pill), the Tab layout preview, the settings cards (`SettingsInk.panel-fill`) and icon tiles
 (`tile-fill`); the quick view's cards are to read `SurfaceInk.card` too. Menus, dialogs and tips keep `--p-side-flat`,
 and the horizontal strip keeps its one-sheet look. Held by `a_picked_surface_is_worn_and_every_ink_on_a_card_still_reads`
-(every preset, nine picks from pure red to white and black) and
+(every preset, twelve picks from pure red to white, black, mid greys and the preset's own accent) and
 `a_readable_surface_pick_is_kept_exactly_and_its_steps_go_toward_the_text` (`chrome.rs`). Source: Max, 2026-12-17 ("a
 last colour option picker that would be for the colour that applies to the tab backgrounds, setting card backgrounds,
 quick view background etc").

@@ -3477,8 +3477,9 @@ the like.
   opaque, saved into Custom with the others). Unpicked it shows the theme's own surface (the text at 3.6 percent on the
   ground) and nothing on screen changes. Picked, it paints the sidebar's tab cards (hover and icon band as steps toward
   the text), the Tab layout preview, the settings cards and icon tiles, and the settings form controls (`--p-control`)
-  and, on a dark theme, the chosen segment. The pick is kept when the text and the dim inks read on it, else it is
-  moved only as far as their floors. Menus and dialogs (`--p-side-flat`) and the horizontal strip are not surfaces.
+  and, on a dark theme, the chosen segment. The pick is kept when the text, the dim inks, the accent and the switch
+  track read on it, else it is moved only as far as their floors, so a vivid pick can be painted darker (on a dark
+  theme) than its swatch. Menus and dialogs (`--p-side-flat`) and the horizontal strip are not surfaces.
   The quick view (on its own branches) takes it by painting its cards with `SurfaceInk.card` and `card-hover`.
 - **Developer flag.** `--surface <colour>` wears a Surface for one run, like `--secondary`; the headless settings scene
   shows it on the Appearance page.
