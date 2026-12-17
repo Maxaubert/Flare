@@ -6961,23 +6961,26 @@ question with several answers. Owner request: the dot completes such forms. `doc
 `docs/surfaces/protocol.md` (`tabs.answer`).
 
 1500. **A form's page is read whole, or not at all.** `flare_agent::form_widget::read_form` reads the last tab row (its
-labels, `☒` for answered, Submit left out), the question's words or the review, every numbered row with its check box
+labels, `☒` for answered, Submit left out; the 2.1.351 tab row of rule 1683 too), the question's words or the review, every numbered row with its check box
 (`[ ]`, `[✔]`) split from its words, the one `❯` row (two cursors read as none), the "Next" row and the review's
 listed answers and its "not answered all questions" warning. Options not numbered 1, 2, 3 ..., no hint row under a
 question, anything under the hint (rule 1507), or the prompt box up read as no form. The form key (`f` and 16 hex) is a keyed hash of the tab labels:
 the same on every page of one form. Form keys are written with the tab's cursor-key mode (`ESC [ B` or `ESC O B`).
 Held by `a_form_page_is_read_whole` and `form_keys_are_plain_keys` (`form_widget/tests.rs`). Source: Max, 2026-12-06.
 
-1501. **Several answers tick exactly the named options, never untick, then Right.** `tabs.answer` with `labels` on a
+1501. **Several answers tick exactly the named options, never untick, then move on.** `tabs.answer` with `labels` on a
 question the hooks report as `multi`: each name must be one reported option (not "Type something", not "Chat about
 this", not twice); the screen's first options must be the reported ones with check boxes and a "Next" row. An option
 already ticked and named gets no key; one ticked and not named (the "Type something" row too) refuses the whole answer
-before any key. Each option is reached with Down or Up and ticked with Space, then Right. Held by
+before any key. Each option is reached with Down or Up and ticked with Space, then Right (2.1.301), or Down onto the
+"Next" row and Enter (2.1.351, rule 1683). Enter is never pressed on an option with a check box (it toggles it,
+measured). Held by
 `several_answers_tick_exactly_the_asked_options`, `several_answers_are_refused_on_any_mismatch`,
 `a_step_stops_on_any_screen_but_the_expected_one` (`form_widget/tests.rs`), `a_form_is_answered_page_by_page` and
 `a_form_answer_is_refused_or_stopped_on_any_mismatch` (`mods_tests/plugin_answer.rs`). Source: Max, 2026-12-06.
 
-1502. **A typed answer goes only into an empty "Type something" row of a one-answer question.** `text` is one line of
+1502. **A typed answer goes only into an empty "Type something" row of a one-answer question** ("Type something
+else" in 2.1.351). `text` is one line of
 at most 500 characters with the rules of `tabs.send` (no control or invisible character, so no ANSI or bracketed-paste
 sequence; no start with `/`, `!` or `#`), checked by the bridge, the call's thread and again by the plan. Refused on a
 question with check boxes and when the row holds words already. The cursor is moved onto the row, the text typed as
@@ -6989,7 +6992,8 @@ Max, 2026-12-06.
 1503. **The review is answered with its own rows, for its own form.** `live_prompt` reads the review as `kind`
 `review`, its digest over the tab row to its last choice (the listed answers among them). `tabs.answer` `kind`
 `review` takes `action` (`submit`, `cancel`) and `form`: refused when the form key differs, when the review lists a
-question the hooks did not report (or the report is mixed or gone), with no single "Submit answers" or "Cancel" row,
+question the hooks did not report (by its words, or in 2.1.351 by its tab label, the hooks' `header`; or the report is
+mixed or gone), with no single "Submit answers" or "Cancel" row,
 and for `submit` unless the review reads as complete (rule 1508). The cursor is moved onto that row, then
 Enter. "Chat about this" is never reached. Held by `the_review_is_submitted_or_cancelled_by_its_own_rows`,
 `the_review_is_a_prompt_with_its_answers_in_the_digest` (`live_prompt.rs`) and the two form tests in
@@ -6998,7 +7002,7 @@ Enter. "Chat about this" is never reached. Held by `the_review_is_submitted_or_c
 1504. **Each page of a form is its own pending question and says where it stands.** The next question's words give a
 new id (rule 1440); the review keeps the last one's id with its own digest. A matched `choice` carries `index` and
 `total` (dropped when `total` is not the number of tabs on screen), `tabs`, `form`, and `ticked` or `typed_answer`; a
-`review` carries `questions` (the hooks'), `review_answers`, `complete`, `actions` and `form`. Held by
+`review` carries `questions` and `headers` (the hooks'), `review_answers`, `complete`, `actions` and `form`. Held by
 `a_form_is_answered_page_by_page`. Source: Max, 2026-12-06.
 
 1505. **A form answer is planned from one reading, logged whole before its first key, and checked after every key.**
@@ -7024,7 +7028,7 @@ Review of PR #377 (2026-12-06): a form frame printed above a live permission box
 typed answer into a row that takes no text, an unreadable screen after the last key, and runs nobody stepped.
 
 1507. **A question counts only while its widget is the lowest thing on screen.** `question_widget::lowest_hint`: under
-the hint row ("Enter to select ... Esc to cancel") stand only the rest of its own words (at most 2 wrapped rows) and
+the hint row ("Enter to select ... Esc to cancel", or a 2.1.351 hint of rule 1683) stand only the rest of its own words (at most 2 wrapped rows) and
 blank rows. Anything else (a permission box Claude asks after printing rows that look like a form page, any output)
 and `extract_question` (the hub), `live_prompt` (`tabs.list`, `tabs.answer`) and `read_form` (the planner) read no
 question, so no digit, typed answer or tick is written. A form question whose options say Yes and No still reads. Held
@@ -7032,7 +7036,8 @@ by `a_form_page_counts_only_as_the_lowest_thing_on_screen` (`form_widget/tests.r
 `a_form_frame_over_a_permission_box_gets_no_key` (`mods_tests/plugin_answer.rs`). Source: review of PR #377.
 
 1508. **A review is complete only on a positive reading.** `complete` needs no "not answered all questions" warning,
-every tab `☒`, one listed answer for each tab and no empty answer. A review whose warning is worded otherwise, or whose
+every tab `☒`, one listed answer for each tab and no empty answer (2.1.351: every tab ending `✔`, one `Label:  answer`
+row for each tab in order, none "Not answered"). A review whose warning is worded otherwise, or whose
 answers do not parse, is incomplete: `tabs.list` offers only `cancel`, and `submit` is refused. Held by
 `a_review_is_complete_only_when_read_so` (`form_widget/tests.rs`). Source: review of PR #377.
 
@@ -8383,3 +8388,24 @@ got the pid (a game at its own class) is left alone (`off_never_resets_a_later_p
 its WebView2 pages are never held. No helper program does it: a helper killed while holding would leave the limits on
 (tested 2026-12-16: a process stays in a job after the last handle closes). Held by `flare-term` `limits::tests` and
 `appctl::tests::mods_tests::plugin_chrome`. Source: Max, 2026-12-16 (game mode approved, "Yes, build it").
+
+Live test of the bridge with Claude Code 2.1.351 (2026-12-17): the multi-select page got no digest, so nothing was
+answerable. 2.1.351 redrew the widget; the screens were then measured with `tools/question-probe`.
+
+1683. **Claude Code 2.1.351's form is read as measured, beside 2.1.301's.** Its tab row has no glyphs: `Ask`, the
+labels two or more spaces apart, `Submit` last, an answered tab ending in `✔`, straight under the full-width rule
+(`Ask · Label` for a form of one question: no Submit tab and no review; its several-answer page ends in a "Submit" row
+that sends the answer). The hint is worded after the cursor's row ("↑/↓ to navigate · ←/→ to switch · space to toggle ·
+esc to cancel", "enter to confirm ...", "enter to submit ..."), so it is left out of the choice digest and the cursor
+never changes it; `looks_like_question` takes such a hint too, also wrapped over up to two more rows in a narrow tab
+("esc to" / "cancel", measured at 60 columns). The typed row reads "Type something else"; an answer
+given to a one-answer question shows a trailing `✔`, left out of its words; a wrapped option label matches its
+reported words. Several answers leave by Down onto "Next" and Enter (Right leaves only from an option's row, and on a
+lone question it moves onto "Submit"). The review has no heading: `Label:  answer` rows by tab label, then "1. Submit
+answers" and "2. Cancel"; the hook sends each question's `header` so the review can be checked as this form's. The
+fixtures are measured (`question_screens_measured.json`, `question_form3_raw.json`, Claude Code 2.1.351), and the
+planner's keys drove a real claude to send Apple+Cherry, "teal" and Monday+Friday. Held by `measured_forms.rs`
+(flare-agent), `flares_terminal_reads_the_measured_form_as_measured` (flare-term),
+`the_2_1_351_form_is_answered_page_by_page` (`mods_tests/plugin_answer/ask_layout.rs`),
+`a_wrapped_2_1_351_hint_is_still_a_question` (`question.rs`), `the_review_carries_the_tab_labels` (`pending_question.rs`) and `the_question_hook_reports_an_ask_and_its_options`
+(`hook.rs`). Source: Max's live test, 2026-12-17.

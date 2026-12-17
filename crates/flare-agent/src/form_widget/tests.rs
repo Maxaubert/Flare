@@ -443,7 +443,7 @@ fn a_form_page_counts_only_as_the_lowest_thing_on_screen() {
             .iter()
             .map(|v| v.as_str().unwrap().to_string())
             .collect();
-        let tab = rows.iter().rposition(|r| TAB_ROW.is_match(r));
+        let tab = crate::question_widget::tab_row(&rows).map(|(t, _)| t);
         let asks = tab.is_some_and(|t| {
             rows[t..]
                 .iter()

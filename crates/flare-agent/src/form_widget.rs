@@ -10,7 +10,8 @@
 //! What a plugin may give, and the keys it takes ([`plan_multi`], [`plan_text`], [`plan_review`]):
 //! - **Several answers.** The set of reported options to tick. Each is reached with Down or Up and ticked with Space;
 //!   an option already ticked that was asked for gets no key, one ticked that was not asked for refuses the whole
-//!   answer (nothing is ever unticked). Then Right moves on to the next page.
+//!   answer (nothing is ever unticked). Then Right moves on to the next page (2.1.301), or Down onto "Next" and Enter
+//!   (2.1.351, where Right leaves only from an option's row).
 //! - **A typed answer** (the "Type something" row) on a question that takes one answer: the cursor is moved onto that
 //!   row, the text typed, and Enter pressed once the row shows exactly that text.
 //! - **The review:** Submit or Cancel, the cursor moved onto that row, then Enter.
@@ -20,33 +21,35 @@
 //! screen from before the key waits a little, anything else stops the plan with nothing more pressed. So a key never
 //! lands on a row that was not read, and no option that was not asked for is ever ticked.
 //!
-//! Measured (`tests/fixtures/question_widget_screens.json`, Claude Code 2.1.301): Space ticks the `❯` row
-//! (`run3-03-space-on-windows`), Right shows the next question (`run3-02-right`), typed text stands in the "Type
-//! something" row (`run3-07-type`), the review's rows (`run2-08-enter-answer`). Derived, not measured: Down and Up move
-//! the `❯` one option (the widget's hint says arrow keys navigate), Enter picks the `❯` row of the review, and Right
-//! keeps the ticks of a question with several answers. The step checks hold either way: a key that does something
-//! else stops the plan.
+//! Measured on Claude Code 2.1.301 (`tests/fixtures/question_widget_screens.json`): Space ticks the `❯` row, Right shows
+//! the next question, typed text stands in the "Type something" row, the review's rows; there Down, Up and Enter on the
+//! review are derived (`form_screens.json`). Measured on 2.1.351 (`tests/fixtures/question_screens_measured.json`,
+//! 2026-12-17, tools/question-probe), every key the plans press: Down and Up move the `❯` one row, Space ticks, Enter on
+//! "Next" moves on, Left back keeps the ticks, typed text replaces "Type something else" at once, Enter on the review
+//! presses the `❯` row; and the planner's keys drove a real claude to submit. The step checks hold either way: a key
+//! that does something else stops the plan.
 
 use regex::Regex;
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
 use std::sync::LazyLock;
 
-use crate::question_widget::{ShownQuestion, extract_question};
+use crate::question_widget::{
+    ShownQuestion, TabStyle, ask_review, extract_question, tab_labels, tab_row,
+};
 
 /// The longest typed answer (characters).
 pub const TEXT_MAX: usize = 500;
 /// The most keys one answer may press.
 pub const MAX_STEPS: usize = 40;
 
-static TAB_ROW: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^\s*←.*✔\s*Submit\s*→\s*$").expect("TAB_ROW"));
 static OPTION_ROW: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^\s*(❯\s*)?([0-9]{1,2})\.(?:\s+(.*?))?\s*$").expect("OPTION_ROW")
 });
 static TICK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\[(.)\]\s*(.*)$").expect("TICK"));
+/// The row under the options that moves on: "Next", or "Submit" on a 2.1.351 form of one question.
 static NEXT_ROW: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^\s*(❯\s*)?Next\s*$").expect("NEXT_ROW"));
+    LazyLock::new(|| Regex::new(r"^\s*(❯\s*)?(?:Next|Submit)\s*$").expect("NEXT_ROW"));
 static RULE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*─{3,}\s*$").expect("RULE"));
 static REVIEW_Q: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^\s*●\s+(.*?)\s*$").expect("REVIEW_Q"));
@@ -139,8 +142,10 @@ pub struct FormScreen {
     pub tabs: Vec<FormTab>,
     pub options: Vec<FormOption>,
     pub cursor: Option<FormCursor>,
-    /// The page has a "Next" row (a question that takes several answers).
+    /// The page has a "Next" row (a question that takes several answers; "Submit" on a 2.1.351 form of one question).
     pub has_next: bool,
+    /// The layout of the widget (Claude Code 2.1.301 or 2.1.351), which decides the keys that leave a page.
+    pub style: TabStyle,
 }
 
 /// Words compared: one space between words, case ignored, a trailing full stop dropped.
@@ -153,31 +158,6 @@ fn squash(s: &str) -> String {
     s.chars().filter(|c| !c.is_whitespace()).collect()
 }
 
-/// The tabs of a tab row, Submit left out, or None when the row has none.
-fn tab_labels(row: &str) -> Option<Vec<FormTab>> {
-    let inner = row.trim().trim_start_matches('←').trim_end_matches('→');
-    let mut tabs: Vec<(char, String)> = Vec::new();
-    for c in inner.chars() {
-        if matches!(c, '☐' | '☒' | '✔' | '☑') {
-            tabs.push((c, String::new()));
-        } else if let Some((_, l)) = tabs.last_mut() {
-            l.push(c);
-        }
-    }
-    let (last, rest) = tabs.split_last()?;
-    if last.0 != '✔' || norm(&last.1) != "submit" {
-        return None;
-    }
-    let out: Vec<FormTab> = rest
-        .iter()
-        .map(|(m, l)| FormTab {
-            label: l.split_whitespace().collect::<Vec<_>>().join(" "),
-            answered: *m == '☒' || *m == '☑',
-        })
-        .collect();
-    (!out.is_empty() && out.iter().all(|t| !t.label.is_empty())).then_some(out)
-}
-
 /// The form on these rows (the last tab row is the live one), or None when no form page can be read whole: no tab
 /// row, no hint row under a question, options not numbered 1, 2, 3 ..., or two cursors.
 pub fn read_form(rows: &[String]) -> Option<FormScreen> {
@@ -185,13 +165,27 @@ pub fn read_form(rows: &[String]) -> Option<FormScreen> {
         return None;
     }
     let shown = extract_question(rows)?;
-    let tab = rows.iter().rposition(|r| TAB_ROW.is_match(r))?;
-    let tabs = tab_labels(&rows[tab])?;
+    let (tab, style) = tab_row(rows)?;
+    let tabs: Vec<FormTab> = tab_labels(&rows[tab], style)?
+        .into_iter()
+        .map(|(label, answered)| FormTab { label, answered })
+        .collect();
     let (page, block) = match shown {
         ShownQuestion::Text(t) => {
             // The widget must be the lowest thing on the rows (rule 1507).
             let hint = crate::question_widget::lowest_hint(rows, tab)?;
             (FormPage::Question(t), &rows[tab + 1..hint])
+        }
+        ShownQuestion::Review if style != TabStyle::Arrows => {
+            // 2.1.351: no heading and no warning; a question left out reads "Not answered".
+            let answers = ask_review(rows, tab)?;
+            let hint = crate::question_widget::lowest_hint(rows, tab)?;
+            let complete = tabs.iter().all(|t| t.answered)
+                && answers.len() == tabs.len()
+                && answers.iter().all(|(q, a)| {
+                    !q.trim().is_empty() && !a.trim().is_empty() && norm(a) != "not answered"
+                });
+            (FormPage::Review { answers, complete }, &rows[tab + 1..hint])
         }
         ShownQuestion::Review => {
             let block = &rows[tab + 1..];
@@ -234,6 +228,11 @@ pub fn read_form(rows: &[String]) -> Option<FormScreen> {
             let words = c.get(3).map_or("", |m| m.as_str()).to_string();
             let (label, tick) = match TICK.captures(&words) {
                 Some(t) => (t[2].to_string(), Some(&t[1] != " ")),
+                // 2.1.351 marks the answer given to a question that takes one with a trailing `✔`.
+                None if style != TabStyle::Arrows => match words.strip_suffix(" ✔") {
+                    Some(w) => (w.trim_end().to_string(), None),
+                    None => (words, None),
+                },
                 None => (words, None),
             };
             if c.get(1).is_some() {
@@ -276,6 +275,7 @@ pub fn read_form(rows: &[String]) -> Option<FormScreen> {
         options,
         cursor: cursors.first().copied(),
         has_next,
+        style,
     })
 }
 
@@ -401,6 +401,37 @@ pub enum StepCheck {
     Wrong(String),
 }
 
+/// The option's words are `want`: its row alone, or with the rows wrapped under it (a long label goes on over the
+/// indented rows under its number, its description after them).
+fn label_is(o: &FormOption, want: &str) -> bool {
+    let want = norm(want);
+    let mut words = o.label.clone();
+    if norm(&words) == want {
+        return true;
+    }
+    for more in &o.more {
+        words.push(' ');
+        words.push_str(more);
+        let n = norm(&words);
+        if n == want {
+            return true;
+        }
+        if !want.starts_with(&n) {
+            return false;
+        }
+    }
+    false
+}
+
+/// The words the typed-answer row shows before anything is typed: "Type something." (2.1.301) or "Type something
+/// else" (2.1.351).
+pub fn is_type_row(label: &str) -> bool {
+    matches!(
+        norm(label).as_str(),
+        "type something" | "type something else"
+    )
+}
+
 /// The checks every plan of a question makes: the page is a question whose first options are the reported ones, in
 /// order, followed by the "Type something" row. Returns that row's number.
 fn question_rows(s: &FormScreen, reported: &[String], several: bool) -> Result<u8, String> {
@@ -413,11 +444,7 @@ fn question_rows(s: &FormScreen, reported: &[String], several: bool) -> Result<u
         );
     }
     let n = reported.len();
-    let same = s.options.len() > n
-        && reported
-            .iter()
-            .zip(&s.options)
-            .all(|(r, o)| norm(r) == norm(&o.label));
+    let same = s.options.len() > n && reported.iter().zip(&s.options).all(|(r, o)| label_is(o, r));
     if !same {
         return Err(
             "the options on screen differ from the reported ones, so nothing was pressed".into(),
@@ -542,8 +569,24 @@ pub fn plan_multi(
             },
         });
     }
+    match s.style {
+        // 2.1.301: Right shows the next question (measured).
+        TabStyle::Arrows => {}
+        // 2.1.351: Right leaves only from an option's row, and on a form of one question it moves to "Submit"; so the
+        // cursor goes down onto the "Next" ("Submit") row and Enter presses it (measured 2026-12-17).
+        TabStyle::Ask | TabStyle::AskLone => {
+            if !s.has_next {
+                return Err("the page shows no Next row, so nothing was pressed".into());
+            }
+            moves(&mut steps, at, text_row + 1, text_row, &ticks);
+        }
+    }
     steps.push(FormStep {
-        input: FormInput::Key(FormKey::Right),
+        input: FormInput::Key(if s.style == TabStyle::Arrows {
+            FormKey::Right
+        } else {
+            FormKey::Enter
+        }),
         expect: Expect::Left,
     });
     too_long(&steps)?;
@@ -584,7 +627,7 @@ pub fn plan_text(s: &FormScreen, reported: &[String], text: &str) -> Result<Form
     }
     let text_row = question_rows(s, reported, false)?;
     let row = &s.options[usize::from(text_row) - 1];
-    if norm(&row.label) != "type something" || !row.more.is_empty() {
+    if !is_type_row(&row.label) || !row.more.is_empty() {
         return Err(
             "the Type something row already holds text: clear it in Flare first, nothing was pressed".into(),
         );

@@ -2,9 +2,15 @@
 //! `questionWidget.ts` and `shared/questionShown.ts` (Sonara #323).
 //!
 //! Claude Code shows the questions of one AskUserQuestion one at a time and tells plugins nothing until
-//! all are answered. The screen can: under the tab row (`←  ☐ Colour  ☒ Size  ✔ Submit  →`) stands the
-//! full text of the question showing, a long one wrapped over lines that start with `│`. After the last
-//! question the widget reads "Review your answers".
+//! all are answered. The screen can: under the tab row stands the full text of the question showing, a long one
+//! wrapped over lines that start with `│`. Two layouts, both measured:
+//! - Claude Code 2.1.301 (`question_widget_screens.json`): the tab row `←  ☐ Colour  ☒ Size  ✔ Submit  →`, the hint
+//!   "Enter to select ...", and after the last question "Review your answers".
+//! - Claude Code 2.1.351 (`question_screens_measured.json`, measured 2026-12-17 with tools/question-probe): the tab row
+//!   `  Ask  Fruits ✔   Colour   Days   Submit` straight under a full-width rule (an answered tab ends in `✔`), or
+//!   `  Ask · Fruits` for a form of one question; a hint that changes with the cursor's row ("↑/↓ to navigate · ←/→ to
+//!   switch · space to toggle · esc to cancel"); and a review with no heading: `Fruits:  Apple, Cherry` rows, then
+//!   "1. Submit answers" and "2. Cancel".
 
 use regex::Regex;
 use std::sync::LazyLock;
@@ -37,23 +43,173 @@ impl ShownQuestion {
     }
 }
 
-/// The tab row: the arrows around the tabs, the last one Submit.
+/// The tab row of 2.1.301: the arrows around the tabs, the last one Submit.
 static TAB_ROW: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^\s*←.*✔\s*Submit\s*→\s*$").expect("TAB_ROW"));
+/// The tab row of 2.1.351: "Ask", the tabs two or more spaces apart, Submit last.
+static ASK_ROW: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^ {0,4}Ask {2,}\S.*\S {2,}Submit(?: ✔)?$").expect("ASK_ROW"));
+/// The tab row of 2.1.351 for a form of one question: "Ask · Fruits".
+static ASK_LONE_ROW: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^ {0,4}Ask · \S.*$").expect("ASK_LONE_ROW"));
+/// The full-width rule straight above a 2.1.351 tab row.
+static WIDGET_RULE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^─{20,}$").expect("WIDGET_RULE"));
+/// Two or more spaces: what parts the tabs of a 2.1.351 tab row.
+static TAB_GAP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r" {2,}").expect("TAB_GAP"));
+/// A review row of 2.1.351: `Fruits:  Apple, Cherry` (the tab's label, a colon, two or more spaces, the answer).
+static REVIEW_ROW: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^ {0,4}(\S[^:]*?):( {2,})(\S.*?)\s*$").expect("REVIEW_ROW"));
 /// The first option ends the question: `❯ 1. Red`, `  2. [ ] Linux`.
 static OPTION: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^\s*(?:❯\s*)?[0-9]+\.\s").expect("OPTION"));
-/// The widget's last line while a question shows.
-static HINT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*Enter to select").expect("HINT"));
+/// The widget's hint, its first row: "Enter to select ..." (2.1.301), or one of the openings 2.1.351 shows for the
+/// cursor's row ("↑/↓ to navigate", "enter to confirm", "enter to submit", ...).
+static HINT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^\s*(?:Enter to (?:select|confirm|submit)|↑/↓ to navigate|←/→ to switch|space to toggle)\b")
+        .expect("HINT")
+});
 /// The review screen's heading.
 static REVIEW: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^\s*Review your answers\s*$").expect("REVIEW"));
 
-/// The hint's words, whitespace left out: "Enter to select ... Esc to cancel", wrapped over rows or not.
-static HINT_WHOLE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^Entertoselect\S*Esctocancel$").expect("HINT_WHOLE"));
+/// The hint's words, whitespace left out: from one of its openings to "esc to cancel", wrapped over rows or not.
+static HINT_WHOLE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^(?:Entertoselect|Entertoconfirm|Entertosubmit|↑/↓tonavigate|←/→toswitch|spacetotoggle)\S*Esctocancel$")
+        .expect("HINT_WHOLE")
+});
 /// The most rows the hint wraps onto under its first.
 const HINT_WRAP_ROWS: usize = 2;
+
+/// Which layout a tab row is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TabStyle {
+    /// 2.1.301: `←  ☐ Colour  ☒ Size  ✔ Submit  →`.
+    Arrows,
+    /// 2.1.351: `  Ask  Fruits ✔   Colour   Submit`.
+    Ask,
+    /// 2.1.351, a form of one question: `  Ask · Fruits` (no Submit tab, no review).
+    AskLone,
+}
+
+/// The style of the tab row at `i`, or None when row `i` is not one. A 2.1.351 tab row counts only straight under the
+/// full-width rule the widget draws.
+fn tab_style(rows: &[String], i: usize) -> Option<TabStyle> {
+    let r = rows.get(i)?;
+    if TAB_ROW.is_match(r) {
+        return Some(TabStyle::Arrows);
+    }
+    let ruled = i
+        .checked_sub(1)
+        .and_then(|p| rows.get(p))
+        .is_some_and(|p| WIDGET_RULE.is_match(p));
+    if !ruled {
+        None
+    } else if ASK_ROW.is_match(r) {
+        Some(TabStyle::Ask)
+    } else if ASK_LONE_ROW.is_match(r) {
+        Some(TabStyle::AskLone)
+    } else {
+        None
+    }
+}
+
+/// The LAST tab row on these rows (the live widget: a resize can leave a stale frame above) and its style.
+pub(crate) fn tab_row(rows: &[String]) -> Option<(usize, TabStyle)> {
+    (0..rows.len())
+        .rev()
+        .find_map(|i| tab_style(rows, i).map(|s| (i, s)))
+}
+
+/// The tabs of a tab row, Submit left out: each label and whether its question has an answer (`☒` in 2.1.301, a
+/// trailing `✔` in 2.1.351). None when the row has no tab, or a tab without words.
+pub(crate) fn tab_labels(row: &str, style: TabStyle) -> Option<Vec<(String, bool)>> {
+    let tidy = |l: &str| l.split_whitespace().collect::<Vec<_>>().join(" ");
+    let out: Vec<(String, bool)> = match style {
+        TabStyle::Arrows => {
+            let inner = row.trim().trim_start_matches('←').trim_end_matches('→');
+            let mut tabs: Vec<(char, String)> = Vec::new();
+            for c in inner.chars() {
+                if matches!(c, '☐' | '☒' | '✔' | '☑') {
+                    tabs.push((c, String::new()));
+                } else if let Some((_, l)) = tabs.last_mut() {
+                    l.push(c);
+                }
+            }
+            let (last, rest) = tabs.split_last()?;
+            if last.0 != '✔' || tidy(&last.1).to_lowercase() != "submit" {
+                return None;
+            }
+            rest.iter()
+                .map(|(m, l)| (tidy(l), *m == '☒' || *m == '☑'))
+                .collect()
+        }
+        TabStyle::Ask | TabStyle::AskLone => {
+            let rest = row.trim().strip_prefix("Ask")?;
+            let parts: Vec<&str> = if style == TabStyle::AskLone {
+                vec![rest.strip_prefix(" · ")?]
+            } else {
+                let mut p: Vec<&str> = TAB_GAP.split(rest.trim()).collect();
+                let last = p.pop()?;
+                if last.trim_end_matches(" ✔").trim() != "Submit" {
+                    return None;
+                }
+                p
+            };
+            parts
+                .iter()
+                .map(|p| match p.trim().strip_suffix('✔') {
+                    Some(l) => (tidy(l), true),
+                    None => (tidy(p), false),
+                })
+                .collect()
+        }
+    };
+    (!out.is_empty() && out.iter().all(|(l, _)| !l.is_empty())).then_some(out)
+}
+
+/// The rows of a 2.1.351 review under the tab row `tab`: each tab's label and its answer (a long answer wrapped onto the
+/// rows under it is joined), read only when the rows are exactly that: label rows for the tab row's labels, in order,
+/// then the numbered "Submit answers" and "Cancel" and the hint, the widget the lowest thing on the rows. None
+/// otherwise.
+pub(crate) fn ask_review(rows: &[String], tab: usize) -> Option<Vec<(String, String)>> {
+    let (_, style) = tab_row(rows).filter(|(t, _)| *t == tab)?;
+    if style != TabStyle::Ask {
+        return None;
+    }
+    let labels = tab_labels(&rows[tab], style)?;
+    let hint = lowest_hint(rows, tab)?;
+    let block = &rows[tab + 1..hint];
+    let first = block.iter().position(|r| OPTION.is_match(r))?;
+    let options: Vec<String> = block[first..]
+        .iter()
+        .filter(|r| !r.trim().is_empty())
+        .map(|r| r.trim().trim_start_matches('❯').trim().to_string())
+        .collect();
+    if options != ["1. Submit answers", "2. Cancel"] {
+        return None;
+    }
+    let mut answers: Vec<(String, String)> = Vec::new();
+    let mut indent = 0;
+    for r in block[..first].iter().filter(|r| !r.trim().is_empty()) {
+        if let Some(c) = REVIEW_ROW.captures(r)
+            && labels.iter().any(|(l, _)| *l == c[1])
+        {
+            indent = c.get(3).map_or(0, |m| r[..m.start()].chars().count());
+            answers.push((c[1].to_string(), c[3].to_string()));
+        } else if let Some((_, a)) = answers.last_mut()
+            && r.len() - r.trim_start().len() == indent
+        {
+            a.push(' ');
+            a.push_str(r.trim());
+        } else {
+            return None;
+        }
+    }
+    let in_order =
+        answers.len() == labels.len() && answers.iter().zip(&labels).all(|((a, _), (l, _))| a == l);
+    in_order.then_some(answers)
+}
 
 /// The row of the question widget's hint ("Enter to select ...") under the tab row `tab`, only when the widget is the
 /// lowest thing on the rows (rule 1507): under the hint stand only the rest of its own words, wrapped (at most
@@ -66,10 +222,13 @@ pub(crate) fn lowest_hint(rows: &[String], tab: usize) -> Option<usize> {
         return None;
     }
     let tail = &rows[hint..=last];
-    if tail
-        .iter()
-        .any(|r| r.trim().is_empty() || OPTION.is_match(r) || TAB_ROW.is_match(r))
-    {
+    if tail.iter().any(|r| {
+        r.trim().is_empty()
+            || OPTION.is_match(r)
+            || TAB_ROW.is_match(r)
+            || ASK_ROW.is_match(r)
+            || ASK_LONE_ROW.is_match(r)
+    }) {
         return None;
     }
     let words: String = tail
@@ -84,9 +243,12 @@ pub(crate) fn lowest_hint(rows: &[String], tab: usize) -> Option<usize> {
 /// is on them. The LAST tab row is the live widget: a resize can leave a stale frame of it above. A question counts
 /// only while the widget is the lowest thing on the rows ([`lowest_hint`]).
 pub fn extract_question(rows: &[String]) -> Option<ShownQuestion> {
-    let tab = rows.iter().rposition(|r| TAB_ROW.is_match(r))?;
+    let (tab, style) = tab_row(rows)?;
     let rest = &rows[tab + 1..];
-    if rest.iter().any(|r| REVIEW.is_match(r)) {
+    if style == TabStyle::Arrows && rest.iter().any(|r| REVIEW.is_match(r)) {
+        return Some(ShownQuestion::Review);
+    }
+    if ask_review(rows, tab).is_some() {
         return Some(ShownQuestion::Review);
     }
     lowest_hint(rows, tab)?;
