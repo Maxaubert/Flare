@@ -30,7 +30,7 @@ Phase 0 showed that ChatGPT does **not** ask before it calls a write tool. So Fl
   passed on. A box with no top border on screen, or taller than 120 rows, cannot be answered.
 - **Only reported options.** An AskUserQuestion answer must be one of the options the hooks reported, and the options on
   screen must match them. A digit is pressed only while the cursor is on one of them.
-- **Forms, one page at a time, each key checked** (2026-12-06, rules 1500 to 1511 and 1683). A form shows one question at a
+- **Forms, one page at a time, each key checked** (2026-12-06, rules 1500 to 1511, 1683 and 1684). A form shows one question at a
   time under its tab row, then a review. `list_sessions` says which page shows (`index` of `total`, the `tabs`, the
   `form` key). A question with several answers takes the options to tick: Flare moves the cursor with Down or Up,
   ticks with Space, then moves on: Right on Claude Code 2.1.301, Down onto "Next" and Enter on 2.1.351 (on a form of
@@ -150,9 +150,21 @@ command is clearly safe and read-only; otherwise deny or tell me. Never send a m
     to" / "cancel"); it fits at 70 and 80. `looks_like_question` now takes the wrapped hint (rule 1683). `probe.py`
     cannot set `tui` yet: the review ran it through a wrapper over `probe.sandbox`, and no fixture holds a fullscreen
     shot.
-  - Still unknown: the active tab's highlight (colour only, not read); a status line or other rows under the hint
-    (Max's plugins and hooks were not in the sandbox); the permission box of 2.1.351 (not re-measured). The 2.1.301
-    layout is still read as before.
+  - Still unknown: the active tab's highlight (colour only, not read); the permission box of 2.1.351 (not
+    re-measured). The 2.1.301 layout is still read as before.
+  - Live miss of 2026-12-17, NOT reproduced (rule 1684). On build 49ae9f57 Max's real tab (fullscreen, auto mode,
+    about 150 columns) showed a three-question form, and `tabs.list` gave only `id`, `kind` `choice` and `tool`: the
+    screen read as `unknown`. `probe.py --like-max` and `drive.py --like-max` then ran his own `settings.json` (hooks
+    made inert, `tui` fullscreen), a copy of the installed Flare claude-plugin (without flare-mcp), `--permission-mode
+    auto` and `default`, at 150 by 45, 42 and 24 rows, with a background shell, a background subagent, or a long
+    reply before the form. Every page had nothing under the hint (the auto-mode footer and the prompt box are hidden
+    while the form shows), and the hub's own watch (`QuestionWatch` on Flare's emulator, in `question_drive`) read
+    each page within 150 ms, with no output while the form waited. Fixture run `max150`. Not covered by the sandbox:
+    Remote Control connected, a real login and model, flare-mcp's hooks and MCP server, and his real hooks. So a
+    question that reads `unknown` now writes one `question-unread` line to `diag.jsonl` (once a question state, when a
+    plugin reads it): whether the watch looked since the question began, whether a look is pending, where the tab row
+    and the hint are, and the shapes of the rows under the hint (letters `a`, digits `9`, no words). The next miss
+    says which of these it is.
 - Forms, also unknown: a typed answer that stops after its text was typed leaves that text in the row: the person
   clears it, and the bridge refuses a typed answer while the row holds words. A review question longer than 500
   characters cannot be matched with the hooks' cut words, so that review is not answerable.

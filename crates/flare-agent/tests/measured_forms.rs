@@ -1,5 +1,5 @@
 //! AskUserQuestion forms as Claude Code 2.1.351 draws them, MEASURED on 2026-12-17 with tools/question-probe (a hidden
-//! ConPTY, a fake local API): `tests/fixtures/question_screens_measured.json`. Rules 1500 to 1506 and 1683.
+//! ConPTY, a fake local API): `tests/fixtures/question_screens_measured.json`. Rules 1500 to 1506, 1683 and 1684.
 //!
 //! The `plan3` and `plan1` runs pressed exactly the keys the planner gives, a shot after each, and the fake API got the
 //! answers back (Apple+Cherry, "teal", Monday+Friday; Apple+Cherry for the lone question), as `_about.answers_sent`
@@ -305,37 +305,63 @@ fn replay(run: &str, page: &str, plan: &FormPlan) {
 /// Apple+Cherry, "teal" and Monday+Friday.
 #[test]
 fn the_planner_answers_the_measured_form() {
-    let p1 = plan_multi(
-        &form("plan3/q1-00-start"),
-        &fruits(),
-        &words(&["Apple", "Cherry"]),
-    )
-    .unwrap();
+    answer_run("plan3");
+}
+
+/// Rules 1683 and 1684: the same form in the person's own setup (`max150`: their settings with hooks inert,
+/// `"tui": "fullscreen"`, a copy of Flare's installed claude-plugin, `--permission-mode auto`, 150 by 42): nothing
+/// stands under the hint, so each page reads as the hub's watch reads it, with a digest, and the planner answers it.
+#[test]
+fn the_planner_answers_the_form_in_a_max_like_fullscreen_session() {
+    for (page, q) in [
+        ("q1", "Which fruits do you like?"),
+        (
+            "q2",
+            "What is your favourite colour? Type it if it is not listed.",
+        ),
+        ("q3", "Which days work for you?"),
+    ] {
+        let rows = at(&format!("max150/{page}-00-start"));
+        assert_eq!(
+            extract_question(&rows),
+            Some(ShownQuestion::Text(q.to_string())),
+            "{page}"
+        );
+        let live = live_prompt(&rows).unwrap_or_else(|| panic!("{page}: a prompt"));
+        assert_eq!((live.kind, live.text.as_str()), (PromptKind::Choice, q));
+    }
+    assert_eq!(
+        extract_question(&at("max150/review-00-start")),
+        Some(ShownQuestion::Review)
+    );
+    answer_run("max150");
+}
+
+/// The planner's keys for Apple+Cherry, "teal", Monday+Friday and Submit, replayed on a run's shots, and the answers
+/// the fake API got.
+fn answer_run(run: &str) {
+    let start = |page: &str| form(&format!("{run}/{page}-00-start"));
+    let p1 = plan_multi(&start("q1"), &fruits(), &words(&["Apple", "Cherry"])).unwrap();
     assert_eq!(
         p1.keys(),
         [
             "Space", "Down", "Down", "Space", "Down", "Down", "Down", "Enter"
         ]
     );
-    replay("plan3", "q1", &p1);
-    let p2 = plan_text(&form("plan3/q2-00-start"), &words(&["Red", "Blue"]), "teal").unwrap();
+    replay(run, "q1", &p1);
+    let p2 = plan_text(&start("q2"), &words(&["Red", "Blue"]), "teal").unwrap();
     assert_eq!(
         p2.keys(),
         ["Down", "Down", "type \"t\"", "type \"eal\"", "Enter"]
     );
-    replay("plan3", "q2", &p2);
-    let p3 = plan_multi(
-        &form("plan3/q3-00-start"),
-        &days(),
-        &words(&["Monday", "Friday"]),
-    )
-    .unwrap();
+    replay(run, "q2", &p2);
+    let p3 = plan_multi(&start("q3"), &days(), &words(&["Monday", "Friday"])).unwrap();
     assert_eq!(p3.keys(), p1.keys());
-    replay("plan3", "q3", &p3);
-    let review = form("plan3/review-00-start");
+    replay(run, "q3", &p3);
+    let review = start("review");
     let p4 = plan_review(&review, ReviewAction::Submit).unwrap();
-    replay("plan3", "review", &p4);
-    let sent = ALL["_about"]["answers_sent"]["plan3"][0].as_str().unwrap();
+    replay(run, "review", &p4);
+    let sent = ALL["_about"]["answers_sent"][run][0].as_str().unwrap();
     for want in [
         "\"Which fruits do you like?\"=\"Apple, Cherry\"",
         "=\"teal\"",

@@ -3,7 +3,10 @@ question_drive.rs), with the same safety as probe.py: a throwaway home and confi
 and every other request sent to a dead proxy. Prints what the fake API got back.
 
     cargo build -p flare-term --example question_drive
-    python tools/question-probe/drive.py <path to question_drive.exe> [form3|multi1] [cols]
+    python tools/question-probe/drive.py <path to question_drive.exe> [form3|multi1] [cols] [rows] [--like-max] [--mode M] [--before bg|agent]
+
+--like-max, --mode and --before are probe.py's: the person's own settings (hooks inert), fullscreen, a copy of Flare's installed
+claude-plugin, and claude's --permission-mode.
 """
 
 import json
@@ -14,21 +17,32 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from probe import HERE, claude_exe, free_port, sandbox  # noqa: E402
+from probe import HERE, claude_args, claude_exe, free_port, sandbox  # noqa: E402
 
 
 def main():
-    exe = sys.argv[1]
-    shape = sys.argv[2] if len(sys.argv) > 2 else "form3"
-    cols = sys.argv[3] if len(sys.argv) > 3 else "120"
+    argv = sys.argv[1:]
+    like_max = "--like-max" in argv
+    argv = [a for a in argv if a != "--like-max"]
+    opts = {"--mode": None, "--before": ""}
+    for flag in opts:
+        if flag in argv:
+            i = argv.index(flag)
+            opts[flag] = argv[i + 1]
+            del argv[i:i + 2]
+    mode, before = opts["--mode"], opts["--before"]
+    exe = argv[0]
+    shape = argv[1] if len(argv) > 1 else "form3"
+    cols = argv[2] if len(argv) > 2 else "120"
+    rows = argv[3] if len(argv) > 3 else "40"
     port = free_port()
-    home, work, env = sandbox(port)
+    home, work, env = sandbox(port, like_max)
     log = os.path.join(home, "api.jsonl")
-    stub = subprocess.Popen([sys.executable, os.path.join(HERE, "stub_api.py"), str(port), log, shape],
+    stub = subprocess.Popen([sys.executable, os.path.join(HERE, "stub_api.py"), str(port), log, shape, before],
                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     time.sleep(0.8)
     try:
-        r = subprocess.run([exe, claude_exe(), work, shape, cols], env=env, timeout=300, capture_output=True,
+        r = subprocess.run([exe, claude_exe(), work, shape, cols, rows, *claude_args(like_max, mode, home)], env=env, timeout=300, capture_output=True,
                            text=True, encoding="utf-8", errors="replace",
                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         print(r.stdout, end="")
@@ -39,7 +53,8 @@ def main():
     sent = []
     if os.path.exists(log):
         with open(log, encoding="utf-8") as f:
-            sent = [json.loads(x)["tool_result"][0]["content"] for x in f if '"tool_result"' in x]
+            recs = [json.loads(x) for x in f if x.strip()]
+            sent = [r["tool_result"][0]["content"] for r in recs if "tool_result" in r]
     shutil.rmtree(home, ignore_errors=True)
     print("driver exit", code)
     print("the fake API got:", json.dumps(sent, ensure_ascii=False))

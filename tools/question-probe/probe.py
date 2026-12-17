@@ -120,8 +120,75 @@ class Term:
             pass
 
 
-def sandbox(port):
-    """A throwaway home with a config dir that knows the fake key, onboarding done, the work folder trusted."""
+# Inert stand-in for a hook of the person's own settings: the same event and matcher, but it runs nothing of theirs.
+INERT_HOOK = "python -c \"import sys; sys.stdin.read()\""
+
+
+def max_like_settings(home):
+    """The person's own ~/.claude/settings.json, read only, as the sandbox's settings: every key kept, `tui` forced to
+    fullscreen, and each hook command swapped for INERT_HOOK (their hooks are scripts in the real home that read and
+    write it). Their plugins are not installed in the sandbox, so `enabledPlugins` loads nothing. Never reads
+    .credentials.json or .claude.json."""
+    real = os.path.join(os.path.expanduser("~"), ".claude", "settings.json")
+    if os.path.abspath(real).startswith(os.path.abspath(home)):
+        sys.exit("max_like_settings: the real home is the sandbox")
+    with open(real, encoding="utf-8") as f:
+        s = json.load(f)
+    for groups in (s.get("hooks") or {}).values():
+        for g in groups:
+            for h in g.get("hooks", []):
+                if h.get("type") == "command":
+                    h["command"] = INERT_HOOK
+                    h.pop("args", None)
+    s["tui"] = "fullscreen"
+    s["spinnerTipsEnabled"] = False
+    return s
+
+
+def flare_plugin_copy(home):
+    """A copy of the installed Flare build's claude-plugin, rendered the way Flare installs it (hook commands to the
+    absolute System32 cmd.exe), with no MCP server and no flare-mcp hook: outside a Flare tab they do nothing."""
+    src = os.path.join(os.environ["LOCALAPPDATA"], "StableFlare", "current", "claude-plugin")
+    dest = os.path.join(home, "flare-plugin")
+    shutil.copytree(src, dest)
+    cmd = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "cmd.exe")
+    hooks_path = os.path.join(dest, "hooks", "hooks.json")
+    with open(hooks_path, encoding="utf-8") as f:
+        hooks = json.load(f)
+    for ev in list(hooks["hooks"]):
+        groups = []
+        for g in hooks["hooks"][ev]:
+            g["hooks"] = [h for h in g["hooks"] if h.get("command") != "@@FLARE_MCP_EXE@@"]
+            for h in g["hooks"]:
+                if h.get("command") == "@@FLARE_SYSTEM_CMD@@":
+                    h["command"] = cmd
+            if g["hooks"]:
+                groups.append(g)
+        hooks["hooks"][ev] = groups
+    with open(hooks_path, "w", encoding="utf-8") as f:
+        json.dump(hooks, f, indent=1)
+    man = os.path.join(dest, ".claude-plugin", "plugin.json")
+    with open(man, encoding="utf-8") as f:
+        m = json.load(f)
+    m.pop("mcpServers", None)
+    with open(man, "w", encoding="utf-8") as f:
+        json.dump(m, f, indent=1)
+    return dest
+
+
+def claude_args(like_max, mode, home):
+    """The arguments `claude` starts with: a permission mode, and in a Max-like sandbox a copy of Flare's plugin."""
+    args = []
+    if mode:
+        args += ["--permission-mode", mode]
+    if like_max:
+        args += ["--plugin-dir", flare_plugin_copy(home)]
+    return args
+
+
+def sandbox(port, like_max=False):
+    """A throwaway home with a config dir that knows the fake key, onboarding done, the work folder trusted. With
+    `like_max`, the settings are the person's own (max_like_settings), fullscreen."""
     home = tempfile.mkdtemp(prefix="qprobe-home-")
     cfg = os.path.join(home, ".claude")
     work = os.path.join(home, "work")
@@ -142,7 +209,8 @@ def sandbox(port):
         with open(name, "w", encoding="utf-8") as f:
             json.dump(conf, f)
     with open(os.path.join(cfg, "settings.json"), "w", encoding="utf-8") as f:
-        json.dump({"permissions": {"allow": []}, "spinnerTipsEnabled": False}, f)
+        settings = max_like_settings(home) if like_max else {"permissions": {"allow": []}, "spinnerTipsEnabled": False}
+        json.dump(settings, f)
     env = {k: v for k, v in os.environ.items()
            if not k.upper().startswith(("ANTHROPIC_", "CLAUDE", "OTEL_")) and k.upper() not in ("HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "ALL_PROXY")}
     env.update({
@@ -306,19 +374,23 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--keys", default=None, help="comma list of keys, instead of a script (for the end-to-end run)")
     ap.add_argument("--keep", action="store_true")
+    ap.add_argument("--like-max", action="store_true", help="the person's own settings (hooks inert), fullscreen, and a "
+                    "copy of Flare's installed claude-plugin")
+    ap.add_argument("--before", default="", help="stub_api.py BEFORE: 'bg' runs a background shell before the form")
+    ap.add_argument("--mode", default=None, help="--permission-mode for claude (auto, default, ...)")
     ap.add_argument("--raw", default=None, help="also save the raw output and where each shot was taken in it")
     a = ap.parse_args()
 
     port = free_port()
-    home, work, env = sandbox(port)
+    home, work, env = sandbox(port, a.like_max)
     log = os.path.join(home, "api.jsonl")
-    stub = subprocess.Popen([sys.executable, os.path.join(HERE, "stub_api.py"), str(port), log, a.shape],
+    stub = subprocess.Popen([sys.executable, os.path.join(HERE, "stub_api.py"), str(port), log, a.shape, a.before],
                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     time.sleep(0.8)
     version = subprocess.run([claude_exe(), "--version"], capture_output=True, text=True, env=env).stdout.strip()
-    shots = {"_about": {"claude": version, "cols": a.cols, "rows": a.rows, "shape": a.shape,
-                        "measured": time.strftime("%Y-%m-%d"), "by": "tools/question-probe/probe.py"}}
-    t = Term([claude_exe()], env, work, a.cols, a.rows)
+    shots = {"_about": {"claude": version, "cols": a.cols, "rows": a.rows, "shape": a.shape, "like_max": a.like_max,
+                        "mode": a.mode, "measured": time.strftime("%Y-%m-%d"), "by": "tools/question-probe/probe.py"}}
+    t = Term([claude_exe(), *claude_args(a.like_max, a.mode, home)], env, work, a.cols, a.rows)
     try:
         if not t.wait_for("❯", 40):
             shots["boot-failed"] = t.rows()

@@ -30,6 +30,30 @@ cargo build -p flare-term --example question_drive
 uv run --with pyte --with pywinpty python tools/question-probe/drive.py <target>/debug/examples/question_drive.exe form3
 ```
 
+## A sandbox like the person's own setup
+
+`probe.py` and `drive.py` take `--like-max` (and `--mode auto|default`, `--before bg|agent|long`):
+
+- `--like-max`: the sandbox's `settings.json` is a copy of the real `~/.claude/settings.json` (read only; never
+  `.credentials.json` or `.claude.json`), with `tui` set to fullscreen and every hook command swapped for one that
+  runs nothing (the real hooks are scripts in the real home). `claude` also gets `--plugin-dir` with a copy of the
+  installed Flare build's `claude-plugin` (`%LOCALAPPDATA%\StableFlare\current`), rendered as Flare installs it but
+  without flare-mcp (no MCP server, no flare-mcp hooks). The person's other plugins are not installed in the sandbox.
+- `--mode`: `claude --permission-mode`. In auto mode the fake gateway brings up a classifier billing notice before a
+  tool runs; `question_drive` presses Enter on it.
+- `--before`: `bg` runs a background shell first, `agent` a background subagent (its requests are held open), `long`
+  writes a long reply before the form.
+
+So it differs from the real tab in: no login or real model, no Remote Control, no flare-mcp, inert hooks. Its shots
+hold no personal data (check before committing a new fixture). Example, at the size of Max's tab:
+
+```
+uv run --with pyte --with pywinpty python tools/question-probe/drive.py <question_drive.exe> form3 150 42 --like-max --mode auto
+```
+
+`question_drive` also runs the hub's `QuestionWatch` on Flare's emulator and, on each page, watches 4 s with no key:
+how much output came, and what the watch and `extract_question` read. `QPROBE_DUMP=1` prints every row it reads.
+
 `drive.py` exits 0 and prints what the fake API received, for example
 `"Which fruits do you like?"="Apple, Cherry", ... ="teal", "Which days work for you?"="Monday, Friday"`.
 

@@ -4,7 +4,7 @@
 //! screen with `check_step`, as `tabs.answer` does. Run it only from tools/question-probe/drive.py, which gives it a
 //! throwaway config, a fake local API and no outside network.
 //!
-//!     question_drive <claude.exe> <cwd> <form3|multi1> [cols] [rows]
+//!     question_drive <claude.exe> <cwd> <form3|multi1> [cols] [rows] [claude args...]
 //!
 //! Exits 0 when every page was answered and Claude's prompt box came back.
 
@@ -14,6 +14,8 @@ use flare_agent::form_widget::{
 };
 use flare_agent::live_prompt::live_prompt;
 use flare_agent::question::prompt_box_up;
+use flare_agent::question_watch::{QuestionWatch, RowSource};
+use flare_agent::question_widget::extract_question;
 use flare_term::emulator::{Emulator, TermEvent};
 use flare_term::pty::{PortablePty, PtyProcess, SpawnSpec};
 use std::io::{Read, Write};
@@ -59,6 +61,20 @@ struct Tab {
     rx: Receiver<Vec<u8>>,
     writer: Box<dyn Write + Send>,
     _pty: PortablePty,
+    /// The hub's question watch, fed as the hub feeds it: every chunk is output, a look 150 ms after output settles.
+    watch: QuestionWatch,
+    start: Instant,
+    /// When each chunk came (ms since `start`), for the quiet gaps the watch needs.
+    chunks: Vec<u64>,
+}
+
+/// The emulator's rows as the hub's watch reads them.
+struct EmuRows<'a>(&'a Emulator);
+
+impl RowSource for EmuRows<'_> {
+    fn live_rows(&self) -> Vec<String> {
+        self.0.watch_rows()
+    }
 }
 
 impl Tab {
@@ -74,7 +90,48 @@ impl Tab {
                     let _ = self.writer.write_all(&r);
                 }
             }
+            let now = self.ms();
+            self.chunks.push(now);
+            self.watch.on_output(now);
+            self.look();
         }
+        self.look();
+    }
+
+    fn ms(&self) -> u64 {
+        u64::try_from(self.start.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
+
+    /// The hub's tick: a look when one is due.
+    fn look(&mut self) {
+        let now = self.ms();
+        if self.watch.next_due().is_some_and(|d| d <= now) {
+            let _ = self.watch.poll(now, &EmuRows(&self.emu));
+        }
+    }
+
+    /// Watches the page for `ms` with no key, as the hub would while a plugin reads it: how often output came, the
+    /// longest quiet gap, and what the watch and `extract_question` read.
+    fn observe(&mut self, ms: u64) {
+        let from = self.ms();
+        let end = Instant::now() + Duration::from_millis(ms);
+        while let Some(left) = end.checked_duration_since(Instant::now()) {
+            self.pump(left.as_millis().min(50) as u64);
+        }
+        let to = self.ms();
+        let looked = self.watch.looked_at();
+        let mut times: Vec<u64> = self.chunks.iter().copied().filter(|t| *t >= from).collect();
+        times.insert(0, from);
+        times.push(to);
+        let gap = times.windows(2).map(|w| w[1] - w[0]).max().unwrap_or(0);
+        println!(
+            "  watch over {ms} ms: {} chunks, longest quiet {gap} ms, last look {:?} ms before the end, watch reads {:?}, \
+             extract_question {:?}",
+            times.len() - 2,
+            looked.map(|l| to.saturating_sub(l)),
+            self.watch.current(),
+            extract_question(&self.rows()),
+        );
     }
 
     fn rows(&self) -> Vec<String> {
@@ -94,7 +151,7 @@ impl Tab {
                 return;
             }
         }
-        dump(&self.rows());
+        dump_all(&self.rows());
         panic!("timed out waiting for {what}");
     }
 }
@@ -102,6 +159,13 @@ impl Tab {
 fn dump(rows: &[String]) {
     for r in rows.iter().filter(|r| !r.trim().is_empty()) {
         eprintln!("| {r}");
+    }
+}
+
+/// Every row, blank ones too, numbered: what Flare's terminal model holds (QPROBE_DUMP set).
+fn dump_all(rows: &[String]) {
+    for (i, r) in rows.iter().enumerate() {
+        eprintln!("{i:3}|{r}");
     }
 }
 
@@ -157,7 +221,7 @@ fn main() {
     let rows: u16 = args.get(5).map_or(40, |r| r.parse().expect("rows"));
     let spec = SpawnSpec {
         exe: exe.clone(),
-        args: Vec::new(),
+        args: args.iter().skip(6).cloned().collect(),
         cwd: cwd.clone(),
         env: std::env::vars().collect(),
         cols,
@@ -181,12 +245,32 @@ fn main() {
         rx,
         writer,
         _pty: pty,
+        watch: QuestionWatch::new(150),
+        start: Instant::now(),
+        chunks: Vec::new(),
     };
     tab.wait("Claude's prompt box", 60, prompt_box_up);
     tab.pump(1500);
     tab.write(b"Ask me the probe questions.");
     tab.pump(500);
     tab.write(b"\r");
+    // A notice that a fake gateway brings up in auto mode (its classifier billing) stands before the form: Enter goes on.
+    let end = Instant::now() + Duration::from_secs(20);
+    while Instant::now() < end {
+        tab.pump(200);
+        let rows = tab.rows();
+        if read_form(&rows).is_some() {
+            break;
+        }
+        if rows
+            .iter()
+            .any(|r| r.trim() == "enter to continue · esc to cancel")
+        {
+            println!("pressed Enter on the auto mode notice");
+            tab.write(b"\r");
+            tab.pump(1000);
+        }
+    }
     for answer in answers(shape) {
         let want = match &answer {
             Answer::Several(q, ..) | Answer::Typed(q, ..) => Some(*q),
@@ -200,6 +284,11 @@ fn main() {
             })
         });
         tab.pump(300);
+        let rows = tab.rows();
+        if std::env::var_os("QPROBE_DUMP").is_some() {
+            dump_all(&rows);
+        }
+        tab.observe(4000);
         let rows = tab.rows();
         let live = live_prompt(&rows).expect("the page is a prompt with a digest");
         let s: FormScreen = read_form(&rows).expect("the page reads");
