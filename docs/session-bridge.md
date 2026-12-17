@@ -144,8 +144,15 @@ command is clearly safe and read-only; otherwise deny or tell me. Never send a m
   - End to end: `crates/flare-term/examples/question_drive.rs`, run by `tools/question-probe/drive.py`, drove a real
     claude with Flare's own pty, terminal model, reader and planner, each key checked by `check_step`; the fake API got
     Apple+Cherry, "teal" and Monday+Friday (and Apple+Cherry for a form of one question, and at 80 columns).
-  - Still unknown: the active tab's highlight (colour only, not read); narrower tabs than 70 columns; the permission
-    box of 2.1.351 (not re-measured). The 2.1.301 layout is still read as before.
+  - Review of 2026-12-17: the same run with `"tui": "fullscreen"` in the sandbox settings (Max's own setting) adds
+    blank rows between the tab row, the question, the options and the hint; it reads the same, and `drive.py` drove it
+    to the same answers at 120 and 60 columns and for a form of one question. At 60 columns the hint wraps ("... esc
+    to" / "cancel"); it fits at 70 and 80. `looks_like_question` now takes the wrapped hint (rule 1683). `probe.py`
+    cannot set `tui` yet: the review ran it through a wrapper over `probe.sandbox`, and no fixture holds a fullscreen
+    shot.
+  - Still unknown: the active tab's highlight (colour only, not read); a status line or other rows under the hint
+    (Max's plugins and hooks were not in the sandbox); the permission box of 2.1.351 (not re-measured). The 2.1.301
+    layout is still read as before.
 - Forms, also unknown: a typed answer that stops after its text was typed leaves that text in the row: the person
   clears it, and the bridge refuses a typed answer while the row holds words. A review question longer than 500
   characters cannot be matched with the hooks' cut words, so that review is not answerable.

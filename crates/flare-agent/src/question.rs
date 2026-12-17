@@ -445,14 +445,15 @@ mod tests {
             "  cancel",
         ]);
         assert!(looks_like_question(&multi_typed_row));
-        // The hint's words in a line of conversation, not at the bottom of a box, are not one.
+        // The hint's words inside a line of conversation (not opening a row, not ending one) are not one, even with no
+        // prompt box on the rows.
         assert!(!looks_like_question(&rows(&[
             "● The hint says enter to submit, and esc to",
             "  cancel the form.",
-            "",
-            "────────────────────────────────────────",
-            "❯ ",
-            "────────────────────────────────────────",
+        ])));
+        assert!(!looks_like_question(&rows(&[
+            "● Press enter to submit · then esc to",
+            "  cancel",
         ])));
     }
 
