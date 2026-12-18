@@ -3486,7 +3486,7 @@ the like.
 
 ## Theme menus: named colours and a shorter theme list, 2026-12-18
 
-Rules 1750 to 1756. Max picked variant 9, "Named menus in the rows", of `docs/mockups/2026-12-18-theme-picker`: the
+Rules 1750 to 1757. Max picked variant 9, "Named menus in the rows", of `docs/mockups/2026-12-18-theme-picker`: the
 39-card wall was too many themes, the 20-colour editor too much control, and three hex fields too little.
 
 - **Theme menu.** The wall is gone from the Appearance page. Its first row is now "Theme" ("The base look of the
@@ -3507,8 +3507,13 @@ Rules 1750 to 1756. Max picked variant 9, "Named menus in the rows", of `docs/mo
 - **Stored as colours.** A named pick stores the colour it resolves to in the same `flare.window.*` key, so painting,
   Custom and Save changes are unchanged. The menu reads the name back: no pick or the theme's own colour reads Theme, a
   named colour's value reads its name, anything else reads Custom. A named colour equal to the theme's own (Ember on
-  Flare) reads Theme and lights nothing. A name measured on a Background reads Custom once that Background changes.
+  Flare) reads Theme and stores nothing. A named Secondary or Surface follows a new Background or Accent: it is stored
+  again on the new ground, so Raised stays raised and keeps its name (rule 1757). A Custom pick stays as typed.
+- **No blank pick.** A theme id no preset knows, or Custom with none saved, paints Flare, and the Theme menu shows
+  Flare (rule 1757).
 - **Edit all colours.** A last row, "Edit all colours" ("Opens all 20 colours. Saves as Custom."), with an Edit
   button that opens the 20-colour editor on the theme in force.
 - **Developer flag.** `--settings-open colour-menu` leaves the Accent menu open in the headless settings scene;
   `--settings-open picker` on Appearance opens the picker through the first colour menu's Custom.
+  The settings scene's store now takes `--theme`, `--background`, `--secondary` and `--accent` too, so the menus show
+  what the window wears.

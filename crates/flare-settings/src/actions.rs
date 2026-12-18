@@ -238,7 +238,10 @@ fn colour_menu_pick(ctx: &Ctx, row: &str, option: &str) -> Vec<Effect> {
             let own = appearance::theme_colours(ctx.look, ctx.prefs);
             let ground = appearance::named_ground(ctx.look, ctx.prefs, &own);
             if let Some(v) = appearance::named_value(row, id, &ground) {
-                colour_write(ctx, row, Some(&v));
+                // A name that paints the theme's own colour is no pick: the row then follows the theme.
+                let same = appearance::own_of(row, &own)
+                    .is_some_and(|o| crate::window_colours::same_colour(&v, o));
+                colour_write(ctx, row, (!same).then_some(v.as_str()));
             }
         }
     }
@@ -321,13 +324,48 @@ fn colour_write(ctx: &Ctx, row: &str, stored: Option<&str>) {
         if wanted == pref.get(ctx.prefs) {
             return;
         }
+        let named = named_dependents(ctx, row);
         pref.set(ctx.prefs, wanted.as_deref());
+        restore_named(ctx, named);
     } else if let Some(state) = agent_state(row) {
         if wanted.clone().unwrap_or_default() == ctx.look.agent_colour_choice(state) {
             return;
         }
         ctx.look
             .set_agent_colour(state, wanted.as_deref().unwrap_or(""));
+    }
+}
+
+/// The named Secondary and Surface picks measured on the ground a write to `row` changes (rule 1757): a Background or
+/// Accent write moves the ground, so each named pick is noted first and stored again on the new ground after. A pick
+/// that reads as Theme is noted too, so it is cleared and follows the theme. Custom picks stay as they are.
+fn named_dependents(ctx: &Ctx, row: &str) -> Vec<(&'static str, String)> {
+    if row != "window-background" && row != "window-accent" {
+        return Vec::new();
+    }
+    let own = appearance::theme_colours(ctx.look, ctx.prefs);
+    let ground = appearance::named_ground(ctx.look, ctx.prefs, &own);
+    [
+        ("window-secondary", &SECONDARY, own.secondary.as_str()),
+        ("window-surface", &SURFACE, own.surface.as_str()),
+    ]
+    .into_iter()
+    .filter_map(|(dep, pref, own)| {
+        let picked = pref.get(ctx.prefs).filter(|p| !p.is_empty())?;
+        let id = appearance::colour_pick(dep, Some(&picked), own, &ground);
+        (id != "custom").then_some((dep, id))
+    })
+    .collect()
+}
+
+/// Stores the noted named picks again on the ground in force now (rule 1757).
+fn restore_named(ctx: &Ctx, named: Vec<(&'static str, String)>) {
+    for (dep, id) in named {
+        if id == "theme" {
+            colour_write(ctx, dep, None);
+        } else {
+            colour_menu_pick(ctx, dep, &id);
+        }
     }
 }
 

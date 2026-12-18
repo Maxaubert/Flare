@@ -105,6 +105,17 @@ fn edge_name(word: &str) -> &'static str {
     }
 }
 
+/// The theme's own colour of a window colour row.
+pub fn own_of<'a>(row: &str, c: &'a ThemeColours) -> Option<&'a str> {
+    Some(match row {
+        "window-background" => &c.background,
+        "window-secondary" => &c.secondary,
+        "window-accent" => &c.accent,
+        "window-surface" => &c.surface,
+        _ => return None,
+    })
+}
+
 /// The named colours slot of a window colour row (theme menus, rule 1750).
 pub fn slot_of(row: &str) -> Option<flare_theme::named::Slot> {
     use flare_theme::named::Slot;
@@ -246,6 +257,22 @@ fn theme_option(id: &str, name: &str, look: &LookStore) -> Opt {
     }
 }
 
+/// The theme the Theme menu shows as picked: the theme that paints. An id no preset knows, or Custom with none saved,
+/// paints Flare (`resolve_saved_theme`), so the menu says Flare and never shows a blank pick (rule 1757).
+pub fn menu_theme_id(look: &LookStore) -> String {
+    let id = look.theme_id();
+    let known = if id == "custom" {
+        look.custom().is_some()
+    } else {
+        flare_theme::preset::find_preset(&id).is_some()
+    };
+    if known {
+        id
+    } else {
+        flare_theme::preset::HOST_DEFAULT_THEME.to_string()
+    }
+}
+
 /// The Theme menu (rule 1751): the eight listed themes, then the theme in force when the list leaves it out (a
 /// profile that wears a theme the list dropped keeps it, and the menu never lies about it), then Custom once one is
 /// saved.
@@ -257,7 +284,7 @@ pub fn theme_options(look: &LookStore) -> Vec<Opt> {
         .filter_map(|id| find_preset(id))
         .map(|p| theme_option(p.id, p.name, look))
         .collect();
-    let current = look.theme_id();
+    let current = menu_theme_id(look);
     if current != "custom"
         && !is_listed(&current)
         && let Some(p) = find_preset(&current)
@@ -401,7 +428,7 @@ pub fn build(env: &PageEnv) -> PageModel {
     let theme_row = row_with(
         "term-theme",
         Control::Select {
-            value: env.look.theme_id(),
+            value: menu_theme_id(env.look),
             options: theme_options(env.look),
         },
     );
@@ -1189,6 +1216,88 @@ mod tests {
         );
         let draft = look.draft().expect("the editor is open");
         assert_eq!(draft.bg.get(..7), Some("#171717"));
+    }
+
+    /// Rule 1757: a named Secondary or Surface follows a new Background or Accent, so Raised stays raised and the
+    /// menu keeps its name. A Custom pick stays as typed.
+    #[test]
+    fn named_secondary_and_surface_follow_a_new_background_and_accent() {
+        let (prefs, look) = fresh();
+        choose(&prefs, &look, "window-surface", "raised");
+        choose(&prefs, &look, "window-secondary", "accent-tint");
+        choose(&prefs, &look, "window-background", "navy");
+        let navy = BACKGROUND.get(&prefs).expect("navy is stored");
+        assert_eq!(
+            SURFACE.get(&prefs),
+            Some(flare_theme::ansi::mix_hex(&navy, "#dedacf", 0.10))
+        );
+        let p = page(&prefs, &look);
+        assert_eq!(menu(&p, "window-surface").0, "raised");
+        assert_eq!(menu(&p, "window-secondary").0, "accent-tint");
+        // The picker's path (a typed or dragged code) moves the ground too.
+        crate::actions::apply(
+            &crate::actions::Ctx {
+                prefs: &prefs,
+                look: &look,
+                diag: &crate::verb::FakeDiag::new("C:/diag", false),
+                pending_pick: &std::cell::RefCell::new(None),
+            },
+            crate::actions::Event::ColourCommit {
+                row: "window-accent".to_string(),
+                stored: "#4a9ff5".to_string(),
+            },
+        );
+        assert_eq!(
+            SECONDARY.get(&prefs),
+            Some(flare_theme::ansi::mix_hex(&navy, "#4a9ff5", 0.12))
+        );
+        let p = page(&prefs, &look);
+        assert_eq!(menu(&p, "window-secondary").0, "accent-tint");
+        assert_eq!(menu(&p, "window-surface").0, "raised");
+        // A Custom pick is the user's own colour: it stays.
+        SURFACE.set(&prefs, Some("#5a1f6b"));
+        choose(&prefs, &look, "window-background", "moss");
+        assert_eq!(SURFACE.get(&prefs).as_deref(), Some("#5a1f6b"));
+        // Back to the theme's Background: Raised is measured on it again.
+        choose(&prefs, &look, "window-surface", "raised");
+        choose(&prefs, &look, "window-background", "theme");
+        assert_eq!(BACKGROUND.get(&prefs), None);
+        assert_eq!(menu(&page(&prefs, &look), "window-surface").0, "raised");
+    }
+
+    /// Rule 1757: a theme id no preset knows, or Custom with none saved, paints Flare, and the menu says so.
+    #[test]
+    fn the_theme_menu_never_shows_a_blank_pick() {
+        for id in ["no-such-theme", "custom", "style", ""] {
+            let (prefs, look) = fresh();
+            prefs.set("flare.term.theme", id);
+            let (value, opts) = theme_menu(&page(&prefs, &look));
+            assert_eq!(value, "pt-default", "{id:?} shows Flare");
+            assert_eq!(opts.len(), 8, "{id:?} adds no item");
+        }
+    }
+
+    /// Rule 1753: every saved theme, kept, hidden or retired, loads its own colours and the menu shows it picked.
+    #[test]
+    fn every_saved_theme_loads_and_the_menu_shows_it() {
+        use flare_theme::preset::{find_preset, presets};
+        use flare_theme::presets_data::RETIRED;
+        let saved = presets()
+            .iter()
+            .map(|p| (p.id, p.id))
+            .chain(RETIRED.iter().map(|(old, new)| (*old, *new)));
+        for (stored, lands) in saved {
+            let (prefs, look) = fresh();
+            prefs.set("flare.term.theme", stored);
+            let want = find_preset(lands).expect("a preset");
+            assert_eq!(theme_colours(&look, &prefs).background, want.bg, "{stored}");
+            let (value, opts) = theme_menu(&page(&prefs, &look));
+            assert_eq!(value, lands, "{stored}");
+            assert!(
+                opts.iter().any(|o| o.id == lands && o.name == want.name),
+                "{stored}: the menu lists {lands}"
+            );
+        }
     }
 
     /// Rule 1751: picking a theme over unsaved colour picks asks first, as the wall did.

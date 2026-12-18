@@ -6453,3 +6453,11 @@ changes (rule 1701). Held by `theme_clears_the_pick` and `ember_on_flare_reads_t
 picker on that row's colour, anchored on the menu's trigger, and the picker stays open. A colour no name paints reads
 Custom and its dot shows it. Held by `custom_opens_the_picker` (`page/appearance.rs`) and
 `custom_in_a_colour_menu_opens_the_picker_under_the_menu` (`settings_ctl.rs`).
+
+1757. **Named colours follow their ground, and the Theme menu never shows a blank pick.** A named Secondary or Surface
+pick is stored again on the new ground when the Background or Accent changes (by menu, picker or typed code), so Raised
+stays raised and the menu keeps its name; a Custom pick stays as typed. A name that paints the theme's own colour stores
+nothing. A theme id no preset knows, or Custom with none saved, paints Flare and the menu shows Flare. Every saved
+preset and retired id loads its colours and the menu shows it. Held by
+`named_secondary_and_surface_follow_a_new_background_and_accent`, `the_theme_menu_never_shows_a_blank_pick` and
+`every_saved_theme_loads_and_the_menu_shows_it` (`page/appearance.rs`).
