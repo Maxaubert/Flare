@@ -6432,7 +6432,7 @@ The blob's numbers are unchanged by the other looks. Also held by
 `the_chip_wears_the_stored_look_read_live` and `the_switches_and_the_choices_write_their_own_keys` (`dictation_ctl.rs`),
 `the_look_row_offers_every_look` (`page/dictation.rs`), `the_flags_mode_and_strings_read_as_stored`
 and `every_dictation_key_has_a_reader` (`prefs.rs`), `the_look_ids_read_back_and_anything_else_is_the_blob` and
-`the_blob_look_is_unchanged_by_the_forms` (`form.rs`). Source: Max, 2026-12-17 ("12 Lava, 10 Living pill ... start
+`the_blob_look_is_unchanged_by_the_forms` (`form/tests.rs`). Source: Max, 2026-12-17 ("12 Lava, 10 Living pill ... start
 building these two, we'll have some options for the users' dictation"); Max, 2026-12-18 (round 5 picks: "1 Triad, 3
 Duotone, 4 Obsidian, 6 Halo, 7 Beads, 10 Breathing ring" of `docs/mockups/2026-12-17-chip-round5/index.html`).
 
@@ -6459,7 +6459,9 @@ foot 82 up), flat 80, reach 90. Round 5: cap 112 (224 px square, foot 98 up; the
 flat caps Triad 90, Duotone 88, Obsidian 92, Halo 92, Beads 94, Ring 82, reaches Triad 100, Duotone 96, Obsidian 102,
 Halo 102, Beads 68, Ring 64 (`form::tests::measure`). Reduced motion holds the shape still and shows the level by the
 body's opacity. Paint cost at the loudest size and scale 2.0, release, best of six runs while another agent built in
-the same target (so a little high): Triad 1.23 ms, Duotone 1.35, Obsidian 1.49, Halo 1.25, Beads 1.12, the Breathing ring 1.21 per frame (Lava 1.49 and the pill 1.53 on the same runs, about 1.3 alone; the blob 0.40; every worst run under 2.1) (`form::tests::paint_cost`). The round 5 looks take their smooth parts
+the same target (so a little high): Triad 1.23 ms, Duotone 1.35, Obsidian 1.49, Halo 1.25, Beads 1.12, the Breathing ring 1.21 per frame (Lava 1.49 and the pill 1.53 on the same runs, about 1.3 alone; the blob 0.40; worst runs, taken while the machine was loaded and partly before the
+last speed-up, reached 3.18 ms for the ring and 2.56 ms for Obsidian) (`form::tests::paint_cost`). The round 5 looks
+take their smooth parts
 (shadow, aura, colour) from a 2 css px node grid and cut only the edge and the glyph per pixel (`form::grid_raster`).
 Native: `crates/flare-dictation/src/form/` (`mod.rs`: `form_look`, `raster`, `grid_raster`, `glyph_is_dark`;
 `pill.rs`; `lava.rs`; `goo.rs`: `Goo`; `ring.rs`: `Ring`), `tape::ChipLook::cap`, `flat_cap`, `reach`,
