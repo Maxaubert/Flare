@@ -1302,18 +1302,29 @@ mod tests {
         }
     }
 
-    /// Rule 1751: picking a theme over unsaved colour picks asks first, as the wall did.
+    /// Rule 1751: picking a theme over unsaved mark colours asks first, as the wall did. Rule 1775: unsaved window
+    /// colour picks ask nothing, and the menu still reads them by name on the new theme.
     #[test]
-    fn the_theme_menu_asks_before_it_drops_unsaved_picks() {
+    fn the_theme_menu_asks_only_over_unsaved_mark_colours() {
         let (prefs, look) = fresh();
         choose(&prefs, &look, "window-accent", "plum");
-        let fx = choose(&prefs, &look, "term-theme", "paper");
+        assert!(choose(&prefs, &look, "term-theme", "paper").is_empty());
+        assert_eq!(look.theme_id(), "paper");
+        let own = theme_colours(&look, &prefs);
+        let ground = named_ground(&look, &prefs, &own);
+        let picked = crate::window_colours::ACCENT.get(&prefs);
+        assert_eq!(
+            colour_pick("window-accent", picked.as_deref(), &own.accent, &ground),
+            "plum"
+        );
+        look.set_agent_colour(crate::look::AgentColourState::Working, "#123456");
+        let fx = choose(&prefs, &look, "term-theme", "pt-default");
         assert_eq!(
             fx,
             vec![Effect::AskThemeSwitch {
-                to: "paper".to_string()
+                to: "pt-default".to_string()
             }]
         );
-        assert_eq!(look.theme_id(), "pt-default");
+        assert_eq!(look.theme_id(), "paper");
     }
 }

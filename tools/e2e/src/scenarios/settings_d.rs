@@ -1151,10 +1151,9 @@ pub fn accent(ctx: &mut Ctx) -> Result<(), String> {
         rgb_eq(pale_knob, BLACK) && pale_r < 2.0,
         format!("there it flips to black: white would read {pale_r:.2}:1"),
     );
-    // Back to PT Default first: the switch asks about the picked accent and Discard lets it go (PT's
-    // accent scenario does the same), so the accent the deep checks pick is not the hex8 one.
+    // Back to PT Default first. The switch keeps the picked accent (rule 1775), so the deep checks write
+    // their own accent over it.
     driver::pick_theme(ctx, &mut app, "pt-default");
-    // The picked accent is a change to save: the switch asks, and Discard lets it go.
     fill_row_colour(ctx, &mut app, "window-accent", "#2a2c30");
     hold(ctx, 200);
     let deep_solid = rgb_of(&tok(&mut app, "switch_knob"));

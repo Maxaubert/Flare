@@ -6422,8 +6422,8 @@ Surface names are measured on the Background in force and Accent tint on the Acc
 1751. **The Theme menu lists exactly eight themes.** Flare, Pitch, Graphite, Cinder, Tokyo Night, Catppuccin, Paper and
 Mist (`flare_theme::listed::LISTED_THEMES`), each with a dot of its ground and accent, then Custom once one is saved.
 PT Default is named Flare and Catppuccin Mocha Catppuccin; their ids are unchanged. A pick goes through `wall_pick`, so
-it asks first over unsaved changes. Save changes is the Theme section's heading action. Held by
-`the_theme_menu_lists_exactly_the_eight_themes`, `the_theme_menu_asks_before_it_drops_unsaved_picks`,
+it asks first over unsaved mark colours (window colour picks stay, rule 1775). Save changes is the Theme section's
+heading action. Held by `the_theme_menu_lists_exactly_the_eight_themes`, `the_theme_menu_asks_only_over_unsaved_mark_colours`,
 `save_title_is_the_sentence_when_dirty_and_nothing_to_save_when_clean` (`page/appearance.rs`),
 `eight_themes_are_listed_and_each_is_a_preset` (`listed.rs`) and `the_theme_menu_opens_with_the_eight_themes`
 (`settings_ctl.rs`).
@@ -6472,3 +6472,20 @@ a hidden theme a scenario picked (Fawn, Volt, Nord, Campbell) is swapped for a l
 `closing_the_editor_gives_the_keys_back_to_edit_all_colours` and
 `edit_all_colours_opens_the_editor_seeded_from_the_theme_in_force` (`ui_tests/settings_flows.rs`), and in the e2e by
 `driver::pick_theme`, `driver::open_edit_all` and `driver::colour_menu_custom`.
+
+1775. **A theme switch keeps the window colour picks.** Max, 2026-12-18: the picks stay when the theme changes, as in
+variant 9 of the mockup. `actions::switch_theme` reads each of Background, Accent, Secondary and Surface on the old
+theme first. A pick that reads as Theme is cleared, so it follows the new theme. A named pick (Navy, Plum, Raised,
+Accent tint, Same as background and the rest) is stored again as that name on the new theme's ground, in the order
+Background, Accent, Secondary, Surface, so each is measured on the rows before it. A name that paints the new theme's
+own colour (Ember on Flare) stores nothing and reads Theme. A Custom colour stays as set, byte for byte. A preset keeps
+the picks as they are; a saved Custom keeps them too and fills only the rows with no pick from the colours it kept. The
+picks still light Save changes. The switch question now opens only over unsaved mark colours, which a preset still
+puts back to their defaults (its text says so); window picks ask nothing. The editor's save (`land_theme("custom",
+true)`) still clears the picks, so the edited ground shows. Held by `window_picks_over_a_switch_ask_nothing_and_stay`,
+`named_picks_are_stored_again_on_the_new_theme`, `custom_picks_stay_as_set_across_a_switch`,
+`a_name_equal_to_the_new_themes_own_colour_reads_theme`, `a_pick_lands_at_once_and_keeps_the_picked_window_colours`,
+`picking_custom_fills_the_rows_with_no_pick_from_its_kept_colours` (`actions.rs`),
+`landing_a_preset_keeps_the_window_colours` and `landing_custom_restores_what_it_kept` (`look.rs`),
+`the_theme_menu_asks_only_over_unsaved_mark_colours` (`page/appearance.rs`), and in the e2e by `driver::pick_theme`
+(it answers the question only when it opens), `window_colours_save`, `accent_ask` and `theme_switch` (`settings_b.rs`).

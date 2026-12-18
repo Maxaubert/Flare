@@ -477,14 +477,23 @@ pub fn window_colours_save(ctx: &mut Ctx) -> Result<(), String> {
         ),
     );
 
-    // PT: another theme forgets it.
+    // PT: another theme forgets it. REPLACED (rule 1775): Flare's switch keeps the pick, and Theme in the
+    // Secondary menu is what lets it go.
     let picked = pick_card(ctx, &mut app, "pitch");
-    let forgot = ctx.until(
-        "another theme forgets the Secondary colour",
-        4_000,
-        &mut || stored_str(&app, "flare.window.secondary").is_empty(),
+    let landed = ctx.until("the switch to pitch lands", 4_000, &mut || {
+        stored_str(&app, "flare.term.theme") == "pitch"
+    });
+    ctx.settle(50);
+    let still = stored_str(&app, "flare.window.secondary");
+    ctx.ok(
+        picked && landed && !ask_open(&mut app) && still.to_lowercase().contains("2a2a2a"),
+        format!("another theme asks nothing and keeps it ({still})"),
     );
-    ctx.ok(picked && forgot, "another theme forgets it");
+    let _ = driver::choose_option(ctx, &mut app, "window-secondary", "theme");
+    let forgot = ctx.until("Theme in the menu clears it", 4_000, &mut || {
+        stored_str(&app, "flare.window.secondary").is_empty()
+    });
+    ctx.ok(forgot, "Theme in the Secondary menu clears it");
 
     // PT: and Custom brings it back.
     let custom = pick_card(ctx, &mut app, "custom");
@@ -547,7 +556,10 @@ pub fn accent_ask(ctx: &mut Ctx) -> Result<(), String> {
         format!("Save changes is red with white text (paint {paint:?}, ink {ink})"),
     );
 
-    // PT: picking another theme asks first.
+    // PT: picking another theme asks first. Flare keeps the window picks across a switch (rule 1775), so an
+    // unsaved mark colour is what asks.
+    fill_row_colour(ctx, &mut app, "agent-color", "#C0FFEE");
+    let _ = goto_page(ctx, &mut app, "appearance");
     let picked = pick_card(ctx, &mut app, "graphite");
     let asked = ctx.until("picking another theme asks first", 4_000, &mut || {
         ask_open(&mut app)
@@ -968,7 +980,8 @@ pub fn theme_switch(ctx: &mut Ctx) -> Result<(), String> {
         "Save as Custom carries no font and no size",
     );
 
-    // PT: a picked background and accent are changes to save, so a switch asks first.
+    // PT: a picked background and accent are changes to save. REPLACED (rule 1775): PT's switch asks first and
+    // Discard drops them; Flare's switch asks nothing and keeps them.
     fill_row_colour(ctx, &mut app, "window-background", "#202830");
     fill_row_colour(ctx, &mut app, "window-accent", "#E07A2F");
     let picked_both = ctx.until("a background and an accent are picked", 4_000, &mut || {
@@ -978,32 +991,40 @@ pub fn theme_switch(ctx: &mut Ctx) -> Result<(), String> {
     ctx.ok(picked_both, "a background and an accent are picked");
     let _ = goto_page(ctx, &mut app, "appearance");
     ctx.ok(save_dirty(&mut app), "and they light Save changes");
+    let (bg_before, accent_before) = (
+        hex6(&stored_str(&app, "flare.window.background")),
+        hex6(&stored_str(&app, "flare.window.accent")),
+    );
     let _ = pick_card(ctx, &mut app, "pitch");
-    let asks = ctx.until("so a theme switch asks first", 3_000, &mut || {
-        ask_open(&mut app)
-    });
-    ctx.ok(asks, "so a theme switch asks first");
-    // Discard: Tab twice from Save as Custom reaches Discard, Enter answers it.
-    let _ = app.session.key("Tab");
-    let _ = app.session.key("Tab");
-    let _ = app.session.key("Enter");
-    ctx.until("the question closes", 3_000, &mut || !ask_open(&mut app));
-    let discarded = ctx.until(
-        "Discard drops the background and accent",
+    let kept = ctx.until(
+        "a switch keeps the background and accent",
         4_000,
-        &mut || {
-            stored_str(&app, "flare.term.theme") == "pitch"
-                && stored_str(&app, "flare.window.accent").is_empty()
-                && stored_str(&app, "flare.window.background").is_empty()
-        },
+        &mut || stored_str(&app, "flare.term.theme") == "pitch",
+    );
+    ctx.settle(50);
+    let (bg_after, accent_after) = (
+        hex6(&stored_str(&app, "flare.window.background")),
+        hex6(&stored_str(&app, "flare.window.accent")),
     );
     ctx.ok(
-        discarded,
+        kept && !ask_open(&mut app)
+            && bg_after == bg_before
+            && accent_after == accent_before
+            && save_dirty(&mut app),
         format!(
-            "Discard: the switch takes the picked background and accent with it (theme {})",
+            "a switch asks nothing and keeps the picked background and accent (theme {}, {bg_after}, \
+             {accent_after})",
             stored_str(&app, "flare.term.theme")
         ),
     );
+    // Back to the theme's own colours, so the mark colour alone is unsaved below.
+    let _ = driver::choose_option(ctx, &mut app, "window-background", "theme");
+    let _ = driver::choose_option(ctx, &mut app, "window-accent", "theme");
+    let cleared = ctx.until("Theme in both menus clears the picks", 4_000, &mut || {
+        stored_str(&app, "flare.window.accent").is_empty()
+            && stored_str(&app, "flare.window.background").is_empty()
+    });
+    ctx.ok(cleared, "Theme in both menus clears the picks");
 
     // PT: unsaved, Cancel keeps everything as it was.
     fill_row_colour(ctx, &mut app, "agent-color", "#C0FFEE");

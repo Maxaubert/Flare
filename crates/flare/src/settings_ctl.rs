@@ -4282,7 +4282,7 @@ mod tests {
             ]
         );
         assert!((0..opts.row_count()).all(|i| opts.row_data(i).is_some_and(|o| o.dot == 2)));
-        // A pick over unsaved changes it asks first, and Discard lands it.
+        // A pick lands (over unsaved mark colours it would ask first, and Discard lands it).
         f.b().invoke_select_chosen("paper".into());
         assert!(!f.b().get_select_open());
         if f.b().get_ask_open() {

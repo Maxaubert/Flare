@@ -197,9 +197,9 @@ pub fn theme_now(app: &mut App) -> String {
         .to_string()
 }
 
-/// Picks the theme `id` in the Settings Theme menu (rule 1751; the wall of cards before it). A pick over
-/// unsaved changes asks first, and Discard is taken (Tab, Tab, Enter), as the other scenarios do. True when
-/// `id` is in force after.
+/// Picks the theme `id` in the Settings Theme menu (rule 1751; the wall of cards before it). The window colour
+/// picks stay (rule 1775); a pick over unsaved mark colours asks first, and Discard is taken (Tab, Tab, Enter), as
+/// the other scenarios do. True when `id` is in force after.
 pub fn pick_theme(ctx: &mut Ctx, app: &mut App, id: &str) -> bool {
     if !goto_row(ctx, app, "term-theme") {
         return false;
@@ -210,7 +210,10 @@ pub fn pick_theme(ctx: &mut Ctx, app: &mut App, id: &str) -> bool {
     if !choose_option(ctx, app, "term-theme", id) {
         return false;
     }
-    if wait_quiet(2_000, &mut || ask_open(app)) {
+    // A switch keeps the window colour picks and lands at once (rule 1775); only unsaved mark colours ask first,
+    // and then the question is answered with Discard.
+    wait_quiet(2_000, &mut || ask_open(app) || theme_now(app) == id);
+    if ask_open(app) {
         let _ = app.session.key("Tab");
         let _ = app.session.key("Tab");
         let _ = app.session.key("Enter");
