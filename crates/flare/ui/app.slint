@@ -692,7 +692,7 @@ export component AppWindow inherits Window {
     // The collapsed sidebar, out on a hover (or sliding), reaches over the panel's slot (a wide sidebar beside a
     // wide panel): it is drawn over the page, so a web panel hides under it like under any overlay.
     property <bool> sidebar-over-slot: root.side-mode && root.sidebar-collapsed && (root.sidebar-revealed || root.sidebar-sliding) && root.panel-slot-w > 0px && root.sidebar-width > page.width - root.panel-slot-w;
-    out property <bool> overlay-open: root.menu-open || root.overflow-open || root.plugins-open || root.dialog-open || root.pask-open || root.rfolder-open || root.update-open || root.update-notice != "" || root.staged-toast != "" || root.plugin-notices.length > 0 || root.front-kind == 1 || SettingsBridge.select-open || SettingsBridge.row-menu-open || SettingsBridge.editor-open || SettingsBridge.ask-open || SettingsBridge.dict-ask-open || SettingsBridge.machine-add-open || SettingsBridge.sharing-ask-open || SettingsBridge.pair-code-open || SettingsBridge.notice-open || SettingsBridge.sheet-open || SettingsBridge.keys-open || SettingsBridge.picker-open || HelpBridge.open || root.find-open || root.overlay-visible || root.carrying || root.sidebar-over-slot || root.quick-pop-open || root.quick-account-open;
+    out property <bool> overlay-open: root.menu-open || root.overflow-open || root.plugins-open || root.dialog-open || root.pask-open || root.rfolder-open || root.update-open || root.update-notice != "" || root.staged-toast != "" || root.account-toast != "" || root.plugin-notices.length > 0 || root.front-kind == 1 || SettingsBridge.select-open || SettingsBridge.row-menu-open || SettingsBridge.editor-open || SettingsBridge.ask-open || SettingsBridge.dict-ask-open || SettingsBridge.machine-add-open || SettingsBridge.sharing-ask-open || SettingsBridge.pair-code-open || SettingsBridge.notice-open || SettingsBridge.sheet-open || SettingsBridge.keys-open || SettingsBridge.picker-open || HelpBridge.open || root.find-open || root.overlay-visible || root.carrying || root.sidebar-over-slot || root.quick-pop-open || root.quick-account-open;
     changed overlay-open => { root.overlay-changed(); }
 
     // ---- tabs ----
@@ -878,6 +878,10 @@ export component AppWindow inherits Window {
     in property <string> staged-chip-aria;
     in property <string> staged-toast;
     in property <string> staged-toast-button;
+    // The account toast after a live switch (rule 1667, mockup B1): the StagedToast look, one line, Undo.
+    in property <string> account-toast;
+    in property <string> account-toast-button;
+    callback account-toast-clicked();
     // A click installs the staged build (no menu since 2026-11-10).
     callback staged-chip-clicked();
     callback staged-toast-clicked();
@@ -1957,6 +1961,14 @@ export component AppWindow inherits Window {
             x: root.staged-chip-shown ? root.staged-chip-x + root.staged-chip-w - self.width : root.width - self.width - Px.snap(10px);
             y: Px.snap((root.staged-chip-shown ? root.staged-chip-y + root.staged-chip-h : Theme.bar-height) + 8px);
             clicked => { root.staged-toast-clicked(); }
+        }
+        // The account toast (rule 1667): the same look and spot, under the staged toast when both show.
+        atoast := StagedToast {
+            text: root.account-toast;
+            button: root.account-toast-button;
+            x: root.width - self.width - Px.snap(10px);
+            y: Px.snap((root.staged-toast != "" ? stoast.y + stoast.height : Theme.bar-height) + 8px);
+            clicked => { root.account-toast-clicked(); }
         }
         // Why "Ask agent about this selection" or "Draw arrow" did nothing. Over the terminal, never the panel: a page's browser window sits above
         // anything drawn there.

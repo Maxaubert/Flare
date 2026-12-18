@@ -29,6 +29,8 @@ pub enum Overlay {
     UpdateNotice,
     /// The toast under the "Build ready" chip (install when idle).
     StagedToast,
+    /// The toast after a Claude account switch (rule 1667), under the staged toast's spot.
+    AccountToast,
     /// A plugin's notice under the title bar (`notice.show`, rule 1275).
     PluginNotice,
     /// The Settings page is in front (it covers the page, panel included).
@@ -75,7 +77,7 @@ pub enum Overlay {
 
 impl Overlay {
     /// All of them.
-    pub const ALL: [Overlay; 30] = [
+    pub const ALL: [Overlay; 31] = [
         Overlay::Menu,
         Overlay::Overflow,
         Overlay::PluginsDropdown,
@@ -85,6 +87,7 @@ impl Overlay {
         Overlay::UpdateWindow,
         Overlay::UpdateNotice,
         Overlay::StagedToast,
+        Overlay::AccountToast,
         Overlay::PluginNotice,
         Overlay::Settings,
         Overlay::SettingsSelect,

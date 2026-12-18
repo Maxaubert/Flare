@@ -6,11 +6,13 @@
 //! This is data only. The app's `accounts_page` reads the accounts, checks their status on a worker while the page
 //! shows, and hands the page what it found in an [`AccountsInfo`].
 
-use super::{BlockModel, Control, PageEnv, PageModel, RowModel, plain_row, section};
+use super::{BlockModel, Control, PageEnv, PageModel, RowModel, plain_row, section, switch_row};
 use crate::rows::row;
 
 /// The add row's id (its AI menu answers to it too).
 pub const ADD_ROW: &str = "accounts-add";
+/// Switching by itself at the limit (rule 1666): the one switch under the table.
+pub const AUTO_ROW: &str = "accounts-auto-switch";
 /// An account row's id is this prefix, its AI, ':' and its id (its ⋯ menu and its buttons answer to it).
 pub const ACCOUNT_PREFIX: &str = "account:";
 /// The row of an AI with no account left: this, then its AI.
@@ -298,6 +300,11 @@ pub fn build(env: &PageEnv<'_>) -> PageModel {
         blocks.extend(info.rows.iter().cloned().map(BlockModel::Account));
     }
     blocks.push(BlockModel::Row(add_row()));
+    let auto = row(AUTO_ROW).expect("accounts-auto-switch is a row");
+    blocks.push(BlockModel::Row(switch_row(
+        auto,
+        crate::agent_prefs::auto_switch_on(env.prefs),
+    )));
     if info.agy_note {
         blocks.push(BlockModel::Note(AGY_NOTE.to_string()));
     }
@@ -340,6 +347,7 @@ mod tests {
                 BlockModel::AccountHead => "head",
                 BlockModel::Account(_) => "account",
                 BlockModel::Row(r) if r.id == ADD_ROW => "add",
+                BlockModel::Row(r) if r.id == AUTO_ROW => "auto",
                 BlockModel::Note(_) => "note",
                 _ => "other",
             })
@@ -363,7 +371,9 @@ mod tests {
             assert_eq!(page.sections[0].title, "Accounts");
             assert_eq!(
                 kinds(&page),
-                ["head", "account", "account", "account", "add", "note"]
+                [
+                    "head", "account", "account", "account", "add", "auto", "note"
+                ]
             );
             let BlockModel::Row(r) = &page.sections[0].blocks[4] else {
                 panic!("the add row");
@@ -373,7 +383,7 @@ mod tests {
             assert!(r.sub.is_empty() && r.tap);
         });
         with_env_accounts(AccountsInfo::default(), |env| {
-            assert_eq!(kinds(&build(env)), ["add"]);
+            assert_eq!(kinds(&build(env)), ["add", "auto"]);
         });
     }
 

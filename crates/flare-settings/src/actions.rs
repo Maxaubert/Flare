@@ -205,6 +205,7 @@ fn switch(ctx: &Ctx, row: &str, on: bool) -> Vec<Effect> {
         }
         "taskbar-badge" => agent_prefs::set_taskbar_badge_on(p, on),
         "agent-guard" => agent_prefs::set_agent_guard(p, on),
+        "accounts-auto-switch" => agent_prefs::set_auto_switch_on(p, on),
         "agent-keys" => term_prefs::set_agent_keys(p, on),
         "right-click-reports" => term_prefs::set_right_click_reports(p, on),
         "open-previews" => term_prefs::set_open_previews(p, on),

@@ -668,7 +668,10 @@ impl AppCtl {
     /// status line is quiet, at once only on a reading over 2 min old.
     fn quick_sources(&mut self, shown: bool, ai: AgentKind, facts: &Facts, ticked: &[&str]) {
         let now = facts.now_unix;
-        self.quick.api.set_running(shown && ai == AgentKind::Claude);
+        // Also while switching by itself is on (rule 1733): the usage call is then its reading of the account in use.
+        self.quick
+            .api
+            .set_running((shown && ai == AgentKind::Claude) || self.auto_poll);
         self.quick
             .codex
             .set_running(shown && ai == AgentKind::Codex);
@@ -958,6 +961,16 @@ impl AppCtl {
                 Err((f, a.retry_unix))
             }
             Ok(r) => {
+                // The account in use's use, for switching by itself (rule 1666).
+                if let Some(h) = &self.accounts {
+                    let p = |l: Option<crate::usage_feed::Limit>| {
+                        l.map(|l| l.used.round().clamp(0.0, 100.0) as u8)
+                    };
+                    h.borrow_mut().usage_seen(crate::auto_switch::Reading {
+                        five_hour: p(r.report.five_hour),
+                        weekly: p(r.report.weekly),
+                    });
+                }
                 self.default_account_seen(AgentKind::Claude);
                 self.quick_saw(AgentKind::Claude);
                 self.usage.account(r.report, a.at_unix);

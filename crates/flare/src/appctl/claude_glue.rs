@@ -224,6 +224,8 @@ impl AppCtl {
         self.sign_in_step();
         // Open tabs on their way to another account (rule 1544) are handed to the runner once at rest.
         self.account_moves_step();
+        // The live login's watch and switching by itself (rules 1665 and 1666).
+        self.live_step();
         if !self.claude_run.active() {
             return;
         }

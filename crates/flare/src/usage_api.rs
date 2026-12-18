@@ -509,6 +509,34 @@ pub fn only_a_gone_login_signs_out(
     }
 }
 
+/// Where a login's owner is asked (rule 1665): the same host, the profile of the token's account.
+pub const PROFILE_URL: &str = "https://api.anthropic.com/api/oauth/profile";
+
+/// The email in a profile answer (`account.email`), lower case.
+pub fn profile_email_from(body: &str) -> Option<String> {
+    let v: Value = serde_json::from_str(body).ok()?;
+    let e = v.pointer("/account/email")?.as_str()?.trim();
+    (!e.is_empty()).then(|| e.to_ascii_lowercase())
+}
+
+/// Whose a login is (rule 1665): one GET to [`PROFILE_URL`] with its access token, as [`http_get`] sends it. None when
+/// the token is expired, refused or the call fails: the watch then touches nothing.
+pub fn profile_email(creds: &str) -> Option<String> {
+    let token = token_from(creds, unix_now().saturating_mul(1000)).ok()?;
+    let got = http_get(PROFILE_URL, &token);
+    drop(token);
+    match got {
+        Ok((200, body)) => profile_email_from(&body),
+        _ => None,
+    }
+}
+
+/// One usage reading with the login `creds` (rule 1666: an account not in use, read with its own parked login).
+pub fn fetch_once(creds: String) -> Result<Report, Failure> {
+    let now = unix_now();
+    fetch_with(Some(creds), now, |t| http_get(URL, t))
+}
+
 /// One GET to `url` with the token in the Authorization header and nowhere else: no redirect is followed (the header
 /// never goes to another host), 10 s for the whole request, at most 256 KiB read. An error is never formatted (ureq's
 /// own logs leave the Authorization header out; `main` keeps `ureq_proto`, which can trace raw bytes, at info).

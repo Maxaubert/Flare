@@ -11,11 +11,13 @@ mod app_facts;
 mod app_icon;
 mod appctl;
 mod ask_agent;
+mod auto_switch;
 mod backend;
 mod badge;
 mod caret_blink;
 mod chords;
 mod chrome_apply;
+mod claude_relay;
 mod claude_sessions;
 mod cli_install;
 mod cli_open;
@@ -52,6 +54,7 @@ mod keymap;
 mod launcher;
 mod link_bases;
 mod live;
+mod live_switch;
 mod look_ctl;
 mod mac_menu;
 mod machine_follow;
@@ -134,6 +137,8 @@ fn main() {
     ship_ctl::bootstrap();
     // A Flare started from a Flare tab never takes that tab's account for the user's own (rule 1607). Before any thread.
     accounts::forget_inherited_accounts();
+    // Nor another Flare's relay for the person's own base URL (rule 1663).
+    claude_relay::forget_inherited();
     startup_trace::mark(startup_trace::Phase::Main);
     let start = std::time::Instant::now();
     // `ureq_proto` traces the raw bytes of every request, headers and all: the wrapper drops its debug and trace records

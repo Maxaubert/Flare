@@ -3602,3 +3602,46 @@ remove account, add new ones there too".
   Claude tabs to the default account, else to the next one.
 - **Spec.** `docs/superpowers/specs/2026-12-13-accounts-design.md`. Rules 1533 to 1546, 1582 to 1587 and
   1600 to 1609, 1617, 1623 to 1625 and 1633.
+
+## Live account switch for Claude tabs, after Hats, 2026-12-16
+
+Max, 2026-12-16: "i basically want his syste entirely all tabs cahgne, they dont close and resume etc all that stuff",
+"Yes, swap it", "a toggle to auto swithc at the limit". Spec `docs/superpowers/specs/2026-12-16-live-account-switch-design.md`,
+rules 1660 to 1667 and 1730 to 1734. Based on Hats by Filip Sushko (MIT, `NOTICE`). Changed 2026-12-18 (Max: "Yes,
+drop the relay"): tabs follow the live file alone, so Remote Control works; research note
+`docs/research/2026-12-18-claude-code-live-login-reload.md`.
+
+- **One live login (Windows).** Every Claude tab reads `~/.claude/.credentials.json` and `oauthAccount` in
+  `~/.claude.json`. Each account keeps a parked copy in its folder (`accounts/claude/<id>`, the default's in
+  `accounts/claude/default`). A pick in the quick view parks the live login under its owner (found by the identity's
+  email, never guessed), writes the incoming one and its identity, reads both back and puts the old bytes back on any
+  failure. `accounts/claude/live` notes which account is live.
+- **Tabs follow on their next message (rule 1730).** New tabs get no `CLAUDE_CONFIG_DIR` and nothing else: Claude
+  talks to api.anthropic.com, so Remote Control (`/rc`, `remoteControlAtStartup`) works. Claude Code (2.1.352, tested
+  2026-12-18) reads `.credentials.json` again before a call when its modified time changed, and `oauthAccount` with it,
+  so the next call after a switch, even inside a turn, runs on the new account. A reply already streaming ends on the
+  old one. No 401, no wait. Not used when the person set `ANTHROPIC_BASE_URL` or `CLAUDE_CONFIG_DIR`, under `--e2e`,
+  or on macOS (the live login there is a keychain item with no modified time; the old move stays there).
+- **The relay, a hidden fallback (rule 1731).** Off by default, no Settings row: `flare.accounts.liveRelay` = `1` in the
+  prefs, read once at start. With it, new tabs also get `ANTHROPIC_BASE_URL=http://127.0.0.1:<port>`,
+  `_CLAUDE_CODE_ASSUME_FIRST_PARTY_BASE_URL=1` and `CLAUDE_GATEWAY_ALLOW_LOOPBACK=1`; the relay passes every call on and,
+  35 s after a switch, answers each session's next inference call once with 401. Remote Control is off in those tabs.
+  Kept in case a later Claude Code stops reading a changed login file by itself.
+- **The watch after a switch (rule 1732).** The live login is looked at every 15 s; right after a switch at once, then
+  every 3 s for 5 minutes. A session still on the old login that refreshes its token and writes it back is put right
+  (rule 1665).
+- **Old tabs (rule 1734).** A Claude tab that does not read the live login (a Claude folder of its own, or a relay
+  address that is not this Flare's) moves once the old way (rule 1544, `/exit` and resume). Tabs never outlive Flare,
+  so after the update every restored tab starts without the relay's variables. Codex tabs are not changed.
+- **Toast** (mockup B1, the StagedToast look): "Switched to <account>. Tabs follow on their next message." with Undo
+  ("Tabs follow in 35 s." with the relay fallback); "Limit reached on <account>. Switched to <account2>." after a switch
+  by itself; "Couldn't switch. Still on <account>." on a failure.
+- **Switch account at the limit** (Settings > Accounts, one switch, off by default): at 100% of the 5-hour or weekly
+  window, or a call refused for the limit, the first signed-in account in the table's order under 100% on both is made
+  live; one whose use cannot be read is tried last; none with room says "All accounts are at their limit." once. 5
+  minutes at least between two such switches. The other accounts' use is read every 10 minutes with their own parked
+  logins while it is on. What it reads (rule 1733): the OAuth usage call (kept running every 2 minutes while the switch
+  is on, also with the quick view closed), a tab's `rate_limit` stop (Claude's StopFailure hook, after its retries),
+  and a status line at 100% (it only asks the usage call again). With the relay fallback, also the relay's headers.
+- **Credit.** `NOTICE`, the README's Credits and a line on Settings > About.
+
