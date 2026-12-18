@@ -9,7 +9,7 @@ builds it; `docs/parity.md` holds the matching checklist lines.
 ## What reaches a shell
 
 1. **Input to a shell is inert until the user acts.** Strip every ESC and C0 control except TAB, LF, CR (plus DEL and C1 CSI) before any paste; quote each dropped path with a per-shell function (PowerShell single quotes with doubling, bash escape, cmd double quotes); start Windows tools by absolute System32 path. Native: pure functions `sanitize_paste` and `quote_path` in `flare-shells`, `Command::new` with absolute paths only, one unit test per quoting rule. Source: regression-rules.md inert-input (#1, #5); core/renderer/lib/termPaste.ts; core/main/sysTools.ts.
-2. **The only commands written into a shell are the agent resume, dictated text, and (open decision O1) the idle-prompt cd line.** The resume is the shell's startup command, built from argv Flare owns, with the id validated and carried in `FLARE_RESUME_ID`; dictation is one bracketed paste with a trailing space, never Enter. Exception (M8, N30; rule 182): dictation from another app types into a RUNNING Claude prompt and presses Enter, through the checked send only; inside the Flare window dictation only pastes at the cursor and never presses Enter; words for a copy whose window was in front are only pasted. Exception (plugins phase 5, 2026-10-26): a plugin that holds `input`, which the person approved in Settings as full control, types into a tab it may see (its own, any with `tabs`, one a click gave it) through `tabs.input`: one paste the way the person's paste goes (bracketed when the program asked; a control character other than tab and line breaks is refused, not stripped; at most 4 KB; 2 a second per tab) and, when asked, one Enter 300 ms later; the tab, the plugin's generation and its `input` are checked again before each write. The agent never has it (rule 188). Exception (rule 1381, 2026-11-28): the tab menu's "Claude sessions" rows, picked by the person, type only fixed words: `/exit` and a separate Enter into an idle Claude, Escape into a busy one after the person's End now, and the start line `claude [--resume <id>]` at a shell's prompt. Native: no generic "send text to shell" path in the tab code; the pty write API takes typed intents (the plugin's is `TermHandle::plugin_input` with `PluginInput::Paste` or `PluginInput::Enter`, called only by `AppCtl::ctl_tab_input` and `AppCtl::plugin_enter`; the session rows' is `TermHandle::session_key` with `SessionKey`, called only by the session runner in `appctl/claude_glue.rs`). Held for the plugin exception by `tabs_input_types_as_a_paste_with_its_checks_and_the_enter_comes_after`, `the_enter_is_not_pressed_once_the_plugin_is_off_and_a_closed_tab_takes_nothing` and `typing_is_refused_when_empty_too_long_or_holding_a_control_character`. Source: core/main/terminal.ts withResume; core/main/agentResume.ts validResume; core/renderer/lib/dictation.ts finishStop; core/shared/termCwd.ts cdCommand.
+2. **The only commands written into a shell are the agent resume, dictated text, and (open decision O1) the idle-prompt cd line.** The resume is the shell's startup command, built from argv Flare owns, with the id validated and carried in `FLARE_RESUME_ID`; dictation is one bracketed paste with a trailing space, never Enter. Exception (M8, N30; rule 182): dictation from another app types into a RUNNING Claude prompt and presses Enter, through the checked send only; inside the Flare window dictation only pastes at the cursor and never presses Enter; words for a copy whose window was in front are only pasted. Exception (plugins phase 5, 2026-10-26): a plugin that holds `input`, which the person approved in Settings as full control, types into a tab it may see (its own, any with `tabs`, one a click gave it) through `tabs.input`: one paste the way the person's paste goes (bracketed when the program asked; a control character other than tab and line breaks is refused, not stripped; at most 4 KB; 2 a second per tab) and, when asked, one Enter 300 ms later; the tab, the plugin's generation and its `input` are checked again before each write. The agent never has it (rule 188). Exception (rules 1381 and 1722, 2026-11-28 and 2026-12-18): the session rows (the Flare mark's menu, a tab's "Manage session" flyout, the Mac's Sessions menu), picked by the person, type only fixed words: `/exit` or `/compact` and a separate Enter into an idle Claude, Escape into a busy one after the person's End now, and the start line `claude [--resume <id>]` at a shell's prompt. Native: no generic "send text to shell" path in the tab code; the pty write API takes typed intents (the plugin's is `TermHandle::plugin_input` with `PluginInput::Paste` or `PluginInput::Enter`, called only by `AppCtl::ctl_tab_input` and `AppCtl::plugin_enter`; the session rows' is `TermHandle::session_key` with `SessionKey`, called only by the session runner in `appctl/claude_glue.rs`). Held for the plugin exception by `tabs_input_types_as_a_paste_with_its_checks_and_the_enter_comes_after`, `the_enter_is_not_pressed_once_the_plugin_is_off_and_a_closed_tab_takes_nothing` and `typing_is_refused_when_empty_too_long_or_holding_a_control_character`. Source: core/main/terminal.ts withResume; core/main/agentResume.ts validResume; core/renderer/lib/dictation.ts finishStop; core/shared/termCwd.ts cdCommand.
 3. **The resume id travels in the environment, and every shell of a kind has the same command line.** Defender judges each new command line inside CreateProcess (700 ms each in Prism Terminal, 3 ms when repeated). Native: set `FLARE_RESUME_ID`, clear it in the startup line before the agent starts, keep each shell kind's command line constant, spawn on a worker, measure a cold restored Claude tab on the release build. Source: regression-rules.md same-command-line (#180); core/main/terminal.ts.
 4. **A claude resume is the newest interactive session of that folder; nothing is guessed.** `--continue` once resumed the wrong conversation. Native: read each transcript's first 4096 bytes, drop a queue-operation first line or a non-cli entrypoint, no session means a plain shell; the lookup runs on a worker, 16 stats at a time. Since rule 1286 this is only the fallback for a Claude tab that saved no session of its own (a file from before the `session` key, or the hooks off); a tab with no session left now comes back as a new blank Claude, and a tab that saved one never takes another. Source: core/main/agentResume.ts; two-apps.md IT RESUMES ONLY YOUR OWN CONVERSATIONS (#87).
 5. **One Ctrl+V is one paste; one image key per agent.** The native paste and the app's paste both ran once. Native: the key handler consumes Ctrl+V and returns handled; the image key is a single lookup by agent kind (ESC v for Claude, ^V otherwise); a test asserts one pty write per key. Source: two-apps.md ONE CTRL+V IS ONE PASTE; core/renderer/lib/termPaste.ts imagePasteKey (#170).
@@ -6104,14 +6104,13 @@ the same key. No entitlement is needed: Flare is hardened, not sandboxed. Held b
 
 ## Claude sessions in all tabs (2026-11-28)
 
-1380. **The "Claude sessions" rows act only on tabs they can act on, and are left out with none.** A tab's menu has
-"End Claude session" while Claude Code (not Codex or agy) runs there, "Start Claude" while the shell waits at its
-prompt with no agent, and the "Claude sessions" flyout with "End all Claude sessions (N)" and "Start Claude in all
-tabs (N)". There is no restart row (Max, 2026-11-28). A tab counts only as a local shell tab of this window with a live
-shell (never a remote or hidden one). Start needs the poll to have looked and a prompt report after the last key typed.
-A row with N = 0 is left out, the flyout with both. No tab is ever closed and no shell process is touched. Held by
-`each_row_touches_only_its_own_tabs`, `the_rows_show_counts_and_nothing_acts_on_zero_tabs`,
-`the_rows_follow_the_tabs_and_show_their_counts`, `nothing_to_act_on_shows_no_row` and `a_closed_tab_drops_its_job`.
+1380. **The session rows act only on tabs they can act on.** End and Compact act where Claude Code (not Codex or agy)
+runs, Start where the shell waits at its prompt with no agent. There is no restart row (Max, 2026-11-28). A tab counts
+only as a local shell tab of this window with a live shell (never a remote or hidden one). Start needs the poll to have
+looked and a prompt report after the last key typed. Ending, compacting and starting never close a tab nor touch a
+shell process. Where the rows live and how they show "none" is rule 1720 and 1721 (2026-12-18; before, the tab menu
+held "End Claude session", "Start Claude" and a "Claude sessions" flyout). Held by `each_row_touches_only_its_own_tabs`,
+`the_tab_rows_follow_the_tabs_state`, `the_rows_follow_the_tabs_and_show_their_counts` and `a_closed_tab_drops_its_job`.
 Source: Max, 2026-11-28.
 
 1381. **Ending types `/exit` and a separate Enter, only into an idle Claude with an empty prompt box; starting types
@@ -6136,7 +6135,7 @@ the line is not made for. Held by `the_typed_start_line_resumes_a_known_session_
 `a_shell_that_never_comes_back_is_given_up` (an end whose shell shows no prompt in 15 s is given up). Source: Max,
 2026-11-28; review 2026-11-28.
 
-1382. **A busy Claude asks once: Cancel, Wait (the default), End now.** "N sessions are working". Cancel does nothing,
+1382. **A busy Claude asks once before an End: Cancel, Wait (the default), End now.** "N sessions are working". Cancel does nothing,
 the idle tabs included. Wait ends each busy tab as soon as it is idle, with no time limit. End now sends Escape once
 to each busy tab, looks again after 800 ms, and gives a tab 60 s to come to rest, then leaves it running. The dialog's
 third button exists only for this question; downloads and app-link questions wait behind it. Held by
@@ -6350,3 +6349,66 @@ idle sleep stays the keep-awake's (rules 296, 1302); under `--e2e` a counter sta
 options checked on macOS only) and `the_host_holds_app_nap_off_while_a_remote_viewer_follows_a_tab`
 (`ui_tests/agent_flows/remote_flows.rs`). Source: Max, 2026-11-28 ("when i type since it uses ssh, theres a big
 delay"; step 1 approved: measure and quick wins, no push protocol).
+
+## Session menus: the Flare mark and Manage session (2026-12-18)
+
+Max, 2026-12-17 and 2026-12-18; mockups `docs/mockups/2026-12-17-session-menus/`. The rows are
+`crate::claude_sessions`'s (pure), `appctl/claude_glue.rs` reads the facts and does the picks, `ui/menus.slint` draws.
+
+1720. **A tab's menu has one "Manage session" row, a flyout, and nothing about all sessions.** After the tab's own
+rows (Close tab and Copy folder path stay first) comes "Manage session" with a flyout: "Compact session" and "End
+session" always, greyed with a short reason where they do nothing ("No session" for a plain shell, "Remote tab",
+"Not for Codex", "Not for Antigravity", "Not for this agent"), and "Start session" for a local shell with no agent
+(greyed with "Not ready yet" before the poll looked, "Shell is busy" without a fresh prompt report, "Not for this shell"
+where no start line is made). While Claude works, Compact's hint is "After this turn" and End's "Asks first"; while a
+compact waits the row reads "Cancel queued compact" and takes it back. A tab that is no shell tab (Settings) has no
+such row. No row or hint says "Claude". Held by `the_tab_rows_follow_the_tabs_state`,
+`the_rows_follow_the_tabs_and_show_their_counts` and `a_codex_tab_is_greyed_and_left_alone`. Source: Max, 2026-12-17
+("on each tab have one item in the right click menu called manage session") and 2026-12-18 ("don't focus on Claude
+specifically").
+
+1721. **A click on the Flare mark opens the session menu; a drag on it still moves the window.** The mark (top left,
+the top row and the sidebar's bar) is a button inside the window's move area: a press released without moving past
+Slint's drag threshold opens a plain Flare menu, its top-left corner at (8, 36) under the mark; a press that moves past
+it moves the window and opens nothing. The mark is lit while hovered and while the menu is up; a press with the menu up
+lands on the menu's scrim and closes it. Its rows, each with its count as the hint, greyed with a reason when nothing
+applies: "Compact all sessions" ("N", "N now, M later", "M later"; "None running"), "End all sessions" ("None
+running"), "Start sessions in all tabs" ("No idle shell"), "Close all sessions" (the tabs of the strip; "No tabs"),
+then, in its own group, "Settings" with its shortcut (opens Settings or brings it to the front, never closes it).
+"Close all sessions" closes every tab of the strip (hidden sessions are left) and the window stays; when an agent works
+in one it asks first, the window's close question worded "Stop the agent and close all tabs?" with "Close all tabs";
+Cancel closes none. Held by `the_mark_rows_show_counts_and_grey_with_a_reason`,
+`a_click_on_the_mark_opens_its_menu_and_a_drag_does_not`, `close_all_closes_every_tab_and_asks_when_one_works`,
+`the_settings_row_opens_settings`, `nothing_to_act_on_greys_the_rows` and `both_menus_are_drawn_where_they_belong`.
+Source: Max, 2026-12-18.
+
+1722. **A compact waits for the turn, is typed once, and goes with its tab.** Compact types `/compact` into an idle
+Claude's empty prompt box and presses Enter only once the box shows exactly `/compact` (rule 1381's echo check, given
+up after 2 s). While Claude works, a question is up, the box holds a draft or no box is on the screen, the compact is
+queued, with no time limit, and fires on the first step that finds the box empty and Claude at rest. It is never
+refused and never interrupts. A second pick adds nothing; an End picked meanwhile replaces a compact not yet typed; a
+compact never joins an End under way. It is dropped when its tab closes, its agent leaves, or the person picks "Cancel
+queued compact"; once typed it goes on. Codex, agy, Gemini and remote tabs get none. Held by
+`an_idle_claude_compacts_at_once_and_the_enter_waits_for_the_echo`,
+`a_busy_claudes_compact_waits_for_the_turn_and_fires_once`,
+`a_queued_compact_is_dropped_with_its_tab_or_agent_or_on_cancel`, `end_takes_the_place_of_a_queued_compact`,
+`only_a_local_claude_compacts`, `compact_types_the_word_then_the_enter`,
+`a_busy_compact_waits_for_the_turn_and_fires_once`, `a_queued_compact_is_cancelled_or_goes_with_its_tab` and
+`the_session_keys_write_only_their_fixed_words`. Source: Max, 2026-12-17 (mockup variant 7, "Queue after the turn").
+
+1723. **macOS has a Sessions menu in the menu bar.** The mark is hidden behind the traffic lights there, so the bar has
+"Sessions" between View and Window: "Compact All Sessions", "End All Sessions", "Start Sessions in All Tabs", then
+"Close All Sessions", each the mark's own pick (`mac_menu::session_pick`), no key. Their tags come after every older
+item's, so no tag moves. Settings stays in the Flare menu. Held by `the_sessions_menu_runs_the_marks_picks` and
+`the_bar_has_the_mac_menus_in_order`. Not checked on a Mac yet: `window.rs`'s `run_menu_cmd` is built on macOS only.
+Source: the 2026-12-18 task.
+
+1724. **The keys walk every menu.** In any Flare menu, Down and Up move a light over the rows that are not greyed in
+the menu or the open flyout, wrapping (Down first lands on the first row, Up on the last). Right, or Enter or Space on
+a flyout row, opens its flyout beside the row, placed as a hovered one is (edge-aware, rule 1331), with its first live
+row lit; Left goes back to the row. Enter or Space picks the lit row. Escape in a flyout the keys entered goes back to
+its row, else closes the menu. The pointer takes over: a hover moves the light to its row and hides the keys' own
+light. Each row carries its links (`nav-down`, `nav-up`, `nav-in`, the index plus one, from `link_menu_rows`). Held by
+`the_links_skip_greyed_rows_and_wrap_in_their_level`, `the_keys_walk_the_rows_open_the_flyout_and_pick`,
+`escape_steps_back_and_a_keyed_flyout_flips_at_the_edge` and `a_hover_takes_the_keys_row_over`. Source: the 2026-12-18
+task ("keyboard reachable and Esc closes").
