@@ -901,7 +901,7 @@ fn hooks_e(ctx: &mut Ctx, app: &mut App) -> Result<(), String> {
     // PT: run.mjs:969
     ctx.ok(
         hooks_row && switch_on(app, "agent-hooks") == Some(true),
-        "Exact status from Claude Code is on by default",
+        "Exact Claude Code status is on by default",
     );
     Ok(())
 }

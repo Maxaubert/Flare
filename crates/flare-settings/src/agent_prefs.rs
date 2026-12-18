@@ -1,5 +1,5 @@
 //! The agent settings (Task 16): the attention switches (done, question, failed, rainbow), the
-//! "Exact status from Claude Code" switch, the taskbar badge and Keep agent sessions open.
+//! "Exact Claude Code status" switch, the taskbar badge and Keep agent sessions open.
 //!
 //! Every switch is on unless its stored value is "0". The indicator word and the three colour
 //! picks are M4's `look` store and are NOT here (decision D13). The rows in the settings window
@@ -62,7 +62,7 @@ pub fn set_agent_rainbow(s: &PrefStore, on: bool) {
     bool_pref_set(s, RAINBOW, on);
 }
 
-/// "Exact status from Claude Code": a NEW shell is handed the plugin while this is on.
+/// "Exact Claude Code status": a NEW shell is handed the plugin while this is on.
 pub fn agent_hooks_on(s: &PrefStore) -> bool {
     bool_pref_get(s, HOOKS, true)
 }
@@ -90,7 +90,7 @@ pub fn set_notify_ask_on(s: &PrefStore, on: bool) {
     bool_pref_set(s, NOTIFY_ASK, on);
 }
 
-/// "Shut down simulators Flare started when Flare quits" (device panel PR 4b, rule 1319). Default on; a simulator
+/// "Shut down simulators on quit" (device panel PR 4b, rule 1319). Default on; a simulator
 /// the person started is never shut down by Flare either way.
 pub fn device_shutdown_on_quit(s: &PrefStore) -> bool {
     bool_pref_get(s, DEVICE_SHUTDOWN, true)

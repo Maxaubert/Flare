@@ -937,7 +937,7 @@ fn a_refused_mac_shows_turn_on_remote_login_and_continues_by_itself() {
         (w.title, w.line.as_str(), w.spin, w.cancel, w.primary),
         (
             "Turn on Remote Login",
-            "Flare continues when it is on",
+            "Flare continues once Remote Login is on.",
             true,
             "Cancel",
             "Open System Settings"

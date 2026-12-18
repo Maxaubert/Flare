@@ -325,7 +325,8 @@ fn editor_set(ctx: &Ctx, key: &str, value: Option<&str>) {
             let Some(i) = ANSI_KEYS.iter().position(|a| *a == k) else {
                 return;
             };
-            draft.ansi[i] = Some(colour.unwrap_or_else(|| "#888888".to_string()));
+            // None is Escape putting back a slot the draft never set: it stays unset (rule 1743).
+            draft.ansi[i] = colour;
         }
     }
     ctx.look.set_draft(Some(draft));
@@ -640,7 +641,7 @@ mod tests {
         let d = r.look.draft().expect("draft");
         assert_eq!(d.bg, "#010203");
         assert_eq!(d.fg, "#fafafa");
-        assert_eq!(d.ansi[1].as_deref(), Some("#888888"));
+        assert_eq!(d.ansi[1], None, "an unset slot stays unset (rule 1743)");
         r.go(Event::EditorCancel);
         assert!(r.look.draft().is_none());
     }

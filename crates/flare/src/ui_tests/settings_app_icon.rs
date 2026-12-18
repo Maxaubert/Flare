@@ -207,7 +207,7 @@ fn the_picker_shows_every_icon_on_one_line_with_the_original_picked() {
         let ids: Vec<String> = r.options.iter().map(|o| o.id.to_string()).collect();
         let want: Vec<String> = APP_ICONS.iter().map(|i| i.id.to_string()).collect();
         assert_eq!(ids, want);
-        assert_eq!(r.options.row_data(0).unwrap().name, "Original, the default");
+        assert_eq!(r.options.row_data(0).unwrap().name, "Original (default)");
         assert_eq!(r.art.row_count(), APP_ICONS.len());
         for (i, art) in r.art.iter().enumerate() {
             let size = art.size();

@@ -21,7 +21,7 @@ use crate::verb::VerbState;
 use flare_theme::fonts::{FONT_PCTS, TERM_FONTS};
 
 /// The tooltip of the keep-agents-open row: its one exception (PT's `agent-guard` title).
-pub const GUARD_TIP: &str = "Ctrl+C and Ctrl+D never reach an agent. Ctrl+C still stops one while it works, and copies a selection.";
+pub const GUARD_TIP: &str = "Ctrl+C and Ctrl+D never reach an agent. Ctrl+C still stops a busy agent and copies a selection.";
 
 /// The row's table entry. Every id used here is a row of `rows`, so a missing one is a bug.
 fn def(id: &str) -> &'static RowDef {
@@ -57,7 +57,7 @@ fn opening_section(env: &PageEnv<'_>) -> SectionModel {
 
     let newtab = def("newtab-mode");
     let sub = if has_folder {
-        "Opens in the folder you chose.".to_string()
+        "New tabs open in the folder you chose.".to_string()
     } else {
         newtab.sub.to_string()
     };
@@ -532,7 +532,7 @@ mod tests {
         let page = build_terminal(&env(&prefs, &look, face));
         let row = the_row(&page, "dev-preview");
         assert_eq!(row.control, Control::Switch { on: true });
-        assert_eq!(row.label, "Offer previews of local servers");
+        assert_eq!(row.label, "Preview local servers");
         crate::term_prefs::set_dev_preview(&prefs, false);
         let page = build_terminal(&env(&prefs, &look, face));
         assert_eq!(
@@ -551,7 +551,7 @@ mod tests {
         prefs.set("flare.newtab.mode", "ask");
         let r = the_row(&build_terminal(&e), "newtab-mode").clone();
         assert_eq!(r.control, Control::None);
-        assert_eq!(r.sub, "Opens in your user folder.");
+        assert_eq!(r.sub, "New tabs open in your user folder.");
         let ids: Vec<&str> = r.buttons.iter().map(|b| b.id).collect();
         assert_eq!(ids, vec!["choose-folder"]);
     }
@@ -567,7 +567,7 @@ mod tests {
         // Fresh: no folder chosen.
         let page = build_terminal(&e);
         let r = the_row(&page, "newtab-mode");
-        assert_eq!(r.sub, "Opens in your user folder.");
+        assert_eq!(r.sub, "New tabs open in your user folder.");
         let ids: Vec<&str> = r.buttons.iter().map(|b| b.id).collect();
         assert_eq!(ids, vec!["choose-folder"]);
         assert_eq!(r.buttons[0].label, "Choose folder\u{2026}");
@@ -577,7 +577,7 @@ mod tests {
         set_new_tab_folder(&prefs, "D:/work");
         let page = build_terminal(&e);
         let r = the_row(&page, "newtab-mode");
-        assert_eq!(r.sub, "Opens in the folder you chose.");
+        assert_eq!(r.sub, "New tabs open in the folder you chose.");
         let ids: Vec<&str> = r.buttons.iter().map(|b| b.id).collect();
         assert_eq!(ids, vec!["use-home", "choose-folder"]);
         assert_eq!(r.buttons[0].label, "Use my user folder");
@@ -606,7 +606,7 @@ mod tests {
         e.verb = VerbState::On;
         let r = the_row(&build_terminal(&e), "explorer-verb").clone();
         assert!(!r.off);
-        assert_eq!(r.sub, "Open in Flare, on every folder.");
+        assert_eq!(r.sub, "Adds Open in Flare to every folder.");
         assert_eq!(r.control, Control::Switch { on: true });
 
         e.verb = VerbState::Off;
@@ -674,7 +674,7 @@ mod tests {
         let page = build_terminal(&e);
         assert_eq!(
             the_row(&page, "agent-guard").row_tip,
-            "Ctrl+C and Ctrl+D never reach an agent. Ctrl+C still stops one while it works, and copies a selection."
+            "Ctrl+C and Ctrl+D never reach an agent. Ctrl+C still stops a busy agent and copies a selection."
         );
         assert!(the_row(&page, "agent-keys").tap);
         assert!(the_row(&page, "agent-guard").tap);
@@ -690,10 +690,7 @@ mod tests {
         let page = build_terminal(&env(&prefs, &look, face));
         let r = the_row(&page, "agent-keys");
         assert_eq!(r.label, "Flare hotkeys");
-        assert_eq!(
-            r.sub,
-            "Text box keys in agent prompts, and spare keys for tabs."
-        );
+        assert_eq!(r.sub, "Text box keys for agent prompts and spare tab keys.");
         assert_eq!(r.row_tip, "", "a labelled control has no tooltip");
         assert_eq!(r.control, Control::Switch { on: true });
         assert_eq!(r.buttons.len(), 1);

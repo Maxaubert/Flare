@@ -101,10 +101,22 @@ fn card(id: String, name: &str, on: bool, t: &TermTheme) -> CardData {
 }
 
 /// The cards in wall order: Custom first when one is saved, then the host default, then the rest. The
-/// Custom card is drawn by its resolved colours; `on` marks the theme in force and only it wears the pencil.
+/// Custom card is drawn by its resolved colours; `on` marks the theme in force and only it wears the pencil. A stored
+/// id the window cannot wear (Custom with no saved Custom, a corrupt one, or an id no preset has) marks the host
+/// default, the theme the window draws then, so one card is always on (rule 1742).
 pub fn wall_cards(look: &LookStore) -> Vec<CardData> {
-    let in_force = look.theme_id();
     let custom = look.custom();
+    let stored = look.theme_id();
+    let worn = if stored == "custom" {
+        custom.is_some()
+    } else {
+        find_preset(&stored).is_some()
+    };
+    let in_force = if worn {
+        stored
+    } else {
+        HOST_DEFAULT_THEME.to_string()
+    };
     wall_ids(custom.is_some(), HOST_DEFAULT_THEME)
         .into_iter()
         .filter_map(|id| {
@@ -221,7 +233,7 @@ pub fn toggle_texts(expanded: bool, total: usize) -> (String, String) {
 pub fn edit_texts(name: &str) -> (String, String) {
     (
         format!("Edit {name}"),
-        "Edit colours, saved as Custom".to_string(),
+        "Edit colours and save as Custom".to_string(),
     )
 }
 
@@ -323,6 +335,26 @@ mod tests {
         assert_eq!(on[0].id, "monokai");
         assert!(on[0].edit);
         assert!(cards.iter().filter(|c| c.edit).all(|c| c.on));
+    }
+
+    /// Rule 1742: Custom with nothing saved, a corrupt Custom and an unknown id mark the host default's card.
+    #[test]
+    fn a_theme_the_window_cannot_wear_marks_the_host_default() {
+        let l = look();
+        let on = |l: &LookStore| -> Vec<String> {
+            wall_cards(l)
+                .into_iter()
+                .filter(|c| c.on)
+                .map(|c| c.id)
+                .collect()
+        };
+        l.set_theme_id("custom");
+        assert_eq!(on(&l), [HOST_DEFAULT_THEME], "no saved Custom");
+        l.set_theme_id("no-such-theme");
+        assert_eq!(on(&l), [HOST_DEFAULT_THEME], "an unknown id");
+        save(&l, palette("#101010"));
+        l.set_theme_id("custom");
+        assert_eq!(on(&l), ["custom"], "a saved Custom");
     }
 
     #[test]
@@ -512,7 +544,7 @@ mod tests {
             edit_texts("Umber"),
             (
                 "Edit Umber".to_string(),
-                "Edit colours, saved as Custom".to_string()
+                "Edit colours and save as Custom".to_string()
             )
         );
         assert_eq!(total_themes(false), 39);

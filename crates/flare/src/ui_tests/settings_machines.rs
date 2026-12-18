@@ -877,7 +877,7 @@ fn this_computer_is_first_and_its_switch_turns_sharing_on() {
         assert_eq!(row.label.as_str(), "Computer sharing");
         assert_eq!(
             row.sub.as_str(),
-            "Allows you to control sessions from other devices"
+            "Lets other devices control sessions on this computer."
         );
         assert_eq!(row.row_tip.as_str(), "", "a labelled row has no tooltip");
         assert!(!row.on && !row.off && row.tap, "{s}: off at first");
@@ -936,7 +936,10 @@ fn a_refused_mac_shows_turn_on_remote_login_over_the_page() {
     f.settle("the refusal", |f| f.b().get_sharing_ask_open());
     let look = f.b().get_sharing_ask();
     assert_eq!(look.title.as_str(), "Turn on Remote Login");
-    assert_eq!(look.line.as_str(), "Flare continues when it is on");
+    assert_eq!(
+        look.line.as_str(),
+        "Flare continues once Remote Login is on."
+    );
     assert!(look.spin);
     assert_eq!(look.cancel.as_str(), "Cancel");
     assert_eq!(look.primary.as_str(), "Open System Settings");
@@ -1006,7 +1009,7 @@ fn the_sharing_dialog_draws_its_box_its_line_and_its_buttons() {
         h.activate();
         h.comp.set_look(SharingAskLook {
             title: "Turn on Remote Login".into(),
-            line: "Flare continues when it is on".into(),
+            line: "Flare continues once Remote Login is on.".into(),
             spin: true,
             cancel: "Cancel".into(),
             primary: "Open System Settings".into(),

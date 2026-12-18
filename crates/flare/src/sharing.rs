@@ -1087,7 +1087,7 @@ pub fn ask_words(ask: &SharingAsk) -> AskWords {
     match ask {
         SharingAsk::RemoteLogin => AskWords {
             title: "Turn on Remote Login",
-            line: "Flare continues when it is on".into(),
+            line: "Flare continues once Remote Login is on.".into(),
             spin: true,
             cancel: "Cancel",
             primary: "Open System Settings",
