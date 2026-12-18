@@ -7,7 +7,13 @@
 //! divides device pixels by the scale.
 
 /// How far inside the content edge counts as "at" it, and how far outside it (the resize border's
-/// own band). The ONE table: flare-tabs' reveal rules read the same numbers.
+/// own band). The ONE table: flare-tabs' reveal rules read the same numbers, on Windows and macOS.
+///
+/// `left` is 6 DIPs (issue #383; it was 24, Prism Terminal's, and the sidebar opened while the
+/// pointer was still well inside the terminal). It stays wider than the Windows resize band (5 DIPs
+/// at 100 percent, at most 5.33 DIPs at any common scale, `resize_edges::Band`), so the page's own
+/// pointer moves still reach the zone past the band; inside the band and the 8 DIPs outside the
+/// window, the edge watch reads the cursor.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Zone {
     pub top: f64,
@@ -17,7 +23,7 @@ pub struct Zone {
 
 pub const REVEAL_ZONE: Zone = Zone {
     top: 16.0,
-    left: 24.0,
+    left: 6.0,
     outside: 8.0,
 };
 
@@ -185,10 +191,14 @@ mod tests {
     #[test]
     fn at_the_left_edge_along_the_window_only() {
         let at = |x, y| edge_near(p(x, y), CONTENT, REVEAL_ZONE).left;
-        assert!(at(100.0, 500.0));
-        assert!(at(92.0, 500.0));
-        assert!(!at(124.0, 500.0));
-        assert!(!at(100.0, 808.0));
+        let edge = CONTENT.x;
+        assert!(at(edge, 500.0));
+        assert!(at(edge + REVEAL_ZONE.left - 1.0, 500.0)); // the last DIP inside the zone
+        assert!(at(edge - REVEAL_ZONE.outside, 500.0)); // the resize border's band
+        assert!(!at(edge - REVEAL_ZONE.outside - 1.0, 500.0));
+        assert!(!at(edge + REVEAL_ZONE.left, 500.0));
+        assert!(!at(edge + 24.0, 500.0)); // the old 24 DIP zone (issue #383)
+        assert!(!at(edge, 808.0));
     }
 
     #[test]

@@ -354,6 +354,22 @@ mod tests {
         Band::for_dpi((96 * pct / 100) as u32)
     }
 
+    /// Issue #383: the sidebar's left reveal zone is narrow, but it must stay wider than the left
+    /// resize band at every scale, so a strip of it is client area the page's pointer reaches.
+    #[test]
+    fn the_left_reveal_zone_reaches_past_the_resize_band_at_every_scale() {
+        use crate::edge_watch::REVEAL_ZONE;
+        for pct in [100, 125, 150, 175, 200, 225, 250, 300, 350, 400] {
+            let scale = f64::from(pct) / 100.0;
+            let band_dip = f64::from(band(pct).x) / scale;
+            assert!(
+                band_dip < REVEAL_ZONE.left,
+                "{pct}%: band {band_dip} DIP, zone {} DIP",
+                REVEAL_ZONE.left
+            );
+        }
+    }
+
     #[test]
     fn each_edge_answers_its_own_code() {
         let b = band(100);
