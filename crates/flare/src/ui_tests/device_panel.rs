@@ -461,7 +461,7 @@ fn the_cpu_path_shows_the_slow_mark() {
         .expect("the mark's place");
     let asked: Rc<RefCell<Vec<String>>> = Rc::default();
     let log = asked.clone();
-    c.on_tip_request(move |t, _, _, _, _| log.borrow_mut().push(t.to_string()));
+    c.on_tip_request(move |t, _, _, _, _, _| log.borrow_mut().push(t.to_string()));
     r.h.move_to((l + rt) as f32 / 2.0, (t + b) as f32 / 2.0);
     r.h.advance(0);
     r.h.leave();

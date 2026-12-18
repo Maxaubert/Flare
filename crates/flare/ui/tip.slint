@@ -1,8 +1,13 @@
 // The tooltip overlay, the one every tooltip in the app is drawn by (rule 1591): a raised grey bubble with an arrow that points at
 // the item it names, max width 320, padding 4 8, radius 6, 12 px ink, a soft shadow. It only fades in, 120 ms,
 // at its final place: no part of its place is ever animated. Mockups: docs/mockups/2026-12-13-tooltips-white-arrow.html
-// (the arrow) and docs/mockups/2026-12-14-tooltips-not-white.html, variant A (the colours).
+// (the arrow) and docs/mockups/2026-12-14-tooltips-not-white.html, variant A (the colours). Its timing is rule 1770.
 import { Theme, TipInk, Motion } from "theme.slint";
+
+// What a tooltip names, said by every place that asks for one (rule 1770). `icon`: a control with no words of its own
+// (an icon button, a swatch, a logo); its tip shows at once. `name`: words the item already shows, in full or with more
+// detail (a tab's whole path, a cut line, a row's sub text); its tip waits a short rest, unless a tip is already open.
+export enum TipKind { icon, name }
 
 export component Tip inherits Rectangle {
     in property <string> text;
@@ -18,13 +23,16 @@ export component Tip inherits Rectangle {
     // The bubble without its arrow.
     out property <length> tip-w: bubble.width;
     out property <length> tip-h: bubble.height;
+    // Where the bubble is drawn this frame, for the tests that hold it still from its first frame (rule 1770).
+    out property <length> drawn-x: bubble.x;
+    out property <length> drawn-y: bubble.y;
 
     // Pointer-transparent: no touch handler anywhere in here.
     property <bool> shown: root.visible-tip && root.text != "";
     property <bool> upright: root.side < 2;
 
     bubble := Rectangle {
-        // Never animated: an animated place made each tip slide in from where the last one was.
+        // Never animated: an animated place made each tip slide in from where the last one was, and lean 2 px.
         x: root.at-x;
         y: root.at-y;
         width: min(measure.preferred-width, 312px) + 16px;

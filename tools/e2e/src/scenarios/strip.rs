@@ -1036,8 +1036,8 @@ pub fn tab_switch(ctx: &mut Ctx) -> Result<(), String> {
     Ok(())
 }
 
-/// PT `tooltips` (run.mjs:2870-2924): a tip waits a second, sits centred under its item and just
-/// below it, stays inside the window, and a tab's tip is centred under the whole tab.
+/// PT `tooltips` (run.mjs:2870-2924): an icon's tip shows at once (rule 1770; PT waited a second), sits centred under
+/// its item and just below it, stays inside the window, and a tab's tip is centred under the whole tab.
 pub fn tooltips(ctx: &mut Ctx) -> Result<(), String> {
     let alpha = ctx.ensure_world().alpha.clone();
     let mut app = launch_strip(ctx, vec![alpha], None)?;
@@ -1049,48 +1049,27 @@ pub fn tooltips(ctx: &mut Ctx) -> Result<(), String> {
         .map(centre)
         .unwrap_or((400.0, 300.0));
 
-    // PT: run.mjs:2886-2892. Not at once: over half a second on the ? shows no tip yet.
+    // PT: run.mjs:2886-2892 waited a second for every tip. Flare (rule 1770): the ? has no words, so its tip shows at
+    // once; a tab's name waits a short rest (held by the headless flows tests, which own the clock).
     if let Some(help) = ui_rect(&mut app, "help") {
         let (cx, cy) = centre(help);
         let t0 = std::time::Instant::now();
         move_to(&mut app, cx, cy);
-        // macOS: read every 50 ms, so a tip that came too soon says when it came and what it was. Windows
-        // reads once after 600 ms, as before.
-        let mut early: Option<(u128, Value)> = None;
-        if !cfg!(target_os = "macos") {
-            hold(ctx, 600);
-            let t = tip_state(&mut app);
-            if t["visible"] == json!(true) {
-                early = Some((t0.elapsed().as_millis(), t));
-            }
-        }
-        while cfg!(target_os = "macos") && t0.elapsed() < std::time::Duration::from_millis(600) {
-            let t = tip_state(&mut app);
-            if t["visible"] == json!(true) {
-                early = Some((t0.elapsed().as_millis(), t));
-                break;
-            }
-            ctx.settle(50);
-        }
+        let shown = ctx.until("the ?'s tip", 2_000, &mut || {
+            tip_state(&mut app)["visible"] == json!(true)
+        });
+        let ms = t0.elapsed().as_millis();
+        // The read itself goes through the probe; 400 ms is well under a name tip's rest plus that round trip.
         ctx.ok(
-            early.is_none(),
-            match &early {
-                None => "over half a second on the ? shows no tip yet".to_string(),
-                Some((ms, t)) => format!(
-                    "over half a second on the ? shows no tip yet (one showed after {ms} ms: {})",
-                    t["text"]
-                ),
-            },
+            shown && ms < 400,
+            format!("the ? shows its tip at once (after {ms} ms)"),
         );
         move_to(&mut app, rest.0, rest.1);
         ctx.until("the tip to go", 2_000, &mut || {
             tip_state(&mut app)["visible"] != json!(true)
         });
     } else {
-        ctx.ok(
-            false,
-            "over half a second on the ? shows no tip yet (the ? is not showing)",
-        );
+        ctx.ok(false, "the ? shows its tip at once (the ? is not showing)");
     }
 
     // A hover on an item's off-centre corner, as a hand lands; then its tip after its entrance.

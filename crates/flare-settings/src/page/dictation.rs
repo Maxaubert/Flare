@@ -397,6 +397,7 @@ fn look_row(d: &DictationData) -> RowModel {
                     name: name.to_string(),
                     face: String::new(),
                     vendor: String::new(),
+                    ..Default::default()
                 })
                 .collect(),
         },

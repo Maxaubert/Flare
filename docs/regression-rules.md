@@ -8838,3 +8838,51 @@ and `the_sidebar_comes_within_the_left_zone_below_its_top` (`flare-tabs` `reveal
 `at_the_left_edge_along_the_window_only` (`edge_watch.rs`),
 `the_left_reveal_zone_reaches_past_the_resize_band_at_every_scale` (`resize_edges.rs`) and the e2e verticalTabs
 collapsed checks (20 px in stays shut, 5 px in opens). Source: issue #383, approved by Max 2026-12-18.
+
+## Tooltips: instant on icons, a short rest on names, no jump (2026-12-18)
+
+1770. **Every place that asks for a tooltip says its kind, and the kind decides the wait.** `TipKind.icon` (a control
+with no words of its own: an icon button, a swatch, a logo, an icon tab, the narrow Settings nav) shows its tip in the
+same frame as the hover: `tip_request_toward` places it at once, with no tick of the controller's 50 ms timer.
+`TipKind.name` (words the item already shows, in full or with more: a tab's whole path, a cut sub text, a sidebar or
+plugin row, the Preview and Plugins chips) waits `TIP_SHOW_MS` (500 ms, Windows' own first tooltip delay), unless a
+tip is open or went with the pointer under `TIP_WARM_MS` (300 ms) ago: then it shows at once, so a tip follows the
+pointer from tab to tab as a native toolbar's do. A press, a key, the wheel or focus lost (`clear_tip`) leaves nothing
+warm. The kind is the last argument of every `tip` callback (`ui/tip.slint`), never guessed from the text. Held by the
+`TipHost` tests in `menus_ui.rs` (`an_icon_tip_is_due_at_once`, `a_name_tip_shows_after_its_rest_and_only_once`,
+`a_name_tip_is_warm_just_after_a_tip_went`) and `ui_tests::flows` (`an_icon_tip_shows_on_the_first_hover_frame`,
+`a_name_tip_waits_its_rest_and_is_centred_under_the_tab`). Source: Max, 2026-12-18 ("appear immediately for icon
+tooltips ... a small delay for name tooltips, for example hovering on a tab and seeing the full path").
+
+1771. **A leave hides only at the end of its round of hover changes.** Slint tells the item the pointer entered before
+the one it left (`send_exit_events` runs after the new item's event), so on a move straight from one tab onto the next
+the old tab's leave came after the new tab's request and wiped it: the next tab showed no tip at all. A leave (an
+empty text) now only marks the round; a zero timer (`tip_round`) settles it after every change handler of the round,
+and a leave with a request beside it hides nothing. Held by `a_tip_follows_the_pointer_to_the_next_item_at_once`
+(both orders) and `a_tip_follows_the_pointer_from_tab_to_tab_at_once` (flow; it fails with a leave that hides at once).
+
+1772. **A tip is drawn at its final place from its first frame.** The bubble's `x` and `y` were animated (120 ms) and it
+leaned 2 px in from its side, so each tip slid from where the last one had been and then settled a couple of px: the
+quick view's Codex logo tip "appears then adjusts itself". Its place is now never animated; it only fades in. The text
+is set and measured before the place is worked out, so the size the place is made from is the drawn size. Held by
+`a_tip_never_moves_after_its_first_frame` (flow: the drawn place equals the placed one from the first frame and 8, 16,
+40 and 200 ms later, for an icon tip, a name tip elsewhere, and a switch straight between them; it fails with the
+animated place). Source: Max, 2026-12-18.
+
+1773. **A move over the same item keeps its tip; the wheel takes it away and keeps tips quiet until the pointer moves.**
+Every pointer move in the window reaches `AppCtl::on_cursor`, which used to hide a shown tip. With a 1 s rest that
+went unseen; with an icon's tip shown at once, the next pixel of travel over the icon would take it away for good. The
+item's own leave hides it now (rule 1771), and a press, a key or focus lost as before. A wheel turn (`tip_wheel`, from
+the window's `MouseWheel`) hides the tip and hushes `TipHost` until the next move, so items scrolled under a still
+pointer pop no tips; a tip asked for meanwhile shows on that move. Held by
+`after_the_wheel_no_tip_shows_until_the_pointer_moves` (`menus_ui.rs`) and
+`a_move_keeps_a_tip_and_the_wheel_quiets_tips_until_the_next_move` (flow). Source: the task's "hide on press, on
+scroll, on leave", 2026-12-18.
+
+1774. **A tip whose leave never comes still goes.** Since rule 1773 a move no longer hides a tip, so a tip lived on
+its item's leave. An item that goes or moves under a still pointer (a tab that closes by itself, a row that reorders)
+never tells Slint's leave, and the updater's disabled Cancel sent no leave at all: its tip stayed until a press. Now
+`AppCtl::on_cursor` drops the tip (shown or waited on) once the pointer is more than 8 px outside its item's box
+(`TipHost::strayed`), the Cancel tip sends a leave and names its own box, and a leave the zero timer could not settle
+(the controller busy) settles on the next tick. Held by `a_tip_goes_when_the_pointer_strays_from_its_item`
+(`menus_ui.rs`). Source: review of #423, 2026-12-18.

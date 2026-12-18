@@ -11,6 +11,7 @@ import { Glyphs } from "glyphs.slint";
 import { QuickRow, QuickPick, QuickAi, TempSheetLook, QuickAccount } from "types.slint";
 import { DialogButton } from "dialog.slint";
 import { AccountAvatar } from "account_avatar.slint";
+import { TipKind } from "tip.slint";
 
 // The ink of a tone: 0 neutral, 1 warn (80 % and over), 2 danger (95 % and over), rule 1406.
 global QuickInk {
@@ -50,7 +51,7 @@ export component QuickSegmented inherits Rectangle {
     // A fixed cell width; 0px shares the width.
     in property <length> cell: 0px;
     callback picked(string);
-    callback tip(string, length, length, length, length);
+    callback tip(string, length, length, length, length, TipKind);
     property <int> n: max(1, root.items.length);
     property <length> w: root.cell > 0px ? root.cell : (root.width - 2px - root.n * 2px) / root.n;
     height: 22px;
@@ -95,9 +96,9 @@ export component QuickSegmented inherits Rectangle {
     property <string> lit-name: root.lit >= 0 && root.lit < root.items.length && root.items[root.lit].logo >= 0 ? root.items[root.lit].name : "";
     function ask-tip() {
         if root.lit-name != "" {
-            root.tip(root.lit-name, root.absolute-position.x + Px.snap(2px + root.lit * (root.w + 2px)), root.absolute-position.y + 2px, Px.snap(root.w), 18px);
+            root.tip(root.lit-name, root.absolute-position.x + Px.snap(2px + root.lit * (root.w + 2px)), root.absolute-position.y + 2px, Px.snap(root.w), 18px, TipKind.icon);
         } else {
-            root.tip("", 0px, 0px, 0px, 0px);
+            root.tip("", 0px, 0px, 0px, 0px, TipKind.icon);
         }
     }
     changed lit => { root.ask-tip(); }
@@ -355,7 +356,7 @@ export component QuickViewCard inherits Rectangle {
     callback account-clicked(length, length, length, length);
     callback clicked();
     callback ai-picked(string);
-    callback tip(string, length, length, length, length);
+    callback tip(string, length, length, length, length, TipKind);
     out property <length> want-h: min(root.content-h, root.max-h);
     out property <bool> has-focus: fs.has-focus;
     out property <bool> ring: fs.has-focus && root.kb-focus;
@@ -497,7 +498,7 @@ export component QuickViewCard inherits Rectangle {
             tabs: true;
             selected: root.ai-sel;
             picked(id) => { root.ai-picked(id); }
-            tip(t, x, y, w, h) => { root.tip(t, x, y, w, h); }
+            tip(t, x, y, w, h, tk) => { root.tip(t, x, y, w, h, tk); }
         }
     }
     fs := FocusScope {
@@ -790,7 +791,7 @@ export component QuickViewPopover inherits Rectangle {
     in property <[QuickAi]> ais;
     in property <int> ai-sel: -1;
     callback ai-picked(string);
-    callback tip(string, length, length, length, length);
+    callback tip(string, length, length, length, length, TipKind);
     property <length> strip-h: root.ais.length > 1 ? 30px : 0px;
     callback dismissed();
     callback outside-right(length, length);
@@ -920,7 +921,7 @@ export component QuickViewPopover inherits Rectangle {
                 root.ai-picked(id);
                 fs.focus();
             }
-            tip(t, x, y, w, h) => { root.tip(t, x, y, w, h); }
+            tip(t, x, y, w, h, tk) => { root.tip(t, x, y, w, h, tk); }
         }
 
         list-view := Flickable {

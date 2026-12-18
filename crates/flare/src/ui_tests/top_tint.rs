@@ -240,7 +240,7 @@ fn a_labelled_button_is_wider_shows_its_words_and_asks_for_no_tooltip() {
         {
             let t = tips.clone();
             h.comp
-                .on_tip_request(move |s, _, _, _, _| t.borrow_mut().push(s.to_string()));
+                .on_tip_request(move |s, _, _, _, _, _| t.borrow_mut().push(s.to_string()));
         }
         let mut icon = labelled(false);
         icon[0].label = "".into();

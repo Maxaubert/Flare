@@ -24,6 +24,7 @@ import { SetMachineHead, SetMachineRow, MachineAddDialog, SharingAskDialog } fro
 import { SetAccountHead, SetAccountRow } from "accounts.slint";
 import { AppIconStrip } from "app_icons.slint";
 import { SetNotice } from "notice.slint";
+import { TipKind } from "../tip.slint";
 
 export global SettingsBridge {
     // data, all computed by Rust
@@ -204,7 +205,7 @@ export global SettingsBridge {
     // frame-resized never fires): the Rust-snapped layout is laid out again.
     callback scale-changed();
     callback escape-unhandled();
-    callback tip(string, length, length, length, length);
+    callback tip(string, length, length, length, length, TipKind);
     // A Dictation model row says what it drew (its mark, name and buttons); the e2e reads it.
     callback row-look(RowLook);
     // out, for Rust and the tests
@@ -232,7 +233,7 @@ component RowControls inherits HorizontalLayout {
             title: b.tip;
             warn: b.warn;
             clicked => { SettingsBridge.row-button(root.data.id, b.id); }
-            tip(t, x, y, w, h) => { SettingsBridge.tip(t, x, y, w, h); }
+            tip(t, x, y, w, h, tk) => { SettingsBridge.tip(t, x, y, w, h, tk); }
         }
     }
     // The app icon picker's row (rules 1230, 1263 and 1264) draws nothing here but its Restart Explorer button on
@@ -294,7 +295,7 @@ component RowControls inherits HorizontalLayout {
         alignment: center;
         DictLimitedMark {
             text: root.data.row-tip;
-            tip(t, x, y, w, h) => { SettingsBridge.tip(t, x, y, w, h); }
+            tip(t, x, y, w, h, tk) => { SettingsBridge.tip(t, x, y, w, h, tk); }
         }
     }
     if root.data.kind == SetKind.key: VerticalLayout {
@@ -337,7 +338,7 @@ component RowControls inherits HorizontalLayout {
             open: SettingsBridge.select-open && SettingsBridge.select-row == root.data.id;
             test-clicked => { SettingsBridge.row-button(root.data.id, "test"); }
             open-request(x, y, w, h) => { SettingsBridge.select-open-request(root.data.id, Px.snap(x), Px.snap(y), Px.snap(x + w) - Px.snap(x), Px.snap(y + h) - Px.snap(y)); }
-            tip(t, x, y, w, h) => { SettingsBridge.tip(t, x, y, w, h); }
+            tip(t, x, y, w, h, tk) => { SettingsBridge.tip(t, x, y, w, h, tk); }
         }
     }
     if root.data.kind == SetKind.select: VerticalLayout {
@@ -378,7 +379,7 @@ component RowControls inherits HorizontalLayout {
             committed => { SettingsBridge.colour-committed(root.data.id); }
             escape-key => { SettingsBridge.colour-escape(root.data.id); }
             swatch-clicked(x, y, w, h) => { SettingsBridge.colour-swatch(root.data.id, Px.snap(x), Px.snap(y), Px.snap(x + w) - Px.snap(x), Px.snap(y + h) - Px.snap(y)); }
-            tip(t, x, y, w, h) => { SettingsBridge.tip(t, x, y, w, h); }
+            tip(t, x, y, w, h, tk) => { SettingsBridge.tip(t, x, y, w, h, tk); }
         }
     }
     // A window colour as a menu of named colours (theme menus, rule 1750): `value` is the pick, `colour` the colour in
@@ -481,7 +482,7 @@ component RowControls inherits HorizontalLayout {
                     SettingsBridge.stepper-focus-id = "";
                 }
             }
-            tip(t, x, y, w, h) => { SettingsBridge.tip(t, x, y, w, h); }
+            tip(t, x, y, w, h, tk) => { SettingsBridge.tip(t, x, y, w, h, tk); }
         }
     }
     if root.data.kind == SetKind.colour && root.data.reset: VerticalLayout {
@@ -518,7 +519,7 @@ component RowControls inherits HorizontalLayout {
             committed => { SettingsBridge.colour-committed(root.data.id); }
             escape-key => { SettingsBridge.colour-escape(root.data.id); }
             swatch-clicked(x, y, w, h) => { SettingsBridge.colour-swatch(root.data.id, Px.snap(x), Px.snap(y), Px.snap(x + w) - Px.snap(x), Px.snap(y + h) - Px.snap(y)); }
-            tip(t, x, y, w, h) => { SettingsBridge.tip(t, x, y, w, h); }
+            tip(t, x, y, w, h, tk) => { SettingsBridge.tip(t, x, y, w, h, tk); }
         }
     }
     if root.data.kind == SetKind.text: VerticalLayout {
@@ -546,7 +547,7 @@ component RowControls inherits HorizontalLayout {
             dirty: root.data.save-dirty;
             title: root.data.save-title;
             clicked => { SettingsBridge.save-clicked(root.data.id); }
-            tip(t, x, y, w, h) => { SettingsBridge.tip(t, x, y, w, h); }
+            tip(t, x, y, w, h, tk) => { SettingsBridge.tip(t, x, y, w, h, tk); }
         }
     }
     for b[bi] in root.data.buttons: VerticalLayout {
@@ -573,7 +574,7 @@ component RowControls inherits HorizontalLayout {
             title: b.tip;
             warn: b.warn;
             clicked => { SettingsBridge.row-button(root.data.id, b.id); }
-            tip(t, x, y, w, h) => { SettingsBridge.tip(t, x, y, w, h); }
+            tip(t, x, y, w, h, tk) => { SettingsBridge.tip(t, x, y, w, h, tk); }
         }
     }
 }
@@ -640,7 +641,7 @@ export component SettingsView inherits Rectangle {
             SettingsBridge.frame-resized(w, h);
         }
         escape-unhandled => { SettingsBridge.escape-unhandled(); }
-        tip(t, x, y, w, h) => { SettingsBridge.tip(t, x, y, w, h); }
+        tip(t, x, y, w, h, tk) => { SettingsBridge.tip(t, x, y, w, h, tk); }
 
         for section in SettingsBridge.sections: Rectangle {
             x: 0px;
@@ -662,7 +663,7 @@ export component SettingsView inherits Rectangle {
                 dirty: section.action-dirty;
                 title: section.action-title;
                 clicked => { SettingsBridge.save-clicked(section.id); }
-                tip(t, x, y, w, h) => { SettingsBridge.tip(t, x, y, w, h); }
+                tip(t, x, y, w, h, tk) => { SettingsBridge.tip(t, x, y, w, h, tk); }
             }
             SetPanel {
                 x: fr.content-x;
@@ -702,7 +703,7 @@ export component SettingsView inherits Rectangle {
                                 SettingsBridge.row-button(row.id, "tap");
                             }
                         }
-                        tip(t, x, y, w, h) => { SettingsBridge.tip(t, x, y, w, h); }
+                        tip(t, x, y, w, h, tk) => { SettingsBridge.tip(t, x, y, w, h, tk); }
                         RowControls { data: row; }
                     }
                     if row.block == BlockKind.row && row.kind == SetKind.icons: Rectangle {
@@ -728,7 +729,7 @@ export component SettingsView inherits Rectangle {
                             value: row.value;
                             label: row.label;
                             picked(id) => { SettingsBridge.row-choose(row.id, id); }
-                            tip(t, x, y, w, h) => { SettingsBridge.tip(t, x, y, w, h); }
+                            tip(t, x, y, w, h, tk) => { SettingsBridge.tip(t, x, y, w, h, tk); }
                         }
                     }
                     if row.block == BlockKind.model: DictModelRow {
@@ -737,7 +738,7 @@ export component SettingsView inherits Rectangle {
                         first: i == 0;
                         data: row;
                         pressed(b) => { SettingsBridge.row-button(row.id, b); }
-                        tip(t, x, y, w, h) => { SettingsBridge.tip(t, x, y, w, h); }
+                        tip(t, x, y, w, h, tk) => { SettingsBridge.tip(t, x, y, w, h, tk); }
                         look(l) => { SettingsBridge.row-look(l); }
                     }
                     // A tick list's line (rule 1532): its press is the row's switch, as a switch row's is.
@@ -861,7 +862,7 @@ export component SettingsPreview inherits Window {
         well-swatch(k, x, y, w, h) => { SettingsBridge.editor-well-swatch(k, x, y, w, h); }
         save => { SettingsBridge.editor-save(); }
         cancel => { SettingsBridge.editor-cancel(); }
-        tip(t, x, y, w, h) => { SettingsBridge.tip(t, x, y, w, h); }
+        tip(t, x, y, w, h, tk) => { SettingsBridge.tip(t, x, y, w, h, tk); }
     }
     AskThree {
         width: parent.width;
@@ -1001,6 +1002,6 @@ export component SettingsPreview inherits Window {
         escape-pressed => { SettingsBridge.swatch-back = SettingsBridge.picker-label; SettingsBridge.picker-escape(); }
         outside-pressed => { SettingsBridge.picker-outside(); }
         focus-left => { SettingsBridge.picker-focus-left(); }
-        tip(t, x, y, w, h) => { SettingsBridge.tip(t, x, y, w, h); }
+        tip(t, x, y, w, h, tk) => { SettingsBridge.tip(t, x, y, w, h, tk); }
     }
 }

@@ -78,9 +78,15 @@ fn the_arrow_points_at_the_item_on_every_side_at_every_scale() {
             (Left, 3, (500.0, vh - h)),
         ];
         for (prefer, side, (x, y)) in places {
-            f.ctl
-                .borrow_mut()
-                .tip_request_toward("A name long enough", x, y, w, h, Some(prefer));
+            f.ctl.borrow_mut().tip_request_toward(
+                "A name long enough",
+                x,
+                y,
+                w,
+                h,
+                TipKind::Name,
+                Some(prefer),
+            );
             rest(&f);
             let c = &f.h.comp;
             assert!(c.get_tip_visible());
@@ -128,9 +134,15 @@ fn a_tip_appears_at_its_item_and_never_slides_from_the_last_one() {
             let f = window(scale);
             let c = &f.h.comp;
             let show = |text: &str, x: f32, y: f32| {
-                f.ctl
-                    .borrow_mut()
-                    .tip_request_toward(text, x, y, 32.0, 28.0, Some(prefer));
+                f.ctl.borrow_mut().tip_request_toward(
+                    text,
+                    x,
+                    y,
+                    32.0,
+                    28.0,
+                    TipKind::Name,
+                    Some(prefer),
+                );
                 f.clock.set(f.clock.get() + 1001);
                 f.ctl.borrow_mut().tick();
                 assert!(c.get_tip_visible());
@@ -270,6 +282,7 @@ fn screenshots_of_the_tips() {
             4.0,
             32.0,
             28.0,
+            TipKind::Name,
             None,
         );
         rest(&f);
