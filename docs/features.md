@@ -332,6 +332,10 @@ are added as milestones land.
 - **Mouse reporting.** A program that owns the mouse gets press, release, motion and wheel as bytes;
   a right click still opens the menu, and a report never marks the tab as typed. Shift gives the
   selection back. Held by `a_mouse_program_gets_reports_and_shift_selects` and `write_report_is_not_typing`.
+- **Shift+wheel scrolls the scrollback under a mouse program.** On the main screen, Shift+wheel moves
+  Flare's view even when the program owns the mouse (for example AGY's question); the alternate screen
+  keeps its reports and arrows (rule 1710). Held by
+  `shift_wheel_scrolls_the_view_under_a_mouse_program_on_the_main_screen`.
 - **IME caret hold.** A key opens a 250 ms window that holds the caret on the input line for IME and
   screen readers; it is released on the alternate screen, a resize, a buffer change or scrollback.
   Held by `the_hold_is_released_on_the_alternate_screen_a_resize_and_scrollback` and the flare-term `caret_hold.rs` tests.

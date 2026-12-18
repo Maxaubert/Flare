@@ -558,18 +558,19 @@ impl TermHandle {
 
     /// `notches` > 0 is wheel up. Never typing, never snaps the view. True when the view itself
     /// moved: no output follows such a scroll, so the window must ask for the redraw (the GPU
-    /// path paints only on a request, M10 Task 70).
-    pub fn wheel(&self, notches: i32, col: usize, row: usize) -> bool {
-        self.wheel_step(notches, false, col, row)
+    /// path paints only on a request, M10 Task 70). With `shift` held the main screen's view
+    /// moves even when a program owns the mouse (rule 1710).
+    pub fn wheel(&self, notches: i32, col: usize, row: usize, shift: bool) -> bool {
+        self.wheel_step(notches, false, col, row, shift)
     }
 
     /// A macOS trackpad drag in whole lines (`lines` > 0 is up): the [`wheel`](Self::wheel) rules,
     /// one line a line (rule 1129). True when the view itself moved.
-    pub fn wheel_lines(&self, lines: i32, col: usize, row: usize) -> bool {
-        self.wheel_step(lines, true, col, row)
+    pub fn wheel_lines(&self, lines: i32, col: usize, row: usize, shift: bool) -> bool {
+        self.wheel_step(lines, true, col, row, shift)
     }
 
-    fn wheel_step(&self, steps: i32, lines: bool, col: usize, row: usize) -> bool {
+    fn wheel_step(&self, steps: i32, lines: bool, col: usize, row: usize, shift: bool) -> bool {
         let m = self.mode();
         let ctx = WheelContext {
             mouse: m.mouse,
@@ -577,6 +578,7 @@ impl TermHandle {
             alt_screen: m.alt_screen,
             alternate_scroll: m.alternate_scroll,
             app_cursor: m.app_cursor,
+            shift,
         };
         let action = if lines {
             crate::wheel::wheel_lines_action(steps, &ctx, col, row)
@@ -729,6 +731,7 @@ impl TermHandle {
                     alt_screen: mode.alt_screen,
                     alternate_scroll: mode.alternate_scroll,
                     app_cursor: mode.app_cursor,
+                    shift: false,
                 };
                 let notch = if m.act == RemoteMouseAct::WheelUp {
                     1
@@ -1752,7 +1755,7 @@ mod tests {
     fn a_key_snaps_the_view_back_to_the_bottom() {
         let t = T::started();
         feed_lines(&t, 100);
-        t.h.wheel(2, 0, 0);
+        t.h.wheel(2, 0, 0, false);
         assert!(t.h.emu.lock().display_offset() > 0);
         t.h.send_key(&key_a());
         assert_eq!(t.h.emu.lock().display_offset(), 0);
@@ -1788,13 +1791,51 @@ mod tests {
     fn the_wheel_scrolls_the_normal_screen_and_sends_arrows_on_the_alt_screen() {
         let t = T::started();
         feed_lines(&t, 100);
-        t.h.wheel(1, 0, 0);
+        t.h.wheel(1, 0, 0, false);
         assert_eq!(t.h.emu.lock().display_offset(), 3);
         t.fake().feed(b"\x1b[?1049h");
         wait_until("the alt screen", || t.h.mode().alt_screen);
-        t.h.wheel(1, 0, 0);
+        t.h.wheel(1, 0, 0, false);
         wait_until("arrows", || {
             t.fake().written().ends_with(b"\x1b[A\x1b[A\x1b[A")
+        });
+        assert!(t.h.last_typed().is_none());
+    }
+
+    /// Rule 1710: a program that owns the mouse on the main screen (AGY's question) gets the plain
+    /// wheel as reports, but Shift+wheel moves Flare's view and writes nothing; on the alternate
+    /// screen Shift+wheel is a report as before.
+    #[test]
+    fn shift_wheel_scrolls_the_view_under_a_mouse_program_on_the_main_screen() {
+        let t = T::started();
+        feed_lines(&t, 100);
+        t.fake().feed(b"\x1b[?1000h\x1b[?1006h");
+        wait_until("mouse tracking", || {
+            t.h.mode().mouse != crate::click_caret::MouseTracking::None && t.h.mode().sgr_mouse
+        });
+        let before = t.fake().written().len();
+        assert!(t.h.wheel(1, 0, 0, true), "the view moved");
+        assert_eq!(t.h.emu.lock().display_offset(), 3);
+        assert!(t.h.wheel_lines(-1, 0, 0, true), "a Mac line moves it too");
+        assert_eq!(t.h.emu.lock().display_offset(), 2);
+        assert_eq!(
+            t.fake().written().len(),
+            before,
+            "no report for Shift+wheel"
+        );
+        assert!(!t.h.wheel(1, 0, 0, false));
+        wait_until("a plain wheel report", || {
+            t.fake().written().ends_with(b"\x1b[<64;1;1M")
+        });
+        t.fake().feed(b"\x1b[?1049h");
+        wait_until("the alt screen", || t.h.mode().alt_screen);
+        let n = t.fake().written().len();
+        assert!(
+            !t.h.wheel(-1, 0, 0, true),
+            "the alt screen has no view to move"
+        );
+        wait_until("a Shift+wheel report on the alt screen", || {
+            t.fake().written().len() > n && t.fake().written().ends_with(b"\x1b[<65;1;1M")
         });
         assert!(t.h.last_typed().is_none());
     }
@@ -1803,11 +1844,14 @@ mod tests {
     fn a_wheel_says_when_the_view_moved_so_the_window_can_redraw() {
         let t = T::started();
         feed_lines(&t, 100);
-        assert!(t.h.wheel(1, 0, 0), "a scroll of the view must be reported");
+        assert!(
+            t.h.wheel(1, 0, 0, false),
+            "a scroll of the view must be reported"
+        );
         t.fake().feed(b"\x1b[?1049h");
         wait_until("the alt screen", || t.h.mode().alt_screen);
         assert!(
-            !t.h.wheel(1, 0, 0),
+            !t.h.wheel(1, 0, 0, false),
             "arrows sent to the program are not a view change"
         );
     }
