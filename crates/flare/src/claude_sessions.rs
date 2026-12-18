@@ -247,7 +247,11 @@ pub fn tab_rows(
         } else {
             (COMPACT_TAB, Pick::CompactTab)
         };
-        let hint = if queued || t.busy { AFTER_TURN } else { &context };
+        let hint = if queued || t.busy {
+            AFTER_TURN
+        } else {
+            &context
+        };
         children.push(row(label, hint, false, pick));
         let hint = if t.busy { ASKS_FIRST } else { "" };
         children.push(row(END_TAB, hint, false, Pick::EndTab));
