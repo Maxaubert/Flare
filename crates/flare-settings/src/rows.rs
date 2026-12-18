@@ -546,7 +546,7 @@ pub const APP_OPTIONS: [RowDef; 25] = [
     RowDef {
         id: "window-surface",
         label: "Surface colour",
-        sub: "Tabs, cards and panels.",
+        sub: "Paints tab cards and settings cards.",
         section: "theme",
         page: "appearance",
         icon: "brush",
