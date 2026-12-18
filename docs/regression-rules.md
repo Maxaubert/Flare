@@ -7354,7 +7354,8 @@ the per-call `anthropic-ratelimit-unified-*` reading, so a limit is normally see
 usage call backs off, and a reading in the 45 s after a switch is dropped) or at the first refused turn, and a 429
 that Claude's retries hide. Only local, non-WSL tabs that read the live login count (a remote machine's or WSL's
 Claude is on another login). Held by `without_the_relay_the_usage_call_switches_at_the_limit`,
-`a_rate_limit_stop_switches_by_itself_once` and `switching_by_itself_keeps_the_usage_call_running`.
+`a_rate_limit_stop_switches_by_itself_once`, `switching_by_itself_keeps_the_usage_call_running` and
+`the_usage_calls_answer_at_the_limit_switches_by_itself`.
 
 1734. **A tab moves the old way only when it does not read the live login.** By default a Claude tab with no
 `CLAUDE_CONFIG_DIR` and no relay address of its own follows a switch and is never ended; one with a Claude folder, or

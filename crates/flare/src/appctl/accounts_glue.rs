@@ -275,7 +275,9 @@ impl AppCtl {
             self.quick.api.poke();
         }
         let on = flare_settings::agent_prefs::auto_switch_on(&self.deps.prefs);
-        self.auto_poll_step(on && several_claude(&hub.borrow()));
+        // The hub is not held across the redraw `auto_poll_step` may run.
+        let several = several_claude(&hub.borrow());
+        self.auto_poll_step(on && several);
         // The relay fallback's usage headers (rule 1731), only while it runs.
         let relay = hub.borrow().relay_on();
         for seen in relay
