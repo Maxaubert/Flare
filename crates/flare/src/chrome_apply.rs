@@ -71,7 +71,7 @@ token_table! {
 }
 
 /// Flare's own inks (`FLARE_EXTRA_TOKENS`, in order) and the Slint property each one drives.
-const EXTRA_TABLE: [(&str, &str); 8] = [
+const EXTRA_TABLE: [(&str, &str); 12] = [
     ("--f-secondary-text", "secondary-text"),
     ("--f-secondary-icon", "secondary-icon"),
     ("--f-accent-ink", "accent-ink"),
@@ -80,6 +80,10 @@ const EXTRA_TABLE: [(&str, &str); 8] = [
     ("--f-track", "track-off"),
     ("--f-warn", "warn"),
     ("--f-danger", "danger"),
+    ("--f-surface", "surface"),
+    ("--f-surface-hover", "surface-hover"),
+    ("--f-surface-band", "surface-band"),
+    ("--f-surface-tile", "surface-tile"),
 ];
 
 static WARNED: AtomicBool = AtomicBool::new(false);
@@ -138,9 +142,14 @@ pub fn apply_chrome(app: &AppWindow, look: &AppliedLook) {
             "pressed-text" => theme.set_pressed_text(c),
             "warn" => theme.set_warn(c),
             "danger" => theme.set_danger(c),
+            "surface" => theme.set_surface(c),
+            "surface-hover" => theme.set_surface_hover(c),
+            "surface-band" => theme.set_surface_band(c),
+            "surface-tile" => theme.set_surface_tile(c),
             _ => theme.set_track_off(c),
         }
     }
+    theme.set_surface_picked(look.chrome.surface_picked);
     theme.set_light(look.light);
     // The conversation panels' diff inks are the theme's terminal green and red (stage 6).
     let pal = palette_of(&look.term);
@@ -234,6 +243,7 @@ mod tests {
             background: None,
             accent: None,
             secondary: None,
+            surface: None,
             edges: DEFAULT_WINDOW_EDGES,
         })
     }
@@ -346,6 +356,7 @@ mod tests {
             background: None,
             accent: None,
             secondary: None,
+            surface: None,
             edges: DEFAULT_WINDOW_EDGES,
         });
         assert_eq!(

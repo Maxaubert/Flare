@@ -51,7 +51,7 @@ use crate::theme_scene::{SAMPLE_STREAM, StreamSource, scene_font, scene_look};
 use crate::update_ctl::{PostEvents, UpdateCtl, UpdateDeps, UpdateMsg};
 use crate::{AppWindow, MarkMotion, SetKind, SettingsBridge};
 use flare_settings::pages::DEFAULT_PAGE;
-use flare_settings::window_colours::ACCENT;
+use flare_settings::window_colours::{ACCENT, SURFACE};
 use flare_term::keys::KeyEvent;
 
 /// The line the live tab types; its echo and its output both show it on screen.
@@ -1272,6 +1272,10 @@ impl Scene {
     /// in-memory store and fixed ports, and everything is driven through its own callbacks.
     pub(crate) fn stage_settings(&self, args: &Args) -> Result<(), String> {
         let scene = args.scene.as_deref().unwrap_or_default();
+        // `--surface` is shown on the Appearance page too: the scene's store is in memory, so this writes nothing.
+        if let Some(surface) = &args.look.surface {
+            SURFACE.set(&self.prefs, Some(surface));
+        }
         if is_dictation_page_scene(scene) {
             // Base in use, Small at half its download, the rest not downloaded; the question open on the third scene.
             crate::dictation_ctl::scene_page(

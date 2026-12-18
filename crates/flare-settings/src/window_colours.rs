@@ -1,4 +1,4 @@
-//! Background, accent, secondary and the edges preference (Task 15).
+//! Background, accent, secondary, surface and the edges preference (Task 15; surface 2026-12-17).
 //!
 //! The window colours are this app's own picks over a theme: unset means the theme's own, set is a
 //! six or eight digit hex, anything else in the store reads as unset. The edges setting is the
@@ -23,6 +23,10 @@ pub const BACKGROUND: ColourPref = ColourPref {
 pub const SECONDARY: ColourPref = ColourPref {
     key: "flare.window.secondary",
 };
+/// The raised surfaces: the tab cards, the settings cards and the quick view's cards (2026-12-17).
+pub const SURFACE: ColourPref = ColourPref {
+    key: "flare.window.surface",
+};
 
 impl ColourPref {
     /// The stored colour in its canonical form, or None to follow the theme.
@@ -44,18 +48,20 @@ impl ColourPref {
     }
 }
 
-/// The three window colours; each None follows the theme.
+/// The four window colours; each None follows the theme.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WindowColours {
     pub background: Option<String>,
     pub accent: Option<String>,
     pub secondary: Option<String>,
+    pub surface: Option<String>,
 }
 
 pub const NO_COLOURS: WindowColours = WindowColours {
     background: None,
     accent: None,
     secondary: None,
+    surface: None,
 };
 
 pub fn read_window_colours(s: &PrefStore) -> WindowColours {
@@ -63,6 +69,7 @@ pub fn read_window_colours(s: &PrefStore) -> WindowColours {
         background: BACKGROUND.get(s),
         accent: ACCENT.get(s),
         secondary: SECONDARY.get(s),
+        surface: SURFACE.get(s),
     }
 }
 
@@ -70,14 +77,15 @@ pub fn set_window_colours(s: &PrefStore, c: &WindowColours) {
     BACKGROUND.set(s, c.background.as_deref());
     ACCENT.set(s, c.accent.as_deref());
     SECONDARY.set(s, c.secondary.as_deref());
+    SURFACE.set(s, c.surface.as_deref());
 }
 
-/// Subscribes one callback to all three colour keys; the returned subscriptions stop them.
+/// Subscribes one callback to all four colour keys; the returned subscriptions stop them.
 pub fn on_any_window_colour_change(
     s: &PrefStore,
     cb: impl Fn() + Send + Sync + Clone + 'static,
 ) -> Vec<Subscription> {
-    [&ACCENT, &BACKGROUND, &SECONDARY]
+    [&ACCENT, &BACKGROUND, &SECONDARY, &SURFACE]
         .iter()
         .map(|p| p.on_change(s, cb.clone()))
         .collect()
@@ -106,6 +114,7 @@ pub fn valid_colours(v: &serde_json::Value) -> WindowColours {
         background: field(v.get("background")),
         accent: field(v.get("accent")),
         secondary: field(v.get("secondary")),
+        surface: field(v.get("surface")),
     }
 }
 
@@ -128,11 +137,13 @@ pub fn set_custom_window_colours(s: &PrefStore, c: Option<&WindowColours>) {
                 "background": c.background,
                 "accent": c.accent,
                 "secondary": c.secondary,
+                "surface": c.surface,
             }));
             let json = serde_json::json!({
                 "background": v.background,
                 "accent": v.accent,
                 "secondary": v.secondary,
+                "surface": v.surface,
             });
             s.set(CUSTOM_COLOURS_KEY, &json.to_string());
         }
@@ -146,8 +157,34 @@ pub fn colours_differ(now: &WindowColours, kept: &WindowColours) -> bool {
         background: c.background.as_deref().and_then(valid_hex),
         accent: c.accent.as_deref().and_then(valid_hex),
         secondary: c.secondary.as_deref().and_then(valid_hex),
+        surface: c.surface.as_deref().and_then(valid_hex),
     };
     norm(now) != norm(kept)
+}
+
+/// Whether two colours are the same colour: case, `#rgb` against `#rrggbb` and an `ff` alpha against none all
+/// compare equal. Anything that is not a colour equals nothing.
+pub fn same_colour(a: &str, b: &str) -> bool {
+    use flare_theme::colour::{parse_colour, to_stored};
+    match (parse_colour(a), parse_colour(b)) {
+        (Some(x), Some(y)) => to_stored(&x) == to_stored(&y),
+        _ => false,
+    }
+}
+
+/// The picks with each one that equals the theme's own colour (`own`, field by field) read as no pick: such a
+/// pick paints what the theme paints, so it is not a change to show a Reset for or to save.
+pub fn without_theme_equal(c: &WindowColours, own: &WindowColours) -> WindowColours {
+    let keep = |pick: &Option<String>, theme: &Option<String>| match (pick, theme) {
+        (Some(p), Some(t)) if same_colour(p, t) => None,
+        _ => pick.clone(),
+    };
+    WindowColours {
+        background: keep(&c.background, &own.background),
+        accent: keep(&c.accent, &own.accent),
+        secondary: keep(&c.secondary, &own.secondary),
+        surface: keep(&c.surface, &own.surface),
+    }
 }
 
 pub fn window_edges(s: &PrefStore) -> WindowEdges {
@@ -297,6 +334,7 @@ mod tests {
             background: Some("#101010".into()),
             accent: None,
             secondary: Some("#2a2a2a".into()),
+            surface: None,
         };
         set_window_colours(&s, &c);
         assert_eq!(read_window_colours(&s), c);
@@ -329,6 +367,7 @@ mod tests {
             background: Some("#101010".into()),
             accent: None,
             secondary: Some("#2A2A2A".into()),
+            surface: None,
         };
         set_custom_window_colours(&s, Some(&kept));
         assert_eq!(
@@ -337,6 +376,7 @@ mod tests {
                 background: Some("#101010".into()),
                 accent: None,
                 secondary: Some("#2a2a2a".into()),
+                surface: None,
             }
         );
         set_custom_window_colours(&s, None);
@@ -356,6 +396,7 @@ mod tests {
                 background: None,
                 accent: None,
                 secondary: Some("#abcdef".into()),
+                surface: None,
             }
         );
         assert_eq!(valid_colours(&json!("not an object")), NO_COLOURS);

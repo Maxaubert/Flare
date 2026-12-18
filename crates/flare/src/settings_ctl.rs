@@ -3561,6 +3561,7 @@ mod tests {
                 accent: "#fe8f34".into(),
                 background: "#101010".into(),
                 secondary: "#181818".into(),
+                surface: "#181818".into(),
             }),
             agent_colours: Rc::new(|| ["#111111".into(), "#222222".into(), "#333333".into()]),
             post,

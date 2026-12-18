@@ -3803,3 +3803,23 @@ able to see in the terminal that i'm in game mode since it's bad if it's left on
   in both layouts on three themes, the active tab, a theme change, the labelled button), `appctl::tests::mods_tests::
   plugin_chrome` (params, permissions, newest wins, a plugin turned off), the manifest and grant tests in `flare-mods`
   and `flare-ctl`, and `the_sample_plugins_are_valid`.
+
+## Window colours: Reset only for a real change, and a Surface colour, 2026-12-17
+
+Rules 1700 to 1704. Max, 2026-12-17: the Background row said Reset after he picked the theme's own `#000000`, and he
+asked for "a last colour option picker" for the tab backgrounds, the settings cards, the quick view's background and
+the like.
+
+- **Reset and Save changes.** A window colour row shows Reset only when its pick differs from the theme's colour (case,
+  `#rgb` and an `ff` alpha ignored). A pick equal to the theme's colour does not light Save changes either, inside
+  Custom and outside it.
+- **Surface colour.** A fourth window colour row, last: "Surface colour", "Tabs, cards and panels." (`flare.window.surface`,
+  opaque, saved into Custom with the others). Unpicked it shows the theme's own surface (the text at 3.6 percent on the
+  ground) and nothing on screen changes. Picked, it paints the sidebar's tab cards (hover and icon band as steps toward
+  the text), the Tab layout preview, the settings cards and icon tiles, and the settings form controls (`--p-control`)
+  and, on a dark theme, the chosen segment. The pick is kept when the text, the dim inks, the accent and the switch
+  track read on it, else it is moved only as far as their floors, so a vivid pick can be painted darker (on a dark
+  theme) than its swatch. Menus and dialogs (`--p-side-flat`) and the horizontal strip are not surfaces.
+  The quick view (on its own branches) takes it by painting its cards with `SurfaceInk.card` and `card-hover`.
+- **Developer flag.** `--surface <colour>` wears a Surface for one run, like `--secondary`; the headless settings scene
+  shows it on the Appearance page.

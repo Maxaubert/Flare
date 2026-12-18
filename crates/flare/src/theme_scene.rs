@@ -87,6 +87,7 @@ pub fn scene_look(o: &LookOverrides) -> Result<AppliedLook, String> {
         background: o.background.as_deref(),
         accent: o.accent.as_deref(),
         secondary: o.secondary.as_deref(),
+        surface: o.surface.as_deref(),
         edges: o.edges.unwrap_or(DEFAULT_WINDOW_EDGES),
     }))
 }

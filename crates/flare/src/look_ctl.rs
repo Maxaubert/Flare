@@ -346,6 +346,9 @@ impl LookCtl {
         if let Some(c) = &o.secondary {
             s.secondary = Some(c.clone());
         }
+        if let Some(c) = &o.surface {
+            s.surface = Some(c.clone());
+        }
         if let Some(e) = o.edges {
             s.edges = e;
         }

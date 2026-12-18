@@ -392,7 +392,11 @@ fn candidate(check: &Check, raw: &str) -> Option<String> {
         Check::ColoursJson => {
             let v: Value = serde_json::from_str(raw).ok()?;
             let c = valid_colours(&v);
-            if c.background.is_none() && c.accent.is_none() && c.secondary.is_none() {
+            if c.background.is_none()
+                && c.accent.is_none()
+                && c.secondary.is_none()
+                && c.surface.is_none()
+            {
                 return None;
             }
             colours_text(&c)

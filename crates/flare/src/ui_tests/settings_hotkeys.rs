@@ -68,6 +68,7 @@ fn fx_sized(scale: f32, w: u32, h: u32) -> Fx {
             accent: String::new(),
             background: String::new(),
             secondary: String::new(),
+            surface: String::new(),
         }),
         agent_colours: Rc::new(|| [String::new(), String::new(), String::new()]),
         post,

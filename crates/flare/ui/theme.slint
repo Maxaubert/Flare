@@ -60,6 +60,13 @@ export global Theme {
     in property <color> track-off: #5e5c59;      // --f-track (the OFF switch track, 3:1 on the ground)
     in property <color> warn: #f0a934;           // --f-warn (the quick view from 80 %, 4.5:1 on the sidebar, rule 1406)
     in property <color> danger: #ef4444;         // --f-danger (the quick view from 95 %, the Failed mark's red)
+    // The raised surfaces (the Surface colour, 2026-12-17): read through SurfaceInk, never directly.
+    in property <color> surface: #1e1e1e;        // --f-surface (a card at rest)
+    in property <color> surface-hover: #242423;  // --f-surface-hover (a card under the pointer)
+    in property <color> surface-band: #222222;   // --f-surface-band (a sidebar card's icon band)
+    in property <color> surface-tile: #232322;   // --f-surface-tile (a settings icon tile)
+    // A Surface colour is picked (ChromeTokens::surface_picked): false paints the surfaces as before.
+    in property <bool> surface-picked: false;
 
     // The window edge colour from edge_for (docs/material.md E4); transparent for none, maximised or full screen.
     in property <color> edge: transparent;
@@ -124,10 +131,21 @@ export global SettingsShape {
     out property <length> help-max-w: 1100px;
 }
 
+// The raised surfaces: the sidebar's tab cards (and their preview on the Tab layout row), the settings cards and icon
+// tiles, the quick view's cards. With no Surface picked each is the text at a low alpha over what lies beneath, exactly
+// as before (rule 1703); with one picked, the picked colour and steps toward the text from it (rule 1704).
+export global SurfaceInk {
+    out property <color> card: Theme.surface-picked ? Theme.surface : Theme.text.with-alpha(0.03);
+    out property <color> card-hover: Theme.surface-picked ? Theme.surface-hover : Theme.text.with-alpha(0.06);
+    out property <color> band: Theme.surface-picked ? Theme.surface-band : Theme.text.with-alpha(0.05);
+    out property <color> panel: Theme.surface-picked ? Theme.surface : Theme.text.with-alpha(0.036);
+    out property <color> tile: Theme.surface-picked ? Theme.surface-tile : Theme.text.with-alpha(0.06);
+}
+
 export global SettingsInk {
     // every one derived from Theme tokens, so a theme switch moves them with no code
-    out property <color> panel-fill: Theme.text.with-alpha(0.036);       // color-mix(text 3.6%, transparent)
-    out property <color> tile-fill: Theme.text.with-alpha(0.06);
+    out property <color> panel-fill: SurfaceInk.panel;       // color-mix(text 3.6%, transparent), or the picked Surface
+    out property <color> tile-fill: SurfaceInk.tile;
     out property <color> row-hover: Theme.text.with-alpha(0.025);
     out property <color> sub: Theme.dim.mix(Theme.text, 0.72);            // color-mix(dim 72%, text)
     out property <color> warn: Theme.light ? SettingsFixed.warn-light.mix(Theme.text, 0.75) : SettingsFixed.warn-dark.mix(Theme.text, 0.85);

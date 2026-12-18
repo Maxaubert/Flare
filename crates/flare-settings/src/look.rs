@@ -20,7 +20,7 @@ use crate::custom_theme::{
 };
 use crate::kv::{EnumPref, PrefStore, Subscription, bool_pref_get, bool_pref_set, on_any_change};
 use crate::window_colours::{
-    ACCENT, BACKGROUND, EDGES_KEY, NO_COLOURS, SECONDARY, custom_window_colours,
+    ACCENT, BACKGROUND, EDGES_KEY, NO_COLOURS, SECONDARY, SURFACE, custom_window_colours,
     read_window_colours, set_custom_window_colours, set_window_colours, window_edges,
 };
 
@@ -56,7 +56,7 @@ pub const CARET_SHAPES: [(&str, &str); 5] = [
 
 /// Every key on_look_change hears (the draft is heard besides): the theme, the custom theme, the font
 /// and its size, the caret, the indicator and the agent colours, the window colours, the edges.
-pub const LOOK_KEYS: [&str; 14] = [
+pub const LOOK_KEYS: [&str; 15] = [
     THEME_KEY,
     CUSTOM_KEY,
     FONT_KEY,
@@ -70,6 +70,7 @@ pub const LOOK_KEYS: [&str; 14] = [
     ACCENT.key,
     BACKGROUND.key,
     SECONDARY.key,
+    SURFACE.key,
     EDGES_KEY,
 ];
 
@@ -141,6 +142,7 @@ pub struct LookSnapshot {
     pub background: Option<String>,
     pub accent: Option<String>,
     pub secondary: Option<String>,
+    pub surface: Option<String>,
     pub edges: WindowEdges,
 }
 
@@ -154,6 +156,7 @@ impl LookSnapshot {
             background: self.background.as_deref(),
             accent: self.accent.as_deref(),
             secondary: self.secondary.as_deref(),
+            surface: self.surface.as_deref(),
             edges: self.edges,
         }
     }
@@ -447,6 +450,7 @@ impl LookStore {
             background: colours.background,
             accent: colours.accent,
             secondary: colours.secondary,
+            surface: colours.surface,
             edges: window_edges(&self.store),
         }
     }
@@ -929,6 +933,7 @@ mod tests {
             background: Some("#101010".into()),
             accent: Some("#ff8800".into()),
             secondary: Some("#2a2a2a".into()),
+            surface: None,
         };
         set_custom_window_colours(&p, Some(&kept));
         l.land_theme("nord", false);
@@ -945,6 +950,7 @@ mod tests {
             background: Some("#101010".into()),
             accent: None,
             secondary: None,
+            surface: None,
         };
         set_custom_window_colours(&p, Some(&kept));
         set_window_colours(&p, &kept);
@@ -990,6 +996,7 @@ mod tests {
             background: Some("#1a1b26"),
             accent: Some("#e07a2f"),
             secondary: Some("#2a2a2a"),
+            surface: None,
             edges: WindowEdges::Solid,
         });
         assert_eq!(l.look(), want);

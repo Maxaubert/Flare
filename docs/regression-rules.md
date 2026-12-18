@@ -8497,3 +8497,57 @@ and `the_planner_answers_the_form_in_a_max_like_fullscreen_session` (`measured_f
 without pause (a spinner, a Remote Control status) is still read and its question gets a digest. Held by
 `a_screen_that_never_stops_redrawing_is_still_read_within_the_max_wait` (`question_watch.rs`). Source: Max's live test
 2026-12-17, where the dot got no digest and a sandbox copy of his setup could not reproduce it.
+
+## Window colours: Reset only for a real change, and the Surface colour (2026-12-17)
+
+1700. **A window colour row shows Reset only when its pick differs from the theme's colour.** Picking the theme's own
+colour again (Max picked `#000000` on a theme whose Background is `#000000`) is no change: `colour_row` compares the
+pick with the colour the row shows for the theme through `same_colour` (case, `#rgb` against `#rrggbb` and an `ff` alpha
+against none compare equal; `window_colours.rs`). This holds for Background, Secondary, Accent and Surface. Held by
+`reset_hides_when_the_pick_is_the_themes_own_colour` (fails on the old `picked.is_some()`) and
+`same_colour_ignores_case_short_form_and_an_opaque_alpha` (`page/appearance.rs`) and, through the controller and the
+picker's commit, `picking_the_themes_own_colour_offers_no_reset_another_does` (`ui_tests/settings_flows.rs`). Source: Max, 2026-12-17 ("it says
+reset even though you choose the same colour as it was").
+
+1701. **A pick equal to the theme's own colour does not light Save changes.** `extra_dirty` reads each pick, and each
+colour Custom keeps, that equals the theme's colour (`theme_colours`, as the rows show it) as no pick
+(`without_theme_equal`) before `colours_differ`, so outside Custom such a pick is clean, and inside Custom a kept colour
+equal to the theme's and nothing picked agree both ways. Held by `a_pick_equal_to_the_themes_own_colour_does_not_light_save`.
+
+1702. **The Surface colour is the last window colour row.** "Surface colour", "Tabs, cards and panels.", stored under
+`flare.window.surface` (unset follows the theme, junk reads as unset), opaque like Background and Secondary, after
+Accent on the Appearance page and in the row order, saved into Custom's `flare.window.customColours` with the others and
+restored with them, heard by the look (`LOOK_KEYS`). While nothing is picked the swatch shows the theme's own surface,
+the text at 3.6 percent on the ground (`flare_theme::chrome::own_surface`, measured on a picked Background). Held by
+`the_surface_row_is_last_opaque_and_shows_the_themes_surface` and the row tables' tests (`rows.rs`, `find.rs`).
+
+1703. **With no Surface picked, the window looks exactly as before.** `chrome_tokens_with_surface` with `None`, an empty
+string, junk or the theme's own surface (in any case or form) returns exactly `chrome_tokens`'s tokens for every preset,
+and `surface_picked` stays false, so `SurfaceInk` (`theme.slint`) paints every raised surface with the very expression it
+had: the text at 3 percent (a sidebar tab card, its Tab layout preview), 6 under the pointer, 5 for the icon band, 3.6
+for a settings card and 6 for a settings icon tile. Held by `with_no_surface_picked_every_token_of_every_preset_is_unchanged`
+(`chrome.rs`) and the existing oracle tests.
+
+1704. **A picked Surface paints the raised surfaces and keeps their text readable.** With a pick (`--surface` for one
+run), `--f-surface` is the pick, opaque, kept when the text, soft text, sidebar text and its dim and the accent as text
+(`--f-accent-ink`) read at 4.5, the dim inks and icons at their floor (3 on dark, 4.5 on light) and the accent line and
+the OFF switch track at 3, both on it and on its hover step, else mixed away from the text (darker on a dark theme,
+lighter on a light one) only as far as that (`hold_surface`). So a vivid pick may be painted darker or lighter than
+the swatch shows. The card under the pointer, the icon band and the settings icon tile are the same steps toward the
+text as before (3, 2 and 2.4 percent). The settings form control (`--p-control`) is the same step off the surface it
+takes off the ground (held so the text reads at 4.5), and on a dark theme the chosen segment (`--p-pressed`) follows
+it with its ink held at 4.5. Every other token is unchanged. They paint the sidebar's tab cards (not the chosen one,
+which keeps the accent tint), the Tab layout preview, the settings cards (`SettingsInk.panel-fill`) and icon tiles
+(`tile-fill`); the quick view's cards are to read `SurfaceInk.card` too. Menus, dialogs and tips keep `--p-side-flat`,
+and the horizontal strip keeps its one-sheet look. Held by `a_picked_surface_is_worn_and_every_ink_on_a_card_still_reads`
+(every preset, twelve picks from pure red to white, black, mid greys and the preset's own accent) and
+`a_readable_surface_pick_is_kept_exactly_and_its_steps_go_toward_the_text` (`chrome.rs`). Source: Max, 2026-12-17 ("a
+last colour option picker that would be for the colour that applies to the tab backgrounds, setting card backgrounds,
+quick view background etc").
+
+1705. **The chosen tab card's icon band is not the Surface.** The chosen sidebar card is the accent tint
+(`Theme.accent-hi` at 14 percent), not the Surface, so its icon band stays the text at 5 percent over that tint, as
+before a Surface existed; only the other cards' bands read `SurfaceInk.band`. The same holds for the Tab layout
+preview's first (chosen) card. A Surface band on the chosen card drew a Surface-coloured square on the accent tint.
+Held by `the_chosen_tab_cards_band_keeps_the_text_over_the_accent_tint` (`tests/theme_slint_text.rs`). Source: review
+of PR 417, 2026-12-17.

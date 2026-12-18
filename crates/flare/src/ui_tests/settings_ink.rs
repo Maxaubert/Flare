@@ -34,6 +34,7 @@ fn look(id: &str) -> AppliedLook {
         background: None,
         accent: None,
         secondary: None,
+        surface: None,
         edges: DEFAULT_WINDOW_EDGES,
     })
 }

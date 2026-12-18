@@ -392,7 +392,7 @@ pub const DIAGNOSTICS_OPTIONS: [RowDef; 3] = [
 ];
 
 /// This app's own rows, in draw order (section by section, as the pages draw them).
-pub const APP_OPTIONS: [RowDef; 32] = [
+pub const APP_OPTIONS: [RowDef; 33] = [
     RowDef {
         id: "tab-layout",
         label: "Tab position",
@@ -505,6 +505,19 @@ pub const APP_OPTIONS: [RowDef; 32] = [
         icon: "accent",
         keywords: "highlight color selection",
         keys: &["flare.window.accent"],
+        kind: RowKind::Colour,
+        source: Source::App,
+        only_nvidia: false,
+    },
+    RowDef {
+        id: "window-surface",
+        label: "Surface colour",
+        sub: "Tabs, cards and panels.",
+        section: "theme",
+        page: "appearance",
+        icon: "brush",
+        keywords: "surface card cards panel panels tab tabs quick view background raised color",
+        keys: &["flare.window.surface"],
         kind: RowKind::Colour,
         source: Source::App,
         only_nvidia: false,
@@ -841,7 +854,7 @@ pub const APP_OPTIONS: [RowDef; 32] = [
 ];
 
 /// The row ids in draw order (Appendix C, the `#` column), with Flare's own rows where their pages draw them.
-pub const ROW_ORDER: [&str; 57] = [
+pub const ROW_ORDER: [&str; 58] = [
     "tab-layout",
     "tab-switch",
     "window-edges",
@@ -851,6 +864,7 @@ pub const ROW_ORDER: [&str; 57] = [
     "window-background",
     "window-secondary",
     "window-accent",
+    "window-surface",
     "term-shell",
     "newtab-mode",
     "recent-shown",
@@ -956,14 +970,14 @@ mod tests {
     #[test]
     fn the_tables_name_the_46_rows_in_row_order() {
         let ids: Vec<&str> = table_order().iter().map(|r| r.id).collect();
-        assert_eq!(ids.len(), 57);
+        assert_eq!(ids.len(), 58);
         let mut sorted_tables = ids.clone();
         sorted_tables.sort_unstable();
         let mut sorted_order: Vec<&str> = ROW_ORDER.to_vec();
         sorted_order.sort_unstable();
         assert_eq!(sorted_tables, sorted_order);
         let distinct: BTreeSet<&str> = ROW_ORDER.iter().copied().collect();
-        assert_eq!(distinct.len(), 57);
+        assert_eq!(distinct.len(), 58);
         let drawn: Vec<&str> = all_rows().map(|r| r.id).collect();
         assert_eq!(drawn, ROW_ORDER.to_vec());
     }
@@ -1078,6 +1092,7 @@ mod tests {
                 "window-background=flare.window.background",
                 "window-secondary=flare.window.secondary",
                 "window-accent=flare.window.accent",
+                "window-surface=flare.window.surface",
                 "newtab-mode=flare.newtab.mode+flare.newtab.folder",
                 "recent-shown=flare.newtab.recentShown",
                 "recent-hide-open=flare.newtab.hideOpen",
@@ -1104,7 +1119,7 @@ mod tests {
                 "app-version=",
             ]
         );
-        assert_eq!(app.len(), 32);
+        assert_eq!(app.len(), 33);
     }
 
     #[test]
