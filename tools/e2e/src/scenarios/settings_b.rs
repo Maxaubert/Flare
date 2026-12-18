@@ -413,7 +413,8 @@ fn custom_of(app: &App) -> Value {
 }
 
 /// windowColoursSave (PT run.mjs:2820): the Secondary colour sits above Accent; a colour of its own
-/// lights Save changes and Save keeps it with Custom; another theme forgets it, Custom brings it back.
+/// lights Save changes and Save keeps it with Custom; another theme keeps it (rule 1775) until Theme in its
+/// menu clears it, Custom brings it back.
 pub fn window_colours_save(ctx: &mut Ctx) -> Result<(), String> {
     let mut app = launch_alpha(ctx)?;
     if !start_appearance(ctx, &mut app) {

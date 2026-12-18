@@ -43,7 +43,7 @@ pub fn wait_quiet(ms: u64, cond: &mut dyn FnMut() -> bool) -> bool {
     crate::until::wait_on(&mut crate::until::SystemClock::new(), ms, cond)
 }
 
-/// Whether the switch question (a theme pick over unsaved changes) is open.
+/// Whether the switch question (a theme pick over unsaved mark colours, rule 1775) is open.
 fn ask_open(app: &mut App) -> bool {
     probe(app, "settings.theme", Value::Null)["ask"]["open"] == json!(true)
 }
