@@ -6371,7 +6371,7 @@ the one it left (`send_exit_events` runs after the new item's event), so on a mo
 the old tab's leave came after the new tab's request and wiped it: the next tab showed no tip at all. A leave (an
 empty text) now only marks the round; a zero timer (`tip_round`) settles it after every change handler of the round,
 and a leave with a request beside it hides nothing. Held by `a_tip_follows_the_pointer_to_the_next_item_at_once`
-(both orders) and `a_tip_follows_the_pointer_from_tab_to_tab_at_once` (flow).
+(both orders) and `a_tip_follows_the_pointer_from_tab_to_tab_at_once` (flow; it fails with a leave that hides at once).
 
 1772. **A tip is drawn at its final place from its first frame.** The bubble's `x` and `y` were animated (120 ms) and it
 leaned 2 px in from its side, so each tip slid from where the last one had been and then settled a couple of px: the
@@ -6380,3 +6380,13 @@ is set and measured before the place is worked out, so the size the place is mad
 `a_tip_never_moves_after_its_first_frame` (flow: the drawn place equals the placed one from the first frame and 8, 16,
 40 and 200 ms later, for an icon tip, a name tip elsewhere, and a switch straight between them; it fails with the
 animated place). Source: Max, 2026-12-18.
+
+1773. **A move over the same item keeps its tip; the wheel takes it away and keeps tips quiet until the pointer moves.**
+Every pointer move in the window reaches `AppCtl::on_cursor`, which used to hide a shown tip. With a 1 s rest that
+went unseen; with an icon's tip shown at once, the next pixel of travel over the icon would take it away for good. The
+item's own leave hides it now (rule 1771), and a press, a key or focus lost as before. A wheel turn (`tip_wheel`, from
+the window's `MouseWheel`) hides the tip and hushes `TipHost` until the next move, so items scrolled under a still
+pointer pop no tips; a tip asked for meanwhile shows on that move. Held by
+`after_the_wheel_no_tip_shows_until_the_pointer_moves` (`menus_ui.rs`) and
+`a_move_keeps_a_tip_and_the_wheel_quiets_tips_until_the_next_move` (flow). Source: the task's "hide on press, on
+scroll, on leave", 2026-12-18.

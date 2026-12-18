@@ -2891,7 +2891,10 @@ Four gaps of a remote tab closed, owner approved 2026-11-13 (rule 1213). Contrac
   leave arrived after the second tab's request and took it away.
 - **A tip no longer moves after it shows.** It used to slide from where the last tip had been and lean 2 px in from
   its side (the quick view's Codex tip moved a couple of px). It is now drawn at its place from its first frame and
-  only fades in. Rules 1770 to 1772.
+  only fades in.
+- **Moving over an item keeps its tip; the wheel hides it.** A tip used to go at the first pointer move. Now it goes
+  when the pointer leaves its item, on a press, a key or the wheel. After the wheel, no tip shows until the pointer
+  moves again. Rules 1770 to 1773.
 
 ## The Mac's UI font matches Windows, 2026-11-13
 

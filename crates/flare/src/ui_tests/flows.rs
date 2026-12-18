@@ -1904,6 +1904,38 @@ fn a_tip_never_moves_after_its_first_frame() {
     still("the + button's tip again, straight from the tab's");
 }
 
+/// Rule 1773: moving over the same icon keeps its tip (the window tells the controller every move); the wheel takes it
+/// away, and an item under the still pointer shows no tip until the pointer moves again.
+#[test]
+fn a_move_keeps_a_tip_and_the_wheel_quiets_tips_until_the_next_move() {
+    let f = Fx::new(Opts::default().saved(&["C:\\w\\a"]));
+    f.restore();
+    let (px, py) = f.plus_center();
+    f.park_pointer();
+    f.h.move_to(px, py);
+    f.h.advance(0);
+    assert!(f.h.comp.get_tip_visible());
+    for dx in [1.0, 2.0, 3.0] {
+        f.ctl.borrow_mut().on_cursor(px + dx, py);
+        f.h.move_to(px + dx, py);
+        f.h.advance(0);
+        f.h.advance(0);
+        assert!(f.h.comp.get_tip_visible(), "still up after a {dx} px move");
+    }
+    // The wheel: the tip goes.
+    f.ctl.borrow_mut().tip_wheel();
+    assert!(!f.h.comp.get_tip_visible(), "the wheel hides it");
+    // An item that comes under the still pointer (here: the pointer leaves and comes back with no move told) waits.
+    f.park_pointer();
+    f.h.advance(0);
+    f.h.move_to(px, py);
+    f.h.advance(0);
+    f.h.advance(0);
+    assert!(!f.h.comp.get_tip_visible(), "quiet until the pointer moves");
+    f.ctl.borrow_mut().on_cursor(px, py);
+    assert!(f.h.comp.get_tip_visible(), "a move shows it");
+}
+
 #[test]
 fn the_strip_and_the_sidebar_work_at_every_scale() {
     for s in SCALES {

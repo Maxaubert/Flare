@@ -542,6 +542,8 @@ pub struct TipHost {
     leaving: bool,
     /// A tip was asked for in this round.
     asked: bool,
+    /// The wheel turned and the pointer has not moved since: items scrolled under it show no tip (rule 1773).
+    hushed: bool,
 }
 
 impl Default for TipHost {
@@ -558,6 +560,7 @@ impl TipHost {
             warm_until: None,
             leaving: false,
             asked: false,
+            hushed: false,
         }
     }
 
@@ -620,9 +623,19 @@ impl TipHost {
         self.asked = false;
     }
 
+    /// The wheel turned: no tip shows until the pointer moves ([`TipHost::moved`]).
+    pub fn quiet(&mut self) {
+        self.hushed = true;
+    }
+
+    /// The pointer moved: the quiet after a wheel ends. True when it did, so a tip asked for meanwhile can show.
+    pub fn moved(&mut self) -> bool {
+        std::mem::take(&mut self.hushed)
+    }
+
     /// When it is due: the placed spot, once.
     pub fn poll(&mut self, now: u64, tip_size: (f64, f64), view: (f64, f64)) -> Option<TipSpot> {
-        if self.shown {
+        if self.shown || self.hushed {
             return None;
         }
         let p = self.pending.as_ref()?;
@@ -635,7 +648,7 @@ impl TipHost {
 
     /// When the next `poll` can answer, for the timer.
     pub fn next_due(&self) -> Option<u64> {
-        if self.shown {
+        if self.shown || self.hushed {
             return None;
         }
         self.pending.as_ref().map(|p| p.due)
@@ -1448,6 +1461,25 @@ mod tests {
         g.settle(1000);
         g.request("B", b, TipSide::Below, TipKind::Name, 1000 + TIP_WARM_MS);
         assert_eq!(g.next_due(), Some(1000 + TIP_WARM_MS + TIP_SHOW_MS));
+    }
+
+    /// Rule 1773: after the wheel, an item scrolled under the still pointer shows no tip until the pointer moves.
+    #[test]
+    fn after_the_wheel_no_tip_shows_until_the_pointer_moves() {
+        let mut h = TipHost::new();
+        h.quiet();
+        h.request(
+            "New tab",
+            bx(500.0, 4.0, 32.0, 32.0),
+            TipSide::Below,
+            TipKind::Icon,
+            10,
+        );
+        assert_eq!(h.next_due(), None);
+        assert!(h.poll(10, SIZE, VIEW).is_none());
+        assert!(h.moved());
+        assert!(!h.moved(), "once");
+        assert!(h.poll(20, SIZE, VIEW).is_some());
     }
 
     #[test]

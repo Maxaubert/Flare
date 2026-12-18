@@ -3735,6 +3735,12 @@ impl AppCtl {
         }
     }
 
+    /// The wheel turned (rule 1773): the tip goes, and items scrolled under a still pointer show none until it moves.
+    pub fn tip_wheel(&mut self) {
+        self.clear_tip();
+        self.tips.quiet();
+    }
+
     /// Shows the waited-on tip once it is due: measured with its text in place, then placed, then shown, so its first
     /// frame is already its final place (rule 1770).
     fn tip_tick(&mut self, now: u64) {
@@ -5434,11 +5440,13 @@ impl AppCtl {
     }
 
     /// The pointer in window css pixels.
+    /// A move no longer hides a shown tip (rule 1773): an icon's tip shows at once, so the next pixel of travel over
+    /// the same icon would take it away for good. Its item's leave hides it. A move ends the quiet after a wheel.
     pub fn on_cursor(&mut self, x_css: f32, y_css: f32) {
-        if self.tips.shown() {
-            self.clear_tip();
-        }
         let now = self.now();
+        if self.tips.moved() {
+            self.tip_tick(now);
+        }
         self.sidebar.pointer(
             Some(Point {
                 x: f64::from(x_css),
