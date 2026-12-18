@@ -2587,6 +2587,54 @@ mod flow {
         w.wait_written(b"\x01\x01\x01\x1f\x1bb\x01");
     }
 
+    /// Issue #384: the prompt keys are an armed agent's only. In a plain shell, with agent hotkeys on, every one of them
+    /// goes to the shell as it was pressed, even over a screen that looks like a Claude, Codex or agy box (a `cat` of a
+    /// log, a prompt that starts with `>`): Ctrl+A is the line start of readline, Ctrl+Left its word key (rule 1235).
+    #[test]
+    fn every_prompt_key_passes_through_in_a_plain_shell() {
+        let k = |key: &str| KeyEvent::new(key, key);
+        let keys: [(&str, KeyEvent); 18] = [
+            ("all", ctrl("a", "KeyA")),
+            ("left", k("ArrowLeft").shift()),
+            ("right", k("ArrowRight").shift()),
+            ("select word left", k("ArrowLeft").ctrl().shift()),
+            ("select word right", k("ArrowRight").ctrl().shift()),
+            ("select home", k("Home").shift()),
+            ("select end", k("End").shift()),
+            ("word left", k("ArrowLeft").ctrl()),
+            ("word on", k("ArrowRight").ctrl()),
+            ("line start", k("Home")),
+            ("line end", k("End")),
+            ("rubout", k("Backspace").ctrl()),
+            ("word delete", k("Delete").ctrl()),
+            ("undo", ctrl("z", "KeyZ")),
+            ("cut", ctrl("x", "KeyX")),
+            ("clear", k("Backspace").ctrl().shift()),
+            ("message up", k("ArrowUp").ctrl().shift()),
+            ("message down", k("ArrowDown").ctrl().shift()),
+        ];
+        let screens = [
+            ("claude", claude_box("fix the bug", 13)),
+            ("claude native", native_box("fix the bug", 13)),
+            ("codex", codex_box("fix the bug", 13)),
+            (
+                "agy",
+                native_box("fix the bug", 13).replace('\u{276f}', ">"),
+            ),
+        ];
+        for (screen, drawn) in &screens {
+            for (name, key) in keys.clone() {
+                let w = Wx::new(1.0);
+                flare_settings::term_prefs::set_agent_keys(&w.prefs, true);
+                assert_eq!(w.agent.0.get(), None, "a plain shell");
+                w.feed(drawn);
+                w.quiet();
+                assert_eq!(w.key(key), KeyOutcome::Pty, "{screen} {name}");
+                assert!(!w.has_sel(), "{screen} {name}: no prompt selection");
+            }
+        }
+    }
+
     /// The box as Codex draws it: rows on a ground of their own, its mark, the terminal's cursor on the caret.
     fn codex_box(text: &str, caret: usize) -> String {
         let row = |t: &str| format!("\x1b[48;2;50;50;50m{t}\x1b[K\x1b[0m\r\n");
