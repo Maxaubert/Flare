@@ -349,7 +349,8 @@ component RowControls inherits HorizontalLayout {
             }
         }
         sel := SetSelect {
-            width: SettingsShape.select-min-w;
+            // A menu with colour dots (the Theme menu, rule 1751) is as wide as the colour menus under it.
+            width: root.data.options.length > 0 && root.data.options[0].dot != 0 ? SettingsShape.colour-menu-w : SettingsShape.select-min-w;
             options: root.data.options;
             value: root.data.value;
             disabled: root.data.off || root.data.limited;
@@ -357,6 +358,36 @@ component RowControls inherits HorizontalLayout {
             label: root.data.label;
             sub: root.data.sub;
             open: SettingsBridge.select-open && SettingsBridge.select-row == root.data.id;
+            open-request(x, y, w, h) => { SettingsBridge.select-open-request(root.data.id, Px.snap(x), Px.snap(y), Px.snap(x + w) - Px.snap(x), Px.snap(y + h) - Px.snap(y)); }
+        }
+    }
+    // A window colour as a menu of named colours (theme menus, rule 1750): `value` is the pick, `colour` the colour in
+    // force. Its Custom item opens the full picker under it, and the picker hands the keys back here when it closes.
+    if root.data.kind == SetKind.colour-menu: VerticalLayout {
+        alignment: center;
+        property <bool> want: root.wants;
+        changed want => {
+            if self.want {
+                cm.focus-me();
+                SettingsBridge.focus-id = "";
+            }
+        }
+        property <bool> back: SettingsBridge.swatch-back == root.data.label;
+        changed back => {
+            if self.back {
+                cm.focus-me();
+                SettingsBridge.swatch-back = "";
+            }
+        }
+        cm := SetSelect {
+            width: SettingsShape.colour-menu-w;
+            options: root.data.options;
+            value: root.data.value;
+            disabled: root.data.off;
+            row-dimmed: root.data.off;
+            label: root.data.label;
+            sub: root.data.sub;
+            open: (SettingsBridge.select-open && SettingsBridge.select-row == root.data.id) || (SettingsBridge.picker-open && SettingsBridge.picker-label == root.data.label);
             open-request(x, y, w, h) => { SettingsBridge.select-open-request(root.data.id, Px.snap(x), Px.snap(y), Px.snap(x + w) - Px.snap(x), Px.snap(y + h) - Px.snap(y)); }
         }
     }

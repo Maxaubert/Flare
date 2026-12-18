@@ -6404,3 +6404,52 @@ before a Surface existed; only the other cards' bands read `SurfaceInk.band`. Th
 preview's first (chosen) card. A Surface band on the chosen card drew a Surface-coloured square on the accent tint.
 Held by `the_chosen_tab_cards_band_keeps_the_text_over_the_accent_tint` (`tests/theme_slint_text.rs`). Source: review
 of PR 417, 2026-12-17.
+
+## Theme menus: named colours and a shorter theme list (2026-12-18)
+
+Max picked variant 9 of `docs/mockups/2026-12-18-theme-picker` ("Named menus in the rows"). These rules replace the
+Appearance page's wall: rules about the wall's cards, its Show all toggle and its pencil hold the wall component, which
+the page no longer draws.
+
+1750. **Named colours are worked out in Rust against the theme in force.** `flare_theme::named` lists each slot's names
+and resolves one to `#rrggbb`: Accent names are fixed colours; Background names start from the theme's own ground and
+a tint keeps its lightness (dark on a dark theme, light on a light one, measured through `LIGHT_GROUND`); Secondary and
+Surface names are measured on the Background in force and Accent tint on the Accent in force. Held by
+`every_choice_resolves_to_a_colour_on_dark_and_light`, `the_lists_are_the_mockups`,
+`background_tints_follow_the_themes_lightness` and `surface_and_secondary_are_measured_on_the_ground_in_force`
+(`named.rs`).
+
+1751. **The Theme menu lists exactly eight themes.** Flare, Pitch, Graphite, Cinder, Tokyo Night, Catppuccin, Paper and
+Mist (`flare_theme::listed::LISTED_THEMES`), each with a dot of its ground and accent, then Custom once one is saved.
+PT Default is named Flare and Catppuccin Mocha Catppuccin; their ids are unchanged. A pick goes through `wall_pick`, so
+it asks first over unsaved changes. Save changes is the Theme section's heading action. Held by
+`the_theme_menu_lists_exactly_the_eight_themes`, `the_theme_menu_asks_before_it_drops_unsaved_picks`,
+`save_title_is_the_sentence_when_dirty_and_nothing_to_save_when_clean` (`page/appearance.rs`),
+`eight_themes_are_listed_and_each_is_a_preset` (`listed.rs`) and `the_theme_menu_opens_with_the_eight_themes`
+(`settings_ctl.rs`).
+
+1752. **Edit all colours opens the full editor on the theme in force.** The last row of the Theme section; its labelled
+Edit button (no tooltip) makes the same draft the wall's pencil made. Held by
+`edit_all_colours_opens_the_editor_on_the_theme_in_force`.
+
+1753. **A dropped theme still loads and the menu never lies about it.** The 31 themes the menu leaves out stay presets:
+a saved one is worn as before, and the menu shows it as the current item after the eight until another is picked. A
+retired id still lands on its replacement, shown the same way. Find reaches the Theme row by each dropped name.
+Held by `a_hidden_saved_theme_still_loads_and_the_menu_shows_it`, `a_retired_saved_theme_still_loads` and the Theme
+row's keywords.
+
+1754. **Each colour row is a menu: Theme, the named colours, Custom.** A pick of a name stores the colour it resolves to
+in the row's `flare.window.*` key (no new storage), and the menu reads the name back by comparing with `same_colour`.
+The row draws no Reset link; its Theme item is the reset. The menu is 200 px wide, holds the Accent's twelve items
+without scrolling (352 px), and moves with the keyboard like every Select. Held by
+`each_colour_menu_is_theme_the_names_then_custom`, `picking_a_named_colour_stores_and_paints_it` and
+`a_named_colour_from_the_menu_is_stored_and_painted`.
+
+1755. **Theme clears the pick, and a name equal to the theme's colour is no change.** Theme writes no colour (Reset's
+write). A named colour equal to the theme's own (Ember on Flare) reads Theme, shows no reset and does not light Save
+changes (rule 1701). Held by `theme_clears_the_pick` and `ember_on_flare_reads_theme_and_does_not_light_save`.
+
+1756. **Custom opens the full picker under the menu.** Custom stores nothing; it closes the menu and opens the colour
+picker on that row's colour, anchored on the menu's trigger, and the picker stays open. A colour no name paints reads
+Custom and its dot shows it. Held by `custom_opens_the_picker` (`page/appearance.rs`) and
+`custom_in_a_colour_menu_opens_the_picker_under_the_menu` (`settings_ctl.rs`).

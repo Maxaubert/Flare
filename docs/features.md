@@ -3483,3 +3483,32 @@ the like.
   The quick view (on its own branches) takes it by painting its cards with `SurfaceInk.card` and `card-hover`.
 - **Developer flag.** `--surface <colour>` wears a Surface for one run, like `--secondary`; the headless settings scene
   shows it on the Appearance page.
+
+## Theme menus: named colours and a shorter theme list, 2026-12-18
+
+Rules 1750 to 1756. Max picked variant 9, "Named menus in the rows", of `docs/mockups/2026-12-18-theme-picker`: the
+39-card wall was too many themes, the 20-colour editor too much control, and three hex fields too little.
+
+- **Theme menu.** The wall is gone from the Appearance page. Its first row is now "Theme" ("The base look of the
+  window and terminal."), a menu with a dot of each theme's ground and accent. It lists eight themes: Flare (PT Default
+  renamed), Pitch, Graphite, Cinder, Tokyo Night, Catppuccin (Catppuccin Mocha renamed), Paper and Mist, then Custom
+  once one is saved. Ids are unchanged (`pt-default`, `catppuccin-mocha`). A pick over unsaved changes asks first, as
+  the wall did. Save changes moved to the Theme section's heading, as Mark colours has it.
+- **The other 31 themes still load.** They stay presets, so a profile that wears one keeps it, and the menu shows that
+  theme as the current item (after the eight) until another is picked; then it leaves the menu. A retired id from an
+  older build still lands on its replacement (`retired.rs`), and the menu shows the replacement. Find still finds the
+  Theme row by every dropped theme's name and by the two old names.
+- **Colour menus.** Background, Secondary, Accent and Surface keep their rows, but each control is a menu with a dot:
+  Theme first (the theme's own colour, no pick stored), a few named colours, then Custom, which opens the full picker
+  under the menu. Accent: Ember, Amber, Red, Rose, Plum, Indigo, Blue, Teal, Green, Grey. Background: Neutral, Deeper,
+  Lighter and the tints Warm, Rose, Plum, Navy, Teal, Moss, which keep the theme's lightness. Secondary: Same as
+  background, Deeper, Lighter, Accent tint. Surface: Flat, Soft, Raised, Strong, Accent tint. Secondary and Surface are
+  measured on the Background in force, Accent tint on the Accent in force (`flare_theme::named`).
+- **Stored as colours.** A named pick stores the colour it resolves to in the same `flare.window.*` key, so painting,
+  Custom and Save changes are unchanged. The menu reads the name back: no pick or the theme's own colour reads Theme, a
+  named colour's value reads its name, anything else reads Custom. A named colour equal to the theme's own (Ember on
+  Flare) reads Theme and lights nothing. A name measured on a Background reads Custom once that Background changes.
+- **Edit all colours.** A last row, "Edit all colours" ("Opens all 20 colours. Saves as Custom."), with an Edit
+  button that opens the 20-colour editor on the theme in force.
+- **Developer flag.** `--settings-open colour-menu` leaves the Accent menu open in the headless settings scene;
+  `--settings-open picker` on Appearance opens the picker through the first colour menu's Custom.

@@ -686,9 +686,10 @@ fn row_buttons_and_pressed_segments_ignore_the_accent_an_on_switch_wears_it_and_
 /// Rules 1700 and 1702 through the controller, as Max picked: the theme's own colour committed by the picker (in
 /// capitals) is stored but offers no Reset; another colour typed in the field offers it. The harness theme's Background is #101010 and its Surface #181818.
 fn picking_the_themes_own_colour_offers_no_reset_another_does_at(f: &Fx) {
-    for (id, own, pref) in [
-        ("window-background", "#101010", &BACKGROUND),
-        ("window-surface", "#181818", &SURFACE),
+    for (id, own, pref, other) in [
+        ("window-background", "#101010", &BACKGROUND, "#222222"),
+        // Not the Background just picked: the Surface named Flat paints that.
+        ("window-surface", "#181818", &SURFACE, "#ff0000"),
     ] {
         // The picker's commit (a drag or a pick in the popover lands here).
         f.event(Event::ColourCommit {
@@ -696,14 +697,20 @@ fn picking_the_themes_own_colour_offers_no_reset_another_does_at(f: &Fx) {
             stored: own.to_ascii_uppercase(),
         });
         assert_eq!(pref.get(&f.prefs).as_deref(), Some(own), "{id} is stored");
-        assert!(
-            !f.row(id).expect("the row").reset,
-            "{id}: the theme's own colour"
-        );
-        f.b().invoke_colour_edited(id.into(), "#222222".into());
-        f.b().invoke_colour_committed(id.into());
+        // The row is a menu of named colours now (rule 1754): its Theme item stands for the Reset.
+        let r = f.row(id).expect("the row");
+        assert!(!r.reset, "{id}: a colour menu draws no Reset link");
+        assert_eq!(r.value, "theme", "{id}: the theme's own colour");
+        f.event(Event::ColourCommit {
+            row: id.into(),
+            stored: other.into(),
+        });
         f.pump();
-        assert!(f.row(id).expect("the row").reset, "{id}: another colour");
+        assert_eq!(
+            f.row(id).expect("the row").value,
+            "custom",
+            "{id}: another colour"
+        );
     }
 }
 

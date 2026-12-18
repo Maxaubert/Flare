@@ -1396,12 +1396,44 @@ impl Scene {
                 bridge.invoke_select_open_request(id.as_str().into(), a[0], a[1], a[2], a[3]);
             }
             SettingsOpen::Picker => {
-                let (id, a) = anchor(SetKind::Colour, "colour")?;
-                // The scene stands for a click on the swatch (the Prism Terminal capture clicks).
                 self.app
                     .global::<crate::PickerOpening>()
                     .set_by_pointer(true);
-                bridge.invoke_colour_swatch(id.as_str().into(), a[0], a[1], a[2], a[3]);
+                if settings_scene::first_row_of(&self.app, SetKind::Colour).is_some() {
+                    let (id, a) = anchor(SetKind::Colour, "colour")?;
+                    // The scene stands for a click on the swatch (the Prism Terminal capture clicks).
+                    bridge.invoke_colour_swatch(id.as_str().into(), a[0], a[1], a[2], a[3]);
+                } else {
+                    // The Appearance page's colours are menus (rule 1756): Custom in the first opens the picker.
+                    let (id, a) = anchor(SetKind::ColourMenu, "colour menu")?;
+                    bridge.invoke_select_open_request(id.as_str().into(), a[0], a[1], a[2], a[3]);
+                    bridge.invoke_select_chosen("custom".into());
+                }
+            }
+            SettingsOpen::ColourMenu => {
+                let id = "window-accent";
+                let mut at = settings_scene::control_anchor(
+                    &self.app,
+                    css,
+                    f64::from(self.scale),
+                    id,
+                    SetKind::ColourMenu,
+                )
+                .ok_or_else(|| format!("the {page} page has no Accent colour menu"))?;
+                if let Some(y) = settings_scene::reveal_scroll(&self.app, css, at) {
+                    bridge.set_scroll_y(y);
+                    self.settle(2);
+                    at = settings_scene::control_anchor(
+                        &self.app,
+                        css,
+                        f64::from(self.scale),
+                        id,
+                        SetKind::ColourMenu,
+                    )
+                    .ok_or_else(|| "the settings view has not been laid out".to_string())?;
+                }
+                let a = at.map(|v| v as f32);
+                bridge.invoke_select_open_request(id.into(), a[0], a[1], a[2], a[3]);
             }
             SettingsOpen::Editor => bridge.invoke_wall_edit(card_id(true, true)?),
             SettingsOpen::Ask => {

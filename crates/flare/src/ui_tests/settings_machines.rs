@@ -554,12 +554,14 @@ fn the_dialog_draws_its_box_its_drop_down_and_its_red_line() {
                     name: (*n).into(),
                     face: SharedString::new(),
                     vendor: Default::default(),
+                    ..Default::default()
                 })
                 .chain(std::iter::once(SetOption {
                     id: " address".into(),
                     name: "Type an address".into(),
                     face: SharedString::new(),
                     vendor: Default::default(),
+                    ..Default::default()
                 }))
                 .collect::<Vec<_>>(),
         ));
@@ -1148,12 +1150,14 @@ fn a_nearby_computer_shows_its_logo_and_the_code_field() {
                 name: "Max's PC".into(),
                 face: "".into(),
                 vendor: "pc".into(),
+                ..Default::default()
             },
             SetOption {
                 id: " address".into(),
                 name: "Type an address".into(),
                 face: "".into(),
                 vendor: "".into(),
+                ..Default::default()
             },
         ]));
         let look = |code_for: &str| MachineAddLook {
@@ -1283,6 +1287,7 @@ fn host_rows() -> Vec<crate::SetOption> {
             name: o.name.into(),
             face: o.face.into(),
             vendor: o.vendor.into(),
+            ..Default::default()
         })
         .collect()
 }

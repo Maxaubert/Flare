@@ -37,10 +37,12 @@ pub enum SettingsOpen {
     Ask,
     Help,
     WallExpanded,
+    /// The Accent colour menu open (theme menus, rule 1754): the Appearance page's named colours.
+    ColourMenu,
 }
 
 /// The words `--settings-open` takes, in the order the matrix lists them.
-pub const SETTINGS_OPEN_WORDS: [&str; 7] = [
+pub const SETTINGS_OPEN_WORDS: [&str; 8] = [
     "none",
     "select",
     "picker",
@@ -48,6 +50,7 @@ pub const SETTINGS_OPEN_WORDS: [&str; 7] = [
     "ask",
     "help",
     "wall-expanded",
+    "colour-menu",
 ];
 
 impl SettingsOpen {
@@ -60,6 +63,7 @@ impl SettingsOpen {
             "ask" => SettingsOpen::Ask,
             "help" => SettingsOpen::Help,
             "wall-expanded" => SettingsOpen::WallExpanded,
+            "colour-menu" => SettingsOpen::ColourMenu,
             _ => return None,
         })
     }

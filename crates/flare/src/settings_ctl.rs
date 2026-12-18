@@ -63,7 +63,8 @@ const MARKED_MS: u64 = 1200;
 /// The wall's cards are laid out in the panel's inner width less its paddings (16 each side).
 const WALL_SIDE_PADS: f64 = 32.0;
 /// The Select menu is never taller than this.
-const MENU_MAX_H: f64 = 320.0;
+/// 352 holds the Accent menu whole: Theme, ten names and Custom (theme menus, rule 1754).
+const MENU_MAX_H: f64 = 352.0;
 /// One option of the Select menu, and the menu's own padding top and bottom.
 const OPTION_H: f64 = 28.0;
 const MENU_PAD: f64 = 8.0;
@@ -217,6 +218,8 @@ pub struct SettingsCtl {
     stale: bool,
     ask_open: bool,
     select_row: String,
+    /// Where the open Select menu's trigger sits: a colour menu's Custom opens the picker there (rule 1756).
+    select_anchor: [f64; 4],
     /// The open row action menu (Settings > Machines' ⋯ menu, rule 1281): its row and each menu row's choice.
     row_menu: Option<(String, Vec<&'static str>)>,
     home: String,
@@ -257,6 +260,7 @@ pub fn control_kind(c: &Control) -> SetKind {
         Control::Mic { .. } => SetKind::Mic,
         Control::Text { .. } => SetKind::Text,
         Control::Icons { .. } => SetKind::Icons,
+        Control::ColourMenu { .. } => SetKind::ColourMenu,
     }
 }
 
@@ -287,11 +291,28 @@ fn rgba_colour(c: &Rgba) -> slint::Color {
 fn options_of(opts: &[flare_settings::page::Opt]) -> ModelRc<SetOption> {
     ModelRc::new(VecModel::from(
         opts.iter()
-            .map(|o| SetOption {
-                id: o.id.as_str().into(),
-                name: o.name.as_str().into(),
-                face: o.face.as_str().into(),
-                vendor: o.vendor.as_str().into(),
+            .map(|o| {
+                // Theme menus (rule 1750): the dot before the name.
+                let dot = match (o.swatch.as_str(), o.swatch_b.is_empty()) {
+                    ("", _) => 0,
+                    ("rainbow", _) => 3,
+                    (_, true) => 1,
+                    (_, false) => 2,
+                };
+                SetOption {
+                    id: o.id.as_str().into(),
+                    name: o.name.as_str().into(),
+                    face: o.face.as_str().into(),
+                    vendor: o.vendor.as_str().into(),
+                    dot,
+                    swatch: if dot == 3 {
+                        no_colour()
+                    } else {
+                        colour_of(&o.swatch)
+                    },
+                    swatch_b: colour_of(&o.swatch_b),
+                    short: o.short.as_str().into(),
+                }
             })
             .collect::<Vec<_>>(),
     ))
@@ -425,6 +446,19 @@ pub fn to_slint_row(r: &RowModel, y: f64, h: f64, ctx: &RowCtx<'_>) -> SetRow {
             out.num_max = *max as i32;
             out.num_text = text.as_str().into();
             out.off = out.off || *disabled;
+        }
+        // A window colour menu (rule 1750): the pick is the menu's value, the colour in force its dot.
+        Control::ColourMenu {
+            pick,
+            value,
+            options,
+            ..
+        } => {
+            out.value = pick.as_str().into();
+            out.options = options_of(options);
+            out.colour = colour_of(value);
+            // The menu's Theme item is the row's reset: no Reset link beside it.
+            out.reset = false;
         }
         Control::Colour { value, range, .. } => {
             out.colour = colour_of(value);
@@ -691,6 +725,7 @@ pub fn machine_choice_opts(
                 "" if any_logo => LOGO_SPACE.to_string(),
                 w => w.to_string(),
             },
+            ..Default::default()
         })
         .collect()
 }
@@ -894,6 +929,7 @@ impl SettingsCtl {
             stale: true,
             ask_open: false,
             select_row: String::new(),
+            select_anchor: [0.0; 4],
             row_menu: None,
             home: crate::app_facts::home().to_string(),
             dirty,
@@ -2167,6 +2203,11 @@ impl SettingsCtl {
                 self.rebuild();
             }
             Effect::Rebuild => self.rebuild(),
+            // Custom in a window colour menu (rule 1756): the full picker under the menu's trigger.
+            Effect::OpenColourPicker { row } => {
+                let anchor = self.select_anchor;
+                self.picker_open(&row, false, anchor);
+            }
         }
     }
 
@@ -2388,7 +2429,8 @@ impl SettingsCtl {
     }
 
     fn save_clicked(&mut self, id: &str) {
-        let from = if id == "term-theme" {
+        // The theme section's heading holds its Save changes since the theme row became a menu (rule 1751).
+        let from = if id == "term-theme" || id == "theme" {
             SaveFrom::Theme
         } else {
             SaveFrom::MarkColours
@@ -2441,6 +2483,14 @@ impl SettingsCtl {
                 stored: row.reset.then(|| value.clone()),
                 range: *range,
                 alpha_disabled: *alpha_disabled,
+            }),
+            // A window colour menu's Custom (rule 1756): the same session over the colour in force.
+            Control::ColourMenu { value, range, .. } => Some(RowColour {
+                label: row.label.clone(),
+                value: value.clone(),
+                stored: row.reset.then(|| value.clone()),
+                range: *range,
+                alpha_disabled: false,
             }),
             _ => None,
         }
@@ -2686,9 +2736,14 @@ impl SettingsCtl {
             let Some(r) = flare_settings::page::row_of(&built.model, row) else {
                 return;
             };
-            // The language picker and the microphone's picker open the same menu.
-            let (Control::Select { value, options } | Control::Mic { value, options, .. }) =
-                &r.control
+            // The language picker, the microphone's picker and the window colour menus open the same menu.
+            let (Control::Select { value, options }
+            | Control::Mic { value, options, .. }
+            | Control::ColourMenu {
+                pick: value,
+                options,
+                ..
+            }) = &r.control
             else {
                 return;
             };
@@ -2724,6 +2779,7 @@ impl SettingsCtl {
         b.set_select_h(h as f32);
         b.set_select_open(true);
         self.select_row = row.to_string();
+        self.select_anchor = anchor;
     }
 
     fn select_chosen(&mut self, id: &str) {
@@ -3318,6 +3374,7 @@ mod tests {
             name: "A".into(),
             face: "Cascadia Mono".into(),
             vendor: String::new(),
+            ..Default::default()
         }];
         let range = flare_theme::colour_contrast::AlphaRange::default();
         let cases: Vec<(Control, SetKind)> = vec![
@@ -3760,14 +3817,21 @@ mod tests {
 
     #[test]
     fn typing_in_a_code_field_is_not_clobbered_by_a_rebuild() {
+        // The Appearance page's colours are menus now (rule 1754): the Agents page keeps code fields.
         let f = fx();
+        f.ctl
+            .borrow()
+            .deps
+            .look
+            .set_agent_indicator(flare_settings::look::AgentIndicator::Minimal);
+        f.page("agents");
         f.b()
-            .invoke_colour_edited("window-accent".into(), "#12".into());
+            .invoke_colour_edited("agent-color".into(), "#12".into());
         f.ctl.borrow_mut().rebuild();
-        assert_eq!(f.row("window-accent").unwrap().code, "#12");
+        assert_eq!(f.row("agent-color").unwrap().code, "#12");
         // Escape drops the draft and shows the colour again.
-        f.b().invoke_colour_escape("window-accent".into());
-        assert_ne!(f.row("window-accent").unwrap().code, "#12");
+        f.b().invoke_colour_escape("agent-color".into());
+        assert_ne!(f.row("agent-color").unwrap().code, "#12");
     }
 
     #[test]
@@ -4299,6 +4363,108 @@ mod tests {
             assert!(!r.off, "{} is live while dictation is off (F2)", r.id);
         }
         let _ = calls;
+    }
+
+    // ---- the theme menus (rules 1750 to 1756) ------------------------------------------------------
+
+    /// Rule 1751: the Theme menu opens with the eight themes, each with its dot, Flare picked.
+    #[test]
+    fn the_theme_menu_opens_with_the_eight_themes() {
+        let f = fx();
+        let row = f.row("term-theme").expect("the theme row");
+        assert_eq!(row.kind, SetKind::Select);
+        assert_eq!(row.value, "pt-default");
+        f.b()
+            .invoke_select_open_request("term-theme".into(), 600.0, 200.0, 200.0, 32.0);
+        assert!(f.b().get_select_open());
+        let opts = f.b().get_select_options();
+        let names: Vec<String> = (0..opts.row_count())
+            .filter_map(|i| opts.row_data(i))
+            .map(|o| o.name.to_string())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "Flare",
+                "Pitch",
+                "Graphite",
+                "Cinder",
+                "Tokyo Night",
+                "Catppuccin",
+                "Paper",
+                "Mist"
+            ]
+        );
+        assert!((0..opts.row_count()).all(|i| opts.row_data(i).is_some_and(|o| o.dot == 2)));
+        // A pick goes the wall's way: over unsaved changes it asks first, and Discard lands it.
+        f.b().invoke_select_chosen("paper".into());
+        assert!(!f.b().get_select_open());
+        if f.b().get_ask_open() {
+            f.b().invoke_ask_answered(1);
+        }
+        f.pump();
+        assert_eq!(f.ctl.borrow().deps.look.theme_id(), "paper");
+        assert_eq!(f.row("term-theme").expect("the theme row").value, "paper");
+    }
+
+    /// Rule 1754: a named colour picked in the menu is stored and painted: the row's dot is its colour.
+    #[test]
+    fn a_named_colour_from_the_menu_is_stored_and_painted() {
+        let f = fx();
+        let row = f.row("window-accent").expect("the accent row");
+        assert_eq!(row.kind, SetKind::ColourMenu);
+        assert_eq!(row.value, "theme");
+        f.b()
+            .invoke_select_open_request("window-accent".into(), 600.0, 300.0, 200.0, 32.0);
+        let opts = f.b().get_select_options();
+        assert_eq!(opts.row_count(), 12, "Theme, ten names and Custom");
+        assert_eq!(
+            opts.row_data(11).map(|o| o.dot),
+            Some(3),
+            "Custom's rainbow"
+        );
+        f.b().invoke_select_chosen("blue".into());
+        f.pump();
+        assert_eq!(
+            flare_settings::window_colours::ACCENT
+                .get(&f.ctl.borrow().deps.prefs)
+                .as_deref(),
+            Some("#4a9ff5")
+        );
+        let row = f.row("window-accent").expect("the accent row");
+        assert_eq!(row.value, "blue");
+        assert_eq!(row.colour, colour_of("#4a9ff5"));
+        assert!(!row.reset, "the menu's Theme item is the reset");
+        // Theme clears it again.
+        f.b()
+            .invoke_select_open_request("window-accent".into(), 600.0, 300.0, 200.0, 32.0);
+        f.b().invoke_select_chosen("theme".into());
+        f.pump();
+        assert_eq!(
+            flare_settings::window_colours::ACCENT.get(&f.ctl.borrow().deps.prefs),
+            None
+        );
+        assert_eq!(
+            f.row("window-accent").expect("the accent row").value,
+            "theme"
+        );
+    }
+
+    /// Rule 1756: Custom closes the menu and opens the full picker under it, on that row's colour; the picker stays
+    /// open once the menu has gone.
+    #[test]
+    fn custom_in_a_colour_menu_opens_the_picker_under_the_menu() {
+        let f = fx();
+        f.b()
+            .invoke_select_open_request("window-surface".into(), 600.0, 300.0, 200.0, 32.0);
+        f.b().invoke_select_chosen("custom".into());
+        assert!(!f.b().get_select_open());
+        assert!(f.b().get_picker_open(), "the picker opened");
+        assert_eq!(f.b().get_picker_label(), "Surface colour");
+        f.tick(50);
+        f.pump();
+        assert!(f.b().get_picker_open(), "the picker stays open");
+        assert!(f.b().get_picker_y() >= 300.0, "under the menu's trigger");
     }
 
     // ---- the wall, the select menu and every scaling -----------------------------------------------
