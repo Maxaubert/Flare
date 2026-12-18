@@ -930,13 +930,13 @@ pub fn edges(ctx: &mut Ctx) -> Result<(), String> {
         })
         .unwrap_or_default();
     ctx.ok(
-        names.join("|") == "None|Faint|Hairline|Solid",
-        "Settings > Appearance has an Edges row, weakest to strongest as in PT: None, Faint, Hairline, Solid",
+        names.join("|") == "None|Faint|Thin|Solid",
+        "Settings > Appearance has an Edges row, weakest to strongest as in PT: None, Faint, Thin, Solid",
     );
     ctx.ok(
         r["value"].as_str() == Some("hairline"),
         format!(
-            "with Hairline pressed, since that is what is in force ({})",
+            "with Thin pressed, since that is what is in force ({})",
             r["value"]
         ),
     );
@@ -1020,7 +1020,7 @@ pub fn edges(ctx: &mut Ctx) -> Result<(), String> {
         }
         ctx.ok(
             near(hairline.title, 0.07) && near(hairline.row, 0.09),
-            "going back to Hairline is going back to the old look",
+            "going back to Thin is going back to the old look",
         );
         ctx.ok(
             rgb_eq(rgb_of(&solid.divider), WHITE),

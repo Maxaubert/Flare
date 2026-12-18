@@ -6350,3 +6350,33 @@ idle sleep stays the keep-awake's (rules 296, 1302); under `--e2e` a counter sta
 options checked on macOS only) and `the_host_holds_app_nap_off_while_a_remote_viewer_follows_a_tab`
 (`ui_tests/agent_flows/remote_flows.rs`). Source: Max, 2026-11-28 ("when i type since it uses ssh, theres a big
 delay"; step 1 approved: measure and quick wins, no push protocol).
+
+1741. **A Settings subtext has no comma and no dash and fits one short line.** Max (2026-12-18): "I'm not a fan of
+commas in descriptions of settings", and sub texts must stay short. Every subtext the Settings window draws (the row
+tables, the words a page draws only in some state, the speech model notes) has no comma, no en or em dash and at most
+70 characters (`copy_rules::SUB_MAX_CHARS`, `copy_rules::sub_problem`); the row tables keep the eight-word cap, with
+Flare hotkeys still the one exception (rule 1262). Titles are short (2 to 5 words). The same pass shortened titles
+(Mark finished tabs, Mark tabs with questions, Mark failed tabs, Working indicator, Exact Claude Code status, Shut down
+simulators on quit, Show image thumbnails on hover, Preview local servers, Let mini apps use the internet, Tab switch
+order), renamed the Panel edges choice Hairline to Thin (the stored value stays `hairline`), titled the Links section
+Links and previews, and took the tooltip off the worded Details button of a plugin card. Held by
+`no_settings_sub_has_a_comma_or_a_dash_or_runs_long` (`page/mod.rs`),
+`the_row_tables_describe_every_setting_in_plain_words` and `the_slint_string_tables_follow_the_rules`
+(`copy_rules.rs`) and `every_model_note_is_short_with_no_comma_or_dash` (`flare-dictation` `catalog.rs`).
+
+1742. **The theme wall always marks the theme the window wears.** A stored theme id the window cannot wear (Custom with
+no saved Custom, a corrupt Custom, or an id no preset has) is drawn as the host default by `resolve_saved_theme`, but
+the wall marked no card, so nothing looked picked. `wall::wall_cards` now marks the host default's card then.
+`LookStore::theme_id` itself is unchanged: the import reads it back as the stored text. Held by
+`a_theme_the_window_cannot_wear_marks_the_host_default` (`wall.rs`).
+
+1743. **An ANSI colour a Custom never set shows what the terminal draws, and Escape keeps it unset.** The theme editor's
+well showed a stand-in grey for an unset slot while the terminal drew pt-default's colour (decision D10), and Escape
+after a drag stored that grey for good. The well now shows `chrome_apply::palette_of`'s colour for the slot, and
+`EditorSet` with no value leaves the slot unset. Held by `two_editor_picks_in_one_frame_keep_both` in `actions.rs` (the slot stays
+`None`).
+
+1744. **Settings search keeps letters outside a to z inside their word.** `find::words` split on anything outside
+`a` to `z` and `0` to `9`, so a letter with no decomposition (`ø`, `æ`, `ß`) broke a word in two ("søk" read as "s"
+and "k"). It now splits on any character that is not a letter or digit; accents still fold away. Held by
+`a_letter_outside_a_to_z_stays_in_its_word` (`find.rs`).

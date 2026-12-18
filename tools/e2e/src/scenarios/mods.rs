@@ -303,7 +303,7 @@ fn first_run(ctx: &mut Ctx, app: &mut App, exe: &Path, profile: &Path) -> Result
     );
     ctx.ok(
         row(app, "plugins-folder")["rect"].is_object(),
-        "the Open plugins folder row is there",
+        "the Open folder row is there",
     );
 
     // Off: the agent has no mod tool.

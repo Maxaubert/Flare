@@ -132,7 +132,7 @@ pub const MODELS: &[ModelEntry] = &[
         runner: Runner::Whisper,
         needs_gpu: false,
         limited_languages: false,
-        note: "More accurate, about three times slower.",
+        note: "More accurate but about three times slower.",
         test_only: false,
     },
     ModelEntry {
@@ -144,7 +144,7 @@ pub const MODELS: &[ModelEntry] = &[
         runner: Runner::Parakeet,
         needs_gpu: false,
         limited_languages: true,
-        note: "Fast and accurate, in fewer languages.",
+        note: "Fast and accurate in fewer languages.",
         test_only: false,
     },
     ModelEntry {
@@ -318,6 +318,21 @@ mod tests {
         s.len() == n
             && s.bytes()
                 .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    }
+
+    /// Rule 1741: a model's note is a Settings subtext, so it has no comma and no dash and fits one short line.
+    #[test]
+    fn every_model_note_is_short_with_no_comma_or_dash() {
+        for m in MODELS {
+            assert!(!m.note.contains(','), "{}: {}", m.id, m.note);
+            assert!(
+                !m.note.contains(['\u{2013}', '\u{2014}']),
+                "{}: {}",
+                m.id,
+                m.note
+            );
+            assert!(m.note.chars().count() <= 70, "{}: {}", m.id, m.note);
+        }
     }
 
     #[test]
