@@ -7247,7 +7247,8 @@ the incoming login and its `oauthAccount` (only that key of `~/.claude.json`), r
 on any failure. An account with no parked login or identity is refused untouched. Every 15 s the live file is looked at:
 a change is asked about once with its access token (`api.anthropic.com/api/oauth/profile`, in memory); the live
 account's own refresh is parked again, another account's is parked under that account and the live login is written
-back (the relay then answers each session once more); when the owner is not certain nothing is touched. Logs carry an
+back (the sessions follow on their next call; with the relay fallback the relay answers each session once more); when
+the owner is not certain nothing is touched. Logs carry an
 8-hex fingerprint at most. Held by `a_switch_parks_the_outgoing_login_and_makes_the_incoming_one_live`,
 `a_failed_identity_write_rolls_the_login_back`, `a_failed_login_write_leaves_the_live_files_as_they_were`,
 `an_account_with_no_parked_login_or_identity_is_refused_untouched`,
@@ -7349,8 +7350,10 @@ headers.** While "Switch account at the limit" is on (with two or more Claude ac
 login and whose turn stops with Claude's `rate_limit` StopFailure (after Claude's own retries) is a call refused for
 the limit, once per stop: a tab still stopped after a switch never counts for the new account. A status line at 100%
 only asks the usage call again (its numbers are that tab's last call's, maybe the old login's). Lost against the relay:
-the per-call `anthropic-ratelimit-unified-*` reading, so a limit is seen up to 2 minutes later (or at the first refused
-turn), and a 429 that Claude's retries hide. Held by `without_the_relay_the_usage_call_switches_at_the_limit`,
+the per-call `anthropic-ratelimit-unified-*` reading, so a limit is normally seen within 2 minutes (longer while the
+usage call backs off, and a reading in the 45 s after a switch is dropped) or at the first refused turn, and a 429
+that Claude's retries hide. Only local, non-WSL tabs that read the live login count (a remote machine's or WSL's
+Claude is on another login). Held by `without_the_relay_the_usage_call_switches_at_the_limit`,
 `a_rate_limit_stop_switches_by_itself_once` and `switching_by_itself_keeps_the_usage_call_running`.
 
 1734. **A tab moves the old way only when it does not read the live login.** By default a Claude tab with no

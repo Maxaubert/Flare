@@ -264,7 +264,7 @@ impl AppCtl {
             .tabs
             .iter()
             .filter(|t| {
-                self.hub.failed_kind(&t.id) == Some("rate_limit") && self.tab_follows_live(&t.id)
+                self.hub.failed_kind(&t.id) == Some("rate_limit") && self.tab_on_live_login(&t.id)
             })
             .map(|t| t.id.clone())
             .collect();
@@ -315,6 +315,22 @@ impl AppCtl {
         if want {
             self.quick.api.set_running(true);
         }
+    }
+
+    /// A Claude tab whose calls go out on this PC's live login (rule 1733): a local shell tab (never another machine's),
+    /// not in WSL (its Claude reads the Linux home), that reads the live login.
+    fn tab_on_live_login(&self, id: &str) -> bool {
+        let local = self
+            .model
+            .state
+            .tabs
+            .iter()
+            .any(|t| t.id == id && t.kind == TabKind::Shell && t.remote.is_none());
+        let wsl = self
+            .handle_of(id)
+            .and_then(|h| h.shell_id())
+            .is_some_and(|s| s.to_ascii_lowercase().starts_with("wsl"));
+        local && !wsl && !self.hub.is_remote(id) && self.tab_follows_live(id)
     }
 
     /// Whether tab `id` reads the live login (rules 1662 and 1734): it follows a switch by itself and is never ended and

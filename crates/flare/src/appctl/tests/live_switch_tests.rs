@@ -262,3 +262,38 @@ fn switching_by_itself_keeps_the_usage_call_running() {
     f.ctl.borrow_mut().live_step();
     assert!(!f.ctl.borrow().auto_poll);
 }
+
+/// Rule 1733: with no relay and the quick view not asked for Claude, the usage call's answer at 100% switches by itself.
+#[test]
+fn the_usage_calls_answer_at_the_limit_switches_by_itself() {
+    use crate::usage_api::{ApiAnswer, ClaudeReading};
+    use crate::usage_feed::{Limit, Report, unix_now};
+    let f = fx_with(Opts::default());
+    f.start_restore_and_wait();
+    with_accounts_live(&f, false, None);
+    flare_settings::agent_prefs::set_auto_switch_on(&f.prefs, true);
+    f.ctl.borrow_mut().live_step();
+    assert!(f.ctl.borrow().quick.api.running());
+    f.ctl.borrow_mut().on_msg(UiMsg::UsageApi(ApiAnswer {
+        at_unix: unix_now(),
+        result: Ok(ClaudeReading {
+            report: Report {
+                five_hour: Some(Limit {
+                    used: 100.0,
+                    resets_at: unix_now() + 3_600,
+                }),
+                ..Report::default()
+            },
+            ..ClaudeReading::default()
+        }),
+        retry_unix: unix_now() + 120,
+    }));
+    f.pump_until("the switch by itself", |f| {
+        f.ctl.borrow_mut().live_step();
+        active(f) == "3fa9c2d1"
+    });
+    assert_eq!(
+        f.h.comp.get_account_toast().as_str(),
+        "Limit reached on name@example.com. Switched to work@company.com."
+    );
+}

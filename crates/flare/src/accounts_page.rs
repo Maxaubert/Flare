@@ -3055,10 +3055,15 @@ mod tests {
             h.live_tick();
             settle(h, &seen);
         };
+        // No look due: nothing starts (no settle, which would wait for an answer that never comes).
+        let quiet = |h: &mut AccountsHub, secs: i64| {
+            now.fetch_add(secs, std::sync::atomic::Ordering::SeqCst);
+            h.live_tick();
+            !h.watching
+        };
         step(&mut h, 0);
         assert_eq!(looks(&io), 1);
-        step(&mut h, WATCH_FAST_S);
-        assert_eq!(looks(&io), 1, "15 s apart before a switch");
+        assert!(quiet(&mut h, WATCH_FAST_S), "15 s apart before a switch");
         h.switch("claude", "3fa9c2d1");
         settle(&mut h, &seen);
         assert_eq!(h.store().active_id("claude"), "3fa9c2d1");
@@ -3071,9 +3076,11 @@ mod tests {
         assert_eq!(looks(&io), 4);
         step(&mut h, WATCH_AFTER_SWITCH_S);
         assert_eq!(looks(&io), 5);
-        step(&mut h, WATCH_FAST_S);
-        assert_eq!(looks(&io), 5, "15 s apart again after 5 minutes");
-        step(&mut h, WATCH_S);
+        assert!(
+            quiet(&mut h, WATCH_FAST_S),
+            "15 s apart again after 5 minutes"
+        );
+        step(&mut h, WATCH_S - WATCH_FAST_S);
         assert_eq!(looks(&io), 6);
         crate::accounts::set_active_dir("claude", None);
     }
