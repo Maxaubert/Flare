@@ -775,10 +775,12 @@ fn key_of(word: &str) -> Option<Key> {
     })
 }
 
-/// What a well of the theme editor shows for an ANSI colour the draft has not set: the grey
-/// `actions::apply(EditorSet)` stores for it (built, not typed, so the literal scan stays honest).
-fn unset_ansi() -> String {
-    ["#", "888888"].concat()
+/// What a well of the theme editor shows for ANSI colour `i` when the draft has not set it: the colour the terminal
+/// draws for that slot (`chrome_apply::palette_of` fills it from pt-default, decision D10), never a stand-in grey
+/// (rule 1743).
+fn unset_ansi(drawn: &flare_theme::resolve::TermTheme, i: usize) -> String {
+    let c = crate::chrome_apply::palette_of(drawn).ansi[i];
+    format!("#{:02x}{:02x}{:02x}", c.r, c.g, c.b)
 }
 
 /// Runs `f` on a named worker; a failure to start is logged and nothing is posted.
@@ -1953,7 +1955,9 @@ impl SettingsCtl {
             entries.push((
                 (*k).to_string(),
                 (*k).to_string(),
-                draft.ansi[i].clone().unwrap_or_else(unset_ansi),
+                draft.ansi[i]
+                    .clone()
+                    .unwrap_or_else(|| unset_ansi(&drawn, i)),
                 1.0,
             ));
         }
@@ -2482,7 +2486,9 @@ impl SettingsCtl {
                 let i = ANSI_KEYS.iter().position(|a| *a == k)?;
                 (
                     k.to_string(),
-                    draft.ansi[i].clone().unwrap_or_else(unset_ansi),
+                    draft.ansi[i]
+                        .clone()
+                        .unwrap_or_else(|| unset_ansi(&drawn, i)),
                     draft.ansi[i].clone(),
                     1.0,
                 )
