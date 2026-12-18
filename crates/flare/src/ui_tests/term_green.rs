@@ -142,6 +142,7 @@ fn look(
         background: background.as_deref(),
         accent: accent.as_deref(),
         secondary: None,
+        surface: None,
         edges: DEFAULT_WINDOW_EDGES,
     })
 }

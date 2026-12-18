@@ -33,6 +33,7 @@ fn look(h: &Harness<AppWindow>, id: &str) {
         background: None,
         accent: None,
         secondary: None,
+        surface: None,
         edges: DEFAULT_WINDOW_EDGES,
     });
     crate::chrome_apply::apply_chrome(&h.comp, &l);

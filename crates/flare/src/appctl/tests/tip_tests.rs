@@ -240,6 +240,7 @@ fn screenshots_of_the_tips() {
             background: None,
             accent: None,
             secondary: None,
+            surface: None,
             edges: flare_theme::edges::DEFAULT_WINDOW_EDGES,
         });
         crate::chrome_apply::apply_chrome(&f.h.comp, &look);

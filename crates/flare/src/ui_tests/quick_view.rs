@@ -1481,6 +1481,7 @@ fn screenshots_of_the_card_and_the_popover() {
             background: None,
             accent: None,
             secondary: None,
+            surface: None,
             edges: flare_theme::edges::DEFAULT_WINDOW_EDGES,
         });
         crate::chrome_apply::apply_chrome(&h.comp, &look);
@@ -1552,6 +1553,7 @@ fn window_with_account_as(s: f32, open: bool, email: Option<&str>) -> Harness<Ap
         background: None,
         accent: None,
         secondary: None,
+        surface: None,
         edges: flare_theme::edges::DEFAULT_WINDOW_EDGES,
     });
     crate::chrome_apply::apply_chrome(&h.comp, &look);

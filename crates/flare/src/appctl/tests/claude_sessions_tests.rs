@@ -1267,6 +1267,8 @@ fn a_claude_that_ends_has_its_settings_shared_once() {
         shared() > before
     });
     crate::accounts::set_active_dir("claude", None);
+}
+
 /// Rule 1722: Compact session types "/compact" into an idle Claude, its Enter once the box shows it; the tab stays.
 #[test]
 fn compact_types_the_word_then_the_enter() {

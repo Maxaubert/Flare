@@ -320,8 +320,13 @@ impl Moves {
                 );
                 None
             }
-            // `Sent` is a compact's outcome (rule 1531) and never comes here; were it to, the move waits again.
-            Outcome::KeptDraft | Outcome::NoPrompt | Outcome::GaveUp | Outcome::Sent => {
+            // `Sent` and `Dropped` are a compact's outcomes (rules 1531, 1722) and never come here; were they to, the move
+            // waits again.
+            Outcome::KeptDraft
+            | Outcome::NoPrompt
+            | Outcome::GaveUp
+            | Outcome::Sent
+            | Outcome::Dropped => {
                 self.moves.insert(
                     tab.to_string(),
                     Move {
