@@ -206,7 +206,7 @@ builds it; `docs/parity.md` holds the matching checklist lines.
 153. **An idle window wakes for the window frame only when something is due.** Native: the border waits 250 ms after a change (rule 75); the frame (`frame_ctl::WindowFrame`, the window material until 2026-11-28) arms one Slint single-shot timer at that deadline after every change and disarms it when nothing is pending, so no repeating frame timer runs. The theme-report nudge (`LookCtl::tick`) follows the same rule once it is wired (docs/parity.md: deferred until `?2031h` is tracked per tab). Pinned by `the_wake_runs_only_while_the_border_is_due` and `under_e2e_the_wake_is_never_armed`. Source: M4 final review.
 154. **Selection, find and links work on cell boundaries and logical lines, never on strings.** A selection end is a boundary in `0..=cols` of an absolute row; a wide character is taken whole; text comes from `cell_text` and `selection_text`, and a search maps characters back to cells through the line's index. Native: `sel_machine.rs`, `sel_text.rs`, `find.rs`, tests `a_wide_character_is_taken_whole`, `wide_characters_count_two_cells`. Source: rule 21; xterm `SelectionService`.
 155. **A drop is typed, not pasted, and is inert.** Dropped paths go through `quote_paths` for the shell that RUNS in the tab (`TermHandle::shell_id`, never the requested id; nothing is typed before the shell started) and `send_text`; a refused path types nothing; no Enter, no trailing space; only over a live shell. Native: `drop_flow.rs`, tests `a_control_character_in_a_name_types_nothing`, `several_files_are_joined_by_one_space_and_never_end_in_enter`. Source: regression-rules file-drop-and-menu (#16); rule 135.
-156. **Mouse reports are bytes, not typing, and Shift gives the selection back.** A program that asked for the mouse gets press, release, motion and wheel; a right click still opens the menu; no report marks the tab typed. Native: `mouse_report.rs`, `TermHandle::write_report`, tests `a_program_that_owns_the_mouse_gets_press_release_and_motion`, `write_report_is_not_typing`. Source: xterm `MouseStateService`; rule 9.
+156. **Mouse reports are bytes, not typing, and Shift gives the selection back.** A program that asked for the mouse gets press, release, motion and wheel; a right click still opens the menu; no report marks the tab typed. Shift+wheel on the main screen moves Flare's view instead of a report (rule 1710). Native: `mouse_report.rs`, `TermHandle::write_report`, tests `a_program_that_owns_the_mouse_gets_press_release_and_motion`, `write_report_is_not_typing`. Source: xterm `MouseStateService`; rule 9.
 157. **A link click opens http(s) or an allowlisted path and a right click opens nothing; every path is opened through `open_term_path(base, text, ..)`, never by an absolute path from the UI; scans cover the viewport and no pass holds the UI.** Native: `link_target.rs`, `link_scan.rs`, `scan_plan.rs`, tests `any_other_button_opens_nothing`, `a_burst_of_scrollback_is_not_scanned`, `the_count_job_walks_in_slices_and_counts_in_reading_order`. Source: rules 14, 15, 16, 134; two-apps #95.
 158. **The clipboard is read and written off the UI thread; a copy is refused, never trimmed; the program is told nothing.** Native: `ClipboardPort`, `copy_async`, `read_async`, `BoundedClip` (8 ms), tests `copy_async_refuses_empty_and_oversize_without_touching_the_clipboard`, `no_blocking_clipboard_call_on_the_ui_thread`. Source: `ipc.ts writeCapped`; rules 10, 34.
 159. **Decorations are opaque solid colours in whole device pixels.** The selection is the theme colour blended over the ground in Rust; outlines and underlines are `max(1, floor(scale))` pixels; no alpha reaches a rectangle on either painter. Native: `decor.rs`, tests `the_selection_is_the_opaque_blend_over_the_ground`, `a_find_outline_is_hair_thick_and_outside_the_box`, `gpu_and_cpu_agree_with_a_decor`. Source: rules 23, 131; M3 Verified facts (hairline).
@@ -6350,3 +6350,23 @@ idle sleep stays the keep-awake's (rules 296, 1302); under `--e2e` a counter sta
 options checked on macOS only) and `the_host_holds_app_nap_off_while_a_remote_viewer_follows_a_tab`
 (`ui_tests/agent_flows/remote_flows.rs`). Source: Max, 2026-11-28 ("when i type since it uses ssh, theres a big
 delay"; step 1 approved: measure and quick wins, no push protocol).
+
+## Shift+wheel scrolls under a mouse program (2026-12-18)
+
+1710. **Holding Shift while turning the wheel scrolls Flare's own view on the main screen, even when a program owns
+the mouse.** A plain wheel over a program that asked for the mouse is still one report a step (rule 156); with Shift
+held, `wheel.rs` `step_action` returns `ScrollView` on the main screen before the mouse branch, so the scrollback
+moves and nothing is written to the program. On the alternate screen (no scrollback) Shift changes nothing: reports
+to a mouse program, arrows otherwise. Ctrl+wheel (Cmd on the Mac) still zooms first, Shift or not (rule 1154). The
+window's wheel arm reads Shift from the modifiers and passes it through `KeyPath::wheel` to `TermHandle::wheel` and
+`wheel_lines` (`WheelContext::shift`); the e2e wheel and a remote viewer's wheel pass no Shift. AppKit turns Shift
+plus a plain mouse wheel into a sideways scroll (y 0, x the turn), so on macOS that x is read as the vertical turn
+(`shift_wheel_y`; not yet tried on a real Mac); Windows keeps Shift+wheel vertical and never reads a sideways tilt.
+Shift+wheel over a web or device panel is unchanged (the panel gets the modifiers). Native:
+`crates/flare-term/src/wheel.rs`, `crates/flare-term/src/handle.rs`, `crates/flare/src/window.rs`. Held by
+`shift_wheel_scrolls_the_view_on_the_main_screen_even_when_a_program_owns_the_mouse`,
+`shift_wheel_on_the_alt_screen_keeps_reports_and_arrows` (`wheel.rs`),
+`shift_wheel_scrolls_the_view_under_a_mouse_program_on_the_main_screen` (`handle.rs`) and
+`shift_reaches_the_terminal_wheel_and_a_mac_shift_wheel_is_vertical` (`window.rs`). Source: Max, 2026-12-18: in a
+tab running AGY (Google Antigravity CLI) the scrollback would not scroll while it showed a question, since AGY turns
+on mouse tracking and ignores wheel reports.
