@@ -1395,6 +1395,7 @@ impl GlueCtx {
             crate::live::ScrollPhase::Wheel,
             (f64::from(x) * k, f64::from(y) * k),
             false,
+            false,
         );
     }
 

@@ -153,6 +153,7 @@ mod tests {
             alt_screen: false,
             alternate_scroll: false,
             app_cursor: false,
+            shift: false,
         }
     }
 
