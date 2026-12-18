@@ -668,7 +668,10 @@ impl AppCtl {
     /// status line is quiet, at once only on a reading over 2 min old.
     fn quick_sources(&mut self, shown: bool, ai: AgentKind, facts: &Facts, ticked: &[&str]) {
         let now = facts.now_unix;
-        self.quick.api.set_running(shown && ai == AgentKind::Claude);
+        // Also while switching by itself is on (rule 1733): the usage call is then its reading of the account in use.
+        self.quick
+            .api
+            .set_running((shown && ai == AgentKind::Claude) || self.auto_poll);
         self.quick
             .codex
             .set_running(shown && ai == AgentKind::Codex);

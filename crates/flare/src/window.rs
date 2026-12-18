@@ -1767,11 +1767,22 @@ fn run_window_with(
                 accounts_io,
                 Arc::clone(&post),
             )));
-            // The Claude relay (rules 1660 to 1666): Claude tabs follow an account switch live. Never under --e2e.
-            if !e2e::global().on()
-                && let Some(relay) = crate::claude_relay::launch()
-            {
-                accounts.borrow_mut().set_relay(Some(relay.env()));
+            // The live account switch (rules 1660 to 1666 and 1730): Claude tabs read the one live login and follow a
+            // switch on their next call. Windows only (the Mac's live login is a keychain item), never under --e2e, never
+            // over the person's own ANTHROPIC_BASE_URL or CLAUDE_CONFIG_DIR. The relay is only the hidden fallback
+            // (rule 1731, read once at start): its ANTHROPIC_BASE_URL turns Remote Control off in every tab.
+            if !e2e::global().on() {
+                match crate::claude_relay::launch_allowed(cfg!(windows), &|k| std::env::var_os(k)) {
+                    Ok(()) => {
+                        accounts.borrow_mut().set_live(true);
+                        if flare_settings::agent_prefs::live_relay_on(&prefs)
+                            && let Some(relay) = crate::claude_relay::launch()
+                        {
+                            accounts.borrow_mut().set_relay(Some(relay.env()));
+                        }
+                    }
+                    Err(why) => log::info!("live account switch: {why}"),
+                }
             }
             {
                 // "Change avatar…" (rule 1541): the system's Open dialog for a PNG or JPG, parented to the window.

@@ -1137,6 +1137,15 @@ mod tests {
         assert_eq!(app.len(), 30);
     }
 
+    /// Rule 1731: the relay fallback is a hidden pref, never a Settings row.
+    #[test]
+    fn the_live_relay_has_no_row() {
+        assert!(
+            all_rows().all(|r| !r.keys.contains(&"flare.accounts.liveRelay")),
+            "the relay fallback stays hidden"
+        );
+    }
+
     #[test]
     fn every_row_has_a_known_section_a_known_icon_and_a_subtext() {
         for r in all_rows() {

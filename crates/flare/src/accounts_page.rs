@@ -19,6 +19,10 @@ use crate::live_switch::{Done, Fail, Watch, Watched};
 
 /// How often the live login is looked at for a refresh of another account's (rule 1665), in seconds.
 pub const WATCH_S: i64 = 15;
+/// Right after a switch (rule 1732) the live login is looked at at once, then every [`WATCH_FAST_S`] for
+/// [`WATCH_AFTER_SWITCH_S`]: a session still on the old login may refresh it and write it back in that stretch.
+pub const WATCH_FAST_S: i64 = 3;
+pub const WATCH_AFTER_SWITCH_S: i64 = 300;
 
 /// How long a status stays fresh while the page shows (rule 1536): a check older than this runs again.
 pub const RECHECK_S: i64 = 5 * 60;
@@ -206,7 +210,7 @@ pub enum Effect {
     /// The store was read at start: new tabs get the accounts in use, and only an AI whose account in use is an extra
     /// one forgets the numbers read so far (with the default accounts alone, nothing changes).
     Loaded,
-    /// A live switch made `to` live (rule 1660; `moved`: the login changed, so the relay answers the sessions once).
+    /// A live switch made `to` live (rule 1660; `moved`: the login changed, so the tabs follow on their next call).
     /// Not `quiet`: the toast says so, with Undo back to `from`.
     LiveSwitched {
         from: String,
@@ -232,21 +236,23 @@ struct AutoState {
     last_switch: Option<i64>,
     /// "All accounts are at their limit" was said for this stretch at the limit.
     said_full: bool,
-    /// The account in use's last reading, and a call the relay saw refused for the limit since the last switch.
+    /// The account in use's last reading, and a call seen refused for the limit since the last switch (a tab's
+    /// `rate_limit` stop, or the relay's 429 when it runs).
     live_reading: Option<Reading>,
     rejected: bool,
     /// The other accounts' readings, when they were last asked for, and whether a read runs.
     readings: HashMap<String, Reading>,
     read_at: Option<i64>,
     reading: bool,
-    /// When the live login last changed: until the relay's settle time is over, calls still under way run on the old
-    /// login, so what they say of the use is not the account in use's.
+    /// When the live login last changed: calls still under way then run on the old login, so for
+    /// [`READINGS_WAIT_S`] what they say of the use is not the account in use's.
     moved_at: Option<i64>,
 }
 
-/// How long after a switch the use the relay and the usage call report is not taken for the account in use (rule
-/// 1666): the relay's settle time, and a little more for the calls under way to end.
-pub const READINGS_WAIT_S: i64 = crate::claude_relay::SETTLE.as_secs() as i64 + 10;
+/// How long after a switch the use a tab or the usage call reports is not taken for the account in use (rules 1671
+/// and 1733): calls under way when the login changed end on the old one (a stream can run for a while), and with the
+/// relay on its settle time is 35 s of that.
+pub const READINGS_WAIT_S: i64 = 45;
 
 /// A live switch waiting for the one under way (rule 1660).
 #[derive(Debug)]
@@ -341,7 +347,10 @@ pub struct AccountsHub {
     /// The saves asked for so far, and the newest one written: two save workers never write an older store over a newer
     /// one.
     saves: Arc<(std::sync::atomic::AtomicU64, std::sync::Mutex<u64>)>,
-    /// The relay's variables while it runs (rules 1660 to 1666): Claude tabs then follow a switch live.
+    /// Claude tabs follow a switch live through the one live login file (rule 1730): Windows, not `--e2e`, and no
+    /// `ANTHROPIC_BASE_URL` or `CLAUDE_CONFIG_DIR` of the person's own.
+    live: bool,
+    /// The relay's variables while the hidden fallback runs (rules 1660 to 1666 and 1731).
     relay: Option<Vec<(String, String)>>,
     /// A live switch runs (one at a time).
     live_busy: bool,
@@ -352,6 +361,8 @@ pub struct AccountsHub {
     watch: Arc<Mutex<Watch>>,
     watching: bool,
     watched_at: i64,
+    /// Until when the watch looks every [`WATCH_FAST_S`] (rule 1732).
+    watch_fast_until: i64,
     auto: AutoState,
 }
 
@@ -392,23 +403,35 @@ impl AccountsHub {
                 std::sync::atomic::AtomicU64::new(0),
                 std::sync::Mutex::new(0),
             )),
+            live: false,
             relay: None,
             live_busy: false,
             live_next: None,
             watch: Arc::new(Mutex::new(Watch::default())),
             watching: false,
             watched_at: i64::MIN / 2,
+            watch_fast_until: i64::MIN / 2,
             auto: AutoState::default(),
         }
     }
 
-    /// The relay runs (rule 1662): new tabs get its variables, and a Claude pick switches the live login.
+    /// The live switch is on (rule 1730): new tabs get no Claude folder, and a Claude pick switches the live login.
+    pub fn set_live(&mut self, on: bool) {
+        self.live = on;
+    }
+
+    /// The relay fallback runs (rules 1662 and 1731): new tabs get its variables too. It implies the live switch.
     pub fn set_relay(&mut self, env: Option<Vec<(String, String)>>) {
         self.relay = env;
     }
 
-    /// Claude tabs follow a switch live (the relay runs).
+    /// Claude tabs follow a switch live (rule 1730, or the relay fallback).
     pub fn live_mode(&self) -> bool {
+        self.live || self.relay.is_some()
+    }
+
+    /// The relay fallback runs (rule 1731).
+    pub fn relay_on(&self) -> bool {
         self.relay.is_some()
     }
 
@@ -472,6 +495,12 @@ impl AccountsHub {
         self.live_busy
     }
 
+    /// A call refused for the limit was seen since the last switch (rule 1733).
+    #[cfg(test)]
+    pub fn limit_rejected(&self) -> bool {
+        self.auto.rejected
+    }
+
     /// A person's pick or Undo (rule 1667): it runs now, or right after the switch under way (never dropped).
     pub fn pick_live(&mut self, to: &str) {
         if self.live_busy {
@@ -510,7 +539,7 @@ impl AccountsHub {
         });
     }
 
-    /// At start with the relay on (rule 1660): the account in use is made live if it is not (the first start after
+    /// At start with the live switch on (rule 1660): the account in use is made live if it is not (the first start after
     /// this build, where `~/.claude` still holds the default account's login while an extra one is in use).
     fn live_sync(&mut self) {
         if !self.live_mode() || self.live_busy {
@@ -524,16 +553,23 @@ impl AccountsHub {
         self.live_switch_with(&to, false, true, emails);
     }
 
-    /// The window's timer (rule 1665): the live login is looked at every [`WATCH_S`], one look at a time.
+    /// The window's timer (rules 1665 and 1732): the live login is looked at every [`WATCH_S`], one look at a time; right
+    /// after a switch at once, then every [`WATCH_FAST_S`] for [`WATCH_AFTER_SWITCH_S`]. A look is a hash of the file;
+    /// only a changed file is asked about (rule 1670).
     pub fn live_tick(&mut self) {
         let now = (self.clock)();
+        let every = if now < self.watch_fast_until {
+            WATCH_FAST_S
+        } else {
+            WATCH_S
+        };
         // With one Claude account there is no other account's login to tell apart: no look, no profile call.
         if !self.live_mode()
             || !self.loaded
             || self.watching
             || self.live_busy
             || self.store.claude.list.len() < 2
-            || now - self.watched_at < WATCH_S
+            || now - self.watched_at < every
         {
             return;
         }
@@ -551,6 +587,15 @@ impl AccountsHub {
         });
     }
 
+    /// Rule 1732: right after the live login changed, the watch looks at once and then every [`WATCH_FAST_S`] for
+    /// [`WATCH_AFTER_SWITCH_S`]. Without the relay a session on the old login takes whatever lands in the live file on
+    /// its next call, so a stray refresh is put right within seconds.
+    fn watch_after_switch(&mut self) {
+        let now = (self.clock)();
+        self.watch_fast_until = now + WATCH_AFTER_SWITCH_S;
+        self.watched_at = i64::MIN / 2;
+    }
+
     /// The account in use's use, from the quick view's usage call (rule 1666).
     pub fn usage_seen(&mut self, r: Reading) {
         if self.readings_stale() {
@@ -562,7 +607,8 @@ impl AccountsHub {
         }
     }
 
-    /// The relay saw the account in use refused for its limit (rule 1666): the other accounts are read again now.
+    /// A call of the account in use was refused for its limit (rules 1666 and 1733: a tab's `rate_limit` stop, or the
+    /// relay's 429): the other accounts are read again now.
     pub fn limit_seen(&mut self) {
         if self.readings_stale() {
             return;
@@ -795,7 +841,7 @@ impl AccountsHub {
         let env = crate::accounts::tab_env(&self.io.profile(), &picks, &|ai, id| {
             self.store.of(ai).is_some_and(|x| x.find(id).is_some())
         });
-        crate::accounts::live_env(env, self.relay.as_deref())
+        crate::accounts::live_env(env, self.live_mode(), self.relay.as_deref())
     }
 
     /// No account of `ai` is in use (rule 1601): the last one was removed.
@@ -807,7 +853,7 @@ impl AccountsHub {
     pub fn publish_active_dirs(&self) {
         for ai in crate::accounts::AIS.into_iter().filter(|a| multi(a)) {
             let id = self.store.active_id(ai);
-            // With the relay on, Claude's account in use is always the live login at home (rule 1660).
+            // With the live switch on, Claude's account in use is always the live login at home (rule 1660).
             let dir = if ai == CLAUDE && self.live_mode() {
                 None
             } else {
@@ -980,7 +1026,7 @@ impl AccountsHub {
         let Some(ai) = ai_static(ai) else {
             return Effect::Nothing;
         };
-        // With the relay on, a Claude pick switches the live login first (rule 1660); the store follows once it is done.
+        // With the live switch on, a Claude pick switches the live login first (rule 1660); the store follows once it is done.
         if ai == CLAUDE && self.live_mode() {
             self.pick_live(id);
             return Effect::Nothing;
@@ -1420,7 +1466,7 @@ impl AccountsHub {
         self.work("avatar", move |io, _| io.drop_avatar(ai, &rm));
         if was_active {
             self.now_in_use(ai);
-            // With the relay on, the account in use now is made live (rule 1660; its login is parked in the removed
+            // With the live switch on, the account in use now is made live (rule 1660; its login is parked in the removed
             // one's folder, which goes once no tab names it).
             if ai == CLAUDE && self.live_mode() && self.store.claude.active().is_some() {
                 let to = self.store.active_id(ai).to_string();
@@ -1590,6 +1636,7 @@ impl AccountsHub {
                             self.auto.live_reading = None;
                             self.auto.rejected = false;
                             self.auto.moved_at = Some((self.clock)());
+                            self.watch_after_switch();
                         }
                         if !auto && !quiet {
                             self.auto.said_full = false;
@@ -1635,6 +1682,7 @@ impl AccountsHub {
                         );
                         self.logins.insert((CLAUDE.to_string(), id), true);
                         self.auto.moved_at = Some((self.clock)());
+                        self.watch_after_switch();
                         Effect::LiveRestored
                     }
                     _ => Effect::Nothing,
@@ -2878,7 +2926,159 @@ mod tests {
         );
     }
 
-    /// Without the relay a pick is the old switch: the store at once, the tabs move the old way (rule 1544).
+    /// The live switch as it runs by default (rule 1730): the live file alone, no relay.
+    fn plain_live_hub() -> (AccountsHub, Arc<FakeIo>, Seen) {
+        let (mut h, io, seen) = hub();
+        h.set_live(true);
+        h.start();
+        settle(&mut h, &seen);
+        (h, io, seen)
+    }
+
+    /// Rule 1730: by default new tabs get none of the relay's variables (Claude talks to api.anthropic.com, so Remote
+    /// Control works) and no Claude folder; a pick still switches the live login, and the store follows.
+    #[test]
+    fn by_default_new_tabs_get_no_relay_variables_and_a_pick_switches_live() {
+        let (mut h, io, seen) = plain_live_hub();
+        assert!(h.live_mode());
+        assert!(!h.relay_on());
+        assert_eq!(h.relay_url(), None);
+        let no_relay = |env: &[(String, String)]| {
+            [
+                crate::claude_relay::BASE_VAR,
+                crate::claude_relay::FIRST_PARTY_VAR,
+                crate::claude_relay::LOOPBACK_VAR,
+                "CLAUDE_CONFIG_DIR",
+            ]
+            .iter()
+            .all(|v| env.iter().all(|(k, _)| k != v))
+        };
+        assert!(no_relay(&h.tab_env()), "{:?}", h.tab_env());
+        assert_eq!(h.switch("claude", "3fa9c2d1"), Effect::Nothing);
+        let effects = settle(&mut h, &seen);
+        assert!(effects.contains(&Effect::LiveSwitched {
+            from: DEFAULT_ID.into(),
+            to: "3fa9c2d1".into(),
+            auto: false,
+            quiet: false,
+            moved: true,
+        }));
+        assert!(io.calls().iter().any(|c| c == "make-live claude 3fa9c2d1"));
+        assert_eq!(h.store().active_id("claude"), "3fa9c2d1");
+        assert!(no_relay(&h.tab_env()), "{:?}", h.tab_env());
+        assert_eq!(
+            crate::accounts::active_dir("claude"),
+            None,
+            "the usage reads the live login"
+        );
+        crate::accounts::set_active_dir("claude", None);
+    }
+
+    /// Rule 1731: the hidden relay fallback puts the relay's three variables back.
+    #[test]
+    fn the_relay_fallback_restores_its_variables() {
+        let (mut h, _io, seen) = hub();
+        h.set_live(true);
+        h.set_relay(Some(crate::claude_relay::env_for(RELAY_URL)));
+        h.start();
+        settle(&mut h, &seen);
+        assert!(h.relay_on());
+        let env = h.tab_env();
+        for (var, want) in [
+            (crate::claude_relay::BASE_VAR, RELAY_URL),
+            (crate::claude_relay::FIRST_PARTY_VAR, "1"),
+            (crate::claude_relay::LOOPBACK_VAR, "1"),
+        ] {
+            assert!(
+                env.iter().any(|(k, v)| k == var && v == want),
+                "{var} in {env:?}"
+            );
+        }
+    }
+
+    /// Rule 1733: with no relay, the usage call's reading alone switches by itself at the limit.
+    #[test]
+    fn without_the_relay_the_usage_call_switches_at_the_limit() {
+        let (mut h, io, seen) = plain_live_hub();
+        signed_in_all(&mut h);
+        io.usages.lock().unwrap().push((
+            "3fa9c2d1".into(),
+            Reading {
+                five_hour: Some(10),
+                weekly: Some(20),
+            },
+        ));
+        // What `quick_api` hands in from the OAuth usage call.
+        h.usage_seen(Reading {
+            five_hour: Some(40),
+            weekly: Some(100),
+        });
+        h.auto_step(true);
+        settle(&mut h, &seen);
+        h.auto_step(true);
+        let effects = settle(&mut h, &seen);
+        assert!(effects.contains(&Effect::LiveSwitched {
+            from: DEFAULT_ID.into(),
+            to: "3fa9c2d1".into(),
+            auto: true,
+            quiet: false,
+            moved: true,
+        }));
+        assert_eq!(h.store().active_id("claude"), "3fa9c2d1");
+        crate::accounts::set_active_dir("claude", None);
+    }
+
+    /// Rule 1732: the watch looks every 15 s; right after a switch it looks at once, then every 3 s for 5 minutes, then
+    /// every 15 s again.
+    #[test]
+    fn the_watch_looks_often_for_a_while_after_a_switch() {
+        let now = Arc::new(std::sync::atomic::AtomicI64::new(1_000_000));
+        let io = Arc::new(FakeIo::sample(PathBuf::from("prof")));
+        let seen: Seen = Arc::new(Mutex::new(Vec::new()));
+        let s = Arc::clone(&seen);
+        let post: Post = Arc::new(move |m| s.lock().unwrap().push(m));
+        let n = Arc::clone(&now);
+        let mut h = AccountsHub::new(io.clone(), post).with_clock(Arc::new(move || {
+            n.load(std::sync::atomic::Ordering::SeqCst)
+        }));
+        h.set_live(true);
+        h.start();
+        settle(&mut h, &seen);
+        let looks = |io: &FakeIo| {
+            io.calls()
+                .iter()
+                .filter(|c| c.starts_with("watch claude"))
+                .count()
+        };
+        let step = |h: &mut AccountsHub, secs: i64| {
+            now.fetch_add(secs, std::sync::atomic::Ordering::SeqCst);
+            h.live_tick();
+            settle(h, &seen);
+        };
+        step(&mut h, 0);
+        assert_eq!(looks(&io), 1);
+        step(&mut h, WATCH_FAST_S);
+        assert_eq!(looks(&io), 1, "15 s apart before a switch");
+        h.switch("claude", "3fa9c2d1");
+        settle(&mut h, &seen);
+        assert_eq!(h.store().active_id("claude"), "3fa9c2d1");
+        step(&mut h, 0);
+        assert_eq!(looks(&io), 2, "at once after the switch");
+        assert!(io.calls().iter().any(|c| c == "watch claude 3fa9c2d1"));
+        step(&mut h, WATCH_FAST_S);
+        assert_eq!(looks(&io), 3, "every 3 s after it");
+        step(&mut h, WATCH_FAST_S);
+        assert_eq!(looks(&io), 4);
+        step(&mut h, WATCH_AFTER_SWITCH_S);
+        assert_eq!(looks(&io), 5);
+        step(&mut h, WATCH_FAST_S);
+        assert_eq!(looks(&io), 5, "15 s apart again after 5 minutes");
+        step(&mut h, WATCH_S);
+        assert_eq!(looks(&io), 6);
+        crate::accounts::set_active_dir("claude", None);
+    }
+
+    /// Without the live switch a pick is the old switch: the store at once, the tabs move the old way (rule 1544).
     #[test]
     fn without_the_relay_a_pick_is_the_old_switch() {
         let (mut h, io, seen) = hub();
