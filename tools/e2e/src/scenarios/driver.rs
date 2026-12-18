@@ -1,6 +1,7 @@
 //! The theme-pick driver the scenarios share (M10 D11): Settings from the cog, the Appearance
-//! page, the wall opened, the card wheeled into view and clicked, by pointer on the real wall (a
-//! pick is a write, so there is no write probe for it).
+//! page, the Theme menu wheeled into view, opened and its option clicked, by pointer on the real
+//! menu (a pick is a write, so there is no write probe for it). The wall of cards it clicked before
+//! went with the theme menus (rules 1751 and 1763).
 
 use flare_e2e_proto::{PointerAction, Request};
 use serde_json::{json, Value};
@@ -42,34 +43,34 @@ pub fn wait_quiet(ms: u64, cond: &mut dyn FnMut() -> bool) -> bool {
     crate::until::wait_on(&mut crate::until::SystemClock::new(), ms, cond)
 }
 
-/// Whether the switch question of the theme wall is open.
+/// Whether the switch question (a theme pick over unsaved mark colours, rule 1775) is open.
 fn ask_open(app: &mut App) -> bool {
     probe(app, "settings.theme", Value::Null)["ask"]["open"] == json!(true)
 }
 
-/// One card of the theme wall: its id, rectangle, whether it is the theme in force, and whether it
-/// is in view.
+/// One option of the open Select menu (`settings.select`): its id, its rectangle, and whether the menu
+/// shows it whole.
 #[derive(Debug, Clone)]
-pub struct Card {
+pub struct MenuOption {
     pub id: String,
     pub rect: Rect4,
-    pub on: bool,
     pub visible: bool,
 }
 
-/// The cards of `picker.wall` in order (empty when the wall is not drawn).
-pub fn wall_cards(wall: &Value) -> Vec<Card> {
-    wall["cards"]
+/// The options of `settings.select` in order (empty when no menu is open or a rectangle is missing).
+pub fn menu_options(menu: &Value) -> Vec<MenuOption> {
+    if menu["open"] != json!(true) {
+        return Vec::new();
+    }
+    menu["options"]
         .as_array()
-        .map(|cards| {
-            cards
-                .iter()
-                .filter_map(|c| {
-                    Some(Card {
-                        id: c["id"].as_str()?.to_string(),
-                        rect: rect_of(&c["rect"])?,
-                        on: c["on"] == json!(true),
-                        visible: c["visible"] == json!(true),
+        .map(|opts| {
+            opts.iter()
+                .filter_map(|o| {
+                    Some(MenuOption {
+                        id: o["id"].as_str()?.to_string(),
+                        rect: rect_of(&o["rect"])?,
+                        visible: o["visible"] == json!(true),
                     })
                 })
                 .collect()
@@ -77,102 +78,201 @@ pub fn wall_cards(wall: &Value) -> Vec<Card> {
         .unwrap_or_default()
 }
 
-/// Picks the theme `id` on the Settings wall. A pick over unsaved changes asks first, and Discard
-/// is taken (Tab, Tab, Enter), as the other scenarios do. True when `id` is in force after.
-pub fn pick_theme(ctx: &mut Ctx, app: &mut App, id: &str) -> bool {
-    if !settings_front(app) {
-        if let Some(r) = ui_rect(app, "cog") {
-            let (x, y) = centre(r);
-            let _ = app.session.click(x, y);
-        }
-        if !ctx.until("Settings in front", 8_000, &mut || settings_front(app)) {
-            return false;
-        }
-    }
-    if probe(app, "settings.rows", json!({}))["page"] != json!("appearance") {
-        let rail = probe(app, "settings.rail", json!({ "id": "appearance" }));
-        if let Some(r) = rect_of(&rail) {
-            let (x, y) = centre(r);
-            let _ = app.session.click(x, y);
-        }
-        let there = ctx.until("the Appearance page", 6_000, &mut || {
-            probe(app, "settings.rows", json!({}))["page"] == json!("appearance")
-        });
-        if !there {
-            return false;
-        }
-    }
-    let wall = probe(app, "picker.wall", Value::Null);
-    if wall["expanded"] == json!(false) {
-        // The toggle sits under the clipped cards: wheel it into the pane before it is clicked (a
-        // later card, such as Paper, needs the wall open, and the toggle may be below the fold).
-        ctx.until("the wall's toggle in view", 8_000, &mut || {
-            let wall = probe(app, "picker.wall", Value::Null);
-            if wall["toggle_visible"] == json!(true) {
-                return true;
-            }
-            let grid = ui_rect(app, "grid");
-            let mid = grid.map_or(300.0, |g| g.1 + g.3 / 2.0);
-            let (x, y) = grid.map_or((400.0, 300.0), centre);
-            let below = rect_of(&wall["toggle"]).is_none_or(|t| t.1 > mid);
-            let _ = app.session.call(&Request::Pointer {
-                x,
-                y,
-                action: PointerAction::Wheel {
-                    dx: 0.0,
-                    dy: if below { -160.0 } else { 160.0 },
-                },
-            });
-            false
-        });
-        let wall = probe(app, "picker.wall", Value::Null);
-        if let Some(r) = rect_of(&wall["toggle"]) {
-            let (x, y) = centre(r);
-            let _ = app.session.click(x, y);
-        }
-        ctx.until("the wall open", 4_000, &mut || {
-            probe(app, "picker.wall", Value::Null)["expanded"] == json!(true)
-        });
-    }
-    let in_view = ctx.until("the card in view", 12_000, &mut || {
-        let wall = probe(app, "picker.wall", Value::Null);
-        let Some(card) = wall_cards(&wall).into_iter().find(|c| c.id == id) else {
-            return false;
-        };
-        if card.visible {
-            return true;
-        }
-        let grid = ui_rect(app, "grid");
-        let mid = grid.map_or(300.0, |g| g.1 + g.3 / 2.0);
-        let (x, y) = grid.map_or((400.0, 300.0), centre);
-        let dy = if card.rect.1 > mid { -160.0 } else { 160.0 };
-        let _ = app.session.call(&Request::Pointer {
-            x,
-            y,
-            action: PointerAction::Wheel { dx: 0.0, dy },
-        });
-        false
-    });
-    if !in_view {
+/// The open Select menu (`settings.select`).
+pub fn select_menu(app: &mut App) -> Value {
+    probe(app, "settings.select", Value::Null)
+}
+
+/// Opens the menu of row `id` (a select, the Theme menu or a colour menu) by a click on its trigger, and
+/// clicks the option `option` in it, by pointer (a pick is a write, so there is no write probe for it).
+/// True when the option was clicked and the menu closed; the caller checks what the pick did.
+pub fn choose_option(ctx: &mut Ctx, app: &mut App, id: &str, option: &str) -> bool {
+    if !goto_row(ctx, app, id) {
         return false;
     }
-    let wall = probe(app, "picker.wall", Value::Null);
-    let Some(card) = wall_cards(&wall).into_iter().find(|c| c.id == id) else {
+    make_menu_room(ctx, app, id);
+    let Some(t) = rect_of(&row(app, id)["trigger"]) else {
         return false;
     };
-    let (x, y) = centre(card.rect);
+    let (x, y) = centre(t);
     let _ = app.session.click(x, y);
-    if wait_quiet(2_000, &mut || ask_open(app)) {
+    let open = ctx.until(&format!("the {id} menu opens"), 4_000, &mut || {
+        let m = select_menu(app);
+        m["open"] == json!(true) && m["row"].as_str() == Some(id)
+    });
+    if !open {
+        return false;
+    }
+    let options = menu_options(&select_menu(app));
+    let Some(at) = options.iter().position(|o| o.id == option) else {
+        // Not listed: the menu is closed again so the page is left as it was.
+        let _ = app.session.key("Escape");
+        wait_quiet(1_000, &mut || select_menu(app)["open"] != json!(true));
+        return false;
+    };
+    let mut o = options[at].clone();
+    if !o.visible {
+        // Scrolled out of the menu's box (a low row on a short window): the wheel over the menu scrolls it to its
+        // end, as a person would, and the option sits that far up (the probe reads the unscrolled places).
+        let Some((mx, my, mw, mh)) = rect_of(&select_menu(app)["rect"]) else {
+            return false;
+        };
+        for _ in 0..4 {
+            let _ = app.session.call(&Request::Pointer {
+                x: (mx + mw / 2.0) as f32,
+                y: (my + mh / 2.0) as f32,
+                action: PointerAction::Wheel {
+                    dx: 0.0,
+                    dy: -400.0,
+                },
+            });
+        }
+        for _ in 0..8 {
+            ctx.settle(50);
+        }
+        let end = (options.len() as f64 * 28.0 - (mh - 4.0)).max(0.0);
+        o.rect.1 -= end;
+        if o.rect.1 < my + 2.0 - 0.5 {
+            let _ = app.session.key("Escape");
+            return false;
+        }
+    }
+    let (x, y) = centre(o.rect);
+    let _ = app.session.click(x, y);
+    ctx.until(&format!("the {id} menu closes"), 3_000, &mut || {
+        select_menu(app)["open"] != json!(true)
+    })
+}
+
+/// Wheels the pane so the whole menu of row `id` fits under its trigger, as a person scrolls a low row up
+/// before opening it: a menu with too little room below scrolls inside itself (`place_menu`), and an option
+/// it scrolls out of view cannot be clicked. Stops when the row nears the pane's top or the page ends.
+fn make_menu_room(ctx: &mut Ctx, app: &mut App, id: &str) {
+    let Some((gx, gy, gw, gh)) = ui_rect(app, "grid") else {
+        return;
+    };
+    let at = ((gx + gw / 2.0) as f32, (gy + gh / 2.0) as f32);
+    let mut last = f64::NAN;
+    for _ in 0..12 {
+        let r = row(app, id);
+        let (Some(t), Some(n)) = (
+            rect_of(&r["trigger"]),
+            r["option_ids"].as_array().map(Vec::len),
+        ) else {
+            return;
+        };
+        // The menu's foot: 4 px under the trigger, 28 px an option and 4 px of padding, 8 px from the edge.
+        let foot = t.1 + t.3 + 4.0 + n as f64 * 28.0 + 4.0 + 8.0;
+        if foot <= gy + gh || t.1 < gy + 48.0 || (t.1 - last).abs() < 0.5 {
+            break;
+        }
+        last = t.1;
+        let _ = app.session.call(&Request::Pointer {
+            x: at.0,
+            y: at.1,
+            action: PointerAction::Wheel {
+                dx: 0.0,
+                dy: -160.0,
+            },
+        });
+        for _ in 0..3 {
+            ctx.settle(50);
+        }
+    }
+    // The pane glides after the wheel: the trigger is clicked once it holds still.
+    let mut prev = Value::Null;
+    ctx.until(&format!("row {id} to hold still"), 4_000, &mut || {
+        let now = row(app, id)["trigger"].clone();
+        let still = now == prev && !now.is_null();
+        prev = now;
+        still
+    });
+}
+
+/// The theme the Theme menu shows as picked (`term-theme`'s value), "" when the row is not drawn.
+pub fn theme_now(app: &mut App) -> String {
+    row(app, "term-theme")["value"]
+        .as_str()
+        .unwrap_or("")
+        .to_string()
+}
+
+/// Picks the theme `id` in the Settings Theme menu (rule 1751; the wall of cards before it). The window colour
+/// picks stay (rule 1775); a pick over unsaved mark colours asks first, and Discard is taken (Tab, Tab, Enter), as
+/// the other scenarios do. True when `id` is in force after.
+pub fn pick_theme(ctx: &mut Ctx, app: &mut App, id: &str) -> bool {
+    if !goto_row(ctx, app, "term-theme") {
+        return false;
+    }
+    if theme_now(app) == id {
+        return true;
+    }
+    if !choose_option(ctx, app, "term-theme", id) {
+        return false;
+    }
+    // A switch keeps the window colour picks and lands at once (rule 1775); only unsaved mark colours ask first,
+    // and then the question is answered with Discard.
+    wait_quiet(2_000, &mut || ask_open(app) || theme_now(app) == id);
+    if ask_open(app) {
         let _ = app.session.key("Tab");
         let _ = app.session.key("Tab");
         let _ = app.session.key("Enter");
         wait_quiet(3_000, &mut || !ask_open(app));
     }
-    ctx.until("the card on", 4_000, &mut || {
-        wall_cards(&probe(app, "picker.wall", Value::Null))
-            .iter()
-            .any(|c| c.id == id && c.on)
+    ctx.until(&format!("the {id} theme on"), 4_000, &mut || {
+        theme_now(app) == id
     })
+}
+
+/// Presses Edit all colours (rule 1752), the one button right in its row, and waits for the editor.
+pub fn open_edit_all(ctx: &mut Ctx, app: &mut App) -> bool {
+    if !goto_row(ctx, app, "theme-edit") {
+        return false;
+    }
+    let Some((x, y, w, h)) = rect_of(&row(app, "theme-edit")["rect"]) else {
+        return false;
+    };
+    // The button ends 16 px in from the row's right (`SetRowButton`, at least 40 wide): 14 px inside it.
+    let _ = app
+        .session
+        .click((x + w - 16.0 - 14.0) as f32, (y + h / 2.0) as f32);
+    ctx.until("the theme editor opens", 4_000, &mut || {
+        probe(app, "settings.theme", Value::Null)["editor"]["open"] == json!(true)
+    })
+}
+
+/// Makes a window colour menu show Custom with its code field (rule 1756): Custom in the menu opens the
+/// picker under it, a press in its square writes a colour of its own, and a press outside closes it with
+/// that colour kept. True when the row reads Custom with its code field.
+pub fn colour_menu_custom(ctx: &mut Ctx, app: &mut App, id: &str) -> bool {
+    if row(app, id)["value"] == json!("custom") {
+        return true;
+    }
+    if !choose_option(ctx, app, id, "custom") {
+        return false;
+    }
+    let open = ctx.until(&format!("the {id} picker opens"), 4_000, &mut || {
+        probe(app, "picker.state", Value::Null)["open"] == json!(true)
+    });
+    if !open {
+        return false;
+    }
+    if let Some(sv) = rect_of(&probe(app, "picker.state", Value::Null)["parts"]["sv"]) {
+        let _ = app
+            .session
+            .click((sv.0 + sv.2 * 0.62) as f32, (sv.1 + sv.3 * 0.37) as f32);
+    }
+    let custom = ctx.until(&format!("{id} reads Custom"), 4_000, &mut || {
+        row(app, id)["value"] == json!("custom")
+    });
+    // A press outside the popover closes it and keeps the colour: the row's label, clear of every control.
+    if let Some((x, y, _, h)) = rect_of(&row(app, id)["rect"]) {
+        let _ = app.session.click((x + 24.0) as f32, (y + h / 2.0) as f32);
+    }
+    let closed = ctx.until(&format!("the {id} picker closes"), 4_000, &mut || {
+        probe(app, "picker.state", Value::Null)["open"] != json!(true)
+    });
+    custom && closed && rect_of(&row(app, id)["code_rect"]).is_some()
 }
 
 // ---------------------------------------------------------------- the Settings rows driver
@@ -316,9 +416,14 @@ pub fn pick_seg(ctx: &mut Ctx, app: &mut App, id: &str, want: &[&str]) -> bool {
 }
 
 /// Types a colour into a colour row's code field: the field is clicked, its text cleared, the new
-/// text typed and Enter pressed (the row is brought into view first).
+/// text typed and Enter pressed (the row is brought into view first). A window colour menu is set to
+/// Custom first, which draws its code field (rule 1756).
 pub fn fill_row_colour(ctx: &mut Ctx, app: &mut App, id: &str, text: &str) -> bool {
     if !goto_row(ctx, app, id) {
+        return false;
+    }
+    // A window colour is a menu of named colours (rule 1754): its code field shows on Custom.
+    if row(app, id)["kind"] == json!("colourmenu") && !colour_menu_custom(ctx, app, id) {
         return false;
     }
     let Some(r) = rect_of(&row(app, id)["code_rect"]) else {
@@ -364,16 +469,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_wall_cards_read_their_id_rect_and_flags() {
-        let wall = json!({ "cards": [
-            { "id": "fawn", "rect": {"x": 1.0, "y": 2.0, "w": 3.0, "h": 4.0}, "on": true, "visible": false },
-            { "id": "pt-default", "on": false, "visible": true }
+    fn the_menu_options_read_their_id_rect_and_flags() {
+        let menu = json!({ "open": true, "options": [
+            { "id": "paper", "rect": {"x": 1.0, "y": 2.0, "w": 3.0, "h": 4.0}, "visible": true },
+            { "id": "pt-default", "visible": true }
         ]});
-        let cards = wall_cards(&wall);
-        assert_eq!(cards.len(), 1, "a card with no rectangle is not a card");
-        assert_eq!(cards[0].id, "fawn");
-        assert_eq!(cards[0].rect, (1.0, 2.0, 3.0, 4.0));
-        assert!(cards[0].on && !cards[0].visible);
-        assert!(wall_cards(&Value::Null).is_empty());
+        let opts = menu_options(&menu);
+        assert_eq!(
+            opts.len(),
+            1,
+            "an option with no rectangle is not an option"
+        );
+        assert_eq!(opts[0].id, "paper");
+        assert_eq!(opts[0].rect, (1.0, 2.0, 3.0, 4.0));
+        assert!(opts[0].visible);
+        assert!(menu_options(&Value::Null).is_empty());
+        let closed = json!({ "open": false, "options": menu["options"].clone() });
+        assert!(
+            menu_options(&closed).is_empty(),
+            "a closed menu has no options"
+        );
     }
 }

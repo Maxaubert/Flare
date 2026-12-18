@@ -1,4 +1,4 @@
-//! UI flows of the picker, the theme wall and the switch question (M7 Task 48); headless only.
+//! UI flows of the picker, the Theme menu, the theme editor and the switch question (M7 Task 48); headless only.
 //!
 //! Each test drives the real `SettingsCtl` over a headless `AppWindow`. The bridge callbacks are the
 //! ones the window's Slint code fires, the stores are the real ones (in memory), and the bridge
@@ -20,7 +20,6 @@ use flare_settings::look::LookStore;
 use flare_settings::page::ThemeColours;
 use flare_settings::page::appearance;
 use flare_settings::verb::{FakeDiag, FakeVerb, VerbState};
-use flare_settings::wall::{self, CardData};
 use flare_settings::window_colours::{
     ACCENT, BACKGROUND, SECONDARY, SURFACE, custom_window_colours,
 };
@@ -41,8 +40,6 @@ struct Fx {
     prefs: PrefStore,
     look: LookStore,
     q: Queue,
-
-    clock: Rc<Cell<u64>>,
 }
 
 fn fx_at(scale: f32) -> Fx {
@@ -102,7 +99,6 @@ fn fx_at(scale: f32) -> Fx {
         prefs,
         look,
         q,
-        clock,
     };
     f.settle();
     f
@@ -213,8 +209,27 @@ impl Fx {
             .collect()
     }
 
-    fn cards(&self) -> Vec<CardData> {
-        wall::wall_cards(&self.look)
+    /// The Theme menu's themes, in menu order (rule 1751).
+    fn theme_ids(&self) -> Vec<String> {
+        self.row("term-theme")
+            .expect("the Theme menu")
+            .options
+            .iter()
+            .map(|o| o.id.to_string())
+            .collect()
+    }
+
+    /// Picks a theme in the Theme menu, as a click on its option does.
+    fn pick_theme(&self, id: &str) {
+        self.b()
+            .invoke_select_open_request("term-theme".into(), 600.0, 200.0, 200.0, 32.0);
+        self.b().invoke_select_chosen(id.into());
+    }
+
+    /// Presses Edit all colours (rule 1752): the editor opens on the theme in force.
+    fn press_edit_all(&self) {
+        self.b()
+            .invoke_row_button(appearance::EDIT_ROW.into(), appearance::EDIT_BUTTON.into());
     }
 
     /// The Save button of the Appearance page is lit: the page's save action reads dirty.
@@ -258,34 +273,18 @@ impl Fx {
         self.pump();
     }
 
-    /// Opens the theme editor on a card, as its pencil does.
+    /// Opens the theme editor on a theme, as Edit all colours does on the theme in force.
     fn open_editor_on(&self, id: &str) {
         self.event(Event::WallEdit { id: id.to_string() });
     }
 
-    /// The card that wears the pencil (the theme in force).
-    fn selected_card(&self) -> CardData {
-        self.cards()
-            .into_iter()
-            .find(|c| c.on)
-            .expect("one theme is in force")
-    }
-
-    /// The theme in force is not `id`: the first card that is not the one on.
-    fn other_card(&self) -> String {
+    /// The first theme of the Theme menu that is not the one in force.
+    fn other_theme(&self) -> String {
         let on = self.look.theme_id();
-        self.cards()
+        self.theme_ids()
             .into_iter()
-            .find(|c| c.id != on)
+            .find(|id| *id != on)
             .expect("there are other themes")
-            .id
-    }
-
-    /// Lets the clock run and the timers fire (the picker's frame and the wall's animation).
-    fn tick(&self, ms: u64) {
-        self.clock.set(self.clock.get() + ms);
-        self.h.advance(ms);
-        self.pump();
     }
 }
 
@@ -376,8 +375,7 @@ fn a_picked_background_paints_at_once_and_survives_a_tab_switch_and_the_picker_r
 ) {
     // e2e themeEditorLive. The preview is the editor's own card (`editor-preview`), redrawn by the
     // rebuild the picker asks for on every editor write.
-    let id = f.selected_card().id;
-    f.open_editor_on(&id);
+    f.open_editor_on(&f.look.theme_id());
     assert!(f.look.draft().is_some(), "the editor is open");
     let before = f.look.draft().expect("draft").bg;
     f.open_well("bg");
@@ -406,15 +404,13 @@ fn a_picked_background_paints_at_once_and_survives_a_tab_switch_and_the_picker_r
 }
 
 fn a_picker_opened_just_after_the_editor_closed_is_open_again_after_a_tab_switch_at(f: &Fx) {
-    // e2e themeEditorLive, the Appearance half (rule 1195). The editor's pencil asks for the keys
-    // back when the editor closes (`pencil-pending`, 600 ms). A tab switch and back inside that time
-    // rebuilt the wall, the new card's `init` took the keys for its pencil, and the picker that had
-    // just come back lost them and shut for good (`focus-left`). Seen on the Mac runner only, where
-    // the whole step took under 600 ms and the card was made after the picker had the keys.
-    let id = f.selected_card().id;
-    // As the card's pencil does (view.slint): it notes the card, then opens the editor.
-    f.b().set_pencil_id(id.as_str().into());
-    f.b().invoke_wall_edit(id.as_str().into());
+    // e2e themeEditorLive, the Appearance half (rule 1195). The button that opened the editor asks for the
+    // keys back when the editor closes (`pencil-pending`, 600 ms; a wall card's pencil before rule 1763). A
+    // tab switch and back inside that time rebuilt the page, the new button's `init` took the keys, and the
+    // picker that had just come back lost them and shut for good (`focus-left`). Seen on the Mac runner only,
+    // where the whole step took under 600 ms and the button was made after the picker had the keys.
+    // Edit all colours notes its row, then opens the editor (settings_ctl `row_button`).
+    f.press_edit_all();
     f.pump();
     f.h.render();
     f.b().invoke_editor_cancel();
@@ -423,14 +419,14 @@ fn a_picker_opened_just_after_the_editor_closed_is_open_again_after_a_tab_switch
     f.h.render();
     assert!(
         f.b().get_pencil_pending(),
-        "the closed editor's pencil waits for the keys"
+        "the closed editor's button waits for the keys"
     );
     f.open_swatch("window-background");
     f.h.render();
     assert!(f.b().get_picker_open(), "the Background picker opens");
     assert!(
         !f.b().get_pencil_pending(),
-        "an open picker has the keys: the pencil no longer waits for them"
+        "an open picker has the keys: the button no longer waits for them"
     );
     f.ctl.borrow_mut().hide();
     f.h.render();
@@ -438,7 +434,7 @@ fn a_picker_opened_just_after_the_editor_closed_is_open_again_after_a_tab_switch
     f.ctl.borrow_mut().show();
     f.pump();
     // As the event loop runs it: the change handlers (the popover takes the keys), the frame that
-    // makes the rebuilt wall's cards, then the handlers again (a `focus-left` would come here).
+    // makes the rebuilt page's buttons, then the handlers again (a `focus-left` would come here).
     f.h.advance(0);
     f.h.render();
     f.h.advance(0);
@@ -452,8 +448,7 @@ fn a_picker_opened_just_after_the_editor_closed_is_open_again_after_a_tab_switch
 }
 
 fn editor_escape_closes_and_a_user_closed_picker_stays_closed_at(f: &Fx) {
-    let id = f.selected_card().id;
-    f.open_editor_on(&id);
+    f.open_editor_on(&f.look.theme_id());
     f.open_well("bg");
     assert!(f.b().get_picker_open());
     // The user closes the picker by pressing outside: it keeps its colour and is forgotten.
@@ -473,7 +468,7 @@ fn editor_escape_closes_and_a_user_closed_picker_stays_closed_at(f: &Fx) {
 
 fn saving_the_editor_keeps_the_origin_themes_accent_at(f: &Fx) {
     // The editor's save is a Custom theme built from the origin palette; its accent comes with it.
-    let origin = f.selected_card().id;
+    let origin = f.look.theme_id();
     let accent_before = f.applied_accent();
     f.open_editor_on(&origin);
     f.b().invoke_editor_save();
@@ -493,7 +488,7 @@ fn saving_the_editor_keeps_the_origin_themes_accent_at(f: &Fx) {
     );
 }
 
-// ---- the switch question and the theme wall ---------------------------------------------------------
+// ---- the switch question and the Theme menu --------------------------------------------------------------
 
 fn a_clean_pick_lands_a_dirty_pick_asks_discard_drops_cancel_keeps_at(f: &Fx) {
     // e2e themeSwitch. Font size runs 50 to 200 in tens and never lights Save.
@@ -503,16 +498,14 @@ fn a_clean_pick_lands_a_dirty_pick_asks_discard_drops_cancel_keeps_at(f: &Fx) {
         assert_eq!(f.look.font_pct(), v as u32, "font size {v}");
     }
     assert!(!f.save_lit(), "appearance rows do not light Save");
-    // The list: the Custom card first when one is saved, then PT Default.
-    let first = f.other_card();
+    let first = f.other_theme();
     let second = f
-        .cards()
+        .theme_ids()
         .into_iter()
-        .map(|c| c.id)
         .find(|id| *id != first && *id != f.look.theme_id())
         .expect("a third theme");
     // A clean pick lands at once.
-    f.b().invoke_wall_pick(first.as_str().into());
+    f.pick_theme(&first);
     f.pump();
     assert!(!f.b().get_ask_open(), "no question when nothing changed");
     assert_eq!(f.look.theme_id(), first);
@@ -520,7 +513,7 @@ fn a_clean_pick_lands_a_dirty_pick_asks_discard_drops_cancel_keeps_at(f: &Fx) {
     f.look
         .set_agent_colour(flare_settings::look::AgentColourState::Working, "#102030");
     f.pump();
-    f.b().invoke_wall_pick(second.as_str().into());
+    f.pick_theme(&second);
     f.pump();
     assert!(f.b().get_ask_open(), "a dirty pick asks");
     assert_eq!(f.look.theme_id(), first, "nothing changed yet");
@@ -536,7 +529,7 @@ fn a_clean_pick_lands_a_dirty_pick_asks_discard_drops_cancel_keeps_at(f: &Fx) {
         "Cancel keeps the agent colour"
     );
     // Discard drops the changes and lands the pick.
-    f.b().invoke_wall_pick(second.as_str().into());
+    f.pick_theme(&second);
     f.pump();
     f.b().invoke_ask_answered(1);
     f.pump();
@@ -551,19 +544,18 @@ fn a_clean_pick_lands_a_dirty_pick_asks_discard_drops_cancel_keeps_at(f: &Fx) {
 
 fn the_switch_question_says_where_its_three_buttons_are_at(f: &Fx) {
     // e2e accentAsk reads the question's paint, so the window reports the buttons' boxes.
-    let first = f.other_card();
-    f.b().invoke_wall_pick(first.as_str().into());
+    let first = f.other_theme();
+    f.pick_theme(&first);
     f.pump();
     let second = f
-        .cards()
+        .theme_ids()
         .into_iter()
-        .map(|c| c.id)
         .find(|id| *id != first && *id != f.look.theme_id())
         .expect("a third theme");
     f.look
         .set_agent_colour(flare_settings::look::AgentColourState::Working, "#102030");
     f.pump();
-    f.b().invoke_wall_pick(second.as_str().into());
+    f.pick_theme(&second);
     f.pump();
     f.h.advance(0);
     assert!(f.b().get_ask_open(), "a dirty pick asks");
@@ -585,13 +577,23 @@ fn the_switch_question_says_where_its_three_buttons_are_at(f: &Fx) {
         "left to right: Cancel, Discard, Save as Custom ({cancel:?} {discard:?} {save:?})"
     );
 }
-fn a_saved_custom_comes_first_then_pt_default_and_carries_no_font_at(f: &Fx) {
+fn a_saved_custom_ends_the_theme_menu_after_flare_and_carries_no_font_at(f: &Fx) {
+    // The Theme menu (rule 1751): Flare first, a saved Custom last.
     f.event(Event::SaveChanges {
         from: SaveFrom::Theme,
     });
-    let ids: Vec<String> = f.cards().into_iter().map(|c| c.id).collect();
-    assert_eq!(ids[0], "custom", "Custom first");
-    assert_eq!(ids[1], "pt-default", "then PT Default");
+    f.pump();
+    let ids = f.theme_ids();
+    assert_eq!(
+        ids.first().map(String::as_str),
+        Some("pt-default"),
+        "Flare first"
+    );
+    assert_eq!(
+        ids.last().map(String::as_str),
+        Some("custom"),
+        "Custom last"
+    );
     let saved = f.look.custom().expect("saved");
     assert!(
         !serialize_custom(&saved).contains("font"),
@@ -617,7 +619,7 @@ fn a_red_accent_lights_save_with_white_text_and_a_near_black_red_is_lifted_at(f:
     assert!(applied.starts_with('#'), "a plain colour: {applied}");
 }
 
-fn secondary_sits_above_accent_a_pick_lights_save_save_keeps_it_with_custom_another_theme_forgets_it_custom_brings_it_back_at(
+fn secondary_sits_above_accent_a_pick_lights_save_save_keeps_it_with_custom_another_theme_keeps_it_custom_brings_it_back_at(
     f: &Fx,
 ) {
     // e2e windowColoursSave.
@@ -642,14 +644,23 @@ fn secondary_sits_above_accent_a_pick_lights_save_save_keeps_it_with_custom_anot
         custom_window_colours(&f.prefs).secondary.as_deref(),
         Some("#102030")
     );
-    // Another theme forgets the window colour.
-    let other = f.other_card();
-    f.b().invoke_wall_pick(other.as_str().into());
+    // Another theme keeps the window colour (rule 1775); Theme in its menu lets it go.
+    let other = f.other_theme();
+    f.pick_theme(&other);
     f.pump();
     assert!(!f.b().get_ask_open(), "Save left nothing to ask about");
-    assert_eq!(SECONDARY.get(&f.prefs), None, "another theme forgets it");
+    assert_eq!(
+        SECONDARY.get(&f.prefs).as_deref(),
+        Some("#102030"),
+        "another theme keeps it"
+    );
+    f.event(Event::Choose {
+        row: "window-secondary".into(),
+        option: "theme".into(),
+    });
+    assert_eq!(SECONDARY.get(&f.prefs), None, "Theme clears it");
     // Custom brings it back.
-    f.b().invoke_wall_pick("custom".into());
+    f.pick_theme("custom");
     f.pump();
     assert_eq!(f.look.theme_id(), "custom");
     assert_eq!(
@@ -686,9 +697,10 @@ fn row_buttons_and_pressed_segments_ignore_the_accent_an_on_switch_wears_it_and_
 /// Rules 1700 and 1702 through the controller, as Max picked: the theme's own colour committed by the picker (in
 /// capitals) is stored but offers no Reset; another colour typed in the field offers it. The harness theme's Background is #101010 and its Surface #181818.
 fn picking_the_themes_own_colour_offers_no_reset_another_does_at(f: &Fx) {
-    for (id, own, pref) in [
-        ("window-background", "#101010", &BACKGROUND),
-        ("window-surface", "#181818", &SURFACE),
+    for (id, own, pref, other) in [
+        ("window-background", "#101010", &BACKGROUND, "#222222"),
+        // Not the Background just picked: the Surface named Flat paints that.
+        ("window-surface", "#181818", &SURFACE, "#ff0000"),
     ] {
         // The picker's commit (a drag or a pick in the popover lands here).
         f.event(Event::ColourCommit {
@@ -696,14 +708,20 @@ fn picking_the_themes_own_colour_offers_no_reset_another_does_at(f: &Fx) {
             stored: own.to_ascii_uppercase(),
         });
         assert_eq!(pref.get(&f.prefs).as_deref(), Some(own), "{id} is stored");
-        assert!(
-            !f.row(id).expect("the row").reset,
-            "{id}: the theme's own colour"
-        );
-        f.b().invoke_colour_edited(id.into(), "#222222".into());
-        f.b().invoke_colour_committed(id.into());
+        // The row is a menu of named colours now (rule 1754): its Theme item stands for the Reset.
+        let r = f.row(id).expect("the row");
+        assert!(!r.reset, "{id}: a colour menu draws no Reset link");
+        assert_eq!(r.value, "theme", "{id}: the theme's own colour");
+        f.event(Event::ColourCommit {
+            row: id.into(),
+            stored: other.into(),
+        });
         f.pump();
-        assert!(f.row(id).expect("the row").reset, "{id}: another colour");
+        assert_eq!(
+            f.row(id).expect("the row").value,
+            "custom",
+            "{id}: another colour"
+        );
     }
 }
 
@@ -739,69 +757,63 @@ fn tabbing_through_a_following_colour_field_stores_nothing_and_offers_no_reset_a
     );
 }
 
-fn show_all_expands_and_show_fewer_collapses_and_the_label_says_how_many_at(f: &Fx) {
-    // e2e wall. With a Custom saved the wall holds presets plus one: "Show all 40 themes".
-    f.event(Event::SaveChanges {
-        from: SaveFrom::Theme,
-    });
-    f.pump();
-    let total = wall::total_themes(true);
-    assert_eq!(total, 40, "the presets and the saved Custom");
-    assert_eq!(
-        f.b().get_wall_toggle_aria().as_str(),
-        format!("Show all {total} themes")
-    );
-    let collapsed = f.b().get_wall_clip_h();
-    f.b().invoke_wall_toggle();
-    f.pump();
-    assert!(f.b().get_wall_expanded());
-    assert_eq!(f.b().get_wall_toggle_aria().as_str(), "Show fewer themes");
-    f.tick(300);
-    assert!(
-        (f.b().get_wall_clip_h() - f.b().get_wall_full_h()).abs() < 0.5,
-        "the whole wall shows"
-    );
-    assert!(f.b().get_wall_full_h() > collapsed);
-    f.b().invoke_wall_toggle();
-    f.pump();
-    assert!(!f.b().get_wall_expanded());
-    assert_eq!(
-        f.b().get_wall_toggle_aria().as_str(),
-        format!("Show all {total} themes"),
-        "the label says how many again"
-    );
-}
-
-fn the_pencil_is_on_the_selected_card_only_and_opens_the_editor_seeded_from_it_at(f: &Fx) {
-    // e2e wall, the pencil. Presets never change: an edit that is not saved leaves them as they were.
-    let cards: Vec<_> = f.b().get_wall_cards().iter().collect();
-    let pencils: Vec<_> = cards.iter().filter(|c| c.edit).collect();
-    assert_eq!(pencils.len(), 1, "one pencil");
-    assert!(pencils[0].on, "on the selected card");
-    let id = pencils[0].id.to_string();
-    let before = f.selected_card();
-    f.b().invoke_wall_edit(id.as_str().into());
+fn edit_all_colours_opens_the_editor_seeded_from_the_theme_in_force_at(f: &Fx) {
+    // e2e wall, the pencil, now Edit all colours (rule 1752). Presets never change: an edit that is not saved
+    // leaves them as they were.
+    let id = f.look.theme_id();
+    let before = f.look_palette_bg(&id);
+    f.press_edit_all();
     f.pump();
     let draft = f.look.draft().expect("the editor opened");
-    assert_eq!(
-        draft.bg,
-        f.look_palette_bg(&id),
-        "seeded from the card's own colours"
-    );
+    assert_eq!(draft.bg, before, "seeded from the theme's own colours");
     f.b().invoke_editor_cancel();
     f.pump();
     assert!(f.look.draft().is_none());
     assert!(f.look.custom().is_none(), "the presets never change");
-    assert_eq!(
-        f.look.theme_id(),
-        before.id,
-        "the theme in force is the same"
+    assert_eq!(f.look.theme_id(), id, "the theme in force is the same");
+    assert_eq!(f.look_palette_bg(&id), before, "its colours are the same");
+}
+
+/// Rule 1763: when the editor closes, the keys go back to Edit all colours, the button that opened it (they went to
+/// a wall card that is gone). Keyboard focus is not readable from Rust, so Enter stands for it: Enter on the button
+/// opens the editor again, after a Cancel and after a Save (which rebuilds the page on Custom).
+fn closing_the_editor_gives_the_keys_back_to_edit_all_colours_at(f: &Fx) {
+    f.quiet();
+    f.h.activate();
+    let draw = || {
+        f.pump();
+        f.h.advance(0);
+        f.h.render();
+        f.h.advance(0);
+        f.pump();
+    };
+    let enter = || {
+        f.h.key_text(&String::from(char::from(slint::platform::Key::Return)));
+        draw();
+    };
+    f.press_edit_all();
+    draw();
+    assert!(f.b().get_editor_open(), "Edit all colours opens the editor");
+    assert_eq!(f.b().get_pencil_id().as_str(), appearance::EDIT_ROW);
+    f.b().invoke_editor_cancel();
+    draw();
+    assert!(!f.b().get_editor_open(), "Cancel closes it");
+    enter();
+    assert!(
+        f.b().get_editor_open(),
+        "after Cancel, Enter on Edit all colours opens the editor again"
     );
-    assert_eq!(
-        f.selected_card().bg,
-        before.bg,
-        "the card's colours are the same"
+    f.b().invoke_editor_save();
+    draw();
+    assert!(!f.b().get_editor_open(), "Save closes it");
+    assert_eq!(f.look.theme_id(), "custom", "Save lands Custom");
+    enter();
+    assert!(
+        f.b().get_editor_open(),
+        "after Save, Enter on Edit all colours opens the editor again"
     );
+    f.b().invoke_editor_cancel();
+    draw();
 }
 
 impl Fx {
@@ -892,8 +904,8 @@ fn the_switch_question_says_where_its_three_buttons_are() {
 }
 
 #[test]
-fn a_saved_custom_comes_first_then_pt_default_and_carries_no_font() {
-    every_scale(a_saved_custom_comes_first_then_pt_default_and_carries_no_font_at);
+fn a_saved_custom_ends_the_theme_menu_after_flare_and_carries_no_font() {
+    every_scale(a_saved_custom_ends_the_theme_menu_after_flare_and_carries_no_font_at);
 }
 
 #[test]
@@ -902,9 +914,9 @@ fn a_red_accent_lights_save_with_white_text_and_a_near_black_red_is_lifted() {
 }
 
 #[test]
-fn secondary_sits_above_accent_a_pick_lights_save_save_keeps_it_with_custom_another_theme_forgets_it_custom_brings_it_back()
+fn secondary_sits_above_accent_a_pick_lights_save_save_keeps_it_with_custom_another_theme_keeps_it_custom_brings_it_back()
  {
-    every_scale(secondary_sits_above_accent_a_pick_lights_save_save_keeps_it_with_custom_another_theme_forgets_it_custom_brings_it_back_at);
+    every_scale(secondary_sits_above_accent_a_pick_lights_save_save_keeps_it_with_custom_another_theme_keeps_it_custom_brings_it_back_at);
 }
 
 #[test]
@@ -924,11 +936,11 @@ fn tabbing_through_a_following_colour_field_stores_nothing_and_offers_no_reset()
 }
 
 #[test]
-fn show_all_expands_and_show_fewer_collapses_and_the_label_says_how_many() {
-    every_scale(show_all_expands_and_show_fewer_collapses_and_the_label_says_how_many_at);
+fn edit_all_colours_opens_the_editor_seeded_from_the_theme_in_force() {
+    every_scale(edit_all_colours_opens_the_editor_seeded_from_the_theme_in_force_at);
 }
 
 #[test]
-fn the_pencil_is_on_the_selected_card_only_and_opens_the_editor_seeded_from_it() {
-    every_scale(the_pencil_is_on_the_selected_card_only_and_opens_the_editor_seeded_from_it_at);
+fn closing_the_editor_gives_the_keys_back_to_edit_all_colours() {
+    every_scale(closing_the_editor_gives_the_keys_back_to_edit_all_colours_at);
 }

@@ -12,41 +12,27 @@ use flare_settings::colour_format::colour_format;
 use flare_settings::icons::icon_path;
 use flare_settings::kv::PrefStore;
 use flare_settings::layout::{
-    self, BlockKind as LayoutBlock, PageLayout, RailLayout, SectionLayout, about_y, layout_page,
+    BlockKind as LayoutBlock, PageLayout, RailLayout, SectionLayout, about_y, layout_page,
     rail_layout, rail_width,
 };
 use flare_settings::look::LookStore;
 use flare_settings::page::{DiagInfo, PageEnv, PageModel, ThemeColours, build_page};
 use flare_settings::pages::PAGES;
 use flare_settings::verb::VerbState;
-use flare_settings::wall::{self, WallLayout};
-use flare_theme::colour::{Rgba, parse_colour};
 use slint::{ComponentHandle, ModelRc, VecModel};
 
 use crate::settings_ctl::{RowCtx, to_slint_section};
 use crate::ui_harness::{Frame, Harness, SCALES};
 use crate::{
     ColourPreview, ControlsPreview, RailItem, SelectPreview, SettingsBridge, SettingsPreview,
-    SliderPreview, WallCard,
+    SliderPreview,
 };
 
 /// The pages whose geometry Prism Terminal's file holds.
 pub(super) const MEASURED: [&str; 5] = ["appearance", "terminal", "agents", "diagnostics", "about"];
 /// The frame widths the tests use (css px, rail included): narrow, 900, the reference 1000, 1600.
 pub(super) const WIDTHS: [u32; 4] = [759, 900, 1000, 1600];
-/// The wall's side paddings inside the panel (as `settings_ctl::WALL_SIDE_PADS`).
-const WALL_SIDE_PADS: f64 = 32.0;
 const BADGE_H: f64 = 112.0;
-
-pub(super) fn colour_of(s: &str) -> slint::Color {
-    let b = |v: f64| v.round().clamp(0.0, 255.0) as u8;
-    match parse_colour(s) {
-        Some(Rgba { r, g, b: bl, a }) => {
-            slint::Color::from_argb_u8(b(a * 255.0), b(r), b(g), b(bl))
-        }
-        None => slint::Color::from_argb_u8(0, 0, 0, 0),
-    }
-}
 
 pub(super) fn page_id(page: &str) -> &'static str {
     PAGES
@@ -61,7 +47,6 @@ pub(super) struct Scene {
     pub h: Harness<SettingsPreview>,
     pub model: PageModel,
     pub layout: PageLayout,
-    pub wall: WallLayout,
     pub rail: RailLayout,
     pub scale: f64,
     pub frame_w: f64,
@@ -102,20 +87,6 @@ pub(super) fn build(page: &str, prefs: &PrefStore, look: &LookStore) -> PageMode
     build_page(page, &env, &crate::dictation_page::DictationPageProvider)
 }
 
-/// The wall's layout in a frame `frame_w` wide, the way `SettingsCtl::wall_for` computes it.
-pub(super) fn wall_at(frame_w: f64, expanded: bool, custom: bool, scale: f64) -> (WallLayout, f64) {
-    let m = layout::Metrics::reference();
-    let narrow = layout::is_narrow(frame_w);
-    let pad_x = if narrow { m.pad_x_narrow } else { m.pad_x };
-    let pane = frame_w - rail_width(frame_w);
-    let content = (m.column_max.min(pane) - 2.0 * pad_x).max(0.0);
-    let width = (content - 2.0 * m.border - WALL_SIDE_PADS).max(0.0);
-    let total = wall::total_themes(custom);
-    let base = wall::layout(width, total, expanded, scale);
-    let full = wall::layout(width, total, true, scale);
-    (base, full.full_h)
-}
-
 impl Scene {
     pub fn new(page: &str, scale: f32, frame_w: u32, frame_h: u32) -> Scene {
         Scene::with_prefs(page, scale, frame_w, frame_h, PrefStore::memory())
@@ -132,8 +103,7 @@ impl Scene {
         let look = LookStore::new(prefs.clone());
         let model = build(page, &prefs, &look);
         let (fw, fh, sc) = (f64::from(frame_w), f64::from(frame_h), f64::from(scale));
-        let (wall, wall_full_h) = wall_at(fw, false, look.custom().is_some(), sc);
-        let lay = layout_page(&model, fw, sc, &wall, wall_full_h, BADGE_H);
+        let lay = layout_page(&model, fw, sc, BADGE_H);
         let rail = rail_layout(fw, sc, PAGES.len());
         let h = Harness::new(scale, frame_w, frame_h, || {
             SettingsPreview::new().expect("the preview builds")
@@ -179,42 +149,11 @@ impl Scene {
             .map(|(s, l)| to_slint_section(s, l, &ctx))
             .collect();
         b.set_sections(ModelRc::new(VecModel::from(sections)));
-        let total = wall::total_themes(look.custom().is_some());
-        let (aria, title) = wall::toggle_texts(false, total);
-        b.set_wall_expanded(false);
-        b.set_wall_toggle_aria(aria.into());
-        b.set_wall_toggle_title(title.into());
-        b.set_wall_clip_h(wall.clip_h as f32);
-        b.set_wall_full_h(wall_full_h as f32);
-        let cards: Vec<WallCard> = wall::wall_cards(&look)
-            .iter()
-            .zip(wall.positions.iter().zip(&wall.widths))
-            .map(|(c, ((x, y), w))| WallCard {
-                id: c.id.as_str().into(),
-                name: c.name.as_str().into(),
-                on: c.on,
-                edit: c.edit,
-                edit_name: "".into(),
-                bg: colour_of(&c.bg),
-                fg: colour_of(&c.fg),
-                cursor: colour_of(&c.cursor),
-                green: colour_of(&c.green),
-                yellow: colour_of(&c.yellow),
-                blue: colour_of(&c.blue),
-                cyan: colour_of(&c.cyan),
-                red: colour_of(&c.red),
-                x: *x as f32,
-                y: *y as f32,
-                w: *w as f32,
-            })
-            .collect();
-        b.set_wall_cards(ModelRc::new(VecModel::from(cards)));
         h.advance(0);
         Scene {
             h,
             model,
             layout: lay,
-            wall,
             rail,
             scale: sc,
             frame_w: fw,

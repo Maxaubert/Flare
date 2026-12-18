@@ -7,7 +7,7 @@ use crate::preset::Preset;
 pub const PRESETS: [Preset; 39] = [
     Preset {
         id: "pt-default",
-        name: "PT Default",
+        name: "Flare",
         bg: "#171717",
         fg: "#dedacf",
         cursor: "#bbbbbb",
@@ -295,7 +295,7 @@ pub const PRESETS: [Preset; 39] = [
     },
     Preset {
         id: "catppuccin-mocha",
-        name: "Catppuccin Mocha",
+        name: "Catppuccin",
         bg: "#1e1e2e",
         fg: "#cdd6f4",
         cursor: "#f5e0dc",

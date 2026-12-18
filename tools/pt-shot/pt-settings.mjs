@@ -29,8 +29,6 @@ export const SCALES3 = [1, 1.5, 2.25]
 export const SCALES8 = [1, 1.25, 1.5, 1.75, 2, 2.25, 2.5, 3]
 /** The accent that makes the theme dirty for the switch question (Flare's DIRTY_ACCENT). */
 const DIRTY_ACCENT = '#e07a2f'
-/** How far the pane is scrolled when the wall is shown open (Flare's WALL_SCROLL). */
-const WALL_SCROLL = 330
 /** The fixed store: what Flare's scene prepares, in this app's keys. */
 const FIXED = {
   'prism.term.theme': 'pt-default',
@@ -42,8 +40,9 @@ const FIXED = {
 }
 
 /**
- * Every image of the matrix, once. The Appearance page has no select (its rows are a pill, a
- * slider, colour fields and the wall), so "select" is only listed for Terminal.
+ * Every image of the matrix, once. "select" is only listed for Terminal (the first select of the
+ * Appearance page is Flare's Theme menu, which Prism Terminal draws as a wall of cards). Flare has no
+ * wall since the theme menus (rule 1751), so there is no wall-expanded image (rule 1763).
  */
 export function jobs() {
   const out = new Map()
@@ -54,7 +53,7 @@ export function jobs() {
   }
   for (const s of SCALES3) {
     for (const p of PAGES) add(p, 'plain', s)
-    for (const v of ['picker', 'editor', 'ask', 'help', 'wall-expanded']) add('appearance', v, s)
+    for (const v of ['picker', 'editor', 'ask', 'help']) add('appearance', v, s)
     for (const v of ['select', 'help']) add('terminal', v, s)
     add('appearance', 'find', s)
   }
@@ -171,13 +170,6 @@ async function stage(page, job) {
       break
     case 'help':
       await page.keyboard.press('F1')
-      break
-    case 'wall-expanded':
-      await page.locator('[data-theme-wall-toggle]').first().click({ force: true })
-      await page.evaluate((y) => {
-        const pane = document.querySelector('[data-settings-page] .p-scroll')
-        if (pane) pane.scrollTop = y
-      }, WALL_SCROLL)
       break
     default:
       break

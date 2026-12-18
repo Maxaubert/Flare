@@ -5,7 +5,7 @@
 .DESCRIPTION
   The list of images is the one tools\pt-shot\pt-settings.mjs prints with --list, so the Flare
   images and the Prism Terminal images are the same set by construction: the six pages at 100, 150
-  and 225 percent, Appearance with each overlay (picker, editor, ask, help, wall-expanded) and
+  and 225 percent, Appearance with each overlay (picker, editor, ask, help) and
   Terminal with select and help at the same three scales, a Find result for Appearance, and
   Appearance and Terminal at all eight scalings (1, 1.25, 1.5, 1.75, 2, 2.25, 2.5, 3). Appearance
   has no select row, so it has no select image. A name that two groups share is rendered once.

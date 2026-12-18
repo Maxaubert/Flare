@@ -136,11 +136,6 @@ fn settings_rows(ctx: &ProbeCtx, arg: &Value) -> Result<Value, String> {
         .filter(|i| i.chosen)
         .map(|i| i.id.to_string())
         .collect();
-    // The theme wall: its card count and how many rows of cards it wraps into (distinct `y`).
-    let cards: Vec<f32> = b.get_wall_cards().iter().map(|c| c.y).collect();
-    let mut wall_rows: Vec<i64> = cards.iter().map(|y| (y * 100.0).round() as i64).collect();
-    wall_rows.sort_unstable();
-    wall_rows.dedup();
     Ok(json!({
         "page": page,
         "count": rows.len(),
@@ -150,7 +145,6 @@ fn settings_rows(ctx: &ProbeCtx, arg: &Value) -> Result<Value, String> {
         "narrow": b.get_narrow(),
         "scroll_y": b.get_scroll_y(),
         "pane_h": b.get_pane_h(),
-        "wall": { "cards": cards.len(), "rows": wall_rows.len() },
     }))
 }
 

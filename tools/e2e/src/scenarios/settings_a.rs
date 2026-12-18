@@ -341,7 +341,7 @@ fn pixel(app: &mut App, x: f64, y: f64) -> Option<[u8; 3]> {
 
 /// PT: run.mjs:5088-5230. Every terminal option is on the page, each core section is drawn once in
 /// one panel in the list's order, this app's own rows are listed and drawn, and nothing else claims
-/// to be a setting. The layout checks run on the rows' heights and the wall's rows; the Flare bridge
+/// to be a setting. The layout checks run on the rows' heights and the Theme menu's options; the Flare bridge
 /// does not carry the icon tile, the panel's corner, the rule or the padding (skipped, with why).
 pub fn options(ctx: &mut Ctx) -> Result<(), String> {
     let mut app = launch_with_tab(ctx)?;
@@ -530,18 +530,22 @@ pub fn options(ctx: &mut Ctx) -> Result<(), String> {
         !heights.is_empty() && min_h >= 58.0,
         format!("every row is at least 58px tall ({min_h:.1}px)"),
     );
-    // The theme wall wraps into rows.
-    let appearance = per_page
-        .iter()
-        .find(|(t, _)| *t == "appearance")
-        .map(|(_, v)| v.clone())
-        .unwrap_or(Value::Null);
-    let wall_rows = appearance["wall"]["rows"].as_u64().unwrap_or(0);
+    // The themes are the Theme menu's since rule 1751 (the wall of cards went with rule 1763): PT's check that
+    // the wall wraps into rows reads, in Flare, that the menu lists every listed theme and Custom.
+    let _ = goto_page(ctx, &mut app, "appearance");
+    let menu = app
+        .session
+        .probe("settings.theme", Value::Null)
+        .unwrap_or(Value::Null)["menu"]["options"]
+        .as_array()
+        .map_or(0, Vec::len);
     ctx.ok(
-        wall_rows >= 2,
-        format!("and the wall wraps into rows ({wall_rows})"),
+        menu >= 8,
+        format!("and the Theme menu lists the themes ({menu} options)"),
     );
-    ctx.skip("a theme card's width is not carried by the bridge (WallCard holds x and y only)");
+    ctx.skip(
+        "a theme card's width: the wall of cards is gone (rule 1763), the Theme menu has no cards",
+    );
     // The tile and the hairline are read from the paint: the row's box is a window rectangle now.
     goto_page(ctx, &mut app, "terminal");
     let look = read_row_look(ctx, &mut app, true, "options-row-look");

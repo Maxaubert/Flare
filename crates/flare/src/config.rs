@@ -36,7 +36,8 @@ pub enum SettingsOpen {
     Editor,
     Ask,
     Help,
-    WallExpanded,
+    /// The Accent colour menu open (theme menus, rule 1754): the Appearance page's named colours.
+    ColourMenu,
 }
 
 /// The words `--settings-open` takes, in the order the matrix lists them.
@@ -47,7 +48,7 @@ pub const SETTINGS_OPEN_WORDS: [&str; 7] = [
     "editor",
     "ask",
     "help",
-    "wall-expanded",
+    "colour-menu",
 ];
 
 impl SettingsOpen {
@@ -59,7 +60,7 @@ impl SettingsOpen {
             "editor" => SettingsOpen::Editor,
             "ask" => SettingsOpen::Ask,
             "help" => SettingsOpen::Help,
-            "wall-expanded" => SettingsOpen::WallExpanded,
+            "colour-menu" => SettingsOpen::ColourMenu,
             _ => return None,
         })
     }
@@ -783,7 +784,7 @@ mod tests {
                 "--settings-find",
                 "colour",
                 "--settings-open",
-                "wall-expanded",
+                "colour-menu",
                 "--scale",
                 "1.5",
                 "--size",
@@ -796,7 +797,7 @@ mod tests {
         .unwrap();
         assert_eq!(args.settings_page.as_deref(), Some("terminal"));
         assert_eq!(args.settings_find.as_deref(), Some("colour"));
-        assert_eq!(args.settings_open, SettingsOpen::WallExpanded);
+        assert_eq!(args.settings_open, SettingsOpen::ColourMenu);
         assert_eq!(args.size, (800, 600));
         let plain = parse_args(&a(&["--scene", "settings"]), None).unwrap();
         assert_eq!(plain.settings_page, None);

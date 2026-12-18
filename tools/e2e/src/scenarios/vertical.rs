@@ -491,73 +491,6 @@ fn pick_seg(ctx: &mut Ctx, app: &mut App, id: &str, want: &[&str]) -> bool {
     row_is(app, id, want)
 }
 
-/// Wheels the pane until `find` says its subject is in view (the same loop `reveal` runs).
-fn bring_into_view(
-    ctx: &mut Ctx,
-    app: &mut App,
-    what: &str,
-    find: &mut dyn FnMut(&mut App) -> Option<(f64, bool)>,
-) -> bool {
-    let (gx, gy, gw, gh) = ui_rect(app, "grid").unwrap_or((0.0, 36.0, 800.0, 600.0));
-    let at = ((gx + gw / 2.0) as f32, (gy + gh / 2.0) as f32);
-    ctx.until(
-        &format!("{what} to be in view"),
-        12_000,
-        &mut || match find(app) {
-            Some((_, true)) => true,
-            Some((y, false)) => {
-                let dy = if y > gy + gh / 2.0 { -160.0 } else { 160.0 };
-                let _ = app.session.call(&Request::Pointer {
-                    x: at.0,
-                    y: at.1,
-                    action: PointerAction::Wheel { dx: 0.0, dy },
-                });
-                false
-            }
-            None => false,
-        },
-    )
-}
-
-/// Picks a theme card by id: the wall is opened so every card is a target, the card is wheeled into
-/// view and pressed (`picker.wall` answers for the wall and its cards).
-fn pick_card_in_view(ctx: &mut Ctx, app: &mut App, id: &str) -> bool {
-    let card_of = |app: &mut App| -> Option<Value> {
-        probe(app, "picker.wall", Value::Null)["cards"]
-            .as_array()?
-            .iter()
-            .find(|c| c["id"] == json!(id))
-            .cloned()
-    };
-    if probe(app, "picker.wall", Value::Null)["expanded"] == json!(false) {
-        bring_into_view(ctx, app, "the wall's toggle", &mut |a| {
-            let w = probe(a, "picker.wall", Value::Null);
-            Some((
-                w["toggle"]["y"].as_f64()?,
-                w["toggle_visible"] == json!(true),
-            ))
-        });
-        if let Some(r) = rect_of(&probe(app, "picker.wall", Value::Null)["toggle"]) {
-            click(app, centre(r));
-        }
-        ctx.until("the wall to open", 4_000, &mut || {
-            probe(app, "picker.wall", Value::Null)["expanded"] == json!(true)
-        });
-    }
-    if !bring_into_view(ctx, app, &format!("the {id} card"), &mut |a| {
-        let c = card_of(a)?;
-        Some((c["rect"]["y"].as_f64()?, c["visible"] == json!(true)))
-    }) {
-        return false;
-    }
-    match card_of(app).and_then(|c| rect_of(&c["rect"])) {
-        Some(r) => {
-            click(app, centre(r));
-            true
-        }
-        None => false,
-    }
-}
 /// PT's `backToFirst`: Settings closed, the first tab in front.
 fn back_to_first(ctx: &mut Ctx, app: &mut App) {
     if settings_open(app) {
@@ -1004,20 +937,24 @@ fn vertical_a(ctx: &mut Ctx, app: &mut App) -> Result<(), String> {
             "and the sidebar a step darker than the terminal ({secondary:?} against {ground:?})"
         ),
     );
+    // Campbell is hidden from the Theme menu since rule 1751: Pitch is the listed black-on-black theme.
     let mut campbell = false;
-    if goto_row(ctx, app, "term-theme") && pick_card_in_view(ctx, app, "campbell") {
-        ctx.until("Campbell's colours", 6_000, &mut || {
+    if super::driver::pick_theme(ctx, app, "pitch") {
+        ctx.until("Pitch's colours", 6_000, &mut || {
             token(&side(app), "ground") != ground
         });
         back_to_first(ctx, app);
         hold(ctx, 300);
         let s3 = side(app);
-        if let Some(sn) = snap(ctx, app, "campbell") {
+        if let Some(sn) = snap(ctx, app, "pitch") {
             campbell = line_on(&sn, num(&s3["nav"]["w"]), token(&s3, "secondary"));
         }
     }
     // PT: run.mjs:2266
-    ctx.ok(campbell, "Campbell, black on black: the same line");
+    ctx.ok(
+        campbell,
+        "Pitch, black on black: the same line (PT reads Campbell, hidden since rule 1751)",
+    );
     // PT: run.mjs:2282. Panel edges: None hides the line, Solid makes it stronger.
     let alpha = |app: &mut App| -> u8 {
         alpha_of_hex(side(app)["theme"]["divider"].as_str().unwrap_or("#000000"))
@@ -1039,7 +976,7 @@ fn vertical_a(ctx: &mut Ctx, app: &mut App) -> Result<(), String> {
         format!("the line follows Panel edges: None {none}, Hairline {hair}, Solid {solid}"),
     );
     if goto_row(ctx, app, "term-theme") {
-        pick_card_in_view(ctx, app, "pt-default");
+        super::driver::pick_theme(ctx, app, "pt-default");
         hold(ctx, 300);
     }
     back_to_first(ctx, app);

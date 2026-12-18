@@ -20,8 +20,9 @@ use crate::custom_theme::{
 };
 use crate::kv::{EnumPref, PrefStore, Subscription, bool_pref_get, bool_pref_set, on_any_change};
 use crate::window_colours::{
-    ACCENT, BACKGROUND, EDGES_KEY, NO_COLOURS, SECONDARY, SURFACE, custom_window_colours,
-    read_window_colours, set_custom_window_colours, set_window_colours, window_edges,
+    ACCENT, BACKGROUND, EDGES_KEY, NO_COLOURS, SECONDARY, SURFACE, WindowColours,
+    custom_window_colours, read_window_colours, set_custom_window_colours, set_window_colours,
+    window_edges,
 };
 
 const THEME_KEY: &str = "flare.term.theme";
@@ -393,10 +394,11 @@ impl LookStore {
         }
     }
 
-    /// A theme pick landing (PT `land` and `onThemePicked`). A saved Custom brings its extras and the
-    /// window colours its save kept; a preset forgets the window colours. `edited` is the colour editor's
-    /// save (already stored by `save_as_custom`): the kept colours are cleared first and the window wears
-    /// the edited background.
+    /// A theme pick landing (PT `land` and `onThemePicked`). The window colour picks in force stay (rule 1775):
+    /// a preset leaves them as they are, and a saved Custom brings its extras and fills only the rows with no pick
+    /// from the window colours its save kept. The caller stores named picks again on the new theme's ground
+    /// (`actions::switch_theme`). `edited` is the colour editor's save (already stored by `save_as_custom`): the
+    /// kept colours are cleared first and the window wears the edited background.
     pub fn land_theme(&self, id: &str, edited: bool) {
         if edited {
             set_custom_window_colours(&self.store, None);
@@ -407,12 +409,20 @@ impl LookStore {
             (true, Some(saved)) => {
                 self.set_theme_id("custom");
                 self.apply_custom_extras(Some(&saved));
-                set_window_colours(&self.store, &custom_window_colours(&self.store));
+                let now = read_window_colours(&self.store);
+                let kept = custom_window_colours(&self.store);
+                let fill = |n: Option<String>, k: Option<String>| n.filter(|v| !v.is_empty()).or(k);
+                set_window_colours(
+                    &self.store,
+                    &WindowColours {
+                        background: fill(now.background, kept.background),
+                        accent: fill(now.accent, kept.accent),
+                        secondary: fill(now.secondary, kept.secondary),
+                        surface: fill(now.surface, kept.surface),
+                    },
+                );
             }
-            _ => {
-                self.pick_preset(id);
-                set_window_colours(&self.store, &NO_COLOURS);
-            }
+            _ => self.pick_preset(id),
         }
     }
 
@@ -915,13 +925,14 @@ mod tests {
     }
 
     #[test]
-    fn landing_a_preset_forgets_the_window_colours() {
+    fn landing_a_preset_keeps_the_window_colours() {
         let (p, l) = store();
         BACKGROUND.set(&p, Some("#101010"));
         ACCENT.set(&p, Some("#ff8800"));
         SECONDARY.set(&p, Some("#2a2a2a"));
+        let before = read_window_colours(&p);
         l.land_theme("nord", false);
-        assert_eq!(read_window_colours(&p), NO_COLOURS);
+        assert_eq!(read_window_colours(&p), before);
         assert_eq!(l.theme_id(), "nord");
     }
 
@@ -941,6 +952,13 @@ mod tests {
         l.land_theme("custom", false);
         assert_eq!(read_window_colours(&p), kept);
         assert_eq!(l.theme_id(), "custom");
+        // A pick in force stays; only the rows with none take what Custom kept.
+        l.land_theme("nord", false);
+        set_window_colours(&p, &NO_COLOURS);
+        ACCENT.set(&p, Some("#00aa00"));
+        l.land_theme("custom", false);
+        assert_eq!(ACCENT.get(&p).as_deref(), Some("#00aa00"));
+        assert_eq!(BACKGROUND.get(&p).as_deref(), Some("#101010"));
     }
 
     #[test]

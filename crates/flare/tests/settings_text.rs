@@ -58,7 +58,7 @@ fn settings_globals_exist() {
 fn shape_numbers_are_prism_terminals() {
     let text = theme();
     let body = global_body(&text, "SettingsShape");
-    let rows: [(&str, &str); 28] = [
+    let rows: [(&str, &str); 27] = [
         ("radius", "2px"),
         ("radius-sm", "3px"),
         ("panel-radius", "5px"),
@@ -84,7 +84,6 @@ fn shape_numbers_are_prism_terminals() {
         ("bar-h", "12px"),
         ("bar-thumb", "16px"),
         ("card-w", "196px"),
-        ("wall-gap", "12px"),
         ("help-min-w", "420px"),
         ("help-max-w", "1100px"),
     ];

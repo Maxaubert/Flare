@@ -51,7 +51,7 @@ use crate::theme_scene::{SAMPLE_STREAM, StreamSource, scene_font, scene_look};
 use crate::update_ctl::{PostEvents, UpdateCtl, UpdateDeps, UpdateMsg};
 use crate::{AppWindow, MarkMotion, SetKind, SettingsBridge};
 use flare_settings::pages::DEFAULT_PAGE;
-use flare_settings::window_colours::{ACCENT, SURFACE};
+use flare_settings::window_colours::{ACCENT, BACKGROUND, SECONDARY, SURFACE};
 use flare_term::keys::KeyEvent;
 
 /// The line the live tab types; its echo and its output both show it on screen.
@@ -1274,6 +1274,19 @@ impl Scene {
         if let Some(surface) = &args.look.surface {
             SURFACE.set(&self.prefs, Some(surface));
         }
+        // `--theme` and the other window colours too, so the Appearance page's menus show what the window wears.
+        if let Some(theme) = &args.look.theme {
+            self.prefs.set("flare.term.theme", theme);
+        }
+        for (pref, value) in [
+            (&BACKGROUND, &args.look.background),
+            (&SECONDARY, &args.look.secondary),
+            (&ACCENT, &args.look.accent),
+        ] {
+            if let Some(v) = value {
+                pref.set(&self.prefs, Some(v));
+            }
+        }
         if is_dictation_page_scene(scene) {
             // Base in use, Small at half its download, the rest not downloaded; the question open on the third scene.
             crate::dictation_ctl::scene_page(
@@ -1376,19 +1389,6 @@ impl Scene {
             }
             Ok((id, at.map(|v| v as f32)))
         };
-        let cards = bridge.get_wall_cards();
-        let card_id = |chosen: bool, edit: bool| -> Result<SharedString, String> {
-            (0..cards.row_count())
-                .filter_map(|i| cards.row_data(i))
-                .find(|c| if edit { c.edit } else { c.on == chosen })
-                .or_else(|| {
-                    (0..cards.row_count())
-                        .filter_map(|i| cards.row_data(i))
-                        .find(|c| c.on == chosen)
-                })
-                .map(|c| c.id)
-                .ok_or_else(|| format!("the {page} page has no theme wall"))
-        };
         match args.settings_open {
             SettingsOpen::None => {}
             SettingsOpen::Select => {
@@ -1396,32 +1396,86 @@ impl Scene {
                 bridge.invoke_select_open_request(id.as_str().into(), a[0], a[1], a[2], a[3]);
             }
             SettingsOpen::Picker => {
-                let (id, a) = anchor(SetKind::Colour, "colour")?;
-                // The scene stands for a click on the swatch (the Prism Terminal capture clicks).
                 self.app
                     .global::<crate::PickerOpening>()
                     .set_by_pointer(true);
-                bridge.invoke_colour_swatch(id.as_str().into(), a[0], a[1], a[2], a[3]);
+                if settings_scene::first_row_of(&self.app, SetKind::Colour).is_some() {
+                    let (id, a) = anchor(SetKind::Colour, "colour")?;
+                    // The scene stands for a click on the swatch (the Prism Terminal capture clicks).
+                    bridge.invoke_colour_swatch(id.as_str().into(), a[0], a[1], a[2], a[3]);
+                } else {
+                    // The Appearance page's colours are menus (rule 1756): Custom in the first opens the picker.
+                    let (id, a) = anchor(SetKind::ColourMenu, "colour menu")?;
+                    bridge.invoke_select_open_request(id.as_str().into(), a[0], a[1], a[2], a[3]);
+                    bridge.invoke_select_chosen("custom".into());
+                }
             }
-            SettingsOpen::Editor => bridge.invoke_wall_edit(card_id(true, true)?),
+            SettingsOpen::ColourMenu => {
+                let id = "window-accent";
+                let mut at = settings_scene::control_anchor(
+                    &self.app,
+                    css,
+                    f64::from(self.scale),
+                    id,
+                    SetKind::ColourMenu,
+                )
+                .ok_or_else(|| format!("the {page} page has no Accent colour menu"))?;
+                if let Some(y) = settings_scene::reveal_scroll(&self.app, css, at) {
+                    bridge.set_scroll_y(y);
+                    self.settle(2);
+                    at = settings_scene::control_anchor(
+                        &self.app,
+                        css,
+                        f64::from(self.scale),
+                        id,
+                        SetKind::ColourMenu,
+                    )
+                    .ok_or_else(|| "the settings view has not been laid out".to_string())?;
+                }
+                let a = at.map(|v| v as f32);
+                bridge.invoke_select_open_request(id.into(), a[0], a[1], a[2], a[3]);
+            }
+            // Edit all colours (rule 1752): the editor on the theme in force.
+            SettingsOpen::Editor => {
+                use flare_settings::page::appearance::{EDIT_BUTTON, EDIT_ROW};
+                if settings_scene::row_of(&self.app, EDIT_ROW).is_none() {
+                    return Err(format!("the {page} page has no Edit all colours"));
+                }
+                bridge.invoke_row_button(EDIT_ROW.into(), EDIT_BUTTON.into());
+            }
             SettingsOpen::Ask => {
+                // The accent paints the question's Save as Custom; an unsaved mark colour is what asks, since a
+                // switch keeps the window colour picks (rule 1775).
                 ACCENT.set(&self.prefs, Some(settings_scene::DIRTY_ACCENT));
+                LookStore::new(self.prefs.clone()).set_agent_colour(
+                    flare_settings::look::AgentColourState::Working,
+                    settings_scene::DIRTY_ACCENT,
+                );
                 self.settle(4);
-                bridge.invoke_wall_pick(card_id(false, false)?);
+                // Another theme from the Theme menu (rule 1751), as a pick there does.
+                let Some(row) = settings_scene::row_of(&self.app, "term-theme") else {
+                    return Err(format!("the {page} page has no Theme menu"));
+                };
+                let other = flare_theme::listed::LISTED_THEMES
+                    .iter()
+                    .find(|id| **id != row.value.as_str())
+                    .ok_or("no other theme to pick")?;
+                let a = settings_scene::control_anchor(
+                    &self.app,
+                    css,
+                    f64::from(self.scale),
+                    "term-theme",
+                    SetKind::Select,
+                )
+                .ok_or_else(|| "the settings view has not been laid out".to_string())?
+                .map(|v| v as f32);
+                bridge.invoke_select_open_request("term-theme".into(), a[0], a[1], a[2], a[3]);
+                bridge.invoke_select_chosen((*other).into());
                 if !bridge.get_ask_open() {
                     return Err("the switch question did not open".to_string());
                 }
             }
             SettingsOpen::Help => self.term_key("F1", "F1", false),
-            SettingsOpen::WallExpanded => {
-                if cards.row_count() == 0 {
-                    return Err(format!("the {page} page has no theme wall"));
-                }
-                bridge.invoke_wall_toggle();
-                // The opened wall reaches below the first screen: both captures scroll the same
-                // distance, so the cards the toggle revealed are in the picture.
-                bridge.set_scroll_y(settings_scene::WALL_SCROLL);
-            }
         }
         match scene {
             "dictation-page-models" | "dictation-page-ask" => {
