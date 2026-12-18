@@ -81,6 +81,18 @@ pub enum ChipLook {
     Lava,
     /// A drop of flowing rainbow that stretches into a wide pill (round 4, variant 10).
     Pill,
+    /// Three big drops of molten pink, violet and orange fused into one body (round 5, variant 1).
+    Triad,
+    /// Hot pink and electric blue droplets melting into violet (round 5, variant 3).
+    Duotone,
+    /// Dark glass lava with a vivid rim and glowing colour inside (round 5, variant 4).
+    Obsidian,
+    /// Nine droplets that spread into a gooey halo (round 5, variant 6).
+    Halo,
+    /// A pill of five fused drops that bounce with the voice (round 5, variant 7).
+    Beads,
+    /// A breathing ring of turning colour that closes into a wide pill (round 5, variant 10).
+    Ring,
 }
 
 /// The room below (and around) the centre of a Lava or Living pill chip, in css px: the painted square is twice
@@ -90,8 +102,18 @@ pub const FORM_CAP: f32 = 96.0;
 pub const FORM_REACH: f32 = 90.0;
 
 impl ChipLook {
-    /// The three looks, in the setting's order.
-    pub const ALL: [ChipLook; 3] = [ChipLook::Blob, ChipLook::Lava, ChipLook::Pill];
+    /// The looks, in the setting's order.
+    pub const ALL: [ChipLook; 9] = [
+        ChipLook::Blob,
+        ChipLook::Lava,
+        ChipLook::Pill,
+        ChipLook::Triad,
+        ChipLook::Duotone,
+        ChipLook::Obsidian,
+        ChipLook::Halo,
+        ChipLook::Beads,
+        ChipLook::Ring,
+    ];
 
     /// The stored value.
     pub fn id(self) -> &'static str {
@@ -99,6 +121,12 @@ impl ChipLook {
             ChipLook::Blob => "blob",
             ChipLook::Lava => "lava",
             ChipLook::Pill => "pill",
+            ChipLook::Triad => "triad",
+            ChipLook::Duotone => "duotone",
+            ChipLook::Obsidian => "obsidian",
+            ChipLook::Halo => "halo",
+            ChipLook::Beads => "beads",
+            ChipLook::Ring => "ring",
         }
     }
 
@@ -108,6 +136,12 @@ impl ChipLook {
             ChipLook::Blob => "Swelling blob",
             ChipLook::Lava => "Lava",
             ChipLook::Pill => "Living pill",
+            ChipLook::Triad => "Triad",
+            ChipLook::Duotone => "Duotone",
+            ChipLook::Obsidian => "Obsidian",
+            ChipLook::Halo => "Halo",
+            ChipLook::Beads => "Beads",
+            ChipLook::Ring => "Breathing ring",
         }
     }
 
@@ -119,27 +153,61 @@ impl ChipLook {
             .unwrap_or_default()
     }
 
-    /// Lava and the Living pill: the round 4 forms, painted by [`crate::form`].
+    /// Every look but the blob: the forms, painted by [`crate::form`].
     pub fn is_form(self) -> bool {
         self != ChipLook::Blob
     }
 
-    /// The in-tab slot's bottom edge above the terminal area's foot: 16 px for the blob; for a form, high enough that
-    /// the painted square (`FORM_CAP` below the centre) ends on the foot.
-    pub fn tab_lift(self) -> f32 {
-        if self.is_form() {
-            FORM_CAP - SLOT / 2.0
-        } else {
-            16.0
+    /// The room about a form's centre, in css px: its painted square (and its widget window) is twice this, so the
+    /// loudest body, its aura and its under-shadow fit about one fixed centre (round 5's shadow, `1.3 R` a little
+    /// below the centre, reaches about 107 px: `form::tests::measure`). The blob's is 30 (its slot's 16 px lift and
+    /// half the slot).
+    pub fn cap(self) -> f32 {
+        match self {
+            ChipLook::Blob => 16.0 + SLOT / 2.0,
+            ChipLook::Lava | ChipLook::Pill => FORM_CAP,
+            ChipLook::Triad => 112.0,
+            ChipLook::Duotone => 112.0,
+            ChipLook::Obsidian => 112.0,
+            ChipLook::Halo => 112.0,
+            ChipLook::Beads => 112.0,
+            ChipLook::Ring => 112.0,
         }
     }
 
-    /// How far above the slot's bottom the largest body reaches (the toast sits 8 px above it).
+    /// A form's room about its centre on a flat surface (no alpha, so no aura or shadow): its loudest body fits (the
+    /// opaque body's half extent from `form::tests::measure`, and about 6 px).
+    pub fn flat_cap(self) -> f32 {
+        match self {
+            ChipLook::Blob => 16.0 + SLOT / 2.0,
+            ChipLook::Lava | ChipLook::Pill => 80.0,
+            ChipLook::Triad => 90.0,
+            ChipLook::Duotone => 88.0,
+            ChipLook::Obsidian => 92.0,
+            ChipLook::Halo => 92.0,
+            ChipLook::Beads => 94.0,
+            ChipLook::Ring => 82.0,
+        }
+    }
+
+    /// The in-tab slot's bottom edge above the terminal area's foot: 16 px for the blob; for a form, high enough that
+    /// the painted square ([`ChipLook::cap`] below the centre) ends on the foot.
+    pub fn tab_lift(self) -> f32 {
+        self.cap() - SLOT / 2.0
+    }
+
+    /// How far above the slot's bottom the largest body reaches (the toast sits 8 px above it): the loudest opaque
+    /// body's top (`form::tests::measure`), half the slot and about 3 px.
     pub fn reach(self) -> f32 {
-        if self.is_form() {
-            FORM_REACH
-        } else {
-            REACH
+        match self {
+            ChipLook::Blob => REACH,
+            ChipLook::Lava | ChipLook::Pill => FORM_REACH,
+            ChipLook::Triad => 100.0,
+            ChipLook::Duotone => 96.0,
+            ChipLook::Obsidian => 102.0,
+            ChipLook::Halo => 102.0,
+            ChipLook::Beads => 68.0,
+            ChipLook::Ring => 64.0,
         }
     }
 }

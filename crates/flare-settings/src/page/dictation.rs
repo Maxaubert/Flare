@@ -363,12 +363,18 @@ fn while_rows(d: &DictationData) -> Vec<BlockModel> {
     ]
 }
 
-/// The look the chip wears while you dictate (rule 1690): the swelling blob, Lava or the Living pill. A value the
-/// list does not know reads as the blob.
-pub const LOOKS: [(&str, &str); 3] = [
+/// The look the chip wears while you dictate (rule 1690): the swelling blob, Lava, the Living pill or one of the round 5
+/// looks, in `flare_dictation::tape::ChipLook::ALL`'s order. A value the list does not know reads as the blob.
+pub const LOOKS: [(&str, &str); 9] = [
     ("blob", "Swelling blob"),
     ("lava", "Lava"),
     ("pill", "Living pill"),
+    ("triad", "Triad"),
+    ("duotone", "Duotone"),
+    ("obsidian", "Obsidian"),
+    ("halo", "Halo"),
+    ("beads", "Beads"),
+    ("ring", "Breathing ring"),
 ];
 
 fn look_row(d: &DictationData) -> RowModel {
@@ -679,15 +685,21 @@ mod tests {
         out
     }
 
-    /// Rule 1690: the look row sits in While dictating with the three looks; a stored value it does not know reads as
+    /// Rule 1690: the look row sits in While dictating with the nine looks; a stored value it does not know reads as
     /// the blob, and it dims with dictation off like its neighbours.
     #[test]
-    fn the_look_row_offers_the_blob_lava_and_the_living_pill() {
+    fn the_look_row_offers_every_look() {
         with_env(true, |env| {
             for (stored, shown) in [
                 ("blob", "blob"),
                 ("lava", "lava"),
                 ("pill", "pill"),
+                ("triad", "triad"),
+                ("duotone", "duotone"),
+                ("obsidian", "obsidian"),
+                ("halo", "halo"),
+                ("beads", "beads"),
+                ("ring", "ring"),
                 ("sun", "blob"),
                 ("", "blob"),
             ] {
@@ -722,7 +734,20 @@ mod tests {
                     Control::Select { value, options } => {
                         assert_eq!(value, shown, "{stored}");
                         let names: Vec<&str> = options.iter().map(|o| o.name.as_str()).collect();
-                        assert_eq!(names, ["Swelling blob", "Lava", "Living pill"]);
+                        assert_eq!(
+                            names,
+                            [
+                                "Swelling blob",
+                                "Lava",
+                                "Living pill",
+                                "Triad",
+                                "Duotone",
+                                "Obsidian",
+                                "Halo",
+                                "Beads",
+                                "Breathing ring"
+                            ]
+                        );
                     }
                     other => panic!("not a select: {other:?}"),
                 }

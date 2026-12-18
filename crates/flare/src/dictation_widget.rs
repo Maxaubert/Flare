@@ -271,10 +271,12 @@ pub struct ChipBox {
 }
 
 /// The chip's window for a look, see-through or `flat`: the blob's 80 x 72 (52 x 52 flat); a form's square, twice
-/// `tape::FORM_CAP` (192 x 192, the slot's foot 82 px up so the centre has 96 px all round; 160 x 160 with the foot 66
-/// px up when flat).
+/// its `ChipLook::cap` (Lava and the Living pill: 192 x 192, the slot's foot 82 px up so the centre has 96 px all
+/// round; the round 5 looks 224 x 224 with the foot 98 px up), or twice its `ChipLook::flat_cap` when flat (160 x 160
+/// with the foot 66 px up for Lava and the pill).
 pub fn chip_box(look: tape::ChipLook, flat: bool) -> ChipBox {
     let reach = look.reach() as u32;
+    let half_slot = tape::SLOT as u32 / 2;
     match (look.is_form(), flat) {
         (false, false) => ChipBox {
             w: CHIP_W,
@@ -288,26 +290,17 @@ pub fn chip_box(look: tape::ChipLook, flat: bool) -> ChipBox {
             foot: FLAT_FOOT,
             reach,
         },
-        (true, false) => {
-            let cap = tape::FORM_CAP as u32;
+        (true, flat) => {
+            let cap = if flat { look.flat_cap() } else { look.cap() } as u32;
             ChipBox {
                 w: 2 * cap,
                 h: 2 * cap,
-                foot: cap - tape::SLOT as u32 / 2,
+                foot: cap - half_slot,
                 reach,
             }
         }
-        (true, true) => ChipBox {
-            w: 2 * FORM_FLAT_CAP,
-            h: 2 * FORM_FLAT_CAP,
-            foot: FORM_FLAT_CAP - tape::SLOT as u32 / 2,
-            reach,
-        },
     }
 }
-
-/// On a flat surface a form's ground is a square 80 px each side of the centre (its loudest body fits).
-pub const FORM_FLAT_CAP: u32 = 80;
 
 /// The slot's foot above the work area's foot for a look (rule 1395, per look): 22 px for the blob, so its window's
 /// foot is the work area's; a form's window stands on the work area's foot too.

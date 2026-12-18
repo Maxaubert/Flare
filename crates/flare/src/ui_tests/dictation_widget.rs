@@ -229,38 +229,50 @@ fn the_window_takes_each_faces_size() {
     );
 }
 
-/// Rule 1690: a form's window is its own square, 96 px each side of the centre (80 flat), the slot's foot 82 px up
-/// (66 flat), and its anchor is that foot, so the window stands on the work area's foot. A toast sits 8 px above the
-/// form's 90 px reach; the picker keeps its own size.
+/// Rule 1690: a form's window is its own square, its `cap` each side of the centre (`flat_cap` flat; Lava and the
+/// pill 96 and 80, the round 5 looks 112), the slot's foot half a slot below the centre (82 px up for Lava and the
+/// pill, 66 flat), and its anchor is that foot, so the window stands on the work area's foot. A toast sits 8 px above
+/// the form's reach (90 px for Lava and the pill); the picker keeps its own size.
 #[test]
 fn a_form_takes_its_own_square_and_anchor() {
     use crate::dictation_widget::{anchor_of, widget_size_for};
     use flare_dictation::tape::ChipLook;
-    for look in [ChipLook::Lava, ChipLook::Pill] {
+    for look in ChipLook::ALL.into_iter().filter(|l| l.is_form()) {
+        let cap = look.cap() as u32;
+        let flat = look.flat_cap() as u32;
+        let reach = look.reach() as u32;
+        if matches!(look, ChipLook::Lava | ChipLook::Pill) {
+            assert_eq!((cap, flat, reach), (96, 80, 90));
+        } else {
+            assert_eq!(cap, 112, "{look:?}");
+        }
         assert_eq!(
             widget_size_for(look, None, None, false),
             WidgetSize {
-                w: 192,
-                h: 192,
-                foot: 82
+                w: 2 * cap,
+                h: 2 * cap,
+                foot: cap - 14
             }
         );
-        assert_eq!(anchor_of(look), 82);
+        assert_eq!(anchor_of(look), cap - 14);
         assert_eq!(
             widget_size_for(look, None, Some((300, 26)), false),
             WidgetSize {
                 w: 336,
-                h: 82 + 90 + 8 + 26 + 14,
-                foot: 82
+                h: (cap - 14 + reach + 8 + 26 + 14).max(2 * cap),
+                foot: cap - 14
             }
         );
-        assert_eq!(widget_size_for(look, None, Some((20, 26)), false).w, 192);
+        assert_eq!(
+            widget_size_for(look, None, Some((20, 26)), false).w,
+            2 * cap
+        );
         assert_eq!(
             widget_size_for(look, None, None, true),
             WidgetSize {
-                w: 160,
-                h: 160,
-                foot: 66
+                w: 2 * flat,
+                h: 2 * flat,
+                foot: flat - 14
             }
         );
         assert_eq!(
@@ -1245,16 +1257,16 @@ fn the_chip_holds_one_spot_for_every_face_at_all_eight_scales() {
     one_spot_for_every_face(flare_dictation::tape::ChipLook::Blob);
 }
 
-/// Rule 1691 with rule 1395: Lava and the Living pill hold one spot too, their slot's foot on the look's own anchor
-/// (82 css px up, so the window stands on the work area's foot and the loudest body fits about the centre), and the
+/// Rule 1691 with rule 1395: every form holds one spot too, its slot's foot on the look's own anchor (its cap less
+/// half a slot up, so the window stands on the work area's foot and the loudest body fits about the centre), and the
 /// toast sits 8 px above the look's reach, at all eight scales.
 #[test]
 #[cfg(windows)]
 fn each_form_holds_one_spot_for_every_face_at_all_eight_scales() {
-    for look in [
-        flare_dictation::tape::ChipLook::Lava,
-        flare_dictation::tape::ChipLook::Pill,
-    ] {
+    for look in flare_dictation::tape::ChipLook::ALL
+        .into_iter()
+        .filter(|l| l.is_form())
+    {
         one_spot_for_every_face(look);
     }
 }
@@ -1595,7 +1607,8 @@ fn a_look_picked_after_the_widget_was_made_takes_its_own_square() {
         let side = if look == ChipLook::Blob {
             (80, 72)
         } else {
-            (192, 192)
+            let s = 2 * look.cap() as i32;
+            (s, s)
         };
         let want = (
             (f64::from(side.0) * f64::from(s)).round() as i32,
@@ -1633,6 +1646,10 @@ fn a_look_picked_after_the_widget_was_made_takes_its_own_square() {
     set_look(ChipLook::Pill);
     show(&listening("", 0.3));
     expect(ChipLook::Pill, "switched to the pill while showing");
+    // A round 5 look takes its own, larger square.
+    set_look(ChipLook::Halo);
+    show(&listening("", 0.3));
+    expect(ChipLook::Halo, "switched to the halo while showing");
     set_look(ChipLook::Blob);
 }
 
