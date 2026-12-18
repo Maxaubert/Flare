@@ -292,6 +292,21 @@ mod tests {
         })
     }
 
+    /// Rule 1753: every theme the Theme menu leaves out, and the two old names, still find the Theme row.
+    #[test]
+    fn every_dropped_theme_name_finds_the_theme_row() {
+        let index = index_all();
+        let names = page_names();
+        let dropped = flare_theme::listed::hidden_presets().map(|p| p.name);
+        for q in dropped.chain(["PT Default", "Catppuccin Mocha"]) {
+            let found = search_settings(&index, q, &names);
+            assert!(
+                found.iter().any(|e| e.id == "term-theme"),
+                "{q} finds the Theme row"
+            );
+        }
+    }
+
     #[test]
     fn the_machines_page_is_found_by_ssh_mac_and_its_add_row() {
         let index = index_all();

@@ -452,11 +452,18 @@ pub fn to_slint_row(r: &RowModel, y: f64, h: f64, ctx: &RowCtx<'_>) -> SetRow {
             pick,
             value,
             options,
-            ..
+            range,
         } => {
             out.value = pick.as_str().into();
             out.options = options_of(options);
             out.colour = colour_of(value);
+            // While Custom is picked the row also shows the code field, so a code can still be typed (rule 1756).
+            let code = match ctx.drafts.get(r.id) {
+                Some(f) => f.shown(value, range, ctx.format),
+                None => CodeField::default().shown(value, range, ctx.format),
+            };
+            out.code = code.into();
+            out.code_wide = ctx.format != ColourFormat::Hex;
             // The menu's Theme item is the row's reset: no Reset link beside it.
             out.reset = false;
         }
@@ -4465,6 +4472,25 @@ mod tests {
         f.pump();
         assert!(f.b().get_picker_open(), "the picker stays open");
         assert!(f.b().get_picker_y() >= 300.0, "under the menu's trigger");
+    }
+
+    /// Rule 1756: a code typed for a window colour is stored, and its row then shows Custom with the code field.
+    #[test]
+    fn a_code_typed_for_a_window_colour_is_stored_and_reads_custom() {
+        let f = fx();
+        f.b()
+            .invoke_colour_edited("window-surface".into(), "#5a1f6b".into());
+        f.b().invoke_colour_committed("window-surface".into());
+        f.pump();
+        assert_eq!(
+            flare_settings::window_colours::SURFACE
+                .get(&f.ctl.borrow().deps.prefs)
+                .as_deref(),
+            Some("#5a1f6b")
+        );
+        let row = f.row("window-surface").expect("the surface row");
+        assert_eq!(row.value, "custom");
+        assert!(row.code.eq_ignore_ascii_case("#5a1f6b"), "{}", row.code);
     }
 
     // ---- the wall, the select menu and every scaling -----------------------------------------------

@@ -361,6 +361,25 @@ component RowControls inherits HorizontalLayout {
             open-request(x, y, w, h) => { SettingsBridge.select-open-request(root.data.id, Px.snap(x), Px.snap(y), Px.snap(x + w) - Px.snap(x), Px.snap(y + h) - Px.snap(y)); }
         }
     }
+    // A window colour menu while Custom is picked (rule 1756): the code field and swatch before the menu, so a code can
+    // still be typed and the swatch opens the picker.
+    if root.data.kind == SetKind.colour-menu && root.data.value == "custom": VerticalLayout {
+        alignment: center;
+        ColourField {
+            label: root.data.label;
+            sub: root.data.sub;
+            text: root.data.code;
+            colour: root.data.colour;
+            wide: root.data.code-wide;
+            uppercase: true;
+            open: SettingsBridge.picker-open && SettingsBridge.picker-label == root.data.label;
+            edited(t) => { SettingsBridge.colour-edited(root.data.id, t); }
+            committed => { SettingsBridge.colour-committed(root.data.id); }
+            escape-key => { SettingsBridge.colour-escape(root.data.id); }
+            swatch-clicked(x, y, w, h) => { SettingsBridge.colour-swatch(root.data.id, Px.snap(x), Px.snap(y), Px.snap(x + w) - Px.snap(x), Px.snap(y + h) - Px.snap(y)); }
+            tip(t, x, y, w, h) => { SettingsBridge.tip(t, x, y, w, h); }
+        }
+    }
     // A window colour as a menu of named colours (theme menus, rule 1750): `value` is the pick, `colour` the colour in
     // force. Its Custom item opens the full picker under it, and the picker hands the keys back here when it closes.
     if root.data.kind == SetKind.colour-menu: VerticalLayout {
