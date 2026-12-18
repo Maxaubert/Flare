@@ -1370,7 +1370,11 @@ fn a_logos_tip_is_above_it_and_never_hides_the_next_logos_highlight() {
         let foot = c.get_tip_y() + c.get_tip_h();
         f.h.move_to(mid(to), s.y + 11.0);
         f.h.advance(0);
-        assert!(!c.get_tip_visible(), "{from} to {to}: the last tip goes");
+        // A logo is an icon: since rule 1770 its tip shows at once, so the last tip is gone or is already this one's.
+        assert!(
+            !c.get_tip_visible() || c.get_tip_text().as_str() == names[to],
+            "{from} to {to}: the last tip goes"
+        );
         for ms in [0, 40, 40] {
             f.h.advance(ms);
             let px = s.fill(&f, &f.h.render(), to);

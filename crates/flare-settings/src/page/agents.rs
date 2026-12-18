@@ -184,8 +184,7 @@ fn ai_note(ai: &str) -> &'static str {
 pub const AI_NOT_FOUND: &str = "Not found on this computer.";
 
 /// The quick view's words with vertical tabs (the sidebar holds the card).
-pub const QUICKVIEW_SUB: &str =
-    "Limits, CPU, RAM and more at the foot of the sidebar. Click it to choose what it shows.";
+pub const QUICKVIEW_SUB: &str = "Limits plus CPU and RAM at the sidebar foot. Click it to pick.";
 /// ...and with horizontal tabs, where there is no sidebar to hold it.
 pub const QUICKVIEW_SUB_HORIZONTAL: &str =
     "Only with vertical tabs. Set Tab position to Vertical under Appearance.";

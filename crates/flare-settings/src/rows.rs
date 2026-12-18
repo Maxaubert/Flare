@@ -715,7 +715,7 @@ pub const APP_OPTIONS: [RowDef; 34] = [
     RowDef {
         id: "quickview-on",
         label: "Usage in the sidebar",
-        sub: "Limits, CPU, RAM and more under the tabs.",
+        sub: "Limits plus CPU and RAM under the tabs.",
         section: "quickview",
         page: "agents",
         icon: "quickview",

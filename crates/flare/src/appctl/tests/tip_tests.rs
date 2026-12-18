@@ -215,8 +215,12 @@ fn the_tip_never_takes_the_pointer() {
     let (x, y) = (s.left(1) + s.cell / 2.0, s.y + 11.0);
     f.h.move_to(x, y);
     f.h.advance(0);
-    // The request of the logo under the tip took the tip away: the pointer got through. The logo is lit.
-    assert!(!c.get_tip_visible());
+    // The request of the logo under the tip took the tip away: the pointer got through. The logo is lit. A logo is an
+    // icon, so since rule 1770 its own tip may already show in its place.
+    assert!(
+        !c.get_tip_visible()
+            || c.get_tip_text().as_str() != "A tip over the whole strip and its logos"
+    );
     f.h.advance(200);
     assert!(lit(s.fill(&f, &f.h.render(), 1), plain));
     over();
