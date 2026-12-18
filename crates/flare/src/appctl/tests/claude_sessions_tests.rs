@@ -670,3 +670,21 @@ fn both_menus_are_drawn_where_they_belong() {
     f.h.advance(0);
     save(&f.h.render(), "tab-menu-plain-shell.png");
 }
+
+/// Rule 1721: the mark is icon-only, so it has a tooltip, "Sessions"; a press on it puts the tooltip away.
+#[test]
+fn the_mark_has_a_tooltip() {
+    let f = fx();
+    f.open_tabs(&["C:\\a"]);
+    f.h.move_to(22.0, 18.0);
+    f.h.advance(0);
+    f.clock.set(f.clock.get() + 1001);
+    f.ctl.borrow_mut().tick();
+    f.h.advance(0);
+    assert!(f.h.comp.get_tip_visible());
+    assert_eq!(f.h.comp.get_tip_text().as_str(), "Sessions");
+    f.h.click(22.0, 18.0);
+    f.h.advance(0);
+    assert!(!f.h.comp.get_tip_visible(), "the press puts it away");
+    assert!(f.h.comp.get_mark_menu_open());
+}

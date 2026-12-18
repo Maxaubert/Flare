@@ -6371,7 +6371,9 @@ specifically").
 the top row and the sidebar's bar) is a button inside the window's move area: a press released without moving past
 Slint's drag threshold opens a plain Flare menu, its top-left corner at (8, 36) under the mark; a press that moves past
 it moves the window and opens nothing. The mark is lit while hovered and while the menu is up; a press with the menu up
-lands on the menu's scrim and closes it. Its rows, each with its count as the hint, greyed with a reason when nothing
+lands on the menu's scrim and closes it. It is icon-only, so it has a tooltip, "Sessions"; Tab reaches it as it does the
+title buttons (a focus ring), Space or Enter opens the menu, and screen readers see a button named "Flare menu". A
+double-click on the mark itself opens and closes the menu (in the sidebar's bar the rest of the bar still maximises). Its rows, each with its count as the hint, greyed with a reason when nothing
 applies: "Compact all sessions" ("N", "N now, M later", "M later"; "None running"), "End all sessions" ("None
 running"), "Start sessions in all tabs" ("No idle shell"), "Close all sessions" (the tabs of the strip; "No tabs"),
 then, in its own group, "Settings" with its shortcut (opens Settings or brings it to the front, never closes it).
@@ -6379,7 +6381,8 @@ then, in its own group, "Settings" with its shortcut (opens Settings or brings i
 in one it asks first, the window's close question worded "Stop the agent and close all tabs?" with "Close all tabs";
 Cancel closes none. Held by `the_mark_rows_show_counts_and_grey_with_a_reason`,
 `a_click_on_the_mark_opens_its_menu_and_a_drag_does_not`, `close_all_closes_every_tab_and_asks_when_one_works`,
-`the_settings_row_opens_settings`, `nothing_to_act_on_greys_the_rows` and `both_menus_are_drawn_where_they_belong`.
+`the_settings_row_opens_settings`, `nothing_to_act_on_greys_the_rows`, `the_mark_has_a_tooltip` and
+`both_menus_are_drawn_where_they_belong`.
 Source: Max, 2026-12-18.
 
 1722. **A compact waits for the turn, is typed once, and goes with its tab.** Compact types `/compact` into an idle

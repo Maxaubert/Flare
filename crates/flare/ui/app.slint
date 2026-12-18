@@ -1213,7 +1213,17 @@ export component AppWindow inherits Window {
                                 accessible-role: button;
                                 accessible-label: "Flare menu";
                                 accessible-action-default => { root.mark-clicked(); }
+                                pointer-event(e) => {
+                                    if e.kind == PointerEventKind.down { root.title-pressed(); }
+                                }
                                 clicked => { root.mark-clicked(); }
+                                changed has-hover => {
+                                    if self.has-hover {
+                                        root.tip-request("Sessions", self.absolute-position.x, self.absolute-position.y, self.width, self.height);
+                                    } else {
+                                        root.tip-request("", 0px, 0px, 0px, 0px);
+                                    }
+                                }
                             }
                         }
                         Rectangle {
@@ -1224,6 +1234,29 @@ export component AppWindow inherits Window {
                             height: Px.snap(28px);
                             border-radius: 4px;
                             background: Theme.hover;
+                        }
+                        // Tab reaches the mark as it does the title buttons; Space and Enter open its menu.
+                        top-mark-keys := FocusScope {
+                            width: 0px;
+                            height: 0px;
+                            enabled: !root.native-caption && !root.side-mode;
+                            key-pressed(event) => {
+                                if (event.text == " " || event.text == "\n") {
+                                    root.mark-clicked();
+                                    return accept;
+                                }
+                                return reject;
+                            }
+                        }
+                        if top-mark-keys.has-focus: Rectangle {
+                            x: Px.snap(8px) - 2px;
+                            y: Px.snap((parent.height - 28px) / 2) - 2px;
+                            width: Px.snap(29px) + 4px;
+                            height: Px.snap(28px) + 4px;
+                            border-radius: 6px;
+                            border-width: 2px;
+                            border-color: Theme.accent-hi;
+                            background: transparent;
                         }
                         AppMark {
                             visible: !root.native-caption;
@@ -1364,7 +1397,17 @@ export component AppWindow inherits Window {
                         accessible-role: button;
                         accessible-label: "Flare menu";
                         accessible-action-default => { root.mark-clicked(); }
+                        pointer-event(e) => {
+                            if e.kind == PointerEventKind.down { root.title-pressed(); }
+                        }
                         clicked => { root.mark-clicked(); }
+                        changed has-hover => {
+                            if self.has-hover {
+                                root.tip-request("Sessions", self.absolute-position.x, self.absolute-position.y, self.width, self.height);
+                            } else {
+                                root.tip-request("", 0px, 0px, 0px, 0px);
+                            }
+                        }
                     }
                 }
                 Rectangle {
@@ -1375,6 +1418,28 @@ export component AppWindow inherits Window {
                     height: Px.snap(28px);
                     border-radius: 4px;
                     background: Theme.hover;
+                }
+                side-mark-keys := FocusScope {
+                    width: 0px;
+                    height: 0px;
+                    enabled: !root.native-caption && root.side-mode;
+                    key-pressed(event) => {
+                        if (event.text == " " || event.text == "\n") {
+                            root.mark-clicked();
+                            return accept;
+                        }
+                        return reject;
+                    }
+                }
+                if side-mark-keys.has-focus: Rectangle {
+                    x: Px.snap(10px) - 2px;
+                    y: Px.snap((parent.height - 28px) / 2) - 2px;
+                    width: Px.snap(29px) + 4px;
+                    height: Px.snap(28px) + 4px;
+                    border-radius: 6px;
+                    border-width: 2px;
+                    border-color: Theme.accent-hi;
+                    background: transparent;
                 }
                 AppMark {
                     visible: !root.native-caption;

@@ -3499,7 +3499,9 @@ compact that waits for the turn).
   their rows are greyed and named. No restart row (rule 1380 still holds).
 - **Keys in every menu** (rule 1724): Down and Up walk the rows that are not greyed and wrap, Right or Enter opens a
   flyout beside its row with its first row lit, Left or Escape goes back, Enter or Space picks, Escape closes. The mark
-  can be pressed by screen readers (a button named "Flare menu").
+  has a "Sessions" tooltip, Tab reaches it like the title buttons (Space or Enter opens the menu), and screen readers
+  see a button named "Flare menu". A double-click on the mark opens and closes the menu; in the sidebar's bar the rest
+  of the bar still maximises the window.
 - **macOS** (rule 1723): the mark is hidden behind the traffic lights, so the menu bar has a Sessions menu with "Compact
   All Sessions", "End All Sessions", "Start Sessions in All Tabs" and "Close All Sessions", the same picks as the
   mark's rows (Settings is in the Flare menu already).
