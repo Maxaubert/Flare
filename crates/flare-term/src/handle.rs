@@ -55,12 +55,11 @@ pub enum PluginInput<'a> {
     Type(&'a str),
 }
 
-/// What the tab menu's "Claude sessions" rows type (rules 2 and 1381): fixed words, never caller text. `Exit` ends an
-/// idle Claude the way the person's `/exit` does (its Enter is a separate `Enter`, a moment later); `AccountExit`
-/// presses `n` on Claude's "This session belongs to another account" dialog (`n to exit`); `Interrupt` is
-/// Claude's own Escape ("esc to interrupt"); `Start` types the start line of
-/// `flare_shells::resume::typed_start_line` and its Enter at a shell's prompt, the id checked again here. `Compact` is
-/// the tab menu's "Compact" row (rule 1531): `/compact`, its Enter a separate `Enter` as for `Exit`.
+/// What the session rows type (rules 2, 1381 and 1722): fixed words, never caller text. `Exit` ends an idle Claude the
+/// way the person's `/exit` does (its Enter is a separate `Enter`, a moment later); `Compact` is `/compact`, its Enter
+/// a separate `Enter` the same way; `Interrupt` is Claude's own Escape ("esc to interrupt"); `Start` types the start
+/// line of `flare_shells::resume::typed_start_line` and its Enter at a shell's prompt, the id checked again here.
+/// `AccountExit` presses `n` on Claude's "This session belongs to another account" dialog (`n to exit`, rule 1623).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SessionKey<'a> {
     Exit,
@@ -2127,7 +2126,7 @@ mod tests {
             want,
             "nothing for the unknown shell"
         );
-        // Rule 1531: the Compact row's command, with no Enter of its own.
+        // Rule 1722: the compact word, with no Enter of its own.
         assert!(t.h.session_key(SessionKey::Compact));
         let want = format!("{want}/compact");
         wait_until("/compact", || t.fake().written() == want.as_bytes());

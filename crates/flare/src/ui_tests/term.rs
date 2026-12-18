@@ -3960,8 +3960,9 @@ mod flow {
         );
     }
 
-    /// Rule 1581: a remote Claude tab gets "Compact" with the host's context only when its host answers
-    /// `remote.compact` (its status says `context`); an older host's tab and a Codex tab get none. A pick asks the
+    /// Rule 1581: a remote Claude tab's "Compact session" (rule 1720's flyout) is enabled with the host's context only
+    /// when its host answers `remote.compact` (its status says `context`); an older host's tab and a Codex tab get it
+    /// greyed with "Remote tab". A pick asks the
     /// host through the tab's link and types nothing here; while the host says it works, the row is greyed.
     #[test]
     fn a_remote_claude_tabs_compact_row_asks_its_host() {
@@ -3989,9 +3990,18 @@ mod flow {
             w.pump();
         };
         apply(&w, status("idle", "claude", false));
-        assert_eq!(compact_row(&w), None, "an older host: no row");
+        let remote = crate::claude_sessions::REMOTE_TAB.to_string();
+        assert_eq!(
+            compact_row(&w).map(|(_, h, d)| (h, d)),
+            Some((remote.clone(), true)),
+            "an older host: greyed"
+        );
         apply(&w, status("idle", "codex", true));
-        assert_eq!(compact_row(&w), None, "Codex: none");
+        assert_eq!(
+            compact_row(&w).map(|(_, h, d)| (h, d)),
+            Some((remote, true)),
+            "Codex: greyed"
+        );
         apply(&w, status("idle", "claude", true));
         let (i, hint, disabled) = compact_row(&w).expect("the row");
         assert_eq!((hint.as_str(), disabled), ("41%", false));
@@ -4021,7 +4031,7 @@ mod flow {
         let (_, hint, disabled) = compact_row(&w).expect("the row");
         assert_eq!(
             (hint.as_str(), disabled),
-            (crate::claude_sessions::COMPACT_LATER, true)
+            (crate::claude_sessions::AFTER_TURN, true)
         );
     }
 

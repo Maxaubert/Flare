@@ -1,17 +1,22 @@
-//! The tab menu's "Claude sessions" rows in the window (rules 1380 to 1382): the rows, the picks, the busy question
-//! in the dialog's turn, and the runner stepped on every drained batch of terminal events and on the timer. The
-//! decisions are `crate::claude_sessions`'s; here the facts are read and its acts are typed.
+//! The session rows in the window (rules 1380 to 1382, 1720 to 1723): the tab menu's "Manage session" flyout, the
+//! Flare mark's menu, the picks, the busy question in the dialog's turn, and the runner stepped on every drained batch
+//! of terminal events and on the timer. The decisions are `crate::claude_sessions`'s; here the facts are read and its
+//! acts are typed.
 
 use flare_agent::kinds::DetectedAgent;
+use flare_tabs::keymap::ChordId;
 use flare_tabs::tabs::TabKind;
 use flare_term::handle::SessionKey;
 
-use super::AppCtl;
+use super::{AppCtl, BAR_H};
 use crate::claude_sessions::{
-    Act, Outcome, Pick, Press, Runner, TabFacts, ask_words, busy_among, compact_row, end_targets,
-    menu_rows,
+    Act, Outcome, Pick, Press, Runner, TabFacts, ask_words, busy_among, end_targets, mark_rows,
+    tab_rows,
 };
-use crate::menus_ui::MenuRowData;
+use crate::menus_ui::{MenuKind, MenuRowData};
+
+/// Where the Flare mark's menu hangs: under the mark, its left edge 8 px in (rule 1721).
+pub(crate) const MARK_MENU_X: f32 = 8.0;
 
 /// The rows Claude's account dialog is looked for in: the whole dialog, with room for rows that wrap in a narrow tab.
 const ACCOUNT_DIALOG_ROWS: usize = 24;
@@ -25,13 +30,22 @@ pub(crate) struct ClaudeAsk {
 impl AppCtl {
     /// What the rows know of one tab, read now.
     pub(crate) fn claude_facts(&self, id: &str) -> TabFacts {
-        if self.model.is_hidden(id) {
+        let tab = self.model.state.tabs.iter().find(|t| t.id == id);
+        let shell_tab = tab.is_some_and(|t| t.kind == TabKind::Shell);
+        let remote = tab.is_some_and(|t| t.remote.is_some()) || self.hub.is_remote(id);
+        if !shell_tab || self.model.is_hidden(id) {
             return TabFacts {
                 id: id.to_string(),
+                shell_tab,
+                remote,
                 ..TabFacts::default()
             };
         }
-        self.claude_facts_of(id)
+        TabFacts {
+            shell_tab,
+            remote,
+            ..self.claude_facts_of(id)
+        }
     }
 
     /// [`AppCtl::claude_facts`] for a tab of this window, a hidden session included (rule 1581: a `remote.compact`
@@ -74,6 +88,9 @@ impl AppCtl {
             polled: self.hub.polled(id),
             claude,
             other_agent: !claude && (here || armed),
+            agent: self.hub.agent_kind(id).filter(|_| here && !claude),
+            shell_tab: true,
+            remote: false,
             busy,
             question,
             held: false,
@@ -126,34 +143,74 @@ impl AppCtl {
             .collect()
     }
 
-    /// The rows for `tab`'s menu (rule 1380): this tab's own (a shell tab only) and the "Claude sessions" flyout.
+    /// The "Manage session" row and its flyout for `tab`'s menu (rule 1720).
     pub(super) fn claude_menu_rows(&self, tab: &str, rows: &mut Vec<(MenuRowData, String)>) {
-        let all = self.claude_all_facts();
-        let this = all
-            .iter()
-            .find(|t| t.id == tab && (t.local || t.remote_compact));
-        // "Compact" right above "End Claude session" (rule 1531): it opens the group in its place.
-        let compact = compact_row(this);
-        let end_at = rows.len() + 1;
-        let compacts = compact.is_some();
-        rows.extend(compact);
-        rows.extend(menu_rows(this, &all, rows.len()));
-        if compacts
-            && let Some((r, path)) = rows.get_mut(end_at)
-            && Pick::of_path(path) == Some(Pick::EndTab)
-        {
-            r.group = false;
-        }
+        let this = self.claude_facts(tab);
+        let queued = self.claude_run.compact_queued(tab);
+        rows.extend(tab_rows(Some(&this), queued, rows.len()));
     }
 
-    /// A pick in a tab's menu that is one of the "Claude sessions" rows: handled (true).
+    /// The tabs "Close all sessions" closes: every tab of the strip (hidden sessions belong to other windows' openers).
+    fn closable_tabs(&self) -> Vec<String> {
+        self.model
+            .state
+            .tabs
+            .iter()
+            .filter(|t| !self.model.is_hidden(&t.id))
+            .map(|t| t.id.clone())
+            .collect()
+    }
+
+    /// The Flare mark was clicked (rule 1721): its menu opens under the mark, or closes when it is up.
+    pub(crate) fn mark_clicked(&mut self) {
+        if self
+            .menu
+            .as_ref()
+            .is_some_and(|m| matches!(m.kind, MenuKind::Sessions))
+        {
+            self.close_menu();
+            return;
+        }
+        self.close_overflow_quietly();
+        let all = self.claude_all_facts();
+        let rows = mark_rows(
+            &all,
+            &self.claude_run.queued_compacts(),
+            self.closable_tabs().len(),
+            self.key_label_of(ChordId::Settings),
+        );
+        self.show_menu(MenuKind::Sessions, rows, MARK_MENU_X, BAR_H);
+    }
+
+    /// A pick in a tab's menu or the mark's menu that is a session row: handled (true). `tab` is "" for the mark's.
     pub(super) fn claude_menu_picked(&mut self, tab: &str, path: &str) -> bool {
         let Some(pick) = Pick::of_path(path) else {
             return false;
         };
+        self.session_pick(tab, pick);
+        true
+    }
+
+    /// Runs a session pick: from a menu row, or (macOS, rule 1723) from the menu bar's Sessions menu, `tab` "".
+    pub fn session_pick(&mut self, tab: &str, pick: Pick) {
         let all = self.claude_all_facts();
         match pick {
-            Pick::CompactTab => self.claude_compact(tab),
+            Pick::CompactTab => {
+                let one: Vec<TabFacts> = all.into_iter().filter(|t| t.id == tab).collect();
+                // A remote tab asks its host (rule 1581), which runs its own runner: nothing is typed from this end,
+                // and nothing while the host says Claude works or asks.
+                if let Some(r) = one.iter().find(|t| t.remote_compact) {
+                    if !r.busy {
+                        self.remote_compact_ask(tab);
+                    }
+                } else {
+                    self.claude_compact(&one);
+                }
+            }
+            Pick::CancelCompact => {
+                self.claude_run.cancel_compact(tab);
+                self.claude_note_done();
+            }
             Pick::EndTab => {
                 let ids: Vec<String> = all
                     .iter()
@@ -167,14 +224,63 @@ impl AppCtl {
                 let acts = Runner::start(&one);
                 self.claude_acts(acts);
             }
+            Pick::CompactAll => self.claude_compact(&all),
             Pick::EndAll => self.claude_end(end_targets(&all)),
             Pick::StartAll => {
                 let acts = Runner::start(&all);
                 self.claude_acts(acts);
             }
+            Pick::CloseAll => self.close_all_sessions(),
+            Pick::Settings => {
+                // Opens Settings, or brings it in front; never closes it.
+                let front = self.model.state.active_id.as_deref();
+                let in_front = self
+                    .model
+                    .state
+                    .tabs
+                    .iter()
+                    .any(|t| Some(t.id.as_str()) == front && t.kind == TabKind::Settings);
+                if !in_front {
+                    self.toggle_settings();
+                }
+            }
         }
         self.refresh();
-        true
+    }
+
+    /// Compacts `tabs` (rule 1722): at once where Claude is idle, queued after the turn where it works.
+    fn claude_compact(&mut self, tabs: &[TabFacts]) {
+        let now = self.now();
+        let acts = self.claude_run.compact(tabs, now);
+        self.claude_acts(acts);
+        self.claude_note_done();
+        self.kick();
+    }
+
+    /// "Close all sessions" (rule 1721): every tab closes, through the close question when an agent is at work (the
+    /// window's question, worded for all tabs); at once when none is.
+    pub(super) fn close_all_sessions(&mut self) {
+        let ids = self.closable_tabs();
+        if ids.is_empty() {
+            return;
+        }
+        let busy = self.busy_shown_agents();
+        if let Some(mut ask) = crate::startup::window_ask(&busy) {
+            ask.target = crate::startup::AskTarget::AllTabs;
+            self.drop_install_ask();
+            self.ask = Some(ask);
+            self.show_ask();
+            return;
+        }
+        self.close_all_now();
+    }
+
+    /// Closes every tab of the strip now.
+    pub(super) fn close_all_now(&mut self) {
+        for id in self.closable_tabs() {
+            self.close_now(&id);
+        }
+        self.focus_terminal();
     }
 
     /// Ends `ids`: at once when none is busy, else after the busy question (rule 1382). Nothing for no
@@ -199,24 +305,6 @@ impl AppCtl {
         }
         self.claude_ask = Some(ClaudeAsk { tabs: ids });
         self.show_claude_ask();
-    }
-
-    /// Types "/compact" in `tab` (rule 1531), with its facts read now: the row may have been drawn before Claude
-    /// started a turn. Nothing while it works, asks, holds a draft or shows no prompt box. A remote tab asks its host
-    /// (rule 1581), which runs its own runner: nothing is typed from this end.
-    fn claude_compact(&mut self, tab: &str) {
-        let facts = self.claude_facts(tab);
-        if facts.remote_compact {
-            if !facts.busy {
-                self.remote_compact_ask(tab);
-            }
-            return;
-        }
-        let now = self.now();
-        let acts = self.claude_run.compact(&facts, now);
-        self.claude_acts(acts);
-        self.claude_note_done();
-        self.kick();
     }
 
     /// A remote tab's Compact (rule 1581): its link asks the host, between its polls. The host's word is only logged;
@@ -253,8 +341,13 @@ impl AppCtl {
             return "not_claude";
         }
         let now = self.now();
-        let acts = self.claude_run.compact(&facts, now);
+        let acts = self.claude_run.compact(std::slice::from_ref(&facts), now);
         let typed = !acts.is_empty();
+        // The host never queues a remote compact (rule 1581): one that would wait for the turn, a draft or the box is
+        // taken back at once and answered `busy`, with nothing typed.
+        if !typed && self.claude_run.compact_queued(tab) {
+            self.claude_run.cancel_compact(tab);
+        }
         self.claude_acts(acts);
         self.claude_note_done();
         self.kick();
@@ -389,6 +482,7 @@ impl AppCtl {
                 Outcome::NotBack => "not-back",
                 Outcome::Gone => "gone",
                 Outcome::Sent => "sent",
+                Outcome::Dropped => "dropped",
             };
             crate::diag_ctl::crumb(
                 name,

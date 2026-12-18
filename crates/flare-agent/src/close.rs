@@ -28,6 +28,8 @@ pub enum CloseTarget {
     Tab,
     Window,
     Install,
+    /// "Close all sessions" (rule 1721): every tab, the window stays.
+    AllTabs,
 }
 
 /// The question's title. `for_ms` is how long the agent has been working, None when it is only present.
@@ -35,6 +37,7 @@ pub fn close_question_title(t: CloseTarget, for_ms: Option<u64>) -> &'static str
     match t {
         CloseTarget::Install => "Stop the agent and install the update?",
         CloseTarget::Window => "Stop the agent and close the window?",
+        CloseTarget::AllTabs => "Stop the agent and close all tabs?",
         CloseTarget::Tab => match for_ms {
             None => "Close the tab and end the agent?",
             Some(_) => "Stop the agent and close?",
@@ -47,6 +50,7 @@ pub fn close_primary_label(t: CloseTarget) -> &'static str {
     match t {
         CloseTarget::Install => "Install and restart",
         CloseTarget::Window => "Close window",
+        CloseTarget::AllTabs => "Close all tabs",
         CloseTarget::Tab => "Close tab",
     }
 }
@@ -90,6 +94,11 @@ mod tests {
             "Install and restart"
         );
         assert_eq!(close_primary_label(CloseTarget::Window), "Close window");
+        assert_eq!(close_primary_label(CloseTarget::AllTabs), "Close all tabs");
+        assert_eq!(
+            close_question_title(CloseTarget::AllTabs, Some(1)),
+            "Stop the agent and close all tabs?"
+        );
         assert_eq!(close_primary_label(CloseTarget::Tab), "Close tab");
     }
 

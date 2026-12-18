@@ -51,6 +51,8 @@ fn harness(scale: f32) -> Harness<MenusPreview> {
 }
 
 fn open_menu(h: &Harness<MenusPreview>, rows: Vec<MenuRow>, x: f32, y: f32) {
+    let mut rows = rows;
+    crate::appctl::link_menu_rows(&mut rows);
     h.comp.set_menu_rows(menu_rows(rows));
     h.comp.set_menu_x(x);
     h.comp.set_menu_y(y);
@@ -1140,4 +1142,153 @@ fn a_flyout_taller_than_the_window_is_capped_and_scrolls() {
         h.click(cx, fy + fh - hair(scale) - 14.0);
         assert_eq!(h.comp.get_picked_index(), 44, "the last child at {scale}");
     }
+}
+
+// ---- Rule 1724: the keys walk the menu and open a flyout ----
+
+fn key(h: &Harness<MenusPreview>, k: slint::platform::Key) {
+    h.key_text(slint::SharedString::from(k).as_str());
+    h.advance(0);
+}
+
+/// Row 0 "Open with" holds Notepad (4), Paint (5, greyed) and Photos (6); row 1 is plain, row 2 greyed, row 3 plain.
+fn keyed_rows() -> Vec<MenuRow> {
+    let mut a = row("Open with");
+    a.flyout = true;
+    let mut grey = row("Three");
+    grey.disabled = true;
+    let mut x = row("Notepad");
+    x.parent = 0;
+    let mut y = row("Paint");
+    y.parent = 0;
+    y.disabled = true;
+    let mut z = row("Photos");
+    z.parent = 0;
+    vec![a, row("Two"), grey, row("Four"), x, y, z]
+}
+
+/// Rule 1724: the links skip greyed rows, stay in their level and wrap; a flyout row points at its first live child.
+#[test]
+fn the_links_skip_greyed_rows_and_wrap_in_their_level() {
+    let mut rows = keyed_rows();
+    crate::appctl::link_menu_rows(&mut rows);
+    let down: Vec<i32> = rows.iter().map(|r| r.nav_down - 1).collect();
+    let up: Vec<i32> = rows.iter().map(|r| r.nav_up - 1).collect();
+    assert_eq!(down, [1, 3, 3, 0, 6, 6, 4]);
+    assert_eq!(up, [3, 0, 1, 1, 6, 4, 4]);
+    assert_eq!(rows[0].nav_in - 1, 4);
+    assert!(rows[1..].iter().all(|r| r.nav_in == 0));
+    // Every row greyed: nowhere to go.
+    let mut all_grey = vec![row("a"), row("b")];
+    all_grey.iter_mut().for_each(|r| r.disabled = true);
+    crate::appctl::link_menu_rows(&mut all_grey);
+    assert!(all_grey.iter().all(|r| r.nav_down == 0 && r.nav_up == 0));
+}
+
+/// Rule 1724: Down and Up walk the menu's live rows and wrap, Right opens the flyout beside its row with its first
+/// live row keyed, Left goes back, Enter picks and the menu closes.
+#[test]
+fn the_keys_walk_the_rows_open_the_flyout_and_pick() {
+    use slint::platform::Key;
+    for scale in SCALES {
+        let h = harness(scale);
+        open_menu(&h, keyed_rows(), 20.0, 20.0);
+        let _ = h.render();
+        assert_eq!(h.comp.get_menu_kb(), -1, "nothing keyed at first");
+        key(&h, Key::DownArrow);
+        assert_eq!(h.comp.get_menu_kb(), 0);
+        assert!(h.comp.get_menu_kb_shown());
+        key(&h, Key::DownArrow);
+        key(&h, Key::DownArrow);
+        assert_eq!(h.comp.get_menu_kb(), 3, "the greyed row is skipped");
+        key(&h, Key::DownArrow);
+        assert_eq!(h.comp.get_menu_kb(), 0, "wraps");
+        key(&h, Key::UpArrow);
+        assert_eq!(h.comp.get_menu_kb(), 3, "wraps back");
+        key(&h, Key::UpArrow);
+        key(&h, Key::UpArrow);
+        assert_eq!(h.comp.get_menu_kb(), 0);
+        let _ = h.render();
+        key(&h, Key::RightArrow);
+        let f = h.render();
+        assert!(h.comp.get_fly_open(), "Right opens the flyout at {scale}");
+        assert_eq!(h.comp.get_menu_kb(), 4, "its first row keyed");
+        // Beside its row, level with it, as a hover opens it.
+        let tol = 1.0 / scale + 0.01;
+        let (px, pw) = (h.comp.get_panel_x(), h.comp.get_panel_w());
+        assert!(
+            (h.comp.get_fly_x() - (px + pw - 6.0)).abs() <= tol,
+            "at {scale}"
+        );
+        let row_top = h.comp.get_panel_y() + hair(scale);
+        assert!(
+            (h.comp.get_fly_y() + hair(scale) - row_top).abs() <= tol,
+            "level with its row at {scale}"
+        );
+        // The keyed row is lit.
+        let (lx, ly) = fly_row(&h, scale, 0);
+        assert!(
+            !Frame::near(f.px(h.phys(lx + 100.0), h.phys(ly)), SIDE_FLAT, 2),
+            "the keyed row is lit at {scale}"
+        );
+        key(&h, Key::DownArrow);
+        assert_eq!(h.comp.get_menu_kb(), 6, "the greyed child is skipped");
+        key(&h, Key::LeftArrow);
+        assert!(!h.comp.get_fly_open(), "Left closes the flyout");
+        assert_eq!(h.comp.get_menu_kb(), 0, "back on its row");
+        key(&h, Key::Return);
+        assert!(h.comp.get_fly_open(), "Enter on a flyout row opens it");
+        key(&h, Key::DownArrow);
+        key(&h, Key::Return);
+        assert_eq!(h.comp.get_picked_index(), 6, "Enter picks the keyed row");
+        assert!(!h.comp.get_menu_open(), "and the menu closes");
+    }
+}
+
+/// Rule 1724: Escape in a keyed flyout goes back to its row, then closes the menu; a flyout the keys open flips left
+/// at the window's right edge as a hovered one does.
+#[test]
+fn escape_steps_back_and_a_keyed_flyout_flips_at_the_edge() {
+    use slint::platform::Key;
+    let h = harness(1.0);
+    open_menu(&h, keyed_rows(), 330.0, 20.0);
+    let _ = h.render();
+    key(&h, Key::DownArrow);
+    let _ = h.render();
+    key(&h, Key::RightArrow);
+    let _ = h.render();
+    assert!(h.comp.get_fly_open());
+    assert!(
+        h.comp.get_fly_x() < h.comp.get_panel_x(),
+        "flipped left: fly {} panel {}",
+        h.comp.get_fly_x(),
+        h.comp.get_panel_x()
+    );
+    assert!(h.comp.get_fly_x() >= 8.0);
+    key(&h, Key::Escape);
+    assert!(!h.comp.get_fly_open());
+    assert!(h.comp.get_menu_open(), "one step back only");
+    assert_eq!(h.comp.get_menu_kb(), 0);
+    key(&h, Key::Escape);
+    assert!(!h.comp.get_menu_open());
+}
+
+/// Rule 1724: the pointer takes the keys' row over: a hover moves the keys there and its light is the hover's.
+#[test]
+fn a_hover_takes_the_keys_row_over() {
+    use slint::platform::Key;
+    let scale = 1.0;
+    let h = harness(scale);
+    open_menu(&h, keyed_rows(), 20.0, 20.0);
+    let _ = h.render();
+    key(&h, Key::DownArrow);
+    hover_row(&h, scale, 3);
+    assert_eq!(h.comp.get_menu_kb(), 3);
+    assert!(!h.comp.get_menu_kb_shown());
+    key(&h, Key::UpArrow);
+    assert_eq!(
+        h.comp.get_menu_kb(),
+        1,
+        "the keys go on from the hovered row"
+    );
 }

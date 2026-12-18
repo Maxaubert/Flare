@@ -2660,10 +2660,7 @@ impl SettingsCtl {
         self.close_select();
         let rows = crate::menus_ui::machine_action_rows(id.starts_with(INCOMING_PREFIX));
         let b = app.global::<SettingsBridge>();
-        let model: Vec<crate::MenuRow> = rows
-            .iter()
-            .map(|(r, _)| crate::appctl::menu_row(r))
-            .collect();
+        let model: Vec<crate::MenuRow> = crate::appctl::menu_model(&rows);
         b.set_row_menu_rows(slint::ModelRc::new(slint::VecModel::from(model)));
         b.set_row_menu_row(row.into());
         b.set_row_menu_x((anchor[0] + anchor[2]) as f32);

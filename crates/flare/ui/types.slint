@@ -88,7 +88,11 @@ export struct MenuRow { label: string, hint: string, icon: string, filled-icon: 
                         // logo-fill on a white rounded tile.
                         logo: string, logo-fill: color,
                         // A row that removes something (an account's "Remove account", rule 1540): its words in red.
-                        danger: bool }
+                        danger: bool,
+                        // The keys' way through the menu (rule 1724), each the target row's index PLUS ONE, 0 for none (so a
+                        // row built with defaults goes nowhere): the next and the previous row of its level that is not
+                        // greyed (wrapping), and a flyout row's first child that is not greyed. Set by `link_menu_rows`.
+                        nav-down: int, nav-up: int, nav-in: int }
 
 export struct OverflowRow { id: string, label: string, folder: string, needs: bool, loading: bool, settings: bool,
                             mark-state: int, mark-color: color, agent: int }

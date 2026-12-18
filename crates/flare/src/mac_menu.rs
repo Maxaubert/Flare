@@ -43,10 +43,15 @@ pub enum MenuCmd {
     // The app's own.
     Quit,
     CommandHelp,
+    /// The Sessions menu (rule 1723): the Flare mark's rows, as macOS hides the mark behind the traffic lights.
+    CompactAllSessions,
+    EndAllSessions,
+    StartAllSessions,
+    CloseAllSessions,
 }
 
 /// Every app command, in menu order (the tag is the place in this list).
-pub const ALL: [MenuCmd; 31] = [
+pub const ALL: [MenuCmd; 35] = [
     MenuCmd::Settings,
     MenuCmd::Quit,
     MenuCmd::NewTab,
@@ -78,6 +83,11 @@ pub const ALL: [MenuCmd; 31] = [
     MenuCmd::Tab(8),
     MenuCmd::Tab(9),
     MenuCmd::CommandHelp,
+    // Added last, so every older item keeps its tag.
+    MenuCmd::CompactAllSessions,
+    MenuCmd::EndAllSessions,
+    MenuCmd::StartAllSessions,
+    MenuCmd::CloseAllSessions,
 ];
 
 /// The item's tag (its place in `ALL`, from 1: AppKit's default tag is 0).
@@ -120,7 +130,24 @@ pub fn key_event(cmd: MenuCmd) -> Option<KeyEvent> {
         MenuCmd::Browser => cmd_key("L", "KeyL").shift(),
         MenuCmd::OpenFolder => cmd_key("E", "KeyE").shift(),
         MenuCmd::Tab(n) => cmd_key(&n.to_string(), &format!("Digit{n}")),
-        MenuCmd::Quit | MenuCmd::CommandHelp => return None,
+        MenuCmd::Quit
+        | MenuCmd::CommandHelp
+        | MenuCmd::CompactAllSessions
+        | MenuCmd::EndAllSessions
+        | MenuCmd::StartAllSessions
+        | MenuCmd::CloseAllSessions => return None,
+    })
+}
+
+/// The session pick a Sessions item runs (rule 1723), through the same path as the Flare mark's row.
+pub fn session_pick(cmd: MenuCmd) -> Option<crate::claude_sessions::Pick> {
+    use crate::claude_sessions::Pick;
+    Some(match cmd {
+        MenuCmd::CompactAllSessions => Pick::CompactAll,
+        MenuCmd::EndAllSessions => Pick::EndAll,
+        MenuCmd::StartAllSessions => Pick::StartAll,
+        MenuCmd::CloseAllSessions => Pick::CloseAll,
+        _ => return None,
     })
 }
 
@@ -250,6 +277,17 @@ pub fn main_menu() -> Vec<MenuSpec> {
                 app("Enter Full Screen", MenuCmd::FullScreen),
             ],
         ),
+        menu(
+            "Sessions",
+            MenuRole::Plain,
+            vec![
+                app("Compact All Sessions", MenuCmd::CompactAllSessions),
+                app("End All Sessions", MenuCmd::EndAllSessions),
+                app("Start Sessions in All Tabs", MenuCmd::StartAllSessions),
+                Entry::Separator,
+                app("Close All Sessions", MenuCmd::CloseAllSessions),
+            ],
+        ),
         menu("Window", MenuRole::Window, window),
         menu(
             "Help",
@@ -299,11 +337,55 @@ mod tests {
         let titles: Vec<&str> = bar.iter().map(|m| m.title.as_str()).collect();
         assert_eq!(
             titles,
-            vec!["Flare", "File", "Edit", "View", "Window", "Help"]
+            vec![
+                "Flare", "File", "Edit", "View", "Sessions", "Window", "Help"
+            ]
         );
         assert_eq!(bar[0].role, MenuRole::App);
-        assert_eq!(bar[4].role, MenuRole::Window);
-        assert_eq!(bar[5].role, MenuRole::Help);
+        assert_eq!(bar[5].role, MenuRole::Window);
+        assert_eq!(bar[6].role, MenuRole::Help);
+    }
+
+    /// Rule 1723: the Sessions menu holds the Flare mark's session rows, each the mark's own pick, with no key.
+    #[test]
+    fn the_sessions_menu_runs_the_marks_picks() {
+        use crate::claude_sessions::Pick;
+        let bar = main_menu();
+        let sessions = bar
+            .iter()
+            .find(|m| m.title == "Sessions")
+            .expect("a Sessions menu");
+        let titles: Vec<&str> = sessions.items().map(|i| i.title.as_str()).collect();
+        assert_eq!(
+            titles,
+            [
+                "Compact All Sessions",
+                "End All Sessions",
+                "Start Sessions in All Tabs",
+                "Close All Sessions"
+            ]
+        );
+        assert!(sessions.items().all(|i| i.key.is_empty()), "no key");
+        let picks: Vec<Option<Pick>> = sessions
+            .items()
+            .map(|i| match i.action {
+                ItemAction::Tag(t) => from_tag(t).and_then(session_pick),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            picks,
+            [
+                Some(Pick::CompactAll),
+                Some(Pick::EndAll),
+                Some(Pick::StartAll),
+                Some(Pick::CloseAll)
+            ]
+        );
+        assert!(titles.iter().all(|t| !t.contains("Claude")));
+        // The older items keep their tags.
+        assert_eq!(tag(MenuCmd::CommandHelp), 31);
+        assert_eq!(session_pick(MenuCmd::Quit), None);
     }
 
     #[test]

@@ -12,15 +12,22 @@ component MenuItem inherits Rectangle {
     in property <MenuRow> item;
     in property <int> index;
     in property <bool> expanded;
+    // The keys are on this row (rule 1724): lit as under the pointer.
+    in property <bool> keyed;
     callback picked(int);
     callback trailing(int);
     // The pointer came onto the row: its index and its top edge in window coordinates.
     callback hovered(int, length);
+    // The keys came onto the row: its index and its top edge in window coordinates (a flyout opens beside it).
+    callback keyed-at(int, length);
     height: 28px;
-    property <bool> lit: (ta.has-hover || root.expanded) && !root.item.disabled;
+    property <bool> lit: (ta.has-hover || root.expanded || root.keyed) && !root.item.disabled;
     property <bool> over: ta.has-hover;
     changed over => {
         if root.over { root.hovered(root.index, root.absolute-position.y); }
+    }
+    changed keyed => {
+        if root.keyed { root.keyed-at(root.index, root.absolute-position.y); }
     }
     background: root.lit ? Theme.hover : transparent;
     opacity: root.item.disabled ? 0.5 : 1;
@@ -202,10 +209,18 @@ export component ContextMenu inherits Rectangle {
     // Leaving a flyout row starts a grace period: the diagonal path into the flyout crosses the
     // rows below, so closing on the first touch would flicker the menu shut.
     property <bool> close-pending;
+    // The keys (rule 1724): the row they are on (-1 for none) and its top edge in window coordinates. `kb-shown`: a
+    // key moved them, so that row is lit; the pointer takes the row over and the light with it.
+    in-out property <int> kb: -1;
+    out property <bool> kb-shown;
+    property <length> kb-y;
 
     visible: root.open;
 
     function row-hovered(i: int, y: length) {
+        root.kb = i;
+        root.kb-y = y;
+        root.kb-shown = false;
         if root.rows[i].parent >= 0 {
             root.close-pending = false;
         } else if root.rows[i].flyout {
@@ -225,6 +240,52 @@ export component ContextMenu inherits Rectangle {
         }
         root.picked(n);
         if !root.rows[n].keep-open { root.dismissed(); }
+    }
+
+    // A flyout row's flyout opens from the keys, beside the row, its first row keyed.
+    function key-open(i: int) {
+        root.close-pending = false;
+        root.open-sub = i;
+        root.sub-anchor = root.kb-y - root.absolute-position.y;
+        root.kb = root.rows[i].nav-in - 1;
+    }
+    // Up, Down, Right, Left, Enter and Space (rule 1724): the keys walk the rows that are not greyed in the menu or the
+    // open flyout, Right or Enter opens a flyout row's flyout, Left goes back to its row, Enter picks.
+    function walk(k: string) -> bool {
+        let in-sub = root.kb >= 0 && root.rows[root.kb].parent >= 0;
+        if k == Key.DownArrow || k == Key.UpArrow {
+            root.kb-shown = true;
+            if root.kb < 0 || root.kb >= root.rows.length {
+                // Nothing keyed yet: the first row, or the last when going up (the first's previous, wrapped).
+                root.kb = k == Key.UpArrow ? root.rows[0].nav-up - 1 : (root.rows[0].disabled ? root.rows[0].nav-down - 1 : 0);
+            } else {
+                root.kb = (k == Key.DownArrow ? root.rows[root.kb].nav-down : root.rows[root.kb].nav-up) - 1;
+            }
+            // A key in the menu itself puts away a flyout that the pointer opened.
+            if root.kb >= 0 && root.rows[root.kb].parent < 0 && root.open-sub >= 0 && root.open-sub != root.kb {
+                root.open-sub = -1;
+            }
+            return true;
+        }
+        if root.kb < 0 {
+            return false;
+        }
+        if (k == Key.RightArrow || ((k == Key.Return || k == " ") && !root.rows[root.kb].flyout-pick))
+            && !in-sub && root.rows[root.kb].flyout && root.rows[root.kb].nav-in > 0 {
+            root.kb-shown = true;
+            root.key-open(root.kb);
+            return true;
+        }
+        if k == Key.LeftArrow && in-sub {
+            root.kb = root.rows[root.kb].parent;
+            root.open-sub = -1;
+            return true;
+        }
+        if (k == Key.Return || k == " ") && !root.rows[root.kb].disabled {
+            root.pick(root.kb);
+            return true;
+        }
+        return false;
     }
 
     Timer {
@@ -255,7 +316,16 @@ export component ContextMenu inherits Rectangle {
     fs := FocusScope {
         key-pressed(e) => {
             if e.text == Key.Escape {
+                // Keyed into a flyout: back to its row; else the menu closes.
+                if root.kb >= 0 && root.kb < root.rows.length && root.rows[root.kb].parent >= 0 && root.kb-shown {
+                    root.kb = root.rows[root.kb].parent;
+                    root.open-sub = -1;
+                    return accept;
+                }
                 root.dismissed();
+                return accept;
+            }
+            if root.rows.length > 0 && root.walk(e.text) {
                 return accept;
             }
             return reject;
@@ -266,11 +336,15 @@ export component ContextMenu inherits Rectangle {
     public function shown() {
         root.open-sub = -1;
         root.close-pending = false;
+        root.kb = -1;
+        root.kb-shown = false;
         fs.focus();
     }
     changed open => {
         root.open-sub = -1;
         root.close-pending = false;
+        root.kb = -1;
+        root.kb-shown = false;
         if root.open { fs.focus(); }
     }
 
@@ -320,9 +394,11 @@ export component ContextMenu inherits Rectangle {
                         item: r;
                         index: i;
                         expanded: root.open-sub == i;
+                        keyed: root.kb-shown && root.kb == i;
                         picked(n) => { root.pick(n); }
                         trailing(n) => { root.trailing(n); }
                         hovered(n, y) => { root.row-hovered(n, y); }
+                        keyed-at(n, y) => { root.kb-y = y; }
                     }
                 }
             }
@@ -403,6 +479,7 @@ export component ContextMenu inherits Rectangle {
                     if r.parent == root.open-sub && root.open-sub >= 0 && (i == 0 || root.rows[i - 1].parent != r.parent): MenuItem {
                         item: r;
                         index: i;
+                        keyed: root.kb-shown && root.kb == i;
                         picked(n) => { root.pick(n); }
                         hovered(n, y) => { root.row-hovered(n, y); }
                     }
@@ -411,6 +488,7 @@ export component ContextMenu inherits Rectangle {
                         MenuItem {
                             item: r;
                             index: i;
+                            keyed: root.kb-shown && root.kb == i;
                             picked(n) => { root.pick(n); }
                             hovered(n, y) => { root.row-hovered(n, y); }
                         }
@@ -692,6 +770,8 @@ export component MenusPreview inherits Window {
     out property <length> panel-h: menu.panel-h;
     out property <bool> fly-open: menu.fly-open;
     out property <int> open-sub: menu.open-sub;
+    out property <int> menu-kb: menu.kb;
+    out property <bool> menu-kb-shown: menu.kb-shown;
     out property <length> fly-x: menu.fly-x;
     out property <length> fly-y: menu.fly-y;
     out property <length> fly-w: menu.fly-w;

@@ -1,12 +1,14 @@
-//! The tab menu's "Claude sessions" rows (rules 1380 to 1382) in the real window controller: fake shells, the agent's
-//! title and hook signals as Claude prints them, the menu picked through `menu_picked`, the busy question answered
-//! through the dialog's own callbacks, and the keys read back from what each fake shell was sent.
+//! The session rows (rules 1380 to 1382, 1720 to 1723) in the real window controller: fake shells, the agent's title
+//! and hook signals as Claude prints them, the tab menu's "Manage session" flyout and the Flare mark's menu picked
+//! through `menu_picked`, the busy question answered through the dialog's own callbacks, and the keys read back from
+//! what each fake shell was sent.
 
 use slint::Model;
 
 use super::*;
 use crate::claude_sessions::{
-    COMPACT_LATER, COMPACT_TAB, END_TAB, ENTER_AFTER_MS, GROUP, INTERRUPT_SETTLE_MS, START_TAB,
+    AFTER_TURN, CANCEL_COMPACT, CLOSE_ALL, COMPACT_ALL, COMPACT_TAB, END_ALL, END_TAB,
+    ENTER_AFTER_MS, INTERRUPT_SETTLE_MS, MANAGE, NO_SESSION, SETTINGS, START_ALL, START_TAB,
 };
 
 pub(super) const SID: &str = "5a1d0c2e-1111-4222-8333-94445555a666";
@@ -92,25 +94,54 @@ pub(super) fn rests(f: &Fx, cwd: &str) {
     f.pump_until("at rest", |f| !f.ctl.borrow().hub.working(&id));
 }
 
-/// The labels of `tab`'s menu.
-fn menu_labels(f: &Fx, tab: &str) -> Vec<String> {
-    f.ctl.borrow_mut().open_tab_menu(tab, 10.0, 10.0);
-    let rows = f.h.comp.get_menu_rows();
-    let labels = (0..rows.row_count())
-        .map(|i| rows.row_data(i).unwrap().label.to_string())
-        .collect();
-    f.ctl.borrow_mut().close_menu();
-    labels
+/// The open menu's rows: label, hint, greyed.
+fn shown_rows() -> impl Fn(&Fx) -> Vec<(String, String, bool)> {
+    |f: &Fx| {
+        let rows = f.h.comp.get_menu_rows();
+        (0..rows.row_count())
+            .map(|i| {
+                let r = rows.row_data(i).unwrap();
+                (r.label.to_string(), r.hint.to_string(), r.disabled)
+            })
+            .collect()
+    }
 }
 
-/// Opens `tab`'s menu and picks the row that starts with `label`.
-fn pick(f: &Fx, tab: &str, label: &str) {
+/// `tab`'s menu rows (label, hint, greyed).
+fn tab_menu(f: &Fx, tab: &str) -> Vec<(String, String, bool)> {
     f.ctl.borrow_mut().open_tab_menu(tab, 10.0, 10.0);
+    let rows = shown_rows()(f);
+    f.ctl.borrow_mut().close_menu();
+    rows
+}
+
+/// The Flare mark's menu rows (label, hint, greyed).
+fn mark_menu(f: &Fx) -> Vec<(String, String, bool)> {
+    f.ctl.borrow_mut().mark_clicked();
+    let rows = shown_rows()(f);
+    f.ctl.borrow_mut().close_menu();
+    rows
+}
+
+fn picks_row(f: &Fx, label: &str) {
     let rows = f.h.comp.get_menu_rows();
     let i = (0..rows.row_count())
         .find(|&i| rows.row_data(i).unwrap().label.starts_with(label))
         .unwrap_or_else(|| panic!("no row {label}"));
+    assert!(!rows.row_data(i).unwrap().disabled, "{label} is greyed");
     f.ctl.borrow_mut().menu_picked(i32::try_from(i).unwrap());
+}
+
+/// Opens `tab`'s menu and picks the row that starts with `label` (a row of the "Manage session" flyout too).
+fn pick(f: &Fx, tab: &str, label: &str) {
+    f.ctl.borrow_mut().open_tab_menu(tab, 10.0, 10.0);
+    picks_row(f, label);
+}
+
+/// Clicks the Flare mark and picks the row that starts with `label`.
+fn pick_mark(f: &Fx, label: &str) {
+    f.ctl.borrow_mut().mark_clicked();
+    picks_row(f, label);
 }
 
 /// Lets the clock run `ms` and the controller's timer body take it.
@@ -120,45 +151,83 @@ pub(super) fn later(f: &Fx, ms: u64) {
     f.pump();
 }
 
-/// Rule 1380: this tab's row and the flyout's counts follow the tabs; nothing shows with nothing to act on.
+fn r(label: &str, hint: &str, off: bool) -> (String, String, bool) {
+    (label.into(), hint.into(), off)
+}
+
+/// Rules 1720 and 1721: the tab menu has one "Manage session" flyout for its own session, the mark's menu the rows for
+/// all of them with their counts; nothing about all sessions is left in the tab menu.
 #[test]
 fn the_rows_follow_the_tabs_and_show_their_counts() {
     let f = fx();
     f.open_tabs(&["C:\\a", "C:\\b", "C:\\c"]);
     let c = plain_shell(&f, "C:\\c");
     let a = idle_claude(&f, "C:\\a");
-    let labels = menu_labels(&f, &a);
-    assert!(labels.iter().any(|l| l == END_TAB), "{labels:?}");
-    assert!(labels.iter().any(|l| l == GROUP));
-    assert!(labels.iter().any(|l| l == "End all Claude sessions (1)"));
-    assert!(
-        !labels.iter().any(|l| l.starts_with("Restart")),
-        "{labels:?}"
+    let rows = tab_menu(&f, &a);
+    assert_eq!(rows[0].0, "Close tab", "the tab's own rows stay first");
+    assert_eq!(rows[1].0, "Copy folder path");
+    assert_eq!(
+        rows[2..5],
+        [
+            r(MANAGE, "", false),
+            r(COMPACT_TAB, "", false),
+            r(END_TAB, "", false)
+        ]
     );
-    assert!(labels.iter().any(|l| l == "Start Claude in all tabs (1)"));
-    let labels = menu_labels(&f, &c);
-    assert!(labels.iter().any(|l| l == START_TAB), "{labels:?}");
-    assert!(!labels.iter().any(|l| l == END_TAB));
-    // b has no prompt report yet and the poll never looked: neither row, and it is not counted.
+    assert!(
+        !rows
+            .iter()
+            .any(|(l, _, _)| l.contains("Claude") || l.contains(" all ")),
+        "{rows:?}"
+    );
+    let rows = tab_menu(&f, &c);
+    assert_eq!(
+        rows[2..6],
+        [
+            r(MANAGE, "", false),
+            r(COMPACT_TAB, NO_SESSION, true),
+            r(END_TAB, NO_SESSION, true),
+            r(START_TAB, "", false)
+        ]
+    );
+    // b has no prompt report yet and the poll never looked: Start is greyed.
     let b = id_of(&f, "C:\\b");
-    let labels = menu_labels(&f, &b);
-    assert!(!labels.iter().any(|l| l == START_TAB || l == END_TAB));
-    assert_eq!(labels[0], "Close tab", "the tab's own rows stay first");
+    let rows = tab_menu(&f, &b);
+    assert_eq!(
+        rows[5],
+        r(START_TAB, crate::claude_sessions::NOT_READY, true)
+    );
+    assert_eq!(
+        mark_menu(&f),
+        [
+            r(COMPACT_ALL, "1", false),
+            r(END_ALL, "1", false),
+            r(START_ALL, "1", false),
+            r(CLOSE_ALL, "3", false),
+            r(SETTINGS, "Ctrl+,", false),
+        ]
+    );
 }
 
-/// Rule 1380: with no Claude and no free shell, the flyout is not there at all.
+/// Rule 1721: with no session and no free shell, the mark's session rows are greyed with their reasons.
 #[test]
-fn nothing_to_act_on_shows_no_row() {
+fn nothing_to_act_on_greys_the_rows() {
     let f = fx();
     f.open_tabs(&["C:\\a"]);
-    let a = id_of(&f, "C:\\a");
-    let labels = menu_labels(&f, &a);
-    assert!(
-        !labels
-            .iter()
-            .any(|l| l == GROUP || l == START_TAB || l == END_TAB),
-        "{labels:?}"
+    let rows = mark_menu(&f);
+    assert_eq!(
+        rows[0],
+        r(COMPACT_ALL, crate::claude_sessions::NONE_RUNNING, true)
     );
+    assert_eq!(
+        rows[1],
+        r(END_ALL, crate::claude_sessions::NONE_RUNNING, true)
+    );
+    assert_eq!(
+        rows[2],
+        r(START_ALL, crate::claude_sessions::NO_IDLE_SHELL, true)
+    );
+    assert_eq!(rows[3], r(CLOSE_ALL, "1", false));
 }
 
 /// Rule 1381: End all types "/exit" in each idle Claude, the Enter 300 ms later, and every tab stays open.
@@ -169,7 +238,7 @@ fn end_all_types_exit_then_enter_and_keeps_every_tab() {
     let c = plain_shell(&f, "C:\\c");
     let a = idle_claude(&f, "C:\\a");
     let b = idle_claude(&f, "C:\\b");
-    pick(&f, &a, "End all Claude sessions");
+    pick_mark(&f, END_ALL);
     assert!(!f.h.comp.get_dialog_open(), "no question: nobody works");
     f.pump_until("the exits", |f| {
         written(f, "C:\\a") == "/exit" && written(f, "C:\\b") == "/exit"
@@ -192,10 +261,10 @@ fn end_all_types_exit_then_enter_and_keeps_every_tab() {
 fn a_busy_claude_asks_and_cancel_does_nothing() {
     let f = fx();
     f.open_tabs(&["C:\\a", "C:\\b"]);
-    let a = idle_claude(&f, "C:\\a");
+    idle_claude(&f, "C:\\a");
     idle_claude(&f, "C:\\b");
     working(&f, "C:\\b");
-    pick(&f, &a, "End all Claude sessions");
+    pick_mark(&f, END_ALL);
     assert!(f.h.comp.get_dialog_open());
     assert_eq!(f.h.comp.get_dialog_title().as_str(), "1 session is working");
     assert_eq!(f.h.comp.get_dialog_alt_label().as_str(), "Wait");
@@ -217,10 +286,10 @@ fn a_busy_claude_asks_and_cancel_does_nothing() {
 fn wait_ends_the_busy_claude_once_it_rests() {
     let f = fx();
     f.open_tabs(&["C:\\a", "C:\\b"]);
-    let a = idle_claude(&f, "C:\\a");
+    idle_claude(&f, "C:\\a");
     idle_claude(&f, "C:\\b");
     working(&f, "C:\\b");
-    pick(&f, &a, "End all Claude sessions");
+    pick_mark(&f, END_ALL);
     f.h.comp.invoke_dialog_alt();
     assert!(!f.h.comp.get_dialog_open());
     f.pump_until("a's exit", |f| written(f, "C:\\a") == "/exit");
@@ -266,17 +335,18 @@ fn start_types_the_resume_line_of_the_last_session() {
     f.say("C:\\a", "\x1b]0;\x07");
     prompt(&f, "C:\\a");
     f.pump_until("a free", |f| !f.ctl.borrow().hub.agent_here(&a));
-    pick(&f, &a, "Start Claude in all tabs (2)");
+    assert_eq!(mark_menu(&f)[2], r(START_ALL, "2", false));
+    pick_mark(&f, START_ALL);
     f.pump_until("the lines", |f| {
         written(f, "C:\\a") == format!("claude --resume {SID}\r")
             && written(f, "C:\\b") == "claude\r"
     });
     // Typed once: the prompt is no longer fresh, so a second pick finds nothing to start.
     f.ctl.borrow_mut().host_wake();
-    let labels = menu_labels(&f, &b);
-    assert!(
-        !labels.iter().any(|l| l.starts_with("Start Claude")),
-        "{labels:?}"
+    let rows = tab_menu(&f, &b);
+    assert_eq!(
+        rows[5],
+        r(START_TAB, crate::claude_sessions::SHELL_BUSY, true)
     );
 }
 
@@ -374,24 +444,16 @@ fn menu_full(f: &Fx, tab: &str) -> Vec<(String, String, bool, bool)> {
     out
 }
 
+/// `tab`'s "Compact session" row in its "Manage session" flyout (rule 1720): (hint, greyed).
 fn compact_of(f: &Fx, tab: &str) -> Option<(String, bool)> {
     let rows = menu_full(f, tab);
     let i = rows.iter().position(|r| r.0 == COMPACT_TAB)?;
-    assert_eq!(
-        rows[i + 1].0,
-        END_TAB,
-        "Compact sits right above End: {rows:?}"
-    );
-    assert!(
-        rows[i].3 && !rows[i + 1].3,
-        "Compact opens the group, End joins it"
-    );
     Some((rows[i].1.clone(), rows[i].2))
 }
 
-/// Rule 1531: a Claude tab's menu shows "Compact" with its own context as the hint, none while not known, and a null
-/// report (just after a compact) forgets it; another tab's report never shows there; a plain shell and a Codex tab get
-/// no row; the quick view is not drawn for a context.
+/// Rule 1531 on rule 1720's flyout: a Claude tab's "Compact session" shows its own context as the hint, none while not
+/// known, and a null report (just after a compact) forgets it; another tab's report never shows there; a plain shell and
+/// a Codex tab get the row greyed with their reason; the tab menu has no "Compact all" (it is the mark's).
 #[test]
 fn compact_shows_the_tabs_own_context() {
     let f = fx();
@@ -421,10 +483,14 @@ fn compact_shows_the_tabs_own_context() {
         Some((String::new(), false)),
         "a's is a's own"
     );
-    assert_eq!(compact_of(&f, &c), None, "a plain shell has none");
+    assert_eq!(
+        compact_of(&f, &c),
+        Some((NO_SESSION.to_string(), true)),
+        "a plain shell: greyed"
+    );
     assert_eq!(
         compact_of(&f, &d),
-        None,
+        Some(("Not for Codex".to_string(), true)),
         "Codex: Flare cannot read its box yet"
     );
     assert!(
@@ -441,10 +507,10 @@ fn compact_shows_the_tabs_own_context() {
     );
 }
 
-/// Rule 1531: picking Compact types "/compact" in that tab only, its Enter only once the box reads "/compact", and
-/// the kept percent is forgotten; while Claude works the row is greyed with "After this turn" and a pick types nothing.
+/// Rule 1531: picking Compact session types "/compact" in that tab only, its Enter only once the box reads "/compact",
+/// and the kept percent is forgotten; while Claude works the row says "After this turn".
 #[test]
-fn compact_types_in_its_tab_only_and_waits_for_no_turn() {
+fn compact_types_in_its_tab_only_and_forgets_the_percent() {
     let f = fx();
     f.open_tabs(&["C:\\a", "C:\\b"]);
     let a = idle_claude(&f, "C:\\a");
@@ -460,13 +526,9 @@ fn compact_types_in_its_tab_only_and_waits_for_no_turn() {
     assert_eq!(written(&f, "C:\\b"), "", "the other tab gets nothing");
     assert!(f.ctl.borrow().claude_running().is_empty(), "done at once");
     assert_eq!(f.ctl.borrow().usage.context_of(&a), None, "no stale 96%");
-    // Working: greyed, and a pick (a menu drawn before the turn began) types nothing.
+    // Working: the row says the compact waits for the turn (rule 1722 queues it).
     working(&f, "C:\\b");
-    assert_eq!(compact_of(&f, &b), Some((COMPACT_LATER.to_string(), true)));
-    pick(&f, &b, COMPACT_TAB);
-    later(&f, ENTER_AFTER_MS + 1000);
-    assert_eq!(written(&f, "C:\\b"), "");
-    assert!(!f.h.comp.get_dialog_open(), "no busy question for Compact");
+    assert_eq!(compact_of(&f, &b), Some((AFTER_TURN.to_string(), false)));
     rests(&f, "C:\\b");
     assert_eq!(compact_of(&f, &b), Some((String::new(), false)));
 }
@@ -1205,4 +1267,305 @@ fn a_claude_that_ends_has_its_settings_shared_once() {
         shared() > before
     });
     crate::accounts::set_active_dir("claude", None);
+/// Rule 1722: Compact session types "/compact" into an idle Claude, its Enter once the box shows it; the tab stays.
+#[test]
+fn compact_types_the_word_then_the_enter() {
+    let f = fx();
+    f.open_tabs(&["C:\\a"]);
+    let a = idle_claude(&f, "C:\\a");
+    pick(&f, &a, COMPACT_TAB);
+    f.pump_until("the word", |f| written(f, "C:\\a") == "/compact");
+    boxed(&f, "C:\\a", "/compact");
+    later(&f, ENTER_AFTER_MS);
+    f.pump_until("the Enter", |f| written(f, "C:\\a") == "/compact\r");
+    assert!(f.ctl.borrow().claude_running().is_empty(), "done");
+    assert_eq!(f.ids(), [a]);
+}
+
+/// Rule 1722: a busy Claude's compact waits for the turn (the row says so and can take it back), then fires once.
+#[test]
+fn a_busy_compact_waits_for_the_turn_and_fires_once() {
+    let f = fx();
+    f.open_tabs(&["C:\\a"]);
+    let a = idle_claude(&f, "C:\\a");
+    working(&f, "C:\\a");
+    assert_eq!(tab_menu(&f, &a)[3], r(COMPACT_TAB, AFTER_TURN, false));
+    pick(&f, &a, COMPACT_TAB);
+    assert!(!f.h.comp.get_dialog_open(), "no question: it waits");
+    assert_eq!(tab_menu(&f, &a)[3], r(CANCEL_COMPACT, AFTER_TURN, false));
+    assert_eq!(mark_menu(&f)[0], r(COMPACT_ALL, "1 later", false));
+    later(&f, 600_000);
+    assert_eq!(written(&f, "C:\\a"), "", "nothing while it works");
+    rests(&f, "C:\\a");
+    boxed(&f, "C:\\a", "");
+    f.pump_until("the word", |f| written(f, "C:\\a") == "/compact");
+    boxed(&f, "C:\\a", "/compact");
+    later(&f, ENTER_AFTER_MS);
+    f.pump_until("the Enter", |f| written(f, "C:\\a") == "/compact\r");
+    // Once: the next turn and rest type nothing more.
+    working(&f, "C:\\a");
+    rests(&f, "C:\\a");
+    boxed(&f, "C:\\a", "");
+    later(&f, 1000);
+    assert_eq!(written(&f, "C:\\a"), "/compact\r");
+    assert_eq!(tab_menu(&f, &a)[3], r(COMPACT_TAB, "", false));
+}
+
+/// Rule 1722: a draft holds the compact; once the person clears the box it waits for the box to settle, then the
+/// window's own timer types it (no terminal output needed).
+#[test]
+fn a_compact_held_by_a_draft_waits_for_the_box_to_settle() {
+    let f = fx();
+    f.open_tabs(&["C:\\a"]);
+    let a = idle_claude(&f, "C:\\a");
+    boxed(&f, "C:\\a", "half a thought");
+    pick(&f, &a, COMPACT_TAB);
+    assert_eq!(written(&f, "C:\\a"), "", "a draft is never typed into");
+    boxed(&f, "C:\\a", "");
+    later(&f, 10);
+    assert_eq!(
+        written(&f, "C:\\a"),
+        "",
+        "a box just cleared is not typed into"
+    );
+    later(&f, crate::claude_sessions::DRAFT_SETTLE_MS);
+    f.pump_until("the word", |f| written(f, "C:\\a") == "/compact");
+}
+
+/// Rule 1722: a queued compact is taken back by its row, and goes with its tab.
+#[test]
+fn a_queued_compact_is_cancelled_or_goes_with_its_tab() {
+    let f = fx();
+    f.open_tabs(&["C:\\a", "C:\\b"]);
+    let a = idle_claude(&f, "C:\\a");
+    let b = idle_claude(&f, "C:\\b");
+    working(&f, "C:\\a");
+    working(&f, "C:\\b");
+    pick_mark(&f, COMPACT_ALL);
+    assert_eq!(f.ctl.borrow().claude_running(), [a.clone(), b.clone()]);
+    pick(&f, &a, CANCEL_COMPACT);
+    f.ctl.borrow_mut().close_now(&b);
+    later(&f, 10);
+    assert!(f.ctl.borrow().claude_running().is_empty(), "both gone");
+    rests(&f, "C:\\a");
+    boxed(&f, "C:\\a", "");
+    later(&f, 1000);
+    assert_eq!(written(&f, "C:\\a"), "", "taken back: nothing typed");
+}
+
+/// Rule 1720: a Codex tab's rows are greyed and named; Compact all and End all leave it alone.
+#[test]
+fn a_codex_tab_is_greyed_and_left_alone() {
+    let f = fx();
+    f.open_tabs(&["C:\\x", "C:\\a"]);
+    let x = id_of(&f, "C:\\x");
+    f.ctl
+        .borrow()
+        .hub
+        .queue_poll_answer(&x, true, Some(flare_agent::kinds::DetectedAgent::Codex));
+    f.ctl.borrow_mut().host_wake();
+    f.pump_until("codex", |f| f.ctl.borrow().hub.agent_here(&x));
+    idle_claude(&f, "C:\\a");
+    let rows = tab_menu(&f, &x);
+    assert_eq!(
+        rows[2..5],
+        [
+            r(MANAGE, "", false),
+            r(COMPACT_TAB, "Not for Codex", true),
+            r(END_TAB, "Not for Codex", true)
+        ]
+    );
+    pick_mark(&f, COMPACT_ALL);
+    f.pump_until("a's word", |f| written(f, "C:\\a") == "/compact");
+    assert_eq!(written(&f, "C:\\x"), "", "Codex gets nothing");
+}
+
+/// Rule 1721: Close all sessions closes every tab at once when no agent works, and asks first when one does: Cancel
+/// keeps them all, the go-ahead closes them all and the window stays.
+#[test]
+fn close_all_closes_every_tab_and_asks_when_one_works() {
+    let f = fx();
+    f.open_tabs(&["C:\\a", "C:\\b"]);
+    idle_claude(&f, "C:\\a");
+    working(&f, "C:\\a");
+    pick_mark(&f, CLOSE_ALL);
+    assert!(f.h.comp.get_dialog_open());
+    assert_eq!(
+        f.h.comp.get_dialog_title().as_str(),
+        "Stop the agent and close all tabs?"
+    );
+    assert_eq!(f.h.comp.get_dialog_primary().as_str(), "Close all tabs");
+    f.h.comp.invoke_dialog_cancel();
+    assert_eq!(f.ids().len(), 2, "Cancel keeps them");
+    pick_mark(&f, CLOSE_ALL);
+    f.h.comp.invoke_dialog_confirm();
+    assert!(f.ids().is_empty(), "all closed");
+    assert!(!f.ctl.borrow().ended, "the window stays");
+    // Nothing at work: no question.
+    f.open_tabs(&["C:\\c", "C:\\d"]);
+    pick_mark(&f, CLOSE_ALL);
+    assert!(!f.h.comp.get_dialog_open());
+    assert!(f.ids().is_empty());
+    assert_eq!(
+        mark_menu(&f)[3],
+        r(CLOSE_ALL, crate::claude_sessions::NO_TABS, true)
+    );
+}
+
+/// Rule 1721: the Settings row opens Settings, and never closes it.
+#[test]
+fn the_settings_row_opens_settings() {
+    let f = fx();
+    f.open_tabs(&["C:\\a"]);
+    let settings_up = |f: &Fx| {
+        let c = f.ctl.borrow();
+        let front = c.model.state.active_id.clone();
+        c.model
+            .state
+            .tabs
+            .iter()
+            .any(|t| Some(&t.id) == front.as_ref() && t.kind == TabKind::Settings)
+    };
+    pick_mark(&f, SETTINGS);
+    assert!(settings_up(&f));
+    pick_mark(&f, SETTINGS);
+    assert!(settings_up(&f), "still up");
+}
+
+/// Rule 1721: a click on the Flare mark opens its menu under the mark; a press that moves past the drag threshold
+/// moves the window instead and opens nothing; a click with the menu up closes it.
+#[test]
+fn a_click_on_the_mark_opens_its_menu_and_a_drag_does_not() {
+    let f = fx();
+    f.open_tabs(&["C:\\a"]);
+    f.h.drag((22.0, 18.0), (60.0, 30.0), 6);
+    f.h.advance(0);
+    assert!(!f.h.comp.get_menu_open(), "a drag opens nothing");
+    f.h.click(22.0, 18.0);
+    f.h.advance(0);
+    assert!(f.h.comp.get_menu_open(), "a click opens it");
+    assert!(f.h.comp.get_mark_menu_open(), "the mark stays lit");
+    assert_eq!(
+        f.h.comp.get_menu_x(),
+        crate::appctl::claude_glue::MARK_MENU_X
+    );
+    assert_eq!(f.h.comp.get_menu_y(), BAR_H);
+    let first =
+        f.h.comp
+            .get_menu_rows()
+            .row_data(0)
+            .unwrap()
+            .label
+            .to_string();
+    assert_eq!(first, COMPACT_ALL);
+    // The menu's own scrim takes the next press: the menu closes.
+    f.h.click(22.0, 18.0);
+    f.h.advance(0);
+    assert!(!f.h.comp.get_menu_open());
+    assert!(!f.h.comp.get_mark_menu_open());
+    // Tabs in the sidebar: the mark sits in the bar above it and does the same.
+    f.ctl.borrow_mut().toggle_sidebar();
+    f.h.advance(0);
+    f.h.drag((24.0, 18.0), (70.0, 30.0), 6);
+    f.h.advance(0);
+    assert!(!f.h.comp.get_menu_open(), "a drag opens nothing");
+    f.h.click(24.0, 18.0);
+    f.h.advance(0);
+    assert!(f.h.comp.get_mark_menu_open(), "a click opens it");
+}
+
+/// Rules 1720 and 1721, drawn: the mark's menu hangs under the mark, and the tab menu's "Manage session" flyout opens
+/// beside its row. Off screen (the test window), saved as PNG when `FLARE_SAVE_SESSION_MENU_PNG` names a folder.
+#[test]
+fn both_menus_are_drawn_where_they_belong() {
+    let f = fx();
+    f.open_tabs(&["C:\\a", "C:\\b", "C:\\c"]);
+    plain_shell(&f, "C:\\c");
+    let a = idle_claude(&f, "C:\\a");
+    idle_claude(&f, "C:\\b");
+    working(&f, "C:\\b");
+    let save = |frame: &crate::ui_harness::Frame, name: &str| {
+        if let Ok(dir) = std::env::var("FLARE_SAVE_SESSION_MENU_PNG") {
+            frame
+                .save_png(&std::path::Path::new(&dir).join(name))
+                .unwrap();
+        }
+    };
+    f.h.click(22.0, 18.0);
+    f.h.advance(0);
+    let _ = f.h.render();
+    f.h.advance(0);
+    let shot = f.h.render();
+    save(&shot, "mark-menu.png");
+    let (px, py) = (f.h.comp.get_menu_panel_x(), f.h.comp.get_menu_panel_y());
+    assert_eq!((px, py), (crate::appctl::claude_glue::MARK_MENU_X, BAR_H));
+    // The panel's flat colour inside it, under the mark.
+    let inside = shot.px(f.h.phys(px + 150.0), f.h.phys(py + 4.0));
+    let bar = shot.px(f.h.phys(px + 150.0), f.h.phys(BAR_H - 4.0));
+    assert_ne!(inside, bar, "a panel under the bar");
+    // Keys: Down walks onto the first row.
+    f.h.key_text(slint::SharedString::from(slint::platform::Key::DownArrow).as_str());
+    f.h.advance(0);
+    save(&f.h.render(), "mark-menu-keyed.png");
+    f.h.key_text(slint::SharedString::from(slint::platform::Key::Escape).as_str());
+    f.h.advance(0);
+    assert!(!f.h.comp.get_menu_open(), "Escape closes it");
+    // The tab menu, its "Manage session" row hovered: the flyout beside it.
+    f.ctl.borrow_mut().open_tab_menu(&a, 120.0, 30.0);
+    f.h.advance(0);
+    let _ = f.h.render();
+    let (mx, my) = (f.h.comp.get_menu_panel_x(), f.h.comp.get_menu_panel_y());
+    let hr = 1.0;
+    f.h.move_to(mx + 30.0, my + hr + 2.0 * (28.0 + hr) + 14.0);
+    f.h.advance(0);
+    let _ = f.h.render();
+    f.h.advance(0);
+    let shot = f.h.render();
+    save(&shot, "tab-menu-manage-session.png");
+    let mw = f.h.comp.get_menu_w();
+    let flyout = shot.px(f.h.phys(mx + mw + 60.0), f.h.phys(my + 2.0 * 29.0 + 14.0));
+    let beside = shot.px(f.h.phys(mx + mw + 60.0), f.h.phys(my + 8.0 * 29.0));
+    assert_ne!(flyout, beside, "the flyout is drawn beside its row");
+    f.ctl.borrow_mut().close_menu();
+    // A busy tab's flyout, for the record.
+    let b = id_of(&f, "C:\\b");
+    f.ctl.borrow_mut().open_tab_menu(&b, 300.0, 30.0);
+    f.h.advance(0);
+    let _ = f.h.render();
+    let (mx, my) = (f.h.comp.get_menu_panel_x(), f.h.comp.get_menu_panel_y());
+    f.h.move_to(mx + 30.0, my + hr + 2.0 * (28.0 + hr) + 14.0);
+    f.h.advance(0);
+    let _ = f.h.render();
+    f.h.advance(0);
+    save(&f.h.render(), "tab-menu-busy.png");
+    f.ctl.borrow_mut().close_menu();
+    // A plain shell's.
+    let c = id_of(&f, "C:\\c");
+    f.ctl.borrow_mut().open_tab_menu(&c, 480.0, 30.0);
+    f.h.advance(0);
+    let _ = f.h.render();
+    let (mx, my) = (f.h.comp.get_menu_panel_x(), f.h.comp.get_menu_panel_y());
+    f.h.move_to(mx + 30.0, my + hr + 2.0 * (28.0 + hr) + 14.0);
+    f.h.advance(0);
+    let _ = f.h.render();
+    f.h.advance(0);
+    save(&f.h.render(), "tab-menu-plain-shell.png");
+}
+
+/// Rule 1721: the mark is icon-only, so it has a tooltip, "Sessions"; a press on it puts the tooltip away.
+#[test]
+fn the_mark_has_a_tooltip() {
+    let f = fx();
+    f.open_tabs(&["C:\\a"]);
+    f.h.move_to(22.0, 18.0);
+    f.h.advance(0);
+    f.clock.set(f.clock.get() + 1001);
+    f.ctl.borrow_mut().tick();
+    f.h.advance(0);
+    assert!(f.h.comp.get_tip_visible());
+    assert_eq!(f.h.comp.get_tip_text().as_str(), "Sessions");
+    f.h.click(22.0, 18.0);
+    f.h.advance(0);
+    assert!(!f.h.comp.get_tip_visible(), "the press puts it away");
+    assert!(f.h.comp.get_mark_menu_open());
 }

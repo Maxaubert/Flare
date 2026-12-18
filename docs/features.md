@@ -3350,6 +3350,8 @@ Follow-ups to A1 to A6 (PR #339).
   `claude --resume <id>` with the tab's last session, or `claude`. Remote tabs are left out. Rules 1380 to 1382.
   Held by `claude_sessions.rs`'s tests and `appctl/tests/claude_sessions_tests.rs`. Design:
   `docs/superpowers/specs/2026-11-28-session-controls-design.md`.
+- **Moved, 2026-12-18:** these rows now live in the Flare mark's menu and each tab's "Manage session" flyout, with
+  general wording (see "Session menus: the Flare mark and Manage session" below).
 
 ## Compact in the tab menu, 2026-12-12
 
@@ -3827,3 +3829,47 @@ the like.
   The quick view (on its own branches) takes it by painting its cards with `SurfaceInk.card` and `card-hover`.
 - **Developer flag.** `--surface <colour>` wears a Surface for one run, like `--secondary`; the headless settings scene
   shows it on the Appearance page.
+
+## Session menus: the Flare mark and Manage session, 2026-12-18
+
+Max, 2026-12-17: "move things that relate to all sessions to clicking the flare icon in the top left of the window; on
+each tab have one item in the right click menu called manage session". 2026-12-18: "make it a normal menu like a right
+click menu but up there ... don't focus on Claude specifically ... more general, like close all sessions, compact all
+sessions". Mockups: `docs/mockups/2026-12-17-session-menus/` (variant 1 "Twin flyouts" for the shape, variant 7 for the
+compact that waits for the turn).
+
+- **The Flare mark is a button** (rule 1721). A click on the mark at the top left opens a plain Flare menu under it, the
+  same panel as the right-click menus; a press that moves past the drag threshold still moves the window, and opens
+  nothing. The mark is lit while hovered and while its menu is up. Rows, each with its count on the right and greyed
+  with a short reason when nothing applies:
+  - "Compact all sessions" ("3", or "2 now, 1 later" when some are mid-turn; "None running")
+  - "End all sessions" ("None running"; asks first when one is busy: Cancel, Wait, End now)
+  - "Start sessions in all tabs" ("No idle shell")
+  - "Close all sessions" (closes every tab; the window stays; asks first when an agent works: "Stop the agent and close
+    all tabs?" with "Close all tabs"; "No tabs")
+  - Settings (its shortcut as the hint; opens Settings, never closes it)
+- **Each tab's menu has one "Manage session" row** (rule 1720), after Close tab and Copy folder path, with a flyout:
+  "Compact session" ("After this turn" while the agent works; "Cancel queued compact" while one waits), "End session"
+  ("Asks first" while it works), and for a shell with no agent "Start session" (greyed with "Shell is busy", "Not ready
+  yet" or "Not for this shell"). A plain shell shows Compact and End greyed with "No session", a remote tab with "Remote
+  tab", another agent with "Not for Codex" or "Not for Antigravity". The old "Claude sessions" flyout and the Claude rows
+  are gone from the tab menu.
+- **A compact on a busy session waits for the turn** (rule 1722) instead of being refused, as long as it takes, and is
+  typed once: `/compact` into the empty prompt box, its Enter only once the box shows exactly that. A draft or a picker
+  on the screen keeps it waiting. It goes with its tab, with its agent, or when taken back; an End picked meanwhile
+  takes its place.
+- **Which agents:** Claude Code only, for now. Flare reads Claude's prompt box and busy state; it does not yet read
+  those of Codex, Antigravity or Gemini, and typing without that check could send a draft or reach a running turn, so
+  their rows are greyed and named. No restart row (rule 1380 still holds).
+- **Keys in every menu** (rule 1724): Down and Up walk the rows that are not greyed and wrap, Right or Enter opens a
+  flyout beside its row with its first row lit, Left or Escape goes back, Enter or Space picks, Escape closes. The mark
+  has a "Sessions" tooltip, Tab reaches it like the title buttons (Space or Enter opens the menu), and screen readers
+  see a button named "Flare menu". A double-click on the mark opens and closes the menu; in the sidebar's bar the rest
+  of the bar still maximises the window.
+- **macOS** (rule 1723): the mark is hidden behind the traffic lights, so the menu bar has a Sessions menu with "Compact
+  All Sessions", "End All Sessions", "Start Sessions in All Tabs" and "Close All Sessions", the same picks as the
+  mark's rows (Settings is in the Flare menu already).
+- **Tests.** `claude_sessions.rs` (rows by state, the compact queue), `appctl/tests/claude_sessions_tests.rs` (the
+  picks in the window, the mark's click against a drag, Close all, the drawn menus), `ui_tests/menus.rs` (the keys),
+  `mac_menu.rs` (the Sessions menu). Off-screen renders of both menus: set `FLARE_SAVE_SESSION_MENU_PNG` to a folder
+  and run `both_menus_are_drawn_where_they_belong`.

@@ -2542,6 +2542,14 @@ fn run_menu_cmd(kp: &KeyPath, app: &slint::Weak<AppWindow>, cmd: crate::mac_menu
             }
         }
         MenuCmd::CommandHelp => kp.with_ctl(&mut |c| c.menu_command_help()),
+        MenuCmd::CompactAllSessions
+        | MenuCmd::EndAllSessions
+        | MenuCmd::StartAllSessions
+        | MenuCmd::CloseAllSessions => {
+            if let Some(pick) = crate::mac_menu::session_pick(cmd) {
+                kp.with_ctl(&mut |c| c.session_pick("", pick));
+            }
+        }
         _ => {
             let Some(ev) = crate::mac_menu::key_event(cmd) else {
                 return;
