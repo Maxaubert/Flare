@@ -61,12 +61,18 @@ pub enum AskAnswer {
 /// What the host must do beyond the store writes.
 #[derive(Debug, PartialEq)]
 pub enum Effect {
-    AskThemeSwitch { to: String },
+    AskThemeSwitch {
+        to: String,
+    },
     PickFolder,
     OpenDiagFolder,
     SetVerb(bool),
     Marked,
     Rebuild,
+    /// Custom in a window colour menu (theme menus, rule 1750): the full picker opens on that row.
+    OpenColourPicker {
+        row: String,
+    },
 }
 
 pub struct Ctx<'a> {
@@ -126,9 +132,7 @@ pub fn apply(ctx: &Ctx, ev: Event) -> Vec<Effect> {
         }
         Event::WallPick { id } => wall_pick(ctx, id),
         Event::WallEdit { id } => {
-            let custom = ctx.look.custom();
-            let palette = palette_of(&id, custom.as_ref(), &ctx.look.theme_id());
-            ctx.look.set_draft(Some(with_ground_alpha(&palette)));
+            open_editor(ctx, &id);
             Vec::new()
         }
         Event::EditorSet { key, value } => {
@@ -213,9 +217,42 @@ fn switch(ctx: &Ctx, row: &str, on: bool) -> Vec<Effect> {
     Vec::new()
 }
 
+/// The full editor on theme `id`: a draft of its palette.
+fn open_editor(ctx: &Ctx, id: &str) {
+    let custom = ctx.look.custom();
+    let palette = palette_of(id, custom.as_ref(), &ctx.look.theme_id());
+    ctx.look.set_draft(Some(with_ground_alpha(&palette)));
+}
+
+/// A pick in a window colour menu (rule 1750): Theme clears the row's pick, a named colour stores the colour it
+/// paints now, Custom asks the host for the full picker.
+fn colour_menu_pick(ctx: &Ctx, row: &str, option: &str) -> Vec<Effect> {
+    match option {
+        "theme" => colour_write(ctx, row, None),
+        "custom" => {
+            return vec![Effect::OpenColourPicker {
+                row: row.to_string(),
+            }];
+        }
+        id => {
+            let own = appearance::theme_colours(ctx.look, ctx.prefs);
+            let ground = appearance::named_ground(ctx.look, ctx.prefs, &own);
+            if let Some(v) = appearance::named_value(row, id, &ground) {
+                colour_write(ctx, row, Some(&v));
+            }
+        }
+    }
+    Vec::new()
+}
+
 fn choose(ctx: &Ctx, row: &str, option: &str) -> Vec<Effect> {
     let p = ctx.prefs;
+    if window_pref(row).is_some() {
+        return colour_menu_pick(ctx, row, option);
+    }
     match row {
+        // The Theme menu (rule 1751) picks the way the wall did: over unsaved changes it asks first.
+        "term-theme" => return wall_pick(ctx, option.to_string()),
         "tab-layout" => tab_layout::set_tab_layout_word(p, option),
         "tab-switch" => tab_switch::set_tab_switch_word(p, option),
         "window-edges" => set_window_edges_word(p, option),
@@ -256,6 +293,10 @@ fn button_pressed(ctx: &Ctx, row: &str, button: &str) -> Vec<Effect> {
         }
         ("newtab-mode", "choose-folder") => vec![Effect::PickFolder],
         ("diag-folder", "open") => vec![Effect::OpenDiagFolder],
+        ("theme-edit", appearance::EDIT_BUTTON) => {
+            open_editor(ctx, &ctx.look.theme_id());
+            Vec::new()
+        }
         ("diag-mark", "mark") => {
             ctx.diag.mark();
             vec![Effect::Marked]

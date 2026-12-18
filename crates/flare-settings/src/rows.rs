@@ -187,12 +187,16 @@ pub const TERMINAL_OPTIONS: [RowDef; 14] = [
     },
     RowDef {
         id: "term-theme",
-        label: "Terminal theme",
-        sub: "Colours of the terminal and the window.",
+        label: "Theme",
+        sub: "The base look of the window and terminal.",
         section: "theme",
         page: "appearance",
         icon: "brush",
-        keywords: "colors palette scheme dark light preset custom",
+        // The themes the menu leaves out are still found here (rule 1751), and the two renamed ones by their old names.
+        keywords: "terminal colors palette scheme dark light preset custom pt default catppuccin mocha \
+            indigo volt umber fawn rosewood blossom moss sage phosphor amber marine retro campbell ocean garnet plum \
+            lavender sky peach butter mint solarized dark gruvbox tokyo night catppuccin latte monokai kanagawa cobalt \
+            synthwave horizon nord dracula",
         keys: &["flare.term.theme", "flare.term.custom"],
         kind: RowKind::Theme,
         source: Source::Terminal,
@@ -447,7 +451,7 @@ pub const DIAGNOSTICS_OPTIONS: [RowDef; 3] = [
 ];
 
 /// This app's own rows, in draw order (section by section, as the pages draw them).
-pub const APP_OPTIONS: [RowDef; 25] = [
+pub const APP_OPTIONS: [RowDef; 26] = [
     RowDef {
         id: "tab-layout",
         label: "Tab position",
@@ -553,6 +557,20 @@ pub const APP_OPTIONS: [RowDef; 25] = [
         keywords: "surface card cards panel panels tab tabs quick view background raised color",
         keys: &["flare.window.surface"],
         kind: RowKind::Colour,
+        source: Source::App,
+        only_nvidia: false,
+    },
+    // The full editor behind the colour rows (theme menus, rule 1752): it opens on the theme in force.
+    RowDef {
+        id: "theme-edit",
+        label: "Edit all colours",
+        sub: "Opens all 20 colours. Saves as Custom.",
+        section: "theme",
+        page: "appearance",
+        icon: "pencil",
+        keywords: "editor palette ansi custom colors foreground cursor selection",
+        keys: &[],
+        kind: RowKind::Action,
         source: Source::App,
         only_nvidia: false,
     },
@@ -787,7 +805,7 @@ pub const APP_OPTIONS: [RowDef; 25] = [
 ];
 
 /// The row ids in draw order (Appendix C, the `#` column), with Flare's own rows where their pages draw them.
-pub const ROW_ORDER: [&str; 54] = [
+pub const ROW_ORDER: [&str; 55] = [
     "tab-layout",
     "tab-switch",
     "window-edges",
@@ -797,6 +815,7 @@ pub const ROW_ORDER: [&str; 54] = [
     "window-secondary",
     "window-accent",
     "window-surface",
+    "theme-edit",
     "term-shell",
     "newtab-mode",
     "explorer-verb",
@@ -906,14 +925,14 @@ mod tests {
     #[test]
     fn the_tables_name_the_46_rows_in_row_order() {
         let ids: Vec<&str> = table_order().iter().map(|r| r.id).collect();
-        assert_eq!(ids.len(), 54);
+        assert_eq!(ids.len(), 55);
         let mut sorted_tables = ids.clone();
         sorted_tables.sort_unstable();
         let mut sorted_order: Vec<&str> = ROW_ORDER.to_vec();
         sorted_order.sort_unstable();
         assert_eq!(sorted_tables, sorted_order);
         let distinct: BTreeSet<&str> = ROW_ORDER.iter().copied().collect();
-        assert_eq!(distinct.len(), 54);
+        assert_eq!(distinct.len(), 55);
         let drawn: Vec<&str> = all_rows().map(|r| r.id).collect();
         assert_eq!(drawn, ROW_ORDER.to_vec());
     }
@@ -1032,6 +1051,7 @@ mod tests {
                 "window-secondary=flare.window.secondary",
                 "window-accent=flare.window.accent",
                 "window-surface=flare.window.surface",
+                "theme-edit=",
                 "newtab-mode=flare.newtab.mode+flare.newtab.folder",
                 "explorer-verb=registry",
                 "agent-keys=flare.window.agentKeys",
@@ -1051,7 +1071,7 @@ mod tests {
                 "app-version=",
             ]
         );
-        assert_eq!(app.len(), 25);
+        assert_eq!(app.len(), 26);
     }
 
     #[test]

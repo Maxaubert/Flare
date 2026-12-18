@@ -26,6 +26,12 @@ pub struct Opt {
     pub name: String,
     pub face: String,
     pub vendor: String,
+    /// A colour dot before the name (theme menus, rule 1750): "" for none, `rainbow` for the Custom item that opens
+    /// the full picker, else a colour. With `swatch_b` too the dot is split: a theme's ground and its accent.
+    pub swatch: String,
+    pub swatch_b: String,
+    /// What the closed menu shows while this option is picked, when it is not `name` ("" for `name`).
+    pub short: String,
 }
 
 /// The control a row draws.
@@ -78,6 +84,15 @@ pub enum Control {
         testing: bool,
         level: f32,
         problem: Option<String>,
+    },
+    /// A window colour as a menu of named colours (theme menus, rule 1750). `pick` is the option in force (`theme`, a
+    /// named id or `custom`); `value` is the colour in force, the dot on the closed menu and what Custom opens the
+    /// picker on.
+    ColourMenu {
+        pick: String,
+        value: String,
+        options: Vec<Opt>,
+        range: AlphaRange,
     },
     /// The app icon picker (rule 1230): a row of icon tiles under the row's words. `value` is the picked icon's id; each
     /// option's `name` is its tile's tooltip and accessible label (the tiles carry no words).

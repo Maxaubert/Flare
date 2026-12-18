@@ -162,6 +162,11 @@ pub const FLARE_ICONS: &[(&str, &str)] = &[
         "device",
         "M8 2h8a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2zM10 18.5h4",
     ),
+    // The Edit all colours row (theme menus, rule 1752): the mockup's pencil over its line.
+    (
+        "pencil",
+        "M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z",
+    ),
     // The Computer sharing row (rule 1252, the approved mockup's icon): a screen on its stand and a phone beside it.
     (
         "share",
