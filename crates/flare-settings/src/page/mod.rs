@@ -708,3 +708,57 @@ mod cross_page_tests {
         }
     }
 }
+
+/// Rule 1741 (Max, 2026-12-18: "I'm not a fan of commas in descriptions of settings"): every subtext the pages
+/// draw, and every fixed one they draw only in some state, has no comma and no dash and fits one short line.
+#[cfg(test)]
+mod sub_text_rule {
+    use super::test_env::{with_env, with_env_bar};
+    use super::*;
+    use crate::copy_rules::sub_problem;
+    use crate::pages::PAGES;
+
+    fn drawn_subs(page: &PageModel) -> Vec<String> {
+        page.sections
+            .iter()
+            .flat_map(|s| s.blocks.iter())
+            .filter_map(|b| match b {
+                BlockModel::Row(r) => Some(r.sub.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn no_settings_sub_has_a_comma_or_a_dash_or_runs_long() {
+        let every_page = |env: &PageEnv<'_>| -> Vec<String> {
+            PAGES
+                .iter()
+                .flat_map(|p| drawn_subs(&build_page(p.id, env, &NoDictation)))
+                .collect()
+        };
+        let mut subs = with_env(every_page);
+        subs.extend(with_env_bar(every_page));
+        subs.extend(crate::rows::all_rows().map(|r| r.sub.to_string()));
+        subs.extend(
+            [
+                appearance::APP_ICON_SUB,
+                dictation::NO_MODEL,
+                dictation::SLOW_NO_GPU,
+                dictation::LIMITED_SUB,
+                dictation::GPU_FELL_BACK,
+                dictation::TOGGLE_SUB,
+                mods::INSTALL_SUB,
+                mods::INSTALLING,
+                mods::FOLDER_UNKNOWN,
+                mods::NO_AUTHOR,
+                mods::NEEDS_APPROVAL,
+                mods::NONE_FOUND,
+                mods::LOOKING,
+            ]
+            .map(str::to_string),
+        );
+        let problems: Vec<String> = subs.iter().filter_map(|t| sub_problem(t)).collect();
+        assert!(problems.is_empty(), "settings subtexts: {problems:#?}");
+    }
+}

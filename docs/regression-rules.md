@@ -2303,8 +2303,8 @@ Source: macOS port phase 7 (2026-11-09).
 known only to MediaRemote, private and closed to third-party apps since macOS 15.4; `MPRemoteCommandCenter` and
 `MPNowPlayingInfoCenter` are an app's own player; the media key only toggles (with nothing playing it would start
 music); scripting each player asks for Automation. So the Mac has no media port (nothing is ever paused), and the
-"Pause media while dictating" switch is drawn off and dimmed with "Not on a Mac: macOS lets no app pause another app's
-player and resume only that.", even when an import stored it on. Held by
+"Pause media while dictating" switch is drawn off and dimmed with "Not on a Mac. macOS cannot pause and resume one
+app's player." (rule 1741 wording), even when an import stored it on. Held by
 `where_media_cannot_be_paused_the_switch_is_off_and_says_why` (`crates/flare-settings/src/page/dictation.rs`) and the
 media tests. Source: macOS port phase 7 (2026-11-09).
 1081. **macOS: no engine child runs outside the reaper.** The Windows kill-on-close job is, on a Mac, a process group
@@ -8786,3 +8786,35 @@ true)`) still clears the picks, so the edited ground shows. Held by `window_pick
 `landing_a_preset_keeps_the_window_colours` and `landing_custom_restores_what_it_kept` (`look.rs`),
 `the_theme_menu_asks_only_over_unsaved_mark_colours` (`page/appearance.rs`), and in the e2e by `driver::pick_theme`
 (it answers the question only when it opens), `window_colours_save`, `accent_ask` and `theme_switch` (`settings_b.rs`).
+
+1741. **A Settings subtext has no comma and no dash and fits one short line.** Max (2026-12-18): "I'm not a fan of
+commas in descriptions of settings", and sub texts must stay short. Every subtext the Settings window draws (the row
+tables, the words a page draws only in some state, the speech model notes) has no comma, no en or em dash and at most
+70 characters (`copy_rules::SUB_MAX_CHARS`, `copy_rules::sub_problem`); the row tables keep the eight-word cap, with
+Flare hotkeys still the one exception (rule 1262). The same pass shortened titles
+(Mark finished tabs, Mark tabs with questions, Mark failed tabs, Working indicator, Exact Claude Code status, Shut down
+simulators on quit, Show image thumbnails on hover, Preview local servers, Let mini apps use the internet, Tab switch
+order), renamed the Panel edges choice Hairline to Thin (the stored value stays `hairline`), titled the Links section
+Links and previews, and took the tooltip off the worded Details button of a plugin card. Held by
+`no_settings_sub_has_a_comma_or_a_dash_or_runs_long` (`page/mod.rs`),
+`the_row_tables_describe_every_setting_in_plain_words` and `the_slint_string_tables_follow_the_rules`
+(`copy_rules.rs`) and `every_model_note_is_short_with_no_comma_or_dash` (`flare-dictation` `catalog.rs`, which also
+holds the macOS pause-media reason, `media::UNAVAILABLE_ON_MAC`).
+
+1742. **The theme wall always marks the theme the window wears.** A stored theme id the window cannot wear (Custom with
+no saved Custom, a corrupt Custom, or an id no preset has) is drawn as the host default by `resolve_saved_theme`, but
+the wall marked no card, so nothing looked picked. `wall::wall_cards` now marks the host default's card then.
+`LookStore::theme_id` itself is unchanged: the import reads it back as the stored text. Held by
+`a_theme_the_window_cannot_wear_marks_the_host_default` (`wall.rs`). In the combined build the wall is gone (rule 1763), so the Theme menu's
+own fallback (rule 1757) holds this now.
+
+1743. **An ANSI colour a Custom never set shows what the terminal draws, and Escape keeps it unset.** The theme editor's
+well showed a stand-in grey for an unset slot while the terminal drew pt-default's colour (decision D10), and Escape
+after a drag stored that grey for good. The well now shows `chrome_apply::palette_of`'s colour for the slot, and
+`EditorSet` with no value leaves the slot unset. Held by `two_editor_picks_in_one_frame_keep_both` in `actions.rs` (the slot stays
+`None`) and `an_unset_ansi_well_shows_the_colour_the_terminal_draws` in `settings_ctl.rs`.
+
+1744. **Settings search keeps letters outside a to z inside their word.** `find::words` split on anything outside
+`a` to `z` and `0` to `9`, so a letter with no decomposition (`ø`, `æ`, `ß`) broke a word in two ("søk" read as "s"
+and "k"). It now splits on any character that is not a letter or digit; accents still fold away. Held by
+`a_letter_outside_a_to_z_stays_in_its_word` (`find.rs`).

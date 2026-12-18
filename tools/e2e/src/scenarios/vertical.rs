@@ -973,7 +973,7 @@ fn vertical_a(ctx: &mut Ctx, app: &mut App) -> Result<(), String> {
     pick_seg(ctx, app, "window-edges", &["hairline"]);
     ctx.ok(
         none == 0 && hair > 0 && solid > hair,
-        format!("the line follows Panel edges: None {none}, Hairline {hair}, Solid {solid}"),
+        format!("the line follows Panel edges: None {none}, Thin {hair}, Solid {solid}"),
     );
     if goto_row(ctx, app, "term-theme") {
         super::driver::pick_theme(ctx, app, "pt-default");

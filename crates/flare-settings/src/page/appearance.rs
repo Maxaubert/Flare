@@ -100,7 +100,7 @@ fn edge_name(word: &str) -> &'static str {
     match word {
         "none" => "None",
         "faint" => "Faint",
-        "hairline" => "Hairline",
+        "hairline" => "Thin",
         _ => "Solid",
     }
 }
@@ -318,7 +318,7 @@ fn edit_row() -> RowModel {
 pub const APP_ICON_SUB: &str = if cfg!(target_os = "macos") {
     "The Dock and the app switcher. Finder keeps the original."
 } else {
-    "The taskbar, the window and the Start menu."
+    "Shows on the window and in the taskbar and Start menu."
 };
 
 /// The App icon row's buttons on `host`: on Windows one labelled Restart Explorer button (rule 1263), on a Mac none
@@ -640,7 +640,7 @@ mod tests {
         let ids: Vec<&str> = options.iter().map(|o| o.id.as_str()).collect();
         let want: Vec<&str> = APP_ICONS.iter().map(|i| i.id).collect();
         assert_eq!(ids, want);
-        assert_eq!(options[0].name, "Original, the default");
+        assert_eq!(options[0].name, "Original (default)");
         assert_eq!(options[1].name, "Liquid Glass");
         let r = row(&page(&prefs, &look), "app-icon").clone();
         assert_eq!(r.label, "App icon");
@@ -649,7 +649,10 @@ mod tests {
             assert!(r.sub.contains("Finder keeps the original"));
         } else {
             // Rule 1272: the Start menu shortcut wears the pick too.
-            assert_eq!(r.sub, "The taskbar, the window and the Start menu.");
+            assert_eq!(
+                r.sub,
+                "Shows on the window and in the taskbar and Start menu."
+            );
         }
         let diag = crate::verb::FakeDiag::new("C:/diag", false);
         let pending = std::cell::RefCell::new(None);
@@ -735,7 +738,7 @@ mod tests {
             vec![
                 ("none", "None"),
                 ("faint", "Faint"),
-                ("hairline", "Hairline"),
+                ("hairline", "Thin"),
                 ("solid", "Solid"),
             ]
         );

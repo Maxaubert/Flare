@@ -73,7 +73,7 @@ pub fn set_notify_ask_on(s: &PrefStore, on: bool) {
     bool_pref_set(s, NOTIFY_ASK, on);
 }
 
-/// "Shut down simulators Flare started when Flare quits" (device panel PR 4b, rule 1319). Default on; a simulator
+/// "Shut down simulators on quit" (device panel PR 4b, rule 1319). Default on; a simulator
 /// the person started is never shut down by Flare either way.
 pub fn device_shutdown_on_quit(s: &PrefStore) -> bool {
     bool_pref_get(s, DEVICE_SHUTDOWN, true)

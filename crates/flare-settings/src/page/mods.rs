@@ -101,31 +101,26 @@ pub const REMOVE_TIP: &str = if cfg!(target_os = "macos") {
 } else {
     "Remove (to the Recycle Bin)"
 };
-/// The tooltip of a card's Details button.
-pub const INFO_TIP: &str = "Details and permissions";
 /// The row that installs a plugin from a file, and the one with the address field.
 pub const INSTALL_ROW: &str = "plugins-install";
 pub const URL_ROW: &str = "plugins-url";
 /// The install row's words while nothing was installed yet.
-pub const INSTALL_SUB: &str =
-    "From a .zip file, or from an https address below. A plugin is installed off.";
+pub const INSTALL_SUB: &str = "Pick a .zip file or use an address below. New plugins start off.";
 /// The install row's words while an install runs.
-pub const INSTALLING: &str = "Working on it...";
+pub const INSTALLING: &str = "Installing\u{2026}";
 /// The words under the folder row while no path is known.
 pub const FOLDER_UNKNOWN: &str = "Where plugins are kept.";
 /// The maker row when the plugin does not say who made it.
 pub const NO_AUTHOR: &str = "The plugin does not say who made it.";
 /// The words under a mod's switch when it asks for permissions that were never allowed.
-pub const NEEDS_APPROVAL: &str =
-    "Asks for new permissions, so it was turned off. Switch it on to allow what is listed below.";
+pub const NEEDS_APPROVAL: &str = "Needs new permissions. Turn it on to allow them.";
 /// The row that says every plugin is off for this start (safe mode), and its label.
 pub const SAFE_ROW: &str = "mods-safe-mode";
 pub const SAFE_LABEL: &str = "Plugins are off for this start";
 /// The row shown while the first scan has not finished.
-pub const LOOKING: &str = "Looking for plugins...";
+pub const LOOKING: &str = "Looking for plugins\u{2026}";
 /// The row shown when the plugins folder holds nothing.
-pub const NONE_FOUND: &str =
-    "No plugins yet. Put a plugin folder in the plugins folder, then open this page again.";
+pub const NONE_FOUND: &str = "No plugins yet. Add one to the plugins folder and reopen this page.";
 
 /// A static copy of a made-up id: rows and sections are named by `&'static str`, a mod's id is known only at
 /// run time, and each distinct id is kept once for the life of the process (at most 64 mods per scan).
@@ -185,7 +180,7 @@ pub fn build(env: &PageEnv<'_>) -> PageModel {
     top.push(BlockModel::Row(RowModel {
         buttons: vec![Button {
             id: "open",
-            label: "Open plugins folder".to_string(),
+            label: "Open folder".to_string(),
             alt: None,
             off: info.dir.is_empty(),
             ..Button::default()
@@ -319,7 +314,6 @@ pub fn build(env: &PageEnv<'_>) -> PageModel {
         switch.buttons.push(Button {
             id: INFO_BUTTON,
             label: DETAILS.to_string(),
-            tip: INFO_TIP.to_string(),
             ..Button::default()
         });
         switch.buttons.push(Button {
@@ -467,8 +461,11 @@ mod tests {
                         ("remove", "", "trash")
                     ]
                 );
-                // The buttons say what they are; none is drawn as a warning.
-                assert_eq!(sw.buttons[1].tip, INFO_TIP);
+                // The buttons say what they are (only the icon has a tooltip); none is drawn as a warning.
+                assert!(
+                    sw.buttons[1].tip.is_empty(),
+                    "a worded button has no tooltip"
+                );
                 assert_eq!(sw.buttons[2].tip, REMOVE_TIP);
                 assert!(sw.buttons.iter().all(|b| !b.warn));
                 assert!(sw.logo.is_none(), "no brand, the chip");
@@ -566,7 +563,7 @@ mod tests {
             assert_eq!(r.label, "Plugins folder");
             assert_eq!(r.sub, r"C:\Users\x\AppData\Roaming\Flare\plugins");
             assert_eq!(r.buttons[0].id, "open");
-            assert_eq!(r.buttons[0].label, "Open plugins folder");
+            assert_eq!(r.buttons[0].label, "Open folder");
             assert!(!r.buttons[0].off);
             // No other folder row, and no word of a mods folder anywhere on the page.
             assert_eq!(ids.iter().filter(|i| i.ends_with("-folder")).count(), 1);
@@ -742,14 +739,7 @@ mod tests {
 
     #[test]
     fn no_text_has_an_em_dash() {
-        for t in [
-            LOOKING,
-            NONE_FOUND,
-            FOLDER_UNKNOWN,
-            NO_AUTHOR,
-            INFO_TIP,
-            REMOVE_TIP,
-        ] {
+        for t in [LOOKING, NONE_FOUND, FOLDER_UNKNOWN, NO_AUTHOR, REMOVE_TIP] {
             assert!(!t.contains('\u{2014}'));
         }
     }

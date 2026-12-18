@@ -155,7 +155,7 @@ fn the_row_is_flare_hotkeys_with_an_info_button_before_its_switch() {
         assert_eq!(r.label.as_str(), "Flare hotkeys", "{s}");
         assert_eq!(
             r.sub.as_str(),
-            "Text box keys in agent prompts, and spare keys for tabs."
+            "Text box keys for agent prompts and spare tab keys."
         );
         assert!(r.on, "on by default");
         assert_eq!(r.row_tip.as_str(), "", "a labelled control has no tooltip");

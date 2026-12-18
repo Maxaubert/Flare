@@ -670,7 +670,7 @@ the planner's decisions D1 to D16 are in the M9 plan and summarised as O28 to O4
   **Settings > Appearance > App icon**, twelve icon tiles under the row's words (Original first and picked
   until another is, then Liquid Glass, High Voltage, Daybreak, Hazard Reverse, Safety Orange, Blue Enamel, Raspberry
   Lacquer, Lemon Ink, Jade Glass, Citrus Punch, Cobalt Electric; sources in `assets/icon/app-icons/`). A tile has no
-  words: its name is its tooltip and accessible label ("Original, the default" for the first), the chosen one wears
+  words: its name is its tooltip and accessible label ("Original (default)" for the first), the chosen one wears
   the accent ring. Stored as `flare.window.appIcon` in `settings.json`.
   2026-11-14 (owner: "the icons are weirdly placed ... instead of saying safety orange in that spot have it be a button
   to restart explorer"), rule 1263, layout A of `docs/superpowers/specs/2026-11-14-app-icon-row-mockup.html`: the
@@ -1416,7 +1416,7 @@ the MCP tools `show_html` and `show_diagram`); the rule: `docs/regression-rules.
   `a_request_leaves_only_as_far_as_the_network_switch_allows`, `hosts_are_one_per_app_and_never_the_web_panels` (`app.rs`) and the
   e2e `miniApp` (profile name and private flag read back from the browser, the three violations, the tag removed, the wall, the next
   app finding no storage or cookie of the first).
-- **The network is two keys.** `allow_network` from the agent AND the new setting "Let mini apps use the network" (Settings >
+- **The network is two keys.** `allow_network` from the agent AND the new setting "Let mini apps use the internet" (Settings >
   Terminal > Links, default OFF, read at every request); the answer says what the page got, `show_html` tells the agent when it asked
   and did not get it, and plain `http:` is never allowed. Held by `the_network_needs_the_agent_to_ask_and_the_users_switch_to_be_on`
   (`ctl_app.rs`), `mini_apps_have_no_network_until_a_stored_one`, `the_mini_app_network_row_is_a_switch_that_is_off_until_turned_on`
@@ -1622,7 +1622,7 @@ The keys of later phases are checked now and run later. The contract: `docs/surf
   written byte for byte as before. A plugin whose author or homepage changes is turned off until approved again, as one
   that asks for more is. A plugin whose tools only a background page could answer offers none yet (a note says so).
   Tests: `flare_mods::enabled`, `flare_mods::hash`, `flare_mods::hub` (the plugin tests).
-- **Settings > Plugins.** The page keeps its key `mods` and is titled Plugins, with an Open plugins folder row above the
+- **Settings > Plugins.** The page keeps its key `mods` and is titled Plugins, with an Open folder row above the
   mods folder row (phase 2c: the plugins folder row only). A protocol 1 mod's card is unchanged; a plugin's adds "Made by" (author, homepage), its permissions in
   plain words, and a warnings row: "Full control" for `process` and `input`, the combined notes for `input`+`sessions`,
   `network`+`sessions`, `network`+`tabs`, and `network`'s own. Tests: `flare_settings::page::mods`,
@@ -1675,7 +1675,7 @@ run".
   non-id folder and loose files left alone, nothing moved twice, the plugins folder made only when something moves),
   `flare_mods::hub::the_first_scan_moves_the_old_mods_in_and_a_moved_mod_keeps_its_switch`,
   `mods_ctl::the_page_info_of_a_plugin_has_its_maker_and_warnings_and_a_mod_has_none`.
-- **Settings > Plugins.** One folder row, `plugins-folder`, "Open plugins folder"; the mods folder row and every
+- **Settings > Plugins.** One folder row, `plugins-folder`, "Open folder"; the mods folder row and every
   "mods folder" word are gone. The scan worker makes the folder at start and each time the page opens (the old mods
   folder is never made). Tests: `flare_settings::page::mods::the_one_folder_row_comes_first_opens_the_plugins_folder_and_shows_its_path`,
   `ui_tests::settings_mods::the_plugins_folder_button_opens_the_plugins_folder`,
@@ -2384,7 +2384,7 @@ Point at a picture's path in the terminal for 350 ms and a small picture appears
 - **Look.** A small panel in the theme's colours: hairline border, shadow, 120 ms fade, picture up to 256 px on its longest side, caption with the file name and the picture's own size. It ignores the pointer. In a small window the picture shrinks to the side with more room; with no useful room it is not shown. It stays inside the grid, so a web panel (a native window) cannot cover it.
 - **Hides** when the pointer leaves, the link under the cell changes (a scroll or output under a still pointer included, looked at again every tick), or on a key, press, tab switch, resize, DPI change, Find or a menu. After a key or a press that link stays quiet until the pointer has left it.
 - **Loading.** A worker, one job at a time with only the newest waiting, sharing the panel's decode lock. Vetted like a click (rules 13, 14, 236). A relative path lit only through a folder the tab has shown keeps its picture and its click once the "no" for the tab's own folder has run out (rule 237). Limits 16 MB and 25 MP, below the panel's. Memory only, 32 pictures and about 8 MB, keyed by path, length and time, so an edited picture refreshes.
-- **Setting.** "Show thumbnails when hovering image paths" (Settings > Terminal > Links, `flare.window.hoverThumbs`, default on). Off means no state and no worker.
+- **Setting.** "Show image thumbnails on hover" (Settings > Terminal > Links and previews, `flare.window.hoverThumbs`, default on). Off means no state and no worker.
 - **Tests.** `thumbs` (the clock, the cache, the worker, placement), the `term_ui` rig (`resting_on_an_image_path_*`, every hide reason, the refusals), `preview` (`a_thumbnail_*`), `ui_tests::thumb` at several scales and the `appctl` wiring.
 
 Not in this version: always-on thumbnails, web image URLs (network on hover), SVG (scripts), video, PDF, animation (first frame only), a disk cache.
@@ -2959,7 +2959,7 @@ front, the agent's prompt edits like a text box (rule 1235). Windows keys first,
 ## The Flare hotkeys sheet, 2026-11-14
 
 Settings > Terminal > Keys calls the switch **Flare hotkeys** now (it was Agent hotkeys). It is still on by default,
-and a choice made before is kept. Its subtext says "Text box keys in agent prompts, and spare keys for tabs." (rule
+and a choice made before is kept. Its subtext says "Text box keys for agent prompts and spare tab keys." (rule
 1262).
 
 - The info button left of the switch (tooltip "Show all hotkeys") opens a sheet of every Flare hotkey: the keys for
@@ -3002,7 +3002,7 @@ The first of three PRs that let a person link another computer without leaving F
 The second of three PRs (spec and mockup as in PR 1).
 
 - **This computer.** Settings > Machines starts with a section **This computer** whose one row is the **Computer
-  sharing** switch, subtext "Allows you to control sessions from other devices" (fixed: it never reports state). The
+  sharing** switch, subtext "Lets other devices control sessions on this computer." (fixed: it never reports state). The
   switch is on and dimmed while the setup runs, on once it finished, and stays on across restarts
   (`flare.machines.sharing`). A failure is a Flare dialog with one plain line and OK. Rule 1252.
 - **Windows setup.** One UAC prompt runs one elevated PowerShell script: it installs the OpenSSH Server capability
@@ -3192,7 +3192,7 @@ Xcode, a tab can show a live iPhone simulator beside it and the person can use i
   with the still badge and its reason (rule 1312).
 - **Quit.** Flare shuts down the simulators it booted, with one detached `simctl shutdown` it never waits for, also
   after a crash (`<profile>/device/booted.json`). A simulator the person started is never shut down. The switch is in
-  Settings > Agents > Device panel, "Shut down simulators Flare started when Flare quits" (default on, macOS only;
+  Settings > Agents > Device panel, "Shut down simulators on quit" (default on, macOS only;
   rule 1319).
 - **Diagnostics.** `cargo diag -- --device` shows the sim host's facts (`device-hello`), the frame path
   (`device-path`) and still mode (`device-still`, also a problem line), then the end of `sim-host.log`.

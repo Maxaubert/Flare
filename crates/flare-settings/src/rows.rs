@@ -5,10 +5,11 @@
 //! subtext and keywords of every row are copied from there (Appendix C of the M7 plan); the keys
 //! are Flare's own (`flare.*`, decision O10). The Explorer row reads "Add to the Explorer menu"
 //! (D5). Only the Flare hotkeys row's subtext breaks the eight-word rule, on purpose (rule 1262). The
-//! See-through row went with the see-through window on 2026-11-28.
+//! See-through row went with the see-through window on 2026-11-28. On 2026-12-18 the titles were shortened and every
+//! subtext lost its commas (rule 1741).
 //!
 //! Every row carries the storage keys its module reads and writes. `ROW_ORDER` is the draw order
-//! of the 55 rows; within each section the order follows the tables.
+//! of every row; within each section the order follows the tables.
 
 /// What control a row draws. `Registry` is the Explorer verb (read back from Windows, M9);
 /// `Info` is a row that stores nothing (the version).
@@ -83,7 +84,7 @@ pub const TERMINAL_OPTIONS: [RowDef; 10] = [
     RowDef {
         id: "term-font",
         label: "Terminal text size",
-        sub: "Text size for every terminal.",
+        sub: "Scales the text in every terminal.",
         section: "text",
         page: "terminal",
         icon: "size",
@@ -121,12 +122,12 @@ pub const TERMINAL_OPTIONS: [RowDef; 10] = [
     },
     RowDef {
         id: "agent-indicator",
-        label: "Agent working indicator",
+        label: "Working indicator",
         sub: "A line under the tab while it works.",
         section: "marks",
         page: "agents",
         icon: "working",
-        keywords: "claude codex busy bar minimal full mark ring spinner solid fill",
+        keywords: "claude codex busy working bar line mark ring spinner",
         keys: &["flare.term.agentIndicator"],
         kind: RowKind::Choice,
         source: Source::Terminal,
@@ -195,7 +196,7 @@ pub const DICTATION_OPTIONS: [RowDef; 11] = [
     RowDef {
         id: "dictation-enabled",
         label: "Use dictation",
-        sub: "Speech to text on this PC, never sent.",
+        sub: "Speech to text that stays on this PC.",
         section: "dictation",
         page: "dictation",
         icon: "mic",
@@ -273,7 +274,7 @@ pub const DICTATION_OPTIONS: [RowDef; 11] = [
     RowDef {
         id: "dictation-sounds",
         label: "Play start and stop sounds",
-        sub: "A short sound as the microphone opens.",
+        sub: "A short sound when dictation starts and stops.",
         section: "while",
         page: "dictation",
         icon: "sound",
@@ -299,7 +300,7 @@ pub const DICTATION_OPTIONS: [RowDef; 11] = [
     RowDef {
         id: "dictation-model",
         label: "Speech models",
-        sub: "Downloaded once, kept on this PC.",
+        sub: "Downloaded once and kept on this PC.",
         section: "models",
         page: "dictation",
         icon: "download",
@@ -357,7 +358,7 @@ pub const DIAGNOSTICS_OPTIONS: [RowDef; 3] = [
     RowDef {
         id: "diag-verbose",
         label: "Detailed logging",
-        sub: "Records every call, for tracking down a problem.",
+        sub: "Records every call to help find a problem.",
         section: "diagnostics",
         page: "diagnostics",
         icon: "log",
@@ -370,7 +371,7 @@ pub const DIAGNOSTICS_OPTIONS: [RowDef; 3] = [
     RowDef {
         id: "diag-folder",
         label: "Log files",
-        sub: "Kept on this PC, never sent.",
+        sub: "Kept on this PC and never sent.",
         section: "diagnostics",
         page: "diagnostics",
         icon: "folder",
@@ -400,7 +401,7 @@ pub const APP_OPTIONS: [RowDef; 34] = [
     RowDef {
         id: "tab-layout",
         label: "Tab position",
-        sub: "Tabs along the top, or down the side.",
+        sub: "Tabs along the top or down the side.",
         section: "window",
         page: "appearance",
         icon: "sidebar",
@@ -416,7 +417,7 @@ pub const APP_OPTIONS: [RowDef; 34] = [
     },
     RowDef {
         id: "tab-switch",
-        label: "Tab switching",
+        label: "Tab switch order",
         sub: "Which tab comes next when you switch.",
         section: "window",
         page: "appearance",
@@ -434,7 +435,7 @@ pub const APP_OPTIONS: [RowDef; 34] = [
         section: "window",
         page: "appearance",
         icon: "edges",
-        keywords: "border lines hairline outline faint solid",
+        keywords: "border lines hairline thin outline faint solid",
         keys: &["flare.window.edges"],
         kind: RowKind::Choice,
         source: Source::App,
@@ -543,7 +544,7 @@ pub const APP_OPTIONS: [RowDef; 34] = [
     RowDef {
         id: "newtab-mode",
         label: "Folder for new tabs",
-        sub: "Opens in your user folder.",
+        sub: "New tabs open in your user folder.",
         section: "opening",
         page: "terminal",
         icon: "newtab",
@@ -584,7 +585,7 @@ pub const APP_OPTIONS: [RowDef; 34] = [
     RowDef {
         id: "explorer-verb",
         label: "Add to the Explorer menu",
-        sub: "Open in Flare, on every folder.",
+        sub: "Adds Open in Flare to every folder.",
         section: "opening",
         page: "terminal",
         icon: "menu",
@@ -597,7 +598,7 @@ pub const APP_OPTIONS: [RowDef; 34] = [
     RowDef {
         id: "agent-keys",
         label: "Flare hotkeys",
-        sub: "Text box keys in agent prompts, and spare keys for tabs.",
+        sub: "Text box keys for agent prompts and spare tab keys.",
         section: "keys",
         page: "terminal",
         icon: "key",
@@ -648,7 +649,7 @@ pub const APP_OPTIONS: [RowDef; 34] = [
     },
     RowDef {
         id: "hover-thumbs",
-        label: "Show thumbnails when hovering image paths",
+        label: "Show image thumbnails on hover",
         sub: "A small picture appears over the path.",
         section: "links",
         page: "terminal",
@@ -662,7 +663,7 @@ pub const APP_OPTIONS: [RowDef; 34] = [
     RowDef {
         id: "agent-eval",
         label: "Let agents run scripts in pages",
-        sub: "Agents may run code in their web panel.",
+        sub: "Agents can run code in their web panel.",
         section: "links",
         page: "terminal",
         icon: "viewer",
@@ -674,7 +675,7 @@ pub const APP_OPTIONS: [RowDef; 34] = [
     },
     RowDef {
         id: "app-network",
-        label: "Let mini apps use the network",
+        label: "Let mini apps use the internet",
         sub: "Pages Claude writes may load from the web.",
         section: "links",
         page: "terminal",
@@ -687,8 +688,8 @@ pub const APP_OPTIONS: [RowDef; 34] = [
     },
     RowDef {
         id: "dev-preview",
-        label: "Offer previews of local servers",
-        sub: "A Preview chip for sites you start.",
+        label: "Preview local servers",
+        sub: "Shows a Preview button for sites you start.",
         section: "links",
         page: "terminal",
         icon: "viewer",
@@ -784,8 +785,8 @@ pub const APP_OPTIONS: [RowDef; 34] = [
     // page and Find leave it out elsewhere).
     RowDef {
         id: "device-shutdown",
-        label: "Shut down simulators Flare started when Flare quits",
-        sub: "Simulators you started yourself are never shut down.",
+        label: "Shut down simulators on quit",
+        sub: "Only the ones Flare started.",
         section: "device",
         page: "agents",
         icon: "device",
@@ -800,7 +801,7 @@ pub const APP_OPTIONS: [RowDef; 34] = [
     RowDef {
         id: "machines-sharing",
         label: "Computer sharing",
-        sub: "Allows you to control sessions from other devices",
+        sub: "Lets other devices control sessions on this computer.",
         section: "this-computer",
         page: "machines",
         icon: "share",

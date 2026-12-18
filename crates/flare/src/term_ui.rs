@@ -429,7 +429,7 @@ pub struct TermUi {
     /// "Open previews in Flare" (Surfaces stage 1): a click on a path to a picture or a text file
     /// asks the app to show it in the tab's panel. Set from the setting on every refresh.
     previews: bool,
-    /// "Show thumbnails when hovering image paths": Some only while the setting is on.
+    /// "Show image thumbnails on hover": Some only while the setting is on.
     thumbs: Option<ThumbState>,
     /// Flare's selection over an agent's prompt, and the tab it was made on (rule 1235).
     prompt_sel: Option<(String, PromptSel)>,
@@ -852,7 +852,7 @@ impl TermUi {
         self.previews = on;
     }
 
-    /// "Show thumbnails when hovering image paths". Off drops the state, the memory and any worker's claim on them.
+    /// "Show image thumbnails on hover". Off drops the state, the memory and any worker's claim on them.
     pub fn set_thumbs(&mut self, on: bool) {
         if on == self.thumbs.is_some() {
             return;

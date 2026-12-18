@@ -462,7 +462,10 @@ mod tests {
         let off = row_of(SharingInfo::default());
         assert_eq!(off.id, SHARING_ROW);
         assert_eq!(off.label, "Computer sharing");
-        assert_eq!(off.sub, "Allows you to control sessions from other devices");
+        assert_eq!(
+            off.sub,
+            "Lets other devices control sessions on this computer."
+        );
         assert_eq!(off.icon, "share");
         assert_eq!(off.control, Control::Switch { on: false });
         assert!(off.tap && !off.off);

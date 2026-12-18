@@ -27,7 +27,7 @@ pub const APP_SECTIONS: &[(&str, &str)] = &[
     ("sidebar", "Sidebar"),
     ("opening", "Opening terminals"),
     ("keys", "Keys"),
-    ("links", "Links"),
+    ("links", "Links and previews"),
     // Surfaces stage 7: the notification switch, last on the Agents page (Prism Terminal's sections there are
     // marks, Claude Code and the mark colours, and each has the rows it measured).
     // Provider tabs (issue #354): the quick view's switch and its AIs, after Claude Code on the Agents page.

@@ -858,7 +858,7 @@ pub fn tab_switch(ctx: &mut Ctx) -> Result<(), String> {
         format!("and Ctrl+Shift+Tab back ({})", front_title(&mut app)),
     );
 
-    // PT: run.mjs:1999-2004. The Tab switching row: right after Tab position, In order out of the
+    // PT: run.mjs:1999-2004. The Tab switch order row: right after Tab position, In order out of the
     // box, the choices In order and Most recent, and Most recent is stored when picked.
     let ids: Vec<String> = driver::catalogue(&mut app)
         .iter()
@@ -867,7 +867,7 @@ pub fn tab_switch(ctx: &mut Ctx) -> Result<(), String> {
     let at = |id: &str| ids.iter().position(|x| x == id);
     ctx.ok(
         at("tab-layout").is_some() && at("tab-switch") == at("tab-layout").map(|i| i + 1),
-        "Tab switching is right after Tab position",
+        "Tab switch order is right after Tab position",
     );
     let there = driver::goto_row(ctx, &mut app, "tab-switch");
     ctx.ok(

@@ -62,7 +62,7 @@ pub fn set_wrap_previews(s: &PrefStore, on: bool) {
     bool_pref_set(s, WRAP_PREVIEWS, on);
 }
 
-/// Show thumbnails when hovering image paths (#17): pointing at a picture's path shows a small picture over the
+/// Show image thumbnails on hover (#17): pointing at a picture's path shows a small picture over the
 /// grid. Default ON; only a stored "0" is off. Off means no hover state and no worker at all.
 pub fn hover_thumbs(s: &PrefStore) -> bool {
     bool_pref_get(s, HOVER_THUMBS, true)
@@ -82,7 +82,7 @@ pub fn set_agent_eval(s: &PrefStore, on: bool) {
     bool_pref_set(s, AGENT_EVAL, on);
 }
 
-/// Let mini apps use the network (Surfaces stage 5): a page an agent wrote may load `https:` content only
+/// Let mini apps use the internet (Surfaces stage 5): a page an agent wrote may load `https:` content only
 /// when the agent asks AND this is on. Default OFF; only a stored "1" is on. Read from the control
 /// channel's threads at every request.
 pub fn app_network(s: &PrefStore) -> bool {
@@ -93,7 +93,7 @@ pub fn set_app_network(s: &PrefStore, on: bool) {
     bool_pref_set(s, APP_NETWORK, on);
 }
 
-/// Offer previews of local servers (Surfaces stage 7): a tab whose output names a local dev server gets a
+/// Preview local servers (Surfaces stage 7): a tab whose output names a local dev server gets a
 /// "Preview" chip that opens it in the web panel. Default ON; only a stored "0" is off.
 pub fn dev_preview(s: &PrefStore) -> bool {
     bool_pref_get(s, DEV_PREVIEW, true)

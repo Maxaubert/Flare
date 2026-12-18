@@ -624,7 +624,7 @@ pub fn real_resolve() -> Resolve {
 /// Which tab owns a secret (the session manager's answer, from any thread).
 pub type TabOf = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
-/// Is "Let mini apps use the network" on? Asked from any thread, at every request.
+/// Is "Let mini apps use the internet" on? Asked from any thread, at every request.
 pub type NetSwitch = Arc<dyn Fn() -> bool + Send + Sync>;
 
 /// What `view.html` and `view.diagram` need: where the apps' folders go, how a page named by path is

@@ -24,9 +24,9 @@ pub const LIMITED_TEXT: &str = "This model doesn't support all languages.";
 /// The title of the GPU row's Disable button.
 pub const GPU_OFF_TITLE: &str = "Turns GPU acceleration off and frees 675 MB of disk space.";
 /// The GPU row's note after the engine fell back to the CPU for this session.
-pub const GPU_FELL_BACK: &str = "It could not start, the CPU is used.";
+pub const GPU_FELL_BACK: &str = "It could not start. Flare uses the CPU.";
 /// The mode row's sub while the key is a toggle.
-const TOGGLE_SUB: &str = "One press starts, the next stops.";
+pub(crate) const TOGGLE_SUB: &str = "One press starts and the next one stops.";
 /// The id of the GPU pack in the store's status list.
 pub const GPU_PACK_ID: &str = "gpu-pack";
 
@@ -496,7 +496,7 @@ pub fn gpu_row(d: &DictationData) -> GpuRow {
 fn anywhere_row(d: &DictationData) -> RowModel {
     let on = d.prefs.enabled;
     let mut row = RowModel {
-        row_tip: "Press the dictation key with any app in front. A widget shows what you say, then lets you pick a Claude session with a click or its number. Not in windows run as administrator.".to_string(),
+        row_tip: "Press the dictation key with any app in front. A widget shows your words and lets you pick a Claude session. Not in windows run as administrator.".to_string(),
         ..switch_row(def("dictation-anywhere"), d.prefs.anywhere && on)
     };
     if let Some(problem) = d
@@ -847,7 +847,7 @@ mod tests {
             let some = sections(env, &d);
             let master = rows(&some)[0];
             assert!(!master.warn);
-            assert_eq!(master.sub, "Speech to text on this PC, never sent.");
+            assert_eq!(master.sub, "Speech to text that stays on this PC.");
         });
     }
 
@@ -858,7 +858,7 @@ mod tests {
             let off = sections(env, &data(false));
             let master = rows(&off)[0];
             assert!(!master.warn);
-            assert_eq!(master.sub, "Speech to text on this PC, never sent.");
+            assert_eq!(master.sub, "Speech to text that stays on this PC.");
         });
     }
 

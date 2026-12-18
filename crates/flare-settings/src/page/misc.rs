@@ -15,7 +15,7 @@ fn def(id: &str) -> &'static RowDef {
 }
 
 /// The subtext of the log folder row while its path is not known.
-const FOLDER_UNKNOWN: &str = "Kept on this PC, never sent.";
+const FOLDER_UNKNOWN: &str = "Kept on this PC and never sent.";
 
 /// The Diagnostics page model: the verbose switch, the log folder and Mark a problem.
 pub fn build_diagnostics(env: &PageEnv<'_>) -> PageModel {
@@ -150,7 +150,7 @@ mod tests {
         with_env_fields("0.0.0", COPYRIGHT, diag(false, ""), false, |env| {
             let page = build_diagnostics(env);
             let r = row_of(&page, "diag-folder").expect("row");
-            assert_eq!(r.sub, "Kept on this PC, never sent.");
+            assert_eq!(r.sub, "Kept on this PC and never sent.");
             assert_eq!(r.buttons.len(), 1);
             assert_eq!(r.buttons[0].id, "open");
             assert_eq!(r.buttons[0].label, "Open folder");

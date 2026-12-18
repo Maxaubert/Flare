@@ -27,7 +27,7 @@ const SAVE_TITLE: &str = "Saves the theme and agent colours as Custom";
 const SAVE_CLEAN: &str = "Nothing to save yet";
 
 /// The subtext of each indicator choice (PT's `INDICATOR_SUB`, Ring and Bar).
-const RING_SUB: &str = "One small mark at the end of the tab, in its ink.";
+const RING_SUB: &str = "One small mark at the end of the tab.";
 const BAR_SUB: &str = "A line under the tab while it works.";
 
 /// A mark colour that is picked (PT's `OWN`).
@@ -457,7 +457,7 @@ mod tests {
             let page = build(env);
             assert_eq!(
                 the_row(&page, "agent-indicator").sub,
-                "One small mark at the end of the tab, in its ink."
+                "One small mark at the end of the tab."
             );
         });
         look.set_agent_indicator(AgentIndicator::Minimal);
