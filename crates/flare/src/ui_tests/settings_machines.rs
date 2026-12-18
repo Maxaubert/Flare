@@ -756,7 +756,7 @@ fn a_not_linked_machine_shows_its_reason_under_the_row_and_hovering_its_status_s
         {
             let tips = Rc::clone(&tips);
             f.b()
-                .on_tip(move |t, _, _, _, _| tips.borrow_mut().push(t.to_string()));
+                .on_tip(move |t, _, _, _, _, _| tips.borrow_mut().push(t.to_string()));
         }
         f.h.render();
         // The pointer crosses the whole page in small steps, over the status column and the reason line too.

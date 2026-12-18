@@ -6,6 +6,7 @@ import { Theme, Px, Motion } from "theme.slint";
 import { Glyphs } from "glyphs.slint";
 import { MarkMotion, MarkRing, MarkBar, AgentIcon } from "tabmark.slint";
 import { DecorPill, PluginChip } from "decor.slint";
+import { TipKind } from "tip.slint";
 
 // The ring of a tab coming back: a 9 px circle, 1.5 px line at 22% ink, with a quarter of accent turning
 // once a second. It exists only while loading, so nothing animates at rest. The turn is the window's one
@@ -152,7 +153,7 @@ export component TabStrip inherits Rectangle {
     callback new-tab();
     callback plus-menu(length, length);
     callback more-clicked(length, length);
-    callback tip(string, length, length, length, length);
+    callback tip(string, length, length, length, length, TipKind);
     // A plugin's hover button (plugins phase 4) was clicked on a tab: the tab and the button's place, 0 or 1.
     callback hover-action(string, int);
 
@@ -192,15 +193,15 @@ export component TabStrip inherits Rectangle {
             mouse-cursor: root.carrying ? MouseCursor.grabbing : MouseCursor.default;
             changed has-hover => {
                 if self.has-hover {
-                    root.tip(row.tip != "" ? row.tip : row.label, tab.absolute-position.x, tab.absolute-position.y, tab.width, tab.height);
+                    root.tip(row.tip != "" ? row.tip : row.label, tab.absolute-position.x, tab.absolute-position.y, tab.width, tab.height, row.label == "" ? TipKind.icon : TipKind.name);
                 } else {
-                    root.tip("", 0px, 0px, 0px, 0px);
+                    root.tip("", 0px, 0px, 0px, 0px, TipKind.icon);
                 }
             }
             moved => { root.drag-moved(self.mouse-x + tab.absolute-position.x); }
             pointer-event(e) => {
                 if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
-                    root.tip("", 0px, 0px, 0px, 0px);
+                    root.tip("", 0px, 0px, 0px, 0px, TipKind.icon);
                     root.press(row.id, index, self.mouse-x + tab.absolute-position.x, root.absolute-position.x);
                 } else if e.kind == PointerEventKind.up && e.button == PointerEventButton.left {
                     root.drag-released();
@@ -261,7 +262,7 @@ export component TabStrip inherits Rectangle {
             off: row.hov1-off;
             ink: tab.ink;
             clicked => { root.hover-action(row.id, 0); }
-            tip(t, x, y, w, h) => { root.tip(t, x, y, w, h); }
+            tip(t, x, y, w, h, tk) => { root.tip(t, x, y, w, h, tk); }
         }
         hb2 := PluginChip {
             x: hb1.x + 22px + 3px;
@@ -274,7 +275,7 @@ export component TabStrip inherits Rectangle {
             off: row.hov2-off;
             ink: tab.ink;
             clicked => { root.hover-action(row.id, 1); }
-            tip(t, x, y, w, h) => { root.tip(t, x, y, w, h); }
+            tip(t, x, y, w, h, tk) => { root.tip(t, x, y, w, h, tk); }
         }
 
         xend := TabEnd {
@@ -409,9 +410,9 @@ export component TabStrip inherits Rectangle {
             }
             changed has-hover => {
                 if self.has-hover {
-                    root.tip(root.geom.more-count + " more tabs", self.absolute-position.x, self.absolute-position.y, self.width, self.height);
+                    root.tip(root.geom.more-count + " more tabs", self.absolute-position.x, self.absolute-position.y, self.width, self.height, TipKind.name);
                 } else {
-                    root.tip("", 0px, 0px, 0px, 0px);
+                    root.tip("", 0px, 0px, 0px, 0px, TipKind.icon);
                 }
             }
         }
@@ -451,9 +452,9 @@ export component TabStrip inherits Rectangle {
             }
             changed has-hover => {
                 if self.has-hover {
-                    root.tip(root.new-tab-title, self.absolute-position.x, self.absolute-position.y, self.width, self.height);
+                    root.tip(root.new-tab-title, self.absolute-position.x, self.absolute-position.y, self.width, self.height, TipKind.icon);
                 } else {
-                    root.tip("", 0px, 0px, 0px, 0px);
+                    root.tip("", 0px, 0px, 0px, 0px, TipKind.icon);
                 }
             }
         }
@@ -478,7 +479,7 @@ export component TabStripPreview inherits Window {
     callback new-tab();
     callback plus-menu(length, length);
     callback more-clicked(length, length);
-    callback tip(string, length, length, length, length);
+    callback tip(string, length, length, length, length, TipKind);
     callback hover-action(string, int);
 
     out property <float> win-scale: 1px / 1phx;
@@ -508,7 +509,7 @@ export component TabStripPreview inherits Window {
         new-tab() => { root.new-tab(); }
         plus-menu(a, b) => { root.plus-menu(a, b); }
         more-clicked(a, b) => { root.more-clicked(a, b); }
-        tip(a, b, c, d, e) => { root.tip(a, b, c, d, e); }
+        tip(a, b, c, d, e, tk) => { root.tip(a, b, c, d, e, tk); }
         hover-action(a, b) => { root.hover-action(a, b); }
     }
 }

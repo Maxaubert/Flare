@@ -4,8 +4,22 @@
 pub const TIP_GAP: f64 = 6.0;
 /// See [`TIP_GAP`].
 pub const TIP_MARGIN: f64 = 6.0;
-/// Core Tooltips SHOW_MS: the pointer must rest this long before a tip shows.
-pub const TIP_SHOW_MS: u64 = 1000;
+/// How long the pointer rests on an item before its name tip shows (rule 1770): Windows' own first tooltip delay. An
+/// icon tip ([`TipKind::Icon`]) does not wait.
+pub const TIP_SHOW_MS: u64 = 500;
+/// After a shown tip went because the pointer left its item, a name tip shows at once for this long (rule 1770), as a
+/// native toolbar's tips follow the pointer along a row of buttons.
+pub const TIP_WARM_MS: u64 = 300;
+
+/// What a tooltip names (rule 1770), said by the place that asks for it (`TipKind` in `ui/tip.slint`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TipKind {
+    /// A control with no words of its own (an icon button, a swatch, a logo): its tip shows at once.
+    Icon,
+    /// Words the item already shows, in full or with more detail (a tab's whole path, a cut line): its tip waits
+    /// [`TIP_SHOW_MS`], unless a tip is open or just went.
+    Name,
+}
 
 /// The side a tip is placed on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

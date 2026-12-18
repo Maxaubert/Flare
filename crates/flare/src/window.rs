@@ -3200,7 +3200,11 @@ fn install_window_filter(app: &AppWindow, st: FilterState) -> Rc<KeyPath> {
                 };
                 let phase = wheel_phase(delta, *phase);
                 let mut os = crate::keymap::app_key_os();
-                kp.with_ctl(&mut |c| os = c.key_os());
+                // The wheel takes the tooltip away and keeps tips quiet until the pointer moves (rule 1773).
+                kp.with_ctl(&mut |c| {
+                    os = c.key_os();
+                    c.tip_wheel();
+                });
                 let zoom = crate::keymap::zoom_wheel_held(os, mods.get());
                 kp.wheel(delta, phase, cursor.get(), zoom)
             }

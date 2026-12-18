@@ -3,6 +3,7 @@
 // and an ON switch wear the accent (rule 78). Each control is its own FocusScope.
 import { Theme, Px, SettingsShape, SettingsFixed, SettingsInk, Motion } from "../theme.slint";
 import { SetOption } from "types.slint";
+import { TipKind } from "../tip.slint";
 
 // PT Switch: h-[20px] w-[36px], a 16 px knob at 2 px, moving 16 px over 150 ms.
 export component SetSwitch inherits Rectangle {
@@ -175,7 +176,7 @@ export component SetSaveButton inherits Rectangle {
     in property <bool> dirty;
     in property <string> title;
     callback clicked();
-    callback tip(string, length, length, length, length);
+    callback tip(string, length, length, length, length, TipKind);
 
     width: lbl.preferred-width + 24px;
     height: lbl.preferred-height + 8px;
@@ -211,9 +212,9 @@ export component SetSaveButton inherits Rectangle {
         }
         changed has-hover => {
             if ta.has-hover {
-                root.tip(root.title, root.absolute-position.x, root.absolute-position.y, root.width, root.height);
+                root.tip(root.title, root.absolute-position.x, root.absolute-position.y, root.width, root.height, TipKind.name);
             } else {
-                root.tip("", 0px, 0px, 0px, 0px);
+                root.tip("", 0px, 0px, 0px, 0px, TipKind.icon);
             }
         }
     }
@@ -242,7 +243,7 @@ export component SetRowButton inherits Rectangle {
     out property <color> ink: Theme.text;
     out property <length> radius: SettingsShape.radius-sm;
     callback clicked();
-    callback tip(string, length, length, length, length);
+    callback tip(string, length, length, length, length, TipKind);
     property <bool> by-key;
     property <length> icon-room: root.icon != "" ? 17px : 0px;
     property <length> label-w: root.alt ? m2.preferred-width : m1.preferred-width;
@@ -353,9 +354,9 @@ export component SetRowButton inherits Rectangle {
         }
         changed has-hover => {
             if self.has-hover && root.title != "" {
-                root.tip(root.title, root.absolute-position.x, root.absolute-position.y, root.width, root.height);
+                root.tip(root.title, root.absolute-position.x, root.absolute-position.y, root.width, root.height, root.bare ? TipKind.icon : TipKind.name);
             } else if !self.has-hover {
-                root.tip("", 0px, 0px, 0px, 0px);
+                root.tip("", 0px, 0px, 0px, 0px, TipKind.icon);
             }
         }
     }

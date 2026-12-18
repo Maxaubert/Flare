@@ -1758,8 +1758,10 @@ fn tabs_in_the_top_row_buttons_at_the_right_one_row_above_the_terminal() {
     assert_eq!(f.log.borrow().close_clicks, 1);
 }
 
+/// Rule 1770: a tab's tip names its whole path, so it waits a short rest, then sits centred under the tab.
 #[test]
-fn a_tip_waits_a_second_and_is_centred_under_the_tab() {
+fn a_name_tip_waits_its_rest_and_is_centred_under_the_tab() {
+    use flare_tabs::tip_place::TIP_SHOW_MS;
     for s in [1.0_f32, 2.25] {
         let f = Fx::new(
             Opts::default()
@@ -1774,15 +1776,17 @@ fn a_tip_waits_a_second_and_is_centred_under_the_tab() {
         let tab_bottom = BAR_H - f.hair_phys() as f32 / s;
         f.h.move_to(x, y);
         f.h.advance(0);
-        f.clock.set(f.clock.get() + 999);
+        assert!(!f.h.comp.get_tip_visible(), "scale {s}: not at once");
+        f.clock.set(f.clock.get() + TIP_SHOW_MS - 1);
         f.ctl.borrow_mut().tick();
         assert!(
             !f.h.comp.get_tip_visible(),
-            "scale {s}: 999 ms is too early"
+            "scale {s}: {} ms is too early",
+            TIP_SHOW_MS - 1
         );
         f.clock.set(f.clock.get() + 2);
         f.ctl.borrow_mut().tick();
-        assert!(f.h.comp.get_tip_visible(), "scale {s}: 1001 ms shows it");
+        assert!(f.h.comp.get_tip_visible(), "scale {s}: after its rest");
         assert_eq!(f.h.comp.get_tip_text().as_str(), "C:\\w\\bravo");
         let centre = f.h.comp.get_tip_x() + f.h.comp.get_tip_w() / 2.0;
         assert!(
@@ -1803,6 +1807,133 @@ fn a_tip_waits_a_second_and_is_centred_under_the_tab() {
             "scale {s}: a press clears the tip"
         );
     }
+}
+
+/// Rule 1770: the + button has no words, so its tip shows in the very frame the hover lands, with no tick of the
+/// controller's timer.
+#[test]
+fn an_icon_tip_shows_on_the_first_hover_frame() {
+    for s in [1.0_f32, 1.5] {
+        let f = Fx::new(Opts::default().scale(s).saved(&["C:\\w\\a"]));
+        f.restore();
+        let (x, y) = f.plus_center();
+        f.park_pointer();
+        f.h.move_to(x, y);
+        f.h.advance(0);
+        assert!(f.h.comp.get_tip_visible(), "scale {s}: at once");
+        assert_eq!(
+            f.h.comp.get_tip_text(),
+            f.h.comp.get_new_tab_title(),
+            "scale {s}"
+        );
+        // Leaving takes it away when the round of hover changes is over.
+        f.park_pointer();
+        f.h.advance(0);
+        assert!(!f.h.comp.get_tip_visible(), "scale {s}: leaving hides it");
+    }
+}
+
+/// Rule 1770: from one tab straight onto the next, the next tab's tip shows at once (no new rest), and the leave of the
+/// first tab, told after the enter of the second, does not take it away.
+#[test]
+fn a_tip_follows_the_pointer_from_tab_to_tab_at_once() {
+    use flare_tabs::tip_place::TIP_SHOW_MS;
+    let f = Fx::new(Opts::default().saved(&["C:\\w\\a", "C:\\w\\bravo", "C:\\w\\c"]));
+    f.restore();
+    let (x0, y) = f.tab_center(0);
+    let (x1, _) = f.tab_center(1);
+    let edges = f.divider_edges(&f.h.render());
+    // The pointer rests on tab 0 until its tip shows.
+    f.h.move_to(x0, y);
+    f.h.advance(0);
+    f.clock.set(f.clock.get() + TIP_SHOW_MS);
+    f.ctl.borrow_mut().tick();
+    assert_eq!(f.h.comp.get_tip_text().as_str(), "C:\\w\\a");
+    // Then onto tab 1, through the shared edge: one move, no gap.
+    let edge = edges[1] as f32;
+    f.h.move_to(edge - 1.0, y);
+    f.h.advance(0);
+    f.h.move_to(edge + 1.0, y);
+    f.h.advance(0);
+    f.h.advance(0);
+    assert!(f.h.comp.get_tip_visible(), "the next tab's tip is up");
+    assert_eq!(f.h.comp.get_tip_text().as_str(), "C:\\w\\bravo");
+    f.h.move_to(x1, y);
+    f.h.advance(0);
+    f.h.advance(0);
+    assert!(f.h.comp.get_tip_visible(), "and stays");
+}
+
+/// Rule 1770: a tip is drawn at its final place from its first shown frame; it never slides from the last tip's place
+/// nor leans in (the quick view's logo tips moved a couple of px after they showed).
+#[test]
+fn a_tip_never_moves_after_its_first_frame() {
+    let f = Fx::new(Opts::default().saved(&["C:\\w\\a", "C:\\w\\bravo"]));
+    f.restore();
+    let (tx, ty) = f.tab_center(0);
+    let (px, py) = f.plus_center();
+    let still = |what: &str| {
+        let at = (f.h.comp.get_tip_x(), f.h.comp.get_tip_y());
+        for step in [0, 8, 16, 40, 200] {
+            f.h.advance(step);
+            let drawn = (f.h.comp.get_tip_drawn_x(), f.h.comp.get_tip_drawn_y());
+            assert_eq!(
+                drawn, at,
+                "{what}: drawn at {drawn:?}, placed at {at:?}, after {step} ms more"
+            );
+        }
+    };
+    // An icon tip, then a name tip somewhere else (after the first went), then the icon's again.
+    f.h.move_to(px, py);
+    f.h.advance(0);
+    assert!(f.h.comp.get_tip_visible());
+    still("the + button's tip");
+    f.park_pointer();
+    f.h.advance(500);
+    f.h.move_to(tx, ty);
+    f.h.advance(0);
+    f.clock.set(f.clock.get() + 5_000);
+    f.ctl.borrow_mut().tick();
+    assert!(f.h.comp.get_tip_visible());
+    still("the tab's tip");
+    f.h.move_to(px, py);
+    f.h.advance(0);
+    f.h.advance(0);
+    assert!(f.h.comp.get_tip_visible());
+    assert_eq!(f.h.comp.get_tip_text(), f.h.comp.get_new_tab_title());
+    still("the + button's tip again, straight from the tab's");
+}
+
+/// Rule 1773: moving over the same icon keeps its tip (the window tells the controller every move); the wheel takes it
+/// away, and an item under the still pointer shows no tip until the pointer moves again.
+#[test]
+fn a_move_keeps_a_tip_and_the_wheel_quiets_tips_until_the_next_move() {
+    let f = Fx::new(Opts::default().saved(&["C:\\w\\a"]));
+    f.restore();
+    let (px, py) = f.plus_center();
+    f.park_pointer();
+    f.h.move_to(px, py);
+    f.h.advance(0);
+    assert!(f.h.comp.get_tip_visible());
+    for dx in [1.0, 2.0, 3.0] {
+        f.ctl.borrow_mut().on_cursor(px + dx, py);
+        f.h.move_to(px + dx, py);
+        f.h.advance(0);
+        f.h.advance(0);
+        assert!(f.h.comp.get_tip_visible(), "still up after a {dx} px move");
+    }
+    // The wheel: the tip goes.
+    f.ctl.borrow_mut().tip_wheel();
+    assert!(!f.h.comp.get_tip_visible(), "the wheel hides it");
+    // An item that comes under the still pointer (here: the pointer leaves and comes back with no move told) waits.
+    f.park_pointer();
+    f.h.advance(0);
+    f.h.move_to(px, py);
+    f.h.advance(0);
+    f.h.advance(0);
+    assert!(!f.h.comp.get_tip_visible(), "quiet until the pointer moves");
+    f.ctl.borrow_mut().on_cursor(px, py);
+    assert!(f.h.comp.get_tip_visible(), "a move shows it");
 }
 
 #[test]

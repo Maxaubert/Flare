@@ -9,6 +9,7 @@ import { SetOption, SetRow, SetButton, RowLook } from "types.slint";
 import { SetRowButton } from "controls.slint";
 import { SetSelect } from "select.slint";
 import { SetSubtext } from "row.slint";
+import { TipKind } from "../tip.slint";
 
 // The simple-icons outlines PT's VendorMark draws (CC0), on a 24 unit box.
 export global DictVendor {
@@ -114,7 +115,7 @@ export component DictMicField inherits HorizontalLayout {
     in property <bool> open;
     callback test-clicked();
     callback open-request(length, length, length, length);
-    callback tip(string, length, length, length, length);
+    callback tip(string, length, length, length, length, TipKind);
     out property <length> track-x: track.absolute-position.x;
     out property <length> track-y: track.absolute-position.y;
     out property <length> track-w: track.width;
@@ -151,9 +152,9 @@ export component DictMicField inherits HorizontalLayout {
             ta := TouchArea {
                 changed has-hover => {
                     if self.has-hover && root.testing {
-                        root.tip("Speak: the bar should move", root.absolute-position.x, root.absolute-position.y, root.width, root.height);
+                        root.tip("Speak: the bar should move", root.absolute-position.x, root.absolute-position.y, root.width, root.height, TipKind.icon);
                     } else if !self.has-hover {
-                        root.tip("", 0px, 0px, 0px, 0px);
+                        root.tip("", 0px, 0px, 0px, 0px, TipKind.icon);
                     }
                 }
             }
@@ -187,7 +188,7 @@ export component DictMicField inherits HorizontalLayout {
 // and the same one line as the download question on hover (PT LimitedMark).
 export component DictLimitedMark inherits Rectangle {
     in property <string> text;
-    callback tip(string, length, length, length, length);
+    callback tip(string, length, length, length, length, TipKind);
     width: 24px;
     height: 24px;
     accessible-role: image;
@@ -210,9 +211,9 @@ export component DictLimitedMark inherits Rectangle {
     TouchArea {
         changed has-hover => {
             if self.has-hover {
-                root.tip(root.text, root.absolute-position.x, root.absolute-position.y, root.width, root.height);
+                root.tip(root.text, root.absolute-position.x, root.absolute-position.y, root.width, root.height, TipKind.icon);
             } else {
-                root.tip("", 0px, 0px, 0px, 0px);
+                root.tip("", 0px, 0px, 0px, 0px, TipKind.icon);
             }
         }
     }
@@ -252,7 +253,7 @@ export component DictModelRow inherits Rectangle {
     in property <bool> first;
     // The id of the button pressed.
     callback pressed(string);
-    callback tip(string, length, length, length, length);
+    callback tip(string, length, length, length, length, TipKind);
     // What the row drew, said once it is built and again whenever any of it changes (the e2e reads it).
     callback look(RowLook);
     property <bool> active: root.data.state == "active";
@@ -367,7 +368,7 @@ export component DictModelRow inherits Rectangle {
                 SetSubtext {
                     text: root.data.sub;
                     warn: root.data.warn;
-                    tip(a, b, c, d, e) => { root.tip(a, b, c, d, e); }
+                    tip(a, b, c, d, e, tk) => { root.tip(a, b, c, d, e, tk); }
                 }
             }
             // The controls: the download's bar and percentage, then up to two buttons. Not a layout of repeaters:
@@ -422,7 +423,7 @@ export component DictModelRow inherits Rectangle {
                     icon: root.data.buttons[0].id == "uninstall" ? "M6 6l12 12M18 6L6 18" : "";
                     title: (root.data.buttons[0].id == "uninstall" || root.data.buttons[0].id == "disable") ? root.data.button-title : "";
                     clicked => { root.pressed(root.data.buttons[0].id); }
-                    tip(t, x, y, w, h) => { root.tip(t, x, y, w, h); }
+                    tip(t, x, y, w, h, tk) => { root.tip(t, x, y, w, h, tk); }
                 }
                 b1 := SetRowButton {
                     visible: ctrls.has1;
@@ -435,7 +436,7 @@ export component DictModelRow inherits Rectangle {
                     icon: root.data.buttons[1].id == "uninstall" ? "M6 6l12 12M18 6L6 18" : "";
                     title: (root.data.buttons[1].id == "uninstall" || root.data.buttons[1].id == "disable") ? root.data.button-title : "";
                     clicked => { root.pressed(root.data.buttons[1].id); }
-                    tip(t, x, y, w, h) => { root.tip(t, x, y, w, h); }
+                    tip(t, x, y, w, h, tk) => { root.tip(t, x, y, w, h, tk); }
                 }
             }
         }
@@ -664,14 +665,14 @@ export component DictationPageControls inherits Window {
         label: "Microphone";
         test-clicked => { root.log += " test"; }
         open-request(x, y, w, h) => { root.log += " mic-menu"; }
-        tip(t, x, y, w, h) => { root.tips += 1; root.tip-text = t; }
+        tip(t, x, y, w, h, tk) => { root.tips += 1; root.tip-text = t; }
     }
     lim := DictLimitedMark {
         x: 20px;
         y: 120px;
         visible: root.limited;
         text: "This model doesn't support all languages.";
-        tip(t, x, y, w, h) => { root.tips += 1; root.tip-text = t; }
+        tip(t, x, y, w, h, tk) => { root.tips += 1; root.tip-text = t; }
     }
     panel := Rectangle {
         x: 20px;
@@ -692,7 +693,7 @@ export component DictationPageControls inherits Window {
             data: root.row-a;
             pressed(b) => { root.log += " a:" + b; }
             look(l) => { root.look-a = l; }
-            tip(t, x, y, w, h) => { root.tips += 1; root.tip-text = t; }
+            tip(t, x, y, w, h, tk) => { root.tips += 1; root.tip-text = t; }
         }
         rb := DictModelRow {
             x: Px.hair();
@@ -702,7 +703,7 @@ export component DictationPageControls inherits Window {
             first: false;
             data: root.row-b;
             pressed(b) => { root.log += " b:" + b; }
-            tip(t, x, y, w, h) => { root.tips += 1; root.tip-text = t; }
+            tip(t, x, y, w, h, tk) => { root.tips += 1; root.tip-text = t; }
         }
         rc := DictModelRow {
             x: Px.hair();
@@ -713,7 +714,7 @@ export component DictationPageControls inherits Window {
             data: root.row-c;
             pressed(b) => { root.log += " c:" + b; }
             look(l) => { root.look-c = l; }
-            tip(t, x, y, w, h) => { root.tips += 1; root.tip-text = t; }
+            tip(t, x, y, w, h, tk) => { root.tips += 1; root.tip-text = t; }
         }
     }
     ask := DictAsk {

@@ -10,6 +10,7 @@ import { Glyphs } from "glyphs.slint";
 import { ViewThumb } from "scrollbar.slint";
 import { ChangesView, ConvoFileRow, ConvoDiffRow } from "convo.slint";
 import { FindBar } from "find.slint";
+import { TipKind } from "tip.slint";
 
 // The header's close button: 20 px, the glyph 10 px, as the tab strip's close.
 component PanelClose inherits Rectangle {
@@ -480,7 +481,7 @@ component WebBar inherits Rectangle {
     in property <bool> more-open;
     callback more-clicked(length, length, length);
     // Its tooltip ("More"): the text, or "" when the pointer left, and the button's box in the window.
-    callback more-tip(string, length, length, length, length);
+    callback more-tip(string, length, length, length, length, TipKind);
     // Below 200 px (the draw mode's room rule) it gives way, so the address field keeps room to read.
     property <bool> more-shown: root.width >= 200px && (root.open-in != "" || root.draw-shown);
     out property <bool> more-visible: root.more-shown;
@@ -600,11 +601,11 @@ component WebBar inherits Rectangle {
         label: "More";
         on: root.more-open;
         activated => {
-            root.more-tip("", 0px, 0px, 0px, 0px);
+            root.more-tip("", 0px, 0px, 0px, 0px, TipKind.icon);
             root.more-clicked(self.absolute-position.x + self.width, self.absolute-position.y, self.absolute-position.y + self.height);
         }
         hovered(on) => {
-            root.more-tip(on ? "More" : "", self.absolute-position.x, self.absolute-position.y, self.width, self.height);
+            root.more-tip(on ? "More" : "", self.absolute-position.x, self.absolute-position.y, self.width, self.height, TipKind.icon);
         }
     }
     close-btn := WebButton {
@@ -978,7 +979,7 @@ export component PanelSlot inherits Rectangle {
     // and foot in the window (the menu drops from there), and its tooltip.
     in property <bool> web-more-open;
     callback web-more-clicked(length, length, length);
-    callback web-more-tip(string, length, length, length, length);
+    callback web-more-tip(string, length, length, length, length, TipKind);
     out property <bool> web-more-visible: root.open && root.bar-only && web-bar.more-visible;
     out property <length> web-more-x: web-bar.more-x;
     out property <length> web-more-y: web-bar.more-y;
@@ -1265,7 +1266,7 @@ export component PanelSlot inherits Rectangle {
             draw-shown: root.draw-shown;
             more-open: root.web-more-open;
             more-clicked(r, t, b) => { root.web-more-clicked(r, t, b); }
-            more-tip(s, x, y, w, h) => { root.web-more-tip(s, x, y, w, h); }
+            more-tip(s, x, y, w, h, tk) => { root.web-more-tip(s, x, y, w, h, tk); }
             loading: root.web-loading;
             can-back: root.web-can-back;
             can-forward: root.web-can-forward;

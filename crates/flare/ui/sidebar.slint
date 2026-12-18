@@ -8,6 +8,7 @@ import { MarkRing, MarkBar, AgentIcon } from "tabmark.slint";
 import { LoadingRing } from "tabs.slint";
 import { DecorPill, PluginChip } from "decor.slint";
 import { PluginSections } from "plugin_sections.slint";
+import { TipKind } from "tip.slint";
 
 // One 46 px slot of the column; the visible card moves inside it by the carry offset.
 component SideRow inherits Rectangle {
@@ -19,7 +20,7 @@ component SideRow inherits Rectangle {
     callback drag-released();
     callback closed();
     callback tab-menu(length, length);
-    callback tip(string, length, length, length, length);
+    callback tip(string, length, length, length, length, TipKind);
     // A plugin's hover button (plugins phase 4) was clicked: its place, 0 or 1.
     callback hover-action(int);
 
@@ -65,7 +66,7 @@ component SideRow inherits Rectangle {
             pointer-event(e) => {
                 if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
                     root.left-held = true;
-                    root.tip("", 0px, 0px, 0px, 0px);
+                    root.tip("", 0px, 0px, 0px, 0px, TipKind.icon);
                     root.press(self.mouse-y + card.absolute-position.y);
                 } else if (e.kind == PointerEventKind.up) {
                     if (e.button == PointerEventButton.left) {
@@ -86,9 +87,9 @@ component SideRow inherits Rectangle {
             changed has-hover => {
                 if (self.has-hover && !self.pressed) {
                     root.tip(root.tab.tip != "" ? root.tab.tip : root.tab.label,
-                        card.absolute-position.x, card.absolute-position.y, card.width, card.height);
+                        card.absolute-position.x, card.absolute-position.y, card.width, card.height, TipKind.name);
                 } else if (!self.has-hover && !xta.has-hover) {
-                    root.tip("", 0px, 0px, 0px, 0px);
+                    root.tip("", 0px, 0px, 0px, 0px, TipKind.icon);
                 }
             }
         }
@@ -187,7 +188,7 @@ component SideRow inherits Rectangle {
             off: root.tab.hov1-off;
             ink: Theme.side-text;
             clicked => { root.hover-action(0); }
-            tip(t, x, y, w, h) => { root.tip(t, x, y, w, h); }
+            tip(t, x, y, w, h, tk) => { root.tip(t, x, y, w, h, tk); }
         }
         hb2 := PluginChip {
             x: hb1.x + 22px + 3px;
@@ -200,7 +201,7 @@ component SideRow inherits Rectangle {
             off: root.tab.hov2-off;
             ink: Theme.side-text;
             clicked => { root.hover-action(1); }
-            tip(t, x, y, w, h) => { root.tip(t, x, y, w, h); }
+            tip(t, x, y, w, h, tk) => { root.tip(t, x, y, w, h, tk); }
         }
 
         // The end: the loading ring or the mark ring when there is one, and the X.
@@ -305,7 +306,7 @@ export component TabSidebar inherits Rectangle {
     callback find-escape();
     callback grip-moved(length);
     callback grip-released(length);
-    callback tip(string, length, length, length, length);
+    callback tip(string, length, length, length, length, TipKind);
     callback hover-action(string, int);
     callback plugin-fold(string);
     callback plugin-header-menu(string, length, length);
@@ -446,7 +447,7 @@ export component TabSidebar inherits Rectangle {
                         drag-released => { root.drag-released(); }
                         closed => { root.closed(row.id); }
                         tab-menu(x, y) => { root.tab-menu(row.id, x, y); }
-                        tip(t, x, y, w, h) => { root.tip(t, x, y, w, h); }
+                        tip(t, x, y, w, h, tk) => { root.tip(t, x, y, w, h, tk); }
                         hover-action(n) => { root.hover-action(row.id, n); }
                     }
                 }
@@ -473,7 +474,7 @@ export component TabSidebar inherits Rectangle {
                         fold(s) => { root.plugin-fold(s); }
                         header-menu(s, x, y) => { root.plugin-header-menu(s, x, y); }
                         item(s, i, b) => { root.plugin-item(s, i, b); }
-                        tip(t, x, y, w, h) => { root.tip(t, x, y, w, h); }
+                        tip(t, x, y, w, h, tk) => { root.tip(t, x, y, w, h, tk); }
                     }
                 }
             }
@@ -548,9 +549,9 @@ export component TabSidebar inherits Rectangle {
                         }
                         changed has-hover => {
                             if (self.has-hover) {
-                                root.tip(root.new-tab-title, self.absolute-position.x, self.absolute-position.y, self.width, self.height);
+                                root.tip(root.new-tab-title, self.absolute-position.x, self.absolute-position.y, self.width, self.height, TipKind.icon);
                             } else {
-                                root.tip("", 0px, 0px, 0px, 0px);
+                                root.tip("", 0px, 0px, 0px, 0px, TipKind.icon);
                             }
                         }
                     }
@@ -591,9 +592,9 @@ export component TabSidebar inherits Rectangle {
                             }
                             changed has-hover => {
                                 if (self.has-hover) {
-                                    root.tip(root.folder-title, self.absolute-position.x, self.absolute-position.y, self.width, self.height);
+                                    root.tip(root.folder-title, self.absolute-position.x, self.absolute-position.y, self.width, self.height, TipKind.icon);
                                 } else {
-                                    root.tip("", 0px, 0px, 0px, 0px);
+                                    root.tip("", 0px, 0px, 0px, 0px, TipKind.icon);
                                 }
                             }
                         }
@@ -715,7 +716,7 @@ export component TabSidebarPreview inherits Window {
     callback find-escape();
     callback grip-moved(length);
     callback grip-released(length);
-    callback tip(string, length, length, length, length);
+    callback tip(string, length, length, length, length, TipKind);
     callback hover-action(string, int);
     callback plugin-fold(string);
     callback plugin-header-menu(string, length, length);
@@ -757,6 +758,6 @@ export component TabSidebarPreview inherits Window {
         find-escape => { root.find-escape(); }
         grip-moved(w) => { root.grip-moved(w); }
         grip-released(w) => { root.grip-released(w); }
-        tip(t, x, y, w, h) => { root.tip(t, x, y, w, h); }
+        tip(t, x, y, w, h, tk) => { root.tip(t, x, y, w, h, tk); }
     }
 }

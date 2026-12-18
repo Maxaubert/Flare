@@ -2880,6 +2880,22 @@ Four gaps of a remote tab closed, owner approved 2026-11-13 (rule 1213). Contrac
   Preview chip, whose tooltip shows the server's origin that its label leaves out (rule 1201). Held by
   `hovering_the_build_ready_chip_shows_no_tooltip` and `hovering_the_update_chip_shows_no_tooltip`.
 
+## Tooltip timing, 2026-12-18
+
+- **An icon's tooltip shows at once; a name's waits half a second.** Max, 2026-12-18. A control with no words (an icon
+  button, a swatch, the quick view's logos, an icon tab) shows its tip in the frame the pointer lands. A tip that shows
+  words the item already has, in full or with more (a tab's whole path, cut sub text in Settings, a sidebar row, the
+  Preview chip), waits 500 ms. Once a tip is open, moving to the next item shows its tip at once, also across a small
+  gap (300 ms); a press, a key or the wheel ends that. Every place that asks for a tip says which kind it is.
+- **Moving straight from one tab onto the next shows the next tab's tip.** It showed none before: the first tab's
+  leave arrived after the second tab's request and took it away.
+- **A tip no longer moves after it shows.** It used to slide from where the last tip had been and lean 2 px in from
+  its side (the quick view's Codex tip moved a couple of px). It is now drawn at its place from its first frame and
+  only fades in.
+- **Moving over an item keeps its tip; the wheel hides it.** A tip used to go at the first pointer move. Now it goes
+  when the pointer leaves its item, on a press, a key or the wheel. After the wheel, no tip shows until the pointer
+  moves again. Rules 1770 to 1773.
+
 ## The Mac's UI font matches Windows, 2026-11-13
 
 - **macOS draws the UI in Flare Selawik, Windows keeps Segoe UI.** Max chose Selawik on the Mac after a side by side

@@ -60,7 +60,7 @@ use flare_tabs::reveal::Point;
 use flare_tabs::tab_drag::Release;
 use flare_tabs::tabs::{Pending, TabKind};
 use flare_tabs::tabs_store::TabsStore;
-use flare_tabs::tip_place::{BoxF, TipSide};
+use flare_tabs::tip_place::{BoxF, TipKind, TipSide};
 use flare_term::click_caret::MouseTracking;
 use flare_term::emulator::TermEvent;
 use flare_term::handle::TermHandle;
@@ -387,6 +387,14 @@ impl MarkClock {
 }
 
 /// A row's mark state integer back to the state (0 is none).
+/// A tooltip's kind as the UI says it (rule 1770).
+fn tip_kind(k: crate::TipKind) -> TipKind {
+    match k {
+        crate::TipKind::Icon => TipKind::Icon,
+        crate::TipKind::Name => TipKind::Name,
+    }
+}
+
 fn mark_state_of(n: i32) -> Option<MarkState> {
     match n {
         1 => Some(MarkState::Working),
@@ -497,6 +505,9 @@ pub struct AppCtl {
     model: TabModel,
     sidebar: SidebarCtl,
     tips: TipHost,
+    /// Ends a round of tooltip hover changes (rule 1770): a zero timer, so it runs after every change handler of the
+    /// round and before the next round's.
+    tip_round: slint::Timer,
     strip_drag: StripDrag,
     side_drag: SideDrag,
     /// The tab a press landed on (a click that never travels picks it).
@@ -1123,6 +1134,7 @@ impl AppCtl {
             deps,
             model,
             tips: TipHost::new(),
+            tip_round: slint::Timer::default(),
             strip_drag: StripDrag::new(),
             side_drag: SideDrag::new(),
             pressed: None,
@@ -1599,18 +1611,25 @@ impl AppCtl {
             app,
             rc,
             on_tip_request,
-            |c, t: SharedString, x: f32, y: f32, w: f32, h: f32| c.tip_request(&t, x, y, w, h)
+            |c, t: SharedString, x: f32, y: f32, w: f32, h: f32, k: crate::TipKind| c.tip_request(
+                &t,
+                x,
+                y,
+                w,
+                h,
+                tip_kind(k)
+            )
         );
         // The Settings view's tooltips go the same way as every other surface's.
         {
             let weak = Rc::downgrade(rc);
-            // untimed: a tooltip request only records the hover and returns at once
+            // untimed: a tooltip request records the hover and at most places one bubble
             app.global::<SettingsBridge>().on_tip(
-                move |t: SharedString, x: f32, y: f32, w: f32, h: f32| {
+                move |t: SharedString, x: f32, y: f32, w: f32, h: f32, k: crate::TipKind| {
                     if let Some(rc) = weak.upgrade()
                         && let Ok(mut c) = rc.try_borrow_mut()
                     {
-                        c.tip_request(&t, x, y, w, h);
+                        c.tip_request(&t, x, y, w, h, tip_kind(k));
                     }
                 },
             );
@@ -1623,13 +1642,13 @@ impl AppCtl {
         }
         {
             let weak = Rc::downgrade(rc);
-            // untimed: a tooltip request only records the hover and returns at once
+            // untimed: a tooltip request records the hover and at most places one bubble
             app.global::<HelpBridge>().on_tip(
-                move |t: SharedString, x: f32, y: f32, w: f32, h: f32| {
+                move |t: SharedString, x: f32, y: f32, w: f32, h: f32, k: crate::TipKind| {
                     if let Some(rc) = weak.upgrade()
                         && let Ok(mut c) = rc.try_borrow_mut()
                     {
-                        c.tip_request(&t, x, y, w, h);
+                        c.tip_request(&t, x, y, w, h, tip_kind(k));
                     }
                 },
             );
@@ -1694,8 +1713,8 @@ impl AppCtl {
             app,
             rc,
             on_panel_web_more_tip,
-            |c, t: SharedString, x: f32, y: f32, w: f32, h: f32| {
-                c.tip_request_toward(&t, x, y, w, h, Some(TipSide::Left));
+            |c, t: SharedString, x: f32, y: f32, w: f32, h: f32, k: crate::TipKind| {
+                c.tip_request_toward(&t, x, y, w, h, tip_kind(k), Some(TipSide::Left));
             }
         );
         bind!(app, rc, on_panel_pressed, |c| c.panel_focus_seen = true);
@@ -3627,12 +3646,15 @@ impl AppCtl {
     // ---- tooltips ---------------------------------------------------------------------------------------
 
     /// A tooltip where tips usually go: right of a vertical sidebar's items, else below.
-    fn tip_request(&mut self, text: &str, x: f32, y: f32, w: f32, h: f32) {
-        self.tip_request_toward(text, x, y, w, h, None);
+    fn tip_request(&mut self, text: &str, x: f32, y: f32, w: f32, h: f32, kind: TipKind) {
+        self.tip_request_toward(text, x, y, w, h, kind, None);
     }
 
     /// A tooltip on the side `side` asks for (still flipped when there is no room), or where tips usually go. The web
     /// bar's More button asks for the left (rule 1389): below it is the page's own window, which would hide the tip.
+    /// A tip that is due at once (an icon's, or a name's while a tip is open) shows here, in the same frame as the
+    /// hover (rule 1770); an empty text is a leave, settled when the round of hover changes is over.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn tip_request_toward(
         &mut self,
         text: &str,
@@ -3640,13 +3662,23 @@ impl AppCtl {
         y: f32,
         w: f32,
         h: f32,
+        kind: TipKind,
         side: Option<TipSide>,
     ) {
+        let now = self.now();
         if text.is_empty() {
-            self.clear_tip();
+            let none = BoxF {
+                left: 0.0,
+                top: 0.0,
+                width: 0.0,
+                height: 0.0,
+            };
+            self.tips.request(text, none, TipSide::Below, kind, now);
+            self.tip_round_end();
+            // The tick settles the round if the zero timer could not (rule 1774).
+            self.kick();
             return;
         }
-        let now = self.now();
         let side_width = self.sidebar.view(self.scale, now).width_css as f32;
         let prefer = match side {
             Some(s) => s,
@@ -3659,8 +3691,43 @@ impl AppCtl {
             width: f64::from(w),
             height: f64::from(h),
         };
-        self.tips.request(text, item, prefer, now);
+        self.tips.request(text, item, prefer, kind, now);
+        self.tip_round_end();
+        if !self.tips.shown() {
+            // The last item's tip goes as this one's is asked for; this one shows now or after its rest.
+            if let Some(app) = self.app() {
+                app.set_tip_visible(false);
+            }
+            self.tip_tick(now);
+        }
         self.kick();
+    }
+
+    /// Settles this round of hover changes once its change handlers are all done (the zero timer runs at the top of the
+    /// next event loop turn, before that turn's handlers).
+    fn tip_round_end(&mut self) {
+        if self.tip_round.running() {
+            return;
+        }
+        let weak = self.me.clone();
+        self.tip_round
+            .start(slint::TimerMode::SingleShot, Duration::ZERO, move || {
+                if let Some(rc) = weak.upgrade()
+                    && let Ok(mut c) = rc.try_borrow_mut()
+                {
+                    c.tip_settle();
+                }
+            });
+    }
+
+    /// The round is over: a leave with no new tip beside it takes the tip away.
+    fn tip_settle(&mut self) {
+        let now = self.now();
+        if self.tips.settle(now)
+            && let Some(app) = self.app()
+        {
+            app.set_tip_visible(false);
+        }
     }
 
     fn clear_tip(&mut self) {
@@ -3670,7 +3737,19 @@ impl AppCtl {
         }
     }
 
+    /// The wheel turned (rule 1773): the tip goes, and items scrolled under a still pointer show none until it moves.
+    pub fn tip_wheel(&mut self) {
+        self.clear_tip();
+        self.tips.quiet();
+    }
+
+    /// Shows the waited-on tip once it is due: measured with its text in place, then placed, then shown, so its first
+    /// frame is already its final place (rule 1770).
     fn tip_tick(&mut self, now: u64) {
+        // A round the zero timer could not settle (the controller was busy) settles on the next tick.
+        if self.tips.unsettled() && !self.tip_round.running() {
+            self.tip_settle();
+        }
         let Some(due) = self.tips.next_due() else {
             return;
         };
@@ -3681,7 +3760,6 @@ impl AppCtl {
         let Some(text) = self.tips.text().map(str::to_string) else {
             return;
         };
-        // The tip is measured with its text in place, then placed.
         app.set_tip_text(text.as_str().into());
         let size = (f64::from(app.get_tip_w()), f64::from(app.get_tip_h()));
         let win = app.window().size();
@@ -5070,6 +5148,8 @@ impl AppCtl {
         [
             self.sidebar.next_due(),
             self.tips.next_due(),
+            // A round of hover changes the zero timer has not settled yet (rule 1774).
+            self.tips.unsettled().then(|| self.now()),
             term,
             self.hub.next_due(),
             self.skeleton_due(),
@@ -5364,11 +5444,20 @@ impl AppCtl {
     }
 
     /// The pointer in window css pixels.
+    /// A move no longer hides a shown tip (rule 1773): an icon's tip shows at once, so the next pixel of travel over
+    /// the same icon would take it away for good. Its item's leave hides it. A move ends the quiet after a wheel.
     pub fn on_cursor(&mut self, x_css: f32, y_css: f32) {
-        if self.tips.shown() {
-            self.clear_tip();
-        }
         let now = self.now();
+        // An item that went or moved under a still pointer never tells its leave: the tip goes once the pointer is
+        // well away from it (rule 1774).
+        if self.tips.strayed(f64::from(x_css), f64::from(y_css), now)
+            && let Some(app) = self.app()
+        {
+            app.set_tip_visible(false);
+        }
+        if self.tips.moved() {
+            self.tip_tick(now);
+        }
         self.sidebar.pointer(
             Some(Point {
                 x: f64::from(x_css),

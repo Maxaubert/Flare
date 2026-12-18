@@ -234,7 +234,7 @@ fn the_close_button_has_a_tip_and_closes_and_the_pointer_holds_the_notice() {
                 .on_plugin_notice_closed(move |id| v.borrow_mut().push(id.to_string()));
             let v = tips.clone();
             h.comp
-                .on_tip_request(move |t, _, _, _, _| v.borrow_mut().push(t.to_string()));
+                .on_tip_request(move |t, _, _, _, _, _| v.borrow_mut().push(t.to_string()));
         }
         set(&h, vec![row("vault", TEXT, true, branded())]);
         let (x, y, w, nh) = first(&h);
