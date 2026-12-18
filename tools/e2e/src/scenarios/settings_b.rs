@@ -538,6 +538,12 @@ pub fn accent_ask(ctx: &mut Ctx) -> Result<(), String> {
         return Ok(());
     }
 
+    // An unsaved mark colour first, so a theme switch below asks (rule 1775: window picks alone do not). The
+    // Mark colours are drawn with the Bar marks only.
+    let _ = driver::pick_seg(ctx, &mut app, "agent-indicator", &["minimal"]);
+    fill_row_colour(ctx, &mut app, "agent-color", "#C0FFEE");
+    let _ = goto_page(ctx, &mut app, "appearance");
+
     // PT: a red accent lights Save changes.
     let filled = fill_row_colour(ctx, &mut app, "window-accent", "#ff0000");
     let lit = ctx.until("a red accent lights Save changes", 4_000, &mut || {
@@ -557,10 +563,8 @@ pub fn accent_ask(ctx: &mut Ctx) -> Result<(), String> {
         format!("Save changes is red with white text (paint {paint:?}, ink {ink})"),
     );
 
-    // PT: picking another theme asks first. Flare keeps the window picks across a switch (rule 1775), so an
-    // unsaved mark colour is what asks.
-    fill_row_colour(ctx, &mut app, "agent-color", "#C0FFEE");
-    let _ = goto_page(ctx, &mut app, "appearance");
+    // PT: picking another theme asks first. Flare keeps the window picks across a switch (rule 1775), so the
+    // unsaved mark colour typed first is what asks.
     let picked = pick_card(ctx, &mut app, "graphite");
     let asked = ctx.until("picking another theme asks first", 4_000, &mut || {
         ask_open(&mut app)

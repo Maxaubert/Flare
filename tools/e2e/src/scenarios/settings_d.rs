@@ -1151,9 +1151,13 @@ pub fn accent(ctx: &mut Ctx) -> Result<(), String> {
         rgb_eq(pale_knob, BLACK) && pale_r < 2.0,
         format!("there it flips to black: white would read {pale_r:.2}:1"),
     );
-    // Back to PT Default first. The switch keeps the picked accent (rule 1775), so the deep checks write
-    // their own accent over it.
+    // Back to PT Default first. The switch keeps the picked accent (rule 1775), so Theme in the Accent menu
+    // lets it go and the deep checks start from no pick, as they did when the switch dropped it.
     driver::pick_theme(ctx, &mut app, "pt-default");
+    let _ = driver::choose_option(ctx, &mut app, "window-accent", "theme");
+    wait_for(4_000, &mut || {
+        stored(&profile, "flare.window.accent").is_none()
+    });
     fill_row_colour(ctx, &mut app, "window-accent", "#2a2c30");
     hold(ctx, 200);
     let deep_solid = rgb_of(&tok(&mut app, "switch_knob"));
