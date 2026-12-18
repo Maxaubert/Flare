@@ -3920,15 +3920,15 @@ impl AppCtl {
             self.quiet_prompt_seen(&tab);
         }
         let option_as_meta = self.option_as_meta();
-        // Agent hotkeys with Claude in front: the prompt is a text box (rule 1235). Only Claude: Flare knows no
-        // other agent's editor keys.
+        // Agent hotkeys with an agent in front: its prompt is a text box (rule 1235), read and edited as that agent's row
+        // of `flare_term::prompt_keys::AgentPrompt` says.
         // The keys are this machine's; the editor keys sent are those of the system the agent runs on (rule 1391).
         let shell_os = self.shell_key_os(&front.id);
         if ctx.agent_keys
-            && armed == Some(flare_agent::kinds::AgentKind::Claude)
+            && let Some(agent) = armed
             && let Some(KeyDone::Handled) =
                 self.term
-                    .prompt_key(&info, ev, self.key_os, shell_os, option_as_meta)
+                    .prompt_key(&info, agent, ev, self.key_os, shell_os, option_as_meta)
         {
             self.push_term();
             self.wake_term();
@@ -11514,7 +11514,144 @@ two",
             f.ctl.borrow().agent_view.armed(&f.ids()[0]) == Some(AgentKind::Codex)
         });
         assert_eq!(f.key(shift_enter()), KeyOutcome::Consumed);
-        wait_for(b"\\\r");
+        wait_for(b"\x1b\r");
+    }
+
+    /// Bytes recorded from the real Claude Code 2.1.346 (`flare-term/tests/fixtures/claude_box`, rule 1570).
+    fn recorded(name: &str) -> Vec<u8> {
+        recorded_from("claude", name)
+    }
+
+    fn recorded_from(agent: &str, name: &str) -> Vec<u8> {
+        let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("../flare-term/tests/fixtures/{agent}_box"))
+            .join(format!("{name}.raw"));
+        std::fs::read(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display())) // sync-ok: test code only
+    }
+
+    /// The recording less its title sequences (`ESC ] 0 ; ... ESC \`): only the poll can arm the tab then.
+    fn without_titles(raw: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(raw.len());
+        let mut i = 0;
+        while i < raw.len() {
+            if raw[i..].starts_with(b"\x1b]0;")
+                && let Some(end) = raw[i..].windows(2).position(|w| w == b"\x1b\\")
+            {
+                i += end + 2;
+                continue;
+            }
+            out.push(raw[i]);
+            i += 1;
+        }
+        out
+    }
+
+    /// Max, 2026-12-13: with Flare hotkeys on, Ctrl+A went to the line's start in Claude. Every live Claude session is
+    /// named, and a named session's box carries the name in its top rule, which the reader did not take for a rule
+    /// (rule 1570). Here the recorded screens arm Claude the way the app does, by the title Claude prints or by the
+    /// process poll, never by hand, and Ctrl+A selects the prompt.
+    #[test]
+    fn ctrl_a_selects_a_recorded_claude_prompt_armed_by_detection() {
+        for (name, cols, by_title, want) in [
+            ("named-120-typed", 120, true, "hello world"),
+            (
+                "named-120-two-lines",
+                120,
+                false,
+                "hello world\nsecond line",
+            ),
+            ("named-60-two-lines", 60, true, "hello world\nsecond line"),
+            ("plain-120-typed", 120, true, "hello world"),
+            // Claude's native cursor (rule 1618): no reverse-video caret on the screen.
+            ("native-typed", 120, true, "hello world"),
+            ("native-typed-unfocused", 120, false, "hello world"),
+            ("native-running-typed", 120, true, "hello world"),
+            ("native-caret-inside", 120, true, "hello world\nsecond line"),
+            ("native-slash-menu", 120, true, "/mod"),
+        ] {
+            let f = fx();
+            set_agent_keys(&f.prefs, true);
+            let a = f.open_tabs(&["C:\\a"])[0].clone();
+            let h = f.ctl.borrow().deps.host.handle(&a).unwrap();
+            h.resize(cols, 40);
+            let raw = recorded(name);
+            let raw = if by_title {
+                raw
+            } else {
+                let mut c = f.ctl.borrow_mut();
+                c.hub_mut()
+                    .queue_poll_answer(&a, true, Some(DetectedAgent::Claude));
+                c.host_wake();
+                without_titles(&raw)
+            };
+            f.made_with("C:\\a")[0].feed(&raw);
+            f.pump_until("claude armed", |f| {
+                f.ctl.borrow().agent_view.armed(&a) == Some(AgentKind::Claude)
+            });
+            f.pump_until("the recorded box", |_| {
+                want.lines()
+                    .all(|l| h.screen_tail(40).join("\n").contains(l))
+            });
+            assert_eq!(f.key(ctrl("a", "KeyA")), KeyOutcome::Consumed, "{name}");
+            // The highlight covers the prompt's cells: the grid's text, its second row with the box's indent.
+            assert_eq!(
+                h.with_emu_quiet(|e| e.sel_text()),
+                want.replace('\n', "\r\n  "),
+                "{name}"
+            );
+            // The emulator's answers to Claude's queries reach the pty; a ^A never does.
+            assert!(
+                !f.made_with("C:\\a")[0].written().contains(&0x01),
+                "{name}: no ^A reached Claude"
+            );
+        }
+    }
+
+    /// The same for Codex and agy, from what the real programs drew, armed by the poll: the key goes to the armed agent's
+    /// own reader (rule 1235).
+    #[test]
+    fn ctrl_a_selects_a_recorded_codex_or_agy_prompt() {
+        for (agent, found, kind) in [
+            ("codex", DetectedAgent::Codex, AgentKind::Codex),
+            ("agy", DetectedAgent::Agy, AgentKind::Agy),
+        ] {
+            for (name, want) in [
+                ("typed", "hello world"),
+                ("two-lines", "hello world\nsecond line"),
+                ("running-typed", "hello world"),
+                ("slash-menu", "/mod"),
+            ] {
+                let f = fx();
+                set_agent_keys(&f.prefs, true);
+                let a = f.open_tabs(&["C:\\a"])[0].clone();
+                let h = f.ctl.borrow().deps.host.handle(&a).unwrap();
+                h.resize(120, 40);
+                {
+                    let mut c = f.ctl.borrow_mut();
+                    c.hub_mut().queue_poll_answer(&a, true, Some(found));
+                    c.host_wake();
+                }
+                f.made_with("C:\\a")[0].feed(&recorded_from(agent, name));
+                f.pump_until("the agent armed", |f| {
+                    f.ctl.borrow().agent_view.armed(&a) == Some(kind)
+                });
+                f.pump_until("the recorded box", |_| {
+                    want.lines()
+                        .all(|l| h.screen_tail(40).join("\n").contains(l))
+                });
+                let key = f.key(ctrl("a", "KeyA"));
+                assert_eq!(key, KeyOutcome::Consumed, "{agent} {name}");
+                assert_eq!(
+                    h.with_emu_quiet(|e| e.sel_text()),
+                    want.replace('\n', "\r\n  "),
+                    "{agent} {name}"
+                );
+                assert!(
+                    !f.made_with("C:\\a")[0].written().contains(&0x01),
+                    "{agent} {name}: no ^A reached the agent"
+                );
+            }
+        }
     }
 
     #[test]

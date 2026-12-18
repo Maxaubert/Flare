@@ -1,0 +1,24 @@
+# Antigravity (agy) 1.5.30 prompt box recordings (rule 1235)
+
+Raw pty output from the real program on Windows, recorded headless by `../../agent_record.rs` on 2026-12-14, 120x40. Each
+file holds the bytes from the start up to one moment; the steps are in `../../agent_stages.script`.
+
+What they show:
+
+- The mark `>` or `!` in shell mode, between two plain rules; text from the third column on every row.
+- The caret is the terminal's cursor, with `useTerminalCursor` on or off. An empty prompt has no placeholder.
+- The text wraps at `cols - 3`. A tall prompt shows `↑ 25 more lines` as its first row, `↓ 1 more lines` as its last.
+- In its vim NORMAL mode the screen says nothing (INSERT and VISUAL are shown).
+
+Recorded with a home folder of its own, a stand-in key and a model server on a closed port: no login, no account text and
+nothing sent. Folder names and the user name are replaced by text of the same length, and a long dash by a short one (the repo allows no long ones).
+
+To record again (no window opens):
+
+```
+FLARE_RECORD_AGENT=<empty folder> cargo test -p flare-term --test agent_record -- --ignored --nocapture record_the_fixtures_of_agy
+```
+
+The recorder writes `notes.txt` and `nothing.txt` into `<empty folder>/proj` for the `file-*` stages and the key script. `FLARE_RECORD_AGENT_EXE` names the
+program when it is not on PATH. After an update of the agent run `every_prompt_key_works_in_the_real_agy` the same way:
+it presses every prompt key and reads what came of it.
