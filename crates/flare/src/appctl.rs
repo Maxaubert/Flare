@@ -3675,6 +3675,8 @@ impl AppCtl {
             };
             self.tips.request(text, none, TipSide::Below, kind, now);
             self.tip_round_end();
+            // The tick settles the round if the zero timer could not (rule 1774).
+            self.kick();
             return;
         }
         let side_width = self.sidebar.view(self.scale, now).width_css as f32;
@@ -5146,6 +5148,8 @@ impl AppCtl {
         [
             self.sidebar.next_due(),
             self.tips.next_due(),
+            // A round of hover changes the zero timer has not settled yet (rule 1774).
+            self.tips.unsettled().then(|| self.now()),
             term,
             self.hub.next_due(),
             self.skeleton_due(),
@@ -5444,6 +5448,13 @@ impl AppCtl {
     /// the same icon would take it away for good. Its item's leave hides it. A move ends the quiet after a wheel.
     pub fn on_cursor(&mut self, x_css: f32, y_css: f32) {
         let now = self.now();
+        // An item that went or moved under a still pointer never tells its leave: the tip goes once the pointer is
+        // well away from it (rule 1774).
+        if self.tips.strayed(f64::from(x_css), f64::from(y_css), now)
+            && let Some(app) = self.app()
+        {
+            app.set_tip_visible(false);
+        }
         if self.tips.moved() {
             self.tip_tick(now);
         }

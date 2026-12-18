@@ -6390,3 +6390,11 @@ pointer pop no tips; a tip asked for meanwhile shows on that move. Held by
 `after_the_wheel_no_tip_shows_until_the_pointer_moves` (`menus_ui.rs`) and
 `a_move_keeps_a_tip_and_the_wheel_quiets_tips_until_the_next_move` (flow). Source: the task's "hide on press, on
 scroll, on leave", 2026-12-18.
+
+1774. **A tip whose leave never comes still goes.** Since rule 1773 a move no longer hides a tip, so a tip lived on
+its item's leave. An item that goes or moves under a still pointer (a tab that closes by itself, a row that reorders)
+never tells Slint's leave, and the updater's disabled Cancel sent no leave at all: its tip stayed until a press. Now
+`AppCtl::on_cursor` drops the tip (shown or waited on) once the pointer is more than 8 px outside its item's box
+(`TipHost::strayed`), the Cancel tip sends a leave and names its own box, and a leave the zero timer could not settle
+(the controller busy) settles on the next tick. Held by `a_tip_goes_when_the_pointer_strays_from_its_item`
+(`menus_ui.rs`). Source: review of #423, 2026-12-18.

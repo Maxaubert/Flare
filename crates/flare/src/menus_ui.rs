@@ -533,6 +533,9 @@ struct Pending {
 /// item. A leave (an empty request) waits for the end of its round of hover changes ([`TipHost::settle`]): Slint tells
 /// the item the pointer entered before the one it left, so a leave in the same round as a request is the last item's
 /// and hides nothing.
+/// How far past its item's box the pointer may go before a tip whose leave never came goes anyway (rule 1774).
+const TIP_STRAY_PX: f64 = 8.0;
+
 pub struct TipHost {
     pending: Option<Pending>,
     shown: bool,
@@ -656,6 +659,30 @@ impl TipHost {
 
     pub fn shown(&self) -> bool {
         self.shown
+    }
+
+    /// The pointer at (x, y) is well away from the item the tip is for (rule 1774): its item went or moved under a
+    /// still pointer, so Slint will never tell its leave. The tip goes as at a leave (a shown one leaves the next name
+    /// tip warm). True when it did.
+    pub fn strayed(&mut self, x: f64, y: f64, now: u64) -> bool {
+        let Some(p) = &self.pending else {
+            return false;
+        };
+        let b = p.item;
+        let m = TIP_STRAY_PX;
+        let inside = x >= b.left - m
+            && x <= b.left + b.width + m
+            && y >= b.top - m
+            && y <= b.top + b.height + m;
+        if inside {
+            return false;
+        }
+        if self.shown {
+            self.warm_until = Some(now + TIP_WARM_MS);
+        }
+        self.pending = None;
+        self.shown = false;
+        true
     }
 
     /// The text being waited on or shown.
@@ -1480,6 +1507,28 @@ mod tests {
         assert!(h.moved());
         assert!(!h.moved(), "once");
         assert!(h.poll(20, SIZE, VIEW).is_some());
+    }
+
+    /// Rule 1774: a tip whose item went under a still pointer (no leave ever comes) goes once the pointer is well away
+    /// from the item, and a move over or just beside the item keeps it.
+    #[test]
+    fn a_tip_goes_when_the_pointer_strays_from_its_item() {
+        let item = bx(100.0, 10.0, 32.0, 32.0);
+        let mut h = TipHost::new();
+        h.request("New tab", item, TipSide::Below, TipKind::Icon, 0);
+        assert!(h.poll(0, SIZE, VIEW).is_some());
+        assert!(!h.strayed(116.0, 26.0, 10), "over the item");
+        assert!(!h.strayed(136.0, 26.0, 20), "just beside it");
+        assert!(h.shown());
+        assert!(h.strayed(200.0, 26.0, 30), "well away");
+        assert!(!h.shown());
+        assert_eq!(h.next_due(), None);
+        assert!(!h.strayed(300.0, 26.0, 40), "nothing left to hide");
+        // A waited-on name tip is dropped the same way, so it never shows at a place the pointer left.
+        let mut g = TipHost::new();
+        g.request("C:\\w", item, TipSide::Below, TipKind::Name, 0);
+        assert!(g.strayed(400.0, 300.0, 100));
+        assert!(g.poll(TIP_SHOW_MS, SIZE, VIEW).is_none());
     }
 
     #[test]

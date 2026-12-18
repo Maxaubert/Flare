@@ -591,8 +591,11 @@ export component UpdateWindow inherits Rectangle {
                     // Under the button: it only hears the pointer when the button is disabled.
                     TouchArea {
                         changed has-hover => {
+                            // Its own box, and a leave, as every tip has (rule 1774): a move no longer hides a tip.
                             if (self.has-hover && !root.cancel-enabled && root.cancel-tip != "") {
-                                root.tip-request(root.cancel-tip, cancel-btn.absolute-position.x, cancel-btn.absolute-position.y + cancel-btn.height, cancel-btn.width, cancel-btn.height, TipKind.name);
+                                root.tip-request(root.cancel-tip, cancel-btn.absolute-position.x, cancel-btn.absolute-position.y, cancel-btn.width, cancel-btn.height, TipKind.name);
+                            } else if (!self.has-hover) {
+                                root.tip-request("", 0px, 0px, 0px, 0px, TipKind.name);
                             }
                         }
                     }
@@ -716,8 +719,10 @@ export component UpdateWindowPreview inherits Window {
         cancel => { root.cancels += 1; }
         abort => { root.aborts += 1; }
         tip-request(text, x, y, w, h, tk) => {
-            root.tip-requests += 1;
-            root.last-tip = text;
+            if text != "" {
+                root.tip-requests += 1;
+                root.last-tip = text;
+            }
         }
     }
 }
