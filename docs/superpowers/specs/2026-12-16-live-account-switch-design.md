@@ -1,5 +1,9 @@
 # Live account switch for Claude tabs, after Hats (2026-12-16)
 
+> **Changed 2026-12-18 (Max: "Yes, drop the relay").** The relay below broke Remote Control in every tab. By default
+> tabs now follow the live file alone (Claude Code 2.1.352 reads a changed login before its next call); the relay is a
+> hidden fallback. See rules 1730 to 1734 and `docs/research/2026-12-18-claude-code-live-login-reload.md`.
+
 ## What Max asked for (his words, 2026-12-16)
 
 - "go straight ahad i basically want his syste entirely all tabs cahgne, they dont close and resume etc all that stuff"

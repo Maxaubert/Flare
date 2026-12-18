@@ -17,9 +17,9 @@ use crate::{AppWindow, QuickAccount};
 
 /// How long the account toast shows (rule 1667).
 pub(super) const ACCOUNT_TOAST_MS: u64 = 8_000;
-/// What a Claude tab without the relay's variables counts as being on, with the relay on (rule 1662): never the account
-/// in use, so it moves once.
-const PRE_RELAY: &str = "+pre-relay";
+/// What a Claude tab that does not read the live login counts as being on, with the live switch on (rules 1662 and
+/// 1734): never the account in use, so it moves once.
+const PRE_LIVE: &str = "+pre-live";
 const CLAUDE_VAR_NAME: &str = crate::accounts::CLAUDE_VAR;
 
 /// This PC has, or had, more than one Claude account: a Claude resume lets the account in use continue a session
@@ -180,8 +180,9 @@ impl AppCtl {
         self.quick_redraw();
     }
 
-    /// A live switch made `to` live (rules 1660 and 1666): the relay answers each session once after the settle time,
-    /// new tabs and the usage follow, tabs without the relay's variables move the old way, and the toast says so.
+    /// A live switch made `to` live (rules 1660, 1666 and 1730): the tabs follow on their next message (with the relay
+    /// fallback, after its settle time), new tabs and the usage follow, tabs that do not read the live login move the
+    /// old way, and the toast says so.
     fn live_switched(&mut self, from: &str, to: &str, auto: bool, quiet: bool, moved: bool) {
         if moved && let Some(r) = crate::claude_relay::running() {
             r.switched();
@@ -198,11 +199,14 @@ impl AppCtl {
             let h = hub.borrow();
             (h.claude_name(from), h.claude_name(to))
         };
-        let secs = crate::claude_relay::SETTLE.as_secs();
+        let relay = hub.borrow().relay_on();
         let text = if auto {
             format!("Limit reached on {was}. Switched to {now}.")
-        } else {
+        } else if relay {
+            let secs = crate::claude_relay::SETTLE.as_secs();
             format!("Switched to {now}. Tabs follow in {secs} s.")
+        } else {
+            format!("Switched to {now}. Tabs follow on their next message.")
         };
         self.account_toast(&text, Some(from.to_string()));
     }
@@ -242,8 +246,8 @@ impl AppCtl {
         }
     }
 
-    /// The window's timer with the relay on (rules 1665 and 1666): the live-file watch, the usage the relay saw and
-    /// switching by itself.
+    /// The window's timer with the live switch on (rules 1665, 1666, 1732 and 1733): the live-file watch, the limits
+    /// seen and switching by itself.
     pub(super) fn live_step(&mut self) {
         let Some(hub) = self.accounts.clone() else {
             return;
@@ -251,7 +255,35 @@ impl AppCtl {
         if !hub.borrow().live_mode() {
             return;
         }
-        for seen in crate::claude_relay::take_seen() {
+        // A tab that follows the live login and whose turn just stopped at the rate limit (Claude's own `rate_limit`
+        // StopFailure, after its retries): a limit seen, and the usage is asked again now (rule 1733). A tab counts
+        // once per stop: one still stopped from before is not seen again.
+        let limited: HashSet<String> = self
+            .model
+            .state
+            .tabs
+            .iter()
+            .filter(|t| {
+                self.hub.failed_kind(&t.id) == Some("rate_limit") && self.tab_on_live_login(&t.id)
+            })
+            .map(|t| t.id.clone())
+            .collect();
+        let new_limit = limited.iter().any(|t| !self.limit_tabs.contains(t));
+        self.limit_tabs = limited;
+        if new_limit {
+            hub.borrow_mut().limit_seen();
+            self.quick.api.poke();
+        }
+        let on = flare_settings::agent_prefs::auto_switch_on(&self.deps.prefs);
+        // The hub is not held across the redraw `auto_poll_step` may run.
+        let several = several_claude(&hub.borrow());
+        self.auto_poll_step(on && several);
+        // The relay fallback's usage headers (rule 1731), only while it runs.
+        let relay = hub.borrow().relay_on();
+        for seen in relay
+            .then(crate::claude_relay::take_seen)
+            .unwrap_or_default()
+        {
             let mut h = hub.borrow_mut();
             let (five, week) = seen.percents();
             if five.is_some() || week.is_some() {
@@ -264,7 +296,6 @@ impl AppCtl {
                 h.limit_seen();
             }
         }
-        let on = flare_settings::agent_prefs::auto_switch_on(&self.deps.prefs);
         let e = {
             let mut h = hub.borrow_mut();
             h.live_tick();
@@ -275,13 +306,53 @@ impl AppCtl {
         }
     }
 
-    /// Whether tab `id` reaches Claude through this Flare's relay (rule 1662): it follows a switch by itself and is
-    /// never ended and resumed for one.
-    pub(super) fn tab_follows_relay(&self, id: &str) -> bool {
-        self.accounts
-            .as_ref()
-            .and_then(|h| h.borrow().relay_url())
-            .is_some_and(|url| crate::claude_relay::follows(&self.deps.host.tab_env_of(id), &url))
+    /// The usage call runs while switching by itself is on, whatever the quick view shows (rule 1733): with no relay it
+    /// is the reading of the account in use. Off again, the quick view decides as before.
+    fn auto_poll_step(&mut self, want: bool) {
+        if want == self.auto_poll {
+            return;
+        }
+        self.auto_poll = want;
+        self.quick_redraw();
+        if want {
+            self.quick.api.set_running(true);
+        }
+    }
+
+    /// A Claude tab whose calls go out on this PC's live login (rule 1733): a local shell tab (never another machine's),
+    /// not in WSL (its Claude reads the Linux home), that reads the live login.
+    fn tab_on_live_login(&self, id: &str) -> bool {
+        let local = self
+            .model
+            .state
+            .tabs
+            .iter()
+            .any(|t| t.id == id && t.kind == TabKind::Shell && t.remote.is_none());
+        let wsl = self
+            .handle_of(id)
+            .and_then(|h| h.shell_id())
+            .is_some_and(|s| s.to_ascii_lowercase().starts_with("wsl"));
+        local && !wsl && !self.hub.is_remote(id) && self.tab_follows_live(id)
+    }
+
+    /// Whether tab `id` reads the live login (rules 1662 and 1734): it follows a switch by itself and is never ended and
+    /// resumed for one. With the relay fallback, a tab with this Flare's relay address; by default, a tab with no
+    /// Claude folder and no relay address of its own (an old relay's would point at a port no one serves).
+    pub(super) fn tab_follows_live(&self, id: &str) -> bool {
+        let Some(hub) = &self.accounts else {
+            return false;
+        };
+        let h = hub.borrow();
+        if !h.live_mode() {
+            return false;
+        }
+        let env = self.deps.host.tab_env_of(id);
+        match h.relay_url() {
+            Some(url) => crate::claude_relay::follows(&env, &url),
+            None => env.iter().all(|(k, v)| {
+                (k != CLAUDE_VAR_NAME || v.is_empty()) && k != crate::claude_relay::BASE_VAR
+            }),
+        }
     }
 
     /// New tabs get the variables of the accounts in use (rule 1535), and a Claude resume its leave to cross accounts
@@ -371,7 +442,7 @@ impl AppCtl {
         for ai in extra {
             self.account_switched(ai);
         }
-        // With the relay on, the Claude tabs from before this build move once to get its variables (rule 1662).
+        // With the live switch on, the Claude tabs that do not read the live login move once (rules 1662 and 1734).
         // With one Claude account there is nothing to switch to yet: they move at the first switch.
         if hub.borrow().live_mode() && several_claude(&hub.borrow()) {
             let to = hub.borrow().store().active_id("claude").to_string();
@@ -401,7 +472,7 @@ impl AppCtl {
             (h.live_mode(), h.store().active_id("claude").to_string())
         };
         if ai == "claude" && live {
-            // With the relay on (rule 1660): the live account signs in at home, any other into its parked folder (the
+            // With the live switch on (rule 1660): the live account signs in at home, any other into its parked folder (the
             // default's too), so the live login is never overwritten by another account's.
             if id != active {
                 let dir = crate::live_switch::parked_dir(&profile, id);
@@ -459,7 +530,7 @@ impl AppCtl {
             picks.to_vec()
         };
         let env = crate::accounts::tab_env(&h.profile(), &picks, &|_, _| true);
-        crate::accounts::live_env(env, h.relay_env())
+        crate::accounts::live_env(env, h.live_mode(), h.relay_env())
     }
 
     /// A status line report from tab `tab` counts only when the tab runs under the Claude account in use (rule 1536).
@@ -574,8 +645,8 @@ impl AppCtl {
 
     /// The Claude account tab `tab`'s shell runs under (rule 1542): an extra account's id, else the default.
     pub(super) fn tab_claude_account(&self, tab: &str) -> String {
-        // A relay tab is always on the live login, the account in use (rule 1662).
-        if self.tab_follows_relay(tab)
+        // A tab that reads the live login is always on the account in use (rules 1662 and 1734).
+        if self.tab_follows_live(tab)
             && let Some(h) = &self.accounts
         {
             return h.borrow().store().active_id("claude").to_string();
@@ -609,14 +680,15 @@ impl AppCtl {
             // folder no other account reads, so it is never ended to resume it elsewhere (rule 1602).
             f.session = None;
         }
-        // With the relay on, a Claude tab without its variables (started before this build, or by another Flare) moves
-        // once the old way to get them (rule 1662), whatever account it is on; a relay tab never does.
+        // With the live switch on, a Claude tab that does not read the live login (a Claude folder of its own, or a
+        // relay address that is not this Flare's) moves once the old way (rules 1662 and 1734), whatever account it is
+        // on; a tab that reads it never does.
         let live = self
             .accounts
             .as_ref()
             .is_some_and(|h| h.borrow().live_mode());
-        if live && !self.tab_follows_relay(id) {
-            return (f, format!("{account}{PRE_RELAY}"));
+        if live && !self.tab_follows_live(id) {
+            return (f, format!("{account}{PRE_LIVE}"));
         }
         (f, account)
     }

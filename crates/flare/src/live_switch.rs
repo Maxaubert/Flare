@@ -363,8 +363,8 @@ pub enum Watched {
     /// The live account's own login changed (a refresh): parked again.
     Kept,
     /// Another account's login was written into the live file (a session that was still on it refreshed its token):
-    /// those bytes are parked under that account (its id) and the live account's login is back. The relay answers
-    /// the sessions once more.
+    /// those bytes are parked under that account (its id) and the live account's login is back. The sessions follow on
+    /// their next call (with the relay fallback, the relay answers them once more).
     Restored(String),
     /// Whose it is could not be told: nothing was touched.
     Unsure,

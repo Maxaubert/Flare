@@ -7,6 +7,11 @@
 //! session's next inference call once with 401: Claude Code then reads its login again (the live file the switch
 //! wrote) and goes on under the new account. Nothing closes.
 //!
+//! Since rule 1730 (2026-12-18) the relay is only a hidden fallback (`flare.accounts.liveRelay`, off by default, rule
+//! 1731): Claude Code 2.1.352 reads a changed live login by itself before its next call, and any
+//! `ANTHROPIC_BASE_URL` that is not api.anthropic.com turns Remote Control off. Research note:
+//! `docs/research/2026-12-18-claude-code-live-login-reload.md`.
+//!
 //! One thread per connection, ureq upstream; no async stack. Loopback only, and a request whose `Host` is not this
 //! loopback port is refused (DNS rebinding).
 
@@ -379,9 +384,9 @@ static SEEN: Mutex<Vec<Seen>> = Mutex::new(Vec::new());
 /// The most usage answers kept until the window takes them.
 const SEEN_MAX: usize = 64;
 
-/// Whether this Flare runs the relay (rules 1663 and 1664): Windows only, and never when the person set their own
-/// `ANTHROPIC_BASE_URL` (their tabs keep it) or `CLAUDE_CONFIG_DIR` (the live login is then not `~/.claude`'s). Else
-/// why not, for the diag line.
+/// Whether this Flare runs the live switch, and so may run the relay fallback (rules 1663, 1664 and 1730): Windows
+/// only, and never when the person set their own `ANTHROPIC_BASE_URL` (their tabs keep it) or `CLAUDE_CONFIG_DIR` (the
+/// live login is then not `~/.claude`'s). Else why not, for the diag line.
 pub fn launch_allowed(
     windows: bool,
     get: &dyn Fn(&str) -> Option<std::ffi::OsString>,
@@ -420,7 +425,9 @@ pub fn launch() -> Option<&'static Relay> {
                     Some(r)
                 }
                 Err(e) => {
-                    log::warn!("claude relay: did not start ({e}); tabs are moved the old way");
+                    log::warn!(
+                        "claude relay: did not start ({e}); tabs follow the live file alone"
+                    );
                     None
                 }
             }

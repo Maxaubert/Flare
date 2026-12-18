@@ -8,7 +8,7 @@
 //! account adds no variable at all.
 //!
 //! Emails never leave this PC and are never logged ([`Email`]'s `Debug` hides them). Tokens are not read here: only
-//! `loggedIn`, the email and the plan. With the relay on (rules 1660 to 1666, `live_switch`), a switch copies a login
+//! `loggedIn`, the email and the plan. With the live switch on (rules 1660 to 1666 and 1730, `live_switch`), a switch copies a login
 //! file whole between the live place and the accounts' parked folders; its bytes are never parsed, logged or shown,
 //! except the access token one profile call reads in memory to tell whose a refreshed login is (rule 1665).
 
@@ -139,19 +139,21 @@ pub fn tab_env(
         .collect()
 }
 
-/// The variables a new tab gets with the relay on (rule 1662): no `CLAUDE_CONFIG_DIR` (every Claude tab reads the one
-/// live login in `~/.claude`), and the relay's three variables instead. Codex's are kept. With the relay off
-/// (`relay` None) `env` is as it was.
+/// The variables a new tab gets with the live switch on (`live`, rule 1730): no `CLAUDE_CONFIG_DIR` (every Claude tab
+/// reads the one live login in `~/.claude`) and nothing else, so Claude talks to api.anthropic.com and Remote Control
+/// works. Only with the hidden relay fallback (`relay`, rules 1662 and 1731) the relay's three variables are added.
+/// Codex's are kept. With neither, `env` is as it was.
 pub fn live_env(
     env: Vec<(String, String)>,
+    live: bool,
     relay: Option<&[(String, String)]>,
 ) -> Vec<(String, String)> {
-    let Some(relay) = relay else {
+    if !live && relay.is_none() {
         return env;
-    };
+    }
     env.into_iter()
         .filter(|(k, _)| k != CLAUDE_VAR)
-        .chain(relay.iter().cloned())
+        .chain(relay.unwrap_or_default().iter().cloned())
         .collect()
 }
 
@@ -2179,6 +2181,16 @@ impl AccountsIo for FakeIo {
         Ok(crate::live_switch::Done::Switched)
     }
 
+    fn watch_live(
+        &self,
+        _watch: &mut crate::live_switch::Watch,
+        live: &str,
+        _emails: &[(String, Option<String>)],
+    ) -> crate::live_switch::Watched {
+        self.note(format!("watch claude {live}"));
+        crate::live_switch::Watched::Same
+    }
+
     fn usage_of(&self, id: &str, _live: &str) -> Option<crate::auto_switch::Reading> {
         self.note(format!("usage claude {id}"));
         self.usages
@@ -3297,14 +3309,49 @@ mod live_tests {
             ),
         ];
         let relay = crate::claude_relay::env_for("http://127.0.0.1:4545");
-        let live = live_env(env.clone(), Some(&relay));
+        let live = live_env(env.clone(), true, Some(&relay));
         assert!(live.iter().all(|(k, _)| k != CLAUDE_VAR));
         assert!(live.iter().any(|(k, _)| k == CODEX_VAR));
         assert!(
             live.iter()
                 .any(|(k, v)| k == "ANTHROPIC_BASE_URL" && v == "http://127.0.0.1:4545")
         );
-        assert_eq!(live_env(env.clone(), None), env, "relay off: as before");
+        assert_eq!(
+            live_env(env.clone(), false, None),
+            env,
+            "live switch off: as before"
+        );
+    }
+
+    /// Rule 1730: by default (no relay) the live switch drops only the Claude folder: no relay variable, so Remote
+    /// Control works in every tab.
+    #[test]
+    fn by_default_live_env_drops_only_the_claude_folder() {
+        let env = vec![
+            (
+                CLAUDE_VAR.to_string(),
+                "C:/p/accounts/claude/3fa9c2d1".to_string(),
+            ),
+            (
+                CODEX_VAR.to_string(),
+                "C:/p/accounts/codex/5be0a7c4".to_string(),
+            ),
+        ];
+        let live = live_env(env, true, None);
+        assert_eq!(
+            live,
+            vec![(
+                CODEX_VAR.to_string(),
+                "C:/p/accounts/codex/5be0a7c4".to_string()
+            )]
+        );
+        for var in [
+            crate::claude_relay::BASE_VAR,
+            crate::claude_relay::FIRST_PARTY_VAR,
+            crate::claude_relay::LOOPBACK_VAR,
+        ] {
+            assert!(live.iter().all(|(k, _)| k != var), "{var} is not set");
+        }
     }
 
     #[test]

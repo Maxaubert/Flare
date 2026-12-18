@@ -16,6 +16,9 @@ const NOTIFY_ASK: &str = "flare.window.notifyAsk";
 const DEVICE_SHUTDOWN: &str = "flare.device.shutdown_on_quit";
 /// Switching the Claude account by itself at the limit (rule 1666): off unless stored on.
 const AUTO_SWITCH: &str = "flare.accounts.autoSwitch";
+/// The Claude relay as the live switch's fallback (rule 1731): off unless stored on. Hidden: no Settings row, read once
+/// at start.
+const LIVE_RELAY: &str = "flare.accounts.liveRelay";
 
 /// The look keys the marks follow, for one subscription: M4's indicator and three colours.
 pub const AGENT_LOOK_KEYS: [&str; 4] = [
@@ -98,6 +101,17 @@ pub fn set_auto_switch_on(s: &PrefStore, on: bool) {
     bool_pref_set(s, AUTO_SWITCH, on);
 }
 
+/// Route new Claude tabs through the relay (rules 1660 to 1664) instead of the plain live file (rule 1730). Off by
+/// default: the relay's `ANTHROPIC_BASE_URL` turns Remote Control off in every tab. A hidden fallback for a Claude Code
+/// that stops reading a changed login file by itself; read once at start.
+pub fn live_relay_on(s: &PrefStore) -> bool {
+    bool_pref_get(s, LIVE_RELAY, false)
+}
+
+pub fn set_live_relay_on(s: &PrefStore, on: bool) {
+    bool_pref_set(s, LIVE_RELAY, on);
+}
+
 /// Any of `AGENT_LOOK_KEYS` changed.
 pub fn on_agent_look_change(s: &PrefStore, cb: impl Fn() + Send + Sync + 'static) -> Subscription {
     on_any_change(s, &AGENT_LOOK_KEYS, cb)
@@ -154,6 +168,18 @@ mod tests {
         assert!(agent_question_on(&s));
         assert!(agent_failed_on(&s));
         assert!(agent_rainbow(&s));
+    }
+
+    /// Rule 1731: the relay fallback is off unless stored on, and it has no Settings row.
+    #[test]
+    fn the_live_relay_is_off_until_stored_on() {
+        let s = PrefStore::memory();
+        assert!(!live_relay_on(&s), "off by default");
+        set_live_relay_on(&s, true);
+        assert!(live_relay_on(&s));
+        assert_eq!(s.get(LIVE_RELAY).as_deref(), Some("1"));
+        set_live_relay_on(&s, false);
+        assert!(!live_relay_on(&s));
     }
 
     #[test]

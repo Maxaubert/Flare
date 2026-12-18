@@ -1,9 +1,9 @@
 //! Ported from Hats by Filip Sushko (https://github.com/zyuzka/hats, MIT licence; NOTICE): AutoSwitchPolicy.
 //!
 //! Switching by itself at the limit (rule 1666; Max, 2026-12-16: "a toggle to auto switch at the limit"). Off by
-//! default. When the Claude account in use reaches its limit (5-hour or weekly at 100%, or the relay saw a rejected
-//! call), the first account in the Accounts table's order that is under 100% on both is made live. An account whose
-//! usage cannot be read is tried last. None with room: no switch (one toast says so). After a switch it waits
+//! default. When the Claude account in use reaches its limit (5-hour or weekly at 100%, or a call refused for the limit:
+//! a tab's `rate_limit` stop, rule 1733, or the relay fallback's 429), the first account in the Accounts table's order
+//! that is under 100% on both is made live. An account whose usage cannot be read is tried last. None with room: no switch (one toast says so). After a switch it waits
 //! [`COOL_DOWN_S`] before the next. Hats' adjustable thresholds and reorder list are left out: Max asked for one toggle.
 //!
 //! Pure: the window hands in what it knows and carries out the decision.
@@ -69,9 +69,9 @@ pub struct Facts<'a> {
     pub on: bool,
     /// The account in use.
     pub live: &'a str,
-    /// Its last reading, from the usage API or the relay's headers.
+    /// Its last reading, from the usage API (or the relay fallback's headers).
     pub live_reading: Option<&'a Reading>,
-    /// The relay saw a call refused for the limit since the last decision.
+    /// A call was refused for the limit since the last switch (a tab's `rate_limit` stop, or the relay's 429).
     pub rejected: bool,
     /// The signed-in accounts, in the Accounts table's order.
     pub order: &'a [String],

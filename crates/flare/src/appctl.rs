@@ -766,6 +766,10 @@ pub struct AppCtl {
     account_moves: crate::account_moves::Moves,
     /// The account the account toast's Undo goes back to (rule 1667).
     account_undo: Option<String>,
+    /// The Claude tabs whose turn last stopped at the rate limit (rule 1733): a tab new here is a limit seen.
+    limit_tabs: std::collections::HashSet<String>,
+    /// The usage call runs for switching by itself while the quick view does not show Claude (rule 1733).
+    auto_poll: bool,
     /// The tabs to leave a removed account: their checks, and the resumes that failed (rules 1608 and 1609).
     leaving: accounts_glue::Leaving,
     /// The busy Claude sessions question while it is on the dialog (rule 1382).
@@ -1375,6 +1379,8 @@ impl AppCtl {
             claude_run: crate::claude_sessions::Runner::default(),
             account_moves: crate::account_moves::Moves::default(),
             account_undo: None,
+            limit_tabs: std::collections::HashSet::new(),
+            auto_poll: false,
             leaving: accounts_glue::Leaving::default(),
             claude_ask: None,
             remote_compact: std::collections::HashMap::new(),
@@ -5253,6 +5259,15 @@ impl AppCtl {
                 self.usage.context(&tab, context);
                 // The quick view is drawn again only when a number it shows changed. A tab running under another
                 // Claude account than the one in use is not heard (rule 1536).
+                // A status line at its limit asks the usage call again now (rule 1733). Its numbers are that tab's
+                // last call's, maybe the old login's, so they never switch by themselves.
+                let spent = [report.five_hour, report.weekly]
+                    .iter()
+                    .flatten()
+                    .any(|l| l.used >= f32::from(crate::auto_switch::LIMIT_PCT));
+                if spent && self.auto_poll {
+                    self.quick.api.poke();
+                }
                 if self.report_is_for_active_account(&tab)
                     && self.usage.report(report, crate::usage_feed::unix_now())
                 {
