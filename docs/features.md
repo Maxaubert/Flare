@@ -3888,3 +3888,51 @@ compact that waits for the turn).
   picks in the window, the mark's click against a drag, Close all, the drawn menus), `ui_tests/menus.rs` (the keys),
   `mac_menu.rs` (the Sessions menu). Off-screen renders of both menus: set `FLARE_SAVE_SESSION_MENU_PNG` to a folder
   and run `both_menus_are_drawn_where_they_belong`.
+
+## Theme menus: named colours and a shorter theme list, 2026-12-18
+
+Rules 1750 to 1757. Max picked variant 9, "Named menus in the rows", of `docs/mockups/2026-12-18-theme-picker`: the
+39-card wall was too many themes, the 20-colour editor too much control, and three hex fields too little.
+
+- **Theme menu.** The wall is gone from the Appearance page. Its first row is now "Theme" ("The base look of the
+  window and terminal."), a menu with a dot of each theme's ground and accent. It lists eight themes: Flare (PT Default
+  renamed), Pitch, Graphite, Cinder, Tokyo Night, Catppuccin (Catppuccin Mocha renamed), Paper and Mist, then Custom
+  once one is saved. Ids are unchanged (`pt-default`, `catppuccin-mocha`). A pick keeps the colour picks (see
+  below); only unsaved mark colours ask first. Save changes moved to the Theme section's heading, as Mark colours has it.
+- **The other 31 themes still load.** They stay presets, so a profile that wears one keeps it, and the menu shows that
+  theme as the current item (after the eight) until another is picked; then it leaves the menu. A retired id from an
+  older build still lands on its replacement (`retired.rs`), and the menu shows the replacement. Find still finds the
+  Theme row by every dropped theme's name and by the two old names.
+- **Colour menus.** Background, Secondary, Accent and Surface keep their rows, but each control is a menu with a dot:
+  Theme first (the theme's own colour, no pick stored), a few named colours, then Custom, which opens the full picker
+  under the menu. Accent: Ember, Amber, Red, Rose, Plum, Indigo, Blue, Teal, Green, Grey. Background: Neutral, Deeper,
+  Lighter and the tints Warm, Rose, Plum, Navy, Teal, Moss, which keep the theme's lightness. Secondary: Same as
+  background, Deeper, Lighter, Accent tint. Surface: Flat, Soft, Raised, Strong, Accent tint. Secondary and Surface are
+  measured on the Background in force, Accent tint on the Accent in force (`flare_theme::named_colours`).
+- **Stored as colours.** A named pick stores the colour it resolves to in the same `flare.window.*` key, so painting,
+  Custom and Save changes are unchanged. The menu reads the name back: no pick or the theme's own colour reads Theme, a
+  named colour's value reads its name, anything else reads Custom. A named colour equal to the theme's own (Ember on
+  Flare) reads Theme and stores nothing. A named Secondary or Surface follows a new Background or Accent: it is stored
+  again on the new ground, so Raised stays raised and keeps its name (rule 1757). A Custom pick stays as typed.
+- **No blank pick.** A theme id no preset knows, or Custom with none saved, paints Flare, and the Theme menu shows
+  Flare (rule 1757).
+- **Edit all colours.** A last row, "Edit all colours" ("Opens all 20 colours. Saves as Custom."), with an Edit
+  button that opens the 20-colour editor on the theme in force.
+- **Developer flag.** `--settings-open colour-menu` leaves the Accent menu open in the headless settings scene;
+  `--settings-open picker` on Appearance opens the picker through the first colour menu's Custom.
+  The settings scene's store now takes `--theme`, `--background`, `--secondary` and `--accent` too, so the menus show
+  what the window wears.
+
+## Theme switch keeps the colour picks, 2026-12-18
+
+Rule 1775. Max, 2026-12-18: colour picks stay when the theme changes, as in variant 9 of the mockup. Before, a
+switch asked over unsaved picks and then cleared Background, Secondary, Accent and Surface.
+
+- **Picks stay.** A switch asks nothing over window colour picks. A named pick keeps its name and takes the new
+  theme's colour for it: Navy stays a dark navy on a dark theme and becomes a light navy on Paper, and Raised and
+  Accent tint are measured on the new Background and Accent. A Custom colour stays as set.
+- **Theme stays Theme.** A pick equal to the old theme's own colour follows the new theme. A named pick that is the
+  new theme's own colour (Ember on Flare) stores nothing and reads Theme.
+- **Custom.** Switching to a saved Custom keeps the picks in force; a row with no pick takes the colour Custom kept.
+- **Save changes.** Kept picks still light Save changes on the new theme. The switch question opens only over
+  unsaved mark colours, which a preset still puts back to their defaults.

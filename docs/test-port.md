@@ -524,7 +524,7 @@ checks or lists each drop with a reason in a `// DROPPED:` note in its scenario 
 | `tabSwitch` | 9 | `scenarios/strip.rs`, `tab_switch` | 15 | 1 | ok |
 | `indicatorStyles` | 8 | `scenarios/indicators.rs`, `indicator_styles` | 17 | 0 | ok |
 | `verticalTabs` | 82 | `scenarios/vertical.rs`, `vertical_tabs` | 75 | 10 | ok |
-| `windowColoursSave` | 9 | `scenarios/settings_b.rs`, `window_colours_save` | 10 | 0 | ok |
+| `windowColoursSave` | 9 | `scenarios/settings_b.rs`, `window_colours_save` | 11 | 0 | ok |
 | `tooltips` | 11 | `scenarios/strip.rs`, `tooltips` | 18 | 1 | ok |
 | `manyTabs` | 13 | `scenarios/strip.rs`, `many_tabs` | 13 | 0 | ok |
 | `backgroundWork` | 3 | `scenarios/agent_misc.rs`, `background_work` | 5 | 0 | ok |
@@ -565,7 +565,7 @@ checks or lists each drop with a reason in a `// DROPPED:` note in its scenario 
 | `pickedGround` | 3 | `scenarios/settings_c.rs`, `picked_ground` | 4 | 0 | ok |
 | `opacityAlpha` | 19 | `scenarios/settings_c.rs`, `opacity_alpha` | 11 | 8 | ok |
 | `seeThrough` | 22 | retired 2026-11-28: the see-through window was removed (Liquid Glass on the Mac comes later) | - | 0 | retired |
-| `themeCards` | 7 | `scenarios/settings_d.rs`, `theme_cards` | 18 | 0 | ok |
+| `themeCards` | 7 | `scenarios/settings_d.rs`, `theme_cards` | 9 | 3 | ok |
 | `edges` | 25 | `scenarios/settings_d.rs`, `edges` | 25 | 1 | ok |
 | `accent` | 33 | `scenarios/settings_d.rs`, `accent` | 32 | 2 | ok |
 | `updateWindow` | 78 | `scenarios/update.rs`, `update_window` | 78 | 0 | ok |

@@ -20,7 +20,6 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use flare_e2e_proto::{PointerAction, Request};
 use serde_json::{json, Value};
 
 use super::help::Img;
@@ -1063,81 +1062,14 @@ fn light_theme(ctx: &mut Ctx, app: &mut App) -> bool {
     ctx.until("the Appearance page", 6_000, &mut || {
         probe(app, "settings.rows", json!({}))["page"] == json!("appearance")
     });
-    let paper = pick_wall_card(ctx, app, "paper");
+    // Through the Theme menu (rule 1751; a wall card before rule 1763).
+    let paper = super::driver::pick_theme(ctx, app, "paper");
     paper
         && ctx.until("a light theme", 8_000, &mut || {
             tokens(app)["light"] == json!(true)
         })
 }
 
-/// Wheels the Settings pane until `find` says its box is inside the pane. `find` answers the box's
-/// top edge and whether it is visible, or None while the thing is not drawn.
-fn bring_into_view(
-    ctx: &mut Ctx,
-    app: &mut App,
-    what: &str,
-    find: &mut dyn FnMut(&mut App) -> Option<(f64, bool)>,
-) -> bool {
-    let grid =
-        rc(&probe(app, "ui.rect", json!({ "name": "grid" }))).unwrap_or((0.0, 36.0, 1000.0, 600.0));
-    let at = ((grid.0 + 500.0) as f32, (grid.1 + grid.3 / 2.0) as f32);
-    let mid = grid.1 + grid.3 / 2.0;
-    ctx.until(
-        &format!("{what} to be in view"),
-        12_000,
-        &mut || match find(app) {
-            Some((_, true)) => true,
-            Some((y, false)) => {
-                let dy = if y > mid { -160.0 } else { 160.0 };
-                let _ = app.session.call(&Request::Pointer {
-                    x: at.0,
-                    y: at.1,
-                    action: PointerAction::Wheel { dx: 0.0, dy },
-                });
-                false
-            }
-            None => false,
-        },
-    )
-}
-
-/// Opens the theme wall, brings a card into view and presses it; true when it is on afterwards.
-fn pick_wall_card(ctx: &mut Ctx, app: &mut App, id: &str) -> bool {
-    let card_of = |app: &mut App| -> Option<Value> {
-        probe(app, "picker.wall", Value::Null)["cards"]
-            .as_array()?
-            .iter()
-            .find(|c| c["id"] == json!(id))
-            .cloned()
-    };
-    if probe(app, "picker.wall", Value::Null)["expanded"] == json!(false) {
-        bring_into_view(ctx, app, "the wall's toggle", &mut |a| {
-            let w = probe(a, "picker.wall", Value::Null);
-            Some((
-                w["toggle"]["y"].as_f64()?,
-                w["toggle_visible"] == json!(true),
-            ))
-        });
-        let toggle = probe(app, "picker.wall", Value::Null)["toggle"].clone();
-        click_v(app, &toggle);
-        ctx.until("the wall to open", 4_000, &mut || {
-            probe(app, "picker.wall", Value::Null)["expanded"] == json!(true)
-        });
-    }
-    if !bring_into_view(ctx, app, &format!("the {id} card"), &mut |a| {
-        let c = card_of(a)?;
-        Some((c["rect"]["y"].as_f64()?, c["visible"] == json!(true)))
-    }) {
-        return false;
-    }
-    let Some(card) = card_of(app) else {
-        return false;
-    };
-    click_v(app, &card["rect"]);
-    ctx.until(&format!("the {id} card to be on"), 4_000, &mut || {
-        card_of(app).is_some_and(|c| c["on"] == json!(true))
-    })
-}
 // ---- updateGuard ----------------------------------------------------------------------------------------------------
 
 /// The steps of the agent stand-in: the idle title at once; once `go` exists the working title and

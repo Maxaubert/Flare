@@ -666,13 +666,13 @@ pub fn attention(ctx: &mut Ctx) -> Result<(), String> {
     Ok(())
 }
 
-/// `indicatorStyles`: on Volt and Paper, Ring's mark at each marked tab's end in its name's ink, or
+/// `indicatorStyles`: on Tokyo Night and Paper (PT: Volt, hidden from the Theme menu since rule 1751), Ring's mark at each marked tab's end in its name's ink, or
 /// Bar's line along the foot; the tab in front is told apart in every state; the rainbow flows, and
 /// under reduced motion nothing moves at all; a minimised window holds the marks.
 pub fn indicator_styles(ctx: &mut Ctx) -> Result<(), String> {
     let mut app = launch_marked(ctx, false)?;
     let marked = [0usize, 2, 3, 4, 5];
-    for theme in ["volt", "paper"] {
+    for theme in ["tokyonight", "paper"] {
         let themed = pick_theme(ctx, &mut app, theme);
         ctx.ok(themed, format!("{theme} is the theme in force"));
         for style in ["minimal", "ring"] {

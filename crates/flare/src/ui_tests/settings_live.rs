@@ -339,7 +339,10 @@ fn the_look_rows_change_the_window_while_settings_is_open() {
         f.still_open("the accent");
 
         let ground = f.theme().get_ground();
-        f.b().invoke_wall_pick("paper".into());
+        // The Theme menu's pick (rule 1751).
+        f.b()
+            .invoke_select_open_request("term-theme".into(), 600.0, 200.0, 200.0, 32.0);
+        f.b().invoke_select_chosen("paper".into());
         f.pump();
         // A dirty theme asks first; Discard lands the pick.
         if f.b().get_ask_open() {

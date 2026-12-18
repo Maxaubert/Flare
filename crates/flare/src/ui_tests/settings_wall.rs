@@ -1,4 +1,5 @@
-//! UI tests of the theme wall, the editor and the switch question (M7 Task 37); headless only.
+//! UI tests of the theme card, the editor and the switch question (M7 Task 37); headless only. The wall of
+//! cards went with the theme menus (rule 1763); the card is left as the editor's preview.
 //!
 //! Every test runs on the headless harness (no window). Box geometry comes from the preview's out
 //! properties (logical px); colours are read from the rendered frame. Keys and presses go through
@@ -105,10 +106,6 @@ fn wells(wide: bool, open_at: Option<usize>) -> ModelRc<EditorWell> {
     ModelRc::new(VecModel::from(v))
 }
 
-fn cards_model(cards: Vec<WallCard>) -> ModelRc<WallCard> {
-    ModelRc::new(VecModel::from(cards))
-}
-
 fn harness(scale: f32) -> Harness<WallPreview> {
     let h = Harness::new(scale, CSS_W, CSS_H, || WallPreview::new().unwrap());
     h.comp.set_wells(wells(false, None));
@@ -140,15 +137,6 @@ fn metrics() -> serde_json::Value {
         "../../tests/fixtures/pt_settings_metrics.json"
     ))
     .unwrap()
-}
-
-/// Three cards in the wall, the middle one chosen and editable.
-fn three_cards() -> ModelRc<WallCard> {
-    cards_model(vec![
-        card("a", "Alpha", false, true, 0.0, 0.0),
-        card("b", "Beta", true, true, 208.0, 0.0),
-        card("c", "Gamma", false, true, 416.0, 0.0),
-    ])
 }
 
 fn center(x: f32, y: f32, w: f32, h: f32) -> (f32, f32) {
@@ -224,74 +212,6 @@ fn the_pencil_is_20_by_20_at_bottom_6_right_10() {
         assert!(close(right, 10.0, 0.5), "right gap {right} at {scale}");
         assert!(close(bottom, 6.0, 0.5), "bottom gap {bottom} at {scale}");
     }
-}
-
-#[test]
-fn the_chosen_card_has_the_accent_edge_and_the_pencil() {
-    let scale = 3.0;
-    let h = harness(scale);
-    h.comp.set_cards(three_cards());
-    h.advance(0);
-    h.move_to(990.0, 630.0);
-    let f = h.render();
-    let wx = h.comp.get_wall_x();
-    let wy = h.comp.get_wall_y();
-    let dev = |v: f32| (v * scale) as u32;
-    let boxes: Vec<(u32, u32, u32, u32)> = [0.0_f32, 208.0, 416.0]
-        .iter()
-        .map(|cx| (dev(wx + cx), dev(wy), dev(wx + cx + 196.0), dev(wy + 126.0)))
-        .collect();
-    // the others never wear the accent
-    for i in [0usize, 2] {
-        let (x0, y0, x1, y1) = boxes[i];
-        assert_eq!(
-            f.count_where(x0, y0, x1, y1, is_accent),
-            0,
-            "card {i} is not chosen"
-        );
-    }
-    let (x0, y0, x1, y1) = boxes[1];
-    // the edge
-    assert!(
-        near(f.px((x0 + x1) / 2, y0 + 1), ACCENT_HI, 8),
-        "top edge is accent-hi, got {:?}",
-        f.px((x0 + x1) / 2, y0 + 1)
-    );
-    // the preview area (inside the border) has none of it
-    if let Some(b) = f.bbox_where(x0 + 20, y0 + 20, x1 - 20, y0 + 92 * 3, is_accent) {
-        panic!("accent in the preview at {b:?}, card box {:?}", boxes[1]);
-    }
-    // the label rule is accent-hi at 40 percent: orange-ish, not the grey line
-    let rule_y = y0 + 93 * 3 + 1;
-    let r = f.px((x0 + x1) / 2, rule_y);
-    assert!(
-        r[0] >= 90 && i32::from(r[0]) - i32::from(r[2]) >= 30,
-        "the label rule of the chosen card is tinted, got {r:?}"
-    );
-    let r2 = f.px((boxes[0].0 + boxes[0].2) / 2, boxes[0].1 + 93 * 3 + 1);
-    assert!(
-        i32::from(r2[0]) - i32::from(r2[2]) < 12,
-        "the label rule of another card is grey, got {r2:?}"
-    );
-    // the label text
-    let label_px = f.count_where(x0 + 30, y0 + 96 * 3, x0 + 120 * 3, y1 - 4, is_accent);
-    assert!(label_px > 20, "the chosen name is accent-hi ({label_px})");
-    // the pencil
-    let px0 = dev(wx + 208.0 + 166.0);
-    let py0 = dev(wy + 126.0 - 26.0);
-    let pencil_px = f.count_where(px0, py0, px0 + 60, py0 + 60, is_accent);
-    assert!(pencil_px > 10, "the pencil is accent-hi ({pencil_px})");
-    // the outer ring: one pixel outside the chosen card, tinted, and clear outside the others
-    let ring = f.px(x0 - 2, (y0 + y1) / 2);
-    assert!(
-        ring[0] > ring[2] && ring[0] > GROUND[0] + 30,
-        "the ring is the accent at 45 percent, got {ring:?}"
-    );
-    let plain = f.px(boxes[2].0 - 2, (boxes[2].1 + boxes[2].3) / 2);
-    assert!(
-        near(plain, GROUND, 2),
-        "no ring beside a plain card, got {plain:?}"
-    );
 }
 
 #[test]
@@ -420,193 +340,6 @@ fn baselines_hold(table: &[(f32, f32, f32)], whose: &str) {
         );
     }
 }
-#[test]
-fn a_click_on_a_card_picks_it_and_the_pencil_edits_it() {
-    let h = harness(1.0);
-    h.comp.set_cards(three_cards());
-    h.advance(0);
-    let (wx, wy) = (h.comp.get_wall_x(), h.comp.get_wall_y());
-    h.click(wx + 30.0, wy + 40.0);
-    assert_eq!(h.comp.get_picked_id().as_str(), "a");
-    h.click(wx + 208.0 + 30.0, wy + 40.0);
-    assert_eq!(h.comp.get_picked_id().as_str(), "b");
-    // the pencil of the chosen card
-    h.click(wx + 208.0 + 176.0, wy + 126.0 - 16.0);
-    assert_eq!(h.comp.get_edited_id().as_str(), "b");
-    assert_eq!(
-        h.comp.get_picked_id().as_str(),
-        "b",
-        "the pencil does not pick again"
-    );
-    // a card's keyboard pick
-    h.comp.set_picked_id("".into());
-    h.click(wx + 416.0 + 30.0, wy + 40.0);
-    assert_eq!(h.comp.get_picked_id().as_str(), "c");
-    h.comp.set_picked_id("".into());
-    h.key_text(&key(Key::Return));
-    assert_eq!(
-        h.comp.get_picked_id().as_str(),
-        "c",
-        "Enter picks the focused card"
-    );
-}
-
-#[test]
-fn a_chosen_cards_pencil_takes_the_keys_when_asked_and_enter_edits() {
-    let h = harness(1.0);
-    h.comp.set_solo(card("s", "Solo", true, true, 0.0, 0.0));
-    h.advance(0);
-    h.comp.set_solo_take_pencil(true);
-    h.advance(0);
-    assert_eq!(
-        h.comp.get_pencil_takes(),
-        1,
-        "the card says it took the keys"
-    );
-    h.key_text(&key(Key::Return));
-    assert_eq!(h.comp.get_edited_id().as_str(), "s");
-    assert_eq!(
-        h.comp.get_picked_id().as_str(),
-        "",
-        "Enter on the pencil edits, it does not pick"
-    );
-}
-
-#[test]
-fn the_wall_clips_at_the_given_height_and_grows_over_240_ms() {
-    let h = harness(1.0);
-    h.comp.set_cards(three_cards());
-    h.comp.set_clip_h(268.0);
-    h.comp.set_full_h(600.0);
-    h.advance(0);
-    assert!(close(h.comp.get_clip_now(), 268.0, 0.01));
-    assert!(close(h.comp.get_wall_h(), 268.0 + 8.0 + 28.0, 0.01));
-
-    h.comp.set_expanded(true);
-    h.advance(0);
-    assert!(
-        close(h.comp.get_clip_now(), 268.0, 0.5),
-        "at 0 ms the clip has not moved: {}",
-        h.comp.get_clip_now()
-    );
-    h.advance(120);
-    let mid = h.comp.get_clip_now();
-    assert!(
-        mid > 268.5 && mid < 599.5,
-        "at 120 ms the clip is between: {mid}"
-    );
-    h.advance(120);
-    assert!(
-        close(h.comp.get_clip_now(), 600.0, 0.5),
-        "at 240 ms the clip is full: {}",
-        h.comp.get_clip_now()
-    );
-
-    // shrinking is instant
-    h.comp.set_expanded(false);
-    h.advance(0);
-    assert!(
-        close(h.comp.get_clip_now(), 268.0, 0.01),
-        "shrinking snaps: {}",
-        h.comp.get_clip_now()
-    );
-}
-
-#[test]
-fn the_wall_jumps_open_under_reduced_motion() {
-    let h = harness(1.0);
-    h.comp.set_clip_h(268.0);
-    h.comp.set_full_h(600.0);
-    h.comp.set_still(true);
-    h.advance(0);
-    h.comp.set_expanded(true);
-    h.advance(0);
-    assert!(
-        close(h.comp.get_clip_now(), 600.0, 0.01),
-        "no animation: {}",
-        h.comp.get_clip_now()
-    );
-}
-
-/// The mean y of the ink in the left and the middle third of the toggle box.
-fn chevron_ys(f: &Frame, x0: u32, y0: u32, w: u32, h: u32) -> (f32, f32) {
-    let ink = |p: [u8; 4]| p[0] > 70 && p[1] > 70 && p[2] > 70;
-    let mean = |xa: u32, xb: u32| -> f32 {
-        let mut sum = 0.0;
-        let mut n = 0.0;
-        for y in y0..y0 + h {
-            for x in xa..xb {
-                if ink(f.px(x, y)) {
-                    sum += y as f32;
-                    n += 1.0;
-                }
-            }
-        }
-        assert!(n > 0.0, "no chevron ink in {xa}..{xb}");
-        sum / n
-    };
-    (
-        mean(x0 + w * 38 / 100, x0 + w * 46 / 100),
-        mean(x0 + w * 48 / 100, x0 + w * 52 / 100),
-    )
-}
-
-#[test]
-fn the_toggle_is_40_by_28_and_flips() {
-    for scale in SCALES {
-        let h = harness(scale);
-        h.comp.set_cards(three_cards());
-        h.comp.set_clip_h(268.0);
-        h.comp.set_full_h(600.0);
-        h.advance(0);
-        assert!(close(h.comp.get_toggle_w(), 40.0, 0.01), "w at {scale}");
-        assert!(close(h.comp.get_toggle_h(), 28.0, 0.01), "h at {scale}");
-        let under = h.comp.get_toggle_y() - h.comp.get_wall_y();
-        assert!(
-            close(under, 268.0 + 8.0, 0.5),
-            "8 px under the wall at {scale}: {under}"
-        );
-        let mid = h.comp.get_toggle_x() + 20.0;
-        assert!(
-            close(mid, h.comp.get_wall_x() + h.comp.get_wall_w() / 2.0, 0.5),
-            "centred at {scale}"
-        );
-    }
-    // the chevron points down, a press turns it up and expands the wall
-    let scale = 3.0;
-    let h = harness(scale);
-    h.comp.set_clip_h(268.0);
-    h.comp.set_full_h(400.0);
-    h.advance(0);
-    let tw = |h: &Harness<WallPreview>| {
-        (
-            (h.comp.get_toggle_x() * scale) as u32,
-            (h.comp.get_toggle_y() * scale) as u32,
-        )
-    };
-    h.move_to(990.0, 630.0);
-    let (x0, y0) = tw(&h);
-    let f = h.render();
-    let (left, mid) = chevron_ys(&f, x0, y0, 120, 84);
-    assert!(left < mid, "a down chevron: left {left} above middle {mid}");
-
-    let c = center(h.comp.get_toggle_x(), h.comp.get_toggle_y(), 40.0, 28.0);
-    h.click(c.0, c.1);
-    assert_eq!(h.comp.get_toggles(), 1);
-    assert!(h.comp.get_expanded());
-    h.advance(500);
-    h.move_to(990.0, 630.0);
-    let (x0, y0) = tw(&h);
-    let f = h.render();
-    let (left, mid) = chevron_ys(&f, x0, y0, 120, 84);
-    assert!(left > mid, "an up chevron: left {left} below middle {mid}");
-    // and back
-    let c = center(h.comp.get_toggle_x(), h.comp.get_toggle_y(), 40.0, 28.0);
-    h.click(c.0, c.1);
-    assert_eq!(h.comp.get_toggles(), 2);
-    assert!(!h.comp.get_expanded());
-}
-
 fn open_editor(h: &Harness<WallPreview>) {
     h.comp.set_editor_open(true);
     h.advance(0);
@@ -929,7 +662,7 @@ fn ask_three_casts_no_shadow() {
 fn the_modals_sit_above_the_page_and_below_a_colour_popover() {
     let scale = 1.0;
     let h = harness(scale);
-    h.comp.set_cards(three_cards());
+    h.comp.set_solo(card("s", "Solo", false, false, 0.0, 0.0));
     h.comp.set_popover_shown(true);
     open_editor(&h);
     h.move_to(990.0, 630.0);
@@ -953,8 +686,8 @@ fn the_modals_sit_above_the_page_and_below_a_colour_popover() {
     h.click(20.0, 600.0);
     assert_eq!(h.comp.get_cancels(), 1);
     assert_eq!(h.comp.get_behind_clicks(), 0);
-    // the wall's cards are under the scrim too
-    h.click(h.comp.get_wall_x() + 30.0, h.comp.get_wall_y() + 40.0);
+    // a card is under the scrim too
+    h.click(h.comp.get_solo_x() + 30.0, h.comp.get_solo_y() + 40.0);
     assert_eq!(h.comp.get_picked_id().as_str(), "");
 
     // the question sits above the editor: a press on the editor's Save reaches the question's scrim

@@ -2,8 +2,8 @@
 //!
 //! PT: run.mjs:3831-3930 (termReplies), 3932-4015 (termClipboard), 4125-4152 (bell), 4153-4214
 //! (hiddenResize). Flare answers PT's page queries through `app.state` (the Copied badge and the
-//! tabs), `grid.text` (the rows of the tab in front), `clip.last` (the clipboard), `picker.wall` and
-//! `settings.theme` (the theme wall), `ui.rect` (the cog and the tabs), `flash.count` (the bell) and
+//! tabs), `grid.text` (the rows of the tab in front), `clip.last` (the clipboard), `settings.row` and
+//! `settings.select` (the Theme menu), `ui.rect` (the cog and the tabs), `flash.count` (the bell) and
 //! `scrollbar.rect` (the slider). The stand-in programs write what they hear to a file the scenario
 //! reads: `K <code>` for each key or reply byte, `W <cols>` for each width change, `R` once ready.
 //! Printed as text, the replies would be read back by the terminal as escape sequences.
@@ -28,8 +28,8 @@ type Rect4 = (f64, f64, f64, f64);
 
 /// The ground PT Default answers OSC 11 with (ST-terminated).
 const PT_DEFAULT_GROUND: &str = "\x1b]11;rgb:1717/1717/1717\x1b\\";
-/// The ground Fawn answers OSC 11 with.
-const FAWN_GROUND: &str = "\x1b]11;rgb:e6e6/d8d8/c0c0\x1b\\";
+/// The ground Paper answers OSC 11 with (Paper is the listed light theme; PT picks Fawn, hidden since rule 1751).
+const PAPER_GROUND: &str = "\x1b]11;rgb:f6f6/f4f4/eeee\x1b\\";
 /// The dark and light reports of `CSI ? 996 n`.
 const DARK: &str = "\x1b[?997;1n";
 const LIGHT: &str = "\x1b[?997;2n";
@@ -301,8 +301,8 @@ fn back_to_first(ctx: &mut Ctx, app: &mut App) {
 
 /// PT: run.mjs:3831-3930. The stand-in program is sent its replies in stream order (DA1 last),
 /// the ground and text colours, the dark report, the mode 2031 report, and XTVERSION three ways.
-/// Picking Fawn tells the program light once and nudges its width one column and back once;
-/// asking again answers Fawn's ground; PT Default tells it dark again.
+/// Picking Paper tells the program light once and nudges its width one column and back once;
+/// asking again answers Paper's ground; PT Default tells it dark again.
 pub fn term_replies(ctx: &mut Ctx) -> Result<(), String> {
     let alpha = ctx.ensure_world().alpha.clone();
     let log = alpha.join("replies.log");
@@ -370,13 +370,13 @@ pub fn term_replies(ctx: &mut Ctx) -> Result<(), String> {
         "the version answers come before DA1, in stream order",
     );
 
-    // The theme is switched on the real wall, by pointer, never by a write probe.
-    let _ = pick_theme(ctx, &mut app, "fawn");
+    // The theme is switched in the real Theme menu, by pointer, never by a write probe.
+    let _ = pick_theme(ctx, &mut app, "paper");
     back_to_first(ctx, &mut app);
     let light = ctx.until("the program told light", 5_000, &mut || {
         count(&heard(&log).bytes, LIGHT) >= 1
     });
-    ctx.ok(light, "picking Fawn tells the program light");
+    ctx.ok(light, "picking Paper tells the program light");
     hold(ctx, 800);
     let lights = count(&heard(&log).bytes, LIGHT);
     ctx.ok(lights == 1, format!("exactly once ({lights})"));
@@ -395,10 +395,10 @@ pub fn term_replies(ctx: &mut Ctx) -> Result<(), String> {
     ctx.ok(n == 2, format!("once, for one switch ({n} resizes)"));
 
     app.session.type_text("t")?;
-    let fawn = ctx.until("OSC 11 answers Fawn's ground", 5_000, &mut || {
-        heard(&log).bytes.contains(FAWN_GROUND)
+    let paper = ctx.until("OSC 11 answers Paper's ground", 5_000, &mut || {
+        heard(&log).bytes.contains(PAPER_GROUND)
     });
-    ctx.ok(fawn, "asked again, OSC 11 answers Fawn's ground");
+    ctx.ok(paper, "asked again, OSC 11 answers Paper's ground");
 
     let _ = pick_theme(ctx, &mut app, "pt-default");
     back_to_first(ctx, &mut app);

@@ -66,181 +66,6 @@ fn first_of_kind(
 }
 
 #[test]
-fn the_wall_cards_are_one_height_in_rows_of_the_right_count() {
-    for s in REFERENCE {
-        for w in [900_u32, 1000, 1600] {
-            let sc = tall("appearance", s, w);
-            let (si, bi) = sc
-                .layout
-                .sections
-                .iter()
-                .enumerate()
-                .find_map(|(si, sec)| {
-                    sec.rows
-                        .iter()
-                        .position(|r| r.block == LayoutBlock::Wall)
-                        .map(|bi| (si, bi))
-                })
-                .expect("the Appearance page holds the wall");
-            let sec = &sc.layout.sections[si];
-            let block = &sec.rows[bi];
-            // The model: 196 wide, 126 high, 12 apart; the right number of columns; two rows visible.
-            let cols = sc
-                .wall
-                .positions
-                .iter()
-                .take_while(|p| p.1 == 0.0)
-                .count()
-                .max(1);
-            let inner = sec.panel_w - 2.0 - 32.0;
-            let want_cols = (((inner + 12.0) / (172.0 + 12.0)).floor() as usize).max(1);
-            assert_eq!(cols, want_cols, "{w} @{s}: columns");
-            assert_eq!(sc.wall.cols, want_cols);
-            for (i, (x, y)) in sc.wall.positions.iter().enumerate() {
-                assert_eq!(
-                    *x,
-                    sc.wall.positions[i % cols].0,
-                    "{w} @{s}: card {i} x is its column's"
-                );
-                assert_eq!(
-                    *y,
-                    (i / cols) as f64 * 138.0,
-                    "{w} @{s}: card {i} y (126 high, 12 gap)"
-                );
-            }
-            assert_eq!(sc.wall.clip_h, 268.0, "{w} @{s}: two rows show (268 clip)");
-            assert!(
-                (block.h - (268.0 + 66.0)).abs() <= 1.0 / sc.scale,
-                "{w} @{s}: the wall block is the clip plus 66, got {}",
-                block.h
-            );
-            // The frame. The cards are told apart by their own ground (the panel's fill is the page's
-            // ground in these tests, so a card that shares it cannot be found): the first card of the first
-            // row and the first card of the second row whose ground differs from the panel's.
-            let f = sc.render();
-            let cards = sc.h.comp.global::<SettingsBridge>().get_wall_cards();
-            let block_left = sc.row_left(sec);
-            let (bx0, by0) = (sc.dev(block_left), sc.dev(block.y));
-            let fill = f.px(bx0 + sc.dev(4.0), by0 + sc.dev(3.0));
-            let ground_of = |i: usize| {
-                let c = cards.row_data(i).expect("a card");
-                [c.bg.red(), c.bg.green(), c.bg.blue(), 255]
-            };
-            let pick = |range: std::ops::Range<usize>| {
-                range
-                    .clone()
-                    .find(|&i| differs(ground_of(i), fill, 2))
-                    .unwrap_or_else(|| {
-                        panic!("{w} @{s}: cards {range:?} all share the panel's colour")
-                    })
-            };
-            let hair = sc.hair_dev();
-            let i0 = pick(0..cols);
-            let (cx, cy) = sc.wall.positions[i0];
-            // The search box holds the card wherever the block pads it (PT: 16 in; see the next test),
-            // and stops short of the next card in the row (12 apart).
-            let left = block_left + cx;
-            let ny = block.y + 14.0 + cy;
-            // Its first column: the first of the card's ground on a row below the text.
-            let probe_y = sc.dev(ny + 80.0);
-            let start = (sc.dev(left)..sc.dev(left + 40.0))
-                .find(|&x| f.px(x, probe_y) == ground_of(i0))
-                .unwrap_or_else(|| panic!("{w} @{s}: card {i0}'s ground is on screen"));
-            let bb0 = f
-                .bbox_where(
-                    start,
-                    sc.dev(ny - 8.0),
-                    start + sc.dev(sc.wall.widths[i0]),
-                    sc.dev(ny + 126.0 + 8.0),
-                    |p| !differs(p, ground_of(i0), 0),
-                )
-                .unwrap_or_else(|| panic!("{w} @{s}: card {i0} paints its own ground"));
-            let card_w = bb0.2 - bb0.0 + 1;
-            // A card's ground is the card's own width (the wall lays them out, 172 or more) minus its two hairlines wide, 92 high.
-            assert!(
-                card_w.abs_diff(sc.dev(sc.wall.widths[i0]) - 2 * hair) <= 1,
-                "{w} @{s}: the card's ground is {card_w} device px wide, wanted {}",
-                sc.dev(sc.wall.widths[i0]) - 2 * hair
-            );
-            let ground_h = bb0.3 - bb0.1 + 1;
-            assert!(
-                ground_h.abs_diff(sc.dev(92.0)) <= 2,
-                "{w} @{s}: the card's ground is {ground_h} high, wanted 92"
-            );
-            // 14 under the block's top, then its 1 device pixel border.
-            let dy = f64::from(bb0.1) / sc.scale - (ny + sc.hair());
-            // (Flare puts the 14 under the block's own top rule, Prism Terminal's counts the rule inside it:
-            // at most one hairline lower; a documented difference for docs/screenshots/m7/README.md.)
-            assert!(
-                dy.abs() <= 1.0 + sc.hair(),
-                "{w} @{s}: the first card is {dy} css px off the reference's 14 under the block's top"
-            );
-            // The first card of the second row is 138 lower; its ground is the same height.
-            if sc.wall.positions.len() > cols {
-                let j = pick(cols..(2 * cols).min(sc.wall.positions.len()));
-                let (jx, jy) = sc.wall.positions[j];
-                let (qx, qy) = (block_left + jx, block.y + 14.0 + jy);
-                let start1 = (sc.dev(qx)..sc.dev(qx + 40.0))
-                    .find(|&x| f.px(x, sc.dev(qy + 80.0)) == ground_of(j))
-                    .unwrap_or_else(|| panic!("{w} @{s}: card {j}'s ground is on screen"));
-                let bb1 = f
-                    .bbox_where(
-                        start1,
-                        sc.dev(qy - 8.0),
-                        start1 + sc.dev(sc.wall.widths[j]),
-                        sc.dev(qy + 126.0 + 8.0),
-                        |p| !differs(p, ground_of(j), 0),
-                    )
-                    .unwrap_or_else(|| panic!("{w} @{s}: card {j} paints"));
-                assert!(
-                    (bb1.3 - bb1.1 + 1).abs_diff(ground_h) <= 1,
-                    "{w} @{s}: every card is one height"
-                );
-                let shift = (f64::from(bb1.1) - f64::from(bb0.1)) / sc.scale - (jy - cy);
-                assert!(
-                    shift.abs() <= 1.0,
-                    "{w} @{s}: the second row is {shift} off 138 lower"
-                );
-            }
-        }
-    }
-}
-
-/// Prism Terminal pads the wall 16 px from the panel's edge (`WALL_PAD`, `termCard` x 305 in a row at 289).
-/// Slint draws the first card flush against the panel's left edge, 16 px short.
-#[test]
-fn the_wall_cards_start_16_in_from_the_blocks_edge() {
-    for s in REFERENCE {
-        let sc = tall("appearance", s, 1000);
-        let sec = sc
-            .layout
-            .sections
-            .iter()
-            .find(|x| x.rows.iter().any(|r| r.block == LayoutBlock::Wall))
-            .expect("the wall");
-        let block = sec
-            .rows
-            .iter()
-            .find(|r| r.block == LayoutBlock::Wall)
-            .expect("the block");
-        let f = sc.render();
-        let cards = sc.h.comp.global::<SettingsBridge>().get_wall_cards();
-        let c = cards.row_data(0).expect("a card");
-        let ground = [c.bg.red(), c.bg.green(), c.bg.blue(), 255];
-        let left = sc.row_left(sec);
-        // The card's own edge is the first column in its row that is neither the panel's nor the ring.
-        let start = (sc.dev(left)..sc.dev(left + 60.0))
-            .find(|&x| f.px(x, sc.dev(block.y + 14.0 + 80.0)) == ground)
-            .expect("the first card paints");
-        let dx = f64::from(start) / sc.scale - left - sc.hair();
-        assert!(
-            (dx - 16.0).abs() <= 1.0,
-            "@{s}: the first card starts {dx} css px in from the block's edge, the reference's is 16"
-        );
-    }
-}
-
-#[test]
 fn the_page_header_and_labels_have_the_right_sizes() {
     for s in SCALES {
         let sc = tall("appearance", s, 1000);
@@ -409,7 +234,7 @@ fn the_select_menu_and_popover_sit_on_the_pixel_grid() {
             f64::from(aw),
             options * 28.0 + 8.0,
             window,
-            320.0,
+            352.0,
             sc64,
         );
         for (what, v) in [
@@ -427,12 +252,14 @@ fn the_select_menu_and_popover_sit_on_the_pixel_grid() {
                 name: "Alpha".into(),
                 face: "".into(),
                 vendor: Default::default(),
+                ..Default::default()
             },
             crate::SetOption {
                 id: "b".into(),
                 name: "Beta".into(),
                 face: "".into(),
                 vendor: Default::default(),
+                ..Default::default()
             },
         ])));
         b.set_select_value("a".into());
@@ -465,8 +292,15 @@ fn the_select_menu_and_popover_sit_on_the_pixel_grid() {
         );
         b.set_select_open(false);
 
-        // The popover: placed under the swatch (Appearance has a colour field).
-        let sc2 = tall("appearance", s, 1000);
+        // The popover: placed under the swatch. Appearance's colours are menus (rule 1754); the Agents page's Mark
+        // colours (drawn with Minimal marks) keep their fields.
+        let prefs = flare_settings::kv::PrefStore::memory();
+        flare_settings::look::LookStore::new(prefs.clone())
+            .set_agent_indicator(flare_settings::look::AgentIndicator::Minimal);
+        let probe = Scene::with_prefs("agents", s, 1000, 604, prefs.clone());
+        let full_h = probe.layout.content_h.ceil() as u32 + 1;
+        drop(probe);
+        let sc2 = Scene::with_prefs("agents", s, 1000, full_h, prefs);
         let anchors: Anchors = Rc::default();
         let b2 = sc2.h.comp.global::<SettingsBridge>();
         let a = anchors.clone();
@@ -474,7 +308,7 @@ fn the_select_menu_and_popover_sit_on_the_pixel_grid() {
             a.borrow_mut().push((id.to_string(), [x, y, w, h]));
         });
         let (_, _, rl2) = first_of_kind(&sc2, |c| matches!(c, Control::Colour { .. }))
-            .expect("the Appearance page has a colour row");
+            .expect("the Agents page has a colour row");
         click_control(&sc2, rl2, 18.0);
         sc2.h.advance(0);
         let got = anchors.borrow().last().cloned();

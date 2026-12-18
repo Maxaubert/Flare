@@ -134,12 +134,16 @@ pub const TERMINAL_OPTIONS: [RowDef; 10] = [
     },
     RowDef {
         id: "term-theme",
-        label: "Terminal theme",
-        sub: "Colours of the terminal and the window.",
+        label: "Theme",
+        sub: "The base look of the window and terminal.",
         section: "theme",
         page: "appearance",
         icon: "brush",
-        keywords: "colors palette scheme dark light preset custom",
+        // The themes the menu leaves out are still found here (rule 1751), and the two renamed ones by their old names.
+        keywords: "terminal colors palette scheme dark light preset custom pt default catppuccin mocha \
+            indigo volt umber fawn rosewood blossom moss sage phosphor amber marine retro campbell ocean garnet plum \
+            lavender sky peach butter mint solarized dark gruvbox tokyo night catppuccin latte monokai kanagawa cobalt \
+            synthwave horizon nord dracula",
         keys: &["flare.term.theme", "flare.term.custom"],
         kind: RowKind::Theme,
         source: Source::Terminal,
@@ -392,7 +396,7 @@ pub const DIAGNOSTICS_OPTIONS: [RowDef; 3] = [
 ];
 
 /// This app's own rows, in draw order (section by section, as the pages draw them).
-pub const APP_OPTIONS: [RowDef; 33] = [
+pub const APP_OPTIONS: [RowDef; 34] = [
     RowDef {
         id: "tab-layout",
         label: "Tab position",
@@ -473,11 +477,11 @@ pub const APP_OPTIONS: [RowDef; 33] = [
     RowDef {
         id: "window-background",
         label: "Background colour",
-        sub: "Behind the text in window and terminal.",
+        sub: "Behind the text in the window and terminal.",
         section: "theme",
         page: "appearance",
         icon: "viewer",
-        keywords: "ground backdrop color transparent alpha opacity",
+        keywords: "ground backdrop color transparent alpha opacity neutral deeper lighter warm rose plum navy teal moss tint",
         keys: &["flare.window.background"],
         kind: RowKind::Colour,
         source: Source::App,
@@ -489,8 +493,8 @@ pub const APP_OPTIONS: [RowDef; 33] = [
         sub: "The sidebar and title bar beside the terminal.",
         section: "theme",
         page: "appearance",
-        icon: "brush",
-        keywords: "sidebar title bar panel surface chrome secondary color vertical tabs",
+        icon: "sidebar",
+        keywords: "sidebar title bar panel surface chrome secondary color vertical tabs deeper lighter accent tint",
         keys: &["flare.window.secondary"],
         kind: RowKind::Colour,
         source: Source::App,
@@ -499,11 +503,11 @@ pub const APP_OPTIONS: [RowDef; 33] = [
     RowDef {
         id: "window-accent",
         label: "Accent colour",
-        sub: "Highlights, the active tab and selection.",
+        sub: "Highlights the active tab and your selection.",
         section: "theme",
         page: "appearance",
         icon: "accent",
-        keywords: "highlight color selection",
+        keywords: "highlight color selection ember amber red rose plum indigo blue teal green grey gray",
         keys: &["flare.window.accent"],
         kind: RowKind::Colour,
         source: Source::App,
@@ -515,10 +519,24 @@ pub const APP_OPTIONS: [RowDef; 33] = [
         sub: "Paints tab cards and settings cards.",
         section: "theme",
         page: "appearance",
-        icon: "brush",
-        keywords: "surface card cards panel panels tab tabs quick view background raised color",
+        icon: "cards",
+        keywords: "surface card cards panel panels tab tabs quick view background raised color flat soft strong accent tint",
         keys: &["flare.window.surface"],
         kind: RowKind::Colour,
+        source: Source::App,
+        only_nvidia: false,
+    },
+    // The full editor behind the colour rows (theme menus, rule 1752): it opens on the theme in force.
+    RowDef {
+        id: "theme-edit",
+        label: "Edit all colours",
+        sub: "Opens all 20 colours. Saves as Custom.",
+        section: "theme",
+        page: "appearance",
+        icon: "pencil",
+        keywords: "editor palette ansi custom colors foreground cursor selection",
+        keys: &[],
+        kind: RowKind::Action,
         source: Source::App,
         only_nvidia: false,
     },
@@ -854,7 +872,7 @@ pub const APP_OPTIONS: [RowDef; 33] = [
 ];
 
 /// The row ids in draw order (Appendix C, the `#` column), with Flare's own rows where their pages draw them.
-pub const ROW_ORDER: [&str; 58] = [
+pub const ROW_ORDER: [&str; 59] = [
     "tab-layout",
     "tab-switch",
     "window-edges",
@@ -865,6 +883,7 @@ pub const ROW_ORDER: [&str; 58] = [
     "window-secondary",
     "window-accent",
     "window-surface",
+    "theme-edit",
     "term-shell",
     "newtab-mode",
     "recent-shown",
@@ -970,14 +989,14 @@ mod tests {
     #[test]
     fn the_tables_name_the_46_rows_in_row_order() {
         let ids: Vec<&str> = table_order().iter().map(|r| r.id).collect();
-        assert_eq!(ids.len(), 58);
+        assert_eq!(ids.len(), 59);
         let mut sorted_tables = ids.clone();
         sorted_tables.sort_unstable();
         let mut sorted_order: Vec<&str> = ROW_ORDER.to_vec();
         sorted_order.sort_unstable();
         assert_eq!(sorted_tables, sorted_order);
         let distinct: BTreeSet<&str> = ROW_ORDER.iter().copied().collect();
-        assert_eq!(distinct.len(), 58);
+        assert_eq!(distinct.len(), 59);
         let drawn: Vec<&str> = all_rows().map(|r| r.id).collect();
         assert_eq!(drawn, ROW_ORDER.to_vec());
     }
@@ -1093,6 +1112,7 @@ mod tests {
                 "window-secondary=flare.window.secondary",
                 "window-accent=flare.window.accent",
                 "window-surface=flare.window.surface",
+                "theme-edit=",
                 "newtab-mode=flare.newtab.mode+flare.newtab.folder",
                 "recent-shown=flare.newtab.recentShown",
                 "recent-hide-open=flare.newtab.hideOpen",
@@ -1119,7 +1139,7 @@ mod tests {
                 "app-version=",
             ]
         );
-        assert_eq!(app.len(), 33);
+        assert_eq!(app.len(), 34);
     }
 
     /// Rule 1731: the relay fallback is a hidden pref, never a Settings row.
