@@ -6,6 +6,7 @@
 import { Theme, Px, SettingsFixed } from "theme.slint";
 import { Glyphs } from "glyphs.slint";
 import { PluginLook, PluginLogo } from "plugin_look.slint";
+import { TipKind } from "tip.slint";
 
 // `id` the plugin's, `name` its name (for the screen reader), `error` the red edge, `look` its logo.
 export struct PluginNoticeRow { id: string, name: string, text: string, error: bool, look: PluginLook }
@@ -26,7 +27,7 @@ export component PluginNoticeToast inherits Rectangle {
     in property <PluginNoticeRow> notice;
     callback closed();
     callback hover(bool);
-    callback tip(string, length, length, length, length);
+    callback tip(string, length, length, length, length, TipKind);
     out property <length> text-w: min(measure.preferred-width, NoticeSize.text-max);
     out property <length> toast-w: Px.snap(NoticeSize.pad-l + NoticeSize.logo + NoticeSize.gap + root.text-w + NoticeSize.gap + NoticeSize.close + NoticeSize.pad-r + 2 * Px.hair());
     out property <length> close-x: x-btn.x;
@@ -128,14 +129,14 @@ export component PluginNoticeToast inherits Rectangle {
             x-touch := TouchArea {
                 mouse-cursor: pointer;
                 clicked => {
-                    root.tip("", 0px, 0px, 0px, 0px);
+                    root.tip("", 0px, 0px, 0px, 0px, TipKind.icon);
                     root.closed();
                 }
                 changed has-hover => {
                     if self.has-hover {
-                        root.tip("Close", x-btn.absolute-position.x, x-btn.absolute-position.y, x-btn.width, x-btn.height);
+                        root.tip("Close", x-btn.absolute-position.x, x-btn.absolute-position.y, x-btn.width, x-btn.height, TipKind.icon);
                     } else {
-                        root.tip("", 0px, 0px, 0px, 0px);
+                        root.tip("", 0px, 0px, 0px, 0px, TipKind.icon);
                     }
                 }
             }
@@ -154,7 +155,7 @@ export component PluginNotices inherits Rectangle {
     in property <length> top;
     callback closed(string);
     callback hover(string, bool);
-    callback tip(string, length, length, length, length);
+    callback tip(string, length, length, length, length, TipKind);
     // One line's toast, as the staged toast's: the line and 6 px above and below it, and the hairlines.
     out property <length> row-h: Px.snap(max(line.preferred-height, NoticeSize.logo) + 12px + 2 * Px.hair());
     out property <length> pitch: root.row-h + Px.snap(8px);
@@ -185,6 +186,6 @@ export component PluginNotices inherits Rectangle {
         height: root.row-h;
         closed => { root.closed(n.id); }
         hover(on) => { root.hover(n.id, on); }
-        tip(t, x, y, w, h) => { root.tip(t, x, y, w, h); }
+        tip(t, x, y, w, h, tk) => { root.tip(t, x, y, w, h, tk); }
     }
 }

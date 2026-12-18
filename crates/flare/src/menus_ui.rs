@@ -11,7 +11,7 @@ use flare_settings::recent_roots::{
 };
 use flare_tabs::places::place_rows;
 use flare_tabs::sidebar_rows::find_keeps;
-use flare_tabs::tip_place::{BoxF, TIP_SHOW_MS, TipSide, TipSpot, place_tip};
+use flare_tabs::tip_place::{BoxF, TIP_SHOW_MS, TIP_WARM_MS, TipKind, TipSide, TipSpot, place_tip};
 
 /// The glyph names a menu row may name, and the path each is drawn with (`ui/glyphs.slint`).
 pub const GLYPH_FOLDER_FILL: &str = "folder-fill";
@@ -528,10 +528,20 @@ struct Pending {
     due: u64,
 }
 
-/// The tooltip timer: the pointer must rest `TIP_SHOW_MS` on an item before its tip shows.
+/// The tooltip timer (rule 1770). An icon tip shows at once; a name tip after the pointer rests `TIP_SHOW_MS`, or at
+/// once while a tip is open or `TIP_WARM_MS` after one went with the pointer, so a tip follows the pointer from item to
+/// item. A leave (an empty request) waits for the end of its round of hover changes ([`TipHost::settle`]): Slint tells
+/// the item the pointer entered before the one it left, so a leave in the same round as a request is the last item's
+/// and hides nothing.
 pub struct TipHost {
     pending: Option<Pending>,
     shown: bool,
+    /// A name tip shows at once until then: a shown tip went because the pointer left its item.
+    warm_until: Option<u64>,
+    /// A leave was heard in this round.
+    leaving: bool,
+    /// A tip was asked for in this round.
+    asked: bool,
 }
 
 impl Default for TipHost {
@@ -545,38 +555,72 @@ impl TipHost {
         Self {
             pending: None,
             shown: false,
+            warm_until: None,
+            leaving: false,
+            asked: false,
         }
     }
 
-    /// "" clears. The SAME text and box again does not restart the wait (nor hide a shown tip);
-    /// a different one does.
-    pub fn request(&mut self, text: &str, item: BoxF, prefer: TipSide, now: u64) {
+    /// "" is a leave, settled at the round's end. The SAME text and box again does not restart the wait (nor hide a
+    /// shown tip); a different one does, and is due at once for an icon, or for a name while a tip is open or warm.
+    pub fn request(&mut self, text: &str, item: BoxF, prefer: TipSide, kind: TipKind, now: u64) {
         if text.is_empty() {
-            self.clear();
+            self.leaving = true;
             return;
         }
+        self.asked = true;
         if let Some(p) = &self.pending
             && p.text == text
             && p.item == item
         {
             return;
         }
+        let open = self.shown || self.warm_until.is_some_and(|w| now < w);
+        let due = match kind {
+            TipKind::Name if !open => now + TIP_SHOW_MS,
+            _ => now,
+        };
         self.shown = false;
         self.pending = Some(Pending {
             text: text.to_string(),
             item,
             prefer,
-            due: now + TIP_SHOW_MS,
+            due,
         });
     }
 
-    /// A press, a key, a wheel, focus lost.
+    /// The end of a round of hover changes: a leave with no request beside it takes the tip away (and a shown one leaves
+    /// the next name tip warm). True when it did.
+    pub fn settle(&mut self, now: u64) -> bool {
+        let leave = self.leaving && !self.asked;
+        self.leaving = false;
+        self.asked = false;
+        if !leave {
+            return false;
+        }
+        if self.shown {
+            self.warm_until = Some(now + TIP_WARM_MS);
+        }
+        self.pending = None;
+        self.shown = false;
+        true
+    }
+
+    /// A round has news to settle.
+    pub fn unsettled(&self) -> bool {
+        self.leaving || self.asked
+    }
+
+    /// A press, a key, a wheel, focus lost: the tip goes, and the next name tip waits again.
     pub fn clear(&mut self) {
         self.pending = None;
         self.shown = false;
+        self.warm_until = None;
+        self.leaving = false;
+        self.asked = false;
     }
 
-    /// After `TIP_SHOW_MS`: the placed spot, once.
+    /// When it is due: the placed spot, once.
     pub fn poll(&mut self, now: u64, tip_size: (f64, f64), view: (f64, f64)) -> Option<TipSpot> {
         if self.shown {
             return None;
@@ -1257,74 +1301,191 @@ mod tests {
         }
     }
 
+    const VIEW: (f64, f64) = (1200.0, 800.0);
+    const SIZE: (f64, f64) = (80.0, 26.0);
+
     #[test]
-    fn a_tip_shows_after_one_second_and_only_once() {
+    fn a_name_tip_shows_after_its_rest_and_only_once() {
         let mut h = TipHost::new();
-        h.request("New tab", bx(500.0, 4.0, 32.0, 32.0), TipSide::Below, 0);
-        assert_eq!(h.next_due(), Some(1000));
-        assert!(h.poll(999, (80.0, 26.0), (1200.0, 800.0)).is_none());
-        assert!(h.poll(1000, (80.0, 26.0), (1200.0, 800.0)).is_some());
-        assert!(h.poll(1100, (80.0, 26.0), (1200.0, 800.0)).is_none());
+        h.request(
+            "C:\\w\\a",
+            bx(500.0, 4.0, 120.0, 32.0),
+            TipSide::Below,
+            TipKind::Name,
+            0,
+        );
+        assert_eq!(h.next_due(), Some(TIP_SHOW_MS));
+        assert!(h.poll(TIP_SHOW_MS - 1, SIZE, VIEW).is_none());
+        assert!(h.poll(TIP_SHOW_MS, SIZE, VIEW).is_some());
+        assert!(h.poll(TIP_SHOW_MS + 100, SIZE, VIEW).is_none());
         assert!(h.shown());
         assert_eq!(h.next_due(), None);
+    }
+
+    /// Rule 1770: an icon's tip is due the moment it is asked for.
+    #[test]
+    fn an_icon_tip_is_due_at_once() {
+        let mut h = TipHost::new();
+        h.request(
+            "New tab",
+            bx(500.0, 4.0, 32.0, 32.0),
+            TipSide::Below,
+            TipKind::Icon,
+            40,
+        );
+        assert_eq!(h.next_due(), Some(40));
+        assert!(h.poll(40, SIZE, VIEW).is_some());
     }
 
     #[test]
     fn the_same_request_does_not_restart_the_wait_a_new_one_does() {
         let item = bx(500.0, 4.0, 32.0, 32.0);
         let mut h = TipHost::new();
-        h.request("New tab", item, TipSide::Below, 0);
-        h.request("New tab", item, TipSide::Below, 600);
-        assert!(h.poll(1000, (80.0, 26.0), (1200.0, 800.0)).is_some());
+        h.request("a", item, TipSide::Below, TipKind::Name, 0);
+        h.request("a", item, TipSide::Below, TipKind::Name, 300);
+        assert!(h.poll(TIP_SHOW_MS, SIZE, VIEW).is_some());
 
         let mut g = TipHost::new();
-        g.request("New tab", item, TipSide::Below, 0);
-        g.request("Settings", item, TipSide::Below, 600);
-        assert!(g.poll(1000, (80.0, 26.0), (1200.0, 800.0)).is_none());
-        assert!(g.poll(1600, (80.0, 26.0), (1200.0, 800.0)).is_some());
+        g.request("a", item, TipSide::Below, TipKind::Name, 0);
+        g.request("b", item, TipSide::Below, TipKind::Name, 300);
+        assert!(g.poll(TIP_SHOW_MS, SIZE, VIEW).is_none());
+        assert!(g.poll(300 + TIP_SHOW_MS, SIZE, VIEW).is_some());
         // A different box with the same text restarts too.
         let mut k = TipHost::new();
-        k.request("New tab", item, TipSide::Below, 0);
-        k.request("New tab", bx(600.0, 4.0, 32.0, 32.0), TipSide::Below, 600);
-        assert!(k.poll(1000, (80.0, 26.0), (1200.0, 800.0)).is_none());
+        k.request("a", item, TipSide::Below, TipKind::Name, 0);
+        k.request(
+            "a",
+            bx(600.0, 4.0, 32.0, 32.0),
+            TipSide::Below,
+            TipKind::Name,
+            300,
+        );
+        assert!(k.poll(TIP_SHOW_MS, SIZE, VIEW).is_none());
     }
 
     #[test]
     fn a_clear_stops_a_pending_tip_and_hides_a_shown_one() {
         let item = bx(500.0, 4.0, 32.0, 32.0);
         let mut h = TipHost::new();
-        h.request("New tab", item, TipSide::Below, 0);
+        h.request("a", item, TipSide::Below, TipKind::Name, 0);
         h.clear();
-        assert!(h.poll(2000, (80.0, 26.0), (1200.0, 800.0)).is_none());
-        h.request("New tab", item, TipSide::Below, 0);
-        assert!(h.poll(1000, (80.0, 26.0), (1200.0, 800.0)).is_some());
+        assert!(h.poll(2000, SIZE, VIEW).is_none());
+        h.request("a", item, TipSide::Below, TipKind::Name, 0);
+        assert!(h.poll(TIP_SHOW_MS, SIZE, VIEW).is_some());
         assert!(h.shown());
         h.clear();
         assert!(!h.shown());
-        // An empty text is a clear.
-        h.request("New tab", item, TipSide::Below, 0);
-        h.request("", item, TipSide::Below, 10);
+        // A press leaves nothing warm: the next name tip waits again.
+        h.request("b", item, TipSide::Below, TipKind::Name, 2000);
+        assert_eq!(h.next_due(), Some(2000 + TIP_SHOW_MS));
+    }
+
+    /// Rule 1770: a leave alone takes the tip away at the round's end.
+    #[test]
+    fn a_leave_alone_hides_the_tip_when_its_round_ends() {
+        let item = bx(500.0, 4.0, 32.0, 32.0);
+        let mut h = TipHost::new();
+        h.request("New tab", item, TipSide::Below, TipKind::Icon, 0);
+        assert!(!h.settle(0), "a request alone hides nothing");
+        assert!(h.poll(0, SIZE, VIEW).is_some());
+        h.request("", item, TipSide::Below, TipKind::Icon, 100);
+        assert!(h.shown(), "not before the round ends");
+        assert!(h.settle(100));
+        assert!(!h.shown());
         assert_eq!(h.next_due(), None);
+    }
+
+    /// Rule 1770: straight from one item to the next, the next tip shows at once, in either order of enter and leave.
+    #[test]
+    fn a_tip_follows_the_pointer_to_the_next_item_at_once() {
+        let a = bx(100.0, 4.0, 120.0, 32.0);
+        let b = bx(220.0, 4.0, 120.0, 32.0);
+        for enter_first in [true, false] {
+            let mut h = TipHost::new();
+            h.request("A", a, TipSide::Below, TipKind::Name, 0);
+            assert!(h.poll(TIP_SHOW_MS, SIZE, VIEW).is_some());
+            h.settle(TIP_SHOW_MS);
+            let t = 2000;
+            if enter_first {
+                h.request("B", b, TipSide::Below, TipKind::Name, t);
+                h.request("", a, TipSide::Below, TipKind::Name, t);
+            } else {
+                h.request("", a, TipSide::Below, TipKind::Name, t);
+                h.request("B", b, TipSide::Below, TipKind::Name, t);
+            }
+            assert_eq!(h.next_due(), Some(t), "enter first: {enter_first}");
+            assert!(h.poll(t, SIZE, VIEW).is_some());
+            assert!(!h.settle(t), "the leave was A's: B stays");
+            assert!(h.shown());
+        }
+    }
+
+    /// Rule 1770: across a gap (the leave settles first), a name tip is still warm for a moment, then waits again.
+    #[test]
+    fn a_name_tip_is_warm_just_after_a_tip_went() {
+        let a = bx(100.0, 4.0, 32.0, 32.0);
+        let b = bx(140.0, 4.0, 120.0, 32.0);
+        let mut h = TipHost::new();
+        h.request("A", a, TipSide::Below, TipKind::Icon, 0);
+        assert!(h.poll(0, SIZE, VIEW).is_some());
+        h.settle(0);
+        h.request("", a, TipSide::Below, TipKind::Icon, 1000);
+        assert!(h.settle(1000));
+        h.request(
+            "B",
+            b,
+            TipSide::Below,
+            TipKind::Name,
+            1000 + TIP_WARM_MS - 1,
+        );
+        assert_eq!(h.next_due(), Some(1000 + TIP_WARM_MS - 1));
+        // Later than that, a name waits its rest.
+        let mut g = TipHost::new();
+        g.request("A", a, TipSide::Below, TipKind::Icon, 0);
+        assert!(g.poll(0, SIZE, VIEW).is_some());
+        g.settle(0);
+        g.request("", a, TipSide::Below, TipKind::Icon, 1000);
+        g.settle(1000);
+        g.request("B", b, TipSide::Below, TipKind::Name, 1000 + TIP_WARM_MS);
+        assert_eq!(g.next_due(), Some(1000 + TIP_WARM_MS + TIP_SHOW_MS));
     }
 
     #[test]
     fn a_tip_is_centred_six_below_and_inside_the_edge() {
         let mut h = TipHost::new();
-        h.request("New tab", bx(500.0, 4.0, 32.0, 32.0), TipSide::Below, 0);
-        let s = h.poll(1000, (80.0, 26.0), (1200.0, 800.0)).unwrap();
+        h.request(
+            "New tab",
+            bx(500.0, 4.0, 32.0, 32.0),
+            TipSide::Below,
+            TipKind::Icon,
+            0,
+        );
+        let s = h.poll(0, SIZE, VIEW).unwrap();
         assert_eq!(s.x + 40.0, 516.0);
         assert_eq!(s.y, 42.0);
         let mut c = TipHost::new();
-        c.request("Settings", bx(1130.0, 4.0, 32.0, 28.0), TipSide::Below, 0);
-        let s = c.poll(1000, (80.0, 26.0), (1200.0, 800.0)).unwrap();
+        c.request(
+            "Settings",
+            bx(1130.0, 4.0, 32.0, 28.0),
+            TipSide::Below,
+            TipKind::Icon,
+            0,
+        );
+        let s = c.poll(0, SIZE, VIEW).unwrap();
         assert!(s.x + 80.0 <= 1194.0);
     }
 
     #[test]
     fn a_sidebar_row_tip_sits_beside_the_row() {
         let mut h = TipHost::new();
-        h.request("C:\\a", bx(0.0, 100.0, 220.0, 46.0), TipSide::Right, 0);
-        let s = h.poll(1000, (120.0, 26.0), (1200.0, 800.0)).unwrap();
+        h.request(
+            "C:\\a",
+            bx(0.0, 100.0, 220.0, 46.0),
+            TipSide::Right,
+            TipKind::Name,
+            0,
+        );
+        let s = h.poll(TIP_SHOW_MS, (120.0, 26.0), VIEW).unwrap();
         assert_eq!(s.side, TipSide::Right);
         assert_eq!(s.x, 226.0);
     }

@@ -3,6 +3,7 @@
 // It shows and copies on request and nothing else (rule 82): the only outward effect is a callback.
 import { Theme, Px, SettingsInk, SettingsFixed, Motion } from "../theme.slint";
 import { HelpRowData, HelpChip } from "types.slint";
+import { TipKind } from "../tip.slint";
 
 export global HelpBridge {
     in-out property <bool> open;
@@ -37,7 +38,7 @@ export global HelpBridge {
     // grip-dragged(travel): how far the pointer has moved left since the press (positive grows the panel).
     callback grip-dragged(length);
     callback grip-key(string, bool);
-    callback tip(string, length, length, length, length);
+    callback tip(string, length, length, length, length, TipKind);
 }
 
 // One key cap (kbd): 1 px line, radius 4.
@@ -81,7 +82,7 @@ component HelpRow inherits Rectangle {
     callback clicked(length);
     callback copy();
     callback pointed();
-    callback tip(string, length, length, length, length);
+    callback tip(string, length, length, length, length, TipKind);
     callback height-is(length);
     callback became-active(length, length);
 
@@ -251,9 +252,9 @@ component HelpRow inherits Rectangle {
                 changed has-hover => {
                     root.on-btn = self.has-hover;
                     if (self.has-hover) {
-                        root.tip(root.d.failed ? "Could not copy" : (root.d.copied ? "Copied" : "Copy"), self.absolute-position.x, self.absolute-position.y, self.width, self.height);
+                        root.tip(root.d.failed ? "Could not copy" : (root.d.copied ? "Copied" : "Copy"), self.absolute-position.x, self.absolute-position.y, self.width, self.height, TipKind.icon);
                     } else {
-                        root.tip("", 0px, 0px, 0px, 0px);
+                        root.tip("", 0px, 0px, 0px, 0px, TipKind.icon);
                     }
                 }
                 Rectangle {
@@ -467,9 +468,9 @@ export component HelpPanel inherits Rectangle {
                                     clicked => { HelpBridge.closed(); }
                                     changed has-hover => {
                                         if (self.has-hover) {
-                                            HelpBridge.tip("Close (Esc)", self.absolute-position.x, self.absolute-position.y, self.width, self.height);
+                                            HelpBridge.tip("Close (Esc)", self.absolute-position.x, self.absolute-position.y, self.width, self.height, TipKind.icon);
                                         } else {
-                                            HelpBridge.tip("", 0px, 0px, 0px, 0px);
+                                            HelpBridge.tip("", 0px, 0px, 0px, 0px, TipKind.icon);
                                         }
                                     }
                                 }
@@ -658,7 +659,7 @@ export component HelpPanel inherits Rectangle {
                                 clicked(moved) => { HelpBridge.row-clicked(i, moved); }
                                 copy => { HelpBridge.copy-clicked(i); }
                                 pointed => { HelpBridge.pointer-over-list(); }
-                                tip(t, x, y, w, h) => { HelpBridge.tip(t, x, y, w, h); }
+                                tip(t, x, y, w, h, tk) => { HelpBridge.tip(t, x, y, w, h, tk); }
                                 height-is(h) => {
                                     if (i == 0) {
                                         root.row0-h = h;

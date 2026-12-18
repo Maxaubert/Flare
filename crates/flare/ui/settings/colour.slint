@@ -6,6 +6,7 @@
 // Positions reported by the pointer are 0..1 fractions of the square or the bar: x from the left, y
 // from the TOP (the square's brightness is 1 - y, worked out in Rust).
 import { Px, SettingsFixed, SettingsShape, Theme } from "../theme.slint";
+import { TipKind } from "../tip.slint";
 
 // How the last swatch was opened. PT's square takes the focus on open and its ring is
 // `focus-visible`: a click opens the popover with no ring, Enter or Space with it (Task 53).
@@ -95,7 +96,7 @@ export component ColourField inherits Rectangle {
     callback committed();
     callback escape-key();
     callback swatch-clicked(length, length, length, length);
-    callback tip(string, length, length, length, length);
+    callback tip(string, length, length, length, length, TipKind);
 
     out property <length> code-x: 0px;
     out property <length> code-w: Px.snap(root.wide ? 172px : 76px);
@@ -288,9 +289,9 @@ export component ColourField inherits Rectangle {
         }
         changed has-hover => {
             if swatch-ta.has-hover {
-                root.tip("Pick a colour", swatch.absolute-position.x, swatch.absolute-position.y, swatch.width, swatch.height);
+                root.tip("Pick a colour", swatch.absolute-position.x, swatch.absolute-position.y, swatch.width, swatch.height, TipKind.icon);
             } else {
-                root.tip("", 0px, 0px, 0px, 0px);
+                root.tip("", 0px, 0px, 0px, 0px, TipKind.icon);
             }
         }
     }
@@ -306,7 +307,7 @@ component PopButton inherits Rectangle {
     out property <bool> focused: fs.has-focus;
     callback clicked();
     callback key(KeyEvent) -> bool;
-    callback tip(string, length, length, length, length);
+    callback tip(string, length, length, length, length, TipKind);
     property <bool> by-pointer;
 
     public function focus-me() {
@@ -378,9 +379,9 @@ component PopButton inherits Rectangle {
         }
         changed has-hover => {
             if ta.has-hover {
-                root.tip(root.tooltip, root.absolute-position.x, root.absolute-position.y, root.width, root.height);
+                root.tip(root.tooltip, root.absolute-position.x, root.absolute-position.y, root.width, root.height, root.icon != "" ? TipKind.icon : TipKind.name);
             } else {
-                root.tip("", 0px, 0px, 0px, 0px);
+                root.tip("", 0px, 0px, 0px, 0px, TipKind.icon);
             }
         }
     }
@@ -421,7 +422,7 @@ export component ColourPopover inherits Rectangle {
     callback escape-pressed();
     callback outside-pressed();
     callback focus-left();
-    callback tip(string, length, length, length, length);
+    callback tip(string, length, length, length, length, TipKind);
 
     // The names Prism Terminal gives the three sliders, in order.
     out property <string> sv-name: "Saturation and brightness";
@@ -869,8 +870,8 @@ export component ColourPopover inherits Rectangle {
             key(e) => {
                 return root.common-key(e);
             }
-            tip(t, x, y, w, h) => {
-                root.tip(t, x, y, w, h);
+            tip(t, x, y, w, h, tk) => {
+                root.tip(t, x, y, w, h, tk);
             }
         }
 
@@ -913,9 +914,9 @@ export component ColourPopover inherits Rectangle {
             TouchArea {
                 changed has-hover => {
                     if self.has-hover {
-                        root.tip("Before and after", box.absolute-position.x + root.chip-x, box.absolute-position.y + root.foot-y, root.chip-w, root.foot-h);
+                        root.tip("Before and after", box.absolute-position.x + root.chip-x, box.absolute-position.y + root.foot-y, root.chip-w, root.foot-h, TipKind.icon);
                     } else {
-                        root.tip("", 0px, 0px, 0px, 0px);
+                        root.tip("", 0px, 0px, 0px, 0px, TipKind.icon);
                     }
                 }
             }
@@ -935,8 +936,8 @@ export component ColourPopover inherits Rectangle {
             key(e) => {
                 return root.common-key(e);
             }
-            tip(t, x, y, w, h) => {
-                root.tip(t, x, y, w, h);
+            tip(t, x, y, w, h, tk) => {
+                root.tip(t, x, y, w, h, tk);
             }
         }
     }
@@ -1048,7 +1049,7 @@ export component ColourPreview inherits Window {
         committed => { root.field-committed(); }
         escape-key => { root.field-escape(); }
         swatch-clicked(x, y, w, h) => { root.field-swatch(x, y, w, h); }
-        tip(t, x, y, w, h) => { root.last-tip = t; }
+        tip(t, x, y, w, h, tk) => { root.last-tip = t; }
     }
 
     pop := ColourPopover {
@@ -1080,6 +1081,6 @@ export component ColourPreview inherits Window {
         escape-pressed => { root.escape-pressed(); }
         outside-pressed => { root.outside-pressed(); }
         focus-left => { root.focus-left(); }
-        tip(t, x, y, w, h) => { root.last-tip = t; }
+        tip(t, x, y, w, h, tk) => { root.last-tip = t; }
     }
 }

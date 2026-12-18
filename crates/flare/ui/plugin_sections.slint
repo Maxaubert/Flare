@@ -5,6 +5,7 @@
 import { Theme, Px } from "theme.slint";
 import { PluginRow } from "types.slint";
 import { DecorGlyph } from "decor.slint";
+import { TipKind } from "tip.slint";
 
 // The header's fold chevron, the header's menu dots, an item's tick and its jump arrow.
 global PluginGlyphs {
@@ -81,7 +82,7 @@ component SectionItem inherits Rectangle {
     in property <color> ink;
     in property <color> dim;
     callback picked(bool /*the checkbox*/);
-    callback tip(string, length, length, length, length);
+    callback tip(string, length, length, length, length, TipKind);
     property <bool> boxed: root.data.check >= 0;
     property <length> text-x: 18px + (root.boxed ? 22px : 0px) + (root.data.icon != "" ? 20px : 0px);
     height: root.data.sub != "" ? 40px : 28px;
@@ -104,9 +105,9 @@ component SectionItem inherits Rectangle {
         changed has-hover => {
             if self.has-hover {
                 root.tip(root.data.text + (root.data.sub != "" ? "\n" + root.data.sub : ""),
-                    card.absolute-position.x, card.absolute-position.y, card.width, card.height);
+                    card.absolute-position.x, card.absolute-position.y, card.width, card.height, TipKind.name);
             } else {
-                root.tip("", 0px, 0px, 0px, 0px);
+                root.tip("", 0px, 0px, 0px, 0px, TipKind.icon);
             }
         }
     }
@@ -182,7 +183,7 @@ export component PluginSections inherits Rectangle {
     callback fold(string);
     callback header-menu(string, length, length);
     callback item(string, string, bool);
-    callback tip(string, length, length, length, length);
+    callback tip(string, length, length, length, length, TipKind);
 
     col := VerticalLayout {
         padding-top: 4px;
@@ -205,7 +206,7 @@ export component PluginSections inherits Rectangle {
                 ink: root.ink;
                 dim: root.dim;
                 picked(on-box) => { root.item(r.sid, r.id, on-box); }
-                tip(t, x, y, w, h) => { root.tip(t, x, y, w, h); }
+                tip(t, x, y, w, h, tk) => { root.tip(t, x, y, w, h, tk); }
             }
             if r.kind == 2 : Text {
                 x: 30px;
@@ -240,7 +241,7 @@ export component PluginsDropdown inherits Rectangle {
     callback fold(string);
     callback header-menu(string, length, length);
     callback item(string, string, bool);
-    callback tip(string, length, length, length, length);
+    callback tip(string, length, length, length, length, TipKind);
     visible: root.open;
 
     TouchArea {
@@ -296,7 +297,7 @@ export component PluginsDropdown inherits Rectangle {
                 fold(s) => { root.fold(s); }
                 header-menu(s, x, y) => { root.header-menu(s, x, y); }
                 item(s, i, b) => { root.item(s, i, b); }
-                tip(t, x, y, w, h) => { root.tip(t, x, y, w, h); }
+                tip(t, x, y, w, h, tk) => { root.tip(t, x, y, w, h, tk); }
             }
         }
     }

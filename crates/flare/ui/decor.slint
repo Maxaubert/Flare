@@ -3,6 +3,7 @@
 // TouchArea of its own (the tab's tooltip carries its words and a press still starts a drag) and nothing in it
 // moves: an unknown amount is a static row of dots.
 import { Theme, Px } from "theme.slint";
+import { TipKind } from "tip.slint";
 
 export component DecorGlyph inherits Rectangle {
     in property <string> cmd;
@@ -115,7 +116,7 @@ export component PluginChip inherits Rectangle {
     in property <color> ink;
     out property <bool> hovered: ta.has-hover;
     callback clicked();
-    callback tip(string, length, length, length, length);
+    callback tip(string, length, length, length, length, TipKind);
     width: 22px;
     height: 20px;
     border-radius: 10px;
@@ -152,9 +153,9 @@ export component PluginChip inherits Rectangle {
         clicked => { root.clicked(); }
         changed has-hover => {
             if self.has-hover {
-                root.tip(root.tip-text, root.absolute-position.x, root.absolute-position.y, root.width, root.height);
+                root.tip(root.tip-text, root.absolute-position.x, root.absolute-position.y, root.width, root.height, TipKind.icon);
             } else {
-                root.tip("", 0px, 0px, 0px, 0px);
+                root.tip("", 0px, 0px, 0px, 0px, TipKind.icon);
             }
         }
     }

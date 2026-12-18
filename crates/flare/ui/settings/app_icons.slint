@@ -4,6 +4,7 @@
 // ring the theme wall's chosen card wears, with a gap between the ring and the icon.
 import { Theme, Px, SettingsInk, Motion } from "../theme.slint";
 import { SetOption } from "types.slint";
+import { TipKind } from "../tip.slint";
 
 export component AppIconTile inherits Rectangle {
     in property <SetOption> option;
@@ -11,7 +12,7 @@ export component AppIconTile inherits Rectangle {
     in property <bool> chosen;
     in property <length> size: 36px;
     callback picked(string);
-    callback tip(string, length, length, length, length);
+    callback tip(string, length, length, length, length, TipKind);
 
     property <bool> by-key;
     out property <bool> key-focus: fs.has-focus && root.by-key;
@@ -81,9 +82,9 @@ export component AppIconTile inherits Rectangle {
         }
         changed has-hover => {
             if self.has-hover {
-                root.tip(root.option.name, root.absolute-position.x, root.absolute-position.y, root.width, root.height);
+                root.tip(root.option.name, root.absolute-position.x, root.absolute-position.y, root.width, root.height, TipKind.icon);
             } else {
-                root.tip("", 0px, 0px, 0px, 0px);
+                root.tip("", 0px, 0px, 0px, 0px, TipKind.icon);
             }
         }
     }
@@ -100,7 +101,7 @@ export component AppIconStrip inherits Rectangle {
     in property <string> label;
     in property <int> cols;
     callback picked(string);
-    callback tip(string, length, length, length, length);
+    callback tip(string, length, length, length, length, TipKind);
 
     property <length> gap: 10px;
     property <length> tile: 36px;
@@ -117,7 +118,7 @@ export component AppIconStrip inherits Rectangle {
         art: root.art[i];
         chosen: o.id == root.value;
         picked(id) => { root.picked(id); }
-        tip(t, x, y, w, h) => { root.tip(t, x, y, w, h); }
+        tip(t, x, y, w, h, tk) => { root.tip(t, x, y, w, h, tk); }
     }
 }
 

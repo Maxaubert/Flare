@@ -5,7 +5,7 @@ import { TabStrip, TabStripPreview } from "tabs.slint";
 import { TabSidebar, TabSidebarPreview } from "sidebar.slint";
 import { StartScreen, StartScreenPreview } from "start.slint";
 import { ContextMenu, OverflowList, MenusPreview } from "menus.slint";
-import { Tip } from "tip.slint";
+import { Tip, TipKind } from "tip.slint";
 import { ThumbBubble } from "thumb.slint";
 import { Dialog, DialogPreview } from "dialog.slint";
 import { PluginAsk } from "plugin_ask.slint";
@@ -89,7 +89,7 @@ component TitleButton inherits Rectangle {
     // A tooltip, when the button has one (the Command help button).
     in property <string> tip-text;
     callback clicked();
-    callback tip(string, length, length, length, length);
+    callback tip(string, length, length, length, length, TipKind);
     width: 32px;
     height: 28px;
     border-radius: Theme.radius-button;
@@ -128,9 +128,9 @@ component TitleButton inherits Rectangle {
         changed has-hover => {
             if (root.tip-text != "") {
                 if (self.has-hover) {
-                    root.tip(root.tip-text, root.absolute-position.x, root.absolute-position.y, root.width, root.height);
+                    root.tip(root.tip-text, root.absolute-position.x, root.absolute-position.y, root.width, root.height, TipKind.icon);
                 } else {
-                    root.tip("", 0px, 0px, 0px, 0px);
+                    root.tip("", 0px, 0px, 0px, 0px, TipKind.icon);
                 }
             }
         }
@@ -163,7 +163,7 @@ component PluginBar inherits Rectangle {
     in property <color> ink;
     callback menu-clicked();
     callback clicked(int);
-    callback tip(string, length, length, length, length);
+    callback tip(string, length, length, length, length, TipKind);
     property <int> n: root.shown ? root.buttons.length : 0;
     property <length> menu-w: (root.shown && root.menu-shown) ? Px.snap(menu-label.preferred-width + 20px) : 0px;
     property <length> first-x: root.menu-w > 0 && root.n > 0 ? root.menu-w + 4px : root.menu-w;
@@ -197,9 +197,9 @@ component PluginBar inherits Rectangle {
             clicked => { root.menu-clicked(); }
             changed has-hover => {
                 if self.has-hover {
-                    root.tip("The plugins' sections", menu-chip.absolute-position.x, menu-chip.absolute-position.y, menu-chip.width, menu-chip.height);
+                    root.tip("The plugins' sections", menu-chip.absolute-position.x, menu-chip.absolute-position.y, menu-chip.width, menu-chip.height, TipKind.name);
                 } else {
-                    root.tip("", 0px, 0px, 0px, 0px);
+                    root.tip("", 0px, 0px, 0px, 0px, TipKind.icon);
                 }
             }
         }
@@ -217,7 +217,7 @@ component PluginBar inherits Rectangle {
         off: !b.enabled;
         ink: root.ink;
         clicked => { root.clicked(i); }
-        tip(t, x, y, w, h) => { root.tip(t, x, y, w, h); }
+        tip(t, x, y, w, h, tk) => { root.tip(t, x, y, w, h, tk); }
     }
 }
 
@@ -237,7 +237,7 @@ component TitleButtons inherits Rectangle {
     callback minimize();
     callback maximize();
     callback close();
-    callback tip(string, length, length, length, length);
+    callback tip(string, length, length, length, length, TipKind);
     width: Px.snap((root.help-visible ? 190px : 154px) - (root.window-buttons ? 0px : 108px));
     HorizontalLayout {
         padding-left: 8px;
@@ -254,7 +254,7 @@ component TitleButtons inherits Rectangle {
                 stroke-units: 1.8;
                 commands: "M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18z M9.4 9.3a2.7 2.7 0 1 1 4 2.4c-.9.5-1.4 1.1-1.4 2.1 M12 17.2v.01";
                 clicked => { root.help(); }
-                tip(a, b, c, d, e) => { root.tip(a, b, c, d, e); }
+                tip(a, b, c, d, e, tk) => { root.tip(a, b, c, d, e, tk); }
             }
         }
         VerticalLayout {
@@ -267,7 +267,7 @@ component TitleButtons inherits Rectangle {
                 stroke-units: 1.7;
                 commands: Glyphs.cog;
                 clicked => { root.settings(); }
-                tip(a, b, c, d, e) => { root.tip(a, b, c, d, e); }
+                tip(a, b, c, d, e, tk) => { root.tip(a, b, c, d, e, tk); }
             }
         }
         if root.window-buttons: VerticalLayout {
@@ -516,7 +516,7 @@ export component AppWindow inherits Window {
     // button's right edge, top and foot; its tooltip goes left of it, over the bar (below it is the page's window).
     in property <bool> panel-web-more-open;
     callback panel-web-more-clicked(length, length, length);
-    callback panel-web-more-tip(string, length, length, length, length);
+    callback panel-web-more-tip(string, length, length, length, length, TipKind);
     out property <bool> panel-web-more-visible: panel-slot.web-more-visible;
     out property <length> panel-web-more-x: panel-slot.web-more-x;
     out property <length> panel-web-more-y: panel-slot.web-more-y;
@@ -937,6 +937,9 @@ export component AppWindow inherits Window {
     in property <int> tip-side;
     out property <length> tip-w: tipbox.tip-w;
     out property <length> tip-h: tipbox.tip-h;
+    // Where the bubble is drawn this frame (rule 1770: from its first frame, its place).
+    out property <length> tip-drawn-x: tipbox.drawn-x;
+    out property <length> tip-drawn-y: tipbox.drawn-y;
     // The hover thumbnail: placed like a tip, from the controller.
     in property <bool> thumb-visible;
     in property <image> thumb-picture;
@@ -1151,7 +1154,7 @@ export component AppWindow inherits Window {
     callback rfolder-open-here();
     callback rfolder-cancel();
     callback rfolder-retry();
-    callback tip-request(string, length, length, length, length);
+    callback tip-request(string, length, length, length, length, TipKind);
     callback bar-double-clicked();
     callback title-pressed();
 
@@ -1236,7 +1239,7 @@ export component AppWindow inherits Window {
                             new-tab() => { root.new-tab(); }
                             plus-menu(a, b) => { root.plus-menu(a, b); }
                             more-clicked(a, b) => { root.more-clicked(a, b); }
-                            tip(a, b, c, d, e) => { root.tip-request(a, b, c, d, e); }
+                            tip(a, b, c, d, e, tk) => { root.tip-request(a, b, c, d, e, tk); }
                             hover-action(a, b) => { root.tab-hover-action(a, b); }
                         }
                         // The empty part of the row after the + button: the window moves by it and a
@@ -1263,7 +1266,7 @@ export component AppWindow inherits Window {
                         ink: Theme.text;
                         menu-clicked => { root.plugins-clicked(); }
                         clicked(i) => { root.plugin-top-clicked(i); }
-                        tip(a, b, c, d, e) => { root.tip-request(a, b, c, d, e); }
+                        tip(a, b, c, d, e, tk) => { root.tip-request(a, b, c, d, e, tk); }
                     }
                     // The "Build ready" chip (a click installs): left of the update chip, 8 px from it.
                     Rectangle {
@@ -1303,7 +1306,7 @@ export component AppWindow inherits Window {
                         help-tip: "Command help (" + root.help-key + ")";
                         settings-tip: "Settings (" + root.settings-key + ")";
                         help => { root.help-clicked(); }
-                        tip(a, b, c, d, e) => { root.tip-request(a, b, c, d, e); }
+                        tip(a, b, c, d, e, tk) => { root.tip-request(a, b, c, d, e, tk); }
                         settings => { root.settings-clicked(); }
                         minimize => { root.minimize-clicked(); }
                         maximize => { root.maximize-clicked(); }
@@ -1348,7 +1351,7 @@ export component AppWindow inherits Window {
                     buttons: root.plugin-top-buttons;
                     ink: Theme.secondary-text;
                     clicked(i) => { root.plugin-top-clicked(i); }
-                    tip(a, b, c, d, e) => { root.tip-request(a, b, c, d, e); }
+                    tip(a, b, c, d, e, tk) => { root.tip-request(a, b, c, d, e, tk); }
                 }
                 side-staged := UpdateChip {
                     x: (root.update-chip-shown ? side-chip.x - Px.snap(8px) : side-buttons.x - Px.snap(10px - 8px)) - self.width;
@@ -1379,7 +1382,7 @@ export component AppWindow inherits Window {
                     help-tip: "Command help (" + root.help-key + ")";
                         settings-tip: "Settings (" + root.settings-key + ")";
                     help => { root.help-clicked(); }
-                    tip(a, b, c, d, e) => { root.tip-request(a, b, c, d, e); }
+                    tip(a, b, c, d, e, tk) => { root.tip-request(a, b, c, d, e, tk); }
                     settings => { root.settings-clicked(); }
                     minimize => { root.minimize-clicked(); }
                     maximize => { root.maximize-clicked(); }
@@ -1476,7 +1479,7 @@ export component AppWindow inherits Window {
                             visible: root.preview-chip-label != "";
                             label: root.preview-chip-label;
                             tip-text: root.preview-chip-tip;
-                            tip(a, b, c, d, e) => { root.tip-request(a, b, c, d, e); }
+                            tip(a, b, c, d, e, tk) => { root.tip-request(a, b, c, d, e, tk); }
                             clicked => { root.preview-chip-clicked(); }
                         }
                         // The panel launcher, over the terminal's top right (rule 1384). Only its button and its open
@@ -1526,7 +1529,7 @@ export component AppWindow inherits Window {
                             off: !b.enabled;
                             ink: Theme.secondary-text;
                             clicked => { root.bar-chip-clicked(i); }
-                            tip(a, c, d, e, f) => { root.tip-request(a, c, d, e, f); }
+                            tip(a, c, d, e, f, tk) => { root.tip-request(a, c, d, e, f, tk); }
                         }
                     }
                     // The panel slot and its splitter (Surfaces stage 1), right of the grid. Declared before
@@ -1573,7 +1576,7 @@ export component AppWindow inherits Window {
                         draw-arrow => { root.panel-draw-arrow(); }
                         web-more-open: root.panel-web-more-open;
                         web-more-clicked(r, t, b) => { root.panel-web-more-clicked(r, t, b); }
-                        web-more-tip(s, x, y, w, h) => { root.panel-web-more-tip(s, x, y, w, h); }
+                        web-more-tip(s, x, y, w, h, tk) => { root.panel-web-more-tip(s, x, y, w, h, tk); }
                         convo-files: root.panel-convo-files;
                         convo-rows: root.panel-convo-rows;
                         convo-max-cols: root.panel-convo-max-cols;
@@ -1701,7 +1704,7 @@ export component AppWindow inherits Window {
                         place-picked(p) => { root.place-picked(p); }
                         settings => { root.start-settings(); }
                         github => { root.start-github(); }
-                        tip(a, b, c, d, e) => { root.tip-request(a, b, c, d, e); }
+                        tip(a, b, c, d, e, tk) => { root.tip-request(a, b, c, d, e, tk); }
                     }
 
                     // Command help (M7 Task 43) and the find bar share the top right of the page by
@@ -1838,7 +1841,7 @@ export component AppWindow inherits Window {
                     find-escape() => { root.side-find-escape(); }
                     grip-moved(a) => { root.grip-moved(a); }
                     grip-released(a) => { root.grip-released(a); }
-                    tip(a, b, c, d, e) => { root.tip-request(a, b, c, d, e); }
+                    tip(a, b, c, d, e, tk) => { root.tip-request(a, b, c, d, e, tk); }
                 }
             }
         }
@@ -1894,7 +1897,7 @@ export component AppWindow inherits Window {
             top: Px.snap(max(max(root.staged-toast != "" ? stoast.y + stoast.height : (root.staged-chip-shown ? root.staged-chip-y + root.staged-chip-h : Theme.bar-height), root.update-notice != "" ? unote.y + unote.height : 0px), root.staged-chip-shown ? root.staged-chip-y + root.staged-chip-h : Theme.bar-height) + 8px);
             closed(id) => { root.plugin-notice-closed(id); }
             hover(id, on) => { root.plugin-notice-hover(id, on); }
-            tip(a, b, c, d, e) => { root.tip-request(a, b, c, d, e); }
+            tip(a, b, c, d, e, tk) => { root.tip-request(a, b, c, d, e, tk); }
         }
         SelectMenu {
             x: 0px;
@@ -1930,7 +1933,7 @@ export component AppWindow inherits Window {
             fold(s) => { root.plugin-fold(s); }
             header-menu(s, x, y) => { root.plugin-header-menu(s, x, y); }
             item(s, i, b) => { root.plugin-item(s, i, b); }
-            tip(a, b, c, d, e) => { root.tip-request(a, b, c, d, e); }
+            tip(a, b, c, d, e, tk) => { root.tip-request(a, b, c, d, e, tk); }
         }
         menu := ContextMenu {
             x: 0px;
@@ -2006,7 +2009,7 @@ export component AppWindow inherits Window {
             swatch-back: SettingsBridge.swatch-back;
             swatch-back-taken => { SettingsBridge.swatch-back = ""; }
             focus-restore => { SettingsBridge.pencil-pending = SettingsBridge.pencil-id != ""; }
-            tip(t, x, y, w, h) => { SettingsBridge.tip(t, x, y, w, h); }
+            tip(t, x, y, w, h, tk) => { SettingsBridge.tip(t, x, y, w, h, tk); }
         }
         ask := AskThree {
             x: 0px;
@@ -2125,7 +2128,7 @@ export component AppWindow inherits Window {
             }
             outside-pressed => { SettingsBridge.picker-outside(); }
             focus-left => { SettingsBridge.picker-focus-left(); }
-            tip(t, x, y, w, h) => { SettingsBridge.tip(t, x, y, w, h); }
+            tip(t, x, y, w, h, tk) => { SettingsBridge.tip(t, x, y, w, h, tk); }
         }
         // The update window: a modal, above the Settings overlays, below the close question (M9 Task 30).
         uwin := UpdateWindow {
@@ -2152,7 +2155,7 @@ export component AppWindow inherits Window {
             install => { root.update-install(); }
             cancel => { root.update-cancel(); }
             abort => { root.update-abort(); }
-            tip-request(a, b, c, d, e) => { root.tip-request(a, b, c, d, e); }
+            tip-request(a, b, c, d, e, tk) => { root.tip-request(a, b, c, d, e, tk); }
         }
         // A plugin's details sheet (the info button on its card, 2026-11-08): a modal over
         // the Settings overlays, under a plugin's question and the close question.
@@ -2173,7 +2176,7 @@ export component AppWindow inherits Window {
             toggled(k, v) => { SettingsBridge.sheet-toggle(k, v); }
             chosen(k, v) => { SettingsBridge.sheet-choose(k, v); }
             turn-on => { SettingsBridge.sheet-turn-on(); }
-            tip(t, x, y, w, h) => { SettingsBridge.tip(t, x, y, w, h); }
+            tip(t, x, y, w, h, tk) => { SettingsBridge.tip(t, x, y, w, h, tk); }
         }
         // The Flare hotkeys sheet (Settings > Terminal > Keys, the info button, rule 1262): a modal like the plugin
         // sheet, under a plugin's question and the close question.
@@ -2215,7 +2218,7 @@ export component AppWindow inherits Window {
             open-here => { root.rfolder-open-here(); }
             cancel => { root.rfolder-cancel(); }
             retry => { root.rfolder-retry(); }
-            tip(a, b, c, d, e) => { root.tip-request(a, b, c, d, e); }
+            tip(a, b, c, d, e, tk) => { root.tip-request(a, b, c, d, e, tk); }
         }
         // A plugin's question sits under the close question: that one is answered first.
         pask := PluginAsk {

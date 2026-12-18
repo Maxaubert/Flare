@@ -6350,3 +6350,33 @@ idle sleep stays the keep-awake's (rules 296, 1302); under `--e2e` a counter sta
 options checked on macOS only) and `the_host_holds_app_nap_off_while_a_remote_viewer_follows_a_tab`
 (`ui_tests/agent_flows/remote_flows.rs`). Source: Max, 2026-11-28 ("when i type since it uses ssh, theres a big
 delay"; step 1 approved: measure and quick wins, no push protocol).
+
+## Tooltips: instant on icons, a short rest on names, no jump (2026-12-18)
+
+1770. **Every place that asks for a tooltip says its kind, and the kind decides the wait.** `TipKind.icon` (a control
+with no words of its own: an icon button, a swatch, a logo, an icon tab, the narrow Settings nav) shows its tip in the
+same frame as the hover: `tip_request_toward` places it at once, with no tick of the controller's 50 ms timer.
+`TipKind.name` (words the item already shows, in full or with more: a tab's whole path, a cut sub text, a sidebar or
+plugin row, the Preview and Plugins chips) waits `TIP_SHOW_MS` (500 ms, Windows' own first tooltip delay), unless a
+tip is open or went with the pointer under `TIP_WARM_MS` (300 ms) ago: then it shows at once, so a tip follows the
+pointer from tab to tab as a native toolbar's do. A press, a key, the wheel or focus lost (`clear_tip`) leaves nothing
+warm. The kind is the last argument of every `tip` callback (`ui/tip.slint`), never guessed from the text. Held by the
+`TipHost` tests in `menus_ui.rs` (`an_icon_tip_is_due_at_once`, `a_name_tip_shows_after_its_rest_and_only_once`,
+`a_name_tip_is_warm_just_after_a_tip_went`) and `ui_tests::flows` (`an_icon_tip_shows_on_the_first_hover_frame`,
+`a_name_tip_waits_its_rest_and_is_centred_under_the_tab`). Source: Max, 2026-12-18 ("appear immediately for icon
+tooltips ... a small delay for name tooltips, for example hovering on a tab and seeing the full path").
+
+1771. **A leave hides only at the end of its round of hover changes.** Slint tells the item the pointer entered before
+the one it left (`send_exit_events` runs after the new item's event), so on a move straight from one tab onto the next
+the old tab's leave came after the new tab's request and wiped it: the next tab showed no tip at all. A leave (an
+empty text) now only marks the round; a zero timer (`tip_round`) settles it after every change handler of the round,
+and a leave with a request beside it hides nothing. Held by `a_tip_follows_the_pointer_to_the_next_item_at_once`
+(both orders) and `a_tip_follows_the_pointer_from_tab_to_tab_at_once` (flow).
+
+1772. **A tip is drawn at its final place from its first frame.** The bubble's `x` and `y` were animated (120 ms) and it
+leaned 2 px in from its side, so each tip slid from where the last one had been and then settled a couple of px: the
+quick view's Codex logo tip "appears then adjusts itself". Its place is now never animated; it only fades in. The text
+is set and measured before the place is worked out, so the size the place is made from is the drawn size. Held by
+`a_tip_never_moves_after_its_first_frame` (flow: the drawn place equals the placed one from the first frame and 8, 16,
+40 and 200 ms later, for an icon tip, a name tip elsewhere, and a switch straight between them; it fails with the
+animated place). Source: Max, 2026-12-18.
