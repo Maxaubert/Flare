@@ -22,6 +22,7 @@ pub struct LookOverrides {
     pub accent: Option<String>,
     pub background: Option<String>,
     pub secondary: Option<String>,
+    pub surface: Option<String>,
     pub edges: Option<WindowEdges>,
 }
 
@@ -100,7 +101,7 @@ pub struct Args {
     pub settings_find: Option<String>,
     /// `--settings-open <word>`: the overlay the settings scene leaves open.
     pub settings_open: SettingsOpen,
-    /// `--theme`, `--font`, `--font-pct`, `--accent`, `--background`, `--secondary`, `--edges`.
+    /// `--theme`, `--font`, `--font-pct`, `--accent`, `--background`, `--secondary`, `--surface`, `--edges`.
     pub look: LookOverrides,
     /// `--serve-remote` (remote sessions PR 2): the host end of a remote link on this process's own stdio, run by ssh.
     /// Headless: no window, no single-instance lock (rule 283).
@@ -272,6 +273,9 @@ pub fn parse_args(args: &[String], env_renderer: Option<&str>) -> Result<Args, S
             }
             "--secondary" => {
                 out.look.secondary = Some(parse_look_colour(flag, value(args, &mut i, flag)?)?);
+            }
+            "--surface" => {
+                out.look.surface = Some(parse_look_colour(flag, value(args, &mut i, flag)?)?);
             }
             "--edges" => {
                 let w = value(args, &mut i, flag)?;
@@ -734,6 +738,8 @@ mod tests {
                 "#101010",
                 "--secondary",
                 "#3a3a3a",
+                "--surface",
+                "#5a1f6b",
                 "--edges",
                 "solid",
             ]),
@@ -749,6 +755,7 @@ mod tests {
                 accent: Some("#e07a2f".into()),
                 background: Some("#101010".into()),
                 secondary: Some("#3a3a3a".into()),
+                surface: Some("#5a1f6b".into()),
                 edges: Some(WindowEdges::Solid),
             }
         );

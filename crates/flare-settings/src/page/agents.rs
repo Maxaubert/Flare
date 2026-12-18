@@ -226,6 +226,7 @@ mod tests {
                 accent: String::new(),
                 background: String::new(),
                 secondary: String::new(),
+                surface: String::new(),
             },
             agent_colours: colours.map(str::to_string),
             face_of,

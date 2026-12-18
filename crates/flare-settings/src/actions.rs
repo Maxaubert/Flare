@@ -22,8 +22,8 @@ use crate::tab_switch;
 use crate::term_prefs;
 use crate::verb::DiagControlApi;
 use crate::window_colours::{
-    ACCENT, BACKGROUND, ColourPref, SECONDARY, read_window_colours, set_custom_window_colours,
-    set_window_edges_word,
+    ACCENT, BACKGROUND, ColourPref, SECONDARY, SURFACE, read_window_colours,
+    set_custom_window_colours, set_window_edges_word,
 };
 
 /// What the user did to a control.
@@ -81,6 +81,7 @@ fn window_pref(row: &str) -> Option<&'static ColourPref> {
         "window-background" => Some(&BACKGROUND),
         "window-secondary" => Some(&SECONDARY),
         "window-accent" => Some(&ACCENT),
+        "window-surface" => Some(&SURFACE),
         _ => None,
     }
 }

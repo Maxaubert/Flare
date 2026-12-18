@@ -433,6 +433,7 @@ fn the_find_scene_shows_the_match_fill() {
         background: None,
         accent: None,
         secondary: None,
+        surface: None,
         edges: flare_theme::edges::DEFAULT_WINDOW_EDGES,
     });
     let rgb = |hex: &str| {

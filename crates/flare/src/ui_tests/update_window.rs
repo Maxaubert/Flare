@@ -754,6 +754,7 @@ mod scales {
             background: None,
             accent: None,
             secondary: None,
+            surface: None,
             edges: DEFAULT_WINDOW_EDGES,
         })
     }

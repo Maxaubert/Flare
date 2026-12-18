@@ -1,7 +1,7 @@
 // The tab sidebar (Task 21): PT TabSidebar.tsx. One card per tab, an icon band at its left,
 // the name over its folder, the ring or X at its end; a find box above, a New tab button below,
 // a grip on its right edge. Every edge between surfaces is a whole device pixel (Px).
-import { Theme, Px, Motion } from "theme.slint";
+import { Theme, Px, Motion, SurfaceInk } from "theme.slint";
 import { Glyphs } from "glyphs.slint";
 import { TabRow, PluginRow } from "types.slint";
 import { MarkRing, MarkBar, AgentIcon } from "tabmark.slint";
@@ -58,7 +58,7 @@ component SideRow inherits Rectangle {
         border-radius: 8px;
         clip: true;
         background: root.tab.active ? Theme.accent-hi.with-alpha(0.14)
-            : (root.hov ? Theme.text.with-alpha(0.06) : Theme.text.with-alpha(0.03));
+            : (root.hov ? SurfaceInk.card-hover : SurfaceInk.card);
 
         ta := TouchArea {
             mouse-cursor: root.carrying ? MouseCursor.grabbing : MouseCursor.default;
@@ -93,12 +93,13 @@ component SideRow inherits Rectangle {
             }
         }
 
-        // The icon band: a square the card's height, a shade lighter than the card.
+        // The icon band: a square the card's height, a shade lighter than the card. The chosen card is the accent
+        // tint, not the Surface, so its band stays the text over that tint (rule 1705).
         Rectangle {
             x: 0px;
             width: 46px;
             height: 46px;
-            background: Theme.text.with-alpha(0.05);
+            background: root.tab.active ? Theme.text.with-alpha(0.05) : SurfaceInk.band;
             AgentIcon {
                 x: (46px - 18px) / 2;
                 y: (46px - 18px) / 2;

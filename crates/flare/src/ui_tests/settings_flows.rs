@@ -21,7 +21,9 @@ use flare_settings::page::ThemeColours;
 use flare_settings::page::appearance;
 use flare_settings::verb::{FakeDiag, FakeVerb, VerbState};
 use flare_settings::wall::{self, CardData};
-use flare_settings::window_colours::{ACCENT, BACKGROUND, SECONDARY, custom_window_colours};
+use flare_settings::window_colours::{
+    ACCENT, BACKGROUND, SECONDARY, SURFACE, custom_window_colours,
+};
 use flare_theme::colour::{Rgba, parse_colour};
 use slint::{ComponentHandle, Model};
 
@@ -79,6 +81,7 @@ fn fx_at(scale: f32) -> Fx {
             accent: "#fe8f34".into(),
             background: "#101010".into(),
             secondary: "#181818".into(),
+            surface: "#181818".into(),
         }),
         agent_colours: Rc::new(|| ["#111111".into(), "#222222".into(), "#333333".into()]),
         post,
@@ -680,6 +683,30 @@ fn row_buttons_and_pressed_segments_ignore_the_accent_an_on_switch_wears_it_and_
     assert_eq!(f.applied_accent().len(), 7, "an opaque accent again");
 }
 
+/// Rules 1700 and 1702 through the controller, as Max picked: the theme's own colour committed by the picker (in
+/// capitals) is stored but offers no Reset; another colour typed in the field offers it. The harness theme's Background is #101010 and its Surface #181818.
+fn picking_the_themes_own_colour_offers_no_reset_another_does_at(f: &Fx) {
+    for (id, own, pref) in [
+        ("window-background", "#101010", &BACKGROUND),
+        ("window-surface", "#181818", &SURFACE),
+    ] {
+        // The picker's commit (a drag or a pick in the popover lands here).
+        f.event(Event::ColourCommit {
+            row: id.into(),
+            stored: own.to_ascii_uppercase(),
+        });
+        assert_eq!(pref.get(&f.prefs).as_deref(), Some(own), "{id} is stored");
+        assert!(
+            !f.row(id).expect("the row").reset,
+            "{id}: the theme's own colour"
+        );
+        f.b().invoke_colour_edited(id.into(), "#222222".into());
+        f.b().invoke_colour_committed(id.into());
+        f.pump();
+        assert!(f.row(id).expect("the row").reset, "{id}: another colour");
+    }
+}
+
 fn tabbing_through_a_following_colour_field_stores_nothing_and_offers_no_reset_at(f: &Fx) {
     // e2e reviewSettings.
     let row = f.row("window-accent").expect("the accent row");
@@ -884,6 +911,11 @@ fn secondary_sits_above_accent_a_pick_lights_save_save_keeps_it_with_custom_anot
 fn row_buttons_and_pressed_segments_ignore_the_accent_an_on_switch_wears_it_and_a_hex8_accent_gives_a_see_through_fill()
  {
     every_scale(row_buttons_and_pressed_segments_ignore_the_accent_an_on_switch_wears_it_and_a_hex8_accent_gives_a_see_through_fill_at);
+}
+
+#[test]
+fn picking_the_themes_own_colour_offers_no_reset_another_does() {
+    every_scale(picking_the_themes_own_colour_offers_no_reset_another_does_at);
 }
 
 #[test]

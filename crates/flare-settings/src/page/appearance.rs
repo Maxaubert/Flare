@@ -36,28 +36,38 @@ pub fn theme_colours(look: &LookStore, prefs: &PrefStore) -> ThemeColours {
     let take = |vars: &std::collections::BTreeMap<&'static str, String>, key: &str| {
         vars.get(key).cloned().unwrap_or_default()
     };
+    // The surface is measured on the picked Background, as the window measures it.
+    let surface = chrome_tokens(&picked, wanted.as_deref(), edges, None, None).extra;
     ThemeColours {
         accent: take(&with_pick, "--p-accent"),
         background: take(&own, "--p-bg-solid"),
         secondary: take(&own, "--p-secondary"),
+        surface: surface.get("--f-surface").cloned().unwrap_or_default(),
     }
 }
 
-/// Whether the three window colours in force differ from what Custom keeps (PT `coloursDiffer`).
-/// Outside Custom, nothing is kept, so any picked colour counts.
+/// The theme's own colour of each window colour row, as the rows show it.
+fn own_colours(c: &ThemeColours) -> crate::window_colours::WindowColours {
+    crate::window_colours::WindowColours {
+        background: Some(c.background.clone()),
+        accent: Some(c.accent.clone()),
+        secondary: Some(c.secondary.clone()),
+        surface: Some(c.surface.clone()),
+    }
+}
+
+/// Whether the window colours in force differ from what Custom keeps (PT `coloursDiffer`). Outside Custom,
+/// nothing is kept, so any picked colour counts, except one that is the theme's own colour: it paints nothing
+/// new, so it is no change (on both sides, so Custom keeping such a colour and nothing picked agree too).
 pub fn extra_dirty(prefs: &PrefStore, look: &LookStore) -> bool {
     use crate::window_colours::{
-        ACCENT, BACKGROUND, NO_COLOURS, SECONDARY, WindowColours, colours_differ,
-        custom_window_colours,
+        NO_COLOURS, colours_differ, custom_window_colours, read_window_colours, without_theme_equal,
     };
 
-    let now = WindowColours {
-        background: BACKGROUND.get(prefs),
-        accent: ACCENT.get(prefs),
-        secondary: SECONDARY.get(prefs),
-    };
+    let own = own_colours(&theme_colours(look, prefs));
+    let now = without_theme_equal(&read_window_colours(prefs), &own);
     let kept = if look.theme_id() == "custom" {
-        custom_window_colours(prefs)
+        without_theme_equal(&custom_window_colours(prefs), &own)
     } else {
         NO_COLOURS
     };
@@ -95,9 +105,12 @@ fn edge_name(word: &str) -> &'static str {
     }
 }
 
-/// A window colour row: the picked colour, or the theme's while nothing is picked. Reset shows only when picked.
+/// A window colour row: the picked colour, or the theme's while nothing is picked. Reset shows only when a pick
+/// differs from the theme's colour: picking the theme's own colour again (in any case or form) is no change.
 fn colour_row(id: &str, picked: Option<String>, from_theme: &str, range: AlphaRange) -> RowModel {
-    let reset = picked.is_some();
+    let reset = picked
+        .as_deref()
+        .is_some_and(|p| !crate::window_colours::same_colour(p, from_theme));
     let value = picked.unwrap_or_else(|| from_theme.to_string());
     RowModel {
         reset,
@@ -166,7 +179,7 @@ fn app_icon_row(env: &PageEnv) -> RowModel {
 pub fn build(env: &PageEnv) -> PageModel {
     use crate::tab_layout::{TabLayout, tab_layout};
     use crate::tab_switch::{TabSwitch, tab_switch};
-    use crate::window_colours::{ACCENT, BACKGROUND, SECONDARY, window_edges};
+    use crate::window_colours::{ACCENT, BACKGROUND, SECONDARY, SURFACE, window_edges};
     use flare_theme::edges::WINDOW_EDGES;
 
     let layout_word = match tab_layout(env.prefs) {
@@ -260,6 +273,12 @@ pub fn build(env: &PageEnv) -> PageModel {
                 &env.theme_colours.accent,
                 accent_range,
             )),
+            BlockModel::Row(colour_row(
+                "window-surface",
+                SURFACE.get(env.prefs),
+                &env.theme_colours.surface,
+                wide,
+            )),
         ],
     );
 
@@ -279,7 +298,9 @@ mod tests {
     use crate::page::{BlockModel, Control, DiagInfo, PageEnv, ThemeColours, row_of};
     use crate::tab_switch::{TabSwitch, set_tab_switch};
     use crate::verb::VerbState;
-    use crate::window_colours::{ACCENT, BACKGROUND, WindowColours, set_custom_window_colours};
+    use crate::window_colours::{
+        ACCENT, BACKGROUND, SECONDARY, SURFACE, WindowColours, set_custom_window_colours,
+    };
 
     const CUSTOM_JSON: &str = r##"{"bg":"#111111","fg":"#eeeeee","cursor":"#ffffff","ansi":{}}"##;
 
@@ -292,6 +313,7 @@ mod tests {
             accent: "#fe8f34".to_string(),
             background: "#171717".to_string(),
             secondary: "#0d0d0d".to_string(),
+            surface: "#1d1d1c".to_string(),
         }
     }
 
@@ -491,7 +513,7 @@ mod tests {
                 _ => "other",
             })
             .collect();
-        assert_eq!(kinds, vec!["Row", "Wall", "Row", "Row", "Row"]);
+        assert_eq!(kinds, vec!["Row", "Wall", "Row", "Row", "Row", "Row"]);
         let ids: Vec<&str> = theme_blocks(&p)
             .iter()
             .filter_map(|b| match b {
@@ -506,6 +528,7 @@ mod tests {
                 "window-background",
                 "window-secondary",
                 "window-accent",
+                "window-surface",
             ]
         );
     }
@@ -578,6 +601,7 @@ mod tests {
                 background: Some("#222222".to_string()),
                 accent: None,
                 secondary: None,
+                surface: None,
             }),
         );
         assert!(!extra_dirty(&prefs, &look));
@@ -620,5 +644,107 @@ mod tests {
         let picked = theme_colours(&look, &prefs);
         assert_eq!(picked.background, "#171717");
         assert_ne!(picked.accent, c.accent);
+    }
+
+    /// Rule 1700 (Max's screenshot, 2026-12-17): picking the theme's own colour again shows no Reset.
+    #[test]
+    fn reset_hides_when_the_pick_is_the_themes_own_colour() {
+        let (prefs, look) = fresh();
+        for (id, pref, own) in [
+            ("window-background", &BACKGROUND, "#171717"),
+            ("window-secondary", &SECONDARY, "#0d0d0d"),
+            ("window-accent", &ACCENT, "#fe8f34"),
+            ("window-surface", &SURFACE, "#1d1d1c"),
+        ] {
+            pref.set(&prefs, Some(&own.to_ascii_uppercase()));
+            let p = page(&prefs, &look);
+            assert!(!row(&p, id).reset, "{id}: the theme's own colour");
+            pref.set(&prefs, Some(&format!("{own}ff")));
+            assert!(
+                !row(&page(&prefs, &look), id).reset,
+                "{id}: with an ff alpha"
+            );
+            pref.set(&prefs, Some("#123457"));
+            assert!(row(&page(&prefs, &look), id).reset, "{id}: another colour");
+            pref.set(&prefs, None);
+            assert!(!row(&page(&prefs, &look), id).reset, "{id}: nothing picked");
+        }
+    }
+
+    #[test]
+    fn same_colour_ignores_case_short_form_and_an_opaque_alpha() {
+        use crate::window_colours::same_colour;
+        assert!(same_colour("#000000", "#000"));
+        assert!(same_colour("#AABBCC", "#aabbcc"));
+        assert!(same_colour("#aabbccff", "#aabbcc"));
+        assert!(same_colour("#abc", "#aabbccff"));
+        assert!(!same_colour("#aabbcc80", "#aabbcc"));
+        assert!(!same_colour("#aabbcc", "#aabbcd"));
+        assert!(!same_colour("junk", "junk"));
+    }
+
+    /// Rule 1701: a pick equal to the theme's own colour is no change to save, outside Custom and inside it.
+    #[test]
+    fn a_pick_equal_to_the_themes_own_colour_does_not_light_save() {
+        let (prefs, look) = fresh();
+        let own = theme_colours(&look, &prefs);
+        BACKGROUND.set(&prefs, Some(&own.background.to_ascii_uppercase()));
+        SECONDARY.set(&prefs, Some(&own.secondary));
+        SURFACE.set(&prefs, Some(&own.surface));
+        ACCENT.set(&prefs, Some(&own.accent));
+        assert!(!extra_dirty(&prefs, &look));
+        assert!(!save_dirty(&prefs, &look));
+        SURFACE.set(&prefs, Some("#5a1f6b"));
+        assert!(extra_dirty(&prefs, &look));
+
+        // Inside Custom: Custom keeping the theme's own colour and nothing picked agree, both ways.
+        let (prefs, look) = fresh();
+        look.save_custom(&parse_custom(CUSTOM_JSON).expect("the fixture parses"));
+        look.set_theme_id("custom");
+        let own = theme_colours(&look, &prefs);
+        set_custom_window_colours(
+            &prefs,
+            Some(&WindowColours {
+                surface: Some(own.surface.clone()),
+                ..WindowColours::default()
+            }),
+        );
+        assert!(!extra_dirty(&prefs, &look));
+        SURFACE.set(&prefs, Some(&own.surface));
+        assert!(!extra_dirty(&prefs, &look));
+        SURFACE.set(&prefs, Some("#5a1f6b"));
+        assert!(extra_dirty(&prefs, &look));
+    }
+
+    /// Rule 1702: the Surface row is the last window colour, opaque like Background and Secondary, and shows the
+    /// theme's own surface until one is picked.
+    #[test]
+    fn the_surface_row_is_last_opaque_and_shows_the_themes_surface() {
+        let (prefs, look) = fresh();
+        let p = page(&prefs, &look);
+        let r = row(&p, "window-surface");
+        assert_eq!(r.label, "Surface colour");
+        assert_eq!(r.sub, "Paints tab cards and settings cards.");
+        assert!(!r.reset);
+        match &r.control {
+            Control::Colour { value, range, .. } => {
+                assert_eq!(value, "#1d1d1c");
+                assert!(!range.alpha);
+            }
+            other => panic!("a colour row, got {other:?}"),
+        }
+        SURFACE.set(&prefs, Some("#5A1F6B"));
+        let p = page(&prefs, &look);
+        let r = row(&p, "window-surface");
+        assert!(r.reset);
+        assert!(matches!(&r.control, Control::Colour { value, .. } if value == "#5a1f6b"));
+        // The theme's own surface is the text at 3.6 percent on the ground, measured on the picked Background.
+        let own = theme_colours(&look, &prefs);
+        assert_eq!(
+            own.surface,
+            flare_theme::chrome::own_surface("#171717", "#dedacf")
+        );
+        BACKGROUND.set(&prefs, Some("#303030"));
+        assert_ne!(theme_colours(&look, &prefs).surface, own.surface);
     }
 }
