@@ -6438,7 +6438,7 @@ a count, `F`: a row with a background of its own), `cols` the width; never a cha
 typing into a question is no failure. Held by `the_shape_names_rows_never_their_text`.
 Source for 1618 to 1622: Max, 2026-12-14 ("it still just moves to the start if I click Ctrl+A").
 
-1761. **The prompt keys are an armed agent's only; a plain shell gets every one of them as pressed.** Issue #384: the
+1762. **The prompt keys are an armed agent's only; a plain shell gets every one of them as pressed.** Issue #384: the
 prompt keys (rule 1235) act in Claude, Codex and agy, each with its own row of `AgentPrompt`. With no agent armed in the
 tab, agent hotkeys on or off, all 18 of them go to the shell, even over a screen that looks like an agent's box: Ctrl+A
 stays readline's line start, Ctrl+Left its word key. Held by `every_prompt_key_passes_through_in_a_plain_shell`, which
