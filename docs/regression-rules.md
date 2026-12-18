@@ -8818,3 +8818,17 @@ after a drag stored that grey for good. The well now shows `chrome_apply::palett
 `a` to `z` and `0` to `9`, so a letter with no decomposition (`ø`, `æ`, `ß`) broke a word in two ("søk" read as "s"
 and "k"). It now splits on any character that is not a letter or digit; accents still fold away. Held by
 `a_letter_outside_a_to_z_stays_in_its_word` (`find.rs`).
+
+## Sidebar: reveal only at the window edge (2026-12-18)
+
+1761. **The collapsed sidebar opens only when the pointer is at the window's left edge: within 6 DIPs of it, or in the
+8 DIPs just outside it.** `flare_win::edge_watch::REVEAL_ZONE.left` is 6.0 (it was Prism Terminal's 24, and the
+sidebar slid out while the pointer was still in the terminal's first columns); `top` 16 and `outside` 8 are unchanged,
+and `flare_tabs::reveal::side_wants` reads the same table on Windows and macOS (one constant, no per-platform copy).
+The zone stays wider than the Windows left resize band (`resize_edges::Band`, 5 DIPs at 100 percent and at most
+5.33 DIPs at any scale), so a strip of it is client area the page's own pointer moves reach; inside the band and
+outside the window the edge watch reads the cursor. Held by `the_collapsed_sidebar_opens_at_six_dips_and_not_at_seven`
+and `the_sidebar_comes_within_the_left_zone_below_its_top` (`flare-tabs` `reveal.rs`),
+`at_the_left_edge_along_the_window_only` (`edge_watch.rs`),
+`the_left_reveal_zone_reaches_past_the_resize_band_at_every_scale` (`resize_edges.rs`) and the e2e verticalTabs
+collapsed checks (20 px in stays shut, 5 px in opens). Source: issue #383, approved by Max 2026-12-18.

@@ -205,7 +205,7 @@ mod tests {
 
     fn revealed_ctl() -> (SidebarCtl, PrefStore) {
         let (mut c, p) = collapsed_ctl();
-        c.pointer(pt(10.0, 300.0), 0);
+        c.pointer(pt(4.0, 300.0), 0);
         assert_eq!(c.tick(60), vec![SidebarEvent::Revealed(true)]);
         (c, p)
     }
@@ -213,7 +213,7 @@ mod tests {
     #[test]
     fn a_collapsed_sidebar_reveals_after_sixty_ms_at_the_left_edge() {
         let (mut c, _p) = collapsed_ctl();
-        c.pointer(pt(10.0, 300.0), 0);
+        c.pointer(pt(4.0, 300.0), 0);
         assert!(c.tick(59).is_empty());
         assert_eq!(c.tick(60), vec![SidebarEvent::Revealed(true)]);
         assert!(c.view(1.0, 60).revealed);
@@ -278,7 +278,7 @@ mod tests {
     fn an_open_sidebar_ignores_the_pointer() {
         let prefs = PrefStore::memory();
         let mut c = SidebarCtl::new(&prefs, 0);
-        c.pointer(pt(10.0, 300.0), 0);
+        c.pointer(pt(4.0, 300.0), 0);
         assert!(c.tick(1000).is_empty());
         assert!(!c.view(1.0, 1000).revealed);
         assert_eq!(c.next_due(), None);
@@ -315,7 +315,7 @@ mod tests {
     #[test]
     fn revealing_a_collapsed_sidebar_does_not_freeze_the_terminal() {
         let (mut c, _p) = collapsed_ctl();
-        c.pointer(pt(10.0, 300.0), 0);
+        c.pointer(pt(4.0, 300.0), 0);
         assert_eq!(c.next_due(), Some(60));
         let ev = c.tick(60);
         assert!(!ev.contains(&SidebarEvent::FitDue));

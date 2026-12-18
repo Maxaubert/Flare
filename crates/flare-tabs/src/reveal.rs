@@ -31,7 +31,8 @@ pub struct Point {
 }
 
 /// The collapsed sidebar, from `top` down, `width` wide: false without a point, above `top`, or
-/// left of -outside; true within the left zone; else, when shown, while x <= width + KEEP.
+/// left of -outside; true within the left zone (x <= `REVEAL_ZONE.left`, 6 DIPs: only at the window
+/// edge, issue #383); else, when shown, while x <= width + KEEP.
 pub fn side_wants(p: Option<Point>, shown: bool, top: f64, width: f64) -> bool {
     let Some(p) = p else {
         return false;
@@ -243,24 +244,28 @@ mod tests {
 
     #[test]
     fn the_sidebar_comes_within_the_left_zone_below_its_top() {
-        assert!(side_wants(
-            Some(Point { x: 24.0, y: 300.0 }),
-            false,
-            0.0,
-            220.0
-        ));
-        assert!(!side_wants(
-            Some(Point { x: 25.0, y: 300.0 }),
-            false,
-            0.0,
-            220.0
-        ));
+        let at = |x: f64| side_wants(Some(Point { x, y: 300.0 }), false, 0.0, 220.0);
+        assert!(at(0.0));
+        assert!(at(REVEAL_ZONE.left));
+        assert!(!at(REVEAL_ZONE.left + 1.0));
+        assert!(at(-REVEAL_ZONE.outside));
+        assert!(!at(-REVEAL_ZONE.outside - 1.0));
         assert!(!side_wants(
             Some(Point { x: 5.0, y: 10.0 }),
             false,
             36.0,
             220.0
         ));
+    }
+
+    /// Issue #383: the collapsed sidebar opens only at the window edge, not 24 DIPs into the
+    /// terminal.
+    #[test]
+    fn the_collapsed_sidebar_opens_at_six_dips_and_not_at_seven() {
+        let at = |x: f64| side_wants(Some(Point { x, y: 300.0 }), false, 36.0, 220.0);
+        assert!(at(6.0));
+        assert!(!at(7.0));
+        assert!(!at(24.0));
     }
 
     #[test]
@@ -298,7 +303,7 @@ mod tests {
             REVEAL_ZONE,
             Zone {
                 top: 16.0,
-                left: 24.0,
+                left: 6.0,
                 outside: 8.0
             }
         );

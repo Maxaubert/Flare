@@ -146,7 +146,7 @@ are added as milestones land.
   window close is held only while an agent is working. Held by the `close` tests (flare-agent) and
   `close_flow` (flare-tabs). The shells are killed and waited for, with a 3 s cap.
 - **Vertical tabs.** A sidebar with folders and a find box, open or collapsed; a collapsed sidebar
-  slides over the terminal from the left edge (24 px zone, 60 ms open, 100 ms grace), and the
+  slides over the terminal from the left edge (6 px zone, issue #383, 60 ms open, 100 ms grace), and the
   terminal keeps its size during the 240 ms slide and fits once at the end (decision D9). Held by the
   `reveal` and `sidebar_state` tests and `the_slide_holds_the_terminals_size_and_fits_once`.
 - **Folder drops.** A folder dropped on the tab row or the sidebar opens a new tab in it; a file

@@ -1402,13 +1402,20 @@ fn vertical_a(ctx: &mut Ctx, app: &mut App) -> Result<(), String> {
     });
     // PT: run.mjs:2489
     ctx.ok(gone, "and goes when the pointer leaves it");
+    // Issue #383: the zone is 6 px, not Prism Terminal's 24, so 20 px in stays shut and 5 px in opens.
     move_to(app, 60.0, 300.0);
     move_to(app, 20.0, 305.0);
-    let twenty = ctx.until("the pointer 20 px in to show it", 3_000, &mut || {
+    hold(ctx, 400);
+    ctx.ok(
+        side(app)["shown"] == json!(false),
+        "the pointer 20 px in from the left does not show it",
+    );
+    move_to(app, 5.0, 305.0);
+    let five = ctx.until("the pointer 5 px in to show it", 3_000, &mut || {
         side(app)["shown"] == json!(true)
     });
-    // PT: run.mjs:2493
-    ctx.ok(twenty, "the pointer 20 px in from the left shows it");
+    // PT: run.mjs:2493 (there 20 px)
+    ctx.ok(five, "the pointer 5 px in from the left shows it");
     move_to(app, 800.0, 400.0);
     ctx.until("it to go", 3_000, &mut || {
         side(app)["shown"] == json!(false)

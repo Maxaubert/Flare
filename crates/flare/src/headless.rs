@@ -1953,11 +1953,14 @@ impl Scene {
                 self.type_text("pri");
             }
             "sidebar-collapsed" => {
-                // The pointer at the left edge opens the slid-out sidebar after its delay, and
-                // the slide (240 ms) runs to its end.
-                self.ctl.borrow_mut().on_cursor(8.0, 120.0);
+                // The pointer at the left edge (the 6 DIP zone) opens the slid-out sidebar after its
+                // delay, and the slide (240 ms) runs to its end.
+                self.ctl.borrow_mut().on_cursor(3.0, 120.0);
                 self.advance(100);
                 self.ctl.borrow_mut().tick();
+                // Back on the first row where the scene has always held the pointer: a shown
+                // sidebar stays while the pointer is on it.
+                self.ctl.borrow_mut().on_cursor(8.0, 120.0);
                 self.advance(240);
             }
             "menu-places" => {
