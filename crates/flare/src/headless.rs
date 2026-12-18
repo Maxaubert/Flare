@@ -1444,7 +1444,13 @@ impl Scene {
                 bridge.invoke_row_button(EDIT_ROW.into(), EDIT_BUTTON.into());
             }
             SettingsOpen::Ask => {
+                // The accent paints the question's Save as Custom; an unsaved mark colour is what asks, since a
+                // switch keeps the window colour picks (rule 1775).
                 ACCENT.set(&self.prefs, Some(settings_scene::DIRTY_ACCENT));
+                LookStore::new(self.prefs.clone()).set_agent_colour(
+                    flare_settings::look::AgentColourState::Working,
+                    settings_scene::DIRTY_ACCENT,
+                );
                 self.settle(4);
                 // Another theme from the Theme menu (rule 1751), as a pick there does.
                 let Some(row) = settings_scene::row_of(&self.app, "term-theme") else {

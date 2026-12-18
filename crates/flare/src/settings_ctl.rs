@@ -3433,7 +3433,10 @@ mod tests {
     #[test]
     fn a_theme_pick_while_dirty_opens_the_question_and_cancel_changes_nothing() {
         let f = fx();
+        // An unsaved mark colour asks; a window colour pick alone would not (rule 1775).
         ACCENT.set(&f.prefs, Some("#112233"));
+        f.look
+            .set_agent_colour(flare_settings::look::AgentColourState::Working, "#123456");
         let before = f.look.theme_id();
         let target = flare_theme::listed::LISTED_THEMES
             .iter()
@@ -3451,10 +3454,11 @@ mod tests {
         f.b().invoke_ask_answered(0);
         assert!(!f.b().get_ask_open());
         assert_eq!(f.look.theme_id(), before, "Cancel changes nothing");
-        // Discard lands the pick.
+        // Discard lands the pick, and the window colour pick stays.
         pick(&target);
         f.b().invoke_ask_answered(1);
         assert_eq!(f.look.theme_id(), target);
+        assert_eq!(ACCENT.get(&f.prefs).as_deref(), Some("#112233"));
     }
 
     #[test]

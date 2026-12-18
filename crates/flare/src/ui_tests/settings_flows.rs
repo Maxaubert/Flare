@@ -619,7 +619,7 @@ fn a_red_accent_lights_save_with_white_text_and_a_near_black_red_is_lifted_at(f:
     assert!(applied.starts_with('#'), "a plain colour: {applied}");
 }
 
-fn secondary_sits_above_accent_a_pick_lights_save_save_keeps_it_with_custom_another_theme_forgets_it_custom_brings_it_back_at(
+fn secondary_sits_above_accent_a_pick_lights_save_save_keeps_it_with_custom_another_theme_keeps_it_custom_brings_it_back_at(
     f: &Fx,
 ) {
     // e2e windowColoursSave.
@@ -644,12 +644,21 @@ fn secondary_sits_above_accent_a_pick_lights_save_save_keeps_it_with_custom_anot
         custom_window_colours(&f.prefs).secondary.as_deref(),
         Some("#102030")
     );
-    // Another theme forgets the window colour.
+    // Another theme keeps the window colour (rule 1775); Theme in its menu lets it go.
     let other = f.other_theme();
     f.pick_theme(&other);
     f.pump();
     assert!(!f.b().get_ask_open(), "Save left nothing to ask about");
-    assert_eq!(SECONDARY.get(&f.prefs), None, "another theme forgets it");
+    assert_eq!(
+        SECONDARY.get(&f.prefs).as_deref(),
+        Some("#102030"),
+        "another theme keeps it"
+    );
+    f.event(Event::Choose {
+        row: "window-secondary".into(),
+        option: "theme".into(),
+    });
+    assert_eq!(SECONDARY.get(&f.prefs), None, "Theme clears it");
     // Custom brings it back.
     f.pick_theme("custom");
     f.pump();
@@ -905,9 +914,9 @@ fn a_red_accent_lights_save_with_white_text_and_a_near_black_red_is_lifted() {
 }
 
 #[test]
-fn secondary_sits_above_accent_a_pick_lights_save_save_keeps_it_with_custom_another_theme_forgets_it_custom_brings_it_back()
+fn secondary_sits_above_accent_a_pick_lights_save_save_keeps_it_with_custom_another_theme_keeps_it_custom_brings_it_back()
  {
-    every_scale(secondary_sits_above_accent_a_pick_lights_save_save_keeps_it_with_custom_another_theme_forgets_it_custom_brings_it_back_at);
+    every_scale(secondary_sits_above_accent_a_pick_lights_save_save_keeps_it_with_custom_another_theme_keeps_it_custom_brings_it_back_at);
 }
 
 #[test]
