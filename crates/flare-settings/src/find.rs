@@ -49,12 +49,13 @@ pub fn fold(text: &str) -> String {
         .to_lowercase()
 }
 
-/// The words of a text: folded, split on every run outside `a` to `z` and `0` to `9`, empties
-/// dropped.
+/// The words of a text: folded, split on every run of characters that are not letters or digits,
+/// empties dropped. A letter with no decomposition (`ø`, `æ`, `ß`) stays inside its word: PT split on
+/// `a` to `z` only, which broke "søk" into "s" and "k".
 pub fn words(text: &str) -> Vec<String> {
     let folded = fold(text);
     folded
-        .split(|c: char| !(c.is_ascii_lowercase() || c.is_ascii_digit()))
+        .split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())
         .map(str::to_string)
         .collect()
@@ -256,6 +257,14 @@ mod tests {
 
     fn s(list: &[&str]) -> Vec<String> {
         list.iter().map(|x| x.to_string()).collect()
+    }
+
+    /// Rule 1744: a letter with no decomposition stays inside its word; accents still fold away.
+    #[test]
+    fn a_letter_outside_a_to_z_stays_in_its_word() {
+        assert_eq!(words("Søk på språk"), vec!["søk", "pa", "sprak"]);
+        assert_eq!(words("Æble, Straße!"), vec!["æble", "straße"]);
+        assert_eq!(words("Tab-width 2"), vec!["tab", "width", "2"]);
     }
 
     #[test]
