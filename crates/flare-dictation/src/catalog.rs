@@ -333,6 +333,8 @@ mod tests {
             );
             assert!(m.note.chars().count() <= 70, "{}: {}", m.id, m.note);
         }
+        let mac = crate::media::UNAVAILABLE_ON_MAC;
+        assert!(!mac.contains(',') && mac.chars().count() <= 70, "{mac}");
     }
 
     #[test]

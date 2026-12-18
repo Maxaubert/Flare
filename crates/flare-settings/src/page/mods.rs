@@ -116,7 +116,7 @@ pub const NO_AUTHOR: &str = "The plugin does not say who made it.";
 pub const NEEDS_APPROVAL: &str = "Needs new permissions. Turn it on to allow them.";
 /// The row that says every plugin is off for this start (safe mode), and its label.
 pub const SAFE_ROW: &str = "mods-safe-mode";
-pub const SAFE_LABEL: &str = "Plugins are off for this session";
+pub const SAFE_LABEL: &str = "Plugins are off for this start";
 /// The row shown while the first scan has not finished.
 pub const LOOKING: &str = "Looking for plugins\u{2026}";
 /// The row shown when the plugins folder holds nothing.

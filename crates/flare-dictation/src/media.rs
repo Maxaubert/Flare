@@ -560,8 +560,8 @@ pub fn unavailable() -> Option<&'static str> {
 }
 
 /// The Mac's reason (`unavailable`).
-pub const UNAVAILABLE_ON_MAC: &str =
-    "Not on a Mac: macOS lets no app pause another app's player and resume only that.";
+/// It is drawn as the row's sub, so it follows rule 1741 (no comma, no dash, one short line).
+pub const UNAVAILABLE_ON_MAC: &str = "Not on a Mac. macOS does not allow it.";
 
 #[cfg(test)]
 mod tests {
