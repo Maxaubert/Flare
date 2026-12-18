@@ -3,7 +3,7 @@
 //! the see-through window was removed on 2026-11-28 (`bin/ledger.rs` RETIRED).
 //!
 //! Flare answers through the `picker.*` probes (e2e_probes/settings_c.rs: the popover, a row's
-//! control, the wall, the editor, the layers over the page), `ground.paint` (the Slint theme's
+//! control, a colour menu, the editor, the layers over the page), `ground.paint` (the Slint theme's
 //! grounds with their alpha), `agent.working` (the working mark's colour), the stored settings
 //! (`<profile>\settings.json`, which PT reads as localStorage) and snapshots for the pixel checks.
 //! What Slint does not export is a `ctx.skip` with its reason, never a pass.
@@ -17,6 +17,7 @@ use std::path::Path;
 use flare_e2e_proto::{PointerAction, Request};
 use serde_json::{json, Value};
 
+use super::driver;
 use crate::ctx::{App, Ctx, Launch};
 use crate::pixels::{contrast, Rgb};
 use crate::world::{prompt_timeout, wait_for_prompt, Shell};
@@ -239,13 +240,18 @@ fn reveal(ctx: &mut Ctx, app: &mut App, id: &str) -> bool {
     })
 }
 
-/// Opens the colour popover of a row by its swatch.
+/// Opens the colour popover of a row by its swatch. A window colour is a menu (rule 1754): its Custom item
+/// opens the popover under it (rule 1756), as the swatch of a colour row does.
 fn open_swatch(ctx: &mut Ctx, app: &mut App, id: &str) -> bool {
     if !reveal(ctx, app, id) {
         return false;
     }
     let r = row(app, id);
-    if !click_r(app, &r["control"]) {
+    if r["kind"] == json!("colourmenu") {
+        if !driver::choose_option(ctx, app, id, "custom") {
+            return false;
+        }
+    } else if !click_r(app, &r["control"]) {
         return false;
     }
     wait_picker(ctx, app, true, &format!("the {id} picker to open"))
@@ -288,6 +294,14 @@ fn walk_alpha(ctx: &mut Ctx, app: &mut App, to: i64) -> i64 {
 fn click_format(app: &mut App) -> bool {
     let parts = state(app)["parts"]["format"].clone();
     click_r(app, &parts)
+}
+
+/// Types `text` into the code box of a window colour menu (rule 1756): the menu is set to Custom first, which
+/// draws the code box beside it.
+fn type_window_code(ctx: &mut Ctx, app: &mut App, id: &str, text: &str) {
+    if driver::colour_menu_custom(ctx, app, id) {
+        type_code(app, id, text);
+    }
 }
 
 /// Types `text` into the code box of a colour row and presses Enter.
@@ -450,62 +464,25 @@ fn launch_settings(
 
 // ---- colourPicker ----------------------------------------------------------------------------------------
 
-/// Brings a wall card into view and clicks it; true when it is the theme in force afterwards.
+/// Picks a theme in the Theme menu (rule 1751; a wall card before rule 1763); true when it is the theme in
+/// force afterwards.
 fn pick_card(ctx: &mut Ctx, app: &mut App, id: &str) -> bool {
-    let card_of = |app: &mut App| -> Option<Value> {
-        probe(app, "picker.wall", Value::Null)["cards"]
-            .as_array()?
-            .iter()
-            .find(|c| c["id"] == json!(id))
-            .cloned()
-    };
-    // Open the wall so every card is a target.
-    let wall = probe(app, "picker.wall", Value::Null);
-    if wall["expanded"] == json!(false) {
-        bring_into_view(ctx, app, "the wall's toggle", &mut |a| {
-            let w = probe(a, "picker.wall", Value::Null);
-            Some((
-                w["toggle"]["y"].as_f64()?,
-                w["toggle_visible"] == json!(true),
-            ))
-        });
-        let toggle = probe(app, "picker.wall", Value::Null)["toggle"].clone();
-        click_r(app, &toggle);
-        ctx.until("the wall to open", 4_000, &mut || {
-            probe(app, "picker.wall", Value::Null)["expanded"] == json!(true)
-        });
-    }
-    if !bring_into_view(ctx, app, &format!("the {id} card"), &mut |a| {
-        let c = card_of(a)?;
-        Some((c["rect"]["y"].as_f64()?, c["visible"] == json!(true)))
-    }) {
-        return false;
-    }
-    let Some(card) = card_of(app) else {
-        return false;
-    };
-    click_r(app, &card["rect"]);
+    let _ = driver::choose_option(ctx, app, "term-theme", id);
     // A pick with changes unsaved opens the question instead of switching, so that is an answer
     // too: the wait ends on either, records nothing, and the caller's check says which it wanted.
     ctx.poll(4_000, &mut || {
-        card_of(app).is_some_and(|c| c["on"] == json!(true))
-            || state(app)["ask_open"] == json!(true)
+        driver::theme_now(app) == id || state(app)["ask_open"] == json!(true)
     });
-    card_of(app).is_some_and(|c| c["on"] == json!(true))
+    driver::theme_now(app) == id
 }
 
-/// Opens the theme editor on the card in force by its pencil.
+/// Opens the theme editor on the theme in force, `id`, by Edit all colours (rule 1752; the card's pencil
+/// before rule 1763).
 fn open_editor(ctx: &mut Ctx, app: &mut App, id: &str) -> bool {
-    let card = probe(app, "picker.wall", Value::Null)["cards"]
-        .as_array()
-        .and_then(|c| c.iter().find(|c| c["id"] == json!(id)).cloned());
-    let Some(card) = card else {
+    if driver::theme_now(app) != id {
         return false;
-    };
-    click_r(app, &card["pencil"]);
-    ctx.until("the theme editor to open", 4_000, &mut || {
-        probe(app, "picker.editor", Value::Null)["open"] == json!(true)
-    })
+    }
+    driver::open_edit_all(ctx, app)
 }
 
 fn editor(app: &mut App) -> Value {
@@ -1014,19 +991,6 @@ pub fn colour_picker(ctx: &mut Ctx) -> Result<(), String> {
         red_c.len() == 9 && red_c.ends_with("66") && fg_c.len() == 9 && fg_c.ends_with("4d"),
         format!("the saved Custom keeps both alphas (red {red_c}, text {fg_c})"),
     );
-    let wall_card = probe(&mut app, "picker.wall", Value::Null)["cards"]
-        .as_array()
-        .and_then(|c| c.iter().find(|c| c["id"] == json!("custom")).cloned());
-    let (cr2, ca2) = wall_card
-        .as_ref()
-        .map(|c| pair_contrast(str_of(c, "fg"), str_of(c, "bg")))
-        .unwrap_or((0.0, 0.0));
-    // PT: run.mjs:6255
-    ctx.ok(
-        wall_card.is_some() && ca2 == 1.0 && cr2 >= 4.5,
-        format!("the wall's Custom card draws the text as the terminal does ({cr2:.2}:1)"),
-    );
-
     // The terminal wears it: a dark red line and the 30 percent text, measured off the snapshot.
     if let Some(t) = tabs_of(&mut app).first().and_then(|t| rect_of(&t["rect"])) {
         click_at(&mut app, centre(t));
@@ -1068,16 +1032,16 @@ pub fn colour_picker(ctx: &mut Ctx) -> Result<(), String> {
     }
     open_settings(ctx, &mut app);
     goto_page(ctx, &mut app, "appearance");
-    bring_into_view(ctx, &mut app, "the Custom card", &mut |a| {
-        let w = probe(a, "picker.wall", Value::Null);
-        let c = w["cards"]
-            .as_array()?
-            .iter()
-            .find(|c| c["id"] == json!("custom"))?
-            .clone();
-        Some((c["rect"]["y"].as_f64()?, c["visible"] == json!(true)))
-    });
     let reopened = open_editor(ctx, &mut app, "custom");
+    // REPLACED: PT reads the wall's Custom card. Flare's wall is gone (rule 1763); the card left is the
+    // editor's preview, drawn from the same resolved Custom.
+    let preview = editor(&mut app)["preview"].clone();
+    let (cr2, ca2) = pair_contrast(str_of(&preview, "fg"), str_of(&preview, "bg"));
+    // PT: run.mjs:6255
+    ctx.ok(
+        reopened && preview["id"].is_string() && ca2 == 1.0 && cr2 >= 4.5,
+        format!("the Custom card draws the text as the terminal does ({cr2:.2}:1)"),
+    );
     let shown = |app: &mut App, label: &str| -> String {
         well(app, label)
             .map(|w| str_of(&w, "text").to_string())
@@ -1206,9 +1170,9 @@ pub fn picked_ground(ctx: &mut Ctx) -> Result<(), String> {
         return Ok(());
     }
     reveal(ctx, &mut app, "window-background");
-    type_code(&mut app, "window-background", "#F4F1E8");
+    type_window_code(ctx, &mut app, "window-background", "#F4F1E8");
     reveal(ctx, &mut app, "window-accent");
-    type_code(&mut app, "window-accent", "#1D3FBF");
+    type_window_code(ctx, &mut app, "window-accent", "#1D3FBF");
     goto_page(ctx, &mut app, "agents");
     reveal(ctx, &mut app, "agent-color");
     let working = ctx.until(

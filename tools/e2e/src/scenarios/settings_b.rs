@@ -252,24 +252,18 @@ fn fill_at(app: &mut App, x: f64, y: f64, text: &str) {
     let _ = app.session.key("Enter");
 }
 
-/// Types a colour into a row's code field (a colour row, `settings.row` gives its box).
+/// Types a colour into a row's code field (a colour row, `settings.row` gives its box; a window colour menu is
+/// set to Custom first, which draws its code field, rule 1756).
 fn fill_row_colour(ctx: &mut Ctx, app: &mut App, id: &str, text: &str) -> bool {
     if !goto_row(ctx, app, id) {
         return false;
     }
-    let r = row(app, id);
-    match rect(&r["code_rect"]) {
-        Some((x, y, w, h)) => {
-            fill_at(app, x + w / 2.0, y + h / 2.0, text);
-            true
-        }
-        None => false,
-    }
+    driver::fill_row_colour(ctx, app, id, text)
 }
 
 /// Clicks the Save changes button of the page in front (the first section that has one).
 fn click_save(ctx: &mut Ctx, app: &mut App) -> bool {
-    // The button sits at the wall; a row far down the page has scrolled it out of the pane, so the
+    // The button sits at the theme section's head; a row far down the page has scrolled it out of the pane, so the
     // page is wheeled until the button is in view, as a person would.
     let at = pane_point(app);
     ctx.poll(8_000, &mut || {
@@ -316,74 +310,26 @@ fn save_dirty(app: &mut App) -> bool {
         .unwrap_or(false)
 }
 
-/// Finds a wall card by id, from the theme page's `settings.theme`.
-fn card<'a>(t: &'a Value, id: &str) -> Option<&'a Value> {
-    t["wall"]["cards"]
-        .as_array()?
-        .iter()
-        .find(|c| c["id"].as_str() == Some(id))
+/// Picks a theme in the Theme menu by pointer (rule 1751; a wall card before rule 1763). A pick over unsaved
+/// changes opens the switch question, which the caller answers.
+fn pick_card(ctx: &mut Ctx, app: &mut App, id: &str) -> bool {
+    driver::choose_option(ctx, app, "term-theme", id)
 }
 
-/// Presses a theme card (its body), when the wall shows it.
-fn pick_card(app: &mut App, id: &str) -> bool {
-    let t = theme(app);
-    match card(&t, id) {
-        Some(c) if c["shown"] == json!(true) => click_rect(app, &c["rect"]),
-        _ => false,
-    }
+/// Whether the Theme menu lists `id` (`settings.theme` `menu`).
+fn menu_lists(app: &mut App, id: &str) -> bool {
+    theme(app)["menu"]["options"]
+        .as_array()
+        .is_some_and(|o| o.iter().any(|x| x.as_str() == Some(id)))
 }
 
-/// Presses a theme card the way a person would: the wall starts clipped, so its toggle is pressed
-/// when the card is below the fold, and the page is wheeled until the card is in the pane. A
-/// card that is listed but not `visible` would take a press on nothing.
-fn scroll_pick_card(ctx: &mut Ctx, app: &mut App, id: &str) -> bool {
-    let at = pane_point(app);
-    let mid = |app: &mut App| {
-        rect(&ui_rect(app, "grid"))
-            .map(|(_, gy, _, gh)| gy + gh / 2.0)
-            .unwrap_or(300.0)
-    };
-    let wheel = |app: &mut App, y: f64, mid: f64| {
-        let dy = if y > mid { -160.0 } else { 160.0 };
-        let _ = app.session.call(&Request::Pointer {
-            x: at.0,
-            y: at.1,
-            action: PointerAction::Wheel { dx: 0.0, dy },
-        });
-    };
-    let in_view = ctx.until(&format!("card {id} to be in view"), 12_000, &mut || {
-        let w = probe(app, "picker.wall", Value::Null);
-        let Some(c) = w["cards"]
-            .as_array()
-            .and_then(|cs| cs.iter().find(|c| c["id"].as_str() == Some(id)))
-        else {
-            return false;
-        };
-        if c["visible"] == json!(true) {
-            return true;
-        }
-        let m = mid(app);
-        if c["shown"] != json!(true) && w["expanded"] != json!(true) {
-            // Below the fold of the clipped wall: reach the toggle and press it.
-            if w["toggle_visible"] == json!(true) {
-                click_rect(app, &w["toggle"]);
-            } else {
-                wheel(app, w["toggle"]["y"].as_f64().unwrap_or(0.0), m);
-            }
-            return false;
-        }
-        wheel(app, c["rect"]["y"].as_f64().unwrap_or(0.0), m);
-        false
-    });
-    in_view && pick_card(app, id)
-}
-/// Opens a theme's editor from its pencil.
-fn edit_card(app: &mut App, id: &str) -> bool {
-    let t = theme(app);
-    match card(&t, id) {
-        Some(c) => click_rect(app, &c["pencil"]),
-        None => false,
+/// Opens the editor on the theme `id`: it is picked when it is not the one in force, then Edit all colours is
+/// pressed (rule 1752; a wall card's pencil before rule 1763).
+fn edit_card(ctx: &mut Ctx, app: &mut App, id: &str) -> bool {
+    if driver::theme_now(app) != id && !pick_card(ctx, app, id) {
+        return false;
     }
+    driver::open_edit_all(ctx, app)
 }
 
 /// A well of the open editor, by its label (`Background`, `Foreground`, ...).
@@ -532,7 +478,7 @@ pub fn window_colours_save(ctx: &mut Ctx) -> Result<(), String> {
     );
 
     // PT: another theme forgets it.
-    let picked = pick_card(&mut app, "pitch");
+    let picked = pick_card(ctx, &mut app, "pitch");
     let forgot = ctx.until(
         "another theme forgets the Secondary colour",
         4_000,
@@ -541,7 +487,7 @@ pub fn window_colours_save(ctx: &mut Ctx) -> Result<(), String> {
     ctx.ok(picked && forgot, "another theme forgets it");
 
     // PT: and Custom brings it back.
-    let custom = pick_card(&mut app, "custom");
+    let custom = pick_card(ctx, &mut app, "custom");
     let back = ctx.until(
         "Custom brings the Secondary colour back",
         4_000,
@@ -602,7 +548,7 @@ pub fn accent_ask(ctx: &mut Ctx) -> Result<(), String> {
     );
 
     // PT: picking another theme asks first.
-    let picked = pick_card(&mut app, "graphite");
+    let picked = pick_card(ctx, &mut app, "graphite");
     let asked = ctx.until("picking another theme asks first", 4_000, &mut || {
         ask_open(&mut app)
     });
@@ -638,7 +584,7 @@ pub fn accent_ask(ctx: &mut Ctx) -> Result<(), String> {
 
     // Discard the question's changes: Tab twice moves to Discard, Enter answers it. The question
     // is up again first, and its Save as Custom is that same red (PT: the theme switch's button).
-    let _ = pick_card(&mut app, "graphite");
+    let _ = pick_card(ctx, &mut app, "graphite");
     ctx.until("the question opens again", 4_000, &mut || {
         ask_open(&mut app)
     });
@@ -666,13 +612,13 @@ pub fn theme_editor_live(ctx: &mut Ctx) -> Result<(), String> {
         return Ok(());
     }
     // PT: one tab (checked by start_appearance); the default theme is picked and its pencil opened.
-    let _ = pick_card(&mut app, "pt-default");
+    let _ = pick_card(ctx, &mut app, "pt-default");
     ctx.until("the default theme is the one in force", 3_000, &mut || {
         hex6(colours(&mut app)["accent"].as_str().unwrap_or("")) == "#fe8f34"
     });
     let accent = hex6(colours(&mut app)["accent"].as_str().unwrap_or(""));
     let ground = hex6(colours(&mut app)["ground"].as_str().unwrap_or(""));
-    let _ = edit_card(&mut app, "pt-default");
+    let _ = edit_card(ctx, &mut app, "pt-default");
     let opened = ctx.until("the editor opens", 3_000, &mut || editor_open(&mut app));
     if !opened {
         ctx.ok(false, "the pencil opens the theme editor");
@@ -810,7 +756,7 @@ pub fn theme_editor_live(ctx: &mut Ctx) -> Result<(), String> {
     );
 
     // PT: Cancel puts the saved colour back.
-    let _ = edit_card(&mut app, "custom");
+    let _ = edit_card(ctx, &mut app, "custom");
     ctx.until("the Custom editor opens", 3_000, &mut || {
         editor_open(&mut app)
     });
@@ -832,12 +778,9 @@ pub fn theme_editor_live(ctx: &mut Ctx) -> Result<(), String> {
     );
 
     // PT: the same on the Appearance page: the Background colour's picker left open is open again.
+    // Flare's Background is a colour menu (rule 1754): its Custom opens the picker under it (rule 1756).
     if goto_row(ctx, &mut app, "window-background") {
-        let r = row(&mut app, "window-background");
-        if let Some(sw) = rect(&r["swatch"]) {
-            let (x, y) = centre(sw);
-            let _ = app.session.click(x, y);
-        }
+        let _ = driver::choose_option(ctx, &mut app, "window-background", "custom");
         ctx.until("the Background picker opens", 3_000, &mut || {
             picker_open(&mut app)
         });
@@ -845,7 +788,7 @@ pub fn theme_editor_live(ctx: &mut Ctx) -> Result<(), String> {
         // went nowhere (twice on the runner), so a Mac also waits for the shell to be in front, and for
         // Settings to be back before it looks for the picker. Windows waits as before.
         // Rule 1195: this runs within 600 ms of the Cancel above, while the closed editor's pencil still
-        // waited for the keys; the wall rebuilt on return took them from the reopened picker, which shut.
+        // waited for the keys; the page rebuilt on return took them from the reopened picker, which shut.
         let mac = cfg!(target_os = "macos");
         let _ = app.session.key("Ctrl+Tab");
         ctx.until("the Background picker is shut away", 3_000, &mut || {
@@ -968,9 +911,9 @@ pub fn theme_switch(ctx: &mut Ctx) -> Result<(), String> {
     ctx.ok(!save_dirty(&mut app), "none of them lights Save changes");
 
     // PT: a theme switch after them asks nothing.
-    let picked = scroll_pick_card(ctx, &mut app, "nord");
-    let switched = ctx.until("the switch to nord lands", 4_000, &mut || {
-        stored_str(&app, "flare.term.theme") == "nord"
+    let picked = pick_card(ctx, &mut app, "mist");
+    let switched = ctx.until("the switch to mist lands", 4_000, &mut || {
+        stored_str(&app, "flare.term.theme") == "mist"
     });
     ctx.settle(50);
     ctx.ok(
@@ -983,7 +926,8 @@ pub fn theme_switch(ctx: &mut Ctx) -> Result<(), String> {
         format!("and keeps the font, size, indicator style and edges ({after})"),
     );
 
-    // PT: a Custom to lead the wall: an agent colour, saved with the page's Save.
+    // PT: a Custom to lead the wall: an agent colour, saved with the page's Save. Flare lists it in the Theme
+    // menu, last (rule 1751).
     let agent = fill_row_colour(ctx, &mut app, "agent-color", "#3DA9FC");
     let _ = goto_page(ctx, &mut app, "appearance");
     // Flare keeps the one Save changes on the Appearance page (PT shows it in the agent heading too).
@@ -997,24 +941,24 @@ pub fn theme_switch(ctx: &mut Ctx) -> Result<(), String> {
         !save_dirty(&mut app)
     });
     let _ = goto_page(ctx, &mut app, "appearance");
-    let custom_listed = ctx.until("the wall lists Custom", 4_000, &mut || {
-        card(&theme(&mut app), "custom").is_some()
+    let custom_listed = ctx.until("the Theme menu lists Custom", 4_000, &mut || {
+        menu_lists(&mut app, "custom")
     });
-    let order: Vec<String> = theme(&mut app)["wall"]["cards"]
+    let order: Vec<String> = theme(&mut app)["menu"]["options"]
         .as_array()
         .map(|c| {
             c.iter()
-                .take(2)
-                .map(|x| x["id"].as_str().unwrap_or("").to_string())
+                .map(|x| x.as_str().unwrap_or("").to_string())
                 .collect()
         })
         .unwrap_or_default();
+    // REPLACED: PT's wall puts Custom first; Flare's Theme menu leads with the default and ends with Custom.
     ctx.ok(
         custom_listed
-            && order.first().map(String::as_str) == Some("custom")
-            && order.get(1).map(String::as_str) == Some("pt-default"),
+            && order.first().map(String::as_str) == Some("pt-default")
+            && order.last().map(String::as_str) == Some("custom"),
         format!(
-            "Custom comes first, then the default ({})",
+            "the default comes first, Custom last ({})",
             order.join(", ")
         ),
     );
@@ -1034,7 +978,7 @@ pub fn theme_switch(ctx: &mut Ctx) -> Result<(), String> {
     ctx.ok(picked_both, "a background and an accent are picked");
     let _ = goto_page(ctx, &mut app, "appearance");
     ctx.ok(save_dirty(&mut app), "and they light Save changes");
-    let _ = scroll_pick_card(ctx, &mut app, "pitch");
+    let _ = pick_card(ctx, &mut app, "pitch");
     let asks = ctx.until("so a theme switch asks first", 3_000, &mut || {
         ask_open(&mut app)
     });
@@ -1077,7 +1021,7 @@ pub fn theme_switch(ctx: &mut Ctx) -> Result<(), String> {
     }
     let dirty_agent = stored_str(&app, "flare.term.agentColor");
     let _ = goto_page(ctx, &mut app, "appearance");
-    let _ = scroll_pick_card(ctx, &mut app, "nord");
+    let _ = pick_card(ctx, &mut app, "mist");
     let asks_again = ctx.until(
         "with a change unsaved, picking a theme asks first",
         3_000,
@@ -1103,7 +1047,7 @@ pub fn theme_switch(ctx: &mut Ctx) -> Result<(), String> {
     );
 
     // PT: Discard switches, and the change is gone.
-    let _ = scroll_pick_card(ctx, &mut app, "nord");
+    let _ = pick_card(ctx, &mut app, "mist");
     ctx.until("the question asks", 3_000, &mut || ask_open(&mut app));
     let _ = app.session.key("Tab");
     let _ = app.session.key("Tab");
@@ -1111,7 +1055,7 @@ pub fn theme_switch(ctx: &mut Ctx) -> Result<(), String> {
     let gone = ctx.until("Discard switches and drops the change", 4_000, &mut || {
         // The held colour is a draft until saved, so the store never shows it: the change is gone
         // when the switch landed and Save changes went quiet.
-        stored_str(&app, "flare.term.theme") == "nord" && !save_dirty(&mut app)
+        stored_str(&app, "flare.term.theme") == "mist" && !save_dirty(&mut app)
     });
     ctx.ok(
         gone,
@@ -1129,7 +1073,7 @@ pub fn theme_switch(ctx: &mut Ctx) -> Result<(), String> {
         save_dirty(&mut app)
     });
     let _ = goto_page(ctx, &mut app, "appearance");
-    let _ = scroll_pick_card(ctx, &mut app, "pitch");
+    let _ = pick_card(ctx, &mut app, "pitch");
     ctx.until("the question asks again", 3_000, &mut || ask_open(&mut app));
     // Save as Custom is the focused answer: Enter answers it.
     let _ = app.session.key("Enter");
@@ -1194,8 +1138,10 @@ pub fn review_settings(ctx: &mut Ctx) -> Result<(), String> {
     );
 
     // PT #112: Tab walks from each colour's code field to its swatch; Enter there opens the picker
-    // of that row, which is the keyboard reaching the swatch.
-    for id in ["agent-color", "agent-done-color", "window-background"] {
+    // of that row, which is the keyboard reaching the swatch. REPLACED: PT's third row is Background; Flare's
+    // window colours are menus that draw a code field only on Custom (rule 1756), so the third is the agent
+    // question colour, a colour row with a code field that follows the theme.
+    for id in ["agent-color", "agent-done-color", "agent-question-color"] {
         if goto_row(ctx, &mut app, id) {
             let r = row(&mut app, id);
             if let Some((x, y, w, h)) = rect(&r["code_rect"]) {
@@ -1223,19 +1169,19 @@ pub fn review_settings(ctx: &mut Ctx) -> Result<(), String> {
     ctx.ok(
         stored_str(&app, "flare.term.agentColor").is_empty()
             && stored_str(&app, "flare.term.agentDoneColor").is_empty()
-            && stored_str(&app, "flare.window.background").is_empty(),
+            && stored_str(&app, "flare.term.agentQuestionColor").is_empty(),
         "tabbing through a shut picker stores nothing",
     );
     ctx.ok(!picker_open(&mut app), "and opens none");
 
     // PT #28: the editor opened from its pencil takes the keyboard; Escape closes it and the
-    // pencil has the focus again (Enter opens it again).
-    let _ = pick_card(&mut app, "pitch");
-    ctx.until("the pitch card is in front", 3_000, &mut || {
-        theme(&mut app)["wall"]["cards"].as_array().is_some()
+    // pencil has the focus again (Enter opens it again). Flare's pencil is Edit all colours (rule 1763).
+    let _ = pick_card(ctx, &mut app, "pitch");
+    ctx.until("pitch is the theme in force", 3_000, &mut || {
+        driver::theme_now(&mut app) == "pitch"
     });
-    let _ = edit_card(&mut app, "pitch");
-    let opened = ctx.until("the editor opens from its pencil", 3_000, &mut || {
+    let _ = edit_card(ctx, &mut app, "pitch");
+    let opened = ctx.until("the editor opens from Edit all colours", 3_000, &mut || {
         editor_open(&mut app)
     });
     ctx.ok(opened, "the editor opened by keyboard takes the focus");
@@ -1245,18 +1191,18 @@ pub fn review_settings(ctx: &mut Ctx) -> Result<(), String> {
     ctx.ok(closed, "Escape closes it");
     let _ = app.session.key("Enter");
     let reopened = ctx.until(
-        "Enter at the pencil opens the editor again",
+        "Enter at Edit all colours opens the editor again",
         3_000,
         &mut || editor_open(&mut app),
     );
-    ctx.ok(reopened, "and the focus is back on the pencil");
+    ctx.ok(reopened, "and the focus is back on Edit all colours");
     let _ = app.session.key("Escape");
     ctx.until("the editor closes again", 3_000, &mut || {
         !editor_open(&mut app)
     });
 
     // PT #112: an Escape aimed at a picker inside the editor is the picker's.
-    let _ = edit_card(&mut app, "pitch");
+    let _ = edit_card(ctx, &mut app, "pitch");
     ctx.until(
         "the editor reopens for the picker check",
         3_000,
@@ -1306,15 +1252,15 @@ pub fn review_settings(ctx: &mut Ctx) -> Result<(), String> {
         !save_dirty(&mut app)
     });
     let _ = goto_page(ctx, &mut app, "appearance");
-    ctx.until("the wall lists Custom", 4_000, &mut || {
-        card(&theme(&mut app), "custom").is_some()
+    ctx.until("the Theme menu lists Custom", 4_000, &mut || {
+        menu_lists(&mut app, "custom")
     });
     let bg_set = fill_row_colour(ctx, &mut app, "window-background", "#202830");
     let bg_stored = ctx.until("a background is picked", 3_000, &mut || {
         !stored_str(&app, "flare.window.background").is_empty()
     });
     ctx.ok(bg_set && bg_stored, "a background is picked");
-    let _ = edit_card(&mut app, "custom");
+    let _ = edit_card(ctx, &mut app, "custom");
     ctx.until("the Custom editor opens", 3_000, &mut || {
         editor_open(&mut app)
     });

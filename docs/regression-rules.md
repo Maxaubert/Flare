@@ -6461,3 +6461,14 @@ nothing. A theme id no preset knows, or Custom with none saved, paints Flare and
 preset and retired id loads its colours and the menu shows it. Held by
 `named_secondary_and_surface_follow_a_new_background_and_accent`, `the_theme_menu_never_shows_a_blank_pick` and
 `every_saved_theme_loads_and_the_menu_shows_it` (`page/appearance.rs`).
+
+1763. **The theme wall is gone, and closing the editor gives the keys back to Edit all colours.** Nothing drew the wall
+of cards once the Theme menu came (rule 1751), so its code went: `flare_settings::wall`, `ThemeWallView`,
+`BlockModel::Wall`, the Show all toggle and its timer, and `--settings-open wall-expanded`. The theme order helpers
+(`flare_theme::order`) stay. When the full editor closes (Save, Cancel or Escape), focus returns to the Edit all colours
+button, which opened it, and not to a card that no longer exists: Enter opens the editor again at once. The live e2e
+picks themes in the Theme menu and window colours through their menus (Custom opens the picker with its code field), and
+a hidden theme a scenario picked (Fawn, Volt, Nord, Campbell) is swapped for a listed one of the same kind. Held by
+`closing_the_editor_gives_the_keys_back_to_edit_all_colours` and
+`edit_all_colours_opens_the_editor_seeded_from_the_theme_in_force` (`ui_tests/settings_flows.rs`), and in the e2e by
+`driver::pick_theme`, `driver::open_edit_all` and `driver::colour_menu_custom`.

@@ -1,8 +1,8 @@
 //! Settings D scenarios (Task 36): themeCards, edges, accent. Each follows its Prism Terminal lines
 //! (PT: run.mjs 6580, 6683, 6864); a body says where Flare differs.
 //!
-//! Flare answers through `settings.row` and `picker.wall` (rectangles and values of the rows and the
-//! wall cards), `theme.tokens` and `window.edge` (e2e_probes/settings_d.rs: the chrome tokens the
+//! Flare answers through `settings.row`, `settings.theme` and `settings.select` (rectangles and values of the
+//! rows, the Theme menu and its options; the wall of cards went with the theme menus, rule 1763), `theme.tokens` and `window.edge` (e2e_probes/settings_d.rs: the chrome tokens the
 //! window paints, and the border the controller computes), `ui.rect` and `app.state` (the strip and
 //! the tabs), `registry.writes`, and the stored settings in `<profile>\settings.json` (PT reads
 //! localStorage). The PT checks that read the DOM's computed colours read the TOKEN the window paints
@@ -26,6 +26,7 @@ use std::path::Path;
 use flare_e2e_proto::{PointerAction, Request};
 use serde_json::{json, Value};
 
+use super::driver;
 use crate::ctx::{App, Ctx, Launch};
 
 /// A css rectangle: x, y, width, height.
@@ -196,8 +197,12 @@ fn fill_at(app: &mut App, x: f64, y: f64, text: &str) {
 }
 
 /// Types a colour into a colour row's code field; false when the row is not there.
-fn fill_row_colour(app: &mut App, id: &str, text: &str) -> bool {
+fn fill_row_colour(ctx: &mut Ctx, app: &mut App, id: &str, text: &str) -> bool {
     if !goto_row(app, id) {
+        return false;
+    }
+    // A window colour is a menu (rule 1754): Custom draws its code field (rule 1756).
+    if row(app, id)["kind"] == json!("colourmenu") && !driver::colour_menu_custom(ctx, app, id) {
         return false;
     }
     match rect_of(&row(app, id)["code_rect"]) {
@@ -209,8 +214,12 @@ fn fill_row_colour(app: &mut App, id: &str, text: &str) -> bool {
     }
 }
 
-/// Presses a colour row's Reset link: it sits 10 px left of the code box (settings_c's rule).
-fn press_reset(app: &mut App, id: &str) -> bool {
+/// Presses a colour row's Reset link: it sits 10 px left of the code box (settings_c's rule). A window colour
+/// menu has no link: its Theme item is the reset (rule 1754).
+fn press_reset(ctx: &mut Ctx, app: &mut App, id: &str) -> bool {
+    if row(app, id)["kind"] == json!("colourmenu") {
+        return driver::choose_option(ctx, app, id, "theme");
+    }
     match rect_of(&row(app, id)["code_rect"]) {
         Some(b) => click_at(app, b.0 - 10.0 - 14.0, b.1 + b.3 / 2.0),
         None => false,
@@ -285,146 +294,66 @@ fn seed(profile: &Path, pairs: &[(&str, &str)]) -> Result<(), String> {
     std::fs::write(profile.join("settings.json"), text).map_err(|e| e.to_string())
 }
 
-/// The wall, as `picker.wall` answers it on the page in front.
-fn wall(app: &mut App) -> Value {
-    probe(app, "picker.wall", Value::Null)
-}
-
-/// The wall's cards in order, as (id, rect, on, visible).
-fn wall_cards(app: &mut App) -> Vec<(String, R, bool, bool)> {
-    wall(app)["cards"]
+/// The Theme menu's themes in order, less Custom (PT's `wallOrder`, now the menu: rule 1751).
+fn menu_ids(app: &mut App) -> Vec<String> {
+    probe(app, "settings.theme", Value::Null)["menu"]["options"]
         .as_array()
-        .map(|cards| {
-            cards
-                .iter()
-                .filter_map(|c| {
-                    Some((
-                        c["id"].as_str()?.to_string(),
-                        rect_of(&c["rect"])?,
-                        c["on"] == json!(true),
-                        c["visible"] == json!(true),
-                    ))
-                })
+        .map(|o| {
+            o.iter()
+                .filter_map(|x| x.as_str().map(str::to_string))
+                .filter(|id| id != "custom")
                 .collect()
         })
         .unwrap_or_default()
 }
 
-/// Opens the wall (its toggle), brings a card into view and waits until the pane has stopped
-/// moving; the card's rect then. The wheel steps the pane the way `reveal` does.
-fn show_card(app: &mut App, id: &str) -> Option<R> {
-    let at = pane_point(app);
-    if wall(app)["expanded"] == json!(false) {
-        // The toggle can sit below the fold (the Window section holds the app icon picker, rule 1230): it is wheeled
-        // into the pane before the press, as a person would.
-        wait_for(12_000, &mut || {
-            let w = wall(app);
-            if w["toggle_visible"] == json!(true) {
-                return true;
-            }
-            let _ = app.session.call(&Request::Pointer {
-                x: at.0,
-                y: at.1,
-                action: PointerAction::Wheel {
-                    dx: 0.0,
-                    dy: -160.0,
-                },
-            });
-            false
-        });
-        let toggle = wall(app)["toggle"].clone();
-        click_rect(app, &toggle);
-        wait_for(4_000, &mut || wall(app)["expanded"] == json!(true));
-    }
-    let in_view = wait_for(12_000, &mut || {
-        let Some(c) = wall_cards(app).into_iter().find(|c| c.0 == id) else {
-            return false;
-        };
-        if c.3 {
-            return true;
-        }
-        let mid = ui_rect(app, "grid");
-        let mid = rect_of(&mid)
-            .map(|(_, gy, _, gh)| gy + gh / 2.0)
-            .unwrap_or(300.0);
-        let dy = if c.1 .1 > mid { -160.0 } else { 160.0 };
-        let _ = app.session.call(&Request::Pointer {
-            x: at.0,
-            y: at.1,
-            action: PointerAction::Wheel { dx: 0.0, dy },
-        });
-        false
-    });
-    if !in_view {
-        return None;
-    }
-    // The pane scrolls with easing: read or click only once the card has stopped moving.
-    let mut last = f64::NAN;
-    let mut still = 0;
-    wait_for(4_000, &mut || {
-        let y = wall_cards(app)
-            .into_iter()
-            .find(|c| c.0 == id)
-            .map_or(f64::NAN, |c| c.1 .1);
-        still = if (y - last).abs() < 0.01 {
-            still + 1
-        } else {
-            0
-        };
-        last = y;
-        still >= 4
-    });
-    wall_cards(app).into_iter().find(|c| c.0 == id).map(|c| c.1)
-}
-
-/// Opens the wall, brings a card into view and clicks it; true when it is the theme in force
-/// afterwards.
-fn pick_card(app: &mut App, id: &str) -> bool {
-    let Some(rect) = show_card(app, id) else {
-        return false;
-    };
-    let (x, y) = centre(rect);
-    let _ = app.session.click(x, y);
-    // A pick over unsaved changes asks first: Discard drops them (settings_b's route, Tab twice from
-    // Save as Custom, then Enter), as PT's accent scenario does.
-    if wait_for(2_000, &mut || ask_open(app)) {
-        let _ = app.session.key("Tab");
-        let _ = app.session.key("Tab");
-        let _ = app.session.key("Enter");
-        let _ = wait_for(3_000, &mut || !ask_open(app));
-    }
-    let got = wait_for(4_000, &mut || {
-        wall_cards(app).iter().any(|c| c.0 == id && c.2)
-    });
-    got
-}
-
-/// Whether the switch question is open.
-fn ask_open(app: &mut App) -> bool {
-    probe(app, "settings.theme", Value::Null)["ask"]["open"] == json!(true)
-}
-
-/// The first `n` ids of the wall, minus `custom` (PT's `wallOrder`).
-fn wall_ids(app: &mut App) -> Vec<String> {
-    wall_cards(app)
-        .into_iter()
-        .map(|c| c.0)
-        .filter(|id| id != "custom")
-        .collect()
-}
-
-/// The order the wall must run in: PT Default first, then the oracle's order (Flare's
-/// `wall_order.json` fixture, the same ids PT's snapshot holds).
-fn expected_wall_order() -> Result<Vec<String>, String> {
+/// The order the Theme menu must run in: the listed themes of `flare_theme::listed::LISTED_THEMES`, read from
+/// its source (the e2e crate does not link the app's crates), PT Default first.
+fn expected_menu_order() -> Result<Vec<String>, String> {
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../crates/flare-theme/tests/fixtures/wall_order.json"
+        "/../../crates/flare-theme/src/listed.rs"
     );
     let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
-    let ids: Vec<String> = serde_json::from_str(&text).map_err(|e| format!("{path}: {e}"))?;
-    let mut out = vec!["pt-default".to_string()];
-    out.extend(ids.into_iter().filter(|i| i != "pt-default"));
-    Ok(out)
+    listed_themes(&text).ok_or_else(|| format!("{path}: no LISTED_THEMES array"))
+}
+
+/// The quoted ids of the `LISTED_THEMES` array in `listed.rs`.
+fn listed_themes(src: &str) -> Option<Vec<String>> {
+    let at = src.find("pub const LISTED_THEMES")?;
+    let body = &src[at..];
+    let open = body.find('[')?;
+    let body = &body[open..];
+    let close = body.find("];")?;
+    let ids: Vec<String> = body[..close]
+        .split('"')
+        .skip(1)
+        .step_by(2)
+        .map(str::to_string)
+        .collect();
+    (!ids.is_empty()).then_some(ids)
+}
+
+/// Where the Theme menu's row and its trigger, and the row under the menus, sit in the page (the scroll taken
+/// off): a pick must move none of them.
+#[derive(Debug, Clone, PartialEq)]
+struct MenuPage {
+    theme: Option<R>,
+    trigger: Option<R>,
+    below: Option<f64>,
+}
+
+fn measure_menu(app: &mut App) -> MenuPage {
+    let scroll = probe(app, "picker.row", json!({ "id": "term-theme" }))["scroll_y"]
+        .as_f64()
+        .unwrap_or(0.0);
+    let page = |r: R| (r.0, r.1 + scroll, r.2, r.3);
+    let t = row(app, "term-theme");
+    MenuPage {
+        theme: rect_of(&t["rect"]).map(page),
+        trigger: rect_of(&t["trigger"]).map(page),
+        below: rect_of(&row(app, "theme-edit")["rect"]).map(|r| r.1 + scroll),
+    }
 }
 
 /// The knob rule of PT's `knobRule`, ported: the theme's ink for a switch's knob on this ground,
@@ -546,52 +475,11 @@ fn launch_two(ctx: &mut Ctx) -> Result<App, String> {
 
 // ---- themeCards ----------------------------------------------------------------------------------------
 
-/// The wall width, in css px, at which four cards of 172 and three gaps of 12 just fit.
-const FOUR_WIDE: f64 = 724.0;
-
-/// The right edge, in css px, of what is painted at css row `y` just inside `wall_right`: the last
-/// device pixel (scanning from 8 css px inside the wall to 6 outside it) that is not the panel's
-/// ground, which is read 6 css px outside the wall. Reads the last snapshot.
-fn painted_right_edge(app: &mut App, y: f64, wall_right: f64, k: f64) -> Option<f64> {
-    let read = |app: &mut App, x: u32, y: u32| -> Option<[u8; 3]> {
-        match app.session.call(&Request::Pixel { x, y }) {
-            Ok(flare_e2e_proto::Reply::Pixel { rgba }) => Some([rgba[0], rgba[1], rgba[2]]),
-            _ => None,
-        }
-    };
-    let row = (y * k).round().max(0.0) as u32;
-    let ground = read(app, ((wall_right + 6.0) * k).round() as u32, row)?;
-    let from = ((wall_right + 4.0) * k).floor() as u32;
-    let to = ((wall_right - 8.0) * k).floor() as u32;
-    (to..=from)
-        .rev()
-        .find(|x| read(app, *x, row).is_some_and(|p| p != ground))
-        .map(|x| f64::from(x + 1) / k)
-}
-
-/// One measurement of the wall: each card's id, its top in the page (scroll taken off) and its
-/// height, and the top of the row below the wall in the page.
-struct WallPage {
-    cards: Vec<(String, f64, f64)>,
-    below: f64,
-}
-
-fn measure_wall(app: &mut App) -> WallPage {
-    let scroll = probe(app, "picker.row", json!({ "id": "window-background" }))["scroll_y"]
-        .as_f64()
-        .unwrap_or(0.0);
-    let below = rect_of(&probe(app, "picker.row", json!({ "id": "window-background" }))["rect"])
-        .map(|r| r.1 + scroll)
-        .unwrap_or(-1.0);
-    let cards = wall_cards(app)
-        .into_iter()
-        .map(|c| (c.0, c.1 .1 + scroll, c.1 .3))
-        .collect();
-    WallPage { cards, below }
-}
-
-/// themeCards (PT run.mjs:6580): a pick moves nothing; the wall runs in the order the snapshot
-/// holds; a plain Reset word puts the theme's colour back.
+/// themeCards (PT run.mjs:6580): a pick moves nothing; the themes run in the order the list holds; a plain
+/// Reset word puts the theme's colour back. Flare's themes are the Theme menu's since rule 1751, and the wall
+/// of cards PT checks is gone (rule 1763): the order is the menu's, and "moves nothing" is the menu's row, its
+/// trigger and the rows under it. The wall's own checks (its columns, the strip right of a row, a card's
+/// painted edge, one card height) have no wall to read: DROPPED below.
 pub fn theme_cards(ctx: &mut Ctx) -> Result<(), String> {
     let mut app = launch_one(ctx)?;
     if !wait_for(15_000, &mut || tabs(&mut app).len() == 1) {
@@ -604,183 +492,59 @@ pub fn theme_cards(ctx: &mut Ctx) -> Result<(), String> {
         app.close();
         return Ok(());
     }
-    wait_for(10_000, &mut || !wall_cards(&mut app).is_empty());
+    wait_for(10_000, &mut || !menu_ids(&mut app).is_empty());
 
-    // THE ORDER (#157): PT Default leads, then the neutrals, then the coloured ones.
-    let want = expected_wall_order()?;
-    let got = wall_ids(&mut app);
+    // THE ORDER (#157): PT Default leads, then the listed themes in their order.
+    let want = expected_menu_order()?;
+    let got = menu_ids(&mut app);
     ctx.ok(
-        want.len() >= 39 && got == want,
+        want.len() == 8 && got == want,
         format!(
-            "the wall runs PT Default, neutrals black to white, then coloured ({} ...)",
-            got.iter().take(14).cloned().collect::<Vec<_>>().join(" ")
+            "the Theme menu runs PT Default, then the listed themes ({} vs {})",
+            got.join(" "),
+            want.join(" ")
         ),
     );
+    ctx.skip("DROPPED: the wall has floor((width + 12) / 184) columns: the wall is gone (rule 1763), the Theme menu is one column");
+    ctx.skip("DROPPED: a card's painted right edge and the strip right of a row: the wall is gone (rule 1763)");
+    ctx.skip("DROPPED: every card is one height, selected or not: the wall is gone (rule 1763), the menu's trigger is checked instead");
 
-    // The window is sized so the wall holds four cards at 172 (724 css px): the four-column check
-    // below is a precondition-checked claim, not one that passes by default on a small window.
-    let wall_w = |app: &mut App| rect_of(&wall(app)["rect"]).map_or(0.0, |r| r.2);
-    if wall_w(&mut app) < FOUR_WIDE + 8.0 {
-        let st = probe(&mut app, "app.state", Value::Null);
-        let k = st["scale"].as_f64().unwrap_or(1.0).max(0.1);
-        let cw = st["window"]["client_w"].as_f64().unwrap_or(1100.0 * k) / k;
-        let ch = st["window"]["client_h"].as_f64().unwrap_or(700.0 * k) / k;
-        let deficit = FOUR_WIDE + 8.0 - wall_w(&mut app);
-        let _ = app.session.call(&Request::Resize {
-            w: (cw + deficit + 8.0) as f32,
-            h: ch as f32,
-        });
-    }
-    let wide = wait_for(8_000, &mut || wall_w(&mut app) >= FOUR_WIDE);
-    ctx.ok(
-        wide,
-        format!(
-            "the window is wide enough for a {FOUR_WIDE} px wall ({:.1} px)",
-            wall_w(&mut app)
-        ),
-    );
-
-    // Two rows to pick across.
-    let first = measure_wall(&mut app);
-    let mut tops: Vec<f64> = Vec::new();
-    for (_, top, _) in &first.cards {
-        if !tops.iter().any(|t| (t - top).abs() < 0.5) {
-            tops.push(*top);
-        }
-    }
-    ctx.ok(
-        tops.len() >= 2,
-        format!("the wall has two rows to pick across ({})", tops.len()),
-    );
-    // THE COMPACT WALL (owner 2026-10-21, PT PR #251): columns = floor((wall + 12) / (172 + 12)), the
-    // cards stretch, and the strip right of the last card of a row is 0 to 2 css px.
-    let wall_rect = rect_of(&wall(&mut app)["rect"]);
-    let row_cards: Vec<R> = wall_cards(&mut app).into_iter().map(|c| c.1).collect();
-    if let (Some(w), true) = (wall_rect, row_cards.len() > 1) {
-        let first_y = row_cards[0].1;
-        let one_row: Vec<&R> = row_cards
-            .iter()
-            .filter(|r| (r.1 - first_y).abs() < 0.5)
-            .collect();
-        let cols = one_row.len();
-        let want = (((w.2 + 12.0) / 184.0).floor() as usize).max(1);
-        let right = one_row.iter().map(|r| r.0 + r.2).fold(f64::MIN, f64::max);
-        let strip = w.0 + w.2 - right;
-        ctx.ok(
-            cols == want && want >= 1,
-            format!(
-                "the wall has floor((width + 12) / 184) columns ({cols} of {want} at {:.1} px)",
-                w.2
-            ),
-        );
-        ctx.ok(
-            (-0.01..=2.0).contains(&strip),
-            format!("the strip right of the last card of a row is 0 to 2 css px ({strip:.2})"),
-        );
-        ctx.ok(
-            w.2 >= FOUR_WIDE && cols >= 4,
-            format!(
-                "a wall wide enough for four at 172 shows four ({cols} at {:.1} px)",
-                w.2
-            ),
-        );
-        // The pixels, not the model: the last card of the first row is brought into view and the
-        // screenshot's device pixels are read across its right edge. The first pixel (from the right)
-        // that is not the panel's ground is the card's border.
-        let last_id = wall_cards(&mut app)
-            .into_iter()
-            .filter(|c| (c.1 .1 - first_y).abs() < 0.5)
-            .max_by(|a, b| (a.1 .0 + a.1 .2).total_cmp(&(b.1 .0 + b.1 .2)))
-            .map(|c| c.0);
-        let shown = last_id
-            .as_deref()
-            .and_then(|id| show_card(&mut app, id).map(|r| (id.to_string(), r)));
-        let wall_now = rect_of(&wall(&mut app)["rect"]);
-        match (shown, wall_now) {
-            (Some((_, card)), Some(wn)) => {
-                let k = probe(&mut app, "app.state", Value::Null)["scale"]
-                    .as_f64()
-                    .unwrap_or(1.0)
-                    .max(0.1);
-                let _ = ctx.shot(&mut app, "wall-edge");
-                let seen = painted_right_edge(&mut app, card.1 + 20.0, wn.0 + wn.2, k);
-                let model = card.0 + card.2;
-                ctx.ok(
-                    seen.is_some_and(|s| (s - model).abs() * k <= 1.01),
-                    format!(
-                        "the last card's painted right edge is where the layout puts it ({} vs {model:.2} css px at {k})",
-                        seen.map_or("none".to_string(), |s| format!("{s:.2}"))
-                    ),
-                );
-                ctx.ok(
-                    seen.is_some_and(|s| (-0.01..=2.0).contains(&(wn.0 + wn.2 - s))),
-                    format!(
-                        "the painted strip right of the last card is 0 to 2 css px ({})",
-                        seen.map_or("none".to_string(), |s| format!("{:.2}", wn.0 + wn.2 - s))
-                    ),
-                );
-            }
-            _ => ctx.ok(
-                false,
-                "the last card of the first row is in view to be read",
-            ),
-        }
-    } else {
-        ctx.ok(false, "the wall's box and a row of cards are measured");
-    }
-    let in_row = |top: f64| {
-        first
-            .cards
-            .iter()
-            .find(|c| (c.1 - top).abs() < 0.5)
-            .map(|c| c.0.clone())
-    };
-    let picks: Vec<String> = match (tops.first(), tops.get(1)) {
-        (Some(a), Some(b)) => [in_row(*a), in_row(*b)].into_iter().flatten().collect(),
-        _ => Vec::new(),
-    };
-    let mut seen: Vec<WallPage> = Vec::new();
-    for id in &picks {
-        pick_card(&mut app, id);
+    // A pick moves nothing: two picks, then nothing on the page has moved.
+    let _ = driver::goto_row(ctx, &mut app, "term-theme");
+    let before = measure_menu(&mut app);
+    let mut seen: Vec<MenuPage> = Vec::new();
+    let mut landed = true;
+    for id in ["paper", "pitch"] {
+        landed &= driver::pick_theme(ctx, &mut app, id);
         hold(ctx, 500);
-        seen.push(measure_wall(&mut app));
+        seen.push(measure_menu(&mut app));
     }
-    if seen.len() < 2 {
-        ctx.ok(false, "two picks were made across the two rows");
-        app.close();
-        return Ok(());
-    }
-
-    // Every card is one height, selected or not.
-    let mut heights: Vec<String> = seen
-        .iter()
-        .flat_map(|m| m.cards.iter().map(|c| format!("{:.2}", c.2)))
-        .collect();
-    heights.sort();
-    heights.dedup();
     ctx.ok(
-        heights.len() == 1,
-        format!(
-            "every card is one height, selected or not ({})",
-            heights.join(" / ")
-        ),
+        landed,
+        format!("two picks land ({})", driver::theme_now(&mut app)),
     );
-
-    // The shift the owner saw is the SECOND row moving.
-    let row2 = |m: &WallPage| m.cards.iter().find(|c| c.0 == picks[1]).map(|c| c.1);
     ctx.ok(
-        row2(&seen[0]).is_some() && row2(&seen[0]) == row2(&seen[1]),
+        before.theme.is_some() && seen.iter().all(|m| m.theme == before.theme),
         format!(
-            "the second row stays put when the pick moves between rows ({:?} -> {:?})",
-            row2(&seen[0]),
-            row2(&seen[1])
+            "the Theme row stays put when the pick changes ({:?} -> {:?})",
+            before.theme,
+            seen.last().map(|m| m.theme)
         ),
     );
     ctx.ok(
-        (seen[0].below - seen[1].below).abs() < 0.5 && seen[0].below >= 0.0,
+        before.trigger.is_some() && seen.iter().all(|m| m.trigger == before.trigger),
         format!(
-            "and nothing below the wall moves ({} -> {})",
-            seen[0].below, seen[1].below
+            "and its menu keeps its place and size ({:?} -> {:?})",
+            before.trigger,
+            seen.last().map(|m| m.trigger)
+        ),
+    );
+    ctx.ok(
+        before.below.is_some_and(|b| b >= 0.0) && seen.iter().all(|m| m.below == before.below),
+        format!(
+            "and nothing below the menu moves ({:?} -> {:?})",
+            before.below,
+            seen.last().map(|m| m.below)
         ),
     );
 
@@ -791,7 +555,7 @@ pub fn theme_cards(ctx: &mut Ctx) -> Result<(), String> {
             .as_str()
             .unwrap_or(""),
     );
-    fill_row_colour(&mut app, "agent-color", "#e07a2f");
+    fill_row_colour(ctx, &mut app, "agent-color", "#e07a2f");
     let offered = wait_for(5_000, &mut || {
         row(&mut app, "agent-color")["reset"] == json!(true)
     });
@@ -799,7 +563,7 @@ pub fn theme_cards(ctx: &mut Ctx) -> Result<(), String> {
         offered,
         "a picked colour offers a plain \"Reset\" word (the link's border and fill are not probed)",
     );
-    press_reset(&mut app, "agent-color");
+    press_reset(ctx, &mut app, "agent-color");
     let back = wait_for(5_000, &mut || {
         let r = row(&mut app, "agent-color");
         code6(r["colour"].as_str().unwrap_or("")) == themed && r["reset"] != json!(true)
@@ -1047,7 +811,7 @@ pub fn edges(ctx: &mut Ctx) -> Result<(), String> {
     }
     open_settings(&mut a);
     goto_page(&mut a, "appearance");
-    pick_card(&mut a, "paper");
+    driver::pick_theme(ctx, &mut a, "paper");
     let light = settled_edges(&mut a, &|m| {
         rgb_eq(rgb_of(&m.divider), [0.0; 3]) && near(m.title, 0.26)
     });
@@ -1150,8 +914,8 @@ pub fn accent(ctx: &mut Ctx) -> Result<(), String> {
     // Nothing is chosen at first, so there is nothing to follow back to.
     let idle_row = row(&mut app, "window-accent");
     ctx.ok(
-        stored(&profile, "flare.window.accent").is_none() && idle_row["reset"] != json!(true),
-        "nothing is chosen at first, so there is nothing to follow back to",
+        stored(&profile, "flare.window.accent").is_none() && idle_row["value"] == json!("theme"),
+        "nothing is chosen at first, so there is nothing to follow back to (the Accent menu reads Theme)",
     );
     ctx.ok(
         code6(idle_row["code"].as_str().unwrap_or("")) == code6(&before_accent),
@@ -1162,7 +926,7 @@ pub fn accent(ctx: &mut Ctx) -> Result<(), String> {
     );
 
     // A pick: the accent, and the tab's rule follows it.
-    fill_row_colour(&mut app, "window-accent", "#E07A2F");
+    fill_row_colour(ctx, &mut app, "window-accent", "#E07A2F");
     let picked = wait_for(10_000, &mut || {
         tok(&mut app, "accent").eq_ignore_ascii_case("#e07a2fff")
             && tok(&mut app, "accent_hi") != before_hi
@@ -1177,19 +941,20 @@ pub fn accent(ctx: &mut Ctx) -> Result<(), String> {
     wait_for(4_000, &mut || {
         stored(&profile, "flare.window.accent").as_deref() == Some("#e07a2f")
     });
+    // The Accent menu's Theme item is its Reset (rule 1754): a colour of one's own reads Custom.
     ctx.ok(
         stored(&profile, "flare.window.accent").as_deref() == Some("#e07a2f")
-            && row(&mut app, "window-accent")["reset"] == json!(true),
+            && row(&mut app, "window-accent")["value"] == json!("custom"),
         format!(
-            "it is stored, and Reset is offered (stored {:?}, reset {})",
+            "it is stored, and Reset is offered (stored {:?}, the menu reads {})",
             stored(&profile, "flare.window.accent"),
-            row(&mut app, "window-accent")["reset"]
+            row(&mut app, "window-accent")["value"]
         ),
     );
 
     // A SEE-THROUGH ACCENT (#114): a hex8 accent publishes a fill with alpha; the line token is the
     // exact pick, opaque.
-    fill_row_colour(&mut app, "window-accent", "#e07a2f80");
+    fill_row_colour(ctx, &mut app, "window-accent", "#e07a2f80");
     let glass_accent = wait_for(8_000, &mut || {
         tok(&mut app, "accent").eq_ignore_ascii_case("#e07a2f80")
             && stored(&profile, "flare.window.accent").as_deref() == Some("#e07a2f80")
@@ -1269,7 +1034,7 @@ pub fn accent(ctx: &mut Ctx) -> Result<(), String> {
     knob_ok(ctx, &mut app, "a picked accent");
 
     // Reset puts back exactly the theme's accent, and forgets the choice.
-    press_reset(&mut app, "window-accent");
+    press_reset(ctx, &mut app, "window-accent");
     let back = wait_for(10_000, &mut || {
         hex6(&tok(&mut app, "accent")) == hex6(&before_accent)
             && tok(&mut app, "accent_hi") == before_hi
@@ -1283,38 +1048,40 @@ pub fn accent(ctx: &mut Ctx) -> Result<(), String> {
     });
     ctx.ok(
         stored(&profile, "flare.window.accent").is_none()
-            && row(&mut app, "window-accent")["reset"] != json!(true),
+            && row(&mut app, "window-accent")["value"] == json!("theme"),
         format!(
-            "and forgets the choice (stored {:?}, reset {})",
+            "and forgets the choice (stored {:?}, the menu reads {})",
             stored(&profile, "flare.window.accent"),
-            row(&mut app, "window-accent")["reset"]
+            row(&mut app, "window-accent")["value"]
         ),
     );
 
-    // THE DEFAULT THEME IS PT DEFAULT: a fresh profile has it selected, and it leads the wall.
-    let cards = wall_cards(&mut app);
+    // THE DEFAULT THEME IS PT DEFAULT: a fresh profile has it selected, and it leads the Theme menu.
+    let _ = driver::goto_row(ctx, &mut app, "term-theme");
     ctx.ok(
-        cards.iter().any(|c| c.0 == "pt-default" && c.2),
+        driver::theme_now(&mut app) == "pt-default",
         "a fresh profile wears PT Default, the default theme",
     );
     ctx.ok(
-        cards.first().map(|c| c.0.as_str()) == Some("pt-default"),
-        "and it is the first card in the wall",
+        menu_ids(&mut app).first().map(String::as_str) == Some("pt-default"),
+        "and it is the first theme in the Theme menu",
     );
 
-    // BACKGROUND AND ACCENT SIT RIGHT UNDER THE THEME WALL (the See-through row went on 2026-11-28).
+    // BACKGROUND AND ACCENT SIT RIGHT UNDER THE THEME MENU (the See-through row went on 2026-11-28; the wall
+    // between them went with rule 1763).
     let order = page_rows(&mut app);
-    // The page lists the wall as `wall` between the theme row and the colours.
-    let at = order.iter().position(|id| id == "wall");
+    let at = order.iter().position(|id| id == "term-theme");
     let in_order = at.is_some_and(|i| {
         order.get(i + 1).map(String::as_str) == Some("window-background")
             && order.get(i + 2).map(String::as_str) == Some("window-secondary")
             && order.get(i + 3).map(String::as_str) == Some("window-accent")
+            && order.get(i + 4).map(String::as_str) == Some("window-surface")
+            && order.get(i + 5).map(String::as_str) == Some("theme-edit")
     });
     ctx.ok(
         in_order,
         format!(
-            "Background, Secondary and Accent come right after the theme wall ({})",
+            "Background, Secondary, Accent and Surface come right after the Theme menu, then Edit all colours ({})",
             order.join(" > ")
         ),
     );
@@ -1329,21 +1096,21 @@ pub fn accent(ctx: &mut Ctx) -> Result<(), String> {
         code6(&shown_ground) == code6(&theme_ground),
         format!("the background swatch shows the theme's own ({theme_ground} vs {shown_ground})"),
     );
-    fill_row_colour(&mut app, "window-background", "#1c2330");
+    fill_row_colour(ctx, &mut app, "window-background", "#1c2330");
     let painted = wait_for(8_000, &mut || {
         hex6(&tok(&mut app, "ground_solid")) == "#1c2330"
             && stored(&profile, "flare.window.background").as_deref() == Some("#1c2330")
-            && row(&mut app, "window-background")["reset"] == json!(true)
+            && row(&mut app, "window-background")["value"] == json!("custom")
     });
     ctx.ok(
         painted,
-        "a picked background is the window ground, stored, with Reset offered",
+        "a picked background is the window ground, stored, with Reset offered (the menu's Theme item)",
     );
-    press_reset(&mut app, "window-background");
+    press_reset(ctx, &mut app, "window-background");
     let ground_back = wait_for(8_000, &mut || {
         hex6(&tok(&mut app, "ground_solid")) == hex6(&theme_ground)
             && stored(&profile, "flare.window.background").is_none()
-            && row(&mut app, "window-background")["reset"] != json!(true)
+            && row(&mut app, "window-background")["value"] == json!("theme")
     });
     ctx.ok(ground_back, "Reset puts the theme's background back");
 
@@ -1351,7 +1118,7 @@ pub fn accent(ctx: &mut Ctx) -> Result<(), String> {
     // PT waits 900 ms for the strip's colour transitions (550 ms) before it clicks a card. Without that
     // wait the first click lands during the transition and selects nothing (seen 2 runs in 3).
     hold(ctx, 900);
-    let paper_picked = pick_card(&mut app, "paper");
+    let paper_picked = driver::pick_theme(ctx, &mut app, "paper");
     let light_track = tok(&mut app, "sel_bg");
     let light_accent = tok(&mut app, "accent");
     ctx.ok(
@@ -1366,7 +1133,7 @@ pub fn accent(ctx: &mut Ctx) -> Result<(), String> {
     // THE FLIP, "only when the color is very close": a very light accent on Paper goes black,
     // a very dark accent on PT Default goes white.
     let accent_then = |ctx: &mut Ctx, app: &mut App, hex: &str| -> ([f64; 3], bool, f64) {
-        fill_row_colour(app, "window-accent", hex);
+        fill_row_colour(ctx, app, "window-accent", hex);
         wait_for(6_000, &mut || {
             stored(&profile, "flare.window.accent").as_deref() == Some(hex)
         });
@@ -1386,9 +1153,9 @@ pub fn accent(ctx: &mut Ctx) -> Result<(), String> {
     );
     // Back to PT Default first: the switch asks about the picked accent and Discard lets it go (PT's
     // accent scenario does the same), so the accent the deep checks pick is not the hex8 one.
-    pick_card(&mut app, "pt-default");
+    driver::pick_theme(ctx, &mut app, "pt-default");
     // The picked accent is a change to save: the switch asks, and Discard lets it go.
-    fill_row_colour(&mut app, "window-accent", "#2a2c30");
+    fill_row_colour(ctx, &mut app, "window-accent", "#2a2c30");
     hold(ctx, 200);
     let deep_solid = rgb_of(&tok(&mut app, "switch_knob"));
     knob_ok(ctx, &mut app, "PT Default, a very dark opaque accent");
@@ -1430,6 +1197,19 @@ mod tests {
         let r = ratio(BLACK, WHITE);
         assert!((r - 19.6).abs() < 0.2, "{r}");
         assert!(ratio([0.0; 3], WHITE) > 20.9);
+    }
+
+    #[test]
+    fn the_listed_themes_are_read_from_their_source() {
+        let src = "/// x\npub const LISTED_THEMES: [&str; 2] = [\n    \"pt-default\",\n    \"paper\",\n];\n";
+        assert_eq!(
+            listed_themes(src),
+            Some(vec!["pt-default".to_string(), "paper".to_string()])
+        );
+        assert_eq!(listed_themes("nothing"), None);
+        let real = expected_menu_order().expect("listed.rs reads");
+        assert_eq!(real.first().map(String::as_str), Some("pt-default"));
+        assert_eq!(real.len(), 8);
     }
 
     #[test]
