@@ -203,6 +203,8 @@ pub enum MenuKind {
     WebMore {
         tab: String,
     },
+    /// The Flare mark's menu (rule 1721): the rows that act on every session, then Settings.
+    Sessions,
 }
 
 /// The web bar's More menu (rule 1389): what each row does, carried with the row (its words change with the state, so

@@ -970,6 +970,47 @@ macro_rules! bind {
     }};
 }
 
+/// A menu's rows as the menu draws them, with the keys' way through them (rule 1724).
+pub(crate) fn menu_model<P>(rows: &[(MenuRowData, P)]) -> Vec<MenuRow> {
+    let mut model: Vec<MenuRow> = rows.iter().map(|(r, _)| menu_row(r)).collect();
+    link_menu_rows(&mut model);
+    model
+}
+
+/// Sets each row's `nav-down`, `nav-up` and `nav-in` (rule 1724): the next and the previous row of its level (the menu
+/// itself, or one flyout) that is not greyed, wrapping, and a flyout row's first child that is not greyed; each the
+/// index plus one, 0 for none.
+pub(crate) fn link_menu_rows(rows: &mut [MenuRow]) {
+    let plus_one = |i: usize| i32::try_from(i + 1).unwrap_or(0);
+    let levels: Vec<i32> = rows.iter().map(|r| r.parent.max(-1)).collect();
+    let live: Vec<bool> = rows.iter().map(|r| !r.disabled).collect();
+    for i in 0..rows.len() {
+        let same: Vec<usize> = (0..rows.len())
+            .filter(|&j| levels[j] == levels[i] && live[j])
+            .collect();
+        let down = same
+            .iter()
+            .find(|&&j| j > i)
+            .or_else(|| same.first())
+            .copied();
+        let up = same
+            .iter()
+            .rev()
+            .find(|&&j| j < i)
+            .or_else(|| same.last())
+            .copied();
+        let inside =
+            (0..rows.len()).find(|&j| levels[j] == i32::try_from(i).unwrap_or(-2) && live[j]);
+        rows[i].nav_down = down.map_or(0, plus_one);
+        rows[i].nav_up = up.map_or(0, plus_one);
+        rows[i].nav_in = if rows[i].flyout {
+            inside.map_or(0, plus_one)
+        } else {
+            0
+        };
+    }
+}
+
 pub(crate) fn menu_row(r: &MenuRowData) -> MenuRow {
     MenuRow {
         label: r.label.as_str().into(),
@@ -996,6 +1037,9 @@ pub(crate) fn menu_row(r: &MenuRowData) -> MenuRow {
             .as_ref()
             .map(|(_, c)| crate::plugin_look::brand_colours(c).0)
             .unwrap_or_default(),
+        nav_down: 0,
+        nav_up: 0,
+        nav_in: 0,
     }
 }
 
@@ -1636,6 +1680,7 @@ impl AppCtl {
         }
         bind!(app, rc, on_bar_double_clicked, |c| c.bar_double_clicked());
         bind!(app, rc, on_title_pressed, |c| c.title_pressed());
+        bind!(app, rc, on_mark_clicked, |c| c.mark_clicked());
         bind!(
             app,
             rc,
@@ -3405,7 +3450,7 @@ impl AppCtl {
         let Some(app) = self.app() else { return };
         match &self.menu {
             Some(m) => {
-                let rows: Vec<MenuRow> = m.rows.iter().map(|(r, _)| menu_row(r)).collect();
+                let rows: Vec<MenuRow> = menu_model(&m.rows);
                 app.set_menu_rows(ModelRc::from(Rc::new(VecModel::from(rows))));
                 app.set_menu_open(true);
             }
@@ -3415,6 +3460,11 @@ impl AppCtl {
             self.menu
                 .as_ref()
                 .is_some_and(|m| matches!(m.kind, MenuKind::WebMore { .. })),
+        );
+        app.set_mark_menu_open(
+            self.menu
+                .as_ref()
+                .is_some_and(|m| matches!(m.kind, MenuKind::Sessions)),
         );
     }
 
@@ -3472,6 +3522,9 @@ impl AppCtl {
                 }
             }
             MenuKind::Tab { id, .. } if self.claude_menu_picked(&id.clone(), &path.clone()) => {}
+            MenuKind::Sessions => {
+                self.claude_menu_picked("", &path.clone());
+            }
             MenuKind::Tab { id, .. } if self.plugin_menu_picked(&id.clone(), &path.clone()) => {}
             MenuKind::Section { sid } => self.section_menu_picked(&sid.clone(), &row.label.clone()),
             MenuKind::Machines => self.machine_menu_picked(&path.clone()),
@@ -5640,6 +5693,13 @@ impl AppCtl {
 
     /// The agents at work now: the tab's label, the agent, and for how long.
     fn busy_agents(&self) -> Vec<(String, DetectedAgent, u64)> {
+        let mut busy = self.busy_shown_agents();
+        busy.extend(self.busy_hidden());
+        busy
+    }
+
+    /// The agents at work in the strip's tabs (hidden sessions left out): "Close all sessions" asks about these.
+    fn busy_shown_agents(&self) -> Vec<(String, DetectedAgent, u64)> {
         let labels = self.model.labels();
         self.model
             .state
@@ -5655,7 +5715,6 @@ impl AppCtl {
                     for_ms,
                 ))
             })
-            .chain(self.busy_hidden())
             .collect()
     }
 
@@ -5920,6 +5979,7 @@ impl AppCtl {
                 self.close_now(&id);
                 self.focus_terminal();
             }
+            crate::startup::AskTarget::AllTabs => self.close_all_now(),
             crate::startup::AskTarget::Window => {
                 match self.close_flow.confirm() {
                     Confirmed::Quit | Confirmed::Close => {}

@@ -1154,6 +1154,10 @@ export component AppWindow inherits Window {
     callback tip-request(string, length, length, length, length);
     callback bar-double-clicked();
     callback title-pressed();
+    // The Flare mark was clicked (rule 1721): a press that never moved, so a drag on the mark still moves the window.
+    callback mark-clicked();
+    // The mark's menu is up: the mark stays lit.
+    in property <bool> mark-menu-open;
 
     init => { Px.scale = root.scale; }
     changed scale => {
@@ -1197,10 +1201,62 @@ export component AppWindow inherits Window {
                         // macOS: the traffic lights' corner. AppKit passes every point of it but
                         // the lights to Flare, so the double click (zoom, or what System Settings
                         // says) is Flare's here as on the rest of the row.
+                        // Elsewhere (rule 1721) the mark is a button: a click opens its menu, while a press that moves
+                        // past the drag threshold is the move area's and moves the window (the TouchArea sits INSIDE the
+                        // move area, which takes the grab from it once the pointer moves).
                         WindowMoveArea {
                             if root.native-caption: TouchArea {
                                 double-clicked => { root.bar-double-clicked(); }
                             }
+                            top-mark-ta := TouchArea {
+                                enabled: !root.native-caption;
+                                accessible-role: button;
+                                accessible-label: "Flare menu";
+                                accessible-action-default => { root.mark-clicked(); }
+                                pointer-event(e) => {
+                                    if e.kind == PointerEventKind.down { root.title-pressed(); }
+                                }
+                                clicked => { root.mark-clicked(); }
+                                changed has-hover => {
+                                    if self.has-hover {
+                                        root.tip-request("Sessions", self.absolute-position.x, self.absolute-position.y, self.width, self.height);
+                                    } else {
+                                        root.tip-request("", 0px, 0px, 0px, 0px);
+                                    }
+                                }
+                            }
+                        }
+                        Rectangle {
+                            visible: !root.native-caption && (top-mark-ta.has-hover || root.mark-menu-open);
+                            x: Px.snap(8px);
+                            y: Px.snap((parent.height - 28px) / 2);
+                            width: Px.snap(29px);
+                            height: Px.snap(28px);
+                            border-radius: 4px;
+                            background: Theme.hover;
+                        }
+                        // Tab reaches the mark as it does the title buttons; Space and Enter open its menu.
+                        top-mark-keys := FocusScope {
+                            width: 0px;
+                            height: 0px;
+                            enabled: !root.native-caption && !root.side-mode;
+                            key-pressed(event) => {
+                                if (event.text == " " || event.text == "\n") {
+                                    root.mark-clicked();
+                                    return accept;
+                                }
+                                return reject;
+                            }
+                        }
+                        if top-mark-keys.has-focus: Rectangle {
+                            x: Px.snap(8px) - 2px;
+                            y: Px.snap((parent.height - 28px) / 2) - 2px;
+                            width: Px.snap(29px) + 4px;
+                            height: Px.snap(28px) + 4px;
+                            border-radius: 6px;
+                            border-width: 2px;
+                            border-color: Theme.accent-hi;
+                            background: transparent;
                         }
                         AppMark {
                             visible: !root.native-caption;
@@ -1332,6 +1388,58 @@ export component AppWindow inherits Window {
                         }
                         double-clicked => { root.bar-double-clicked(); }
                     }
+                    // The mark's button (rule 1721), over the bar's own touch area and inside the move area, as on
+                    // the top row.
+                    side-mark-ta := TouchArea {
+                        x: Px.snap(10px);
+                        width: Px.snap(29px);
+                        enabled: !root.native-caption;
+                        accessible-role: button;
+                        accessible-label: "Flare menu";
+                        accessible-action-default => { root.mark-clicked(); }
+                        pointer-event(e) => {
+                            if e.kind == PointerEventKind.down { root.title-pressed(); }
+                        }
+                        clicked => { root.mark-clicked(); }
+                        changed has-hover => {
+                            if self.has-hover {
+                                root.tip-request("Sessions", self.absolute-position.x, self.absolute-position.y, self.width, self.height);
+                            } else {
+                                root.tip-request("", 0px, 0px, 0px, 0px);
+                            }
+                        }
+                    }
+                }
+                Rectangle {
+                    visible: !root.native-caption && (side-mark-ta.has-hover || root.mark-menu-open);
+                    x: Px.snap(10px);
+                    y: Px.snap((parent.height - 28px) / 2);
+                    width: Px.snap(29px);
+                    height: Px.snap(28px);
+                    border-radius: 4px;
+                    background: Theme.hover;
+                }
+                side-mark-keys := FocusScope {
+                    width: 0px;
+                    height: 0px;
+                    enabled: !root.native-caption && root.side-mode;
+                    key-pressed(event) => {
+                        if (event.text == " " || event.text == "\n") {
+                            root.mark-clicked();
+                            return accept;
+                        }
+                        return reject;
+                    }
+                }
+                if side-mark-keys.has-focus: Rectangle {
+                    x: Px.snap(10px) - 2px;
+                    y: Px.snap((parent.height - 28px) / 2) - 2px;
+                    width: Px.snap(29px) + 4px;
+                    height: Px.snap(28px) + 4px;
+                    border-radius: 6px;
+                    border-width: 2px;
+                    border-color: Theme.accent-hi;
+                    background: transparent;
                 }
                 AppMark {
                     visible: !root.native-caption;
