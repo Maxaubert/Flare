@@ -90,6 +90,7 @@ pub fn choose_option(ctx: &mut Ctx, app: &mut App, id: &str, option: &str) -> bo
     if !goto_row(ctx, app, id) {
         return false;
     }
+    make_menu_room(ctx, app, id);
     let Some(t) = rect_of(&row(app, id)["trigger"]) else {
         return false;
     };
@@ -102,19 +103,90 @@ pub fn choose_option(ctx: &mut Ctx, app: &mut App, id: &str, option: &str) -> bo
     if !open {
         return false;
     }
-    let Some(o) = menu_options(&select_menu(app))
-        .into_iter()
-        .find(|o| o.id == option && o.visible)
-    else {
+    let options = menu_options(&select_menu(app));
+    let Some(at) = options.iter().position(|o| o.id == option) else {
         // Not listed: the menu is closed again so the page is left as it was.
         let _ = app.session.key("Escape");
+        wait_quiet(1_000, &mut || select_menu(app)["open"] != json!(true));
         return false;
     };
+    let mut o = options[at].clone();
+    if !o.visible {
+        // Scrolled out of the menu's box (a low row on a short window): the wheel over the menu scrolls it to its
+        // end, as a person would, and the option sits that far up (the probe reads the unscrolled places).
+        let Some((mx, my, mw, mh)) = rect_of(&select_menu(app)["rect"]) else {
+            return false;
+        };
+        for _ in 0..4 {
+            let _ = app.session.call(&Request::Pointer {
+                x: (mx + mw / 2.0) as f32,
+                y: (my + mh / 2.0) as f32,
+                action: PointerAction::Wheel {
+                    dx: 0.0,
+                    dy: -400.0,
+                },
+            });
+        }
+        for _ in 0..8 {
+            ctx.settle(50);
+        }
+        let end = (options.len() as f64 * 28.0 - (mh - 4.0)).max(0.0);
+        o.rect.1 -= end;
+        if o.rect.1 < my + 2.0 - 0.5 {
+            let _ = app.session.key("Escape");
+            return false;
+        }
+    }
     let (x, y) = centre(o.rect);
     let _ = app.session.click(x, y);
     ctx.until(&format!("the {id} menu closes"), 3_000, &mut || {
         select_menu(app)["open"] != json!(true)
     })
+}
+
+/// Wheels the pane so the whole menu of row `id` fits under its trigger, as a person scrolls a low row up
+/// before opening it: a menu with too little room below scrolls inside itself (`place_menu`), and an option
+/// it scrolls out of view cannot be clicked. Stops when the row nears the pane's top or the page ends.
+fn make_menu_room(ctx: &mut Ctx, app: &mut App, id: &str) {
+    let Some((gx, gy, gw, gh)) = ui_rect(app, "grid") else {
+        return;
+    };
+    let at = ((gx + gw / 2.0) as f32, (gy + gh / 2.0) as f32);
+    let mut last = f64::NAN;
+    for _ in 0..12 {
+        let r = row(app, id);
+        let (Some(t), Some(n)) = (
+            rect_of(&r["trigger"]),
+            r["option_ids"].as_array().map(Vec::len),
+        ) else {
+            return;
+        };
+        // The menu's foot: 4 px under the trigger, 28 px an option and 4 px of padding, 8 px from the edge.
+        let foot = t.1 + t.3 + 4.0 + n as f64 * 28.0 + 4.0 + 8.0;
+        if foot <= gy + gh || t.1 < gy + 48.0 || (t.1 - last).abs() < 0.5 {
+            break;
+        }
+        last = t.1;
+        let _ = app.session.call(&Request::Pointer {
+            x: at.0,
+            y: at.1,
+            action: PointerAction::Wheel {
+                dx: 0.0,
+                dy: -160.0,
+            },
+        });
+        for _ in 0..3 {
+            ctx.settle(50);
+        }
+    }
+    // The pane glides after the wheel: the trigger is clicked once it holds still.
+    let mut prev = Value::Null;
+    ctx.until(&format!("row {id} to hold still"), 4_000, &mut || {
+        let now = row(app, id)["trigger"].clone();
+        let still = now == prev && !now.is_null();
+        prev = now;
+        still
+    });
 }
 
 /// The theme the Theme menu shows as picked (`term-theme`'s value), "" when the row is not drawn.
