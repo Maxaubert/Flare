@@ -672,10 +672,20 @@ fn blob_screenshots() {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// Lava and the Living pill (rules 1690, 1691): the same chip at all eight scales, in the look's own slot
+// Every look but the blob (rules 1690, 1691): the same chip at all eight scales, in the look's own slot
 // ---------------------------------------------------------------------------------------------------------------------
 
-const FORMS: [tape::ChipLook; 2] = [tape::ChipLook::Lava, tape::ChipLook::Pill];
+/// Every look but the blob.
+const FORMS: [tape::ChipLook; 8] = [
+    tape::ChipLook::Lava,
+    tape::ChipLook::Pill,
+    tape::ChipLook::Triad,
+    tape::ChipLook::Duotone,
+    tape::ChipLook::Obsidian,
+    tape::ChipLook::Halo,
+    tape::ChipLook::Beads,
+    tape::ChipLook::Ring,
+];
 
 /// Shows `face` in a form `look`, in the look's slot (the lift and reach the window hands the chip).
 fn show_look(
@@ -706,8 +716,31 @@ fn show_look(
     ));
 }
 
-/// The opaque body's centre of mass, in device pixels.
-fn body_centroid(f: &Frame) -> (f32, f32) {
+/// The opaque body's centre of mass, in device pixels: its bright colour. Obsidian's middle is dark glass and its rim
+/// is lit at the top and shaded at the bottom, so its opaque body is found instead as what a white ground does not
+/// change.
+fn body_centroid(h: &Harness<TapeChipPreview>, f: &Frame, look: tape::ChipLook) -> (f32, f32) {
+    if look == tape::ChipLook::Obsidian {
+        h.comp.set_ground(slint::Color::from_rgb_u8(255, 255, 255));
+        let w = h.render();
+        h.comp
+            .set_ground(slint::Color::from_rgb_u8(GROUND[0], GROUND[1], GROUND[2]));
+        let (mut sx, mut sy, mut n) = (0.0f64, 0.0f64, 0.0f64);
+        for y in 0..f.h {
+            for x in 0..f.w {
+                let (a, b) = (f.px(x, y), w.px(x, y));
+                let d: i32 = (0..3)
+                    .map(|j| (i32::from(a[j]) - i32::from(b[j])).abs())
+                    .sum();
+                if d < 24 && !Frame::near(a, STRIPE, 3) {
+                    sx += f64::from(x) + 0.5;
+                    sy += f64::from(y) + 0.5;
+                    n += 1.0;
+                }
+            }
+        }
+        return ((sx / n) as f32, (sy / n) as f32);
+    }
     let (mut sx, mut sy, mut n) = (0.0f64, 0.0f64, 0.0f64);
     for y in 0..f.h {
         for x in 0..f.w {
@@ -721,9 +754,9 @@ fn body_centroid(f: &Frame) -> (f32, f32) {
     ((sx / n) as f32, (sy / n) as f32)
 }
 
-/// Rule 1691: each form sits on its own fixed slot (its centre 96 css px above the foot, so the painted square ends
-/// on it) and grows about that centre from a small drop to about 140 px (its bright colour alone, the deep rim left
-/// out, measures 120 or more), at all eight scales.
+/// Rule 1691: each form sits on its own fixed slot (its centre its `cap` css px above the foot, so the painted square
+/// ends on it) and grows about that centre from a small drop to about 140 to 170 px (its bright colour alone, the deep
+/// rim left out, measures 120 or more), at all eight scales.
 #[test]
 fn each_form_grows_about_its_fixed_centre_at_all_eight_scales() {
     for look in FORMS {
@@ -736,12 +769,12 @@ fn each_form_grows_about_its_fixed_centre_at_all_eight_scales() {
                 assert_eq!(h.comp.get_chip_y(), 300.0 - look.tab_lift() - 28.0);
                 assert_eq!(
                     (h.comp.get_blob_cx(), h.comp.get_blob_cy()),
-                    (200.0, 300.0 - tape::FORM_CAP),
+                    (200.0, 300.0 - look.cap()),
                     "{look:?} scale {s}"
                 );
                 let f = h.render();
                 let (cx, cy) = centre(&h);
-                let (mx, my) = body_centroid(&f);
+                let (mx, my) = body_centroid(&h, &f, look);
                 assert!(
                     (mx - cx).abs() <= 2.0 * s + 1.0 && (my - cy).abs() <= 2.0 * s + 1.0,
                     "{look:?} scale {s} level {level}: body about ({mx}, {my}), centre ({cx}, {cy})"
@@ -749,8 +782,14 @@ fn each_form_grows_about_its_fixed_centre_at_all_eight_scales() {
                 let (x0, _, x1, _) = f.bbox_where(0, 0, f.w, f.h, is_body).unwrap();
                 widths.push((x1 + 1 - x0) as f32 / s);
             }
+            // Round 5's bodies are a little wider (the page's `24 + 50 * level`, its aura bright at the ends).
+            let most = if matches!(look, tape::ChipLook::Lava | tape::ChipLook::Pill) {
+                170.0
+            } else {
+                185.0
+            };
             assert!(
-                widths[0] < 60.0 && widths[2] > 120.0 && widths[2] < 170.0,
+                widths[0] < 60.0 && widths[2] > 120.0 && widths[2] < most,
                 "{look:?} scale {s}: widths {widths:?}"
             );
             assert!(widths[0] < widths[1] && widths[1] < widths[2], "{widths:?}");
@@ -770,7 +809,7 @@ fn a_forms_ink_stays_in_its_square_at_all_eight_scales() {
             show_look(&h, look, ChipFace::Listening, 1.0, 1234.0, 0.0);
             h.advance(500);
             let with = h.render();
-            let top = with.h - (2.0 * tape::FORM_CAP * s).ceil() as u32 - 1;
+            let top = with.h - (2.0 * look.cap() * s).ceil() as u32 - 1;
             for y in 0..top {
                 for x in 0..with.w {
                     assert_eq!(
@@ -784,10 +823,11 @@ fn a_forms_ink_stays_in_its_square_at_all_eight_scales() {
     }
 }
 
-/// No white anywhere: the forms' glyphs are dark tinted glass painted into the body, and the blob's white glyphs and
-/// their disc stay out (rule 1691). Done is mint, an error ember red.
+/// No white anywhere: the forms' glyphs are dark tinted glass painted into the body (Obsidian's, and an open Halo's,
+/// a pale tint of the body), and the blob's white glyphs and their disc stay out (rule 1691). Done is mint, an error
+/// ember red.
 #[test]
-fn the_forms_draw_dark_glyphs_and_no_white_at_all_eight_scales() {
+fn the_forms_draw_tinted_glyphs_and_no_white_at_all_eight_scales() {
     for look in FORMS {
         for s in SCALES {
             let h = chip(s);
@@ -807,23 +847,46 @@ fn the_forms_draw_dark_glyphs_and_no_white_at_all_eight_scales() {
                 );
                 let (cx, cy) = centre(&h);
                 let r = h.phys(10.0);
-                let dark = f.count_where(
+                let b = tape::chip_look(
+                    look,
+                    face,
+                    false,
+                    &BlobLevel::steady(0.0),
+                    3000.0,
+                    face_ms,
+                    false,
+                );
+                let dark = flare_dictation::form::glyph_is_dark(&b);
+                let ink = f.count_where(
                     cx as u32 - r,
                     cy as u32 - r,
                     cx as u32 + r,
                     cy as u32 + r,
-                    |p| p[0] < 90 && p[1] < 90 && p[2] < 90,
+                    |p| {
+                        if dark {
+                            p[0] < 90 && p[1] < 90 && p[2] < 90
+                        } else {
+                            p[0] > 85 && p[1] > 85 && p[2] > 85
+                        }
+                    },
                 );
-                assert!(dark > 4, "{look:?} scale {s}: no dark glyph in {face:?}");
+                assert!(ink > 4, "{look:?} scale {s}: no glyph in {face:?}");
             }
+            // The body's colour a little inside its right edge on the centre row (Obsidian's middle is dark glass).
+            let rim = |h: &Harness<TapeChipPreview>| {
+                let f = h.render();
+                let (_, cy) = centre(h);
+                let y = cy as u32;
+                let x = (0..f.w).rev().find(|&x| is_body(f.px(x, y))).unwrap();
+                f.px(x - h.phys(3.0), y)
+            };
             show_look(&h, look, ChipFace::Done, 0.0, 3000.0, 500.0);
             h.advance(400);
-            let (cx, cy) = centre(&h);
-            let p = h.render().px(cx as u32 + h.phys(16.0), cy as u32);
+            let p = rim(&h);
             assert!(p[1] > p[0], "{look:?} scale {s}: done is mint, {p:?}");
             show_look(&h, look, ChipFace::Error, 0.0, 3000.0, 1500.0);
             h.advance(400);
-            let p = h.render().px(cx as u32 + h.phys(16.0), cy as u32);
+            let p = rim(&h);
             assert!(p[0] > p[1] + 60, "{look:?} scale {s}: error is red, {p:?}");
         }
     }

@@ -8349,8 +8349,10 @@ the recording widget and the done widget or sent widget, they're all in differen
 than others").
 
 1690. **The dictation chip wears the look the "Dictation look" setting names, read live, in both chips.** Settings,
-Dictation, While dictating, "Dictation look" offers Swelling blob (the default), Lava and Living pill; it is stored as
-`flare.dictation.look` (`blob`, `lava`, `pill`; anything else reads as the blob) and read on every change of the key, so
+Dictation, While dictating, "Dictation look" offers, in this order, Swelling blob (the default), Lava, Living pill,
+Triad, Duotone, Obsidian, Halo, Beads and Breathing ring; it is stored as `flare.dictation.look` (`blob`, `lava`,
+`pill`, `triad`, `duotone`, `obsidian`, `halo`, `beads`, `ring`; anything else reads as the blob), the page's list
+matches `ChipLook::ALL` id for id and name for name, and the key is read on every change, so
 the next frame of the in-tab chip and of the any-app widget wears the new look with no restart. Both chips take the
 same look; one chip still shows at a time (rule 1394). A look picked while the widget shows reaches it at once, with no
 new state from the service: `dictation_widget::set_look` gives the window the look's own square and paints the chip for
@@ -8360,40 +8362,57 @@ The blob's numbers are unchanged by the other looks. Also held by
 `flare_dictation::tape::ChipLook`, `tape::chip_look`, `prefs::KEYS[9]`, `dictation_ctl::page_choose`,
 `Dict::apply_prefs` (`dictation_widget::set_look`), `flare_settings::page::dictation::look_row`. Held by
 `the_chip_wears_the_stored_look_read_live` and `the_switches_and_the_choices_write_their_own_keys` (`dictation_ctl.rs`),
-`the_look_row_offers_the_blob_lava_and_the_living_pill` (`page/dictation.rs`), `the_flags_mode_and_strings_read_as_stored`
+`the_look_row_offers_every_look` (`page/dictation.rs`), `the_flags_mode_and_strings_read_as_stored`
 and `every_dictation_key_has_a_reader` (`prefs.rs`), `the_look_ids_read_back_and_anything_else_is_the_blob` and
-`the_blob_look_is_unchanged_by_the_forms` (`form.rs`). Source: Max, 2026-12-17 ("12 Lava, 10 Living pill ... start
-building these two, we'll have some options for the users' dictation").
+`the_blob_look_is_unchanged_by_the_forms` (`form/tests.rs`). Source: Max, 2026-12-17 ("12 Lava, 10 Living pill ... start
+building these two, we'll have some options for the users' dictation"); Max, 2026-12-18 (round 5 picks: "1 Triad, 3
+Duotone, 4 Obsidian, 6 Halo, 7 Beads, 10 Breathing ring" of `docs/mockups/2026-12-17-chip-round5/index.html`).
 
-1691. **Lava and the Living pill are one vivid object that grows about a fixed centre, with no white and no hard
-edge.** Each is a 48 px drop in silence and swells to about 140 px loud (125 to 160 px by its opaque alpha) about the
-SAME centre: the pill stretches into a wide capsule, Lava's droplets push apart, and Lava's opaque body keeps its centre
-of mass within 2 css px of the anchor (its droplets are moved by their area-weighted centre, then by the thresholded
-body's own; the mockup's body drifted). The colours are the round 4 palette, deep and saturated; no pixel is near
-white (alpha over 230 and every channel over 225), the glyphs are dark tinted glass painted into the body (the blob's
-white glyphs and disc stay out, `ChipBlob.form`), and the edge falls off over at least 2 css px with a colour aura
-behind it. Working shows three dots, Done is mint with a dark check whole 400 ms before the 920 ms leave, an error is
-ember red with a dark '!' and a short shake, kept unsent a dark clipboard; the pill shows a small dark mic in silence
-that fades as the voice rises. Each look has its own fixed slot (rule 1395 per look): in a tab the slot's foot is 82
-css px up so the 192 px painted square ends on the foot; the widget's window is 192 x 192 (160 x 160 flat) standing on
-the work area's foot with the slot's foot 82 px up (`anchor_of`), and a toast sits 8 px above the 90 px reach. Reduced
-motion holds the shape still and shows the level by the body's opacity. Paint cost at the loudest size and scale 2.0,
-release: Lava about 1.3 ms, the pill about 1.3 ms per frame (the blob about 0.35 ms on the same runs;
-`form::tests::paint_cost`). Native:
-`crates/flare-dictation/src/form.rs` (`form_look`, `Pill`, `Lava`, `raster`), `tape::FORM_CAP`, `tape::FORM_REACH`,
-`dictation_widget::chip_box`, `widget_size_for`, `bounds_at`, `crates/flare/ui/tape_chip.slint`. Held by
-`each_form_grows_with_the_level_from_a_48px_drop_to_about_140px`, `each_form_keeps_its_centre_on_the_anchor_within_2px`,
-`no_form_has_a_white_centre`, `each_form_has_a_soft_edge_and_is_clear_outside`,
-`done_is_mint_with_a_dark_check_whole_400ms_before_the_leave`,
-`an_error_is_ember_red_with_a_dark_mark_and_a_short_shake`, `working_turns_with_dots_and_kept_fades_its_clipboard_in`,
-`the_living_pill_shows_a_dark_mic_in_silence_that_fades_with_the_voice`,
-`reduced_motion_holds_each_form_still_and_shows_the_level_by_opacity` (`form.rs`),
-`each_form_grows_about_its_fixed_centre_at_all_eight_scales`, `a_forms_ink_stays_in_its_square_at_all_eight_scales`,
-`the_forms_draw_dark_glyphs_and_no_white_at_all_eight_scales`, `the_toast_sits_8px_above_a_forms_reach`,
+1691. **Every look but the blob is one vivid object that grows about a fixed centre, with no white and no hard
+edge.** Lava, the Living pill (round 4) and Triad, Duotone, Obsidian, Halo, Beads and the Breathing ring (round 5) are
+each a 48 px drop in silence and swell when loud about the SAME centre: Lava and the pill to about 140 px (125 to 160
+px by their opaque alpha), the round 5 looks to about 140 to 165 px (125 to 170; the page's `24 + 50 * level`). The pill
+stretches into a wide capsule, Lava's droplets push apart, Triad's three drops and Duotone's eight push apart, Obsidian's
+glass body grows with its inner lights, Halo's nine droplets spread into a ring with an open middle, Beads' five drops
+string out into a wide pill that bounces, and the Breathing ring (a turning ring in silence) closes its hole and
+stretches into a pill. Gooey bodies keep their opaque body's centre of mass within 2 css px of the anchor (their balls
+are moved by their r²-weighted centre, then by the cut body's own); none leans (no Rising-style plume). The colours are
+deep and saturated (round 4's palette; round 5's own per look while listening, working and kept); no pixel is near
+white (alpha over 230 and every channel over 225); the glyphs are dark tinted glass painted into the body, except
+Obsidian's and an open Halo's (`ease(level)` over 0.45), which are a pale tint of the body (`form::glyph_is_dark`);
+the blob's white glyphs and disc stay out (`ChipBlob.form`); the edge falls off over at least 2 css px with a colour
+aura behind it. Working shows three dots, Done is mint with a check whole 400 ms before the 920 ms leave, an error is
+ember red with a '!' and a short shake, kept unsent a clipboard; the pill and Beads show a small dark mic in silence
+that fades as the voice rises. Each look has its own fixed slot (rule 1395 per look), from `ChipLook::cap`,
+`flat_cap` and `reach`: in a tab the slot's foot is the cap less half the slot up so the painted square (twice the cap)
+ends on the foot; the widget's window is that square (twice `flat_cap` flat) standing on the work area's foot with the
+slot's foot that far up (`anchor_of`), and a toast sits 8 px above the reach. Lava and the pill: cap 96 (192 px square,
+foot 82 up), flat 80, reach 90. Round 5: cap 112 (224 px square, foot 98 up; their under-shadow reaches about 107 px),
+flat caps Triad 90, Duotone 88, Obsidian 92, Halo 92, Beads 94, Ring 82, reaches Triad 100, Duotone 96, Obsidian 102,
+Halo 102, Beads 68, Ring 64 (`form::tests::measure`). Reduced motion holds the shape still and shows the level by the
+body's opacity. Paint cost at the loudest size and scale 2.0, release, best of six runs while another agent built in
+the same target (so a little high): Triad 1.23 ms, Duotone 1.35, Obsidian 1.49, Halo 1.25, Beads 1.12, the Breathing ring 1.21 per frame (Lava 1.49 and the pill 1.53 on the same runs, about 1.3 alone; the blob 0.40; worst runs, taken while the machine was loaded and partly before the
+last speed-up, reached 3.18 ms for the ring and 2.56 ms for Obsidian) (`form::tests::paint_cost`). The round 5 looks
+take their smooth parts
+(shadow, aura, colour) from a 2 css px node grid and cut only the edge and the glyph per pixel (`form::grid_raster`).
+Native: `crates/flare-dictation/src/form/` (`mod.rs`: `form_look`, `raster`, `grid_raster`, `glyph_is_dark`;
+`pill.rs`; `lava.rs`; `goo.rs`: `Goo`; `ring.rs`: `Ring`), `tape::ChipLook::cap`, `flat_cap`, `reach`,
+`tape::FORM_CAP`, `tape::FORM_REACH`, `dictation_widget::chip_box`, `widget_size_for`, `bounds_at`,
+`crates/flare/ui/tape_chip.slint`. Held by `each_form_grows_with_the_level_from_a_48px_drop_to_about_140px`,
+`each_form_keeps_its_centre_on_the_anchor_within_2px`, `no_form_has_a_white_centre`,
+`each_form_has_a_soft_edge_and_is_clear_outside`, `done_is_mint_with_a_check_whole_400ms_before_the_leave`,
+`an_error_is_ember_red_with_a_mark_and_a_short_shake`, `working_turns_with_dots_and_kept_fades_its_clipboard_in`,
+`the_pill_and_beads_show_a_dark_mic_in_silence_that_fades_with_the_voice`,
+`reduced_motion_holds_each_form_still_and_shows_the_level_by_opacity` (`form/tests.rs`, each over all eight looks),
+`each_form_grows_about_its_fixed_centre_at_all_eight_scales` (Obsidian's opaque body found as what a white ground does
+not change), `a_forms_ink_stays_in_its_square_at_all_eight_scales`,
+`the_forms_draw_tinted_glyphs_and_no_white_at_all_eight_scales`, `the_toast_sits_8px_above_a_forms_reach`,
 `reduced_motion_holds_each_form_still` (`ui_tests/dictation_chip.rs`), `a_form_takes_its_own_square_and_anchor` and
-`each_form_holds_one_spot_for_every_face_at_all_eight_scales` (`ui_tests/dictation_widget.rs`). Source: Max,
+`each_form_holds_one_spot_for_every_face_at_all_eight_scales` (`ui_tests/dictation_widget.rs`). Previews:
+`docs/mockups/2026-12-17-chip-round4/rust-previews/<look>-sheet.png` (`form::tests::write_previews`). Source: Max,
 2026-12-17 (round 4 picks, variants 12 and 10 of `docs/mockups/2026-12-17-chip-round4/index.html`; earlier rounds: "it
-doesn't grow ... I want it to expand", "not like a sun in the middle", "the colours are too dull").
+doesn't grow ... I want it to expand", "not like a sun in the middle", "the colours are too dull"); Max, 2026-12-18
+(round 5 picks 1, 3, 4, 6, 7 and 10 of `docs/mockups/2026-12-17-chip-round5/index.html`).
 
 ## Game mode: the top bar's tint, labelled top-bar buttons and limits on the tabs (2026-12-16)
 

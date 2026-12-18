@@ -6080,7 +6080,15 @@ mod page_tests {
         assert_eq!(p.prefs.get(prefs::KEYS[4]).as_deref(), Some("no"));
         assert!(!page_choose("dictation-language", "klingon"));
         assert_eq!(p.prefs.get(prefs::KEYS[4]).as_deref(), Some("no"));
-        // Rule 1690: the look takes the three looks only.
+        // Rule 1690: the look takes the nine looks only, and the page lists them in the look's own order.
+        assert_eq!(
+            flare_settings::page::dictation::LOOKS,
+            tape::ChipLook::ALL.map(|l| (l.id(), l.name()))
+        );
+        for l in tape::ChipLook::ALL {
+            assert!(page_choose("dictation-look", l.id()), "{l:?}");
+            assert_eq!(p.prefs.get(prefs::KEYS[9]).as_deref(), Some(l.id()));
+        }
         assert!(page_choose("dictation-look", "lava"));
         assert_eq!(p.prefs.get(prefs::KEYS[9]).as_deref(), Some("lava"));
         assert!(page_choose("dictation-look", "pill"));

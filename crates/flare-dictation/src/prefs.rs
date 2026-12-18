@@ -42,7 +42,7 @@ pub struct DictPrefs {
     pub model: String,
     /// On unless switched off (N12).
     pub anywhere: bool,
-    /// The chip's look (rule 1690): the swelling blob unless Lava or the Living pill was chosen.
+    /// The chip's look (rule 1690): the swelling blob unless another look was chosen.
     pub look: ChipLook,
 }
 
@@ -230,6 +230,10 @@ mod tests {
         // Rule 1690: the look reads as stored; anything else is the blob.
         assert_eq!(on("flare.dictation.look", "lava").look, ChipLook::Lava);
         assert_eq!(on("flare.dictation.look", "pill").look, ChipLook::Pill);
+        for l in ChipLook::ALL {
+            assert_eq!(on("flare.dictation.look", l.id()).look, l);
+        }
+        assert_eq!(on("flare.dictation.look", "Ring").look, ChipLook::Blob);
         assert_eq!(on("flare.dictation.look", "blob").look, ChipLook::Blob);
         assert_eq!(on("flare.dictation.look", "Pill").look, ChipLook::Blob);
         assert_eq!(on("flare.dictation.look", "").look, ChipLook::Blob);
