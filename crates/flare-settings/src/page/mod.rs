@@ -152,7 +152,6 @@ pub enum BlockModel {
     Model(dictation::ModelRow),
     /// The NVIDIA GPU pack card (drawn only with an NVIDIA adapter).
     Gpu(dictation::GpuRow),
-    Wall,
     AboutCard {
         name: String,
         line_one: String,

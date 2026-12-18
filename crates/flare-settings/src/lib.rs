@@ -30,5 +30,4 @@ pub mod tab_layout;
 pub mod tab_switch;
 pub mod term_prefs;
 pub mod verb;
-pub mod wall;
 pub mod window_colours;

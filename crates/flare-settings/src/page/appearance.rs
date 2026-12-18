@@ -299,6 +299,8 @@ pub fn theme_options(look: &LookStore) -> Vec<Opt> {
 
 /// The Edit all colours row (rule 1752): one labelled button that opens the full editor on the theme in force.
 pub const EDIT_BUTTON: &str = "edit";
+/// The Edit all colours row's id: the keys come back to its button when the editor closes (rule 1763).
+pub const EDIT_ROW: &str = "theme-edit";
 
 fn edit_row() -> RowModel {
     RowModel {
@@ -307,7 +309,7 @@ fn edit_row() -> RowModel {
             label: "Edit".to_string(),
             ..Button::default()
         }],
-        ..row_with("theme-edit", Control::None)
+        ..row_with(EDIT_ROW, Control::None)
     }
 }
 

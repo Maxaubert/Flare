@@ -3,7 +3,7 @@
 //! Everything with a rule lives in `flare_settings` (page models, layout, the find machine, the
 //! actions); this file only moves data. A page is built from the stores, laid out in device-pixel
 //! snapped logical px, mapped to the Slint structs and written into `SettingsBridge`; every bridge
-//! callback becomes an `actions::Event` (or a find / wall / overlay step) and the `Effect`s that
+//! callback becomes an `actions::Event` (or a find / overlay step) and the `Effect`s that
 //! come back are carried out here. The colour picker and the eyedropper are Task 42's: the places
 //! it hooks in are marked `// picker:`.
 
@@ -41,7 +41,6 @@ use flare_settings::pages::{DEFAULT_PAGE, PAGES};
 use flare_settings::picker::{CodeField, Rect};
 use flare_settings::rows::all_rows;
 use flare_settings::verb::{DiagControlApi, ExplorerVerb, VerbState};
-use flare_settings::wall::{self, WallLayout};
 use flare_settings::window_colours::{CUSTOM_COLOURS_KEY, EDGES_KEY};
 use flare_tabs::keymap::KeyOs;
 use flare_theme::ansi::ANSI_KEYS;
@@ -60,8 +59,6 @@ use crate::{
 
 /// How long the Mark button says Marked.
 const MARKED_MS: u64 = 1200;
-/// The wall's cards are laid out in the panel's inner width less its paddings (16 each side).
-const WALL_SIDE_PADS: f64 = 32.0;
 /// The Select menu is never taller than this.
 /// 352 holds the Accent menu whole: Theme, ten names and Custom (theme menus, rule 1754).
 const MENU_MAX_H: f64 = 352.0;
@@ -160,8 +157,6 @@ pub struct SettingsDeps {
 struct Built {
     model: PageModel,
     layout: PageLayout,
-    wall: WallLayout,
-    wall_full_h: f64,
     scale: f64,
 }
 
@@ -169,13 +164,6 @@ struct Built {
 struct FlashRun {
     row: Option<String>,
     section: Option<String>,
-    start_ms: u64,
-}
-
-/// The wall opening: from one clip height to another over `EXPAND_MS`.
-struct WallAnim {
-    from: f64,
-    to: f64,
     start_ms: u64,
 }
 
@@ -189,13 +177,11 @@ pub struct SettingsCtl {
     page: &'static str,
     shells: Option<Vec<(String, String)>>,
     verb_state: VerbState,
-    wall_expanded: bool,
-    wall_anim: Option<WallAnim>,
     flash: Option<FlashRun>,
     watch: Option<FlashWatch>,
     marked_until: Option<u64>,
     /// The diagnostics flag as `diag.json` held it when Settings last showed (or the switch last
-    /// wrote it). A rebuild runs per wall frame and per slider step, so it never reads the file.
+    /// wrote it). A rebuild runs per slider step, so it never reads the file.
     diag_verbose: Cell<Option<bool>>,
     /// What each mod's card listed when the Mods page was last drawn (a switch approves exactly this).
 
@@ -227,7 +213,6 @@ pub struct SettingsCtl {
     _subs: Vec<Subscription>,
     flash_timer: slint::Timer,
     poll_timer: slint::Timer,
-    wall_timer: slint::Timer,
     mark_timer: slint::Timer,
     verb_q: VerbQueue,
     /// How many full rebuilds ran (the tests count them).
@@ -631,7 +616,6 @@ pub fn to_slint_section(s: &SectionModel, l: &SectionLayout, ctx: &RowCtx<'_>) -
                     cols: i32::try_from(rl.cols).unwrap_or(i32::MAX),
                     ..to_slint_row(r, y, rl.h, ctx)
                 },
-                BlockModel::Wall => block_row("wall", SlintBlock::Wall, y, rl.h),
                 BlockModel::AboutCard {
                     name,
                     line_one,
@@ -915,8 +899,6 @@ impl SettingsCtl {
             page: DEFAULT_PAGE,
             shells: None,
             verb_state: VerbState::Busy,
-            wall_expanded: false,
-            wall_anim: None,
             flash: None,
             watch: None,
             marked_until: None,
@@ -943,7 +925,6 @@ impl SettingsCtl {
             _subs: subs,
             flash_timer: slint::Timer::default(),
             poll_timer: slint::Timer::default(),
-            wall_timer: slint::Timer::default(),
             mark_timer: slint::Timer::default(),
             verb_q: VerbQueue::default(),
             rebuilds: 0,
@@ -1120,11 +1101,6 @@ impl SettingsCtl {
         });
         on!(app, rc, on_save_clicked, |c, id: SharedString| c
             .save_clicked(&id));
-        on!(app, rc, on_wall_pick, |c, id: SharedString| c
-            .event(Event::WallPick { id: id.to_string() }));
-        on!(app, rc, on_wall_edit, |c, id: SharedString| c
-            .event(Event::WallEdit { id: id.to_string() }));
-        on!(app, rc, on_wall_toggle, |c| c.wall_toggle());
         on!(
             app,
             rc,
@@ -1261,8 +1237,6 @@ impl SettingsCtl {
         self.find.set_query("");
         self.finish_watch();
         self.flash = None;
-        self.wall_expanded = false;
-        self.wall_anim = None;
         self.ask_open = false;
         self.stale = true;
         self.close_sheet();
@@ -1696,26 +1670,6 @@ impl SettingsCtl {
         if s.is_finite() && s > 0.0 { s } else { 1.0 }
     }
 
-    /// The wall's layout at this frame: the cards as they sit now, the clip as it is now.
-    fn wall_for(&self, frame_w: f64, scale: f64) -> (WallLayout, f64) {
-        let m = layout::Metrics::reference();
-        let narrow = layout::is_narrow(frame_w);
-        let pad_x = if narrow { m.pad_x_narrow } else { m.pad_x };
-        let pane = frame_w - rail_width(frame_w);
-        let content = (m.column_max.min(pane) - 2.0 * pad_x).max(0.0);
-        let width = (content - 2.0 * m.border - WALL_SIDE_PADS).max(0.0);
-        let total = wall::total_themes(self.deps.look.custom().is_some());
-        let base = wall::layout(width, total, self.wall_expanded, scale);
-        let full = wall::layout(width, total, true, scale);
-        let clip_h = match &self.wall_anim {
-            Some(a) => {
-                wall::expand_height((self.deps.clock)().saturating_sub(a.start_ms), a.from, a.to)
-            }
-            None => base.clip_h,
-        };
-        (WallLayout { clip_h, ..base }, full.full_h)
-    }
-
     /// Rebuilds the find index when what it was built for changed (rule 1140: the Mark colours
     /// rows leave Find with Ring and come back with Bar), so Find never leads to a hidden section.
     fn sync_index(&mut self) {
@@ -1738,15 +1692,12 @@ impl SettingsCtl {
         let (frame_w, _) = self.frame_size(&app);
         let scale = Self::scale_of(&app);
         let model = self.page_model();
-        let (wall, wall_full_h) = self.wall_for(frame_w, scale);
         let badge_h = f64::from(app.global::<SettingsBridge>().get_about_badge_h());
         let badge_h = if badge_h > 0.0 { badge_h } else { BADGE_H };
-        let layout = layout_page(&model, frame_w, scale, &wall, wall_full_h, badge_h);
+        let layout = layout_page(&model, frame_w, scale, badge_h);
         self.built = Some(Built {
             model,
             layout,
-            wall,
-            wall_full_h,
             scale,
         });
         self.push(&app);
@@ -1763,7 +1714,7 @@ impl SettingsCtl {
         }
     }
 
-    /// Writes the built page, the rail, the find state, the wall and the overlays into the bridge.
+    /// Writes the built page, the rail, the find state and the overlays into the bridge.
     fn push(&mut self, app: &AppWindow) {
         let Some(built) = self.built.as_ref() else {
             return;
@@ -1806,7 +1757,6 @@ impl SettingsCtl {
         b.set_rail(ModelRc::new(VecModel::from(rail)));
         b.set_narrow(rl.narrow);
         b.set_page_title(page_label.into());
-        b.set_still((self.deps.still)());
 
         // The find state.
         b.set_searching(searching);
@@ -1872,42 +1822,6 @@ impl SettingsCtl {
             .map(|(s, l)| to_slint_section(s, l, &ctx))
             .collect();
         b.set_sections(ModelRc::new(VecModel::from(sections)));
-
-        // The wall.
-        let total = wall::total_themes(self.deps.look.custom().is_some());
-        let (aria, title) = wall::toggle_texts(self.wall_expanded, total);
-        b.set_wall_expanded(self.wall_expanded);
-        b.set_wall_toggle_aria(aria.into());
-        b.set_wall_toggle_title(title.into());
-        b.set_wall_clip_h(built.wall.clip_h as f32);
-        b.set_wall_full_h(built.wall_full_h as f32);
-        let cards: Vec<WallCard> = wall::wall_cards(&self.deps.look)
-            .iter()
-            .zip(built.wall.positions.iter().zip(&built.wall.widths))
-            .map(|(c, ((x, y), w))| WallCard {
-                id: c.id.as_str().into(),
-                name: c.name.as_str().into(),
-                on: c.on,
-                edit: c.edit,
-                edit_name: if c.edit {
-                    wall::edit_texts(&c.name).0.into()
-                } else {
-                    "".into()
-                },
-                bg: colour_of(&c.bg),
-                fg: colour_of(&c.fg),
-                cursor: colour_of(&c.cursor),
-                green: colour_of(&c.green),
-                yellow: colour_of(&c.yellow),
-                blue: colour_of(&c.blue),
-                cyan: colour_of(&c.cyan),
-                red: colour_of(&c.red),
-                x: *x as f32,
-                y: *y as f32,
-                w: *w as f32,
-            })
-            .collect();
-        b.set_wall_cards(ModelRc::new(VecModel::from(cards)));
 
         // The overlays.
         b.set_ask_open(self.ask_open);
@@ -2245,6 +2159,16 @@ impl SettingsCtl {
 
     fn row_button(&mut self, row: &str, button: &str) {
         use flare_settings::page::mods::{INSTALL_ROW, SWITCH_PREFIX, URL_ROW};
+        // Edit all colours opens the theme editor: the keys come back to this button when it closes (rule 1763).
+        use flare_settings::page::appearance::{EDIT_BUTTON, EDIT_ROW};
+        if row == EDIT_ROW
+            && button == EDIT_BUTTON
+            && let Some(app) = self.weak.upgrade()
+        {
+            let b = app.global::<SettingsBridge>();
+            b.set_pencil_id(row.into());
+            b.set_pencil_pending(false);
+        }
         if row == flare_settings::page::machines::ADD_ROW {
             self.machines_button(button);
             return;
@@ -2643,10 +2567,10 @@ impl SettingsCtl {
         self.picker_do(|p, ctx| p.open(id, in_editor, rect, ctx));
     }
 
-    /// The theme editor's pencil asks for the keys for 600 ms after the editor closes
-    /// (`pencil-pending`, app.slint), and a wall made in that time hands them to it from its `init`.
-    /// A picker opened or a tab switch in that time ends the wait, or the wall the return rebuilds took
-    /// the keys from the picker that came back with it, and the popover shut on `focus-left` (rule 1195).
+    /// The button that opened the theme editor (Edit all colours) asks for the keys for 600 ms after the editor
+    /// closes (`pencil-pending`, app.slint), and a button made in that time takes them from its `init` (rule 1763).
+    /// A picker opened or a tab switch in that time ends the wait, or the page the return rebuilds took the keys
+    /// from the picker that came back with it, and the popover shut on `focus-left` (rule 1195).
     fn drop_pencil_wait(&self) {
         if let Some(app) = self.weak.upgrade() {
             app.global::<SettingsBridge>().set_pencil_pending(false);
@@ -3033,56 +2957,6 @@ impl SettingsCtl {
         if let Some(app) = self.weak.upgrade() {
             self.push(&app);
         }
-    }
-
-    // ---- the wall --------------------------------------------------------------------------------------
-
-    fn wall_toggle(&mut self) {
-        let from = self.built.as_ref().map_or(0.0, |b| b.wall.clip_h);
-        self.wall_expanded = !self.wall_expanded;
-        let to = {
-            let (frame_w, scale) = self.weak.upgrade().map_or((FALLBACK_FRAME.0, 1.0), |a| {
-                (self.frame_size(&a).0, Self::scale_of(&a))
-            });
-            let (target, _) = self.wall_for(frame_w, scale);
-            target.clip_h
-        };
-        // Opening animates; closing is instant (and so is everything under reduced motion).
-        if to > from && !(self.deps.still)() {
-            self.wall_anim = Some(WallAnim {
-                from,
-                to,
-                start_ms: (self.deps.clock)(),
-            });
-            let me = self.me.clone();
-            self.wall_timer.start(
-                slint::TimerMode::Repeated,
-                Duration::from_millis(16),
-                move || {
-                    if let Some(rc) = me.upgrade()
-                        && let Ok(mut c) = rc.try_borrow_mut()
-                    {
-                        c.tick_wall();
-                    }
-                },
-            );
-        } else {
-            self.wall_anim = None;
-            self.wall_timer.stop();
-        }
-        self.rebuild();
-    }
-
-    fn tick_wall(&mut self) {
-        let done = self
-            .wall_anim
-            .as_ref()
-            .is_none_or(|a| (self.deps.clock)().saturating_sub(a.start_ms) >= wall::EXPAND_MS);
-        if done {
-            self.wall_anim = None;
-            self.wall_timer.stop();
-        }
-        self.rebuild();
     }
 
     // ---- workers ---------------------------------------------------------------------------------------
@@ -3561,19 +3435,24 @@ mod tests {
         let f = fx();
         ACCENT.set(&f.prefs, Some("#112233"));
         let before = f.look.theme_id();
-        let target = wall::wall_cards(&f.look)
-            .into_iter()
-            .map(|c| c.id)
+        let target = flare_theme::listed::LISTED_THEMES
+            .iter()
+            .map(|id| id.to_string())
             .find(|id| *id != before)
             .unwrap();
-        f.b().invoke_wall_pick(target.as_str().into());
+        let pick = |id: &str| {
+            f.b()
+                .invoke_select_open_request("term-theme".into(), 600.0, 200.0, 200.0, 32.0);
+            f.b().invoke_select_chosen(id.into());
+        };
+        pick(&target);
         assert!(f.b().get_ask_open(), "the question opens");
         assert_eq!(f.look.theme_id(), before, "nothing changed yet");
         f.b().invoke_ask_answered(0);
         assert!(!f.b().get_ask_open());
         assert_eq!(f.look.theme_id(), before, "Cancel changes nothing");
         // Discard lands the pick.
-        f.b().invoke_wall_pick(target.as_str().into());
+        pick(&target);
         f.b().invoke_ask_answered(1);
         assert_eq!(f.look.theme_id(), target);
     }
@@ -3705,7 +3584,7 @@ mod tests {
     fn the_diagnostics_flag_file_is_read_when_settings_shows_not_on_every_rebuild() {
         let f = fx();
         let at_show = f.diag.reads();
-        // The wall's opening rebuilds every 16 ms and a slider rebuilds per step: no file read.
+        // A slider rebuilds per step: no file read.
         for _ in 0..10 {
             f.ctl.borrow_mut().rebuild();
         }
@@ -3857,7 +3736,7 @@ mod tests {
         // Everything open at once.
         f.ctl.borrow_mut().ask_open = true;
         b.set_ask_open(true);
-        let id = wall::wall_cards(&f.look)[0].id.clone();
+        let id = f.look.theme_id();
         f.ctl.borrow_mut().event(Event::WallEdit { id });
         b.invoke_colour_swatch("window-accent".into(), 300.0, 100.0, 36.0, 24.0);
         assert!(b.get_picker_open());
@@ -3895,7 +3774,7 @@ mod tests {
     #[test]
     fn a_typed_code_follows_the_popovers_alpha_rules() {
         let f = fx();
-        let id = wall::wall_cards(&f.look)[0].id.clone();
+        let id = f.look.theme_id();
         f.ctl.borrow_mut().event(Event::WallEdit { id });
         let draft = || f.ctl.borrow().deps.look.draft().expect("an open draft");
         // Background takes no alpha: a half-clear code does not make the draft see-through.
@@ -3919,7 +3798,7 @@ mod tests {
     #[test]
     fn retyping_the_drawn_selection_does_not_pin_it() {
         let f = fx();
-        let id = wall::wall_cards(&f.look)[0].id.clone();
+        let id = f.look.theme_id();
         f.ctl.borrow_mut().event(Event::WallEdit { id });
         let info = SettingsCtl::well_info(&f.look, "selection").expect("a well");
         if f.look.draft().unwrap().selection.is_some() {
@@ -4403,7 +4282,7 @@ mod tests {
             ]
         );
         assert!((0..opts.row_count()).all(|i| opts.row_data(i).is_some_and(|o| o.dot == 2)));
-        // A pick goes the wall's way: over unsaved changes it asks first, and Discard lands it.
+        // A pick over unsaved changes it asks first, and Discard lands it.
         f.b().invoke_select_chosen("paper".into());
         assert!(!f.b().get_select_open());
         if f.b().get_ask_open() {
@@ -4493,28 +4372,7 @@ mod tests {
         assert!(row.code.eq_ignore_ascii_case("#5a1f6b"), "{}", row.code);
     }
 
-    // ---- the wall, the select menu and every scaling -----------------------------------------------
-
-    #[test]
-    fn the_wall_opens_over_240_ms_and_closes_at_once() {
-        let f = fx();
-        let collapsed = f.b().get_wall_clip_h();
-        f.b().invoke_wall_toggle();
-        assert!(f.b().get_wall_expanded());
-        f.tick(120);
-        let mid = f.b().get_wall_clip_h();
-        assert!(mid >= collapsed);
-        f.tick(200);
-        let full = f.b().get_wall_clip_h();
-        assert!(full >= mid);
-        assert!(
-            (full - f.b().get_wall_full_h()).abs() < 0.5,
-            "the full wall"
-        );
-        f.b().invoke_wall_toggle();
-        assert!(!f.b().get_wall_expanded());
-        assert!(f.b().get_wall_clip_h() <= collapsed + 0.5);
-    }
+    // ---- the select menu and every scaling -----------------------------------------------
 
     #[test]
     fn a_select_opens_where_the_rules_put_it_and_a_choice_writes() {

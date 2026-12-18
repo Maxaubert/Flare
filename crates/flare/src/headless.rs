@@ -1389,19 +1389,6 @@ impl Scene {
             }
             Ok((id, at.map(|v| v as f32)))
         };
-        let cards = bridge.get_wall_cards();
-        let card_id = |chosen: bool, edit: bool| -> Result<SharedString, String> {
-            (0..cards.row_count())
-                .filter_map(|i| cards.row_data(i))
-                .find(|c| if edit { c.edit } else { c.on == chosen })
-                .or_else(|| {
-                    (0..cards.row_count())
-                        .filter_map(|i| cards.row_data(i))
-                        .find(|c| c.on == chosen)
-                })
-                .map(|c| c.id)
-                .ok_or_else(|| format!("the {page} page has no theme wall"))
-        };
         match args.settings_open {
             SettingsOpen::None => {}
             SettingsOpen::Select => {
@@ -1448,25 +1435,41 @@ impl Scene {
                 let a = at.map(|v| v as f32);
                 bridge.invoke_select_open_request(id.into(), a[0], a[1], a[2], a[3]);
             }
-            SettingsOpen::Editor => bridge.invoke_wall_edit(card_id(true, true)?),
+            // Edit all colours (rule 1752): the editor on the theme in force.
+            SettingsOpen::Editor => {
+                use flare_settings::page::appearance::{EDIT_BUTTON, EDIT_ROW};
+                if settings_scene::row_of(&self.app, EDIT_ROW).is_none() {
+                    return Err(format!("the {page} page has no Edit all colours"));
+                }
+                bridge.invoke_row_button(EDIT_ROW.into(), EDIT_BUTTON.into());
+            }
             SettingsOpen::Ask => {
                 ACCENT.set(&self.prefs, Some(settings_scene::DIRTY_ACCENT));
                 self.settle(4);
-                bridge.invoke_wall_pick(card_id(false, false)?);
+                // Another theme from the Theme menu (rule 1751), as a pick there does.
+                let Some(row) = settings_scene::row_of(&self.app, "term-theme") else {
+                    return Err(format!("the {page} page has no Theme menu"));
+                };
+                let other = flare_theme::listed::LISTED_THEMES
+                    .iter()
+                    .find(|id| **id != row.value.as_str())
+                    .ok_or("no other theme to pick")?;
+                let a = settings_scene::control_anchor(
+                    &self.app,
+                    css,
+                    f64::from(self.scale),
+                    "term-theme",
+                    SetKind::Select,
+                )
+                .ok_or_else(|| "the settings view has not been laid out".to_string())?
+                .map(|v| v as f32);
+                bridge.invoke_select_open_request("term-theme".into(), a[0], a[1], a[2], a[3]);
+                bridge.invoke_select_chosen((*other).into());
                 if !bridge.get_ask_open() {
                     return Err("the switch question did not open".to_string());
                 }
             }
             SettingsOpen::Help => self.term_key("F1", "F1", false),
-            SettingsOpen::WallExpanded => {
-                if cards.row_count() == 0 {
-                    return Err(format!("the {page} page has no theme wall"));
-                }
-                bridge.invoke_wall_toggle();
-                // The opened wall reaches below the first screen: both captures scroll the same
-                // distance, so the cards the toggle revealed are in the picture.
-                bridge.set_scroll_y(settings_scene::WALL_SCROLL);
-            }
         }
         match scene {
             "dictation-page-models" | "dictation-page-ask" => {

@@ -1,4 +1,4 @@
-//! Settings C probes (Task 35): the colour popover, the theme wall and its editor, the switch
+//! Settings C probes (Task 35): the colour popover, a colour menu's trigger, the theme editor, the switch
 //! question, the Save button, the window's paint and the working mark. Read-only: every answer is
 //! read from the `SettingsBridge` global (which the controller writes), from the Slint theme or from
 //! the tab rows, and nothing here sets a property. Rectangles are css pixels in window-client
@@ -6,7 +6,7 @@
 //! the only caller.
 //!
 //! The Settings page is laid out by `flare_settings::layout` and drawn by `view.slint`; the swatch,
-//! the slider, the wall card and the editor's wells sit at fixed offsets inside their rows and boxes,
+//! the slider, the colour menu and the editor's wells sit at fixed offsets inside their rows and boxes,
 //! and the small pure functions below say where, from the same numbers the `.slint` files use. The
 //! scenarios click what these probes return, so a wrong offset shows as a click that does nothing.
 
@@ -28,14 +28,10 @@ const SWATCH_H: f64 = 24.0;
 const ROW_PAD_RIGHT: f64 = 16.0;
 const SLIDER_W: f64 = 218.0;
 const SLIDER_H: f64 = 32.0;
-/// The wall block's padding (`SetBlockFrame` with `pad`) and the wall's top offset in its row.
-const WALL_PAD_X: f64 = 16.0;
-const WALL_TOP: f64 = 14.0;
-/// A wall card, and its pencil's inset (`ThemeCard`).
-const CARD_H: f64 = 124.0;
-const PENCIL: f64 = 20.0;
-const TOGGLE_W: f64 = 40.0;
-const TOGGLE_H: f64 = 28.0;
+/// A colour menu's trigger (`SettingsShape.colour-menu-w`, 32 high) and the gap before it (`RowControls`).
+const COLOUR_MENU_W: f64 = 200.0;
+const MENU_H: f64 = 32.0;
+const CONTROL_GAP: f64 = 10.0;
 
 /// The colour source file the accessible names are read from (the probe returns the literals the
 /// window really carries, so a rename there shows in the scenario).
@@ -45,7 +41,6 @@ const COLOUR_SLINT: &str = include_str!("../../ui/settings/colour.slint");
 pub fn register(r: &mut ProbeRegistry) {
     r.add("picker.state", picker_state);
     r.add("picker.row", picker_row);
-    r.add("picker.wall", picker_wall);
     r.add("picker.editor", picker_editor);
     r.add("picker.layers", picker_layers);
     r.add("picker.save", picker_save);
@@ -175,40 +170,22 @@ pub fn row_slider(row: Rect) -> Rect {
     }
 }
 
-/// The wall's own box in a wall block's row.
-pub fn wall_box(row: Rect) -> Rect {
+/// A colour menu's trigger, right-aligned in its row (rules 1754 and 1756).
+pub fn colour_menu(row: Rect) -> Rect {
     Rect {
-        x: row.x + WALL_PAD_X,
-        y: row.y + WALL_TOP,
-        w: row.w - 2.0 * WALL_PAD_X,
-        h: 0.0,
+        x: row.right() - ROW_PAD_RIGHT - COLOUR_MENU_W,
+        y: row.y + (row.h - MENU_H) / 2.0,
+        w: COLOUR_MENU_W,
+        h: MENU_H,
     }
 }
 
-/// A wall card at wall-relative `(cx, cy)`, and its pencil.
-pub fn wall_card(wall: Rect, cx: f64, cy: f64, cw: f64, k: f64) -> (Rect, Rect) {
-    let card = Rect {
-        x: wall.x + cx,
-        y: wall.y + cy,
-        w: cw,
-        h: CARD_H + 2.0 * hair(k),
-    };
-    let pencil = Rect {
-        x: card.x + snap(card.w - 30.0, k),
-        y: card.y + snap(card.h - 26.0, k),
-        w: PENCIL,
-        h: PENCIL,
-    };
-    (card, pencil)
-}
-
-/// The wall's show-all toggle, 8 px under the shown height.
-pub fn wall_toggle(wall: Rect, shown_h: f64, k: f64) -> Rect {
+/// The row less the colour menu and the gap before it: a Custom colour menu's code field and swatch sit at its
+/// right, as a colour row's do at the row's (rule 1756).
+pub fn left_of_menu(row: Rect) -> Rect {
     Rect {
-        x: wall.x + snap((wall.w - TOGGLE_W) / 2.0, k),
-        y: wall.y + snap(shown_h + 8.0, k),
-        w: TOGGLE_W,
-        h: TOGGLE_H,
+        w: row.w - COLOUR_MENU_W - CONTROL_GAP,
+        ..row
     }
 }
 
@@ -441,12 +418,22 @@ fn picker_row(ctx: &ProbeCtx, arg: &Value) -> Result<Value, String> {
             let panel = f.panel(s.panel_y as f64, s.panel_h as f64);
             let row = f.row(panel, r.y as f64, r.h as f64);
             let kind = format!("{:?}", r.kind).to_lowercase();
+            // A colour menu's control is its trigger; on Custom its code field and swatch sit left of it (rule 1756).
+            let custom = kind == "colourmenu" && r.value.as_str() == "custom";
             let control = match kind.as_str() {
                 "colour" => Some(colour_swatch(row)),
                 "slider" => Some(row_slider(row)),
+                "colourmenu" => Some(colour_menu(row)),
                 _ => None,
             };
-            let code_box = (kind == "colour").then(|| colour_code(row, r.code_wide));
+            let code_box = if kind == "colour" {
+                Some(colour_code(row, r.code_wide))
+            } else if custom {
+                Some(colour_code(left_of_menu(row), r.code_wide))
+            } else {
+                None
+            };
+            let swatch = custom.then(|| colour_swatch(left_of_menu(row)));
             return Ok(json!({
                 "id": id,
                 "kind": kind,
@@ -466,6 +453,7 @@ fn picker_row(ctx: &ProbeCtx, arg: &Value) -> Result<Value, String> {
                 "rect": row.json(),
                 "control": control.map(Rect::json),
                 "code_box": code_box.map(Rect::json),
+                "swatch": swatch.map(Rect::json),
                 "visible": in_pane(ctx, row),
                 "scroll_y": f.scroll,
             }));
@@ -509,62 +497,6 @@ fn picker_save(ctx: &ProbeCtx, _arg: &Value) -> Result<Value, String> {
         return Ok(s.clone());
     }
     Err("picker.save: no section on this page has a Save".into())
-}
-
-/// `picker.wall`: the theme wall: whether it is open, each card (id, name, on, the pencil showing,
-/// its rectangle and its pencil's, its ground and ink), the toggle, and the clip's height.
-fn picker_wall(ctx: &ProbeCtx, _arg: &Value) -> Result<Value, String> {
-    let b = ctx.app.global::<SettingsBridge>();
-    let f = frame_of(ctx);
-    let mut wall_row = None;
-    for s in b.get_sections().iter() {
-        for r in s.rows.iter() {
-            if r.id.as_str() == "wall" || format!("{:?}", r.block).to_lowercase() == "wall" {
-                let panel = f.panel(s.panel_y as f64, s.panel_h as f64);
-                wall_row = Some(f.row(panel, r.y as f64, r.h as f64));
-            }
-        }
-    }
-    let row = wall_row.ok_or("picker.wall: the page in front has no theme wall")?;
-    let wall = wall_box(row);
-    let expanded = b.get_wall_expanded();
-    let shown_h = if expanded {
-        b.get_wall_full_h() as f64
-    } else {
-        b.get_wall_clip_h() as f64
-    };
-    let cards: Vec<Value> = b
-        .get_wall_cards()
-        .iter()
-        .map(|c| {
-            let (card, pencil) = wall_card(wall, c.x as f64, c.y as f64, c.w as f64, f.k);
-            // A card is hit only while the clip shows it, and while it is inside the pane.
-            let shown = c.y as f64 + CARD_H <= shown_h + 8.0;
-            json!({
-                "id": c.id.to_string(),
-                "name": c.name.to_string(),
-                "on": c.on,
-                "edit": c.edit,
-                "rect": card.json(),
-                "pencil": pencil.json(),
-                "shown": shown,
-                "visible": shown && in_pane(ctx, card),
-                "bg": hex8(c.bg),
-                "fg": hex8(c.fg),
-            })
-        })
-        .collect();
-    let toggle = wall_toggle(wall, shown_h, f.k);
-    Ok(json!({
-        "expanded": expanded,
-        "shown_h": shown_h,
-        "full_h": b.get_wall_full_h(),
-        "cards": cards,
-        "toggle": toggle.json(),
-        "toggle_visible": in_pane(ctx, toggle),
-        "toggle_title": b.get_wall_toggle_title().to_string(),
-        "rect": wall.json(),
-    }))
 }
 
 /// `picker.editor`: the theme editor: open or not, each well (key, label, the code shown, its colour,
@@ -740,28 +672,6 @@ mod tests {
         assert_eq!(s.w, 218.0);
         assert_eq!(row.right() - s.right(), 16.0);
         assert!(s.y >= row.y && s.bottom() <= row.bottom());
-    }
-
-    #[test]
-    fn a_card_and_its_pencil_lie_inside_the_card_at_every_scale() {
-        for k in SCALES {
-            let f = frame(1600.0, k);
-            let row = f.row(f.panel(100.0, 900.0), 0.0, 400.0);
-            let wall = wall_box(row);
-            let (card, pencil) = wall_card(wall, 208.0, 138.0, 196.0, k);
-            assert!(pencil.x >= card.x && pencil.right() <= card.right(), "{k}");
-            assert!(
-                pencil.y >= card.y && pencil.bottom() <= card.bottom(),
-                "{k}"
-            );
-            assert_eq!(card.x, wall.x + 208.0);
-            let t = wall_toggle(wall, 268.0, k);
-            assert!(t.y > wall.y + 268.0, "the toggle is under the clip at {k}");
-            assert!(
-                (t.x + t.w / 2.0 - (wall.x + wall.w / 2.0)).abs() <= 1.0,
-                "{k}"
-            );
-        }
     }
 
     #[test]

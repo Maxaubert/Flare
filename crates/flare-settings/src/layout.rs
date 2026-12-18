@@ -8,7 +8,6 @@
 use crate::find_state::centre_scroll;
 use crate::page::{BlockModel, PageModel};
 use crate::picker::Rect;
-use crate::wall::WallLayout;
 
 /// The eight display scalings (100 to 300 percent) every layout is checked at.
 pub const SCALES: [f64; 8] = [1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5, 3.0];
@@ -51,7 +50,6 @@ pub struct Metrics {
     pub tile: f64,
     pub note_h: f64,
     pub about_h: f64,
-    pub wall_overhead: f64,
 }
 
 impl Metrics {
@@ -93,7 +91,6 @@ impl Metrics {
             tile: 32.0,
             note_h: 58.0,
             about_h: 96.0,
-            wall_overhead: 66.0,
         }
     }
 }
@@ -182,7 +179,6 @@ pub const MACHINE_REASON_H: f64 = 18.0;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BlockKind {
     Row,
-    Wall,
     About,
     Slint,
     Note,
@@ -230,8 +226,6 @@ pub struct PageLayout {
     pub content_w: f64,
     pub content_h: f64,
     pub narrow: bool,
-    /// The wall block's height once the wall is open (`full_h + 66`), for the expand animation.
-    pub wall_expanded_h: f64,
 }
 
 /// The Results list: one panel of hit rows under a "Results" heading.
@@ -281,10 +275,9 @@ struct Child {
     cols: usize,
 }
 
-/// The CSS height of a block. A wall is its clip plus 66 (the heading gap, the toggle and the paddings).
+/// The CSS height of a block.
 fn child_of(
     block: &BlockModel,
-    wall: &WallLayout,
     slint_badge_h: f64,
     m: &Metrics,
     grid: SnapGrid,
@@ -300,7 +293,6 @@ fn child_of(
             ),
             _ => (BlockKind::Row, r.id, m.row_h),
         },
-        BlockModel::Wall => (BlockKind::Wall, "", wall.clip_h + m.wall_overhead),
         BlockModel::AboutCard { .. } => (BlockKind::About, "", m.about_h),
         BlockModel::SlintBadge => (BlockKind::Slint, "", slint_badge_h),
         BlockModel::Note(_) => (BlockKind::Note, "", m.note_h),
@@ -391,14 +383,7 @@ fn place_section(
 }
 
 /// Lays out one page of the Settings tab in a frame `frame_w` wide (rail included).
-pub fn layout_page(
-    model: &PageModel,
-    frame_w: f64,
-    scale: f64,
-    wall: &WallLayout,
-    expanded_wall_h: f64,
-    slint_badge_h: f64,
-) -> PageLayout {
+pub fn layout_page(model: &PageModel, frame_w: f64, scale: f64, slint_badge_h: f64) -> PageLayout {
     let m = Metrics::reference();
     let grid = SnapGrid { scale };
     let narrow = is_narrow(frame_w);
@@ -414,7 +399,7 @@ pub fn layout_page(
         let children: Vec<Child> = s
             .blocks
             .iter()
-            .map(|b| child_of(b, wall, slint_badge_h, &m, grid, content_w))
+            .map(|b| child_of(b, slint_badge_h, &m, grid, content_w))
             .collect();
         let (section, bottom) = place_section(
             grid,
@@ -439,7 +424,6 @@ pub fn layout_page(
         content_w,
         content_h: grid.edge(top + pad_bottom),
         narrow,
-        wall_expanded_h: expanded_wall_h + m.wall_overhead,
     }
 }
 
@@ -595,7 +579,6 @@ mod tests {
     use super::*;
     use crate::page::test_env::with_env;
     use crate::page::{NoDictation, build_page, section};
-    use crate::wall::{layout as wall_layout, total_themes};
 
     const PAGES: [&str; 6] = [
         "appearance",
@@ -621,21 +604,10 @@ mod tests {
         v.as_f64().expect("a number")
     }
 
-    /// The wall as the page builds it: the panel's inner width under the column.
-    fn wall_for(frame_w: f64, expanded: bool) -> WallLayout {
-        let m = Metrics::reference();
-        let narrow = is_narrow(frame_w);
-        let pad_x = if narrow { m.pad_x_narrow } else { m.pad_x };
-        let pane = frame_w - rail_width(frame_w);
-        let content = m.column_max.min(pane) - 2.0 * pad_x;
-        wall_layout(content - 2.0 * m.border, total_themes(false), expanded, 1.0)
-    }
-
     fn laid_out(id: &str, frame_w: f64, scale: f64) -> PageLayout {
         with_env(|env| {
             let page = build_page(id, env, &NoDictation);
-            let wall = wall_for(frame_w, false);
-            layout_page(&page, frame_w, scale, &wall, wall.full_h, 112.0)
+            layout_page(&page, frame_w, scale, 112.0)
         })
     }
 
@@ -777,24 +749,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_wall_block_is_clip_plus_66() {
-        let page = PageModel {
-            id: "appearance",
-            label: "Appearance",
-            sections: vec![section("theme", vec![BlockModel::Wall])],
-        };
-        let collapsed = wall_for(1000.0, false);
-        assert_eq!(collapsed.clip_h, 268.0);
-        let l = layout_page(&page, 1000.0, 1.0, &collapsed, collapsed.full_h, 112.0);
-        assert_eq!(l.sections[0].rows[0].block, BlockKind::Wall);
-        assert_eq!(l.sections[0].rows[0].h, 268.0 + 66.0);
-        let expanded = wall_for(1000.0, true);
-        let open = layout_page(&page, 1000.0, 1.0, &expanded, expanded.full_h, 112.0);
-        assert_eq!(open.sections[0].rows[0].h, expanded.full_h + 66.0);
-        assert_eq!(open.wall_expanded_h, expanded.full_h + 66.0);
-    }
-
     /// Rules 1230 and 1263: the app icon row is its words over one line of 36 px tiles, 112 high, at the usual width;
     /// the other rows stay 58.
     #[test]
@@ -891,8 +845,7 @@ mod tests {
             )],
         };
         for scale in SCALES {
-            let wall = wall_for(1000.0, false);
-            let l = layout_page(&page, 1000.0, scale, &wall, wall.full_h, 112.0);
+            let l = layout_page(&page, 1000.0, scale, 112.0);
             let rows = &l.sections[0].rows;
             assert_eq!(rows[0].block, BlockKind::Model);
             assert_eq!(rows[0].id, "base");

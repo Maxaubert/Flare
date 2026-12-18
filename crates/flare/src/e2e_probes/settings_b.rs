@@ -1,4 +1,4 @@
-//! Settings B probes (Task 34): the theme wall and its cards, the theme editor and its wells, the
+//! Settings B probes (Task 34): the Theme menu and the open Select menu, the theme editor and its wells, the
 //! Save changes buttons, the switch question, the colour picker's state, a row's rectangle and the
 //! window's accent. Read-only: every answer comes from the `SettingsBridge` and `Theme` globals,
 //! and nothing here sets a property. Rectangles are css pixels in window-client coordinates, as
@@ -14,12 +14,15 @@ use slint::{ComponentHandle, Model};
 use super::{ProbeCtx, ProbeRegistry};
 use crate::{SettingsBridge, Theme};
 
-/// The wall's padding and its top inset inside a wall row (`ThemeWallView`).
-const WALL_PAD_X: f64 = 16.0;
-const WALL_TOP: f64 = 14.0;
-/// A wall card (`ThemeCard`) and its pencil.
-const CARD_H: f64 = 124.0;
-const PENCIL: f64 = 20.0;
+/// The Theme menu's row (rule 1751).
+const THEME_ROW: &str = "term-theme";
+/// A select's trigger: 168 wide, 200 with colour dots, 32 high (`SettingsShape`), 10 px from the control before it
+/// (`RowControls`). An option of the open menu is 28 high, the first 2 px under the menu's top (`SelectMenu`).
+const SELECT_W: f64 = 168.0;
+const COLOUR_MENU_W: f64 = 200.0;
+const CONTROL_H: f64 = 32.0;
+const CONTROL_GAP: f64 = 10.0;
+const OPTION_H: f64 = 28.0;
 /// A colour row's swatch and its right padding (`SetRowFrame`).
 const SWATCH_W: f64 = 36.0;
 const SWATCH_H: f64 = 24.0;
@@ -37,6 +40,7 @@ pub fn register(r: &mut ProbeRegistry) {
     r.add("settings.theme", settings_theme);
     r.add("settings.colours", settings_colours);
     r.add("settings.row", settings_row);
+    r.add("settings.select", settings_select);
 }
 
 /// A css rectangle.
@@ -172,31 +176,32 @@ fn colour_code(row: Rect, wide: bool) -> Rect {
     }
 }
 
-/// The wall's own box inside its row.
-fn wall_box(row: Rect) -> Rect {
+/// A select's trigger, right-aligned in its row and centred (`SetSelect`, 32 high).
+fn menu_trigger(row: Rect, w: f64) -> Rect {
     Rect {
-        x: row.x + WALL_PAD_X,
-        y: row.y + WALL_TOP,
-        w: row.w - 2.0 * WALL_PAD_X,
-        h: 0.0,
+        x: row.right() - ROW_PAD_RIGHT - w,
+        y: row.y + (row.h - CONTROL_H) / 2.0,
+        w,
+        h: CONTROL_H,
     }
 }
 
-/// One card and its pencil, at the card's offset inside the wall.
-fn wall_card(wall: Rect, cx: f64, cy: f64, cw: f64, k: f64) -> (Rect, Rect) {
-    let card = Rect {
-        x: wall.x + cx,
-        y: wall.y + cy,
-        w: cw,
-        h: CARD_H + 2.0 * hair(k),
-    };
-    let pencil = Rect {
-        x: card.x + snap(card.w - 30.0, k),
-        y: card.y + snap(card.h - 26.0, k),
-        w: PENCIL,
-        h: PENCIL,
-    };
-    (card, pencil)
+/// A select's width: 200 for a menu with colour dots (the Theme menu and the colour menus), else 168.
+fn select_w(options: &slint::ModelRc<crate::SetOption>) -> f64 {
+    if options.row_data(0).is_some_and(|o| o.dot != 0) {
+        COLOUR_MENU_W
+    } else {
+        SELECT_W
+    }
+}
+
+/// A row shortened on its right by a colour menu and the gap before it: a Custom colour menu draws its code field
+/// and swatch there (rule 1756), so the colour row's arithmetic holds on the shortened row.
+fn left_of_menu(row: Rect) -> Rect {
+    Rect {
+        w: row.w - COLOUR_MENU_W - CONTROL_GAP,
+        ..row
+    }
 }
 
 /// The theme editor's layout (`ThemeEditor` in `wall.slint`): its box, whether the preview sits
@@ -334,7 +339,48 @@ fn saves(ctx: &ProbeCtx, f: &Frame) -> Vec<Value> {
     out
 }
 
-/// `settings.theme`: the theme wall (its cards, the one being edited), the theme editor (open,
+/// `settings.select`: the open Select menu (a select row's, or a colour menu's): whether it is open, its row, the
+/// pick, the highlight, its box and each option's id, name and rectangle in window css px. The menu is drawn at
+/// the bridge's `select-x/y/w/h` over the whole window; an option is 28 high from 2 px under its top. A menu taller
+/// than `select-h` scrolls: an option past the box says `visible: false` (the Theme and colour menus fit whole).
+fn settings_select(ctx: &ProbeCtx, _arg: &Value) -> Result<Value, String> {
+    let b = ctx.app.global::<SettingsBridge>();
+    let (x, y, w, h) = (
+        f64::from(b.get_select_x()),
+        f64::from(b.get_select_y()),
+        f64::from(b.get_select_w()),
+        f64::from(b.get_select_h()),
+    );
+    let options: Vec<Value> = b
+        .get_select_options()
+        .iter()
+        .enumerate()
+        .map(|(i, o)| {
+            let r = Rect {
+                x,
+                y: y + 2.0 + i as f64 * OPTION_H,
+                w,
+                h: OPTION_H,
+            };
+            json!({
+                "id": o.id.to_string(),
+                "name": o.name.to_string(),
+                "rect": r.json(),
+                "visible": r.bottom() <= y + h - 2.0 + 0.5,
+            })
+        })
+        .collect();
+    Ok(json!({
+        "open": b.get_select_open(),
+        "row": b.get_select_row().to_string(),
+        "value": b.get_select_value().to_string(),
+        "highlight": b.get_select_highlight(),
+        "rect": Rect { x, y, w, h }.json(),
+        "options": options,
+    }))
+}
+
+/// `settings.theme`: the Theme menu (its row, pick, trigger and options), the theme editor (open,
 /// its wells, its Save and Cancel), the colour picker (open, its colour), the switch question
 /// (open, its buttons in order) and every section's Save changes (dirty, lit, where to click).
 pub(super) fn settings_theme(ctx: &ProbeCtx, _arg: &Value) -> Result<Value, String> {
@@ -342,54 +388,23 @@ pub(super) fn settings_theme(ctx: &ProbeCtx, _arg: &Value) -> Result<Value, Stri
     let f = frame(ctx);
     let (ww, wh) = css_window(ctx);
 
-    // The wall: the row whose block is the wall, on the page in front.
-    let mut wall_row: Option<Rect> = None;
+    // The Theme menu (rule 1751): its row, the pick, its trigger and its options.
+    let mut menu_json = Value::Null;
     for s in b.get_sections().iter() {
         for r in s.rows.iter() {
-            if format!("{:?}", r.block).to_lowercase() == "wall" {
+            if r.id.as_str() == THEME_ROW {
                 let panel = f.panel(f64::from(s.panel_y), f64::from(s.panel_h));
-                wall_row = Some(f.row(panel, f64::from(r.y), f64::from(r.h)));
+                let row = f.row(panel, f64::from(r.y), f64::from(r.h));
+                menu_json = json!({
+                    "row": row.json(),
+                    "value": r.value.to_string(),
+                    "trigger": menu_trigger(row, select_w(&r.options)).json(),
+                    "visible": f.in_pane(row),
+                    "options": r.options.iter().map(|o| o.id.to_string()).collect::<Vec<_>>(),
+                });
             }
         }
     }
-    let wall_json = match wall_row {
-        None => Value::Null,
-        Some(row) => {
-            let wall = wall_box(row);
-            let expanded = b.get_wall_expanded();
-            let shown_h = if expanded {
-                f64::from(b.get_wall_full_h())
-            } else {
-                f64::from(b.get_wall_clip_h())
-            };
-            let cards: Vec<Value> = b
-                .get_wall_cards()
-                .iter()
-                .map(|c| {
-                    let (card, pencil) =
-                        wall_card(wall, f64::from(c.x), f64::from(c.y), f64::from(c.w), f.k);
-                    // A card is hit only while the clip shows it.
-                    let shown = f64::from(c.y) + CARD_H <= shown_h + 8.0;
-                    json!({
-                        "id": c.id.to_string(),
-                        "name": c.name.to_string(),
-                        "on": c.on,
-                        "edit": c.edit,
-                        "rect": card.json(),
-                        "pencil": pencil.json(),
-                        "shown": shown,
-                        "ground": hex8(c.bg),
-                        "ink": hex8(c.fg),
-                    })
-                })
-                .collect();
-            json!({
-                "row": row.json(),
-                "expanded": expanded,
-                "cards": cards,
-            })
-        }
-    };
 
     // The editor, as the view lays it out for the wells it holds.
     let wells: Vec<_> = b.get_editor_wells().iter().collect();
@@ -434,7 +449,7 @@ pub(super) fn settings_theme(ctx: &ProbeCtx, _arg: &Value) -> Result<Value, Stri
     });
 
     Ok(json!({
-        "wall": wall_json,
+        "menu": menu_json,
         "editor": editor,
         "picker": {
             "open": b.get_picker_open(),
@@ -517,6 +532,21 @@ fn settings_row(ctx: &ProbeCtx, arg: &Value) -> Result<Value, String> {
             if kind == "colour" {
                 out["code_rect"] = colour_code(row, r.code_wide).json();
                 out["swatch"] = colour_swatch(row).json();
+            }
+            // A select or a colour menu: where its trigger is (rules 1751 and 1754); a colour menu on Custom also
+            // draws its code field and swatch left of the trigger (rule 1756).
+            if kind == "select" || kind == "colourmenu" {
+                out["trigger"] = menu_trigger(row, select_w(&r.options)).json();
+                out["option_ids"] = json!(
+                    r.options
+                        .iter()
+                        .map(|o| o.id.to_string())
+                        .collect::<Vec<_>>()
+                );
+            }
+            if kind == "colourmenu" && r.value.as_str() == "custom" {
+                out["code_rect"] = colour_code(left_of_menu(row), r.code_wide).json();
+                out["swatch"] = colour_swatch(left_of_menu(row)).json();
             }
             return Ok(out);
         }

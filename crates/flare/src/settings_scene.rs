@@ -47,9 +47,6 @@ pub const COPYRIGHT: &str = "Copyright 2026 The Flare authors.";
 /// The accent that makes the theme dirty for the switch question.
 pub const DIRTY_ACCENT: &str = "#e07a2f";
 
-/// How far the pane is scrolled (css px) when the wall is shown open.
-pub const WALL_SCROLL: f32 = 330.0;
-
 /// A control row's right padding and a control's shape, in css px (Prism Terminal's classes).
 const ROW_PAD_RIGHT: f64 = 16.0;
 const SELECT_W: f64 = 168.0;
@@ -115,7 +112,7 @@ pub fn deps(prefs: &PrefStore, post: Post, clock: Rc<dyn Fn() -> u64>) -> Settin
         copyright: COPYRIGHT.to_string(),
         e2e: true,
         clock,
-        // No animation: the wall opens at once and nothing is left running for the capture.
+        // No animation: nothing is left running for the capture.
         still: Rc::new(|| true),
     }
 }
@@ -216,6 +213,16 @@ pub fn first_row_of(app: &AppWindow, kind: SetKind) -> Option<String> {
     None
 }
 
+/// The row `id` on the page now in the bridge.
+pub fn row_of(app: &AppWindow, id: &str) -> Option<crate::SetRow> {
+    let bridge = app.global::<SettingsBridge>();
+    bridge
+        .get_sections()
+        .iter()
+        .flat_map(|s| s.rows.iter().collect::<Vec<_>>())
+        .find(|r| r.id == id)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -291,15 +298,7 @@ mod tests {
         let none = dir.path().join("none.png");
         run_scene(&scene_args(&[], &none)).unwrap();
         let base = decode(&none).2;
-        for open in [
-            "picker",
-            "editor",
-            "ask",
-            "help",
-            "wall-expanded",
-            "select",
-            "colour-menu",
-        ] {
+        for open in ["picker", "editor", "ask", "help", "select", "colour-menu"] {
             let png = dir.path().join(format!("{open}.png"));
             run_scene(&scene_args(&["--settings-open", open], &png))
                 .unwrap_or_else(|e| panic!("{open}: {e}"));

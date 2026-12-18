@@ -16,7 +16,7 @@ import { SetSwitch, SetSegmented, SetSaveButton, SetRowButton, SetResetLink, Set
 import { SetSlider } from "slider.slint";
 import { SetSelect, SelectMenu } from "select.slint";
 import { ColourField, ColourPopover } from "colour.slint";
-import { ThemeWallView, ThemeEditor, AskThree } from "wall.slint";
+import { ThemeEditor, AskThree } from "wall.slint";
 import { AboutCard, SlintBadge } from "about.slint";
 import { HelpPanel } from "help_panel.slint";
 import { DictKeyField, DictMicField, DictLimitedMark, DictModelRow, DictAsk } from "dictation.slint";
@@ -33,9 +33,10 @@ export global SettingsBridge {
     // so the new one with this id takes the keys back and Left and Right keep stepping.
     in-out property <string> slider-focus-id;
     in-out property <string> slider-focus-page;
-    // The theme card whose pencil opened the editor, and whether the keys are due back to it. Set when
-    // the editor closes and held for a moment (the wall is rebuilt by the close, perhaps more than once),
-    // then dropped by the timer next to the editor, so a later rebuild never takes the keys.
+    // The row whose button opened the theme editor (Edit all colours, rule 1763), and whether the keys are
+    // due back to it. Set when the editor closes and held for a moment (the page is rebuilt by the close,
+    // perhaps more than once), then dropped by the timer next to the editor, so a later rebuild never takes
+    // the keys.
     in-out property <string> pencil-id;
     in-out property <bool> pencil-pending;
     in-out property <length> content-h;
@@ -51,14 +52,7 @@ export global SettingsBridge {
     in-out property <[SetHit]> hits;
     in-out property <length> hits-h;
     in-out property <int> hit-cursor;
-    in-out property <[WallCard]> wall-cards;
-    in-out property <length> wall-clip-h;
-    in-out property <length> wall-full-h;
-    in-out property <bool> wall-expanded;
-    in-out property <string> wall-toggle-aria;
-    in-out property <string> wall-toggle-title;
     in-out property <length> about-badge-h: 112px;
-    in-out property <bool> still;
     in-out property <length> scroll-y;
     // a row id that wants the keyboard focus (the view takes it, then clears it)
     in-out property <string> focus-id;
@@ -171,9 +165,6 @@ export global SettingsBridge {
     callback row-menu-picked(int);
     callback row-menu-dismissed();
     callback save-clicked(string);
-    callback wall-pick(string);
-    callback wall-edit(string);
-    callback wall-toggle();
     callback picker-sv(float, float, bool);
     callback picker-hue-moved(float, bool);
     callback picker-alpha-moved(float, bool);
@@ -505,9 +496,22 @@ component RowControls inherits HorizontalLayout {
             tip(t, x, y, w, h) => { SettingsBridge.tip(t, x, y, w, h); }
         }
     }
-    for b in root.data.buttons: VerticalLayout {
+    for b[bi] in root.data.buttons: VerticalLayout {
         alignment: center;
-        SetRowButton {
+        // The theme editor has closed and this row's button opened it (Edit all colours, rule 1763): the first button
+        // takes the keys back. The close rebuilds the page, which makes a new button, so this works from init too.
+        property <bool> take: bi == 0 && SettingsBridge.pencil-pending && SettingsBridge.pencil-id == root.data.id;
+        changed take => {
+            if self.take {
+                rb.focus-me();
+            }
+        }
+        init => {
+            if self.take {
+                rb.focus-me();
+            }
+        }
+        rb := SetRowButton {
             label: b.label;
             label-alt: b.label-alt;
             alt: b.alt;
@@ -691,34 +695,6 @@ export component SettingsView inherits Rectangle {
                         data: row;
                         menu-open: SettingsBridge.row-menu-open && SettingsBridge.row-menu-row == row.id;
                         menu-request(x, y, w, h) => { SettingsBridge.row-menu-request(row.id, Px.snap(x), Px.snap(y), Px.snap(x + w) - Px.snap(x), Px.snap(y + h) - Px.snap(y)); }
-                    }
-                    if row.block == BlockKind.wall: SetBlockFrame {
-                        width: parent.width;
-                        height: parent.height;
-                        first: i == 0;
-                        pad: true;
-                        ThemeWallView {
-                            x: 0px;
-                            y: 14px;
-                            width: parent.width;
-                            cards: SettingsBridge.wall-cards;
-                            clip-h: SettingsBridge.wall-clip-h;
-                            full-h: SettingsBridge.wall-full-h;
-                            expanded: SettingsBridge.wall-expanded;
-                            toggle-aria: SettingsBridge.wall-toggle-aria;
-                            toggle-title: SettingsBridge.wall-toggle-title;
-                            still: SettingsBridge.still;
-                            pencil-id: SettingsBridge.pencil-id;
-                            pencil-pending: SettingsBridge.pencil-pending;
-                            picked(id) => { SettingsBridge.wall-pick(id); }
-                            edit(id) => {
-                                SettingsBridge.pencil-id = id;
-                                SettingsBridge.pencil-pending = false;
-                                SettingsBridge.wall-edit(id);
-                            }
-                            toggled => { SettingsBridge.wall-toggle(); }
-                            tip(t, x, y, w, h) => { SettingsBridge.tip(t, x, y, w, h); }
-                        }
                     }
                     if row.block == BlockKind.about: SetBlockFrame {
                         width: parent.width;
