@@ -811,7 +811,7 @@ mod tests {
         let p = page(&prefs, &look);
         let r = row(&p, "window-surface");
         assert_eq!(r.label, "Surface colour");
-        assert_eq!(r.sub, "Tabs, cards and panels.");
+        assert_eq!(r.sub, "Paints tab cards and settings cards.");
         assert!(!r.reset);
         match &r.control {
             Control::Colour { value, range, .. } => {

@@ -3834,7 +3834,7 @@ the like.
 - **Reset and Save changes.** A window colour row shows Reset only when its pick differs from the theme's colour (case,
   `#rgb` and an `ff` alpha ignored). A pick equal to the theme's colour does not light Save changes either, inside
   Custom and outside it.
-- **Surface colour.** A fourth window colour row, last: "Surface colour", "Tabs, cards and panels." (`flare.window.surface`,
+- **Surface colour.** A fourth window colour row, last: "Surface colour", "Paints tab cards and settings cards." (`flare.window.surface`,
   opaque, saved into Custom with the others). Unpicked it shows the theme's own surface (the text at 3.6 percent on the
   ground) and nothing on screen changes. Picked, it paints the sidebar's tab cards (hover and icon band as steps toward
   the text), the Tab layout preview, the settings cards and icon tiles, and the settings form controls (`--p-control`)

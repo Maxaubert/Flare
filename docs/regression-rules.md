@@ -8518,7 +8518,7 @@ colour Custom keeps, that equals the theme's colour (`theme_colours`, as the row
 (`without_theme_equal`) before `colours_differ`, so outside Custom such a pick is clean, and inside Custom a kept colour
 equal to the theme's and nothing picked agree both ways. Held by `a_pick_equal_to_the_themes_own_colour_does_not_light_save`.
 
-1702. **The Surface colour is the last window colour row.** "Surface colour", "Tabs, cards and panels.", stored under
+1702. **The Surface colour is the last window colour row.** "Surface colour", "Paints tab cards and settings cards.", stored under
 `flare.window.surface` (unset follows the theme, junk reads as unset), opaque like Background and Secondary, after
 Accent on the Appearance page and in the row order, saved into Custom's `flare.window.customColours` with the others and
 restored with them, heard by the look (`LOOK_KEYS`). While nothing is picked the swatch shows the theme's own surface,
