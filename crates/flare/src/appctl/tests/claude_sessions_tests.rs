@@ -451,6 +451,27 @@ fn a_busy_compact_waits_for_the_turn_and_fires_once() {
     assert_eq!(tab_menu(&f, &a)[3], r(COMPACT_TAB, "", false));
 }
 
+/// Rule 1722: a draft holds the compact; once the person clears the box it waits for the box to settle, then the
+/// window's own timer types it (no terminal output needed).
+#[test]
+fn a_compact_held_by_a_draft_waits_for_the_box_to_settle() {
+    let f = fx();
+    f.open_tabs(&["C:\\a"]);
+    let a = idle_claude(&f, "C:\\a");
+    boxed(&f, "C:\\a", "half a thought");
+    pick(&f, &a, COMPACT_TAB);
+    assert_eq!(written(&f, "C:\\a"), "", "a draft is never typed into");
+    boxed(&f, "C:\\a", "");
+    later(&f, 10);
+    assert_eq!(
+        written(&f, "C:\\a"),
+        "",
+        "a box just cleared is not typed into"
+    );
+    later(&f, crate::claude_sessions::DRAFT_SETTLE_MS);
+    f.pump_until("the word", |f| written(f, "C:\\a") == "/compact");
+}
+
 /// Rule 1722: a queued compact is taken back by its row, and goes with its tab.
 #[test]
 fn a_queued_compact_is_cancelled_or_goes_with_its_tab() {

@@ -375,6 +375,8 @@ pub const INTERRUPT_WAIT_MS: u64 = 60_000;
 pub const LEAVE_WAIT_MS: u64 = 15_000;
 /// "/exit" has this long to show in Claude's prompt box; the Enter is pressed only once it does.
 pub const ECHO_WAIT_MS: u64 = 2_000;
+/// A queued compact held by a draft waits this long after the last step that saw the draft (rule 1722).
+pub const DRAFT_SETTLE_MS: u64 = 1_500;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Phase {
@@ -605,10 +607,24 @@ impl Runner {
                         continue;
                     }
                     // A queued compact waits on: no box yet (the turn's last lines), or a draft the person is
-                    // writing (its Enter sends the draft, a turn that the compact then waits out).
-                    let clear = f.prompt_box.as_deref().is_some_and(str::is_empty);
-                    if job.cmd == Cmd::Compact && !clear {
-                        continue;
+                    // writing (its Enter sends the draft, a turn that the compact then waits out). A draft pushes the
+                    // compact [`DRAFT_SETTLE_MS`] past the last step that saw it: a box the person just cleared to
+                    // type again is not typed into at once.
+                    if job.cmd == Cmd::Compact {
+                        match f.prompt_box.as_deref() {
+                            Some("") => {}
+                            Some(_) => {
+                                self.set_phase(
+                                    &id,
+                                    Phase::Idle {
+                                        not_before: now + DRAFT_SETTLE_MS,
+                                        until,
+                                    },
+                                );
+                                continue;
+                            }
+                            None => continue,
+                        }
                     }
                     match f.prompt_box.as_deref() {
                         // No box: Claude shows something else, where "/exit" would be keys of its own.
@@ -717,7 +733,11 @@ impl Runner {
         self.jobs
             .values()
             .filter_map(|j| match j.phase {
-                Phase::Idle { not_before, until } => until.map(|u| next(not_before, u)),
+                // A settle still ahead is due on its own, a Wait's (no deadline) too.
+                Phase::Idle { not_before, until } => match until {
+                    Some(u) => Some(next(not_before, u)),
+                    None => (now < not_before).then_some(not_before),
+                },
                 Phase::Enter { at, until } => Some(next(at, until)),
                 Phase::Leaving { until, .. } => Some(until),
             })
@@ -1376,10 +1396,14 @@ mod tests {
         w.set("b", |t| t.prompt_box = Some("half a thought".into()));
         assert!(w.step(&mut r, 3_600_200).is_empty());
         assert!(r.compact_queued("b"));
+        // The draft is cleared: the compact waits for the box to settle, then fires on its own clock.
         w.set("b", |t| t.prompt_box = Some(String::new()));
-        assert_eq!(w.step(&mut r, 3_600_300), [press("b", Press::Compact)]);
+        let settled = 3_600_200 + DRAFT_SETTLE_MS;
+        assert!(w.step(&mut r, 3_600_300).is_empty(), "not at once");
+        assert_eq!(r.next_due(3_600_300), Some(settled));
+        assert_eq!(w.step(&mut r, settled), [press("b", Press::Compact)]);
         assert_eq!(
-            w.step(&mut r, 3_600_300 + ENTER_AFTER_MS),
+            w.step(&mut r, settled + ENTER_AFTER_MS),
             [press("b", Press::Enter)]
         );
         assert_eq!(r.take_done(), [("b".to_string(), Outcome::Sent)]);

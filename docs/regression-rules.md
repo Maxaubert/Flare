@@ -6388,15 +6388,17 @@ Source: Max, 2026-12-18.
 1722. **A compact waits for the turn, is typed once, and goes with its tab.** Compact types `/compact` into an idle
 Claude's empty prompt box and presses Enter only once the box shows exactly `/compact` (rule 1381's echo check, given
 up after 2 s). While Claude works, a question is up, the box holds a draft or no box is on the screen, the compact is
-queued, with no time limit, and fires on the first step that finds the box empty and Claude at rest. It is never
-refused and never interrupts. A second pick adds nothing; an End picked meanwhile replaces a compact not yet typed; a
-compact never joins an End under way. It is dropped when its tab closes, its agent leaves, or the person picks "Cancel
+queued, with no time limit, and fires on the first step that finds the box empty and Claude at rest; a draft holds it
+until the box has been empty for 1.5 s (`DRAFT_SETTLE_MS`), so a box the person just cleared to type again is not typed
+into at once. It is never refused and never interrupts. A second pick adds nothing; an End picked meanwhile replaces a
+compact not yet typed; a compact never joins an End under way. It is dropped when its tab closes, its agent leaves, or the person picks "Cancel
 queued compact"; once typed it goes on. Codex, agy, Gemini and remote tabs get none. Held by
 `an_idle_claude_compacts_at_once_and_the_enter_waits_for_the_echo`,
 `a_busy_claudes_compact_waits_for_the_turn_and_fires_once`,
 `a_queued_compact_is_dropped_with_its_tab_or_agent_or_on_cancel`, `end_takes_the_place_of_a_queued_compact`,
 `only_a_local_claude_compacts`, `compact_types_the_word_then_the_enter`,
-`a_busy_compact_waits_for_the_turn_and_fires_once`, `a_queued_compact_is_cancelled_or_goes_with_its_tab` and
+`a_busy_compact_waits_for_the_turn_and_fires_once`, `a_compact_held_by_a_draft_waits_for_the_box_to_settle`,
+`a_queued_compact_is_cancelled_or_goes_with_its_tab` and
 `the_session_keys_write_only_their_fixed_words`. Source: Max, 2026-12-17 (mockup variant 7, "Queue after the turn").
 
 1723. **macOS has a Sessions menu in the menu bar.** The mark is hidden behind the traffic lights there, so the bar has
