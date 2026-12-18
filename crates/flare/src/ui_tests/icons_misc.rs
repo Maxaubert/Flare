@@ -763,7 +763,7 @@ fn the_launchers_glyphs_and_open_in_draw_at_full_size_at_every_scale() {
 /// Stroked paths per top-level `ui/*.slint` file that are glyphs with a size test (the test files named in each
 /// file's comment). `tabs.slint`, `tabmark.slint`, `sidebar.slint` and `menus.slint` are covered by `icons_tabs.rs`
 /// and `icons_side.rs`; the rest by this file.
-const SIZED: [(&str, usize); 18] = [
+const SIZED: [(&str, usize); 17] = [
     // `the_folder_browsers_back_home_and_file_glyphs_draw_at_full_size_at_every_scale`: Back and Home share one.
     ("remote_folder.slint", 2),
     // `the_secret_fields_eye_and_the_chip_logo_draw_at_full_size_at_every_scale`, and the check and the spinner:
@@ -780,8 +780,9 @@ const SIZED: [(&str, usize); 18] = [
     ("find.slint", 1),
     ("app.slint", 1),
     ("update.slint", 1),
-    ("dictation_pill.slint", 1),
-    ("dictation_widget.slint", 1),
+    // The chip's clipboard and struck mic share one (`kept_draws_the_clipboard_and_error_the_struck_mic_with_a_failed_edge`)
+    // and the check is the other (`done_draws_the_check_whole_after_450_ms`), ui_tests/dictation_chip.rs.
+    ("tape_chip.slint", 2),
     // The third is "Open in" (rule 1388): `the_launchers_glyphs_and_open_in_draw_at_full_size_at_every_scale`.
     ("panel.slint", 3),
     // The Layers glyph and a row's icon (rule 1384), the same test.

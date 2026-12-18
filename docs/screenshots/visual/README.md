@@ -12,7 +12,8 @@ committed, 21 MB; `sheet.png` and `compare-<scale>.png` are).
     docs/screenshots/visual/numbers.md                           every table
 
 Surfaces: `startup`, `resume`, `sidebar`, `general` (tab strip, tab menu, command help, Settings pages, three theme
-switches, see-through 40), `dictation` (Flare only: the pill listening, with live text, transcribing).
+switches, see-through 40), `dictation` (Flare only: the Tape chip listening and transcribing; until 2026-12-15 the
+pill).
 
 ## How to run it again
 
@@ -174,9 +175,9 @@ from `process.uptime()`, so a few ms apart in kind; PT's tabs are there before i
 - The dictation widget (the second window of "Dictate from any app"): it needs the speech engine and the routing of a
   front window of another app (`dictateAnywhere`'s setup); the tour records `dict.widget` as absent. The pill is
   captured (`dictation/`). Prism Terminal's pill and widget are not captured: they need its speech engine and a real
-  microphone path, and the copy must never open the microphone. Its CSS (`overlay.css`: `rise 160ms
-  cubic-bezier(0.16, 1, 0.3, 1)`, level bar `90ms linear`) matches Flare's `dictation_widget.slint`
-  (160 ms, same curve; 90 ms linear), checked from source.
+  microphone path, and the copy must never open the microphone. Since the 2026-12-15 chip spec Flare's widget no
+  longer follows Prism Terminal's card (`overlay.css`): it is the Tape chip and picker 09 (`dictation_widget.slint`,
+  DIFF-DICT-2 in `docs/parity.md`); the headless scenes `dictation-widget-*` draw it, in any theme with `--theme`.
 - Theme switches: Flare's by the Settings wall (a pick), Prism Terminal's by a stored value and a reload, so the
   "at once" pictures are not the same event; the Flare "at once" picture is taken as the pick returns, which is after
   its own settle wait.

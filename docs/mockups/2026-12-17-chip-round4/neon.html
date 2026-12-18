@@ -1,0 +1,354 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Flare dictation, round 4: neon</title>
+<style>
+:root{--neon-ui:"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;--neon-mono:"Cascadia Mono",Consolas,monospace}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:#17171a;color:#e8e8ec;font:13px/1.45 var(--neon-ui);padding:24px 22px 64px}
+.neon-h1{font-size:19px;font-weight:600;margin:0 0 6px}
+.neon-lead{color:#a9a9b3;margin:0 0 12px;max-width:110ch}
+.neon-controls{display:flex;flex-wrap:wrap;gap:20px;align-items:center;position:sticky;top:0;z-index:5;background:#17171a;padding:10px 0;border-bottom:1px solid #2a2a30;margin-bottom:16px}
+.neon-seg{display:inline-flex;gap:2px;background:#0f0f12;border:1px solid #2a2a30;border-radius:7px;padding:2px}
+.neon-seg button{font:500 12px var(--neon-ui);color:#8d8d97;background:transparent;border:0;border-radius:5px;padding:4px 10px;cursor:pointer}
+.neon-seg button[aria-pressed=true]{background:#2b2b33;color:#fff}
+.neon-lbl{color:#8d8d97;font-size:12px;margin-right:6px}
+.neon-btn{font:500 12px var(--neon-ui);background:#2b2b33;color:#fff;border:1px solid #3a3a44;border-radius:6px;padding:4px 10px;cursor:pointer}
+.neon-vu{display:inline-block;width:110px;height:6px;border-radius:3px;background:#2a2a30;vertical-align:middle;overflow:hidden}
+.neon-vu i{display:block;height:100%;width:0;background:linear-gradient(90deg,#8d5cff,#ff2bd6,#ff6778,#ffba71)}
+.neon-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(560px,1fr));gap:14px}
+.neon-card{border:1px solid #2a2a30;border-radius:10px;background:#111114;padding:10px 12px 12px}
+.neon-card h2{font-size:14px;font-weight:600;margin:0 0 2px}
+.neon-card h2 .neon-num{color:#8d8d97;font-weight:500;margin-right:6px}
+.neon-card p{color:#a9a9b3;font-size:12.5px;margin:0 0 10px;min-height:3.6em}
+.neon-stages{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.neon-stage{position:relative;height:250px;border-radius:7px;overflow:hidden}
+.neon-stage.dark{background:#0c0c0e}
+.neon-stage.light{background:#f6f5f1}
+.neon-stage pre{margin:0;padding:8px 10px;font:11px/1.5 var(--neon-mono);white-space:pre;opacity:.55}
+.neon-stage.dark pre{color:#c9c9d1}
+.neon-stage.light pre{color:#3a3a40}
+.neon-stage canvas{position:absolute;inset:0;width:100%;height:100%}
+</style></head><body>
+<h1 class="neon-h1">Dictation widget, round 4: neon</h1>
+<p class="neon-lead">Glowing gas, liquid light and aurora. Each one is a single object that swells with your voice around a fixed spot, from about 48 px when silent to about 130 px when loud. No outline, no white centre: the colour stays saturated all the way through.</p>
+<div class="neon-controls">
+  <span><span class="neon-lbl">Voice</span><span class="neon-seg" id="neon-voice"></span></span>
+  <span><span class="neon-lbl">State</span><span class="neon-seg" id="neon-state"></span></span>
+  <span><button class="neon-btn" id="neon-mic">Use my mic</button></span>
+  <span><span class="neon-lbl">Level</span><span class="neon-vu"><i id="neon-vu"></i></span></span>
+</div>
+<div class="neon-grid" id="neon-grid"></div>
+<script>
+(function(){
+"use strict";
+// ---------- shared helpers ----------
+const hex=h=>[parseInt(h.slice(1,3),16),parseInt(h.slice(3,5),16),parseInt(h.slice(5,7),16)];
+const PALETTES={
+  listening:["#ff2bd6","#8d5cff","#2ee6ff","#ff6778","#ffba71","#c686ff"].map(hex),
+  working:  ["#5b7cff","#9a5cff","#2ee6ff","#b36bff","#4fb8ff","#7a6cff"].map(hex),
+  done:     ["#00f5a0","#2ee6ff","#7dff7a","#00c2ff","#3dffd0","#5cff9d"].map(hex),
+  error:    ["#ff2d55","#ff7a1a","#ff3fa4","#ff4d4d","#ffa24d","#ff1f6e"].map(hex)
+};
+const clamp=(x,a,b)=>x<a?a:x>b?b:x;
+const smooth=(a,b,x)=>{const t=clamp((x-a)/(b-a),0,1);return t*t*(3-2*t)};
+const fract=x=>x-Math.floor(x);
+const mix=(a,b,k)=>[a[0]+(b[0]-a[0])*k,a[1]+(b[1]-a[1])*k,a[2]+(b[2]-a[2])*k];
+function palAt(pal,u){u=fract(u)*pal.length;const i=Math.floor(u),k=u-i;const a=pal[i],b=pal[(i+1)%pal.length];const s=k*k*(3-2*k);return mix(a,b,s)}
+const PC=[0,0,0];function palInto(pal,u){u=fract(u)*pal.length;const i=Math.floor(u),k=u-i,s=k*k*(3-2*k),a=pal[i],b=pal[(i+1)%pal.length];PC[0]=a[0]+(b[0]-a[0])*s;PC[1]=a[1]+(b[1]-a[1])*s;PC[2]=a[2]+(b[2]-a[2])*s;return PC}
+const rgba=(c,a)=>`rgba(${c[0]|0},${c[1]|0},${c[2]|0},${a})`;
+const TINT_HI=[255,214,248]; // specular glints stay pink-tinted, never pure white
+const INK=[34,6,92];        // deep violet ink for depth, never black
+
+// offscreen buffers
+const off=document.createElement("canvas"),offc=off.getContext("2d");
+const OFF_BOX=320;
+function getOff(dpr){const s=Math.ceil(OFF_BOX*dpr);if(off.width!==s){off.width=s;off.height=s}offc.setTransform(1,0,0,1,0,0);offc.globalCompositeOperation="source-over";offc.globalAlpha=1;offc.filter="none";offc.clearRect(0,0,s,s);offc.setTransform(dpr,0,0,dpr,OFF_BOX/2*dpr,OFF_BOX/2*dpr);return offc}
+const pix=document.createElement("canvas"),pixc=pix.getContext("2d");
+const PIX_N=190,PIX_BOX=240;pix.width=pix.height=PIX_N;const pimg=pixc.createImageData(PIX_N,PIX_N);
+
+// aura: the body itself, blurred once per frame at half size (no additive blending),
+// so glow and body are one thing. Reused for the dark and the light stage.
+const aura=document.createElement("canvas"),aurac=aura.getContext("2d");const AURA_PX=200;aura.width=aura.height=AURA_PX;
+function buildAura(src,box,R){
+  // aura box is 1.22x the body box; blur radius scales with the downsample
+  const k=AURA_PX/(box*1.22);
+  aurac.setTransform(1,0,0,1,0,0);aurac.clearRect(0,0,AURA_PX,AURA_PX);
+  aurac.filter=`blur(${(R*0.42*k).toFixed(1)}px)`;
+  const inner=AURA_PX/1.22,o=(AURA_PX-inner)/2;
+  aurac.drawImage(src,o,o,inner,inner);aurac.filter="none";
+}
+function composite(ctx,src,box,cx,cy,R,P){
+  const dark=P.bg==="dark",g=box*1.22*1.22;
+  ctx.save();ctx.imageSmoothingEnabled=true;
+  ctx.globalAlpha=dark?0.6:0.38;ctx.drawImage(aura,cx-g/2,cy-g/2,g,g);
+  ctx.globalAlpha=1;ctx.drawImage(src,cx-box/2,cy-box/2,box,box);
+  ctx.restore();
+}
+function glyph(ctx,cx,cy,R,P){
+  if(P.state!=="done"&&P.state!=="error")return;
+  const k=smooth(0,0.35,P.stateT);if(k<=0)return;
+  const s=Math.max(14,R*0.62)*(0.7+0.3*k);
+  ctx.save();ctx.translate(cx,cy);ctx.globalAlpha=k;
+  ctx.lineCap="round";ctx.lineJoin="round";ctx.lineWidth=Math.max(3,s*0.16);
+  ctx.strokeStyle="rgba(255,246,253,.96)";ctx.fillStyle="rgba(255,246,253,.96)";
+  ctx.shadowColor=rgba(P.pal[0],0.9);ctx.shadowBlur=8;
+  if(P.state==="done"){
+    const d=smooth(0.05,0.45,P.stateT);ctx.beginPath();
+    const pts=[[-0.42,0.02],[-0.12,0.32],[0.45,-0.3]];
+    ctx.moveTo(pts[0][0]*s,pts[0][1]*s);
+    if(d<0.4){const q=d/0.4;ctx.lineTo((pts[0][0]+(pts[1][0]-pts[0][0])*q)*s,(pts[0][1]+(pts[1][1]-pts[0][1])*q)*s)}
+    else{const q=(d-0.4)/0.6;ctx.lineTo(pts[1][0]*s,pts[1][1]*s);ctx.lineTo((pts[1][0]+(pts[2][0]-pts[1][0])*q)*s,(pts[1][1]+(pts[2][1]-pts[1][1])*q)*s)}
+    ctx.stroke();
+  }else{
+    ctx.beginPath();ctx.moveTo(0,-0.42*s);ctx.lineTo(0,0.1*s);ctx.stroke();
+    ctx.beginPath();ctx.arc(0,0.36*s,ctx.lineWidth*0.62,0,7);ctx.fill();
+  }
+  ctx.restore();
+}
+function blob(c,x,y,r,col,a){const g=c.createRadialGradient(x,y,0,x,y,r);g.addColorStop(0,rgba(col,a));g.addColorStop(0.5,rgba(col,a*0.8));g.addColorStop(1,rgba(col,0));c.fillStyle=g;c.beginPath();c.arc(x,y,r,0,7);c.fill()}
+// diameter from level: ~50 px solid body silent to ~125 px loud (plus aura)
+const diam=P=>54+82*Math.pow(P.lv,0.85)+2*Math.sin(P.t*2.1);
+
+// ---------- variant 1: Plasma Core ----------
+function drawPlasma(P){
+  const R=diam(P)/2,t=P.t,lv=P.lv,pal=P.pal,c=getOff(P.dpr);
+  // body: saturated violet heart into deep indigo glass (no white anywhere)
+  const heart=mix(palAt(pal,0.12+0.04*Math.sin(t*0.7)),pal[1],0.45);
+  let g=c.createRadialGradient(0,0,0,0,0,R*1.05);
+  g.addColorStop(0,rgba(heart,1));g.addColorStop(0.42,rgba(mix(pal[1],INK,0.25),1));
+  g.addColorStop(0.8,rgba(mix(pal[1],INK,0.42),1));g.addColorStop(1,rgba(mix(pal[0],INK,0.5),1));
+  c.fillStyle=g;c.beginPath();c.arc(0,0,R*1.05,0,7);c.fill();
+  // plasma filaments: neon tendrils that wander from the heart to the glass
+  const n=4+Math.round(6*lv),segs=9;
+  c.lineCap="round";c.lineJoin="round";
+  for(let i=0;i<n;i++){
+    const base=i/n*6.283+t*(0.35+0.1*Math.sin(i*2.3))+0.5*Math.sin(t*0.9+i*4.1);
+    const col=pal[[0,2,4,0,5,3][i%6]];
+    const pts=[];let a=base;
+    for(let k=0;k<=segs;k++){
+      const r=R*(0.1+0.84*k/segs);
+      a+=Math.sin(t*(4+lv*5)+i*3.7+k*1.9)*0.16*(0.6+lv)+Math.sin(t*1.3+k*0.7+i)*0.05;
+      pts.push([Math.cos(a)*r,Math.sin(a)*r]);
+    }
+    const path=()=>{c.beginPath();c.moveTo(pts[0][0],pts[0][1]);for(let k=1;k<pts.length-1;k++){const mx=(pts[k][0]+pts[k+1][0])/2,my=(pts[k][1]+pts[k+1][1])/2;c.quadraticCurveTo(pts[k][0],pts[k][1],mx,my)}c.lineTo(pts[segs][0],pts[segs][1])};
+    const flick=0.75+0.25*Math.sin(t*9+i*5.3);
+    c.shadowColor=rgba(col,1);c.shadowBlur=10+8*lv;
+    c.strokeStyle=rgba(col,0.55*flick);c.lineWidth=3+3*lv;path();c.stroke();
+    c.shadowBlur=4;c.strokeStyle=rgba(mix(col,TINT_HI,0.3),0.95*flick);c.lineWidth=1.1+0.9*lv;path();c.stroke();
+    c.shadowBlur=0;
+    blob(c,pts[segs][0],pts[segs][1],R*(0.22+0.1*lv),col,0.7*flick); // contact glow on the glass
+  }
+  blob(c,0,0,R*0.3,heart,0.9);
+  // depth: bottom-right shade + tinted glint
+  c.globalCompositeOperation="source-atop";
+  g=c.createRadialGradient(R*0.5,R*0.55,0,R*0.5,R*0.55,R*1.1);g.addColorStop(0,rgba(INK,0.45));g.addColorStop(1,rgba(INK,0));c.fillStyle=g;c.fillRect(-R*2,-R*2,R*4,R*4);
+  g=c.createRadialGradient(-R*0.38,-R*0.44,0,-R*0.38,-R*0.44,R*0.34);g.addColorStop(0,rgba(TINT_HI,0.5));g.addColorStop(1,rgba(TINT_HI,0));c.fillStyle=g;c.fillRect(-R*2,-R*2,R*4,R*4);
+  // soft edge mask
+  c.globalCompositeOperation="destination-in";
+  g=c.createRadialGradient(0,0,0,0,0,R*1.05);g.addColorStop(0,"#000");g.addColorStop(0.8,"#000");g.addColorStop(1,"rgba(0,0,0,0)");
+  c.fillStyle=g;c.fillRect(-R*2,-R*2,R*4,R*4);
+  return [off,OFF_BOX,R,R];
+}
+
+// ---------- variant 2: Aurora Capsule ----------
+function drawAurora(P){
+  const t=P.t,lv=P.lv,pal=P.pal,c=getOff(P.dpr);
+  const e=Math.pow(lv,0.85),W=60+92*e+2*Math.sin(t*2.1),H=50+26*e+1.5*Math.sin(t*2.1+1),R=H/2;
+  const pill=()=>{c.beginPath();c.roundRect(-W/2,-H/2,W,H,H/2)};
+  // deep saturated sky
+  let g=c.createLinearGradient(-W/2,0,W/2,0);
+  g.addColorStop(0,rgba(mix(palAt(pal,0.1+t*0.03),INK,0.22),1));
+  g.addColorStop(0.5,rgba(mix(palAt(pal,0.3+t*0.03),INK,0.3),1));
+  g.addColorStop(1,rgba(mix(palAt(pal,0.55+t*0.03),INK,0.22),1));
+  c.fillStyle=g;pill();c.fill();
+  // aurora ribbons
+  c.globalCompositeOperation="source-atop";
+  const bands=5;
+  for(let i=0;i<bands;i++){
+    const col=palAt(pal,i/bands+t*0.04),amp=(0.18+0.55*lv)*H*0.5*(0.6+0.4*Math.sin(t*1.3+i)),k=(1.3+i*0.45)/W*3.1,sp=(1.6+i*0.45)*(0.5+lv)*(i%2?1:-1);
+    const off0=(i-(bands-1)/2)*H*0.1;const amp2=Math.min(amp,(H*0.4-Math.abs(off0))/1.25);
+    c.beginPath();
+    for(let x=-W/2-12;x<=W/2+12;x+=3){const y=off0+Math.sin(x*k+t*sp+i*1.7)*amp2+Math.sin(x*k*2.3-t*sp*0.7)*amp2*0.25;x===-W/2-12?c.moveTo(x,y):c.lineTo(x,y)}
+    c.strokeStyle=rgba(col,0.3);c.lineWidth=H*(0.34+0.08*lv);c.stroke();
+    c.strokeStyle=rgba(col,0.65);c.lineWidth=H*(0.16+0.05*lv);c.stroke();
+    c.strokeStyle=rgba(mix(col,TINT_HI,0.35),0.75);c.lineWidth=1.2+1.3*lv;c.stroke();
+  }
+  // glass sheen + lower shade
+  g=c.createLinearGradient(0,-H/2,0,H/2);g.addColorStop(0,rgba(TINT_HI,0.28));g.addColorStop(0.38,rgba(TINT_HI,0));g.addColorStop(0.7,rgba(INK,0));g.addColorStop(1,rgba(INK,0.25));
+  c.fillStyle=g;c.fillRect(-W,-H,W*2,H*2);
+  // soft edge
+  c.globalCompositeOperation="destination-in";c.filter=`blur(${(H*0.1).toFixed(1)}px)`;
+  c.fillStyle="#000";c.beginPath();c.roundRect(-W/2+H*0.06,-H/2+H*0.06,W-H*0.12,H-H*0.12,H/2);c.fill();c.filter="none";
+  return [off,OFF_BOX,R*1.2,R*1.1];
+}
+
+// ---------- variant 3: Liquid Neon (metaballs) ----------
+function drawLiquid(P){
+  const R=diam(P)/2*(1-0.14*P.lv),t=P.t,lv=P.lv,pal=P.pal,N=PIX_N,B=PIX_BOX,d=pimg.data;
+  const balls=[[Math.sin(t*1.1)*R*0.06,Math.cos(t*0.9)*R*0.06,R*(0.6-0.1*lv),pal[1]]];
+  const cols=[pal[0],pal[2],pal[4],pal[5],pal[3]];
+  for(let i=0;i<5;i++){
+    const a=t*(0.6+0.17*i)*(i%2?-1:1)+i*1.2566,o=R*(0.34+0.36*lv)*(0.75+0.25*Math.sin(t*2.2+i*1.3));
+    balls.push([Math.cos(a)*o,Math.sin(a)*o,R*(0.3+0.08*lv+0.04*Math.sin(t*1.7+i)),cols[i]]);
+  }
+  const s=B/N,LX=-0.55,LY=-0.75;
+  for(let py=0;py<N;py++){const y=(py+0.5)*s-B/2;
+    for(let px=0;px<N;px++){const x=(px+0.5)*s-B/2;
+      let f=0,gx=0,gy=0,cr=0,cg=0,cb=0,q=0;
+      for(let b=0;b<balls.length;b++){const bb=balls[b],dx=x-bb[0],dy=y-bb[1],r2=bb[2]*bb[2],dd=dx*dx+dy*dy+r2*0.02,v=r2/dd;f+=v;const v3=v*v*Math.sqrt(v),bc=bb[3];cr+=bc[0]*v3;cg+=bc[1]*v3;cb+=bc[2]*v3;q+=v3;const w=-2*v/dd;gx+=w*dx;gy+=w*dy}
+      const i4=(py*N+px)*4,al=smooth(0.82,1.08,f);
+      if(al<0.004){d[i4+3]=0;continue}
+      let r0=cr/q,g0=cg/q,b0=cb/q;
+      // fake 3D: height rises from the rim inward; normal from the field gradient
+      const h=clamp(1-1/f,0,1),gl=Math.hypot(gx,gy)+1e-6,tilt=1-smooth(0,0.55,h);
+      const nx=-gx/gl*tilt,ny=-gy/gl*tilt;
+      const diff=nx*LX+ny*LY;
+      const k1=clamp(-diff,0,1)*0.5;r0+=(INK[0]-r0)*k1;g0+=(INK[1]-g0)*k1;b0+=(INK[2]-b0)*k1;
+      const k2=Math.pow(clamp(diff,0,1),6)*smooth(0.05,0.25,h)*0.55;r0+=(TINT_HI[0]-r0)*k2;g0+=(TINT_HI[1]-g0)*k2;b0+=(TINT_HI[2]-b0)*k2;
+      d[i4]=r0;d[i4+1]=g0;d[i4+2]=b0;d[i4+3]=al*255;
+    }}
+  pixc.putImageData(pimg,0,0);
+  return [pix,B,R,R];
+}
+
+// ---------- variant 4: Nebula Swirl ----------
+function drawNebula(P){
+  const R=diam(P)/2*1.08,t=P.t,lv=P.lv,pal=P.pal,N=PIX_N,B=PIX_BOX,d=pimg.data,s=B/N;
+  const spin=t*(0.7+1.4*lv);
+  for(let py=0;py<N;py++){const y=(py+0.5)*s-B/2;
+    for(let px=0;px<N;px++){const x=(px+0.5)*s-B/2;
+      const r=Math.hypot(x,y),i4=(py*N+px)*4;
+      if(r>R*1.25){d[i4+3]=0;continue}
+      const th=Math.atan2(y,x);
+      const Re=R*(1+0.05*Math.sin(3*th+t*1.3)+0.1*lv*Math.sin(5*th-t*2.6)+0.05*lv*Math.sin(2*th+t*3.1));
+      const al=1-smooth(Re*0.66,Re*1.03,r);
+      if(al<0.004){d[i4+3]=0;continue}
+      const rr=r/R,sw=th+2.6*rr-spin;
+      const c=palInto(pal,sw/6.283+0.25*rr);let r0=c[0],g0=c[1],b0=c[2];
+      const arm=0.5+0.5*Math.sin(3*sw);
+      let k=(1-arm)*0.33+(1-smooth(0,0.45,rr))*0.3; // shadowed arm gaps + deep heart, not a sun
+      const sd=smooth(0,1.2,(x*0.6+y*0.8)/R);k=k+(1-k)*sd*0.35;
+      r0+=(INK[0]-r0)*k;g0+=(INK[1]-g0)*k;b0+=(INK[2]-b0)*k;
+      const hx=x+R*0.38,hy=y+R*0.42,hk=Math.exp(-(hx*hx+hy*hy)/(R*R*0.09))*0.45;
+      r0+=(TINT_HI[0]-r0)*hk;g0+=(TINT_HI[1]-g0)*hk;b0+=(TINT_HI[2]-b0)*hk;
+      d[i4]=r0;d[i4+1]=g0;d[i4+2]=b0;d[i4+3]=al*255;
+    }}
+  pixc.putImageData(pimg,0,0);
+  return [pix,B,R,R];
+}
+
+const VARIANTS=[
+  {id:"neon-plasma",name:"Plasma Core",draw:drawPlasma,note:"A ball of neon gas with plasma threads that crackle out to its edge as you talk. It swells and the threads multiply with your voice; a deep violet heart keeps the middle rich, not white."},
+  {id:"neon-aurora",name:"Aurora Capsule",draw:drawAurora,note:"A soft capsule of night sky with aurora ribbons flowing through it. Your voice stretches the capsule wider and taller and makes the ribbons wave harder."},
+  {id:"neon-liquid",name:"Liquid Neon",draw:drawLiquid,note:"Drops of liquid light that melt into one glossy body. When you speak the drops push outward, so the body grows and changes shape; silent, they pull back into one small bead."},
+  {id:"neon-nebula",name:"Nebula Swirl",draw:drawNebula,note:"A spinning galaxy of neon arms with a soft, breathing edge. Louder voice makes it bigger, spin faster and its edge ripple."}
+];
+
+// ---------- shared state ----------
+const Q=new URLSearchParams(location.search);
+const S={voice:Q.get("voice")||"cycle",state:Q.get("state")||"listening",frozenT:Q.has("t")?+Q.get("t"):null,level:0,stateStart:0,mic:null};
+const VOICE_FIXED={silent:0.0,talking:0.5,loud:0.95};
+function fakeVoice(t,mode){
+  if(mode==="silent")return 0;
+  if(mode==="loud")return 0.85+0.12*Math.abs(Math.sin(t*7.3))*Math.abs(Math.sin(t*3.1+1));
+  if(mode==="cycle"){const c=t%9;if(c<2.5)return 0;if(c>=6.5)return fakeVoice(t,"loud");}
+  // syllables: bursts at ~4.5 Hz, gated into words
+  const syl=Math.max(0,Math.sin(6.283*4.4*t+1.7*Math.sin(1.3*t)));
+  const word=smooth(-0.35,0.1,Math.sin(6.283*0.42*t)+0.3*Math.sin(2.1*t));
+  return Math.pow(syl,0.6)*(0.45+0.3*Math.sin(0.7*t)+0.15*Math.sin(3.7*t))*word;
+}
+function micLevel(){const {an,buf}=S.mic;an.getFloatTimeDomainData(buf);let s=0;for(let i=0;i<buf.length;i++)s+=buf[i]*buf[i];const rms=Math.sqrt(s/buf.length);const db=20*Math.log10(rms+1e-9);return clamp((db+55)/40,0,1)}
+
+// pal blending between states
+const curPal=PALETTES.listening.map(c=>c.slice());
+function stateParams(t,dt){
+  let st=S.state,stT=(S.frozenT!=null?(t%2.4):(t-S.stateStart));
+  if(st==="done"||st==="error")stT=stT%2.6; // loop the short moment for the demo
+  // voice level
+  let target=S.levelOverride!=null?S.levelOverride:S.mic?micLevel():fakeVoice(t,S.voice);
+  if(S.frozenT!=null&&!S.mic&&S.levelOverride==null)S.level=S.voice in VOICE_FIXED?VOICE_FIXED[S.voice]:target;
+  else{const rate=target>S.level?22:9;S.level+=(target-S.level)*(1-Math.exp(-rate*dt))}
+  let lv=S.level;
+  if(st==="working")lv=0.16+0.05*Math.sin(t*1.6);
+  if(st==="done")lv=0.22+0.38*Math.exp(-stT*4)*smooth(0,0.08,stT);
+  if(st==="error")lv=0.2+0.15*Math.exp(-stT*5);
+  const tp=PALETTES[st]||PALETTES.listening;
+  const k=S.frozenT!=null?1:1-Math.exp(-7*dt);
+  for(let i=0;i<curPal.length;i++){const m=mix(curPal[i],tp[i],k);curPal[i][0]=m[0];curPal[i][1]=m[1];curPal[i][2]=m[2]}
+  const speed=st==="working"?0.45:1;
+  return {state:st,stateT:stT,lv,pal:curPal,tAnim:t*speed};
+}
+
+// ---------- mounting ----------
+const TERM=`$ cargo build --release
+   Compiling flare v0.1.0
+   Compiling flare-agent v0.1.0
+    Finished release in 41.2s
+> add the game mode toggle to the
+  top bar next to the window
+  buttons, and tint the bar
+  orange while it is on
+$ git status
+On branch feat/dictation
+nothing to commit, working tree clean`;
+const stages=[];
+function mount(grid,startNum){
+  VARIANTS.forEach((v,i)=>{
+    const card=document.createElement("div");card.className="neon-card";card.id=v.id;
+    card.innerHTML=`<h2><span class="neon-num">${startNum!=null?startNum+i:"#"}</span>${v.name}</h2><p>${v.note}</p><div class="neon-stages"></div>`;
+    const wrap=card.querySelector(".neon-stages");
+    for(const bg of ["dark","light"]){
+      const st=document.createElement("div");st.className="neon-stage "+bg;
+      st.innerHTML=`<pre>${TERM}</pre><canvas></canvas>`;wrap.appendChild(st);
+      stages.push({v,bg,cv:st.querySelector("canvas")});
+    }
+    grid.appendChild(card);
+  });
+}
+function frame(t,dt,levelOverride){
+  if(levelOverride!=null)S.levelOverride=levelOverride;
+  const base=stateParams(t,dt);
+  const vu=document.getElementById("neon-vu");if(vu)vu.style.width=(S.level*100).toFixed(0)+"%";
+  const dpr=window.devicePixelRatio||1;
+  let shake=0;if(base.state==="error")shake=Math.sin(base.stateT*46)*5*Math.exp(-base.stateT*4);
+  for(const v of VARIANTS){
+    const P={t:base.tAnim,lv:base.lv,pal:base.pal,state:base.state,stateT:base.stateT,dpr};
+    const [src,box,R,gR]=v.draw(P);buildAura(src,box,R); // built once, placed on both stages
+    for(const s of stages){if(s.v!==v)continue;
+      const cv=s.cv,w=cv.clientWidth,h=cv.clientHeight;
+      if(cv.width!==Math.round(w*dpr)||cv.height!==Math.round(h*dpr)){cv.width=Math.round(w*dpr);cv.height=Math.round(h*dpr)}
+      const ctx=cv.getContext("2d");ctx.setTransform(1,0,0,1,0,0);ctx.clearRect(0,0,cv.width,cv.height);ctx.setTransform(dpr,0,0,dpr,0,0);
+      const cx=w-95+shake,cy=h-95;P.bg=s.bg;
+      composite(ctx,src,box,cx,cy,R,P);glyph(ctx,cx,cy,gR,P);
+    }
+  }
+}
+function seg(id,items,key,onset){
+  const el=document.getElementById(id);if(!el)return;
+  const upd=()=>el.querySelectorAll("button").forEach(b=>b.setAttribute("aria-pressed",b.dataset.k===S[key]));
+  for(const [k,n] of items){const b=document.createElement("button");b.textContent=n;b.dataset.k=k;b.onclick=()=>{S[key]=k;onset&&onset();upd()};el.appendChild(b)}
+  upd();
+}
+function controls(){
+  seg("neon-voice",[["cycle","Cycle"],["silent","Silent"],["talking","Talking"],["loud","Loud"]],"voice");
+  seg("neon-state",[["listening","Listening"],["working","Working"],["done","Done"],["error","Error"]],"state",()=>{S.stateStart=performance.now()/1000});
+  const mb=document.getElementById("neon-mic");
+  if(mb)mb.onclick=async()=>{try{const stream=await navigator.mediaDevices.getUserMedia({audio:true});const ac=new AudioContext();const an=ac.createAnalyser();an.fftSize=1024;ac.createMediaStreamSource(stream).connect(an);S.mic={an,buf:new Float32Array(an.fftSize)};mb.textContent="Mic on"}catch(e){mb.textContent="Mic blocked"}};
+}
+function run(){
+  if(Q.has("measure")){let out="size";for(const v of VARIANTS){for(const lv of [0,0.95]){const P={t:3,lv,pal:PALETTES.listening,state:"listening",stateT:0,dpr:1};const [src,box]=v.draw(P);const c=src.getContext("2d"),W=src.width,dd=c.getImageData(0,0,W,src.height).data;let x0=W,x1=0,y0=W,y1=0;for(let y=0;y<src.height;y++)for(let x=0;x<W;x++)if(dd[(y*W+x)*4+3]>128){if(x<x0)x0=x;if(x>x1)x1=x;if(y<y0)y0=y;if(y>y1)y1=y}const k=box/W;out+=` | ${v.name} lv${lv}: ${((x1-x0)*k).toFixed(0)}x${((y1-y0)*k).toFixed(0)}`}}document.title=out;return}
+  if(Q.has("bench")){const n=60,t0=performance.now();for(let i=0;i<n;i++)frame(1+i/60,1/60);let out="bench "+((performance.now()-t0)/n).toFixed(1)+" ms/frame";for(const v of VARIANTS){const P={t:1,lv:0.9,pal:curPal,state:"listening",stateT:0,dpr:window.devicePixelRatio||1};const a=performance.now();for(let i=0;i<30;i++){P.t=1+i/60;const r=v.draw(P);buildAura(r[0],r[1],r[2])}out+=" | "+v.name+" "+((performance.now()-a)/30).toFixed(1)}document.title=out;return}
+  if(S.frozenT!=null){frame(S.frozenT,0);return}
+  let last=performance.now()/1000;
+  const loop=()=>{const now=performance.now()/1000;frame(now,Math.min(0.05,now-last));last=now;requestAnimationFrame(loop)};
+  requestAnimationFrame(loop);
+}
+// export for the assembler
+window.NeonWidgets={variants:VARIANTS,palettes:PALETTES,state:S,mount,frame,controls,run};
+const grid=document.getElementById("neon-grid");
+if(grid&&!window.NEON_NO_AUTOMOUNT){mount(grid,1);controls();run()}
+})();
+</script>
+</body></html>

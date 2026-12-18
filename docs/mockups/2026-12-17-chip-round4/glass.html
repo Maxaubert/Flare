@@ -1,0 +1,373 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Flare dictation, round 4: glass</title>
+<style>
+.glass-page{margin:0;background:#17171a;color:#e8e8ec;font:13px/1.45 "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;padding:20px 22px 60px}
+.glass-page *{box-sizing:border-box}
+.glass-h1{font-size:19px;font-weight:600;margin:0 0 4px}
+.glass-lead{color:#a9a9b3;margin:0 0 10px;max-width:110ch}
+.glass-bar{display:flex;flex-wrap:wrap;gap:18px;align-items:center;position:sticky;top:0;z-index:5;background:#17171a;padding:10px 0;border-bottom:1px solid #2a2a30;margin-bottom:16px}
+.glass-lbl{color:#8d8d97;font-size:12px;margin-right:6px}
+.glass-seg{display:inline-flex;gap:2px;background:#0f0f12;border:1px solid #2a2a30;border-radius:7px;padding:2px}
+.glass-seg button,.glass-mic{font:500 12px "Segoe UI",system-ui,sans-serif;color:#8d8d97;background:transparent;border:0;border-radius:5px;padding:4px 10px;cursor:pointer}
+.glass-seg button[aria-pressed=true]{background:#2b2b33;color:#fff}
+.glass-mic{border:1px solid #2a2a30;background:#0f0f12;color:#c9c9d1}
+.glass-vu{display:inline-block;width:110px;height:6px;border-radius:3px;background:#2a2a30;vertical-align:middle;overflow:hidden}
+.glass-vu i{display:block;height:100%;width:0;background:linear-gradient(90deg,#3f8cff,#9b5cff,#ff3fa4,#ff9a3c)}
+.glass-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(520px,1fr));gap:14px}
+.glass-card{border:1px solid #2a2a30;border-radius:10px;background:#111114;padding:10px 12px 12px}
+.glass-card h2{font-size:14px;font-weight:600;margin:0 0 2px}
+.glass-num{color:#8d8d97;font-weight:500;margin-right:6px}
+.glass-card p{color:#a9a9b3;font-size:12.5px;margin:0 0 10px;min-height:3.6em}
+.glass-stages{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.glass-stage{position:relative;height:250px;border-radius:7px;overflow:hidden}
+.glass-stage.glass-dark{background:#0c0c0e}
+.glass-stage.glass-light{background:#f6f5f1}
+.glass-stage pre{margin:0;padding:8px 10px;font:11px/1.5 "Cascadia Mono",Consolas,monospace;white-space:pre;opacity:.55}
+.glass-dark pre{color:#c9c9d1}
+.glass-light pre{color:#3a3a40}
+.glass-stage canvas{position:absolute;inset:0;width:100%;height:100%}
+.glass-err{position:absolute;left:10px;bottom:10px;color:#ff6778;font-size:12px}
+</style></head>
+<body class="glass-page">
+<h1 class="glass-h1">Dictation widget, round 4: glass</h1>
+<p class="glass-lead">Material and depth. Each widget is one solid object with colour inside it, not a light bulb. It sits about 95 px from the bottom right corner and swells from about 48 px in silence to about 130 px when you are loud, with a soft coloured aura that hugs it (no outline, no gap). Try the Voice and State buttons, or "Use my mic".</p>
+<div class="glass-bar" id="glass-bar">
+  <div><span class="glass-lbl">Voice</span><span class="glass-seg" id="glass-voice">
+    <button data-v="cycle">Cycle</button><button data-v="silent">Silent</button><button data-v="talking">Talking</button><button data-v="loud">Loud</button></span></div>
+  <div><button class="glass-mic" id="glass-mic">Use my mic</button></div>
+  <div><span class="glass-lbl">Level</span><span class="glass-vu"><i id="glass-vu"></i></span></div>
+  <div><span class="glass-lbl">State</span><span class="glass-seg" id="glass-state">
+    <button data-s="listening">Listening</button><button data-s="working">Working</button><button data-s="done">Done</button><button data-s="error">Error</button></span></div>
+</div>
+<div class="glass-grid" id="glass-root"></div>
+
+<script>
+(function(){
+'use strict';
+/* ---------- shared GLSL ---------- */
+const HEAD = `
+precision highp float;
+uniform vec2 u_c; uniform float u_R; uniform float u_time; uniform float u_level;
+uniform float u_state; uniform float u_st; uniform float u_fade; uniform float u_sq;
+uniform vec3 u_p0; uniform vec3 u_p1; uniform vec3 u_p2; uniform vec3 u_p3;
+float hash(vec2 p){ return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453); }
+float noise(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.-2.*f);
+  return mix(mix(hash(i),hash(i+vec2(1,0)),f.x), mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),f.x), f.y); }
+float fbm(vec2 p){ float s=0., a=.5; for(int i=0;i<4;i++){ s+=a*noise(p); p=p*2.03+vec2(1.7,9.2); a*=.5; } return s; }
+vec3 sat(vec3 c,float s){ float l=dot(c,vec3(.299,.587,.114)); return mix(vec3(l),c,s); }
+/* hue-safe tone map: never clips toward white, scales by the brightest channel */
+vec3 tm(vec3 c){ c=max(c,0.); float m=max(c.r,max(c.g,c.b)); return m>1.? c/m : c; }
+vec3 pal(float x){ x=fract(x)*4.; float f=smoothstep(0.,1.,fract(x));
+  if(x<1.) return mix(u_p0,u_p1,f); if(x<2.) return mix(u_p1,u_p2,f); if(x<3.) return mix(u_p2,u_p3,f); return mix(u_p3,u_p0,f); }
+bool isWork(){ return u_state>.5 && u_state<1.5; }
+float workArc(vec2 p){ if(!isWork()) return 0.; float a=atan(p.y,p.x); return pow(.5+.5*cos(a+u_time*3.4),9.)+.6*pow(.5+.5*cos(a+u_time*3.4+3.1416),14.); }
+float seg(vec2 p,vec2 a,vec2 b){ vec2 pa=p-a, ba=b-a; float h=clamp(dot(pa,ba)/max(dot(ba,ba),1e-5),0.,1.); return length(pa-ba*h); }
+/* glyph distance for Done (check) and Error (!) */
+float glyphD(vec2 p){
+  if(u_state>1.5 && u_state<2.5){
+    float pr=clamp((u_st-.12)/.38,0.,1.); if(pr<=0.) return 9.;
+    vec2 a=vec2(-.36,.02), b=vec2(-.11,-.24), c=vec2(.38,.27);
+    float d1=seg(p,a,mix(a,b,clamp(pr/.35,0.,1.)));
+    float d2= pr>.35 ? seg(p,b,mix(b,c,clamp((pr-.35)/.65,0.,1.))) : 9.;
+    return min(d1,d2);
+  }
+  if(u_state>2.5){ return min(seg(p,vec2(0.,.38),vec2(0.,-.04)), length(p-vec2(0.,-.27))); }
+  return 9.;
+}
+vec3 applyGlyph(vec3 col, vec2 p){
+  float gd=glyphD(p); if(gd>8.) return col;
+  float aa=1.6/u_R; float w=.085;
+  float sh=smoothstep(w+.16,w,gd);             /* soft tinted shadow so the glyph reads on any body */
+  col=mix(col,col*.35,sh*.55);
+  vec3 gc = u_state<2.5 ? vec3(.86,1.,.94) : vec3(1.,.9,.9);
+  return mix(col,gc,smoothstep(w+aa,w-aa,gd));
+}
+vec4 finish(vec3 body,float bodyA,vec3 glowC,float glowA){
+  body=tm(body); glowC=tm(glowC);
+  vec3 c=body*bodyA+glowC*glowA*(1.-bodyA); float a=bodyA+glowA*(1.-bodyA);
+  return vec4(c,a)*u_fade;
+}
+`;
+
+/* ---------- the four variants ---------- */
+const VARIANTS = [
+{ id:'inkorb', name:'Ink Orb',
+  note:'A ball of dark smoked glass with living colour swirling inside it, like ink dropped in water. Your voice makes it swell and stirs the colours faster; the rim catches a rainbow and bleeds a soft aura of the same colour.',
+  frag:`
+void main(){
+  vec2 p=(gl_FragCoord.xy-u_c)/u_R; float d=length(p); float L=u_level, t=u_time;
+  float z=sqrt(max(0.,1.-d*d));
+  float sp=t*(.4+1.4*L)+(isWork()? t*.9:0.);
+  vec2 q=p*(1.+.3*(1.-z));
+  q+=.28*vec2(fbm(q*2.1+vec2(sp*.6,0.)),fbm(q*2.1-vec2(0.,sp*.5)))-.14;
+  vec3 inner=vec3(.025,.018,.06);
+  float k=.6+.55*L, s=7.5-3.5*L;
+  vec2 o0=.42*vec2(cos(sp*.80+0.),sin(sp*1.00+0.)); float w0=exp(-dot(q-o0,q-o0)*s);
+  vec2 o1=.42*vec2(cos(sp*1.01+1.9),sin(sp*1.13+2.6)); float w1=exp(-dot(q-o1,q-o1)*s);
+  vec2 o2=.42*vec2(cos(sp*1.22+3.8),sin(sp*1.26+5.2)); float w2=exp(-dot(q-o2,q-o2)*s);
+  vec2 o3=.42*vec2(cos(sp*1.43+5.7),sin(sp*1.39+7.8)); float w3=exp(-dot(q-o3,q-o3)*s);
+  float ws=w0+w1+w2+w3+1e-3;
+  vec3 mixc=(u_p0*w0+u_p1*w1+u_p2*w2+u_p3*w3)/ws;     /* weighted blend: overlaps stay saturated */
+  inner+=sat(mixc,1.35)*smoothstep(0.,1.1,ws)*k;
+  inner+=sat(pal(atan(q.y,q.x)/6.2832+sp*.05),1.3)*.14;
+  float rib=sin((q.x*2.+q.y*1.3)*3.2+fbm(q*2.5+sp)*5.+sp*1.5); rib=pow(.5+.5*rib,14.)*(.25+.55*L);
+  float ang=atan(p.y,p.x)/6.2832;
+  inner+=sat(pal(ang+sp*.05),1.3)*rib*z;
+  inner*=(.5+.5*z)*(.8+.25*p.y);
+  float fr=pow(1.-z,2.4);
+  vec3 rimC=sat(pal(ang+t*.07),1.3);
+  vec3 col=inner+rimC*fr*(1.25+.6*L)+rimC*workArc(p)*(.25+fr)*1.6;
+  vec2 h=(p-vec2(-.34,.45))*vec2(1.,1.7); col+=mix(u_p0,vec3(1.),.4)*exp(-dot(h,h)*20.)*.75;
+  vec2 h2=(p-vec2(.3,-.52))*vec2(1.,2.2); col+=u_p2*exp(-dot(h2,h2)*14.)*.35;
+  col=sat(col,1.2);
+  col=applyGlyph(col,p);
+  float bodyA=smoothstep(1.,.9,d);
+  float glowA=exp(-max(d-.9,0.)*3.4)*(.34+.4*L);
+  gl_FragColor=finish(col,bodyA,rimC*1.15,glowA);
+}`},
+{ id:'oilslick', name:'Oil Slick',
+  note:'A dark bubble covered in a moving film of oil-slick rainbow, the way petrol shines on wet asphalt. Talking makes the bands spread, brighten and flow; the edge melts into a rainbow aura instead of a line.',
+  frag:`
+void main(){
+  vec2 p=(gl_FragCoord.xy-u_c)/u_R; float L=u_level, t=u_time; float a=atan(p.y,p.x);
+  float wob=1.+(.015+.06*L)*sin(3.*a+t*1.3)*sin(t*.7+2.*a);
+  float d=length(p)/wob; float z=sqrt(max(0.,1.-d*d));
+  float sp=t*(.25+1.1*L)+(isWork()? t*.6:0.);
+  vec2 q=p*.85/(.55+.45*z);
+  vec2 w=vec2(fbm(q+vec2(sp*.7,.3*sp)),fbm(q*1.2-vec2(.2*sp,sp*.7)));
+  float th=.45*dot(q,vec2(cos(sp*.3),sin(sp*.3)))+fbm(q*.8+1.2*w)*.8+(1.-z)*.4+sp*.07;
+  vec3 ir=sat(pal(th),1.45);
+  vec3 ir2=sat(pal(th+.5),1.45);
+  float fr=pow(1.-z,1.5);
+  float cont=pow(.5+.5*sin(th*12.5664+z*3.),4.);              /* thin-film contour lines */
+  vec3 base=vec3(.028,.02,.055);
+  vec3 col=base+ir*(.2+.5*fr+.35*L)+ir2*cont*(.35+.5*L)*(.4+.6*z);
+  col+=ir*workArc(p)*(.3+fr)*1.6;
+  vec2 h=(p-vec2(-.35,.43))*vec2(1.,1.8); col+=mix(ir,vec3(1.),.35)*exp(-dot(h,h)*24.)*.6;
+  col=applyGlyph(col,p);
+  float bodyA=smoothstep(1.,.88,d);
+  vec3 gC=sat(pal(a/6.2832-t*.1+th*.15),1.35);
+  float glowA=exp(-max(d-.9,0.)*3.1)*(.32+.42*L);
+  gl_FragColor=finish(col,bodyA,gC*1.1,glowA);
+}`},
+{ id:'chrome', name:'Liquid Chrome',
+  note:'A drop of dark liquid metal that reflects a rainbow studio around it, like T-1000 chrome lit with neon. Your voice makes it swell and ripple at the edge, and the coloured reflections slide around it.',
+  frag:`
+vec3 env(vec3 r,float t){
+  float az=atan(r.x,r.z)/6.2832; float el=r.y;
+  vec3 c=mix(sat(u_p0,1.3)*.32,vec3(.22,.19,.32),smoothstep(-1.,1.,el));
+  float e1=(el-.1)/.26, e2=(el+.55)/.22;
+  c+=sat(pal(az+t*.06),1.4)*1.3*exp(-e1*e1);
+  c+=sat(pal(az+.45-t*.04),1.4)*1.0*exp(-e2*e2);
+  c+=sat(pal(az*2.+.25+t*.05),1.4)*.5*smoothstep(.3,1.,-r.z);
+  c+=mix(u_p3,vec3(1.),.3)*.55*smoothstep(.55,.95,el)*smoothstep(.7,.0,abs(r.x));
+  return c;
+}
+void main(){
+  vec2 p=(gl_FragCoord.xy-u_c)/u_R; float L=u_level, t=u_time; float a=atan(p.y,p.x);
+  float amp=.02+.07*L;
+  float rr=1.+amp*(.5*sin(3.*a+t*1.9)+.3*sin(5.*a-t*2.6)+.2*sin(2.*a+t*1.2));
+  float d=length(p)/rr; float z=sqrt(max(0.,1.-d*d));
+  vec2 rip=(vec2(fbm(p*2.+t*.8),fbm(p*2.-t*.7))-.5)*(.1+.35*L);
+  vec3 n=normalize(vec3(p/rr+rip*z,z));
+  float wt=t*(.6+1.2*L)+(isWork()? t*1.5:0.);
+  vec3 r=reflect(vec3(0.,0.,-1.),n);
+  vec3 col=env(r,wt)*(.85+.25*L);
+  float fr=pow(1.-z,3.);
+  col+=sat(pal(a/6.2832+wt*.08),1.3)*fr*(.6+.5*L);
+  col+=sat(pal(a/6.2832+wt*.08),1.3)*workArc(p)*(.3+fr)*1.5;
+  col=sat(col,1.2);
+  col=applyGlyph(col,p);
+  float bodyA=smoothstep(1.,.9,d);
+  vec3 gC=sat(pal(a/6.2832+wt*.08),1.35);
+  float glowA=exp(-max(d-.9,0.)*3.6)*(.3+.42*L);
+  gl_FragColor=finish(col,bodyA,gC*1.1,glowA);
+}`},
+{ id:'gel', name:'Gummy Gel',
+  note:'A soft drop of candy-coloured gel, lit from inside, with tiny bubbles drifting up through it. It squashes and bounces as it swells with your voice, and its inner core glows brighter (but never white) when you are loud.',
+  frag:`
+void main(){
+  vec2 p=(gl_FragCoord.xy-u_c)/u_R; float L=u_level, t=u_time;
+  p.x/=(1.+u_sq); p.y/=(1.-u_sq);
+  float a=atan(p.y,p.x);
+  float rr=1.+(.012+.04*L)*sin(2.*a+t*2.)+.02*L*sin(4.*a-t*3.);
+  float d=length(p)/rr; float z=sqrt(max(0.,1.-d*d));
+  float g=smoothstep(-1.1,1.1,p.y-p.x*.35+.25*sin(t*.5));
+  vec3 gel=sat(mix(u_p1,u_p0,g),1.25);
+  vec3 col=gel*(.22+.28*z)*(.75+.3*p.y);
+  vec2 cp=(p-vec2(.2,-.4))*vec2(1.,1.4); col+=sat(u_p2,1.3)*exp(-dot(cp,cp)*4.)*(.6+.8*L);
+  float core=exp(-d*d*(4.5-2.3*L))*(.15+.7*L); col+=sat(mix(u_p1,u_p2,.45),1.3)*core;
+  for(int i=0;i<7;i++){
+    float fi=float(i);
+    vec2 bp=vec2((hash(vec2(fi,1.))-.5)*1.1+.06*sin(t*1.3+fi), fract(hash(vec2(fi,7.))+t*(.09+.05*hash(vec2(fi,3.)))*(1.+1.5*L))*2.-1.);
+    bp*= .8;
+    float br=.05+.05*hash(vec2(fi,5.));
+    float bd=length(p-bp);
+    col+=mix(gel,vec3(1.),.45)*.6*smoothstep(br*.35,0.,abs(bd-br))*z+mix(gel,vec3(1.),.6)*.5*exp(-dot(p-bp-vec2(-.4,.4)*br,p-bp-vec2(-.4,.4)*br)/(br*br*.08))*z;
+  }
+  col+=gel*pow(1.-z,1.8)*1.1;
+  col+=sat(pal(a/6.2832+t*.1),1.3)*workArc(p)*(.25+pow(1.-z,2.))*1.5;
+  vec2 hp=(p-vec2(-.3,.47))*vec2(1.,2.); col+=mix(gel,vec3(1.),.5)*exp(-dot(hp,hp)*16.)*.8;
+  col=sat(col,1.15);
+  col=applyGlyph(col,p);
+  float bodyA=smoothstep(1.,.9,d);
+  float glowA=exp(-max(d-.9,0.)*3.4)*(.34+.4*L);
+  gl_FragColor=finish(col,bodyA,gel*1.2,glowA);
+}`},
+];
+
+/* ---------- palettes per state ---------- */
+const hex=h=>[1,3,5].map(i=>parseInt(h.substr(i,2),16)/255);
+const PAL = {
+  listening:['#9b5cff','#ff3fa4','#ff9a3c','#3f8cff'].map(hex),
+  working:  ['#6a5cff','#3fc8ff','#b46bff','#4f7bff'].map(hex),
+  done:     ['#18e6a0','#2fd0ff','#7dff5c','#12c99a'].map(hex),
+  error:    ['#ff2d55','#ff6a3d','#ff2f8a','#ff9a3c'].map(hex),
+};
+const STATES={listening:0,working:1,done:2,error:3};
+
+/* ---------- inputs ---------- */
+const Q=new URLSearchParams(location.search);
+const FREEZE=Q.has('t')?parseFloat(Q.get('t')):null;
+const LEVEL_OVERRIDE=Q.has('level')?parseFloat(Q.get('level')):null;
+let voice=Q.get('voice')||'cycle';
+let state=Q.get('state')||'listening';
+let stateStart=performance.now()/1000;
+let level=0, micAn=null, micBuf=null, extLevel=null;
+const fr=x=>x-Math.floor(x);
+const h1=n=>fr(Math.sin(n*127.1+3.7)*43758.5453);
+function fakeTarget(t,mode){
+  if(mode==='cycle'){ const c=t%14; mode=c<4?'silent':c<10?'talking':'loud'; }
+  if(mode==='silent') return .03+.015*Math.sin(t*3.1);
+  const rate=4.3, k=Math.floor(t*rate), ph=t*rate-k;
+  const amp= mode==='loud' ? .8+.2*h1(k) : .4+.3*h1(k);
+  const gap= mode==='loud' ? 1 : ((t%2.7)/2.7>.84 ? .06 : 1);
+  const env=Math.pow(Math.sin(Math.PI*Math.min(1,ph*1.15)),.7);
+  return Math.max(.03,amp*env*gap);
+}
+function micTarget(){
+  micAn.getFloatTimeDomainData(micBuf); let s=0; for(const v of micBuf) s+=v*v;
+  const db=20*Math.log10(Math.sqrt(s/micBuf.length)+1e-9);
+  return Math.min(1,Math.max(0,(db+55)/40));
+}
+const follow=(l,tg,dt)=>l+(tg-l)*(1-Math.exp(-(tg>l?22:9)*dt));
+
+/* ---------- WebGL per stage ---------- */
+const VS='attribute vec2 a;void main(){gl_Position=vec4(a,0.,1.);}';
+const stages=[];
+function mountStage(stageEl,variant){
+  const cv=document.createElement('canvas'); stageEl.appendChild(cv);
+  const gl=cv.getContext('webgl',{premultipliedAlpha:true,alpha:true,antialias:false,preserveDrawingBuffer:true});
+  if(!gl){ const e=document.createElement('div'); e.className='glass-err'; e.textContent='WebGL unavailable'; stageEl.appendChild(e); return; }
+  const sh=(type,src)=>{const s=gl.createShader(type); gl.shaderSource(s,src); gl.compileShader(s);
+    if(!gl.getShaderParameter(s,gl.COMPILE_STATUS)) { console.error(variant.id,gl.getShaderInfoLog(s)); } return s;};
+  const pr=gl.createProgram(); gl.attachShader(pr,sh(gl.VERTEX_SHADER,VS)); gl.attachShader(pr,sh(gl.FRAGMENT_SHADER,HEAD+variant.frag)); gl.linkProgram(pr);
+  if(!gl.getProgramParameter(pr,gl.LINK_STATUS)) console.error(variant.id,gl.getProgramInfoLog(pr));
+  gl.useProgram(pr);
+  const b=gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER,b); gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,3,-1,-1,3]),gl.STATIC_DRAW);
+  const al=gl.getAttribLocation(pr,'a'); gl.enableVertexAttribArray(al); gl.vertexAttribPointer(al,2,gl.FLOAT,false,0,0);
+  const U={}; ['u_c','u_R','u_time','u_level','u_state','u_st','u_fade','u_sq','u_p0','u_p1','u_p2','u_p3'].forEach(n=>U[n]=gl.getUniformLocation(pr,n));
+  stages.push({cv,gl,U});
+}
+function drawAll(f){
+  const dpr=window.devicePixelRatio||1;
+  for(const s of stages){
+    const {cv,gl,U}=s; const W=Math.round(cv.clientWidth*dpr), H=Math.round(cv.clientHeight*dpr);
+    if(cv.width!==W||cv.height!==H){cv.width=W;cv.height=H;}
+    gl.viewport(0,0,W,H); gl.clearColor(0,0,0,0); gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.uniform2f(U.u_c,W-(95-f.dx)*dpr,95*dpr); gl.uniform1f(U.u_R,f.R*dpr);
+    gl.uniform1f(U.u_time,f.t); gl.uniform1f(U.u_level,f.L); gl.uniform1f(U.u_state,f.state);
+    gl.uniform1f(U.u_st,f.st); gl.uniform1f(U.u_fade,f.fade); gl.uniform1f(U.u_sq,f.sq);
+    f.pal.forEach((c,i)=>gl.uniform3f(U['u_p'+i],c[0],c[1],c[2]));
+    gl.drawArrays(gl.TRIANGLES,0,3);
+  }
+}
+
+/* ---------- frame state ---------- */
+let pal=PAL[state].map(c=>c.slice());
+let Rs=24, Rv=0;
+function sizeFor(L){ return 24+40*Math.pow(L,.85); }   /* 48 px silent .. 128 px loud body */
+function frameAt(t,dt){
+  const st=STATES[state]; let stT=(FREEZE!==null? t : t-stateStart);
+  let R, dx=0, fade=1, L=level, st2=stT;
+  if(st===0){ R=sizeFor(L); }
+  else if(st===1){ L=.22+.06*Math.sin(t*1.7); R=31+2.5*Math.sin(t*2.2); }
+  else if(st===2){ const c=stT%2.8; st2=c; L=.5*Math.exp(-c*1.5)+.15;
+    R=30+14*(1-Math.exp(-c*7)*Math.cos(c*13));
+    if(c>2.2){ const k=(c-2.2)/.6; fade=1-k; R*=1-.45*k; } }
+  else { const c=stT%3; L=.25; R=33; dx=Math.sin(c*55)*Math.exp(-c*6)*7; }
+  return {t,L,R,dx,fade,state:st,st:st2};
+}
+function lerpPal(dt){ const tg=PAL[state]; const k=1-Math.exp(-7*dt); pal.forEach((c,i)=>c.forEach((v,j)=>c[j]=v+(tg[i][j]-v)*k)); }
+function setPressed(){ document.querySelectorAll('#glass-voice button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.v===voice));
+  document.querySelectorAll('#glass-state button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.s===state)); }
+
+let last=performance.now()/1000;
+function tick(){
+  const now=performance.now()/1000; const dt=Math.min(.05,now-last); last=now;
+  let t=now;
+  if(FREEZE!==null){
+    t=FREEZE; level=0; for(let x=0;x<FREEZE;x+=1/120) level=follow(level,fakeTarget(x,voice),1/120);
+    if(LEVEL_OVERRIDE!==null) level=LEVEL_OVERRIDE;
+    pal=PAL[state].map(c=>c.slice()); Rs=null;
+  } else {
+    if(extLevel) level=Math.min(1,Math.max(0,extLevel()));
+    else { const tg=micAn?micTarget():fakeTarget(t,voice); level=follow(level,tg,dt); }
+    lerpPal(dt);
+  }
+  const f=frameAt(t,dt);
+  /* spring on size: gives the gel its squash and every widget a little life */
+  if(Rs===null){ Rs=f.R; Rv=0; }
+  else { const acc=(f.R-Rs)*260-Rv*17; Rv+=acc*dt; Rs+=Rv*dt; f.R=Rs; }
+  f.sq=Math.max(-.13,Math.min(.13,Rv/420)); f.pal=pal;
+  drawAll(f);
+  const vu=document.getElementById('glass-vu'); if(vu) vu.style.width=(level*100).toFixed(1)+'%';
+  if(FREEZE===null) requestAnimationFrame(tick); else { Rs=null; setTimeout(tick,250); }
+}
+
+const TERM=`$ cargo build --release
+   Compiling flare-term v0.42.0
+   Compiling flare-dictation v0.9.3
+    Finished release [optimized] in 41.2s
+$ git status
+On branch feat/dictation-glass
+Changes not staged for commit:
+  modified:   crates/dictation/src/widget.rs
+  modified:   ui/dictation.slint
+$ flare --dictate
+listening... "move the widget a bit to the left
+and make the glow follow my voice"
+$ _`;
+
+function mountAll(root){
+  VARIANTS.forEach((v,i)=>{
+    const card=document.createElement('section'); card.className='glass-card'; card.dataset.variant=v.id;
+    card.innerHTML=`<h2><span class="glass-num">#${i+1}</span>${v.name}</h2><p>${v.note}</p>
+      <div class="glass-stages"><div class="glass-stage glass-dark"><pre></pre></div><div class="glass-stage glass-light"><pre></pre></div></div>`;
+    card.querySelectorAll('pre').forEach(p=>p.textContent=TERM);
+    root.appendChild(card);
+    card.querySelectorAll('.glass-stage').forEach(s=>mountStage(s,v));
+  });
+}
+function wire(){
+  document.querySelectorAll('#glass-voice button').forEach(b=>b.onclick=()=>{voice=b.dataset.v; setPressed();});
+  document.querySelectorAll('#glass-state button').forEach(b=>b.onclick=()=>{state=b.dataset.s; stateStart=performance.now()/1000; setPressed();});
+  const mb=document.getElementById('glass-mic');
+  mb.onclick=async()=>{ try{ const st=await navigator.mediaDevices.getUserMedia({audio:true}); const ac=new AudioContext();
+      micAn=ac.createAnalyser(); micAn.fftSize=1024; micBuf=new Float32Array(micAn.fftSize); ac.createMediaStreamSource(st).connect(micAn);
+      mb.textContent='Mic on'; } catch(e){ mb.textContent='Mic blocked'; } };
+  setPressed();
+}
+
+/* export for the assembler: GlassWidgets.mount(rootEl) builds the 4 cards, start() runs the loop; controls are optional.
+   Note: uses one WebGL context per stage (8 in total). */
+window.GlassWidgets={variants:VARIANTS, mount:mountAll, start:tick,
+  setVoice:v=>{voice=v;setPressed();}, setState:s=>{state=s;stateStart=performance.now()/1000;setPressed();},
+  /* pass a function returning an already-smoothed 0..1 level (shared meter); null restores the built-in source */
+  setLevelSource:fn=>{ extLevel=fn; }};
+if(document.getElementById('glass-root')){ mountAll(document.getElementById('glass-root')); wire(); tick(); }
+})();
+</script>
+</body></html>

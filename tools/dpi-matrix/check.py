@@ -49,11 +49,11 @@ SCENE_SIZE = {
     # reads this table): the tab mark on a strip and on the sidebar, and the widget card at each face's height.
     "dictation-mark-strip": (400, 36),
     "dictation-mark-sidebar": (260, 148),
-    "dictation-widget-listening": (480, 196),
-    "dictation-widget-starting": (480, 196),
-    "dictation-widget-pick": (480, 400),
-    "dictation-widget-sent": (480, 104),
-    "dictation-widget-warning": (480, 104),
+    "dictation-widget-listening": (80, 72),
+    "dictation-widget-starting": (80, 72),
+    "dictation-widget-pick": (312, 224),
+    "dictation-widget-sent": (80, 72),
+    "dictation-widget-warning": (320, 112),
 }
 # `badge` is a contact sheet of every taskbar disc at its own scales, not a window: --scale does not apply.
 NOT_WINDOWS = {"badge"}

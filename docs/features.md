@@ -854,6 +854,23 @@ tag `v<version>` with no in-place replacement (D15), and the placeholder icon (D
 - **Numbers** (engine start, a Base pass, a Parakeet host pass) are measured by Task 37 on the full e2e run. They are
   not measured at this commit, so this entry gives none yet.
 
+## Dictation look: Swelling blob, Lava, Living pill and six more (2026-12-17, 2026-12-18)
+
+- **Settings, Dictation, While dictating, "Dictation look"** picks how the dictation chip looks, in a tab and in the
+  any-app widget: Swelling blob (the default), Lava (six coloured droplets that melt into one gooey body and push
+  apart as you talk), Living pill (a round drop of flowing rainbow that stretches into a wide pill, its skin
+  rippling with your words), and from 2026-12-18 Triad (three molten drops), Duotone (pink and blue droplets melting
+  into violet), Obsidian (dark glass with a vivid rim and glowing lights inside), Halo (nine droplets that spread
+  into a ring), Beads (five fused drops that string into a bouncing pill, a dark mic in silence) and Breathing ring
+  (a turning ring that closes into a pill as you talk). Read live: a change shows on the next frame (rule 1690).
+- Each is one vivid object with no white centre and no hard edge, a 48 px drop in silence and about 140 to 165 px
+  loud, growing about one fixed centre (rule 1691). Working shows three dots, Done is mint with a check, an error
+  ember red with a '!', kept unsent a clipboard, as dark tinted glass (Obsidian's and an open Halo's are a pale tint).
+  Reduced motion holds them still.
+- Each look has its own spot: Lava and the pill have a 192 px square (centre 96 px above the terminal's foot), the
+  round 5 looks a 224 px square (centre 112 px up), standing on the work area's foot in the widget. Spec: section
+  13.2 of `docs/superpowers/specs/2026-12-15-dictation-chip-and-picker-design.md`.
+
 ## The close question wears the accent, and a right-click never reaches a program (2026-10-22)
 
 - **The close question's confirm is the solid accent, never red** (owner, 2026-10-22: "this button is miscolored it

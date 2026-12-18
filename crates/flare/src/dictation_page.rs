@@ -110,6 +110,7 @@ pub fn page_data(env: &PageEnv<'_>) -> DictationData {
             sounds: dp.sounds,
             model: dp.model,
             anywhere: dp.anywhere,
+            look: dp.look.id().to_string(),
         },
         stored_limited,
         capturing: snap.capturing,

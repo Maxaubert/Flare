@@ -114,7 +114,7 @@ builds it; `docs/parity.md` holds the matching checklist lines.
 
 ## Dictation
 
-86. **Only the final text is pasted; partials are shown only; never Enter.** Native: the pill reads partials from the engine channel; only the final result reaches the pty write path, through the paste sanitiser with bracketed markers; a test asserts no CR, LF or ESC reaches the pty. Source: core/renderer/lib/dictation.ts; dictationClean.ts.
+86. **Only the final text is pasted; partials are shown only; never Enter.** Native: the chip reads partials from the engine channel and gives them to screen readers as its accessible description, never drawn (2026-12-15 chip spec; held by `the_live_words_are_the_chips_description`); only the final result reaches the pty write path, through the paste sanitiser with bracketed markers; a test asserts no CR, LF or ESC reaches the pty. Source: core/renderer/lib/dictation.ts; dictationClean.ts.
 87. **Off means off.** Native: no key handler, process or download while off; switching off or quitting kills whisper-server, parakeet-cli and the media helper, via a Job Object with kill-on-close so a crashed Flare orphans nothing. Source: dictation.ts armDictation; dictationEngine.ts.
 88. **The hotkey is a solo hold for bare modifiers so AltGr typing never records, and its Alt keyup is always swallowed.** Native: read physical key codes (winit `KeyCode` or Win32 scan codes), ControlLeft within 50 ms of AltRight is forgiven, the Alt key-up and key-down for the dictation key are consumed so no lone Alt reaches DefWindowProc; verify on a Norwegian layout. Source: core/renderer/lib/dictationKey.ts.
 89. **A dictation key is never a key that types or a chord the terminal owns.** Native: `usable_hotkey` is checked on capture and on read from settings. Source: dictationKey.ts usableHotkey (#27).
@@ -330,7 +330,11 @@ above the other windows, never navigates, and lets clicks through except while t
 focus from the app in front, so the key keeps working where you are. It takes the scaling of the monitor it opens on.
 Native: `crates/flare/src/dictation_widget.rs` (`show_now`, `click_through`, `keep_style`). Held by
 `the_window_never_takes_focus`, `the_style_is_never_active_off_the_taskbar_and_on_top`,
-`the_card_is_480_wide_and_the_heights_follow_the_state` (at all eight scales) and `the_bounds_follow_the_scale_of_the_monitor`.
+`the_window_fits_each_face_at_all_eight_scales`, `the_window_takes_each_faces_size` and
+`the_bounds_follow_the_scale_of_the_monitor`. Since the 2026-12-15 chip spec the window is not 480 wide: it fits each
+face (the blob 80 x 72 since 2026-12-16, the blob with its toast, the picker 312 wide) and keeps the chip's bottom edge 22 css px above
+the work area's foot (`widget_size`, `bounds_for`); it grows before the picker opens and shrinks after it folds
+(`the_window_grows_before_the_picker_and_shrinks_after_the_fold`).
 Source: overlay.ts, overlay.css (N18).
 185. **The e2e never installs the keyboard hook.** A run under `--e2e` starts no hook; the scenario's keys reach the
 reducer only through the test seam (`DictLine` lines and `DictRoute`), and every key still takes the one path the real key
@@ -595,7 +599,8 @@ platform-3); rule 41.
 
 224. **Dictated words that cannot be sent are kept, never dropped** (owner, 2026-10-23: the owner dictated 1m42s from
 outside Flare, no Claude tab was open, the note said "No Claude session to send to" and the words were gone). Every
-finished transcript that ends unsent is copied to the clipboard and the widget note says so: no Claude session, Esc or
+finished transcript that ends unsent is copied to the clipboard and the toast above the chip says so, in the same
+words (the 2026-12-15 chip spec turned the notes into toasts; `toast_of_note` in `flare-dictation/src/tape.rs`): no Claude session, Esc or
 the 30 s timeout on the picker, a refused or failed checked send, a copy of the app that has closed. A picker that is
 dismissed, a new recording that replaces words still waiting, a newer text over an older one, and switching dictation
 off with words waiting copy them too, with no note. "Cancelled", "Heard nothing", a paste and a successful send copy
@@ -2233,7 +2238,7 @@ authorization with `+[AVCaptureDevice authorizationStatusForMediaType:]` only (n
 silence, which would read as "Heard nothing"); never asked lets the open go ahead, and the system's own question then
 comes once, worded by the bundle's `NSMicrophoneUsageDescription` (phase 8's Info.plist). The Settings row says
 "Microphone access is off. Turn it on in System Settings > Privacy & Security > Microphone." when the page lists the
-microphones and when a Test is refused; the pill keeps Prism Terminal's words. Held by
+microphones and when a Test is refused; the toast above the chip keeps Prism Terminal's words. Held by
 `access_that_is_off_refuses_before_any_device_is_touched`, `the_authorization_status_means_what_apple_says`,
 `reading_the_access_asks_nothing_and_answers`, `access_that_is_off_names_the_settings_pane_and_nothing_else_is_a_problem`
 and `the_mac_microphone_records_from_input_only_and_never_asks_by_itself`. Source: macOS port phase 7 (2026-11-09).
@@ -5601,7 +5606,9 @@ fake `security` and `codesign`. Held by `the_mac_stage_script_refuses_a_bundle_t
 `the_mac_stage_script_signs_with_the_keychains_developer_id_and_prefers_the_owners_team` and
 `the_mac_stage_script_refuses_to_build_ad_hoc_unless_allowed` and
 `the_mac_stage_script_refuses_a_partly_signed_or_broken_developer_id_bundle` (`crates/flare-update/tests/stage_script.rs`).
-1344. **The dictation pick card never leaves the top of a short screen.** Audit #18 (issue #306): a pick face is
+1344. **The dictation pick card never leaves the top of a short screen.** (Amended 2026-12-15 by the chip spec: the
+picker is 2 + 12 + 30 per row + 20 per group line tall in a window 50 px taller, with no title, words or hint; the cap
+and the scroll stay, held by the same two tests.) Audit #18 (issue #306): a pick face is
 196 + 48 per row + 30 per group tall, and `bounds_for` put it 16 px above the work area's foot with no floor, so 9 rows
 on a short screen pushed the title and the heard words off the top or onto the monitor above. `bounds_for`
 (`crates/flare/src/dictation_widget.rs`) now caps the height to the work area and keeps the top at or under its top.
@@ -6350,3 +6357,127 @@ idle sleep stays the keep-awake's (rules 296, 1302); under `--e2e` a counter sta
 options checked on macOS only) and `the_host_holds_app_nap_off_while_a_remote_viewer_follows_a_tab`
 (`ui_tests/agent_flows/remote_flows.rs`). Source: Max, 2026-11-28 ("when i type since it uses ssh, theres a big
 delay"; step 1 approved: measure and quick wins, no push protocol).
+
+1393. **The dictation chip and picker follow the theme.** Every colour the Tape chip, its toast and picker 09 draw is a
+theme token (`side-flat`, `divider`, `line`, `text`, `text-soft`, `dim`, `icon`, `accent`, `accent-hi`, `accent-ink`) or
+the failed agent colour, the Flare flame watermark included (accent at 7 percent on dark, accent-hi at 9 percent on
+light); the agent marks in a picker row are one tone in the icon ink (the accent ink on the picked row), never their
+brand colours; no status (working, asking, disabled) shows anywhere in the picker, and every row can be picked. The
+widget window has no theme of its own: the inks are handed over at each outside start (N32). Native:
+`crates/flare/ui/tape_chip.slint`, `crates/flare/ui/dictation_widget.slint`, `AgentIcon`'s `tint` in `tabmark.slint`,
+`dictation_widget::inks_of`. Held by `every_colour_is_a_theme_token_in_three_themes` (`ui_tests/dictation_chip.rs`),
+`the_agent_marks_are_tinted_with_the_theme`, `the_flame_watermark_is_theme_tinted_and_faint`,
+`the_card_wears_the_inks_it_is_given` (`ui_tests/dictation_widget.rs`) and
+`pick_rows_numbers_the_rows_and_disables_none_not_even_an_asking_tab` (`flare-dictation/src/route.rs`). Source: Max,
+2026-12-15 (picker 09: "minimal, clean, sleek, shows tab names, theme-adaptive with the Flare logo, no finished or
+question status"; docs/superpowers/specs/2026-12-15-dictation-chip-and-picker-design.md).
+Amended 2026-12-16 (Max picked the swelling blob, variant 1 of `docs/mockups/2026-12-16-chip-siri-2/index.html`): the
+chip itself is NOT a theme token. It is one blob in the browser's fixed Siri palette (`#bc82f3 #f5b9ea #8d9fff
+#ff6778 #ffba71 #c686ff`, `tape::SIRI`), drained to `#ff3b3b` on an error, with a white check, clipboard or struck
+microphone on a theme-independent near-black disc (`ChipInk` in `theme.slint`), and a dark hairline and soft shadow on
+a light ground (always in the widget, whose ground is another app). The toast and picker 09 still wear the theme. The
+blob is painted by Rust (`tape::paint`) because Slint's software renderer cannot round a gradient or clip to a
+circle. Held by `the_blob_wears_the_siri_palette_in_every_theme` (`ui_tests/dictation_chip.rs`) and the paint tests in
+`flare-dictation/src/tape.rs`.
+
+1394. **Only one dictation chip is ever on screen.** A recording started by the "Dictate from any app" key is drawn by
+the widget window alone, wherever the key was pressed: with another app in front, and with Flare itself in front (the
+hook reads the key there too). Flare's in-tab Tape chip shows nothing for it (`chip_face` is 0 for an `OUTSIDE`
+session) and its frame clock does not run. The window's own key (no "any app") shows the in-tab chip only, never the
+widget. With Flare in front the words still go to the front tab, and the widget ends with "Typed into the tab in
+front" (spec section 4). Native: `dictation_ctl::chip_face`, `Dict::set_view`, `Dict::sync_chip_clock`. Held by
+`the_any_app_key_with_another_app_in_front_shows_one_chip_the_widget`,
+`the_any_app_key_with_flare_in_front_shows_one_chip_and_types_into_the_front_tab`,
+`the_any_app_key_with_flare_in_front_and_no_shell_picks_in_the_widget_only`, `the_window_key_shows_the_in_tab_chip_only`
+(`dictation_ctl.rs`, each step asserts that the two never show together) and
+`the_chip_face_follows_the_state_and_transcribing_wins_over_listening` (`e2e_probes/dictation.rs`). Source: Max,
+2026-12-16 (screenshot of the installed #413 build: "there are two widgets when doing dictation").
+
+1395. **The dictation widget's chip never moves between faces.** From show to hide, the any-app widget's chip keeps its
+centre and its bottom edge on the same device pixel for every face: listening (80 px), working (44 px), the end faces
+(28 px), beside a toast, and the picker's box as it grows and folds. A toast grows up above the chip, and the picker
+grows up from it. The anchor is the monitor's, chosen once at show: centre `work.x + work.w / 2`, bottom
+`round(22 * scale)` device pixels above the work area's foot. The window is an even number of device pixels wide,
+centred on that pixel, and its foot sits `round(foot * scale)` under the anchor (`bounds_for`), the same rounding the
+card draws with (`foot_css`). The chip's y is never animated, only the leave's 6 px drop (`TapeChip`'s `drop`): an
+animated y slid the chip in from where the last window size had it. Should Windows keep the window bigger than asked
+(winit's undecorated window keeps `WS_CAPTION`, so its minimum tracking height applies to a flat 28 px chip), the
+widget reads the rectangle back and grows the bounds up about the anchor (`move_to_bounds`). The leave's drop is the
+only motion. Amended 2026-12-16 (the swelling blob): the chip is a fixed 28 px slot (`chip-x/y/w/h`) whose bottom edge
+is the anchor and whose centre is the blob's; the blob swells (25 to 48 px), breathes and blooms about that centre and
+never moves it. The blob's window is sized once for the largest blob and its glow (80 x 72, the slot's foot 22 px up;
+52 x 52 with the foot 11 px up on a flat surface), so the level never resizes it; a toast sits 8 px above the largest
+blob (`ChipGeo.reach`, 38 px above the slot's foot), and the picker folds back into the 28 px slot. Held as well by
+`the_anchor_never_moves_across_faces_at_all_eight_scales` and `the_blob_is_centred_on_the_slot_16px_up_at_all_eight_scales`
+(`ui_tests/dictation_chip.rs`). Native: `crates/flare/src/dictation_widget.rs` (`bounds_for`, `foot_css`, `move_to_bounds`,
+`win::rect`), `crates/flare/ui/tape_chip.slint`. Held by `the_chip_holds_one_spot_for_every_face_at_all_eight_scales`,
+`a_window_windows_keeps_taller_grows_up_and_the_chip_stays` and `the_bounds_follow_the_scale_of_the_monitor`
+(`ui_tests/dictation_widget.rs`). Source: Max, 2026-12-16 (installed #413 build: "the dictation widget moves around:
+the recording widget and the done widget or sent widget, they're all in different places, some sitting a bit higher
+than others").
+
+1690. **The dictation chip wears the look the "Dictation look" setting names, read live, in both chips.** Settings,
+Dictation, While dictating, "Dictation look" offers, in this order, Swelling blob (the default), Lava, Living pill,
+Triad, Duotone, Obsidian, Halo, Beads and Breathing ring; it is stored as `flare.dictation.look` (`blob`, `lava`,
+`pill`, `triad`, `duotone`, `obsidian`, `halo`, `beads`, `ring`; anything else reads as the blob), the page's list
+matches `ChipLook::ALL` id for id and name for name, and the key is read on every change, so
+the next frame of the in-tab chip and of the any-app widget wears the new look with no restart. Both chips take the
+same look; one chip still shows at a time (rule 1394). A look picked while the widget shows reaches it at once, with no
+new state from the service: `dictation_widget::set_look` gives the window the look's own square and paints the chip for
+it even when no frame clock runs (an end face at reduced motion); a chip that has left beside its toast stays gone.
+The blob's numbers are unchanged by the other looks. Also held by
+`a_look_picked_while_the_widget_shows_reaches_it_at_once` (`ui_tests/dictation_widget.rs`). Native:
+`flare_dictation::tape::ChipLook`, `tape::chip_look`, `prefs::KEYS[9]`, `dictation_ctl::page_choose`,
+`Dict::apply_prefs` (`dictation_widget::set_look`), `flare_settings::page::dictation::look_row`. Held by
+`the_chip_wears_the_stored_look_read_live` and `the_switches_and_the_choices_write_their_own_keys` (`dictation_ctl.rs`),
+`the_look_row_offers_every_look` (`page/dictation.rs`), `the_flags_mode_and_strings_read_as_stored`
+and `every_dictation_key_has_a_reader` (`prefs.rs`), `the_look_ids_read_back_and_anything_else_is_the_blob` and
+`the_blob_look_is_unchanged_by_the_forms` (`form/tests.rs`). Source: Max, 2026-12-17 ("12 Lava, 10 Living pill ... start
+building these two, we'll have some options for the users' dictation"); Max, 2026-12-18 (round 5 picks: "1 Triad, 3
+Duotone, 4 Obsidian, 6 Halo, 7 Beads, 10 Breathing ring" of `docs/mockups/2026-12-17-chip-round5/index.html`).
+
+1691. **Every look but the blob is one vivid object that grows about a fixed centre, with no white and no hard
+edge.** Lava, the Living pill (round 4) and Triad, Duotone, Obsidian, Halo, Beads and the Breathing ring (round 5) are
+each a 48 px drop in silence and swell when loud about the SAME centre: Lava and the pill to about 140 px (125 to 160
+px by their opaque alpha), the round 5 looks to about 140 to 165 px (125 to 170; the page's `24 + 50 * level`). The pill
+stretches into a wide capsule, Lava's droplets push apart, Triad's three drops and Duotone's eight push apart, Obsidian's
+glass body grows with its inner lights, Halo's nine droplets spread into a ring with an open middle, Beads' five drops
+string out into a wide pill that bounces, and the Breathing ring (a turning ring in silence) closes its hole and
+stretches into a pill. Gooey bodies keep their opaque body's centre of mass within 2 css px of the anchor (their balls
+are moved by their r²-weighted centre, then by the cut body's own); none leans (no Rising-style plume). The colours are
+deep and saturated (round 4's palette; round 5's own per look while listening, working and kept); no pixel is near
+white (alpha over 230 and every channel over 225); the glyphs are dark tinted glass painted into the body, except
+Obsidian's and an open Halo's (`ease(level)` over 0.45), which are a pale tint of the body (`form::glyph_is_dark`);
+the blob's white glyphs and disc stay out (`ChipBlob.form`); the edge falls off over at least 2 css px with a colour
+aura behind it. Working shows three dots, Done is mint with a check whole 400 ms before the 920 ms leave, an error is
+ember red with a '!' and a short shake, kept unsent a clipboard; the pill and Beads show a small dark mic in silence
+that fades as the voice rises. Each look has its own fixed slot (rule 1395 per look), from `ChipLook::cap`,
+`flat_cap` and `reach`: in a tab the slot's foot is the cap less half the slot up so the painted square (twice the cap)
+ends on the foot; the widget's window is that square (twice `flat_cap` flat) standing on the work area's foot with the
+slot's foot that far up (`anchor_of`), and a toast sits 8 px above the reach. Lava and the pill: cap 96 (192 px square,
+foot 82 up), flat 80, reach 90. Round 5: cap 112 (224 px square, foot 98 up; their under-shadow reaches about 107 px),
+flat caps Triad 90, Duotone 88, Obsidian 92, Halo 92, Beads 94, Ring 82, reaches Triad 100, Duotone 96, Obsidian 102,
+Halo 102, Beads 68, Ring 64 (`form::tests::measure`). Reduced motion holds the shape still and shows the level by the
+body's opacity. Paint cost at the loudest size and scale 2.0, release, best of six runs while another agent built in
+the same target (so a little high): Triad 1.23 ms, Duotone 1.35, Obsidian 1.49, Halo 1.25, Beads 1.12, the Breathing ring 1.21 per frame (Lava 1.49 and the pill 1.53 on the same runs, about 1.3 alone; the blob 0.40; worst runs, taken while the machine was loaded and partly before the
+last speed-up, reached 3.18 ms for the ring and 2.56 ms for Obsidian) (`form::tests::paint_cost`). The round 5 looks
+take their smooth parts
+(shadow, aura, colour) from a 2 css px node grid and cut only the edge and the glyph per pixel (`form::grid_raster`).
+Native: `crates/flare-dictation/src/form/` (`mod.rs`: `form_look`, `raster`, `grid_raster`, `glyph_is_dark`;
+`pill.rs`; `lava.rs`; `goo.rs`: `Goo`; `ring.rs`: `Ring`), `tape::ChipLook::cap`, `flat_cap`, `reach`,
+`tape::FORM_CAP`, `tape::FORM_REACH`, `dictation_widget::chip_box`, `widget_size_for`, `bounds_at`,
+`crates/flare/ui/tape_chip.slint`. Held by `each_form_grows_with_the_level_from_a_48px_drop_to_about_140px`,
+`each_form_keeps_its_centre_on_the_anchor_within_2px`, `no_form_has_a_white_centre`,
+`each_form_has_a_soft_edge_and_is_clear_outside`, `done_is_mint_with_a_check_whole_400ms_before_the_leave`,
+`an_error_is_ember_red_with_a_mark_and_a_short_shake`, `working_turns_with_dots_and_kept_fades_its_clipboard_in`,
+`the_pill_and_beads_show_a_dark_mic_in_silence_that_fades_with_the_voice`,
+`reduced_motion_holds_each_form_still_and_shows_the_level_by_opacity` (`form/tests.rs`, each over all eight looks),
+`each_form_grows_about_its_fixed_centre_at_all_eight_scales` (Obsidian's opaque body found as what a white ground does
+not change), `a_forms_ink_stays_in_its_square_at_all_eight_scales`,
+`the_forms_draw_tinted_glyphs_and_no_white_at_all_eight_scales`, `the_toast_sits_8px_above_a_forms_reach`,
+`reduced_motion_holds_each_form_still` (`ui_tests/dictation_chip.rs`), `a_form_takes_its_own_square_and_anchor` and
+`each_form_holds_one_spot_for_every_face_at_all_eight_scales` (`ui_tests/dictation_widget.rs`). Previews:
+`docs/mockups/2026-12-17-chip-round4/rust-previews/<look>-sheet.png` (`form::tests::write_previews`). Source: Max,
+2026-12-17 (round 4 picks, variants 12 and 10 of `docs/mockups/2026-12-17-chip-round4/index.html`; earlier rounds: "it
+doesn't grow ... I want it to expand", "not like a sun in the middle", "the colours are too dull"); Max, 2026-12-18
+(round 5 picks 1, 3, 4, 6, 7 and 10 of `docs/mockups/2026-12-17-chip-round5/index.html`).

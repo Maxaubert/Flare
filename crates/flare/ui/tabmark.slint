@@ -192,6 +192,9 @@ export component AgentIcon inherits Rectangle {
     in property <color> ink;
     in property <length> size: 18px;
     in property <int> motion: 0;
+    // Tint mode (the dictation picker, 2026-12-15): Clawd, Codex and agy all in `ink`, one theme colour; agy's ten
+    // arch stripes step in opacity (0.55 + i * 0.05) so the arch still reads as one shape.
+    in property <bool> tint: false;
     width: size;
     height: size;
 
@@ -253,7 +256,7 @@ export component AgentIcon inherits Rectangle {
             viewbox-height: 17;
             // H1's blink swaps in Clawd with his eyes shut: one shape, no lid laid over the body to leave a seam.
             commands: root.shut ? Glyphs.clawd-shut : Glyphs.clawd;
-            fill: Theme.clawd;
+            fill: root.tint ? root.ink : Theme.clawd;
         }
         if root.kind == 2 : Path {
             width: body.width;
@@ -275,7 +278,7 @@ export component AgentIcon inherits Rectangle {
                 viewbox-height: 11;
                 commands: cells;
                 // A1: each path's colour flows along the arch.
-                fill: root.flows ? MarkMotion.agy-flow[i] : Theme.agy[i];
+                fill: root.tint ? root.ink.with-alpha(0.55 + i * 0.05) : root.flows ? MarkMotion.agy-flow[i] : Theme.agy[i];
             }
         }
     }

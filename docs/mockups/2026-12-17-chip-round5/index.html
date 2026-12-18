@@ -1,0 +1,620 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Flare dictation widget, round 5: lava and living pills</title>
+<!-- Round 5. The two picked round 4 widgets (Living pill, Lava) are copied unchanged as reference,
+     then ten new ones in the same family. Gooey bodies use one shared offscreen canvas and an SVG
+     alpha threshold (#r5-goo); each body is drawn once per frame and copied to both stages. -->
+<style>
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:#17171a;color:#e8e8ec;font:13px/1.45 "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;padding:24px 22px 64px}
+.r5-h1{font-size:20px;font-weight:600;margin:0 0 6px}
+.r5-lead{color:#a9a9b3;margin:0 0 12px;max-width:110ch}
+.r5-bar{display:flex;flex-wrap:wrap;gap:20px;align-items:center;position:sticky;top:0;z-index:5;background:#17171a;padding:10px 0;border-bottom:1px solid #2a2a30;margin-bottom:8px}
+.r5-seg{display:inline-flex;gap:2px;background:#0f0f12;border:1px solid #2a2a30;border-radius:7px;padding:2px}
+.r5-seg button{font:500 12px "Segoe UI",system-ui,sans-serif;color:#8d8d97;background:transparent;border:0;border-radius:5px;padding:4px 10px;cursor:pointer}
+.r5-seg button[aria-pressed=true]{background:#2b2b33;color:#fff}
+.r5-lbl{color:#8d8d97;font-size:12px;margin-right:6px}
+.r5-mic{font:500 12px "Segoe UI",system-ui,sans-serif;background:#2b2b33;color:#fff;border:1px solid #3a3a44;border-radius:6px;padding:4px 10px;cursor:pointer}
+.r5-vu{display:inline-block;width:120px;height:6px;border-radius:3px;background:#2a2a30;vertical-align:middle;overflow:hidden}
+.r5-vu i{display:block;height:100%;width:0;background:linear-gradient(90deg,#8d5cff,#ff2bd6,#ff6778,#ffba71)}
+.r5-fam{font-size:15px;font-weight:600;margin:22px 0 10px;color:#e8e8ec}
+.r5-fam span{color:#8d8d97;font-weight:400;margin-left:8px;font-size:12.5px}
+.r5-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(540px,1fr));gap:14px}
+.r5-card{border:1px solid #2a2a30;border-radius:10px;background:#111114;padding:10px 12px 12px}
+.r5-card.r5-picked{border-color:#4a3a66;background:#141119}
+.r5-card h2{font-size:14px;font-weight:600;margin:0 0 2px}
+.r5-num{color:#8d8d97;font-weight:500;margin-right:6px}
+.r5-tag{display:inline-block;font:600 10.5px "Segoe UI",system-ui,sans-serif;letter-spacing:.04em;text-transform:uppercase;color:#d9c6ff;background:#2c2142;border-radius:4px;padding:1px 6px;margin-left:8px;vertical-align:2px}
+.r5-card p{color:#a9a9b3;font-size:12.5px;margin:0 0 10px;min-height:2.9em}
+.r5-stages{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.r5-stage{position:relative;height:290px;border-radius:7px;overflow:hidden}
+.r5-stage.r5-dark{background:#0c0c0e}
+.r5-stage.r5-light{background:#f6f5f1}
+.r5-stage pre{margin:0;padding:8px 10px;font:11px/1.5 "Cascadia Mono",Consolas,monospace;white-space:pre;opacity:.55}
+.r5-dark pre{color:#c9c9d1}
+.r5-light pre{color:#3a3a40}
+.r5-stage canvas{position:absolute;inset:0;width:100%;height:100%;transform-origin:calc(100% - 110px) calc(100% - 110px);transition:transform .25s ease}
+/* the size switch scales each widget around its own fixed spot (110 px from the bottom right) */
+body.r5-small .r5-stage canvas{transform:scale(.75)}
+body.r5-big .r5-stage canvas{transform:scale(1.3)}
+#r5-measure{font:11px/1.4 "Cascadia Mono",Consolas,monospace;color:#8d8d97;white-space:pre}
+</style></head><body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <!-- gooey threshold: push colour a little, then turn the soft blurred alpha into a crisp edge -->
+  <filter id="r5-goo" color-interpolation-filters="sRGB" x="0" y="0" width="100%" height="100%">
+    <feColorMatrix type="saturate" values="1.35"/>
+    <feColorMatrix type="matrix" values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 24 -9"/>
+  </filter>
+</svg>
+<h1 class="r5-h1">Dictation widget, round 5: lava and living pills</h1>
+<p class="r5-lead">More of the two you picked. Every widget is one gooey object in deep, saturated colour, with no border and no white centre. It is a small 48 px drop when you are silent and swells to about 140 to 160 px when you talk loudly, always around the same fixed spot.</p>
+<div class="r5-bar">
+  <span><span class="r5-lbl">Voice</span><span class="r5-seg" id="r5-voice"></span></span>
+  <span><span class="r5-lbl">State</span><span class="r5-seg" id="r5-state"></span></span>
+  <span><span class="r5-lbl">Size</span><span class="r5-seg" id="r5-size"></span></span>
+  <span><button class="r5-mic" id="r5-mic">Use my mic</button></span>
+  <span><span class="r5-lbl">Level</span><span class="r5-vu"><i id="r5-vu"></i></span></span>
+</div>
+<h2 class="r5-fam">Picked<span>10 and 12 from round 4, unchanged, for reference</span></h2>
+<div class="r5-grid" id="r5-picked"></div>
+<h2 class="r5-fam">New<span>1 to 10: more lava and more living pills</span></h2>
+<div class="r5-grid" id="r5-new"></div>
+<pre id="r5-measure"></pre>
+<script>
+(function(){
+"use strict";
+const TAU=Math.PI*2;
+const clamp=(x,a,b)=>x<a?a:x>b?b:x;
+const smooth=(a,b,x)=>{const t=clamp((x-a)/(b-a),0,1);return t*t*(3-2*t)};
+const ease=x=>1-Math.pow(1-clamp(x,0,1),3);
+const hex=h=>{const n=parseInt(h.slice(1),16);return[n>>16,(n>>8)&255,n&255]};
+const rgba=(h,a)=>{const[r,g,b]=hex(h);return`rgba(${r},${g},${b},${a})`};
+const mix=(a,b,f)=>{const A=hex(a),B=hex(b);return"#"+A.map((v,i)=>Math.round(v*(1-f)+B[i]*f).toString(16).padStart(2,"0")).join("")};
+const deep=(h,f)=>mix(h,"#1a0630",f);
+
+/* ===================== shared bits from round 4 (form designer) ===================== */
+const SIRI=["#a855ff","#ff4fb8","#5b7cff","#ff4d6d","#ff9a3d","#c06bff"];
+const MINT=["#14d39a","#19c3e6","#46e07a","#0fb5a8","#35e0c0","#2a9dff"];
+const EMBER=["#ff3b5c","#ff6a3d","#ff2d87","#e8213f","#ff8c42","#ff4f6e"];
+const pal=st=>st.k==="done"?MINT:st.k==="error"?EMBER:SIRI;
+function stateLevel(st,level){
+  if(st.k==="listen")return level;
+  if(st.k==="working")return 0.22+0.05*Math.sin(st.t*2.2);
+  if(st.k==="done"){const p=st.t%2.6;return 0.2+0.5*Math.exp(-Math.pow((p-0.32)/0.2,2))+0.12*ease(p/0.5)}
+  return 0.3+0.06*Math.sin(st.t*3);
+}
+const shake=st=>st.k==="error"?Math.sin(st.t*46)*Math.exp(-((st.t%2.2)*4))*6:0;
+function glyph(c,kind,x,y,s,col,p){
+  c.save();c.strokeStyle=col;c.fillStyle=col;c.lineCap="round";c.lineJoin="round";c.lineWidth=Math.max(2.2,s*0.11);
+  if(kind==="mic"){
+    c.beginPath();c.roundRect(x-s*0.2,y-s*0.52,s*0.4,s*0.64,s*0.2);c.fill();
+    c.beginPath();c.arc(x,y-s*0.06,s*0.34,0.05*Math.PI,0.95*Math.PI);c.stroke();
+    c.beginPath();c.moveTo(x,y+s*0.3);c.lineTo(x,y+s*0.46);c.stroke();
+  }else if(kind==="check"){
+    const q=ease(p);const pts=[[-0.32,0.02],[-0.08,0.26],[0.36,-0.24]];
+    const l1=Math.hypot(0.24,0.24),l2=Math.hypot(0.44,0.5),L=(l1+l2)*q;
+    c.lineWidth=Math.max(2.6,s*0.14);c.beginPath();c.moveTo(x+pts[0][0]*s,y+pts[0][1]*s);
+    if(L<=l1){const f=L/l1;c.lineTo(x+(pts[0][0]+0.24*f)*s,y+(pts[0][1]+0.24*f)*s)}
+    else{c.lineTo(x+pts[1][0]*s,y+pts[1][1]*s);const f=(L-l1)/l2;c.lineTo(x+(pts[1][0]+0.44*f)*s,y+(pts[1][1]-0.5*f)*s)}
+    c.stroke();
+  }else if(kind==="bang"){
+    c.lineWidth=Math.max(2.6,s*0.14);c.beginPath();c.moveTo(x,y-s*0.36);c.lineTo(x,y+s*0.08);c.stroke();
+    c.beginPath();c.arc(x,y+s*0.32,c.lineWidth*0.62,0,TAU);c.fill();
+  }else if(kind==="dots"){
+    for(let i=0;i<3;i++){const b=Math.max(0,Math.sin(p*5-i*0.9));c.beginPath();c.arc(x+(i-1)*s*0.3,y-b*s*0.14,s*0.085+b*s*0.02,0,TAU);c.fill()}
+  }
+  c.restore();
+}
+const glyphFor=st=>st.k==="done"?"check":st.k==="error"?"bang":st.k==="working"?"dots":"mic";
+const glyphP=st=>st.k==="done"?clamp(((st.t%2.6)-0.15)/0.45,0,1):st.t;
+function underShadow(c,x,y,r,light,col){
+  c.save();c.globalCompositeOperation="destination-over";
+  const g=c.createRadialGradient(x,y+r*0.12,0,x,y+r*0.12,r);
+  g.addColorStop(0,rgba(deep(col,0.7),light?0.22:0.5));g.addColorStop(0.55,rgba(deep(col,0.7),light?0.08:0.22));g.addColorStop(1,rgba(deep(col,0.7),0));
+  c.fillStyle=g;c.beginPath();c.arc(x,y+r*0.12,r,0,TAU);c.fill();c.restore();
+}
+function tintedGlint(c,x,y,rx,ry,col,a,blur){
+  c.save();c.globalCompositeOperation="source-atop";c.filter=`blur(${blur}px)`;
+  c.fillStyle=rgba(mix(col,"#ffffff",0.45),a);c.beginPath();c.ellipse(x,y,rx,ry,-0.5,0,TAU);c.fill();c.restore();
+}
+function shadeAtop(c,x,y,r,light){
+  c.save();c.globalCompositeOperation="source-atop";
+  const g=c.createRadialGradient(x-r*0.3,y-r*0.35,r*0.05,x,y,r*1.05);
+  g.addColorStop(0,"rgba(255,230,250,0.10)");g.addColorStop(0.5,"rgba(40,8,70,0)");g.addColorStop(1,"rgba(26,4,52,0.42)");
+  c.fillStyle=g;c.fillRect(x-r*2,y-r*2,r*4,r*4);c.restore();
+}
+
+/* ===================== PICKED: round 4 #10 Living pill, copied unchanged ===================== */
+function pillPath(c,x,y,hw,hh,amp,t){
+  const r=hh,steps=48;c.beginPath();
+  const wav=(u,s)=>amp*Math.sin(u*0.11+t*s)*Math.sin(u*0.037-t*2.3);
+  const x0=x-hw+r,x1=x+hw-r;
+  for(let i=0;i<=steps;i++){const px=x0+(x1-x0)*i/steps;const edge=Math.sin(Math.PI*i/steps);const py=y-hh-wav(px-x,9.1)*edge;i?c.lineTo(px,py):c.moveTo(px,py)}
+  c.arc(x1,y,r,-Math.PI/2,Math.PI/2);
+  for(let i=steps;i>=0;i--){const px=x0+(x1-x0)*i/steps;const edge=Math.sin(Math.PI*i/steps);const py=y+hh+wav(px-x+40,7.7)*edge;c.lineTo(px,py)}
+  c.arc(x0,y,r,Math.PI/2,Math.PI*1.5);c.closePath();
+}
+function drawPill(c,x,y,R,lv,t,st,light){
+  const P=pal(st);x+=shake(st);
+  const e=ease(lv);
+  const hw=R*(1.0+0.1*e), hh=R*(1.0-0.5*e)*(st.k==="working"?0.95:1);
+  const amp=st.k==="listen"?hh*0.32*lv:st.k==="working"?hh*0.08:0;
+  const span=Math.max(hw*2.4,90),sh=((t*0.35)%1)*span;
+  const g=c.createLinearGradient(x-hw-sh,0,x-hw-sh+span*2,0);
+  for(let k=0;k<=12;k++)g.addColorStop(k/12,P[k%P.length]);
+  c.save();c.filter=`blur(${Math.max(0.9,R*0.03)}px)`;c.fillStyle=g;pillPath(c,x,y,hw,hh,amp,t);c.fill();c.restore();
+  c.save();c.globalCompositeOperation="source-atop";
+  const v=c.createLinearGradient(0,y-hh,0,y+hh);v.addColorStop(0,"rgba(255,225,245,0.30)");v.addColorStop(0.4,"rgba(255,255,255,0)");v.addColorStop(1,"rgba(28,4,56,0.5)");
+  c.fillStyle=v;c.fillRect(x-hw-4,y-hh-20,hw*2+8,hh*2+40);
+  if(st.k==="listen"||st.k==="working"){
+    c.filter=`blur(${Math.max(1,hh*0.08)}px)`;
+    for(let j=0;j<2;j++){c.strokeStyle=rgba(j?"#2a0a55":"#ffffff",j?0.32:0.16);c.lineWidth=Math.max(1.5,hh*0.12);c.beginPath();
+      for(let i=0;i<=40;i++){const px=x-hw+hw*2*i/40,u=(i/40-0.5);const env=Math.cos(u*Math.PI);
+        const py=y+(st.k==="working"?Math.sin(i*0.5-st.t*4+j*2)*hh*0.12:Math.sin(i*0.55+t*(8+j*3)+j*1.7)*hh*0.55*lv*env)+(j?hh*0.18:-hh*0.12);
+        i?c.lineTo(px,py):c.moveTo(px,py)}c.stroke()}
+  }
+  c.restore();
+  tintedGlint(c,x-hw*0.35,y-hh*0.55,Math.max(6,hw*0.32),Math.max(2,hh*0.14),P[1],0.55,Math.max(1,hh*0.1));
+  if(st.k!=="listen")glyph(c,glyphFor(st),x,y,Math.min(hh*1.5,40),"rgba(22,4,40,0.78)",glyphP(st));
+  else{c.save();c.globalAlpha=0.78*(1-ease(lv*1.6));glyph(c,"mic",x,y,hh*1.15,"#1d0636",0);c.restore()}
+  c.save();c.globalCompositeOperation="destination-over";c.filter=`blur(${Math.max(4,hh*0.45)}px)`;c.globalAlpha=light?0.55:0.75;c.fillStyle=g;pillPath(c,x,y,hw*1.02,hh*1.05,0,t);c.fill();c.restore();
+  underShadow(c,x,y,Math.min(hw*1.1,hh*2.2),light,P[0]);
+}
+
+/* ===================== PICKED: round 4 #12 Lava, copied unchanged (it drifts off centre) ===================== */
+const LAVA_S=220;let lavaCv=null,lavaCx=null;
+function drawLava(c,x,y,R,lv,t,st,light){
+  const P=pal(st);x+=shake(st);
+  if(!lavaCv){lavaCv=document.createElement("canvas");lavaCv.width=lavaCv.height=LAVA_S;lavaCx=lavaCv.getContext("2d",{willReadFrequently:true})}
+  const o=lavaCx,S=LAVA_S,h=S/2;o.setTransform(1,0,0,1,0,0);o.globalCompositeOperation="source-over";o.filter="none";o.clearRect(0,0,S,S);
+  const blur=Math.max(5,R*0.24);o.filter=`blur(${blur}px)`;
+  const work=st.k==="working";
+  const spread=work?0.28:(0.12+0.42*lv);
+  o.fillStyle=rgba(P[5],1);o.beginPath();o.arc(h,h,R*0.74,0,TAU);o.fill();
+  for(let i=0;i<6;i++){
+    const sp=(work?1.6:0.55)+0.12*i,a=i/6*TAU+t*sp*(i%2?1:-0.8);
+    const d=R*spread*(0.88+0.14*Math.sin(t*1.3+i*2.1))+R*0.18;
+    const rb=R*(0.48+0.08*Math.sin(t*2.1+i*1.4)+(st.k==="listen"?0.1*lv*Math.sin(t*8+i):0));
+    o.fillStyle=P[i];o.beginPath();o.arc(h+Math.cos(a)*d,h+Math.sin(a)*d,rb,0,TAU);o.fill();
+  }
+  o.filter="none";
+  const img=o.getImageData(0,0,S,S),D=img.data;
+  for(let p=0;p<D.length;p+=4){
+    const a=D[p+3]/255;if(a<0.02){D[p+3]=0;continue}
+    let k=(a-0.34)/0.26;k=k<0?0:k>1?1:k*k*(3-2*k);
+    const r=D[p],g=D[p+1],b=D[p+2],m=(r+g+b)/3;
+    D[p]=clamp(m+(r-m)*1.45,0,255);D[p+1]=clamp(m+(g-m)*1.45,0,255);D[p+2]=clamp(m+(b-m)*1.45,0,255);
+    D[p+3]=k*255;
+  }
+  o.putImageData(img,0,0);
+  shadeAtop(o,h,h,R*1.05,light);
+  tintedGlint(o,h-R*0.42,h-R*0.5,R*0.28,R*0.12,P[1],0.55,Math.max(1,R*0.06));
+  if(st.k!=="listen")glyph(o,glyphFor(st),h,h,Math.min(R*1.0,44),"rgba(20,4,38,0.80)",glyphP(st));
+  c.drawImage(lavaCv,x-h,y-h);
+  c.save();c.globalCompositeOperation="destination-over";c.filter=`blur(${Math.max(5,R*0.2)}px)`;c.globalAlpha=light?0.5:0.75;c.drawImage(lavaCv,x-h,y-h);c.restore();
+  underShadow(c,x,y,R*1.35,light,P[0]);
+}
+
+/* ===================== round 5 engine ===================== */
+/* Each new widget draws its body once per frame into BODY (BOX css px, K device px per css px),
+   centred at (H,H). Gooey bodies draw soft balls into GOO, which is blurred and thresholded by
+   #r5-goo into BODY. The aura is BODY blurred at half size. Then both stages get a copy. */
+const BOX=240,H=BOX/2,K=2;
+const mk=s=>{const c=document.createElement("canvas");c.width=c.height=s;return c};
+const BODY=mk(BOX*K),GOO=mk(BOX*K),AURA=mk(BOX);
+const bx=BODY.getContext("2d"),gx=GOO.getContext("2d"),ax=AURA.getContext("2d");
+
+/* r^2-weighted centre of the balls is moved to (0,0): the body never drifts off its spot */
+function centre(balls){let sx=0,sy=0,sw=0;for(const b of balls){const w=b.r*b.r;sx+=b.x*w;sy+=b.y*w;sw+=w}
+  if(sw){const mx=sx/sw,my=sy/sw;for(const b of balls){b.x-=mx;b.y-=my}}return balls}
+/* draw soft balls (and optional capsules) then threshold them into BODY. coords are css px from the centre */
+function goo(balls,blur,opts){
+  opts=opts||{};
+  gx.setTransform(1,0,0,1,0,0);gx.globalCompositeOperation="source-over";gx.filter="none";gx.clearRect(0,0,GOO.width,GOO.height);
+  gx.filter=`blur(${(blur*K).toFixed(2)}px)`;
+  if(opts.pre)opts.pre(gx);
+  for(const b of balls){
+    gx.fillStyle=b.col;gx.beginPath();gx.arc((H+b.x)*K,(H+b.y)*K,Math.max(0.5,b.r*K),0,TAU);gx.fill();
+  }
+  gx.filter="none";
+  bx.save();bx.setTransform(1,0,0,1,0,0);bx.globalCompositeOperation=opts.op||"source-over";bx.filter="url(#r5-goo)";
+  bx.drawImage(GOO,0,0);bx.restore();
+}
+/* a ball list helper */
+const ball=(x,y,r,col)=>({x,y,r,col});
+/* common finish for gooey bodies: depth, a tinted glint, the state glyph */
+function finish(R,st,P,opts){
+  opts=opts||{};
+  bx.save();bx.setTransform(K,0,0,K,0,0);
+  shadeAtop(bx,H,H,R*1.05,false);
+  if(!opts.noGlint)tintedGlint(bx,H-R*0.4,H-R*0.48,Math.max(4,R*0.26),Math.max(2,R*0.1),P[1],0.5,Math.max(1,R*0.05));
+  if(st.k!=="listen")glyph(bx,glyphFor(st),H,H,Math.min(R*0.95,42),opts.glyphCol||"rgba(20,4,38,0.80)",glyphP(st));
+  bx.restore();
+}
+
+/* ---------- 1. TRIAD: three big drops of molten colour ---------- */
+const TRIAD=["#ff3d7a","#a63dff","#ff7a2a"];
+function vTriad(R,L,t,st){
+  const P=st.k==="listen"||st.k==="working"?TRIAD:pal(st),work=st.k==="working";
+  const e=ease(L),rot=t*(work?1.6:0.35);
+  const d=R*(0.06+0.46*e),r=R*(0.78-0.3*e);
+  const bs=[ball(0,0,R*(0.5-0.1*e),mix(P[0],P[1],0.5))];
+  for(let i=0;i<3;i++){const a=rot+i*TAU/3+0.12*Math.sin(t*1.1+i*2);
+    const dd=d*(1+0.16*L*Math.sin(t*8.3+i*2.1)),rr=r*(1+0.1*L*Math.sin(t*6.1+i*1.7));
+    bs.push(ball(Math.cos(a)*dd,Math.sin(a)*dd,rr,P[i%P.length]))}
+  goo(centre(bs),R*0.2);finish(R,st,P);
+}
+/* ---------- 2. POP: drops pinch off on every syllable and melt back in ---------- */
+const POP=["#ff2fa0","#8b3dff","#ff5a5a","#c23dff","#ff3d7a"];
+function vPop(R,L,t,st){
+  const P=st.k==="listen"||st.k==="working"?POP:pal(st),work=st.k==="working";
+  const e=ease(L),rot=t*(work?1.2:0.25);
+  const core=R*(0.84-0.3*e);
+  const bs=[ball(0,0,core,mix(P[0],P[1],0.35))];
+  for(let i=0;i<5;i++){
+    const a=rot+i*TAU/5;
+    const syl=0.5+0.5*Math.sin(t*(work?5:9.4)+i*1.9);           // each lobe has its own syllable beat
+    const reach=core*(0.4+0.6*Math.min(1,e*3))+R*0.36*e*(0.55+0.45*syl);   // silent the lobes hide inside the drop
+    const rs=R*(0.2+0.12*e);
+    bs.push(ball(Math.cos(a)*reach*0.62,Math.sin(a)*reach*0.62,rs*0.72,P[i%P.length]));  // the neck
+    bs.push(ball(Math.cos(a)*reach,Math.sin(a)*reach,rs,P[i%P.length]));
+  }
+  goo(centre(bs),R*0.16);finish(R,st,P);
+}
+/* ---------- 3. DUOTONE: hot pink and electric blue melting into violet ---------- */
+const DUO=["#ff2d8a","#3a5bff"];
+function vDuo(R,L,t,st){
+  const P0=pal(st),P=st.k==="listen"||st.k==="working"?DUO:[P0[0],P0[1]],work=st.k==="working";
+  const e=ease(L),sp=work?1.5:0.45;
+  const bs=[];
+  for(let i=0;i<8;i++){
+    const a=i/8*TAU+t*sp*(i%2?1:-1)*0.7;
+    const d=R*(0.12+0.42*e)*(0.85+0.15*Math.sin(t*1.7+i*2.3))*(1+0.12*L*Math.sin(t*8.7+i));
+    bs.push(ball(Math.cos(a)*d,Math.sin(a)*d,R*(0.66-0.22*e),P[i%2]));
+  }
+  goo(centre(bs),R*0.2);finish(R,st,["#ff2d8a","#ff6fd0"]);
+}
+/* ---------- 4. OBSIDIAN: dark glass lava with glowing colour moving inside ---------- */
+const OBS=["#ff2fa0","#7b4dff","#ff6a3d","#2fd2ff"];
+function vObsidian(R,L,t,st){
+  const P=st.k==="listen"||st.k==="working"?OBS:pal(st),work=st.k==="working";
+  const e=ease(L);
+  const bs=[ball(0,0,R*(0.7-0.12*e),"#000")];
+  for(let i=0;i<5;i++){const a=i/5*TAU+t*(work?1.3:0.4)*(i%2?1:-1);const d=R*(0.08+0.52*e)*(1+0.12*L*Math.sin(t*8+i*1.3));
+    bs.push(ball(Math.cos(a)*d,Math.sin(a)*d,R*(0.6-0.16*e),"#000"))}
+  centre(bs);
+  // vivid rim body
+  bs.forEach((b,i)=>b.col=P[i%P.length]);
+  goo(bs,R*0.2);
+  // dark glass core: the same body, shrunk, laid over the colour
+  const inner=bs.map(b=>ball(b.x*0.9,b.y*0.9,b.r*0.8,"#170a28"));
+  goo(inner,R*0.2,{op:"source-atop"});
+  // glowing colour floating inside the glass
+  bx.save();bx.setTransform(K,0,0,K,0,0);bx.globalCompositeOperation="source-atop";bx.filter=`blur(${(R*0.16*K).toFixed(1)}px)`;
+  for(let i=0;i<3;i++){const a=t*(work?2:0.7)+i*TAU/3;const d=R*(0.22+0.2*e);
+    bx.fillStyle=rgba(P[i],0.85);bx.beginPath();bx.arc(H+Math.cos(a)*d,H+Math.sin(a)*d*0.8,R*(0.2+0.08*L*(1+Math.sin(t*9+i))),0,TAU);bx.fill()}
+  bx.restore();
+  finish(R,st,P,{glyphCol:rgba(mix(P[0],"#ffffff",0.35),0.95)});
+}
+/* ---------- 5. RISING: lava that drips upward, plumes stretching out of the top ---------- */
+const RISE=["#ff2f8f","#e03dff","#ff7a1f","#ff3d5a"];
+function vRising(R,L,t,st){
+  const P=st.k==="listen"||st.k==="working"?RISE:pal(st),work=st.k==="working";
+  const e=ease(L);
+  const body=R*(0.86-0.2*e);
+  const bs=[ball(0,0,body,P[0]),ball(-body*0.3,body*0.25,body*0.66,P[1]),ball(body*0.3,body*0.25,body*0.66,P[0])];
+  // two hot drops take turns: each swells on top, rises on a thinning neck and sinks back in
+  for(let i=0;i<2;i++){
+    const ph=((t*(work?0.9:0.55)+i*0.5)%1);
+    const up=Math.sin(ph*Math.PI);
+    const x=(i?1:-1)*body*0.32+Math.sin(t*1.1+i*2)*body*0.1;
+    const lift=R*(0.05+0.85*e)*up*(0.85+0.15*Math.sin(t*7.7+i*2));
+    const tip=R*(0.2+0.14*e)*(0.8+0.2*up);
+    const y0=-body*0.55,y1=y0-lift;
+    bs.push(ball(x,y1,tip,P[2]));
+    for(let k=1;k<=4;k++){const f=k/5;bs.push(ball(x*(1-f*0.3),y1+(y0-y1)*f,tip*(0.3+0.32*f),mix(P[2],P[3],f)))}
+  }
+  goo(centre(bs),R*0.12);finish(R,st,P);
+}
+/* ---------- 6. HALO: a ring of droplets that fuses into a gooey halo ---------- */
+const HALO=["#a855ff","#ff3dc8","#ff4d6d","#ff8a3d","#ff4d6d","#ff3dc8","#a855ff","#6a5cff","#7a4dff"];
+function vHalo(R,L,t,st){
+  const P=st.k==="listen"||st.k==="working"?HALO:pal(st),work=st.k==="working";
+  const e=ease(L),n=9,rot=t*(work?1.8:0.3);
+  const rho=R*(0.12+0.58*e),rb=R*(0.72-0.42*e);
+  const bs=[];
+  for(let i=0;i<n;i++){const a=rot+i/n*TAU;const w=1+0.14*L*Math.sin(t*8.9+i*2.4);
+    bs.push(ball(Math.cos(a)*rho*w,Math.sin(a)*rho*w,rb*(1+0.12*L*Math.sin(t*6.3+i*1.1)),P[i%P.length]))}
+  goo(centre(bs),R*0.14);
+  finish(R,st,P,{glyphCol:e>0.45?rgba(mix(P[1],"#ffffff",0.3),0.95):"rgba(20,4,38,0.80)"});
+}
+/* ---------- 7. BEADS: a pill made of fused drops that bounce with the voice ---------- */
+const BEAD=["#5b6cff","#9a45ff","#e03dff","#ff3d8e","#ff6a3d"];
+function vBeads(R,L,t,st){
+  const P=st.k==="listen"||st.k==="working"?BEAD:pal(st),work=st.k==="working";
+  const e=ease(L),n=5;
+  const gap=R*0.34*e,rb=R*(0.84-0.42*e);
+  const bs=[];
+  for(let i=0;i<n;i++){const u=i-(n-1)/2;
+    const bounce=work?Math.sin(st.t*6-i*0.9)*R*0.08:Math.sin(t*9.7+i*1.35)*R*0.2*L*(1-Math.abs(u)*0.15);
+    bs.push(ball(u*gap,bounce,rb*(1+0.12*L*Math.sin(t*7.3+i*2)),P[i%P.length]))}
+  goo(centre(bs),R*0.14);
+  bx.save();bx.setTransform(K,0,0,K,0,0);
+  if(st.k==="listen"){bx.globalAlpha=0.8*(1-ease(L*1.8));glyph(bx,"mic",H,H,R*0.9,"#1d0636",0);bx.globalAlpha=1}
+  bx.restore();
+  finish(R,st,P);
+}
+/* ---------- 8. LIQUID PILL: a capsule with molten colour sloshing inside ---------- */
+function vLiquid(R,L,t,st){
+  const P=pal(st),work=st.k==="working",e=ease(L);
+  const hw=R*(1.0+0.02*e),hh=R*(1-0.5*e);
+  const o=bx;o.save();o.setTransform(K,0,0,K,0,0);
+  const amp=st.k==="listen"?hh*0.18*L:hh*0.05;
+  // the skin: a deep violet capsule
+  const base=o.createLinearGradient(0,H-hh,0,H+hh);const dk=st.k==="done"?["#0b8f7a","#064a52"]:st.k==="error"?["#c4123a","#5a0618"]:["#6a1fd6","#2a0a7a"];base.addColorStop(0,dk[0]);base.addColorStop(1,dk[1]);
+  o.fillStyle=base;pillPath(o,H,H,hw,hh,amp,t);o.fill();
+  o.globalCompositeOperation="source-atop";
+  // molten blobs flowing sideways through it
+  o.filter=`blur(${Math.max(2,hh*0.35)}px)`;
+  const flow=work?st.t*1.6:t*0.6;
+  const cols=st.k==="listen"||work?["#ff2fa0","#ff7a2a","#c43dff","#3d7bff"]:P;
+  for(let i=0;i<5;i++){const u=((flow*0.25+i/5)%1)*2-1;
+    o.fillStyle=cols[i%cols.length];o.beginPath();o.ellipse(H+u*(hw+hh*0.5),H+Math.sin(flow*2+i*1.7)*hh*0.3,hh*(0.9+0.3*L),hh*0.75,0,0,TAU);o.fill()}
+  // the liquid surface: a hot layer whose wave sloshes with your words
+  o.filter=`blur(${Math.max(1,hh*0.08)}px)`;
+  const lg=o.createLinearGradient(H-hw,0,H+hw,0);const sh=(t*0.3)%1;
+  (st.k==="listen"||work?["#ff3d6e","#ff8a2a","#ff2fa0","#ff3d6e"]:[P[0],P[1],P[4],P[0]]).forEach((c,i)=>lg.addColorStop(clamp(i/3*0.9+sh*0.1,0,1),c));
+  o.fillStyle=lg;o.globalAlpha=0.85;o.beginPath();o.moveTo(H-hw-4,H+hh+4);
+  for(let i=0;i<=64;i++){const u=i/64*2-1,x=H+u*hw;const y=H+hh*0.15-(work?Math.sin(u*4-st.t*5)*hh*0.14:Math.sin(u*4.2+t*7.5)*hh*0.42*L*Math.cos(u*1.2)+Math.sin(u*2.1-t*3.1)*hh*0.14);o.lineTo(x,y)}
+  o.lineTo(H+hw+4,H+hh+4);o.closePath();o.fill();o.globalAlpha=1;
+  // depth
+  o.filter="none";
+  const v=o.createLinearGradient(0,H-hh,0,H+hh);v.addColorStop(0,"rgba(255,225,245,0.22)");v.addColorStop(0.4,"rgba(255,255,255,0)");v.addColorStop(1,"rgba(28,4,56,0.45)");
+  o.fillStyle=v;o.fillRect(H-hw-4,H-hh-20,hw*2+8,hh*2+40);
+  o.restore();
+  bx.save();bx.setTransform(K,0,0,K,0,0);
+  tintedGlint(bx,H-hw*0.35,H-hh*0.55,Math.max(6,hw*0.3),Math.max(2,hh*0.13),"#ff6fd0",0.5,Math.max(1,hh*0.1));
+  if(st.k!=="listen")glyph(bx,glyphFor(st),H,H,Math.min(hh*1.5,40),"rgba(22,4,40,0.78)",glyphP(st));
+  else{bx.globalAlpha=0.8*(1-ease(L*1.6));glyph(bx,"mic",H,H,hh*1.1,"#1d0636",0)}
+  bx.restore();
+}
+/* ---------- 9. TAFFY PILL: a gooey capsule whose ends pull out into drops and snap back ---------- */
+const TAFFY=["#7a45ff","#c43dff","#ff2f9a","#ff6a3d"];
+function vTaffy(R,L,t,st){
+  const P=st.k==="listen"||st.k==="working"?TAFFY:pal(st),work=st.k==="working";
+  const e=ease(L);
+  const hh=R*(0.84-0.4*e),len=R*0.45*e;              // half-length of the straight middle
+  const bs=[];
+  const n=7;for(let i=0;i<n;i++){const u=i/(n-1)*2-1;bs.push(ball(u*len,Math.sin(t*8.1+i*1.2)*R*0.08*L,hh,mix(P[1],P[2],(u+1)/2)))}
+  for(const s of [-1,1]){
+    const pull=(work?0.5+0.5*Math.sin(st.t*4+s):0.5+0.5*Math.sin(t*(s>0?9.1:7.7)+s));
+    const reach=len+hh*0.55+R*0.3*e*pull;
+    const col=s<0?P[0]:P[3];
+    bs.push(ball(s*(len+(reach-len)*0.55),Math.sin(t*3+s)*R*0.05,hh*(0.55-0.15*pull*e),col));
+    bs.push(ball(s*reach,Math.sin(t*3.4+s)*R*0.08*L,hh*(0.62-0.08*pull)*(0.65+0.35*e)+R*0.04,col));
+  }
+  goo(bs,R*0.13);   // no re-centring: the middle stays put while the ends pull
+  bx.save();bx.setTransform(K,0,0,K,0,0);
+  if(st.k==="listen"){bx.globalAlpha=0.8*(1-ease(L*1.8));glyph(bx,"mic",H,H,R*0.9,"#1d0636",0);bx.globalAlpha=1}
+  bx.restore();
+  finish(R,st,P);
+}
+/* ---------- 10. BREATHING RING: silent it is a slow breathing ring; your voice fills it into a pill ---------- */
+function vRing(R,L,t,st){
+  const P=pal(st),work=st.k==="working",e=ease(L);
+  const hw=R*(1.0+0.02*e),hh=R*(1-0.5*e);
+  const close=st.k==="listen"?smooth(0.04,0.4,L):1;                                  // the hole closes as you start to talk
+  const breathe=work?0.5+0.5*Math.sin(st.t*3):0.5+0.5*Math.sin(t*1.6);
+  const hole=hh*(0.42+0.12*breathe)*(1-close);
+  const o=bx;o.save();o.setTransform(K,0,0,K,0,0);
+  const amp=st.k==="listen"?hh*0.3*L:0;
+  const g=o.createConicGradient(t*(work?2:0.6),H,H);
+  const C=st.k==="listen"||work?["#a855ff","#ff3dc8","#ff4d6d","#ff8a3d","#ff3dc8","#7a4dff","#a855ff"]:P.concat(P[0]);
+  C.forEach((c,i)=>g.addColorStop(i/(C.length-1),c));
+  o.filter=`blur(${Math.max(0.8,R*0.02)}px)`;
+  pillPath(o,H,H,hw,hh*(1+0.04*breathe*(1-close)),amp,t);
+  if(hole>0.6){const s=Math.max(0,hw-hh);o.roundRect(H-s-hole,H-hole,2*(s+hole),2*hole,hole)}
+  o.fillStyle=g;o.fill("evenodd");
+  o.filter="none";o.globalCompositeOperation="source-atop";
+  const v=o.createLinearGradient(0,H-hh,0,H+hh);v.addColorStop(0,"rgba(255,225,245,0.22)");v.addColorStop(0.45,"rgba(255,255,255,0)");v.addColorStop(1,"rgba(28,4,56,0.5)");
+  o.fillStyle=v;o.fillRect(H-hw-4,H-hh-20,hw*2+8,hh*2+40);
+  // a soft inner shadow round the hole gives the ring a rounded, tube-like body
+  if(hole>0.6){o.filter=`blur(${Math.max(1,hh*0.12)}px)`;o.strokeStyle="rgba(28,4,56,0.45)";o.lineWidth=hh*0.16;o.beginPath();o.arc(H,H,hole+hh*0.05,0,TAU);o.stroke()}
+  o.restore();
+  bx.save();bx.setTransform(K,0,0,K,0,0);
+  tintedGlint(bx,H-hw*0.35,H-hh*0.62,Math.max(5,hw*0.28),Math.max(2,hh*0.12),"#ff6fd0",0.5,Math.max(1,hh*0.1));
+  if(st.k!=="listen")glyph(bx,glyphFor(st),H,H,Math.min(hh*1.5,40),"rgba(22,4,40,0.78)",glyphP(st));
+  bx.restore();
+}
+
+const NEW=[
+ {name:"Triad",note:"Three big drops of molten pink, violet and orange fused into one body. Silent they melt into a small round drop; your voice pushes them apart into a bulging three-lobed blob.",body:vTriad,aura:0.8},
+ {name:"Pop",note:"A drop that grows four gooey lobes when you talk. On every syllable each lobe stretches out on a thin neck, as if about to pinch off, and melts back in.",body:vPop,aura:0.8},
+ {name:"Duotone",note:"Two-colour lava: hot pink and electric blue droplets that melt into violet where they meet. Talking spreads the eight droplets into a bigger, lumpier body.",body:vDuo,aura:0.8},
+ {name:"Obsidian",note:"Lava made of dark glass with a vivid colour rim, and glowing colour drifting inside it. Talking makes the glass body grow and the inner lights swell.",body:vObsidian,aura:1},
+ {name:"Rising",note:"Lava that drips upward. Hot plumes stretch out of the top of the drop and fall back in, higher and faster the louder you talk.",body:vRising,aura:0.8},
+ {name:"Halo",note:"Nine droplets that sit together as one round drop in silence. Your voice spreads them into a wide gooey halo that wobbles and turns slowly.",body:vHalo,aura:0.8},
+ {name:"Beads",note:"A living pill made of five fused drops in blue, violet, pink and orange. Silent they are one round drop with a dark mic; talking strings them out into a wide pill and they bounce with your words.",body:vBeads,aura:0.8},
+ {name:"Liquid pill",note:"A deep violet capsule full of molten colour. As you talk it stretches into a wide pill and the hot liquid inside sloshes in waves with your words.",body:vLiquid,aura:0.8},
+ {name:"Taffy pill",note:"A gooey capsule whose two ends pull out into drops on thin necks and snap back, like taffy. Silent it is a round drop with a dark mic.",body:vTaffy,aura:0.8},
+ {name:"Breathing ring",note:"Silent it is a small ring of turning colour that breathes slowly. When you start to talk the hole closes and the ring stretches into a wide living pill.",body:vRing,aura:0.8},
+];
+const PICKED=[
+ {num:"10",name:"Living pill",note:"Round 4, unchanged. A round drop of flowing rainbow that stretches into a wide pill as you talk, skin rippling, small dark mic when silent.",draw:drawPill},
+ {num:"12",name:"Lava",note:"Round 4, unchanged (it still drifts a little off its spot; the new ones below fix that). Six droplets fused into one gooey body; talking pushes them apart.",draw:drawLava},
+];
+
+/* ===================== cards and harness ===================== */
+const TERM=`$ cargo build --release
+   Compiling flare v0.1.0
+   Compiling flare-agent v0.1.0
+    Finished release in 41.2s
+> add the game mode toggle to the
+  top bar next to the window
+  buttons, and tint the bar
+  orange while it is on`;
+const Q=new URLSearchParams(location.search);
+const OFF=110;   // the widget's fixed spot: 110 px in from the bottom right
+const sizeR=L=>24+50*L;   // new widgets: half-size 24 (48 px) silent .. ~72 (145 px) loud
+const cards=[];
+function card(root,d,num,picked){
+  const el=document.createElement("div");el.className="r5-card"+(picked?" r5-picked":"");el.id="r5-"+(picked?"p":"n")+num;
+  el.innerHTML=`<h2><span class="r5-num">${num}</span>${d.name}${picked?'<span class="r5-tag">picked</span>':""}</h2><p>${d.note}</p><div class="r5-stages"><div class="r5-stage r5-dark"><pre></pre><canvas></canvas></div><div class="r5-stage r5-light"><pre></pre><canvas></canvas></div></div>`;
+  el.querySelectorAll("pre").forEach(p=>p.textContent=TERM);
+  root.append(el);const cv=[...el.querySelectorAll("canvas")];
+  cards.push({d,picked,dark:cv[0],light:cv[1],el});
+}
+PICKED.forEach(d=>card(document.getElementById("r5-picked"),d,d.num,true));
+NEW.forEach((d,i)=>card(document.getElementById("r5-new"),d,i+1,false));
+
+const S={voice:Q.get("voice")||"cycle",state:Q.get("state")||"listening",size:Q.get("size")||"normal",level:0,mic:null,stateStart:performance.now()/1000};
+if(!["listening","working","done","error"].includes(S.state))S.state="listening";
+const FIXED=Q.has("level")?clamp(+Q.get("level"),0,1):null;
+const FREEZE=Q.has("t")?+Q.get("t"):null;
+function fake(t,mode){
+  if(mode==="silent")return 0;
+  if(mode==="cycle"){const c=t%10;if(c<2.5)return 0;if(c>=7)mode="loud";}
+  if(mode==="loud")return 0.85+0.12*Math.abs(Math.sin(t*7.3))*Math.abs(Math.sin(t*3.1+1));
+  const syl=Math.max(0,Math.sin(6.283*4.4*t+1.7*Math.sin(1.3*t)));
+  const word=smooth(-0.35,0.1,Math.sin(6.283*0.42*t)+0.3*Math.sin(2.1*t));
+  return Math.pow(syl,0.6)*(0.45+0.3*Math.sin(0.7*t)+0.15*Math.sin(3.7*t))*word;
+}
+function micLevel(){const {an,buf}=S.mic;an.getFloatTimeDomainData(buf);let s=0;for(let i=0;i<buf.length;i++)s+=buf[i]*buf[i];return clamp((20*Math.log10(Math.sqrt(s/buf.length)+1e-9)+55)/40,0,1)}
+
+function prep(cv){const dpr=window.devicePixelRatio||1,w=cv.clientWidth,h=cv.clientHeight;
+  if(cv.width!==Math.round(w*dpr)||cv.height!==Math.round(h*dpr)){cv.width=Math.round(w*dpr);cv.height=Math.round(h*dpr)}
+  const c=cv.getContext("2d");c.setTransform(dpr,0,0,dpr,0,0);c.globalCompositeOperation="source-over";c.filter="none";c.globalAlpha=1;c.clearRect(0,0,w,h);return {c,w,h}}
+
+/* draw one new widget's body into BODY (and its aura into AURA) */
+function renderBody(d,L,t,st){
+  bx.setTransform(1,0,0,1,0,0);bx.globalCompositeOperation="source-over";bx.filter="none";bx.globalAlpha=1;bx.clearRect(0,0,BODY.width,BODY.height);
+  const R=sizeR(L);d.body(R,L,t,st);
+  ax.setTransform(1,0,0,1,0,0);ax.globalCompositeOperation="source-over";ax.clearRect(0,0,BOX,BOX);
+  ax.filter=`blur(${Math.max(4,R*0.16).toFixed(1)}px)`;ax.drawImage(BODY,0,0,BOX,BOX);ax.filter="none";
+  return R;
+}
+function place(c,w,h,R,light,P,auraK,sx){
+  const x=w-OFF+sx,y=h-OFF;
+  c.save();c.globalAlpha=(light?0.55:0.8)*auraK;c.drawImage(AURA,x-H-R*0.02,y-H+R*0.04,BOX*1.04,BOX*1.04);c.restore();
+  c.drawImage(BODY,x-H,y-H,BOX,BOX);
+  underShadow(c,x,y,R*1.3,light,P[0]);
+}
+function drawAll(t){
+  const k=S.state==="listening"?"listen":S.state;
+  const st={k,t:FREEZE!=null?FREEZE:t-S.stateStart};
+  const L=stateLevel(st,S.level);
+  for(const o of cards){
+    const a=prep(o.dark),b=prep(o.light);
+    if(o.picked){const R=24+40*L;
+      a.c.save();o.d.draw(a.c,a.w-OFF,a.h-OFF,R,L,t,st,false);a.c.restore();
+      b.c.save();o.d.draw(b.c,b.w-OFF,b.h-OFF,R,L,t,st,true);b.c.restore();continue}
+    const R=renderBody(o.d,L,t,st),P=pal(st),sx=shake(st);
+    place(a.c,a.w,a.h,R,false,P,o.d.aura,sx);place(b.c,b.w,b.h,R,true,P,o.d.aura,sx);
+  }
+}
+
+function seg(id,items,key,onset){
+  const el=document.getElementById(id);
+  const upd=()=>el.querySelectorAll("button").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.k===S[key])));
+  for(const [k,n] of items){const b=document.createElement("button");b.textContent=n;b.dataset.k=k;b.onclick=()=>{S[key]=k;onset&&onset(k);upd()};el.appendChild(b)}
+  upd();
+}
+function applyState(){S.stateStart=performance.now()/1000}
+function applySize(s){document.body.classList.toggle("r5-small",s==="small");document.body.classList.toggle("r5-big",s==="big")}
+seg("r5-voice",[["cycle","Cycle"],["silent","Silent"],["talking","Talking"],["loud","Loud"]],"voice");
+seg("r5-state",[["listening","Listening"],["working","Working"],["done","Done"],["error","Error"]],"state",applyState);
+seg("r5-size",[["small","Small"],["normal","Normal"],["big","Big"]],"size",applySize);
+applySize(S.size);
+const mb=document.getElementById("r5-mic");
+mb.onclick=async()=>{try{const stream=await navigator.mediaDevices.getUserMedia({audio:true});const ac=new AudioContext();const an=ac.createAnalyser();an.fftSize=1024;ac.createMediaStreamSource(stream).connect(an);S.mic={an,buf:new Float32Array(an.fftSize)};mb.textContent="Mic on"}catch(e){mb.textContent="Mic blocked"}};
+const vu=document.getElementById("r5-vu");
+
+const follow=(tg,dt)=>{S.level+=(tg-S.level)*(1-Math.exp(-(tg>S.level?22:9)*dt))};  // 22/s attack, 9/s release
+let last=performance.now()/1000;
+function loop(){
+  const now=performance.now()/1000,dt=Math.min(0.05,now-last);last=now;
+  const target=FIXED!=null?FIXED:S.mic?micLevel():fake(now,S.voice);
+  follow(target,dt);if(FIXED!=null)S.level=FIXED;
+  vu.style.width=(S.level*100).toFixed(0)+"%";
+  drawAll(now);
+  requestAnimationFrame(loop);
+}
+if(FREEZE!=null){
+  if(FIXED!=null)S.level=FIXED;else for(let x=FREEZE-4;x<FREEZE;x+=1/120)follow(fake(x,S.voice),1/120);
+  vu.style.width=(S.level*100).toFixed(0)+"%";
+  requestAnimationFrame(()=>drawAll(FREEZE));
+}else requestAnimationFrame(loop);
+
+/* ===================== measuring (for the headless check) ===================== */
+/* For each new widget at level L and times ts: size of the body (alpha>128), its centroid offset,
+   how many separate pieces it has, and near-white pixels. Bodies only, before the aura. */
+function measure(L,ts,k){
+  const out=[];
+  for(const d of NEW){
+    let wMin=1e9,wMax=0,hMax=0,cMax=0,comp=0,white=0;
+    for(const t of ts){
+      const st={k:k||"listen",t};renderBody(d,L,t,st);
+      const W=BODY.width,dd=bx.getImageData(0,0,W,W).data;
+      let x0=W,x1=0,y0=W,y1=0,sx=0,sy=0,n=0;
+      const G=W/4|0,grid=new Uint8Array(G*G);
+      for(let y=0;y<W;y++)for(let x=0;x<W;x++){const p=(y*W+x)*4;const a=dd[p+3];
+        if(a>128){if(x<x0)x0=x;if(x>x1)x1=x;if(y<y0)y0=y;if(y>y1)y1=y;sx+=x;sy+=y;n++;if((x&3)===0&&(y&3)===0)grid[(y>>2)*G+(x>>2)]=1}
+        if(a>200&&Math.min(dd[p],dd[p+1],dd[p+2])>225)white++}
+      // count connected pieces on a 4 px grid
+      let pieces=0;const seen=new Uint8Array(G*G);
+      for(let i=0;i<G*G;i++)if(grid[i]&&!seen[i]){pieces++;const stack=[i];seen[i]=1;while(stack.length){const j=stack.pop(),jx=j%G,jy=j/G|0;
+        for(const [ox,oy] of [[1,0],[-1,0],[0,1],[0,-1]]){const nx=jx+ox,ny=jy+oy;if(nx<0||ny<0||nx>=G||ny>=G)continue;const q=ny*G+nx;if(grid[q]&&!seen[q]){seen[q]=1;stack.push(q)}}}}
+      const w=(x1-x0)/K,h=(y1-y0)/K,cx=((x0+x1)/2/K-H),cy=((y0+y1)/2/K-H);
+      wMin=Math.min(wMin,w);wMax=Math.max(wMax,w);hMax=Math.max(hMax,h);cMax=Math.max(cMax,Math.hypot(cx,cy));comp=Math.max(comp,pieces);
+    }
+    out.push(`${d.name.padEnd(15)} L=${L.toFixed(2)} w=${wMin.toFixed(0)}..${wMax.toFixed(0)} h<=${hMax.toFixed(0)} boxCentreOff<=${cMax.toFixed(1)} pieces<=${comp} white=${white}`);
+  }
+  return out.join("\n");
+}
+window.R5={S,measure,NEW};
+})();
+</script>
+<script>window.PICK_CFG={title:'Dictation round 5',sel:'.r5-card',prefix:el=>el.classList.contains('r5-picked')?'old ':''};</script>
+<!-- pick-bar: Pick buttons on each variant, Copy picks copies them -->
+<style>
+.pk-btn{margin-left:10px;font:600 12px system-ui,sans-serif;padding:3px 10px;border-radius:999px;border:1px solid #555;background:transparent;color:#ccc;cursor:pointer;vertical-align:middle}
+.pk-btn:hover{border-color:#999;color:#fff}
+.pk-btn.on{background:#7c5cff;border-color:#7c5cff;color:#fff}
+.pk-on{outline:2px solid #7c5cff;outline-offset:3px;border-radius:10px}
+#pk-bar{position:fixed;right:16px;bottom:16px;z-index:99999;display:flex;gap:8px;align-items:center;background:#1b1b22;border:1px solid #3a3a46;border-radius:12px;padding:8px 10px;font:13px system-ui,sans-serif;color:#ddd;box-shadow:0 8px 24px #0008}
+#pk-bar button{font:600 13px system-ui,sans-serif;padding:6px 12px;border-radius:8px;border:0;cursor:pointer}
+#pk-copy{background:#7c5cff;color:#fff}#pk-clear{background:#2c2c36;color:#ccc}
+#pk-list{max-width:420px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#aaa}
+</style>
+<script>
+(()=>{
+ const CFG=window.PICK_CFG; const KEY='picks:'+CFG.title;
+ let picks=JSON.parse(localStorage.getItem(KEY)||'[]');
+ const save=()=>localStorage.setItem(KEY,JSON.stringify(picks));
+ const label=el=>{const h=el.querySelector('h2');if(!h)return el.id;const c=h.cloneNode(true);c.querySelectorAll('.pk-btn,.r5-tag').forEach(x=>x.remove());return CFG.prefix(el)+c.textContent.replace(/\s+/g,' ').trim().replace(/^(\d+)\s*/,'$1 ');};
+ function decorate(){
+  document.querySelectorAll(CFG.sel).forEach(el=>{
+   const h=el.querySelector('h2'); if(!h)return;
+   let b=h.querySelector('.pk-btn');
+   if(!b){b=document.createElement('button');b.className='pk-btn';b.onclick=e=>{e.stopPropagation();const l=label(el);picks=picks.includes(l)?picks.filter(x=>x!==l):[...picks,l];save();decorate();};h.appendChild(b);}
+   const on=picks.includes(label(el)); b.classList.toggle('on',on); b.textContent=on?'Picked':'Pick'; el.classList.toggle('pk-on',on);
+  });
+  const n=picks.length; document.getElementById('pk-copy').textContent='Copy picks ('+n+')';
+  document.getElementById('pk-list').textContent=n?picks.join(', '):'Nothing picked yet';
+ }
+ const bar=document.createElement('div');bar.id='pk-bar';
+ bar.innerHTML='<span id="pk-list"></span><button id="pk-clear">Clear</button><button id="pk-copy"></button>';
+ document.body.appendChild(bar);
+ document.getElementById('pk-clear').onclick=()=>{picks=[];save();decorate();};
+ document.getElementById('pk-copy').onclick=async()=>{
+  const t=CFG.title+': '+(picks.length?picks.join(', '):'none');
+  try{await navigator.clipboard.writeText(t);}catch(e){const a=document.createElement('textarea');a.value=t;document.body.appendChild(a);a.select();document.execCommand('copy');a.remove();}
+  const b=document.getElementById('pk-copy');b.textContent='Copied';setTimeout(decorate,1200);
+ };
+ new MutationObserver(()=>{if(!document.querySelector(CFG.sel+' h2:not(:has(.pk-btn))'))return;decorate();}).observe(document.body,{childList:true,subtree:true});
+ decorate();
+})();
+</script>
+</body></html>

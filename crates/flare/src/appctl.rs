@@ -2520,6 +2520,8 @@ impl AppCtl {
     fn push_rainbow(app: &AppWindow, marks: &UiMarks) {
         app.global::<MarkMotion>()
             .set_rainbow(ModelRc::new(VecModel::from(marks.rainbow.clone())));
+        // The dictation chip's error face wears the theme's failed colour (2026-12-15 spec, 7).
+        app.set_dict_failed(marks.failed);
     }
 
     /// The theme, the indicator, a pick or a switch changed: the marks wear the new colours, and the
@@ -2691,9 +2693,17 @@ impl AppCtl {
         Arc::clone(&self.deps.term.clip_port)
     }
 
-    /// The tabs as the dictation send rules see them: the hub's, each named by its folder.
+    /// The tabs as the dictation send rules see them: the hub's, each named as the strip names it.
     pub(crate) fn dictation_tabs(&self) -> Vec<flare_dictation::route::SendTab> {
-        self.hub.send_tabs()
+        let strip: Vec<(String, String)> = self
+            .model
+            .state
+            .tabs
+            .iter()
+            .map(|t| t.id.clone())
+            .zip(self.model.labels())
+            .collect();
+        self.hub.send_tabs_named(&strip)
     }
 
     /// The live terminal of a tab (dictation pastes through it; window flow tests send keys through it).

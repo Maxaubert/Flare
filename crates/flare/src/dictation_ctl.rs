@@ -56,6 +56,7 @@ use flare_dictation::service::{
     SvcEvent, TimerId, Tone, dictation_answers,
 };
 use flare_dictation::store::{Store, default_root};
+use flare_dictation::tape::{self, BlobLevel, BlobLook, ChipEnd, ChipFace, EndKind};
 use flare_e2e_proto::RouteResult as WireRouteResult;
 use flare_term::keys::KeyEvent;
 use flare_win::names;
@@ -68,10 +69,10 @@ use crate::appctl::AppCtl;
 use crate::config::Args;
 
 // ---------------------------------------------------------------------------------------------------------------------
-// What the pill, the tab mark and the widget read
+// What the chip, the tab mark and the widget read
 // ---------------------------------------------------------------------------------------------------------------------
 
-/// What the pill and the tab mark draw. Task 23 reads it through [`view`].
+/// What the chip and the tab mark draw. Task 23 reads it through [`view`].
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DictView {
     /// A recording exists (listening or transcribing): the tab mark shows.
@@ -86,10 +87,18 @@ pub struct DictView {
     pub live_text: String,
     /// The speech engine is still starting.
     pub starting: bool,
-    /// A short line the pill says when something needs saying.
+    /// A short line the toast says when something needs saying.
     pub message: Option<String>,
     /// The meter, 0 to 1.
     pub level: f32,
+    /// The chip's face (2026-12-15 spec, 2.2).
+    pub face: ChipFace,
+    /// The blob as the chip draws it this frame (tape.rs, `blob_look`).
+    pub blob: BlobLook,
+    /// The chip is leaving (330 ms), then it is out of the tree.
+    pub leaving: bool,
+    /// The chip's accessible label.
+    pub a11y: String,
 }
 
 thread_local! {
@@ -105,27 +114,60 @@ pub fn view() -> DictView {
     VIEW.with(|v| v.borrow().clone())
 }
 
-/// The pill's face as the window's dict-phase counts it: 0 nothing (no pill in the tree), 1 listening,
-/// 2 transcribing, 3 a message. Transcribing wins over listening.
-pub fn pill_phase(v: &DictView) -> i32 {
-    if v.transcribing {
-        2
+/// The chip's face as the window's dict-face counts it (`tape::ChipFace`): 0 nothing (no chip in the tree), 1
+/// listening, 2 transcribing, 3 done, 4 kept, 5 error, 6 quiet end. Transcribing wins over listening. A recording
+/// from the any-app key (`OUTSIDE`) is drawn by the widget alone, so the in-tab chip shows nothing (rule 1394).
+pub fn chip_face(v: &DictView) -> i32 {
+    if v.session.as_deref() == Some(OUTSIDE) {
+        ChipFace::None.number()
+    } else if v.transcribing {
+        ChipFace::Working.number()
     } else if v.listening {
-        1
-    } else if v.message.is_some() {
-        3
+        ChipFace::Listening.number()
     } else {
-        0
+        v.face.number()
     }
 }
 
-/// Feeds the pill mounted over the terminal area from the view (M8 Task 23's Appendix D call site).
-fn push_pill(app: &AppWindow, v: &DictView) {
-    app.set_dict_phase(pill_phase(v));
+/// The chip's accessible label for a face (spec section 8). The error's label is its words.
+pub fn chip_label(face: ChipFace, starting: bool, message: Option<&str>) -> String {
+    match face {
+        ChipFace::None | ChipFace::Quiet => String::new(),
+        ChipFace::Listening if starting => "Starting the speech engine".into(),
+        ChipFace::Listening => "Listening".into(),
+        ChipFace::Working => "Transcribing".into(),
+        ChipFace::Done => "Pasted".into(),
+        ChipFace::Kept => "Kept unsent, copied".into(),
+        ChipFace::Error => message.unwrap_or("Dictation failed").to_string(),
+    }
+}
+
+/// The in-tab toast's words: the controller's message ("Cancelled" says nothing; in a tab it never comes).
+pub fn chip_note(v: &DictView) -> String {
+    match v.message.as_deref() {
+        Some("Cancelled") | None => String::new(),
+        Some(m) => m.to_string(),
+    }
+}
+
+/// Feeds the chip mounted over the terminal area, and its toast, from the view.
+fn push_chip(app: &AppWindow, v: &DictView) {
+    app.set_dict_face(chip_face(v));
     app.set_dict_starting(v.starting);
+    if chip_face(v) != 0 {
+        use crate::dictation_widget::{blob_cap, chip_blob};
+        let light = app.global::<crate::Theme>().get_light();
+        let scale = app.window().scale_factor();
+        // The look's own slot (rule 1690): a form's slot sits higher so its painted square ends on the foot.
+        let lift = v.blob.kind.tab_lift();
+        app.set_dict_lift(lift);
+        app.set_dict_reach(v.blob.kind.reach());
+        app.set_dict_blob(chip_blob(&v.blob, light, scale, blob_cap(lift)));
+    }
+    app.set_dict_leaving(v.leaving);
+    app.set_dict_label(v.a11y.as_str().into());
     app.set_dict_live_text(v.live_text.as_str().into());
-    app.set_dict_message(v.message.clone().unwrap_or_default().as_str().into());
-    app.set_dict_level(v.level);
+    app.set_dict_note(chip_note(v).as_str().into());
 }
 
 /// Counts every change of the view, so a drawing loop redraws only when it moved.
@@ -260,6 +302,12 @@ pub enum TimerKey {
     WidgetHide,
     /// A hook that died is armed again (N15).
     SvcRearm,
+    /// The chip's frame clock while it listens or transcribes (16 ms, or 390 ms with reduced motion).
+    ChipFrame,
+    /// The chip's end face has held long enough: it leaves.
+    ChipLeave,
+    /// The chip has left: out of the tree.
+    ChipGone,
 }
 
 impl TimerKey {
@@ -273,10 +321,13 @@ impl TimerKey {
             TimerKey::SvcPick => "dictation.pick",
             TimerKey::WidgetHide => "dictation.widget-hide",
             TimerKey::SvcRearm => "dictation.hook-rearm",
+            TimerKey::ChipFrame => "dictation.chip-frame",
+            TimerKey::ChipLeave => "dictation.chip-leave",
+            TimerKey::ChipGone => "dictation.chip-gone",
         }
     }
 
-    fn all() -> [TimerKey; 7] {
+    fn all() -> [TimerKey; 10] {
         [
             TimerKey::WindowKey,
             TimerKey::Partial,
@@ -285,6 +336,9 @@ impl TimerKey {
             TimerKey::SvcPick,
             TimerKey::WidgetHide,
             TimerKey::SvcRearm,
+            TimerKey::ChipFrame,
+            TimerKey::ChipLeave,
+            TimerKey::ChipGone,
         ]
     }
 }
@@ -326,8 +380,12 @@ pub trait DictHost {
     fn ask_for_anywhere(&self, _hotkey: &Hotkey) -> bool {
         false
     }
-    /// The pill or the mark has something new to draw.
+    /// The chip or the mark has something new to draw.
     fn view_changed(&self) {}
+    /// Whether motion is reduced (the chip's bars sample every 390 ms and its faces swap at once).
+    fn reduced_motion(&self) -> bool {
+        false
+    }
     /// The widget's face (Task 26 draws it); `None` hides it.
     fn widget(&self, _face: Option<&OverlayState>) {}
     /// Puts words on the clipboard, on a worker; `done(true)` only when it took the exact text. The default
@@ -630,6 +688,12 @@ pub struct Dict {
     rec_session: Option<String>,
     /// The last paste found its tab gone.
     paste_gone: bool,
+    /// The chip's level filter (tape.rs): fast attack, slow release, and the heard total that turns the blob.
+    blob: BlobLevel,
+    /// The chip's end face, while it shows.
+    chip_end: Option<ChipEnd>,
+    /// Whether the chip's frame clock runs.
+    chip_clock: bool,
 }
 
 /// Prism Terminal's second lock against an Enter (`pasteSpokenText`, parity 576): every run of line breaks (CR, LF,
@@ -704,6 +768,9 @@ impl Dict {
             stopped: false,
             rec_session: None,
             paste_gone: false,
+            blob: BlobLevel::new(),
+            chip_end: None,
+            chip_clock: false,
         }
     }
 
@@ -738,6 +805,8 @@ impl Dict {
         let p = read_prefs(&*kv, &[]);
         let changed = self.prefs != p;
         self.prefs = p.clone();
+        // Rule 1690: the widget's chip wears the same look as the in-tab chip, read live.
+        crate::dictation_widget::set_look(p.look);
         if p.enabled {
             self.bring_up();
         }
@@ -1055,6 +1124,25 @@ impl Dict {
                 self.widget = None;
                 self.host.widget(None);
             }
+            TimerKey::ChipFrame => self.chip_frame(),
+            TimerKey::ChipLeave => {
+                if self.chip_end.is_some() && !self.view.listening && !self.view.transcribing {
+                    self.view.leaving = true;
+                    let reduced = self.host.reduced_motion();
+                    self.host
+                        .set_timer(TimerKey::ChipGone, tape::leave_ms(reduced).max(1), false);
+                    self.publish_view();
+                }
+            }
+            TimerKey::ChipGone => {
+                if self.chip_end.is_some() && !self.view.listening && !self.view.transcribing {
+                    self.end_chip();
+                    self.view.face = ChipFace::None;
+                    self.view.a11y.clear();
+                    self.sync_chip_clock();
+                    self.publish_view();
+                }
+            }
         }
     }
 
@@ -1187,6 +1275,41 @@ impl Dict {
     fn set_view(&mut self, v: View) {
         let (listening, transcribing) = phase_of(v.phase);
         let outside = v.session.as_deref() == Some(OUTSIDE);
+        let was = self.view.clone();
+        let now = self.host.now_ms();
+        if listening && !was.listening {
+            // A new recording: a silent blob, and whatever end face was showing goes at once.
+            self.blob.clear();
+            self.chip_end = None;
+            self.host.clear_timer(TimerKey::ChipLeave);
+            self.host.clear_timer(TimerKey::ChipGone);
+        }
+        let mut leaving = was.leaving && !listening && !transcribing;
+        match v.end {
+            Some(kind) if was.active || self.chip_end.is_none_or(|e| e.kind != kind) => {
+                self.start_end(kind, now);
+                leaving = self.view.leaving;
+            }
+            Some(_) => {}
+            // An idle view with no end (an outside recording ended, a message expired, a quit): the chip is gone,
+            // unless an end face is still on its way out.
+            None if v.phase == Phase::Idle && self.chip_end.is_some() && was.active => {
+                self.end_chip();
+                leaving = false;
+            }
+            None => {}
+        }
+        // Rule 1394: one chip on screen. The any-app key's recording is the widget's, wherever it was pressed.
+        let face = if outside {
+            ChipFace::None
+        } else if transcribing {
+            ChipFace::Working
+        } else if listening {
+            ChipFace::Listening
+        } else {
+            self.chip_end
+                .map_or(ChipFace::None, |e| ChipFace::of_end(e.kind))
+        };
         self.view = DictView {
             active: v.phase != Phase::Idle,
             listening,
@@ -1196,11 +1319,111 @@ impl Dict {
             starting: v.starting,
             message: v.message.clone(),
             level: if listening { self.level } else { 0.0 },
+            face,
+            blob: self.look(face, v.starting, now),
+            leaving,
+            a11y: chip_label(face, v.starting, v.message.as_deref()),
         };
+        self.sync_chip_clock();
         self.publish_view();
         if outside {
             self.send_live(&v, true);
         }
+    }
+
+    /// An end face begins: it holds (920 ms, 1600 ms for an error), then the chip leaves (330 ms). A quiet end
+    /// leaves at once.
+    fn start_end(&mut self, kind: EndKind, now: f64) {
+        let reduced = self.host.reduced_motion();
+        self.chip_end = Some(ChipEnd {
+            kind,
+            began_ms: now.max(0.0) as u64,
+        });
+        self.host.clear_timer(TimerKey::ChipLeave);
+        self.host.clear_timer(TimerKey::ChipGone);
+        let hold = tape::hold_ms(kind, reduced);
+        if hold == 0 {
+            self.view.leaving = true;
+            self.host
+                .set_timer(TimerKey::ChipGone, tape::leave_ms(reduced).max(1), false);
+        } else {
+            self.view.leaving = false;
+            self.host.set_timer(TimerKey::ChipLeave, hold, false);
+        }
+    }
+
+    /// The chip is out of the tree.
+    fn end_chip(&mut self) {
+        self.chip_end = None;
+        self.view.leaving = false;
+        self.host.clear_timer(TimerKey::ChipLeave);
+        self.host.clear_timer(TimerKey::ChipGone);
+    }
+
+    /// The blob for a face now: an end face counts from when it began.
+    fn look(&self, face: ChipFace, starting: bool, now: f64) -> BlobLook {
+        let face_ms = self
+            .chip_end
+            .filter(|_| {
+                matches!(
+                    face,
+                    ChipFace::Done | ChipFace::Kept | ChipFace::Error | ChipFace::Quiet
+                )
+            })
+            .map_or(0.0, |e| now - e.began_ms as f64);
+        tape::chip_look(
+            self.prefs.look,
+            face,
+            starting,
+            &self.blob,
+            now,
+            face_ms,
+            self.host.reduced_motion(),
+        )
+    }
+
+    /// Whether the in-tab chip's blob moves now: while it listens or transcribes, and while an end face blooms or
+    /// drains (full motion only: with reduced motion an end face stands still). Never for the widget's recording.
+    fn chip_moves(&self) -> bool {
+        if self.view.session.as_deref() == Some(OUTSIDE) {
+            return false;
+        }
+        self.view.listening
+            || self.view.transcribing
+            || (self.chip_end.is_some()
+                && self.view.face != ChipFace::None
+                && !self.host.reduced_motion())
+    }
+
+    /// The frame clock runs only while the in-tab chip's blob moves (never for the widget's recording).
+    fn sync_chip_clock(&mut self) {
+        let want = self.chip_moves();
+        if want == self.chip_clock {
+            return;
+        }
+        self.chip_clock = want;
+        if want {
+            let every = if self.host.reduced_motion() {
+                tape::REDUCED_MS as u64
+            } else {
+                tape::FRAME_MS
+            };
+            self.host.set_timer(TimerKey::ChipFrame, every, true);
+        } else {
+            self.host.clear_timer(TimerKey::ChipFrame);
+        }
+    }
+
+    /// One frame of the chip's clock: the filter takes the level, the blob swells, breathes and turns.
+    fn chip_frame(&mut self) {
+        if !self.chip_moves() {
+            return;
+        }
+        let now = self.host.now_ms();
+        let level = if self.view.listening { self.level } else { 0.0 };
+        self.blob.frame(level, now);
+        self.view.blob = self.look(self.view.face, self.view.starting, now);
+        self.publish_frame();
     }
 
     fn set_level(&mut self, l: f32) {
@@ -1239,6 +1462,13 @@ impl Dict {
         let v = self.view.clone();
         VIEW.with(|c| *c.borrow_mut() = v);
         VIEW_EPOCH.with(|e| e.set(e.get() + 1));
+        self.host.view_changed();
+    }
+
+    /// A frame of the chip only: the view's blob moves, the epoch (which the marks read) does not.
+    fn publish_frame(&self) {
+        let v = self.view.clone();
+        VIEW.with(|c| *c.borrow_mut() = v);
         self.host.view_changed();
     }
 
@@ -2521,6 +2751,8 @@ pub fn page_choose(row: &str, option: &str) -> bool {
         "dictation-language" if flare_dictation::catalog::valid_language(option) == option => {
             page_put(4, option);
         }
+        // Rule 1690: the chip's look, read live by both chips.
+        "dictation-look" if tape::ChipLook::of_id(option).id() == option => page_put(9, option),
         _ => return false,
     }
     true
@@ -3071,8 +3303,12 @@ impl DictHost for AppHost {
 
     fn view_changed(&self) {
         if let Some(app) = self.app.upgrade() {
-            push_pill(&app, &view());
+            push_chip(&app, &view());
         }
+    }
+
+    fn reduced_motion(&self) -> bool {
+        !crate::e2e::animations_enabled()
     }
 
     fn copy_text(&self, text: String, done: Box<dyn FnOnce(bool) + Send>) {
@@ -3512,6 +3748,7 @@ mod tests {
         /// What was written into a tab's shell (its PTY): (tab, bytes).
         writes: RefCell<Vec<(String, String)>>,
         asks: Cell<u32>,
+        reduced: Cell<bool>,
     }
 
     impl FakeHost {
@@ -3532,6 +3769,7 @@ mod tests {
                 faces: RefCell::default(),
                 writes: RefCell::default(),
                 asks: Cell::new(0),
+                reduced: Cell::new(false),
             })
         }
     }
@@ -3584,6 +3822,9 @@ mod tests {
         }
         fn widget(&self, face: Option<&OverlayState>) {
             *self.faces.borrow_mut() = face.cloned();
+        }
+        fn reduced_motion(&self) -> bool {
+            self.reduced.get()
         }
         fn ask_for_anywhere(&self, _hotkey: &Hotkey) -> bool {
             // The system asks once per run; later presses ask nothing.
@@ -4091,6 +4332,212 @@ mod tests {
         assert!(!r.d.view.active);
     }
 
+    /// Rule 1690: the chip wears the look the setting names, read live: a change of `flare.dictation.look` reaches the
+    /// next frame of the in-tab chip and the widget's look, and a value it does not know is the blob.
+    #[test]
+    fn the_chip_wears_the_stored_look_read_live() {
+        let mut r = Rig::on_with_model(false);
+        assert_eq!(crate::dictation_widget::look(), tape::ChipLook::Blob);
+        r.set("flare.dictation.look", "lava");
+        r.d.apply_prefs();
+        assert_eq!(crate::dictation_widget::look(), tape::ChipLook::Lava);
+        r.at(1000.0);
+        r.key("AltRight", false);
+        r.at(1210.0);
+        r.d.on_timer(TimerKey::WindowKey);
+        let done = r.s.done.borrow_mut().take().expect("open_mic gave a done");
+        done(Ok(Box::new(FakeCapture)));
+        r.pump();
+        r.at(1300.0);
+        r.d.on_timer(TimerKey::ChipFrame);
+        assert_eq!(r.d.view.blob.kind, tape::ChipLook::Lava);
+        // Switched while listening: the next frame wears the pill.
+        r.set("flare.dictation.look", "pill");
+        r.d.apply_prefs();
+        r.at(1316.0);
+        r.d.on_timer(TimerKey::ChipFrame);
+        assert_eq!(r.d.view.blob.kind, tape::ChipLook::Pill);
+        assert_eq!(crate::dictation_widget::look(), tape::ChipLook::Pill);
+        r.set("flare.dictation.look", "sun");
+        r.d.apply_prefs();
+        r.at(1332.0);
+        r.d.on_timer(TimerKey::ChipFrame);
+        assert_eq!(r.d.view.blob.kind, tape::ChipLook::Blob);
+        crate::dictation_widget::set_look(tape::ChipLook::Blob);
+    }
+
+    /// The chip (2026-12-15 spec, 2): listening runs the frame clock and fills the tape, transcribing shows the
+    /// dots, a paste shows the check for 920 ms, then the chip leaves for 330 ms and is gone.
+    #[test]
+    fn the_chip_listens_transcribes_checks_and_leaves_on_its_timers() {
+        let mut r = Rig::on_with_model(false);
+        r.at(1000.0);
+        r.key("AltRight", false);
+        r.at(1210.0);
+        r.d.on_timer(TimerKey::WindowKey);
+        let done = r.s.done.borrow_mut().take().expect("open_mic gave a done");
+        done(Ok(Box::new(FakeCapture)));
+        r.pump();
+        assert_eq!(chip_face(&r.d.view), 1);
+        assert_eq!(r.d.view.a11y, "Listening");
+        assert_eq!(
+            r.host.timers.borrow().get(&TimerKey::ChipFrame),
+            Some(&(16, true)),
+            "the frame clock runs while listening"
+        );
+        // Loud frames; the clock's frames swell the blob.
+        let mut on_frame = r.s.on_frame.borrow_mut().take().expect("a frame callback");
+        for _ in 0..120 {
+            on_frame(&[0.9f32; 160]);
+        }
+        r.pump();
+        for k in 0..10 {
+            r.at(1300.0 + 60.0 * f64::from(k));
+            r.d.on_timer(TimerKey::ChipFrame);
+        }
+        assert!(
+            r.d.view.blob.v > 0.5 && r.d.view.blob.r > tape::R_REST + tape::R_BREATH,
+            "the blob swells with the level: {:?}",
+            r.d.view.blob
+        );
+        assert!(view().blob == r.d.view.blob, "the frame is published");
+        r.at(2400.0);
+        r.key("AltRight", true);
+        assert_eq!(chip_face(&r.d.view), 2);
+        r.pump();
+        // Pasted: the bloom and the check, held 920 ms; the frame clock runs on for the bloom.
+        assert_eq!(r.d.view.face, ChipFace::Done);
+        assert_eq!(chip_face(&r.d.view), 3);
+        assert_eq!(r.d.view.a11y, "Pasted");
+        assert_eq!(
+            r.host.timers.borrow().get(&TimerKey::ChipFrame),
+            Some(&(16, true)),
+            "the frame clock runs while the done face blooms"
+        );
+        r.at(2400.0 + tape::DONE_CYCLE_MS * 0.4);
+        r.d.on_timer(TimerKey::ChipFrame);
+        assert_eq!(
+            r.d.view.blob.check, 1.0,
+            "the check is whole: {:?}",
+            r.d.view.blob
+        );
+        assert_eq!(
+            r.host.timers.borrow().get(&TimerKey::ChipLeave),
+            Some(&(920, false))
+        );
+        assert!(!r.d.view.leaving);
+        r.d.on_timer(TimerKey::ChipLeave);
+        assert!(r.d.view.leaving);
+        assert_eq!(chip_face(&r.d.view), 3, "the check leaves with the chip");
+        assert_eq!(
+            r.host.timers.borrow().get(&TimerKey::ChipGone),
+            Some(&(330, false))
+        );
+        r.d.on_timer(TimerKey::ChipGone);
+        assert_eq!(chip_face(&r.d.view), 0);
+        assert!(!r.d.view.leaving);
+        assert_eq!(chip_note(&r.d.view), "", "a paste says nothing");
+        assert!(
+            !r.host.timers.borrow().contains_key(&TimerKey::ChipFrame),
+            "the frame clock stops once the chip is gone"
+        );
+    }
+
+    /// An error holds 1600 ms and its words go to the toast; a quiet end leaves at once.
+    #[test]
+    fn an_error_holds_1600_ms_with_its_toast_and_a_cancel_leaves_at_once() {
+        let mut r = Rig::on_with_model(false);
+        r.at(1000.0);
+        r.key("AltRight", false);
+        r.at(1210.0);
+        r.d.on_timer(TimerKey::WindowKey);
+        let done = r.s.done.borrow_mut().take().expect("open_mic gave a done");
+        done(Err(CaptureFailure::Denied));
+        r.pump();
+        assert_eq!(r.d.view.face, ChipFace::Error);
+        assert_eq!(chip_face(&r.d.view), 5);
+        assert_eq!(chip_note(&r.d.view), "Microphone access was refused");
+        assert_eq!(r.d.view.a11y, "Microphone access was refused");
+        assert_eq!(
+            r.host.timers.borrow().get(&TimerKey::ChipLeave),
+            Some(&(1600, false))
+        );
+        // A new recording clears the end face at once.
+        let mut listening = View::idle();
+        listening.phase = Phase::Listening;
+        listening.session = Some("t1".into());
+        r.d.set_view(listening);
+        assert_eq!(chip_face(&r.d.view), 1);
+        assert!(!r.host.timers.borrow().contains_key(&TimerKey::ChipLeave));
+        // Cancelled: a quiet end that leaves at once, with no words.
+        r.d.set_view(View::ended(EndKind::Quiet));
+        assert_eq!(chip_face(&r.d.view), 6);
+        assert!(r.d.view.leaving, "a quiet end just leaves");
+        assert_eq!(
+            r.host.timers.borrow().get(&TimerKey::ChipGone),
+            Some(&(330, false))
+        );
+        assert_eq!(chip_note(&r.d.view), "");
+        r.d.on_timer(TimerKey::ChipGone);
+        assert_eq!(chip_face(&r.d.view), 0);
+    }
+
+    #[test]
+    fn the_live_words_are_the_chips_description() {
+        let v = DictView {
+            listening: true,
+            live_text: "the newest words".into(),
+            ..DictView::default()
+        };
+        assert_eq!(chip_face(&v), 1);
+        assert_eq!(chip_label(ChipFace::Listening, false, None), "Listening");
+        assert_eq!(
+            chip_label(ChipFace::Listening, true, None),
+            "Starting the speech engine"
+        );
+        assert_eq!(
+            chip_label(ChipFace::Kept, false, None),
+            "Kept unsent, copied"
+        );
+        assert_eq!(
+            chip_label(ChipFace::Quiet, false, Some("Heard nothing")),
+            ""
+        );
+        // app.slint hands dict-live-text to the chip as its accessible description (rule 86): checked in the source,
+        // as the software renderer reads no accessibility tree.
+        let app = include_str!("../ui/app.slint");
+        assert!(app.contains("description: root.dict-live-text;"));
+    }
+
+    #[test]
+    fn reduced_motion_holds_the_blob_still_and_samples_every_390_ms() {
+        // The pure rule (tape.rs) is tested there; here the clock period follows the host.
+        let mut r = Rig::on_with_model(false);
+        r.host.reduced.set(true);
+        r.at(1000.0);
+        r.key("AltRight", false);
+        r.at(1210.0);
+        r.d.on_timer(TimerKey::WindowKey);
+        let done = r.s.done.borrow_mut().take().expect("open_mic gave a done");
+        done(Ok(Box::new(FakeCapture)));
+        r.pump();
+        assert_eq!(
+            r.host.timers.borrow().get(&TimerKey::ChipFrame),
+            Some(&(390, true))
+        );
+        r.at(1500.0);
+        r.d.on_timer(TimerKey::ChipFrame);
+        let a = r.d.view.blob;
+        r.at(1890.0);
+        r.d.on_timer(TimerKey::ChipFrame);
+        assert_eq!(a.r, tape::R_STILL, "no swell with reduced motion");
+        assert_eq!(
+            (r.d.view.blob.r, r.d.view.blob.spin),
+            (a.r, a.spin),
+            "no breath, no turn"
+        );
+    }
+
     #[test]
     fn a_microphone_lost_mid_recording_ends_it_with_the_failure_and_pastes_nothing() {
         let mut r = Rig::on_with_model(false);
@@ -4536,6 +4983,151 @@ mod tests {
         assert_eq!(r.host.pastes.borrow().len(), 1);
         assert!(r.host.copies.borrow().is_empty());
         assert_eq!(note_now(&r).as_deref(), Some("Typed into the tab in front"));
+    }
+
+    /// Which chips are on screen: (the in-tab chip, the widget).
+    fn chips(r: &Rig) -> (bool, bool) {
+        (chip_face(&view()) != 0, r.host.faces.borrow().is_some())
+    }
+
+    /// Rule 1394: never two chips at once.
+    fn one_chip_at_most(r: &Rig, step: &str) {
+        let (tab, widget) = chips(r);
+        assert!(
+            !(tab && widget),
+            "{step}: the in-tab chip ({}) and the widget ({:?}) both show",
+            chip_face(&view()),
+            r.host.faces.borrow()
+        );
+    }
+
+    /// Dictation on with "Dictate from any app": the hook is ready, so the hook reads the key in every app.
+    fn any_app_rig() -> Rig {
+        let mut r = Rig::on_with_model(false);
+        r.set("flare.dictation.anywhere", "1");
+        r.d.apply_prefs();
+        r.d.on_msg(DictMsg::Hook(HookEvent::Ready));
+        r.pump();
+        assert!(!r.d.window_reads_key(), "the hook has the key");
+        r
+    }
+
+    /// The any-app key held with `front` in front, through the hook, until the microphone opens and listens.
+    fn hook_listen(r: &mut Rig, front: Option<u32>, at: f64) {
+        r.at(at);
+        r.d.on_msg(DictMsg::Hook(HookEvent::Key {
+            down: true,
+            code: "AltRight".into(),
+            front,
+        }));
+        one_chip_at_most(r, "key down");
+        r.at(at + HOST_TICK_MS as f64);
+        r.d.on_timer(TimerKey::SvcKey);
+        one_chip_at_most(r, "the hold armed");
+        let done = r.s.done.borrow_mut().take().expect("open_mic gave a done");
+        done(Ok(Box::new(FakeCapture)));
+        r.pump();
+        one_chip_at_most(r, "listening");
+        let mut on_frame = r.s.on_frame.borrow_mut().take().expect("a frame callback");
+        for _ in 0..120 {
+            on_frame(&[0.5f32; 160]);
+        }
+        r.pump();
+        one_chip_at_most(r, "listening with a level");
+        assert!(r.d.view.listening, "the recording listens");
+        let (tab, widget) = chips(r);
+        assert!(tab || widget, "a chip shows while listening");
+    }
+
+    /// The key let go: transcribing, then the words go where the front says.
+    fn hook_release(r: &mut Rig, at: f64) {
+        r.at(at);
+        r.d.on_msg(DictMsg::Hook(HookEvent::Key {
+            down: false,
+            code: "AltRight".into(),
+            front: None,
+        }));
+        one_chip_at_most(r, "key up, transcribing");
+        for _ in 0..5 {
+            r.pump();
+            one_chip_at_most(r, "after the words came back");
+        }
+    }
+
+    /// Rule 1394: the any-app key pressed with another app in front shows the widget only, never Flare's in-tab
+    /// chip as well (Max, 2026-12-16: "there are two widgets when doing dictation").
+    #[test]
+    fn the_any_app_key_with_another_app_in_front_shows_one_chip_the_widget() {
+        let mut r = any_app_rig();
+        *r.host.tabs.borrow_mut() = vec![claude_tab("t1", "Wind"), claude_tab("t2", "Web")];
+        hook_listen(&mut r, Some(777), 2000.0);
+        assert_eq!(chips(&r), (false, true), "the widget, not the in-tab chip");
+        assert!(
+            !r.host.timers.borrow().contains_key(&TimerKey::ChipFrame),
+            "the in-tab chip's frame clock does not run for the widget's recording"
+        );
+        hook_release(&mut r, 3500.0);
+        assert!(
+            matches!(&*r.host.faces.borrow(), Some(OverlayState::Pick { .. })),
+            "the picker: {:?}",
+            r.host.faces.borrow()
+        );
+        assert_eq!(chip_face(&view()), 0);
+    }
+
+    /// Rule 1394: the any-app key pressed with Flare itself in front (the hook reads the key there too) shows one
+    /// chip, the widget, whose "Typed into the tab in front" ends it (spec section 4); the words go to the front tab.
+    #[test]
+    fn the_any_app_key_with_flare_in_front_shows_one_chip_and_types_into_the_front_tab() {
+        let mut r = any_app_rig();
+        hook_listen(&mut r, Some(4242), 2000.0);
+        assert_eq!(chips(&r), (false, true), "the widget, not the in-tab chip");
+        hook_release(&mut r, 3500.0);
+        assert_eq!(
+            *r.host.pastes.borrow(),
+            [("t1".to_string(), "hello there ".to_string())]
+        );
+        assert_eq!(note_now(&r).as_deref(), Some("Typed into the tab in front"));
+        assert_eq!(chip_face(&view()), 0);
+        // A second press right after, with the note still up: still one chip.
+        hook_listen(&mut r, Some(4242), 6000.0);
+        assert_eq!(chips(&r), (false, true));
+        hook_release(&mut r, 7500.0);
+    }
+
+    /// Rule 1394: Flare in front with no shell there: the words go on to the picker, in the widget only.
+    #[test]
+    fn the_any_app_key_with_flare_in_front_and_no_shell_picks_in_the_widget_only() {
+        let mut r = any_app_rig();
+        *r.host.tabs.borrow_mut() = vec![claude_tab("t1", "Wind"), claude_tab("t2", "Web")];
+        *r.host.front.borrow_mut() = None;
+        hook_listen(&mut r, Some(4242), 2000.0);
+        hook_release(&mut r, 3500.0);
+        assert!(
+            matches!(&*r.host.faces.borrow(), Some(OverlayState::Pick { .. })),
+            "the picker: {:?}",
+            r.host.faces.borrow()
+        );
+        assert_eq!(chip_face(&view()), 0);
+    }
+
+    /// Rule 1394: the window's own key (no "any app") shows the in-tab chip only, never the widget.
+    #[test]
+    fn the_window_key_shows_the_in_tab_chip_only() {
+        let mut r = Rig::on_with_model(false);
+        r.at(1000.0);
+        r.key("AltRight", false);
+        r.at(1210.0);
+        r.d.on_timer(TimerKey::WindowKey);
+        let done = r.s.done.borrow_mut().take().expect("open_mic gave a done");
+        done(Ok(Box::new(FakeCapture)));
+        r.pump();
+        assert_eq!(chips(&r), (true, false));
+        r.at(2400.0);
+        r.key("AltRight", true);
+        one_chip_at_most(&r, "transcribing");
+        r.pump();
+        assert_eq!(chips(&r), (true, false), "the done face, in the tab");
     }
 
     #[test]
@@ -5488,6 +6080,23 @@ mod page_tests {
         assert_eq!(p.prefs.get(prefs::KEYS[4]).as_deref(), Some("no"));
         assert!(!page_choose("dictation-language", "klingon"));
         assert_eq!(p.prefs.get(prefs::KEYS[4]).as_deref(), Some("no"));
+        // Rule 1690: the look takes the nine looks only, and the page lists them in the look's own order.
+        assert_eq!(
+            flare_settings::page::dictation::LOOKS,
+            tape::ChipLook::ALL.map(|l| (l.id(), l.name()))
+        );
+        for l in tape::ChipLook::ALL {
+            assert!(page_choose("dictation-look", l.id()), "{l:?}");
+            assert_eq!(p.prefs.get(prefs::KEYS[9]).as_deref(), Some(l.id()));
+        }
+        assert!(page_choose("dictation-look", "lava"));
+        assert_eq!(p.prefs.get(prefs::KEYS[9]).as_deref(), Some("lava"));
+        assert!(page_choose("dictation-look", "pill"));
+        assert_eq!(p.prefs.get(prefs::KEYS[9]).as_deref(), Some("pill"));
+        assert!(!page_choose("dictation-look", "sun"));
+        assert_eq!(p.prefs.get(prefs::KEYS[9]).as_deref(), Some("pill"));
+        assert!(page_choose("dictation-look", "blob"));
+        assert_eq!(p.prefs.get(prefs::KEYS[9]).as_deref(), Some("blob"));
         // Off: nothing waits, listens or asks.
         start_capture_field();
         PAGE.with(|q| q.borrow_mut().ask = Some("parakeet-v3".into()));

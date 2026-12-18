@@ -18,7 +18,7 @@ import { PluginsDropdown } from "plugin_sections.slint";
 import { FindBar } from "find.slint";
 import { CopiedBadge } from "badge.slint";
 import { TermScrollbar } from "scrollbar.slint";
-import { DictationPill } from "dictation_pill.slint";
+import { TapeChip, DictToast, ChipBlob, ChipGeo } from "tape_chip.slint";
 import { MarkMotion } from "tabmark.slint";
 import { ResumeSkeleton } from "skeleton.slint";
 import { SettingsView, SettingsBridge } from "settings/view.slint";
@@ -40,7 +40,7 @@ import { UpdateChip, UpdateNotice, UpdateWindow, UpdateBridge, UpdateChipPreview
 
 export { Theme, Px, Motion, SettingsFixed } from "theme.slint";
 export { MarkMotion, MarkPreview, DictationTabMarkPreview, DictationTabMarkScene } from "tabmark.slint";
-export { DictationPillPreview } from "dictation_pill.slint";
+export { TapeChipPreview, ChipBlob } from "tape_chip.slint";
 export { DictationWidget } from "dictation_widget.slint";
 export { DictationPageControls } from "settings/dictation.slint";
 export { SkeletonPreview } from "skeleton.slint";
@@ -1077,12 +1077,25 @@ export component AppWindow inherits Window {
     in property <float> scroll-top: 0;
     in property <float> scroll-len: 1;
     in property <bool> scroll-back: false;
-    // The dictation pill (M8): fed from dictation_ctl::view() by dictation_ctl's host; 0 mounts nothing.
-    in property <int> dict-phase: 0;
+    // The dictation chip (2026-12-15, the Tape): fed from dictation_ctl::view() by dictation_ctl's host; face 0
+    // mounts nothing. The face numbers are flare_dictation::tape::ChipFace's.
+    in property <int> dict-face: 0;
     in property <bool> dict-starting: false;
+    // The chip's blob, one frame of it (flare_dictation::tape::BlobLook, from the chip's frame clock).
+    in property <ChipBlob> dict-blob: { side: 60, r: 12.5 };
+    // The look's slot (rule 1690): its foot above the terminal area's foot, and how far above it the largest body
+    // reaches (the toast sits 8 px above that). The blob's 16 and 38 px; a form's slot sits higher.
+    in property <length> dict-lift: 16px;
+    in property <length> dict-reach: ChipGeo.reach;
+    in property <bool> dict-leaving: false;
+    in property <string> dict-label;
     in property <string> dict-live-text;
-    in property <string> dict-message;
-    in property <float> dict-level: 0;
+    // The in-tab toast above the chip ("" hides it), and its close button (used by "Wait, then send").
+    in property <string> dict-note;
+    in property <bool> dict-note-closable: false;
+    callback dict-note-close();
+    // The theme's failed agent colour (mark_colours), for the chip's error face.
+    in property <color> dict-failed: Theme.failed;
     out property <length> scroll-strip-x: scroll-bar.strip-x;
     out property <length> scroll-strip-w: scroll-bar.strip-w;
     out property <length> scroll-thumb-x: scroll-bar.thumb-x;
@@ -1446,16 +1459,26 @@ export component AppWindow inherits Window {
                             len: root.scroll-len;
                             back: root.scroll-back;
                         }
-                        dict-pill := DictationPill {
+                        dict-chip := TapeChip {
                             x: 0px;
                             y: 0px;
                             width: parent.width;
                             height: parent.height;
-                            phase: root.dict-phase;
+                            face: root.dict-face;
                             starting: root.dict-starting;
-                            live-text: root.dict-live-text;
-                            message: root.dict-message;
-                            level: root.dict-level;
+                            blob: root.dict-blob;
+                            lift: root.dict-lift;
+                            leaving: root.dict-leaving;
+                            label: root.dict-label;
+                            description: root.dict-live-text;
+                        }
+                        // The toast: centred on the terminal area, its bottom 8 px above the largest body.
+                        dict-note-box := DictToast {
+                            x: Px.snap((parent.width - self.width) / 2);
+                            y: Px.snap(parent.height - root.dict-lift - root.dict-reach - 8px - self.height);
+                            text: root.dict-note;
+                            closable: root.dict-note-closable;
+                            close => { root.dict-note-close(); }
                         }
                         // A remote tab's fitted conversation view, over the terminal (remote sessions PR 7).
                         rconvo := RemoteConvoView {
