@@ -115,7 +115,7 @@ fn colour_row(id: &str, picked: Option<String>, from_theme: &str, range: AlphaRa
 pub const APP_ICON_SUB: &str = if cfg!(target_os = "macos") {
     "The Dock and the app switcher. Finder keeps the original."
 } else {
-    "Shows in the taskbar and the Start menu."
+    "Shows on the window and in the taskbar and Start menu."
 };
 
 /// The App icon row's buttons on `host`: on Windows one labelled Restart Explorer button (rule 1263), on a Mac none
@@ -387,7 +387,10 @@ mod tests {
             assert!(r.sub.contains("Finder keeps the original"));
         } else {
             // Rule 1272: the Start menu shortcut wears the pick too.
-            assert_eq!(r.sub, "Shows in the taskbar and the Start menu.");
+            assert_eq!(
+                r.sub,
+                "Shows on the window and in the taskbar and Start menu."
+            );
         }
         let diag = crate::verb::FakeDiag::new("C:/diag", false);
         let pending = std::cell::RefCell::new(None);

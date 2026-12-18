@@ -120,7 +120,7 @@ pub const SAFE_LABEL: &str = "Plugins are off for this start";
 /// The row shown while the first scan has not finished.
 pub const LOOKING: &str = "Looking for plugins\u{2026}";
 /// The row shown when the plugins folder holds nothing.
-pub const NONE_FOUND: &str = "Add a plugin to the plugins folder and reopen this page.";
+pub const NONE_FOUND: &str = "No plugins yet. Add one to the plugins folder and reopen this page.";
 
 /// A static copy of a made-up id: rows and sections are named by `&'static str`, a mod's id is known only at
 /// run time, and each distinct id is kept once for the life of the process (at most 64 mods per scan).

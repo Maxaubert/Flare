@@ -486,7 +486,7 @@ pub const APP_OPTIONS: [RowDef; 24] = [
         section: "window",
         page: "appearance",
         icon: "edges",
-        keywords: "border lines hairline outline faint solid",
+        keywords: "border lines hairline thin outline faint solid",
         keys: &["flare.window.edges"],
         kind: RowKind::Choice,
         source: Source::App,

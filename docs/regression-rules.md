@@ -2298,8 +2298,8 @@ Source: macOS port phase 7 (2026-11-09).
 known only to MediaRemote, private and closed to third-party apps since macOS 15.4; `MPRemoteCommandCenter` and
 `MPNowPlayingInfoCenter` are an app's own player; the media key only toggles (with nothing playing it would start
 music); scripting each player asks for Automation. So the Mac has no media port (nothing is ever paused), and the
-"Pause media while dictating" switch is drawn off and dimmed with "Not on a Mac: macOS lets no app pause another app's
-player and resume only that.", even when an import stored it on. Held by
+"Pause media while dictating" switch is drawn off and dimmed with "Not on a Mac. macOS cannot pause and resume one
+app's player." (rule 1741 wording), even when an import stored it on. Held by
 `where_media_cannot_be_paused_the_switch_is_off_and_says_why` (`crates/flare-settings/src/page/dictation.rs`) and the
 media tests. Source: macOS port phase 7 (2026-11-09).
 1081. **macOS: no engine child runs outside the reaper.** The Windows kill-on-close job is, on a Mac, a process group
