@@ -329,6 +329,10 @@ impl WebCtl {
             return;
         }
         let d = t.dialogs.remove(0);
+        // Stay: the page is not on its way anywhere, so a look names no address it goes to (rule 1789).
+        if d.kind == DialogKind::Leave && !accept {
+            t.going = None;
+        }
         let text = if accept && d.kind == DialogKind::Prompt {
             text.or(d.text).unwrap_or(d.default)
         } else {
@@ -529,7 +533,11 @@ impl WebCtl {
             && self.phase == Phase::Live
             && !self.agent_active(tab, now)
             && self.tabs.get(tab).is_some_and(|t| {
-                t.ready && !t.parked && t.pending.is_none() && now >= t.agent_owns_until
+                t.ready
+                    && t.failed.is_none()
+                    && !t.parked
+                    && t.pending.is_none()
+                    && now >= t.agent_owns_until
             })
     }
 

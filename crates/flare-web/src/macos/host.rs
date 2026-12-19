@@ -221,6 +221,14 @@ pub fn engine_starts() -> (usize, usize) {
     )
 }
 
+/// No browser outlives its host here (rule 1788 is the Windows host's): nothing to sweep.
+pub fn sweep_engines() -> Option<std::time::Instant> {
+    None
+}
+
+/// No browser outlives its host here: nothing to let go.
+pub fn drop_engines() {}
+
 /// The window is ending: the process's CEF shuts down if it is up, after the browsers still closing finished (the
 /// cookies and the profiles on disk are written then). For the quit with no host left (the last panel closed and
 /// the window let its host go); [`WebBackend::close_all`] ends it too. Nothing opens again afterwards.

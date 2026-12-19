@@ -666,8 +666,8 @@ impl AppCtl {
     }
 
     /// `browser.open` and `browser.navigate`: the answer waits for the page to finish loading (or
-    /// fail), so it is sent from the browser's message, not from here. A call for a tab that is behind
-    /// has no browser to wait for and answers at once with what is stored.
+    /// fail), so it is sent from the browser's message, not from here. A tab that is behind gets its page made
+    /// hidden and is waited for too; only a tab whose page could not be made answers at once with what is stored.
     pub(super) fn ctl_browser(
         &mut self,
         op: crate::ctl_app::CtlOp,
@@ -880,6 +880,11 @@ impl AppCtl {
             // The tab already had a page: send it to the new address.
             self.web.go_to(tab, url);
         }
+        // A tab that is behind gets its page made hidden, and the call waits for it to load (rule 1789), as an agent's
+        // look there does: answering "not loaded" at once only sent the agent round again.
+        if !self.web.has_tab(tab) {
+            self.web.ensure_hidden(tab, url, None);
+        }
         self.panel_changed(tab);
         if let Some((why, missing)) = self.web.failure(tab) {
             let msg = if missing {
@@ -942,6 +947,10 @@ impl AppCtl {
                     self.web.go_to(tab, &url);
                 }
                 self.refresh();
+                // A tab that is behind gets its page made hidden for the address, and the call waits (rule 1789).
+                if !self.web.has_tab(tab) {
+                    self.web.ensure_hidden(tab, &url, None);
+                }
                 self.panel_changed(tab);
             }
             NavTo::Back | NavTo::Forward | NavTo::Reload => {
@@ -972,7 +981,7 @@ impl AppCtl {
         if let Some((why, _)) = self.web.failure(tab) {
             return Err(CtlError::new(code::UNAVAILABLE, why));
         }
-        Ok((tab.to_string(), up))
+        Ok((tab.to_string(), self.web.has_tab(tab)))
     }
 
     // ---- the e2e's reads ---------------------------------------------------------------------------

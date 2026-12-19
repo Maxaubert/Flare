@@ -15,6 +15,14 @@ const NOT_YET: &str = "the web panel is not built on this platform yet";
 /// Is a browser runtime there? The version string, or why not (the same shape as on Windows).
 pub type RuntimeCheck = Arc<dyn Fn() -> Result<String, String> + Send + Sync>;
 
+/// No browser outlives its host here (rule 1788 is the Windows host's): nothing to sweep.
+pub fn sweep_engines() -> Option<std::time::Instant> {
+    None
+}
+
+/// No browser outlives its host here: nothing to let go.
+pub fn drop_engines() {}
+
 /// No browser runtime until phase 5.
 pub fn installed_runtime() -> Result<String, String> {
     Err(NOT_YET.to_string())

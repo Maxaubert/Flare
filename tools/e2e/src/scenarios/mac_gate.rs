@@ -19,6 +19,7 @@ pub const GATED: &[(&str, &str)] = &[
     ("webPanel", WEB),
     ("webVideo", WEB),
     ("webNoRuntime", WEB),
+    ("webEngineRestart", WEB),
     ("agentBrowser", WEB),
     ("agentCoveredClick", WEB),
     ("agentPageDialogs", WEB),

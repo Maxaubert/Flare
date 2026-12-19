@@ -195,7 +195,7 @@ impl WebHost {
     pub(super) fn guard_native_ui(&self, webview: &ICoreWebView2, slot: &Slot, popup: Option<u64>) {
         let ask = slot.is_panel();
         self.guard_sign_in(webview, slot, popup, ask);
-        guard_certificates(webview, ViewSink::new(&self.sink, slot), popup, ask);
+        guard_certificates(webview, self.view_sink(slot), popup, ask);
         self.guard_save_as(webview, slot, popup, ask);
         self.guard_screen_share(webview, slot, popup, ask);
         hide_pdf_print(webview);
@@ -237,7 +237,7 @@ impl WebHost {
         if !ask {
             return;
         }
-        let sink = ViewSink::new(&self.sink, slot);
+        let sink = self.view_sink(slot);
         on_cdp_event(webview, "Page.fileChooserOpened", move |w, _json| {
             // SAFETY: `w` is the live sender of this callback.
             let site = site_of(&unsafe { get_string(|p| w.Source(p)) });
@@ -256,14 +256,17 @@ impl WebHost {
         let Ok(w10) = webview.cast::<ICoreWebView2_10>() else {
             return;
         };
-        let (sink, held_slot) = (ViewSink::new(&self.sink, slot), slot.clone());
+        let (sink, held_slot) = (self.view_sink(slot), slot.clone());
         let (held, seq) = (Rc::clone(&self.dialogs), Rc::clone(&self.dialog_seq));
+        let book = Rc::clone(&self.popups);
         let h = BasicAuthenticationRequestedEventHandler::create(Box::new(move |_w, args| {
             let Some(args) = args else { return Ok(()) };
+            // A closed view's late ask is cancelled, never held (rule 1787).
+            let heard = ask && view_heard(&sink, popup, &book);
             // SAFETY: `args` is the live argument of this callback.
             let uri = unsafe { get_string(|p| args.Uri(p)) };
             // SAFETY: as above.
-            let deferral = match (ask, unsafe { args.GetDeferral() }) {
+            let deferral = match (heard, unsafe { args.GetDeferral() }) {
                 (true, Ok(d)) => d,
                 _ => {
                     // SAFETY: as above.
@@ -306,12 +309,15 @@ impl WebHost {
         let Ok(w25) = webview.cast::<ICoreWebView2_25>() else {
             return;
         };
-        let (sink, held_slot) = (ViewSink::new(&self.sink, slot), slot.clone());
+        let (sink, held_slot) = (self.view_sink(slot), slot.clone());
         let (held, seq) = (Rc::clone(&self.dialogs), Rc::clone(&self.dialog_seq));
+        let book = Rc::clone(&self.popups);
         let h = SaveAsUIShowingEventHandler::create(Box::new(move |w, args| {
             let Some(args) = args else { return Ok(()) };
+            // A closed view's late ask is cancelled, never held (rule 1787).
+            let heard = ask && view_heard(&sink, popup, &book);
             // SAFETY: `args` is the live argument of this callback.
-            let deferral = match (ask, unsafe { args.GetDeferral() }) {
+            let deferral = match (heard, unsafe { args.GetDeferral() }) {
                 (true, Ok(d)) => d,
                 _ => {
                     // SAFETY: as above.
@@ -363,7 +369,7 @@ impl WebHost {
         let Ok(w27) = webview.cast::<ICoreWebView2_27>() else {
             return;
         };
-        let (sink, owner) = (ViewSink::new(&self.sink, slot), slot.owner.clone());
+        let (sink, owner) = (self.view_sink(slot), slot.owner.clone());
         let allowed = Rc::clone(&self.native_on);
         let h = ScreenCaptureStartingEventHandler::create(Box::new(move |w, args| {
             let Some(args) = args else { return Ok(()) };

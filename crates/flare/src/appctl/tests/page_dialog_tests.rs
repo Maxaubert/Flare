@@ -903,3 +903,103 @@ fn save_as_goes_through_only_for_the_person_on_screen() {
         "the browser's own Save As, on screen"
     );
 }
+
+// ---- the page's engine dies (rules 1781 and 1786 together) ----
+
+fn gone(f: &Fx, slot: &Slot, tab: &str, why: &str) {
+    fake(slot).say(WebEvent::Gone {
+        tab: tab.into(),
+        why: why.into(),
+    });
+    f.pump();
+}
+
+/// Flare's dialog for the person (a question, a sign-in) comes down with its page's browser, its hold is let go, and the
+/// page that is opened again raises and answers dialogs of its own.
+#[test]
+fn a_dialog_for_the_person_goes_with_its_pages_engine_and_the_reopened_page_asks_again() {
+    let (f, _h, _) = live(Opts::default());
+    let slot = with_fake(&f);
+    let id = up(&f, &slot);
+    agent_turn(&f, crate::web_ctl::dialogs::AGENT_OWNS_MS + 1_000);
+    f.ctl.borrow_mut().refresh();
+    assert_eq!(native(&slot).last(), Some(&true));
+    dialog(&slot, &id, 121, DialogKind::SignIn, "");
+    dialog(&slot, &id, 122, DialogKind::Confirm, "Sure?");
+    f.pump();
+    assert!(f.h.comp.get_dialog_open());
+    gone(&f, &slot, &id, flare_web::BROWSER_ENDED);
+    f.h.advance(0);
+    assert!(!f.h.comp.get_dialog_open(), "no dialog of a dead page");
+    assert_eq!(
+        answers(&slot),
+        vec![(121, false, String::new()), (122, false, String::new())],
+        "every hold is let go"
+    );
+    // The permission goes with the dead page; the new one is given its own once it is the person's on screen.
+    assert!(
+        native(&slot).windows(2).any(|w| w == [true, false]),
+        "{:?}",
+        native(&slot)
+    );
+    f.ctl.borrow_mut().refresh();
+    f.h.advance(0);
+    f.pump();
+    finish(&fake(&slot), &id, PAGE, 3);
+    f.pump();
+    dialog(&slot, &id, 123, DialogKind::Alert, "Back");
+    f.pump();
+    assert!(f.h.comp.get_dialog_open(), "the reopened page asks");
+    f.h.comp.invoke_dialog_confirm();
+    assert_eq!(answers(&slot).last(), Some(&(123, true, String::new())));
+}
+
+/// A page whose own process ended is not opened again by itself: its dialog goes all the same, and no file picker of the
+/// browser's own is allowed over the dead page.
+#[test]
+fn a_dialog_goes_when_only_the_pages_process_ended() {
+    let (f, _h, _) = live(Opts::default());
+    let slot = with_fake(&f);
+    let id = up(&f, &slot);
+    agent_turn(&f, crate::web_ctl::dialogs::AGENT_OWNS_MS + 1_000);
+    f.ctl.borrow_mut().refresh();
+    dialog(&slot, &id, 131, DialogKind::Prompt, "Your name?");
+    f.pump();
+    assert!(f.h.comp.get_dialog_open());
+    gone(&f, &slot, &id, flare_web::PAGE_ENDED);
+    f.ctl.borrow_mut().refresh();
+    assert!(!f.h.comp.get_dialog_open());
+    assert_eq!(answers(&slot), vec![(131, false, String::new())]);
+    assert_eq!(native(&slot).last(), Some(&false));
+    // The agent is told about the page, not about a dialog that is gone.
+    let e = press(&f, &id, "Enter").try_recv().unwrap().unwrap_err();
+    assert!(
+        e.message.contains("open_page opens the page again"),
+        "{}",
+        e.message
+    );
+}
+
+/// The agent was using the page when its browser died: a dialog the reopened page raises as it loads is the agent's,
+/// never put in front of the person.
+#[test]
+fn a_page_the_agent_used_is_still_the_agents_after_its_browser_died() {
+    let (f, _h, _) = live(Opts::default());
+    let slot = with_fake(&f);
+    let id = up(&f, &slot);
+    let wait = running_wait(&f, &id);
+    dialog(&slot, &id, 141, DialogKind::Alert, "Saved");
+    f.pump();
+    assert!(wait.try_recv().unwrap().is_err(), "told of the dialog");
+    gone(&f, &slot, &id, flare_web::BROWSER_ENDED);
+    assert_eq!(answers(&slot), vec![(141, false, String::new())]);
+    f.h.advance(0);
+    f.pump();
+    finish(&fake(&slot), &id, PAGE, 3);
+    dialog(&slot, &id, 142, DialogKind::Alert, "Welcome back");
+    f.pump();
+    assert!(!f.h.comp.get_dialog_open(), "not the person's");
+    let v = press(&f, &id, "Enter").try_recv().unwrap().unwrap();
+    assert_eq!(v["dialog"], "alert");
+    assert_eq!(answers(&slot).last(), Some(&(142, true, String::new())));
+}
