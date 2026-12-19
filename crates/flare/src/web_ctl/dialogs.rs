@@ -133,10 +133,9 @@ pub const PERSON_DIALOG: &str =
 /// What an agent's Control+P is told: the print preview is a window of the browser's that nothing could answer.
 pub const PRINT_AGENT: &str = "Flare does not print for agents: Control+P opens the browser's print window, which an agent cannot use. Ask the person to print the page";
 
-/// Is `op` Control+P (print), with or without Shift.
+/// Is `op` Control+P (print) and nothing else held: Control+Shift+P is a page's or an app's own chord.
 pub fn prints(op: &AgentOp) -> bool {
-    matches!(op, AgentOp::Press { key }
-        if key.modifiers & 2 != 0 && key.modifiers & (1 | 4) == 0 && key.key.eq_ignore_ascii_case("p"))
+    matches!(op, AgentOp::Press { key } if key.modifiers == 2 && key.key.eq_ignore_ascii_case("p"))
 }
 
 /// What the agent is told when Flare kept a window of the browser's from its page (rule 1781). `site` is the asking
@@ -602,6 +601,11 @@ impl WebCtl {
             t.agent_note = Some(words);
         }
         out
+    }
+
+    /// What the backend was last told of the browser's own file picker on `tab`'s page (`web.state`).
+    pub fn native_ok(&self, tab: &str) -> bool {
+        self.tabs.get(tab).is_some_and(|t| t.native_ok)
     }
 
     /// The dialogs held on `tab`'s page now (the tests and `web.state`).

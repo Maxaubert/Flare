@@ -6380,3 +6380,22 @@ browser panel made "some sort of window above the flare window. It's totally inv
 anything" (every click a "not allowed" ding until Escape), and its browser tools timed out. Proven: default script
 dialogs were on for the web panel. Inferred: WebView2's dialog is a window owned by Flare's that disables it, placed
 near the view, which was parked off the screen for the agent.
+The browser's other windows follow the same rule (Windows, `flare_web::host::native_ui`, `web_ctl::dialogs`): a site's
+sign-in (`BasicAuthenticationRequested`) is held as `DialogKind::SignIn` and cancelled unless answered by
+`WebBackend::answer_sign_in`, so the browser's own sign-in window never shows; on the agent's page (the same ownership
+as a dialog) it is cancelled at once and the call or waiting navigation ends `unavailable` naming the site only, never
+the realm; on the person's page Flare's dialog asks for a user name and a hidden password (Cancel the default), and the
+password is never logged, kept or put in `web.state`. A client certificate (`ClientCertificateRequested`) is answered
+with none at once (`SetHandled`, no certificate) and told (`WebEvent::Withheld`). The file picker is taken by the
+DevTools protocol (`Page.setInterceptFileChooserDialog`, `Page.fileChooserOpened`) unless `WebBackend::allow_native_ui`
+says the person's page is on screen (`WebCtl::person_on_screen`: in front, live, not parked, no agent call, hold,
+waiting navigation or `AGENT_OWNS_MS`), synced in `update_parked` before any agent call reaches the page;
+`showOpenFilePicker` and its kin are always refused by the page script. `window.print()` is replaced by the page
+script with a call to a DevTools binding (`__flareAsk`), and Flare shows the preview (`WebBackend::show_print`) only
+for the person's page on screen; the agent's Control+P (no other modifier) is refused. Save As (`SaveAsUIShowing`) is held as
+`DialogKind::SaveAs` and let through only for the person's page on screen. Whatever is kept from the agent's page ends
+its running call or waiting navigation `unavailable`, or else is told on its next look once (`flare_note`). Held by
+the native-window tests in `appctl::tests::page_dialog_tests`, `page_dialog::tests`, the `flare-mcp` look test and
+`agentPageDialogs` (upload, print, file system picker, Control+P, no new window, a sign-in to a local 401 site for
+the agent and for the person). Source: the review of PR #424, 2026-12-19, which listed these as able to freeze Flare
+the same way (not seen in use).

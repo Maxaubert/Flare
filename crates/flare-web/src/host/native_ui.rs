@@ -134,6 +134,8 @@ impl WebHost {
         // The file picker and print go through the DevTools protocol and the page script.
         cdp_quiet(webview, "Page.enable", "{}");
         intercept_files(webview, !(ask && self.native_on.contains(&slot.owner)));
+        // A binding's calls are told only while the Runtime domain is on.
+        cdp_quiet(webview, "Runtime.enable", "{}");
         cdp_quiet(
             webview,
             "Runtime.addBinding",

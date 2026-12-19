@@ -105,6 +105,10 @@ const DIALOGS: &str = r##"<!doctype html><html><head><meta charset="utf-8"><titl
 <button id="co" onclick="say('confirm '+confirm('Delete the table?'))">Confirm</button>
 <button id="pr" onclick="say('prompt '+prompt('Your name?','Max'))">Prompt</button>
 <a id="away" href="target.html">Away</a>
+<input type="file" id="f" aria-label="Attachment" onchange="say('file chosen')">
+<button id="up" onclick="document.getElementById('f').click()">Upload</button>
+<button id="pt" onclick="print();say('print returned')">Print</button>
+<button id="pk" onclick="showOpenFilePicker().then(function(){say('picked')},function(e){say('picker '+e.name)})">Pick</button>
 <div id="out" role="status">ready</div>
 <script>function say(t){document.getElementById('out').textContent=t}
 document.getElementById('name').addEventListener('input',function(){window.onbeforeunload=function(e){e.preventDefault();e.returnValue='';return ''}});</script>
@@ -1557,6 +1561,11 @@ fn dialogs_on(ctx: &mut Ctx, app: &mut App) -> Result<(), String> {
         r("Name", "textbox"),
         r("Away", "link"),
     );
+    let (up, pt, pk) = (
+        r("Upload", "button"),
+        r("Print", "button"),
+        r("Pick", "button"),
+    );
     let quick = Duration::from_secs(15);
 
     // ---- confirm: the click is answered with the dialog, any other call too, and Escape is Cancel ----
@@ -1619,6 +1628,9 @@ fn dialogs_on(ctx: &mut Ctx, app: &mut App) -> Result<(), String> {
     t = wait_out(ctx, app, "alert done");
     ctx.ok(t == "alert done", format!("the page went on ({t:?})"));
 
+    // ---- the browser's other windows: a file picker, print and a file system picker never open for the agent ----
+    native_windows_kept(ctx, app, &mut c, &up, &pt, &pk);
+
     // ---- the leave-page question: the agent's click away is told, Escape stays ----
     let rc = c.call(Method::BrowserClick, json!({ "ref": name }), LOAD);
     ctx.ok(rc.is_ok(), format!("the field is clicked ({rc:?})"));
@@ -1668,6 +1680,22 @@ fn dialogs_on(ctx: &mut Ctx, app: &mut App) -> Result<(), String> {
     ctx.ok(
         st["dialogs"].as_array().is_some_and(Vec::is_empty),
         format!("nothing is held after it ({})", st["dialogs"]),
+    );
+
+    // ---- a site's sign-in: the agent's navigation is told the site asked, and no sign-in window opens ----
+    let site = SignInSite::start()?;
+    let t0 = Instant::now();
+    let rn = c.call(Method::BrowserNavigate, json!({ "url": site.url() }), LOAD);
+    let m = message_of(&rn);
+    ctx.ok(
+        code_of(&rn) == "unavailable" && m.contains("asked for a sign-in") && t0.elapsed() < quick,
+        format!("the agent's navigation to a sign-in is told at once ({rn:?})"),
+    );
+    let st = state(app);
+    ctx.ok(
+        st["dialogs"].as_array().is_some_and(Vec::is_empty)
+            && probe(app, "app.state", Value::Null)["dialog"]["open"] != json!(true),
+        format!("nothing is held or shown for it ({})", st["dialogs"]),
     );
 
     // ---- the person takes over a dialog held for the agent: Flare's own dialog, Escape cancels ----
@@ -1751,5 +1779,190 @@ fn dialogs_on(ctx: &mut Ctx, app: &mut App) -> Result<(), String> {
         t == "again false",
         format!("Enter on a confirm is Cancel ({t:?})"),
     );
+
+    // ---- the person's page on screen may show the browser's own file picker ----
+    let on = ctx.until("the file picker to be the person's", 5_000, &mut || {
+        state(app)["native_ui"] == json!(true)
+    });
+    ctx.ok(
+        on,
+        "the person's page on screen gets the browser's own file picker back",
+    );
+
+    // ---- the person's sign-in is Flare's dialog: a name, a hidden password, and the site lets them in ----
+    script(ctx, app, &format!("location.href='{}';1", site.url()));
+    let shown = ctx.until("Flare's sign-in dialog", 10_000, &mut || {
+        probe(app, "app.state", Value::Null)["dialog"]["open"] == json!(true)
+    });
+    let d = probe(app, "app.state", Value::Null)["dialog"].clone();
+    ctx.ok(
+        shown
+            && d["title"]
+                .as_str()
+                .is_some_and(|t| t.starts_with("Sign in to")),
+        format!("the person's sign-in is on Flare's own dialog ({d})"),
+    );
+    app.session.type_text("ada")?;
+    app.session.key("Tab")?;
+    app.session.type_text("pw")?;
+    app.session.key("Enter")?;
+    let mut st = Value::Null;
+    let signed = ctx.until("the site to let the person in", 10_000, &mut || {
+        st = state(app);
+        st["title"] == json!("Signed in")
+    });
+    ctx.ok(
+        signed,
+        format!("the name and password reached the site ({})", st["title"]),
+    );
+    ctx.ok(
+        !st.to_string().contains("\"pw\""),
+        "the password is not in the state",
+    );
     Ok(())
+}
+
+/// The agent's page asks for a file (an upload button), to print and for a file system picker: none opens a window
+/// of the browser's, the agent is told each (its call, or its next look), and the page goes on.
+fn native_windows_kept(
+    ctx: &mut Ctx,
+    app: &mut App,
+    c: &mut Client<PipeEnd>,
+    up: &str,
+    pt: &str,
+    pk: &str,
+) {
+    let browser_pid = u32::try_from(
+        state(app)["controller"]["browser_pid"]
+            .as_u64()
+            .unwrap_or(0),
+    )
+    .unwrap_or(0);
+    let owners = [app.child.pid(), browser_pid];
+    let tops = crate::proc::visible_top_windows_of(&owners);
+    let st = state(app);
+    ctx.ok(
+        st["native_ui"] == json!(false),
+        format!(
+            "the agent's page never shows the browser's own file picker ({})",
+            st["native_ui"]
+        ),
+    );
+    // Told by the call itself or by the next look.
+    let told =
+        |ctx: &mut Ctx, c: &mut Client<PipeEnd>, r: &Result<Value, ClientError>, want: &str| {
+            if message_of(r).contains(want) {
+                return true;
+            }
+            let mut note = String::new();
+            ctx.until("the agent to be told", 5_000, &mut || {
+                let v = c
+                    .call(Method::BrowserLook, json!({}), LOAD)
+                    .unwrap_or(Value::Null);
+                note = v["flare_note"].as_str().unwrap_or("").to_string();
+                !note.is_empty()
+            });
+            note.contains(want)
+        };
+    let ru = c.call(Method::BrowserClick, json!({ "ref": up }), LOAD);
+    let ok = told(ctx, c, &ru, "Flare does not pick files for agents");
+    ctx.ok(
+        ok,
+        format!("an upload's file picker is kept from the agent and told ({ru:?})"),
+    );
+    let rp = c.call(Method::BrowserClick, json!({ "ref": pt }), LOAD);
+    let ok = told(ctx, c, &rp, "Flare does not print for agents");
+    ctx.ok(
+        ok,
+        format!("print is kept from the agent and told ({rp:?})"),
+    );
+    let t = wait_out(ctx, app, "print returned");
+    ctx.ok(
+        t == "print returned",
+        format!("the page went on after print ({t:?})"),
+    );
+    let rk = c.call(Method::BrowserClick, json!({ "ref": pk }), LOAD);
+    let t = wait_out(ctx, app, "picker AbortError");
+    ctx.ok(
+        t == "picker AbortError",
+        format!("a file system picker is refused to the page ({t:?}, {rk:?})"),
+    );
+    let ok = told(ctx, c, &rk, "Flare does not pick files for agents");
+    ctx.ok(ok, format!("and the agent is told ({rk:?})"));
+    let rc = c.call(Method::BrowserPress, json!({"key": "Control+p"}), LOAD);
+    ctx.ok(
+        message_of(&rc).contains("does not print for agents"),
+        format!("the agent's Control+P is refused ({rc:?})"),
+    );
+    ctx.ok(
+        crate::proc::visible_top_windows_of(&owners) <= tops,
+        "no window of the browser's own opened",
+    );
+    // Flare still answers at once (nothing modal holds its window).
+    let t0 = Instant::now();
+    let a = probe(app, "app.state", Value::Null);
+    ctx.ok(
+        !a.is_null() && t0.elapsed() < Duration::from_secs(5),
+        "Flare answers after them",
+    );
+}
+
+/// A site that asks for a sign-in (HTTP basic authentication) until it is given `ada` and `pw`, then says "Signed in".
+/// It answers until it is dropped.
+struct SignInSite {
+    port: u16,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl SignInSite {
+    fn start() -> Result<SignInSite, String> {
+        use std::io::Read;
+        use std::sync::atomic::Ordering;
+        let listener =
+            std::net::TcpListener::bind(("127.0.0.1", 0)).map_err(|e| format!("bind: {e}"))?;
+        listener.set_nonblocking(true).map_err(|e| e.to_string())?;
+        let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = std::sync::Arc::clone(&stop);
+        let thread = std::thread::spawn(move || {
+            while !flag.load(Ordering::SeqCst) {
+                match listener.accept() {
+                    Ok((mut s, _)) => {
+                        let _ = s.set_nonblocking(false);
+                        let _ = s.set_read_timeout(Some(Duration::from_millis(500)));
+                        let mut buf = [0u8; 4096];
+                        let n = s.read(&mut buf).unwrap_or(0);
+                        let head = String::from_utf8_lossy(&buf[..n]).to_lowercase();
+                        // "ada:pw" in base64.
+                        let body = if head.contains("authorization: basic ywrhonb3") {
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n<!doctype html><title>Signed in</title><h1>Signed in</h1>"
+                        } else {
+                            "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"Flare test\"\r\nContent-Type: text/html\r\nContent-Length: 6\r\nConnection: close\r\n\r\ndenied"
+                        };
+                        let _ = s.write_all(body.as_bytes());
+                    }
+                    Err(_) => std::thread::sleep(Duration::from_millis(15)),
+                }
+            }
+        });
+        Ok(SignInSite {
+            port,
+            stop,
+            thread: Some(thread),
+        })
+    }
+
+    fn url(&self) -> String {
+        format!("http://127.0.0.1:{}/secret", self.port)
+    }
+}
+
+impl Drop for SignInSite {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
 }

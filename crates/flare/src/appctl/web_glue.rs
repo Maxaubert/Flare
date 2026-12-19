@@ -1029,6 +1029,8 @@ impl AppCtl {
                 "message": d.message,
             })).collect::<Vec<_>>()),
             "page_dialog_shown": self.page_dialog_shown.is_some(),
+            // The browser's own file picker is allowed on the page now (the person's page on screen, rule 1781).
+            "native_ui": tab.is_some_and(|t| self.web.native_ok(t)),
             "agent": front.as_deref().map(|t| json!({
                 "op": self.web.agent_op(t),
                 "refs": self.web.agent_refs(t),
