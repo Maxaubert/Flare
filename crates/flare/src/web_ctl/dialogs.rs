@@ -23,6 +23,9 @@ use super::*;
 pub const AGENT_DIALOG_MS: u64 = 30_000;
 /// The most characters of a page's message kept (the agent's words and the person's dialog).
 pub const DIALOG_TEXT_MAX: usize = 300;
+/// How long after the agent's last call or answer a dialog of the page is still the agent's, unless the person used
+/// the page meanwhile (an agent's turn between two calls is often longer than the hold).
+pub const AGENT_OWNS_MS: u64 = 60_000;
 
 /// A page's dialog held for an answer.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -41,6 +44,8 @@ pub struct PageDialog {
     pub until: u64,
     /// A prompt's answer the agent typed.
     pub text: Option<String>,
+    /// Who was using the page when it asked (the agent's hold after an answer names it).
+    pub label: String,
 }
 
 /// A page's text on one line: control characters and runs of white space become one space, and it ends at
@@ -136,6 +141,13 @@ impl WebCtl {
     ) -> Vec<WebOut> {
         let now = self.now_ms();
         let driving = self.agent_active(tab, now);
+        let label = self.tabs.get(tab).and_then(|t| {
+            t.agent
+                .as_ref()
+                .map(|a| a.label.clone())
+                .or_else(|| t.hold.as_ref().map(|(l, _)| l.clone()))
+                .or_else(|| t.agent_label.clone())
+        });
         let Some(t) = self.tabs.get_mut(tab) else {
             // The page is not here any more: it goes on.
             if let Some(b) = self.backend.as_mut() {
@@ -152,7 +164,8 @@ impl WebCtl {
             }
             return vec![];
         }
-        let agent = driving || t.pending.is_some();
+        // The agent's: it is using the page, waits for it, or used it last (and the person has not since).
+        let agent = driving || t.pending.is_some() || now < t.agent_owns_until;
         let d = PageDialog {
             id,
             kind,
@@ -162,6 +175,7 @@ impl WebCtl {
             agent,
             until: now + AGENT_DIALOG_MS,
             text: None,
+            label: label.unwrap_or_else(|| "Agent".to_string()),
         };
         let words = dialog_words(&d);
         t.dialogs.push(d);
@@ -263,7 +277,7 @@ impl WebCtl {
         let Some(d) = self.tabs.get(tab).and_then(|t| t.dialogs.first()) else {
             return false;
         };
-        let (kind, word) = (d.kind, d.kind.word());
+        let (kind, word, label) = (d.kind, d.kind.word(), d.label.clone());
         let what = if !d.agent {
             AgentAnswer::Refuse(PERSON_DIALOG.to_string())
         } else {
@@ -292,12 +306,12 @@ impl WebCtl {
             AgentAnswer::Answer(ok) => {
                 self.answer_first_dialog(tab, ok, None);
                 let now = self.now_ms();
-                // The page goes on: what it does next happens even off the screen, and the agent's hold stays.
+                // The page goes on: what it does next happens even off the screen, and the page is the agent's again
+                // for its hold (a dialog right after, "Deleted", is the agent's too).
                 if let Some(t) = self.tabs.get_mut(tab) {
                     t.awake_until = now + PARK_AWAKE_MS;
-                    if let Some((_, until)) = t.hold.as_mut() {
-                        *until = now + AGENT_HOLD_MS;
-                    }
+                    t.hold = Some((label, now + AGENT_HOLD_MS));
+                    t.agent_owns_until = now + AGENT_OWNS_MS;
                 }
                 self.update_parked();
                 Ok(json!({"dialog": word, "answer": if ok { "ok" } else { "cancel" }}))
@@ -324,24 +338,31 @@ impl WebCtl {
             .any(|t| t.dialogs.iter().any(|d| d.agent))
     }
 
-    /// The first dialog waiting for the person, the tab in front first: what Flare's dialog shows.
+    /// The dialog waiting for the person on the page in front: what Flare's dialog shows. A tab behind keeps its page
+    /// waiting until it comes to the front, as a browser's tab does.
     pub fn person_dialog(&self) -> Option<(String, PageDialog)> {
-        let first = |tab: &str| {
-            self.tabs
-                .get(tab)
-                .and_then(|t| t.dialogs.first())
-                .filter(|d| !d.agent)
-                .cloned()
+        let tab = self.shown_tab.as_deref()?;
+        let d = self
+            .tabs
+            .get(tab)
+            .and_then(|t| t.dialogs.first())
+            .filter(|d| !d.agent)?;
+        Some((tab.to_string(), d.clone()))
+    }
+
+    /// The person used the page of `tab` (a click or a key in it, the page taking the keyboard): it is not the
+    /// agent's any more, and a dialog held for the agent is the person's now (`WebOut::PageDialog` follows).
+    pub(super) fn person_takes_dialogs(&mut self, tab: &str) {
+        let Some(t) = self.tabs.get_mut(tab) else {
+            return;
         };
-        if let Some(tab) = self.shown_tab.as_deref()
-            && let Some(d) = first(tab)
-        {
-            return Some((tab.to_string(), d));
+        t.agent_owns_until = 0;
+        let mut moved = false;
+        for d in t.dialogs.iter_mut().filter(|d| d.agent) {
+            d.agent = false;
+            moved = true;
         }
-        let mut tabs: Vec<&String> = self.tabs.keys().collect();
-        tabs.sort();
-        tabs.into_iter()
-            .find_map(|tab| first(tab).map(|d| (tab.clone(), d)))
+        self.dialogs_moved |= moved;
     }
 
     /// The person answered Flare's dialog for the dialog `id` of `tab` (one that went meanwhile is not answered).
@@ -379,6 +400,7 @@ mod tests {
             agent: true,
             until: 0,
             text: None,
+            label: "Claude".into(),
         }
     }
 

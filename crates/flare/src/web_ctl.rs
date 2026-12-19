@@ -574,6 +574,10 @@ struct TabWeb {
     user_arrow: Option<arrows::UserArrow>,
     /// The page's dialogs the browser holds for an answer, the one asked now first (rule 1781).
     dialogs: Vec<PageDialog>,
+    /// A dialog of the page is the agent's until then (its last call or answer, `dialogs::AGENT_OWNS_MS`), unless the
+    /// person uses the page first; and who that agent was.
+    agent_owns_until: u64,
+    agent_label: Option<String>,
 }
 
 /// What the agent's input calls answer while a pop-up is open over the page (rule 250).
@@ -618,6 +622,9 @@ struct KeyState {
 
 pub struct WebCtl {
     post: Post,
+    /// A dialog held for the agent went to the person (`dialogs::person_takes_dialogs`): the window hears of it after
+    /// the message.
+    dialogs_moved: bool,
     /// The page's picture in the page box and the input over it (macOS: the backend draws off screen).
     live: live::Live,
     factory: Option<WebFactory>,
@@ -956,6 +963,7 @@ impl WebCtl {
     pub fn new(post: Post) -> Self {
         Self {
             post,
+            dialogs_moved: false,
             live: live::Live::default(),
             factory: None,
             backend: None,
@@ -2733,8 +2741,11 @@ impl WebCtl {
             if self.border_tab.as_deref() == Some(tab) {
                 self.border.hide();
             }
+            t.agent_owns_until = 0;
         } else {
             t.hold = Some((a.label.clone(), now + AGENT_HOLD_MS));
+            t.agent_owns_until = now + dialogs::AGENT_OWNS_MS;
+            t.agent_label = Some(a.label.clone());
         }
         // What the page does next (in its next frames) still happens if it is not on screen.
         t.awake_until = now + PARK_AWAKE_MS;
@@ -2759,6 +2770,8 @@ impl WebCtl {
         } else if let Some(t) = self.tabs.get_mut(&tab) {
             t.hold = None;
         }
+        // A dialog held for the agent is the person's now (rule 1781).
+        self.person_takes_dialogs(&tab);
         // The person's own input takes the cursor, the border and the agent's arrow away at once, and ends the hold.
         self.arrows_user_input(&tab);
         if self.cursor_tab.as_deref() == Some(tab.as_str()) {
@@ -2791,6 +2804,19 @@ impl WebCtl {
             && self.tabs.get(&tab).is_some_and(|t| t.agent.is_some())
             && self.phase == Phase::Live
             && real_key_pressed()
+        {
+            self.user_input();
+        }
+        // The person's click or key on a page frozen by a dialog held for the agent: it is the person's to answer.
+        if let (Some(hwnd), Some((tab, rect)), false) =
+            (self.hwnd, self.bounds.clone(), self.splitting)
+            && self
+                .tabs
+                .get(&tab)
+                .is_some_and(|t| t.agent.is_none() && t.dialogs.first().is_some_and(|d| d.agent))
+            && self.shown_tab.as_deref() == Some(tab.as_str())
+            && self.phase == Phase::Live
+            && (real_button_down_over(hwnd, &rect) || (self.has_focus && real_key_pressed()))
         {
             self.user_input();
         }
@@ -3020,6 +3046,15 @@ impl WebCtl {
     // ---- the browser's messages --------------------------------------------------------------------------
 
     pub fn on_msg(&mut self, app: &AppWindow, msg: WebMsg) -> Vec<WebOut> {
+        let mut out = self.on_msg_inner(app, msg);
+        // A dialog held for the agent went to the person: the window shows it (rule 1781).
+        if std::mem::take(&mut self.dialogs_moved) {
+            out.push(WebOut::PageDialog);
+        }
+        out
+    }
+
+    fn on_msg_inner(&mut self, app: &AppWindow, msg: WebMsg) -> Vec<WebOut> {
         match msg {
             WebMsg::Event(e) => self.on_event(app, e),
             WebMsg::Decoded { tab, token, image } => {
@@ -3450,6 +3485,10 @@ impl WebCtl {
                 // window's focus).
                 if has && self.tabs.get(&tab).is_some_and(|t| t.agent.is_some()) {
                     self.finish_agent(&tab, Err(Job::interrupted()));
+                }
+                // The person's page: a dialog of it is theirs from now on (rule 1781).
+                if has {
+                    self.person_takes_dialogs(&tab);
                 }
             }
             WebEvent::Gone { tab, why } => {

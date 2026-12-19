@@ -258,6 +258,9 @@ fn browser_error(e: ChannelError) -> ToolResult {
                     "No page is open in Flare's browser panel yet. Open one with open_page (or browser_navigate with a url), then browser_look.",
                 );
             }
+            // A dialog on the page (rule 1781): Flare's words are longer than a plain message may be, and the dialog's
+            // text is the page's, so it goes between the markers.
+            "unavailable" if message.starts_with(DIALOG_LEAD) => return dialog_error(message),
             "not_found" => {
                 return ToolResult::error(format!(
                     "Flare could not find that: {m}. Call browser_look again; refs last only until the next look or page load."
@@ -275,6 +278,33 @@ fn browser_error(e: ChannelError) -> ToolResult {
         }
     }
     map_channel_error(e)
+}
+
+/// How Flare's words for a page's dialog begin (`web_ctl::dialogs::dialog_words`).
+const DIALOG_LEAD: &str = "the page is showing ";
+/// Where the dialog's text ends and how to answer begins in those words.
+const DIALOG_REST: &str = ". Nothing else works on the page until it is answered: ";
+
+/// A call met a dialog of the page (it raised one, or one is up): what it is, how to answer, and its text as page
+/// content. The call itself was carried out when it raised the dialog.
+fn dialog_error(message: &str) -> ToolResult {
+    let body = message.strip_prefix(DIALOG_LEAD).unwrap_or(message);
+    let (said, how) = body.split_once(DIALOG_REST).unwrap_or((body, ""));
+    // "a confirm dialog from example.com" and the text after `: "`, if the page gave one.
+    let (what, text) = match said.split_once(": \"") {
+        Some((w, t)) => (w, t.strip_suffix('"').unwrap_or(t)),
+        None => (said, ""),
+    };
+    let how = if how.is_empty() {
+        String::new()
+    } else {
+        format!(" To answer it, {}.", clean_page(how, 300))
+    };
+    ToolResult::error(format!(
+        "The page is showing {} and waits for an answer; nothing else works on the page until it is answered.{how}\n{BEGIN}\nDialog text: {}\n{END}",
+        clean_page(what, 120),
+        quoted(text, 300)
+    ))
 }
 
 fn done(r: Result<ToolResult, ChannelError>) -> ToolResult {
@@ -1413,5 +1443,60 @@ Address: \"https://a.example/\""
             clean_page("naïve café \u{1F600}", 50),
             "naïve café \u{1F600}"
         );
+    }
+
+    #[test]
+    fn a_dialog_on_the_page_is_told_whole_with_its_text_as_page_content() {
+        let mut ch = Fake::default();
+        ch.answers.push_back(Err(ChannelError::Remote {
+            code: "unavailable".into(),
+            message: "the page is showing a confirm dialog from example.com: \"Delete the table?\". Nothing else works on the page until it is answered: call browser_press Enter for OK or browser_press Escape for Cancel (Cancel by itself in 30 s)".into(),
+        }));
+        let r = run("browser_click", json!({"ref": "e1"}), &mut ch);
+        let t = text(&r);
+        assert!(
+            t.starts_with("The page is showing a confirm dialog from example.com"),
+            "{t}"
+        );
+        assert!(
+            t.contains(
+                "To answer it, call browser_press Enter for OK or browser_press Escape for Cancel"
+            ),
+            "{t}"
+        );
+        assert!(
+            t.contains(&format!(
+                "{BEGIN}\nDialog text: \"Delete the table?\"\n{END}"
+            )),
+            "{t}"
+        );
+        // No text: no empty quote.
+        let mut ch = Fake::default();
+        ch.answers.push_back(Err(ChannelError::Remote {
+            code: "unavailable".into(),
+            message: "the page is showing a leave-page dialog. Nothing else works on the page until it is answered: call browser_press Enter to leave the page or browser_press Escape to stay (stays by itself in 30 s)".into(),
+        }));
+        let t = text(&run("browser_look", json!({}), &mut ch));
+        assert!(
+            t.contains("a leave-page dialog and waits") && t.contains("Escape to stay"),
+            "{t}"
+        );
+    }
+
+    #[test]
+    fn a_key_or_text_that_answers_a_dialog_says_so() {
+        let mut ch = Fake::default();
+        ch.answers
+            .push_back(Ok(json!({"dialog": "confirm", "answer": "cancel"})));
+        let t = text(&run("browser_press", json!({"key": "Escape"}), &mut ch));
+        assert!(
+            t.starts_with("Answered the page's confirm dialog with Cancel"),
+            "{t}"
+        );
+        let mut ch = Fake::default();
+        ch.answers
+            .push_back(Ok(json!({"typed": 3, "dialog": "prompt"})));
+        let t = text(&run("browser_type", json!({"text": "Ada"}), &mut ch));
+        assert!(t.contains("answer to the page's prompt"), "{t}");
     }
 }

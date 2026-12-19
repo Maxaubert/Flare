@@ -423,3 +423,84 @@ fn a_dialog_of_a_page_that_is_not_here_is_let_go() {
     assert_eq!(answers(&slot), vec![(51, false, String::new())]);
     assert!(!f.h.comp.get_dialog_open());
 }
+
+#[test]
+fn a_late_answer_keeps_the_page_the_agents_so_the_next_dialog_is_too() {
+    let (f, _h, _) = live(Opts::default());
+    let slot = with_fake(&f);
+    let id = up(&f, &slot);
+    let wait = running_wait(&f, &id);
+    dialog(&slot, &id, 61, DialogKind::Confirm, "Delete?");
+    f.pump();
+    assert!(wait.try_recv().unwrap().is_err());
+    // The agent thinks for a while (its hold is long over), then answers OK.
+    agent_turn(&f, 5_000);
+    press(&f, &id, "Enter").try_recv().unwrap().unwrap();
+    // The page says "Deleted" at once: still the agent's, never a dialog on the person's screen.
+    dialog(&slot, &id, 62, DialogKind::Alert, "Deleted");
+    f.pump();
+    assert!(!f.h.comp.get_dialog_open());
+    let v = press(&f, &id, "Enter").try_recv().unwrap().unwrap();
+    assert_eq!(v["dialog"], "alert");
+    assert_eq!(
+        answers(&slot),
+        vec![(61, true, String::new()), (62, true, String::new())]
+    );
+}
+
+#[test]
+fn a_dialog_soon_after_the_agents_call_is_its_and_long_after_the_persons() {
+    let (f, _h, _) = live(Opts::default());
+    let slot = with_fake(&f);
+    let id = up(&f, &slot);
+    let wait = running_wait(&f, &id);
+    // The call ends with a dialog, the agent answers it (its last act on the page).
+    dialog(&slot, &id, 70, DialogKind::Alert, "Saved");
+    f.pump();
+    assert!(wait.try_recv().unwrap().is_err());
+    press(&f, &id, "Enter").try_recv().unwrap().unwrap();
+    // 20 s later, past the hold: a page timer's alert is still the agent's.
+    agent_turn(&f, 20_000);
+    dialog(&slot, &id, 71, DialogKind::Alert, "Session ends soon");
+    f.pump();
+    assert!(!f.h.comp.get_dialog_open(), "the agent's");
+    press(&f, &id, "Enter").try_recv().unwrap().unwrap();
+    // Long after the agent's last act, the page is the person's.
+    agent_turn(&f, crate::web_ctl::dialogs::AGENT_OWNS_MS + 1_000);
+    dialog(&slot, &id, 72, DialogKind::Alert, "Session ended");
+    f.pump();
+    assert!(f.h.comp.get_dialog_open(), "the person's");
+}
+
+#[test]
+fn the_persons_input_on_the_page_takes_a_dialog_held_for_the_agent() {
+    let (f, _h, _) = live(Opts::default());
+    let slot = with_fake(&f);
+    let id = up(&f, &slot);
+    let wait = running_wait(&f, &id);
+    dialog(&slot, &id, 81, DialogKind::Confirm, "Pay now?");
+    f.pump();
+    assert!(wait.try_recv().unwrap().is_err());
+    assert!(!f.h.comp.get_dialog_open());
+    // The person clicks the frozen page: the question is theirs, on Flare's dialog, Cancel first.
+    f.ctl
+        .borrow_mut()
+        .on_msg(UiMsg::Web(WebMsgBox(WebMsg::UserInput)));
+    f.pump();
+    assert!(f.h.comp.get_dialog_open());
+    assert!(
+        f.h.comp.get_dialog_default_cancel(),
+        "a confirm starts on Cancel"
+    );
+    let e = press(&f, &id, "Enter").try_recv().unwrap().unwrap_err();
+    assert_eq!(e.message, crate::web_ctl::dialogs::PERSON_DIALOG);
+    f.h.comp.invoke_dialog_confirm();
+    assert_eq!(answers(&slot), vec![(81, true, String::new())]);
+    assert!(
+        !f.h.comp.get_dialog_default_cancel(),
+        "the next question has its own default"
+    );
+    // Nor is it dismissed by the agent's timer later.
+    agent_turn(&f, AGENT_DIALOG_MS + 1_000);
+    assert_eq!(answers(&slot).len(), 1);
+}

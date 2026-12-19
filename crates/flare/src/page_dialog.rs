@@ -17,6 +17,8 @@ pub struct PageDialogView {
     pub cancel: bool,
     /// The prompt's line of text and what it starts with (None: no field).
     pub field: Option<String>,
+    /// Cancel has the focus at first (a confirm and the leave question): an Enter meant elsewhere says no.
+    pub default_cancel: bool,
 }
 
 /// The heading of a script dialog, as a browser words it: "example.com says", or "This page says" with no site.
@@ -37,6 +39,7 @@ pub fn page_dialog_view(d: &PageDialog) -> PageDialogView {
             primary: "Leave",
             cancel: true,
             field: None,
+            default_cancel: true,
         },
         kind => PageDialogView {
             title: heading(&d.site),
@@ -44,6 +47,7 @@ pub fn page_dialog_view(d: &PageDialog) -> PageDialogView {
             primary: "OK",
             cancel: kind != DialogKind::Alert,
             field: (kind == DialogKind::Prompt).then(|| d.default.clone()),
+            default_cancel: kind == DialogKind::Confirm,
         },
     }
 }
@@ -62,6 +66,7 @@ mod tests {
             agent: false,
             until: 0,
             text: None,
+            label: String::new(),
         }
     }
 
@@ -78,14 +83,15 @@ mod tests {
             ),
             ("example.com says", "Sure?", "OK", false, None)
         );
+        assert!(!v.default_cancel);
         let v = page_dialog_view(&d(DialogKind::Confirm));
-        assert!(v.cancel && v.field.is_none() && v.primary == "OK");
+        assert!(v.cancel && v.field.is_none() && v.primary == "OK" && v.default_cancel);
         let v = page_dialog_view(&d(DialogKind::Prompt));
         assert_eq!(v.field.as_deref(), Some("Max"));
-        assert!(v.cancel);
+        assert!(v.cancel && !v.default_cancel);
         let v = page_dialog_view(&d(DialogKind::Leave));
         assert_eq!((v.title.as_str(), v.primary), ("Leave site?", "Leave"));
-        assert!(v.cancel);
+        assert!(v.cancel && v.default_cancel);
         assert_eq!(heading(""), "This page says");
     }
 }

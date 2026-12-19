@@ -1670,18 +1670,28 @@ fn dialogs_on(ctx: &mut Ctx, app: &mut App) -> Result<(), String> {
         format!("nothing is held after it ({})", st["dialogs"]),
     );
 
-    // ---- the person: Flare's own dialog, Escape cancels ----
+    // ---- the person takes over a dialog held for the agent: Flare's own dialog, Escape cancels ----
     open(ctx, &mut c, "dialogs again", "dialogs.html").map_err(|e| format!("open: {e}"))?;
-    // The agent's hold ends first: a dialog then is the person's.
     let free = ctx.until("the agent's hold to end", 10_000, &mut || {
         state(app)["agent"]["using"] == json!("")
     });
     ctx.ok(free, "the agent's hold ends");
+    // Soon after the agent's last call the page is still the agent's: the dialog waits for it, off the person's screen.
     script(
         ctx,
         app,
         "setTimeout(function(){say('person '+confirm('Keep it?'))},50);1",
     );
+    let held = ctx.until("the dialog to be held for the agent", 10_000, &mut || {
+        state(app)["dialogs"]
+            .as_array()
+            .is_some_and(|v| v.len() == 1 && v[0]["agent"] == json!(true))
+    });
+    ctx.ok(
+        held && probe(app, "app.state", Value::Null)["dialog"]["open"] != json!(true),
+        "soon after the agent's call a dialog is the agent's, not on the person's screen",
+    );
+    let _ = app.session.call(&Request::WebUserInput);
     let shown = ctx.until(
         "Flare's dialog to show the page's question",
         10_000,
@@ -1693,7 +1703,26 @@ fn dialogs_on(ctx: &mut Ctx, app: &mut App) -> Result<(), String> {
     let d = probe(app, "app.state", Value::Null)["dialog"].clone();
     ctx.ok(
         shown && d["title"].as_str().is_some_and(|t| t.contains("says")),
-        format!("the person's page dialog is Flare's own ({d})"),
+        format!("the person's input takes it: Flare's own dialog ({d})"),
+    );
+    // Flare's dialog is above the page: the page's own window is out of the way while it shows.
+    // The page is frozen by its dialog: its still never comes, and the capture's timeout hides it all the same.
+    let hid = ctx.until(
+        "the page's window to hide under the dialog",
+        3_000,
+        &mut || {
+            state(app)["views"]
+                .as_array()
+                .is_some_and(|v| v.iter().all(|w| w["visible"] == json!(false)))
+        },
+    );
+    ctx.ok(
+        hid,
+        format!(
+            "the page's window is hidden under Flare's dialog ({}, phase {})",
+            state(app)["views"],
+            state(app)["phase"]
+        ),
     );
     app.session.key("Escape")?;
     let gone = ctx.until("Flare's dialog to close", 5_000, &mut || {
@@ -1702,5 +1731,25 @@ fn dialogs_on(ctx: &mut Ctx, app: &mut App) -> Result<(), String> {
     ctx.ok(gone, "Escape cancels it");
     t = wait_out(ctx, app, "person false");
     ctx.ok(t == "person false", format!("the page got Cancel ({t:?})"));
+
+    // ---- the person's page: a confirm is theirs at once, and Enter on it is Cancel (it starts on Cancel) ----
+    script(
+        ctx,
+        app,
+        "setTimeout(function(){say('again '+confirm('Sure?'))},50);1",
+    );
+    let shown = ctx.until("Flare's dialog for the person's page", 10_000, &mut || {
+        probe(app, "app.state", Value::Null)["dialog"]["open"] == json!(true)
+    });
+    ctx.ok(
+        shown,
+        "after the person used the page its dialog is the person's at once",
+    );
+    app.session.key("Enter")?;
+    t = wait_out(ctx, app, "again false");
+    ctx.ok(
+        t == "again false",
+        format!("Enter on a confirm is Cancel ({t:?})"),
+    );
     Ok(())
 }

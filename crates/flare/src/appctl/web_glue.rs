@@ -270,6 +270,7 @@ impl AppCtl {
         if other {
             // Another question has the dialog: the page's comes back after it.
             if self.page_dialog_shown.take().is_some() {
+                app.set_dialog_default_cancel(false);
                 app.set_dialog_field_shown(false);
                 app.set_dialog_cancel_shown(true);
             }
@@ -294,7 +295,9 @@ impl AppCtl {
                 app.set_dialog_primary(v.primary.into());
                 app.set_dialog_cancel_shown(v.cancel);
                 app.set_dialog_danger(false);
-                app.set_dialog_default_cancel(false);
+                // A confirm and the leave question start on Cancel (as the app-link question, rule 252): an Enter
+                // meant for the terminal never says yes to a page.
+                app.set_dialog_default_cancel(v.default_cancel);
                 app.set_dialog_field_text(v.field.clone().unwrap_or_default().into());
                 app.set_dialog_field_shown(v.field.is_some());
                 app.set_dialog_question(app.get_dialog_question().wrapping_add(1));
@@ -305,6 +308,7 @@ impl AppCtl {
             }
             None => {
                 self.page_dialog_shown = None;
+                app.set_dialog_default_cancel(false);
                 app.set_dialog_field_shown(false);
                 app.set_dialog_cancel_shown(true);
                 app.set_dialog_open(false);
@@ -322,6 +326,7 @@ impl AppCtl {
         let Some(app) = self.app() else { return };
         let text = app.get_dialog_field_text().to_string();
         self.web.answer_person_dialog(&tab, id, accept, &text);
+        app.set_dialog_default_cancel(false);
         app.set_dialog_field_shown(false);
         app.set_dialog_field_text("".into());
         app.set_dialog_cancel_shown(true);

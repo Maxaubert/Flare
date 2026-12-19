@@ -3466,11 +3466,13 @@ wins); output is still polled, not pushed.
 
 ## Browser panel: page dialogs never block Flare (2026-12-19)
 
-- **The cause.** WebView2 showed a page's `alert`, `confirm`, `prompt` and "Leave site?" question as a window of its
-  own, owned by Flare's window. It disables Flare's window while it is up (every click a "not allowed" ding) and sits
-  where the page is, off the screen while the agent's page is parked, so nobody saw it and only Escape ended it. The
-  page waited for it, so the agent's calls ran out their time ("the page did not answer in time"), and a navigate
-  call waited for a load that never came. Seen on a Supabase SQL editor: the agent navigated away from an edited query.
+- **The cause.** Proven from the code: the web panel and mini-apps left WebView2's default script dialogs on (only
+  plugin views turned them off). So a page's `alert`, `confirm`, `prompt` or "Leave site?" question was WebView2's own
+  modal window. Inferred, not reproduced on screen: that window is owned by Flare's window and disables it (every
+  click a "not allowed" ding until Escape), and it sits near the page, which is parked off the screen while the agent
+  drives it, so nobody saw it. The page waits for it, so the agent's calls ran out their time ("the page did not
+  answer in time"), and a navigate waited for a load that never came. Likely trigger: the agent navigated away from an
+  edited SQL query (a leave-page question).
 - **Held, never shown by the browser.** The web panel's, a pop-up's and a mini-app's dialogs are held by the browser
   (WebView2's default dialogs are off; a deferral holds the page) and told to the window. A plugin's view still
   dismisses them at once. The UI thread never waits for an answer; a closed tab or a page that went lets the page go
@@ -3478,20 +3480,29 @@ wins); output is still polled, not pushed.
 - **The agent's navigation leaves.** `browser_navigate`, back, forward and reload answer the leave-page question
   Leave, so driving a page with unsaved changes never hangs. A dialog already up when the agent navigates or opens a
   page is let go first.
-- **The agent answers what its clicks raise.** The call that raised the dialog ends with its kind, site and message
-  (one line, 300 characters at most). Every later call is told the same at once. `browser_press Enter` answers OK (or
+- **The agent answers what its clicks raise.** A dialog is the agent's while it uses the page and for 60 s after its
+  last call or answer (`AGENT_OWNS_MS`), unless the person used the page since. The call that raised it ends with its
+  kind, site and message (one line, 300 characters at most); the MCP tool shows the message between the page-content
+  markers. Every later call is told the same at once. An answer starts the agent's hold again, so a dialog right after
+  ("Deleted") is the agent's too. `browser_press Enter` answers OK (or
   Leave), `Escape` answers Cancel (or Stay), and `browser_type` gives a prompt its text first. Unanswered, it is
   dismissed after 30 s, so nothing stays blocked.
-- **The person gets Flare's own dialog.** With no agent on the page, Flare's dialog shows "<site> says" (or "Leave
-  site?") with the page's message as plain text, OK only for an alert, OK and Cancel for the rest, and a text field
-  for a prompt (Enter OK, Escape Cancel). It waits behind the close, busy-sessions, download and app-link questions.
-  An agent call meanwhile is told the person must answer.
+- **The person gets Flare's own dialog.** For the page in front, when it is not the agent's, Flare's dialog shows
+  "<site> says" (or "Leave site?") with the page's message as plain text, OK only for an alert, OK and Cancel for the
+  rest, and a text field for a prompt. A confirm and the leave question start on Cancel, so an Enter meant for the
+  terminal never says yes. A tab behind keeps its dialog until it comes to the front. The person's click or key on a
+  page frozen by a dialog held for the agent takes it over: it moves to Flare's dialog. Flare's dialog waits behind the
+  close, busy-sessions, download and app-link questions. An agent call meanwhile is told the person must answer. The
+  page's window hides under Flare's dialog (the frozen page sends no still, so the capture timeout hides it). The text
+  field and the OK-only row were added without a mockup.
 - **macOS.** The CEF view already held these; its script dialogs and leave question now go the same way (no more
   `NSAlert` sheets for them), so the agent's navigation and answers work as on Windows. File choosers and the page's
   menu stay sheets and menus. Not compiled or run on a Mac yet (this PC cannot build the Mac target); the CEF probe's
   dialog checks (`panel.dialogs`, `panel.leave-page`) answer through the new event and are to be run on a Mac.
-- **Not covered.** Basic-auth sign-in, a file chooser and `window.print()` still use the browser's own UI on Windows.
+- **Not checked.** Whether basic-auth sign-in, a file chooser or `window.print()` (the browser's own UI on Windows)
+  can block Flare the same way. Downloads were already Flare's question.
 - **Tests.** `appctl::tests::page_dialog_tests` (fake browser: every kind, the agent's navigate and reload, the
   dismiss in time, the person's dialog, its field and OK-only alert, a dialog whose page went, a closed tab),
-  `web_ctl::dialogs::tests`, `page_dialog::tests`, and the e2e scenario `agentPageDialogs` (real WebView2, hidden
-  window). Regression rule 1781.
+  a late answer and the next dialog, the 60 s ownership, the person taking over), `web_ctl::dialogs::tests`,
+  `page_dialog::tests`, `flare-mcp` browser tests for the words, and the e2e scenario `agentPageDialogs` (real
+  WebView2, parked off-screen window). Regression rule 1781.
