@@ -1592,6 +1592,26 @@ fn a_look_reports_the_committed_address_and_the_navigation_pending() {
     let v = rx.try_recv().unwrap().unwrap();
     assert_eq!(v["url"], PAGE, "{v}");
     assert_eq!(v["navigating_to"], TWO, "{v}");
+    // The browser says the older navigation was cancelled after the newer one began: the page is still going there.
+    let says = fake(&slot);
+    says.say(WebEvent::Loading {
+        tab: id.clone(),
+        url: TWO.into(),
+        nav: 901,
+    });
+    says.say(WebEvent::Loaded {
+        tab: id.clone(),
+        url: PAGE.into(),
+        ok: false,
+        status: "9".into(),
+        nav: 900,
+    });
+    f.pump();
+    let rx = look(&f, &id);
+    f.pump();
+    let v = rx.try_recv().unwrap().unwrap();
+    assert_eq!(v["url"], PAGE, "{v}");
+    assert_eq!(v["navigating_to"], TWO, "{v}");
     // Once it commits, the look reports it and nothing is pending.
     finish(&fake(&slot), &id, TWO, true);
     f.pump();

@@ -6396,11 +6396,19 @@ let go. Deadlines are met by a worker that sleeps and posts `WebEvent::Pump` (`w
 left the window's `Pump` calls `host::sweep_engines`, and `close_all` calls `host::drop_engines`. Held by the tests in
 `engines.rs` and the e2e `webEngineRestart` (ten closes and opens at once: every open loads, no browser failure, no `unknown`
 load failure, the kept browser reused, no new crash report in the world's folder). Windows only. Source: crash report
-2026-12-19, hypothesis 4 and repro D.
+2026-12-19, hypothesis 4 and repro D. Review fixes (2026-12-19): a view that could not be made (an error or no answer in
+time) marks its browser `spoiled`, which is never kept, so a wedged browser is not handed to the next page; `fail` closes the
+view's controllers (a mini-app's controller waiting for its script wall) and lets an idle browser go at once. A timed-out
+environment attempt is retired on its folder, so a retry waits for it. Handles a browser's `BrowserProcessExited` frees are
+parked and released by the next sweep, never inside that browser's own event. A kept browser that ended while kept is
+released at once when its time is up (no 5 s wait). Sweeps are woken by one waiting thread at a time (`arm_sweep`), with
+the window's sink remembered so a sweep is woken with no host left. The pump takes what has arrived before it looks at
+the deadlines (`take_inbox`, then `check_times`), so a start that finished while the window was busy or the PC slept is
+used, not timed out with its answer waiting.
 
 1789. **A look reports the committed address; a tab behind is made and waited for; "not ready" says why.** `TabWeb.committed`
 is the address of the document the page shows (set by `Url`, `SameDocument` and `Loaded`) and `going` the navigation sent or
-begun that has not committed; the agent's `Page` gets the committed address and a look adds `navigating_to` while one is
+begun that has not committed (the end of an older, cancelled navigation does not clear it); the agent's `Page` gets the committed address and a look adds `navigating_to` while one is
 pending (the panel's bar still shows `url`, the address asked for); the MCP `browser_look` prints it as a quoted
 "Navigating to" line inside the page markers (`render_look`). `browser.open` and `browser.navigate` to an address in a
 tab that is behind call `ensure_hidden` and wait for the load, instead of answering `loaded: false` at once. An agent call on a

@@ -88,7 +88,7 @@ use crate::backend::{
     BROWSER_ENDED, ControllerProbe, KeyFilter, KeyPress, Nav, NoteKind, PAGE_ENDED, PopupProbe,
     Sink, Slot, ViewLife, ViewSink, WebBackend, WebEvent, WebNote,
 };
-use crate::engines::{self, Engines, START_LIMIT, start_overdue};
+use crate::engines::{Engines, START_LIMIT, start_overdue};
 use crate::popups::PopupBook;
 use crate::seal::{DownloadWall, Seal, plugin_seal};
 
@@ -232,12 +232,37 @@ enum Env {
 struct Engine {
     env: ICoreWebView2Environment,
     id: u64,
+    /// A view could not be made on it (an error or no answer in time): it is never kept for reuse, so the next page
+    /// gets a fresh browser, as before rule 1788.
+    spoiled: bool,
 }
 
 thread_local! {
     /// The browsers that outlive the host that made them (closing ones, the kept web panel's), rule 1788. WebView2 is
     /// the UI thread's, and so is this; it is never borrowed across a call into the browser.
     static ENGINES: RefCell<Engines<ICoreWebView2Environment>> = RefCell::new(Engines::default());
+    /// When the book's next sweep is already woken for: one waiting thread at a time, not one per pump.
+    static SWEEP_ARMED: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+    /// The window's sink, for waking a sweep when no host is left (an expired kept browser starts closing then).
+    static WAKE_SINK: RefCell<Option<Sink>> = const { RefCell::new(None) };
+}
+
+/// Remembers the window's sink for the book's own wakes.
+fn remember_sink(sink: &Sink) {
+    WAKE_SINK.with(|w| *w.borrow_mut() = Some(Arc::clone(sink)));
+}
+
+/// Has the book swept again at `due`, unless a wake at or before it is already on its way.
+fn arm_sweep(due: Instant) {
+    let now = Instant::now();
+    if SWEEP_ARMED.get().is_some_and(|at| at <= due && at > now) {
+        return;
+    }
+    let Some(sink) = WAKE_SINK.with(|w| w.borrow().clone()) else {
+        return;
+    };
+    SWEEP_ARMED.set(Some(due));
+    wake_after(&sink, due.saturating_duration_since(now));
 }
 
 /// Has the window pumped after `wait`: a short-lived worker sleeps it out and posts `WebEvent::Pump` (rule 34).
@@ -263,13 +288,19 @@ fn with_engines<R>(f: impl FnOnce(&mut Engines<ICoreWebView2Environment>) -> R) 
 pub fn sweep_engines() -> Option<Instant> {
     let swept = with_engines(|e| e.sweep(Instant::now()));
     drop(swept.released);
-    with_engines(|e| e.next_due())
+    let due = with_engines(|e| e.next_due());
+    if let Some(due) = due {
+        arm_sweep(due);
+    }
+    due
 }
 
 /// The window is ending: every browser kept or closing is let go now.
 pub fn drop_engines() {
     let all = with_engines(Engines::drain);
     drop(all);
+    SWEEP_ARMED.set(None);
+    WAKE_SINK.with(|w| *w.borrow_mut() = None);
 }
 
 /// A page event handler of a view's own, kept by its token so the view's close takes it off (rule 1787).
@@ -616,12 +647,22 @@ impl WebHost {
     /// The slot's view cannot be made: nothing of it is kept (a later open tries again, so a runtime
     /// installed meanwhile is found), and the window is told why.
     fn fail(&mut self, slot: &Slot, why: &str, missing_runtime: bool) {
-        self.state.views.remove(slot);
+        if let Some(view) = self.state.views.remove(slot) {
+            let kind = view.kind();
+            // A controller still waiting for its script wall (a start that ran out of time) is closed, not dropped.
+            view.shut();
+            // The browser it was being made in is not kept for reuse: the next page gets a fresh one.
+            if let Some(Env::Ready(e)) = self.state.envs.get_mut(&kind) {
+                e.spoiled = true;
+            }
+        }
         ViewSink::new(&self.sink, slot).send(|tab| WebEvent::Failed {
             tab,
             why: why.to_string(),
             missing_runtime,
         });
+        // A browser left with no view is let go now, not when some later view closes.
+        self.drop_idle_envs();
     }
 
     /// Where the handlers of the slot's view send: tied to that view's life, so they go quiet when it ends.
@@ -651,7 +692,14 @@ impl WebHost {
                 if let Some((id, env)) = with_engines(|e| e.take(&dir)) {
                     log::info!("browser {id} ({}) used again", kind.word());
                     self.note(WebNote::engine("reuse", kind.word(), None));
-                    self.state.envs.insert(kind, Env::Ready(Engine { env, id }));
+                    self.state.envs.insert(
+                        kind,
+                        Env::Ready(Engine {
+                            env,
+                            id,
+                            spoiled: false,
+                        }),
+                    );
                     self.start_controller(slot);
                     return;
                 }
@@ -736,11 +784,13 @@ impl WebHost {
             self.note(WebNote::engine("keep", kind.word(), None));
             let old = with_engines(|e| e.keep(engine.id, &dir, engine.env, now));
             drop(old);
-            self.wake_in(engines::KEEP_IDLE);
         } else {
             self.note(WebNote::engine("drop", kind.word(), None));
             with_engines(|e| e.retire(engine.id, &dir, Some(engine.env), now));
-            self.wake_in(engines::EXIT_WAIT);
+        }
+        remember_sink(&self.sink);
+        if let Some(due) = with_engines(|e| e.next_due()) {
+            arm_sweep(due);
         }
     }
 
@@ -754,8 +804,8 @@ impl WebHost {
         let (id, sink) = (engine.id, Arc::clone(&self.sink));
         let h = BrowserProcessExitedEventHandler::create(Box::new(move |_e, _a| {
             log::info!("browser {id}: its processes ended");
-            let released = with_engines(|e| e.exited(id));
-            drop(released);
+            // What it frees is released by the pump's sweep, not inside this browser's own event.
+            with_engines(|e| e.exited(id));
             sink(WebEvent::Pump);
             Ok(())
         }));
@@ -764,9 +814,104 @@ impl WebHost {
         let _ = unsafe { env5.add_BrowserProcessExited(&h, &mut token) };
     }
 
+    /// Handles what the browser's callbacks left for the window, in order.
+    fn take_inbox(&mut self) {
+        loop {
+            let next = self.inbox.borrow_mut().pop_front();
+            let Some(item) = next else { break };
+            match item {
+                // Every page of that browser is gone and the environment with them: what is left of it is closed,
+                // it is let go (the next open makes a fresh one once it has ended) and each view's owner is told.
+                Inbound::BrowserExited { kind, env } => self.browser_exited(kind, env),
+                Inbound::Env {
+                    kind,
+                    attempt,
+                    result,
+                } => {
+                    let since = match self.state.envs.get(&kind) {
+                        Some(Env::Creating { since, attempt: a }) if *a == attempt => *since,
+                        _ => {
+                            // Given up (past its time, or everyone left and came back): it is let go, and its
+                            // folder waits for it like any other.
+                            if let Ok(env) = result {
+                                let engine = Engine {
+                                    env,
+                                    id: attempt,
+                                    spoiled: false,
+                                };
+                                self.hear_exit(&engine);
+                                self.let_go(kind, engine, false);
+                            }
+                            continue;
+                        }
+                    };
+                    match result {
+                        Ok(env) => {
+                            let engine = Engine {
+                                env,
+                                id: attempt,
+                                spoiled: false,
+                            };
+                            self.hear_exit(&engine);
+                            self.note(WebNote::engine(
+                                "ready",
+                                kind.word(),
+                                Some(since.elapsed().as_millis() as u64),
+                            ));
+                            self.state.envs.remove(&kind);
+                            let slots = self.slots_of(kind);
+                            if slots.is_empty() {
+                                // Everyone left while it was being made.
+                                self.let_go(kind, engine, true);
+                                continue;
+                            }
+                            self.state.envs.insert(kind, Env::Ready(engine));
+                            for s in slots {
+                                self.start_controller(&s);
+                            }
+                        }
+                        Err(why) => {
+                            self.state.envs.remove(&kind);
+                            for s in self.slots_of(kind) {
+                                self.fail(&s, &why, false);
+                            }
+                        }
+                    }
+                }
+                Inbound::Script {
+                    slot,
+                    generation,
+                    result,
+                } => self.script_armed(&slot, generation, result),
+                Inbound::PopupAsked(id) => self.start_popup(id),
+                Inbound::PopupController { id, result } => self.adopt_popup(id, result),
+                Inbound::PopupClosed(id) => self.remove_popup(id),
+                Inbound::PopupMoved { id, url } => self.popup_moved(id, &url),
+                Inbound::Controller {
+                    slot,
+                    generation,
+                    result,
+                } => match result {
+                    Ok(c) => self.adopt(&slot, generation, c),
+                    Err(why) => {
+                        let mine = self
+                            .state
+                            .views
+                            .get(&slot)
+                            .is_some_and(|v| v.generation == generation);
+                        if mine {
+                            self.fail(&slot, &why, false);
+                        }
+                    }
+                },
+            }
+        }
+    }
+
     /// What has run out of time: a browser start past `START_LIMIT` fails its views, so does a view whose controller
     /// never came; a folder that waited is tried now.
     fn check_times(&mut self) {
+        remember_sink(&self.sink);
         let now = Instant::now();
         let kinds: Vec<EnvKind> = self.state.envs.keys().copied().collect();
         for kind in kinds {
@@ -783,7 +928,11 @@ impl WebHost {
                 Some(Env::Checking { since } | Env::Creating { since, .. })
                     if start_overdue(*since, now) =>
                 {
-                    self.state.envs.remove(&kind);
+                    // A browser still being made on the folder: a retry waits for it as for one closing.
+                    if let Some(Env::Creating { attempt, .. }) = self.state.envs.remove(&kind) {
+                        let dir = self.dir_of(kind);
+                        with_engines(|e| e.retire(attempt, &dir, None, now));
+                    }
                     self.note(WebNote::engine(
                         "timeout",
                         kind.word(),
@@ -819,9 +968,7 @@ impl WebHost {
                 false,
             );
         }
-        if let Some(due) = sweep_engines() {
-            self.wake_in(due.saturating_duration_since(Instant::now()));
-        }
+        let _ = sweep_engines();
     }
 
     /// The browser numbered `id` ended under its views: they are closed and told, and the browser is let go; its
@@ -931,7 +1078,8 @@ impl WebHost {
             .collect();
         for kind in idle {
             if let Some(Env::Ready(engine)) = self.state.envs.remove(&kind) {
-                self.let_go(kind, engine, true);
+                let keep = !engine.spoiled;
+                self.let_go(kind, engine, keep);
             }
         }
     }
@@ -2618,6 +2766,11 @@ impl Drop for WebHost {
                 with_engines(|e| e.retire(engine.id, &dir, Some(engine.env), now));
             }
         }
+        // With no host left, the window's pump still sweeps them when their time is up.
+        remember_sink(&self.sink);
+        if let Some(due) = with_engines(|e| e.next_due()) {
+            arm_sweep(due);
+        }
     }
 }
 
@@ -3066,89 +3219,10 @@ impl WebBackend for WebHost {
         for (id, r) in ready {
             self.finish_serve(id, r);
         }
+        self.take_inbox();
+        // After what has arrived: a browser or a view that came while the window was busy (or the PC asleep) is taken,
+        // not timed out with its answer already waiting here.
         self.check_times();
-        loop {
-            let next = self.inbox.borrow_mut().pop_front();
-            let Some(item) = next else { break };
-            match item {
-                // Every page of that browser is gone and the environment with them: what is left of it is closed,
-                // it is let go (the next open makes a fresh one once it has ended) and each view's owner is told.
-                Inbound::BrowserExited { kind, env } => self.browser_exited(kind, env),
-                Inbound::Env {
-                    kind,
-                    attempt,
-                    result,
-                } => {
-                    let since = match self.state.envs.get(&kind) {
-                        Some(Env::Creating { since, attempt: a }) if *a == attempt => *since,
-                        _ => {
-                            // Given up (past its time, or everyone left and came back): it is let go, and its
-                            // folder waits for it like any other.
-                            if let Ok(env) = result {
-                                let engine = Engine { env, id: attempt };
-                                self.hear_exit(&engine);
-                                self.let_go(kind, engine, false);
-                            }
-                            continue;
-                        }
-                    };
-                    match result {
-                        Ok(env) => {
-                            let engine = Engine { env, id: attempt };
-                            self.hear_exit(&engine);
-                            self.note(WebNote::engine(
-                                "ready",
-                                kind.word(),
-                                Some(since.elapsed().as_millis() as u64),
-                            ));
-                            self.state.envs.remove(&kind);
-                            let slots = self.slots_of(kind);
-                            if slots.is_empty() {
-                                // Everyone left while it was being made.
-                                self.let_go(kind, engine, true);
-                                continue;
-                            }
-                            self.state.envs.insert(kind, Env::Ready(engine));
-                            for s in slots {
-                                self.start_controller(&s);
-                            }
-                        }
-                        Err(why) => {
-                            self.state.envs.remove(&kind);
-                            for s in self.slots_of(kind) {
-                                self.fail(&s, &why, false);
-                            }
-                        }
-                    }
-                }
-                Inbound::Script {
-                    slot,
-                    generation,
-                    result,
-                } => self.script_armed(&slot, generation, result),
-                Inbound::PopupAsked(id) => self.start_popup(id),
-                Inbound::PopupController { id, result } => self.adopt_popup(id, result),
-                Inbound::PopupClosed(id) => self.remove_popup(id),
-                Inbound::PopupMoved { id, url } => self.popup_moved(id, &url),
-                Inbound::Controller {
-                    slot,
-                    generation,
-                    result,
-                } => match result {
-                    Ok(c) => self.adopt(&slot, generation, c),
-                    Err(why) => {
-                        let mine = self
-                            .state
-                            .views
-                            .get(&slot)
-                            .is_some_and(|v| v.generation == generation);
-                        if mine {
-                            self.fail(&slot, &why, false);
-                        }
-                    }
-                },
-            }
-        }
     }
 
     fn controllers(&self) -> usize {

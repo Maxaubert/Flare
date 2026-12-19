@@ -34,6 +34,9 @@ struct Spare<E> {
     dir: PathBuf,
     until: Instant,
     env: E,
+    /// Its processes ended while it was kept (WebView2 ends them with the last view): past its time it is let go at
+    /// once, with no wait for an end it already said.
+    ended: bool,
 }
 
 /// What [`Engines::sweep`] let go: the handles to release (outside any borrow of the book), and the browsers a kept
@@ -48,6 +51,9 @@ pub struct Engines<E> {
     seq: u64,
     closing: Vec<Closing<E>>,
     spares: Vec<Spare<E>>,
+    /// Handles freed by a browser's word that it ended: released at the next [`Engines::sweep`], never inside the
+    /// browser's own event (that may be the last reference to the environment raising it).
+    parked: Vec<E>,
 }
 
 impl<E> Default for Engines<E> {
@@ -56,6 +62,7 @@ impl<E> Default for Engines<E> {
             seq: 0,
             closing: Vec::new(),
             spares: Vec::new(),
+            parked: Vec::new(),
         }
     }
 }
@@ -80,6 +87,7 @@ impl<E> Engines<E> {
             dir: dir.to_path_buf(),
             until: now + KEEP_IDLE,
             env,
+            ended: false,
         });
         old.map(|s| {
             self.closing.push(Closing {
@@ -113,15 +121,19 @@ impl<E> Engines<E> {
     }
 
     /// The browser `id` said its processes ended: if it was closing, its folder is free now and the handle held for
-    /// it is returned to be released. A kept one stays kept (its environment starts new processes for the next view),
-    /// and one a host still uses is not touched: a browser that fails under its views says so itself
-    /// (`ProcessFailed`), and an end said while a view is being made on it belongs to its last processes.
-    pub fn exited(&mut self, id: u64) -> Vec<E> {
+    /// it is parked, to be released by the next [`Engines::sweep`]. A kept one stays kept (its environment starts new
+    /// processes for the next view) and is marked ended, so its expiry needs no wait; one a host still uses is not
+    /// touched: a browser that fails under its views says so itself (`ProcessFailed`), and an end said while a view
+    /// is being made on it belongs to its last processes.
+    pub fn exited(&mut self, id: u64) {
         let (done, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut self.closing)
             .into_iter()
             .partition(|c| c.id == id);
         self.closing = keep;
-        done.into_iter().filter_map(|c| c.held).collect()
+        self.parked.extend(done.into_iter().filter_map(|c| c.held));
+        for s in self.spares.iter_mut().filter(|s| s.id == id) {
+            s.ended = true;
+        }
     }
 
     /// How long a new browser on `dir` still has to wait for the last one there to close (None: it may be made).
@@ -145,7 +157,13 @@ impl<E> Engines<E> {
             .into_iter()
             .partition(|s| s.until <= now);
         self.spares = keep;
+        swept.released.append(&mut self.parked);
         for s in old {
+            if s.ended {
+                // Its processes are gone already: nothing to wait for on its folder.
+                swept.released.push(s.env);
+                continue;
+            }
             swept.closing.push(s.id);
             self.closing.push(Closing {
                 id: s.id,
@@ -182,6 +200,7 @@ impl<E> Engines<E> {
                 .into_iter()
                 .filter_map(|c| c.held),
         );
+        out.append(&mut self.parked);
         out
     }
 
@@ -214,9 +233,11 @@ mod tests {
         e.retire(id, &dir(), Some(7), t0);
         assert_eq!(e.wait_left(&dir(), t0), Some(EXIT_WAIT));
         assert!(e.wait_left(Path::new("C:\\other"), t0).is_none());
-        // Its end frees the folder at once, and the handle held for it is let go.
-        assert_eq!(e.exited(id), vec![7]);
+        // Its end frees the folder at once, and the handle held for it is let go at the next sweep (not inside the
+        // browser's own event).
+        e.exited(id);
         assert!(e.wait_left(&dir(), t0).is_none());
+        assert_eq!(e.sweep(t0).released, vec![7]);
         // With no word, five seconds do.
         let id2 = e.next_id();
         e.retire(id2, &dir(), None, t0);
@@ -246,7 +267,8 @@ mod tests {
         assert!(s.released.is_empty(), "held until it ends");
         assert!(e.take(&dir()).is_none());
         assert!(e.wait_left(&dir(), t0 + KEEP_IDLE).is_some());
-        assert_eq!(e.exited(id), vec![1]);
+        e.exited(id);
+        assert_eq!(e.sweep(t0 + KEEP_IDLE).released, vec![1]);
         assert!(e.take(&dir()).is_none(), "let go");
         assert!(e.wait_left(&dir(), t0 + KEEP_IDLE).is_none());
     }
@@ -260,11 +282,29 @@ mod tests {
         let t0 = Instant::now();
         let id = e.next_id();
         e.keep(id, &dir(), 3, t0);
-        assert!(e.exited(id).is_empty(), "a kept one is not let go");
+        e.exited(id);
+        assert!(e.sweep(t0).released.is_empty(), "a kept one is not let go");
         assert_eq!(e.take(&dir()), Some((id, 3)));
         e.retire(id, &dir(), Some(3), t0);
         assert_eq!(e.wait_left(&dir(), t0), Some(EXIT_WAIT));
-        assert_eq!(e.exited(id), vec![3]);
+        e.exited(id);
+        assert_eq!(e.sweep(t0).released, vec![3]);
+    }
+
+    /// A kept browser whose processes ended while it was kept is let go at once when its time is up: a page opened
+    /// just after does not wait five seconds for an end that was said already.
+    #[test]
+    fn a_kept_browser_that_already_ended_is_let_go_without_a_wait() {
+        let mut e: Engines<u32> = Engines::default();
+        let t0 = Instant::now();
+        let id = e.next_id();
+        e.keep(id, &dir(), 4, t0);
+        e.exited(id);
+        let s = e.sweep(t0 + KEEP_IDLE);
+        assert_eq!(s.released, vec![4]);
+        assert!(s.closing.is_empty());
+        assert!(e.wait_left(&dir(), t0 + KEEP_IDLE).is_none());
+        assert!(e.next_due().is_none());
     }
 
     #[test]

@@ -3316,6 +3316,14 @@ impl WebCtl {
                         .is_none_or(|p| p.nav.is_none_or(|n| n == nav));
                     if latest {
                         t.loading = false;
+                    }
+                    // Only the end of the newest navigation ends where the page is going: the browser says an older
+                    // one was cancelled after the newer one began, and a call's own may not have begun yet.
+                    if t.started_nav.is_none_or(|n| n == nav)
+                        && t.pending
+                            .as_ref()
+                            .is_none_or(|p| p.url.is_empty() || p.nav == Some(nav))
+                    {
                         t.going = None;
                     }
                     if !url.is_empty() {
@@ -3744,8 +3752,12 @@ impl WebCtl {
         self.fail_view(tab);
         let plain = self.tabs.get(tab).is_some_and(|t| t.app_host.is_none());
         let browser = flare_web::browser_ended(&why);
+        // Old ones count no more, and a tab closed since leaves nothing here.
+        self.reopens.retain(|_, ats| {
+            ats.retain(|at| now.saturating_sub(*at) < REOPEN_WINDOW_MS);
+            !ats.is_empty()
+        });
         let recent = self.reopens.entry(tab.to_string()).or_default();
-        recent.retain(|at| now.saturating_sub(*at) < REOPEN_WINDOW_MS);
         let reopen = plain && browser && recent.len() < REOPEN_MAX;
         let told = if reopen {
             recent.push(now);
