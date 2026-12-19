@@ -122,6 +122,35 @@ FORMS = {
             ],
         }
     ],
+    # Four questions with long tab labels, each option with a long label and a long description: the widest tab row and
+    # the tallest page a form makes.
+    "wide4": [
+        {
+            "question": f"Question {n}: which of these long pieces of work would you like me to pick up next, in this "
+                        "session or in a new one, before the end of the day?",
+            "header": header,
+            "multiSelect": True,
+            "options": [
+                {"label": f"{word} the pull requests that are waiting for a review by you",
+                 "description": "Goes through them one at a time, reads each one in full, and asks before anything is "
+                                "merged into the main branch of the repository."}
+                for word in ("Merge", "Rebase", "Check", "Close")
+            ],
+        }
+        for n, header in enumerate(("Pull requests", "Next issues", "Release plan", "Housekeeping"), 1)
+    ],
+    # Words of the form's own hint at the start of a description.
+    "hintwords": [
+        {
+            "question": "Which shortcuts should stay?",
+            "header": "Shortcuts",
+            "multiSelect": True,
+            "options": [
+                {"label": "Confirm", "description": "Enter to confirm a dialog."},
+                {"label": "Toggle", "description": "Space to toggle a box."},
+            ],
+        }
+    ],
     "single1": [
         {
             "question": "Pick a colour?",

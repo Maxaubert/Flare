@@ -6706,3 +6706,33 @@ once. The diag sink keeps the `question-unread` kind (it had dropped every such 
 `the_live_multi_select_form_of_2026_12_19_reads_whole` (`measured_forms.rs`). Source: Max's live test 2026-12-19, where
 the bridge got only the id and kind of a one-question multi-select form; the form, measured with tools/question-probe
 on 2.1.353 at 90 and 60 columns, reads whole, end to end through Flare's emulator too.
+
+1795. **What Claude Code draws around a form does not hide it, and only its exact shapes are let through.** Measured on
+2.1.353 with tools/question-probe (2026-12-19): a named session (`claude --name`, `/rename`) draws a rule with its name
+as the last row, under the hint of every question and permission box (`──── my-session ─`; a long name is cut and leaves
+no dashes), and as the top border of the prompt box. Every question in a named session read as `unknown` and no prompt
+box was seen, so the bridge got only an id and a kind, a form's last key ended in "result unknown" and `tabs.send` was
+refused. That rule is now let through only as the very last row, as wide as the widget's own rule (`is_name_rule`, wide
+characters counted), and as the prompt box's top border only straight over its `❯` row. Plan mode's "Planning: <file>"
+rows may stand between the widget's rule and its tab row. A tab row that a narrow tab wraps (four long labels under
+about 80 columns) is joined, only under the widget's rule, ending in Submit, with a blank row under it
+(`with_whole_tab_row`). The widget's hint starts within four columns, so a description that starts "Enter to confirm" is
+none. A tab too short for every option gives the question's words, never the "↑ 3 more" row with them, and refuses an
+answer before any key. A tab so short that the widget's own rule is cut off stays `unknown`. Rule 1507 holds: anything
+else under the hint and there is no question. Held by `a_form_in_a_named_session_or_in_plan_mode_reads_whole`,
+`the_planner_answers_the_form_in_a_named_session`, `only_a_named_sessions_own_rule_may_stand_under_the_hint`,
+`a_wrapped_tab_row_is_read_whole`, `a_form_partly_off_screen_is_read_but_not_answered`,
+`a_description_worded_like_the_hint_does_not_hide_the_form` (`measured_forms.rs`),
+`a_named_sessions_prompt_box_is_a_prompt_box` (`question.rs`) and
+`the_form_of_a_named_session_is_answered_page_by_page` (`plugin_answer/ask_layout.rs`).
+
+1796. **A read for a plugin takes a settled screen, its words count as seen, and one early miss does not hide a later
+one.** The first read of a question waits while a look waits for output to settle (the page may be half drawn); once its
+words were seen the rows of the moment are read, so a tab that keeps redrawing can still be answered, behind the same
+digest check. Words given before the watch looked are the words seen, so the next page gets its own id (rule 1440). A
+question writes one `question-unread` line a reason, at most 4 (it wrote one in all, spent on a read before the form was
+painted). Its row shapes keep only letters as `a`, digits as `9`, box drawing, Claude's own marks and plain punctuation;
+any other sign or emoji is `*`, since a session's name or a password holds those too. Held by
+`a_read_waits_while_output_still_comes`, `the_page_after_an_early_read_gets_its_own_id`,
+`a_read_before_the_paint_does_not_hide_a_later_miss` (`agent_hub.rs`), `a_row_shape_keeps_no_words`
+(`question_widget.rs`) and `the_sink_adapter_accepts_agent_kinds_and_refuses_session` (`diag_ctl.rs`).

@@ -35,6 +35,14 @@ RUNS = [
     # Max's live form of 2026-12-19 at his tab's width and a narrow one.
     ("test4-90", "test4", "test4", 90),
     ("test4-60", "test4", "test4", 60),
+    # What else Claude Code draws around a form (rule 1795): a named session's rule under the hint, the plan's file over
+    # the tab row in plan mode, a tab row that wraps, options that do not fit.
+    ("test4-90-named", "test4", "test4", 90, ["--name", "my-session"]),
+    ("test4-40-longname", "test4", "test4", 40, ["--name", "a long session name that does not fit the tab"]),
+    ("plan1-named", "multi1", "plan1", 120, ["--name", "my-session"]),
+    ("test4-90-planmode", "test4", "test4", 90, ["--mode", "plan", "--name", "my-session"]),
+    ("wide4-60", "wide4", "wide4", 60, ["--rows", "60"]),
+    ("wide4-40-short", "wide4", "wide4-short", 40, ["--rows", "40"]),
     # The person's own setup (probe.py --like-max: their settings with hooks inert, fullscreen, Flare's claude-plugin)
     # in auto mode at the size of their tab. Kept from the old fixture when this PC has no ~/.claude/settings.json.
     ("max150", "form3", "plan3", 150, ["--like-max", "--mode", "auto", "--rows", "42"]),

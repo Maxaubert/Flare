@@ -329,6 +329,18 @@ SCRIPTS = {
         ("t4-space", "Space"),
         ("t4-down", "Down"),
     ],
+    # Four long tab labels: the first page, and the review after Right on each page.
+    "wide4": [
+        ("w4-initial", None),
+        ("w4-space", "Space"),
+        ("w4-right", "Right"),
+        ("w4-review", "Right,Right,Right"),
+    ],
+    # The same form in a tab too short for its options: the first ones, then the last ones.
+    "wide4-short": [
+        ("w4s-initial", None),
+        ("w4s-down4", "Down,Down,Down,Down"),
+    ],
     "single1": [
         ("s1-initial", None),
         ("s1-right", "Right"),
@@ -385,6 +397,7 @@ def main():
                     "copy of Flare's installed claude-plugin")
     ap.add_argument("--before", default="", help="stub_api.py BEFORE: 'bg' runs a background shell before the form")
     ap.add_argument("--mode", default=None, help="--permission-mode for claude (auto, default, ...)")
+    ap.add_argument("--name", default=None, help="a session name for claude (--name)")
     ap.add_argument("--raw", default=None, help="also save the raw output and where each shot was taken in it")
     a = ap.parse_args()
 
@@ -397,7 +410,8 @@ def main():
     version = subprocess.run([claude_exe(), "--version"], capture_output=True, text=True, env=env).stdout.strip()
     shots = {"_about": {"claude": version, "cols": a.cols, "rows": a.rows, "shape": a.shape, "like_max": a.like_max,
                         "mode": a.mode, "measured": time.strftime("%Y-%m-%d"), "by": "tools/question-probe/probe.py"}}
-    t = Term([claude_exe(), *claude_args(a.like_max, a.mode, home)], env, work, a.cols, a.rows)
+    named = ["--name", a.name] if a.name else []
+    t = Term([claude_exe(), *claude_args(a.like_max, a.mode, home), *named], env, work, a.cols, a.rows)
     try:
         if not t.wait_for("❯", 40):
             shots["boot-failed"] = t.rows()

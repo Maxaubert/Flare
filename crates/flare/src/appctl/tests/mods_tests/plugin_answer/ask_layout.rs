@@ -22,6 +22,8 @@ struct AskSim {
     typed: String,
     colour: Option<String>,
     done: bool,
+    /// The session has a name: its rule stands under the hint, and over the prompt box (rule 1795).
+    named: bool,
     seen: usize,
 }
 
@@ -53,11 +55,12 @@ impl AskSim {
 
     fn rows(&self) -> Vec<String> {
         let rule = "─".repeat(60);
+        let name_rule = format!("{} my-session ─", "─".repeat(47));
         if self.done {
             return vec![
                 "● Thanks, noted.".into(),
                 String::new(),
-                rule.clone(),
+                if self.named { name_rule } else { rule.clone() },
                 "❯ ".into(),
                 rule,
             ];
@@ -151,6 +154,9 @@ impl AskSim {
         }
         r.push(String::new());
         r.push(hint.into());
+        if self.named {
+            r.push(name_rule);
+        }
         r
     }
 
@@ -260,6 +266,17 @@ fn ask_call(f: &Fx, slot: &Slot, sim: &std::cell::RefCell<AskSim>, n: u64, param
 /// lists by tab label.
 #[test]
 fn the_2_1_351_form_is_answered_page_by_page() {
+    answers_page_by_page(false);
+}
+
+/// Rule 1795: the same in a named session, whose name stands in a rule under the hint of every page and in the top
+/// border of the prompt box that ends the form.
+#[test]
+fn the_form_of_a_named_session_is_answered_page_by_page() {
+    answers_page_by_page(true);
+}
+
+fn answers_page_by_page(named: bool) {
     let (f, a, _b) = two_tabs();
     let slot = with_fake(&f);
     let _w = world(&f, |r| {
@@ -276,6 +293,7 @@ fn the_2_1_351_form_is_answered_page_by_page() {
     f.say("C:\\a", ASK);
     let sim = std::cell::RefCell::new(AskSim {
         cursor: 1,
+        named,
         ..AskSim::default()
     });
     sim.borrow_mut().seen = written(&f, "C:\\a").len();
@@ -393,7 +411,12 @@ fn measured(name: &str) -> Vec<String> {
 /// words, its options, multi and a digest, so the bridge can answer it. The bridge had got only its id and kind.
 #[test]
 fn the_live_multi_select_form_of_2026_12_19_is_listed_whole() {
-    for cols in [90, 60] {
+    for (cols, run) in [
+        (90, "test4-90"),
+        (60, "test4-60"),
+        (90, "test4-90-named"),
+        (90, "test4-90-planmode"),
+    ] {
         let (f, a, _b) = two_tabs();
         // Tab `a` is in front: it takes the width Claude Code drew the form at.
         f.ctl.borrow_mut().on_grid_dims(cols, 45);
@@ -424,24 +447,21 @@ fn the_live_multi_select_form_of_2026_12_19_is_listed_whole() {
                 {"text": Q_TEST4, "header": "Test", "multi": true, "options": opts}]}),
         );
         f.say("C:\\a", ASK);
-        f.say(
-            "C:\\a",
-            &paint(&measured(&format!("test4-{cols}/t4-initial"))),
-        );
+        f.say("C:\\a", &paint(&measured(&format!("{run}/t4-initial"))));
         let mut n = 3000;
         let q = listed_page(&f, &slot, &mut n, &a, "choice", Some(Q_TEST4));
-        assert_eq!(q["multi"], true, "{cols}: {q}");
-        assert_eq!(q["options"], json!(opts), "{cols}");
-        assert_eq!(q["ticked"], json!([]), "{cols}: {q}");
+        assert_eq!(q["multi"], true, "{run}: {q}");
+        assert_eq!(q["options"], json!(opts), "{run}");
+        assert_eq!(q["ticked"], json!([]), "{run}: {q}");
         assert!(
             q["digest"].as_str().is_some_and(|d| d.starts_with('d')),
-            "{cols}: {q}"
+            "{run}: {q}"
         );
         assert!(
             q["screen"]
                 .as_array()
                 .is_some_and(|r| r.iter().any(|r| r == "4. [ ] Nothing now")),
-            "{cols}: {q}"
+            "{run}: {q}"
         );
     }
 }
