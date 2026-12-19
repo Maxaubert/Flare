@@ -9,6 +9,8 @@
 use regex::Regex;
 use std::sync::LazyLock;
 
+use crate::question_widget::is_name_rule;
+
 static FOOTER_SELECT: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)Enter to select").expect("FOOTER_SELECT"));
 static FOOTER_CANCEL: LazyLock<Regex> =
@@ -125,22 +127,29 @@ pub fn is_top_rule(row: &str) -> bool {
     is_rule(row) || (NAMED_RULE.is_match(row) && row.trim_end().chars().count() >= NAMED_RULE_MIN)
 }
 
-/// The rows of the prompt box's rules, top and bottom: the last plain rule, and the nearest top rule above it.
-pub(crate) fn box_rules(rows: &[String]) -> Option<(usize, usize)> {
-    let low = rows.iter().rposition(|r| is_rule(r))?;
-    let top = rows[..low].iter().rposition(|r| is_top_rule(r))?;
-    Some((top, low))
+/// Row `i` is the top border of the prompt box whose lower rule is row `low`: a plain rule, or in a named session one as
+/// wide as `low` with the session's name in it, straight above the box's `❯` row (rule 1795; a draft's own row that ends
+/// in a dash is none).
+fn box_top(rows: &[String], i: usize, low: usize) -> bool {
+    RULE.is_match(&rows[i])
+        || (rows.get(i + 1).is_some_and(|p| p.starts_with('❯'))
+            && is_name_rule(&rows[i], rows[low].chars().count()))
 }
 
 /// The prompt box is on the screen: a rule, the `❯` input row (and any more rows of a draft), a rule.
 pub(crate) fn input_box_up(rows: &[String]) -> bool {
-    rows.iter().enumerate().any(|(i, r)| {
-        is_top_rule(r)
-            && rows.get(i + 1).is_some_and(|p| p.starts_with('❯'))
-            && rows[i + 2..rows.len().min(i + 8)]
-                .iter()
-                .any(|x| is_rule(x))
+    (0..rows.len()).any(|i| {
+        rows.get(i + 1).is_some_and(|p| p.starts_with('❯'))
+            && (i + 2..rows.len().min(i + 8))
+                .any(|low| RULE.is_match(&rows[low]) && box_top(rows, i, low))
     })
+}
+
+/// The rows between the two lowest borders on these rows: the prompt box's, when one is up.
+fn box_rows(rows: &[String]) -> Option<&[String]> {
+    let low = rows.iter().rposition(|r| RULE.is_match(r))?;
+    let top = (0..low).rev().find(|i| box_top(rows, *i, low))?;
+    Some(&rows[top + 1..low])
 }
 
 /// Text already typed in Claude's prompt box, unsent: a row of the box (between its two rules) holds
@@ -153,8 +162,7 @@ pub fn prompt_has_draft(rows: &[String]) -> bool {
 /// [`prompt_has_draft`], telling "no box on the screen" (`None`) from an empty box (`Some(false)`): the
 /// dictation send watches its words land in the box and its Enter empty it, and can only when it is there.
 pub fn prompt_draft(rows: &[String]) -> Option<bool> {
-    let (top, low) = box_rules(rows)?;
-    Some(rows[top + 1..low].iter().any(|r| {
+    Some(box_rows(rows)?.iter().any(|r| {
         let body = r.trim_start_matches(['❯', '>']);
         !body
             .trim_matches(|c: char| c.is_whitespace() || c == '\u{a0}')
@@ -172,8 +180,7 @@ pub fn prompt_box_up(rows: &[String]) -> bool {
 /// one space): `None` when no box is on the screen, `Some("")` for an empty one. The "Claude sessions" rows press the
 /// Enter after `/exit` only once the box shows exactly that (rule 1381).
 pub fn prompt_text(rows: &[String]) -> Option<String> {
-    let (top, low) = box_rules(rows)?;
-    let parts: Vec<&str> = rows[top + 1..low]
+    let parts: Vec<&str> = box_rows(rows)?
         .iter()
         .map(|r| {
             r.trim_start_matches(['❯', '>'])
@@ -209,6 +216,32 @@ mod tests {
     /// Build a row list from string slices.
     fn rows(lines: &[&str]) -> Vec<String> {
         lines.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    /// Rule 1795: a named session's prompt box has the name in its top border. The box is up, its draft is read, and a
+    /// draft's own row that ends in a dash is no border.
+    #[test]
+    fn a_named_sessions_prompt_box_is_a_prompt_box() {
+        let top = format!("{} my-session ─", "─".repeat(27));
+        let low = "─".repeat(40);
+        let boxed = |inner: &[&str]| {
+            let mut r = rows(&["Do you want to go on?", "1. Yes", "", &top]);
+            r.extend(rows(inner));
+            r.extend(rows(&[&low, "  ⏵⏵ auto mode on"]));
+            r
+        };
+        let empty = boxed(&["❯ "]);
+        assert!(prompt_box_up(&empty) && !looks_like_question(&empty));
+        assert_eq!(prompt_draft(&empty), Some(false));
+        assert_eq!(prompt_text(&empty).as_deref(), Some(""));
+        let dash = format!("  {} ─", "x".repeat(36));
+        let draft = boxed(&["❯ hello", &dash, ""]);
+        assert!(prompt_text(&draft).is_some_and(|t| t.starts_with("hello")));
+        assert_eq!(prompt_draft(&draft), Some(true));
+        // A top border of another width is none.
+        let mut other = empty;
+        other[3] = "──── my-session ─".into();
+        assert!(!prompt_box_up(&other));
     }
 
     fn question_box() -> Vec<String> {

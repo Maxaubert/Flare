@@ -55,6 +55,15 @@ hold no personal data (check before committing a new fixture). Example, at the s
 uv run --with pyte --with pywinpty python tools/question-probe/drive.py <question_drive.exe> form3 150 42 --like-max --mode auto
 ```
 
+To see how a screen reads without answering it, set `QPROBE_LOOK` to a list of sizes and keys (`60x40,Down`, `-` for
+none): `question_drive` prints the question, whether it is a prompt and a form, why not, and every row, after each step.
+Words after `--` go to `claude`: `--name x` for a named session, `--settings '{"tui":"fullscreen"}'`. `probe.py` takes
+`--name` too.
+
+```
+QPROBE_LOOK=60x40,40x40 uv run --with pyte --with pywinpty python tools/question-probe/drive.py <question_drive.exe> wide4 90 40 -- --name my-session
+```
+
 `question_drive` also runs the hub's `QuestionWatch` on Flare's emulator and, on each page, watches 4 s with no key:
 how much output came, and what the watch and `extract_question` read. `QPROBE_DUMP=1` prints every row it reads.
 

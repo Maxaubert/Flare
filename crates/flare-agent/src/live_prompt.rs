@@ -181,6 +181,7 @@ pub fn live_prompt(rows: &[String]) -> Option<LivePrompt> {
     if input_box_up(rows) {
         return None;
     }
+    let rows = &*crate::question_widget::with_whole_tab_row(rows);
     if let Some(ShownQuestion::Review) = extract_question(rows) {
         let (tab, _) = crate::question_widget::tab_row(rows)?;
         let last = tab + rows[tab..].iter().rposition(|r| option_of(r).is_some())?;

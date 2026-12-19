@@ -35,7 +35,8 @@ use std::hash::{BuildHasher, Hasher};
 use std::sync::LazyLock;
 
 use crate::question_widget::{
-    ShownQuestion, TabStyle, ask_review, extract_question, tab_labels, tab_row,
+    MORE_OPTIONS, ShownQuestion, TabStyle, ask_review, extract_question, tab_labels, tab_row,
+    with_whole_tab_row,
 };
 
 /// The longest typed answer (characters).
@@ -164,6 +165,7 @@ pub fn read_form(rows: &[String]) -> Option<FormScreen> {
     if crate::question::input_box_up(rows) {
         return None;
     }
+    let rows = &*with_whole_tab_row(rows);
     let shown = extract_question(rows)?;
     let (tab, style) = tab_row(rows)?;
     let tabs: Vec<FormTab> = tab_labels(&rows[tab], style)?
@@ -251,7 +253,7 @@ pub fn read_form(rows: &[String]) -> Option<FormScreen> {
                 cursors.push(FormCursor::Next);
             }
             open = false;
-        } else if RULE.is_match(r) || r.trim().is_empty() {
+        } else if RULE.is_match(r) || r.trim().is_empty() || MORE_OPTIONS.is_match(r) {
             open = false;
         } else if open
             && r.starts_with(char::is_whitespace)
@@ -444,6 +446,13 @@ fn question_rows(s: &FormScreen, reported: &[String], several: bool) -> Result<u
         );
     }
     let n = reported.len();
+    let shown = s.options.len();
+    if shown <= n && s.options.iter().zip(reported).all(|(o, r)| label_is(o, r)) {
+        return Err(
+            "the tab is too short to show every option, so nothing was pressed: make it taller"
+                .into(),
+        );
+    }
     let same = s.options.len() > n && reported.iter().zip(&s.options).all(|(r, o)| label_is(o, r));
     if !same {
         return Err(

@@ -3,10 +3,11 @@ question_drive.rs), with the same safety as probe.py: a throwaway home and confi
 and every other request sent to a dead proxy. Prints what the fake API got back.
 
     cargo build -p flare-term --example question_drive
-    python tools/question-probe/drive.py <path to question_drive.exe> [form3|multi1] [cols] [rows] [--like-max] [--mode M] [--before bg|agent]
+    python tools/question-probe/drive.py <path to question_drive.exe> [form3|multi1|test4|wide4] [cols] [rows] [--like-max] [--mode M] [--before bg|agent] [-- claude args]
 
 --like-max, --mode and --before are probe.py's: the person's own settings (hooks inert), fullscreen, a copy of Flare's installed
-claude-plugin, and claude's --permission-mode.
+claude-plugin, and claude's --permission-mode. Words after `--` go to claude as they are, such as
+`--settings '{"tui":"fullscreen"}'` or `--name x`.
 """
 
 import json
@@ -22,6 +23,10 @@ from probe import HERE, claude_args, claude_exe, free_port, sandbox  # noqa: E40
 
 def main():
     argv = sys.argv[1:]
+    extra = []
+    if "--" in argv:
+        i = argv.index("--")
+        argv, extra = argv[:i], argv[i + 1:]
     like_max = "--like-max" in argv
     argv = [a for a in argv if a != "--like-max"]
     opts = {"--mode": None, "--before": ""}
@@ -42,7 +47,8 @@ def main():
                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     time.sleep(0.8)
     try:
-        r = subprocess.run([exe, claude_exe(), work, shape, cols, rows, *claude_args(like_max, mode, home)], env=env, timeout=300, capture_output=True,
+        r = subprocess.run([exe, claude_exe(), work, shape, cols, rows, *claude_args(like_max, mode, home), *extra],
+                           env=env, timeout=300, capture_output=True,
                            text=True, encoding="utf-8", errors="replace",
                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         print(r.stdout, end="")

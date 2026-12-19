@@ -4,18 +4,22 @@
 //! screen with `check_step`, as `tabs.answer` does. Run it only from tools/question-probe/drive.py, which gives it a
 //! throwaway config, a fake local API and no outside network.
 //!
-//!     question_drive <claude.exe> <cwd> <form3|multi1> [cols] [rows] [claude args...]
+//!     question_drive <claude.exe> <cwd> <form3|multi1|test4|wide4> [cols] [rows] [claude args...]
+//!
+//! With `QPROBE_LOOK` set it presses nothing: it prints how each page opening reads (the question, the digest, or why
+//! not) and the rows, at the size given and then after every step in `QPROBE_LOOK`: a size (`60x40`) or a
+//! key (`Down`), comma separated, `-` for none.
 //!
 //! Exits 0 when every page was answered and Claude's prompt box came back.
 
 use flare_agent::form_widget::{
-    FormInput, FormPage, FormPlan, FormScreen, ReviewAction, StepCheck, check_step, plan_multi,
-    plan_review, plan_text, read_form,
+    FormInput, FormKey, FormPage, FormPlan, FormScreen, ReviewAction, StepCheck, check_step,
+    plan_multi, plan_review, plan_text, read_form,
 };
 use flare_agent::live_prompt::live_prompt;
 use flare_agent::question::prompt_box_up;
 use flare_agent::question_watch::{QuestionWatch, RowSource};
-use flare_agent::question_widget::extract_question;
+use flare_agent::question_widget::{extract_question, unread_shape};
 use flare_term::emulator::{Emulator, TermEvent};
 use flare_term::pty::{PortablePty, PtyProcess, SpawnSpec};
 use std::io::{Read, Write};
@@ -33,6 +37,22 @@ enum Answer {
 }
 
 const FRUITS: &[&str] = &["Apple", "Banana", "Cherry", "Mango"];
+const WIDE4: [&str; 4] = [
+    "Question 1: which of these long pieces of work would you like me to pick up next, in this session or in a new \
+     one, before the end of the day?",
+    "Question 2: which of these long pieces of work would you like me to pick up next, in this session or in a new \
+     one, before the end of the day?",
+    "Question 3: which of these long pieces of work would you like me to pick up next, in this session or in a new \
+     one, before the end of the day?",
+    "Question 4: which of these long pieces of work would you like me to pick up next, in this session or in a new \
+     one, before the end of the day?",
+];
+const WIDE4_OPTIONS: &[&str] = &[
+    "Merge the pull requests that are waiting for a review by you",
+    "Rebase the pull requests that are waiting for a review by you",
+    "Check the pull requests that are waiting for a review by you",
+    "Close the pull requests that are waiting for a review by you",
+];
 const DAYS: &[&str] = &["Monday", "Wednesday", "Friday", "Sunday"];
 
 fn answers(shape: &str) -> Vec<Answer> {
@@ -51,6 +71,27 @@ fn answers(shape: &str) -> Vec<Answer> {
             "Which fruits do you like?",
             &["Apple", "Banana", "Cherry"],
             &["Apple", "Cherry"],
+        )],
+        // Four questions with long tab labels (stub_api.py `wide4`): a narrow tab wraps the tab row.
+        "wide4" => {
+            let mut pages: Vec<Answer> = WIDE4
+                .iter()
+                .map(|q| Answer::Several(q, WIDE4_OPTIONS, &WIDE4_OPTIONS[1..3]))
+                .collect();
+            pages.push(Answer::Review(ReviewAction::Submit));
+            pages
+        }
+        // Max's live form of 2026-12-19 (stub_api.py `test4`).
+        "test4" => vec![Answer::Several(
+            "Test of a multi-select question after the plugin restart. Pick any items. Which of these would you like \
+             me to do next?",
+            &[
+                "Merge questions",
+                "Rebase quick view",
+                "Next issues",
+                "Nothing now",
+            ],
+            &["Nothing now"],
         )],
         other => panic!("no answers for {other}"),
     }
@@ -200,6 +241,49 @@ fn run_plan(tab: &mut Tab, plan: &FormPlan) {
     }
 }
 
+/// Prints how the page on screen reads, then resizes the tab to each `<cols>x<rows>` of `sizes` as the app does (the
+/// terminal model and the pty) and prints it again: at once, and once Claude has drawn it anew.
+fn look_at_sizes(tab: &mut Tab, sizes: &str) {
+    let say = |tab: &Tab, when: &str| {
+        let rows = tab.rows();
+        println!(
+            "{when}: question {:?}, prompt {}, form {}, why {:?}",
+            extract_question(&rows),
+            live_prompt(&rows).is_some(),
+            read_form(&rows).is_some(),
+            unread_shape(&rows),
+        );
+    };
+    tab.pump(3000);
+    say(tab, "start");
+    dump_all(&tab.rows());
+    for size in sizes.split(',') {
+        if let Some(key) = [FormKey::Down, FormKey::Up, FormKey::Right, FormKey::Space]
+            .into_iter()
+            .find(|k| k.name() == size)
+        {
+            let app_cursor = tab.emu.mode().app_cursor;
+            tab.write(key.bytes(app_cursor));
+            tab.pump(1000);
+            say(tab, size);
+            dump_all(&tab.rows());
+            continue;
+        }
+        if !size.contains('x') {
+            continue;
+        }
+        let (cols, rows) = size.split_once('x').expect("<cols>x<rows>");
+        let (cols, rows): (u16, u16) = (cols.parse().expect("cols"), rows.parse().expect("rows"));
+        tab.emu.resize(usize::from(cols), usize::from(rows));
+        tab._pty.resize(cols, rows).expect("resize");
+        for wait in [0, 100, 400, 3000] {
+            tab.pump(wait);
+            say(tab, &format!("{size} +{wait} ms"));
+        }
+        dump_all(&tab.rows());
+    }
+}
+
 /// Refuses to start unless the environment is drive.py's sandbox: the API on loopback and every other request sent to
 /// the dead proxy. A direct run would hand the real account's login to `claude`.
 fn sandboxed() -> bool {
@@ -249,8 +333,14 @@ fn main() {
         start: Instant::now(),
         chunks: Vec::new(),
     };
-    tab.wait("Claude's prompt box", 60, prompt_box_up);
+    // Only the `❯` row, not `prompt_box_up`: a look must also start where that reader does not know the box.
+    tab.wait("Claude's prompt box", 60, |r| {
+        r.iter().any(|r| r.starts_with('❯'))
+    });
     tab.pump(1500);
+    if std::env::var_os("QPROBE_LOOK").is_some() {
+        println!("box: up {}", prompt_box_up(&tab.rows()));
+    }
     tab.write(b"Ask me the probe questions.");
     tab.pump(500);
     tab.write(b"\r");
@@ -259,7 +349,12 @@ fn main() {
     while Instant::now() < end {
         tab.pump(200);
         let rows = tab.rows();
-        if read_form(&rows).is_some() {
+        if read_form(&rows).is_some()
+            || (std::env::var_os("QPROBE_LOOK").is_some()
+                && rows
+                    .iter()
+                    .any(|r| r.to_lowercase().contains("esc to cancel")))
+        {
             break;
         }
         if rows
@@ -270,6 +365,10 @@ fn main() {
             tab.write(b"\r");
             tab.pump(1000);
         }
+    }
+    if let Ok(sizes) = std::env::var("QPROBE_LOOK") {
+        look_at_sizes(&mut tab, &sizes);
+        return;
     }
     for answer in answers(shape) {
         let want = match &answer {

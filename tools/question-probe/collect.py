@@ -8,6 +8,7 @@ crates/flare-term/tests/fixtures/question_form3_raw.json (the raw output of the 
 
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -32,10 +33,22 @@ RUNS = [
     ("single1", "single1", "single1", 120),
     ("single1-digit", "single1", "single1-digit", 120),
     ("long1-70", "long1", "long1", 70),
+    # Max's live form of 2026-12-19 at his tab's width and a narrow one.
+    ("test4-90", "test4", "test4", 90),
+    ("test4-60", "test4", "test4", 60),
+    # What else Claude Code draws around a form (rule 1795): a named session's rule under the hint, the plan's file over
+    # the tab row in plan mode, a tab row that wraps, options that do not fit.
+    ("test4-90-named", "test4", "test4", 90, ["--name", "my-session"]),
+    ("test4-40-longname", "test4", "test4", 40, ["--name", "a long session name that does not fit the tab"]),
+    ("plan1-named", "multi1", "plan1", 120, ["--name", "my-session"]),
+    ("test4-90-planmode", "test4", "test4", 90, ["--mode", "plan", "--name", "my-session"]),
+    ("wide4-60", "wide4", "wide4", 60, ["--rows", "60"]),
+    ("wide4-40-short", "wide4", "wide4-short", 40, ["--rows", "40"]),
     # The person's own setup (probe.py --like-max: their settings with hooks inert, fullscreen, Flare's claude-plugin)
     # in auto mode at the size of their tab. Kept from the old fixture when this PC has no ~/.claude/settings.json.
     ("max150", "form3", "plan3", 150, ["--like-max", "--mode", "auto", "--rows", "42"]),
 ]
+USER_DIR = re.compile(r"\\Users\\[^\\]+\\")
 LIKE_MAX_OK = os.path.exists(os.path.join(os.path.expanduser("~"), ".claude", "settings.json"))
 
 
@@ -75,7 +88,8 @@ def main():
                          for r in shots["_api"] if "tool_result" in r]
         for k, v in shots.items():
             if not k.startswith("_") and k != "boot":
-                screens[f"{name}/{k}"] = trimmed(v)
+                # Plan mode shows the plan's path: the account name in it is swapped for one of five letters.
+                screens[f"{name}/{k}"] = [USER_DIR.sub(r"\\Users\\owner\\", r) for r in trimmed(v)]
     for name in {r[0] for r in RUNS} - {r[0] for r in runs}:
         answers[name] = old["_about"]["answers_sent"].get(name, [])
         screens.update({k: v for k, v in old.items() if k.startswith(f"{name}/")})

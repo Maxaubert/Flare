@@ -831,12 +831,23 @@ mod tests {
             ],
             0,
         );
+        // Rule 1776: the unread-question line reaches the file through the real adapter, its row shapes too.
+        sink.record(
+            "question-unread",
+            &[
+                ("why", DiagValue::Str("no tab row".into())),
+                ("under", DiagValue::List(vec!["a a 9".into()])),
+            ],
+            0,
+        );
         sink.record("session", &[], 0);
         sink.record("agent-bogus", &[], 0);
         sink.record("frame-task", &[], 0);
         log.flush();
         let l = lines(dir.path());
-        assert_eq!(kinds(&l), ["agent-hook"]);
+        assert_eq!(kinds(&l), ["agent-hook", "question-unread"]);
+        assert_eq!(l[1]["why"], "no tab row");
+        assert_eq!(l[1]["under"], serde_json::json!(["a a 9"]));
         assert_eq!(l[0]["src"], "app");
         assert_eq!(l[0]["repeats"], 2);
     }
