@@ -1061,6 +1061,72 @@ mod tests {
         );
     }
 
+    /// Rule 1787: a view's handlers send through a sink tied to its life. Once the view is closed or replaced, what
+    /// they still say reaches no one; the slot's next view is heard.
+    #[test]
+    fn a_closed_views_sink_is_quiet_and_the_next_views_is_heard() {
+        let (sink, seen) = collecting();
+        let mut f = FakeWeb::new(sink);
+        let r = PhysRect::default();
+        f.open("a", "https://a.example/", r, true);
+        let old = f.view_sink(&Slot::panel("a")).unwrap();
+        assert!(old.alive());
+        f.close("a");
+        f.open("a", "https://b.example/", r, true);
+        let before = seen.lock().unwrap().len();
+        old.send(|tab| WebEvent::Gone {
+            tab,
+            why: BROWSER_ENDED.into(),
+        });
+        assert!(!old.alive());
+        assert_eq!(
+            seen.lock().unwrap().len(),
+            before,
+            "nothing of the old view"
+        );
+        let new = f.view_sink(&Slot::panel("a")).unwrap();
+        new.send(|tab| WebEvent::Title {
+            tab,
+            title: "b".into(),
+        });
+        assert_eq!(seen.lock().unwrap().len(), before + 1);
+        // A view swapped for one of another kind ends too, and so does every view when the window ends.
+        f.open_app("a", notes(), r, true);
+        assert!(!new.alive());
+        let app = f.view_sink(&Slot::panel("a")).unwrap();
+        f.close_all();
+        assert!(!app.alive());
+        // The host's own words (a view that could not be made) are tied to no view and always go.
+        assert!(ViewSink::new(&f_sink(), &Slot::panel("a")).alive());
+        assert!(browser_ended(BROWSER_ENDED) && !browser_ended(PAGE_ENDED));
+    }
+
+    fn f_sink() -> Sink {
+        Arc::new(|_e| {})
+    }
+
+    #[test]
+    fn a_process_description_keeps_a_name_and_never_a_path_or_an_address() {
+        let n = WebNote::new(NoteKind::Process, "", "");
+        assert_eq!(
+            n.clone()
+                .described("Utility: Network Service")
+                .described_as(),
+            Some("Utility: Network Service")
+        );
+        for bad in [
+            "C:\\Users\\alice\\x.dll",
+            "https://bank.example/?token=1",
+            "alice@example.com",
+            "",
+            "   ",
+        ] {
+            assert_eq!(n.clone().described(bad).described_as(), None, "{bad}");
+        }
+        let long = "a".repeat(100);
+        assert_eq!(n.described(&long).described_as().map(str::len), Some(48));
+    }
+
     #[test]
     fn a_failing_fake_makes_no_view() {
         let (sink, seen) = collecting();

@@ -238,6 +238,18 @@ thread_local! {
     static ENGINES: RefCell<Engines<ICoreWebView2Environment>> = RefCell::new(Engines::default());
 }
 
+/// Has the window pumped after `wait`: a short-lived worker sleeps it out and posts `WebEvent::Pump` (rule 34).
+fn wake_after(sink: &Sink, wait: Duration) {
+    let sink = Arc::clone(sink);
+    let _ = std::thread::Builder::new()
+        .name("flare-web-wake".into())
+        .spawn(move || {
+            // sync-ok: a worker of its own sleeps, never the UI thread
+            std::thread::sleep(wait + Duration::from_millis(50));
+            sink(WebEvent::Pump);
+        });
+}
+
 /// Runs `f` on the UI thread's book of browsers. Handles it lets go are returned and released after the borrow.
 fn with_engines<R>(f: impl FnOnce(&mut Engines<ICoreWebView2Environment>) -> R) -> R {
     ENGINES.with(|e| f(&mut e.borrow_mut()))
@@ -709,13 +721,7 @@ impl WebHost {
     /// Has the window pump this host again after `wait` (a deadline: a start that may be overdue, a folder that may
     /// be free). A short-lived thread sleeps it out; the window's queue does the rest (rule 34).
     fn wake_in(&self, wait: Duration) {
-        let sink = Arc::clone(&self.sink);
-        let _ = std::thread::Builder::new()
-            .name("flare-web-wake".into())
-            .spawn(move || {
-                std::thread::sleep(wait + Duration::from_millis(50));
-                sink(WebEvent::Pump);
-            });
+        wake_after(&self.sink, wait);
     }
 
     /// A browser no view uses any more is let go: the web panel's is kept for a moment, to be used again by a page
@@ -941,13 +947,7 @@ impl WebHost {
         }
         view.creating = true;
         view.asked = Some(Instant::now());
-        let sink = Arc::clone(&self.sink);
-        let _ = std::thread::Builder::new()
-            .name("flare-web-wake".into())
-            .spawn(move || {
-                std::thread::sleep(START_LIMIT + Duration::from_millis(50));
-                sink(WebEvent::Pump);
-            });
+        wake_after(&self.sink, START_LIMIT);
         let (inbox, sink) = (Rc::clone(&self.inbox), Arc::clone(&self.sink));
         let (held_slot, generation) = (slot.clone(), view.generation);
         let handler = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(

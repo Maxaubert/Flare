@@ -4352,6 +4352,29 @@ mod web_line_tests {
     }
 
     #[test]
+    fn a_browser_step_and_a_failed_loads_status_and_a_processs_name_are_logged() {
+        let e = WebNote::engine("ready", "web", Some(1234));
+        let l = web_line("", "web", &e).expect("a line");
+        assert_eq!(l.kind, "web-engine");
+        assert!(l.fields.contains(&("step", DiagValue::Str("ready".into()))));
+        assert!(l.fields.contains(&("site", DiagValue::Str("web".into()))));
+        assert!(l.fields.contains(&("ms", DiagValue::Num(1234))));
+        let f = note(NoteKind::LoadFailed, "https://x.example/a?b", "")
+            .detail("unknown")
+            .http(503);
+        let l = web_line("t1", "web", &f).expect("a line");
+        assert!(l.fields.contains(&("http", DiagValue::Num(503))));
+        let p = note(NoteKind::Process, "", "")
+            .detail("browser")
+            .described("Utility: Network Service");
+        let l = web_line("t1", "web", &p).expect("a line");
+        assert!(l.fields.contains(&(
+            "described",
+            DiagValue::Str("Utility: Network Service".into())
+        )));
+    }
+
+    #[test]
     fn a_process_line_says_its_reason_and_a_windows_exit_code() {
         let n = note(NoteKind::Process, "https://x.example/", "")
             .detail("render")
@@ -4382,7 +4405,13 @@ mod web_line_tests {
             NoteKind::Nav,
         ];
         for (i, kind) in kinds.into_iter().enumerate() {
-            let n = note(kind, url, url).detail("word").user(false);
+            // A process's description that is a path or an address is never kept (rule 1790).
+            let n = note(kind, url, url)
+                .detail("word")
+                .user(false)
+                .http(404)
+                .described(url)
+                .described("C:\\Users\\alice\\AppData\\token.dll");
             d.log(web_line("t1", "web", &n).expect("a line"), i as u64);
         }
         let lines = sink.lines();
