@@ -6369,9 +6369,12 @@ otherwise Flare's own dialog asks the person for the tab in front only (`AppCtl:
 "Leave site?", the message as plain text, OK only for an alert, a text field for a prompt, Cancel first for a confirm
 and the leave question), after the close, busy-sessions, download and app-link questions, and the agent is told the
 person must answer. The person's input on the page (`WebCtl::user_input`, the page taking focus) hands a dialog held
-for the agent to the person. A tab closed or a page gone lets its dialogs go. Held by
+for the agent to the person, and so does a step in the browser bar (an address, back, forward, reload, stop:
+`WebCtl::person_steps`), which also makes a leave question it raises the person's; with a dialog already up the step
+is not taken until it is answered. The MCP tool splits Flare's words at the last "Nothing else works" so a page's text
+that copies them stays between the page-content markers. A tab closed or a page gone lets its dialogs go. Held by
 `appctl::tests::page_dialog_tests` (every kind, the agent's navigate and reload, the dismiss in time, the person's
-dialog with its field and OK-only alert, a dialog whose page went, a late answer, the 60 s ownership, the takeover), `web_ctl::dialogs::tests`, `page_dialog::tests`
+dialog with its field and OK-only alert, a dialog whose page went, a late answer, the 60 s ownership, the takeover, the browser-bar step), `web_ctl::dialogs::tests`, `page_dialog::tests`
 and the e2e scenario `agentPageDialogs` (WebView2, hidden window). Source: Max, 2026-12-19: a session driving the
 browser panel made "some sort of window above the flare window. It's totally invisible, but I can't interact with
 anything" (every click a "not allowed" ding until Escape), and its browser tools timed out. Proven: default script

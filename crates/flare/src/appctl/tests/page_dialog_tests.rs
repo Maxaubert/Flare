@@ -504,3 +504,54 @@ fn the_persons_input_on_the_page_takes_a_dialog_held_for_the_agent() {
     agent_turn(&f, AGENT_DIALOG_MS + 1_000);
     assert_eq!(answers(&slot).len(), 1);
 }
+
+#[test]
+fn the_persons_step_in_the_browser_bar_makes_the_page_theirs_even_right_after_the_agent() {
+    let (f, _h, _) = live(Opts::default());
+    let slot = with_fake(&f);
+    let id = up(&f, &slot);
+    // The agent used the page a moment ago (its hold), then the person reloads from the bar.
+    let wait = running_wait(&f, &id);
+    dialog(&slot, &id, 91, DialogKind::Alert, "Saved");
+    f.pump();
+    assert!(wait.try_recv().unwrap().is_err());
+    press(&f, &id, "Enter").try_recv().unwrap().unwrap();
+    f.h.comp.invoke_panel_web_reload();
+    f.pump();
+    // The leave question the person's reload raises is the person's, on Flare's dialog.
+    dialog(&slot, &id, 92, DialogKind::Leave, "");
+    f.pump();
+    assert!(
+        f.h.comp.get_dialog_open(),
+        "the person's step, the person's question"
+    );
+    f.h.comp.invoke_dialog_confirm();
+    assert_eq!(
+        answers(&slot),
+        vec![(91, true, String::new()), (92, true, String::new())]
+    );
+}
+
+#[test]
+fn a_dialog_held_for_the_agent_is_answered_before_the_persons_step() {
+    let (f, _h, _) = live(Opts::default());
+    let slot = with_fake(&f);
+    let id = up(&f, &slot);
+    let wait = running_wait(&f, &id);
+    dialog(&slot, &id, 95, DialogKind::Confirm, "Discard?");
+    f.pump();
+    assert!(wait.try_recv().unwrap().is_err());
+    assert!(!f.h.comp.get_dialog_open());
+    let navs = |slot: &Slot| {
+        fake(slot)
+            .calls()
+            .into_iter()
+            .filter(|c| matches!(c, Call::Go(..)))
+            .count()
+    };
+    let before = navs(&slot);
+    f.h.comp.invoke_panel_web_reload();
+    f.pump();
+    assert!(f.h.comp.get_dialog_open(), "the person's now");
+    assert_eq!(navs(&slot), before, "the step waits for the answer");
+}

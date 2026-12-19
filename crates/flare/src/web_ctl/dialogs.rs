@@ -365,6 +365,22 @@ impl WebCtl {
         self.dialogs_moved |= moved;
     }
 
+    /// The person used the browser bar on `tab`'s page (an address, back, forward, reload, stop): the page is theirs, so
+    /// a leave-page question their step raises is theirs too, never the agent's. True when a dialog is already up on
+    /// the page: it is the person's now and is answered first, as a browser's dialog is (the step is not taken).
+    pub fn person_steps(&mut self, tab: &str) -> bool {
+        if self.shown_tab.as_deref() == Some(tab) {
+            // As the person's click in the page: the agent's call is cut short and its hold ends.
+            self.user_input();
+        } else {
+            if let Some(t) = self.tabs.get_mut(tab) {
+                t.hold = None;
+            }
+            self.person_takes_dialogs(tab);
+        }
+        self.tabs.get(tab).is_some_and(|t| !t.dialogs.is_empty())
+    }
+
     /// The person answered Flare's dialog for the dialog `id` of `tab` (one that went meanwhile is not answered).
     pub fn answer_person_dialog(&mut self, tab: &str, id: u64, accept: bool, text: &str) {
         let first = self

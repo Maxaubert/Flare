@@ -416,6 +416,12 @@ impl AppCtl {
                 self.refresh();
                 return;
             }
+            // The person's step: a dialog up on the page is theirs and answered first, and one the step raises is
+            // theirs too (rule 1781).
+            if self.web.person_steps(&id) {
+                self.sync_page_dialog();
+                return;
+            }
             // Reload on a page whose renderer died makes the page again; any other step has nothing to step.
             if self.web.failure(&id).is_some() {
                 if nav == Nav::Reload && self.web.recover(&id) {
@@ -444,6 +450,12 @@ impl AppCtl {
         if self.web.popup_open(&id) {
             self.web.notice(&id, crate::web_ctl::POPUP_FIRST);
             self.refresh();
+            return;
+        }
+        // The person's address: a dialog up on the page is theirs and answered first, and one it raises is theirs
+        // too (rule 1781).
+        if !text.trim().is_empty() && self.web.person_steps(&id) {
+            self.sync_page_dialog();
             return;
         }
         // A page whose renderer died starts again at what is typed (the refresh below makes it).

@@ -2340,7 +2340,9 @@ impl Drop for WebHost {
         self.cancel_downloads(None);
         self.cancel_serves(None);
         self.close_popups(None);
-        self.dialogs.borrow_mut().clear();
+        // Let go outside the borrow: completing a deferral may run the page on at once.
+        let held = std::mem::take(&mut *self.dialogs.borrow_mut());
+        drop(held);
     }
 }
 
@@ -2717,7 +2719,9 @@ impl WebBackend for WebHost {
     }
 
     fn close_all(&mut self) {
-        self.dialogs.borrow_mut().clear();
+        // Let go outside the borrow: completing a deferral may run the page on at once.
+        let held = std::mem::take(&mut *self.dialogs.borrow_mut());
+        drop(held);
         self.cancel_downloads(None);
         self.cancel_serves(None);
         self.close_popups(None);
