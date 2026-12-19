@@ -1,0 +1,416 @@
+//! A page's dialogs (`alert`, `confirm`, `prompt` and the leave-page question), rule 1781.
+//!
+//! The browser's own dialog is never shown: WebView2 drew it as a window owned by Flare's, which disabled the whole
+//! window (every click a "not allowed" ding) and sat where the view was, off the screen while the agent's page was
+//! parked, so nobody saw it and only Escape ended it (Max, 2026-12-19). Now the backend holds the page and tells the
+//! window (`WebEvent::Dialog`); nothing ever waits for the answer on the UI thread. Who answers:
+//!
+//! - **The agent's navigation.** A navigate, back, forward or reload call is waiting (`TabWeb::pending`), or the agent
+//!   sends the page somewhere while a dialog is up ([`WebCtl::leave_dialogs`]): the leave-page question is answered
+//!   Leave at once and any other dialog is dismissed, so driving the page never hangs on "Changes may not be saved".
+//! - **The agent.** The agent is using the page (a call, or the hold after one): the call running ends with the
+//!   dialog's kind and its cleaned, capped text, and every later call is told the same until the agent answers with
+//!   `browser_press Enter` (OK, Leave) or `Escape` (Cancel, Stay), a prompt's text first by `browser_type`. Unanswered,
+//!   it is dismissed after [`AGENT_DIALOG_MS`].
+//! - **The person.** Otherwise Flare's own dialog asks (`WebOut::PageDialog`, `AppCtl::sync_page_dialog`), with a line
+//!   of text for a prompt.
+
+use flare_web::DialogKind;
+
+use super::*;
+
+/// How long a dialog the agent was told about waits for its answer before it is dismissed (Cancel, Stay).
+pub const AGENT_DIALOG_MS: u64 = 30_000;
+/// The most characters of a page's message kept (the agent's words and the person's dialog).
+pub const DIALOG_TEXT_MAX: usize = 300;
+
+/// A page's dialog held for an answer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PageDialog {
+    /// The backend's id for it.
+    pub id: u64,
+    pub kind: DialogKind,
+    /// The page's message, cleaned and capped ([`clean_dialog_text`]).
+    pub message: String,
+    /// A prompt's text as the page gave it, cleaned and capped.
+    pub default: String,
+    /// The asking page's site.
+    pub site: String,
+    /// The agent was told (it was using the page): it answers, or the dialog is dismissed at `until`.
+    pub agent: bool,
+    pub until: u64,
+    /// A prompt's answer the agent typed.
+    pub text: Option<String>,
+}
+
+/// A page's text on one line: control characters and runs of white space become one space, and it ends at
+/// [`DIALOG_TEXT_MAX`] characters (with "..." when cut).
+pub fn clean_dialog_text(s: &str) -> String {
+    let mut out = String::new();
+    let mut space = false;
+    let mut n = 0;
+    for c in s.chars() {
+        if c.is_whitespace() || c.is_control() {
+            space = !out.is_empty();
+            continue;
+        }
+        if n >= DIALOG_TEXT_MAX {
+            out.push_str("...");
+            return out;
+        }
+        if space {
+            out.push(' ');
+            n += 1;
+            space = false;
+        }
+        out.push(c);
+        n += 1;
+    }
+    out
+}
+
+/// What the agent is told of a dialog on its page: the kind, the site, the message and how to answer.
+pub fn dialog_words(d: &PageDialog) -> String {
+    let from = if d.site.is_empty() {
+        String::new()
+    } else {
+        format!(" from {}", d.site)
+    };
+    let said = if d.message.is_empty() {
+        String::new()
+    } else {
+        // The page's words are data: quoted, on one line, and never with a quote of their own.
+        format!(": \"{}\"", d.message.replace('"', "'"))
+    };
+    let secs = AGENT_DIALOG_MS / 1000;
+    let how = match d.kind {
+        DialogKind::Alert => {
+            format!("call browser_press Enter to close it (it closes by itself in {secs} s)")
+        }
+        DialogKind::Confirm => format!(
+            "call browser_press Enter for OK or browser_press Escape for Cancel (Cancel by itself in {secs} s)"
+        ),
+        DialogKind::Prompt => format!(
+            "call browser_type with the answer, then browser_press Enter for OK, or browser_press Escape for Cancel (Cancel by itself in {secs} s)"
+        ),
+        DialogKind::Leave => format!(
+            "call browser_press Enter to leave the page or browser_press Escape to stay (stays by itself in {secs} s)"
+        ),
+    };
+    format!(
+        "the page is showing a {} dialog{from}{said}. Nothing else works on the page until it is answered: {how}",
+        d.kind.word()
+    )
+}
+
+/// What the agent's calls are told while the person's dialog is up.
+pub const PERSON_DIALOG: &str =
+    "the page is showing a dialog to the person; wait for them to answer it, then try again";
+
+/// What an agent call does on a page with a dialog up.
+enum AgentAnswer {
+    /// OK (or Leave), true; Cancel (or Stay), false.
+    Answer(bool),
+    /// A prompt's text, kept for the Enter that answers it.
+    Text(String),
+    /// Refused with these words.
+    Refuse(String),
+}
+
+impl WebCtl {
+    /// The page of `tab` put up a dialog (`WebEvent::Dialog`): answered for the agent's navigation, told to the agent
+    /// using the page, or put in front of the person.
+    pub(super) fn page_dialog(
+        &mut self,
+        tab: &str,
+        id: u64,
+        kind: DialogKind,
+        message: &str,
+        default: &str,
+        site: String,
+    ) -> Vec<WebOut> {
+        let now = self.now_ms();
+        let driving = self.agent_active(tab, now);
+        let Some(t) = self.tabs.get_mut(tab) else {
+            // The page is not here any more: it goes on.
+            if let Some(b) = self.backend.as_mut() {
+                b.answer_dialog(id, false, "");
+            }
+            return vec![];
+        };
+        // The agent asked to go somewhere (its navigate, back, forward or reload is waiting): the leave-page question
+        // is its own yes.
+        if kind == DialogKind::Leave && t.pending.is_some() {
+            log::info!("a page's leave question was answered Leave for the agent's navigation");
+            if let Some(b) = self.backend.as_mut() {
+                b.answer_dialog(id, true, "");
+            }
+            return vec![];
+        }
+        let agent = driving || t.pending.is_some();
+        let d = PageDialog {
+            id,
+            kind,
+            message: clean_dialog_text(message),
+            default: clean_dialog_text(default),
+            site,
+            agent,
+            until: now + AGENT_DIALOG_MS,
+            text: None,
+        };
+        let words = dialog_words(&d);
+        t.dialogs.push(d);
+        if !agent {
+            return vec![WebOut::PageDialog];
+        }
+        let mut out = vec![WebOut::Changed];
+        // A navigation call waiting while the page asked (an alert as it loads) is answered with the dialog: the load
+        // does not finish until it is answered.
+        if let Some(p) = t.pending.take() {
+            t.loading = false;
+            out.push(WebOut::Settle {
+                reply: p.reply,
+                tab: tab.to_string(),
+                result: Err(CtlError::new(code::UNAVAILABLE, words.clone())),
+            });
+        }
+        // The call that made it (a click, a key, a script) ends now, with the dialog: the page answers nothing more.
+        if t.agent.is_some() {
+            self.finish_agent(
+                tab,
+                Err(JobError {
+                    fail: Fail::Unavailable,
+                    message: words,
+                }),
+            );
+        }
+        // The timer dismisses it if the agent never answers.
+        self.ensure_agent_timer();
+        out
+    }
+
+    /// A held dialog is over without an answer (its page, pop-up or view went).
+    pub(super) fn page_dialog_gone(&mut self, tab: &str, id: u64) -> Vec<WebOut> {
+        let Some(t) = self.tabs.get_mut(tab) else {
+            return vec![];
+        };
+        let before = t.dialogs.len();
+        t.dialogs.retain(|d| d.id != id);
+        if t.dialogs.len() == before {
+            return vec![];
+        }
+        vec![WebOut::PageDialog]
+    }
+
+    /// Answers the first dialog of `tab`: OK (Leave) or Cancel (Stay), with a prompt's text.
+    fn answer_first_dialog(&mut self, tab: &str, accept: bool, text: Option<String>) {
+        let Some(t) = self.tabs.get_mut(tab) else {
+            return;
+        };
+        if t.dialogs.is_empty() {
+            return;
+        }
+        let d = t.dialogs.remove(0);
+        let text = if accept && d.kind == DialogKind::Prompt {
+            text.or(d.text).unwrap_or(d.default)
+        } else {
+            String::new()
+        };
+        if let Some(b) = self.backend.as_mut() {
+            b.answer_dialog(d.id, accept, &text);
+        }
+    }
+
+    /// Every dialog of `tab`'s page is let go: the agent sends the page somewhere (its navigate, back, reload, open), so
+    /// the leave-page question is answered Leave and any other dialog Cancel. Nothing is held after it.
+    pub fn leave_dialogs(&mut self, tab: &str) {
+        while let Some(kind) = self
+            .tabs
+            .get(tab)
+            .and_then(|t| t.dialogs.first().map(|d| d.kind))
+        {
+            self.answer_first_dialog(tab, kind == DialogKind::Leave, None);
+        }
+    }
+
+    /// Every dialog of `tab` is let go unanswered (the tab or its page went).
+    pub(super) fn drop_dialogs(&mut self, tab: &str) {
+        let ids: Vec<u64> = self
+            .tabs
+            .get_mut(tab)
+            .map(|t| t.dialogs.drain(..).map(|d| d.id).collect())
+            .unwrap_or_default();
+        if let Some(b) = self.backend.as_mut() {
+            for id in ids {
+                b.answer_dialog(id, false, "");
+            }
+        }
+    }
+
+    /// An agent call on a page with a dialog up: answered here at once, never sent to the page (which answers
+    /// nothing until the dialog is). True when it was.
+    pub(super) fn agent_meets_dialog(
+        &mut self,
+        tab: &str,
+        op: &AgentOp,
+        reply: &Sender<Result<Value, CtlError>>,
+    ) -> bool {
+        let Some(d) = self.tabs.get(tab).and_then(|t| t.dialogs.first()) else {
+            return false;
+        };
+        let (kind, word) = (d.kind, d.kind.word());
+        let what = if !d.agent {
+            AgentAnswer::Refuse(PERSON_DIALOG.to_string())
+        } else {
+            match op {
+                AgentOp::Press { key } if key.modifiers == 0 && key.key == "Enter" => {
+                    AgentAnswer::Answer(true)
+                }
+                AgentOp::Press { key } if key.modifiers == 0 && key.key == "Escape" => {
+                    AgentAnswer::Answer(false)
+                }
+                AgentOp::Type { text, .. } if kind == DialogKind::Prompt => {
+                    AgentAnswer::Text(text.clone())
+                }
+                _ => AgentAnswer::Refuse(dialog_words(d)),
+            }
+        };
+        let answer = match what {
+            AgentAnswer::Refuse(words) => Err(CtlError::new(code::UNAVAILABLE, words)),
+            AgentAnswer::Text(text) => {
+                let n = text.chars().count();
+                if let Some(d) = self.tabs.get_mut(tab).and_then(|t| t.dialogs.first_mut()) {
+                    d.text = Some(text);
+                }
+                Ok(json!({"typed": n, "dialog": word}))
+            }
+            AgentAnswer::Answer(ok) => {
+                self.answer_first_dialog(tab, ok, None);
+                let now = self.now_ms();
+                // The page goes on: what it does next happens even off the screen, and the agent's hold stays.
+                if let Some(t) = self.tabs.get_mut(tab) {
+                    t.awake_until = now + PARK_AWAKE_MS;
+                    if let Some((_, until)) = t.hold.as_mut() {
+                        *until = now + AGENT_HOLD_MS;
+                    }
+                }
+                self.update_parked();
+                Ok(json!({"dialog": word, "answer": if ok { "ok" } else { "cancel" }}))
+            }
+        };
+        let _ = reply.send(answer);
+        true
+    }
+
+    /// The agent timer's turn: a dialog the agent did not answer in time is dismissed. True while one waits.
+    pub(super) fn dialogs_tick(&mut self, now: u64) -> bool {
+        let late: Vec<String> = self
+            .tabs
+            .iter()
+            .filter(|(_, t)| t.dialogs.first().is_some_and(|d| d.agent && now >= d.until))
+            .map(|(k, _)| k.clone())
+            .collect();
+        for tab in late {
+            log::info!("a page's dialog the agent did not answer was dismissed");
+            self.answer_first_dialog(&tab, false, None);
+        }
+        self.tabs
+            .values()
+            .any(|t| t.dialogs.iter().any(|d| d.agent))
+    }
+
+    /// The first dialog waiting for the person, the tab in front first: what Flare's dialog shows.
+    pub fn person_dialog(&self) -> Option<(String, PageDialog)> {
+        let first = |tab: &str| {
+            self.tabs
+                .get(tab)
+                .and_then(|t| t.dialogs.first())
+                .filter(|d| !d.agent)
+                .cloned()
+        };
+        if let Some(tab) = self.shown_tab.as_deref()
+            && let Some(d) = first(tab)
+        {
+            return Some((tab.to_string(), d));
+        }
+        let mut tabs: Vec<&String> = self.tabs.keys().collect();
+        tabs.sort();
+        tabs.into_iter()
+            .find_map(|tab| first(tab).map(|d| (tab.clone(), d)))
+    }
+
+    /// The person answered Flare's dialog for the dialog `id` of `tab` (one that went meanwhile is not answered).
+    pub fn answer_person_dialog(&mut self, tab: &str, id: u64, accept: bool, text: &str) {
+        let first = self
+            .tabs
+            .get(tab)
+            .and_then(|t| t.dialogs.first())
+            .is_some_and(|d| d.id == id && !d.agent);
+        if first {
+            self.answer_first_dialog(tab, accept, Some(text.to_string()));
+        }
+    }
+
+    /// The dialogs held on `tab`'s page now (the tests and `web.state`).
+    pub fn dialogs_of(&self, tab: &str) -> Vec<PageDialog> {
+        self.tabs
+            .get(tab)
+            .map(|t| t.dialogs.clone())
+            .unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dialog(kind: DialogKind, message: &str) -> PageDialog {
+        PageDialog {
+            id: 1,
+            kind,
+            message: clean_dialog_text(message),
+            default: String::new(),
+            site: "example.com".into(),
+            agent: true,
+            until: 0,
+            text: None,
+        }
+    }
+
+    #[test]
+    fn a_pages_text_comes_on_one_line_and_capped() {
+        assert_eq!(
+            clean_dialog_text("  Delete\n\tthis\u{7}  now? "),
+            "Delete this now?"
+        );
+        let long = "a".repeat(DIALOG_TEXT_MAX + 50);
+        let c = clean_dialog_text(&long);
+        assert_eq!(c.chars().count(), DIALOG_TEXT_MAX + 3);
+        assert!(c.ends_with("..."));
+        assert_eq!(clean_dialog_text(""), "");
+    }
+
+    #[test]
+    fn the_agent_is_told_the_kind_the_site_the_text_and_how_to_answer() {
+        let w = dialog_words(&dialog(DialogKind::Confirm, "Delete \"all\"?"));
+        assert!(w.contains("confirm dialog from example.com"), "{w}");
+        assert!(w.contains("\"Delete 'all'?\""), "{w}");
+        assert!(
+            w.contains("browser_press Enter") && w.contains("Escape"),
+            "{w}"
+        );
+        let w = dialog_words(&dialog(DialogKind::Prompt, "Name?"));
+        assert!(w.contains("browser_type"), "{w}");
+        let w = dialog_words(&dialog(DialogKind::Leave, ""));
+        assert!(
+            w.contains("leave-page dialog") && w.contains("to stay"),
+            "{w}"
+        );
+        assert!(!w.contains(": \"\""), "{w}");
+        let w = dialog_words(&dialog(DialogKind::Alert, "Saved"));
+        assert!(
+            w.contains("alert dialog") && w.contains("to close it"),
+            "{w}"
+        );
+    }
+}

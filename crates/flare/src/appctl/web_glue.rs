@@ -257,6 +257,81 @@ impl AppCtl {
         self.refresh();
     }
 
+    /// A page's dialog for the person is on Flare's dialog while nothing else has it (the close question, the busy
+    /// Claude sessions question, a download and an app link go first), and comes down once the page's dialog is over
+    /// (rule 1781). Never the browser's own window.
+    pub(super) fn sync_page_dialog(&mut self) {
+        let other = self.ask.is_some()
+            || self.claude_ask_up()
+            || self.downloads.current().is_some()
+            || self.app_asks.current().is_some();
+        let want = self.web.person_dialog();
+        let Some(app) = self.app() else { return };
+        if other {
+            // Another question has the dialog: the page's comes back after it.
+            if self.page_dialog_shown.take().is_some() {
+                app.set_dialog_field_shown(false);
+                app.set_dialog_cancel_shown(true);
+            }
+            return;
+        }
+        let same = match (&self.page_dialog_shown, &want) {
+            (Some((t, id)), Some((wt, d))) => t == wt && *id == d.id,
+            (None, None) => true,
+            _ => false,
+        };
+        if same {
+            return;
+        }
+        match want {
+            Some((tab, d)) => {
+                let v = crate::page_dialog::page_dialog_view(&d);
+                self.clear_tip();
+                self.close_menu_quietly();
+                app.set_dialog_title(v.title.into());
+                // The page's words are plain text: never read as markdown.
+                app.set_dialog_body(slint::StyledText::from_plain_text(&v.body));
+                app.set_dialog_primary(v.primary.into());
+                app.set_dialog_cancel_shown(v.cancel);
+                app.set_dialog_danger(false);
+                app.set_dialog_default_cancel(false);
+                app.set_dialog_field_text(v.field.clone().unwrap_or_default().into());
+                app.set_dialog_field_shown(v.field.is_some());
+                app.set_dialog_question(app.get_dialog_question().wrapping_add(1));
+                self.web.release_focus(crate::window::hwnd_of(&app));
+                app.set_dialog_open(true);
+                self.page_dialog_shown = Some((tab, d.id));
+                self.refresh();
+            }
+            None => {
+                self.page_dialog_shown = None;
+                app.set_dialog_field_shown(false);
+                app.set_dialog_cancel_shown(true);
+                app.set_dialog_open(false);
+                self.refresh();
+            }
+        }
+    }
+
+    /// The person answered a page's dialog on Flare's dialog: OK (Leave) or Cancel (Stay), with the prompt's text. The
+    /// page has the keys again, and the next page dialog waiting is asked.
+    pub(super) fn answer_page_dialog(&mut self, accept: bool) {
+        let Some((tab, id)) = self.page_dialog_shown.take() else {
+            return;
+        };
+        let Some(app) = self.app() else { return };
+        let text = app.get_dialog_field_text().to_string();
+        self.web.answer_person_dialog(&tab, id, accept, &text);
+        app.set_dialog_field_shown(false);
+        app.set_dialog_field_text("".into());
+        app.set_dialog_cancel_shown(true);
+        app.set_dialog_open(false);
+        self.refresh();
+        if self.page_dialog_shown.is_none() && !self.web.focus_page(&tab) {
+            self.focus_terminal();
+        }
+    }
+
     /// An app link whose tab is gone is not asked about, and a tab's page on another site forgets its Cancels.
     pub(super) fn prune_app_asks(&mut self) {
         let changed = self.app_asks.prune(|t| self.web.has_tab(t));
@@ -289,6 +364,7 @@ impl AppCtl {
         self.sync_web_full();
         self.prune_downloads();
         self.prune_app_asks();
+        self.sync_page_dialog();
     }
 
     /// The window follows a page in full screen (a video's full-screen button): full screen while the page covers
@@ -523,6 +599,7 @@ impl AppCtl {
                     scheme,
                     site,
                 } => self.offer_app_link(&tab, &uri, &scheme, &site),
+                WebOut::PageDialog => self.sync_page_dialog(),
                 WebOut::Filled { id, result } => self.fill_done(id, result),
                 WebOut::AskSelection {
                     id,
@@ -737,6 +814,8 @@ impl AppCtl {
         if self.web.popup_open(tab) {
             return Err(CtlError::new(code::UNAVAILABLE, crate::web_ctl::POPUP_OPEN));
         }
+        // The agent sends the page somewhere: a dialog up on it is answered for that (rule 1781).
+        self.web.leave_dialogs(tab);
         // A page whose renderer died is made again for the address (the refresh below opens it).
         self.web.recover(tab);
         // A tab that showed a mini-app gets a fresh view for the page (the app's view is its own kind).
@@ -783,6 +862,8 @@ impl AppCtl {
         if self.web.popup_open(tab) {
             return Err(CtlError::new(code::UNAVAILABLE, crate::web_ctl::POPUP_OPEN));
         }
+        // The agent sends the page somewhere: a dialog up on it is answered for that (rule 1781).
+        self.web.leave_dialogs(tab);
         // A page whose renderer died: an address starts it again, a step through its history cannot.
         if !matches!(to, NavTo::Url(_))
             && let Some((why, _)) = self.web.failure(tab)
@@ -904,6 +985,13 @@ impl AppCtl {
             "has_still": self.web.has_still(),
             "page_focus": self.web.has_focus(),
             "popup_open": tab.is_some_and(|t| self.web.popup_open(t)),
+            // The page's dialogs held for an answer (rule 1781), and the one on Flare's dialog.
+            "dialogs": tab.map(|t| self.web.dialogs_of(t).iter().map(|d| json!({
+                "kind": d.kind.word(),
+                "agent": d.agent,
+                "message": d.message,
+            })).collect::<Vec<_>>()),
+            "page_dialog_shown": self.page_dialog_shown.is_some(),
             "agent": front.as_deref().map(|t| json!({
                 "op": self.web.agent_op(t),
                 "refs": self.web.agent_refs(t),

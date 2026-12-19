@@ -88,7 +88,7 @@ pub fn tools() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "browser_press",
-            description: "Press a key in the page in Flare's browser panel, for the element that has the keyboard: Enter, Tab, Escape, Backspace, Delete, Space, ArrowUp, ArrowDown, ArrowLeft, ArrowRight, PageUp, PageDown, Home, End, F1 to F12, or one character. Hold modifiers with the modifiers list (Control, Alt, Shift, Meta), or write them in the key: Control+a, Shift+Tab. Use it to submit a form (Enter), move between fields (Tab) or select text (Control+a).",
+            description: "Press a key in the page in Flare's browser panel, for the element that has the keyboard: Enter, Tab, Escape, Backspace, Delete, Space, ArrowUp, ArrowDown, ArrowLeft, ArrowRight, PageUp, PageDown, Home, End, F1 to F12, or one character. Hold modifiers with the modifiers list (Control, Alt, Shift, Meta), or write them in the key: Control+a, Shift+Tab. Use it to submit a form (Enter), move between fields (Tab) or select text (Control+a). When the page shows a dialog (alert, confirm, prompt, leave page), Enter answers OK (or Leave) and Escape answers Cancel (or Stay); type a prompt's answer with browser_type first.",
             schema: schema(
                 json!({
                     "key": {"type": "string", "description": "The key, such as Enter, Tab, ArrowDown, a, or Control+a."},
@@ -583,6 +583,11 @@ pub fn call(
             }
             done(channel.call(Method::BrowserType, pick(args, &["text", "ref"])).map(|v| {
                 let n = v.get("typed").and_then(Value::as_u64).unwrap_or(0);
+                if v.get("dialog").is_some() {
+                    return ToolResult::text(format!(
+                        "Typed {n} characters as the answer to the page's prompt. Call browser_press Enter to send it (OK), or browser_press Escape to cancel."
+                    ));
+                }
                 ToolResult::text(format!(
                     "Typed {n} characters. Call browser_press Enter to submit, or browser_look to see the page."
                 ))
@@ -598,7 +603,16 @@ pub fn call(
             done(
                 channel
                     .call(Method::BrowserPress, pick(args, &["key", "modifiers"]))
-                    .map(|_| {
+                    .map(|v| {
+                        // A key that answered a dialog of the page (Enter OK, Escape Cancel).
+                        if let Some(kind) = v.get("dialog").and_then(Value::as_str) {
+                            let ok = v.get("answer").and_then(Value::as_str) == Some("ok");
+                            return ToolResult::text(format!(
+                                "Answered the page's {} dialog with {}. Call browser_look to see the page.",
+                                clean_page(kind, 20),
+                                if ok { "OK" } else { "Cancel" }
+                            ));
+                        }
                         ToolResult::text(format!(
                             "Pressed {}. Call browser_look to see the page.",
                             clean_page(&key, 40)

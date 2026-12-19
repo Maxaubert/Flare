@@ -71,6 +71,8 @@ use crate::panel_ctl::PanelCtl;
 
 pub mod arrows;
 pub use arrows::PointReq;
+pub mod dialogs;
+pub use dialogs::PageDialog;
 
 /// Where a person gets the WebView2 Runtime when it is missing (Microsoft's evergreen bootstrapper page).
 pub const RUNTIME_URL: &str = "https://go.microsoft.com/fwlink/p/?LinkId=2124703";
@@ -176,6 +178,9 @@ pub enum WebOut {
         file: String,
         host: String,
     },
+    /// A page's dialog for the person came or went (rule 1781): the window shows `WebCtl::person_dialog` on its
+    /// dialog, or takes it down.
+    PageDialog,
     /// The person's page went to a link to an app: the window asks whether to open it (rule 252). Never sent while an
     /// agent uses the page.
     AppLink {
@@ -567,6 +572,8 @@ struct TabWeb {
     point: Option<arrows::AgentPoint>,
     /// The person's arrow, kept for the agent's next look (rule 255).
     user_arrow: Option<arrows::UserArrow>,
+    /// The page's dialogs the browser holds for an answer, the one asked now first (rule 1781).
+    dialogs: Vec<PageDialog>,
 }
 
 /// What the agent's input calls answer while a pop-up is open over the page (rule 250).
@@ -1613,6 +1620,8 @@ impl WebCtl {
     /// tab had a page (its browser view is the caller's to close).
     fn forget_tab(&mut self, tab: &str) -> bool {
         self.arrows_tab_gone(tab);
+        // Its page's dialogs are let go (the window's dialog follows at its next refresh).
+        self.drop_dialogs(tab);
         let Some(t) = self.tabs.remove(tab) else {
             return false;
         };
@@ -2375,6 +2384,10 @@ impl WebCtl {
         let still = !(self.motion)();
         self.cursor.set_still(still);
         self.border.set_still(still);
+        // A dialog on the page: the call answers it, or is told about it, at once (rule 1781).
+        if self.agent_meets_dialog(tab, &op, &reply) {
+            return;
+        }
         let Some(t) = self.tabs.get_mut(tab) else {
             // The tab has a web panel (the caller checked) but its page is not made: its tab is behind.
             say("the page is not ready yet; try again in a moment");
@@ -2814,9 +2827,11 @@ impl WebCtl {
             }
         }
         self.arrows_tick(now);
+        let dialogs = self.dialogs_tick(now);
         self.update_parked();
         self.update_cursor();
-        self.agent_busy()
+        dialogs
+            || self.agent_busy()
             || self.arrows_busy()
             || self.tabs.values().any(|t| t.hold.is_some() || t.parked)
             || self.cursor.shown()
@@ -3390,6 +3405,15 @@ impl WebCtl {
                 scheme,
                 site,
             } => out.extend(self.app_link(&tab, uri, scheme, site)),
+            WebEvent::Dialog {
+                tab,
+                id,
+                kind,
+                message,
+                default,
+                site,
+            } => out.extend(self.page_dialog(&tab, id, kind, &message, &default, site)),
+            WebEvent::DialogGone { tab, id } => out.extend(self.page_dialog_gone(&tab, id)),
             WebEvent::Still { tab, token, png } => {
                 if self.shown_tab.as_deref() == Some(tab.as_str())
                     && let Some((phase, acts)) = web::captured(self.phase, token)
@@ -3429,6 +3453,10 @@ impl WebCtl {
                 }
             }
             WebEvent::Gone { tab, why } => {
+                if self.tabs.get(&tab).is_some_and(|t| !t.dialogs.is_empty()) {
+                    self.drop_dialogs(&tab);
+                    out.push(WebOut::PageDialog);
+                }
                 self.fail_view(&tab);
                 self.end_agent(&tab, "the page's process ended");
                 self.end_probe(&tab, "the page's process ended");

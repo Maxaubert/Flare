@@ -884,6 +884,10 @@ export component AppWindow inherits Window {
     in property <int> dialog-question;
     // The third button's words; "" for every question but the busy Claude sessions one (rule 1382).
     in property <string> dialog-alt-label;
+    // A page's `prompt` on the dialog: its line of text (rule 1781).
+    in property <bool> dialog-field-shown;
+    in property <bool> dialog-cancel-shown: true;
+    in-out property <string> dialog-field-text;
     // A plugin's question (the `fill` permission): a fill to approve (kind 0) or a secret to type (kind 1).
     in property <bool> pask-open;
     in property <int> pask-kind;
@@ -2256,6 +2260,9 @@ export component AppWindow inherits Window {
             default-cancel: root.dialog-default-cancel;
             question: root.dialog-question;
             alt-label: root.dialog-alt-label;
+            field-shown: root.dialog-field-shown;
+            cancel-shown: root.dialog-cancel-shown;
+            field-text <=> root.dialog-field-text;
             cancel => { root.dialog-cancel(); }
             confirm => { root.dialog-confirm(); }
             alt => { root.dialog-alt(); }

@@ -123,6 +123,23 @@ pub enum WebEvent {
         scheme: String,
         site: String,
     },
+    /// The page (or a pop-up over it) asked something with a dialog (`alert`, `confirm`, `prompt`, the leave-page
+    /// question). The browser holds the page until [`WebBackend::answer_dialog`] (its own dialog is never shown, and
+    /// nothing waits for the answer on the UI thread). `message` is the page's text, `default` a prompt's text, `site`
+    /// the asking page's site.
+    Dialog {
+        tab: String,
+        id: u64,
+        kind: DialogKind,
+        message: String,
+        default: String,
+        site: String,
+    },
+    /// A held dialog is over without an answer (its page, pop-up or view went).
+    DialogGone {
+        tab: String,
+        id: u64,
+    },
     /// A still of the page (PNG), or None when it could not be taken. `token` is the caller's.
     Still {
         tab: String,
@@ -201,6 +218,31 @@ pub enum WebEvent {
         slot: Slot,
         event: Box<WebEvent>,
     },
+}
+
+/// What a page's dialog asks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DialogKind {
+    /// `alert`: OK only.
+    Alert,
+    /// `confirm`: OK or Cancel.
+    Confirm,
+    /// `prompt`: a line of text, OK or Cancel.
+    Prompt,
+    /// The leave-page question (`beforeunload`): Leave or Stay.
+    Leave,
+}
+
+impl DialogKind {
+    /// The page's word for it (what an agent is told).
+    pub fn word(self) -> &'static str {
+        match self {
+            DialogKind::Alert => "alert",
+            DialogKind::Confirm => "confirm",
+            DialogKind::Prompt => "prompt",
+            DialogKind::Leave => "leave-page",
+        }
+    }
 }
 
 /// The event of the view in `slot`: as it is for a tab's panel, wrapped in `WebEvent::View` for any other slot.
@@ -360,6 +402,8 @@ impl WebEvent {
             WebEvent::History { .. } => "History",
             WebEvent::Refused { .. } => "Refused",
             WebEvent::AppLink { .. } => "AppLink",
+            WebEvent::Dialog { .. } => "Dialog",
+            WebEvent::DialogGone { .. } => "DialogGone",
             WebEvent::Still { .. } => "Still",
             WebEvent::Key { .. } => "Key",
             WebEvent::Focus { .. } => "Focus",
@@ -546,6 +590,9 @@ pub trait WebBackend {
     fn close_all(&mut self);
     /// The yes or no a `WebEvent::Download` asked for. Unknown ids are ignored.
     fn answer_download(&mut self, id: u64, save: bool);
+    /// The answer to a `WebEvent::Dialog`: `accept` is OK (or Leave), false Cancel (or Stay); `text` is a prompt's
+    /// answer. The page goes on at once; unknown ids are ignored. Never waits on the page.
+    fn answer_dialog(&mut self, _id: u64, _accept: bool, _text: &str) {}
     /// Takes in what finished in the background (answers `WebEvent::Pump`).
     fn pump(&mut self);
     /// The runtime check the first open asked for has answered (`WebEvent::Runtime`).

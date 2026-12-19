@@ -1,0 +1,425 @@
+//! A page's dialogs (rule 1781): never the browser's own window. The agent's navigation answers the leave-page
+//! question Leave, the agent using the page is told and answers with Enter or Escape (or is dismissed in time), and
+//! the person gets Flare's own dialog. The fake backend plays the browser.
+
+use std::sync::mpsc::{Receiver, TryRecvError};
+
+use flare_ctl::code;
+use flare_surfaces::agent_job::Op as AgentOp;
+use flare_surfaces::agent_web::{WaitFor, parse_key};
+use flare_web::fake::{Call, FakeWeb};
+use flare_web::{DialogKind, WebEvent};
+use serde_json::Value;
+
+use super::*;
+use crate::ctl_app::{CtlOp, NavTo};
+use crate::web_ctl::dialogs::AGENT_DIALOG_MS;
+use crate::web_ctl::{WebMsg, WebMsgBox};
+
+const PAGE: &str = "https://flare-test.local/index.html";
+const TWO: &str = "https://flare-test.local/two.html";
+
+type Slot = Rc<RefCell<Option<FakeWeb>>>;
+type Answer = Receiver<Result<Value, flare_ctl::CtlError>>;
+
+fn with_fake(f: &Fx) -> Slot {
+    let slot: Slot = Rc::default();
+    let keep = slot.clone();
+    f.ctl.borrow_mut().set_web_factory(Box::new(move |sink| {
+        let fake = FakeWeb::new(sink);
+        *keep.borrow_mut() = Some(fake.clone());
+        Box::new(fake)
+    }));
+    slot
+}
+
+fn fake(slot: &Slot) -> FakeWeb {
+    slot.borrow().clone().expect("the browser was made")
+}
+
+fn ask(f: &Fx, op: CtlOp) -> Answer {
+    let (tx, rx) = std::sync::mpsc::channel();
+    f.ctl
+        .borrow_mut()
+        .on_msg(UiMsg::Ctl(crate::ctl_app::CtlRequestBox(
+            crate::ctl_app::CtlRequest {
+                op,
+                deadline: Instant::now() + Duration::from_secs(5),
+                reply: tx,
+            },
+        )));
+    rx
+}
+
+fn agent(f: &Fx, tab: &str, op: AgentOp) -> Answer {
+    ask(
+        f,
+        CtlOp::BrowserAgent {
+            tab: tab.into(),
+            op,
+            cancel: flare_ctl::CancelFlag::default(),
+        },
+    )
+}
+
+fn press(f: &Fx, tab: &str, key: &str) -> Answer {
+    agent(
+        f,
+        tab,
+        AgentOp::Press {
+            key: parse_key(key).unwrap(),
+        },
+    )
+}
+
+fn finish(fake: &FakeWeb, tab: &str, url: &str, nav: u64) {
+    fake.say(WebEvent::Loading {
+        tab: tab.into(),
+        url: url.into(),
+        nav,
+    });
+    fake.say(WebEvent::Loaded {
+        tab: tab.into(),
+        url: url.into(),
+        ok: true,
+        status: "0".into(),
+        nav,
+    });
+}
+
+/// A tab in front with the browser up and the page loaded.
+fn up(f: &Fx, slot: &Slot) -> String {
+    let id = f.ctl.borrow().front_id().unwrap();
+    let rx = ask(
+        f,
+        CtlOp::BrowserOpen {
+            tab: id.clone(),
+            url: PAGE.into(),
+        },
+    );
+    finish(&fake(slot), &id, PAGE, 1);
+    f.pump();
+    assert!(rx.try_recv().unwrap().is_ok());
+    id
+}
+
+fn dialog(slot: &Slot, tab: &str, id: u64, kind: DialogKind, message: &str) {
+    fake(slot).say(WebEvent::Dialog {
+        tab: tab.into(),
+        id,
+        kind,
+        message: message.into(),
+        default: "Max".into(),
+        site: "flare-test.local".into(),
+    });
+}
+
+/// The answers the fake was given: id, OK, text.
+fn answers(slot: &Slot) -> Vec<(u64, bool, String)> {
+    fake(slot)
+        .calls()
+        .into_iter()
+        .filter_map(|c| match c {
+            Call::Dialog(id, ok, text) => Some((id, ok, text)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn agent_turn(f: &Fx, ms: u64) {
+    f.ctl.borrow_mut().web.skip_clock(ms);
+    f.ctl
+        .borrow_mut()
+        .on_msg(UiMsg::Web(WebMsgBox(WebMsg::AgentTick)));
+    f.pump();
+}
+
+/// A wait on the page that never answers: the agent's call is running.
+fn running_wait(f: &Fx, tab: &str) -> Answer {
+    let rx = agent(
+        f,
+        tab,
+        AgentOp::Wait {
+            what: WaitFor::Text("Saved".into()),
+            timeout_ms: 30_000,
+        },
+    );
+    f.pump();
+    assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
+    rx
+}
+
+#[test]
+fn the_agents_navigate_answers_the_leave_page_question_leave_and_finishes() {
+    let (f, _h, _) = live(Opts::default());
+    let slot = with_fake(&f);
+    let id = up(&f, &slot);
+    let rx = ask(
+        &f,
+        CtlOp::BrowserNavigate {
+            tab: id.clone(),
+            to: NavTo::Url(TWO.into()),
+        },
+    );
+    // The edited page asks "Leave site?" as the agent sends it on.
+    dialog(&slot, &id, 7, DialogKind::Leave, "");
+    f.pump();
+    assert_eq!(
+        answers(&slot),
+        vec![(7, true, String::new())],
+        "Leave, at once"
+    );
+    assert!(!f.h.comp.get_dialog_open(), "nothing asks the person");
+    finish(&fake(&slot), &id, TWO, 2);
+    f.pump();
+    assert_eq!(rx.try_recv().unwrap().unwrap()["url"], TWO);
+}
+
+#[test]
+fn the_agents_reload_and_back_answer_it_leave_too() {
+    let (f, _h, _) = live(Opts::default());
+    let slot = with_fake(&f);
+    let id = up(&f, &slot);
+    let rx = ask(
+        &f,
+        CtlOp::BrowserNavigate {
+            tab: id.clone(),
+            to: NavTo::Reload,
+        },
+    );
+    dialog(&slot, &id, 3, DialogKind::Leave, "");
+    f.pump();
+    assert_eq!(answers(&slot), vec![(3, true, String::new())]);
+    finish(&fake(&slot), &id, PAGE, 2);
+    f.pump();
+    assert!(rx.try_recv().unwrap().is_ok());
+}
+
+#[test]
+fn a_dialog_up_when_the_agent_navigates_is_let_go_first() {
+    let (f, _h, _) = live(Opts::default());
+    let slot = with_fake(&f);
+    let id = up(&f, &slot);
+    let wait = running_wait(&f, &id);
+    dialog(&slot, &id, 4, DialogKind::Confirm, "Discard?");
+    f.pump();
+    assert!(wait.try_recv().unwrap().is_err());
+    let rx = ask(
+        &f,
+        CtlOp::BrowserNavigate {
+            tab: id.clone(),
+            to: NavTo::Url(TWO.into()),
+        },
+    );
+    assert_eq!(answers(&slot), vec![(4, false, String::new())], "dismissed");
+    assert!(
+        fake(&slot)
+            .calls()
+            .contains(&Call::Navigate(id.clone(), TWO.into()))
+    );
+    finish(&fake(&slot), &id, TWO, 2);
+    f.pump();
+    assert!(rx.try_recv().unwrap().is_ok());
+}
+
+#[test]
+fn a_dialog_during_the_agents_call_ends_the_call_with_its_kind_and_text() {
+    let (f, _h, _) = live(Opts::default());
+    let slot = with_fake(&f);
+    let id = up(&f, &slot);
+    let wait = running_wait(&f, &id);
+    dialog(&slot, &id, 5, DialogKind::Confirm, "Delete\nthe \"table\"?");
+    f.pump();
+    let e = wait.try_recv().unwrap().unwrap_err();
+    assert_eq!(e.code, code::UNAVAILABLE);
+    assert!(
+        e.message.contains("confirm dialog from flare-test.local")
+            && e.message.contains("\"Delete the 'table'?\"")
+            && e.message.contains("browser_press Enter"),
+        "{}",
+        e.message
+    );
+    assert!(!f.h.comp.get_dialog_open(), "the agent's, not the person's");
+    assert!(answers(&slot).is_empty(), "held for the agent");
+    // Any other call is told the same at once and never reaches the page.
+    let cdp_before = fake(&slot)
+        .calls()
+        .iter()
+        .filter(|c| matches!(c, Call::Cdp(..)))
+        .count();
+    let look = agent(&f, &id, AgentOp::Look { picture: false });
+    let e = look.try_recv().unwrap().unwrap_err();
+    assert!(e.message.contains("confirm dialog"), "{}", e.message);
+    let cdp_after = fake(&slot)
+        .calls()
+        .iter()
+        .filter(|c| matches!(c, Call::Cdp(..)))
+        .count();
+    assert_eq!(cdp_before, cdp_after);
+    // Escape is Cancel.
+    let v = press(&f, &id, "Escape").try_recv().unwrap().unwrap();
+    assert_eq!(v["dialog"], "confirm");
+    assert_eq!(v["answer"], "cancel");
+    assert_eq!(answers(&slot), vec![(5, false, String::new())]);
+    // The page is free again: the next call goes to it.
+    let look = agent(&f, &id, AgentOp::Look { picture: false });
+    f.pump();
+    assert!(matches!(look.try_recv(), Err(TryRecvError::Empty)));
+}
+
+#[test]
+fn the_agent_answers_an_alert_with_enter_and_a_prompt_with_its_typed_text() {
+    let (f, _h, _) = live(Opts::default());
+    let slot = with_fake(&f);
+    let id = up(&f, &slot);
+    let wait = running_wait(&f, &id);
+    dialog(&slot, &id, 8, DialogKind::Alert, "Saved");
+    f.pump();
+    assert!(wait.try_recv().unwrap().is_err());
+    let v = press(&f, &id, "Enter").try_recv().unwrap().unwrap();
+    assert_eq!(
+        (v["dialog"].as_str(), v["answer"].as_str()),
+        (Some("alert"), Some("ok"))
+    );
+    // Within the hold after the call, a prompt is the agent's too.
+    dialog(&slot, &id, 9, DialogKind::Prompt, "Your name?");
+    f.pump();
+    let v = agent(
+        &f,
+        &id,
+        AgentOp::Type {
+            text: "Ada".into(),
+            target: None,
+        },
+    )
+    .try_recv()
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        (v["typed"].as_u64(), v["dialog"].as_str()),
+        (Some(3), Some("prompt"))
+    );
+    // A key with a modifier is no answer.
+    let e = press(&f, &id, "Control+a").try_recv().unwrap().unwrap_err();
+    assert!(e.message.contains("prompt dialog"), "{}", e.message);
+    press(&f, &id, "Enter").try_recv().unwrap().unwrap();
+    assert_eq!(
+        answers(&slot),
+        vec![(8, true, String::new()), (9, true, "Ada".to_string())]
+    );
+}
+
+#[test]
+fn a_dialog_the_agent_never_answers_is_dismissed_in_time() {
+    let (f, _h, _) = live(Opts::default());
+    let slot = with_fake(&f);
+    let id = up(&f, &slot);
+    let _wait = running_wait(&f, &id);
+    dialog(&slot, &id, 11, DialogKind::Leave, "");
+    f.pump();
+    agent_turn(&f, AGENT_DIALOG_MS - 1_000);
+    assert!(answers(&slot).is_empty());
+    agent_turn(&f, 2_000);
+    assert_eq!(answers(&slot), vec![(11, false, String::new())], "Stay");
+    assert!(
+        f.ctl.borrow().web.dialogs_of(&id).is_empty(),
+        "nothing is held after it"
+    );
+}
+
+#[test]
+fn the_persons_dialog_is_flares_own_with_the_pages_words() {
+    let (f, _h, _) = live(Opts::default());
+    let slot = with_fake(&f);
+    let id = up(&f, &slot);
+    // No agent on the page: the person is asked.
+    agent_turn(&f, 10_000);
+    dialog(&slot, &id, 21, DialogKind::Confirm, "Delete **all**?");
+    f.pump();
+    f.h.advance(0);
+    assert!(f.h.comp.get_dialog_open());
+    assert_eq!(
+        f.h.comp.get_dialog_title().as_str(),
+        "flare-test.local says"
+    );
+    assert_eq!(f.h.comp.get_dialog_primary().as_str(), "OK");
+    assert!(f.h.comp.get_dialog_cancel_shown());
+    assert!(!f.h.comp.get_dialog_field_shown());
+    // The agent cannot answer the person's dialog.
+    let e = press(&f, &id, "Enter").try_recv().unwrap().unwrap_err();
+    assert_eq!(e.message, crate::web_ctl::dialogs::PERSON_DIALOG);
+    assert!(answers(&slot).is_empty());
+    f.h.comp.invoke_dialog_cancel();
+    assert!(!f.h.comp.get_dialog_open());
+    assert_eq!(answers(&slot), vec![(21, false, String::new())]);
+}
+
+#[test]
+fn the_persons_prompt_has_a_field_and_an_alert_has_ok_only() {
+    let (f, _h, _) = live(Opts::default());
+    let slot = with_fake(&f);
+    let id = up(&f, &slot);
+    agent_turn(&f, 10_000);
+    dialog(&slot, &id, 31, DialogKind::Prompt, "Your name?");
+    f.pump();
+    assert!(f.h.comp.get_dialog_open());
+    assert!(f.h.comp.get_dialog_field_shown());
+    assert_eq!(f.h.comp.get_dialog_field_text().as_str(), "Max");
+    f.h.comp.set_dialog_field_text("Grace".into());
+    f.h.comp.invoke_dialog_confirm();
+    assert_eq!(answers(&slot), vec![(31, true, "Grace".to_string())]);
+    assert!(!f.h.comp.get_dialog_field_shown(), "the field goes with it");
+    dialog(&slot, &id, 32, DialogKind::Alert, "Done");
+    f.pump();
+    assert!(f.h.comp.get_dialog_open());
+    assert!(!f.h.comp.get_dialog_cancel_shown(), "OK only");
+    f.h.comp.invoke_dialog_confirm();
+    assert!(!f.h.comp.get_dialog_open());
+    assert!(
+        f.h.comp.get_dialog_cancel_shown(),
+        "back for the next question"
+    );
+    // The leave-page question of the person's own navigation: Leave or Stay.
+    dialog(&slot, &id, 33, DialogKind::Leave, "");
+    f.pump();
+    assert_eq!(f.h.comp.get_dialog_title().as_str(), "Leave site?");
+    assert_eq!(f.h.comp.get_dialog_primary().as_str(), "Leave");
+    f.h.comp.invoke_dialog_confirm();
+    assert_eq!(answers(&slot).last(), Some(&(33, true, String::new())));
+}
+
+#[test]
+fn a_persons_dialog_whose_page_went_comes_down_and_a_closed_tab_lets_its_dialog_go() {
+    let (f, _h, _) = live(Opts::default());
+    let slot = with_fake(&f);
+    let id = up(&f, &slot);
+    agent_turn(&f, 10_000);
+    dialog(&slot, &id, 41, DialogKind::Alert, "Hi");
+    f.pump();
+    assert!(f.h.comp.get_dialog_open());
+    fake(&slot).say(WebEvent::DialogGone {
+        tab: id.clone(),
+        id: 41,
+    });
+    f.pump();
+    assert!(!f.h.comp.get_dialog_open());
+    assert!(answers(&slot).is_empty(), "nothing to answer");
+    // A dialog held when the tab closes is let go (the page goes on, unanswered).
+    dialog(&slot, &id, 42, DialogKind::Confirm, "Sure?");
+    f.pump();
+    f.ctl.borrow_mut().web.close_tab(&id);
+    assert_eq!(answers(&slot), vec![(42, false, String::new())]);
+    f.ctl.borrow_mut().refresh();
+    assert!(!f.h.comp.get_dialog_open());
+}
+
+#[test]
+fn a_dialog_of_a_page_that_is_not_here_is_let_go() {
+    let (f, _h, _) = live(Opts::default());
+    let slot = with_fake(&f);
+    let _id = up(&f, &slot);
+    dialog(&slot, "no-such-tab", 51, DialogKind::Alert, "x");
+    f.pump();
+    assert_eq!(answers(&slot), vec![(51, false, String::new())]);
+    assert!(!f.h.comp.get_dialog_open());
+}

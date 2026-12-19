@@ -45,6 +45,8 @@ pub enum Call {
     CloseAll,
     /// The answer to a download: its id and whether it may be saved.
     Download(u64, bool),
+    /// The answer to a page's dialog: its id, OK (true) or Cancel, and a prompt's text.
+    Dialog(u64, bool, String),
     Script(String, u64, String),
     Zoom(String, f64),
     /// A DevTools Protocol call: tab, id, method and params.
@@ -370,6 +372,13 @@ impl WebBackend for FakeWeb {
 
     fn answer_download(&mut self, id: u64, save: bool) {
         self.state.borrow_mut().calls.push(Call::Download(id, save));
+    }
+
+    fn answer_dialog(&mut self, id: u64, accept: bool, text: &str) {
+        self.state
+            .borrow_mut()
+            .calls
+            .push(Call::Dialog(id, accept, text.to_string()));
     }
 
     fn pump(&mut self) {}
