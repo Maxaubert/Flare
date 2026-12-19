@@ -3512,7 +3512,10 @@ wins); output is still polled, not pushed.
   - *Client certificate.* Never picked: the page goes on with none at once, and the agent or the panel's line says so.
   - *File picker.* The browser's own picker is allowed only while the person's page is on screen (in front, live, not
     parked, no agent call, hold, waiting navigation or 60 s ownership): Flare tells the backend as that changes, and
-    the backend turns the DevTools protocol's file chooser interception off or on. A picker the agent's page raises
+    the backend turns the DevTools protocol's file chooser interception off or on, in the page and in every frame with a
+    process of its own (another site's, a sandboxed one), which the page's interception does not reach: before that an
+    upload button in such a frame opened the browser's Open window and disabled Flare's (seen in the e2e, 2026-12-19).
+    A page opened again in a tab starts without it. A picker the agent's page raises
     (a click on an upload button, `input.click()`) is taken, and the agent is told "the page asked for a file; Flare
     does not pick files for agents". `showOpenFilePicker`, `showSaveFilePicker` and `showDirectoryPicker` are always
     refused by a page script (the page gets an `AbortError`). A picker taken from the person's page on screen (the
@@ -3520,7 +3523,9 @@ wins); output is still polled, not pushed.
     file onto the page" on the panel's line.
   - *Print.* A page script makes `window.print()` ask Flare instead of opening the preview (it asks with a marked
     `alert` that the dialog hold answers at once; no DevTools domain but `Page` is turned on, since `Runtime.enable` is
-    a sign bot checks look for). `window.print()` returns at once now, for the person too. Flare shows the browser's
+    a sign bot checks look for). `execCommand('print')` asks the same way, and so does a blank pop-up the page opens and
+    prints at once (it is guarded as `window.open` returns). `window.print()` returns at once now, for the person too. A
+    cross-site frame's print likely does nothing, as Chromium drops such a frame's `alert` (not tried). Flare shows the browser's
     print preview itself for the person's page on screen, and refuses it otherwise (the agent is told, or the panel's
     line says so). The agent's Control+P and Control+Shift+P (the system's print dialog) are
     refused before they reach the page; with Alt or Meta held too the key reaches it.
@@ -3531,10 +3536,10 @@ wins); output is still polled, not pushed.
     view, a background page and a bar get the same refusals without asking anyone.
 - **Sign-in focus.** The user name field has the keys when the dialog opens (Cancel is the default button). Enter with
   both fields empty cancels; Enter after typing sends what was typed.
-- **Not covered.** A print from a fresh `about:blank` iframe the page script does not reach, and the PDF viewer's own
-  print button. Not run on the real engine: the client certificate path, Save As, the person's print preview and where
+- **Not covered.** The PDF viewer's own print button. A screen share (`getDisplayMedia`) waits with no answer on
+  the agent's page; it opened no window and did not disable Flare. Windows' own passkey window was not tried. Not run on the real engine: the client certificate path, Save As, the person's print preview and where
   the browser's own file picker opens for the person (the e2e window is parked off screen, so these are left to the
-  fake-browser tests). A cross-site iframe's file input is not tried. The person on screen gets no file system picker (`showOpenFilePicker`); the
+  fake-browser tests). The person on screen gets no file system picker (`showOpenFilePicker`); the
   page usually offers a file button too. The macOS host is unchanged for these (CEF shows its file chooser as a sheet).
 - **A browser crash that is not this feature's.** WebView2 159.0.4402.55 sometimes ends by itself about 4 s after it
   starts (exit `0xc0000005`, now in the log): in 10 of 441 launches of `main` and 13 of 443 of this branch, on an idle
@@ -3543,6 +3548,7 @@ wins); output is still polled, not pushed.
   dismiss in time, the person's dialog, its field and OK-only alert, a dialog whose page went, a closed tab),
   a late answer and the next dialog, the 60 s ownership, the person taking over), `web_ctl::dialogs::tests`,
   `page_dialog::tests`, `flare-mcp` browser tests for the words, and the e2e scenario `agentPageDialogs` (real
-  WebView2, parked off-screen window: the agent's upload, print and file system picker are kept and told, Control+P is
+  WebView2, parked off-screen window: the agent's upload, a sandboxed frame's, print, `execCommand('print')`, a pop-up's
+  print and the file system picker are kept and told, Control+P is
   refused, no new window opens, the agent's navigation to a sign-in is told, and the person signs in on Flare's dialog
   against a local 401 site). Regression rule 1781.

@@ -27,21 +27,37 @@ use webview2_com::{
 
 use super::*;
 
+/// The DevTools sessions of a view's frames that run in a process of their own.
+pub(super) type FrameSessions = Rc<RefCell<Vec<String>>>;
+
 /// What the page script's `alert` begins with when it asks Flare (`print`, `file` follow): a private-use character no
 /// page writes by chance. A page that writes it only asks for what `window.print()` asks anyway.
 const ASK_MARK: &str = "\u{E000}flare-ask:";
 
-/// Run in every document before its own scripts: `window.print()` asks Flare instead of opening the preview, and the
-/// file system pickers are refused (each says so to Flare). The page's own `alert` is taken first, so a page that
-/// replaces it later cannot stop the ask.
+/// Run in every document before its own scripts: `window.print()` and `execCommand('print')` ask Flare instead of
+/// opening the preview, and the file system pickers are refused (each says so to Flare). The page's own `alert` is
+/// taken first, so a page that replaces it later cannot stop the ask. A window the page opens is guarded as
+/// `window.open` (or `document.open` with three arguments) returns: its first blank document can be written and printed before the browser runs this there.
 const GUARD_SCRIPT: &str = r#"(function(){
-var al=null;try{al=window.alert.bind(window);}catch(e){}
-function ask(w){try{if(al)al('\uE000flare-ask:'+w);}catch(e){}}
-try{Object.defineProperty(window,'print',{value:function print(){ask('print');},writable:true,configurable:true});}catch(e){}
+var seen=new WeakSet();
+function guard(w){
+var D=w.Document;if(seen.has(D))return;seen.add(D);
+var al=null;try{al=w.alert.bind(w);}catch(e){}
+function ask(k){try{if(al)al('\uE000flare-ask:'+k);}catch(e){}}
+try{Object.defineProperty(w,'print',{value:function print(){ask('print');},writable:true,configurable:true});}catch(e){}
 ['showOpenFilePicker','showSaveFilePicker','showDirectoryPicker'].forEach(function(n){
-if(typeof window[n]!=='function')return;
-try{Object.defineProperty(window,n,{value:function(){ask('file');return Promise.reject(new DOMException('Flare does not open this file picker','AbortError'));},writable:true,configurable:true});}catch(e){}
+if(typeof w[n]!=='function')return;
+try{Object.defineProperty(w,n,{value:function(){ask('file');return Promise.reject(new DOMException('Flare does not open this file picker','AbortError'));},writable:true,configurable:true});}catch(e){}
 });
+try{D.prototype.execCommand=new Proxy(D.prototype.execCommand,{apply:function(f,t,a){
+if(a.length){a[0]=String(a[0]);if(a[0].toLowerCase()==='print'){ask('print');return true;}}
+return Reflect.apply(f,t,a);}});}catch(e){}
+[w,D.prototype].forEach(function(h){
+try{h.open=new Proxy(h.open,{apply:function(f,t,a){
+var o=Reflect.apply(f,t,a);try{if(o)guard(o);}catch(e){}return o;}});}catch(e){}
+});
+}
+try{guard(window);}catch(e){}
 })();"#;
 
 /// What the page script asked Flare for with an `alert` (`hold_dialogs` answers it at once): print or a file
@@ -65,22 +81,43 @@ pub(super) fn marked_ask(args: &ICoreWebView2ScriptDialogOpeningEventArgs) -> Op
     ask_of(kind == COREWEBVIEW2_SCRIPT_DIALOG_KIND_ALERT, &message)
 }
 
-/// Calls a DevTools method on `webview` and lets the answer go (a failure is logged).
-fn cdp_quiet(webview: &ICoreWebView2, method: &'static str, params: &str) {
+/// Calls a DevTools method on `webview`, in the frame session `session` or the page's own, and lets the answer go (a
+/// failure is logged; a frame may go at any time, so its is no warning).
+fn cdp_quiet(webview: &ICoreWebView2, session: Option<&str>, method: &'static str, params: &str) {
+    let framed = session.is_some();
     let h = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |err, _json| {
         if let Err(e) = err {
-            log::warn!("{method} failed: {}", e.message());
+            if framed {
+                log::debug!("{method} failed in a frame: {}", e.message());
+            } else {
+                log::warn!("{method} failed: {}", e.message());
+            }
         }
         Ok(())
     }));
     let (m, p) = (wide(method), wide(params));
-    // SAFETY: `webview` and the handler are live COM objects; both strings are NUL-terminated and outlive the call.
-    let _ =
-        unsafe { webview.CallDevToolsProtocolMethod(PCWSTR(m.as_ptr()), PCWSTR(p.as_ptr()), &h) };
+    // SAFETY: `webview` and the handler are live COM objects; the strings are NUL-terminated and outlive the call.
+    let _ = unsafe {
+        match session {
+            None => webview.CallDevToolsProtocolMethod(PCWSTR(m.as_ptr()), PCWSTR(p.as_ptr()), &h),
+            Some(s) => {
+                let s = wide(s);
+                webview.cast::<ICoreWebView2_11>().and_then(|w| {
+                    w.CallDevToolsProtocolMethodForSession(
+                        PCWSTR(s.as_ptr()),
+                        PCWSTR(m.as_ptr()),
+                        PCWSTR(p.as_ptr()),
+                        &h,
+                    )
+                })
+            }
+        }
+    };
 }
 
-/// Runs `on` with the parameters of each DevTools event `name` of `webview` and the page's site.
-fn on_cdp_event(webview: &ICoreWebView2, name: &str, on: impl Fn(&str, String) + 'static) {
+/// Runs `on` with each DevTools event `name` of `webview` (its frames' sessions included): the view and the event's
+/// parameters.
+fn on_cdp_event(webview: &ICoreWebView2, name: &str, on: impl Fn(&ICoreWebView2, &str) + 'static) {
     let n = wide(name);
     // SAFETY: `webview` is live; `n` is NUL-terminated and outlives the call.
     let Ok(rx) = (unsafe { webview.GetDevToolsProtocolEventReceiver(PCWSTR(n.as_ptr())) }) else {
@@ -88,15 +125,12 @@ fn on_cdp_event(webview: &ICoreWebView2, name: &str, on: impl Fn(&str, String) +
         return;
     };
     let h = DevToolsProtocolEventReceivedEventHandler::create(Box::new(move |w, args| {
-        let Some(args) = args else { return Ok(()) };
-        // SAFETY: `args` and `w` are the live arguments of this callback.
-        let (json, uri) = unsafe {
-            (
-                get_string(|p| args.ParameterObjectAsJson(p)),
-                w.map(|w| get_string(|p| w.Source(p))).unwrap_or_default(),
-            )
+        let (Some(w), Some(args)) = (w, args) else {
+            return Ok(());
         };
-        on(&json, site_of(&uri));
+        // SAFETY: `args` is the live argument of this callback.
+        let json = unsafe { get_string(|p| args.ParameterObjectAsJson(p)) };
+        on(&w, &json);
         Ok(())
     }));
     let mut t = 0i64;
@@ -104,13 +138,32 @@ fn on_cdp_event(webview: &ICoreWebView2, name: &str, on: impl Fn(&str, String) +
     let _ = unsafe { rx.add_DevToolsProtocolEventReceived(&h, &mut t) };
 }
 
-/// Sets the file picker's interception of `webview`: taken (told as `Page.fileChooserOpened`) or the browser's own.
-fn intercept_files(webview: &ICoreWebView2, take: bool) {
+/// Sets the file picker's interception of `webview`, in the frame session `session` or the page's own: taken (told
+/// as `Page.fileChooserOpened`) or the browser's own.
+fn intercept_files(webview: &ICoreWebView2, session: Option<&str>, take: bool) {
     cdp_quiet(
         webview,
+        session,
         "Page.setInterceptFileChooserDialog",
         &format!("{{\"enabled\":{take}}}"),
     );
+}
+
+/// Has the browser tell of every frame that runs in a process of its own (another site's, a sandboxed one) below the
+/// page or the frame session `session`: the page's file picker interception does not reach those.
+fn hear_frames(webview: &ICoreWebView2, session: Option<&str>) {
+    cdp_quiet(
+        webview,
+        session,
+        "Target.setAutoAttach",
+        r#"{"autoAttach":true,"waitForDebuggerOnStart":false,"flatten":true,"filter":[{"type":"iframe"}]}"#,
+    );
+}
+
+/// The session a `Target.attachedToTarget` or `Target.detachedFromTarget` event names.
+fn session_of(json: &str) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_str(json).ok()?;
+    v.get("sessionId")?.as_str().map(str::to_string)
 }
 
 /// Signs the held sign-in `h` in with `user` and `password` (both empty: cancelled). Nothing of them is kept.
@@ -142,8 +195,29 @@ impl WebHost {
         guard_certificates(webview, ViewSink::new(&self.sink, slot), popup, ask);
         self.guard_save_as(webview, slot, popup, ask);
         // The file picker goes through the DevTools protocol, print and the file system pickers through the script.
-        cdp_quiet(webview, "Page.enable", "{}");
-        intercept_files(webview, !(ask && self.native_on.contains(&slot.owner)));
+        cdp_quiet(webview, None, "Page.enable", "{}");
+        let allowed = Rc::clone(&self.native_on);
+        let owner = slot.owner.clone();
+        let take = move || !(ask && allowed.borrow().contains(&owner));
+        intercept_files(webview, None, take());
+        let frames: FrameSessions = Rc::default();
+        self.frame_sessions
+            .borrow_mut()
+            .insert((slot.clone(), popup), Rc::clone(&frames));
+        let gone = Rc::clone(&frames);
+        on_cdp_event(webview, "Target.attachedToTarget", move |w, json| {
+            let Some(s) = session_of(json) else { return };
+            cdp_quiet(w, Some(&s), "Page.enable", "{}");
+            intercept_files(w, Some(&s), take());
+            hear_frames(w, Some(&s));
+            frames.borrow_mut().push(s);
+        });
+        on_cdp_event(webview, "Target.detachedFromTarget", move |_w, json| {
+            if let Some(s) = session_of(json) {
+                gone.borrow_mut().retain(|x| *x != s);
+            }
+        });
+        hear_frames(webview, None);
         let script = wide(GUARD_SCRIPT);
         let done =
             AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(|err, _id| {
@@ -159,7 +233,9 @@ impl WebHost {
             return;
         }
         let sink = ViewSink::new(&self.sink, slot);
-        on_cdp_event(webview, "Page.fileChooserOpened", move |_json, site| {
+        on_cdp_event(webview, "Page.fileChooserOpened", move |w, _json| {
+            // SAFETY: `w` is the live sender of this callback.
+            let site = site_of(&unsafe { get_string(|p| w.Source(p)) });
             log::info!("a page's file picker was kept from it");
             sink.send(|tab| WebEvent::Withheld {
                 tab,
@@ -272,20 +348,33 @@ impl WebHost {
 
     /// The panel of `tab` (and its pop-ups) may show the browser's own file picker, or not.
     pub(super) fn native_on(&mut self, tab: &str, on: bool) {
-        let changed = if on {
-            self.native_on.insert(tab.to_string())
-        } else {
-            self.native_on.remove(tab)
+        let changed = {
+            let mut allowed = self.native_on.borrow_mut();
+            if on {
+                allowed.insert(tab.to_string())
+            } else {
+                allowed.remove(tab)
+            }
         };
         if !changed {
             return;
         }
         let slot = Slot::panel(tab);
         if let Some(l) = self.live(&slot) {
-            intercept_files(&l.webview, !on);
+            self.intercept_all(&l.webview, &slot, None, !on);
         }
         for p in self.popups.borrow().open_of(&slot) {
-            intercept_files(&p.view.webview, !on);
+            self.intercept_all(&p.view.webview, &slot, Some(p.id), !on);
+        }
+    }
+
+    /// Sets the file picker's interception of a view's page and of each frame that has a process of its own.
+    fn intercept_all(&self, webview: &ICoreWebView2, slot: &Slot, popup: Option<u64>, take: bool) {
+        intercept_files(webview, None, take);
+        if let Some(f) = self.frame_sessions.borrow().get(&(slot.clone(), popup)) {
+            for s in f.borrow().iter() {
+                intercept_files(webview, Some(s), take);
+            }
         }
     }
 
@@ -363,6 +452,11 @@ mod tests {
         assert_eq!(ask_of(true, "flare-ask:print"), None);
         assert_eq!(ask_of(true, "\u{E000}flare-ask:print now"), None);
         assert_eq!(ask_of(true, "Saved"), None);
+        assert_eq!(
+            session_of(r#"{"sessionId":"A1","targetInfo":{"type":"iframe"}}"#).as_deref(),
+            Some("A1")
+        );
+        assert_eq!(session_of("{}"), None);
         // The script writes the same marker.
         assert!(GUARD_SCRIPT.contains("'\\uE000flare-ask:'"));
     }

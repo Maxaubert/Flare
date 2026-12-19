@@ -6387,16 +6387,19 @@ as a dialog) it is cancelled at once and the call or waiting navigation ends `un
 the realm; on the person's page Flare's dialog asks for a user name and a hidden password (Cancel the default), and the
 password is never logged, kept or put in `web.state`. A client certificate (`ClientCertificateRequested`) is answered
 with none at once (`SetHandled`, no certificate) and told (`WebEvent::Withheld`). The file picker is taken by the
-DevTools protocol (`Page.setInterceptFileChooserDialog`, `Page.fileChooserOpened`) unless `WebBackend::allow_native_ui`
+DevTools protocol (`Page.setInterceptFileChooserDialog`, `Page.fileChooserOpened`, in the page and, over `Target.setAutoAttach`, in each
+frame with a process of its own) unless `WebBackend::allow_native_ui`
 says the person's page is on screen (`WebCtl::person_on_screen`: in front, live, not parked, no agent call, hold,
 waiting navigation or `AGENT_OWNS_MS`), synced in `update_parked` before any agent call reaches the page;
-`showOpenFilePicker` and its kin are always refused by the page script. `window.print()` is replaced by the page
-script with an `alert` carrying a private-use marker (`native_ui::ask_of`) that `hold_dialogs` answers at once and
+`showOpenFilePicker` and its kin are always refused by the page script. A page opened again in a tab starts with
+the picker off (`forget_tab`). `window.print()`, `execCommand('print')` and the print of a blank pop-up the page just
+opened are replaced by the page script with an `alert` carrying a private-use marker (`native_ui::ask_of`) that `hold_dialogs` answers at once and
 tells as `WebEvent::Withheld` (no `Runtime.enable`, a bot-check signal, on the person's browser), and Flare shows the
 preview (`WebBackend::show_print`) only for the person's page on screen; the agent's Control+P, with or without Shift (not with Alt or Meta), is refused. Save As (`SaveAsUIShowing`) is held as
 `DialogKind::SaveAs` and let through only for the person's page on screen. Whatever is kept from the agent's page ends
 its running call or waiting navigation `unavailable`, or else is told on its next look once (`flare_note`). Held by
 the native-window tests in `appctl::tests::page_dialog_tests`, `page_dialog::tests`, the `flare-mcp` look test and
-`agentPageDialogs` (upload, print, file system picker, Control+P, no new window, a sign-in to a local 401 site for
+`a_page_opened_again_in_the_tab_starts_without_the_browsers_file_picker` and `agentPageDialogs` (upload, a sandboxed
+frame's upload, print, `execCommand('print')`, a blank pop-up's print, file system picker, Control+P, no new window, a sign-in to a local 401 site for
 the agent and for the person). Source: the review of PR #424, 2026-12-19, which listed these as able to freeze Flare
 the same way (not seen in use).

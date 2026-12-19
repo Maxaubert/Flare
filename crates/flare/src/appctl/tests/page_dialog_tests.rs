@@ -805,6 +805,22 @@ fn the_browsers_file_picker_is_allowed_only_for_the_persons_page_on_screen() {
 }
 
 #[test]
+fn a_page_opened_again_in_the_tab_starts_without_the_browsers_file_picker() {
+    let (f, _h, _) = live(Opts::default());
+    let slot = with_fake(&f);
+    let id = up(&f, &slot);
+    agent_turn(&f, 10_000);
+    f.ctl.borrow_mut().refresh();
+    assert_eq!(native(&slot).last(), Some(&true));
+    // The panel closes: the backend keeps what it was told per tab, and a page the agent opens there while the tab is
+    // behind is never told again.
+    let rx = ask(&f, CtlOp::PanelClose { tab: id.clone() });
+    f.pump();
+    assert!(rx.try_recv().unwrap().is_ok());
+    assert_eq!(native(&slot).last(), Some(&false));
+}
+
+#[test]
 fn a_file_picker_taken_just_as_the_person_came_back_is_asked_again() {
     let (f, _h, _) = live(Opts::default());
     let slot = with_fake(&f);

@@ -380,7 +380,9 @@ pub struct WebHost {
     dialogs: Dialogs,
     dialog_seq: Rc<Cell<u64>>,
     /// The tabs whose panel may show the browser's own file picker now (the person's page on screen, rule 1781).
-    native_on: HashSet<String>,
+    native_on: Rc<RefCell<HashSet<String>>>,
+    /// The frames with a process of their own, per view (a panel's page or its pop-up), for the file picker.
+    frame_sessions: RefCell<HashMap<(Slot, Option<u64>), native_ui::FrameSessions>>,
 }
 
 /// Makes a controller on the apps' own private profile (nothing shared with the web panel: no
@@ -506,7 +508,8 @@ impl WebHost {
             popups: Rc::default(),
             dialogs: Rc::default(),
             dialog_seq: Rc::new(Cell::new(0)),
-            native_on: HashSet::new(),
+            native_on: Rc::default(),
+            frame_sessions: RefCell::default(),
         }
     }
 
@@ -2405,6 +2408,9 @@ impl WebHost {
         if let Some(view) = self.state.views.remove(slot) {
             view.shut();
         }
+        self.frame_sessions
+            .borrow_mut()
+            .retain(|(s, _), _| s != slot);
     }
 
     // ---- the web panel's pop-ups (rules 249, 250) ----
@@ -2553,6 +2559,9 @@ impl WebHost {
         };
         self.drop_dialogs(|h| h.popup == Some(id));
         live.shut();
+        self.frame_sessions
+            .borrow_mut()
+            .remove(&(slot.clone(), Some(id)));
         if top {
             self.show_front(&slot);
         }
@@ -2775,6 +2784,7 @@ impl WebBackend for WebHost {
         for (_, view) in self.state.views.drain() {
             view.shut();
         }
+        self.frame_sessions.borrow_mut().clear();
         self.inbox.borrow_mut().clear();
         self.state.envs.clear();
     }

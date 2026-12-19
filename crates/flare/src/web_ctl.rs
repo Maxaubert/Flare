@@ -1643,6 +1643,13 @@ impl WebCtl {
         let Some(t) = self.tabs.remove(tab) else {
             return false;
         };
+        // A page opened here later starts with no file picker of the browser's own, as `TabWeb::native_ok` does (the
+        // agent may be the one that opens it, rule 1781).
+        if t.native_ok
+            && let Some(b) = self.backend.as_mut()
+        {
+            b.allow_native_ui(tab, false);
+        }
         // Kept, not removed: the browser may still answer, and that answer has to be dropped here too.
         for ask in self.selection_asks.values_mut() {
             if ask.tab == tab {

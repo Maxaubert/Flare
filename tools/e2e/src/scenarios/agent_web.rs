@@ -109,6 +109,9 @@ const DIALOGS: &str = r##"<!doctype html><html><head><meta charset="utf-8"><titl
 <button id="up" onclick="document.getElementById('f').click()">Upload</button>
 <button id="pt" onclick="print();say('print returned')">Print</button>
 <button id="pk" onclick="showOpenFilePicker().then(function(){say('picked')},function(e){say('picker '+e.name)})">Pick</button>
+<button id="px" onclick="say('command '+document.execCommand('print'))">Print command</button>
+<button id="pw" onclick="var w=window.open('','p','width=300,height=200');w.document.write('hi');w.print();w.close();say('pop-up printed')">Print pop-up</button>
+<iframe id="sb" sandbox="allow-scripts" style="position:fixed;right:0;top:0;width:60px;height:40px;border:0" srcdoc="<body style='margin:0'><input type='file' id='f' hidden><button style='width:60px;height:40px' onclick='document.getElementById(&quot;f&quot;).click()'>Own</button>"></iframe>
 <div id="out" role="status">ready</div>
 <script>function say(t){document.getElementById('out').textContent=t}
 document.getElementById('name').addEventListener('input',function(){window.onbeforeunload=function(e){e.preventDefault();e.returnValue='';return ''}});</script>
@@ -1638,6 +1641,8 @@ fn dialogs_on(ctx: &mut Ctx, app: &mut App) -> Result<(), String> {
 
     // ---- the browser's other windows: a file picker, print and a file system picker never open for the agent ----
     native_windows_kept(ctx, app, &mut c, &up, &pt, &pk);
+    let (px, pw) = (r("Print command", "button"), r("Print pop-up", "button"));
+    other_ways_kept(ctx, app, &mut c, &px, &pw);
 
     // ---- the leave-page question: the agent's click away is told, Escape stays ----
     let rc = c.call(Method::BrowserClick, json!({ "ref": name }), LOAD);
@@ -1876,22 +1881,6 @@ fn native_windows_kept(
             st["native_ui"]
         ),
     );
-    // Told by the call itself or by the next look.
-    let told =
-        |ctx: &mut Ctx, c: &mut Client<PipeEnd>, r: &Result<Value, ClientError>, want: &str| {
-            if message_of(r).contains(want) {
-                return true;
-            }
-            let mut note = String::new();
-            ctx.until("the agent to be told", 5_000, &mut || {
-                let v = c
-                    .call(Method::BrowserLook, json!({}), LOAD)
-                    .unwrap_or(Value::Null);
-                note = v["flare_note"].as_str().unwrap_or("").to_string();
-                !note.is_empty()
-            });
-            note.contains(want)
-        };
     let ru = c.call(Method::BrowserClick, json!({ "ref": up }), LOAD);
     let ok = told(ctx, c, &ru, "Flare does not pick files for agents");
     ctx.ok(
@@ -1942,6 +1931,72 @@ fn native_windows_kept(
     ctx.ok(
         !a.is_null() && t0.elapsed() < Duration::from_secs(5),
         "Flare answers after them",
+    );
+}
+
+/// Is the agent told `want`: by the call itself (`r`) or by its next look.
+fn told(
+    ctx: &mut Ctx,
+    c: &mut Client<PipeEnd>,
+    r: &Result<Value, ClientError>,
+    want: &str,
+) -> bool {
+    if message_of(r).contains(want) {
+        return true;
+    }
+    let mut note = String::new();
+    ctx.until("the agent to be told", 5_000, &mut || {
+        let v = c
+            .call(Method::BrowserLook, json!({}), LOAD)
+            .unwrap_or(Value::Null);
+        note = v["flare_note"].as_str().unwrap_or("").to_string();
+        !note.is_empty()
+    });
+    note.contains(want)
+}
+
+/// The ways round the page's own file input and `window.print()`: a file input in a frame with a process of its own
+/// (its "Open" window disabled Flare's until 2026-12-19), `execCommand('print')`, and a blank pop-up printed at once.
+fn other_ways_kept(ctx: &mut Ctx, app: &mut App, c: &mut Client<PipeEnd>, px: &str, pw: &str) {
+    let browser_pid = u32::try_from(
+        state(app)["controller"]["browser_pid"]
+            .as_u64()
+            .unwrap_or(0),
+    )
+    .unwrap_or(0);
+    let owners = [app.child.pid(), browser_pid];
+    let tops = crate::proc::visible_top_windows_of(&owners);
+    let x = script(ctx, app, "document.documentElement.clientWidth-30")
+        .and_then(|s| s.parse::<f64>().ok())
+        .unwrap_or(0.0);
+    let r = c.call(Method::BrowserClick, json!({ "x": x, "y": 20 }), LOAD);
+    let ok = told(ctx, c, &r, "Flare does not pick files for agents");
+    ctx.ok(
+        ok,
+        format!("a file picker from a sandboxed frame is kept and told ({r:?})"),
+    );
+    let r = c.call(Method::BrowserClick, json!({ "ref": px }), LOAD);
+    let ok = told(ctx, c, &r, "Flare does not print for agents");
+    let t = wait_out(ctx, app, "command true");
+    ctx.ok(
+        ok && t == "command true",
+        format!("execCommand('print') is kept and told ({t:?}, {r:?})"),
+    );
+    let r = c.call(Method::BrowserClick, json!({ "ref": pw }), LOAD);
+    let ok = told(ctx, c, &r, "Flare does not print for agents");
+    let t = wait_out(ctx, app, "pop-up printed");
+    ctx.ok(
+        ok && t == "pop-up printed",
+        format!("a blank pop-up's print is kept and told ({t:?}, {r:?})"),
+    );
+    let closed = ctx.until("the pop-up to close", 5_000, &mut || {
+        state(app)["popup_open"] == json!(false)
+    });
+    ctx.ok(closed, "the pop-up is gone again");
+    std::thread::sleep(Duration::from_millis(1_500));
+    ctx.ok(
+        crate::proc::visible_top_windows_of(&owners) <= tops,
+        "no window of the browser's own opened for them",
     );
 }
 
