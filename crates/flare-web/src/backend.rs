@@ -9,6 +9,7 @@
 
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use flare_surfaces::app::AppSpec;
 pub use flare_surfaces::slot::{Slot, ViewKind};
@@ -215,23 +216,82 @@ pub fn addressed(slot: &Slot, event: WebEvent) -> WebEvent {
     }
 }
 
-/// Where one view's events go: the window's sink, every event addressed by the view's slot.
+/// What [`WebEvent::Gone`] says when the browser process of the tab's view ended: every page of that browser went
+/// with it, and the window may open the page again in a new one ([`browser_ended`]).
+pub const BROWSER_ENDED: &str = "the browser's process ended";
+
+/// What [`WebEvent::Gone`] says when only the page's own process ended.
+pub const PAGE_ENDED: &str = "the page's process ended";
+
+/// Is this `Gone` the whole browser's (not only the page's)? The hosts say [`BROWSER_ENDED`] for it and nothing else.
+pub fn browser_ended(why: &str) -> bool {
+    why == BROWSER_ENDED
+}
+
+/// One view's life: true from the moment its handlers are set until the view is closed or replaced. Every handler of
+/// the view sends through a [`ViewSink`] that holds it, so an event the browser still delivers for a view that is gone
+/// (a late `Loaded`, a late process failure) never reaches the slot's next view (rule 1787).
+#[derive(Clone, Debug)]
+pub struct ViewLife(Arc<AtomicBool>);
+
+impl Default for ViewLife {
+    fn default() -> Self {
+        Self(Arc::new(AtomicBool::new(true)))
+    }
+}
+
+impl ViewLife {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The view is closed or replaced: nothing it says from now on is heard.
+    pub fn end(&self) {
+        self.0.store(false, Ordering::Release);
+    }
+
+    pub fn alive(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+}
+
+/// Where one view's events go: the window's sink, every event addressed by the view's slot. One made
+/// [`ViewSink::of_view`] is tied to the view's life and goes quiet when the view ends.
 #[derive(Clone)]
 pub struct ViewSink {
     sink: Sink,
     slot: Slot,
+    life: Option<ViewLife>,
 }
 
 impl ViewSink {
+    /// A sink for the slot, whatever view it has (the host's own words: a view that could not be made, the pop-ups).
     pub fn new(sink: &Sink, slot: &Slot) -> Self {
         Self {
             sink: Arc::clone(sink),
             slot: slot.clone(),
+            life: None,
         }
     }
 
-    /// Sends the event `make` builds from the view's owner (the event's `tab`).
+    /// A sink for one view of the slot: quiet once `life` has ended.
+    pub fn of_view(sink: &Sink, slot: &Slot, life: &ViewLife) -> Self {
+        Self {
+            life: Some(life.clone()),
+            ..Self::new(sink, slot)
+        }
+    }
+
+    /// The view this sink speaks for is still the slot's (always true for a sink tied to no view).
+    pub fn alive(&self) -> bool {
+        self.life.as_ref().is_none_or(ViewLife::alive)
+    }
+
+    /// Sends the event `make` builds from the view's owner (the event's `tab`). Nothing is sent for a view that ended.
     pub fn send(&self, make: impl FnOnce(String) -> WebEvent) {
+        if !self.alive() {
+            return;
+        }
         (self.sink)(addressed(&self.slot, make(self.slot.owner.clone())));
     }
 }
@@ -258,6 +318,9 @@ pub enum NoteKind {
     Cert,
     /// A navigation began: one step of the chain of sites a page went through (verbose only).
     Nav,
+    /// A browser of the host was made, kept, used again, let go, waited for or timed out (rule 1790): the detail is the
+    /// step ([`WebNote::engine`]), the site the browser's kind, and the time it took when that is known. Not a page's.
+    Engine,
 }
 
 /// One diagnostics note of a view. Its sites are made by [`site_of`] inside [`WebNote::new`], so a note can never
@@ -271,6 +334,12 @@ pub struct WebNote {
     user: Option<bool>,
     reason: Option<&'static str>,
     exit: Option<i32>,
+    /// The HTTP status of a load that failed (0 when there was no answer).
+    http: Option<i32>,
+    /// The browser's own words for a failed process (its description), cut to letters, digits and a few signs.
+    what: Option<String>,
+    /// How long a browser step took, in milliseconds.
+    ms: Option<u64>,
 }
 
 impl WebNote {
@@ -292,7 +361,65 @@ impl WebNote {
             user: None,
             reason: None,
             exit: None,
+            http: None,
+            what: None,
+            ms: None,
         }
+    }
+
+    /// A note about a browser of the host (not a page): `step` is a fixed word (`create`, `ready`, `reuse`, `keep`,
+    /// `drop`, `wait`, `ended`, `timeout`), `kind` the browser's kind (`web`, `app`, `plugin` ...), `ms` how long the
+    /// step took. No address is in it.
+    pub fn engine(step: &'static str, kind: &'static str, ms: Option<u64>) -> Self {
+        Self {
+            kind: NoteKind::Engine,
+            site: kind.to_string(),
+            from: String::new(),
+            detail: step,
+            user: None,
+            reason: None,
+            exit: None,
+            http: None,
+            what: None,
+            ms,
+        }
+    }
+
+    /// The HTTP status of the load.
+    pub fn http(mut self, status: i32) -> Self {
+        self.http = Some(status);
+        self
+    }
+
+    /// The browser's description of a failed process. It names a process (`Utility: Network Service`): words with a
+    /// slash, a backslash or an `@` (a path, an address, a login) are not kept at all, and of the rest only letters,
+    /// digits, spaces and `: . _ -` are, 48 at most.
+    pub fn described(mut self, what: &str) -> Self {
+        if what.contains(['/', '\\', '@']) {
+            return self;
+        }
+        let kept: String = what
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | ':' | '.' | '_' | '-'))
+            .take(48)
+            .collect();
+        let kept = kept.trim().to_string();
+        if !kept.is_empty() && !kept.contains("..") && !kept.contains("://") {
+            self.what = Some(kept);
+        }
+        self
+    }
+
+    pub fn http_status(&self) -> Option<i32> {
+        self.http
+    }
+
+    pub fn described_as(&self) -> Option<&str> {
+        self.what.as_deref()
+    }
+
+    pub fn ms(&self) -> Option<u64> {
+        self.ms
     }
 
     /// The note's fixed word (an error's or a permission's name, where a pop-up went).

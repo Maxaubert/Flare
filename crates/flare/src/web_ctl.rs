@@ -99,6 +99,13 @@ pub const PARK_AWAKE_MS: u64 = 5_000;
 /// at the panel's size so its layout does not change.
 pub const PARK_AT: i32 = -32_000;
 
+/// How many times a tab's page is opened again by itself after its browser died, within [`REOPEN_WINDOW_MS`]. A browser
+/// that keeps dying past that is left failed, with words that say so (rule 1786).
+pub const REOPEN_MAX: usize = 2;
+
+/// The window [`REOPEN_MAX`] counts in.
+pub const REOPEN_WINDOW_MS: u64 = 60_000;
+
 /// Makes the browser (the first time a web panel needs it).
 pub type WebFactory = Box<dyn FnMut(Sink) -> Box<dyn WebBackend>>;
 
@@ -523,7 +530,15 @@ fn real_button_down_over(hwnd: isize, r: &PhysRect) -> bool {
 
 #[derive(Default)]
 struct TabWeb {
+    /// The address the panel shows: the one asked for from the moment a navigation is sent, then the page's own.
     url: String,
+    /// The address of the document the page shows now (its last commit): what a look reports (rule 1789). Empty
+    /// until the first one commits.
+    committed: String,
+    /// A navigation sent or begun that has not committed or ended yet: where the page is going.
+    going: Option<String>,
+    /// When the view was asked for (the agent's clock): "the browser is starting" says how long ago.
+    opened_at: u64,
     title: String,
     loading: bool,
     can_back: bool,
@@ -706,6 +721,9 @@ pub struct WebCtl {
     web_diag: WebDiag,
     /// The arrows over the page and the person's draw mode (rules 254 to 256).
     arrows: arrows::Arrows,
+    /// When each tab's page was last opened again by itself after its browser died (the agent's clock), kept apart
+    /// from the tab's state, which the reopening replaces (rule 1786).
+    reopens: HashMap<String, Vec<u64>>,
 }
 
 /// The keys WebView2 reports in Win32 virtual-key codes, as the chord table knows them.
@@ -895,6 +913,13 @@ const WEB_LINES: &[WebLineRow] = &[
         field: "",
         word: None,
     },
+    WebLineRow {
+        note: NoteKind::Engine,
+        when: None,
+        line: "web-engine",
+        field: "step",
+        word: None,
+    },
 ];
 
 /// The diagnostics line of a note of `tab`'s view (`web`, `app` or `mod`): the tab, the view, the site, the site it
@@ -925,6 +950,16 @@ pub fn web_line(tab: &str, view: &'static str, note: &WebNote) -> Option<WebLine
         // A Windows exit code is a DWORD: an NTSTATUS such as 0xC0000005 reads as itself, not as a negative number.
         fields.push(("exit", DiagValue::Num(u64::from(exit as u32))));
     }
+    // Rule 1790: the server's status of a failed load, the browser's name for a failed process, a browser step's time.
+    if let Some(http) = note.http_status() {
+        fields.push(("http", DiagValue::Num(u64::from(http.max(0) as u32))));
+    }
+    if let Some(what) = note.described_as() {
+        fields.push(("described", DiagValue::Str(what.to_string())));
+    }
+    if let Some(ms) = note.ms() {
+        fields.push(("ms", DiagValue::Num(ms)));
+    }
     Some(WebLine {
         kind: row.line,
         site: note.site().to_string(),
@@ -937,6 +972,19 @@ fn epoch_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64)
+}
+
+/// What a call on a page that failed answers: the runtime's link, or why the page is not there and what brings it back.
+fn failed_words(why: &str, missing: bool) -> String {
+    if missing {
+        format!("the WebView2 Runtime is not installed ({RUNTIME_URL})")
+    } else if why.contains("open_page") {
+        why.to_string()
+    } else if why == flare_web::BROWSER_ENDED || why == flare_web::PAGE_ENDED {
+        format!("{why}; open_page opens the page again")
+    } else {
+        format!("the web view could not be made: {why}")
+    }
 }
 
 fn runtime_missing_note() -> String {
@@ -1008,6 +1056,7 @@ impl WebCtl {
             clock_skew: 0,
             web_diag: WebDiag::new(crate::diag_ctl::agent_sink()),
             arrows: arrows::Arrows::default(),
+            reopens: HashMap::new(),
         }
     }
 
@@ -1183,6 +1232,8 @@ impl WebCtl {
         if let Some(mut b) = self.backend.take() {
             b.close_all();
         }
+        // A browser kept for reuse or still closing goes with the window (rule 1788).
+        flare_web::host::drop_engines();
         // The Mac's engine is the process's and outlives an idle host: it shuts down here even with no host left
         // (rule 1156).
         #[cfg(target_os = "macos")]
@@ -1484,10 +1535,13 @@ impl WebCtl {
         if self.closed {
             return;
         }
+        let opened_at = self.now_ms();
         self.tabs.insert(
             tab.to_string(),
             TabWeb {
                 url: url.to_string(),
+                going: Some(url.to_string()),
+                opened_at,
                 app_host: app.as_ref().map(|a| a.host.clone()),
                 source: app.as_ref().and_then(|a| a.source.clone()),
                 ..TabWeb::default()
@@ -2100,6 +2154,7 @@ impl WebCtl {
         if let Some(t) = self.tabs.get_mut(tab) {
             t.notice.clear();
             t.url = url.to_string();
+            t.going = Some(url.to_string());
         }
         if self.tabs.contains_key(tab)
             && let Some(b) = self.backend()
@@ -2377,19 +2432,19 @@ impl WebCtl {
         self.border.set_still(still);
         let Some(t) = self.tabs.get_mut(tab) else {
             // The tab has a web panel (the caller checked) but its page is not made: its tab is behind.
-            say("the page is not ready yet; try again in a moment");
+            say("the page is not made yet (its tab is behind); try again in a moment");
             return;
         };
         if let Some((why, missing)) = &t.failed {
-            say(&if *missing {
-                format!("the WebView2 Runtime is not installed ({RUNTIME_URL})")
-            } else {
-                format!("the web view could not be made: {why}")
-            });
+            say(&failed_words(why, *missing));
             return;
         }
         if !t.ready {
-            say("the page is not ready yet; try again in a moment");
+            // Rule 1789: why, and for how long.
+            let secs = now.saturating_sub(t.opened_at) / 1000;
+            say(&format!(
+                "the page is not ready yet: the browser is starting ({secs} s); try again in a moment"
+            ));
             return;
         }
         if t.agent.is_some() {
@@ -2730,6 +2785,16 @@ impl WebCtl {
         if a.job.op() == "look"
             && let Ok(v) = result.as_mut()
         {
+            // A navigation that has not committed: the look read the old document, and says where the page is going.
+            if let Some(to) = self
+                .tabs
+                .get(tab)
+                .and_then(|t| t.going.clone())
+                .filter(|to| v["url"].as_str() != Some(to.as_str()))
+                && let Some(o) = v.as_object_mut()
+            {
+                o.insert("navigating_to".into(), Value::String(to));
+            }
             self.look_gets_arrow(tab, v);
         }
         let _ = a.reply.send(result.map_err(ctl_error));
@@ -2829,7 +2894,13 @@ impl WebCtl {
         let Some(t) = self.tabs.get_mut(tab) else {
             return;
         };
-        let (url, title) = (t.url.clone(), t.title.clone());
+        // A look reports the document the page shows, not an address it is still on its way to (rule 1789).
+        let url = if t.committed.is_empty() {
+            t.url.clone()
+        } else {
+            t.committed.clone()
+        };
+        let title = t.title.clone();
         let Some(a) = t.agent.as_mut() else {
             return;
         };
@@ -3141,6 +3212,9 @@ impl WebCtl {
             WebEvent::Pump => {
                 if let Some(b) = self.backend.as_mut() {
                     b.pump();
+                } else {
+                    // No host is left to let go of a browser kept or closing past its time (rule 1788).
+                    let _ = flare_web::host::sweep_engines();
                 }
                 // A backend that draws off screen (macOS) painted in its turn; Windows has no picture.
                 self.show_live_frame(app);
@@ -3204,6 +3278,8 @@ impl WebCtl {
                     {
                         p.nav = Some(nav);
                     }
+                    // Not committed yet: the old document still shows until the new one's address changes.
+                    t.going = Some(url.clone());
                     t.url = url;
                 }
                 // A new document: the arrows on the old one point at nothing now.
@@ -3224,9 +3300,11 @@ impl WebCtl {
                         .is_none_or(|p| p.nav.is_none_or(|n| n == nav));
                     if latest {
                         t.loading = false;
+                        t.going = None;
                     }
                     if !url.is_empty() {
                         t.url = url.clone();
+                        t.committed = url.clone();
                     }
                     // The page's own latest navigation could not reach its site (`youtube` typed as an address):
                     // the address field says so, as a refused navigation does. The next load clears it.
@@ -3283,6 +3361,8 @@ impl WebCtl {
                     && !url.is_empty()
                 {
                     t.url = url.clone();
+                    t.committed = url.clone();
+                    t.going = None;
                     // A new document: the last page's title is not its title (a page with none, a sound file,
                     // would wear it). Its own title follows as a title change, or when its load ends.
                     if !t.title.is_empty() {
@@ -3300,6 +3380,10 @@ impl WebCtl {
                     && !url.is_empty()
                 {
                     t.url.clone_from(&url);
+                    t.committed.clone_from(&url);
+                    if t.going.as_deref() == Some(url.as_str()) {
+                        t.going = None;
+                    }
                     // No navigation is raised for it: a call that sent the page to exactly this address
                     // (a `#fragment` of the page it is on) is answered here, and so is a back, forward or reload
                     // (no address) that stepped through the history inside one document.
@@ -3371,6 +3455,7 @@ impl WebCtl {
                     let shown: String = url.chars().take(60).collect();
                     t.notice = format!("Not opened here: {shown}");
                     t.loading = false;
+                    t.going = None;
                     // A call waiting for a page that was sent somewhere it may not go is answered.
                     if let Some(p) = t.pending.take() {
                         out.push(WebOut::Settle {
@@ -3428,16 +3513,7 @@ impl WebCtl {
                     self.finish_agent(&tab, Err(Job::interrupted()));
                 }
             }
-            WebEvent::Gone { tab, why } => {
-                self.fail_view(&tab);
-                self.end_agent(&tab, "the page's process ended");
-                self.end_probe(&tab, "the page's process ended");
-                if let Some(t) = self.tabs.get_mut(&tab) {
-                    t.failed = Some((why, false));
-                    t.loading = false;
-                }
-                out.push(WebOut::Changed);
-            }
+            WebEvent::Gone { tab, why } => out.extend(self.page_gone(&tab, why)),
             WebEvent::Script { id, result } => {
                 if self.fills.remove(&id) {
                     out.push(WebOut::Filled { id, result });
@@ -3638,6 +3714,70 @@ impl WebCtl {
                 message: crate::app_ask::APP_LINK_AGENT_ANSWER.to_string(),
             }),
         );
+        out
+    }
+
+    /// The tab's page went (its process, or its whole browser): every call waiting on it is answered `unavailable` with
+    /// why (rule 1786), and the window takes the dead page off the screen. A plain web page whose browser died is opened
+    /// again by itself at the address it last showed, at most [`REOPEN_MAX`] times in [`REOPEN_WINDOW_MS`]; past that,
+    /// or for a page whose own process ended, it stays failed until `open_page`. A mini-app's or a mod's page is not
+    /// opened here (the mods' glue opens a mod's again itself).
+    fn page_gone(&mut self, tab: &str, why: String) -> Vec<WebOut> {
+        let mut out = Vec::new();
+        let now = self.now_ms();
+        self.fail_view(tab);
+        let plain = self.tabs.get(tab).is_some_and(|t| t.app_host.is_none());
+        let browser = flare_web::browser_ended(&why);
+        let recent = self.reopens.entry(tab.to_string()).or_default();
+        recent.retain(|at| now.saturating_sub(*at) < REOPEN_WINDOW_MS);
+        let reopen = plain && browser && recent.len() < REOPEN_MAX;
+        let told = if reopen {
+            recent.push(now);
+            format!("{why}; Flare is opening the page again, try again in a moment")
+        } else if plain && browser {
+            format!(
+                "{why} {} times in a minute, so Flare stopped opening it again; open_page opens the page again",
+                recent.len() + 1
+            )
+        } else {
+            format!("{why}; open_page opens the page again")
+        };
+        self.end_agent(tab, &told);
+        self.end_probe(tab, &told);
+        let mut at = None;
+        if let Some(t) = self.tabs.get_mut(tab) {
+            if let Some(p) = t.pending.take() {
+                out.push(WebOut::Settle {
+                    reply: p.reply,
+                    tab: tab.to_string(),
+                    result: Err(CtlError::new(code::UNAVAILABLE, told.clone())),
+                });
+            }
+            t.failed = Some((
+                if reopen || !(plain && browser) {
+                    why
+                } else {
+                    told
+                },
+                false,
+            ));
+            t.loading = false;
+            t.going = None;
+            // The address it last showed; one that never committed is the one it was opened for.
+            at = Some(if t.committed.is_empty() {
+                t.url.clone()
+            } else {
+                t.committed.clone()
+            });
+        }
+        if reopen && let Some(url) = at.filter(|u| !u.is_empty()) {
+            log::info!("the browser of a web panel ended; its page is opened again");
+            if let Some(b) = self.backend.as_mut() {
+                b.close(tab);
+            }
+            self.replace_tab(tab, &url, None);
+        }
+        out.push(WebOut::Changed);
         out
     }
 

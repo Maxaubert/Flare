@@ -412,6 +412,7 @@ mod tests {
             "web-process",
             "web-cert",
             "web-permission",
+            "web-engine",
         ] {
             assert!(sink_allows(k, false), "{k}");
         }
