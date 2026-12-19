@@ -8,7 +8,6 @@
 //! holds one per UI thread (`host::sweep_engines`). It is plain bookkeeping over a handle `E` (the environment on
 //! Windows, a number in the tests), with the time handed in, so it is tested everywhere.
 
-use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -21,9 +20,6 @@ pub const START_LIMIT: Duration = Duration::from_secs(20);
 
 /// How long the web panel's browser is kept after its last view closed.
 pub const KEEP_IDLE: Duration = Duration::from_secs(30);
-
-/// How many ended browsers are remembered (their number is asked for by a host that still holds one).
-const EXITED_KEPT: usize = 64;
 
 struct Closing<E> {
     id: u64,
@@ -52,7 +48,6 @@ pub struct Engines<E> {
     seq: u64,
     closing: Vec<Closing<E>>,
     spares: Vec<Spare<E>>,
-    exited: VecDeque<u64>,
 }
 
 impl<E> Default for Engines<E> {
@@ -61,7 +56,6 @@ impl<E> Default for Engines<E> {
             seq: 0,
             closing: Vec::new(),
             spares: Vec::new(),
-            exited: VecDeque::new(),
         }
     }
 }
@@ -98,21 +92,18 @@ impl<E> Engines<E> {
         })
     }
 
-    /// The browser kept for `dir`, to be used again, unless it ended meanwhile.
+    /// The browser kept for `dir`, to be used again. Its processes may have ended meanwhile (WebView2 ends them with
+    /// the last view): the same environment starts them again for the next view, and knows itself whether the old ones
+    /// are still on their way out, which a new environment on the folder does not.
     pub fn take(&mut self, dir: &Path) -> Option<(u64, E)> {
         let i = self.spares.iter().position(|s| s.dir == dir)?;
         let s = self.spares.remove(i);
-        if self.is_exited(s.id) {
-            return None;
-        }
         Some((s.id, s.env))
     }
 
-    /// The browser `id` on `dir` is let go: its folder is closing until its processes end, or [`EXIT_WAIT`].
+    /// The browser `id` on `dir` is let go: its folder is closing until its processes end, or [`EXIT_WAIT`]. An end
+    /// it said before this (a browser used again says one each time its processes stop) is not taken for this one.
     pub fn retire(&mut self, id: u64, dir: &Path, env: Option<E>, now: Instant) {
-        if self.is_exited(id) {
-            return;
-        }
         self.closing.push(Closing {
             id,
             dir: dir.to_path_buf(),
@@ -121,30 +112,16 @@ impl<E> Engines<E> {
         });
     }
 
-    /// The browser `id` said its processes ended: its folder is free, and a kept one is not used again. The handles
-    /// it held are returned to be released.
+    /// The browser `id` said its processes ended: if it was closing, its folder is free now and the handle held for
+    /// it is returned to be released. A kept one stays kept (its environment starts new processes for the next view),
+    /// and one a host still uses is not touched: a browser that fails under its views says so itself
+    /// (`ProcessFailed`), and an end said while a view is being made on it belongs to its last processes.
     pub fn exited(&mut self, id: u64) -> Vec<E> {
-        if !self.exited.contains(&id) {
-            self.exited.push_back(id);
-            while self.exited.len() > EXITED_KEPT {
-                self.exited.pop_front();
-            }
-        }
-        let mut out = Vec::new();
         let (done, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut self.closing)
             .into_iter()
             .partition(|c| c.id == id);
         self.closing = keep;
-        out.extend(done.into_iter().filter_map(|c| c.held));
-        if let Some(i) = self.spares.iter().position(|s| s.id == id) {
-            out.push(self.spares.remove(i).env);
-        }
-        out
-    }
-
-    /// Has the browser `id` said its processes ended?
-    pub fn is_exited(&self, id: u64) -> bool {
-        self.exited.contains(&id)
+        done.into_iter().filter_map(|c| c.held).collect()
     }
 
     /// How long a new browser on `dir` still has to wait for the last one there to close (None: it may be made).
@@ -270,20 +247,24 @@ mod tests {
         assert!(e.take(&dir()).is_none());
         assert!(e.wait_left(&dir(), t0 + KEEP_IDLE).is_some());
         assert_eq!(e.exited(id), vec![1]);
+        assert!(e.take(&dir()).is_none(), "let go");
         assert!(e.wait_left(&dir(), t0 + KEEP_IDLE).is_none());
     }
 
+    /// WebView2 ends a browser's processes with its last view: the kept environment says so within a second, and is
+    /// still used again (it starts new processes), never swapped for a new environment on the folder. An end it said
+    /// while kept is not taken for the end of its next use.
     #[test]
-    fn a_kept_browser_that_ended_is_not_used_again() {
+    fn a_kept_browser_whose_processes_ended_is_still_used_again() {
         let mut e: Engines<u32> = Engines::default();
         let t0 = Instant::now();
         let id = e.next_id();
         e.keep(id, &dir(), 3, t0);
+        assert!(e.exited(id).is_empty(), "a kept one is not let go");
+        assert_eq!(e.take(&dir()), Some((id, 3)));
+        e.retire(id, &dir(), Some(3), t0);
+        assert_eq!(e.wait_left(&dir(), t0), Some(EXIT_WAIT));
         assert_eq!(e.exited(id), vec![3]);
-        assert!(e.take(&dir()).is_none());
-        // A browser that ended is never put back as closing (nothing would end it again).
-        e.retire(id, &dir(), Some(4), t0);
-        assert!(e.wait_left(&dir(), t0).is_none());
     }
 
     #[test]

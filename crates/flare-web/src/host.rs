@@ -10,8 +10,10 @@
 //! [`WebBackend::pump`] takes them in. A WebView2 callback never touches the host's state, so a
 //! callback that fires while a call into the browser is still on the stack cannot re-enter it.
 //!
-//! No browser exists until the first web panel opens, and the environment goes with the last
-//! controller (rule 34 and the anti-goal "panels cost nothing while closed"). A mini-app never shares
+//! No browser exists until the first web panel opens, and the environment is let go with the last
+//! controller (rule 34 and the anti-goal "panels cost nothing while closed"): the web panel's is kept 30 seconds for a
+//! page opened at once, and a folder whose browser is still closing waits for its end before a new one is made there
+//! (`crate::engines`, rule 1788). A view's handlers go quiet when the view ends (`ViewLife`, rule 1787). A mini-app never shares
 //! a browser with the web panel: it runs in an environment of its own, started with the WebRTC policy
 //! and, when it has no network, a proxy that is not there (`EnvKind`, rule 199). There is one such
 //! environment per kind, made when the first view of the kind opens and closed with the last. A
@@ -741,8 +743,9 @@ impl WebHost {
         }
     }
 
-    /// Hears when the browser's processes have ended (`ICoreWebView2Environment5`): its folder is free, and a view that
-    /// still used it is told its browser is gone (rule 1788). An older runtime says nothing, and `EXIT_WAIT` stands in.
+    /// Hears when the browser's processes have ended (`ICoreWebView2Environment5`): a folder that waited for them is
+    /// free (rule 1788). A browser that fails under its views says so by `ProcessFailed`, never by this. An older runtime
+    /// says nothing, and `EXIT_WAIT` stands in.
     fn hear_exit(&self, engine: &Engine) {
         let Ok(env5) = engine.env.cast::<ICoreWebView2Environment5>() else {
             return;
@@ -760,7 +763,7 @@ impl WebHost {
     }
 
     /// What has run out of time: a browser start past `START_LIMIT` fails its views, so does a view whose controller
-    /// never came; a folder that waited is tried now; a browser whose processes ended is gone for its views.
+    /// never came; a folder that waited is tried now.
     fn check_times(&mut self) {
         let now = Instant::now();
         let kinds: Vec<EnvKind> = self.state.envs.keys().copied().collect();
@@ -791,10 +794,6 @@ impl WebHost {
                             false,
                         );
                     }
-                }
-                Some(Env::Ready(e)) if with_engines(|b| b.is_exited(e.id)) => {
-                    let id = e.id;
-                    self.browser_exited(kind, id);
                 }
                 _ => {}
             }
