@@ -27,6 +27,14 @@ const ROUNDS: usize = 10;
 
 pub fn web_engine_restart(ctx: &mut Ctx) -> Result<(), String> {
     let root = web_root(ctx)?;
+    // Scripts on: the rounds raise a dialog in the page by `browser.eval`.
+    let profile = ctx.ensure_world().profile.clone();
+    std::fs::create_dir_all(&profile).map_err(|e| e.to_string())?;
+    std::fs::write(
+        profile.join("settings.json"),
+        json!({"flare.web.agentEval": "1"}).to_string(),
+    )
+    .map_err(|e| e.to_string())?;
     let mut app = launch_with(ctx, &root, 96, &[])?;
     let r = rounds(ctx, &mut app);
     let left = app.close();
