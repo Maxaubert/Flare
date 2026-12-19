@@ -996,6 +996,13 @@ fn a_page_the_agent_used_is_still_the_agents_after_its_browser_died() {
     f.h.advance(0);
     f.pump();
     finish(&fake(&slot), &id, PAGE, 3);
+    f.pump();
+    f.ctl.borrow_mut().refresh();
+    assert_ne!(
+        native(&slot).last(),
+        Some(&true),
+        "the browser's own file picker stays kept from the agent's reopened page"
+    );
     dialog(&slot, &id, 142, DialogKind::Alert, "Welcome back");
     f.pump();
     assert!(!f.h.comp.get_dialog_open(), "not the person's");

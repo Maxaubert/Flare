@@ -1342,6 +1342,7 @@ impl WebHost {
                 }
             }
             Err(why) => {
+                self.let_go_dialogs(slot);
                 // SAFETY: closing a controller we own.
                 let _ = unsafe { controller.Close() };
                 self.fail(slot, &why, false);
@@ -1385,6 +1386,7 @@ impl WebHost {
                 ViewSink::new(&self.sink, slot).send(|tab| WebEvent::Ready { tab });
             }
             Err(why) => {
+                self.let_go_dialogs(slot);
                 if let Some(v) = self.state.views.remove(slot) {
                     v.shut();
                 }
@@ -2939,14 +2941,12 @@ fn own_frames_only(webview: &ICoreWebView2, app: &AppSpec, sink: ViewSink) -> Re
 
 impl Drop for WebHost {
     fn drop(&mut self) {
+        self.let_go_all_dialogs();
         // A download still waiting for a yes is never saved by the host going away, and a pop-up's request the
         // browser holds is let go.
         self.cancel_downloads(None);
         self.cancel_serves(None);
         self.close_popups(None);
-        // Let go outside the borrow: completing a deferral may run the page on at once.
-        let held = std::mem::take(&mut *self.dialogs.borrow_mut());
-        drop(held);
         // A browser this host still holds (it goes with a view still open) starts closing, and the next host waits
         // for it on its folder (rule 1788).
         let kinds: Vec<EnvKind> = self.state.envs.keys().copied().collect();
@@ -2976,6 +2976,16 @@ impl WebHost {
         if let Some(view) = self.state.views.remove(slot) {
             view.shut();
         }
+    }
+
+    /// Every view goes (the host is dropped, the window is ending): as `let_go_dialogs` for each, with nobody told.
+    fn let_go_all_dialogs(&self) {
+        for v in self.state.views.values() {
+            v.life.end();
+        }
+        // Let go outside the borrow: completing a deferral may run the page on at once.
+        let held = std::mem::take(&mut *self.dialogs.borrow_mut());
+        drop(held);
     }
 
     /// The slot's view is closing, failed or lost its browser: what its pages (its pop-ups' too) hold is let go, and a
@@ -3355,9 +3365,7 @@ impl WebBackend for WebHost {
     }
 
     fn close_all(&mut self) {
-        // Let go outside the borrow: completing a deferral may run the page on at once.
-        let held = std::mem::take(&mut *self.dialogs.borrow_mut());
-        drop(held);
+        self.let_go_all_dialogs();
         self.cancel_downloads(None);
         self.cancel_serves(None);
         self.close_popups(None);
