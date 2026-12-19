@@ -6376,7 +6376,8 @@ token before it closes the controller. A browser failure names its environment (
 pop-ups' too) and is let go unless that environment is still the kind's. Held by
 `a_late_event_of_a_closed_view_never_reaches_the_tabs_next_view` (`web_tests.rs`) and
 `a_closed_views_sink_is_quiet_and_the_next_views_is_heard` (`backend.rs`, the fake ties its views to a life as the host does).
-Windows only (the WebView2 host); the CEF host on macOS drops a closed view's events by its own slot check. Source: crash report
+Windows only (the WebView2 host): the CEF host on macOS already queues every view event with the view's generation and
+drops one whose generation is not the slot's view now (`macos/host.rs`, the pump). Source: crash report
 2026-12-19, repro B.
 
 1788. **A browser is never made on a folder whose last browser is still closing; the web panel's is kept 30 s; a start has
@@ -6400,10 +6401,14 @@ load failure, the kept browser reused, no new crash report in the world's folder
 1789. **A look reports the committed address; a tab behind is made and waited for; "not ready" says why.** `TabWeb.committed`
 is the address of the document the page shows (set by `Url`, `SameDocument` and `Loaded`) and `going` the navigation sent or
 begun that has not committed; the agent's `Page` gets the committed address and a look adds `navigating_to` while one is
-pending (the panel's bar still shows `url`, the address asked for). `browser.open` and `browser.navigate` to an address in a
+pending (the panel's bar still shows `url`, the address asked for); the MCP `browser_look` prints it as a quoted
+"Navigating to" line inside the page markers (`render_look`). `browser.open` and `browser.navigate` to an address in a
 tab that is behind call `ensure_hidden` and wait for the load, instead of answering `loaded: false` at once. An agent call on a
 page not up yet says "the browser is starting (N s)", and one in a tab with no page yet "the page is not made yet (its tab is
-behind)". Held by `a_look_reports_the_committed_address_and_the_navigation_pending`,
+behind)"; `browser.point` gives the same words (`WebCtl::not_usable`), and a page lost to a crash says "open_page opens
+the page again" on Windows and macOS alike (`TabWeb.lost`, never a match on the words). Held by
+`a_look_during_a_navigation_says_where_the_page_is_going_inside_the_markers` (`flare-mcp`),
+`a_look_reports_the_committed_address_and_the_navigation_pending`,
 `a_tab_behind_gets_its_page_made_hidden_and_the_call_waits_for_its_load` and
 `an_agent_in_a_tab_behind_gets_a_hidden_page_and_does_not_loop_on_open_page` (`web_tests.rs`). macOS: the same. Source: crash
 report 2026-12-19, symptoms 3 and 5, repro E.

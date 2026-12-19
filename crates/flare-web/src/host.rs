@@ -649,6 +649,7 @@ impl WebHost {
             None => {
                 let dir = self.dir_of(kind);
                 if let Some((id, env)) = with_engines(|e| e.take(&dir)) {
+                    log::info!("browser {id} ({}) used again", kind.word());
                     self.note(WebNote::engine("reuse", kind.word(), None));
                     self.state.envs.insert(kind, Env::Ready(Engine { env, id }));
                     self.start_controller(slot);
@@ -752,6 +753,7 @@ impl WebHost {
         };
         let (id, sink) = (engine.id, Arc::clone(&self.sink));
         let h = BrowserProcessExitedEventHandler::create(Box::new(move |_e, _a| {
+            log::info!("browser {id}: its processes ended");
             let released = with_engines(|e| e.exited(id));
             drop(released);
             sink(WebEvent::Pump);
@@ -1383,6 +1385,11 @@ impl WebHost {
                         why: PAGE_ENDED.to_string(),
                     }),
                     Failure::Browser => {
+                        let (r, x) = failure.unwrap_or(("unknown", 0));
+                        log::warn!(
+                            "browser {env_id} ({}) ended under a view: {r}, exit {x:#x}",
+                            env_kind.word()
+                        );
                         inbox.borrow_mut().push_back(Inbound::BrowserExited {
                             kind: env_kind,
                             env: env_id,

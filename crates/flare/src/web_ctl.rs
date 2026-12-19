@@ -546,6 +546,9 @@ struct TabWeb {
     ready: bool,
     /// Why the browser cannot be shown, and whether the runtime is simply missing.
     failed: Option<(String, bool)>,
+    /// The failure is a page that was there and went (its process, its browser, or on a Mac its page closing), not
+    /// one that could not be made: a call is told `open_page` brings it back.
+    lost: bool,
     /// A navigation the address field or a caller refused or the page was sent away from.
     notice: String,
     pending: Option<Pending>,
@@ -974,13 +977,35 @@ fn epoch_ms() -> u64 {
         .map_or(0, |d| d.as_millis() as u64)
 }
 
+impl WebCtl {
+    /// Why an agent call cannot use the tab's page now, or None when it can (rule 1789: why, and for how long).
+    fn not_usable(&self, tab: &str, now: u64) -> Option<String> {
+        let Some(t) = self.tabs.get(tab) else {
+            // The tab has a web panel (the caller checked) but its page is not made: its tab is behind.
+            return Some(
+                "the page is not made yet (its tab is behind); try again in a moment".into(),
+            );
+        };
+        if let Some((why, missing)) = &t.failed {
+            return Some(failed_words(why, *missing, t.lost));
+        }
+        if !t.ready {
+            let secs = now.saturating_sub(t.opened_at) / 1000;
+            return Some(format!(
+                "the page is not ready yet: the browser is starting ({secs} s); try again in a moment"
+            ));
+        }
+        None
+    }
+}
+
 /// What a call on a page that failed answers: the runtime's link, or why the page is not there and what brings it back.
-fn failed_words(why: &str, missing: bool) -> String {
+fn failed_words(why: &str, missing: bool, lost: bool) -> String {
     if missing {
         format!("the WebView2 Runtime is not installed ({RUNTIME_URL})")
     } else if why.contains("open_page") {
         why.to_string()
-    } else if why == flare_web::BROWSER_ENDED || why == flare_web::PAGE_ENDED {
+    } else if lost {
         format!("{why}; open_page opens the page again")
     } else {
         format!("the web view could not be made: {why}")
@@ -2430,23 +2455,13 @@ impl WebCtl {
         let still = !(self.motion)();
         self.cursor.set_still(still);
         self.border.set_still(still);
+        if let Some(why) = self.not_usable(tab, now) {
+            say(&why);
+            return;
+        }
         let Some(t) = self.tabs.get_mut(tab) else {
-            // The tab has a web panel (the caller checked) but its page is not made: its tab is behind.
-            say("the page is not made yet (its tab is behind); try again in a moment");
             return;
         };
-        if let Some((why, missing)) = &t.failed {
-            say(&failed_words(why, *missing));
-            return;
-        }
-        if !t.ready {
-            // Rule 1789: why, and for how long.
-            let secs = now.saturating_sub(t.opened_at) / 1000;
-            say(&format!(
-                "the page is not ready yet: the browser is starting ({secs} s); try again in a moment"
-            ));
-            return;
-        }
         if t.agent.is_some() {
             say("another browser call is still running on this page; wait for it");
             return;
@@ -3241,6 +3256,7 @@ impl WebCtl {
                 self.end_probe(&tab, "the web view could not be made");
                 if let Some(t) = self.tabs.get_mut(&tab) {
                     t.failed = Some((why.clone(), missing_runtime));
+                    t.lost = false;
                     if let Some(p) = t.pending.take() {
                         let msg = if missing_runtime {
                             format!("the WebView2 Runtime is not installed ({RUNTIME_URL})")
@@ -3761,6 +3777,7 @@ impl WebCtl {
                 },
                 false,
             ));
+            t.lost = true;
             t.loading = false;
             t.going = None;
             // The address it last showed; one that never committed is the one it was opened for.
