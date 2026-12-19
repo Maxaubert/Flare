@@ -6391,8 +6391,9 @@ DevTools protocol (`Page.setInterceptFileChooserDialog`, `Page.fileChooserOpened
 says the person's page is on screen (`WebCtl::person_on_screen`: in front, live, not parked, no agent call, hold,
 waiting navigation or `AGENT_OWNS_MS`), synced in `update_parked` before any agent call reaches the page;
 `showOpenFilePicker` and its kin are always refused by the page script. `window.print()` is replaced by the page
-script with a call to a DevTools binding (`__flareAsk`), and Flare shows the preview (`WebBackend::show_print`) only
-for the person's page on screen; the agent's Control+P (no other modifier) is refused. Save As (`SaveAsUIShowing`) is held as
+script with an `alert` carrying a private-use marker (`native_ui::ask_of`) that `hold_dialogs` answers at once and
+tells as `WebEvent::Withheld` (no `Runtime.enable`, a bot-check signal, on the person's browser), and Flare shows the
+preview (`WebBackend::show_print`) only for the person's page on screen; the agent's Control+P, with or without Shift (not with Alt or Meta), is refused. Save As (`SaveAsUIShowing`) is held as
 `DialogKind::SaveAs` and let through only for the person's page on screen. Whatever is kept from the agent's page ends
 its running call or waiting navigation `unavailable`, or else is told on its next look once (`flare_note`). Held by
 the native-window tests in `appctl::tests::page_dialog_tests`, `page_dialog::tests`, the `flare-mcp` look test and

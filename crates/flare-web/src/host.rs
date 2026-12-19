@@ -522,8 +522,22 @@ impl WebHost {
         }
         let (sink, held_slot) = (ViewSink::new(&self.sink, slot), slot.clone());
         let (held, seq) = (Rc::clone(&self.dialogs), Rc::clone(&self.dialog_seq));
-        let h = ScriptDialogOpeningEventHandler::create(Box::new(move |_w, args| {
+        let h = ScriptDialogOpeningEventHandler::create(Box::new(move |w, args| {
             let Some(args) = args else { return Ok(()) };
+            // The page script asking Flare to print or for a file (`native_ui`): answered at once, never held.
+            if let Some(kind) = native_ui::marked_ask(&args) {
+                // SAFETY: `w` is the live sender of this callback.
+                let uri = w
+                    .map(|w| unsafe { get_string(|p| w.Source(p)) })
+                    .unwrap_or_default();
+                sink.send(|tab| WebEvent::Withheld {
+                    tab,
+                    kind,
+                    site: site_of(&uri),
+                    popup,
+                });
+                return Ok(());
+            }
             // SAFETY: `args` is the live argument of this callback.
             let Ok(deferral) = (unsafe { args.GetDeferral() }) else {
                 // No way to wait for the answer: dismissed at once (the handler returns without accepting).
@@ -1139,6 +1153,11 @@ impl WebHost {
                             let _ = a2.ExitCode(&mut exit);
                         }
                         failure = Some((process_reason_word(reason.0), exit));
+                        log::warn!(
+                            "a browser process failed (kind {}, {}, exit {exit:#x})",
+                            kind.0,
+                            process_reason_word(reason.0)
+                        );
                     }
                 }
                 // SAFETY: `w` is the live sender of this callback.

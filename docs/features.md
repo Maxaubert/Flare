@@ -3516,15 +3516,23 @@ wins); output is still polled, not pushed.
     refused by a page script (the page gets an `AbortError`). A picker taken from the person's page on screen (the
     page was the agent's a moment before, or a file system picker) puts "Click the file button again, or drag the
     file onto the page" on the panel's line.
-  - *Print.* A page script makes `window.print()` ask Flare (a DevTools binding) instead of opening the preview. Flare
-    shows the browser's print preview itself for the person's page on screen, and refuses it otherwise (the agent is
-    told, or the panel's line says so). The agent's Control+P is refused before it reaches the page (Control+Shift+P still reaches it, as an app's chord).
+  - *Print.* A page script makes `window.print()` ask Flare instead of opening the preview (it asks with a marked
+    `alert` that the dialog hold answers at once; no DevTools domain but `Page` is turned on, since `Runtime.enable` is
+    a sign bot checks look for). `window.print()` returns at once now, for the person too. Flare shows the browser's
+    print preview itself for the person's page on screen, and refuses it otherwise (the agent is told, or the panel's
+    line says so). The agent's Control+P and Control+Shift+P (the system's print dialog) are
+    refused before they reach the page; with Alt or Meta held too the key reaches it.
   - *Save As* (Control+S, the menu's Save as). Held, and let through only for the person's page on screen; otherwise
-    cancelled and told. An older Runtime without the event keeps its old behaviour.
+    cancelled and told. An older Runtime without the event keeps its old behaviour. The agent's Control+S or Control+Shift+S is only the
+    page's key event (the browser's own keys do not act on a DevTools key), so it starts no Save As.
   - An agent with no call running when the page asks is told on its next look ("Meanwhile, ...", once). A plugin's
     view, a background page and a bar get the same refusals without asking anyone.
-- **Not covered.** A print from a fresh `about:blank` iframe or a cross-process frame the page script does not reach,
-  and the PDF viewer's own print button. The person on screen gets no file system picker (`showOpenFilePicker`); the
+- **Sign-in focus.** The user name field has the keys when the dialog opens (Cancel is the default button). Enter with
+  both fields empty cancels; Enter after typing sends what was typed.
+- **Not covered.** A print from a fresh `about:blank` iframe the page script does not reach, and the PDF viewer's own
+  print button. Not run on the real engine: the client certificate path, Save As, the person's print preview and where
+  the browser's own file picker opens for the person (the e2e window is parked off screen, so these are left to the
+  fake-browser tests). A cross-site iframe's file input is not tried. The person on screen gets no file system picker (`showOpenFilePicker`); the
   page usually offers a file button too. The macOS host is unchanged for these (CEF shows its file chooser as a sheet).
 - **Tests.** `appctl::tests::page_dialog_tests` (fake browser: every kind, the agent's navigate and reload, the
   dismiss in time, the person's dialog, its field and OK-only alert, a dialog whose page went, a closed tab),

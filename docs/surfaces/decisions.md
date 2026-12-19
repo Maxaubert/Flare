@@ -488,7 +488,7 @@ simulator MCP does on a Mac (`ui_describe_all`, `ui_tap`, `ui_type`, `ui_view`) 
   with `GetAsyncKeyState` and `WindowFromPoint` (the window under the pointer must be Flare's, so a click in another window that
   covers the page is not a takeover); the agent's own clicks are browser events and never move a real button. The agent's own key
   presses are marked while in flight, so the hook neither takes them for the person's nor for the app's chords (an agent pressing
-  Ctrl+Shift+P presses it in the page and closes nothing). The e2e cannot send real input, so `WebUserInput` stands in for the
+  Ctrl+Shift+P closes nothing; since 2026-12-19 it is refused, as the browser's print key, rule 1781). The e2e cannot send real input, so `WebUserInput` stands in for the
   person; the unit tests cover the hook and the rectangle maths, and the real mouse path is on the by-hand list.
 - 2026-10-22, stage 4, a call that cannot be served says why and sends nothing: no panel open (`open_page` opens one), the browser
   still starting, the page's process gone, the runtime missing, the panel closed while the call ran (`unavailable`), a ref that is not

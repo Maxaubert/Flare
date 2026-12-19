@@ -783,13 +783,11 @@ fn print_is_shown_for_the_person_on_screen_and_refused_for_the_agent() {
         e.message
     );
     assert_eq!(prints(&slot), 0);
-    // The agent's Control+P never reaches the page.
-    let e = press(&f, &id, "Control+p").try_recv().unwrap().unwrap_err();
-    assert_eq!(e.message, crate::web_ctl::dialogs::PRINT_AGENT);
-    // Control+Shift+P is an app's own chord: it reaches the page.
-    assert!(!crate::web_ctl::dialogs::prints(&AgentOp::Press {
-        key: parse_key("Control+Shift+p").unwrap(),
-    }));
+    // The agent's Control+P and Control+Shift+P (the system's print dialog) never reach the page.
+    for chord in ["Control+p", "Control+P", "Control+Shift+p"] {
+        let e = press(&f, &id, chord).try_recv().unwrap().unwrap_err();
+        assert_eq!(e.message, crate::web_ctl::dialogs::PRINT_AGENT, "{chord}");
+    }
     // The person's page on screen: Flare shows the preview.
     agent_turn(&f, crate::web_ctl::dialogs::AGENT_OWNS_MS + 1_000);
     withheld(&slot, &id, DialogKind::Print);

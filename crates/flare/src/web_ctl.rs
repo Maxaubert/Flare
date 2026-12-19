@@ -2403,7 +2403,7 @@ impl WebCtl {
         if self.agent_meets_dialog(tab, &op, &reply) {
             return;
         }
-        // Control+P opens the browser's print preview, which nothing could answer (rule 1781).
+        // Control+P and Control+Shift+P open the browser's print window, which nothing could answer (rule 1781).
         if dialogs::prints(&op) {
             say(dialogs::PRINT_AGENT);
             return;

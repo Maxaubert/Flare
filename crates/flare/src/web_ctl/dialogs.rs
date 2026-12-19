@@ -24,7 +24,7 @@
 //! - **Client certificate**: never picked; the page goes on with none and the agent or the panel's line says so.
 //! - **File picker, print, Save As**: the browser's own only for the person's page on screen
 //!   ([`WebCtl::person_on_screen`]); otherwise refused, and the agent or the panel's line says so. An agent's
-//!   Control+P is refused before it reaches the page.
+//!   Control+P and Control+Shift+P are refused before they reach the page.
 
 use flare_web::DialogKind;
 
@@ -130,12 +130,16 @@ pub fn dialog_words(d: &PageDialog) -> String {
 pub const PERSON_DIALOG: &str =
     "the page is showing a dialog to the person; wait for them to answer it, then try again";
 
-/// What an agent's Control+P is told: the print preview is a window of the browser's that nothing could answer.
-pub const PRINT_AGENT: &str = "Flare does not print for agents: Control+P opens the browser's print window, which an agent cannot use. Ask the person to print the page";
+/// What an agent's Control+P (or Control+Shift+P) is told: the browser's print window is one that nothing could answer.
+pub const PRINT_AGENT: &str = "Flare does not print for agents: Control+P and Control+Shift+P open the browser's print window, which an agent cannot use. Ask the person to print the page";
 
-/// Is `op` Control+P (print) and nothing else held: Control+Shift+P is a page's or an app's own chord.
+/// Is `op` one of the browser's print keys: Control+P (the print preview) or Control+Shift+P (the system's print
+/// dialog). With Alt or Meta held too it is not, and reaches the page.
 pub fn prints(op: &AgentOp) -> bool {
-    matches!(op, AgentOp::Press { key } if key.modifiers == 2 && key.key.eq_ignore_ascii_case("p"))
+    // The DevTools protocol's modifier bits (Alt 1, Control 2, Meta 4, Shift 8).
+    const CONTROL: u32 = 2;
+    const SHIFT: u32 = 8;
+    matches!(op, AgentOp::Press { key } if key.modifiers & !SHIFT == CONTROL && key.key.eq_ignore_ascii_case("p"))
 }
 
 /// What the agent is told when Flare kept a window of the browser's from its page (rule 1781). `site` is the asking
@@ -646,6 +650,34 @@ mod tests {
         assert_eq!(c.chars().count(), DIALOG_TEXT_MAX + 3);
         assert!(c.ends_with("..."));
         assert_eq!(clean_dialog_text(""), "");
+    }
+
+    #[test]
+    fn control_p_prints_with_or_without_shift_and_not_with_alt_or_meta() {
+        let p = |chord: &str| {
+            prints(&AgentOp::Press {
+                key: flare_surfaces::agent_web::parse_key(chord).unwrap(),
+            })
+        };
+        for chord in [
+            "Control+p",
+            "Control+P",
+            "Control+Shift+p",
+            "Control+Shift+P",
+        ] {
+            assert!(p(chord), "{chord}");
+        }
+        for chord in [
+            "p",
+            "Shift+P",
+            "Control+Alt+p",
+            "Control+Alt+Shift+p",
+            "Control+Meta+p",
+            "Control+s",
+            "Control+Shift+s",
+        ] {
+            assert!(!p(chord), "{chord}");
+        }
     }
 
     #[test]

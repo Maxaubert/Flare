@@ -550,8 +550,14 @@ fn agent_on(ctx: &mut Ctx, app: &mut App, dpi: u32, at: &str) -> Result<(), Stri
         r.is_ok() && r2.is_ok() && typed.as_deref() == Some("\"Bob\""),
         format!("{at}: Control+a then typing without a ref replaces the text ({typed:?})"),
     );
-    // The app's own chords are not reachable through the page: Ctrl+Shift+P is only a key press there.
+    // The app's own chords are not reachable through the page: Ctrl+Shift+O is only a key press there, and
+    // Ctrl+Shift+P is refused (it is the browser's print key too, rule 1781). Neither closes the panel.
     let panels_before = state(app)["controllers"].clone();
+    let o = c.call(
+        Method::BrowserPress,
+        json!({"key": "Control+Shift+o"}),
+        LOAD,
+    );
     let r = c.call(
         Method::BrowserPress,
         json!({"key": "Control+Shift+p"}),
@@ -559,8 +565,10 @@ fn agent_on(ctx: &mut Ctx, app: &mut App, dpi: u32, at: &str) -> Result<(), Stri
     );
     let st = state(app);
     ctx.ok(
-        r.is_ok() && st["controllers"] == panels_before && st["shown"] == json!(true),
-        format!("{at}: the agent pressing the app's chord (Ctrl+Shift+P) does not close the panel"),
+        o.is_ok()
+            && message_of(&r).contains("does not print for agents")
+            && st["controllers"] == panels_before && st["shown"] == json!(true),
+        format!("{at}: the agent pressing the app's chords (Ctrl+Shift+O, Ctrl+Shift+P) does not close the panel ({o:?}, {r:?})"),
     );
     let heard = state(app)["agent"]["keys_heard"].clone();
     ctx.ok(
@@ -1700,6 +1708,25 @@ fn dialogs_on(ctx: &mut Ctx, app: &mut App) -> Result<(), String> {
 
     // ---- the person takes over a dialog held for the agent: Flare's own dialog, Escape cancels ----
     open(ctx, &mut c, "dialogs again", "dialogs.html").map_err(|e| format!("open: {e}"))?;
+    // After the page went to another site and back, the agent's upload is still kept from it.
+    let v2 = c
+        .call(Method::BrowserLook, json!({}), LOAD)
+        .unwrap_or(Value::Null);
+    let up2 = ref_of(&v2, "button", "Upload").unwrap_or_default();
+    let ru = c.call(Method::BrowserClick, json!({ "ref": up2 }), LOAD);
+    let mut note = message_of(&ru);
+    if !note.contains("does not pick files") {
+        let v = c
+            .call(Method::BrowserLook, json!({}), LOAD)
+            .unwrap_or(Value::Null);
+        note = v["flare_note"].as_str().unwrap_or("").to_string();
+    }
+    ctx.ok(
+        note.contains("Flare does not pick files for agents"),
+        format!("after another site the upload is still kept from the agent ({ru:?}, {note:?})"),
+    );
+    // The page stops painting for the agent (`PARK_AWAKE_MS`, 5 s) before the person's part, as after the open alone.
+    std::thread::sleep(Duration::from_millis(5_500));
     let free = ctx.until("the agent's hold to end", 10_000, &mut || {
         state(app)["agent"]["using"] == json!("")
     });
@@ -1802,6 +1829,7 @@ fn dialogs_on(ctx: &mut Ctx, app: &mut App) -> Result<(), String> {
                 .is_some_and(|t| t.starts_with("Sign in to")),
         format!("the person's sign-in is on Flare's own dialog ({d})"),
     );
+    ctx.shot(app, "page-dialogs-sign-in");
     app.session.type_text("ada")?;
     app.session.key("Tab")?;
     app.session.type_text("pw")?;
@@ -1889,11 +1917,21 @@ fn native_windows_kept(
     );
     let ok = told(ctx, c, &rk, "Flare does not pick files for agents");
     ctx.ok(ok, format!("and the agent is told ({rk:?})"));
-    let rc = c.call(Method::BrowserPress, json!({"key": "Control+p"}), LOAD);
-    ctx.ok(
-        message_of(&rc).contains("does not print for agents"),
-        format!("the agent's Control+P is refused ({rc:?})"),
-    );
+    for chord in ["Control+p", "Control+Shift+p"] {
+        let rc = c.call(Method::BrowserPress, json!({ "key": chord }), LOAD);
+        ctx.ok(
+            message_of(&rc).contains("does not print for agents"),
+            format!("the agent's {chord} is refused ({rc:?})"),
+        );
+    }
+    // The agent's Control+S (and Control+Shift+S) reaches the page as its key event only: the browser's own keys do not act on a DevTools
+    // key, so no Save As starts (a Save As from the person's keys or menu is held and let through only on screen).
+    for chord in ["Control+s", "Control+Shift+s"] {
+        let rs = c.call(Method::BrowserPress, json!({ "key": chord }), LOAD);
+        ctx.ok(rs.is_ok(), format!("the agent's {chord} answers ({rs:?})"));
+    }
+    // A window of the browser's would need a moment to come up.
+    std::thread::sleep(Duration::from_millis(1_500));
     ctx.ok(
         crate::proc::visible_top_windows_of(&owners) <= tops,
         "no window of the browser's own opened",

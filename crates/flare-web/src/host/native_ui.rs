@@ -12,8 +12,10 @@
 //! - **File picker**: the DevTools protocol takes it (`Page.setInterceptFileChooserDialog`) unless the window allows
 //!   the browser's own (`allow_native_ui`, the person's page on screen); a taken one is told (`Withheld`). The file
 //!   system pickers (`showOpenFilePicker` and its kin) are always refused by the page script below.
-//! - **Print**: the page script makes `window.print()` ask Flare (a DevTools binding), and Flare shows the preview
-//!   itself for the person's page on screen (`print_ui`).
+//! - **Print**: the page script makes `window.print()` ask Flare instead, and Flare shows the preview itself for the
+//!   person's page on screen (`print_ui`). The script asks with an `alert` that carries a marker ([`ask_of`]), which
+//!   `hold_dialogs` answers at once: no DevTools domain beyond `Page` is turned on (`Runtime.enable` is a sign some
+//!   bot checks look for in the person's browser).
 //!
 //! A plugin's view, a background page and a bar get the same refusals without asking anyone.
 
@@ -25,14 +27,16 @@ use webview2_com::{
 
 use super::*;
 
-/// The DevTools binding the page script calls to say what the page asked for (`print`, `file`).
-const ASK_BINDING: &str = "__flareAsk";
+/// What the page script's `alert` begins with when it asks Flare (`print`, `file` follow): a private-use character no
+/// page writes by chance. A page that writes it only asks for what `window.print()` asks anyway.
+const ASK_MARK: &str = "\u{E000}flare-ask:";
 
 /// Run in every document before its own scripts: `window.print()` asks Flare instead of opening the preview, and the
-/// file system pickers are refused (each says so to Flare). The binding is taken and removed from the page at once.
+/// file system pickers are refused (each says so to Flare). The page's own `alert` is taken first, so a page that
+/// replaces it later cannot stop the ask.
 const GUARD_SCRIPT: &str = r#"(function(){
-var b=null;try{b=window.__flareAsk;delete window.__flareAsk;}catch(e){}
-function ask(w){try{var f=b||window.__flareAsk;if(typeof f==='function')f(w);}catch(e){}}
+var al=null;try{al=window.alert.bind(window);}catch(e){}
+function ask(w){try{if(al)al('\uE000flare-ask:'+w);}catch(e){}}
 try{Object.defineProperty(window,'print',{value:function print(){ask('print');},writable:true,configurable:true});}catch(e){}
 ['showOpenFilePicker','showSaveFilePicker','showDirectoryPicker'].forEach(function(n){
 if(typeof window[n]!=='function')return;
@@ -40,19 +44,25 @@ try{Object.defineProperty(window,n,{value:function(){ask('file');return Promise.
 });
 })();"#;
 
-/// What the page script asked for in a `Runtime.bindingCalled` event's parameters (compact JSON, as the browser
-/// writes it): print or a file picker. Any other binding's call is not Flare's.
-fn binding_ask(json: &str) -> Option<DialogKind> {
-    if !json.contains(&format!("\"name\":\"{ASK_BINDING}\"")) {
-        return None;
+/// What the page script asked Flare for with an `alert` (`hold_dialogs` answers it at once): print or a file
+/// picker. Any other dialog is the page's.
+pub(super) fn ask_of(alert: bool, message: &str) -> Option<DialogKind> {
+    match message.strip_prefix(ASK_MARK)? {
+        "print" if alert => Some(DialogKind::Print),
+        "file" if alert => Some(DialogKind::File),
+        _ => None,
     }
-    if json.contains("\"payload\":\"print\"") {
-        Some(DialogKind::Print)
-    } else if json.contains("\"payload\":\"file\"") {
-        Some(DialogKind::File)
-    } else {
-        None
-    }
+}
+
+/// The page script's marked `alert` (`ask_of`) in a script dialog's event.
+pub(super) fn marked_ask(args: &ICoreWebView2ScriptDialogOpeningEventArgs) -> Option<DialogKind> {
+    let mut kind = COREWEBVIEW2_SCRIPT_DIALOG_KIND(0);
+    // SAFETY: `args` is the live argument of the dialog's callback.
+    let message = unsafe {
+        let _ = args.Kind(&mut kind);
+        get_string(|p| args.Message(p))
+    };
+    ask_of(kind == COREWEBVIEW2_SCRIPT_DIALOG_KIND_ALERT, &message)
 }
 
 /// Calls a DevTools method on `webview` and lets the answer go (a failure is logged).
@@ -131,16 +141,9 @@ impl WebHost {
         self.guard_sign_in(webview, slot, popup, ask);
         guard_certificates(webview, ViewSink::new(&self.sink, slot), popup, ask);
         self.guard_save_as(webview, slot, popup, ask);
-        // The file picker and print go through the DevTools protocol and the page script.
+        // The file picker goes through the DevTools protocol, print and the file system pickers through the script.
         cdp_quiet(webview, "Page.enable", "{}");
         intercept_files(webview, !(ask && self.native_on.contains(&slot.owner)));
-        // A binding's calls are told only while the Runtime domain is on.
-        cdp_quiet(webview, "Runtime.enable", "{}");
-        cdp_quiet(
-            webview,
-            "Runtime.addBinding",
-            &format!("{{\"name\":\"{ASK_BINDING}\"}}"),
-        );
         let script = wide(GUARD_SCRIPT);
         let done =
             AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(|err, _id| {
@@ -161,18 +164,6 @@ impl WebHost {
             sink.send(|tab| WebEvent::Withheld {
                 tab,
                 kind: DialogKind::File,
-                site,
-                popup,
-            });
-        });
-        let sink = ViewSink::new(&self.sink, slot);
-        on_cdp_event(webview, "Runtime.bindingCalled", move |json, site| {
-            let Some(kind) = binding_ask(json) else {
-                return;
-            };
-            sink.send(|tab| WebEvent::Withheld {
-                tab,
-                kind,
                 site,
                 popup,
             });
@@ -348,4 +339,31 @@ fn guard_certificates(webview: &ICoreWebView2, sink: ViewSink, popup: Option<u64
     let mut t = 0i64;
     // SAFETY: the view and the handler are live COM objects; `t` is a valid out value.
     let _ = unsafe { w5.add_ClientCertificateRequested(&h, &mut t) };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_scripts_marked_alert_asks_flare() {
+        assert_eq!(
+            ask_of(true, "\u{E000}flare-ask:print"),
+            Some(DialogKind::Print)
+        );
+        assert_eq!(
+            ask_of(true, "\u{E000}flare-ask:file"),
+            Some(DialogKind::File)
+        );
+        assert_eq!(
+            ask_of(false, "\u{E000}flare-ask:print"),
+            None,
+            "a confirm is the page's"
+        );
+        assert_eq!(ask_of(true, "flare-ask:print"), None);
+        assert_eq!(ask_of(true, "\u{E000}flare-ask:print now"), None);
+        assert_eq!(ask_of(true, "Saved"), None);
+        // The script writes the same marker.
+        assert!(GUARD_SCRIPT.contains("'\\uE000flare-ask:'"));
+    }
 }
