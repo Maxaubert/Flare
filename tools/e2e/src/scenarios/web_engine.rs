@@ -12,7 +12,7 @@
 //! only browser it touches is the one that world's Flare starts, and the reaper ends only processes of that world.
 
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use flare_ctl::Method;
 use flare_diag::reader::read_lines;
@@ -93,8 +93,13 @@ fn rounds(ctx: &mut Ctx, app: &mut App) -> Result<(), String> {
     }
     println!("  note  the slowest open after a close took {slowest} ms");
     // The log has its lines a moment after the calls.
-    std::thread::sleep(Duration::from_millis(1500));
-    let lines = read_lines(&crate::world::logs_dir(&app.profile));
+    let logs = crate::world::logs_dir(&app.profile);
+    ctx.until("the browser's steps to be in the log", 10_000, &mut || {
+        read_lines(&logs)
+            .iter()
+            .any(|l| text(l, "k") == Some("web-engine") && text(l, "step") == Some("reuse"))
+    });
+    let lines = read_lines(&logs);
     let browser_failed = lines
         .iter()
         .filter(|l| text(l, "k") == Some("web-process") && text(l, "process") == Some("browser"))
