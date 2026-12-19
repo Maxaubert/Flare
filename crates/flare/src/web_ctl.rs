@@ -71,6 +71,8 @@ use crate::panel_ctl::PanelCtl;
 
 pub mod arrows;
 pub use arrows::PointReq;
+pub mod dialogs;
+pub use dialogs::PageDialog;
 
 /// Where a person gets the WebView2 Runtime when it is missing (Microsoft's evergreen bootstrapper page).
 pub const RUNTIME_URL: &str = "https://go.microsoft.com/fwlink/p/?LinkId=2124703";
@@ -176,6 +178,9 @@ pub enum WebOut {
         file: String,
         host: String,
     },
+    /// A page's dialog for the person came or went (rule 1781): the window shows `WebCtl::person_dialog` on its
+    /// dialog, or takes it down.
+    PageDialog,
     /// The person's page went to a link to an app: the window asks whether to open it (rule 252). Never sent while an
     /// agent uses the page.
     AppLink {
@@ -567,6 +572,17 @@ struct TabWeb {
     point: Option<arrows::AgentPoint>,
     /// The person's arrow, kept for the agent's next look (rule 255).
     user_arrow: Option<arrows::UserArrow>,
+    /// The page's dialogs the browser holds for an answer, the one asked now first (rule 1781).
+    dialogs: Vec<PageDialog>,
+    /// A dialog of the page is the agent's until then (its last call or answer, `dialogs::AGENT_OWNS_MS`), unless the
+    /// person uses the page first; and who that agent was.
+    agent_owns_until: u64,
+    agent_label: Option<String>,
+    /// What the backend was last told of the browser's own file picker on this page (`dialogs::sync_native_ui`).
+    native_ok: bool,
+    /// What Flare kept from the page while the agent had it and no call was there to hear it: the agent's next look
+    /// is told, once (rule 1781).
+    agent_note: Option<String>,
 }
 
 /// What the agent's input calls answer while a pop-up is open over the page (rule 250).
@@ -611,6 +627,9 @@ struct KeyState {
 
 pub struct WebCtl {
     post: Post,
+    /// A dialog held for the agent went to the person (`dialogs::person_takes_dialogs`): the window hears of it after
+    /// the message.
+    dialogs_moved: bool,
     /// The page's picture in the page box and the input over it (macOS: the backend draws off screen).
     live: live::Live,
     factory: Option<WebFactory>,
@@ -949,6 +968,7 @@ impl WebCtl {
     pub fn new(post: Post) -> Self {
         Self {
             post,
+            dialogs_moved: false,
             live: live::Live::default(),
             factory: None,
             backend: None,
@@ -1445,6 +1465,8 @@ impl WebCtl {
         let shown = self.shown_tab.clone();
         let phase = self.phase;
         let bounds = self.bounds.clone();
+        // The browser's own file picker only for the person's page on screen (rule 1781).
+        self.sync_native_ui();
         let Some(b) = self.backend.as_mut() else {
             return;
         };
@@ -1613,6 +1635,8 @@ impl WebCtl {
     /// tab had a page (its browser view is the caller's to close).
     fn forget_tab(&mut self, tab: &str) -> bool {
         self.arrows_tab_gone(tab);
+        // Its page's dialogs are let go (the window's dialog follows at its next refresh).
+        self.drop_dialogs(tab);
         let Some(t) = self.tabs.remove(tab) else {
             return false;
         };
@@ -2375,6 +2399,15 @@ impl WebCtl {
         let still = !(self.motion)();
         self.cursor.set_still(still);
         self.border.set_still(still);
+        // A dialog on the page: the call answers it, or is told about it, at once (rule 1781).
+        if self.agent_meets_dialog(tab, &op, &reply) {
+            return;
+        }
+        // Control+P opens the browser's print preview, which nothing could answer (rule 1781).
+        if dialogs::prints(&op) {
+            say(dialogs::PRINT_AGENT);
+            return;
+        }
         let Some(t) = self.tabs.get_mut(tab) else {
             // The tab has a web panel (the caller checked) but its page is not made: its tab is behind.
             say("the page is not ready yet; try again in a moment");
@@ -2720,8 +2753,11 @@ impl WebCtl {
             if self.border_tab.as_deref() == Some(tab) {
                 self.border.hide();
             }
+            t.agent_owns_until = 0;
         } else {
             t.hold = Some((a.label.clone(), now + AGENT_HOLD_MS));
+            t.agent_owns_until = now + dialogs::AGENT_OWNS_MS;
+            t.agent_label = Some(a.label.clone());
         }
         // What the page does next (in its next frames) still happens if it is not on screen.
         t.awake_until = now + PARK_AWAKE_MS;
@@ -2731,6 +2767,12 @@ impl WebCtl {
             && let Ok(v) = result.as_mut()
         {
             self.look_gets_arrow(tab, v);
+            // What Flare kept from the page meanwhile (rule 1781), once.
+            if let Some(note) = self.tabs.get_mut(tab).and_then(|t| t.agent_note.take())
+                && let Some(o) = v.as_object_mut()
+            {
+                o.insert("flare_note".into(), json!(note));
+            }
         }
         let _ = a.reply.send(result.map_err(ctl_error));
         self.refresh_key_flags();
@@ -2746,6 +2788,8 @@ impl WebCtl {
         } else if let Some(t) = self.tabs.get_mut(&tab) {
             t.hold = None;
         }
+        // A dialog held for the agent is the person's now (rule 1781).
+        self.person_takes_dialogs(&tab);
         // The person's own input takes the cursor, the border and the agent's arrow away at once, and ends the hold.
         self.arrows_user_input(&tab);
         if self.cursor_tab.as_deref() == Some(tab.as_str()) {
@@ -2755,6 +2799,7 @@ impl WebCtl {
             self.border.hide();
         }
         self.update_cursor();
+        self.sync_native_ui();
     }
 
     /// One turn of the agent timer. False when nothing is left for it to watch.
@@ -2778,6 +2823,19 @@ impl WebCtl {
             && self.tabs.get(&tab).is_some_and(|t| t.agent.is_some())
             && self.phase == Phase::Live
             && real_key_pressed()
+        {
+            self.user_input();
+        }
+        // The person's click or key on a page frozen by a dialog held for the agent: it is the person's to answer.
+        if let (Some(hwnd), Some((tab, rect)), false) =
+            (self.hwnd, self.bounds.clone(), self.splitting)
+            && self
+                .tabs
+                .get(&tab)
+                .is_some_and(|t| t.agent.is_none() && t.dialogs.first().is_some_and(|d| d.agent))
+            && self.shown_tab.as_deref() == Some(tab.as_str())
+            && self.phase == Phase::Live
+            && (real_button_down_over(hwnd, &rect) || (self.has_focus && real_key_pressed()))
         {
             self.user_input();
         }
@@ -2814,9 +2872,11 @@ impl WebCtl {
             }
         }
         self.arrows_tick(now);
+        let dialogs = self.dialogs_tick(now);
         self.update_parked();
         self.update_cursor();
-        self.agent_busy()
+        dialogs
+            || self.agent_busy()
             || self.arrows_busy()
             || self.tabs.values().any(|t| t.hold.is_some() || t.parked)
             || self.cursor.shown()
@@ -3005,6 +3065,15 @@ impl WebCtl {
     // ---- the browser's messages --------------------------------------------------------------------------
 
     pub fn on_msg(&mut self, app: &AppWindow, msg: WebMsg) -> Vec<WebOut> {
+        let mut out = self.on_msg_inner(app, msg);
+        // A dialog held for the agent went to the person: the window shows it (rule 1781).
+        if std::mem::take(&mut self.dialogs_moved) {
+            out.push(WebOut::PageDialog);
+        }
+        out
+    }
+
+    fn on_msg_inner(&mut self, app: &AppWindow, msg: WebMsg) -> Vec<WebOut> {
         match msg {
             WebMsg::Event(e) => self.on_event(app, e),
             WebMsg::Decoded { tab, token, image } => {
@@ -3390,6 +3459,21 @@ impl WebCtl {
                 scheme,
                 site,
             } => out.extend(self.app_link(&tab, uri, scheme, site)),
+            WebEvent::Dialog {
+                tab,
+                id,
+                kind,
+                message,
+                default,
+                site,
+            } => out.extend(self.page_dialog(&tab, id, kind, &message, &default, site)),
+            WebEvent::DialogGone { tab, id } => out.extend(self.page_dialog_gone(&tab, id)),
+            WebEvent::Withheld {
+                tab,
+                kind,
+                site,
+                popup,
+            } => out.extend(self.withheld(&tab, kind, &site, popup)),
             WebEvent::Still { tab, token, png } => {
                 if self.shown_tab.as_deref() == Some(tab.as_str())
                     && let Some((phase, acts)) = web::captured(self.phase, token)
@@ -3427,8 +3511,16 @@ impl WebCtl {
                 if has && self.tabs.get(&tab).is_some_and(|t| t.agent.is_some()) {
                     self.finish_agent(&tab, Err(Job::interrupted()));
                 }
+                // The person's page: a dialog of it is theirs from now on (rule 1781).
+                if has {
+                    self.person_takes_dialogs(&tab);
+                }
             }
             WebEvent::Gone { tab, why } => {
+                if self.tabs.get(&tab).is_some_and(|t| !t.dialogs.is_empty()) {
+                    self.drop_dialogs(&tab);
+                    out.push(WebOut::PageDialog);
+                }
                 self.fail_view(&tab);
                 self.end_agent(&tab, "the page's process ended");
                 self.end_probe(&tab, "the page's process ended");

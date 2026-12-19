@@ -707,6 +707,12 @@ pub const ALL: &[Scenario] = &[
         limit_secs: 120,
     },
     Scenario {
+        name: "agentPageDialogs",
+        group: "web",
+        run: agent_web::agent_page_dialogs,
+        limit_secs: 180,
+    },
+    Scenario {
         name: "mcpBrowser",
         group: "web",
         run: agent_web::mcp_browser,

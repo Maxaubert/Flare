@@ -6350,3 +6350,52 @@ idle sleep stays the keep-awake's (rules 296, 1302); under `--e2e` a counter sta
 options checked on macOS only) and `the_host_holds_app_nap_off_while_a_remote_viewer_follows_a_tab`
 (`ui_tests/agent_flows/remote_flows.rs`). Source: Max, 2026-11-28 ("when i type since it uses ssh, theres a big
 delay"; step 1 approved: measure and quick wins, no push protocol).
+
+## Browser panel: page dialogs (2026-12-19)
+
+1781. **A page's dialog is never the browser's own window, and nothing waits for it on the UI thread.** The web
+panel's, a pop-up's and a mini-app's `alert`, `confirm`, `prompt` and leave-page question (`beforeunload`) are held by
+the backend (WebView2: default script dialogs off, `ScriptDialogOpening` with a deferral, `HeldDialog`, whose drop
+completes it unanswered; macOS: the CEF view's held `Ask::Script` and `Ask::Leave`) and told to the window as
+`WebEvent::Dialog`, answered by `WebBackend::answer_dialog`. A plugin's view keeps its seal (dismissed at once). The
+window decides (`web_ctl::dialogs`): a navigate, back, forward or reload call of the agent's that is waiting answers
+the leave-page question Leave at once, and an agent navigate or open lets any dialog up go first (Leave, else
+Cancel); while the dialog is the agent's (a call or the hold after one, or within `AGENT_OWNS_MS`, 60 s, of its last
+call or answer unless the person used the page since; an answer restarts the hold) the running call ends `unavailable` with the
+kind, the site and the message (one line, 300 characters at most, quotes made single), every later call is told the
+same without reaching the page, `browser_press Enter` answers OK (Leave), `Escape` Cancel (Stay), `browser_type`
+gives a prompt its text, a key with a modifier is no answer, and after `AGENT_DIALOG_MS` (30 s) it is dismissed;
+otherwise Flare's own dialog asks the person for the tab in front only (`AppCtl::sync_page_dialog`: "<site> says" or
+"Leave site?", the message as plain text, OK only for an alert, a text field for a prompt, Cancel first for a confirm
+and the leave question), after the close, busy-sessions, download and app-link questions, and the agent is told the
+person must answer. The person's input on the page (`WebCtl::user_input`, the page taking focus) hands a dialog held
+for the agent to the person, and so does a step in the browser bar (an address, back, forward, reload, stop:
+`WebCtl::person_steps`), which also makes a leave question it raises the person's; with a dialog already up the step
+is not taken until it is answered. The MCP tool splits Flare's words at the last "Nothing else works" so a page's text
+that copies them stays between the page-content markers. A tab closed or a page gone lets its dialogs go. Held by
+`appctl::tests::page_dialog_tests` (every kind, the agent's navigate and reload, the dismiss in time, the person's
+dialog with its field and OK-only alert, a dialog whose page went, a late answer, the 60 s ownership, the takeover, the browser-bar step), `web_ctl::dialogs::tests`, `page_dialog::tests`
+and the e2e scenario `agentPageDialogs` (WebView2, hidden window). Source: Max, 2026-12-19: a session driving the
+browser panel made "some sort of window above the flare window. It's totally invisible, but I can't interact with
+anything" (every click a "not allowed" ding until Escape), and its browser tools timed out. Proven: default script
+dialogs were on for the web panel. Inferred: WebView2's dialog is a window owned by Flare's that disables it, placed
+near the view, which was parked off the screen for the agent.
+The browser's other windows follow the same rule (Windows, `flare_web::host::native_ui`, `web_ctl::dialogs`): a site's
+sign-in (`BasicAuthenticationRequested`) is held as `DialogKind::SignIn` and cancelled unless answered by
+`WebBackend::answer_sign_in`, so the browser's own sign-in window never shows; on the agent's page (the same ownership
+as a dialog) it is cancelled at once and the call or waiting navigation ends `unavailable` naming the site only, never
+the realm; on the person's page Flare's dialog asks for a user name and a hidden password (Cancel the default), and the
+password is never logged, kept or put in `web.state`. A client certificate (`ClientCertificateRequested`) is answered
+with none at once (`SetHandled`, no certificate) and told (`WebEvent::Withheld`). The file picker is taken by the
+DevTools protocol (`Page.setInterceptFileChooserDialog`, `Page.fileChooserOpened`) unless `WebBackend::allow_native_ui`
+says the person's page is on screen (`WebCtl::person_on_screen`: in front, live, not parked, no agent call, hold,
+waiting navigation or `AGENT_OWNS_MS`), synced in `update_parked` before any agent call reaches the page;
+`showOpenFilePicker` and its kin are always refused by the page script. `window.print()` is replaced by the page
+script with a call to a DevTools binding (`__flareAsk`), and Flare shows the preview (`WebBackend::show_print`) only
+for the person's page on screen; the agent's Control+P (no other modifier) is refused. Save As (`SaveAsUIShowing`) is held as
+`DialogKind::SaveAs` and let through only for the person's page on screen. Whatever is kept from the agent's page ends
+its running call or waiting navigation `unavailable`, or else is told on its next look once (`flare_note`). Held by
+the native-window tests in `appctl::tests::page_dialog_tests`, `page_dialog::tests`, the `flare-mcp` look test and
+`agentPageDialogs` (upload, print, file system picker, Control+P, no new window, a sign-in to a local 401 site for
+the agent and for the person). Source: the review of PR #424, 2026-12-19, which listed these as able to freeze Flare
+the same way (not seen in use).

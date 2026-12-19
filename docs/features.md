@@ -3463,3 +3463,73 @@ wins); output is still polled, not pushed.
 - **Not yet.** Output pushed by the host (a protocol change, step 2), the pipe hops' sleeps, and Mac keys (word delete
   and word jumps as a Mac shell reads them). The App Nap hold is compiled for macOS (checked for `aarch64-apple-darwin`
   here) but not run on a Mac.
+
+## Browser panel: page dialogs never block Flare (2026-12-19)
+
+- **The cause.** Proven from the code: the web panel and mini-apps left WebView2's default script dialogs on (only
+  plugin views turned them off). So a page's `alert`, `confirm`, `prompt` or "Leave site?" question was WebView2's own
+  modal window. Inferred, not reproduced on screen: that window is owned by Flare's window and disables it (every
+  click a "not allowed" ding until Escape), and it sits near the page, which is parked off the screen while the agent
+  drives it, so nobody saw it. The page waits for it, so the agent's calls ran out their time ("the page did not
+  answer in time"), and a navigate waited for a load that never came. Likely trigger: the agent navigated away from an
+  edited SQL query (a leave-page question).
+- **Held, never shown by the browser.** The web panel's, a pop-up's and a mini-app's dialogs are held by the browser
+  (WebView2's default dialogs are off; a deferral holds the page) and told to the window. A plugin's view still
+  dismisses them at once. The UI thread never waits for an answer; a closed tab or a page that went lets the page go
+  on.
+- **The agent's navigation leaves.** `browser_navigate`, back, forward and reload answer the leave-page question
+  Leave, so driving a page with unsaved changes never hangs. A dialog already up when the agent navigates or opens a
+  page is let go first.
+- **The agent answers what its clicks raise.** A dialog is the agent's while it uses the page and for 60 s after its
+  last call or answer (`AGENT_OWNS_MS`), unless the person used the page since. The call that raised it ends with its
+  kind, site and message (one line, 300 characters at most); the MCP tool shows the message between the page-content
+  markers. Every later call is told the same at once. An answer starts the agent's hold again, so a dialog right after
+  ("Deleted") is the agent's too. `browser_press Enter` answers OK (or
+  Leave), `Escape` answers Cancel (or Stay), and `browser_type` gives a prompt its text first. Unanswered, it is
+  dismissed after 30 s, so nothing stays blocked.
+- **The person gets Flare's own dialog.** For the page in front, when it is not the agent's, Flare's dialog shows
+  "<site> says" (or "Leave site?") with the page's message as plain text, OK only for an alert, OK and Cancel for the
+  rest, and a text field for a prompt. A confirm and the leave question start on Cancel, so an Enter meant for the
+  terminal never says yes. A tab behind keeps its dialog until it comes to the front. The person's click or key on a
+  page frozen by a dialog held for the agent takes it over: it moves to Flare's dialog. Flare's dialog waits behind the
+  close, busy-sessions, download and app-link questions. An agent call meanwhile is told the person must answer. The
+  page's window hides under Flare's dialog (the frozen page sends no still, so the capture timeout hides it). The text
+  field and the OK-only row were added without a mockup.
+- **macOS.** The CEF view already held these; its script dialogs and leave question now go the same way (no more
+  `NSAlert` sheets for them), so the agent's navigation and answers work as on Windows. File choosers and the page's
+  menu stay sheets and menus. Not compiled or run on a Mac yet (this PC cannot build the Mac target); the CEF probe's
+  dialog checks (`panel.dialogs`, `panel.leave-page`) answer through the new event and are to be run on a Mac.
+- **The browser's other windows (Windows).** Each is a window of the browser's that Flare's own owns, so each could
+  freeze Flare the same way. None opens unless Flare lets it (`flare_web::host::native_ui`, `web_ctl::dialogs`):
+  - *Sign-in* (HTTP basic authentication). The agent's page cancels it at once, and the agent's call (or waiting
+    navigation) is told the site asked for a sign-in: the site's name only, never the server's realm text. The
+    person's page gets Flare's own sign-in dialog: a user name field, a hidden password field, "Sign in" and Cancel,
+    Cancel the default. Escape or Cancel cancels it; the password goes to the browser for that one answer and is never
+    logged, kept or shown in `web.state`. A tab behind keeps it until it comes to the front. Added without a mockup,
+    on the PR's dialog component.
+  - *Client certificate.* Never picked: the page goes on with none at once, and the agent or the panel's line says so.
+  - *File picker.* The browser's own picker is allowed only while the person's page is on screen (in front, live, not
+    parked, no agent call, hold, waiting navigation or 60 s ownership): Flare tells the backend as that changes, and
+    the backend turns the DevTools protocol's file chooser interception off or on. A picker the agent's page raises
+    (a click on an upload button, `input.click()`) is taken, and the agent is told "the page asked for a file; Flare
+    does not pick files for agents". `showOpenFilePicker`, `showSaveFilePicker` and `showDirectoryPicker` are always
+    refused by a page script (the page gets an `AbortError`). A picker taken from the person's page on screen (the
+    page was the agent's a moment before, or a file system picker) puts "Click the file button again, or drag the
+    file onto the page" on the panel's line.
+  - *Print.* A page script makes `window.print()` ask Flare (a DevTools binding) instead of opening the preview. Flare
+    shows the browser's print preview itself for the person's page on screen, and refuses it otherwise (the agent is
+    told, or the panel's line says so). The agent's Control+P is refused before it reaches the page (Control+Shift+P still reaches it, as an app's chord).
+  - *Save As* (Control+S, the menu's Save as). Held, and let through only for the person's page on screen; otherwise
+    cancelled and told. An older Runtime without the event keeps its old behaviour.
+  - An agent with no call running when the page asks is told on its next look ("Meanwhile, ...", once). A plugin's
+    view, a background page and a bar get the same refusals without asking anyone.
+- **Not covered.** A print from a fresh `about:blank` iframe or a cross-process frame the page script does not reach,
+  and the PDF viewer's own print button. The person on screen gets no file system picker (`showOpenFilePicker`); the
+  page usually offers a file button too. The macOS host is unchanged for these (CEF shows its file chooser as a sheet).
+- **Tests.** `appctl::tests::page_dialog_tests` (fake browser: every kind, the agent's navigate and reload, the
+  dismiss in time, the person's dialog, its field and OK-only alert, a dialog whose page went, a closed tab),
+  a late answer and the next dialog, the 60 s ownership, the person taking over), `web_ctl::dialogs::tests`,
+  `page_dialog::tests`, `flare-mcp` browser tests for the words, and the e2e scenario `agentPageDialogs` (real
+  WebView2, parked off-screen window: the agent's upload, print and file system picker are kept and told, Control+P is
+  refused, no new window opens, the agent's navigation to a sign-in is told, and the person signs in on Flare's dialog
+  against a local 401 site). Regression rule 1781.

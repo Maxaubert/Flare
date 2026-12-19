@@ -35,6 +35,10 @@
 //! itself (GPU, utility, a frame) is only logged; a lost renderer ends that panel's page and a lost
 //! browser process ends every page and the environment, so the next open starts fresh.
 //!
+//! A page's `alert`, `confirm`, `prompt` and leave-page question are never the browser's own dialog (a window owned by
+//! Flare's that disables it, rule 1781): the web panel's, a pop-up's and a mini-app's are held (`HeldDialog`) and told
+//! to the window (`WebEvent::Dialog`) until `answer_dialog`; a plugin's are dismissed by its seal.
+//!
 //! For the diagnostics log, each of these (a refusal, a pop-up, a denied permission, a process failure, an ignored
 //! `window.close()`, and on the web panel the chain of sites, a failed load and a certificate error) is also told as
 //! a [`WebEvent::Note`], made here with the sites alone (rules 247, 248). Noting never changes what the browser does.
@@ -81,10 +85,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{BOOL, Interface, PCWSTR, PWSTR};
 
 use crate::backend::{
-    ControllerProbe, KeyFilter, KeyPress, Nav, NoteKind, PopupProbe, Sink, Slot, ViewSink,
-    WebBackend, WebEvent, WebNote,
+    ControllerProbe, DialogKind, KeyFilter, KeyPress, Nav, NoteKind, PopupProbe, Sink, Slot,
+    ViewSink, WebBackend, WebEvent, WebNote,
 };
 use crate::popups::PopupBook;
+
+mod native_ui;
 use crate::seal::{DownloadWall, Seal, plugin_seal};
 
 /// The longest still kept (a PNG of a very large panel).
@@ -283,6 +289,47 @@ struct Download {
 
 type Downloads = Rc<RefCell<HashMap<u64, Download>>>;
 
+/// A page's dialog the browser holds (its own dialog is off, `ScriptDialogOpening`) until the window answers. Letting it
+/// go completes the deferral whatever happened: unanswered, `alert` returns, `confirm` is false, `prompt` is null and
+/// the page stays (the leave-page question). So every way out (the view or pop-up closed, Flare quitting) lets the
+/// page go on, and nothing ever waits for it on the UI thread.
+struct HeldDialog {
+    slot: Slot,
+    /// The pop-up whose page asked (None: the panel's own page).
+    popup: Option<u64>,
+    args: HeldArgs,
+    deferral: ICoreWebView2Deferral,
+}
+
+/// What a held dialog's event gave (`native_ui` holds the sign-in and Save As, rule 1781).
+enum HeldArgs {
+    Script(ICoreWebView2ScriptDialogOpeningEventArgs),
+    /// Cancelled unless signed in: unanswered, the browser would show its own sign-in window.
+    SignIn(ICoreWebView2BasicAuthenticationRequestedEventArgs, bool),
+    /// Cancelled unless let through.
+    SaveAs(ICoreWebView2SaveAsUIShowingEventArgs, bool),
+}
+
+impl Drop for HeldDialog {
+    fn drop(&mut self) {
+        // SAFETY: the event argument and its deferral are live COM objects kept since the callback.
+        unsafe {
+            match &self.args {
+                HeldArgs::SignIn(a, false) => {
+                    let _ = a.SetCancel(true);
+                }
+                HeldArgs::SaveAs(a, false) => {
+                    let _ = a.SetCancel(true);
+                }
+                _ => {}
+            }
+            let _ = self.deferral.Complete();
+        }
+    }
+}
+
+type Dialogs = Rc<RefCell<HashMap<u64, HeldDialog>>>;
+
 /// A request for a file of a mod's page, held by the browser until the worker that reads the file has
 /// answered (the page's request never waits on the UI thread, rule 34).
 struct PendingServe {
@@ -329,6 +376,11 @@ pub struct WebHost {
     serve_live: Arc<AtomicUsize>,
     /// The web panels' pop-ups: requests waiting for their view and, per panel, the open ones (rules 249, 250).
     popups: Popups,
+    /// The pages' dialogs waiting for the window's answer, by id.
+    dialogs: Dialogs,
+    dialog_seq: Rc<Cell<u64>>,
+    /// The tabs whose panel may show the browser's own file picker now (the person's page on screen, rule 1781).
+    native_on: HashSet<String>,
 }
 
 /// Makes a controller on the apps' own private profile (nothing shared with the web panel: no
@@ -452,6 +504,92 @@ impl WebHost {
             served: Arc::new(Mutex::new(VecDeque::new())),
             serve_live: Arc::new(AtomicUsize::new(0)),
             popups: Rc::default(),
+            dialogs: Rc::default(),
+            dialog_seq: Rc::new(Cell::new(0)),
+            native_on: HashSet::new(),
+        }
+    }
+
+    /// The page's dialogs are told to the window and held for its answer (`WebEvent::Dialog`, `answer_dialog`): the
+    /// browser's own are off, since WebView2 shows them as a window owned by Flare's that disables it and sits wherever
+    /// the view is, off the screen when the agent's page is parked (Max, 2026-12-19). `popup` names a pop-up's page.
+    fn hold_dialogs(&self, webview: &ICoreWebView2, slot: &Slot, popup: Option<u64>) {
+        // SAFETY: `webview` is live; settings are plain flags.
+        unsafe {
+            if let Ok(s) = webview.Settings() {
+                let _ = s.SetAreDefaultScriptDialogsEnabled(false);
+            }
+        }
+        let (sink, held_slot) = (ViewSink::new(&self.sink, slot), slot.clone());
+        let (held, seq) = (Rc::clone(&self.dialogs), Rc::clone(&self.dialog_seq));
+        let h = ScriptDialogOpeningEventHandler::create(Box::new(move |_w, args| {
+            let Some(args) = args else { return Ok(()) };
+            // SAFETY: `args` is the live argument of this callback.
+            let Ok(deferral) = (unsafe { args.GetDeferral() }) else {
+                // No way to wait for the answer: dismissed at once (the handler returns without accepting).
+                return Ok(());
+            };
+            let mut kind = COREWEBVIEW2_SCRIPT_DIALOG_KIND(0);
+            // SAFETY: as above.
+            let (message, default, uri) = unsafe {
+                let _ = args.Kind(&mut kind);
+                (
+                    get_string(|p| args.Message(p)),
+                    get_string(|p| args.DefaultText(p)),
+                    get_string(|p| args.Uri(p)),
+                )
+            };
+            let kind = match kind {
+                COREWEBVIEW2_SCRIPT_DIALOG_KIND_CONFIRM => DialogKind::Confirm,
+                COREWEBVIEW2_SCRIPT_DIALOG_KIND_PROMPT => DialogKind::Prompt,
+                COREWEBVIEW2_SCRIPT_DIALOG_KIND_BEFOREUNLOAD => DialogKind::Leave,
+                _ => DialogKind::Alert,
+            };
+            seq.set(seq.get() + 1);
+            let id = seq.get();
+            held.borrow_mut().insert(
+                id,
+                HeldDialog {
+                    slot: held_slot.clone(),
+                    popup,
+                    args: HeldArgs::Script(args.clone()),
+                    deferral,
+                },
+            );
+            sink.send(|tab| WebEvent::Dialog {
+                tab,
+                id,
+                kind,
+                message,
+                default,
+                site: site_of(&uri),
+            });
+            Ok(())
+        }));
+        let mut token = 0i64;
+        // SAFETY: `webview` and the handler are live COM objects; `token` is a valid out value.
+        if unsafe { webview.add_ScriptDialogOpening(&h, &mut token) }.is_err() {
+            log::warn!("a page's dialogs could not be held; they are dismissed");
+        }
+    }
+
+    /// Lets go of the held dialogs `gone` picks, unanswered (the page goes on), and tells the window each is over.
+    fn drop_dialogs(&self, gone: impl Fn(&HeldDialog) -> bool) {
+        let ended: Vec<(u64, HeldDialog)> = {
+            let mut d = self.dialogs.borrow_mut();
+            let ids: Vec<u64> = d
+                .iter()
+                .filter(|(_, h)| gone(h))
+                .map(|(id, _)| *id)
+                .collect();
+            ids.into_iter()
+                .filter_map(|id| d.remove(&id).map(|h| (id, h)))
+                .collect()
+        };
+        for (id, h) in ended {
+            let slot = h.slot.clone();
+            drop(h);
+            ViewSink::new(&self.sink, &slot).send(|tab| WebEvent::DialogGone { tab, id });
         }
     }
 
@@ -772,6 +910,13 @@ impl WebHost {
                 self.seal_plugin_view(&webview, a, slot, plugin_seal(slot.kind))?;
             }
         }
+        // The web panel's and a mini-app's dialogs are the window's to show or the agent's to answer, never the
+        // browser's own window (a plugin's are dismissed by its seal).
+        if !plugin {
+            self.hold_dialogs(&webview, slot, None);
+        }
+        // The browser's other windows (sign-in, certificate, file picker, print, Save As) are Flare's to allow.
+        self.guard_native_ui(&webview, slot, None);
         for (host, folder) in &self.virtual_hosts {
             if let Ok(w3) = webview.cast::<ICoreWebView2_3>() {
                 let (h, f) = (wide(host), wide(&folder.to_string_lossy()));
@@ -1174,6 +1319,9 @@ impl WebHost {
             }
         }
         cancel_downloads_at_once(&webview)?;
+        // A pop-up's dialogs are asked in the panel as its page's are.
+        self.hold_dialogs(&webview, slot, Some(id));
+        self.guard_native_ui(&webview, slot, Some(id));
         let mut token = 0i64;
         // A pop-up's app links are asked about as the panel's are (a bank's page opens its app from the pop-up), with a
         // memory of its own (rule 252).
@@ -2220,12 +2368,16 @@ impl Drop for WebHost {
         self.cancel_downloads(None);
         self.cancel_serves(None);
         self.close_popups(None);
+        // Let go outside the borrow: completing a deferral may run the page on at once.
+        let held = std::mem::take(&mut *self.dialogs.borrow_mut());
+        drop(held);
     }
 }
 
 impl WebHost {
     /// Closes the slot's view and frees its controller; the browser environment stays. Its pop-ups go with it.
     fn drop_view(&mut self, slot: &Slot) {
+        self.drop_dialogs(|h| h.slot == *slot);
         self.cancel_downloads(Some(slot));
         self.cancel_serves(Some(slot));
         if self.close_popups(Some(slot)) {
@@ -2380,6 +2532,7 @@ impl WebHost {
         let Some((slot, live, top)) = closed else {
             return;
         };
+        self.drop_dialogs(|h| h.popup == Some(id));
         live.shut();
         if top {
             self.show_front(&slot);
@@ -2594,6 +2747,9 @@ impl WebBackend for WebHost {
     }
 
     fn close_all(&mut self) {
+        // Let go outside the borrow: completing a deferral may run the page on at once.
+        let held = std::mem::take(&mut *self.dialogs.borrow_mut());
+        drop(held);
         self.cancel_downloads(None);
         self.cancel_serves(None);
         self.close_popups(None);
@@ -2606,6 +2762,42 @@ impl WebBackend for WebHost {
 
     fn answer_download(&mut self, id: u64, save: bool) {
         self.finish_download(id, save);
+    }
+
+    fn answer_dialog(&mut self, id: u64, accept: bool, text: &str) {
+        let Some(mut h) = self.dialogs.borrow_mut().remove(&id) else {
+            return;
+        };
+        match &mut h.args {
+            HeldArgs::Script(a) if accept => {
+                let text = wide(text);
+                // SAFETY: the event argument is a live COM object kept since the callback; `text` is NUL-terminated
+                // and outlives the call. The deferral completes when `h` drops.
+                unsafe {
+                    let _ = a.SetResultText(PCWSTR(text.as_ptr()));
+                    let _ = a.Accept();
+                }
+            }
+            HeldArgs::SaveAs(_, through) => *through = accept,
+            // A sign-in is answered by `answer_sign_in`; here it is cancelled.
+            _ => {}
+        }
+        drop(h);
+    }
+
+    fn answer_sign_in(&mut self, id: u64, user: &str, password: &str) {
+        let Some(h) = self.dialogs.borrow_mut().remove(&id) else {
+            return;
+        };
+        native_ui::sign_in(h, user, password);
+    }
+
+    fn allow_native_ui(&mut self, tab: &str, on: bool) {
+        self.native_on(tab, on);
+    }
+
+    fn show_print(&mut self, tab: &str, popup: Option<u64>) {
+        self.print_ui(tab, popup);
     }
 
     fn runtime_checked(&mut self, result: Result<String, String>) {
