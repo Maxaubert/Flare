@@ -38,6 +38,12 @@ pub const DIALOG_TEXT_MAX: usize = 300;
 /// the page meanwhile (an agent's turn between two calls is often longer than the hold).
 pub const AGENT_OWNS_MS: u64 = 60_000;
 
+/// The browser's status of a navigation that ended because the site asks for a sign-in
+/// (`COREWEBVIEW2_WEB_ERROR_STATUS_VALID_AUTHENTICATION_CREDENTIALS_REQUIRED`); the browser starts it once more.
+pub(super) const AUTH_REQUIRED: &str = "17";
+/// The longest an agent's navigation waits for its cancelled sign-in to end before the agent is told anyway.
+pub const SIGN_IN_END_MS: u64 = 2_000;
+
 /// A page's dialog held for an answer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PageDialog {
@@ -422,9 +428,20 @@ impl WebCtl {
             log::info!("a page's dialog the agent did not answer was dismissed");
             self.answer_first_dialog(&tab, false, None);
         }
-        self.tabs
-            .values()
-            .any(|t| t.dialogs.iter().any(|d| d.agent))
+        // A cancelled sign-in whose navigation did not end in time: the agent is told now.
+        for t in self.tabs.values_mut() {
+            let due = |p: &mut Pending| p.told.as_ref().is_some_and(|(_, until)| now >= *until);
+            if let Some(p) = t.pending.take_if(due)
+                && let Some((words, _)) = p.told
+            {
+                t.loading = false;
+                let _ = p.reply.send(Err(CtlError::new(code::UNAVAILABLE, words)));
+            }
+        }
+        self.tabs.values().any(|t| {
+            t.dialogs.iter().any(|d| d.agent)
+                || t.pending.as_ref().is_some_and(|p| p.told.is_some())
+        })
     }
 
     /// The dialog waiting for the person on the page in front: what Flare's dialog shows. A tab behind keeps its page
@@ -582,7 +599,16 @@ impl WebCtl {
         }
         let words = withheld_agent_words(kind, site);
         let mut told = false;
-        if let Some(p) = t.pending.take() {
+        // A cancelled sign-in leaves its navigation to end (some ms): an agent told before that sends the page
+        // somewhere at once, and the browser drops that navigation with the old one. So it is told at the end.
+        let ends = kind == DialogKind::SignIn;
+        if let Some(p) = t.pending.as_mut().filter(|p| ends && p.nav.is_some()) {
+            if p.told.is_none() {
+                p.told = Some((words.clone(), now + SIGN_IN_END_MS));
+            }
+            told = true;
+            self.ensure_agent_timer();
+        } else if let Some(p) = t.pending.take() {
             t.loading = false;
             told = true;
             out.push(WebOut::Settle {
@@ -591,7 +617,7 @@ impl WebCtl {
                 result: Err(CtlError::new(code::UNAVAILABLE, words.clone())),
             });
         }
-        if t.agent.is_some() {
+        if self.tabs.get(tab).is_some_and(|t| t.agent.is_some()) {
             told = true;
             self.finish_agent(
                 tab,

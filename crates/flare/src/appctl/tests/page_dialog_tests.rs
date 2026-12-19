@@ -619,6 +619,69 @@ fn a_sign_in_on_the_agents_page_is_cancelled_and_the_agent_is_told_the_site_only
     );
 }
 
+/// An agent's navigation to a site that asks for a sign-in, up to the cancelled sign-in.
+fn navigation_to_a_sign_in(f: &Fx, slot: &Slot, id: &str) -> (Answer, String) {
+    let url = "https://flare-test.local/secret".to_string();
+    let rx = ask(
+        f,
+        CtlOp::BrowserNavigate {
+            tab: id.into(),
+            to: NavTo::Url(url.clone()),
+        },
+    );
+    fake(slot).say(WebEvent::Loading {
+        tab: id.into(),
+        url: url.clone(),
+        nav: 80,
+    });
+    dialog(slot, id, 104, DialogKind::SignIn, "");
+    f.pump();
+    assert_eq!(answers(slot).last(), Some(&(104, false, String::new())));
+    (rx, url)
+}
+
+#[test]
+fn a_navigation_to_a_sign_in_is_told_once_the_cancelled_navigation_has_ended() {
+    let (f, _h, _) = live(Opts::default());
+    let slot = with_fake(&f);
+    let id = up(&f, &slot);
+    let (rx, url) = navigation_to_a_sign_in(&f, &slot, &id);
+    let ended = |nav: u64, status: &str| {
+        fake(&slot).say(WebEvent::Loaded {
+            tab: id.clone(),
+            url: url.clone(),
+            ok: false,
+            status: status.into(),
+            nav,
+        });
+        f.pump();
+    };
+    // The site's "sign in" ends the first one, and the browser starts it again: the agent is not told yet, or its
+    // next navigation would be dropped with this one.
+    ended(80, "17");
+    assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
+    fake(&slot).say(WebEvent::Loading {
+        tab: id.clone(),
+        url: url.clone(),
+        nav: 81,
+    });
+    ended(81, "9");
+    let e = rx.try_recv().unwrap().unwrap_err();
+    assert!(e.message.contains("asked for a sign-in"), "{}", e.message);
+}
+
+#[test]
+fn a_navigation_to_a_sign_in_that_never_ends_is_told_in_time() {
+    let (f, _h, _) = live(Opts::default());
+    let slot = with_fake(&f);
+    let id = up(&f, &slot);
+    let (rx, _) = navigation_to_a_sign_in(&f, &slot, &id);
+    assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
+    agent_turn(&f, crate::web_ctl::dialogs::SIGN_IN_END_MS + 100);
+    let e = rx.try_recv().unwrap().unwrap_err();
+    assert!(e.message.contains("asked for a sign-in"), "{}", e.message);
+}
+
 #[test]
 fn a_sign_in_on_the_persons_page_is_flares_dialog_with_a_hidden_password() {
     let (f, _h, _) = live(Opts::default());

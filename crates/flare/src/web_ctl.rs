@@ -313,6 +313,9 @@ struct Pending {
     /// The address the page was on when the call began: a same-document entry answers a call with no
     /// address only when it moved the page off this one.
     from: String,
+    /// The page's sign-in was cancelled: the words the call ends with, and when at the latest
+    /// ([`dialogs::SIGN_IN_END_MS`]). It waits for the cancelled navigation to end first.
+    told: Option<(String, u64)>,
 }
 
 /// A diagram page that has loaded: its tab, the call waiting and what the load said.
@@ -2203,6 +2206,7 @@ impl WebCtl {
             nav: None,
             diagram,
             from: t.url.clone(),
+            told: None,
         };
         if let Some(old) = t.pending.replace(pending) {
             let _ = old.reply.send(Err(CtlError::new(
@@ -3314,13 +3318,25 @@ impl WebCtl {
                         status,
                     };
                     t.last = Some(settled.clone());
-                    if t.pending.as_ref().is_some_and(|p| p.nav == Some(nav)) {
+                    // A cancelled sign-in ends its navigation twice: the site's "sign in" first, then the one the
+                    // browser gave up. Only then can the agent's next navigation start without being cut off.
+                    let between = settled.status == dialogs::AUTH_REQUIRED;
+                    if t.pending
+                        .as_ref()
+                        .is_some_and(|p| p.nav == Some(nav) && !(between && p.told.is_some()))
+                    {
                         let p = t.pending.take().expect("checked just above");
                         // A call whose caller has given up (past its deadline) is let go.
                         if Instant::now() <= p.deadline {
                             if p.diagram && ok {
                                 // Loaded is not drawn: the page is asked, and its answer is the call's.
                                 diagram_ask = Some((tab.clone(), p.reply, settled));
+                            } else if let Some((words, _)) = p.told {
+                                out.push(WebOut::Settle {
+                                    reply: p.reply,
+                                    tab: tab.clone(),
+                                    result: Err(CtlError::new(code::UNAVAILABLE, words)),
+                                });
                             } else if p.diagram {
                                 out.push(WebOut::Settle {
                                     reply: p.reply,

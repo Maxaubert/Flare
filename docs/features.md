@@ -3502,7 +3502,9 @@ wins); output is still polled, not pushed.
 - **The browser's other windows (Windows).** Each is a window of the browser's that Flare's own owns, so each could
   freeze Flare the same way. None opens unless Flare lets it (`flare_web::host::native_ui`, `web_ctl::dialogs`):
   - *Sign-in* (HTTP basic authentication). The agent's page cancels it at once, and the agent's call (or waiting
-    navigation) is told the site asked for a sign-in: the site's name only, never the server's realm text. The
+    navigation) is told the site asked for a sign-in: the site's name only, never the server's realm text. A waiting
+    navigation is told when the cancelled one has ended (2 s at most): told sooner, the agent's next navigation could
+    start while the old one still ended, and the browser dropped both. The
     person's page gets Flare's own sign-in dialog: a user name field, a hidden password field, "Sign in" and Cancel,
     Cancel the default. Escape or Cancel cancels it; the password goes to the browser for that one answer and is never
     logged, kept or shown in `web.state`. A tab behind keeps it until it comes to the front. Added without a mockup,
@@ -3534,6 +3536,9 @@ wins); output is still polled, not pushed.
   the browser's own file picker opens for the person (the e2e window is parked off screen, so these are left to the
   fake-browser tests). A cross-site iframe's file input is not tried. The person on screen gets no file system picker (`showOpenFilePicker`); the
   page usually offers a file button too. The macOS host is unchanged for these (CEF shows its file chooser as a sheet).
+- **A browser crash that is not this feature's.** WebView2 159.0.4402.55 sometimes ends by itself about 4 s after it
+  starts (exit `0xc0000005`, now in the log): in 10 of 441 launches of `main` and 13 of 443 of this branch, on an idle
+  page with no dialog (2026-12-19). `agentPageDialogs` then fails with "the page's process ended".
 - **Tests.** `appctl::tests::page_dialog_tests` (fake browser: every kind, the agent's navigate and reload, the
   dismiss in time, the person's dialog, its field and OK-only alert, a dialog whose page went, a closed tab),
   a late answer and the next dialog, the 60 s ownership, the person taking over), `web_ctl::dialogs::tests`,
