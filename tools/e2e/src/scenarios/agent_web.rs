@@ -89,11 +89,34 @@ fn agent_root(ctx: &mut Ctx) -> Result<PathBuf, String> {
         ("covered.html", COVERED),
         ("target.html", TARGET),
         ("hostile.html", HOSTILE),
+        ("dialogs.html", DIALOGS),
     ] {
         fs::write(root.join(name), text).map_err(|e| format!("write {name}: {e}"))?;
     }
     Ok(root)
 }
+
+/// Every kind of page dialog (rule 1781): an alert, a confirm and a prompt that say what they were answered, and a
+/// field that, once typed in, makes leaving the page ask "Leave site?" (`beforeunload`).
+const DIALOGS: &str = r##"<!doctype html><html><head><meta charset="utf-8"><title>Dialog page</title></head>
+<body style="font:18px sans-serif"><h1>Dialogs</h1>
+<label>Name <input id="name" aria-label="Name"></label>
+<button id="al" onclick="alert('Saved');say('alert done')">Alert</button>
+<button id="co" onclick="say('confirm '+confirm('Delete the table?'))">Confirm</button>
+<button id="pr" onclick="say('prompt '+prompt('Your name?','Max'))">Prompt</button>
+<a id="away" href="target.html">Away</a>
+<input type="file" id="f" aria-label="Attachment" onchange="say('file chosen')">
+<button id="up" onclick="document.getElementById('f').click()">Upload</button>
+<button id="pt" onclick="print();say('print returned')">Print</button>
+<button id="pk" onclick="showOpenFilePicker().then(function(){say('picked')},function(e){say('picker '+e.name)})">Pick</button>
+<button id="px" onclick="say('command '+document.execCommand('print'))">Print command</button>
+<button id="pw" onclick="var w=window.open('','p','width=300,height=200');w.document.write('hi');w.print();w.close();say('pop-up printed')">Print pop-up</button>
+<button id="sh" onclick="navigator.mediaDevices.getDisplayMedia({video:true}).then(function(){say('shared')},function(e){say('share '+e.name)})">Share</button>
+<iframe id="sb" sandbox="allow-scripts" style="position:fixed;right:0;top:0;width:60px;height:40px;border:0" srcdoc="<body style='margin:0'><input type='file' id='f' hidden><button style='width:60px;height:40px' onclick='document.getElementById(&quot;f&quot;).click()'>Own</button>"></iframe>
+<div id="out" role="status">ready</div>
+<script>function say(t){document.getElementById('out').textContent=t}
+document.getElementById('name').addEventListener('input',function(){window.onbeforeunload=function(e){e.preventDefault();e.returnValue='';return ''}});</script>
+</body></html>"##;
 
 fn element<'a>(look: &'a Value, role: &str, name: &str) -> Option<&'a Value> {
     look["elements"]
@@ -540,8 +563,14 @@ fn agent_on(ctx: &mut Ctx, app: &mut App, dpi: u32, at: &str) -> Result<(), Stri
         r.is_ok() && r2.is_ok() && typed.as_deref() == Some("\"Bob\""),
         format!("{at}: Control+a then typing without a ref replaces the text ({typed:?})"),
     );
-    // The app's own chords are not reachable through the page: Ctrl+Shift+P is only a key press there.
+    // The app's own chords are not reachable through the page: Ctrl+Shift+O is only a key press there, and
+    // Ctrl+Shift+P is refused (it is the browser's print key too, rule 1781). Neither closes the panel.
     let panels_before = state(app)["controllers"].clone();
+    let o = c.call(
+        Method::BrowserPress,
+        json!({"key": "Control+Shift+o"}),
+        LOAD,
+    );
     let r = c.call(
         Method::BrowserPress,
         json!({"key": "Control+Shift+p"}),
@@ -549,8 +578,10 @@ fn agent_on(ctx: &mut Ctx, app: &mut App, dpi: u32, at: &str) -> Result<(), Stri
     );
     let st = state(app);
     ctx.ok(
-        r.is_ok() && st["controllers"] == panels_before && st["shown"] == json!(true),
-        format!("{at}: the agent pressing the app's chord (Ctrl+Shift+P) does not close the panel"),
+        o.is_ok()
+            && message_of(&r).contains("does not print for agents")
+            && st["controllers"] == panels_before && st["shown"] == json!(true),
+        format!("{at}: the agent pressing the app's chords (Ctrl+Shift+O, Ctrl+Shift+P) does not close the panel ({o:?}, {r:?})"),
     );
     let heard = state(app)["agent"]["keys_heard"].clone();
     ctx.ok(
@@ -1490,4 +1521,596 @@ fn mcp_on(ctx: &mut Ctx, app: &mut App, exe: &Path) -> Result<(), String> {
         "the panel shows the web page the agent used",
     );
     Ok(())
+}
+
+// ---- agentPageDialogs (rule 1781) ----
+
+/// A page's dialogs in the real browser: never the browser's own window. The agent's click that raises one is answered
+/// with the dialog's kind and text, the agent answers it with Enter or Escape (a prompt's text by typing), the agent's
+/// navigation answers the leave-page question Leave and finishes, and with no agent the person gets Flare's dialog.
+pub fn agent_page_dialogs(ctx: &mut Ctx) -> Result<(), String> {
+    let root = agent_root(ctx)?;
+    let mut app = launch_with(ctx, &root, 96, &[])?;
+    let r = dialogs_on(ctx, &mut app);
+    let left = app.close();
+    ctx.ok(left, "the app quits by itself");
+    r
+}
+
+/// The page's `#out` once it says `want` (each read is a script round trip), or what it last said.
+fn wait_out(ctx: &mut Ctx, app: &mut App, want: &str) -> String {
+    let mut t = String::new();
+    for _ in 0..30 {
+        t = out_text(ctx, app);
+        if t == want {
+            break;
+        }
+    }
+    t
+}
+
+/// The error message of a call, or "".
+fn message_of(r: &Result<Value, ClientError>) -> String {
+    match r {
+        Err(ClientError::Remote(e)) => e.message.clone(),
+        _ => String::new(),
+    }
+}
+
+fn dialogs_on(ctx: &mut Ctx, app: &mut App) -> Result<(), String> {
+    app.session.call(&Request::Resize {
+        w: 1000.0,
+        h: 640.0,
+    })?;
+    prompt(app)?;
+    let (pipe, _, token) = channel_of(app)?;
+    let mut c = hello(&pipe, &token).map_err(|e| format!("hello: {e}"))?;
+    open(ctx, &mut c, "dialogs", "dialogs.html").map_err(|e| format!("open: {e}"))?;
+    let mut v = Value::Null;
+    let listed = ctx.until("the dialog page to be listed", 15_000, &mut || {
+        v = c
+            .call(Method::BrowserLook, json!({}), LOAD)
+            .unwrap_or(Value::Null);
+        ref_of(&v, "button", "Confirm").is_some()
+    });
+    ctx.ok(listed, format!("the page's buttons are listed ({v})"));
+    let r = |name: &str, role: &str| ref_of(&v, role, name).unwrap_or_default();
+    let (al, co, pr, name, away) = (
+        r("Alert", "button"),
+        r("Confirm", "button"),
+        r("Prompt", "button"),
+        r("Name", "textbox"),
+        r("Away", "link"),
+    );
+    let (up, pt, pk) = (
+        r("Upload", "button"),
+        r("Print", "button"),
+        r("Pick", "button"),
+    );
+    let quick = Duration::from_secs(15);
+
+    // ---- confirm: the click is answered with the dialog, any other call too, and Escape is Cancel ----
+    let t0 = Instant::now();
+    let rc = c.call(Method::BrowserClick, json!({ "ref": co }), LOAD);
+    let m = message_of(&rc);
+    ctx.ok(
+        code_of(&rc) == "unavailable"
+            && m.contains("confirm dialog")
+            && m.contains("Delete the table?")
+            && t0.elapsed() < quick,
+        format!("a click that raises a confirm is answered at once with it ({rc:?})"),
+    );
+    let st = state(app);
+    ctx.ok(
+        st["dialogs"][0]["kind"] == json!("confirm") && st["dialogs"][0]["agent"] == json!(true),
+        format!("the browser holds it for the agent ({})", st["dialogs"]),
+    );
+    let rl = c.call(Method::BrowserLook, json!({}), LOAD);
+    ctx.ok(
+        message_of(&rl).contains("confirm dialog"),
+        format!("a look meanwhile is told the same, never a timeout ({rl:?})"),
+    );
+    let rp = c.call(Method::BrowserPress, json!({"key": "Escape"}), LOAD);
+    ctx.ok(
+        rp.as_ref()
+            .is_ok_and(|v| v["dialog"] == json!("confirm") && v["answer"] == json!("cancel")),
+        format!("Escape answers Cancel ({rp:?})"),
+    );
+    let mut t = wait_out(ctx, app, "confirm false");
+    ctx.ok(t == "confirm false", format!("the page got false ({t:?})"));
+
+    // ---- prompt: the typed text is its answer ----
+    let rc = c.call(Method::BrowserClick, json!({ "ref": pr }), LOAD);
+    ctx.ok(
+        message_of(&rc).contains("prompt dialog"),
+        format!("a prompt is told ({rc:?})"),
+    );
+    let rt = c.call(Method::BrowserType, json!({"text": "Ada"}), LOAD);
+    ctx.ok(
+        rt.as_ref().is_ok_and(|v| v["dialog"] == json!("prompt")),
+        format!("typing gives the prompt its answer ({rt:?})"),
+    );
+    let rp = c.call(Method::BrowserPress, json!({"key": "Enter"}), LOAD);
+    ctx.ok(rp.is_ok(), format!("Enter answers OK ({rp:?})"));
+    t = wait_out(ctx, app, "prompt Ada");
+    ctx.ok(
+        t == "prompt Ada",
+        format!("the page got the typed text ({t:?})"),
+    );
+
+    // ---- alert ----
+    let rc = c.call(Method::BrowserClick, json!({ "ref": al }), LOAD);
+    ctx.ok(
+        message_of(&rc).contains("alert dialog") && message_of(&rc).contains("Saved"),
+        format!("an alert is told ({rc:?})"),
+    );
+    let rp = c.call(Method::BrowserPress, json!({"key": "Enter"}), LOAD);
+    ctx.ok(rp.is_ok(), format!("Enter closes it ({rp:?})"));
+    t = wait_out(ctx, app, "alert done");
+    ctx.ok(t == "alert done", format!("the page went on ({t:?})"));
+
+    // ---- the browser's other windows: a file picker, print and a file system picker never open for the agent ----
+    native_windows_kept(ctx, app, &mut c, &up, &pt, &pk);
+    let (px, pw) = (r("Print command", "button"), r("Print pop-up", "button"));
+    other_ways_kept(ctx, app, &mut c, &px, &pw);
+    let rs = c.call(
+        Method::BrowserClick,
+        json!({ "ref": r("Share", "button") }),
+        LOAD,
+    );
+    let ok = told(
+        ctx,
+        &mut c,
+        &rs,
+        "Flare does not share the screen for agents",
+    );
+    t = wait_out(ctx, app, "share NotAllowedError");
+    ctx.ok(
+        ok && t.starts_with("share "),
+        format!("a screen share is refused and told ({t:?}, {rs:?})"),
+    );
+
+    // ---- the leave-page question: the agent's click away is told, Escape stays ----
+    let rc = c.call(Method::BrowserClick, json!({ "ref": name }), LOAD);
+    ctx.ok(rc.is_ok(), format!("the field is clicked ({rc:?})"));
+    let rt = c.call(Method::BrowserType, json!({"text": "edited"}), LOAD);
+    ctx.ok(rt.is_ok(), format!("the field is edited ({rt:?})"));
+    let rc = c.call(Method::BrowserClick, json!({ "ref": away }), LOAD);
+    let asked = message_of(&rc).contains("leave-page dialog");
+    let mut held = asked;
+    if !asked {
+        // The click may answer before the browser asks: the question comes to the page's next call.
+        held = ctx.until("the leave question to be held", 10_000, &mut || {
+            state(app)["dialogs"][0]["kind"] == json!("leave-page")
+        });
+    }
+    ctx.ok(
+        held,
+        format!("leaving the edited page asks the agent ({rc:?})"),
+    );
+    let rp = c.call(Method::BrowserPress, json!({"key": "Escape"}), LOAD);
+    ctx.ok(rp.is_ok(), format!("Escape stays ({rp:?})"));
+    let url = state(app)["url"].as_str().unwrap_or("").to_string();
+    ctx.ok(
+        url.ends_with("/dialogs.html"),
+        format!("the page stayed ({url})"),
+    );
+
+    // ---- the agent's navigate answers it Leave and finishes ----
+    let t0 = Instant::now();
+    let rn = c.call(
+        Method::BrowserNavigate,
+        json!({ "url": format!("{HOST}/target.html") }),
+        LOAD,
+    );
+    ctx.ok(
+        rn.as_ref().is_ok_and(|v| {
+            v["loaded"] == json!(true)
+                && v["url"]
+                    .as_str()
+                    .is_some_and(|u| u.ends_with("/target.html"))
+        }) && t0.elapsed() < quick,
+        format!(
+            "browser.navigate away from the edited page leaves and loads, in {:?} ({rn:?})",
+            t0.elapsed()
+        ),
+    );
+    let st = state(app);
+    ctx.ok(
+        st["dialogs"].as_array().is_some_and(Vec::is_empty),
+        format!("nothing is held after it ({})", st["dialogs"]),
+    );
+
+    // ---- a site's sign-in: the agent's navigation is told the site asked, and no sign-in window opens ----
+    let site = SignInSite::start()?;
+    let t0 = Instant::now();
+    let rn = c.call(Method::BrowserNavigate, json!({ "url": site.url() }), LOAD);
+    let m = message_of(&rn);
+    ctx.ok(
+        code_of(&rn) == "unavailable" && m.contains("asked for a sign-in") && t0.elapsed() < quick,
+        format!("the agent's navigation to a sign-in is told at once ({rn:?})"),
+    );
+    let st = state(app);
+    ctx.ok(
+        st["dialogs"].as_array().is_some_and(Vec::is_empty)
+            && probe(app, "app.state", Value::Null)["dialog"]["open"] != json!(true),
+        format!("nothing is held or shown for it ({})", st["dialogs"]),
+    );
+
+    // ---- the person takes over a dialog held for the agent: Flare's own dialog, Escape cancels ----
+    open(ctx, &mut c, "dialogs again", "dialogs.html").map_err(|e| format!("open: {e}"))?;
+    // After the page went to another site and back, the agent's upload is still kept from it.
+    let v2 = c
+        .call(Method::BrowserLook, json!({}), LOAD)
+        .unwrap_or(Value::Null);
+    let up2 = ref_of(&v2, "button", "Upload").unwrap_or_default();
+    let ru = c.call(Method::BrowserClick, json!({ "ref": up2 }), LOAD);
+    let mut note = message_of(&ru);
+    if !note.contains("does not pick files") {
+        let v = c
+            .call(Method::BrowserLook, json!({}), LOAD)
+            .unwrap_or(Value::Null);
+        note = v["flare_note"].as_str().unwrap_or("").to_string();
+    }
+    ctx.ok(
+        note.contains("Flare does not pick files for agents"),
+        format!("after another site the upload is still kept from the agent ({ru:?}, {note:?})"),
+    );
+    // The page stops painting for the agent (`PARK_AWAKE_MS`, 5 s) before the person's part, as after the open alone.
+    std::thread::sleep(Duration::from_millis(5_500));
+    let free = ctx.until("the agent's hold to end", 10_000, &mut || {
+        state(app)["agent"]["using"] == json!("")
+    });
+    ctx.ok(free, "the agent's hold ends");
+    // Soon after the agent's last call the page is still the agent's: the dialog waits for it, off the person's screen.
+    script(
+        ctx,
+        app,
+        "setTimeout(function(){say('person '+confirm('Keep it?'))},50);1",
+    );
+    let held = ctx.until("the dialog to be held for the agent", 10_000, &mut || {
+        state(app)["dialogs"]
+            .as_array()
+            .is_some_and(|v| v.len() == 1 && v[0]["agent"] == json!(true))
+    });
+    ctx.ok(
+        held && probe(app, "app.state", Value::Null)["dialog"]["open"] != json!(true),
+        "soon after the agent's call a dialog is the agent's, not on the person's screen",
+    );
+    let _ = app.session.call(&Request::WebUserInput);
+    let shown = ctx.until(
+        "Flare's dialog to show the page's question",
+        10_000,
+        &mut || {
+            let a = probe(app, "app.state", Value::Null);
+            a["dialog"]["open"] == json!(true) && state(app)["page_dialog_shown"] == json!(true)
+        },
+    );
+    let d = probe(app, "app.state", Value::Null)["dialog"].clone();
+    ctx.ok(
+        shown && d["title"].as_str().is_some_and(|t| t.contains("says")),
+        format!("the person's input takes it: Flare's own dialog ({d})"),
+    );
+    // Flare's dialog is above the page: the page's own window is out of the way while it shows.
+    // The page is frozen by its dialog: its still never comes, and the capture's timeout hides it all the same.
+    let hid = ctx.until(
+        "the page's window to hide under the dialog",
+        3_000,
+        &mut || {
+            state(app)["views"]
+                .as_array()
+                .is_some_and(|v| v.iter().all(|w| w["visible"] == json!(false)))
+        },
+    );
+    ctx.ok(
+        hid,
+        format!(
+            "the page's window is hidden under Flare's dialog ({}, phase {})",
+            state(app)["views"],
+            state(app)["phase"]
+        ),
+    );
+    app.session.key("Escape")?;
+    let gone = ctx.until("Flare's dialog to close", 5_000, &mut || {
+        probe(app, "app.state", Value::Null)["dialog"]["open"] != json!(true)
+    });
+    ctx.ok(gone, "Escape cancels it");
+    t = wait_out(ctx, app, "person false");
+    ctx.ok(t == "person false", format!("the page got Cancel ({t:?})"));
+
+    // ---- the person's page: a confirm is theirs at once, and Enter on it is Cancel (it starts on Cancel) ----
+    script(
+        ctx,
+        app,
+        "setTimeout(function(){say('again '+confirm('Sure?'))},50);1",
+    );
+    let shown = ctx.until("Flare's dialog for the person's page", 10_000, &mut || {
+        probe(app, "app.state", Value::Null)["dialog"]["open"] == json!(true)
+    });
+    ctx.ok(
+        shown,
+        "after the person used the page its dialog is the person's at once",
+    );
+    app.session.key("Enter")?;
+    t = wait_out(ctx, app, "again false");
+    ctx.ok(
+        t == "again false",
+        format!("Enter on a confirm is Cancel ({t:?})"),
+    );
+
+    // ---- the person's page on screen may show the browser's own file picker ----
+    let on = ctx.until("the file picker to be the person's", 5_000, &mut || {
+        state(app)["native_ui"] == json!(true)
+    });
+    ctx.ok(
+        on,
+        "the person's page on screen gets the browser's own file picker back",
+    );
+
+    // ---- the agent's next call takes it away again, in a frame with a process of its own too ----
+    let owners = [
+        app.child.pid(),
+        u32::try_from(
+            state(app)["controller"]["browser_pid"]
+                .as_u64()
+                .unwrap_or(0),
+        )
+        .unwrap_or(0),
+    ];
+    let tops = crate::proc::visible_top_windows_of(&owners);
+    let x = script(ctx, app, "document.documentElement.clientWidth-30")
+        .and_then(|s| s.parse::<f64>().ok())
+        .unwrap_or(0.0);
+    let r = c.call(Method::BrowserClick, json!({ "x": x, "y": 20 }), LOAD);
+    let ok = told(ctx, &mut c, &r, "Flare does not pick files for agents");
+    std::thread::sleep(Duration::from_millis(1_500));
+    ctx.ok(
+        ok && crate::proc::visible_top_windows_of(&owners) <= tops,
+        format!("after the person, the agent's click in the frame is kept and told ({r:?})"),
+    );
+    let _ = app.session.call(&Request::WebUserInput);
+    let on = ctx.until("the page to be the person's again", 10_000, &mut || {
+        state(app)["native_ui"] == json!(true)
+    });
+    ctx.ok(on, "the person's input takes the page back");
+
+    // ---- the person's sign-in is Flare's dialog: a name, a hidden password, and the site lets them in ----
+    script(ctx, app, &format!("location.href='{}';1", site.url()));
+    let shown = ctx.until("Flare's sign-in dialog", 10_000, &mut || {
+        probe(app, "app.state", Value::Null)["dialog"]["open"] == json!(true)
+    });
+    let d = probe(app, "app.state", Value::Null)["dialog"].clone();
+    ctx.ok(
+        shown
+            && d["title"]
+                .as_str()
+                .is_some_and(|t| t.starts_with("Sign in to")),
+        format!("the person's sign-in is on Flare's own dialog ({d})"),
+    );
+    ctx.shot(app, "page-dialogs-sign-in");
+    app.session.type_text("ada")?;
+    app.session.key("Tab")?;
+    app.session.type_text("pw")?;
+    app.session.key("Enter")?;
+    let mut st = Value::Null;
+    let signed = ctx.until("the site to let the person in", 10_000, &mut || {
+        st = state(app);
+        st["title"] == json!("Signed in")
+    });
+    ctx.ok(
+        signed,
+        format!("the name and password reached the site ({})", st["title"]),
+    );
+    ctx.ok(
+        !st.to_string().contains("\"pw\""),
+        "the password is not in the state",
+    );
+    Ok(())
+}
+
+/// The agent's page asks for a file (an upload button), to print and for a file system picker: none opens a window
+/// of the browser's, the agent is told each (its call, or its next look), and the page goes on.
+fn native_windows_kept(
+    ctx: &mut Ctx,
+    app: &mut App,
+    c: &mut Client<PipeEnd>,
+    up: &str,
+    pt: &str,
+    pk: &str,
+) {
+    let browser_pid = u32::try_from(
+        state(app)["controller"]["browser_pid"]
+            .as_u64()
+            .unwrap_or(0),
+    )
+    .unwrap_or(0);
+    let owners = [app.child.pid(), browser_pid];
+    let tops = crate::proc::visible_top_windows_of(&owners);
+    let st = state(app);
+    ctx.ok(
+        st["native_ui"] == json!(false),
+        format!(
+            "the agent's page never shows the browser's own file picker ({})",
+            st["native_ui"]
+        ),
+    );
+    let ru = c.call(Method::BrowserClick, json!({ "ref": up }), LOAD);
+    let ok = told(ctx, c, &ru, "Flare does not pick files for agents");
+    ctx.ok(
+        ok,
+        format!("an upload's file picker is kept from the agent and told ({ru:?})"),
+    );
+    let rp = c.call(Method::BrowserClick, json!({ "ref": pt }), LOAD);
+    let ok = told(ctx, c, &rp, "Flare does not print for agents");
+    ctx.ok(
+        ok,
+        format!("print is kept from the agent and told ({rp:?})"),
+    );
+    let t = wait_out(ctx, app, "print returned");
+    ctx.ok(
+        t == "print returned",
+        format!("the page went on after print ({t:?})"),
+    );
+    let rk = c.call(Method::BrowserClick, json!({ "ref": pk }), LOAD);
+    let t = wait_out(ctx, app, "picker AbortError");
+    ctx.ok(
+        t == "picker AbortError",
+        format!("a file system picker is refused to the page ({t:?}, {rk:?})"),
+    );
+    let ok = told(ctx, c, &rk, "Flare does not pick files for agents");
+    ctx.ok(ok, format!("and the agent is told ({rk:?})"));
+    for chord in ["Control+p", "Control+Shift+p"] {
+        let rc = c.call(Method::BrowserPress, json!({ "key": chord }), LOAD);
+        ctx.ok(
+            message_of(&rc).contains("does not print for agents"),
+            format!("the agent's {chord} is refused ({rc:?})"),
+        );
+    }
+    // The agent's Control+S (and Control+Shift+S) reaches the page as its key event only: the browser's own keys do not act on a DevTools
+    // key, so no Save As starts (a Save As from the person's keys or menu is held and let through only on screen).
+    for chord in ["Control+s", "Control+Shift+s"] {
+        let rs = c.call(Method::BrowserPress, json!({ "key": chord }), LOAD);
+        ctx.ok(rs.is_ok(), format!("the agent's {chord} answers ({rs:?})"));
+    }
+    // A window of the browser's would need a moment to come up.
+    std::thread::sleep(Duration::from_millis(1_500));
+    ctx.ok(
+        crate::proc::visible_top_windows_of(&owners) <= tops,
+        "no window of the browser's own opened",
+    );
+    // Flare still answers at once (nothing modal holds its window).
+    let t0 = Instant::now();
+    let a = probe(app, "app.state", Value::Null);
+    ctx.ok(
+        !a.is_null() && t0.elapsed() < Duration::from_secs(5),
+        "Flare answers after them",
+    );
+}
+
+/// Is the agent told `want`: by the call itself (`r`) or by its next look (in its answer, or as its error).
+fn told(
+    ctx: &mut Ctx,
+    c: &mut Client<PipeEnd>,
+    r: &Result<Value, ClientError>,
+    want: &str,
+) -> bool {
+    if message_of(r).contains(want) {
+        return true;
+    }
+    let mut note = String::new();
+    ctx.until("the agent to be told", 5_000, &mut || {
+        let v = c.call(Method::BrowserLook, json!({}), LOAD);
+        // Kept while this look ran: the look itself ends with the words.
+        note = match &v {
+            Ok(v) => v["flare_note"].as_str().unwrap_or("").to_string(),
+            Err(_) => message_of(&v),
+        };
+        !note.is_empty()
+    });
+    note.contains(want)
+}
+
+/// The ways round the page's own file input and `window.print()`: a file input in a frame with a process of its own
+/// (its "Open" window disabled Flare's until 2026-12-19), `execCommand('print')`, and a blank pop-up printed at once.
+fn other_ways_kept(ctx: &mut Ctx, app: &mut App, c: &mut Client<PipeEnd>, px: &str, pw: &str) {
+    let browser_pid = u32::try_from(
+        state(app)["controller"]["browser_pid"]
+            .as_u64()
+            .unwrap_or(0),
+    )
+    .unwrap_or(0);
+    let owners = [app.child.pid(), browser_pid];
+    let tops = crate::proc::visible_top_windows_of(&owners);
+    let x = script(ctx, app, "document.documentElement.clientWidth-30")
+        .and_then(|s| s.parse::<f64>().ok())
+        .unwrap_or(0.0);
+    let r = c.call(Method::BrowserClick, json!({ "x": x, "y": 20 }), LOAD);
+    let ok = told(ctx, c, &r, "Flare does not pick files for agents");
+    ctx.ok(
+        ok,
+        format!("a file picker from a sandboxed frame is kept and told ({r:?})"),
+    );
+    let r = c.call(Method::BrowserClick, json!({ "ref": px }), LOAD);
+    let ok = told(ctx, c, &r, "Flare does not print for agents");
+    let t = wait_out(ctx, app, "command true");
+    ctx.ok(
+        ok && t == "command true",
+        format!("execCommand('print') is kept and told ({t:?}, {r:?})"),
+    );
+    let r = c.call(Method::BrowserClick, json!({ "ref": pw }), LOAD);
+    let ok = told(ctx, c, &r, "Flare does not print for agents");
+    let t = wait_out(ctx, app, "pop-up printed");
+    ctx.ok(
+        ok && t == "pop-up printed",
+        format!("a blank pop-up's print is kept and told ({t:?}, {r:?})"),
+    );
+    let closed = ctx.until("the pop-up to close", 5_000, &mut || {
+        state(app)["popup_open"] == json!(false)
+    });
+    ctx.ok(closed, "the pop-up is gone again");
+    std::thread::sleep(Duration::from_millis(1_500));
+    ctx.ok(
+        crate::proc::visible_top_windows_of(&owners) <= tops,
+        "no window of the browser's own opened for them",
+    );
+}
+
+/// A site that asks for a sign-in (HTTP basic authentication) until it is given `ada` and `pw`, then says "Signed in".
+/// It answers until it is dropped.
+struct SignInSite {
+    port: u16,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl SignInSite {
+    fn start() -> Result<SignInSite, String> {
+        use std::io::Read;
+        use std::sync::atomic::Ordering;
+        let listener =
+            std::net::TcpListener::bind(("127.0.0.1", 0)).map_err(|e| format!("bind: {e}"))?;
+        listener.set_nonblocking(true).map_err(|e| e.to_string())?;
+        let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = std::sync::Arc::clone(&stop);
+        let thread = std::thread::spawn(move || {
+            while !flag.load(Ordering::SeqCst) {
+                match listener.accept() {
+                    Ok((mut s, _)) => {
+                        let _ = s.set_nonblocking(false);
+                        let _ = s.set_read_timeout(Some(Duration::from_millis(500)));
+                        let mut buf = [0u8; 4096];
+                        let n = s.read(&mut buf).unwrap_or(0);
+                        let head = String::from_utf8_lossy(&buf[..n]).to_lowercase();
+                        // "ada:pw" in base64.
+                        let body = if head.contains("authorization: basic ywrhonb3") {
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n<!doctype html><title>Signed in</title><h1>Signed in</h1>"
+                        } else {
+                            "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"Flare test\"\r\nContent-Type: text/html\r\nContent-Length: 6\r\nConnection: close\r\n\r\ndenied"
+                        };
+                        let _ = s.write_all(body.as_bytes());
+                    }
+                    Err(_) => std::thread::sleep(Duration::from_millis(15)),
+                }
+            }
+        });
+        Ok(SignInSite {
+            port,
+            stop,
+            thread: Some(thread),
+        })
+    }
+
+    fn url(&self) -> String {
+        format!("http://127.0.0.1:{}/secret", self.port)
+    }
+}
+
+impl Drop for SignInSite {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
 }

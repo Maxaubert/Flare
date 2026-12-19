@@ -68,6 +68,7 @@ mod memory;
 mod menus_ui;
 mod mods_ctl;
 mod openers;
+mod page_dialog;
 mod pair_keys;
 mod pair_wire;
 mod pairing;

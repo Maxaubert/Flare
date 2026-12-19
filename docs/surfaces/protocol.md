@@ -974,14 +974,21 @@ its next frame (a menu opening, a switch flipping, a banner leaving) never happe
 browser yet (`unavailable`: "the page is not ready yet"). One call runs on a page at a time (a second answers
 `unavailable`, "another browser call is still running on this page").
 
+A page's dialog (`alert`, `confirm`, `prompt`, the leave-page question; rule 1781) stops the page. When it is the agent's (it
+came while the agent used the page, or within `AGENT_OWNS_MS`, 60 s, of its last call or answer, unless the person used the
+page since), the call that raised it and every later call answer `unavailable` with the words "the page is showing a/an
+<kind> dialog from <site>: "<message>". Nothing else works on the page until it is answered: ...", until `browser.press`
+Enter or Escape answers it, or it is dismissed after 30 s. A navigate, back, forward or reload answers the leave-page
+question Leave by itself. When it is the person's, calls answer `unavailable` saying the person must answer it.
+
 | Method | Params | Result |
 |---|---|---|
 | `browser.open` | `url` | `{"panel": PanelInfo, "url": string, "title": string, "loaded": bool, "status"?: string}` |
 | `browser.navigate` | `url`, or `action`: `back`, `forward`, `reload` | `{"panel", "url", "title", "loaded", "status"?}` |
 | `browser.look` | none | `{"url", "title", "viewport": {"width", "height", "device_scale", "scroll": [x, y]}, "image"?: {"mime": "image/png", "data": base64, "width", "height", "scale"}, "image_error"?: string, "elements": [Element], "truncated": bool}` |
 | `browser.click` | `ref`, or `x` and `y` (CSS pixels); `button` (`left` default, `right`, `middle`); `double` (bool) | `{"clicked": {"x", "y"}}` |
-| `browser.type` | `text` (at most 20000 characters), `ref` (optional; focuses it first) | `{"typed": number}` |
-| `browser.press` | `key` (`Enter`, `Tab`, `Escape`, `Control+a`, ...); `modifiers` (optional list of `Control`, `Alt`, `Shift`, `Meta`) | `{}` |
+| `browser.type` | `text` (at most 20000 characters), `ref` (optional; focuses it first) | `{"typed": number}`; with a prompt dialog up, `{"typed", "dialog": "prompt"}` (the text is kept for the Enter that answers it) |
+| `browser.press` | `key` (`Enter`, `Tab`, `Escape`, `Control+a`, ...); `modifiers` (optional list of `Control`, `Alt`, `Shift`, `Meta`) | `{}`; with a page dialog up, Enter or Escape alone answers it: `{"dialog": "alert" \| "confirm" \| "prompt" \| "leave-page", "answer": "ok" \| "cancel"}` |
 | `browser.scroll` | `dx`, `dy` (CSS pixels, default 0, not both 0), `ref` (optional: scroll over that element) | `{"scrolled": {"x", "y"}}` |
 | `browser.wait` | exactly one of `text`, `selector`, `ms`; `timeout_ms` (default 10000, at most 30000) | `{"met": bool}` |
 | `browser.eval` | `expression` (at most 20000 characters) | `{"value": any, "truncated"?: true}` (grant-gated, S4) |

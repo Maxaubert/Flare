@@ -771,6 +771,8 @@ pub struct AppCtl {
     downloads: crate::download_ask::DownloadQueue,
     /// The app links of web pages waiting for the person's Open (rule 252).
     app_asks: crate::app_ask::AppAsks,
+    /// The page dialog on Flare's dialog now: its tab and the backend's id (rule 1781).
+    page_dialog_shown: Option<(String, u64)>,
     /// The "Claude sessions" rows' ends under way (rule 1381).
     claude_run: crate::claude_sessions::Runner,
     /// Open Claude tabs on their way to the account in use (rule 1544).
@@ -1388,6 +1390,7 @@ impl AppCtl {
             device_gate: None,
             downloads: crate::download_ask::DownloadQueue::default(),
             app_asks: crate::app_ask::AppAsks::default(),
+            page_dialog_shown: None,
             claude_run: crate::claude_sessions::Runner::default(),
             account_moves: crate::account_moves::Moves::default(),
             account_undo: None,
@@ -4525,6 +4528,7 @@ impl AppCtl {
         self.sync_mods();
         self.prune_downloads();
         self.prune_app_asks();
+        self.sync_page_dialog();
         let had = self.panel_focus_seen;
         self.panel_focus_seen = app.get_panel_has_focus();
         if had && !app.get_panel_shown() {
@@ -6492,6 +6496,10 @@ impl AppCtl {
             self.answer_app(false);
             return;
         }
+        if self.ask.is_none() && self.page_dialog_shown.is_some() {
+            self.answer_page_dialog(false);
+            return;
+        }
         self.ask = None;
         let install = self.install_cb.take();
         self.show_ask();
@@ -6526,6 +6534,10 @@ impl AppCtl {
         }
         if self.ask.is_none() && self.app_asks.current().is_some() {
             self.answer_app(true);
+            return;
+        }
+        if self.ask.is_none() && self.page_dialog_shown.is_some() {
+            self.answer_page_dialog(true);
             return;
         }
         let Some(ask) = self.ask.take() else { return };
@@ -7099,6 +7111,7 @@ mod tests {
     mod mark_heal_tests;
     mod md_tests;
     mod mods_tests;
+    mod page_dialog_tests;
     mod page_keys_tests;
     mod quickview_tests;
     mod splitter_tests;

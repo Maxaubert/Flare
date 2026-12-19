@@ -21,6 +21,7 @@ pub const GATED: &[(&str, &str)] = &[
     ("webNoRuntime", WEB),
     ("agentBrowser", WEB),
     ("agentCoveredClick", WEB),
+    ("agentPageDialogs", WEB),
     ("mcpBrowser", WEB),
     ("miniApp", WEB),
     ("diagram", WEB),

@@ -43,8 +43,8 @@ use serde_json::{Value, json};
 
 use crate::asks::{AskKey, Asker, Done};
 use crate::backend::{
-    ImeInput, KeyInput, Mods, Nav, NoteKind, Pointer, PointerAct, PointerButton, Slot, ViewFrame,
-    WebBackend, WebEvent,
+    DialogKind, ImeInput, KeyInput, Mods, Nav, NoteKind, Pointer, PointerAct, PointerButton, Slot,
+    ViewFrame, WebBackend, WebEvent,
 };
 use crate::host::{HostConfig, WebHost, installed_runtime};
 use flare_cef::macos::view::{Ask, FileMode, Reply};
@@ -124,6 +124,9 @@ struct H {
     /// Turn the way the real window does: the run loop's own turn (winit's), and CEF's work and the host's pump
     /// only when CEF asked for a turn (`WebEvent::Pump`). Off: every turn pumps the engine and the host.
     app_loop: bool,
+    /// The page's dialogs the host told the window (`WebEvent::Dialog`, rule 1781), answered at once as the person
+    /// would (`StubAsker`'s answers) and noted as the asks they were.
+    dialogs: Vec<Ask>,
 }
 
 fn ev_text(e: &WebEvent) -> String {
@@ -195,6 +198,7 @@ impl H {
             seen: Vec::new(),
             script_seq: 0,
             app_loop: false,
+            dialogs: Vec::new(),
         }
     }
 
@@ -218,6 +222,41 @@ impl H {
                     WebEvent::Pump => {
                         PUMPS.fetch_add(1, Ordering::Relaxed);
                         self.host.pump()
+                    }
+                    WebEvent::Dialog {
+                        tab,
+                        id,
+                        kind,
+                        message,
+                        default,
+                        site,
+                    } => {
+                        // As the window's dialog would be answered: a "no" is cancelled, a prompt gets `typed`.
+                        let yes = message != "no";
+                        let text = if kind == DialogKind::Prompt {
+                            "typed"
+                        } else {
+                            ""
+                        };
+                        self.host.answer_dialog(id, yes, text);
+                        self.dialogs.push(if kind == DialogKind::Leave {
+                            Ask::Leave { reload: false }
+                        } else {
+                            Ask::Script {
+                                kind: kind.word(),
+                                message: message.clone(),
+                                default: default.clone(),
+                                origin: String::new(),
+                            }
+                        });
+                        self.seen.push(WebEvent::Dialog {
+                            tab,
+                            id,
+                            kind,
+                            message,
+                            default,
+                            site,
+                        });
                     }
                     other => self.seen.push(other),
                 }
@@ -870,7 +909,8 @@ fn panel(rep: &mut Report, data: &Path) -> Result<(), String> {
         tab,
         "[alert('a'), confirm('b'), prompt('c', 'd'), confirm('no'), prompt('no', 'x')]",
     );
-    let asked = taken(&asks);
+    let mut asked = taken(&asks);
+    asked.extend(std::mem::take(&mut h.dialogs));
     let kinds: Vec<String> = asked
         .iter()
         .map(|a| match a {
@@ -907,7 +947,8 @@ fn panel(rep: &mut Report, data: &Path) -> Result<(), String> {
         }
         h.wait(100);
     }
-    let asked = taken(&asks);
+    let mut asked = taken(&asks);
+    asked.extend(std::mem::take(&mut h.dialogs));
     let chooser = asked.iter().find_map(|a| match a {
         Ask::Files {
             mode, extensions, ..
@@ -941,7 +982,8 @@ fn panel(rep: &mut Report, data: &Path) -> Result<(), String> {
         h.wait(30);
     }
     let left = h.opened(from, tab, "Page two");
-    let asked = taken(&asks);
+    let mut asked = taken(&asks);
+    asked.extend(std::mem::take(&mut h.dialogs));
     let labels: Vec<String> = asked
         .iter()
         .find_map(|a| match a {
