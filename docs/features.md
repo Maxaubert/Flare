@@ -3463,3 +3463,35 @@ wins); output is still polled, not pushed.
 - **Not yet.** Output pushed by the host (a protocol change, step 2), the pipe hops' sleeps, and Mac keys (word delete
   and word jumps as a Mac shell reads them). The App Nap hold is compiled for macOS (checked for `aarch64-apple-darwin`
   here) but not run on a Mac.
+
+## Browser panel: page dialogs never block Flare (2026-12-19)
+
+- **The cause.** WebView2 showed a page's `alert`, `confirm`, `prompt` and "Leave site?" question as a window of its
+  own, owned by Flare's window. It disables Flare's window while it is up (every click a "not allowed" ding) and sits
+  where the page is, off the screen while the agent's page is parked, so nobody saw it and only Escape ended it. The
+  page waited for it, so the agent's calls ran out their time ("the page did not answer in time"), and a navigate
+  call waited for a load that never came. Seen on a Supabase SQL editor: the agent navigated away from an edited query.
+- **Held, never shown by the browser.** The web panel's, a pop-up's and a mini-app's dialogs are held by the browser
+  (WebView2's default dialogs are off; a deferral holds the page) and told to the window. A plugin's view still
+  dismisses them at once. The UI thread never waits for an answer; a closed tab or a page that went lets the page go
+  on.
+- **The agent's navigation leaves.** `browser_navigate`, back, forward and reload answer the leave-page question
+  Leave, so driving a page with unsaved changes never hangs. A dialog already up when the agent navigates or opens a
+  page is let go first.
+- **The agent answers what its clicks raise.** The call that raised the dialog ends with its kind, site and message
+  (one line, 300 characters at most). Every later call is told the same at once. `browser_press Enter` answers OK (or
+  Leave), `Escape` answers Cancel (or Stay), and `browser_type` gives a prompt its text first. Unanswered, it is
+  dismissed after 30 s, so nothing stays blocked.
+- **The person gets Flare's own dialog.** With no agent on the page, Flare's dialog shows "<site> says" (or "Leave
+  site?") with the page's message as plain text, OK only for an alert, OK and Cancel for the rest, and a text field
+  for a prompt (Enter OK, Escape Cancel). It waits behind the close, busy-sessions, download and app-link questions.
+  An agent call meanwhile is told the person must answer.
+- **macOS.** The CEF view already held these; its script dialogs and leave question now go the same way (no more
+  `NSAlert` sheets for them), so the agent's navigation and answers work as on Windows. File choosers and the page's
+  menu stay sheets and menus. Not compiled or run on a Mac yet (this PC cannot build the Mac target); the CEF probe's
+  dialog checks (`panel.dialogs`, `panel.leave-page`) answer through the new event and are to be run on a Mac.
+- **Not covered.** Basic-auth sign-in, a file chooser and `window.print()` still use the browser's own UI on Windows.
+- **Tests.** `appctl::tests::page_dialog_tests` (fake browser: every kind, the agent's navigate and reload, the
+  dismiss in time, the person's dialog, its field and OK-only alert, a dialog whose page went, a closed tab),
+  `web_ctl::dialogs::tests`, `page_dialog::tests`, and the e2e scenario `agentPageDialogs` (real WebView2, hidden
+  window). Regression rule 1781.

@@ -97,8 +97,13 @@ pub fn dialog_words(d: &PageDialog) -> String {
             "call browser_press Enter to leave the page or browser_press Escape to stay (stays by itself in {secs} s)"
         ),
     };
+    let article = if d.kind == DialogKind::Alert {
+        "an"
+    } else {
+        "a"
+    };
     format!(
-        "the page is showing a {} dialog{from}{said}. Nothing else works on the page until it is answered: {how}",
+        "the page is showing {article} {} dialog{from}{said}. Nothing else works on the page until it is answered: {how}",
         d.kind.word()
     )
 }

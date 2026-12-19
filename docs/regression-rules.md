@@ -6350,3 +6350,26 @@ idle sleep stays the keep-awake's (rules 296, 1302); under `--e2e` a counter sta
 options checked on macOS only) and `the_host_holds_app_nap_off_while_a_remote_viewer_follows_a_tab`
 (`ui_tests/agent_flows/remote_flows.rs`). Source: Max, 2026-11-28 ("when i type since it uses ssh, theres a big
 delay"; step 1 approved: measure and quick wins, no push protocol).
+
+## Browser panel: page dialogs (2026-12-19)
+
+1781. **A page's dialog is never the browser's own window, and nothing waits for it on the UI thread.** The web
+panel's, a pop-up's and a mini-app's `alert`, `confirm`, `prompt` and leave-page question (`beforeunload`) are held by
+the backend (WebView2: default script dialogs off, `ScriptDialogOpening` with a deferral, `HeldDialog`, whose drop
+completes it unanswered; macOS: the CEF view's held `Ask::Script` and `Ask::Leave`) and told to the window as
+`WebEvent::Dialog`, answered by `WebBackend::answer_dialog`. A plugin's view keeps its seal (dismissed at once). The
+window decides (`web_ctl::dialogs`): a navigate, back, forward or reload call of the agent's that is waiting answers
+the leave-page question Leave at once, and an agent navigate or open lets any dialog up go first (Leave, else
+Cancel); while the agent uses the page (a call or the hold after one) the running call ends `unavailable` with the
+kind, the site and the message (one line, 300 characters at most, quotes made single), every later call is told the
+same without reaching the page, `browser_press Enter` answers OK (Leave), `Escape` Cancel (Stay), `browser_type`
+gives a prompt its text, a key with a modifier is no answer, and after `AGENT_DIALOG_MS` (30 s) it is dismissed;
+otherwise Flare's own dialog asks the person (`AppCtl::sync_page_dialog`: "<site> says" or "Leave site?", the message
+as plain text, OK only for an alert, a text field for a prompt), after the close, busy-sessions, download and app-link
+questions, and the agent is told the person must answer. A tab closed or a page gone lets its dialogs go. Held by
+`appctl::tests::page_dialog_tests` (every kind, the agent's navigate and reload, the dismiss in time, the person's
+dialog with its field and OK-only alert, a dialog whose page went), `web_ctl::dialogs::tests`, `page_dialog::tests`
+and the e2e scenario `agentPageDialogs` (WebView2, hidden window). Source: Max, 2026-12-19: a session driving the
+browser panel made "some sort of window above the flare window. It's totally invisible, but I can't interact with
+anything" (every click a "not allowed" ding until Escape), and its browser tools timed out: WebView2's default dialog
+is a window owned by Flare's that disables it, placed by the view, which was parked off the screen for the agent.

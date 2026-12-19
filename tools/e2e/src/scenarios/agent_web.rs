@@ -89,11 +89,26 @@ fn agent_root(ctx: &mut Ctx) -> Result<PathBuf, String> {
         ("covered.html", COVERED),
         ("target.html", TARGET),
         ("hostile.html", HOSTILE),
+        ("dialogs.html", DIALOGS),
     ] {
         fs::write(root.join(name), text).map_err(|e| format!("write {name}: {e}"))?;
     }
     Ok(root)
 }
+
+/// Every kind of page dialog (rule 1781): an alert, a confirm and a prompt that say what they were answered, and a
+/// field that, once typed in, makes leaving the page ask "Leave site?" (`beforeunload`).
+const DIALOGS: &str = r##"<!doctype html><html><head><meta charset="utf-8"><title>Dialog page</title></head>
+<body style="font:18px sans-serif"><h1>Dialogs</h1>
+<label>Name <input id="name" aria-label="Name"></label>
+<button id="al" onclick="alert('Saved');say('alert done')">Alert</button>
+<button id="co" onclick="say('confirm '+confirm('Delete the table?'))">Confirm</button>
+<button id="pr" onclick="say('prompt '+prompt('Your name?','Max'))">Prompt</button>
+<a id="away" href="target.html">Away</a>
+<div id="out" role="status">ready</div>
+<script>function say(t){document.getElementById('out').textContent=t}
+document.getElementById('name').addEventListener('input',function(){window.onbeforeunload=function(e){e.preventDefault();e.returnValue='';return ''}});</script>
+</body></html>"##;
 
 fn element<'a>(look: &'a Value, role: &str, name: &str) -> Option<&'a Value> {
     look["elements"]
@@ -1480,5 +1495,212 @@ fn mcp_on(ctx: &mut Ctx, app: &mut App, exe: &Path) -> Result<(), String> {
         st["kind"] == json!(3),
         "the panel shows the web page the agent used",
     );
+    Ok(())
+}
+
+// ---- agentPageDialogs (rule 1781) ----
+
+/// A page's dialogs in the real browser: never the browser's own window. The agent's click that raises one is answered
+/// with the dialog's kind and text, the agent answers it with Enter or Escape (a prompt's text by typing), the agent's
+/// navigation answers the leave-page question Leave and finishes, and with no agent the person gets Flare's dialog.
+pub fn agent_page_dialogs(ctx: &mut Ctx) -> Result<(), String> {
+    let root = agent_root(ctx)?;
+    let mut app = launch_with(ctx, &root, 96, &[])?;
+    let r = dialogs_on(ctx, &mut app);
+    let left = app.close();
+    ctx.ok(left, "the app quits by itself");
+    r
+}
+
+/// The page's `#out` once it says `want` (each read is a script round trip), or what it last said.
+fn wait_out(ctx: &mut Ctx, app: &mut App, want: &str) -> String {
+    let mut t = String::new();
+    for _ in 0..30 {
+        t = out_text(ctx, app);
+        if t == want {
+            break;
+        }
+    }
+    t
+}
+
+/// The error message of a call, or "".
+fn message_of(r: &Result<Value, ClientError>) -> String {
+    match r {
+        Err(ClientError::Remote(e)) => e.message.clone(),
+        _ => String::new(),
+    }
+}
+
+fn dialogs_on(ctx: &mut Ctx, app: &mut App) -> Result<(), String> {
+    app.session.call(&Request::Resize {
+        w: 1000.0,
+        h: 640.0,
+    })?;
+    prompt(app)?;
+    let (pipe, _, token) = channel_of(app)?;
+    let mut c = hello(&pipe, &token).map_err(|e| format!("hello: {e}"))?;
+    open(ctx, &mut c, "dialogs", "dialogs.html").map_err(|e| format!("open: {e}"))?;
+    let mut v = Value::Null;
+    let listed = ctx.until("the dialog page to be listed", 15_000, &mut || {
+        v = c
+            .call(Method::BrowserLook, json!({}), LOAD)
+            .unwrap_or(Value::Null);
+        ref_of(&v, "button", "Confirm").is_some()
+    });
+    ctx.ok(listed, format!("the page's buttons are listed ({v})"));
+    let r = |name: &str, role: &str| ref_of(&v, role, name).unwrap_or_default();
+    let (al, co, pr, name, away) = (
+        r("Alert", "button"),
+        r("Confirm", "button"),
+        r("Prompt", "button"),
+        r("Name", "textbox"),
+        r("Away", "link"),
+    );
+    let quick = Duration::from_secs(15);
+
+    // ---- confirm: the click is answered with the dialog, any other call too, and Escape is Cancel ----
+    let t0 = Instant::now();
+    let rc = c.call(Method::BrowserClick, json!({ "ref": co }), LOAD);
+    let m = message_of(&rc);
+    ctx.ok(
+        code_of(&rc) == "unavailable"
+            && m.contains("confirm dialog")
+            && m.contains("Delete the table?")
+            && t0.elapsed() < quick,
+        format!("a click that raises a confirm is answered at once with it ({rc:?})"),
+    );
+    let st = state(app);
+    ctx.ok(
+        st["dialogs"][0]["kind"] == json!("confirm") && st["dialogs"][0]["agent"] == json!(true),
+        format!("the browser holds it for the agent ({})", st["dialogs"]),
+    );
+    let rl = c.call(Method::BrowserLook, json!({}), LOAD);
+    ctx.ok(
+        message_of(&rl).contains("confirm dialog"),
+        format!("a look meanwhile is told the same, never a timeout ({rl:?})"),
+    );
+    let rp = c.call(Method::BrowserPress, json!({"key": "Escape"}), LOAD);
+    ctx.ok(
+        rp.as_ref()
+            .is_ok_and(|v| v["dialog"] == json!("confirm") && v["answer"] == json!("cancel")),
+        format!("Escape answers Cancel ({rp:?})"),
+    );
+    let mut t = wait_out(ctx, app, "confirm false");
+    ctx.ok(t == "confirm false", format!("the page got false ({t:?})"));
+
+    // ---- prompt: the typed text is its answer ----
+    let rc = c.call(Method::BrowserClick, json!({ "ref": pr }), LOAD);
+    ctx.ok(
+        message_of(&rc).contains("prompt dialog"),
+        format!("a prompt is told ({rc:?})"),
+    );
+    let rt = c.call(Method::BrowserType, json!({"text": "Ada"}), LOAD);
+    ctx.ok(
+        rt.as_ref().is_ok_and(|v| v["dialog"] == json!("prompt")),
+        format!("typing gives the prompt its answer ({rt:?})"),
+    );
+    let rp = c.call(Method::BrowserPress, json!({"key": "Enter"}), LOAD);
+    ctx.ok(rp.is_ok(), format!("Enter answers OK ({rp:?})"));
+    t = wait_out(ctx, app, "prompt Ada");
+    ctx.ok(
+        t == "prompt Ada",
+        format!("the page got the typed text ({t:?})"),
+    );
+
+    // ---- alert ----
+    let rc = c.call(Method::BrowserClick, json!({ "ref": al }), LOAD);
+    ctx.ok(
+        message_of(&rc).contains("alert dialog") && message_of(&rc).contains("Saved"),
+        format!("an alert is told ({rc:?})"),
+    );
+    let rp = c.call(Method::BrowserPress, json!({"key": "Enter"}), LOAD);
+    ctx.ok(rp.is_ok(), format!("Enter closes it ({rp:?})"));
+    t = wait_out(ctx, app, "alert done");
+    ctx.ok(t == "alert done", format!("the page went on ({t:?})"));
+
+    // ---- the leave-page question: the agent's click away is told, Escape stays ----
+    let rc = c.call(Method::BrowserClick, json!({ "ref": name }), LOAD);
+    ctx.ok(rc.is_ok(), format!("the field is clicked ({rc:?})"));
+    let rt = c.call(Method::BrowserType, json!({"text": "edited"}), LOAD);
+    ctx.ok(rt.is_ok(), format!("the field is edited ({rt:?})"));
+    let rc = c.call(Method::BrowserClick, json!({ "ref": away }), LOAD);
+    let told = message_of(&rc).contains("leave-page dialog");
+    let mut held = told;
+    if !told {
+        // The click may answer before the browser asks: the question comes to the page's next call.
+        held = ctx.until("the leave question to be held", 10_000, &mut || {
+            state(app)["dialogs"][0]["kind"] == json!("leave-page")
+        });
+    }
+    ctx.ok(
+        held,
+        format!("leaving the edited page asks the agent ({rc:?})"),
+    );
+    let rp = c.call(Method::BrowserPress, json!({"key": "Escape"}), LOAD);
+    ctx.ok(rp.is_ok(), format!("Escape stays ({rp:?})"));
+    let url = state(app)["url"].as_str().unwrap_or("").to_string();
+    ctx.ok(
+        url.ends_with("/dialogs.html"),
+        format!("the page stayed ({url})"),
+    );
+
+    // ---- the agent's navigate answers it Leave and finishes ----
+    let t0 = Instant::now();
+    let rn = c.call(
+        Method::BrowserNavigate,
+        json!({ "url": format!("{HOST}/target.html") }),
+        LOAD,
+    );
+    ctx.ok(
+        rn.as_ref().is_ok_and(|v| {
+            v["loaded"] == json!(true)
+                && v["url"]
+                    .as_str()
+                    .is_some_and(|u| u.ends_with("/target.html"))
+        }) && t0.elapsed() < quick,
+        format!(
+            "browser.navigate away from the edited page leaves and loads, in {:?} ({rn:?})",
+            t0.elapsed()
+        ),
+    );
+    let st = state(app);
+    ctx.ok(
+        st["dialogs"].as_array().is_some_and(Vec::is_empty),
+        format!("nothing is held after it ({})", st["dialogs"]),
+    );
+
+    // ---- the person: Flare's own dialog, Escape cancels ----
+    open(ctx, &mut c, "dialogs again", "dialogs.html").map_err(|e| format!("open: {e}"))?;
+    // The agent's hold ends first: a dialog then is the person's.
+    let free = ctx.until("the agent's hold to end", 10_000, &mut || {
+        state(app)["agent"]["using"] == json!("")
+    });
+    ctx.ok(free, "the agent's hold ends");
+    script(
+        ctx,
+        app,
+        "setTimeout(function(){say('person '+confirm('Keep it?'))},50);1",
+    );
+    let shown = ctx.until(
+        "Flare's dialog to show the page's question",
+        10_000,
+        &mut || {
+            let a = probe(app, "app.state", Value::Null);
+            a["dialog"]["open"] == json!(true) && state(app)["page_dialog_shown"] == json!(true)
+        },
+    );
+    let d = probe(app, "app.state", Value::Null)["dialog"].clone();
+    ctx.ok(
+        shown && d["title"].as_str().is_some_and(|t| t.contains("says")),
+        format!("the person's page dialog is Flare's own ({d})"),
+    );
+    app.session.key("Escape")?;
+    let gone = ctx.until("Flare's dialog to close", 5_000, &mut || {
+        probe(app, "app.state", Value::Null)["dialog"]["open"] != json!(true)
+    });
+    ctx.ok(gone, "Escape cancels it");
+    t = wait_out(ctx, app, "person false");
+    ctx.ok(t == "person false", format!("the page got Cancel ({t:?})"));
     Ok(())
 }
