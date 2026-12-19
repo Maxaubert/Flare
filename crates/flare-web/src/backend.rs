@@ -252,6 +252,8 @@ pub enum DialogKind {
     File,
     /// The print preview (`window.print()`): kept from the page; Flare shows it for the person's page on screen.
     Print,
+    /// The browser's "choose what to share" window (`getDisplayMedia`): refused unless the person's page is on screen.
+    Share,
 }
 
 impl DialogKind {
@@ -267,6 +269,7 @@ impl DialogKind {
             DialogKind::Certificate => "client-certificate",
             DialogKind::File => "file",
             DialogKind::Print => "print",
+            DialogKind::Share => "screen-share",
         }
     }
 

@@ -3522,22 +3522,27 @@ wins); output is still polled, not pushed.
     page was the agent's a moment before, or a file system picker) puts "Click the file button again, or drag the
     file onto the page" on the panel's line.
   - *Print.* A page script makes `window.print()` ask Flare instead of opening the preview (it asks with a marked
-    `alert` that the dialog hold answers at once; no DevTools domain but `Page` is turned on, since `Runtime.enable` is
+    `alert` that the dialog hold answers at once; `Runtime.enable` is never sent, since it is
     a sign bot checks look for). `execCommand('print')` asks the same way, and so does a blank pop-up the page opens and
     prints at once (it is guarded as `window.open` returns). `window.print()` returns at once now, for the person too. A
     cross-site frame's print likely does nothing, as Chromium drops such a frame's `alert` (not tried). Flare shows the browser's
     print preview itself for the person's page on screen, and refuses it otherwise (the agent is told, or the panel's
     line says so). The agent's Control+P and Control+Shift+P (the system's print dialog) are
     refused before they reach the page; with Alt or Meta held too the key reaches it.
-  - *Save As* (Control+S, the menu's Save as). Held, and let through only for the person's page on screen; otherwise
+    The PDF viewer's print button is hidden (the viewer is the browser's own page, which no script reaches); the person
+    prints a PDF with Control+P or the menu.
+  - *Screen share* (`getDisplayMedia`). Cancelled (`ScreenCaptureStarting`) and told unless the person's page is on
+    screen.
+  - *Save As* (Control+S, the menu's Save as, the PDF viewer's Save button). Held, and let through only for the person's page on screen; otherwise
     cancelled and told. An older Runtime without the event keeps its old behaviour. The agent's Control+S or Control+Shift+S is only the
     page's key event (the browser's own keys do not act on a DevTools key), so it starts no Save As.
   - An agent with no call running when the page asks is told on its next look ("Meanwhile, ...", once). A plugin's
     view, a background page and a bar get the same refusals without asking anyone.
 - **Sign-in focus.** The user name field has the keys when the dialog opens (Cancel is the default button). Enter with
   both fields empty cancels; Enter after typing sends what was typed.
-- **Not covered.** The PDF viewer's own print button. A screen share (`getDisplayMedia`) waits with no answer on
-  the agent's page; it opened no window and did not disable Flare. Windows' own passkey window was not tried. Not run on the real engine: the client certificate path, Save As, the person's print preview and where
+- **Not covered.** Windows' own passkey window was not tried. A frame with a process of its own is guarded a
+  moment after it is made, not before. The effect of `Target.setAutoAttach` and `Page.enable` in such frames on bot checks
+  was not measured (`docs/web-bot-checks.md`). Not run on the real engine: the client certificate path, an accepted Save As, the person's print preview and where
   the browser's own file picker opens for the person (the e2e window is parked off screen, so these are left to the
   fake-browser tests). The person on screen gets no file system picker (`showOpenFilePicker`); the
   page usually offers a file button too. The macOS host is unchanged for these (CEF shows its file chooser as a sheet).

@@ -14,8 +14,10 @@
 //!   system pickers (`showOpenFilePicker` and its kin) are always refused by the page script below.
 //! - **Print**: the page script makes `window.print()` ask Flare instead, and Flare shows the preview itself for the
 //!   person's page on screen (`print_ui`). The script asks with an `alert` that carries a marker ([`ask_of`]), which
-//!   `hold_dialogs` answers at once: no DevTools domain beyond `Page` is turned on (`Runtime.enable` is a sign some
-//!   bot checks look for in the person's browser).
+//!   `hold_dialogs` answers at once, so `Runtime.enable` is never sent (a sign some bot checks look for in the
+//!   person's browser). The DevTools use is `Page.enable` in the page and in each frame with a process of its own
+//!   (another site's, a sandboxed one), and `Target.setAutoAttach` to find those.
+//! - **Screen share** (`getDisplayMedia`): cancelled unless the window allows the browser's own, as the file picker.
 //!
 //! A plugin's view, a background page and a bar get the same refusals without asking anyone.
 
@@ -23,6 +25,7 @@ use flare_surfaces::web::site_of;
 use webview2_com::{
     BasicAuthenticationRequestedEventHandler, ClientCertificateRequestedEventHandler,
     DevToolsProtocolEventReceivedEventHandler, SaveAsUIShowingEventHandler,
+    ScreenCaptureStartingEventHandler,
 };
 
 use super::*;
@@ -194,6 +197,8 @@ impl WebHost {
         self.guard_sign_in(webview, slot, popup, ask);
         guard_certificates(webview, ViewSink::new(&self.sink, slot), popup, ask);
         self.guard_save_as(webview, slot, popup, ask);
+        self.guard_screen_share(webview, slot, popup, ask);
+        hide_pdf_print(webview);
         // The file picker goes through the DevTools protocol, print and the file system pickers through the script.
         cdp_quiet(webview, None, "Page.enable", "{}");
         let allowed = Rc::clone(&self.native_on);
@@ -346,6 +351,48 @@ impl WebHost {
         }
     }
 
+    /// Cancels a screen share unless the person's page is on screen: its window is the browser's own. An older Runtime
+    /// has no event for it.
+    fn guard_screen_share(
+        &self,
+        webview: &ICoreWebView2,
+        slot: &Slot,
+        popup: Option<u64>,
+        ask: bool,
+    ) {
+        let Ok(w27) = webview.cast::<ICoreWebView2_27>() else {
+            return;
+        };
+        let (sink, owner) = (ViewSink::new(&self.sink, slot), slot.owner.clone());
+        let allowed = Rc::clone(&self.native_on);
+        let h = ScreenCaptureStartingEventHandler::create(Box::new(move |w, args| {
+            let Some(args) = args else { return Ok(()) };
+            if ask && allowed.borrow().contains(&owner) {
+                return Ok(());
+            }
+            // SAFETY: `args` and `w` are the live arguments of this callback.
+            let uri = unsafe {
+                let _ = args.SetCancel(true);
+                w.map(|w| get_string(|p| w.Source(p))).unwrap_or_default()
+            };
+            log::info!("a page's screen share was cancelled");
+            if ask {
+                sink.send(|tab| WebEvent::Withheld {
+                    tab,
+                    kind: DialogKind::Share,
+                    site: site_of(&uri),
+                    popup,
+                });
+            }
+            Ok(())
+        }));
+        let mut t = 0i64;
+        // SAFETY: the view and the handler are live COM objects; `t` is a valid out value.
+        if unsafe { w27.add_ScreenCaptureStarting(&h, &mut t) }.is_err() {
+            log::warn!("a page's screen share cannot be kept");
+        }
+    }
+
     /// The panel of `tab` (and its pop-ups) may show the browser's own file picker, or not.
     pub(super) fn native_on(&mut self, tab: &str, on: bool) {
         let changed = {
@@ -398,6 +445,21 @@ impl WebHost {
         if let Err(e) = unsafe { w16.ShowPrintUI(COREWEBVIEW2_PRINT_DIALOG_KIND_BROWSER) } {
             log::warn!("the print preview did not open: {}", e.message());
         }
+    }
+}
+
+/// Takes the print button off the PDF viewer's toolbar: the viewer is the browser's own page, which the page script does
+/// not reach, so an agent's click there would open the preview. The person prints with Control+P or the page's menu.
+fn hide_pdf_print(webview: &ICoreWebView2) {
+    // SAFETY: `webview` is live; settings are plain flags.
+    let r = unsafe { webview.Settings() }
+        .and_then(|s| s.cast::<ICoreWebView2Settings7>())
+        .and_then(|s| unsafe {
+            // SAFETY: as above.
+            s.SetHiddenPdfToolbarItems(COREWEBVIEW2_PDF_TOOLBAR_ITEMS_PRINT)
+        });
+    if r.is_err() {
+        log::warn!("the PDF viewer keeps its print button");
     }
 }
 

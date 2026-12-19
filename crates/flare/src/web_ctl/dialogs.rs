@@ -22,7 +22,7 @@
 //!   sign-in (the site only, never a name or password); the person's page gets Flare's sign-in dialog, a user name and
 //!   a password, Cancel the default.
 //! - **Client certificate**: never picked; the page goes on with none and the agent or the panel's line says so.
-//! - **File picker, print, Save As**: the browser's own only for the person's page on screen
+//! - **File picker, print, Save As, screen share**: the browser's own only for the person's page on screen
 //!   ([`WebCtl::person_on_screen`]); otherwise refused, and the agent or the panel's line says so. An agent's
 //!   Control+P and Control+Shift+P are refused before they reach the page.
 
@@ -161,6 +161,7 @@ pub fn withheld_agent_words(kind: DialogKind, site: &str) -> String {
         ),
         DialogKind::File => "the page asked for a file; Flare does not pick files for agents. Ask the person to choose the file".to_string(),
         DialogKind::Print => "the page asked to print; Flare does not print for agents. Ask the person to print the page".to_string(),
+        DialogKind::Share => "the page asked to share the screen; Flare does not share the screen for agents. Ask the person to do it on the page".to_string(),
         DialogKind::SaveAs => "the page asked for Save As; Flare does not open Save As for agents. Ask the person to save the page".to_string(),
         other => format!("the page asked for a {} window; Flare kept it from the page", other.word()),
     }
@@ -179,6 +180,9 @@ pub fn withheld_person_words(kind: DialogKind, site: &str) -> String {
                 .to_string()
         }
         DialogKind::Print => "The page asked to print while it was not on screen.".to_string(),
+        DialogKind::Share => {
+            "The page asked to share the screen while it was not on screen. Try again.".to_string()
+        }
         DialogKind::SaveAs => "Save As works only while the page is on screen.".to_string(),
         DialogKind::SignIn => format!("{site} asked for a sign-in. Flare cancelled it."),
         other => format!(

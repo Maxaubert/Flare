@@ -111,6 +111,7 @@ const DIALOGS: &str = r##"<!doctype html><html><head><meta charset="utf-8"><titl
 <button id="pk" onclick="showOpenFilePicker().then(function(){say('picked')},function(e){say('picker '+e.name)})">Pick</button>
 <button id="px" onclick="say('command '+document.execCommand('print'))">Print command</button>
 <button id="pw" onclick="var w=window.open('','p','width=300,height=200');w.document.write('hi');w.print();w.close();say('pop-up printed')">Print pop-up</button>
+<button id="sh" onclick="navigator.mediaDevices.getDisplayMedia({video:true}).then(function(){say('shared')},function(e){say('share '+e.name)})">Share</button>
 <iframe id="sb" sandbox="allow-scripts" style="position:fixed;right:0;top:0;width:60px;height:40px;border:0" srcdoc="<body style='margin:0'><input type='file' id='f' hidden><button style='width:60px;height:40px' onclick='document.getElementById(&quot;f&quot;).click()'>Own</button>"></iframe>
 <div id="out" role="status">ready</div>
 <script>function say(t){document.getElementById('out').textContent=t}
@@ -1643,6 +1644,22 @@ fn dialogs_on(ctx: &mut Ctx, app: &mut App) -> Result<(), String> {
     native_windows_kept(ctx, app, &mut c, &up, &pt, &pk);
     let (px, pw) = (r("Print command", "button"), r("Print pop-up", "button"));
     other_ways_kept(ctx, app, &mut c, &px, &pw);
+    let rs = c.call(
+        Method::BrowserClick,
+        json!({ "ref": r("Share", "button") }),
+        LOAD,
+    );
+    let ok = told(
+        ctx,
+        &mut c,
+        &rs,
+        "Flare does not share the screen for agents",
+    );
+    t = wait_out(ctx, app, "share NotAllowedError");
+    ctx.ok(
+        ok && t.starts_with("share "),
+        format!("a screen share is refused and told ({t:?}, {rs:?})"),
+    );
 
     // ---- the leave-page question: the agent's click away is told, Escape stays ----
     let rc = c.call(Method::BrowserClick, json!({ "ref": name }), LOAD);
@@ -1650,9 +1667,9 @@ fn dialogs_on(ctx: &mut Ctx, app: &mut App) -> Result<(), String> {
     let rt = c.call(Method::BrowserType, json!({"text": "edited"}), LOAD);
     ctx.ok(rt.is_ok(), format!("the field is edited ({rt:?})"));
     let rc = c.call(Method::BrowserClick, json!({ "ref": away }), LOAD);
-    let told = message_of(&rc).contains("leave-page dialog");
-    let mut held = told;
-    if !told {
+    let asked = message_of(&rc).contains("leave-page dialog");
+    let mut held = asked;
+    if !asked {
         // The click may answer before the browser asks: the question comes to the page's next call.
         held = ctx.until("the leave question to be held", 10_000, &mut || {
             state(app)["dialogs"][0]["kind"] == json!("leave-page")
@@ -1821,6 +1838,33 @@ fn dialogs_on(ctx: &mut Ctx, app: &mut App) -> Result<(), String> {
         "the person's page on screen gets the browser's own file picker back",
     );
 
+    // ---- the agent's next call takes it away again, in a frame with a process of its own too ----
+    let owners = [
+        app.child.pid(),
+        u32::try_from(
+            state(app)["controller"]["browser_pid"]
+                .as_u64()
+                .unwrap_or(0),
+        )
+        .unwrap_or(0),
+    ];
+    let tops = crate::proc::visible_top_windows_of(&owners);
+    let x = script(ctx, app, "document.documentElement.clientWidth-30")
+        .and_then(|s| s.parse::<f64>().ok())
+        .unwrap_or(0.0);
+    let r = c.call(Method::BrowserClick, json!({ "x": x, "y": 20 }), LOAD);
+    let ok = told(ctx, &mut c, &r, "Flare does not pick files for agents");
+    std::thread::sleep(Duration::from_millis(1_500));
+    ctx.ok(
+        ok && crate::proc::visible_top_windows_of(&owners) <= tops,
+        format!("after the person, the agent's click in the frame is kept and told ({r:?})"),
+    );
+    let _ = app.session.call(&Request::WebUserInput);
+    let on = ctx.until("the page to be the person's again", 10_000, &mut || {
+        state(app)["native_ui"] == json!(true)
+    });
+    ctx.ok(on, "the person's input takes the page back");
+
     // ---- the person's sign-in is Flare's dialog: a name, a hidden password, and the site lets them in ----
     script(ctx, app, &format!("location.href='{}';1", site.url()));
     let shown = ctx.until("Flare's sign-in dialog", 10_000, &mut || {
@@ -1934,7 +1978,7 @@ fn native_windows_kept(
     );
 }
 
-/// Is the agent told `want`: by the call itself (`r`) or by its next look.
+/// Is the agent told `want`: by the call itself (`r`) or by its next look (in its answer, or as its error).
 fn told(
     ctx: &mut Ctx,
     c: &mut Client<PipeEnd>,
@@ -1946,10 +1990,12 @@ fn told(
     }
     let mut note = String::new();
     ctx.until("the agent to be told", 5_000, &mut || {
-        let v = c
-            .call(Method::BrowserLook, json!({}), LOAD)
-            .unwrap_or(Value::Null);
-        note = v["flare_note"].as_str().unwrap_or("").to_string();
+        let v = c.call(Method::BrowserLook, json!({}), LOAD);
+        // Kept while this look ran: the look itself ends with the words.
+        note = match &v {
+            Ok(v) => v["flare_note"].as_str().unwrap_or("").to_string(),
+            Err(_) => message_of(&v),
+        };
         !note.is_empty()
     });
     note.contains(want)
