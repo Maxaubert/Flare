@@ -40,6 +40,14 @@ ignore = [
     # spin_on 0.1.1 <- slint-build / slint-macros 1.18.1, at build time. Drop this when Slint moves off spin_on
     # (check on each Slint bump). Added 2026-11-10.
     { id = "RUSTSEC-2026-0441", reason = "pin-utils unmaintained, pulled by slint 1.18.1 via spin_on; no safe upgrade, not a vulnerability" },
+    # curve25519-dalek: wrong scalar multiplication results in the AVX-512 backend only (patched >= 5.1.0). Our 4.1.3
+    # comes through spake2 0.4.0 and ed25519-dalek 2.1.1 (machine pairing), and both need curve25519-dalek ^4. No 4.x fix
+    # exists. ed25519-dalek 3.0.0 takes ^5 but the only spake2 on ^5 is the 0.5.0-pre.0 pre-release. Flare does not reach
+    # the bug: 4.1.3 compiles that backend only under a nightly rustc (its build.rs sets cfg(nightly)), and
+    # rust-toolchain.toml pins stable 1.99. The Mac build is arm64, where it does not exist. Never build Flare on nightly
+    # while this entry is here. Drop it when spake2 has a stable release on curve25519-dalek 5: move spake2 and
+    # ed25519-dalek together (check on each bump of either). Added 2026-12-19.
+    { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek 4.1.3 via spake2 0.4.0 and ed25519-dalek 2.1.1: AVX-512 backend only, which 4.1.3 builds on nightly rustc only; Flare builds on stable (2026-12-19)" },
 ]
 
 [licenses]
