@@ -80,7 +80,7 @@ uuid = { version = "=1.29.3", features = ["v4"] }
 sha2 = "=0.10.9"
 tempfile = "=3.27.0"
 serde = { version = "=1.0.229", features = ["derive"] }
-serde_json = { version = "=1.0.154", features = ["preserve_order"] }
+serde_json = { version = "=1.0.157", features = ["preserve_order"] }
 rusty-leveldb = "=4.0.2"
 unicode-normalization = "=0.1.26"
 fancy-regex = "=0.19.2"
