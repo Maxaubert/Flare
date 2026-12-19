@@ -1200,9 +1200,22 @@ one controller per tab with an open web panel, parented to Flare's window.
   `a_name_cannot_inject_markup_or_run_on`, `a_second_download_waits_behind_the_first` (`download_ask.rs`) and the e2e `webPanel`
   (an `<a download>` asks, nothing reaches Downloads while it is open, and a no saves nothing).
 - **A failed page.** Only a lost renderer or a lost browser process ends a page (the GPU, a utility process or a frame restarting
-  is only logged): the window comes off the screen, the note shows, and after a lost browser the environment is dropped so the next
-  open starts fresh. Held by `only_the_fatal_process_failures_end_a_panel` (`web.rs`), `a_lost_renderer_takes_the_window_off_and_says_so`
-  and `a_lost_browser_marks_the_page_and_closing_the_panel_lets_the_next_start_fresh` (`web_tests.rs`).
+  is only logged): the window comes off the screen, the note shows, and every call waiting on the page (`open_page`, a look, a
+  diagram's check) is answered at once with why, never left to its deadline. After a lost browser the environment is let go, and a
+  plain web page opens again by itself at the address it last showed, at most twice in a minute; past that it stays failed and says
+  so, and `open_page` brings it back (rule 1786). Held by `only_the_fatal_process_failures_end_a_panel` (`web.rs`),
+  `a_lost_renderer_takes_the_window_off_and_says_so`, `a_lost_renderer_answers_the_waiting_call_with_why`,
+  `a_lost_browser_answers_the_waiting_call_and_opens_the_page_again_at_its_last_address` and
+  `a_browser_that_keeps_dying_is_left_failed_after_two_reopens` (`web_tests.rs`).
+- **The browser's own life (Windows).** A late event of a view that was closed or replaced (a load, a process failure) reaches
+  no one, and a late browser failure never ends the browser that replaced it (rule 1787). The web panel's browser environment is kept 30
+  seconds after its last view closes, so closing the panel and opening a page uses the same environment (its processes still end
+  with the last view); any other browser that is let go is
+  waited for (its own word that it ended, or 5 seconds) before a new one is made on its folder; a browser or a view that is not made
+  within 20 seconds fails with words that say so instead of "not ready" for ever (rule 1788). Held by
+  `a_late_event_of_a_closed_view_never_reaches_the_tabs_next_view` (`web_tests.rs`),
+  `a_closed_views_sink_is_quiet_and_the_next_views_is_heard` (`backend.rs`), the tests in `flare-web` `engines.rs` and the e2e
+  `webEngineRestart`.
 - **The channel and the tool.** `browser.open`, `browser.navigate` and `panel.open` (web) answer when the page has loaded, bound to
   the browser's own navigation id (the first navigation for the requested address, and a `#fragment` change of the same page is
   answered too); MCP `open_page`. Held by `browser_open_vets_the_address_before_the_ui_hears_of_it`,
@@ -1211,7 +1224,7 @@ one controller per tab with an open web panel, parented to Flare's window.
   `a_load_that_finishes_before_the_calls_own_navigation_is_not_its_answer`, `a_redirect_rebinds_the_wait_to_the_last_navigation`,
   `a_refused_navigation_answers_a_waiting_call`, `a_second_call_replaces_the_first_and_the_first_is_told`,
   `an_answer_after_the_callers_deadline_is_not_sent`, `navigate_sends_the_page_on_and_back_needs_history`,
-  `a_tab_behind_answers_at_once_with_what_is_stored`, `the_panel_reports_the_url_and_no_path`,
+  `a_tab_behind_gets_its_page_made_hidden_and_the_call_waits_for_its_load`, `the_panel_reports_the_url_and_no_path`,
   `a_navigate_to_a_fragment_of_the_same_page_answers`, `a_stale_load_in_the_queue_does_not_become_the_calls_navigation`
   (`web_tests.rs`), `an_address_matches_itself_in_the_forms_a_browser_reports` (`web.rs`),
   `open_page_routes_to_browser_open_and_reports_what_loaded` and `open_page_needs_a_url_and_a_refusal_reaches_the_model` (`flare-mcp`),
@@ -1333,9 +1346,14 @@ MCP tools and how a look is written for the model).
   title with a quote, a fake end marker and hidden tag characters). One cleaning list serves both layers (`flare_ctl::text`, Unicode
   tag characters, variation selectors and fillers included). The title and address of a navigation answer sit between the markers
   too (`a_hostile_title_or_address_after_a_navigation_stays_inside_the_markers`).
-- **A tab that is behind.** An agent call in a tab behind makes that tab's browser hidden and answers "the page is not ready yet"
-  until it has loaded, so `open_page` followed by `browser_look` works there (list, no picture) and never loops. Held by
+- **A tab that is behind.** `open_page` or `browser_navigate` to an address in a tab behind makes that tab's page hidden and waits
+  for its load, and an agent call there makes it too and answers "the browser is starting (N s)" until it is up, so `open_page`
+  followed by `browser_look` works there (list, no picture) and never loops (rule 1789). Held by
+  `a_tab_behind_gets_its_page_made_hidden_and_the_call_waits_for_its_load` and
   `an_agent_in_a_tab_behind_gets_a_hidden_page_and_does_not_loop_on_open_page`.
+- **What a look says the address is.** A look reports the address of the document the page shows (its last commit), and while a
+  navigation has not committed it says `navigating_to` with where the page is going (rule 1789). Held by
+  `a_look_reports_the_committed_address_and_the_navigation_pending`.
 - **Browser zoom.** Clicks land under the panel's own zoom (150 percent in the e2e, by ref and by point).
 - **Parked and unfocused.** The agent drives a page the person is not looking at: the e2e window is parked off the screen and never
   foregrounded and a look there returns the real picture (`agentBrowser` decodes it at 100 and 225 percent). A tab that is behind

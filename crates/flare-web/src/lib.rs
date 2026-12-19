@@ -9,10 +9,13 @@
 #[path = "macos/asks.rs"]
 pub mod asks;
 pub mod backend;
+// The browsers' lives past their host (rule 1788): closing folders and the kept web panel browser.
 /// The web host tests' browser process (macOS: run inside a dev bundle by `tests/cef_macos.rs`).
 #[cfg(target_os = "macos")]
 #[path = "macos/probe/mod.rs"]
 pub mod cef_probe;
+#[cfg_attr(not(windows), allow(dead_code))]
+pub mod engines;
 pub mod fake;
 #[cfg(windows)]
 pub mod host;

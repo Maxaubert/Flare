@@ -10,8 +10,10 @@
 //! [`WebBackend::pump`] takes them in. A WebView2 callback never touches the host's state, so a
 //! callback that fires while a call into the browser is still on the stack cannot re-enter it.
 //!
-//! No browser exists until the first web panel opens, and the environment goes with the last
-//! controller (rule 34 and the anti-goal "panels cost nothing while closed"). A mini-app never shares
+//! No browser exists until the first web panel opens, and the environment is let go with the last
+//! controller (rule 34 and the anti-goal "panels cost nothing while closed"): the web panel's is kept 30 seconds for a
+//! page opened at once, and a folder whose browser is still closing waits for its end before a new one is made there
+//! (`crate::engines`, rule 1788). A view's handlers go quiet when the view ends (`ViewLife`, rule 1787). A mini-app never shares
 //! a browser with the web panel: it runs in an environment of its own, started with the WebRTC policy
 //! and, when it has no network, a proxy that is not there (`EnvKind`, rule 199). There is one such
 //! environment per kind, made when the first view of the kind opens and closed with the last. A
@@ -45,6 +47,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use flare_mods::serve as modserve;
 use flare_surfaces::app::{self, AppSpec};
@@ -58,11 +61,12 @@ use flare_surfaces::web::{
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
     AcceleratorKeyPressedEventHandler, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
-    CallDevToolsProtocolMethodCompletedHandler, CapturePreviewCompletedHandler,
-    ContainsFullScreenElementChangedEventHandler, CoreWebView2EnvironmentOptions,
-    CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
-    DocumentTitleChangedEventHandler, DownloadStartingEventHandler, ExecuteScriptCompletedHandler,
-    FocusChangedEventHandler, HistoryChangedEventHandler, LaunchingExternalUriSchemeEventHandler,
+    BrowserProcessExitedEventHandler, CallDevToolsProtocolMethodCompletedHandler,
+    CapturePreviewCompletedHandler, ContainsFullScreenElementChangedEventHandler,
+    CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
+    CreateCoreWebView2EnvironmentCompletedHandler, DocumentTitleChangedEventHandler,
+    DownloadStartingEventHandler, ExecuteScriptCompletedHandler, FocusChangedEventHandler,
+    HistoryChangedEventHandler, LaunchingExternalUriSchemeEventHandler,
     NavigationCompletedEventHandler, NavigationStartingEventHandler,
     NewWindowRequestedEventHandler, PermissionRequestedEventHandler, ProcessFailedEventHandler,
     ScriptDialogOpeningEventHandler, ServerCertificateErrorDetectedEventHandler,
@@ -81,9 +85,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{BOOL, Interface, PCWSTR, PWSTR};
 
 use crate::backend::{
-    ControllerProbe, KeyFilter, KeyPress, Nav, NoteKind, PopupProbe, Sink, Slot, ViewSink,
-    WebBackend, WebEvent, WebNote,
+    BROWSER_ENDED, ControllerProbe, KeyFilter, KeyPress, Nav, NoteKind, PAGE_ENDED, PopupProbe,
+    Sink, Slot, ViewLife, ViewSink, WebBackend, WebEvent, WebNote,
 };
+use crate::engines::{self, Engines, START_LIMIT, start_overdue};
 use crate::popups::PopupBook;
 use crate::seal::{DownloadWall, Seal, plugin_seal};
 
@@ -152,6 +157,17 @@ enum EnvKind {
 }
 
 impl EnvKind {
+    /// The kind's fixed word for the diagnostics log.
+    fn word(self) -> &'static str {
+        match self {
+            Self::Web => "web",
+            Self::AppSealed => "app",
+            Self::AppNet => "app-net",
+            Self::Plugin => "plugin",
+            Self::PluginNet => "plugin-net",
+        }
+    }
+
     fn of(app: Option<&AppSpec>) -> Self {
         match app {
             None => Self::Web,
@@ -164,10 +180,13 @@ impl EnvKind {
 }
 
 enum Inbound {
-    /// The browser process ended: every view is dead.
-    BrowserExited(EnvKind),
+    /// The browser process of the environment numbered `env` ended: every view of it is dead. One that names an
+    /// environment that is no longer the kind's (a late word of one already let go) changes nothing (rule 1787).
+    BrowserExited { kind: EnvKind, env: u64 },
     Env {
         kind: EnvKind,
+        /// The number the environment was asked for with: an answer for an attempt that was given up is let go.
+        attempt: u64,
         result: Result<ICoreWebView2Environment, String>,
     },
     /// The mini-app's script wall was (or was not) installed in its view: only now may it navigate.
@@ -195,21 +214,117 @@ enum Inbound {
 }
 
 enum Env {
+    /// The folder's last browser is still closing: the new one waits for its end, or `engines::EXIT_WAIT`.
+    Waiting,
     /// The runtime question is with a worker.
-    Checking,
-    Creating,
-    Ready(ICoreWebView2Environment),
+    Checking {
+        since: Instant,
+    },
+    Creating {
+        since: Instant,
+        attempt: u64,
+    },
+    Ready(Engine),
+}
+
+/// A browser that exists: its environment and its number (events name it, rule 1787).
+#[derive(Clone)]
+struct Engine {
+    env: ICoreWebView2Environment,
+    id: u64,
+}
+
+thread_local! {
+    /// The browsers that outlive the host that made them (closing ones, the kept web panel's), rule 1788. WebView2 is
+    /// the UI thread's, and so is this; it is never borrowed across a call into the browser.
+    static ENGINES: RefCell<Engines<ICoreWebView2Environment>> = RefCell::new(Engines::default());
+}
+
+/// Has the window pumped after `wait`: a short-lived worker sleeps it out and posts `WebEvent::Pump` (rule 34).
+fn wake_after(sink: &Sink, wait: Duration) {
+    let sink = Arc::clone(sink);
+    let _ = std::thread::Builder::new()
+        .name("flare-web-wake".into())
+        .spawn(move || {
+            // sync-ok: a worker of its own sleeps, never the UI thread
+            std::thread::sleep(wait + Duration::from_millis(50));
+            sink(WebEvent::Pump);
+        });
+}
+
+/// Runs `f` on the UI thread's book of browsers. Handles it lets go are returned and released after the borrow.
+fn with_engines<R>(f: impl FnOnce(&mut Engines<ICoreWebView2Environment>) -> R) -> R {
+    ENGINES.with(|e| f(&mut e.borrow_mut()))
+}
+
+/// Lets go of the browsers whose time is up: a kept one past its 30 seconds starts closing, a closing one past five
+/// seconds is forgotten. The window calls it when no host is left to (its `Pump` with no backend); every host does
+/// it in its own pump. The next due time, if any.
+pub fn sweep_engines() -> Option<Instant> {
+    let swept = with_engines(|e| e.sweep(Instant::now()));
+    drop(swept.released);
+    with_engines(|e| e.next_due())
+}
+
+/// The window is ending: every browser kept or closing is let go now.
+pub fn drop_engines() {
+    let all = with_engines(Engines::drain);
+    drop(all);
+}
+
+/// A page event handler of a view's own, kept by its token so the view's close takes it off (rule 1787).
+#[derive(Clone, Copy, Debug)]
+enum Hook {
+    NavStarting,
+    NavCompleted,
+    Source,
+    History,
+    Title,
+    ProcessFailed,
+    CloseRequested,
+    FullScreen,
+}
+
+/// Takes one of a view's handlers off its page.
+fn unhook(webview: &ICoreWebView2, hook: Hook, token: i64) {
+    // SAFETY: `webview` is a live COM object and `token` is the one its `add_` call gave.
+    let _ = unsafe {
+        match hook {
+            Hook::NavStarting => webview.remove_NavigationStarting(token),
+            Hook::NavCompleted => webview.remove_NavigationCompleted(token),
+            Hook::Source => webview.remove_SourceChanged(token),
+            Hook::History => webview.remove_HistoryChanged(token),
+            Hook::Title => webview.remove_DocumentTitleChanged(token),
+            Hook::ProcessFailed => webview.remove_ProcessFailed(token),
+            Hook::CloseRequested => webview.remove_WindowCloseRequested(token),
+            Hook::FullScreen => webview.remove_ContainsFullScreenElementChanged(token),
+        }
+    };
 }
 
 #[derive(Clone)]
 struct Live {
     controller: ICoreWebView2Controller,
     webview: ICoreWebView2,
+    /// The page handlers `configure` added, taken off when the view closes (a pop-up's are none).
+    hooks: Rc<Vec<(Hook, i64)>>,
 }
 
 impl Live {
-    /// Closes the controller; the page and its window go with it.
+    fn new(controller: ICoreWebView2Controller, webview: ICoreWebView2) -> Self {
+        Self {
+            controller,
+            webview,
+            hooks: Rc::default(),
+        }
+    }
+
+    /// Closes the controller; the page and its window go with it. Its handlers are taken off first, so nothing the
+    /// browser still has queued for it reaches the slot's next view.
     fn shut(self) {
+        for (hook, token) in self.hooks.iter() {
+            unhook(&self.webview, *hook, *token);
+        }
         // SAFETY: closing a controller we own.
         let _ = unsafe { self.controller.Close() };
     }
@@ -250,6 +365,11 @@ struct View {
     /// Which of the slot's views this is (`State::generations`): a callback carries it, and one for an
     /// earlier view of the slot is let go.
     generation: u64,
+    /// The view's life: every handler of its page sends through a sink tied to it, and it ends when the view is
+    /// dropped (closed, replaced, failed or lost with its browser), so a late event of this view is heard by no one.
+    life: ViewLife,
+    /// When the controller was asked for (None until then): past `engines::START_LIMIT` the view fails.
+    asked: Option<Instant>,
     /// A mini-app's controller that exists but may not navigate yet: its script wall is not confirmed.
     pending: Option<Live>,
     /// A mini-app's view (its own private profile, its folder on its own host, a wall round it).
@@ -267,10 +387,20 @@ impl View {
     }
 
     /// Closes every controller of the view (live or waiting for its script wall).
-    fn shut(self) {
-        for l in [self.live, self.pending].into_iter().flatten() {
+    fn shut(mut self) {
+        self.life.end();
+        for l in [self.live.take(), self.pending.take()]
+            .into_iter()
+            .flatten()
+        {
             l.shut();
         }
+    }
+}
+
+impl Drop for View {
+    fn drop(&mut self) {
+        self.life.end();
     }
 }
 
@@ -494,6 +624,14 @@ impl WebHost {
         });
     }
 
+    /// Where the handlers of the slot's view send: tied to that view's life, so they go quiet when it ends.
+    fn view_sink(&self, slot: &Slot) -> ViewSink {
+        match self.state.views.get(slot) {
+            Some(v) => ViewSink::of_view(&self.sink, slot, &v.life),
+            None => ViewSink::new(&self.sink, slot),
+        }
+    }
+
     /// The next generation of the slot's view.
     fn next_generation(&mut self, slot: &Slot) -> u64 {
         let g = self.state.generations.entry(slot.clone()).or_insert(0);
@@ -501,37 +639,227 @@ impl WebHost {
         *g
     }
 
-    /// Starts the slot's browser (the first time) and, once it exists, the slot's controller.
+    /// Starts the slot's browser (the first time) and, once it exists, the slot's controller. The web panel's browser
+    /// kept from a moment ago is used again; a folder whose last browser is still closing waits for it (rule 1788).
     fn ensure(&mut self, slot: &Slot) {
         let Some(kind) = self.state.views.get(slot).map(View::kind) else {
             return;
         };
         match self.state.envs.get(&kind) {
             None => {
-                let (check, sink) = (Arc::clone(&self.runtime), Arc::clone(&self.sink));
-                let job = move || sink(WebEvent::Runtime(check()));
-                match std::thread::Builder::new()
-                    .name("flare-web-runtime".into())
-                    .spawn(job)
-                {
-                    Ok(_) => {
-                        self.state.envs.insert(kind, Env::Checking);
-                    }
-                    Err(e) => self.fail(
-                        slot,
+                let dir = self.dir_of(kind);
+                if let Some((id, env)) = with_engines(|e| e.take(&dir)) {
+                    log::info!("browser {id} ({}) used again", kind.word());
+                    self.note(WebNote::engine("reuse", kind.word(), None));
+                    self.state.envs.insert(kind, Env::Ready(Engine { env, id }));
+                    self.start_controller(slot);
+                    return;
+                }
+                if let Some(left) = with_engines(|e| e.wait_left(&dir, Instant::now())) {
+                    self.note(WebNote::engine(
+                        "wait",
+                        kind.word(),
+                        Some(left.as_millis() as u64),
+                    ));
+                    self.state.envs.insert(kind, Env::Waiting);
+                    self.wake_in(left);
+                    return;
+                }
+                self.check_runtime(kind);
+            }
+            Some(Env::Waiting | Env::Checking { .. } | Env::Creating { .. }) => {}
+            Some(Env::Ready(_)) => self.start_controller(slot),
+        }
+    }
+
+    /// Asks a worker whether the runtime is there; the answer comes as `WebEvent::Runtime`.
+    fn check_runtime(&mut self, kind: EnvKind) {
+        let (check, sink) = (Arc::clone(&self.runtime), Arc::clone(&self.sink));
+        let job = move || sink(WebEvent::Runtime(check()));
+        match std::thread::Builder::new()
+            .name("flare-web-runtime".into())
+            .spawn(job)
+        {
+            Ok(_) => {
+                self.state.envs.insert(
+                    kind,
+                    Env::Checking {
+                        since: Instant::now(),
+                    },
+                );
+                self.wake_in(START_LIMIT);
+            }
+            Err(e) => {
+                self.state.envs.remove(&kind);
+                for s in self.slots_of(kind) {
+                    self.fail(
+                        &s,
                         &format!("the runtime check could not start: {e}"),
                         false,
-                    ),
+                    );
                 }
             }
-            Some(Env::Checking | Env::Creating) => {}
-            Some(Env::Ready(_)) => self.start_controller(slot),
+        }
+    }
+
+    /// The user data folder of the browser of `kind`.
+    fn dir_of(&self, kind: EnvKind) -> PathBuf {
+        match kind {
+            EnvKind::Web => self.data_dir.clone(),
+            EnvKind::AppSealed => app::env_folder(&self.data_dir, false),
+            EnvKind::AppNet => app::env_folder(&self.data_dir, true),
+            EnvKind::Plugin => modview::env_folder(&self.data_dir),
+            EnvKind::PluginNet => modview::net_env_folder(&self.data_dir),
+        }
+    }
+
+    /// A note for the diagnostics log about the host's browsers (no tab: the window logs it as the web panel's).
+    fn note(&self, note: WebNote) {
+        (self.sink)(WebEvent::Note {
+            tab: String::new(),
+            note,
+        });
+    }
+
+    /// Has the window pump this host again after `wait` (a deadline: a start that may be overdue, a folder that may
+    /// be free). A short-lived thread sleeps it out; the window's queue does the rest (rule 34).
+    fn wake_in(&self, wait: Duration) {
+        wake_after(&self.sink, wait);
+    }
+
+    /// A browser no view uses any more is let go: the web panel's is kept for a moment, to be used again by a page
+    /// opened at once (the window is not ending); any other starts closing, and its folder waits for its end.
+    fn let_go(&self, kind: EnvKind, engine: Engine, keep: bool) {
+        let dir = self.dir_of(kind);
+        let now = Instant::now();
+        if keep && kind == EnvKind::Web {
+            self.note(WebNote::engine("keep", kind.word(), None));
+            let old = with_engines(|e| e.keep(engine.id, &dir, engine.env, now));
+            drop(old);
+            self.wake_in(engines::KEEP_IDLE);
+        } else {
+            self.note(WebNote::engine("drop", kind.word(), None));
+            with_engines(|e| e.retire(engine.id, &dir, Some(engine.env), now));
+            self.wake_in(engines::EXIT_WAIT);
+        }
+    }
+
+    /// Hears when the browser's processes have ended (`ICoreWebView2Environment5`): a folder that waited for them is
+    /// free (rule 1788). A browser that fails under its views says so by `ProcessFailed`, never by this. An older runtime
+    /// says nothing, and `EXIT_WAIT` stands in.
+    fn hear_exit(&self, engine: &Engine) {
+        let Ok(env5) = engine.env.cast::<ICoreWebView2Environment5>() else {
+            return;
+        };
+        let (id, sink) = (engine.id, Arc::clone(&self.sink));
+        let h = BrowserProcessExitedEventHandler::create(Box::new(move |_e, _a| {
+            log::info!("browser {id}: its processes ended");
+            let released = with_engines(|e| e.exited(id));
+            drop(released);
+            sink(WebEvent::Pump);
+            Ok(())
+        }));
+        let mut token = 0i64;
+        // SAFETY: `env5` and the handler are live COM objects; `token` is a valid out value.
+        let _ = unsafe { env5.add_BrowserProcessExited(&h, &mut token) };
+    }
+
+    /// What has run out of time: a browser start past `START_LIMIT` fails its views, so does a view whose controller
+    /// never came; a folder that waited is tried now.
+    fn check_times(&mut self) {
+        let now = Instant::now();
+        let kinds: Vec<EnvKind> = self.state.envs.keys().copied().collect();
+        for kind in kinds {
+            match self.state.envs.get(&kind) {
+                Some(Env::Waiting) => {
+                    let dir = self.dir_of(kind);
+                    if with_engines(|e| e.wait_left(&dir, now)).is_none() {
+                        self.state.envs.remove(&kind);
+                        if !self.slots_of(kind).is_empty() {
+                            self.check_runtime(kind);
+                        }
+                    }
+                }
+                Some(Env::Checking { since } | Env::Creating { since, .. })
+                    if start_overdue(*since, now) =>
+                {
+                    self.state.envs.remove(&kind);
+                    self.note(WebNote::engine(
+                        "timeout",
+                        kind.word(),
+                        Some(START_LIMIT.as_millis() as u64),
+                    ));
+                    for s in self.slots_of(kind) {
+                        self.fail(
+                            &s,
+                            "the browser did not start within 20 seconds; open_page tries again",
+                            false,
+                        );
+                    }
+                }
+                _ => {}
+            }
+        }
+        let late: Vec<Slot> = self
+            .state
+            .views
+            .iter()
+            .filter(|(_, v)| v.creating && v.asked.is_some_and(|at| start_overdue(at, now)))
+            .map(|(s, _)| s.clone())
+            .collect();
+        for s in late {
+            self.note(WebNote::engine(
+                "timeout",
+                "view",
+                Some(START_LIMIT.as_millis() as u64),
+            ));
+            self.fail(
+                &s,
+                "the page's view was not made within 20 seconds; open_page tries again",
+                false,
+            );
+        }
+        if let Some(due) = sweep_engines() {
+            self.wake_in(due.saturating_duration_since(Instant::now()));
+        }
+    }
+
+    /// The browser numbered `id` ended under its views: they are closed and told, and the browser is let go; its
+    /// folder waits for its processes to end before a new one is made there (rule 1788). A word about any other
+    /// browser (one already let go) changes nothing.
+    fn browser_exited(&mut self, kind: EnvKind, id: u64) {
+        let current = matches!(self.state.envs.get(&kind), Some(Env::Ready(e)) if e.id == id);
+        if !current {
+            log::info!("a late browser exit was let go (kind {})", kind.word());
+            return;
+        }
+        let slots = self.slots_of(kind);
+        for s in &slots {
+            self.drop_view(s);
+        }
+        if let Some(Env::Ready(engine)) = self.state.envs.remove(&kind) {
+            self.note(WebNote::engine("ended", kind.word(), None));
+            self.let_go(kind, engine, false);
+        }
+        for s in slots {
+            ViewSink::new(&self.sink, &s).send(|tab| WebEvent::Gone {
+                tab,
+                why: BROWSER_ENDED.to_string(),
+            });
+        }
+    }
+
+    /// The number of the browser of `kind` that exists now (0: none).
+    fn engine_id(&self, kind: EnvKind) -> u64 {
+        match self.state.envs.get(&kind) {
+            Some(Env::Ready(e)) => e.id,
+            _ => 0,
         }
     }
 
     /// Makes a browser of `kind` with [`env_arguments`], in a user data folder of its own. A networked kind whose proxy
     /// could not start is refused here, never made without it.
-    fn start_env(&self, kind: EnvKind) -> Result<(), String> {
+    fn start_env(&self, kind: EnvKind, attempt: u64) -> Result<(), String> {
         let arguments = env_arguments(kind)?;
         if kind != EnvKind::Web {
             seal_against_overrides()?;
@@ -544,17 +872,15 @@ impl WebHost {
                     Ok(()) => env.ok_or_else(|| "the browser gave no environment".to_string()),
                     Err(e) => Err(e.message()),
                 };
-                inbox.borrow_mut().push_back(Inbound::Env { kind, result });
+                inbox.borrow_mut().push_back(Inbound::Env {
+                    kind,
+                    attempt,
+                    result,
+                });
                 sink(WebEvent::Pump);
                 Ok(())
             }));
-        let dir = match kind {
-            EnvKind::Web => self.data_dir.clone(),
-            EnvKind::AppSealed => app::env_folder(&self.data_dir, false),
-            EnvKind::AppNet => app::env_folder(&self.data_dir, true),
-            EnvKind::Plugin => modview::env_folder(&self.data_dir),
-            EnvKind::PluginNet => modview::net_env_folder(&self.data_dir),
-        };
+        let dir = self.dir_of(kind);
         let folder = wide(&dir.to_string_lossy());
         let o = CoreWebView2EnvironmentOptions::default();
         // SAFETY: the options object is ours alone and not yet shared with the loader.
@@ -592,23 +918,37 @@ impl WebHost {
             .collect()
     }
 
-    /// Drops the browsers no view uses any more (their processes end with them).
+    /// Lets go of the browsers no view uses any more: the web panel's is kept a moment, the others start closing
+    /// (rule 1788). One still being made is answered later and let go then.
     fn drop_idle_envs(&mut self) {
         let used: HashSet<EnvKind> = self.state.views.values().map(View::kind).collect();
-        self.state.envs.retain(|k, _| used.contains(k));
+        let idle: Vec<EnvKind> = self
+            .state
+            .envs
+            .keys()
+            .filter(|k| !used.contains(k))
+            .copied()
+            .collect();
+        for kind in idle {
+            if let Some(Env::Ready(engine)) = self.state.envs.remove(&kind) {
+                self.let_go(kind, engine, true);
+            }
+        }
     }
 
     fn start_controller(&mut self, slot: &Slot) {
         let Some(view) = self.state.views.get_mut(slot) else {
             return;
         };
-        let Some(Env::Ready(env)) = self.state.envs.get(&view.kind()) else {
+        let Some(Env::Ready(Engine { env, .. })) = self.state.envs.get(&view.kind()) else {
             return;
         };
         if view.creating || view.live.is_some() {
             return;
         }
         view.creating = true;
+        view.asked = Some(Instant::now());
+        wake_after(&self.sink, START_LIMIT);
         let (inbox, sink) = (Rc::clone(&self.inbox), Arc::clone(&self.sink));
         let (held_slot, generation) = (slot.clone(), view.generation);
         let handler = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(
@@ -662,13 +1002,14 @@ impl WebHost {
         }
         let app = self.state.views.get(slot).and_then(|v| v.app.clone());
         match self.configure(slot, generation, &controller, app.as_ref()) {
-            Ok(webview) => {
+            Ok((webview, hooks)) => {
                 let Some(view) = self.state.views.get_mut(slot) else {
                     return;
                 };
                 let live = Live {
                     controller,
                     webview,
+                    hooks: Rc::new(hooks),
                 };
                 if app.is_some() {
                     // A mini-app does not navigate until its script wall is confirmed
@@ -741,7 +1082,7 @@ impl WebHost {
         generation: u64,
         controller: &ICoreWebView2Controller,
         app: Option<&AppSpec>,
-    ) -> Result<ICoreWebView2, String> {
+    ) -> Result<(ICoreWebView2, Vec<(Hook, i64)>), String> {
         // SAFETY: `controller` is a live COM object.
         let webview = unsafe { controller.CoreWebView2() }
             .map_err(|x| format!("the page: {}", x.message()))?;
@@ -786,6 +1127,7 @@ impl WebHost {
             }
         }
         let mut token = 0i64;
+        let mut hooks: Vec<(Hook, i64)> = Vec::new();
         // The plain web panel's page events (the chain of sites, a failed load, a certificate error) are noted for
         // the diagnostics log (rule 247); a mini-app's and a plugin's pages are Flare's own and say only refusals,
         // permissions, pop-ups and process failures.
@@ -795,13 +1137,11 @@ impl WebHost {
         let started: Rc<RefCell<Option<(u64, String, String)>>> = Rc::default();
         // The web panel's app links (rule 252): its navigations, its new-window requests and the browser's launch share
         // one memory, so a link the browser tells twice is asked about once. A mini-app's and a plugin's open nothing.
-        let app_links = app
-            .is_none()
-            .then(|| AppLinks::new(ViewSink::new(&self.sink, slot)));
+        let app_links = app.is_none().then(|| AppLinks::new(self.view_sink(slot)));
 
         // ---- navigation ----
         {
-            let sink = ViewSink::new(&self.sink, slot);
+            let sink = self.view_sink(slot);
             // A mini-app's view may only show its own page; a web panel's, any http or https address.
             let app_url = app.map(|a| a.url.clone());
             // A mod's view may only go to its own host (any path of it).
@@ -854,10 +1194,12 @@ impl WebHost {
                 Ok(())
             }));
             // SAFETY: `webview` and the handler are live COM objects; `token` is a valid out value.
-            let _ = unsafe { webview.add_NavigationStarting(&h, &mut token) };
+            if unsafe { webview.add_NavigationStarting(&h, &mut token) }.is_ok() {
+                hooks.push((Hook::NavStarting, token));
+            }
         }
         {
-            let sink = ViewSink::new(&self.sink, slot);
+            let sink = self.view_sink(slot);
             let started = Rc::clone(&started);
             let h = NavigationCompletedEventHandler::create(Box::new(move |w, args| {
                 let (Some(w), Some(args)) = (w, args) else {
@@ -876,8 +1218,16 @@ impl WebHost {
                         Some((n, to, from)) if *n == nav => (to.clone(), from.clone()),
                         _ => (url.clone(), String::new()),
                     };
-                    let note =
+                    let mut note =
                         WebNote::new(NoteKind::LoadFailed, &to, &from).detail(web_error_name(st.0));
+                    // The server's own answer, when it gave one (rule 1790): a newer interface's.
+                    if let Ok(a2) = args.cast::<ICoreWebView2NavigationCompletedEventArgs2>() {
+                        let mut http = 0i32;
+                        // SAFETY: `a2` is the live argument of this callback.
+                        if unsafe { a2.HttpStatusCode(&mut http) }.is_ok() {
+                            note = note.http(http);
+                        }
+                    }
                     sink.send(|tab| WebEvent::Note { tab, note });
                 }
                 // A new document clears the title (`WebEvent::Url`); one whose title is the same as the last page's
@@ -898,10 +1248,12 @@ impl WebHost {
                 Ok(())
             }));
             // SAFETY: as above.
-            let _ = unsafe { webview.add_NavigationCompleted(&h, &mut token) };
+            if unsafe { webview.add_NavigationCompleted(&h, &mut token) }.is_ok() {
+                hooks.push((Hook::NavCompleted, token));
+            }
         }
         {
-            let sink = ViewSink::new(&self.sink, slot);
+            let sink = self.view_sink(slot);
             let h = SourceChangedEventHandler::create(Box::new(move |w, args| {
                 let Some(w) = w else { return Ok(()) };
                 // SAFETY: `w` and `args` are the live arguments of this callback.
@@ -919,10 +1271,12 @@ impl WebHost {
                 Ok(())
             }));
             // SAFETY: as above.
-            let _ = unsafe { webview.add_SourceChanged(&h, &mut token) };
+            if unsafe { webview.add_SourceChanged(&h, &mut token) }.is_ok() {
+                hooks.push((Hook::Source, token));
+            }
         }
         {
-            let sink = ViewSink::new(&self.sink, slot);
+            let sink = self.view_sink(slot);
             let h = HistoryChangedEventHandler::create(Box::new(move |w, _args| {
                 let Some(w) = w else { return Ok(()) };
                 // SAFETY: `w` is the live sender of this callback.
@@ -940,10 +1294,12 @@ impl WebHost {
                 Ok(())
             }));
             // SAFETY: as above.
-            let _ = unsafe { webview.add_HistoryChanged(&h, &mut token) };
+            if unsafe { webview.add_HistoryChanged(&h, &mut token) }.is_ok() {
+                hooks.push((Hook::History, token));
+            }
         }
         {
-            let sink = ViewSink::new(&self.sink, slot);
+            let sink = self.view_sink(slot);
             let h = DocumentTitleChangedEventHandler::create(Box::new(move |w, _args| {
                 let Some(w) = w else { return Ok(()) };
                 // SAFETY: `w` is the live sender of this callback.
@@ -952,7 +1308,9 @@ impl WebHost {
                 Ok(())
             }));
             // SAFETY: as above.
-            let _ = unsafe { webview.add_DocumentTitleChanged(&h, &mut token) };
+            if unsafe { webview.add_DocumentTitleChanged(&h, &mut token) }.is_ok() {
+                hooks.push((Hook::Title, token));
+            }
         }
         if !plugin {
             if app.is_none() {
@@ -961,26 +1319,33 @@ impl WebHost {
                 // asks too and never opens anything itself (rule 252).
                 let links = app_links
                     .clone()
-                    .unwrap_or_else(|| AppLinks::new(ViewSink::new(&self.sink, slot)));
+                    .unwrap_or_else(|| AppLinks::new(self.view_sink(slot)));
                 take_new_windows(&webview, self.popup_ctx(slot), links.clone());
                 ask_external_uris(&webview, links, true);
             } else {
                 // A mini-app's links open nowhere: it is one page, and the browser panel is the person's to
                 // point somewhere.
-                refuse_new_windows(&webview, ViewSink::new(&self.sink, slot));
+                refuse_new_windows(&webview, self.view_sink(slot));
             }
-            deny_permissions(&webview, ViewSink::new(&self.sink, slot));
+            deny_permissions(&webview, self.view_sink(slot));
         }
         if page_log {
-            log_cert_errors(&webview, ViewSink::new(&self.sink, slot));
+            log_cert_errors(&webview, self.view_sink(slot));
         }
         {
             let (sink, inbox) = (Arc::clone(&self.sink), Rc::clone(&self.inbox));
-            let events = ViewSink::new(&self.sink, slot);
+            let events = self.view_sink(slot);
             let env_kind = EnvKind::of(app);
+            // The browser this view runs in: its end is told by its number, so a late one never ends the next.
+            let env_id = self.engine_id(env_kind);
             let h = ProcessFailedEventHandler::create(Box::new(move |w, args| {
+                // A view that was closed or replaced says nothing more (rule 1787).
+                if !events.alive() {
+                    return Ok(());
+                }
                 let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND(-1);
                 let mut failure = None;
+                let mut what = String::new();
                 if let Some(args) = &args {
                     // SAFETY: `args` is the live argument of this callback.
                     let _ = unsafe { args.ProcessFailedKind(&mut kind) };
@@ -994,14 +1359,18 @@ impl WebHost {
                             let _ = a2.ExitCode(&mut exit);
                         }
                         failure = Some((process_reason_word(reason.0), exit));
+                        // The browser's own name for the process (rule 1790), cut by `WebNote::described`.
+                        // SAFETY: as above.
+                        what = get_string(|p| unsafe { a2.ProcessDescription(p) });
                     }
                 }
                 // SAFETY: `w` is the live sender of this callback.
                 let site = w
                     .map(|w| get_string(|p| unsafe { w.Source(p) }))
                     .unwrap_or_default();
-                let mut note =
-                    WebNote::new(NoteKind::Process, &site, "").detail(process_word(kind.0));
+                let mut note = WebNote::new(NoteKind::Process, &site, "")
+                    .detail(process_word(kind.0))
+                    .described(&what);
                 if let Some((reason, exit)) = failure {
                     note = note.failure(reason, exit);
                 }
@@ -1013,24 +1382,32 @@ impl WebHost {
                     }
                     Failure::Page => events.send(|tab| WebEvent::Gone {
                         tab,
-                        why: "the page's process ended".to_string(),
+                        why: PAGE_ENDED.to_string(),
                     }),
                     Failure::Browser => {
-                        inbox
-                            .borrow_mut()
-                            .push_back(Inbound::BrowserExited(env_kind));
+                        let (r, x) = failure.unwrap_or(("unknown", 0));
+                        log::warn!(
+                            "browser {env_id} ({}) ended under a view: {r}, exit {x:#x}",
+                            env_kind.word()
+                        );
+                        inbox.borrow_mut().push_back(Inbound::BrowserExited {
+                            kind: env_kind,
+                            env: env_id,
+                        });
                         sink(WebEvent::Pump);
                     }
                 }
                 Ok(())
             }));
             // SAFETY: as above.
-            let _ = unsafe { webview.add_ProcessFailed(&h, &mut token) };
+            if unsafe { webview.add_ProcessFailed(&h, &mut token) }.is_ok() {
+                hooks.push((Hook::ProcessFailed, token));
+            }
         }
         // `window.close()` does nothing here. A page that puts an element in full screen (a video's button) is
         // told to the app, which makes the page cover the window until the page leaves it.
         {
-            let sink = ViewSink::new(&self.sink, slot);
+            let sink = self.view_sink(slot);
             let h = WindowCloseRequestedEventHandler::create(Box::new(move |w, _a| {
                 // SAFETY: `w` is the live sender of this callback.
                 let site = w
@@ -1043,8 +1420,10 @@ impl WebHost {
                 Ok(())
             }));
             // SAFETY: as above.
-            let _ = unsafe { webview.add_WindowCloseRequested(&h, &mut token) };
-            let sink = ViewSink::new(&self.sink, slot);
+            if unsafe { webview.add_WindowCloseRequested(&h, &mut token) }.is_ok() {
+                hooks.push((Hook::CloseRequested, token));
+            }
+            let sink = self.view_sink(slot);
             let h = ContainsFullScreenElementChangedEventHandler::create(Box::new(move |w, _a| {
                 let Some(w) = w else { return Ok(()) };
                 // SAFETY: `w` is the live sender of this callback.
@@ -1053,13 +1432,15 @@ impl WebHost {
                 Ok(())
             }));
             // SAFETY: as above.
-            let _ = unsafe { webview.add_ContainsFullScreenElementChanged(&h, &mut token) };
+            if unsafe { webview.add_ContainsFullScreenElementChanged(&h, &mut token) }.is_ok() {
+                hooks.push((Hook::FullScreen, token));
+            }
         }
         if !plugin {
             self.hold_downloads(&webview, slot)?;
         }
         self.hear_keys(controller, slot);
-        Ok(webview)
+        Ok((webview, hooks))
     }
 
     /// The keys the app takes from the page (a chord, the second Escape) and the page taking or losing the keyboard,
@@ -1067,7 +1448,7 @@ impl WebHost {
     fn hear_keys(&self, controller: &ICoreWebView2Controller, slot: &Slot) {
         let mut token = 0i64;
         {
-            let (sink, filter) = (ViewSink::new(&self.sink, slot), Rc::clone(&self.filter));
+            let (sink, filter) = (self.view_sink(slot), Rc::clone(&self.filter));
             let h = AcceleratorKeyPressedEventHandler::create(Box::new(move |_c, args| {
                 let Some(args) = args else {
                     return Err(E_POINTER.into());
@@ -1107,7 +1488,7 @@ impl WebHost {
             let _ = unsafe { controller.add_AcceleratorKeyPressed(&h, &mut token) };
         }
         for has in [true, false] {
-            let sink = ViewSink::new(&self.sink, slot);
+            let sink = self.view_sink(slot);
             let h = FocusChangedEventHandler::create(Box::new(move |_c, _a| {
                 sink.send(|tab| WebEvent::Focus { tab, has });
                 Ok(())
@@ -1127,7 +1508,7 @@ impl WebHost {
     /// how to have its view made.
     fn popup_ctx(&self, slot: &Slot) -> PopupCtx {
         PopupCtx {
-            events: ViewSink::new(&self.sink, slot),
+            events: self.view_sink(slot),
             slot: slot.clone(),
             book: Rc::clone(&self.popups),
             inbox: Rc::clone(&self.inbox),
@@ -1177,9 +1558,9 @@ impl WebHost {
         let mut token = 0i64;
         // A pop-up's app links are asked about as the panel's are (a bank's page opens its app from the pop-up), with a
         // memory of its own (rule 252).
-        let links = AppLinks::new(ViewSink::new(&self.sink, slot));
+        let links = AppLinks::new(self.view_sink(slot));
         {
-            let sink = ViewSink::new(&self.sink, slot);
+            let sink = self.view_sink(slot);
             let links = links.clone();
             let h = NavigationStartingEventHandler::create(Box::new(move |w, args| {
                 let Some(args) = args else { return Ok(()) };
@@ -1233,8 +1614,13 @@ impl WebHost {
         }
         {
             let (inbox, sink) = (Rc::clone(&self.inbox), Arc::clone(&self.sink));
-            let events = ViewSink::new(&self.sink, slot);
+            let events = self.view_sink(slot);
+            let env_id = self.engine_id(EnvKind::Web);
             let h = ProcessFailedEventHandler::create(Box::new(move |w, args| {
+                // The panel the pop-up was over is gone: nothing of it is told (rule 1787).
+                if !events.alive() {
+                    return Ok(());
+                }
                 let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND(-1);
                 if let Some(args) = &args {
                     // SAFETY: `args` is the live argument of this callback.
@@ -1257,7 +1643,10 @@ impl WebHost {
                     Failure::Browser => {
                         let mut inbox = inbox.borrow_mut();
                         inbox.push_back(Inbound::PopupClosed(id));
-                        inbox.push_back(Inbound::BrowserExited(EnvKind::Web));
+                        inbox.push_back(Inbound::BrowserExited {
+                            kind: EnvKind::Web,
+                            env: env_id,
+                        });
                         drop(inbox);
                         sink(WebEvent::Pump);
                     }
@@ -1269,8 +1658,8 @@ impl WebHost {
         }
         take_new_windows(&webview, self.popup_ctx(slot), links.clone());
         ask_external_uris(&webview, links, false);
-        deny_permissions(&webview, ViewSink::new(&self.sink, slot));
-        log_cert_errors(&webview, ViewSink::new(&self.sink, slot));
+        deny_permissions(&webview, self.view_sink(slot));
+        log_cert_errors(&webview, self.view_sink(slot));
         self.hear_keys(controller, slot);
         Ok(webview)
     }
@@ -1281,7 +1670,7 @@ impl WebHost {
         let w4 = webview.cast::<ICoreWebView2_4>().map_err(|_| {
             "this WebView2 Runtime cannot hold a download for a question".to_string()
         })?;
-        let (sink, held_slot) = (ViewSink::new(&self.sink, slot), slot.clone());
+        let (sink, held_slot) = (self.view_sink(slot), slot.clone());
         let (held, seq) = (Rc::clone(&self.downloads), Rc::clone(&self.download_seq));
         let h = DownloadStartingEventHandler::create(Box::new(move |_w, args| {
             let Some(args) = args else { return Ok(()) };
@@ -1370,20 +1759,20 @@ impl WebHost {
                 .map_err(|_| refused("dialogs"))?;
         }
         if !seal.new_windows {
-            refuse_new_windows(webview, ViewSink::new(&self.sink, slot));
+            refuse_new_windows(webview, self.view_sink(slot));
         }
         if !seal.permissions {
-            deny_permissions(webview, ViewSink::new(&self.sink, slot));
+            deny_permissions(webview, self.view_sink(slot));
         }
         match seal.downloads {
             DownloadWall::Ask => self.hold_downloads(webview, slot)?,
             DownloadWall::Cancel => cancel_downloads_at_once(webview)?,
         }
         if !seal.external_uris {
-            refuse_external_uris(webview, ViewSink::new(&self.sink, slot))?;
+            refuse_external_uris(webview, self.view_sink(slot))?;
         }
         if seal.frames_own_only {
-            own_frames_only(webview, app, ViewSink::new(&self.sink, slot))?;
+            own_frames_only(webview, app, self.view_sink(slot))?;
         }
         Ok(())
     }
@@ -1527,7 +1916,7 @@ impl WebHost {
         }
         // A mod's page talks to the host over web messages, from its own address only.
         if module {
-            let (sink, host) = (ViewSink::new(&self.sink, slot), app.host.clone());
+            let (sink, host) = (self.view_sink(slot), app.host.clone());
             let (limits, id) = (
                 self.limits.clone(),
                 app.module.as_ref().map(|m| m.id.clone()),
@@ -1573,8 +1962,8 @@ impl WebHost {
                 .map_err(|e| format!("the mod's message channel: {}", e.message()))?;
         } else {
             // A mini-app's launch and frame walls (a mod's are part of its seal).
-            refuse_external_uris(webview, ViewSink::new(&self.sink, slot))?;
-            own_frames_only(webview, app, ViewSink::new(&self.sink, slot))?;
+            refuse_external_uris(webview, self.view_sink(slot))?;
+            own_frames_only(webview, app, self.view_sink(slot))?;
         }
         Ok(())
     }
@@ -2220,6 +2609,15 @@ impl Drop for WebHost {
         self.cancel_downloads(None);
         self.cancel_serves(None);
         self.close_popups(None);
+        // A browser this host still holds (it goes with a view still open) starts closing, and the next host waits
+        // for it on its folder (rule 1788).
+        let kinds: Vec<EnvKind> = self.state.envs.keys().copied().collect();
+        for kind in kinds {
+            if let Some(Env::Ready(engine)) = self.state.envs.remove(&kind) {
+                let (dir, now) = (self.dir_of(kind), Instant::now());
+                with_engines(|e| e.retire(engine.id, &dir, Some(engine.env), now));
+            }
+        }
     }
 }
 
@@ -2288,7 +2686,7 @@ impl WebHost {
             return;
         };
         let env = match self.state.envs.get(&EnvKind::Web) {
-            Some(Env::Ready(env)) => Some(env.clone()),
+            Some(Env::Ready(e)) => Some(e.env.clone()),
             _ => None,
         };
         let Some(env) = env.filter(|_| self.live(&slot).is_some()) else {
@@ -2359,10 +2757,7 @@ impl WebHost {
         let site = ask.site.clone();
         // Completed: the pop-up's page opens in its view.
         drop(ask);
-        let live = Live {
-            controller,
-            webview,
-        };
+        let live = Live::new(controller, webview);
         // What showed until now (the page, or the pop-up below) waits hidden behind the new one.
         if let Some(below) = self.front(&slot) {
             // SAFETY: `controller` is a live COM object.
@@ -2433,6 +2828,8 @@ impl WebHost {
             slot.clone(),
             View {
                 generation,
+                life: ViewLife::new(),
+                asked: None,
                 pending: None,
                 app,
                 creating: false,
@@ -2602,6 +2999,8 @@ impl WebBackend for WebHost {
         }
         self.inbox.borrow_mut().clear();
         self.state.envs.clear();
+        // The window is ending: nothing is kept or waited for.
+        drop_engines();
     }
 
     fn answer_download(&mut self, id: u64, save: bool) {
@@ -2614,7 +3013,7 @@ impl WebBackend for WebHost {
             .state
             .envs
             .iter()
-            .filter(|(_, e)| matches!(e, Env::Checking))
+            .filter(|(_, e)| matches!(e, Env::Checking { .. }))
             .map(|(k, _)| *k)
             .collect();
         for kind in waiting {
@@ -2632,9 +3031,18 @@ impl WebBackend for WebHost {
                 }
                 Ok(version) => {
                     log::info!("WebView2 runtime {version}");
-                    match self.start_env(kind) {
+                    let attempt = with_engines(Engines::next_id);
+                    self.note(WebNote::engine("create", kind.word(), None));
+                    match self.start_env(kind, attempt) {
                         Ok(()) => {
-                            self.state.envs.insert(kind, Env::Creating);
+                            self.state.envs.insert(
+                                kind,
+                                Env::Creating {
+                                    since: Instant::now(),
+                                    attempt,
+                                },
+                            );
+                            self.wake_in(START_LIMIT);
                         }
                         Err(why) => {
                             for s in slots {
@@ -2658,47 +3066,59 @@ impl WebBackend for WebHost {
         for (id, r) in ready {
             self.finish_serve(id, r);
         }
+        self.check_times();
         loop {
             let next = self.inbox.borrow_mut().pop_front();
             let Some(item) = next else { break };
             match item {
-                Inbound::BrowserExited(kind) => {
-                    // Every page of that browser is gone and the environment with them: close what is
-                    // left of it, drop it (the next open makes a fresh one) and tell each view's owner.
-                    let slots = self.slots_of(kind);
-                    for s in &slots {
-                        self.drop_view(s);
-                    }
-                    self.state.envs.remove(&kind);
-                    for s in slots {
-                        ViewSink::new(&self.sink, &s).send(|tab| WebEvent::Gone {
-                            tab,
-                            why: "the browser's process ended".to_string(),
-                        });
-                    }
-                }
+                // Every page of that browser is gone and the environment with them: what is left of it is closed,
+                // it is let go (the next open makes a fresh one once it has ended) and each view's owner is told.
+                Inbound::BrowserExited { kind, env } => self.browser_exited(kind, env),
                 Inbound::Env {
                     kind,
-                    result: Ok(env),
+                    attempt,
+                    result,
                 } => {
-                    let slots = self.slots_of(kind);
-                    if slots.is_empty() {
-                        // Everyone left while it was being made.
-                        self.state.envs.remove(&kind);
-                        continue;
-                    }
-                    self.state.envs.insert(kind, Env::Ready(env));
-                    for s in slots {
-                        self.start_controller(&s);
-                    }
-                }
-                Inbound::Env {
-                    kind,
-                    result: Err(why),
-                } => {
-                    self.state.envs.remove(&kind);
-                    for s in self.slots_of(kind) {
-                        self.fail(&s, &why, false);
+                    let since = match self.state.envs.get(&kind) {
+                        Some(Env::Creating { since, attempt: a }) if *a == attempt => *since,
+                        _ => {
+                            // Given up (past its time, or everyone left and came back): it is let go, and its
+                            // folder waits for it like any other.
+                            if let Ok(env) = result {
+                                let engine = Engine { env, id: attempt };
+                                self.hear_exit(&engine);
+                                self.let_go(kind, engine, false);
+                            }
+                            continue;
+                        }
+                    };
+                    match result {
+                        Ok(env) => {
+                            let engine = Engine { env, id: attempt };
+                            self.hear_exit(&engine);
+                            self.note(WebNote::engine(
+                                "ready",
+                                kind.word(),
+                                Some(since.elapsed().as_millis() as u64),
+                            ));
+                            self.state.envs.remove(&kind);
+                            let slots = self.slots_of(kind);
+                            if slots.is_empty() {
+                                // Everyone left while it was being made.
+                                self.let_go(kind, engine, true);
+                                continue;
+                            }
+                            self.state.envs.insert(kind, Env::Ready(engine));
+                            for s in slots {
+                                self.start_controller(&s);
+                            }
+                        }
+                        Err(why) => {
+                            self.state.envs.remove(&kind);
+                            for s in self.slots_of(kind) {
+                                self.fail(&s, &why, false);
+                            }
+                        }
                     }
                 }
                 Inbound::Script {

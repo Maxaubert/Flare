@@ -6350,3 +6350,76 @@ idle sleep stays the keep-awake's (rules 296, 1302); under `--e2e` a counter sta
 options checked on macOS only) and `the_host_holds_app_nap_off_while_a_remote_viewer_follows_a_tab`
 (`ui_tests/agent_flows/remote_flows.rs`). Source: Max, 2026-11-28 ("when i type since it uses ssh, theres a big
 delay"; step 1 approved: measure and quick wins, no push protocol).
+
+## Browser panel: surviving engine crashes and restarts (2026-12-19)
+
+1786. **A page whose browser died answers every waiting call with why, and a plain web page opens again by itself, twice
+a minute at most.** `WebEvent::Gone` settles the tab's `open_page` or navigate call (`pending`), its agent call and its diagram
+check at once with `unavailable` and the real reason (`flare_web::BROWSER_ENDED` or `PAGE_ENDED`), where the waiting call used
+to run to its deadline and every later call said "could not be made". When the whole browser ended (`flare_web::browser_ended`)
+and the tab shows a plain web page (not a mini-app; a mod's page is opened again by the mods' glue), the tab's view is closed
+and opened again hidden at the address the page last committed, and the call is told so; at most `REOPEN_MAX` (2) times in
+`REOPEN_WINDOW_MS` (60 s) per tab, counted on the agent's clock outside the tab's state; past that the page stays failed with
+words that say it kept stopping and that `open_page` opens it again. A page whose own process ended is not opened again by
+itself. Held by `a_lost_browser_answers_the_waiting_call_and_opens_the_page_again_at_its_last_address`,
+`a_browser_that_keeps_dying_is_left_failed_after_two_reopens`, `a_lost_renderer_answers_the_waiting_call_with_why` and
+`a_lost_renderer_takes_the_window_off_and_says_so` (`web_tests.rs`). macOS: the calls are answered the same way (the logic is
+`web_ctl`'s), but the CEF host never says `BROWSER_ENDED` (its `Gone` is a page that closed or a renderer that ended), so no page
+is opened again by itself there. Source: crash report 2026-12-19 (two browser CHECK crashes, open_page hung until
+its timeout, then "could not be made").
+
+1787. **A view's late events reach no one, and a late browser failure never ends the browser that replaced it.** Every
+handler of a view sends through a `ViewSink::of_view` tied to the view's `ViewLife`, which ends when the view is dropped
+(closed, replaced, failed, lost with its browser, the window ending), so a `Loaded`, `Gone` or process failure of a closed or
+replaced controller is never applied to the tab's next view. `Live::shut` takes the page handlers `configure` added off by
+token before it closes the controller. A browser failure names its environment (`Inbound::BrowserExited { kind, env }`, the
+pop-ups' too) and is let go unless that environment is still the kind's. Held by
+`a_late_event_of_a_closed_view_never_reaches_the_tabs_next_view` (`web_tests.rs`) and
+`a_closed_views_sink_is_quiet_and_the_next_views_is_heard` (`backend.rs`, the fake ties its views to a life as the host does).
+Windows only (the WebView2 host): the CEF host on macOS already queues every view event with the view's generation and
+drops one whose generation is not the slot's view now (`macos/host.rs`, the pump). Source: crash report
+2026-12-19, repro B.
+
+1788. **A browser is never made on a folder whose last browser is still closing; the web panel's is kept 30 s; a start has
+20 s.** The closing browsers and the kept one live in `flare_web::engines::Engines`, one book per UI thread outside any host,
+because the window drops its whole web host with its last view. A browser let go (idle, failed, given up, its host dropped)
+is held until `ICoreWebView2Environment5::BrowserProcessExited` says its processes ended, or `EXIT_WAIT` (5 s); `ensure` waits
+(`Env::Waiting`) until then before `CreateCoreWebView2EnvironmentWithOptions` runs again on that folder. The web panel's
+environment is kept `KEEP_IDLE` (30 s) after its last view closes and used again by the next open, then it starts closing.
+Keeping it does not keep the browser's processes: WebView2 ends them with the last view (the e2e `webPanel` still sees the
+process end), and the kept environment starts new ones for the next view, so no second environment is ever made on a folder
+whose browser is shutting down. `BrowserProcessExited` frees a closing folder only: it never ends views (a browser that fails
+under its views says so by `ProcessFailed`), and an end said while kept or in use is not taken for a later one, which once
+failed a page the kept environment had just been used again for. The runtime check, the environment and each controller have `START_LIMIT` (20 s): past it the views
+fail with "did not start within 20 seconds; open_page tries again", and an environment that arrives for an attempt given up is
+let go. Deadlines are met by a worker that sleeps and posts `WebEvent::Pump` (`wake_after`, marked `sync-ok`); with no host
+left the window's `Pump` calls `host::sweep_engines`, and `close_all` calls `host::drop_engines`. Held by the tests in
+`engines.rs` and the e2e `webEngineRestart` (ten closes and opens at once: every open loads, no browser failure, no `unknown`
+load failure, the kept browser reused, no new crash report in the world's folder). Windows only. Source: crash report
+2026-12-19, hypothesis 4 and repro D.
+
+1789. **A look reports the committed address; a tab behind is made and waited for; "not ready" says why.** `TabWeb.committed`
+is the address of the document the page shows (set by `Url`, `SameDocument` and `Loaded`) and `going` the navigation sent or
+begun that has not committed; the agent's `Page` gets the committed address and a look adds `navigating_to` while one is
+pending (the panel's bar still shows `url`, the address asked for); the MCP `browser_look` prints it as a quoted
+"Navigating to" line inside the page markers (`render_look`). `browser.open` and `browser.navigate` to an address in a
+tab that is behind call `ensure_hidden` and wait for the load, instead of answering `loaded: false` at once. An agent call on a
+page not up yet says "the browser is starting (N s)", and one in a tab with no page yet "the page is not made yet (its tab is
+behind)"; `browser.point` gives the same words (`WebCtl::not_usable`), and a page lost to a crash says "open_page opens
+the page again" on Windows and macOS alike (`TabWeb.lost`, never a match on the words). Held by
+`a_look_during_a_navigation_says_where_the_page_is_going_inside_the_markers` (`flare-mcp`),
+`a_page_lost_for_any_reason_tells_a_look_and_a_point_that_open_page_brings_it_back`,
+`a_look_reports_the_committed_address_and_the_navigation_pending`,
+`a_tab_behind_gets_its_page_made_hidden_and_the_call_waits_for_its_load` and
+`an_agent_in_a_tab_behind_gets_a_hidden_page_and_does_not_loop_on_open_page` (`web_tests.rs`). macOS: the same. Source: crash
+report 2026-12-19, symptoms 3 and 5, repro E.
+
+1790. **The diagnostics log says what the browser did.** `web-engine` lines (no tab) name a browser step (`create`, `ready`
+with its `ms`, `reuse`, `keep`, `drop`, `wait` with its `ms`, `ended`, `timeout`) and the browser's kind in `site`;
+`web-load-failed` carries `http`, the server's status (`ICoreWebView2NavigationCompletedEventArgs2`); `web-process` carries
+`described`, the browser's name for the process (`ProcessDescription`), kept only with no slash, backslash or `@`, cut to
+letters, digits and `: . _ -`, 48 at most (`WebNote::described`). `FailedModule` is not in the bindings Flare uses
+(`webview2-com` 0.39.1) and is not logged. Held by `a_browser_step_and_a_failed_loads_status_and_a_processs_name_are_logged`,
+`no_line_holds_an_address_a_path_a_query_or_a_login` (`web_ctl.rs`) and
+`a_process_description_keeps_a_name_and_never_a_path_or_an_address` (`backend.rs`). Windows only (the CEF host logs as
+before). Source: crash report 2026-12-19, plan item 7.

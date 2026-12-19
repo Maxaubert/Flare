@@ -660,34 +660,62 @@ fn navigate_with_no_web_panel_is_unavailable() {
     assert_eq!(r.try_recv().unwrap().unwrap_err().code, code::UNAVAILABLE);
 }
 
+/// Repro E (report 2026-12-19): open_page in a tab that is behind answered "not loaded" at once and the agent's look
+/// then said "not ready". Its page is made hidden now and the call waits for its load (rule 1789).
 #[test]
-fn a_tab_behind_answers_at_once_with_what_is_stored() {
+fn a_tab_behind_gets_its_page_made_hidden_and_the_call_waits_for_its_load() {
     let (f, _h, _) = live(Opts::default());
     let slot = with_fake(&f);
     let a = f.ctl.borrow().front_id().unwrap();
     let _b = f.ctl.borrow_mut().open_folder("C:\\b");
     f.ctl.borrow_mut().refresh();
-    // The first tab is behind: its panel is stored, no browser is made for it, and the call does not
-    // wait for a load that cannot happen.
     let rx = ask(&f, open_op(&a, PAGE), Duration::from_secs(5));
+    assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)), "waits");
+    assert_eq!(f.ctl.borrow().web_controllers(), 1);
+    let o = opened_calls(&slot);
+    let Some(Call::Open {
+        tab, url, visible, ..
+    }) = o.first()
+    else {
+        panic!("{o:?}")
+    };
+    assert_eq!(
+        (tab.as_str(), url.as_str(), *visible),
+        (a.as_str(), PAGE, false)
+    );
+    f.pump();
+    finish(&fake(&slot), &a, PAGE, true);
+    f.pump();
     let v = rx.try_recv().unwrap().unwrap();
-    assert_eq!(v["url"], PAGE);
-    assert_eq!(v["loaded"], false);
-    assert!(slot.borrow().is_none(), "no browser for a tab nobody sees");
-    assert_eq!(f.ctl.borrow().web_controllers(), 0);
-    // It is made when the tab comes to the front.
+    assert_eq!(
+        (v["url"].as_str(), v["loaded"].as_bool()),
+        (Some(PAGE), Some(true))
+    );
+    // Coming to the front shows the same page: no second view is made.
     assert_eq!(
         f.key(KeyEvent::new("1", "Digit1").ctrl()),
         KeyOutcome::Consumed
     );
     f.h.advance(0);
     f.pump();
-    assert_eq!(f.ctl.borrow().web_controllers(), 1);
-    let o = opened_calls(&slot);
-    let Some(Call::Open { tab, url, .. }) = o.first() else {
-        panic!("{o:?}")
-    };
-    assert_eq!((tab.as_str(), url.as_str()), (a.as_str(), PAGE));
+    assert_eq!(opened_calls(&slot).len(), 1);
+    // A navigation in a tab behind waits the same way.
+    let _ = f.ctl.borrow_mut().open_folder("C:\\c");
+    f.ctl.borrow_mut().refresh();
+    f.h.advance(0);
+    let rx = ask(
+        &f,
+        CtlOp::BrowserNavigate {
+            tab: a.clone(),
+            to: NavTo::Url(TWO.into()),
+        },
+        Duration::from_secs(5),
+    );
+    assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)), "waits");
+    f.pump();
+    finish(&fake(&slot), &a, TWO, true);
+    f.pump();
+    assert_eq!(rx.try_recv().unwrap().unwrap()["url"], TWO);
 }
 
 #[test]
@@ -1331,24 +1359,247 @@ fn a_lost_renderer_takes_the_window_off_and_says_so() {
     assert_eq!(last_visible(&slot, &id), Some(false));
 }
 
+/// Repro A (report 2026-12-19): an open waiting for its load when the browser dies is answered at once, with why, not
+/// left to its deadline; and the page opens again by itself at the address it last showed (rule 1786).
 #[test]
-fn a_lost_browser_marks_the_page_and_closing_the_panel_lets_the_next_start_fresh() {
+fn a_lost_browser_answers_the_waiting_call_and_opens_the_page_again_at_its_last_address() {
     let (f, _h, _) = live(Opts::default());
     let slot = with_fake(&f);
     let id = up(&f, &slot);
-    // The host reports a browser that died as a Gone for each tab and forgets its views.
+    f.h.advance(0);
+    let rx = ask(&f, open_op(&id, TWO), Duration::from_secs(60));
+    f.pump();
+    assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)), "waits");
     fake(&slot).say(WebEvent::Gone {
         tab: id.clone(),
-        why: "the browser's process ended".into(),
+        why: flare_web::BROWSER_ENDED.into(),
     });
     f.pump();
-    assert!(f.ctl.borrow().web.failure(&id).is_some());
+    let e = rx.try_recv().unwrap().unwrap_err();
+    assert_eq!(e.code, code::UNAVAILABLE);
+    assert!(
+        e.message.contains("the browser's process ended"),
+        "{}",
+        e.message
+    );
+    assert!(
+        e.message.contains("opening the page again"),
+        "{}",
+        e.message
+    );
+    // Made again at the address it showed (the one it was on its way to never committed).
+    let opened = opened_calls(&slot);
+    assert_eq!(opened.len(), 2, "{opened:?}");
+    assert!(
+        matches!(&opened[1], Call::Open { url, .. } if url == PAGE),
+        "{opened:?}"
+    );
+    assert!(f.ctl.borrow().web.failure(&id).is_none());
+    // It loads and the agent's calls work on it again.
+    f.h.advance(0);
+    f.pump();
+    finish(&fake(&slot), &id, PAGE, true);
+    f.pump();
+    let rx = ask(&f, open_op(&id, TWO), Duration::from_secs(5));
+    f.pump();
+    finish(&fake(&slot), &id, TWO, true);
+    f.pump();
+    assert_eq!(rx.try_recv().unwrap().unwrap()["url"], TWO);
+}
+
+/// A browser that keeps dying is opened again twice in a minute at most; the third time the page stays failed and says
+/// so, and an agent's call on it is told what brings it back (rule 1786).
+#[test]
+fn a_browser_that_keeps_dying_is_left_failed_after_two_reopens() {
+    let (f, _h, _) = live(Opts::default());
+    let slot = with_fake(&f);
+    let id = up(&f, &slot);
+    for _ in 0..crate::web_ctl::REOPEN_MAX {
+        fake(&slot).say(WebEvent::Gone {
+            tab: id.clone(),
+            why: flare_web::BROWSER_ENDED.into(),
+        });
+        f.pump();
+        assert!(f.ctl.borrow().web.failure(&id).is_none(), "opened again");
+        f.h.advance(0);
+        f.pump();
+        finish(&fake(&slot), &id, PAGE, true);
+        f.pump();
+    }
+    fake(&slot).say(WebEvent::Gone {
+        tab: id.clone(),
+        why: flare_web::BROWSER_ENDED.into(),
+    });
+    f.pump();
+    let (why, missing) = f.ctl.borrow().web.failure(&id).expect("left failed");
+    assert!(!missing);
+    assert!(why.contains("3 times in a minute"), "{why}");
+    assert_eq!(opened_calls(&slot).len(), 1 + crate::web_ctl::REOPEN_MAX);
+    let rx = look(&f, &id);
+    let e = rx.try_recv().unwrap().unwrap_err();
+    assert!(
+        e.message.contains("open_page opens the page again"),
+        "{}",
+        e.message
+    );
+    assert!(!e.message.contains("could not be made"), "{}", e.message);
     // Closing the panel frees the tab; the last one takes the browser object with it, so the next
     // open asks the factory again.
     assert_eq!(f.key(shift_ctrl("P", "KeyP")), KeyOutcome::Consumed);
     f.h.advance(0);
     f.pump();
     assert!(!f.ctl.borrow().web.has_backend());
+}
+
+/// A page whose own process ended is not opened again by itself: the call waiting is answered and the next open
+/// makes it (rule 1786).
+#[test]
+fn a_lost_renderer_answers_the_waiting_call_with_why() {
+    let (f, _h, _) = live(Opts::default());
+    let slot = with_fake(&f);
+    let id = up(&f, &slot);
+    let rx = ask(&f, open_op(&id, TWO), Duration::from_secs(60));
+    f.pump();
+    fake(&slot).say(WebEvent::Gone {
+        tab: id.clone(),
+        why: flare_web::PAGE_ENDED.into(),
+    });
+    f.pump();
+    let e = rx.try_recv().unwrap().unwrap_err();
+    assert!(
+        e.message
+            .contains("the page's process ended; open_page opens the page again"),
+        "{}",
+        e.message
+    );
+    assert_eq!(opened_calls(&slot).len(), 1, "not opened again by itself");
+    assert!(f.ctl.borrow().web.failure(&id).is_some());
+}
+
+/// Rule 1789: a page lost for a reason in no Windows words (the Mac's page closing) still says `open_page` brings it
+/// back, and a look and a point both say so in the same words.
+#[test]
+fn a_page_lost_for_any_reason_tells_a_look_and_a_point_that_open_page_brings_it_back() {
+    let (f, _h, _) = live(Opts::default());
+    let slot = with_fake(&f);
+    let id = up(&f, &slot);
+    fake(&slot).say(WebEvent::Gone {
+        tab: id.clone(),
+        why: "the page closed".into(),
+    });
+    f.pump();
+    let look = ask(
+        &f,
+        agent_op(&id, AgentOp::Look { picture: false }),
+        Duration::from_secs(5),
+    );
+    let point = ask(
+        &f,
+        CtlOp::BrowserPoint {
+            tab: id.clone(),
+            req: crate::web_ctl::PointReq {
+                target: Some(flare_surfaces::agent_job::Target::Point(10.0, 20.0)),
+                label: String::new(),
+                clear: false,
+            },
+        },
+        Duration::from_secs(5),
+    );
+    f.pump();
+    let want = "the page closed; open_page opens the page again";
+    for (what, rx) in [("look", look), ("point", point)] {
+        let e = rx.try_recv().expect("answered").unwrap_err();
+        assert_eq!(e.code, code::UNAVAILABLE, "{what}");
+        assert_eq!(e.message, want, "{what}");
+    }
+}
+
+/// Repro B (report 2026-12-19): the panel is closed and opened again at once, and the old view's last words (its page
+/// loaded, its process ended) arrive after: they reach no one, and the new page is not marked failed (rule 1787).
+#[test]
+fn a_late_event_of_a_closed_view_never_reaches_the_tabs_next_view() {
+    let (f, _h, _) = live(Opts::default());
+    let slot = with_fake(&f);
+    let id = up(&f, &slot);
+    let old = fake(&slot)
+        .view_sink(&flare_web::Slot::panel(&id))
+        .expect("a view");
+    // Close the panel and open a page at once (the same fake: a second tab keeps the browser object).
+    let _b = f.ctl.borrow_mut().open_folder("C:\\b");
+    f.ctl.borrow_mut().refresh();
+    let b = f.ctl.borrow().front_id().unwrap();
+    let keep = ask(&f, open_op(&b, PAGE), Duration::from_secs(5));
+    f.pump();
+    finish(&fake(&slot), &b, PAGE, true);
+    f.pump();
+    assert!(keep.try_recv().unwrap().is_ok());
+    f.ctl.borrow_mut().web.close_tab(&id);
+    let rx = ask(&f, open_op(&id, TWO), Duration::from_secs(5));
+    f.pump();
+    assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)), "waits");
+    old.send(|tab| WebEvent::Loaded {
+        tab,
+        url: PAGE.into(),
+        ok: true,
+        status: "0".into(),
+        nav: 999,
+    });
+    old.send(|tab| WebEvent::Gone {
+        tab,
+        why: flare_web::BROWSER_ENDED.into(),
+    });
+    f.pump();
+    assert!(
+        f.ctl.borrow().web.failure(&id).is_none(),
+        "the new view is not failed"
+    );
+    assert!(
+        matches!(rx.try_recv(), Err(TryRecvError::Empty)),
+        "still waits for its own load"
+    );
+    // The new view's own words are heard.
+    let new = fake(&slot)
+        .view_sink(&flare_web::Slot::panel(&id))
+        .expect("a view");
+    new.send(|tab| WebEvent::Loading {
+        tab,
+        url: TWO.into(),
+        nav: 1000,
+    });
+    new.send(|tab| WebEvent::Loaded {
+        tab,
+        url: TWO.into(),
+        ok: true,
+        status: "0".into(),
+        nav: 1000,
+    });
+    f.pump();
+    assert_eq!(rx.try_recv().unwrap().unwrap()["url"], TWO);
+}
+
+/// A look while a navigation has not committed reads the old document: it reports the address that document has, and
+/// says where the page is going (rule 1789).
+#[test]
+fn a_look_reports_the_committed_address_and_the_navigation_pending() {
+    let (f, _h, _) = live(Opts::default());
+    let slot = with_fake(&f);
+    let id = up(&f, &slot);
+    let _wait = ask(&f, open_op(&id, TWO), Duration::from_secs(30));
+    f.pump();
+    with_shop(&slot);
+    let rx = look(&f, &id);
+    f.pump();
+    let v = rx.try_recv().unwrap().unwrap();
+    assert_eq!(v["url"], PAGE, "{v}");
+    assert_eq!(v["navigating_to"], TWO, "{v}");
+    // Once it commits, the look reports it and nothing is pending.
+    finish(&fake(&slot), &id, TWO, true);
+    f.pump();
+    let rx = look(&f, &id);
+    f.pump();
+    let v = rx.try_recv().unwrap().unwrap();
+    assert_eq!(v["url"], TWO, "{v}");
+    assert!(v.get("navigating_to").is_none(), "{v}");
 }
 
 #[test]
@@ -2060,26 +2311,31 @@ fn an_agent_in_a_tab_behind_gets_a_hidden_page_and_does_not_loop_on_open_page() 
     let a = f.ctl.borrow().front_id().unwrap();
     let _b = f.ctl.borrow_mut().open_folder(r"C:\b");
     f.ctl.borrow_mut().refresh();
-    // open_page in the tab behind stores the page; no browser yet.
-    let rx = ask(&f, open_op(&a, PAGE), Duration::from_secs(5));
-    assert_eq!(rx.try_recv().unwrap().unwrap()["loaded"], false);
-    assert!(slot.borrow().is_none());
-    // The agent's look makes the browser, hidden, and says the page is not ready: not "open_page".
+    // open_page in the tab behind makes its page, hidden, and waits for it (rule 1789).
+    let open = ask(&f, open_op(&a, PAGE), Duration::from_secs(5));
+    assert!(matches!(open.try_recv(), Err(TryRecvError::Empty)), "waits");
+    // A look before the browser is up says why and for how long: not "open_page".
     let rx = look(&f, &a);
-    f.pump();
     let e = rx.try_recv().unwrap().unwrap_err();
     assert_eq!(e.code, code::UNAVAILABLE);
     assert!(!e.message.contains("no web page is open"), "{}", e.message);
     assert!(!e.message.contains("open_page"), "{}", e.message);
+    assert!(
+        e.message.contains("the browser is starting (0 s)"),
+        "{}",
+        e.message
+    );
+    f.pump();
     assert_eq!(f.ctl.borrow().web_controllers(), 1);
     let o = opened_calls(&slot);
     let Some(Call::Open { tab, visible, .. }) = o.first() else {
         panic!("{o:?}")
     };
     assert_eq!((tab.as_str(), *visible), (a.as_str(), false));
-    // Once it has loaded, the look works there (the list, no picture).
+    // Once it has loaded, the open answers and the look works there (the list, no picture).
     finish(&fake(&slot), &a, PAGE, true);
     f.pump();
+    assert_eq!(open.try_recv().unwrap().unwrap()["loaded"], true);
     with_shop(&slot);
     let rx = look(&f, &a);
     f.pump();
