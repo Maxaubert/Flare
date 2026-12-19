@@ -6408,6 +6408,7 @@ page not up yet says "the browser is starting (N s)", and one in a tab with no p
 behind)"; `browser.point` gives the same words (`WebCtl::not_usable`), and a page lost to a crash says "open_page opens
 the page again" on Windows and macOS alike (`TabWeb.lost`, never a match on the words). Held by
 `a_look_during_a_navigation_says_where_the_page_is_going_inside_the_markers` (`flare-mcp`),
+`a_page_lost_for_any_reason_tells_a_look_and_a_point_that_open_page_brings_it_back`,
 `a_look_reports_the_committed_address_and_the_navigation_pending`,
 `a_tab_behind_gets_its_page_made_hidden_and_the_call_waits_for_its_load` and
 `an_agent_in_a_tab_behind_gets_a_hidden_page_and_does_not_loop_on_open_page` (`web_tests.rs`). macOS: the same. Source: crash

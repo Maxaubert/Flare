@@ -1476,6 +1476,44 @@ fn a_lost_renderer_answers_the_waiting_call_with_why() {
     assert!(f.ctl.borrow().web.failure(&id).is_some());
 }
 
+/// Rule 1789: a page lost for a reason in no Windows words (the Mac's page closing) still says `open_page` brings it
+/// back, and a look and a point both say so in the same words.
+#[test]
+fn a_page_lost_for_any_reason_tells_a_look_and_a_point_that_open_page_brings_it_back() {
+    let (f, _h, _) = live(Opts::default());
+    let slot = with_fake(&f);
+    let id = up(&f, &slot);
+    fake(&slot).say(WebEvent::Gone {
+        tab: id.clone(),
+        why: "the page closed".into(),
+    });
+    f.pump();
+    let look = ask(
+        &f,
+        agent_op(&id, AgentOp::Look { picture: false }),
+        Duration::from_secs(5),
+    );
+    let point = ask(
+        &f,
+        CtlOp::BrowserPoint {
+            tab: id.clone(),
+            req: crate::web_ctl::PointReq {
+                target: Some(flare_surfaces::agent_job::Target::Point(10.0, 20.0)),
+                label: String::new(),
+                clear: false,
+            },
+        },
+        Duration::from_secs(5),
+    );
+    f.pump();
+    let want = "the page closed; open_page opens the page again";
+    for (what, rx) in [("look", look), ("point", point)] {
+        let e = rx.try_recv().expect("answered").unwrap_err();
+        assert_eq!(e.code, code::UNAVAILABLE, "{what}");
+        assert_eq!(e.message, want, "{what}");
+    }
+}
+
 /// Repro B (report 2026-12-19): the panel is closed and opened again at once, and the old view's last words (its page
 /// loaded, its process ended) arrive after: they reach no one, and the new page is not marked failed (rule 1787).
 #[test]
