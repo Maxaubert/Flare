@@ -103,6 +103,25 @@ FORMS = {
             ],
         },
     ],
+    # Max's live test of 2026-12-19 (tab about 90 columns): one multi-select question, its text over two rows, four
+    # options with descriptions. The bridge read it as unknown.
+    "test4": [
+        {
+            "question": "Test of a multi-select question after the plugin restart. Pick any items. Which of these would "
+                        "you like me to do next?",
+            "header": "Test",
+            "multiSelect": True,
+            "options": [
+                {"label": "Merge questions",
+                 "description": "Ask merge questions one PR at a time for the PRs you have tested."},
+                {"label": "Rebase quick view",
+                 "description": "Rebase the quick view PRs (#386, #392, #395, #403) on the tooltip change."},
+                {"label": "Next issues",
+                 "description": "Start on the next items from the issue triage, such as #404 or #380."},
+                {"label": "Nothing now", "description": "Just a test, do nothing."},
+            ],
+        }
+    ],
     "single1": [
         {
             "question": "Pick a colour?",

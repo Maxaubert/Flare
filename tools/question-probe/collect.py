@@ -32,6 +32,9 @@ RUNS = [
     ("single1", "single1", "single1", 120),
     ("single1-digit", "single1", "single1-digit", 120),
     ("long1-70", "long1", "long1", 70),
+    # Max's live form of 2026-12-19 at his tab's width and a narrow one.
+    ("test4-90", "test4", "test4", 90),
+    ("test4-60", "test4", "test4", 60),
     # The person's own setup (probe.py --like-max: their settings with hooks inert, fullscreen, Flare's claude-plugin)
     # in auto mode at the size of their tab. Kept from the old fixture when this PC has no ~/.claude/settings.json.
     ("max150", "form3", "plan3", 150, ["--like-max", "--mode", "auto", "--rows", "42"]),

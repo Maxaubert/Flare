@@ -6690,3 +6690,19 @@ and `the_planner_answers_the_form_in_a_max_like_fullscreen_session` (`measured_f
 without pause (a spinner, a Remote Control status) is still read and its question gets a digest. Held by
 `a_screen_that_never_stops_redrawing_is_still_read_within_the_max_wait` (`question_watch.rs`). Source: Max's live test
 2026-12-17, where the dot got no digest and a sandbox copy of his setup could not reproduce it.
+
+1776. **A question the screen shows is read when a plugin asks, and every `unknown` read is logged.** When a plugin
+reads a local Claude tab's pending question and the question watch has no look since the question state began that gave
+words (no watch, or its look still pending), the hub reads the screen now with the same reader, but only 150 ms
+(`QUESTION_SETTLE_MS`) into the state, so an older frame is never taken for the new question. A local tab that enters
+the question state with no watch gets one, armed, so it is read even if no more output comes. A read is still answered
+only after the digest check on the rows of that moment. Every read that stays `unknown` writes its
+`question-unread` line: a state with no record too (`record: false`, once a state), and a read made now (`readNow`) at
+once. The diag sink keeps the `question-unread` kind (it had dropped every such line, so no line ever reached
+`diag.jsonl`). Held by `a_read_before_the_watch_looks_reads_the_screen_now`,
+`a_question_state_starts_a_watch_that_looks_without_more_output` and
+`every_unknown_read_leaves_a_line_the_sink_keeps` (`agent_hub.rs`),
+`the_live_multi_select_form_of_2026_12_19_is_listed_whole` (`plugin_answer/ask_layout.rs`, 90 and 60 columns) and
+`the_live_multi_select_form_of_2026_12_19_reads_whole` (`measured_forms.rs`). Source: Max's live test 2026-12-19, where
+the bridge got only the id and kind of a one-question multi-select form; the form, measured with tools/question-probe
+on 2.1.353 at 90 and 60 columns, reads whole, end to end through Flare's emulator too.
