@@ -47,6 +47,12 @@ pub enum Call {
     Download(u64, bool),
     /// The answer to a page's dialog: its id, OK (true) or Cancel, and a prompt's text.
     Dialog(u64, bool, String),
+    /// The person's sign-in: its id, the user name and the password.
+    SignIn(u64, String, String),
+    /// The browser's own file picker allowed (true) or kept from the page (rule 1781).
+    NativeUi(String, bool),
+    /// The print preview shown for the panel of a tab (or its pop-up).
+    Print(String, Option<u64>),
     Script(String, u64, String),
     Zoom(String, f64),
     /// A DevTools Protocol call: tab, id, method and params.
@@ -379,6 +385,28 @@ impl WebBackend for FakeWeb {
             .borrow_mut()
             .calls
             .push(Call::Dialog(id, accept, text.to_string()));
+    }
+
+    fn answer_sign_in(&mut self, id: u64, user: &str, password: &str) {
+        self.state.borrow_mut().calls.push(Call::SignIn(
+            id,
+            user.to_string(),
+            password.to_string(),
+        ));
+    }
+
+    fn allow_native_ui(&mut self, tab: &str, on: bool) {
+        self.state
+            .borrow_mut()
+            .calls
+            .push(Call::NativeUi(tab.to_string(), on));
+    }
+
+    fn show_print(&mut self, tab: &str, popup: Option<u64>) {
+        self.state
+            .borrow_mut()
+            .calls
+            .push(Call::Print(tab.to_string(), popup));
     }
 
     fn pump(&mut self) {}

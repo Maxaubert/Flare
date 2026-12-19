@@ -272,6 +272,8 @@ impl AppCtl {
             if self.page_dialog_shown.take().is_some() {
                 app.set_dialog_default_cancel(false);
                 app.set_dialog_field_shown(false);
+                app.set_dialog_password_shown(false);
+                app.set_dialog_password_text("".into());
                 app.set_dialog_cancel_shown(true);
             }
             return;
@@ -299,6 +301,9 @@ impl AppCtl {
                 // meant for the terminal never says yes to a page.
                 app.set_dialog_default_cancel(v.default_cancel);
                 app.set_dialog_field_text(v.field.clone().unwrap_or_default().into());
+                app.set_dialog_field_placeholder(if v.password { "User name" } else { "" }.into());
+                app.set_dialog_password_text("".into());
+                app.set_dialog_password_shown(v.password);
                 app.set_dialog_field_shown(v.field.is_some());
                 app.set_dialog_question(app.get_dialog_question().wrapping_add(1));
                 self.web.release_focus(crate::window::hwnd_of(&app));
@@ -310,6 +315,8 @@ impl AppCtl {
                 self.page_dialog_shown = None;
                 app.set_dialog_default_cancel(false);
                 app.set_dialog_field_shown(false);
+                app.set_dialog_password_shown(false);
+                app.set_dialog_password_text("".into());
                 app.set_dialog_cancel_shown(true);
                 app.set_dialog_open(false);
                 self.refresh();
@@ -325,9 +332,22 @@ impl AppCtl {
         };
         let Some(app) = self.app() else { return };
         let text = app.get_dialog_field_text().to_string();
-        self.web.answer_person_dialog(&tab, id, accept, &text);
+        if app.get_dialog_password_shown() {
+            // A site's sign-in: the name and password go to the browser for this one answer and are not kept.
+            let password = app.get_dialog_password_text().to_string();
+            let (user, password) = if accept {
+                (text.as_str(), password.as_str())
+            } else {
+                ("", "")
+            };
+            self.web.answer_person_sign_in(&tab, id, user, password);
+        } else {
+            self.web.answer_person_dialog(&tab, id, accept, &text);
+        }
         app.set_dialog_default_cancel(false);
         app.set_dialog_field_shown(false);
+        app.set_dialog_password_shown(false);
+        app.set_dialog_password_text("".into());
         app.set_dialog_field_text("".into());
         app.set_dialog_cancel_shown(true);
         app.set_dialog_open(false);

@@ -578,6 +578,11 @@ struct TabWeb {
     /// person uses the page first; and who that agent was.
     agent_owns_until: u64,
     agent_label: Option<String>,
+    /// What the backend was last told of the browser's own file picker on this page (`dialogs::sync_native_ui`).
+    native_ok: bool,
+    /// What Flare kept from the page while the agent had it and no call was there to hear it: the agent's next look
+    /// is told, once (rule 1781).
+    agent_note: Option<String>,
 }
 
 /// What the agent's input calls answer while a pop-up is open over the page (rule 250).
@@ -1460,6 +1465,8 @@ impl WebCtl {
         let shown = self.shown_tab.clone();
         let phase = self.phase;
         let bounds = self.bounds.clone();
+        // The browser's own file picker only for the person's page on screen (rule 1781).
+        self.sync_native_ui();
         let Some(b) = self.backend.as_mut() else {
             return;
         };
@@ -2396,6 +2403,11 @@ impl WebCtl {
         if self.agent_meets_dialog(tab, &op, &reply) {
             return;
         }
+        // Control+P opens the browser's print preview, which nothing could answer (rule 1781).
+        if dialogs::prints(&op) {
+            say(dialogs::PRINT_AGENT);
+            return;
+        }
         let Some(t) = self.tabs.get_mut(tab) else {
             // The tab has a web panel (the caller checked) but its page is not made: its tab is behind.
             say("the page is not ready yet; try again in a moment");
@@ -2755,6 +2767,12 @@ impl WebCtl {
             && let Ok(v) = result.as_mut()
         {
             self.look_gets_arrow(tab, v);
+            // What Flare kept from the page meanwhile (rule 1781), once.
+            if let Some(note) = self.tabs.get_mut(tab).and_then(|t| t.agent_note.take())
+                && let Some(o) = v.as_object_mut()
+            {
+                o.insert("flare_note".into(), json!(note));
+            }
         }
         let _ = a.reply.send(result.map_err(ctl_error));
         self.refresh_key_flags();
@@ -2781,6 +2799,7 @@ impl WebCtl {
             self.border.hide();
         }
         self.update_cursor();
+        self.sync_native_ui();
     }
 
     /// One turn of the agent timer. False when nothing is left for it to watch.
@@ -3449,6 +3468,12 @@ impl WebCtl {
                 site,
             } => out.extend(self.page_dialog(&tab, id, kind, &message, &default, site)),
             WebEvent::DialogGone { tab, id } => out.extend(self.page_dialog_gone(&tab, id)),
+            WebEvent::Withheld {
+                tab,
+                kind,
+                site,
+                popup,
+            } => out.extend(self.withheld(&tab, kind, &site, popup)),
             WebEvent::Still { tab, token, png } => {
                 if self.shown_tab.as_deref() == Some(tab.as_str())
                     && let Some((phase, acts)) = web::captured(self.phase, token)

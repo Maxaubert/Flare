@@ -140,6 +140,15 @@ pub enum WebEvent {
         tab: String,
         id: u64,
     },
+    /// The page (or a pop-up over it, `popup`) asked for a window of the browser's own that Flare kept from it: a
+    /// client certificate (the page goes on with none), a file picker or the print preview (rule 1781). Nothing is
+    /// held; the window tells the agent or the person, and prints for the person on screen (`WebBackend::show_print`).
+    Withheld {
+        tab: String,
+        kind: DialogKind,
+        site: String,
+        popup: Option<u64>,
+    },
     /// A still of the page (PNG), or None when it could not be taken. `token` is the caller's.
     Still {
         tab: String,
@@ -231,6 +240,18 @@ pub enum DialogKind {
     Prompt,
     /// The leave-page question (`beforeunload`): Leave or Stay.
     Leave,
+    /// The site's sign-in (HTTP basic or NTLM authentication): held, answered with a user name and password
+    /// (`WebBackend::answer_sign_in`) or cancelled. The browser's own sign-in window is never shown.
+    SignIn,
+    /// The Save As window (Control+S, the menu's Save as): held, let through only for the person's page on screen.
+    SaveAs,
+    /// A client certificate the site asked for: never held, the page goes on with none (`WebEvent::Withheld`).
+    Certificate,
+    /// A file picker (`<input type=file>`, `showOpenFilePicker`): kept from the page unless the person's page is on
+    /// screen (`WebBackend::allow_native_ui`).
+    File,
+    /// The print preview (`window.print()`): kept from the page; Flare shows it for the person's page on screen.
+    Print,
 }
 
 impl DialogKind {
@@ -241,7 +262,20 @@ impl DialogKind {
             DialogKind::Confirm => "confirm",
             DialogKind::Prompt => "prompt",
             DialogKind::Leave => "leave-page",
+            DialogKind::SignIn => "sign-in",
+            DialogKind::SaveAs => "save-as",
+            DialogKind::Certificate => "client-certificate",
+            DialogKind::File => "file",
+            DialogKind::Print => "print",
         }
+    }
+
+    /// A script dialog (`alert`, `confirm`, `prompt`, the leave question): the agent answers it with a key.
+    pub fn is_script(self) -> bool {
+        matches!(
+            self,
+            DialogKind::Alert | DialogKind::Confirm | DialogKind::Prompt | DialogKind::Leave
+        )
     }
 }
 
@@ -404,6 +438,7 @@ impl WebEvent {
             WebEvent::AppLink { .. } => "AppLink",
             WebEvent::Dialog { .. } => "Dialog",
             WebEvent::DialogGone { .. } => "DialogGone",
+            WebEvent::Withheld { .. } => "Withheld",
             WebEvent::Still { .. } => "Still",
             WebEvent::Key { .. } => "Key",
             WebEvent::Focus { .. } => "Focus",
@@ -593,6 +628,17 @@ pub trait WebBackend {
     /// The answer to a `WebEvent::Dialog`: `accept` is OK (or Leave), false Cancel (or Stay); `text` is a prompt's
     /// answer. The page goes on at once; unknown ids are ignored. Never waits on the page.
     fn answer_dialog(&mut self, _id: u64, _accept: bool, _text: &str) {}
+    /// The person's answer to a held `DialogKind::SignIn`: the page goes on signed in with these (both empty is a
+    /// cancel). The password is never logged or kept.
+    fn answer_sign_in(&mut self, id: u64, _user: &str, _password: &str) {
+        self.answer_dialog(id, false, "");
+    }
+    /// Whether the panel of `tab` (and its pop-ups) may show the browser's own file picker: only while the person's
+    /// page is on screen. Off for every view at first (rule 1781).
+    fn allow_native_ui(&mut self, _tab: &str, _on: bool) {}
+    /// Shows the browser's print preview for the panel of `tab` (or its pop-up `popup`): the person's page on screen
+    /// asked to print (`WebEvent::Withheld` with `DialogKind::Print`).
+    fn show_print(&mut self, _tab: &str, _popup: Option<u64>) {}
     /// Takes in what finished in the background (answers `WebEvent::Pump`).
     fn pump(&mut self);
     /// The runtime check the first open asked for has answered (`WebEvent::Runtime`).

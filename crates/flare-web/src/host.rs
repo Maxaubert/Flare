@@ -89,6 +89,8 @@ use crate::backend::{
     ViewSink, WebBackend, WebEvent, WebNote,
 };
 use crate::popups::PopupBook;
+
+mod native_ui;
 use crate::seal::{DownloadWall, Seal, plugin_seal};
 
 /// The longest still kept (a PNG of a very large panel).
@@ -295,14 +297,34 @@ struct HeldDialog {
     slot: Slot,
     /// The pop-up whose page asked (None: the panel's own page).
     popup: Option<u64>,
-    args: ICoreWebView2ScriptDialogOpeningEventArgs,
+    args: HeldArgs,
     deferral: ICoreWebView2Deferral,
+}
+
+/// What a held dialog's event gave (`native_ui` holds the sign-in and Save As, rule 1781).
+enum HeldArgs {
+    Script(ICoreWebView2ScriptDialogOpeningEventArgs),
+    /// Cancelled unless signed in: unanswered, the browser would show its own sign-in window.
+    SignIn(ICoreWebView2BasicAuthenticationRequestedEventArgs, bool),
+    /// Cancelled unless let through.
+    SaveAs(ICoreWebView2SaveAsUIShowingEventArgs, bool),
 }
 
 impl Drop for HeldDialog {
     fn drop(&mut self) {
-        // SAFETY: the event argument's deferral is a live COM object kept since the callback.
-        let _ = unsafe { self.deferral.Complete() };
+        // SAFETY: the event argument and its deferral are live COM objects kept since the callback.
+        unsafe {
+            match &self.args {
+                HeldArgs::SignIn(a, false) => {
+                    let _ = a.SetCancel(true);
+                }
+                HeldArgs::SaveAs(a, false) => {
+                    let _ = a.SetCancel(true);
+                }
+                _ => {}
+            }
+            let _ = self.deferral.Complete();
+        }
     }
 }
 
@@ -357,6 +379,8 @@ pub struct WebHost {
     /// The pages' dialogs waiting for the window's answer, by id.
     dialogs: Dialogs,
     dialog_seq: Rc<Cell<u64>>,
+    /// The tabs whose panel may show the browser's own file picker now (the person's page on screen, rule 1781).
+    native_on: HashSet<String>,
 }
 
 /// Makes a controller on the apps' own private profile (nothing shared with the web panel: no
@@ -482,6 +506,7 @@ impl WebHost {
             popups: Rc::default(),
             dialogs: Rc::default(),
             dialog_seq: Rc::new(Cell::new(0)),
+            native_on: HashSet::new(),
         }
     }
 
@@ -527,7 +552,7 @@ impl WebHost {
                 HeldDialog {
                     slot: held_slot.clone(),
                     popup,
-                    args: args.clone(),
+                    args: HeldArgs::Script(args.clone()),
                     deferral,
                 },
             );
@@ -890,6 +915,8 @@ impl WebHost {
         if !plugin {
             self.hold_dialogs(&webview, slot, None);
         }
+        // The browser's other windows (sign-in, certificate, file picker, print, Save As) are Flare's to allow.
+        self.guard_native_ui(&webview, slot, None);
         for (host, folder) in &self.virtual_hosts {
             if let Ok(w3) = webview.cast::<ICoreWebView2_3>() {
                 let (h, f) = (wide(host), wide(&folder.to_string_lossy()));
@@ -1294,6 +1321,7 @@ impl WebHost {
         cancel_downloads_at_once(&webview)?;
         // A pop-up's dialogs are asked in the panel as its page's are.
         self.hold_dialogs(&webview, slot, Some(id));
+        self.guard_native_ui(&webview, slot, Some(id));
         let mut token = 0i64;
         // A pop-up's app links are asked about as the panel's are (a bank's page opens its app from the pop-up), with a
         // memory of its own (rule 252).
@@ -2737,19 +2765,39 @@ impl WebBackend for WebHost {
     }
 
     fn answer_dialog(&mut self, id: u64, accept: bool, text: &str) {
+        let Some(mut h) = self.dialogs.borrow_mut().remove(&id) else {
+            return;
+        };
+        match &mut h.args {
+            HeldArgs::Script(a) if accept => {
+                let text = wide(text);
+                // SAFETY: the event argument is a live COM object kept since the callback; `text` is NUL-terminated
+                // and outlives the call. The deferral completes when `h` drops.
+                unsafe {
+                    let _ = a.SetResultText(PCWSTR(text.as_ptr()));
+                    let _ = a.Accept();
+                }
+            }
+            HeldArgs::SaveAs(_, through) => *through = accept,
+            // A sign-in is answered by `answer_sign_in`; here it is cancelled.
+            _ => {}
+        }
+        drop(h);
+    }
+
+    fn answer_sign_in(&mut self, id: u64, user: &str, password: &str) {
         let Some(h) = self.dialogs.borrow_mut().remove(&id) else {
             return;
         };
-        if accept {
-            let text = wide(text);
-            // SAFETY: the event argument is a live COM object kept since the callback; `text` is NUL-terminated
-            // and outlives the call. The deferral completes when `h` drops.
-            unsafe {
-                let _ = h.args.SetResultText(PCWSTR(text.as_ptr()));
-                let _ = h.args.Accept();
-            }
-        }
-        drop(h);
+        native_ui::sign_in(h, user, password);
+    }
+
+    fn allow_native_ui(&mut self, tab: &str, on: bool) {
+        self.native_on(tab, on);
+    }
+
+    fn show_print(&mut self, tab: &str, popup: Option<u64>) {
+        self.print_ui(tab, popup);
     }
 
     fn runtime_checked(&mut self, result: Result<String, String>) {

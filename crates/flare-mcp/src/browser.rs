@@ -497,6 +497,11 @@ pub fn render_look(v: &Value) -> ToolResult {
         out.push('\n');
     }
     out.push_str("Refs last until the next look or page load.\n");
+    // What Flare kept from the page since the agent's last call (a file picker, print, a sign-in, rule 1781). Flare's
+    // words with the site's name in them, cleaned as a message.
+    if let Some(n) = v.get("flare_note").and_then(Value::as_str) {
+        out.push_str(&format!("Meanwhile, {}.\n", clean_page(n, 400)));
+    }
     let arrow = v.get("user_arrow").and_then(arrow_lines);
     if let Some((said, _)) = &arrow {
         out.push_str(said);
@@ -1500,6 +1505,17 @@ Address: \"https://a.example/\""
             "{t}"
         );
         assert!(t.contains("browser_eval with document.cookie"), "{t}");
+    }
+
+    #[test]
+    fn a_look_tells_what_flare_kept_from_the_page_meanwhile_once() {
+        let mut v = look_answer();
+        v["flare_note"] = json!("the page asked for a file; Flare does not pick files for agents");
+        let t = text(&render_look(&v));
+        let at = t.find("Meanwhile, the page asked for a file").expect(&t);
+        // Flare's own words, before the page's content.
+        assert!(at < t.find(BEGIN).unwrap(), "{t}");
+        assert!(!text(&render_look(&look_answer())).contains("Meanwhile"));
     }
 
     #[test]

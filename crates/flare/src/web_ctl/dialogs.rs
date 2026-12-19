@@ -14,6 +14,17 @@
 //!   it is dismissed after [`AGENT_DIALOG_MS`].
 //! - **The person.** Otherwise Flare's own dialog asks (`WebOut::PageDialog`, `AppCtl::sync_page_dialog`), with a line
 //!   of text for a prompt.
+//!
+//! The browser's other windows are kept from the page the same way (the backend's `native_ui`): none is ever shown
+//! where nobody sees it.
+//!
+//! - **Sign-in** (HTTP basic authentication): the agent's page cancels it and the agent is told the site asked for a
+//!   sign-in (the site only, never a name or password); the person's page gets Flare's sign-in dialog, a user name and
+//!   a password, Cancel the default.
+//! - **Client certificate**: never picked; the page goes on with none and the agent or the panel's line says so.
+//! - **File picker, print, Save As**: the browser's own only for the person's page on screen
+//!   ([`WebCtl::person_on_screen`]); otherwise refused, and the agent or the panel's line says so. An agent's
+//!   Control+P is refused before it reaches the page.
 
 use flare_web::DialogKind;
 
@@ -101,6 +112,8 @@ pub fn dialog_words(d: &PageDialog) -> String {
         DialogKind::Leave => format!(
             "call browser_press Enter to leave the page or browser_press Escape to stay (stays by itself in {secs} s)"
         ),
+        // Never held for the agent (`page_dialog` refuses them at once); worded for completeness.
+        _ => format!("call browser_press Escape to close it (it closes by itself in {secs} s)"),
     };
     let article = if d.kind == DialogKind::Alert {
         "an"
@@ -116,6 +129,59 @@ pub fn dialog_words(d: &PageDialog) -> String {
 /// What the agent's calls are told while the person's dialog is up.
 pub const PERSON_DIALOG: &str =
     "the page is showing a dialog to the person; wait for them to answer it, then try again";
+
+/// What an agent's Control+P is told: the print preview is a window of the browser's that nothing could answer.
+pub const PRINT_AGENT: &str = "Flare does not print for agents: Control+P opens the browser's print window, which an agent cannot use. Ask the person to print the page";
+
+/// Is `op` Control+P (print), with or without Shift.
+pub fn prints(op: &AgentOp) -> bool {
+    matches!(op, AgentOp::Press { key }
+        if key.modifiers & 2 != 0 && key.modifiers & (1 | 4) == 0 && key.key.eq_ignore_ascii_case("p"))
+}
+
+/// What the agent is told when Flare kept a window of the browser's from its page (rule 1781). `site` is the asking
+/// page's site; nothing the page or its server wrote is in it.
+pub fn withheld_agent_words(kind: DialogKind, site: &str) -> String {
+    let site = if site.is_empty() { "the site" } else { site };
+    match kind {
+        DialogKind::SignIn => format!(
+            "{site} asked for a sign-in (a user name and password); Flare cancelled it, since it never signs in for an agent. Ask the person to sign in on the page, then go on"
+        ),
+        DialogKind::Certificate => format!(
+            "{site} asked for a client certificate; Flare went on without one (it never picks one), so the site may refuse the page"
+        ),
+        DialogKind::File => "the page asked for a file; Flare does not pick files for agents. Ask the person to choose the file".to_string(),
+        DialogKind::Print => "the page asked to print; Flare does not print for agents. Ask the person to print the page".to_string(),
+        DialogKind::SaveAs => "the page asked for Save As; Flare does not open Save As for agents. Ask the person to save the page".to_string(),
+        other => format!("the page asked for a {} window; Flare kept it from the page", other.word()),
+    }
+}
+
+/// The panel's line when Flare kept a window of the browser's from the person's page (it was not on screen, or a
+/// client certificate).
+pub fn withheld_person_words(kind: DialogKind, site: &str) -> String {
+    let site = if site.is_empty() { "The site" } else { site };
+    match kind {
+        DialogKind::Certificate => {
+            format!("{site} asked for a client certificate. Flare went on without one.")
+        }
+        DialogKind::File => {
+            "The page asked for a file while it was not on screen. Choose the file again."
+                .to_string()
+        }
+        DialogKind::Print => "The page asked to print while it was not on screen.".to_string(),
+        DialogKind::SaveAs => "Save As works only while the page is on screen.".to_string(),
+        DialogKind::SignIn => format!("{site} asked for a sign-in. Flare cancelled it."),
+        other => format!(
+            "The page asked for a {} window. Flare kept it from the page.",
+            other.word()
+        ),
+    }
+}
+
+/// The panel's line when a file picker was kept from the person's page on screen: it was still the agent's a moment
+/// ago, or the page used a file system picker (`showOpenFilePicker`), which Flare never opens.
+pub const FILE_AGAIN: &str = "Flare kept a file picker from the page. Click the file button again, or drag the file onto the page.";
 
 /// What an agent call does on a page with a dialog up.
 enum AgentAnswer {
@@ -148,6 +214,7 @@ impl WebCtl {
                 .or_else(|| t.hold.as_ref().map(|(l, _)| l.clone()))
                 .or_else(|| t.agent_label.clone())
         });
+        let on_screen = self.person_on_screen(tab, now);
         let Some(t) = self.tabs.get_mut(tab) else {
             // The page is not here any more: it goes on.
             if let Some(b) = self.backend.as_mut() {
@@ -166,6 +233,25 @@ impl WebCtl {
         }
         // The agent's: it is using the page, waits for it, or used it last (and the person has not since).
         let agent = driving || t.pending.is_some() || now < t.agent_owns_until;
+        // Save As is the browser's own window: let through only for the person's page on screen.
+        if kind == DialogKind::SaveAs {
+            let through = on_screen;
+            if let Some(b) = self.backend.as_mut() {
+                b.answer_dialog(id, through, "");
+            }
+            return if through {
+                vec![]
+            } else {
+                self.withheld_told(tab, kind, &site)
+            };
+        }
+        // The agent's page never signs in: cancelled, and the agent is told the site asked.
+        if kind == DialogKind::SignIn && agent {
+            if let Some(b) = self.backend.as_mut() {
+                b.answer_dialog(id, false, "");
+            }
+            return self.withheld_told(tab, kind, &site);
+        }
         let d = PageDialog {
             id,
             kind,
@@ -391,6 +477,131 @@ impl WebCtl {
         if first {
             self.answer_first_dialog(tab, accept, Some(text.to_string()));
         }
+    }
+
+    /// The person signed in on Flare's sign-in dialog for the dialog `id` of `tab` (both empty is a cancel).
+    pub fn answer_person_sign_in(&mut self, tab: &str, id: u64, user: &str, password: &str) {
+        let Some(t) = self.tabs.get_mut(tab) else {
+            return;
+        };
+        let first = t
+            .dialogs
+            .first()
+            .is_some_and(|d| d.id == id && !d.agent && d.kind == DialogKind::SignIn);
+        if !first {
+            return;
+        }
+        let d = t.dialogs.remove(0);
+        if let Some(b) = self.backend.as_mut() {
+            b.answer_sign_in(d.id, user, password);
+        }
+    }
+
+    /// The page of `tab` is the person's and on screen: in front, live, not parked for the agent, and neither used by
+    /// the agent, waited on by its navigation nor still its own after its last call. Only then may the browser show
+    /// a window of its own over it (rule 1781).
+    pub fn person_on_screen(&self, tab: &str, now: u64) -> bool {
+        self.shown_tab.as_deref() == Some(tab)
+            && self.phase == Phase::Live
+            && !self.agent_active(tab, now)
+            && self.tabs.get(tab).is_some_and(|t| {
+                t.ready && !t.parked && t.pending.is_none() && now >= t.agent_owns_until
+            })
+    }
+
+    /// Tells the backend which pages may show the browser's own file picker now: the person's on screen only.
+    pub(super) fn sync_native_ui(&mut self) {
+        let now = self.now_ms();
+        let changes: Vec<(String, bool)> = self
+            .tabs
+            .keys()
+            .map(|tab| (tab.clone(), self.person_on_screen(tab, now)))
+            .filter(|(tab, on)| self.tabs.get(tab).is_some_and(|t| t.native_ok != *on))
+            .collect();
+        for (tab, on) in changes {
+            if let Some(t) = self.tabs.get_mut(&tab) {
+                t.native_ok = on;
+            }
+            if let Some(b) = self.backend.as_mut() {
+                b.allow_native_ui(&tab, on);
+            }
+        }
+    }
+
+    /// Flare kept a window of the browser's from the page of `tab` (`WebEvent::Withheld`): print is shown for the
+    /// person's page on screen, a file picker taken a moment after the agent had the page is asked again, and anything
+    /// else is told to the agent or on the panel's line.
+    pub(super) fn withheld(
+        &mut self,
+        tab: &str,
+        kind: DialogKind,
+        site: &str,
+        popup: Option<u64>,
+    ) -> Vec<WebOut> {
+        let now = self.now_ms();
+        if self.person_on_screen(tab, now) {
+            match kind {
+                DialogKind::Print => {
+                    if let Some(b) = self.backend.as_mut() {
+                        b.show_print(tab, popup);
+                    }
+                    return vec![];
+                }
+                // The picker was taken while the page was still the agent's (the backend had not heard yet), or it was a
+                // file system picker, which is always refused: the browser's own is allowed now, for the next click.
+                DialogKind::File => {
+                    self.sync_native_ui();
+                    if let Some(t) = self.tabs.get_mut(tab) {
+                        t.notice = FILE_AGAIN.to_string();
+                    }
+                    return vec![WebOut::Changed];
+                }
+                _ => {}
+            }
+        }
+        self.withheld_told(tab, kind, site)
+    }
+
+    /// Tells what Flare kept from the page of `tab`: the agent that has the page (its call running or its navigation
+    /// waiting ends with it, else its next look is told), and the person on the panel's line.
+    fn withheld_told(&mut self, tab: &str, kind: DialogKind, site: &str) -> Vec<WebOut> {
+        let now = self.now_ms();
+        let driving = self.agent_active(tab, now);
+        let Some(t) = self.tabs.get_mut(tab) else {
+            return vec![];
+        };
+        let agent = driving || t.pending.is_some() || now < t.agent_owns_until;
+        log::info!("a page's {} window was kept from it", kind.word());
+        t.notice = withheld_person_words(kind, site);
+        let mut out = vec![WebOut::Changed];
+        if !agent {
+            return out;
+        }
+        let words = withheld_agent_words(kind, site);
+        let mut told = false;
+        if let Some(p) = t.pending.take() {
+            t.loading = false;
+            told = true;
+            out.push(WebOut::Settle {
+                reply: p.reply,
+                tab: tab.to_string(),
+                result: Err(CtlError::new(code::UNAVAILABLE, words.clone())),
+            });
+        }
+        if t.agent.is_some() {
+            told = true;
+            self.finish_agent(
+                tab,
+                Err(JobError {
+                    fail: Fail::Unavailable,
+                    message: words.clone(),
+                }),
+            );
+        }
+        if !told && let Some(t) = self.tabs.get_mut(tab) {
+            t.agent_note = Some(words);
+        }
+        out
     }
 
     /// The dialogs held on `tab`'s page now (the tests and `web.state`).

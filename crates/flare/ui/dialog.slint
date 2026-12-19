@@ -94,6 +94,11 @@ export component Dialog inherits Rectangle {
     // cancels in it. Hidden for every other question.
     in property <bool> field-shown: false;
     in-out property <string> field-text;
+    // Grey words in the field while it is empty ("User name" for a site's sign-in), and a second, hidden line under it
+    // for a password (rule 1781). Tab moves between the two; Enter confirms and Escape cancels in either.
+    in property <string> field-placeholder;
+    in property <bool> password-shown: false;
+    in-out property <string> password-text;
     out property <bool> ring-shown: root.by-key;
     property <bool> by-key;
     property <bool> has-alt: root.alt-label != "";
@@ -268,6 +273,15 @@ export component Dialog inherits Rectangle {
             Rectangle {
                 visible: root.field-shown;
                 height: root.field-shown ? 30px : 0px;
+                if root.field-text == "" && root.field-placeholder != "": Text {
+                    x: 10px;
+                    height: parent.height;
+                    text: root.field-placeholder;
+                    color: Theme.dim;
+                    font-family: Theme.font-ui;
+                    font-size: 12.5px;
+                    vertical-alignment: center;
+                }
                 background: Theme.ground;
                 border-radius: 6px;
                 border-width: Px.hair();
@@ -287,6 +301,10 @@ export component Dialog inherits Rectangle {
                             }
                             return accept;
                         }
+                        if root.password-shown && e.text == Key.Tab && !e.modifiers.shift {
+                            pass.focus();
+                            return accept;
+                        }
                         reject
                     }
                     field := TextInput {
@@ -301,6 +319,60 @@ export component Dialog inherits Rectangle {
                         single-line: true;
                         accessible-role: text-input;
                         accessible-label: root.title;
+                    }
+                }
+            }
+            if root.password-shown: Rectangle { height: 8px; }
+            Rectangle {
+                visible: root.password-shown;
+                height: root.password-shown ? 30px : 0px;
+                background: Theme.ground;
+                border-radius: 6px;
+                border-width: Px.hair();
+                border-color: pass.has-focus ? Theme.accent : Theme.divider;
+                if root.password-text == "": Text {
+                    x: 10px;
+                    height: parent.height;
+                    text: "Password";
+                    color: Theme.dim;
+                    font-family: Theme.font-ui;
+                    font-size: 12.5px;
+                    vertical-alignment: center;
+                }
+                FocusScope {
+                    x: 10px;
+                    width: parent.width - 20px;
+                    height: parent.height;
+                    capture-key-pressed(e) => {
+                        if e.text == Key.Return {
+                            root.confirm();
+                            return accept;
+                        }
+                        if e.text == Key.Escape {
+                            if !root.locked {
+                                root.cancel();
+                            }
+                            return accept;
+                        }
+                        if e.text == Key.Backtab || (e.text == Key.Tab && e.modifiers.shift) {
+                            field.focus();
+                            return accept;
+                        }
+                        reject
+                    }
+                    pass := TextInput {
+                        width: parent.width;
+                        height: parent.height;
+                        enabled: root.password-shown;
+                        text <=> root.password-text;
+                        input-type: password;
+                        font-family: Theme.font-ui;
+                        font-size: 12.5px;
+                        color: Theme.text;
+                        vertical-alignment: center;
+                        single-line: true;
+                        accessible-role: text-input;
+                        accessible-label: "Password";
                     }
                 }
             }

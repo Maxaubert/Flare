@@ -19,6 +19,8 @@ pub struct PageDialogView {
     pub field: Option<String>,
     /// Cancel has the focus at first (a confirm and the leave question): an Enter meant elsewhere says no.
     pub default_cancel: bool,
+    /// A second, hidden line for a password under the first (a site's sign-in).
+    pub password: bool,
 }
 
 /// The heading of a script dialog, as a browser words it: "example.com says", or "This page says" with no site.
@@ -40,6 +42,23 @@ pub fn page_dialog_view(d: &PageDialog) -> PageDialogView {
             cancel: true,
             field: None,
             default_cancel: true,
+            password: false,
+        },
+        // The browser's own sign-in window is never shown (rule 1781): Flare asks for the user name and password, for
+        // this site only, and Cancel is the default.
+        DialogKind::SignIn => PageDialogView {
+            title: if d.site.is_empty() {
+                "Sign in".to_string()
+            } else {
+                format!("Sign in to {}", d.site)
+            },
+            body: "The site asks for a user name and password. Flare sends them to this site only and keeps neither."
+                .to_string(),
+            primary: "Sign in",
+            cancel: true,
+            field: Some(String::new()),
+            default_cancel: true,
+            password: true,
         },
         kind => PageDialogView {
             title: heading(&d.site),
@@ -48,6 +67,7 @@ pub fn page_dialog_view(d: &PageDialog) -> PageDialogView {
             cancel: kind != DialogKind::Alert,
             field: (kind == DialogKind::Prompt).then(|| d.default.clone()),
             default_cancel: kind == DialogKind::Confirm,
+            password: false,
         },
     }
 }
@@ -93,5 +113,18 @@ mod tests {
         assert_eq!((v.title.as_str(), v.primary), ("Leave site?", "Leave"));
         assert!(v.cancel && v.default_cancel);
         assert_eq!(heading(""), "This page says");
+        assert!(!v.password);
+    }
+
+    #[test]
+    fn a_sign_in_asks_for_a_name_and_a_password_with_cancel_first() {
+        let v = page_dialog_view(&d(DialogKind::SignIn));
+        assert_eq!(
+            (v.title.as_str(), v.primary, v.field.as_deref()),
+            ("Sign in to example.com", "Sign in", Some(""))
+        );
+        assert!(v.cancel && v.default_cancel && v.password);
+        // The server's own words (its realm) are never shown as Flare's.
+        assert!(!v.body.contains("Sure?"));
     }
 }

@@ -555,3 +555,265 @@ fn a_dialog_held_for_the_agent_is_answered_before_the_persons_step() {
     assert!(f.h.comp.get_dialog_open(), "the person's now");
     assert_eq!(navs(&slot), before, "the step waits for the answer");
 }
+
+// ---- the browser's other windows: sign-in, client certificate, file picker, print, Save As (rule 1781) ----
+
+fn withheld(slot: &Slot, tab: &str, kind: DialogKind) {
+    fake(slot).say(WebEvent::Withheld {
+        tab: tab.into(),
+        kind,
+        site: "flare-test.local".into(),
+        popup: None,
+    });
+}
+
+/// The fake's answers to sign-ins: id, user name, password.
+fn sign_ins(slot: &Slot) -> Vec<(u64, String, String)> {
+    fake(slot)
+        .calls()
+        .into_iter()
+        .filter_map(|c| match c {
+            Call::SignIn(id, u, p) => Some((id, u, p)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// What the backend was told of the browser's own file picker, in order.
+fn native(slot: &Slot) -> Vec<bool> {
+    fake(slot)
+        .calls()
+        .into_iter()
+        .filter_map(|c| match c {
+            Call::NativeUi(_, on) => Some(on),
+            _ => None,
+        })
+        .collect()
+}
+
+fn panel_line(f: &Fx) -> String {
+    f.h.comp.get_panel_sub().to_string()
+}
+
+#[test]
+fn a_sign_in_on_the_agents_page_is_cancelled_and_the_agent_is_told_the_site_only() {
+    let (f, _h, _) = live(Opts::default());
+    let slot = with_fake(&f);
+    let id = up(&f, &slot);
+    let wait = running_wait(&f, &id);
+    dialog(&slot, &id, 101, DialogKind::SignIn, "");
+    f.pump();
+    let e = wait.try_recv().unwrap().unwrap_err();
+    assert!(
+        e.message.contains("flare-test.local asked for a sign-in")
+            && e.message.contains("Ask the person to sign in"),
+        "{}",
+        e.message
+    );
+    assert_eq!(answers(&slot), vec![(101, false, String::new())]);
+    assert!(sign_ins(&slot).is_empty());
+    assert!(!f.h.comp.get_dialog_open(), "never on the person's screen");
+    assert!(
+        f.ctl.borrow().web.dialogs_of(&id).is_empty(),
+        "nothing is held"
+    );
+}
+
+#[test]
+fn a_sign_in_on_the_persons_page_is_flares_dialog_with_a_hidden_password() {
+    let (f, _h, _) = live(Opts::default());
+    let slot = with_fake(&f);
+    let id = up(&f, &slot);
+    agent_turn(&f, 10_000);
+    dialog(&slot, &id, 102, DialogKind::SignIn, "");
+    f.pump();
+    assert!(f.h.comp.get_dialog_open());
+    assert_eq!(
+        f.h.comp.get_dialog_title().as_str(),
+        "Sign in to flare-test.local"
+    );
+    assert_eq!(f.h.comp.get_dialog_primary().as_str(), "Sign in");
+    assert!(f.h.comp.get_dialog_field_shown() && f.h.comp.get_dialog_password_shown());
+    assert_eq!(
+        f.h.comp.get_dialog_field_placeholder().as_str(),
+        "User name"
+    );
+    assert!(
+        f.h.comp.get_dialog_default_cancel(),
+        "Cancel is the default"
+    );
+    // The agent cannot answer it.
+    let e = press(&f, &id, "Enter").try_recv().unwrap().unwrap_err();
+    assert_eq!(e.message, crate::web_ctl::dialogs::PERSON_DIALOG);
+    f.h.comp.set_dialog_field_text("ada".into());
+    f.h.comp.set_dialog_password_text("secret".into());
+    f.h.comp.invoke_dialog_confirm();
+    assert_eq!(
+        sign_ins(&slot),
+        vec![(102, "ada".to_string(), "secret".to_string())]
+    );
+    assert!(!f.h.comp.get_dialog_open());
+    assert!(
+        f.h.comp.get_dialog_password_text().is_empty() && !f.h.comp.get_dialog_password_shown(),
+        "the password is not kept on the dialog"
+    );
+    assert!(
+        !f.ctl.borrow().web_probe().to_string().contains("secret"),
+        "nor in the state"
+    );
+    // Cancel (and Escape) sends nothing typed: the browser cancels it.
+    dialog(&slot, &id, 103, DialogKind::SignIn, "");
+    f.pump();
+    f.h.comp.set_dialog_field_text("ada".into());
+    f.h.comp.set_dialog_password_text("secret".into());
+    f.h.comp.invoke_dialog_cancel();
+    assert_eq!(
+        sign_ins(&slot).last(),
+        Some(&(103, String::new(), String::new()))
+    );
+    assert!(f.h.comp.get_dialog_password_text().is_empty());
+}
+
+#[test]
+fn a_client_certificate_is_never_picked_and_the_agent_or_the_panel_says_so() {
+    let (f, _h, _) = live(Opts::default());
+    let slot = with_fake(&f);
+    let id = up(&f, &slot);
+    let wait = running_wait(&f, &id);
+    withheld(&slot, &id, DialogKind::Certificate);
+    f.pump();
+    let e = wait.try_recv().unwrap().unwrap_err();
+    assert!(
+        e.message
+            .contains("flare-test.local asked for a client certificate"),
+        "{}",
+        e.message
+    );
+    agent_turn(&f, crate::web_ctl::dialogs::AGENT_OWNS_MS + 1_000);
+    withheld(&slot, &id, DialogKind::Certificate);
+    f.pump();
+    f.ctl.borrow_mut().refresh();
+    assert_eq!(
+        panel_line(&f),
+        "flare-test.local asked for a client certificate. Flare went on without one."
+    );
+    assert!(!f.h.comp.get_dialog_open());
+}
+
+#[test]
+fn the_browsers_file_picker_is_allowed_only_for_the_persons_page_on_screen() {
+    let (f, _h, _) = live(Opts::default());
+    let slot = with_fake(&f);
+    let id = up(&f, &slot);
+    agent_turn(&f, 10_000);
+    f.ctl.borrow_mut().refresh();
+    assert_eq!(
+        native(&slot).last(),
+        Some(&true),
+        "the person's page on screen"
+    );
+    // The agent's call takes it away before anything of the call reaches the page.
+    let before = fake(&slot).calls().len();
+    let wait = running_wait(&f, &id);
+    let calls = fake(&slot).calls();
+    let off = calls[before..]
+        .iter()
+        .position(|c| matches!(c, Call::NativeUi(_, false)))
+        .expect("taken away");
+    let first_cdp = calls[before..]
+        .iter()
+        .position(|c| matches!(c, Call::Cdp(..)))
+        .unwrap_or(usize::MAX);
+    assert!(off < first_cdp, "before the call's first step: {calls:?}");
+    // A picker the page raises meanwhile is refused and the call is told.
+    withheld(&slot, &id, DialogKind::File);
+    f.pump();
+    let e = wait.try_recv().unwrap().unwrap_err();
+    assert!(
+        e.message
+            .contains("the page asked for a file; Flare does not pick files for agents"),
+        "{}",
+        e.message
+    );
+    // Long after the agent, the person's page gets the browser's own picker again.
+    agent_turn(&f, crate::web_ctl::dialogs::AGENT_OWNS_MS + 1_000);
+    f.ctl.borrow_mut().refresh();
+    assert_eq!(native(&slot).last(), Some(&true));
+}
+
+#[test]
+fn a_file_picker_taken_just_as_the_person_came_back_is_asked_again() {
+    let (f, _h, _) = live(Opts::default());
+    let slot = with_fake(&f);
+    let id = up(&f, &slot);
+    let wait = running_wait(&f, &id);
+    // The person clicks the page: the agent's call ends, the page is theirs.
+    f.ctl
+        .borrow_mut()
+        .on_msg(UiMsg::Web(WebMsgBox(WebMsg::UserInput)));
+    f.pump();
+    assert!(wait.try_recv().unwrap().is_err());
+    // The click had raised a picker while the switch was still off: the person is asked to choose again.
+    withheld(&slot, &id, DialogKind::File);
+    f.pump();
+    f.ctl.borrow_mut().refresh();
+    assert_eq!(panel_line(&f), crate::web_ctl::dialogs::FILE_AGAIN);
+    assert_eq!(native(&slot).last(), Some(&true));
+}
+
+#[test]
+fn print_is_shown_for_the_person_on_screen_and_refused_for_the_agent() {
+    let (f, _h, _) = live(Opts::default());
+    let slot = with_fake(&f);
+    let id = up(&f, &slot);
+    let prints = |slot: &Slot| {
+        fake(slot)
+            .calls()
+            .into_iter()
+            .filter(|c| matches!(c, Call::Print(..)))
+            .count()
+    };
+    let wait = running_wait(&f, &id);
+    withheld(&slot, &id, DialogKind::Print);
+    f.pump();
+    let e = wait.try_recv().unwrap().unwrap_err();
+    assert!(
+        e.message.contains("Flare does not print for agents"),
+        "{}",
+        e.message
+    );
+    assert_eq!(prints(&slot), 0);
+    // The agent's Control+P never reaches the page.
+    let e = press(&f, &id, "Control+p").try_recv().unwrap().unwrap_err();
+    assert_eq!(e.message, crate::web_ctl::dialogs::PRINT_AGENT);
+    // The person's page on screen: Flare shows the preview.
+    agent_turn(&f, crate::web_ctl::dialogs::AGENT_OWNS_MS + 1_000);
+    withheld(&slot, &id, DialogKind::Print);
+    f.pump();
+    assert_eq!(prints(&slot), 1);
+}
+
+#[test]
+fn save_as_goes_through_only_for_the_person_on_screen() {
+    let (f, _h, _) = live(Opts::default());
+    let slot = with_fake(&f);
+    let id = up(&f, &slot);
+    let wait = running_wait(&f, &id);
+    dialog(&slot, &id, 111, DialogKind::SaveAs, "");
+    f.pump();
+    let e = wait.try_recv().unwrap().unwrap_err();
+    assert!(
+        e.message.contains("Flare does not open Save As for agents"),
+        "{}",
+        e.message
+    );
+    assert_eq!(answers(&slot), vec![(111, false, String::new())]);
+    agent_turn(&f, crate::web_ctl::dialogs::AGENT_OWNS_MS + 1_000);
+    dialog(&slot, &id, 112, DialogKind::SaveAs, "");
+    f.pump();
+    assert_eq!(answers(&slot).last(), Some(&(112, true, String::new())));
+    assert!(
+        !f.h.comp.get_dialog_open(),
+        "the browser's own Save As, on screen"
+    );
+}
