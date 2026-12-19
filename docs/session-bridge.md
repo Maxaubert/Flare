@@ -168,17 +168,18 @@ command is clearly safe and read-only; otherwise deny or tell me. Never send a m
     whether a look is pending, the alternate screen, where the tab row and the hint are (or a tab row's words without
     the rule above), and the shapes of the rows under the hint (letters `a`, digits `9`, no words). The next miss says
     which of these it is.
-  - Likely cause of both live misses (2026-12-17 and 2026-12-19), found 2026-12-19 on 2.1.353 (rule 1795): a session
+  - A cause that gives what both live misses gave (2026-12-17 and 2026-12-19), found 2026-12-19 on 2.1.353 (rule 1795): a session
     with a name draws a rule with that name under the hint, and every question in it read as `unknown`. The sandbox had
     run only sessions without a name. Max's form at 90 columns gives exactly his result with `--name` and reads whole
-    with the fix; that his own tab had a name is not confirmed. Also measured and fixed: plan mode's "Planning: <file>"
+    with the fix; whether either of his tabs had a name is not known. Also measured and fixed: plan mode's "Planning: <file>"
     rows, and a tab row wrapped in a narrow tab. Fixture runs `test4-90-named`, `test4-40-longname`, `plan1-named`,
     `test4-90-planmode`, `wide4-60`, `wide4-40-short`. `question_drive` answered real forms to the end in a named
     session (also fullscreen, with wide characters in the name), in plan mode and with a wrapped tab row.
   - Not answerable: a tab too short for the whole form. Claude Code shows "↓ 3 more" in place of options (the words are
     read, an answer is refused) or cuts the form's top off ("↑ 1 more line", `unknown`). While a tab is being resized
-    its rows are cut at the new width until Claude redraws (under 100 ms in the sandbox); a digest from before no longer
-    matches, so nothing is pressed.
+    its rows are cut at the new width until Claude redraws (under 100 ms in the sandbox): they read as `unknown` or as a
+    question with words missing, which matches no report, so it has no options and nothing is pressed. Whether Flare's
+    grid can stay narrower than the pty for longer was not examined.
   - A named session also hides the "1 shell still running" line from `background.rs`, which looks for the prompt box's
     plain top rule. Not changed here.
 - Forms, also unknown: a typed answer that stops after its text was typed leaves that text in the row: the person

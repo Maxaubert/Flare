@@ -8,6 +8,7 @@ crates/flare-term/tests/fixtures/question_form3_raw.json (the raw output of the 
 
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -47,6 +48,7 @@ RUNS = [
     # in auto mode at the size of their tab. Kept from the old fixture when this PC has no ~/.claude/settings.json.
     ("max150", "form3", "plan3", 150, ["--like-max", "--mode", "auto", "--rows", "42"]),
 ]
+USER_DIR = re.compile(r"\\Users\\[^\\]+\\")
 LIKE_MAX_OK = os.path.exists(os.path.join(os.path.expanduser("~"), ".claude", "settings.json"))
 
 
@@ -86,7 +88,8 @@ def main():
                          for r in shots["_api"] if "tool_result" in r]
         for k, v in shots.items():
             if not k.startswith("_") and k != "boot":
-                screens[f"{name}/{k}"] = trimmed(v)
+                # Plan mode shows the plan's path: the account name in it is swapped for one of five letters.
+                screens[f"{name}/{k}"] = [USER_DIR.sub(r"\\Users\\owner\\", r) for r in trimmed(v)]
     for name in {r[0] for r in RUNS} - {r[0] for r in runs}:
         answers[name] = old["_about"]["answers_sent"].get(name, [])
         screens.update({k: v for k, v in old.items() if k.startswith(f"{name}/")})

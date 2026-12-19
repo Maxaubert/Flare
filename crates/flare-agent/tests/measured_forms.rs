@@ -751,3 +751,31 @@ fn a_description_worded_like_the_hint_does_not_hide_the_form() {
     );
     assert!(live_prompt(&rows).is_some() && read_form(&rows).is_some());
 }
+
+/// Rule 1795: while a tab is made narrower, the rows drawn at the old width stand cut at the new one until Claude draws
+/// them anew. Such a page never passes for the reported question: its digest is another one and nothing is planned.
+#[test]
+fn a_page_cut_at_a_narrower_width_is_not_the_reported_question() {
+    let whole = live_prompt(&at("test4-90/t4-initial")).unwrap();
+    for cols in 20..80 {
+        let rows: Vec<String> = at("test4-90/t4-initial")
+            .iter()
+            .map(|r| {
+                r.chars()
+                    .take(cols)
+                    .collect::<String>()
+                    .trim_end()
+                    .to_string()
+            })
+            .collect();
+        assert_ne!(
+            extract_question(&rows),
+            Some(ShownQuestion::Text(TEST4_TEXT.into())),
+            "{cols}"
+        );
+        assert!(
+            live_prompt(&rows).is_none_or(|p| p.digest != whole.digest),
+            "{cols}"
+        );
+    }
+}
