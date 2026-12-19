@@ -3,7 +3,7 @@ question_drive.rs), with the same safety as probe.py: a throwaway home and confi
 and every other request sent to a dead proxy. Prints what the fake API got back.
 
     cargo build -p flare-term --example question_drive
-    python tools/question-probe/drive.py <path to question_drive.exe> [form3|multi1] [cols] [rows] [--like-max] [--mode M] [--before bg|agent]
+    python tools/question-probe/drive.py <path to question_drive.exe> [form3|multi1|test4] [cols] [rows] [--like-max] [--mode M] [--before bg|agent]
 
 --like-max, --mode and --before are probe.py's: the person's own settings (hooks inert), fullscreen, a copy of Flare's installed
 claude-plugin, and claude's --permission-mode.

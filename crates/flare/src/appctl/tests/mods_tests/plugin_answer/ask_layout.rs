@@ -355,3 +355,93 @@ fn the_2_1_351_form_is_answered_page_by_page() {
     assert_eq!(v["result"]["answered"], true, "{v}");
     assert!(sim.borrow().done);
 }
+
+const Q_TEST4: &str = "Test of a multi-select question after the plugin restart. Pick any items. Which of these \
+                       would you like me to do next?";
+const TEST4: [(&str, &str); 4] = [
+    (
+        "Merge questions",
+        "Ask merge questions one PR at a time for the PRs you have tested.",
+    ),
+    (
+        "Rebase quick view",
+        "Rebase the quick view PRs (#386, #392, #395, #403) on the tooltip change.",
+    ),
+    (
+        "Next issues",
+        "Start on the next items from the issue triage, such as #404 or #380.",
+    ),
+    ("Nothing now", "Just a test, do nothing."),
+];
+
+/// A measured screen (`flare-agent/tests/fixtures/question_screens_measured.json`).
+fn measured(name: &str) -> Vec<String> {
+    let all: Value = serde_json::from_str(include_str!(
+        "../../../../../../flare-agent/tests/fixtures/question_screens_measured.json"
+    ))
+    .expect("fixture parses");
+    all[name]
+        .as_array()
+        .expect("array")
+        .iter()
+        .map(|v| v.as_str().expect("row").to_string())
+        .collect()
+}
+
+/// Rule 1776, the bug of 2026-12-19: Max's live form (one multi-select question over two or three rows, four options
+/// with descriptions), as Claude Code drew it at his tab's 90 columns and at 60, is listed by `tabs.list` with its
+/// words, its options, multi and a digest, so the bridge can answer it. The bridge had got only its id and kind.
+#[test]
+fn the_live_multi_select_form_of_2026_12_19_is_listed_whole() {
+    for cols in [90, 60] {
+        let (f, a, _b) = two_tabs();
+        // Tab `a` is in front: it takes the width Claude Code drew the form at.
+        f.ctl.borrow_mut().on_grid_dims(cols, 45);
+        f.pump_until("the tab at the form's width", |f| {
+            f.ctl
+                .borrow()
+                .deps
+                .host
+                .handle(&a)
+                .is_some_and(|h| h.size().0 == cols)
+        });
+        let slot = with_fake(&f);
+        let _w = world(&f, |r| {
+            bare_plugin(r, "bridge", &["input", "tabs", "sessions"])
+        });
+        turn(&f, "bridge", true);
+        bg_up(&f, &slot, "bridge");
+        f.say("C:\\a", TITLE_IDLE);
+        f.pump_until("the agent", |f| f.agent_here(&a));
+        let opts: Vec<Value> = TEST4
+            .iter()
+            .map(|(l, d)| json!({"label": l, "description": d}))
+            .collect();
+        report(
+            &f,
+            &a,
+            json!({"kind": "choice", "questions": [
+                {"text": Q_TEST4, "header": "Test", "multi": true, "options": opts}]}),
+        );
+        f.say("C:\\a", ASK);
+        f.say(
+            "C:\\a",
+            &paint(&measured(&format!("test4-{cols}/t4-initial"))),
+        );
+        let mut n = 3000;
+        let q = listed_page(&f, &slot, &mut n, &a, "choice", Some(Q_TEST4));
+        assert_eq!(q["multi"], true, "{cols}: {q}");
+        assert_eq!(q["options"], json!(opts), "{cols}");
+        assert_eq!(q["ticked"], json!([]), "{cols}: {q}");
+        assert!(
+            q["digest"].as_str().is_some_and(|d| d.starts_with('d')),
+            "{cols}: {q}"
+        );
+        assert!(
+            q["screen"]
+                .as_array()
+                .is_some_and(|r| r.iter().any(|r| r == "4. [ ] Nothing now")),
+            "{cols}: {q}"
+        );
+    }
+}

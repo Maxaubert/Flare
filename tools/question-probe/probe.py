@@ -323,6 +323,12 @@ SCRIPTS = {
         ("ms-down-to-submit", "Down,Down,Down,Down"),
         ("ms-enter-submit", "Enter"),
     ],
+    # Max's live form of 2026-12-19: look, tick one, move down.
+    "test4": [
+        ("t4-initial", None),
+        ("t4-space", "Space"),
+        ("t4-down", "Down"),
+    ],
     "single1": [
         ("s1-initial", None),
         ("s1-right", "Right"),

@@ -519,3 +519,41 @@ fn a_stale_2_1_351_page_above_newer_output_is_no_question() {
         live_prompt(&at("form3/q2-right")).unwrap().digest
     );
 }
+
+/// Rule 1776: Max's live form of 2026-12-19 (one multi-select question, its text over two or three rows, four options
+/// with descriptions), measured at his tab's 90 columns and at 60, reads whole from the screen: the question, every
+/// option, the ticks and a digest. The bridge had given only its id and kind.
+#[test]
+fn the_live_multi_select_form_of_2026_12_19_reads_whole() {
+    let text = "Test of a multi-select question after the plugin restart. Pick any items. Which of these would you \
+                like me to do next?";
+    let labels = words(&[
+        "Merge questions",
+        "Rebase quick view",
+        "Next issues",
+        "Nothing now",
+    ]);
+    for run in ["test4-90", "test4-60"] {
+        for shot in ["t4-initial", "t4-space", "t4-down"] {
+            let name = format!("{run}/{shot}");
+            let rows = at(&name);
+            assert_eq!(
+                extract_question(&rows),
+                Some(ShownQuestion::Text(text.into())),
+                "{name}"
+            );
+            let s = form(&name);
+            assert_eq!(s.style, TabStyle::AskLone, "{name}");
+            let got: Vec<String> = s.options.iter().map(|o| o.label.clone()).collect();
+            assert_eq!(&got[..4], &labels[..], "{name}");
+            let p = live_prompt(&rows).unwrap_or_else(|| panic!("{name}: a prompt"));
+            assert_eq!(p.kind, PromptKind::Choice, "{name}");
+            assert_eq!(p.text, text, "{name}");
+        }
+        let ticked = ticks(&form(&format!("{run}/t4-space")));
+        assert_eq!(
+            ticked[..4],
+            [Some(true), Some(false), Some(false), Some(false)]
+        );
+    }
+}

@@ -4,7 +4,7 @@
 //! screen with `check_step`, as `tabs.answer` does. Run it only from tools/question-probe/drive.py, which gives it a
 //! throwaway config, a fake local API and no outside network.
 //!
-//!     question_drive <claude.exe> <cwd> <form3|multi1> [cols] [rows] [claude args...]
+//!     question_drive <claude.exe> <cwd> <form3|multi1|test4> [cols] [rows] [claude args...]
 //!
 //! Exits 0 when every page was answered and Claude's prompt box came back.
 
@@ -51,6 +51,18 @@ fn answers(shape: &str) -> Vec<Answer> {
             "Which fruits do you like?",
             &["Apple", "Banana", "Cherry"],
             &["Apple", "Cherry"],
+        )],
+        // Max's live form of 2026-12-19 (stub_api.py `test4`).
+        "test4" => vec![Answer::Several(
+            "Test of a multi-select question after the plugin restart. Pick any items. Which of these would you like \
+             me to do next?",
+            &[
+                "Merge questions",
+                "Rebase quick view",
+                "Next issues",
+                "Nothing now",
+            ],
+            &["Nothing now"],
         )],
         other => panic!("no answers for {other}"),
     }

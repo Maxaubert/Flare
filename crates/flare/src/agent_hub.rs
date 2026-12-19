@@ -234,6 +234,13 @@ struct QuestionRec {
     unread_logged: std::cell::Cell<Option<u64>>,
 }
 
+/// What a read of a tab's screen found now (`AgentHub::read_now`): the widget's question or review, and the permission
+/// prompt's line.
+struct FreshRead {
+    question: Option<ShownQuestion>,
+    permission: Option<String>,
+}
+
 pub struct AgentHub {
     deps: HubDeps,
     ind: Indicator,
@@ -283,6 +290,9 @@ pub struct AgentHub {
     /// questions shown in it, for the pending question's id. Gone when the question goes. Kept in step after every
     /// indicator event, not once a batch, so a question, work and a question in one batch are two questions.
     question_recs: HashMap<String, QuestionRec>,
+    /// Tabs whose question state had no record when a plugin read it, and a `question-unread` line said so (rule 1776):
+    /// one line a question state. Cleared when the state ends.
+    unread_no_record: std::cell::RefCell<HashSet<String>>,
     /// How many questions the hub has seen begin or change, over all tabs (`QuestionRec::seq`).
     question_count: u64,
     /// What each tab's agent hooks last said it is about to ask, and when (question bridge, phase 2,
@@ -322,6 +332,7 @@ impl AgentHub {
             remote_kind: HashMap::new(),
             hidden: HashSet::new(),
             question_recs: HashMap::new(),
+            unread_no_record: std::cell::RefCell::new(HashSet::new()),
             question_count: 0,
             hook_questions: HashMap::new(),
             diag,
@@ -470,6 +481,9 @@ impl AgentHub {
             self.question_recs.remove(&t);
             self.hook_questions.remove(&t);
         }
+        self.unread_no_record
+            .get_mut()
+            .retain(|t| asking.contains(t));
         for t in &asking {
             if !self.question_recs.contains_key(t) {
                 self.question_count += 1;
@@ -490,9 +504,13 @@ impl AgentHub {
                     self.hook_questions.remove(t);
                 }
                 // What the watch read before the state began may be the last question's: a fresh look is asked for, and
-                // until it comes the screen gives nothing (`shown`).
-                if let Some(w) = self.watches.get_mut(t) {
-                    w.on_output(now);
+                // until it comes the screen gives nothing (`shown`). A local tab with no watch yet gets one here, so its
+                // question is read even if no more output comes (rule 1776).
+                if !self.remote.contains(t) {
+                    self.watches
+                        .entry(t.clone())
+                        .or_insert_with(|| QuestionWatch::new(QUESTION_SETTLE_MS))
+                        .on_output(now);
                 }
             }
             let Some(words) = self.shown_words(t) else {
@@ -620,17 +638,15 @@ impl AgentHub {
     }
 
     /// The question `tab` waits on, as a plugin with `tabs` and `sessions` reads it in `tabs.list` (question bridge,
-    /// phases 1 and 2): None unless the tab is in the question state.
+    /// phases 1 and 2): None unless the tab is in the question state. When the watch has no look since the state began
+    /// that gave words, the screen is read now with the same reader (rule 1776): a read is never answered from less
+    /// than a verified screen read, so nothing is given that the screen does not show.
     pub fn pending_question(&self, tab: &str) -> Option<serde_json::Value> {
-        use crate::pending_question::pending_json;
+        use crate::pending_question::{Screen as Shown, pending_json};
         if !self.ind.question_ids().contains(tab) {
             return None;
         }
         let rec = self.question_recs.get(tab);
-        debug_assert!(
-            rec.is_some(),
-            "a question state with no record: a missed sync"
-        );
         let (since, seq) = rec.map_or((0, 0), |r| (r.since, r.seq));
         let hook = self
             .hook_questions
@@ -638,35 +654,85 @@ impl AgentHub {
             .filter(|(_, _, mixed)| !mixed)
             .map(|(_, q, _)| q);
         let shown = self.shown(tab);
-        if shown == crate::pending_question::Screen::Unknown {
-            self.log_unread(tab);
+        let fresh = if shown == Shown::Unknown {
+            self.read_now(tab, rec)
+        } else {
+            None
+        };
+        let screen = match &fresh {
+            Some(FreshRead {
+                question: Some(ShownQuestion::Text(t)),
+                ..
+            }) => Shown::Choice(t),
+            Some(FreshRead {
+                question: Some(ShownQuestion::Review),
+                ..
+            }) => Shown::Review,
+            Some(FreshRead {
+                question: None,
+                permission: Some(l),
+            }) => Shown::Permission(l),
+            _ => shown,
+        };
+        if screen == Shown::Unknown {
+            self.log_unread(tab, fresh.is_some());
         }
-        Some(pending_json(tab, since, seq, shown, hook))
+        Some(pending_json(tab, since, seq, screen, hook))
+    }
+
+    /// The question on `tab`'s screen now, read with the watch's own reader, for a read the watch cannot answer yet (no
+    /// watch, no look since the question state began, or a look still pending): only a local Claude tab, and only
+    /// [`QUESTION_SETTLE_MS`] into the state, as the watch's first look would be (an earlier read may show the last
+    /// question). None when it may not be read.
+    fn read_now(&self, tab: &str, rec: Option<&QuestionRec>) -> Option<FreshRead> {
+        let rec = rec?;
+        if self.remote.contains(tab)
+            || !self.is_claude(tab)
+            || self.now().saturating_sub(rec.since) < QUESTION_SETTLE_MS
+        {
+            return None;
+        }
+        let rows = (self.deps.handle)(tab)?.question_rows();
+        Some(FreshRead {
+            question: flare_agent::question_widget::extract_question(&rows),
+            permission: flare_agent::question::permission_line(&rows),
+        })
     }
 
     /// A plugin read `tab`'s question and the screen gave nothing (`unknown`): one `question-unread` line a question
-    /// says why (no look since the state began, a look pending, or what the reader found), with row shapes only
-    /// (`question_widget::unread_shape`), never words. Only a settled read counts (a look since the state began and none
-    /// pending) or a stale one ([`UNREAD_STALE_MS`] into the state): a read before the form is painted or looked at is
-    /// no miss. 2026-12-17: a live form read as `unknown` and no sandbox run could repeat it; this line is how the next
-    /// one is explained.
-    fn log_unread(&self, tab: &str) {
-        let Some(rec) = self.question_recs.get(tab) else {
-            return;
-        };
-        if self.remote.contains(tab) || rec.unread_logged.get() == Some(rec.seq) {
+    /// says why (no record of the state, no look since the state began, a look pending, or what the reader found), with
+    /// row shapes only (`question_widget::unread_shape`), never words. Only a settled read counts (a look since the
+    /// state began and none pending), a stale one ([`UNREAD_STALE_MS`] into the state), one the screen was read for
+    /// now (`fresh`), or a state with no record: a read before the form is painted or looked at is no miss.
+    /// 2026-12-17: a live form read as `unknown` and no sandbox run could repeat it; this line is how the next one is
+    /// explained. Rule 1776: the line reaches `diag.jsonl` (the sink lets its kind through).
+    fn log_unread(&self, tab: &str, fresh: bool) {
+        if self.remote.contains(tab) {
             return;
         }
+        let rec = self.question_recs.get(tab);
         let now = self.now();
         let watch = self.watches.get(tab);
         let looked = watch.and_then(QuestionWatch::looked_at);
-        let looked_since = looked.is_some_and(|at| at >= rec.since);
+        let since = rec.map_or(0, |r| r.since);
+        let looked_since = rec.is_some() && looked.is_some_and(|at| at >= since);
         let due = watch.is_some_and(|w| w.next_due().is_some());
-        let since_ms = now.saturating_sub(rec.since);
-        if !(looked_since && !due) && since_ms < UNREAD_STALE_MS {
-            return;
+        let since_ms = rec.map_or(0, |r| now.saturating_sub(r.since));
+        match rec {
+            Some(r) => {
+                if r.unread_logged.get() == Some(r.seq)
+                    || (!(looked_since && !due) && !fresh && since_ms < UNREAD_STALE_MS)
+                {
+                    return;
+                }
+                r.unread_logged.set(Some(r.seq));
+            }
+            None => {
+                if !self.unread_no_record.borrow_mut().insert(tab.to_string()) {
+                    return;
+                }
+            }
         }
-        rec.unread_logged.set(Some(rec.seq));
         let handle = (self.deps.handle)(tab);
         let rows = handle
             .as_ref()
@@ -675,11 +741,14 @@ impl AgentHub {
         let (why, under) = flare_agent::question_widget::unread_shape(&rows);
         let mut fields = vec![
             ("id", DiagValue::Str(tab.to_string())),
-            ("seq", DiagValue::Num(rec.seq)),
+            ("record", DiagValue::Bool(rec.is_some())),
+            ("seq", DiagValue::Num(rec.map_or(0, |r| r.seq))),
             ("claude", DiagValue::Bool(self.is_claude(tab))),
             ("watch", DiagValue::Bool(watch.is_some())),
             ("lookedSinceStart", DiagValue::Bool(looked_since)),
             ("lookDue", DiagValue::Bool(due)),
+            ("readNow", DiagValue::Bool(fresh)),
+            ("handle", DiagValue::Bool(handle.is_some())),
             (
                 "altScreen",
                 DiagValue::Bool(handle.is_some_and(|h| h.mode().alt_screen)),
@@ -3280,5 +3349,151 @@ mod tests {
         r.hub.on_host_events(&[signal("a", "question")]);
         r.advance(150);
         assert_eq!(r.hub.pending_question("a").unwrap()["detail"], "cargo test");
+    }
+
+    fn measured(name: &str) -> Vec<String> {
+        let all: Value = serde_json::from_str(include_str!(
+            "../../flare-agent/tests/fixtures/question_screens_measured.json"
+        ))
+        .expect("fixture parses");
+        all[name]
+            .as_array()
+            .expect("array")
+            .iter()
+            .map(|v| v.as_str().expect("row").to_string())
+            .collect()
+    }
+
+    /// Max's live form of 2026-12-19 (one multi-select question over two or three rows, four options with
+    /// descriptions), as measured at `cols` columns.
+    fn test4(cols: u16) -> Vec<String> {
+        measured(&format!("test4-{cols}/t4-initial"))
+    }
+
+    const TEST4_TEXT: &str = "Test of a multi-select question after the plugin restart. Pick any items. Which of these \
+                              would you like me to do next?";
+
+    fn test4_report() -> crate::pending_question::HookQuestion {
+        let opt = |l: &str, d: &str| serde_json::json!({"label": l, "description": d});
+        crate::pending_question::HookQuestion::from_params(&serde_json::json!({"kind": "choice", "questions": [
+            {"text": TEST4_TEXT, "header": "Test", "multi": true, "options": [
+                opt("Merge questions", "Ask merge questions one PR at a time for the PRs you have tested."),
+                opt("Rebase quick view", "Rebase the quick view PRs (#386, #392, #395, #403) on the tooltip change."),
+                opt("Next issues", "Start on the next items from the issue triage, such as #404 or #380."),
+                opt("Nothing now", "Just a test, do nothing."),
+            ]}]}))
+        .expect("report")
+    }
+
+    /// Rule 1776: a read whose watch has not looked since the question state began (the look still pending, as when
+    /// the timer has not run) reads the screen now with the same reader, so Max's live multi-select form of 2026-12-19
+    /// gives its words and options at 90 and 60 columns, in a front tab or not. Before the watch's settle it still
+    /// gives nothing (an earlier read may show the last question).
+    #[test]
+    fn a_read_before_the_watch_looks_reads_the_screen_now() {
+        for cols in [90, 60] {
+            for front in [true, false] {
+                let mut r = claude_rig();
+                if front {
+                    r.hub.set_looking(Some("a"), true);
+                }
+                r.print("a", &osc("working"));
+                r.hub.on_hook_question("a", test4_report());
+                r.print("a", &paint(&test4(cols)));
+                r.hub
+                    .on_host_events(&[signal("a", "working"), signal("a", "question")]);
+                let early = r.hub.pending_question("a").expect("asking");
+                assert_eq!(early["kind"], "choice", "{cols} {front}");
+                assert!(early.get("text").is_none(), "{cols} {front}: {early}");
+                // The clock moves past the settle, but the hub's timer has not run: no look yet.
+                r.clock.set(r.clock.get() + QUESTION_SETTLE_MS + 50);
+                let q = r.hub.pending_question("a").expect("asking");
+                assert_eq!(q["text"], TEST4_TEXT, "{cols} {front}");
+                assert_eq!(q["multi"], true, "{cols} {front}");
+                let labels: Vec<&str> = q["options"]
+                    .as_array()
+                    .expect("options")
+                    .iter()
+                    .map(|o| o["label"].as_str().unwrap())
+                    .collect();
+                assert_eq!(
+                    labels,
+                    [
+                        "Merge questions",
+                        "Rebase quick view",
+                        "Next issues",
+                        "Nothing now"
+                    ]
+                );
+                assert_eq!(
+                    q["id"], early["id"],
+                    "the screen read late is the same question"
+                );
+                // The watch's own look later reads the same words: the same question.
+                r.advance(0);
+                assert_eq!(r.hub.pending_question("a").unwrap()["id"], q["id"]);
+                assert!(r.lines("question-unread").is_empty());
+            }
+        }
+    }
+
+    /// Rule 1776: a local tab that asks with no watch yet gets one when its question state begins, and the watch's look
+    /// reads the form even when no more output comes.
+    #[test]
+    fn a_question_state_starts_a_watch_that_looks_without_more_output() {
+        let mut r = claude_rig();
+        r.hub.set_looking(Some("a"), true);
+        r.print("a", &osc("working"));
+        r.print("a", &paint(&test4(90)));
+        r.hub.watches.remove("a");
+        r.hub
+            .on_host_events(&[signal("a", "working"), signal("a", "question")]);
+        assert!(
+            r.hub
+                .watches
+                .get("a")
+                .is_some_and(|w| w.next_due().is_some())
+        );
+        r.advance(QUESTION_SETTLE_MS);
+        assert_eq!(
+            r.hub.watches.get("a").and_then(QuestionWatch::current),
+            Some(&ShownQuestion::Text(TEST4_TEXT.to_string()))
+        );
+        assert_eq!(r.hub.pending_question("a").unwrap()["text"], TEST4_TEXT);
+    }
+
+    /// Rule 1776: every cause of an `unknown` read leaves its `question-unread` line, a question state with no record
+    /// too (once), and the diag sink lets the line through (it had dropped it: no line ever reached `diag.jsonl`).
+    #[test]
+    fn every_unknown_read_leaves_a_line_the_sink_keeps() {
+        let mut r = claude_rig();
+        r.print("a", &osc("working"));
+        r.print("a", &paint(&["plain words".to_string()]));
+        r.hub.on_host_events(&[signal("a", "question")]);
+        r.hub.question_recs.remove("a");
+        assert_eq!(r.hub.pending_question("a").unwrap()["kind"], "unknown");
+        r.hub.pending_question("a");
+        let lines = r.lines("question-unread");
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0].get("record"), Some(&DiagValue::Bool(false)));
+        assert!(!format!("{lines:?}").contains("plain"));
+        // Read now (past the settle, no look yet) and still nothing: a line at once, with readNow.
+        let mut b = claude_rig();
+        b.print("a", &osc("working"));
+        b.print("a", &paint(&["plain words".to_string()]));
+        b.hub.on_host_events(&[signal("a", "question")]);
+        b.clock.set(b.clock.get() + QUESTION_SETTLE_MS);
+        assert_eq!(b.hub.pending_question("a").unwrap()["kind"], "unknown");
+        let lines = b.lines("question-unread");
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0].get("readNow"), Some(&DiagValue::Bool(true)));
+        assert_eq!(lines[0].get("record"), Some(&DiagValue::Bool(true)));
+        for l in r.sink.lines().iter().chain(b.sink.lines().iter()) {
+            assert!(
+                flare_diag::summary::sink_allows(&l.k, false),
+                "the diag sink drops `{}`",
+                l.k
+            );
+        }
     }
 }

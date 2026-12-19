@@ -30,6 +30,8 @@ const SINK_KINDS: &[&str] = &[
     "agent-restore",
     "agent-poll",
     "agent-poll-failing",
+    // A plugin read a tab's question and the screen gave nothing (rules 1684, 1776): shapes only, never words.
+    "question-unread",
     "frame-slow",
     // The device panel (PR 4b): the sim host's facts, the frame path, still mode.
     "device-hello",
@@ -361,6 +363,8 @@ mod tests {
     #[test]
     fn takes_an_allowed_kind_and_refuses_one_only_main_may_write() {
         assert!(sink_allows("crumb", false));
+        // Rule 1776: the hub's unread-question line reaches the log.
+        assert!(sink_allows("question-unread", false));
         assert!(!sink_allows("session", false));
         assert!(!sink_allows("main-lag", false));
         assert!(!sink_allows("fs-slow", false));
