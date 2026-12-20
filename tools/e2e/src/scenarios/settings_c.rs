@@ -544,11 +544,10 @@ pub fn colour_picker(ctx: &mut Ctx) -> Result<(), String> {
     const ID: &str = "agent-color";
     const KEY: &str = "flare.term.agentColor";
 
-    // A shell stands in for Claude, mid-answer, as in `indicator`. macOS (rule 1112): pwsh on the runner
-    // gives its prompt long after the process poll's first "no agent" for the tab, which takes a bare
-    // hook claim back at once, so the Mac run starts the agent stand-in in the tab first, as agentHooks
-    // and backgroundWork do (the hook then belongs to a real agent process).
-    #[cfg(target_os = "macos")]
+    // A shell stands in for Claude, mid-answer, as in `indicator`. The process poll takes a bare hook claim back
+    // when no agent runs in the tab (on the Mac at once, rule 1112; on Windows within seconds, so the mark was gone
+    // before its colour was read), so the agent stand-in is started in the tab first, as agentHooks and
+    // backgroundWork do (the hook then belongs to a real agent process).
     {
         let cmd = crate::standins::agent_proc::command(&app.profile)?;
         type_line(&mut app, &cmd);

@@ -494,10 +494,20 @@ pub fn options(ctx: &mut Ctx) -> Result<(), String> {
         extra.is_empty(),
         format!("and nothing else claims to be a setting (extra: {extra:?})"),
     );
-    let own_missing: Vec<&String> = own.iter().filter(|id| !shown.contains(*id)).collect();
+    // The catalogue lists every row of the tables; one of them is drawn on a Mac only (rule 1319).
+    let (here, elsewhere): (Vec<&String>, Vec<&String>) = own
+        .iter()
+        .partition(|id| flare_settings::page::agents::row_drawn_on_this_os(id));
+    let own_missing: Vec<&String> = here.into_iter().filter(|id| !shown.contains(*id)).collect();
+    let own_extra: Vec<&String> = elsewhere
+        .into_iter()
+        .filter(|id| shown.contains(*id))
+        .collect();
     ctx.ok(
-        own_missing.is_empty(),
-        format!("and every one of them is drawn ({own_missing:?})"),
+        own_missing.is_empty() && own_extra.is_empty(),
+        format!(
+            "and every one of them for this OS is drawn ({own_missing:?}), no other's ({own_extra:?})"
+        ),
     );
     ctx.ok(
         !shown.contains("confirm-close"),
