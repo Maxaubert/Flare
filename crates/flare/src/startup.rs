@@ -318,6 +318,8 @@ pub fn raise_plan(e2e: bool, minimised: bool) -> Vec<RaiseStep> {
 pub enum AskTarget {
     Tab(String),
     Window,
+    /// "Close all sessions" in the Flare mark's menu (rule 1721): every tab of the strip closes, the window stays.
+    AllTabs,
 }
 
 /// The close question as data.
@@ -380,6 +382,7 @@ pub fn ask_view(a: &Ask, ink: &str) -> AskView {
         match a.target {
             AskTarget::Tab(_) => CloseTarget::Tab,
             AskTarget::Window => CloseTarget::Window,
+            AskTarget::AllTabs => CloseTarget::AllTabs,
         }
     };
     AskView {
@@ -516,6 +519,7 @@ pub fn run_live_tabs(user_data_dir: Option<&Path>, n: u32) -> i32 {
         host.spawn(&id, &cwd, None);
         ids.push(id);
         now.push(SavedTab {
+            accounts: Vec::new(),
             cwd,
             agent: None,
             remote: None,
@@ -605,15 +609,19 @@ pub fn apply_window_icon(hwnd: Option<isize>) {
 /// The lookup a start uses. Under `--e2e` nothing resumes the owner's real conversations (no
 /// sessions), unless a scenario hands over its own sandboxed HOME and says so with the
 /// `FLARE_E2E_SESSIONS=1` seam (`seam` is its value): then the transcript store of that HOME is read.
-pub fn session_lookup(
+/// It also reads the extra Claude accounts' stores in `profile` (rule 1542).
+pub fn session_lookup_in(
     e2e_on: bool,
     seam: Option<&str>,
+    profile: Option<std::path::PathBuf>,
 ) -> std::sync::Arc<dyn flare_tabs::restore::SessionLookup> {
-    session_lookup_with(
-        e2e_on,
-        seam,
-        flare_agent::resume::claude_home(),
-        std::env::var_os("CLAUDE_CONFIG_DIR"),
+    if e2e_on && seam != Some("1") {
+        return std::sync::Arc::new(flare_tabs::restore::NoSessions);
+    }
+    std::sync::Arc::new(
+        crate::sessions::ClaudeSessionLookup::new(flare_agent::resume::claude_home())
+            .with_config_dir(std::env::var_os("CLAUDE_CONFIG_DIR"))
+            .with_profile(profile),
     )
 }
 
@@ -1116,6 +1124,7 @@ mod tests {
         let window = WindowStateStore::new(profile.window_file(), Duration::from_secs(60));
         tabs.save(&SavedTabs {
             tabs: vec![SavedTab {
+                accounts: Vec::new(),
                 cwd: "C:\\a".into(),
                 agent: None,
                 remote: None,
@@ -1148,6 +1157,7 @@ mod tests {
         let tabs = TabsStore::new(profile.tabs_file(), Duration::from_millis(20));
         let saved = SavedTabs {
             tabs: vec![SavedTab {
+                accounts: Vec::new(),
                 cwd: "C:\\a".into(),
                 agent: None,
                 remote: None,
@@ -1168,6 +1178,7 @@ mod tests {
         assert!(!profile.tabs_file().exists());
         model.settle(&Restored {
             tabs: vec![RestoredTab {
+                accounts: None,
                 cwd: "C:\\a".into(),
                 resume: None,
                 from: Some(0),

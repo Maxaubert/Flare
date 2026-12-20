@@ -11,17 +11,19 @@ use super::{
 use crate::agent_prefs::agent_guard;
 use crate::help_prefs::help_enabled;
 use crate::look::CARET_SHAPES;
-use crate::new_tab::new_tab_folder;
+use crate::new_tab::{
+    RECENT_SHOWN_MAX, RECENT_SHOWN_MIN, hide_open_folders, new_tab_folder, recent_shown,
+};
 use crate::rows::{RowDef, row};
 use crate::term_prefs::{
-    agent_eval, agent_keys, app_network, dev_preview, hover_thumbs, open_previews,
-    right_click_reports, saved_shell_id, wrap_previews,
+    agent_eval, agent_keys, app_network, dev_preview, hover_thumbs, open_previews, saved_shell_id,
+    wrap_previews,
 };
 use crate::verb::VerbState;
 use flare_theme::fonts::{FONT_PCTS, TERM_FONTS};
 
 /// The tooltip of the keep-agents-open row: its one exception (PT's `agent-guard` title).
-pub const GUARD_TIP: &str = "Ctrl+C and Ctrl+D never reach an agent. Ctrl+C still stops one while it works, and copies a selection.";
+pub const GUARD_TIP: &str = "Ctrl+C and Ctrl+D never reach an agent. Ctrl+C still stops a busy agent and copies a selection.";
 
 /// The row's table entry. Every id used here is a row of `rows`, so a missing one is a bug.
 fn def(id: &str) -> &'static RowDef {
@@ -43,6 +45,7 @@ fn shell_section(env: &PageEnv<'_>) -> Option<SectionModel> {
             name: name.clone(),
             face: String::new(),
             vendor: String::new(),
+            ..Default::default()
         })
         .collect();
     let row = plain_row(def("term-shell"), Control::Select { value, options });
@@ -57,7 +60,7 @@ fn opening_section(env: &PageEnv<'_>) -> SectionModel {
 
     let newtab = def("newtab-mode");
     let sub = if has_folder {
-        "Opens in the folder you chose.".to_string()
+        "New tabs open in the folder you chose.".to_string()
     } else {
         newtab.sub.to_string()
     };
@@ -109,9 +112,25 @@ fn opening_section(env: &PageEnv<'_>) -> SectionModel {
         )
     };
 
+    // Rule 1470: how many recent folders the folder menu lists, and whether it hides the ones that have a tab.
+    let shown = plain_row(
+        def("recent-shown"),
+        Control::Stepper {
+            value: recent_shown(env.prefs),
+            min: RECENT_SHOWN_MIN,
+            max: RECENT_SHOWN_MAX,
+        },
+    );
+    let hide_open = switch_row(def("recent-hide-open"), hide_open_folders(env.prefs));
+
     section(
         "opening",
-        vec![BlockModel::Row(newtab_row), BlockModel::Row(verb_row)],
+        vec![
+            BlockModel::Row(newtab_row),
+            BlockModel::Row(shown),
+            BlockModel::Row(hide_open),
+            BlockModel::Row(verb_row),
+        ],
     )
 }
 
@@ -135,14 +154,9 @@ fn keys_section(env: &PageEnv<'_>) -> SectionModel {
         row_tip: GUARD_TIP.to_string(),
         ..switch_row(def("agent-guard"), agent_guard(env.prefs))
     };
-    let right_click = switch_row(def("right-click-reports"), right_click_reports(env.prefs));
     section(
         "keys",
-        vec![
-            BlockModel::Row(hotkeys),
-            BlockModel::Row(guard),
-            BlockModel::Row(right_click),
-        ],
+        vec![BlockModel::Row(hotkeys), BlockModel::Row(guard)],
     )
 }
 
@@ -172,6 +186,7 @@ fn text_section(env: &PageEnv<'_>) -> SectionModel {
             name: f.name.to_string(),
             face: (env.face_of)(f.id),
             vendor: String::new(),
+            ..Default::default()
         })
         .collect();
     let family = plain_row(
@@ -188,6 +203,7 @@ fn text_section(env: &PageEnv<'_>) -> SectionModel {
             name: format!("{p}%"),
             face: String::new(),
             vendor: String::new(),
+            ..Default::default()
         })
         .collect();
     let size = plain_row(
@@ -205,6 +221,7 @@ fn text_section(env: &PageEnv<'_>) -> SectionModel {
             name: (*name).to_string(),
             face: String::new(),
             vendor: String::new(),
+            ..Default::default()
         })
         .collect();
     let caret = plain_row(
@@ -293,11 +310,14 @@ mod tests {
                 accent: String::new(),
                 background: String::new(),
                 secondary: String::new(),
+                surface: String::new(),
             },
             agent_colours: [String::new(), String::new(), String::new()],
             face_of: face,
             mods: None,
             machines: None,
+            temp_helper: None,
+            accounts: None,
         }
     }
 
@@ -380,10 +400,11 @@ mod tests {
             vec![
                 "term-shell",
                 "newtab-mode",
+                "recent-shown",
+                "recent-hide-open",
                 "explorer-verb",
                 "agent-keys",
                 "agent-guard",
-                "right-click-reports",
                 "open-previews",
                 "wrap-previews",
                 "hover-thumbs",
@@ -532,7 +553,7 @@ mod tests {
         let page = build_terminal(&env(&prefs, &look, face));
         let row = the_row(&page, "dev-preview");
         assert_eq!(row.control, Control::Switch { on: true });
-        assert_eq!(row.label, "Offer previews of local servers");
+        assert_eq!(row.label, "Preview local servers");
         crate::term_prefs::set_dev_preview(&prefs, false);
         let page = build_terminal(&env(&prefs, &look, face));
         assert_eq!(
@@ -551,7 +572,7 @@ mod tests {
         prefs.set("flare.newtab.mode", "ask");
         let r = the_row(&build_terminal(&e), "newtab-mode").clone();
         assert_eq!(r.control, Control::None);
-        assert_eq!(r.sub, "Opens in your user folder.");
+        assert_eq!(r.sub, "New tabs open in your user folder.");
         let ids: Vec<&str> = r.buttons.iter().map(|b| b.id).collect();
         assert_eq!(ids, vec!["choose-folder"]);
     }
@@ -567,7 +588,7 @@ mod tests {
         // Fresh: no folder chosen.
         let page = build_terminal(&e);
         let r = the_row(&page, "newtab-mode");
-        assert_eq!(r.sub, "Opens in your user folder.");
+        assert_eq!(r.sub, "New tabs open in your user folder.");
         let ids: Vec<&str> = r.buttons.iter().map(|b| b.id).collect();
         assert_eq!(ids, vec!["choose-folder"]);
         assert_eq!(r.buttons[0].label, "Choose folder\u{2026}");
@@ -577,7 +598,7 @@ mod tests {
         set_new_tab_folder(&prefs, "D:/work");
         let page = build_terminal(&e);
         let r = the_row(&page, "newtab-mode");
-        assert_eq!(r.sub, "Opens in the folder you chose.");
+        assert_eq!(r.sub, "New tabs open in the folder you chose.");
         let ids: Vec<&str> = r.buttons.iter().map(|b| b.id).collect();
         assert_eq!(ids, vec!["use-home", "choose-folder"]);
         assert_eq!(r.buttons[0].label, "Use my user folder");
@@ -588,6 +609,42 @@ mod tests {
         e.home = String::new();
         let page = build_terminal(&e);
         assert_eq!(the_row(&page, "newtab-mode").row_tip, "");
+    }
+
+    /// Rule 1470: the count is a stepper from 1 to 30 showing 5 until changed, and the hide switch is off until on.
+    #[test]
+    fn the_recent_folder_rows_are_a_one_to_thirty_stepper_and_an_off_switch() {
+        let prefs = PrefStore::memory();
+        let look = LookStore::new(prefs.clone());
+        let face: &dyn Fn(&str) -> String = &face_of_test;
+        let page = build_terminal(&env(&prefs, &look, face));
+        let shown = the_row(&page, "recent-shown");
+        assert_eq!(shown.label, "Recent folders shown");
+        assert_eq!(
+            shown.control,
+            Control::Stepper {
+                value: 5,
+                min: 1,
+                max: 30
+            }
+        );
+        assert_eq!(shown.row_tip, "", "a labelled control has no tooltip");
+        let hide = the_row(&page, "recent-hide-open");
+        assert_eq!(hide.label, "Hide folders open in a tab");
+        assert_eq!(hide.control, Control::Switch { on: false });
+        assert!(hide.tap);
+
+        crate::new_tab::set_recent_shown(&prefs, 30);
+        crate::new_tab::set_hide_open_folders(&prefs, true);
+        let page = build_terminal(&env(&prefs, &look, face));
+        assert!(matches!(
+            the_row(&page, "recent-shown").control,
+            Control::Stepper { value: 30, .. }
+        ));
+        assert_eq!(
+            the_row(&page, "recent-hide-open").control,
+            Control::Switch { on: true }
+        );
     }
 
     #[test]
@@ -606,34 +663,13 @@ mod tests {
         e.verb = VerbState::On;
         let r = the_row(&build_terminal(&e), "explorer-verb").clone();
         assert!(!r.off);
-        assert_eq!(r.sub, "Open in Flare, on every folder.");
+        assert_eq!(r.sub, "Adds Open in Flare to every folder.");
         assert_eq!(r.control, Control::Switch { on: true });
 
         e.verb = VerbState::Off;
         let r = the_row(&build_terminal(&e), "explorer-verb").clone();
         assert!(!r.off);
         assert_eq!(r.control, Control::Switch { on: false });
-    }
-
-    #[test]
-    fn right_clicks_to_programs_is_off_by_default_beside_the_agent_keys() {
-        let prefs = PrefStore::memory();
-        let look = LookStore::new(prefs.clone());
-        let face: &dyn Fn(&str) -> String = &face_of_test;
-        let e = env(&prefs, &look, face);
-        let page = build_terminal(&e);
-        let r = the_row(&page, "right-click-reports");
-        assert_eq!(r.control, Control::Switch { on: false });
-        assert!(
-            r.sub.split_whitespace().count() <= 8,
-            "plain, at most eight words"
-        );
-        crate::term_prefs::set_right_click_reports(&prefs, true);
-        let page = build_terminal(&e);
-        assert_eq!(
-            the_row(&page, "right-click-reports").control,
-            Control::Switch { on: true }
-        );
     }
 
     #[test]
@@ -674,7 +710,7 @@ mod tests {
         let page = build_terminal(&e);
         assert_eq!(
             the_row(&page, "agent-guard").row_tip,
-            "Ctrl+C and Ctrl+D never reach an agent. Ctrl+C still stops one while it works, and copies a selection."
+            "Ctrl+C and Ctrl+D never reach an agent. Ctrl+C still stops a busy agent and copies a selection."
         );
         assert!(the_row(&page, "agent-keys").tap);
         assert!(the_row(&page, "agent-guard").tap);
@@ -690,10 +726,7 @@ mod tests {
         let page = build_terminal(&env(&prefs, &look, face));
         let r = the_row(&page, "agent-keys");
         assert_eq!(r.label, "Flare hotkeys");
-        assert_eq!(
-            r.sub,
-            "Text box keys in agent prompts, and spare keys for tabs."
-        );
+        assert_eq!(r.sub, "Text box keys for agent prompts and spare tab keys.");
         assert_eq!(r.row_tip, "", "a labelled control has no tooltip");
         assert_eq!(r.control, Control::Switch { on: true });
         assert_eq!(r.buttons.len(), 1);

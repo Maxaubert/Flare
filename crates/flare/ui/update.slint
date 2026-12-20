@@ -3,9 +3,11 @@
 // except the notice's shadow, which Prism Terminal fixes the same way.
 // Source: PT core/renderer/components/UpdateChip.tsx (Appendix C of the plan).
 import { Theme, Px, Motion } from "theme.slint";
+import { BarTint } from "bar_tint.slint";
 import { PlatformFonts } from "platform_fonts.slint";
 import { NoteSection } from "types.slint";
 import { DialogButton } from "dialog.slint";
+import { TipKind } from "tip.slint";
 
 // The update chip: a 24 px pill in the title bar, label "Update <version>", an arrow-down-to-tray icon.
 // The parent sets the width (chip-width) and the height (24 px) and places it with geom::chip_rect.
@@ -48,6 +50,9 @@ export component UpdateChip inherits Rectangle {
         height: root.height;
         border-radius: 6px;
         background: touch.has-hover ? Theme.sel-bg.brighter(0.1) : Theme.sel-bg;
+        // On a plugin's tint of the bar (rule 1680) an accent chip would melt into an accent fill: an ink edge keeps it.
+        border-width: BarTint.on ? 1.5px : 0px;
+        border-color: BarTint.ink;
 
         // Slint's Path fits its geometry into its box LESS the stroke width (and shifts it by half the
         // stroke), so the box is the 11 px icon grown by one stroke: the 24 units then map onto 11 px
@@ -300,7 +305,7 @@ export component UpdateWindow inherits Rectangle {
     callback install();
     callback cancel();
     callback abort();
-    callback tip-request(string, length, length, length, length);
+    callback tip-request(string, length, length, length, length, TipKind);
 
     // The focused button: 0 Cancel, 1 Install, -1 the box itself (while running).
     out property <int> focus-idx: 1;
@@ -590,8 +595,11 @@ export component UpdateWindow inherits Rectangle {
                     // Under the button: it only hears the pointer when the button is disabled.
                     TouchArea {
                         changed has-hover => {
+                            // Its own box, and a leave, as every tip has (rule 1774): a move no longer hides a tip.
                             if (self.has-hover && !root.cancel-enabled && root.cancel-tip != "") {
-                                root.tip-request(root.cancel-tip, cancel-btn.absolute-position.x, cancel-btn.absolute-position.y + cancel-btn.height, cancel-btn.width, cancel-btn.height);
+                                root.tip-request(root.cancel-tip, cancel-btn.absolute-position.x, cancel-btn.absolute-position.y, cancel-btn.width, cancel-btn.height, TipKind.name);
+                            } else if (!self.has-hover) {
+                                root.tip-request("", 0px, 0px, 0px, 0px, TipKind.name);
                             }
                         }
                     }
@@ -714,9 +722,11 @@ export component UpdateWindowPreview inherits Window {
         install => { root.installs += 1; }
         cancel => { root.cancels += 1; }
         abort => { root.aborts += 1; }
-        tip-request(text, x, y, w, h) => {
-            root.tip-requests += 1;
-            root.last-tip = text;
+        tip-request(text, x, y, w, h, tk) => {
+            if text != "" {
+                root.tip-requests += 1;
+                root.last-tip = text;
+            }
         }
     }
 }

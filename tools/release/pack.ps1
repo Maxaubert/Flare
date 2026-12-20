@@ -39,6 +39,10 @@ Copy-Item -LiteralPath (Need $mcpServer) -Destination (Join-Path $Stage 'flare-m
 # host, where it looks first; it takes only a jar with the hash its build expects.
 $emuHost = Join-Path (Split-Path -Parent $Exe) 'flare-emu-host.exe'
 Copy-Item -LiteralPath (Need $emuHost) -Destination (Join-Path $Stage 'flare-emu-host.exe')
+# The CPU temperature helper (rule 1485): Flare starts it elevated only when the person installs the helper, and it
+# copies itself to %ProgramFiles%\Flare Helper. It ships beside Flare.exe like the emu host.
+$tempHelper = Join-Path (Split-Path -Parent $Exe) 'flare-temp-helper.exe'
+Copy-Item -LiteralPath (Need $tempHelper) -Destination (Join-Path $Stage 'flare-temp-helper.exe')
 Copy-Item -LiteralPath (Need (Join-Path $root 'crates\flare-device\assets\flare-agent.jar')) -Destination (Join-Path $Stage 'flare-agent.jar')
 foreach ($f in 'LICENSE', 'THIRD-PARTY-NOTICES.md') { Copy-Item -LiteralPath (Need (Join-Path $root $f)) -Destination $Stage }
 vpk pack --packId Flare --packTitle Flare --packAuthors Max --packVersion $Version --packDir $Stage --mainExe Flare.exe --icon (Join-Path $root 'build\icon.ico') --shortcuts StartMenuRoot --aumid com.flare.terminal --runtime win-x64 --channel win --delta BestSpeed --releaseNotes $Notes --outputDir $Out

@@ -22,6 +22,7 @@ pub struct LookOverrides {
     pub accent: Option<String>,
     pub background: Option<String>,
     pub secondary: Option<String>,
+    pub surface: Option<String>,
     pub edges: Option<WindowEdges>,
 }
 
@@ -35,7 +36,8 @@ pub enum SettingsOpen {
     Editor,
     Ask,
     Help,
-    WallExpanded,
+    /// The Accent colour menu open (theme menus, rule 1754): the Appearance page's named colours.
+    ColourMenu,
 }
 
 /// The words `--settings-open` takes, in the order the matrix lists them.
@@ -46,7 +48,7 @@ pub const SETTINGS_OPEN_WORDS: [&str; 7] = [
     "editor",
     "ask",
     "help",
-    "wall-expanded",
+    "colour-menu",
 ];
 
 impl SettingsOpen {
@@ -58,7 +60,7 @@ impl SettingsOpen {
             "editor" => SettingsOpen::Editor,
             "ask" => SettingsOpen::Ask,
             "help" => SettingsOpen::Help,
-            "wall-expanded" => SettingsOpen::WallExpanded,
+            "colour-menu" => SettingsOpen::ColourMenu,
             _ => return None,
         })
     }
@@ -100,7 +102,7 @@ pub struct Args {
     pub settings_find: Option<String>,
     /// `--settings-open <word>`: the overlay the settings scene leaves open.
     pub settings_open: SettingsOpen,
-    /// `--theme`, `--font`, `--font-pct`, `--accent`, `--background`, `--secondary`, `--edges`.
+    /// `--theme`, `--font`, `--font-pct`, `--accent`, `--background`, `--secondary`, `--surface`, `--edges`.
     pub look: LookOverrides,
     /// `--serve-remote` (remote sessions PR 2): the host end of a remote link on this process's own stdio, run by ssh.
     /// Headless: no window, no single-instance lock (rule 283).
@@ -272,6 +274,9 @@ pub fn parse_args(args: &[String], env_renderer: Option<&str>) -> Result<Args, S
             }
             "--secondary" => {
                 out.look.secondary = Some(parse_look_colour(flag, value(args, &mut i, flag)?)?);
+            }
+            "--surface" => {
+                out.look.surface = Some(parse_look_colour(flag, value(args, &mut i, flag)?)?);
             }
             "--edges" => {
                 let w = value(args, &mut i, flag)?;
@@ -734,6 +739,8 @@ mod tests {
                 "#101010",
                 "--secondary",
                 "#3a3a3a",
+                "--surface",
+                "#5a1f6b",
                 "--edges",
                 "solid",
             ]),
@@ -749,6 +756,7 @@ mod tests {
                 accent: Some("#e07a2f".into()),
                 background: Some("#101010".into()),
                 secondary: Some("#3a3a3a".into()),
+                surface: Some("#5a1f6b".into()),
                 edges: Some(WindowEdges::Solid),
             }
         );
@@ -776,7 +784,7 @@ mod tests {
                 "--settings-find",
                 "colour",
                 "--settings-open",
-                "wall-expanded",
+                "colour-menu",
                 "--scale",
                 "1.5",
                 "--size",
@@ -789,7 +797,7 @@ mod tests {
         .unwrap();
         assert_eq!(args.settings_page.as_deref(), Some("terminal"));
         assert_eq!(args.settings_find.as_deref(), Some("colour"));
-        assert_eq!(args.settings_open, SettingsOpen::WallExpanded);
+        assert_eq!(args.settings_open, SettingsOpen::ColourMenu);
         assert_eq!(args.size, (800, 600));
         let plain = parse_args(&a(&["--scene", "settings"]), None).unwrap();
         assert_eq!(plain.settings_page, None);

@@ -118,6 +118,7 @@ impl AppCtl {
                     title: a.title.clone(),
                     icon: a.icon.clone(),
                     places: a.places.clone(),
+                    label: a.label,
                 })
             })
             .collect();
@@ -145,6 +146,91 @@ impl AppCtl {
         if self.motions.clear_plugin(id) {
             self.refresh();
         }
+        // Its tint and its limit go with it (rules 1680, 1682): a plugin turned off never leaves the bar coloured or
+        // the tabs held back.
+        if self.tints.clear(id).1 {
+            self.paint_tint();
+        }
+        if self.limit_picks.clear(id).1 {
+            let _ = self.apply_limit();
+        }
+    }
+
+    /// The top bar in the tint in force now (or plain).
+    fn paint_tint(&self) {
+        if let Some(app) = self.app() {
+            crate::plugin_chrome::paint(&app, self.tints.now());
+        }
+    }
+
+    /// `chrome.tint {color}`: the plugin's tint, if it is still on in the generation that was checked. Answers the tint
+    /// in force now (this one: the newest wins).
+    pub(super) fn ctl_tint_set(
+        &mut self,
+        plugin: &str,
+        colour: crate::plugin_chrome::TintColour,
+        generation: u64,
+    ) -> Result<Value, CtlError> {
+        self.plugin_still_on(plugin, generation)?;
+        if self.tints.set(plugin, colour) {
+            self.paint_tint();
+        }
+        Ok(json!({"color": self.tints.now().map(|c| c.name())}))
+    }
+
+    /// `chrome.tint {off: true}`: the plugin's tint goes. Answers whether it had one and the tint in force now.
+    pub(super) fn ctl_tint_clear(&mut self, plugin: &str) -> Result<Value, CtlError> {
+        let (cleared, changed) = self.tints.clear(plugin);
+        if changed {
+            self.paint_tint();
+        }
+        Ok(json!({"cleared": cleared, "color": self.tints.now().map(|c| c.name())}))
+    }
+
+    /// Hands the limit in force now to the limiter (none in the tests).
+    fn apply_limit(&self) -> Result<(), CtlError> {
+        match &self.limiter {
+            Some(l) => l
+                .set(self.limit_picks.now())
+                .map_err(|e| CtlError::new(code::INTERNAL, e)),
+            None => Ok(()),
+        }
+    }
+
+    /// `limits.set {cpu}`: the plugin's limit, if it is still on. Answers the limit in force now.
+    pub(super) fn ctl_limits_set(
+        &mut self,
+        plugin: &str,
+        cpu: u8,
+        generation: u64,
+    ) -> Result<Value, CtlError> {
+        self.plugin_still_on(plugin, generation)?;
+        if self.limit_picks.set(plugin, cpu) {
+            if let Err(e) = self.apply_limit() {
+                self.limit_picks.clear(plugin);
+                return Err(e);
+            }
+            log::info!("limits: plugin {plugin}: cpu {cpu}");
+        }
+        Ok(json!({"cpu": self.limit_picks.now()}))
+    }
+
+    /// `limits.clear`: the plugin's limit goes. Answers whether it had one and the limit in force now.
+    pub(super) fn ctl_limits_clear(&mut self, plugin: &str) -> Result<Value, CtlError> {
+        let (cleared, changed) = self.limit_picks.clear(plugin);
+        if changed {
+            self.apply_limit()?;
+            log::info!("limits: plugin {plugin}: cleared");
+        }
+        Ok(json!({"cleared": cleared, "cpu": self.limit_picks.now()}))
+    }
+
+    /// The real limiter, with the tabs' shells as its roots (the window, never the tests or `--e2e`).
+    pub(crate) fn install_limiter(&mut self) {
+        let mgr = self.deps.host.manager();
+        self.limiter = Some(flare_term::limits::Limiter::new(Box::new(move || {
+            mgr.live_pids().into_iter().map(|(_, pid)| pid).collect()
+        })));
     }
 
     /// `agents.motion.set`: the plugin's pick for the agent, if it is still on in the generation that was checked.
@@ -267,6 +353,7 @@ impl AppCtl {
                 tip: b.tip.as_str().into(),
                 checked: b.checked,
                 enabled: b.enabled,
+                label: b.label.as_str().into(),
             })
             .collect();
         sync_model(&self.plugin_top_model, &top);

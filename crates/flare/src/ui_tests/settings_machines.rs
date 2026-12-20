@@ -112,6 +112,7 @@ fn fx_full(
             accent: String::new(),
             background: String::new(),
             secondary: String::new(),
+            surface: String::new(),
         }),
         agent_colours: Rc::new(|| [String::new(), String::new(), String::new()]),
         post: Arc::clone(&post),
@@ -219,6 +220,7 @@ fn the_rail_lists_machines_after_plugins() {
             "appearance",
             "terminal",
             "agents",
+            "accounts",
             "dictation",
             "mods",
             "machines",
@@ -553,12 +555,14 @@ fn the_dialog_draws_its_box_its_drop_down_and_its_red_line() {
                     name: (*n).into(),
                     face: SharedString::new(),
                     vendor: Default::default(),
+                    ..Default::default()
                 })
                 .chain(std::iter::once(SetOption {
                     id: " address".into(),
                     name: "Type an address".into(),
                     face: SharedString::new(),
                     vendor: Default::default(),
+                    ..Default::default()
                 }))
                 .collect::<Vec<_>>(),
         ));
@@ -756,7 +760,7 @@ fn a_not_linked_machine_shows_its_reason_under_the_row_and_hovering_its_status_s
         {
             let tips = Rc::clone(&tips);
             f.b()
-                .on_tip(move |t, _, _, _, _| tips.borrow_mut().push(t.to_string()));
+                .on_tip(move |t, _, _, _, _, _| tips.borrow_mut().push(t.to_string()));
         }
         f.h.render();
         // The pointer crosses the whole page in small steps, over the status column and the reason line too.
@@ -877,7 +881,7 @@ fn this_computer_is_first_and_its_switch_turns_sharing_on() {
         assert_eq!(row.label.as_str(), "Computer sharing");
         assert_eq!(
             row.sub.as_str(),
-            "Allows you to control sessions from other devices"
+            "Lets other devices control sessions on this computer."
         );
         assert_eq!(row.row_tip.as_str(), "", "a labelled row has no tooltip");
         assert!(!row.on && !row.off && row.tap, "{s}: off at first");
@@ -936,7 +940,10 @@ fn a_refused_mac_shows_turn_on_remote_login_over_the_page() {
     f.settle("the refusal", |f| f.b().get_sharing_ask_open());
     let look = f.b().get_sharing_ask();
     assert_eq!(look.title.as_str(), "Turn on Remote Login");
-    assert_eq!(look.line.as_str(), "Flare continues when it is on");
+    assert_eq!(
+        look.line.as_str(),
+        "Flare continues once Remote Login is on."
+    );
     assert!(look.spin);
     assert_eq!(look.cancel.as_str(), "Cancel");
     assert_eq!(look.primary.as_str(), "Open System Settings");
@@ -1006,7 +1013,7 @@ fn the_sharing_dialog_draws_its_box_its_line_and_its_buttons() {
         h.activate();
         h.comp.set_look(SharingAskLook {
             title: "Turn on Remote Login".into(),
-            line: "Flare continues when it is on".into(),
+            line: "Flare continues once Remote Login is on.".into(),
             spin: true,
             cancel: "Cancel".into(),
             primary: "Open System Settings".into(),
@@ -1147,12 +1154,14 @@ fn a_nearby_computer_shows_its_logo_and_the_code_field() {
                 name: "Max's PC".into(),
                 face: "".into(),
                 vendor: "pc".into(),
+                ..Default::default()
             },
             SetOption {
                 id: " address".into(),
                 name: "Type an address".into(),
                 face: "".into(),
                 vendor: "".into(),
+                ..Default::default()
             },
         ]));
         let look = |code_for: &str| MachineAddLook {
@@ -1282,6 +1291,7 @@ fn host_rows() -> Vec<crate::SetOption> {
             name: o.name.into(),
             face: o.face.into(),
             vendor: o.vendor.into(),
+            ..Default::default()
         })
         .collect()
 }
@@ -1298,6 +1308,7 @@ fn paint_select(h: &Harness<crate::SelectPreview>, id: &str) {
         background: None,
         accent: None,
         secondary: None,
+        surface: None,
         edges: DEFAULT_WINDOW_EDGES,
     });
     let tok = |n: &str| colour(&l.chrome.vars[n]);
@@ -1409,6 +1420,7 @@ fn paint_app(h: &Harness<AppWindow>, id: &str) {
         background: None,
         accent: None,
         secondary: None,
+        surface: None,
         edges: DEFAULT_WINDOW_EDGES,
     });
     crate::chrome_apply::apply_chrome(&h.comp, &l);

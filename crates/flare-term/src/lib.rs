@@ -16,6 +16,7 @@ pub mod grid_map;
 pub mod handle;
 pub mod key_encode;
 pub mod keys;
+pub mod limits;
 pub mod link_scan;
 pub mod link_target;
 pub mod links;

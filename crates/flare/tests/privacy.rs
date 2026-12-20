@@ -22,6 +22,17 @@ pub const INVENTORY: &[(&str, &str)] = &[
     ("flare/src/appctl.rs", "Links"),
     // The device panel's Get Xcode: the App Store page, opened in the browser only on a click.
     ("flare/src/device_ctl.rs", "Links"),
+    // The quick view's usage limits: Claude's account source, Codex's, and the setup page's address (opened only on
+    // a click).
+    ("flare/src/usage_api.rs", "Usage limits"),
+    // The Claude relay (rules 1660 to 1666): 127.0.0.1 only, passes Claude's calls on to Anthropic unchanged.
+    ("flare/src/claude_relay.rs", "Switching a Claude account"),
+    (
+        "flare/src/claude_relay_tests.rs",
+        "Switching a Claude account",
+    ),
+    ("flare/src/codex_usage.rs", "Usage limits"),
+    ("flare/src/appctl/quickview_glue.rs", "Links"),
     // The e2e scenarios: address literals typed into a terminal, shown in a fixture row or offered by
     // the fake update feed. The harness never requests them (its only server is the loopback stand-in).
     ("e2e/src/scenarios/input_b.rs", "Links"),
@@ -45,6 +56,8 @@ pub const INVENTORY: &[(&str, &str)] = &[
     ("e2e/src/scenarios/live_preview.rs", "Web panel"),
     // The logins scenario's own site on 127.0.0.1 (a thread of the harness), never the network.
     ("e2e/src/scenarios/web_logins.rs", "Web panel"),
+    // The page dialogs scenario's sign-in site on 127.0.0.1 (a thread of the harness, rule 1781), never the network.
+    ("e2e/src/scenarios/agent_web.rs", "Web panel"),
     ("e2e/src/scenarios/bot_checks.rs", "Web panel"),
     // Mini-apps: the host names a mini-app is served from (a local virtual host, no request), the policy
     // text that keeps a page off the network, and the e2e's loopback addresses a blocked request points at.
@@ -128,6 +141,12 @@ pub const INVENTORY: &[(&str, &str)] = &[
     // Android plan PR A3 (rule 1369): the emu host reaches the agent helper inside the emulator through adb's forward,
     // a port on 127.0.0.1 only.
     ("flare-emu-host/src/agent.rs", "Android devices"),
+    // Rule 1485: the CPU temperature helper's install downloads PawnIO's pinned installer from its GitHub release, only
+    // when the person presses Install and PawnIO is missing. The helper's pipe is local (a named pipe on this PC).
+    ("flare-temp-helper/src/pins.rs", "CPU temperature helper"),
+    ("flare/src/temp_helper.rs", "CPU temperature helper"),
+    // Rule 1532: the git marks read a remote's url (a string, no request); with a pull request tick on, `gh` asks GitHub.
+    ("flare/src/git_marks.rs", "Git info"),
 ];
 
 /// Tokens that mark a line as possibly reaching the network.

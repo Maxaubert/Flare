@@ -40,6 +40,7 @@ fn mac_page() -> (Fx, Slot, String) {
         .on_msg(UiMsg::Ctl(crate::ctl_app::CtlRequestBox(
             crate::ctl_app::CtlRequest {
                 op: CtlOp::BrowserOpen {
+                    agent: true,
                     tab: id.clone(),
                     url: PAGE.into(),
                 },

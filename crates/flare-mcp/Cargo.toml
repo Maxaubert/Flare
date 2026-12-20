@@ -17,5 +17,9 @@ path = "src/main.rs"
 flare-ctl = { path = "../flare-ctl" }
 serde_json.workspace = true
 
+[dev-dependencies]
+# The line Flare writes into agy's settings, run through the real shell against this binary.
+flare-agent = { path = "../flare-agent" }
+
 [lints]
 workspace = true

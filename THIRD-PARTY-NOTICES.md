@@ -10406,3 +10406,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+PawnIO module AMDFamily17.bin (namazso, PawnIO.Modules 0.2.12, release_0_2_12.zip, 2026-11-17): built into flare-temp-helper.exe, which loads it into the PawnIO driver to read the AMD CPU's temperature registers only; sha256 dae74615761b78bdf064dfb3e136252ddcc6fc727d88f14738d0e5800d427a91, signed by its author (the driver checks the signature at load). GNU Lesser General Public License 2.1 or later (LGPL-2.1-or-later, the SPDX line in AMDFamily17.p), source https://github.com/namazso/PawnIO.Modules; the full licence text is crates/flare-temp-helper/module/COPYING-LGPL-2.1.txt in Flare's repository. Flare does not modify the module.
+
+PawnIO driver 2.2.0 (namazso, https://github.com/namazso/PawnIO.Setup): not shipped with Flare. When the person installs the CPU temperature helper and PawnIO 2.2.0 or newer is missing, Flare downloads the official PawnIO_setup.exe from that project's GitHub release 2.2.0 and runs it only if its sha256 is 1f519a22e47187f70a1379a48ca604981c4fcf694f4e65b734aaa74a9fba3032. PawnIO is under its own licence (see that project).

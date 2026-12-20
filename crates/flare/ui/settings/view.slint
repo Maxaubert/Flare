@@ -3,7 +3,7 @@
 // `SetRow` carry snapped y/h); nothing here measures a row to size it. Row `y` is inside the panel,
 // below its 1 hairline border, so the view adds `Px.hair()` the way the frame's Results list does.
 // For the non-row blocks: `about` reads `label` (name), `sub` (line one) and `note` (line two).
-import { Theme, Px, SettingsInk, SettingsShape, SettingsFixed } from "../theme.slint";
+import { Theme, Px, SettingsInk, SettingsShape, SettingsFixed, GitInk } from "../theme.slint";
 import { RailItem, SetHit, SetOption, SetRow, SetSection, SetKind, BlockKind, WallCard, EditorWell, RowLook, SheetTile, MachineAddLook, SharingAskLook, PairCodeLook, KeySheetRow } from "types.slint";
 import { PluginLook } from "../plugin_look.slint";
 import { MenuRow } from "../types.slint";
@@ -12,17 +12,19 @@ import { PluginSheet } from "plugin_sheet.slint";
 import { HotkeySheet } from "hotkey_sheet.slint";
 import { SetFrame } from "frame.slint";
 import { SetRowFrame, SetBlockFrame, SetPanel, SetSectionHeading } from "row.slint";
-import { SetSwitch, SetSegmented, SetSaveButton, SetRowButton, SetResetLink, SetTextField } from "controls.slint";
+import { SetSwitch, SetSegmented, SetSaveButton, SetRowButton, SetResetLink, SetTextField, SetStepper, SetTickLine } from "controls.slint";
 import { SetSlider } from "slider.slint";
 import { SetSelect, SelectMenu } from "select.slint";
 import { ColourField, ColourPopover } from "colour.slint";
-import { ThemeWallView, ThemeEditor, AskThree } from "wall.slint";
+import { ThemeEditor, AskThree } from "wall.slint";
 import { AboutCard, SlintBadge } from "about.slint";
 import { HelpPanel } from "help_panel.slint";
 import { DictKeyField, DictMicField, DictLimitedMark, DictModelRow, DictAsk } from "dictation.slint";
 import { SetMachineHead, SetMachineRow, MachineAddDialog, SharingAskDialog } from "machines.slint";
+import { SetAccountHead, SetAccountRow } from "accounts.slint";
 import { AppIconStrip } from "app_icons.slint";
 import { SetNotice } from "notice.slint";
+import { TipKind } from "../tip.slint";
 
 export global SettingsBridge {
     // data, all computed by Rust
@@ -33,9 +35,19 @@ export global SettingsBridge {
     // so the new one with this id takes the keys back and Left and Right keep stepping.
     in-out property <string> slider-focus-id;
     in-out property <string> slider-focus-page;
-    // The theme card whose pencil opened the editor, and whether the keys are due back to it. Set when
-    // the editor closes and held for a moment (the wall is rebuilt by the close, perhaps more than once),
-    // then dropped by the timer next to the editor, so a later rebuild never takes the keys.
+    // The same for the stepper (rule 1470), with the part that had the keys (1 minus, 2 the field, 3 plus) and
+    // what was typed in the field, so a rebuild in the middle of typing or stepping by keys goes on unbroken.
+    in-out property <string> stepper-focus-id;
+    in-out property <string> stepper-focus-page;
+    in-out property <int> stepper-focus-part;
+    in-out property <string> stepper-draft;
+    // Where the drawn stepper sits in the window (read by the tests that click it).
+    in-out property <length> stepper-x;
+    in-out property <length> stepper-y;
+    // The row whose button opened the theme editor (Edit all colours, rule 1763), and whether the keys are
+    // due back to it. Set when the editor closes and held for a moment (the page is rebuilt by the close,
+    // perhaps more than once), then dropped by the timer next to the editor, so a later rebuild never takes
+    // the keys.
     in-out property <string> pencil-id;
     in-out property <bool> pencil-pending;
     in-out property <length> content-h;
@@ -51,14 +63,7 @@ export global SettingsBridge {
     in-out property <[SetHit]> hits;
     in-out property <length> hits-h;
     in-out property <int> hit-cursor;
-    in-out property <[WallCard]> wall-cards;
-    in-out property <length> wall-clip-h;
-    in-out property <length> wall-full-h;
-    in-out property <bool> wall-expanded;
-    in-out property <string> wall-toggle-aria;
-    in-out property <string> wall-toggle-title;
     in-out property <length> about-badge-h: 112px;
-    in-out property <bool> still;
     in-out property <length> scroll-y;
     // a row id that wants the keyboard focus (the view takes it, then clears it)
     in-out property <string> focus-id;
@@ -171,9 +176,6 @@ export global SettingsBridge {
     callback row-menu-picked(int);
     callback row-menu-dismissed();
     callback save-clicked(string);
-    callback wall-pick(string);
-    callback wall-edit(string);
-    callback wall-toggle();
     callback picker-sv(float, float, bool);
     callback picker-hue-moved(float, bool);
     callback picker-alpha-moved(float, bool);
@@ -203,7 +205,7 @@ export global SettingsBridge {
     // frame-resized never fires): the Rust-snapped layout is laid out again.
     callback scale-changed();
     callback escape-unhandled();
-    callback tip(string, length, length, length, length);
+    callback tip(string, length, length, length, length, TipKind);
     // A Dictation model row says what it drew (its mark, name and buttons); the e2e reads it.
     callback row-look(RowLook);
     // out, for Rust and the tests
@@ -231,7 +233,7 @@ component RowControls inherits HorizontalLayout {
             title: b.tip;
             warn: b.warn;
             clicked => { SettingsBridge.row-button(root.data.id, b.id); }
-            tip(t, x, y, w, h) => { SettingsBridge.tip(t, x, y, w, h); }
+            tip(t, x, y, w, h, tk) => { SettingsBridge.tip(t, x, y, w, h, tk); }
         }
     }
     // The app icon picker's row (rules 1230, 1263 and 1264) draws nothing here but its Restart Explorer button on
@@ -293,7 +295,7 @@ component RowControls inherits HorizontalLayout {
         alignment: center;
         DictLimitedMark {
             text: root.data.row-tip;
-            tip(t, x, y, w, h) => { SettingsBridge.tip(t, x, y, w, h); }
+            tip(t, x, y, w, h, tk) => { SettingsBridge.tip(t, x, y, w, h, tk); }
         }
     }
     if root.data.kind == SetKind.key: VerticalLayout {
@@ -336,7 +338,7 @@ component RowControls inherits HorizontalLayout {
             open: SettingsBridge.select-open && SettingsBridge.select-row == root.data.id;
             test-clicked => { SettingsBridge.row-button(root.data.id, "test"); }
             open-request(x, y, w, h) => { SettingsBridge.select-open-request(root.data.id, Px.snap(x), Px.snap(y), Px.snap(x + w) - Px.snap(x), Px.snap(y + h) - Px.snap(y)); }
-            tip(t, x, y, w, h) => { SettingsBridge.tip(t, x, y, w, h); }
+            tip(t, x, y, w, h, tk) => { SettingsBridge.tip(t, x, y, w, h, tk); }
         }
     }
     if root.data.kind == SetKind.select: VerticalLayout {
@@ -349,7 +351,8 @@ component RowControls inherits HorizontalLayout {
             }
         }
         sel := SetSelect {
-            width: SettingsShape.select-min-w;
+            // A menu with colour dots (the Theme menu, rule 1751) is as wide as the colour menus under it.
+            width: root.data.options.length > 0 && root.data.options[0].dot != 0 ? SettingsShape.colour-menu-w : SettingsShape.select-min-w;
             options: root.data.options;
             value: root.data.value;
             disabled: root.data.off || root.data.limited;
@@ -357,6 +360,55 @@ component RowControls inherits HorizontalLayout {
             label: root.data.label;
             sub: root.data.sub;
             open: SettingsBridge.select-open && SettingsBridge.select-row == root.data.id;
+            open-request(x, y, w, h) => { SettingsBridge.select-open-request(root.data.id, Px.snap(x), Px.snap(y), Px.snap(x + w) - Px.snap(x), Px.snap(y + h) - Px.snap(y)); }
+        }
+    }
+    // A window colour menu while Custom is picked (rule 1756): the code field and swatch before the menu, so a code can
+    // still be typed and the swatch opens the picker.
+    if root.data.kind == SetKind.colour-menu && root.data.value == "custom": VerticalLayout {
+        alignment: center;
+        ColourField {
+            label: root.data.label;
+            sub: root.data.sub;
+            text: root.data.code;
+            colour: root.data.colour;
+            wide: root.data.code-wide;
+            uppercase: true;
+            open: SettingsBridge.picker-open && SettingsBridge.picker-label == root.data.label;
+            edited(t) => { SettingsBridge.colour-edited(root.data.id, t); }
+            committed => { SettingsBridge.colour-committed(root.data.id); }
+            escape-key => { SettingsBridge.colour-escape(root.data.id); }
+            swatch-clicked(x, y, w, h) => { SettingsBridge.colour-swatch(root.data.id, Px.snap(x), Px.snap(y), Px.snap(x + w) - Px.snap(x), Px.snap(y + h) - Px.snap(y)); }
+            tip(t, x, y, w, h, tk) => { SettingsBridge.tip(t, x, y, w, h, tk); }
+        }
+    }
+    // A window colour as a menu of named colours (theme menus, rule 1750): `value` is the pick, `colour` the colour in
+    // force. Its Custom item opens the full picker under it, and the picker hands the keys back here when it closes.
+    if root.data.kind == SetKind.colour-menu: VerticalLayout {
+        alignment: center;
+        property <bool> want: root.wants;
+        changed want => {
+            if self.want {
+                cm.focus-me();
+                SettingsBridge.focus-id = "";
+            }
+        }
+        property <bool> back: SettingsBridge.swatch-back == root.data.label;
+        changed back => {
+            if self.back {
+                cm.focus-me();
+                SettingsBridge.swatch-back = "";
+            }
+        }
+        cm := SetSelect {
+            width: SettingsShape.colour-menu-w;
+            options: root.data.options;
+            value: root.data.value;
+            disabled: root.data.off;
+            row-dimmed: root.data.off;
+            label: root.data.label;
+            sub: root.data.sub;
+            open: (SettingsBridge.select-open && SettingsBridge.select-row == root.data.id) || (SettingsBridge.picker-open && SettingsBridge.picker-label == root.data.label);
             open-request(x, y, w, h) => { SettingsBridge.select-open-request(root.data.id, Px.snap(x), Px.snap(y), Px.snap(x + w) - Px.snap(x), Px.snap(y + h) - Px.snap(y)); }
         }
     }
@@ -388,6 +440,49 @@ component RowControls inherits HorizontalLayout {
                 }
             }
             changed(v) => { SettingsBridge.row-slide(root.data.id, v); }
+        }
+    }
+    // The stepper (rule 1470): minus and plus send the next number through row-slide; the field sends a typed number
+    // through row-text at once (and what is left on Enter or the focus leaving), and Rust clamps it or refuses it.
+    if root.data.kind == SetKind.stepper: VerticalLayout {
+        alignment: center;
+        property <bool> want: root.wants;
+        changed want => {
+            if self.want {
+                st.focus-me();
+                SettingsBridge.focus-id = "";
+            }
+        }
+        property <length> at-x: st.absolute-position.x;
+        property <length> at-y: st.absolute-position.y;
+        init => {
+            SettingsBridge.stepper-x = self.at-x;
+            SettingsBridge.stepper-y = self.at-y;
+        }
+        changed at-x => { SettingsBridge.stepper-x = self.at-x; }
+        changed at-y => { SettingsBridge.stepper-y = self.at-y; }
+        st := SetStepper {
+            value: root.data.num;
+            min: root.data.num-min;
+            max: root.data.num-max;
+            off: root.data.off;
+            label: root.data.label;
+            sub: root.data.sub;
+            want-part: SettingsBridge.stepper-focus-id == root.data.id && SettingsBridge.stepper-focus-page == SettingsBridge.page-title ? SettingsBridge.stepper-focus-part : 0;
+            draft: SettingsBridge.stepper-draft;
+            stepped(v) => { SettingsBridge.row-slide(root.data.id, v); }
+            committed(t) => { SettingsBridge.row-text(root.data.id, t); }
+            drafted(t) => { SettingsBridge.stepper-draft = t; }
+            focus-moved(part, on) => {
+                if on {
+                    SettingsBridge.stepper-focus-id = root.data.id;
+                    SettingsBridge.stepper-focus-page = SettingsBridge.page-title;
+                    SettingsBridge.stepper-focus-part = part;
+                } else if SettingsBridge.stepper-focus-id == root.data.id && SettingsBridge.stepper-focus-part == part {
+                    SettingsBridge.stepper-focus-id = "";
+                }
+            }
+            tip(t, x, y, w, h, tk) => { SettingsBridge.tip(t, x, y, w, h, tk); }
         }
     }
     if root.data.kind == SetKind.colour && root.data.reset: VerticalLayout {
@@ -424,7 +519,7 @@ component RowControls inherits HorizontalLayout {
             committed => { SettingsBridge.colour-committed(root.data.id); }
             escape-key => { SettingsBridge.colour-escape(root.data.id); }
             swatch-clicked(x, y, w, h) => { SettingsBridge.colour-swatch(root.data.id, Px.snap(x), Px.snap(y), Px.snap(x + w) - Px.snap(x), Px.snap(y + h) - Px.snap(y)); }
-            tip(t, x, y, w, h) => { SettingsBridge.tip(t, x, y, w, h); }
+            tip(t, x, y, w, h, tk) => { SettingsBridge.tip(t, x, y, w, h, tk); }
         }
     }
     if root.data.kind == SetKind.text: VerticalLayout {
@@ -452,12 +547,25 @@ component RowControls inherits HorizontalLayout {
             dirty: root.data.save-dirty;
             title: root.data.save-title;
             clicked => { SettingsBridge.save-clicked(root.data.id); }
-            tip(t, x, y, w, h) => { SettingsBridge.tip(t, x, y, w, h); }
+            tip(t, x, y, w, h, tk) => { SettingsBridge.tip(t, x, y, w, h, tk); }
         }
     }
-    for b in root.data.buttons: VerticalLayout {
+    for b[bi] in root.data.buttons: VerticalLayout {
         alignment: center;
-        SetRowButton {
+        // The theme editor has closed and this row's button opened it (Edit all colours, rule 1763): the first button
+        // takes the keys back. The close rebuilds the page, which makes a new button, so this works from init too.
+        property <bool> take: bi == 0 && SettingsBridge.pencil-pending && SettingsBridge.pencil-id == root.data.id;
+        changed take => {
+            if self.take {
+                rb.focus-me();
+            }
+        }
+        init => {
+            if self.take {
+                rb.focus-me();
+            }
+        }
+        rb := SetRowButton {
             label: b.label;
             label-alt: b.label-alt;
             alt: b.alt;
@@ -466,7 +574,7 @@ component RowControls inherits HorizontalLayout {
             title: b.tip;
             warn: b.warn;
             clicked => { SettingsBridge.row-button(root.data.id, b.id); }
-            tip(t, x, y, w, h) => { SettingsBridge.tip(t, x, y, w, h); }
+            tip(t, x, y, w, h, tk) => { SettingsBridge.tip(t, x, y, w, h, tk); }
         }
     }
 }
@@ -533,7 +641,7 @@ export component SettingsView inherits Rectangle {
             SettingsBridge.frame-resized(w, h);
         }
         escape-unhandled => { SettingsBridge.escape-unhandled(); }
-        tip(t, x, y, w, h) => { SettingsBridge.tip(t, x, y, w, h); }
+        tip(t, x, y, w, h, tk) => { SettingsBridge.tip(t, x, y, w, h, tk); }
 
         for section in SettingsBridge.sections: Rectangle {
             x: 0px;
@@ -555,7 +663,7 @@ export component SettingsView inherits Rectangle {
                 dirty: section.action-dirty;
                 title: section.action-title;
                 clicked => { SettingsBridge.save-clicked(section.id); }
-                tip(t, x, y, w, h) => { SettingsBridge.tip(t, x, y, w, h); }
+                tip(t, x, y, w, h, tk) => { SettingsBridge.tip(t, x, y, w, h, tk); }
             }
             SetPanel {
                 x: fr.content-x;
@@ -567,7 +675,7 @@ export component SettingsView inherits Rectangle {
                     y: Px.hair() + row.y;
                     width: parent.width - 2 * Px.hair();
                     height: row.h;
-                    if row.block == BlockKind.row: SetRowFrame {
+                    if row.block == BlockKind.row: frame := SetRowFrame {
                         width: parent.width;
                         // The app icon picker's words take the row's usual 58 at its top; its tiles sit under them (rule 1230).
                         y: 0px;
@@ -587,12 +695,15 @@ export component SettingsView inherits Rectangle {
                         tapped => {
                             if row.kind == SetKind.switch && !row.off {
                                 SettingsBridge.row-switch(row.id, !row.on);
+                            } else if row.id == "accounts-add" {
+                                // "+ Add account…" (rule 1537): which AI, in the row menu under the row's words.
+                                SettingsBridge.row-menu-request(row.id, Px.snap(frame.absolute-position.x + 48px), Px.snap(frame.absolute-position.y), 0px, Px.snap(frame.height));
                             } else if row.kind == SetKind.none && !row.off {
                                 // A row that is one press (the Machines page's "+ Add a machine").
                                 SettingsBridge.row-button(row.id, "tap");
                             }
                         }
-                        tip(t, x, y, w, h) => { SettingsBridge.tip(t, x, y, w, h); }
+                        tip(t, x, y, w, h, tk) => { SettingsBridge.tip(t, x, y, w, h, tk); }
                         RowControls { data: row; }
                     }
                     if row.block == BlockKind.row && row.kind == SetKind.icons: Rectangle {
@@ -618,7 +729,7 @@ export component SettingsView inherits Rectangle {
                             value: row.value;
                             label: row.label;
                             picked(id) => { SettingsBridge.row-choose(row.id, id); }
-                            tip(t, x, y, w, h) => { SettingsBridge.tip(t, x, y, w, h); }
+                            tip(t, x, y, w, h, tk) => { SettingsBridge.tip(t, x, y, w, h, tk); }
                         }
                     }
                     if row.block == BlockKind.model: DictModelRow {
@@ -627,8 +738,20 @@ export component SettingsView inherits Rectangle {
                         first: i == 0;
                         data: row;
                         pressed(b) => { SettingsBridge.row-button(row.id, b); }
-                        tip(t, x, y, w, h) => { SettingsBridge.tip(t, x, y, w, h); }
+                        tip(t, x, y, w, h, tk) => { SettingsBridge.tip(t, x, y, w, h, tk); }
                         look(l) => { SettingsBridge.row-look(l); }
+                    }
+                    // A tick list's line (rule 1532): its press is the row's switch, as a switch row's is.
+                    if row.block == BlockKind.tick: SetTickLine {
+                        width: parent.width;
+                        height: parent.height;
+                        label: row.label;
+                        head: row.note;
+                        on: row.on;
+                        off: row.off;
+                        sample: row.value;
+                        sample-ink: row.num == 1 ? GitInk.failed : row.num == 2 ? GitInk.merged : Theme.dim;
+                        toggled(v) => { SettingsBridge.row-switch(row.id, v); }
                     }
                     if row.block == BlockKind.machine-head: SetMachineHead {
                         width: parent.width;
@@ -642,33 +765,18 @@ export component SettingsView inherits Rectangle {
                         menu-open: SettingsBridge.row-menu-open && SettingsBridge.row-menu-row == row.id;
                         menu-request(x, y, w, h) => { SettingsBridge.row-menu-request(row.id, Px.snap(x), Px.snap(y), Px.snap(x + w) - Px.snap(x), Px.snap(y + h) - Px.snap(y)); }
                     }
-                    if row.block == BlockKind.wall: SetBlockFrame {
+                    if row.block == BlockKind.account-head: SetAccountHead {
                         width: parent.width;
                         height: parent.height;
                         first: i == 0;
-                        pad: true;
-                        ThemeWallView {
-                            x: 0px;
-                            y: 14px;
-                            width: parent.width;
-                            cards: SettingsBridge.wall-cards;
-                            clip-h: SettingsBridge.wall-clip-h;
-                            full-h: SettingsBridge.wall-full-h;
-                            expanded: SettingsBridge.wall-expanded;
-                            toggle-aria: SettingsBridge.wall-toggle-aria;
-                            toggle-title: SettingsBridge.wall-toggle-title;
-                            still: SettingsBridge.still;
-                            pencil-id: SettingsBridge.pencil-id;
-                            pencil-pending: SettingsBridge.pencil-pending;
-                            picked(id) => { SettingsBridge.wall-pick(id); }
-                            edit(id) => {
-                                SettingsBridge.pencil-id = id;
-                                SettingsBridge.pencil-pending = false;
-                                SettingsBridge.wall-edit(id);
-                            }
-                            toggled => { SettingsBridge.wall-toggle(); }
-                            tip(t, x, y, w, h) => { SettingsBridge.tip(t, x, y, w, h); }
-                        }
+                    }
+                    if row.block == BlockKind.account: SetAccountRow {
+                        width: parent.width;
+                        height: parent.height;
+                        data: row;
+                        menu-open: SettingsBridge.row-menu-open && SettingsBridge.row-menu-row == row.id;
+                        menu-request(x, y, w, h) => { SettingsBridge.row-menu-request(row.id, Px.snap(x), Px.snap(y), Px.snap(x + w) - Px.snap(x), Px.snap(y + h) - Px.snap(y)); }
+                        pressed(b) => { SettingsBridge.row-button(row.id, b); }
                     }
                     if row.block == BlockKind.about: SetBlockFrame {
                         width: parent.width;
@@ -754,7 +862,7 @@ export component SettingsPreview inherits Window {
         well-swatch(k, x, y, w, h) => { SettingsBridge.editor-well-swatch(k, x, y, w, h); }
         save => { SettingsBridge.editor-save(); }
         cancel => { SettingsBridge.editor-cancel(); }
-        tip(t, x, y, w, h) => { SettingsBridge.tip(t, x, y, w, h); }
+        tip(t, x, y, w, h, tk) => { SettingsBridge.tip(t, x, y, w, h, tk); }
     }
     AskThree {
         width: parent.width;
@@ -894,6 +1002,6 @@ export component SettingsPreview inherits Window {
         escape-pressed => { SettingsBridge.swatch-back = SettingsBridge.picker-label; SettingsBridge.picker-escape(); }
         outside-pressed => { SettingsBridge.picker-outside(); }
         focus-left => { SettingsBridge.picker-focus-left(); }
-        tip(t, x, y, w, h) => { SettingsBridge.tip(t, x, y, w, h); }
+        tip(t, x, y, w, h, tk) => { SettingsBridge.tip(t, x, y, w, h, tk); }
     }
 }

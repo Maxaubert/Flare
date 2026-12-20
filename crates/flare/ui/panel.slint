@@ -10,6 +10,7 @@ import { Glyphs } from "glyphs.slint";
 import { ViewThumb } from "scrollbar.slint";
 import { ChangesView, ConvoFileRow, ConvoDiffRow } from "convo.slint";
 import { FindBar } from "find.slint";
+import { TipKind } from "tip.slint";
 
 // The header's close button: 20 px, the glyph 10 px, as the tab strip's close.
 component PanelClose inherits Rectangle {
@@ -480,7 +481,7 @@ component WebBar inherits Rectangle {
     in property <bool> more-open;
     callback more-clicked(length, length, length);
     // Its tooltip ("More"): the text, or "" when the pointer left, and the button's box in the window.
-    callback more-tip(string, length, length, length, length);
+    callback more-tip(string, length, length, length, length, TipKind);
     // Below 200 px (the draw mode's room rule) it gives way, so the address field keeps room to read.
     property <bool> more-shown: root.width >= 200px && (root.open-in != "" || root.draw-shown);
     out property <bool> more-visible: root.more-shown;
@@ -600,11 +601,11 @@ component WebBar inherits Rectangle {
         label: "More";
         on: root.more-open;
         activated => {
-            root.more-tip("", 0px, 0px, 0px, 0px);
+            root.more-tip("", 0px, 0px, 0px, 0px, TipKind.icon);
             root.more-clicked(self.absolute-position.x + self.width, self.absolute-position.y, self.absolute-position.y + self.height);
         }
         hovered(on) => {
-            root.more-tip(on ? "More" : "", self.absolute-position.x, self.absolute-position.y, self.width, self.height);
+            root.more-tip(on ? "More" : "", self.absolute-position.x, self.absolute-position.y, self.width, self.height, TipKind.icon);
         }
     }
     close-btn := WebButton {
@@ -702,6 +703,15 @@ export struct DeviceTrailPoint {
     x: float,
     y: float,
     a: float,
+}
+
+// One strip of the agent's turn glow over the device picture: its painted pixels and where it sits in the picture.
+export struct DeviceGlowStrip {
+    img: image,
+    x: length,
+    y: length,
+    w: length,
+    h: length,
 }
 
 // A row of the device panel's More menu (Shake, Volume, Choose device, Shut down).
@@ -853,25 +863,30 @@ export component PanelSlot inherits Rectangle {
     // Still pictures: the line under the badge ("" while live). The slow mark: why the view is slow ("" none).
     in property <string> device-still;
     in property <string> device-slow;
+    // The slow mark's reason, as its tooltip.
+    callback device-slow-tip(string, length, length, length, length, TipKind);
     // The display is off (an Android frame of 0x0): the last picture stays, dimmed (spec "Frames").
     in property <bool> device-dim;
     // A line along the bottom of the picture: "Connecting touch...", "Driven from <tab>. View only here."
     in property <string> device-foot;
     // The header's device buttons (a device the tab drives is on show).
     in property <bool> device-controls;
-    // The agent's touch indicators over the picture (rule 1321, device panel PR 5), pushed by the controller on its
-    // tick (nothing here moves on its own): the finger dot in device points with its opacity, its ripples (each one's
-    // progress 0 to 1), a long press's filled dot, the agent's name beside it, the swipe trail, the keyboard badge
-    // and the edge glow's opacity (0 for none). Drawn by Slint over the picture, so never in `device_look`.
+    // The agent's indicators over the picture (rule 1321, device panel PR 5; Flare Browser's look, Max 2026-12-08),
+    // pushed by the controller on its tick (nothing here moves on its own): the pointer's tip in device points, the
+    // pointer's picture (the arrow, its ripples and the agent's name, painted by the controller) and where it sits in
+    // the picture, the swipe trail, the keyboard badge, the turn's glow as four painted strips along the picture's
+    // edges and its opacity (0 for none). Drawn by Slint over the picture, so never in `device_look`.
     in property <bool> device-dot;
     in property <float> device-dot-x;
     in property <float> device-dot-y;
-    in property <float> device-dot-alpha;
-    in property <bool> device-dot-held;
-    in property <[float]> device-ripples;
-    in property <string> device-tag;
+    in property <image> device-agent-pic;
+    in property <length> device-agent-pic-x;
+    in property <length> device-agent-pic-y;
+    in property <length> device-agent-pic-w;
+    in property <length> device-agent-pic-h;
     in property <[DeviceTrailPoint]> device-trail;
     in property <string> device-badge;
+    in property <[DeviceGlowStrip]> device-glow-strips;
     in property <float> device-glow;
     // Where the dot's middle and the badge are drawn in the window (the tests and the e2e read them).
     out property <length> device-dot-wx: device-box.absolute-position.x + (device-box.width - root.device-pic-w) / 2 + root.device-dot-x * root.device-fit * 1px;
@@ -978,7 +993,7 @@ export component PanelSlot inherits Rectangle {
     // and foot in the window (the menu drops from there), and its tooltip.
     in property <bool> web-more-open;
     callback web-more-clicked(length, length, length);
-    callback web-more-tip(string, length, length, length, length);
+    callback web-more-tip(string, length, length, length, length, TipKind);
     out property <bool> web-more-visible: root.open && root.bar-only && web-bar.more-visible;
     out property <length> web-more-x: web-bar.more-x;
     out property <length> web-more-y: web-bar.more-y;
@@ -1195,7 +1210,7 @@ export component PanelSlot inherits Rectangle {
                 label: "Home";
                 activated => { root.device-act("home"); }
             }
-            // The slow mark (the CPU path): a small word, its reason under it while the pointer rests on it.
+            // The slow mark (the CPU path): a small word, its reason in a tooltip while the pointer rests on it.
             slow-mark := Rectangle {
                 x: parent.width - close-btn.width - Px.snap(8px) - Px.snap(4px) - root.head-device - self.width;
                 y: (parent.height - self.height) / 2;
@@ -1217,7 +1232,17 @@ export component PanelSlot inherits Rectangle {
                     font-size: 10.5px;
                     color: Theme.widget-warn;
                 }
-                slow-ta := TouchArea {}
+                slow-ta := TouchArea { }
+                // Follows the mark too: when the view is fast again, or the panel shows something else, the tip goes
+                // with the mark though the pointer has not moved.
+                property <string> slow-tip: slow-ta.has-hover && slow-mark.visible ? root.device-slow : "";
+                changed slow-tip => {
+                    if slow-mark.slow-tip != "" {
+                        root.device-slow-tip(slow-mark.slow-tip, slow-mark.absolute-position.x, slow-mark.absolute-position.y, slow-mark.width, slow-mark.height, TipKind.name);
+                    } else {
+                        root.device-slow-tip("", 0px, 0px, 0px, 0px, TipKind.icon);
+                    }
+                }
             }
             // The words "Open in" would take, measured (never drawn), for the room rule above.
             open-full-probe := Text {
@@ -1265,7 +1290,7 @@ export component PanelSlot inherits Rectangle {
             draw-shown: root.draw-shown;
             more-open: root.web-more-open;
             more-clicked(r, t, b) => { root.web-more-clicked(r, t, b); }
-            more-tip(s, x, y, w, h) => { root.web-more-tip(s, x, y, w, h); }
+            more-tip(s, x, y, w, h, tk) => { root.web-more-tip(s, x, y, w, h, tk); }
             loading: root.web-loading;
             can-back: root.web-can-back;
             can-forward: root.web-can-forward;
@@ -1421,8 +1446,8 @@ export component PanelSlot inherits Rectangle {
                     if root.device-dim: Rectangle {
                         background: black.with-alpha(0.55);
                     }
-                    // The agent's indicators (rule 1321): the trail, the ripples, the finger dot and its name, then
-                    // the edge glow. Device points times the fit are window lengths inside the picture.
+                    // The agent's indicators (rule 1321): the trail, the turn's glow, then the pointer. Device points
+                    // times the fit are window lengths inside the picture.
                     for p in root.device-trail: Rectangle {
                         x: (p.x * root.device-fit - 3) * 1px;
                         y: (p.y * root.device-fit - 3) * 1px;
@@ -1431,57 +1456,23 @@ export component PanelSlot inherits Rectangle {
                         border-radius: 3px;
                         background: Theme.agent-touch.with-alpha(0.6 * p.a);
                     }
-                    for r in root.device-dot ? root.device-ripples : []: Rectangle {
-                        property <float> d: (44 + 44 * r) * root.device-fit;
-                        x: (root.device-dot-x * root.device-fit - self.d / 2) * 1px;
-                        y: (root.device-dot-y * root.device-fit - self.d / 2) * 1px;
-                        width: self.d * 1px;
-                        height: self.d * 1px;
-                        border-radius: self.d / 2 * 1px;
-                        border-width: max(1px, 2 * root.device-fit * 1px);
-                        border-color: Theme.agent-touch.with-alpha(0.8 * (1 - r) * root.device-dot-alpha);
+                    // The turn's glow (Flare Browser's look), painted by the controller: four strips along the edges.
+                    for s in root.device-glow-strips: Image {
+                        x: s.x;
+                        y: s.y;
+                        width: s.w;
+                        height: s.h;
+                        source: s.img;
+                        image-fit: fill;
                     }
-                    if root.device-dot: Rectangle {
-                        property <float> d: 44 * root.device-fit;
-                        x: (root.device-dot-x * root.device-fit - self.d / 2) * 1px;
-                        y: (root.device-dot-y * root.device-fit - self.d / 2) * 1px;
-                        width: self.d * 1px;
-                        height: self.d * 1px;
-                        border-radius: self.d / 2 * 1px;
-                        background: Theme.agent-touch.with-alpha((root.device-dot-held ? 0.7 : 0.35) * root.device-dot-alpha);
-                        border-width: max(1px, 2 * root.device-fit * 1px);
-                        border-color: Theme.agent-touch.with-alpha(0.8 * root.device-dot-alpha);
-                    }
-                    if root.device-dot && root.device-tag != "": Rectangle {
-                        x: (root.device-dot-x * root.device-fit + 22 * root.device-fit + 4) * 1px;
-                        y: (root.device-dot-y * root.device-fit - 9) * 1px;
-                        width: tag-text.preferred-width + 12px;
-                        height: 18px;
-                        border-radius: 9px;
-                        background: Theme.agent-touch.with-alpha(0.9 * root.device-dot-alpha);
-                        tag-text := Text {
-                            x: 6px;
-                            height: parent.height;
-                            vertical-alignment: center;
-                            text: root.device-tag;
-                            font-family: Theme.font-ui;
-                            font-size: 11px;
-                            color: white.with-alpha(root.device-dot-alpha);
-                        }
-                    }
-                    if root.device-glow > 0: Rectangle {
-                        border-radius: parent.border-radius;
-                        border-width: 3px;
-                        border-color: Theme.agent-touch.with-alpha(0.9 * root.device-glow);
-                    }
-                    if root.device-glow > 0: Rectangle {
-                        x: 3px;
-                        y: 3px;
-                        width: parent.width - 6px;
-                        height: parent.height - 6px;
-                        border-radius: max(0px, parent.border-radius - 3px);
-                        border-width: 6px;
-                        border-color: Theme.agent-touch.with-alpha(0.3 * root.device-glow);
+                    // The agent's pointer: the arrow, its ripples and its name in one picture (cut by the clip).
+                    if root.device-dot: Image {
+                        x: root.device-agent-pic-x;
+                        y: root.device-agent-pic-y;
+                        width: root.device-agent-pic-w;
+                        height: root.device-agent-pic-h;
+                        source: root.device-agent-pic;
+                        image-fit: fill;
                     }
                 }
                 // The keyboard badge: a pill under the finger dot, or at the bottom centre with no dot.
@@ -1905,28 +1896,6 @@ export component PanelSlot inherits Rectangle {
                         root.device-act(item.act);
                     }
                 }
-            }
-        }
-        // The slow mark's reason, under it while the pointer rests on it.
-        if root.kind == 5 && root.device-slow != "" && slow-ta.has-hover: Rectangle {
-            x: max(Px.snap(8px), parent.width - Px.snap(260px) - Px.snap(8px));
-            y: root.header-h + Px.snap(4px);
-            width: Px.snap(260px);
-            height: Px.snap(slow-tip.preferred-height + 12px);
-            border-radius: Theme.radius-button;
-            background: Theme.side-flat;
-            border-width: Px.hair();
-            border-color: Theme.divider;
-            slow-tip := Text {
-                x: Px.snap(8px);
-                width: parent.width - Px.snap(16px);
-                height: parent.height;
-                vertical-alignment: center;
-                wrap: word-wrap;
-                text: root.device-slow;
-                font-family: Theme.font-ui;
-                font-size: 11.5px;
-                color: Theme.side-text;
             }
         }
         // The slot's left edge: a hairline, the splitter's visible part.

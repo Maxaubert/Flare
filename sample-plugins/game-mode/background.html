@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'">
+<title>Game mode</title>
+</head>
+<body>
+<script>
+// The background page of the game-mode sample: it runs, hidden, while the plugin is on, and keeps the one state, on or
+// off. The Game button in the top bar, the tab menu's item and Claude's game_mode tool all turn it over here.
+// On: limits.set holds the programs in Flare's tabs back (a CPU cap, the idle priority, low memory and disk
+// priority; Flare does it, and lifts it when this plugin turns it off, is turned off or is removed), then chrome.tint
+// paints the top bar in the theme's accent so a game mode left on is seen. Off: both go. Game mode is off each time
+// this page starts (each time Flare starts): a forgotten game mode is the worse mistake.
+(function () {
+  var flare = window.flare;
+  if (!flare) { return; }
+  var CAPS = [10, 25, 50];
+  var on = false;
+  var cpu = 25;          // the cap, kept in the plugin's store as "cpu"
+  var queue = Promise.resolve();
+
+  function notice(text, kind) {
+    return flare.call('notice.show', { text: text, kind: kind || 'info' }).catch(function () {});
+  }
+
+  function show() {
+    return Promise.all([
+      flare.call('actions.set', { key: 'game', checked: on, title: 'Game' }),
+      flare.call('actions.set', { key: 'menu', title: on ? 'Turn off game mode' : 'Turn on game mode' })
+    ]).catch(function () {});
+  }
+
+  // Turns game mode to `want` (true, false, or 'flip': the other way from where the turns before it left it), with a
+  // new cap when one is given. Resolves with {on, cpu} or rejects with a reason.
+  function turn(asked, cap) {
+    var run = function () {
+      // A flip is read when its turn comes, so two quick clicks are on and then off, not on twice.
+      var want = asked === 'flip' ? !on : asked;
+      if (CAPS.indexOf(cap) >= 0 && cap !== cpu) {
+        cpu = cap;
+        flare.call('storage.set', { key: 'cpu', value: cpu }).catch(function () {});
+      }
+      if (!want) {
+        // The limit goes first; the tint and the tick go only once it has, so the bar never says off while the tabs
+        // are still held back.
+        return flare.call('limits.clear', {}).then(function () {
+          return flare.call('chrome.tint', { off: true }).catch(function () {});
+        }).then(function () {
+          var was = on;
+          on = false;
+          return show().then(function () {
+            if (was) { notice('Game mode off.'); }
+            return { on: false, cpu: cpu };
+          });
+        }, function (err) {
+          var why = 'Game mode could not turn off: ' + ((err && err.message) || 'unknown error') + '. Try again.';
+          notice(why, 'error');
+          throw new Error(why);
+        });
+      }
+      return flare.call('limits.set', { cpu: cpu }).then(function () {
+        return flare.call('chrome.tint', { color: 'accent' }).catch(function () {});
+      }).then(function () {
+        on = true;
+        return show().then(function () {
+          notice('Game mode on. Flare\'s tabs are capped at ' + cpu + '% CPU.');
+          return { on: true, cpu: cpu };
+        });
+      }, function (err) {
+        var why = err && err.code === 'unavailable'
+          ? 'Game mode is for Windows only.'
+          : 'Game mode could not start: ' + ((err && err.message) || 'unknown error') + '.';
+        notice(why, 'error');
+        throw new Error(why);
+      });
+    };
+    var next = queue.then(run, run);
+    queue = next.catch(function () {});
+    return next;
+  }
+
+  flare.on('action', function (e) {
+    if (e && (e.key === 'game' || e.key === 'menu')) { turn('flip').catch(function () {}); }
+  });
+
+  flare.on('tool', function (call) {
+    var input = call && call.input;
+    if (call.tool !== 'game_mode' || !input || typeof input.on !== 'boolean') {
+      flare.respond(call.callId, null, 'game_mode needs on: true or false');
+      return;
+    }
+    if (input.cpu !== undefined && CAPS.indexOf(input.cpu) < 0) {
+      flare.respond(call.callId, null, 'cpu is 10, 25 or 50');
+      return;
+    }
+    turn(input.on, input.cpu).then(function (r) {
+      flare.respond(call.callId, r);
+    }, function (err) {
+      flare.respond(call.callId, null, err.message);
+    });
+  });
+
+  // Off at start, whatever it was: nothing held back, the bar plain, the button unticked. Then the kept cap. A click
+  // that comes first waits for this.
+  queue = flare.call('storage.get', { key: 'cpu' }).then(function (r) {
+    if (r && CAPS.indexOf(r.value) >= 0) { cpu = r.value; }
+  }).catch(function () {}).then(function () {
+    return Promise.all([
+      flare.call('limits.clear', {}).catch(function () {}),
+      flare.call('chrome.tint', { off: true }).catch(function () {})
+    ]);
+  }).then(show).catch(function () {});
+})();
+</script>
+</body>
+</html>

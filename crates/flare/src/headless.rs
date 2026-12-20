@@ -51,7 +51,7 @@ use crate::theme_scene::{SAMPLE_STREAM, StreamSource, scene_font, scene_look};
 use crate::update_ctl::{PostEvents, UpdateCtl, UpdateDeps, UpdateMsg};
 use crate::{AppWindow, MarkMotion, SetKind, SettingsBridge};
 use flare_settings::pages::DEFAULT_PAGE;
-use flare_settings::window_colours::ACCENT;
+use flare_settings::window_colours::{ACCENT, BACKGROUND, SECONDARY, SURFACE};
 use flare_term::keys::KeyEvent;
 
 /// The line the live tab types; its echo and its output both show it on screen.
@@ -436,6 +436,7 @@ fn saved(cwds: &[String], active: usize) -> SavedTabs {
         tabs: cwds
             .iter()
             .map(|cwd| SavedTab {
+                accounts: Vec::new(),
                 cwd: cwd.clone(),
                 agent: None,
                 remote: None,
@@ -592,6 +593,7 @@ fn is_mark_scene(name: &str) -> bool {
 /// comes back (its saved agent resumes a session, so it shows the loading ring).
 fn mark_tab(folder: &str, agent: Option<AgentKind>) -> SavedTab {
     SavedTab {
+        accounts: Vec::new(),
         cwd: github(folder),
         agent,
         remote: None,
@@ -1270,6 +1272,23 @@ impl Scene {
     /// in-memory store and fixed ports, and everything is driven through its own callbacks.
     pub(crate) fn stage_settings(&self, args: &Args) -> Result<(), String> {
         let scene = args.scene.as_deref().unwrap_or_default();
+        // `--surface` is shown on the Appearance page too: the scene's store is in memory, so this writes nothing.
+        if let Some(surface) = &args.look.surface {
+            SURFACE.set(&self.prefs, Some(surface));
+        }
+        // `--theme` and the other window colours too, so the Appearance page's menus show what the window wears.
+        if let Some(theme) = &args.look.theme {
+            self.prefs.set("flare.term.theme", theme);
+        }
+        for (pref, value) in [
+            (&BACKGROUND, &args.look.background),
+            (&SECONDARY, &args.look.secondary),
+            (&ACCENT, &args.look.accent),
+        ] {
+            if let Some(v) = value {
+                pref.set(&self.prefs, Some(v));
+            }
+        }
         if is_dictation_page_scene(scene) {
             // Base in use, Small at half its download, the rest not downloaded; the question open on the third scene.
             crate::dictation_ctl::scene_page(
@@ -1294,10 +1313,23 @@ impl Scene {
             .borrow_mut()
             .set_machines(crate::machines_page::MachinesPage::new(
                 Arc::new(crate::machines_page::SceneMachinesIo),
-                post,
+                Arc::clone(&post),
             ));
+        // Settings > Accounts shows the scene's accounts (rules 1533 to 1541): placeholder addresses, no file, no
+        // program.
+        let accounts = Rc::new(std::cell::RefCell::new(
+            crate::accounts_page::AccountsHub::new(
+                Arc::new(crate::accounts::FakeIo::sample(std::path::PathBuf::from(
+                    "scene-profile",
+                ))),
+                post,
+            ),
+        ));
+        accounts.borrow().start();
+        settings.borrow_mut().set_accounts(Rc::clone(&accounts));
         {
             let mut ctl = self.ctl.borrow_mut();
+            ctl.set_accounts(accounts);
             ctl.set_settings(settings);
             ctl.model_mut().open_settings();
             ctl.refresh();
@@ -1331,7 +1363,7 @@ impl Scene {
         let bridge = self.app.global::<SettingsBridge>();
         bridge.invoke_page_chosen(page.as_str().into());
         self.settle(4);
-        if page == "machines" {
+        if page == "machines" || page == "accounts" {
             // The page's read and its checks answer on workers: take them in before the picture.
             let until = Instant::now() + Duration::from_secs(2);
             while Instant::now() < until {
@@ -1372,19 +1404,6 @@ impl Scene {
             }
             Ok((id, at.map(|v| v as f32)))
         };
-        let cards = bridge.get_wall_cards();
-        let card_id = |chosen: bool, edit: bool| -> Result<SharedString, String> {
-            (0..cards.row_count())
-                .filter_map(|i| cards.row_data(i))
-                .find(|c| if edit { c.edit } else { c.on == chosen })
-                .or_else(|| {
-                    (0..cards.row_count())
-                        .filter_map(|i| cards.row_data(i))
-                        .find(|c| c.on == chosen)
-                })
-                .map(|c| c.id)
-                .ok_or_else(|| format!("the {page} page has no theme wall"))
-        };
         match args.settings_open {
             SettingsOpen::None => {}
             SettingsOpen::Select => {
@@ -1392,32 +1411,86 @@ impl Scene {
                 bridge.invoke_select_open_request(id.as_str().into(), a[0], a[1], a[2], a[3]);
             }
             SettingsOpen::Picker => {
-                let (id, a) = anchor(SetKind::Colour, "colour")?;
-                // The scene stands for a click on the swatch (the Prism Terminal capture clicks).
                 self.app
                     .global::<crate::PickerOpening>()
                     .set_by_pointer(true);
-                bridge.invoke_colour_swatch(id.as_str().into(), a[0], a[1], a[2], a[3]);
+                if settings_scene::first_row_of(&self.app, SetKind::Colour).is_some() {
+                    let (id, a) = anchor(SetKind::Colour, "colour")?;
+                    // The scene stands for a click on the swatch (the Prism Terminal capture clicks).
+                    bridge.invoke_colour_swatch(id.as_str().into(), a[0], a[1], a[2], a[3]);
+                } else {
+                    // The Appearance page's colours are menus (rule 1756): Custom in the first opens the picker.
+                    let (id, a) = anchor(SetKind::ColourMenu, "colour menu")?;
+                    bridge.invoke_select_open_request(id.as_str().into(), a[0], a[1], a[2], a[3]);
+                    bridge.invoke_select_chosen("custom".into());
+                }
             }
-            SettingsOpen::Editor => bridge.invoke_wall_edit(card_id(true, true)?),
+            SettingsOpen::ColourMenu => {
+                let id = "window-accent";
+                let mut at = settings_scene::control_anchor(
+                    &self.app,
+                    css,
+                    f64::from(self.scale),
+                    id,
+                    SetKind::ColourMenu,
+                )
+                .ok_or_else(|| format!("the {page} page has no Accent colour menu"))?;
+                if let Some(y) = settings_scene::reveal_scroll(&self.app, css, at) {
+                    bridge.set_scroll_y(y);
+                    self.settle(2);
+                    at = settings_scene::control_anchor(
+                        &self.app,
+                        css,
+                        f64::from(self.scale),
+                        id,
+                        SetKind::ColourMenu,
+                    )
+                    .ok_or_else(|| "the settings view has not been laid out".to_string())?;
+                }
+                let a = at.map(|v| v as f32);
+                bridge.invoke_select_open_request(id.into(), a[0], a[1], a[2], a[3]);
+            }
+            // Edit all colours (rule 1752): the editor on the theme in force.
+            SettingsOpen::Editor => {
+                use flare_settings::page::appearance::{EDIT_BUTTON, EDIT_ROW};
+                if settings_scene::row_of(&self.app, EDIT_ROW).is_none() {
+                    return Err(format!("the {page} page has no Edit all colours"));
+                }
+                bridge.invoke_row_button(EDIT_ROW.into(), EDIT_BUTTON.into());
+            }
             SettingsOpen::Ask => {
+                // The accent paints the question's Save as Custom; an unsaved mark colour is what asks, since a
+                // switch keeps the window colour picks (rule 1775).
                 ACCENT.set(&self.prefs, Some(settings_scene::DIRTY_ACCENT));
+                LookStore::new(self.prefs.clone()).set_agent_colour(
+                    flare_settings::look::AgentColourState::Working,
+                    settings_scene::DIRTY_ACCENT,
+                );
                 self.settle(4);
-                bridge.invoke_wall_pick(card_id(false, false)?);
+                // Another theme from the Theme menu (rule 1751), as a pick there does.
+                let Some(row) = settings_scene::row_of(&self.app, "term-theme") else {
+                    return Err(format!("the {page} page has no Theme menu"));
+                };
+                let other = flare_theme::listed::LISTED_THEMES
+                    .iter()
+                    .find(|id| **id != row.value.as_str())
+                    .ok_or("no other theme to pick")?;
+                let a = settings_scene::control_anchor(
+                    &self.app,
+                    css,
+                    f64::from(self.scale),
+                    "term-theme",
+                    SetKind::Select,
+                )
+                .ok_or_else(|| "the settings view has not been laid out".to_string())?
+                .map(|v| v as f32);
+                bridge.invoke_select_open_request("term-theme".into(), a[0], a[1], a[2], a[3]);
+                bridge.invoke_select_chosen((*other).into());
                 if !bridge.get_ask_open() {
                     return Err("the switch question did not open".to_string());
                 }
             }
             SettingsOpen::Help => self.term_key("F1", "F1", false),
-            SettingsOpen::WallExpanded => {
-                if cards.row_count() == 0 {
-                    return Err(format!("the {page} page has no theme wall"));
-                }
-                bridge.invoke_wall_toggle();
-                // The opened wall reaches below the first screen: both captures scroll the same
-                // distance, so the cards the toggle revealed are in the picture.
-                bridge.set_scroll_y(settings_scene::WALL_SCROLL);
-            }
         }
         match scene {
             "dictation-page-models" | "dictation-page-ask" => {
@@ -1705,23 +1778,48 @@ impl Scene {
     }
 
     /// The pill scenes: the window's own pill properties, as `dictation_ctl` feeds them, over the front tab. The
-    /// spinner is pinned to its start and the clock runs on so the pill's fade and the bars have settled.
+    /// spinner is pinned to its start and the clock runs on so the chip's enter has settled. The blob is the one the
+    /// frame clock would draw for the face (`tape::blob_look`), its level held steady.
     fn stage_pill(&self, name: &str) -> Result<(), String> {
+        use flare_dictation::tape::{BlobLevel, ChipFace, blob_look};
         let app = &self.app;
+        use crate::dictation_widget::{TAB_LIFT, blob_cap, chip_blob};
+        let light = app.global::<crate::Theme>().get_light();
+        let scale = app.window().scale_factor();
+        let blob = |face: ChipFace, starting: bool, level: f32, face_ms: f64| {
+            chip_blob(
+                &blob_look(
+                    face,
+                    starting,
+                    &BlobLevel::steady(level),
+                    1200.0,
+                    face_ms,
+                    false,
+                ),
+                light,
+                scale,
+                blob_cap(TAB_LIFT),
+            )
+        };
         match name {
             "dictation-pill-listening" => {
-                app.set_dict_phase(1);
+                app.set_dict_face(1);
                 app.set_dict_live_text("the newest words of a long sentence".into());
-                app.set_dict_level(0.5);
+                app.set_dict_blob(blob(ChipFace::Listening, false, 0.6, 0.0));
             }
             "dictation-pill-starting" => {
-                app.set_dict_phase(1);
+                app.set_dict_face(1);
                 app.set_dict_starting(true);
+                app.set_dict_blob(blob(ChipFace::Listening, true, 0.0, 0.0));
             }
-            "dictation-pill-transcribing" => app.set_dict_phase(2),
+            "dictation-pill-transcribing" => {
+                app.set_dict_face(2);
+                app.set_dict_blob(blob(ChipFace::Working, false, 0.0, 0.0));
+            }
             "dictation-pill-message" => {
-                app.set_dict_phase(3);
-                app.set_dict_message("Typed into the tab in front".into());
+                app.set_dict_face(4);
+                app.set_dict_blob(blob(ChipFace::Kept, false, 0.0, 900.0));
+                app.set_dict_note("That tab has closed, copied".into());
             }
             _ => return Err(format!("no dictation pill scene '{name}'")),
         }
@@ -1855,11 +1953,14 @@ impl Scene {
                 self.type_text("pri");
             }
             "sidebar-collapsed" => {
-                // The pointer at the left edge opens the slid-out sidebar after its delay, and
-                // the slide (240 ms) runs to its end.
-                self.ctl.borrow_mut().on_cursor(8.0, 120.0);
+                // The pointer at the left edge (the 6 DIP zone) opens the slid-out sidebar after its
+                // delay, and the slide (240 ms) runs to its end.
+                self.ctl.borrow_mut().on_cursor(3.0, 120.0);
                 self.advance(100);
                 self.ctl.borrow_mut().tick();
+                // Back on the first row where the scene has always held the pointer: a shown
+                // sidebar stays while the pointer is on it.
+                self.ctl.borrow_mut().on_cursor(8.0, 120.0);
                 self.advance(240);
             }
             "menu-places" => {
@@ -1919,7 +2020,15 @@ pub fn run_scene(args: &Args) -> Result<(), String> {
         return write_badge_sheet(path);
     }
     if crate::dictation_scenes::is_component_scene(name) {
-        let (w, h, rgba) = crate::dictation_scenes::render(name, args.scale)?;
+        // A widget scene with `--theme`: the inks the main window would hand over in that theme (N32).
+        let inks = if args.look.theme.is_some() && name.starts_with("dictation-widget-") {
+            let (saved, prep) = setup("dictation-pill-listening");
+            let scene = Scene::build_with(args, saved, prep, false, false)?;
+            Some(crate::dictation_widget::inks_of(&scene.app))
+        } else {
+            None
+        };
+        let (w, h, rgba) = crate::dictation_scenes::render_with(name, args.scale, true, inks)?;
         write_png(path, w, h, &rgba)?;
         println!("screenshot: {}", path.display());
         return Ok(());

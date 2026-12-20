@@ -19,7 +19,8 @@ for the agent's own tab; plugins phase 3 lets a plugin that holds `tabs` name an
 plugins phase 5 adds `session.read`, `tabs.input`, `storage.get` and `storage.set`; plugins phase 6 adds `bar.show`,
 `bar.hide` and `view.audio`; the 3D viewer (issue #36) adds `view.model`; the agent motions (2026-10-26) add `agents.motion.set` and `agents.motion.clear`; the `fill` permission (2026-10-28) adds
 `browser.fill`, `browser.fill.page` and `secret.ask`, and the `tool` event to a plugin's helper (`secret.result` and `secret.ask`'s `verify`, 2026-11-16, rule 1274); the plugin notice (2026-11-17,
-rule 1275) adds `notice.show` under `actions`. Remote sessions PR 1
+rule 1275) adds `notice.show` under `actions`; game mode (2026-12-16, rules 1680 and 1682) adds `chrome.tint` (`chrome`)
+and `limits.set` and `limits.clear` (`limits`). Remote sessions PR 1
 (2026-11-12) adds the remote link in `flare-ctl` only: the stdio transport, the `remote` grant and `remote.hello` (section
 1 "Remote link", section 4, section 5 `remote.hello`); remote sessions PR 2 (2026-11-12) adds `flare --serve-remote` (the
 host's bridge), the `bridge` grant and `remote.open`, `remote.ls`, `remote.tabs`, `remote.attach`, `remote.detach`,
@@ -31,7 +32,9 @@ viewer"), with no new method; remote sessions PR 4 (2026-11-12) adds `remote.sta
 `host_not_ready` answer to `remote.hello` (section 1 "The serve process"); remote sessions PR 6 (2026-11-12) adds
 `remote.fetch` and `remote.put` (section 5 "remote.*") and the viewer's file work (section 1 "The viewer"); remote sessions
 PR 7 (2026-11-12) adds `os` to `remote.hello`'s answer, `sized` to `remote.status`'s tabs and `~` (the host's home) to
-`remote.open`, and the viewer's conversation poll and size takeover (section 1 "The viewer", section 5). Each method below says which stage owns its behaviour;
+`remote.open`, and the viewer's conversation poll and size takeover (section 1 "The viewer", section 5). The question
+bridge (2026-12-05) adds the pending `question` to the wide `tabs.list` and `convo.question` (phases 1 and 2), and
+`tabs.answer`, `tabs.send` and the question's `digest` and `answers` (session bridge phase 3). Each method below says which stage owns its behaviour;
 the names, params and grants are fixed now.
 
 Design: `../superpowers/specs/2026-10-21-surfaces-design.md` (section "Control channel").
@@ -179,7 +182,9 @@ Design: `../superpowers/specs/2026-10-21-surfaces-design.md` (section "Control c
     snapshot instead), with the agent's signals taken out of what it catches up on (rule 289). Then, one call at a time:
     the typing as `remote.input` calls (each within 1024 intents and 64 KB, a long paste cut on character boundaries;
     a mouse motion right after a motion takes its place, a call of motion alone waits 40 ms after the last one, and a
-    mouse event is never kept while the link is down, rule 1317),
+    mouse event is never kept while the link is down, rule 1317; on a PC, over a tab where a `mac` host's
+    `remote.status` names `claude`, the notches go as the wheel reports that scroll the rows a Claude on this PC would,
+    at most 100 a call and a call at the earliest 45 ms after the answer to the last one, rule 1616),
     the last size asked as one `remote.resize`, and a `remote.output {since}` poll every 30 ms while output flows,
     backing off to 250 ms when idle, and a `remote.status {}` poll every 1.5 s (the first at once after each attach;
     remote sessions PR 4). The tab's own entry in the answer is handed to the window when it changed (the first after
@@ -369,24 +374,30 @@ so without `tabs` it can name none (`forbidden`) and with it, it must name one (
 | `browser.open` ... `browser.wait` | yes (its own tab's panel only) | `browser` | yes |
 | `browser.eval` | only if the user switched "Let agents run scripts in pages" on (read at every request) | `browser` and `eval` | yes |
 | `convo.state` | yes (its own tab) | `convo` | yes |
+| `convo.question` | yes (its own tab; its hooks report what it is about to ask) | none: `Grant::may_call` refuses it to every pipe grant but the agent, and the dispatcher again | no (the agent only) |
 | `tabs.badge.set`, `tabs.badge.clear`, `tabs.progress.set`, `tabs.progress.clear` | yes (its own tab) | `decorate` (a `mod.json` cannot ask for it: not in `ASKABLE_V1`); any tab with `tabs` too | yes |
 | `sidebar.set` | no | `sidebar` | yes |
 | `actions.set` | no | `actions` | yes |
 | `notice.show` | **no** | `actions` (the answer to the plugin's own click; its own namespace `Notice`) | yes |
 | `session.read` | **no** | `sessions` | yes |
 | `tabs.input` | **no** (rules 2 and 188) | `input` (a `mod.json` cannot ask for it) | yes |
+| `tabs.answer`, `tabs.send` | **no** (rule S3) | `input`, `tabs` and `sessions` together (`Grant::may_answer`, rule 1444) | yes |
 | `storage.get`, `storage.set` | **no** | (always, a protocol 2 plugin's own store; a protocol 1 mod is refused by the dispatcher) | yes |
 | `bar.show`, `bar.hide` | **no** | `bar` | yes |
 | `agents.motion.set`, `agents.motion.clear` | **no** | `agent-looks` (a `mod.json` cannot ask for it) | yes |
+| `chrome.tint` | **no** | `chrome` (a `mod.json` cannot ask for it) | yes |
+| `limits.set`, `limits.clear` | **no** | `limits` (a `mod.json` cannot ask for it) | yes |
 | `browser.fill`, `browser.fill.page`, `secret.ask`, `secret.result` | **no** (the values must never reach the agent) | `fill` (a `mod.json` cannot ask for it; `browser` does not open them) | yes |
 | `tools.respond` | no | `tools` | yes |
 | `mods.tools`, `mods.call` | yes | **no** | yes |
 | `shell.input`, `settings.set`, `mods.enable` | **no** | **no** | yes |
 | `remote.hello` (the `remote` grant's row: it is **no** in every other one, and for `bridge`) | **no** | **no** (no permission opens it) | yes |
-| `remote.open`, `remote.ls`, `remote.tabs`, `remote.attach`, `remote.detach`, `remote.input`, `remote.resize`, `remote.output`, `remote.snapshot`, `remote.close`, `remote.status`, `remote.convo`, `remote.fetch`, `remote.put` (the `remote` and `bridge` grants' rows: **no** in every other one) | **no** | **no** (no permission opens it) | yes |
+| `remote.open`, `remote.ls`, `remote.tabs`, `remote.attach`, `remote.detach`, `remote.input`, `remote.resize`, `remote.output`, `remote.snapshot`, `remote.close`, `remote.status`, `remote.convo`, `remote.fetch`, `remote.put`, `remote.compact` (the `remote` and `bridge` grants' rows: **no** in every other one) | **no** | **no** (no permission opens it) | yes |
 | `open.remote` (remote sessions PR 5; **no** for `remote` and `bridge`) | yes, with no prompt (owner decision); the tab it opens takes no typing from it (rule 299) | **no** (no permission opens it) | yes |
 | `device.list`, `device.boot`, `device.shutdown`, `device.look`, `device.ui`, `device.tap`, `device.swipe`, `device.type`, `device.press`, `device.launch`, `device.install`, `device.state` (device panel PR 5, rule 1322; **no** for `remote` and `bridge`) | yes (its own tab's device panel only) | **no** (no permission opens it, so plugins have no device access) | **no** (the person drives the panel directly) |
 | `install.staged` (2026-11-20; **no** for `remote` and `bridge`) | yes; it arms the install, which waits for every agent to be idle (rule 1326) | **no** (no permission opens it) | yes |
+| `usage.report` (2026-11-30, issue #354; **no** for `remote` and `bridge`) | yes, for its own tab only (a tab token; rule 1401) | **no** (no permission opens it; `decorate` does not) | **no** (the dispatcher answers `forbidden`: it has no tab) |
+| `accounts.login` (2026-12-14, issue #402; **no** for `remote` and `bridge`) | yes, for its own tab only (a tab token; rule 1604); it only opens a sign-in the person does | **no** (no permission opens it) | **no** (the dispatcher answers `forbidden`: it has no tab) |
 
 **Rule S3** is the last row and the `agent` column: the agent can show content and drive its panel
 browser, and open a tab that shows a session on another machine (`open.remote`, rule 299, amending rule 188). It
@@ -454,6 +465,60 @@ A plugin that holds `tabs` (plugins phase 3) gets every shell tab, in strip orde
 "session": string|null, "panel": string|null}`. `panel` is what the tab's open panel shows: `browser` for the web
 panel, else its kind (`image`, `text`, `changes`, `app`, `mod:<id>`), null when none is open. The same object
 is the `tab` of every `tabs` event a plugin page hears (`plugins.md`, "Events").
+
+A plugin that holds `sessions` as well (question bridge, phase 1, 2026-12-05, rule 1440; `Grant::may_read_questions`)
+also gets, on each tab whose `state` is `question`, a `question` object. Never on a `tabs` or `agent` event, never for a
+plugin without `sessions`, never for the agent (rule S3):
+`{"id": string, "kind": "choice"|"permission"|"review"|"unknown", "text"?: string, "tool"?: string, "detail"?: string,
+"options"?: [{"label": string, "description"?: string}], "multi"?: bool}`.
+
+- `id`: `q` and 16 hex digits, a hash of the tab, the time its question state began and a count Flare takes anew when
+  a question state begins and when the words on screen (the widget's question or the permission line) change to other
+  words in it. It holds while the
+  same question shows: before the screen is read and after, on the review screen, and when a hook report comes later.
+  The next of several questions, the next prompt with another line, or the same words asked again in a new question
+  state is a new id. Two permission prompts with the same line and no hook of any kind between them share an id: the id
+  alone does not prove which prompt shows.
+- `kind`: `choice` while the AskUserQuestion widget shows a question (`text` is its words), `review` on its "Review your
+  answers" screen, `permission` while a permission prompt shows (`text` is its "Do you want to ...?" line), `unknown`
+  when the tab asks and neither is on the screen (also for about 150 ms after a question state begins on a local tab,
+  until Flare has looked at the screen again). A hook report (below) can turn `unknown` into `permission` or
+  `choice`, with its `tool` only: no `text`, `detail` or `options` that the screen has not backed.
+- `tool`, `detail` (phase 2, from the agent's own hooks through `convo.question`): the tool a permission prompt is about
+  and a short preview of its input (a shell tool's command, a file tool's path, a web tool's address or search, else the
+  input's JSON cut at 300 characters, which is all of a short input). `detail` comes only while the screen shows the
+  permission prompt. `tool` is `AskUserQuestion` for a question widget the hooks reported. The choices a permission
+  prompt shows are not in the hooks' input, so a permission prompt has no `options`.
+- `options`, `multi` (phase 2): the AskUserQuestion's options for the question on screen, only when its words match
+  exactly one question the hooks reported: options are never guessed.
+- A remote viewer tab gives the host's widget words only: its permission prompt and review read `unknown`, and `tool`,
+  `detail` and `options` never come (the hooks run on the host). Its words are what this machine's screen already shows
+  of that tab, and `session.read` answers for a viewer tab too, so `sessions` covers them.
+- Every string is cleaned (one line, no control or invisible character) and cut at 500 characters (`text`, `detail`),
+  100 (`tool`), 200 (`label`) or 300 (`description`), a cut ending in `...`. At most 4 questions and 10 options are kept.
+- `digest`, `answers` (session bridge phase 3, rule 1445): read off the tab's live rows when the list is made, only when
+  they show a prompt of the question's `kind` with its `text`, and never for a remote tab. `digest` is `d` and 16 hex
+  digits, a hash keyed with a random key for each run (SipHash) of the prompt's rows (its words, the command or file
+  it is about, its numbered choices; the cursor mark and spacing left out). A permission box is read from its top
+  border (a solid rule from the first column) to its last choice; with no border on screen, or a box taller than 120
+  rows, there is no digest. `tabs.answer` names it. `screen` (2026-12-05, review of PR #369) holds those same rows
+  (blank ones dropped, each cut at 400 characters): decide on these, not on the hooks' `detail`, which is a cut preview
+  that only time pairs with the prompt. `detail_cut` is true when `detail` was cut. `answers`, on a permission prompt
+  only, lists what its choices allow: `allow_once` when one choice reads exactly "Yes", `deny` when one starts with
+  "No".
+- The review (`kind` `review`, session bridge forms 2026-12-06, rule 1503) has a `digest` and `screen` too: its rows
+  from the tab row to its last choice, the answers listed among them. With the hooks' report it has `questions`, the
+  form's question words, and `headers`, their tab labels (a review answer checks the review lists only those: Claude Code
+  2.1.301 lists answers by question words, 2.1.351 by tab label, rule 1683).
+- Forms (session bridge forms 2026-12-06, rules 1504 and 1505), on a `choice` or `review` whose form page Flare reads
+  whole: `form` (`f` and 16 hex, a keyed digest of the tab labels: the same on every page of one form, another for
+  another form), `tabs` (`[{label, answered}]`, `answered` when its box is `☒`, or on Claude Code 2.1.351 when its label
+  ends in `✔`). On a `choice` the hooks matched:
+  `index` and `total` (which of how many questions, 1-based, kept only when `total` equals the tabs on screen); with
+  `multi` true `ticked` (the options ticked now); with `multi` false `typed_answer` (true when its "Type something" row
+  ("Type something else" on 2.1.351) is on screen and empty). On a `review`: `review_answers` (`[{question, answer}]` as
+  listed; `question` is the tab label on 2.1.351), `complete` (true only when no
+  warning shows, every tab is answered and one non-empty answer is listed for each, rule 1508) and `actions` (`submit` only when complete, and `cancel`).
 
 ### tabs.badge.set, tabs.badge.clear, tabs.progress.set, tabs.progress.clear (plugins phase 1)
 
@@ -523,6 +588,92 @@ checks the tab, the plugin's generation and its `input` again before the paste a
 `bad_params` (a field that is not one, a text refused, a bad key), `forbidden` (no permission, a tab the plugin may not
 see, the agent, a protocol 1 mod's store), `no_tab`, `rate_limited`, `too_large`, `unauthorized` (switched off since
 the call was checked), `unavailable` (the tab's shell is not running, a transcript that cannot be read).
+
+### tabs.answer, tabs.send (session bridge phase 3, 2026-12-05)
+
+Namespace `Input`, and only for a plugin that holds `input`, `tabs` and `sessions` together (`Grant::may_answer`,
+checked by the pipe, the dispatcher and the window). The agent never may (rule S3). Listed in `capabilities` when the
+run has a mods hub. A caller far away (a ChatGPT dot through a tunnel) may have asked nobody before it writes, so
+Flare holds every gate itself, and checks again on the window, just before a key is written, what can have changed.
+Design: `research/chatgpt-dots/2026-12-05-claude-session-bridge.md`. Owner decisions 2026-12-05 (Max): a plugin may
+answer both kinds of question and send messages, with no per-action approval in Flare.
+
+| Method | Params | Result |
+|---|---|---|
+| `tabs.answer` | `tab`, `id` and `digest` (as `tabs.list` gave them), `kind` (`permission`, `choice` or `review`); for `permission` `answer` (`allow_once` or `deny`) and `tool` (as listed); for `choice` exactly one of `index` (1 to 9), `label`, `labels` (1 to 10 options' words, a question with `multi` true) and `text` (a typed answer, a question with `multi` false: one line of at most 500 characters, the rules of `tabs.send`); for `review` `action` (`submit` or `cancel`) and `form` (as listed) | `{answered: true, key, label}`: the digit pressed and the words of the choice it picked; for `labels`, `text` and `review` `{answered: true, keys, picked, now}`: how many keys, what was given, and the page now (`{page: question, text}`, `{page: review}` or `{page: none}`) |
+| `tabs.send` | `tab`, `text` (1 to 2000 characters, one line) | `{typed: true, enter}` once the paste is written; the Enter follows 300 ms later |
+
+`tabs.answer` (rules 1445 to 1447) presses one digit, as a key, never a paste (`PluginInput::Choose`), and only when:
+the tab is a strip shell tab of this machine (never remote or hidden) where Claude runs; the plugin is still on in the
+generation that was checked; the run keeps an actions log; the tab's pending question still has `id` and is of `kind`;
+the live rows show a prompt of that kind with the listed `text` whose digest is `digest` (so an answer never lands in
+the next prompt, even one with the same line and tool); that prompt (tab, `id`, `digest`) was not answered before;
+nothing was typed into the tab in the last second (its screen may not show the last key's result yet); for a
+permission prompt, the hooks' `tool` is `tool`; and for a choice, the hooks do not report it as taking several answers. The key is chosen from the words of the choices
+on screen, never from a number the caller gives: `allow_once` is the one choice that reads exactly "Yes", `deny` the one
+that starts with "No"; a choice that allows more ("Yes, and don't ask again ...", "... during this session",
+"auto-accept") is never pressed, whatever its number. A `choice` is one of the options the hooks reported for the
+question on screen, by number or exact words, and only while the options on screen start with exactly those words;
+Claude Code's own rows ("Type something.", "Chat about this") are never picked by a digit, a question with check boxes
+(several answers) takes `labels` instead, and a digit is pressed only while the cursor stands on a reported option (on
+the "Type something" row a digit would be typed into it: `busy`). `unknown` cannot be answered.
+
+Form answers (session bridge forms 2026-12-06, rules 1500 to 1511 and 1683): `labels`, `text` and `review` pass every check
+above (the digest, the id, answered once, the quiet second), then Flare reads the form's page and plans every key from
+that one reading (`flare_agent::form_widget`), each with what the screen must show after it:
+- `labels`: each option to tick is reached with Down or Up and ticked with Space; one already ticked gets no key; an
+  option or the "Type something" row ticked on screen that was not named refuses the whole answer (Flare never unticks);
+  a name that is not one reported option is refused. Then Right moves to the next page (Claude Code 2.1.301), or the
+  cursor goes down onto "Next" and Enter presses it (2.1.351: Right leaves only from an option's row). On a 2.1.351 form
+  of one question that row is "Submit", and Enter sends the answer (there is no review).
+- `text`: the cursor is moved onto the empty "Type something" row, the first character typed alone as a key, the rest
+  only once the row shows exactly it, and Enter pressed once that row shows exactly the text (wrapped rows joined).
+  Refused on a question with check boxes, when the row already holds words, and for a text that starts with a digit or
+  a space (rule 1509).
+- `review`: only on the review of the same form (`form` matches, every question listed is one the hooks reported), the
+  cursor moved onto the review's own "Submit answers" or "Cancel" row, then Enter. `submit` is refused unless the review reads
+  as complete. "Chat about this" is never reached.
+The whole plan (its keys in words, what was given, the digest, the rows) is one `answer` line in the actions log before
+the first key, and the prompt is remembered as answered. The call's thread then looks every 120 ms: the tab, the
+plugin and Claude are checked again, nobody else typed since the last key, and the screen shows that key's result
+before the next key is pressed. The screen from before the key is waited on (at most about 1.5 s a key, 12 s in all);
+anything else stops the answer (`not_found`, "stopped after N of M keys"), nothing more is pressed, and an
+`answer-stopped` line with `pressed` goes to the actions log and the refused log. The last key is done only on another
+readable page, or with Claude's prompt box up; an unreadable screen ends as "result unknown". A run nobody steps any more is logged `answer-stopped` at the next answer, send or input, or when the plugin
+is turned off (rule 1511). A finished answer is an `answer-done` line. A question or form page counts only while its
+widget is the lowest thing on screen: rows under its hint (such as a permission box) give no prompt (rule 1507). While an answer runs the tab
+takes no other `tabs.answer`, `tabs.send` or `tabs.input` from a plugin (`busy`).
+While Flare types a command of its own into the tab (a Remote Control tick, a Compact, an End; rule 1800), `tabs.send`
+and `tabs.input` are `busy` too. Notes on an option, a typed answer on a
+question with check boxes and "Chat about this" are not supported.
+
+`tabs.send` (rule 1448) types the text as a paste into a tab whose agent is Claude, neither working nor asking, with
+Claude's prompt box on screen and empty. Refused: any control character (Flare presses the Enter itself), any
+invisible character (`flare_ctl::text::invisible`: zero-width, direction marks, the byte-order mark, tags, variation
+selectors, so an emoji with one too), more than 2000 characters, and a text that starts with `/`, `!` or `#` (a slash
+command, bash mode or a memory, not a message). Its Enter is pressed only if Claude still runs there and neither works
+nor asks, and the box now holds the text (the same characters once white space is left out, or Claude Code's
+`[Pasted text #n ...]` stand-in).
+
+Logs (rule 1449). An answer or send that is carried out is a line in `<profile>\plugins-logs\<id>.actions.log`,
+written BEFORE the key or the paste; if the line cannot be written, nothing is pressed (`unavailable`). A run without a
+logs folder answers and sends nothing. The line is `{at (ms), plugin, tab, title, action, what, done}`, and for an
+answer `key`, `label`, `digest`, `detail` and `screen` (the rows that were approved); `what` holds a whole message. The
+Enter of a send is a line too, pressed or not (`send-enter`). Every refusal, the window's and the call thread's (a bad
+param, a refused text, `rate_limited`, at most a burst of 10 then 1 a second per plugin), is a line in
+`<id>.refused.log`. The actions log moves to `.log.1` past 4 MB, the refused log past 256 KB, so a flood of refused
+calls never pushes a real action out. A call the channel refuses before the method runs (a plugin without the three
+permissions, the agent) has no line. No token is ever in a log.
+
+Limits: `tabs.answer` 2 a second per plugin, and one at a time per tab (burst 1, 2 a second); `tabs.send` 2 a second
+per plugin and shares `tabs.input`'s 2 a second per tab (`rate_limited`). When the rate table is full only buckets
+that have refilled are dropped; a live one is never reset, and a new name is `rate_limited` instead.
+Errors: `bad_params` (a field that is not one, a refused text, an answer that is not `allow_once` or `deny`, no choice
+that may be pressed, a tab where Claude does not run), `forbidden` (not `input`, `tabs` and `sessions`, the agent),
+`no_tab`, `not_found` (the tab asks nothing, or not the listed question or prompt, or that prompt was answered
+already), `busy` (the agent works or asks, the prompt box is not up and empty, the tab was typed into in the last
+second), `unauthorized` (switched off since the call was checked), `unavailable` (a remote tab, a shell not running, no
+actions log or a line that could not be written).
 
 ### bar.show, bar.hide (plugins phase 6)
 
@@ -603,6 +754,36 @@ in the tab, a mini-app or a plugin's page, a page not up in a browser), `busy` (
 `rate_limited` (6 asks a minute per plugin, `browser.fill` and `secret.ask` together; a refused ask counts),
 `interrupted` (the page moved to another address before it was filled), `unavailable` (the page could not be filled),
 `timeout`, `unauthorized` (the plugin was turned off while asking).
+
+### chrome.tint (the top bar's tint, 2026-12-16, rule 1680)
+
+Namespace `Chrome` (permission `chrome`); the agent never enters it and the dispatcher refuses any caller that is not a
+plugin. Listed in `capabilities` when the run has a mods hub. The contract is in `plugins.md` ("The top bar's tint and
+the tabs' limits").
+
+| Method | Params | Result |
+|---|---|---|
+| `chrome.tint` | exactly one of `color` (`"accent"`, `"warn"` or `"danger"`: a name of Flare's, never a hex) or `off: true` | `{color}`: the tint in force now (this one); for `off`, `{cleared, color}`: whether the plugin had one, and the tint in force now (an older one of another plugin, or `null`) |
+
+One tint per plugin; the newest wins, and a plugin turned off (or whose background page ended) takes its tint with it.
+10 changes a second per plugin (`rate_limited`). Errors: `bad_params` (a colour not on the list, both or neither of
+`color` and `off`, a field that is not one), `forbidden` (no permission, the agent, a protocol 1 mod), `rate_limited`,
+`unauthorized` (switched off since the call was checked).
+
+### limits.set, limits.clear (the tabs' limits, 2026-12-16, rule 1682)
+
+Namespace `Limits` (permission `limits`); the agent never enters it and the dispatcher refuses any caller that is not a
+plugin. Listed in `capabilities` when the run has a mods hub.
+
+| Method | Params | Result |
+|---|---|---|
+| `limits.set` | `cpu`: a whole number from 5 to 100, the CPU cap in percent of the machine | `{cpu}`: the limit in force now (this one) |
+| `limits.clear` | none | `{cleared, cpu}`: whether the plugin had a limit, and the limit in force now (an older one of another plugin, or `null`) |
+
+One limit per plugin; the newest wins, and a plugin turned off (or whose background page ended) takes its limit with
+it. Flare applies and lifts the limit on a worker of its own, so the answer comes before every program is held.
+2 changes a second per plugin (`rate_limited`). Errors: `bad_params`, `forbidden`, `rate_limited`, `unauthorized`,
+`unavailable` (not Windows: "Limits on the tabs' programs are on Windows only.", checked before the window is asked).
 
 ### notice.show (the plugin notice, 2026-11-17, rule 1275)
 
@@ -795,14 +976,21 @@ its next frame (a menu opening, a switch flipping, a banner leaving) never happe
 browser yet (`unavailable`: "the page is not ready yet"). One call runs on a page at a time (a second answers
 `unavailable`, "another browser call is still running on this page").
 
+A page's dialog (`alert`, `confirm`, `prompt`, the leave-page question; rule 1781) stops the page. When it is the agent's (it
+came while the agent used the page, or within `AGENT_OWNS_MS`, 60 s, of its last call or answer, unless the person used the
+page since), the call that raised it and every later call answer `unavailable` with the words "the page is showing a/an
+<kind> dialog from <site>: "<message>". Nothing else works on the page until it is answered: ...", until `browser.press`
+Enter or Escape answers it, or it is dismissed after 30 s. A navigate, back, forward or reload answers the leave-page
+question Leave by itself. When it is the person's, calls answer `unavailable` saying the person must answer it.
+
 | Method | Params | Result |
 |---|---|---|
 | `browser.open` | `url` | `{"panel": PanelInfo, "url": string, "title": string, "loaded": bool, "status"?: string}` |
 | `browser.navigate` | `url`, or `action`: `back`, `forward`, `reload` | `{"panel", "url", "title", "loaded", "status"?}` |
 | `browser.look` | none | `{"url", "title", "viewport": {"width", "height", "device_scale", "scroll": [x, y]}, "image"?: {"mime": "image/png", "data": base64, "width", "height", "scale"}, "image_error"?: string, "elements": [Element], "truncated": bool}` |
 | `browser.click` | `ref`, or `x` and `y` (CSS pixels); `button` (`left` default, `right`, `middle`); `double` (bool) | `{"clicked": {"x", "y"}}` |
-| `browser.type` | `text` (at most 20000 characters), `ref` (optional; focuses it first) | `{"typed": number}` |
-| `browser.press` | `key` (`Enter`, `Tab`, `Escape`, `Control+a`, ...); `modifiers` (optional list of `Control`, `Alt`, `Shift`, `Meta`) | `{}` |
+| `browser.type` | `text` (at most 20000 characters), `ref` (optional; focuses it first) | `{"typed": number}`; with a prompt dialog up, `{"typed", "dialog": "prompt"}` (the text is kept for the Enter that answers it) |
+| `browser.press` | `key` (`Enter`, `Tab`, `Escape`, `Control+a`, ...); `modifiers` (optional list of `Control`, `Alt`, `Shift`, `Meta`) | `{}`; with a page dialog up, Enter or Escape alone answers it: `{"dialog": "alert" \| "confirm" \| "prompt" \| "leave-page", "answer": "ok" \| "cancel"}` |
 | `browser.scroll` | `dx`, `dy` (CSS pixels, default 0, not both 0), `ref` (optional: scroll over that element) | `{"scrolled": {"x", "y"}}` |
 | `browser.wait` | exactly one of `text`, `selector`, `ms`; `timeout_ms` (default 10000, at most 30000) | `{"met": bool}` |
 | `browser.eval` | `expression` (at most 20000 characters) | `{"value": any, "truncated"?: true}` (grant-gated, S4) |
@@ -895,6 +1083,30 @@ page later. A second call on the same tab while one waits replaces it: the first
 browser is made when the tab comes to the front, and nothing switches tabs. No WebView2 Runtime: `unavailable`
 with the download link in the message (the panel shows it too). `panel.changed` follows every address the
 page moves to.
+
+### convo.question (question bridge, phase 2)
+
+The agent's own hooks tell Flare what its tab is about to ask (2026-12-05, rule 1442). `flare-mcp --hook-context
+--question` runs as the `PermissionRequest` hook (every tool) and as the `PreToolUse` hook of `AskUserQuestion`, reads the
+hook's input (`tool_name`, `tool_input`, `hook_event_name`, from Claude Code's hooks reference), sends this call and
+prints nothing, so it never decides: Claude Code asks the person as always.
+
+Params: `{"kind": "permission", "tool": string, "detail"?: string}` or `{"kind": "choice", "questions": [{"text":
+string, "options": [{"label": string, "description"?: string}], "multi"?: bool}]}`. Result: `{}`.
+
+- The agent grant only, for the connection's own tab: no other grant may call it, so `hello` never lists it for a
+  plugin, and a plugin that holds `convo` is refused (`forbidden`). It is write only: nothing is read back, so rule S3
+  stands.
+- Any process in the tab holds its token, so Flare cleans and caps every field again on the call's worker, as the
+  `question` object of `tabs.list` says. A report with nothing usable is `bad_params`.
+- The hook sends a short preview of a tool's input (300 characters): one field of a known tool, else the input's JSON
+  cut, which is all of a short input. It reads up to 32 MiB of hook input; an input cut there sends nothing.
+- A report is paired with one appearance of the question: it must come at most 5 s before the question state begins,
+  and it goes when the question goes. A report no question followed (a prompt another hook allowed) expires; a
+  permission report also goes at the next state hook other than `question` (asking or not), and when the permission
+  line on screen changes to another line. A different report while one is held (prompts queued by parallel
+  tool calls) marks the pair mixed: none of either is given until the question goes.
+- An older Flare answers `unknown_method`, and the hook says nothing.
 
 ### convo.state (stage 6)
 
@@ -1080,6 +1292,13 @@ shell tab of the host. Shared limits are in `crates/flare-ctl/src/remote.rs`.
   screen for it, so the host never asks (2026-11-19, rule 1305; the viewer asks first while the host's status names an
   agent). It never joins the host's Ctrl+Shift+T list. Before 2026-11-19 it closed a strip tab the way a person's close
   does, asking in the host's window while an agent worked (rule 48).
+- `remote.compact {tab}` -> `{tab, result}` (2026-12-13, rule 1581). Compacts the hidden session's Claude the way its
+  own tab menu does: the host's runner types `/compact` only into an idle Claude's empty prompt box, and its Enter only
+  once the box reads exactly `/compact`. `result` is `ok` (typed), `busy` (a turn, a question, a draft, no prompt box,
+  or an End under way: nothing typed) or `not_claude`. It never waits for a turn and never interrupts one. `no_tab` for
+  a tab that is no hidden session. Rides the anchor connection with the typing, and is never sent twice. A host older
+  than 2026-12-13 has no such method (`unknown_method`); the viewer offers the row only to a host whose status says
+  `context`.
 - `remote.find {open_id}` -> `{tab}` (2026-11-19, rule 1307). The hidden session whose `remote.open` carried this
   `open_id`, by its tab id now: after the host's Flare restarted, every hidden session comes back under a new id, and its
   opener finds it again with the open id it saved. Only hidden sessions are searched, never a strip tab or a viewer tab.
@@ -1088,8 +1307,8 @@ shell tab of the host. Shared limits are in `crates/flare-ctl/src/remote.rs`.
   there); `unavailable` while the host has not restored its saved tabs yet (a passing refusal: ask again). It opens and
   follows nothing. A short call, sent once more after a broken pipe connection (it changes nothing). A host older than
   2026-11-19 has no such method (`unknown_method`).
-- `remote.status {}` -> `{tabs: [{tab, state, kind, session, folder, title, sized, working_for?, question_text?,
-  failed?}], seq}` (remote sessions PR 4, rule 294; `sized` PR 7, rule 1193). Every hidden session of the host (2026-11-19, rule 1303; before, every shell tab in strip order), as the host's own
+- `remote.status {}` -> `{tabs: [{tab, state, kind, session, folder, title, sized, context, working_for?,
+  question_text?, failed?}], seq}` (remote sessions PR 4, rule 294; `sized` PR 7, rule 1193). Every hidden session of the host (2026-11-19, rule 1303; before, every shell tab in strip order), as the host's own
   marks say it:
   `state` is one word, `question`, `failed`, `working`, `done` or `idle`, in that order of weight
   (`flare_ctl::remote::TabState`); `kind` the agent the host found (`claude`, `codex`, `agy`, or null); `session` its
@@ -1102,7 +1321,9 @@ shell tab of the host. Shared limits are in `crates/flare-ctl/src/remote.rs`.
   conversation view (rule 1193). `folder` is the tab's folder on the host: the viewer's tab takes it as its folder
   (title and folder line, read by the host's path rules) when it is a safe path (no control or invisible character,
   no UNC form, at most 1024 characters; anything else is ignored whole), so a tab opened in `~` shows the host's real
-  home within a poll (rule 1279). `seq` grows when the answer differs from the last one (while a tab works its
+  home within a poll (rule 1279). `context` (2026-12-13, rule 1581) is how full the tab's Claude context is, a whole
+  percent from 0 to 100 (100: Claude compacts next), or null while not known or with no Claude there. A host that sends
+  the key, null or not, answers `remote.compact`; an older host sends neither. `seq` grows when the answer differs from the last one (while a tab works its
   `working_for` does).
   Polled by the viewer every 1.5 s; a short call, sent once more after a broken pipe connection.
 - `remote.convo {tab, since?}` -> `{tab, entries: [{seq, role, text, tool?, at?}], reset, to}` (remote sessions PR 4,
@@ -1215,6 +1436,35 @@ away: look again), `unavailable` (no Xcode, no device in the panel, still pictur
 `not_found` (a stale ref, a point off the screen, an unknown device), `busy` (booting, another device call running in
 the tab), `retry` (the touch connection dropped), `forbidden` (shutdown or install outside the rules). An input call
 ends early with what it held down let go of. `panel.open` refuses `kind: device` from every caller, naming `device_boot`.
+
+### usage.report (2026-11-30, issue #354, rules 1400 to 1402, 1418 and 1531)
+
+The numbers a Claude Code status line passes on, for the sidebar quick view. `flare-mcp --status-line` sends it (see
+`docs/quick-view.md`); nothing else does. Only a connection with a tab token reaches it, and the tab is that token's tab,
+never a value in the call. Listed in `capabilities` always.
+
+Params, every one optional: `five_hour` and `weekly` (`{used, resets_at}`: `used` a percentage, clamped to 0 to 100;
+`resets_at` Unix seconds, dropped when more than 8 days ahead or more than an hour back). A field that is missing,
+null or not a number is dropped and the kept value stays. Unknown params are ignored, so a newer `flare-mcp` can send
+more to an older Flare. `context` (since 2026-12-12, rule 1531): the tab's context in use, a percentage clamped to 0 to
+100, for that tab's menu row "Compact" only; `null` forgets the tab's last one (Claude Code gives null before the first
+answer and just after a compact); missing or not a number keeps it. It never reaches the quick view (rule 1418). (From
+2026-11-30 to 2026-12-12 `context` was ignored.)
+
+Result, at once: `{}`. `no_tab` when the token's tab is gone. Flare keeps the newest limits for the whole app and each
+tab's context for that tab, in memory only. Timeout: 15 s (`flare-mcp` waits 250 ms).
+
+### accounts.login (2026-12-14, issue #402, rules 1604 and 1605)
+
+"/login" was typed in the Claude of a tab. `flare-mcp --login` sends it, run by the plugin's hooks module
+(`claude-plugin/hooks/login.ts`); nothing else does. The tab is the token's, never a value in the call: any param is
+`bad_params`. Listed in `capabilities` always.
+
+Result, at once, before the account is checked: `{result}`, one of `opening` (a sign-in tab opens: "Sign in again" for a
+login that does not work, else "Add account"), `open` (this account's sign-in runs in a tab, which comes to the front), and for a
+session shown on another machine `here` (its login does not work: Claude's own "/login" renews it) or `elsewhere` (it
+works: add an account in Flare on the machine it runs on). It never names an account. Errors: `no_tab`, and
+`unavailable` before the accounts are read.
 
 ### install.staged (2026-11-20, rule 1326)
 

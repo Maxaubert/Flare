@@ -72,12 +72,14 @@ mod tests {
         for (p, row) in presets().iter().zip(rows) {
             let s = |k: &str| row[k].as_str().unwrap_or_else(|| panic!("{k} of {}", p.id));
             assert_eq!(p.id, s("id"));
-            // The stock theme keeps its saved id but wears Flare's own display name; every other name
-            // is the oracle's.
-            let want_name = if p.id == DEFAULT_TERM_THEME {
-                "Indigo"
-            } else {
-                s("name")
+            // The stock theme keeps its saved id but wears Flare's own display name, and so do the two the
+            // theme menu renames (rule 1751): PT Default is Flare and Catppuccin Mocha is Catppuccin. Every other
+            // name is the oracle's.
+            let want_name = match p.id {
+                DEFAULT_TERM_THEME => "Indigo",
+                "pt-default" => "Flare",
+                "catppuccin-mocha" => "Catppuccin",
+                _ => s("name"),
             };
             assert_eq!(p.name, want_name);
             assert_eq!(p.bg, s("bg"), "{} bg", p.id);

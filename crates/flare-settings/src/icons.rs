@@ -149,6 +149,11 @@ pub fn button_icon_path(name: &str) -> Option<&'static str> {
 /// on its stand) and the plus of its "Add a machine" row (remote sessions PR 7).
 pub const FLARE_ICONS: &[(&str, &str)] = &[
     ("machines", "M3 5h18v11H3zM12 16v4M8 20h8"),
+    // Accounts (rule 1533): a person.
+    (
+        "accounts",
+        "M12 4a4 4 0 1 0 0 8 4 4 0 0 0 0-8ZM4.5 20a7.5 7.5 0 0 1 15 0",
+    ),
     ("plus", "M12 5v14M5 12h14"),
     // The app icon picker's row (rule 1230): an app tile with a flame in it.
     (
@@ -157,15 +162,35 @@ pub const FLARE_ICONS: &[(&str, &str)] = &[
     ),
     // The caret rows (rule 1233): a terminal with a caret bar after its prompt.
     ("caret", "M4 5h16v14H4zM7.5 9.5l3 2.5-3 2.5M14 9v6"),
+    // The sidebar quick view's row (issue #354, the approved mockup's icon): three short lines, a dot before each.
+    (
+        "quickview",
+        "M4.5 7.5h1.5M4.5 12h1.5M4.5 16.5h1.5M9 7.5h10.5M9 12h7.5M9 16.5h9",
+    ),
     // The device panel's row (rule 1319): a phone with its screen and the home bar.
     (
         "device",
         "M8 2h8a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2zM10 18.5h4",
     ),
+    // The Surface colour row (theme menus): two stacked cards, the mockup's `cards`.
+    (
+        "cards",
+        "M5 4h14a2 2 0 0 1 2 2v2a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM5 14h14a2 2 0 0 1 2 2v2a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-2a2 2 0 0 1 2-2z",
+    ),
+    // The Edit all colours row (theme menus, rule 1752): the mockup's pencil over its line.
+    (
+        "pencil",
+        "M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z",
+    ),
     // The Computer sharing row (rule 1252, the approved mockup's icon): a screen on its stand and a phone beside it.
     (
         "share",
         "M3 4h11a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zM5 18h7M8.5 14v4M18 8h3a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1h-3a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z",
+    ),
+    // The Git info row (rule 1532): a branch, two commits on a line and one off to the side.
+    (
+        "branch",
+        "M6 3v12M6 15a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM18 6a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM18 12a9 9 0 0 1-9 9",
     ),
 ];
 

@@ -38,6 +38,8 @@ __flare_resume_run() {
     codex:last) codex resume --last ;;
     agy:last) agy -c ;;
     claude:new) claude ;;
+    claude:login) claude auth login ;;
+    codex:login) codex login ;;
     *)
       if [[ -n $r && $r != -* && $r != *[^0-9A-Fa-f-]* ]]; then
         claude --resume "$r"

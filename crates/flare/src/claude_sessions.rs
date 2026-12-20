@@ -1,13 +1,22 @@
-//! The tab menu's "Claude sessions" rows (rules 1380 to 1382; Max, 2026-11-28: "some way for me to close all sessions
-//! without closing the tabs ... in one place"): which tabs each row touches, the rows and their counts, the question
-//! for busy agents, and the runner that ends and starts Claude tab by tab.
+//! The session rows (rules 1380 to 1382, 1720 to 1723; Max, 2026-11-28: "some way for me to close all sessions without
+//! closing the tabs ... in one place"; 2026-12-18: the rows for all sessions move to the Flare mark's menu, each tab's
+//! menu keeps one "Manage session" flyout): which tabs each row touches, the rows and their counts, the question for
+//! busy agents, and the runner that ends, compacts and starts sessions tab by tab.
 //!
 //! Pure: the window hands in each tab's facts and the time, and carries out the acts the runner returns (keys typed
-//! through `TermHandle::session_key`). Nothing here closes a tab or touches a shell's process.
+//! through `TermHandle::session_key`). Nothing here closes a tab or touches a shell's process ("Close all sessions" is
+//! the window's own close path).
+//!
+//! Which agents the rows drive: Claude Code only, for now. Ending and compacting type a fixed word into the agent's
+//! prompt box and press Enter only once the box shows exactly that word (rule 1381); Flare reads Claude's box and its
+//! busy state, not yet those of Codex, Antigravity or Gemini, so their rows are greyed with "Not for Codex" and the like.
 
 use std::collections::BTreeMap;
 
+use flare_agent::kinds::DetectedAgent;
+
 use crate::menus_ui::MenuRowData;
+use crate::remote_control::{Check, RowView, Tone, all_target, all_view};
 
 /// What the window knows of one tab, read fresh at every step.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -22,11 +31,26 @@ pub struct TabFacts {
     pub claude: bool,
     /// Another agent (Codex, agy, one not known), or an agent armed by its title before the poll said which.
     pub other_agent: bool,
+    /// The other agent's kind, when the poll named it (the greyed rows' reason names it).
+    pub agent: Option<DetectedAgent>,
+    /// A shell tab at all, local or remote (not Settings): it gets the "Manage session" row (rule 1720).
+    pub shell_tab: bool,
+    /// A remote tab: its rows are greyed with "Remote tab".
+    pub remote: bool,
     /// Claude works, or a question is up (an Enter there would answer it).
     pub busy: bool,
+    /// Of `busy`: a question is up (the log tells the two apart, rule 1584).
+    pub question: bool,
+    /// An End the person asked for is under way here. Set for the account moves (rule 1545) and for the Remote Control
+    /// rows (rule 1799), where a queued or typed Compact counts too.
+    pub held: bool,
+    /// A Remote Control job waits or types here: an End, a Compact and an account move wait for it (rule 1799).
+    pub rc_job: bool,
     /// The text in Claude's prompt box (`flare_agent::question::prompt_text`): None when no box is on the screen (a
     /// picker, a menu, the transcript view, an editor: "/exit" is typed only into an empty box). Read for Claude only.
     pub prompt_box: Option<String>,
+    /// Claude shows its "This session belongs to another account" dialog (`n to exit`), with no prompt box.
+    pub account_dialog: bool,
     /// The shell reported its prompt after the last key typed in the tab.
     pub at_prompt: bool,
     /// The tab's shell (`pwsh`, `cmd`, `zsh`...), when known.
@@ -35,6 +59,12 @@ pub struct TabFacts {
     pub session: Option<String>,
     /// How many prompt reports the shell has made.
     pub prompts: u64,
+    /// How full Claude's context is, 0 to 100 (100: it compacts next), from the tab's own status line (rule 1531).
+    /// None: not known (no report yet, or the last said null, as just after a compact).
+    pub context: Option<u8>,
+    /// A remote tab whose host runs Claude there and answers `remote.compact` (rule 1581): it gets the Compact row, and
+    /// a pick asks the host. `busy` and `context` are then the host's. Every other field is unset.
+    pub remote_compact: bool,
 }
 
 impl TabFacts {
@@ -51,12 +81,12 @@ impl TabFacts {
             .is_some_and(|s| flare_shells::resume::typed_start_line_prior(s, None, None).is_some())
     }
 
-    /// "End Claude session" acts here.
+    /// "End session" and "Compact session" act here.
     pub fn can_end(&self) -> bool {
         self.local && self.claude
     }
 
-    /// "Start Claude" acts here: a polled local shell at its prompt, no agent of any kind, a shell the line is made for.
+    /// "Start session" acts here: a polled local shell at its prompt, no agent of any kind, a shell the line is made for.
     pub fn can_start_here(&self) -> bool {
         self.local
             && self.polled
@@ -67,12 +97,17 @@ impl TabFacts {
     }
 }
 
-/// The tabs "End all Claude sessions" touches, in the order given (strip order).
+/// The tabs "End all sessions" and "Compact all sessions" touch, in the order given (strip order).
 pub fn end_targets(tabs: &[TabFacts]) -> Vec<String> {
     ids(tabs, TabFacts::can_end)
 }
 
-/// The tabs "Start Claude in all tabs" touches.
+/// The sessions the "Remote Control" flyout lists (rule 1520): the local Claude tabs, as "End all" counts them.
+pub fn rc_listed(tabs: &[TabFacts]) -> Vec<String> {
+    end_targets(tabs)
+}
+
+/// The tabs "Start sessions in all tabs" touches.
 pub fn start_targets(tabs: &[TabFacts]) -> Vec<String> {
     ids(tabs, TabFacts::can_start_here)
 }
@@ -92,25 +127,48 @@ pub fn busy_among(ids: &[String], tabs: &[TabFacts]) -> Vec<String> {
         .collect()
 }
 
-/// What a row of the tab menu does; its path carries it ([`ROW`] then the word).
+/// What a session row does; its path carries it ([`ROW`] then the word). The `*Tab` picks are the tab menu's "Manage
+/// session" flyout (rule 1720), the others the Flare mark's menu (rule 1721).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pick {
+    CompactTab,
+    CancelCompact,
     EndTab,
     StartTab,
+    CompactAll,
     EndAll,
     StartAll,
+    CloseAll,
+    Settings,
 }
 
-/// The mark a "Claude sessions" row's path starts with: a NUL first, so no folder or plugin action reads as one.
-pub const ROW: &str = "\u{0}claude:";
+/// The mark a session row's path starts with: a NUL first, so no folder or plugin action reads as one.
+pub const ROW: &str = "\u{0}session:";
+
+const PICKS: [Pick; 9] = [
+    Pick::CompactTab,
+    Pick::CancelCompact,
+    Pick::EndTab,
+    Pick::StartTab,
+    Pick::CompactAll,
+    Pick::EndAll,
+    Pick::StartAll,
+    Pick::CloseAll,
+    Pick::Settings,
+];
 
 impl Pick {
     fn word(self) -> &'static str {
         match self {
+            Pick::CompactTab => "compact-tab",
+            Pick::CancelCompact => "cancel-compact",
             Pick::EndTab => "end-tab",
             Pick::StartTab => "start-tab",
+            Pick::CompactAll => "compact-all",
             Pick::EndAll => "end-all",
             Pick::StartAll => "start-all",
+            Pick::CloseAll => "close-all",
+            Pick::Settings => "settings",
         }
     }
 
@@ -118,79 +176,347 @@ impl Pick {
         format!("{ROW}{}", self.word())
     }
 
-    /// The pick a row's path names, for a "Claude sessions" row.
+    /// The pick a row's path names, for a session row.
     pub fn of_path(path: &str) -> Option<Pick> {
         let w = path.strip_prefix(ROW)?;
-        [Pick::EndTab, Pick::StartTab, Pick::EndAll, Pick::StartAll]
-            .into_iter()
-            .find(|p| p.word() == w)
+        PICKS.into_iter().find(|p| p.word() == w)
     }
 }
 
-pub const END_TAB: &str = "End Claude session";
-pub const START_TAB: &str = "Start Claude";
-pub const GROUP: &str = "Claude sessions";
+/// The tab menu's one session row (rule 1720), a flyout.
+pub const MANAGE: &str = "Manage session";
+pub const COMPACT_TAB: &str = "Compact session";
+/// A compact waits for the turn to end: picking the row again takes it back.
+pub const CANCEL_COMPACT: &str = "Cancel queued compact";
+pub const END_TAB: &str = "End session";
+pub const START_TAB: &str = "Start session";
+/// The hints: why a row waits, asks or does nothing.
+pub const AFTER_TURN: &str = "After this turn";
+pub const ASKS_FIRST: &str = "Asks first";
+pub const NO_SESSION: &str = "No session";
+pub const REMOTE_TAB: &str = "Remote tab";
+pub const SHELL_BUSY: &str = "Shell is busy";
+pub const NOT_READY: &str = "Not ready yet";
+pub const NO_START_LINE: &str = "Not for this shell";
+/// The Flare mark's rows (rule 1721).
+pub const COMPACT_ALL: &str = "Compact all sessions";
+pub const END_ALL: &str = "End all sessions";
+pub const START_ALL: &str = "Start sessions in all tabs";
+pub const CLOSE_ALL: &str = "Close all sessions";
+pub const SETTINGS: &str = "Settings";
+pub const NONE_RUNNING: &str = "None running";
+pub const NO_IDLE_SHELL: &str = "No idle shell";
+pub const NO_TABS: &str = "No tabs";
 
-/// The tab menu's rows (rule 1380), to go after its own: this tab's row ("End Claude session" while Claude runs here,
-/// "Start Claude" while the shell waits at its prompt with no agent), then the "Claude sessions" flyout with the rows
-/// that have something to act on, each with its count. A row with nothing to act on is left out, and the flyout too
-/// when both are. `this` is None for a tab that is no shell tab (Settings). `first_index` is the index the first
-/// returned row will have in the whole menu (the flyout's children name their parent by index).
-pub fn menu_rows(
+/// The hint of a row that does nothing for this agent: "Not for Codex".
+fn not_for(agent: Option<DetectedAgent>) -> String {
+    let who = match agent {
+        Some(DetectedAgent::Codex) => "Codex",
+        Some(DetectedAgent::Agy) => "Antigravity",
+        _ => "this agent",
+    };
+    format!("Not for {who}")
+}
+
+fn row(label: &str, hint: &str, disabled: bool, pick: Pick) -> (MenuRowData, String) {
+    let mut r = MenuRowData::labelled(label);
+    r.hint = hint.to_string();
+    r.disabled = disabled;
+    (r, pick.path())
+}
+
+/// The tab menu's "Manage session" row and its flyout (rule 1720; Max, 2026-12-17: "on each tab have one item in the
+/// right click menu called manage session"), to go after the tab's own rows. `this` is None for a tab that is no shell
+/// tab (Settings): no row at all. `queued`: a compact waits in this tab for the turn to end. `first_index` is the index
+/// the returned head row will have in the whole menu (the children name their parent by index).
+///
+/// The flyout always holds "Compact session" and "End session", greyed with a short reason where they do nothing (a
+/// plain shell, a remote tab, an agent Flare cannot drive yet), and "Start session" for a shell with no agent. `rc`:
+/// this tab's Remote Control state, for a local Claude tab: the flyout then ends in its tick row (rule 1520).
+pub fn tab_rows(
     this: Option<&TabFacts>,
-    all: &[TabFacts],
+    queued: bool,
+    rc: Option<&RcSession>,
     first_index: usize,
 ) -> Vec<(MenuRowData, String)> {
-    let mut rows = Vec::new();
-    if let Some(t) = this {
-        let pick = if t.can_end() {
-            Some((END_TAB, Pick::EndTab))
-        } else if t.can_start_here() {
-            Some((START_TAB, Pick::StartTab))
+    let Some(t) = this.filter(|t| t.shell_tab) else {
+        return Vec::new();
+    };
+    let reason = if t.remote {
+        REMOTE_TAB.to_string()
+    } else if t.other_agent {
+        not_for(t.agent)
+    } else {
+        NO_SESSION.to_string()
+    };
+    // The context in use ("62%", rule 1531), shown while the compact would go at once; empty while not known.
+    let context = t.context.map(|c| format!("{c}%")).unwrap_or_default();
+    let mut children = Vec::new();
+    if t.can_end() {
+        let (label, pick) = if queued {
+            (CANCEL_COMPACT, Pick::CancelCompact)
         } else {
-            None
+            (COMPACT_TAB, Pick::CompactTab)
         };
-        if let Some((label, pick)) = pick {
-            let mut r = MenuRowData::labelled(label);
-            r.group = true;
-            rows.push((r, pick.path()));
+        let hint = if queued || t.busy {
+            AFTER_TURN
+        } else {
+            &context
+        };
+        children.push(row(label, hint, false, pick));
+        let hint = if t.busy { ASKS_FIRST } else { "" };
+        children.push(row(END_TAB, hint, false, Pick::EndTab));
+        if let Some(s) = rc {
+            let mut r = rc_session_row(s, -1);
+            r.label = RC_HEAD.to_string();
+            children.push((r, RcPick::This(s.id.clone()).path()));
         }
+    } else if t.remote_compact {
+        // A remote Claude tab whose host answers `remote.compact` (rule 1581): Compact asks the host, which never
+        // queues it, so the row is greyed while the host says Claude works or asks. End stays the host's.
+        let hint = if t.busy { AFTER_TURN } else { &context };
+        children.push(row(COMPACT_TAB, hint, t.busy, Pick::CompactTab));
+        children.push(row(END_TAB, &reason, true, Pick::EndTab));
+    } else {
+        children.push(row(COMPACT_TAB, &reason, true, Pick::CompactTab));
+        children.push(row(END_TAB, &reason, true, Pick::EndTab));
     }
-    let counted = [
-        (
-            "End all Claude sessions",
-            end_targets(all).len(),
-            Pick::EndAll,
-        ),
-        (
-            "Start Claude in all tabs",
-            start_targets(all).len(),
-            Pick::StartAll,
-        ),
-    ];
-    let children: Vec<(MenuRowData, String)> = counted
-        .into_iter()
-        .filter(|(_, n, _)| *n > 0)
-        .map(|(label, n, pick)| {
-            (
-                MenuRowData::labelled(&format!("{label} ({n})")),
-                pick.path(),
-            )
-        })
-        .collect();
-    if !children.is_empty() {
-        let parent = i32::try_from(first_index + rows.len()).unwrap_or(i32::MAX);
-        let mut head = MenuRowData::labelled(GROUP);
-        head.flyout = true;
-        // Its own group unless this tab's row just opened one.
-        head.group = rows.is_empty();
-        rows.push((head, String::new()));
-        for (mut r, path) in children {
-            r.parent = parent;
-            rows.push((r, path));
-        }
+    if t.local && !t.claude && !t.other_agent {
+        let why = if !t.polled {
+            NOT_READY
+        } else if !t.at_prompt {
+            SHELL_BUSY
+        } else if !t.can_start() {
+            NO_START_LINE
+        } else {
+            ""
+        };
+        children.push(row(START_TAB, why, !why.is_empty(), Pick::StartTab));
+    }
+    let parent = i32::try_from(first_index).unwrap_or(i32::MAX);
+    let mut head = MenuRowData::labelled(MANAGE);
+    head.flyout = true;
+    head.group = true;
+    let mut rows = vec![(head, String::new())];
+    for (mut r, path) in children {
+        r.parent = parent;
+        rows.push((r, path));
     }
     rows
+}
+
+/// "3", "2 now, 1 later" or "2 later": how many sessions a compact reaches at once and after their turn.
+fn now_later(now: usize, later: usize) -> String {
+    match (now, later) {
+        (n, 0) => n.to_string(),
+        (0, l) => format!("{l} later"),
+        (n, l) => format!("{n} now, {l} later"),
+    }
+}
+
+/// The Flare mark's menu (rule 1721; Max, 2026-12-18: "make it a normal menu like a right click menu ... more general,
+/// like close all sessions, compact all sessions"): the rows that act on every session, each with its count, greyed
+/// with a reason when nothing applies, then Settings. `queued`: the tabs where a compact already waits. `tabs`: the
+/// tabs "Close all sessions" closes. `settings_key`: the Settings chord's label. `rc`: the Remote Control sessions (rule
+/// 1520), in strip order, for the "Remote Control" row and its flyout ([`rc_rows`]).
+pub fn mark_rows(
+    all: &[TabFacts],
+    queued: &[String],
+    rc: &[RcSession],
+    tabs: usize,
+    settings_key: &str,
+) -> Vec<(MenuRowData, String)> {
+    let compact: Vec<&TabFacts> = all.iter().filter(|t| t.can_end()).collect();
+    let later = compact
+        .iter()
+        .filter(|t| t.busy || queued.contains(&t.id))
+        .count();
+    let now = compact.len() - later;
+    let count = |n: usize, none: &str| {
+        if n == 0 {
+            (none.to_string(), true)
+        } else {
+            (n.to_string(), false)
+        }
+    };
+    let mut rows = Vec::new();
+    let (hint, off) = if compact.is_empty() {
+        (NONE_RUNNING.to_string(), true)
+    } else {
+        (now_later(now, later), false)
+    };
+    rows.push(row(COMPACT_ALL, &hint, off, Pick::CompactAll));
+    let (hint, off) = count(end_targets(all).len(), NONE_RUNNING);
+    rows.push(row(END_ALL, &hint, off, Pick::EndAll));
+    let (hint, off) = count(start_targets(all).len(), NO_IDLE_SHELL);
+    rows.push(row(START_ALL, &hint, off, Pick::StartAll));
+    let (hint, off) = count(tabs, NO_TABS);
+    rows.push(row(CLOSE_ALL, &hint, off, Pick::CloseAll));
+    rows.extend(rc_rows(rc, rows.len()));
+    let mut settings = row(SETTINGS, settings_key, false, Pick::Settings);
+    settings.0.group = true;
+    rows.push(settings);
+    rows
+}
+
+/// One session of the Remote Control rows: its tab, its title as the strip shows it, and its row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RcSession {
+    pub id: String,
+    pub title: String,
+    pub view: RowView,
+}
+
+pub const RC_HEAD: &str = "Remote Control";
+pub const RC_ALL: &str = "All sessions";
+
+/// A Remote Control row's pick ([`ROW`] then `rc-all`, or `rc:` or `rc-this:` and the tab id).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RcPick {
+    All,
+    /// A session's row in the Flare mark's flyout, labelled with the tab's title.
+    Tab(String),
+    /// The tick in a tab's own "Manage session" flyout: its label stays "Remote Control".
+    This(String),
+}
+
+impl RcPick {
+    pub fn path(&self) -> String {
+        match self {
+            RcPick::All => format!("{ROW}rc-all"),
+            RcPick::Tab(id) => format!("{ROW}rc:{id}"),
+            RcPick::This(id) => format!("{ROW}rc-this:{id}"),
+        }
+    }
+
+    pub fn of_path(path: &str) -> Option<RcPick> {
+        let w = path.strip_prefix(ROW)?;
+        if w == "rc-all" {
+            return Some(RcPick::All);
+        }
+        let (id, pick): (&str, fn(String) -> RcPick) = match w.strip_prefix("rc:") {
+            Some(id) => (id, RcPick::Tab),
+            None => (w.strip_prefix("rc-this:")?, RcPick::This),
+        };
+        (!id.is_empty()).then(|| pick(id.to_string()))
+    }
+
+    /// The one session the row is for.
+    pub fn session(self) -> Option<String> {
+        match self {
+            RcPick::All => None,
+            RcPick::Tab(id) | RcPick::This(id) => Some(id),
+        }
+    }
+}
+
+/// The path of the "Remote Control" row itself (it only opens its flyout).
+pub fn rc_head_path() -> String {
+    format!("{ROW}rc")
+}
+
+/// The words of the "Remote Control" row's hint and the "All sessions" row's hint. `listed`: the session rows the menu
+/// shows (spec 4.4: M counts every row Max sees, a closed tab's greyed row included).
+fn rc_hints(sessions: &[RcSession], listed: usize) -> (Check, String, String) {
+    let views: Vec<RowView> = sessions.iter().map(|s| s.view).collect();
+    let (check, n, _) = all_view(&views);
+    let m = listed.max(n);
+    (check, format!("{n} of {m}"), format!("{n} of {m} on"))
+}
+
+/// The "Remote Control" row of the Flare mark's menu (at index `at` of the menu), then its flyout: "All sessions" and
+/// one row per session (rule 1520). Every row of that flyout keeps the menu open (rule 1527). With no session the row is
+/// greyed with a reason, as the menu's other rows (rule 1721), and has no flyout.
+pub fn rc_rows(sessions: &[RcSession], at: usize) -> Vec<(MenuRowData, String)> {
+    if sessions.is_empty() {
+        let mut head = MenuRowData::labelled(RC_HEAD);
+        head.hint = NONE_RUNNING.to_string();
+        head.disabled = true;
+        return vec![(head, rc_head_path())];
+    }
+    let mut rows = Vec::new();
+    let (check, head_hint, all_hint) = rc_hints(sessions, sessions.len());
+    let mut head = MenuRowData::labelled(RC_HEAD);
+    head.flyout = true;
+    head.hint = head_hint;
+    rows.push((head, rc_head_path()));
+    let me = i32::try_from(at).unwrap_or(i32::MAX);
+    let views: Vec<RowView> = sessions.iter().map(|s| s.view).collect();
+    let mut all = MenuRowData::labelled(RC_ALL);
+    all.parent = me;
+    all.keep_open = true;
+    all.check = check;
+    all.hint = all_hint;
+    all.disabled = all_target(&views).is_none();
+    rows.push((all, RcPick::All.path()));
+    for s in sessions {
+        rows.push((rc_session_row(s, me), RcPick::Tab(s.id.clone()).path()));
+    }
+    rows
+}
+
+fn rc_session_row(s: &RcSession, parent: i32) -> MenuRowData {
+    let mut r = MenuRowData::labelled(&s.title);
+    r.parent = parent;
+    r.keep_open = true;
+    r.check = s.view.check;
+    r.hint = s.view.word.to_string();
+    r.hint_tone = s.view.tone;
+    r.disabled = !s.view.enabled;
+    r
+}
+
+/// The Remote Control rows as they are now, for rows already in an open menu (rule 1527: only label, hint, tone, box
+/// and disabled change; no row is added, dropped or moved). `row` is the row as it stands, `path` its path, `listed`
+/// the number of session rows the menu shows (a closed tab's row stays, and still counts in M).
+pub fn rc_refresh(
+    row: &MenuRowData,
+    path: &str,
+    sessions: &[RcSession],
+    listed: usize,
+) -> Option<MenuRowData> {
+    let mut r = row.clone();
+    if path == rc_head_path() {
+        // The row of a menu that opened with no session: it stays greyed with its reason.
+        if listed == 0 {
+            return None;
+        }
+        r.hint = rc_hints(sessions, listed).1;
+        return Some(r);
+    }
+    let pick = RcPick::of_path(path)?;
+    let named = matches!(pick, RcPick::Tab(_));
+    match pick {
+        RcPick::All => {
+            let (check, _, hint) = rc_hints(sessions, listed);
+            let views: Vec<RowView> = sessions.iter().map(|s| s.view).collect();
+            r.check = check;
+            r.hint = hint;
+            r.disabled = all_target(&views).is_none();
+        }
+        RcPick::Tab(id) | RcPick::This(id) => match sessions.iter().find(|s| s.id == id) {
+            Some(s) => {
+                let fresh = rc_session_row(s, row.parent);
+                if named {
+                    r.label = fresh.label;
+                }
+                r.check = fresh.check;
+                r.hint = fresh.hint;
+                r.hint_tone = fresh.hint_tone;
+                r.disabled = fresh.disabled;
+            }
+            // The tab closed or Claude left while the menu is open: greyed, as it was.
+            None => {
+                r.disabled = true;
+                r.hint = String::new();
+                r.hint_tone = Tone::Plain;
+                if r.check == Check::Working {
+                    r.check = Check::Empty;
+                }
+            }
+        },
+    }
+    Some(r)
 }
 
 /// The busy question's words (rule 1382): title, body, the primary (interrupt first) and the alternative (wait).
@@ -220,6 +546,8 @@ pub fn ask_words(busy: usize) -> AskWords {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Press {
     Exit,
+    Compact,
+    AccountExit,
     Enter,
     Interrupt,
 }
@@ -251,6 +579,8 @@ pub const INTERRUPT_WAIT_MS: u64 = 60_000;
 pub const LEAVE_WAIT_MS: u64 = 15_000;
 /// "/exit" has this long to show in Claude's prompt box; the Enter is pressed only once it does.
 pub const ECHO_WAIT_MS: u64 = 2_000;
+/// A queued compact held by a draft waits this long after the last step that saw the draft (rule 1722).
+pub const DRAFT_SETTLE_MS: u64 = 1_500;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Phase {
@@ -262,9 +592,36 @@ enum Phase {
     Leaving { after: u64, until: u64 },
 }
 
+/// The command a job types.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Cmd {
+    /// "/exit", then waits for the shell's prompt (the "End" rows).
+    Exit,
+    /// "/compact", done once its Enter is pressed (rule 1722). It waits for the turn to end, as long as it takes, and
+    /// never interrupts.
+    Compact,
+}
+
+impl Cmd {
+    fn word(self) -> &'static str {
+        match self {
+            Cmd::Exit => "/exit",
+            Cmd::Compact => "/compact",
+        }
+    }
+
+    fn press(self) -> Press {
+        match self {
+            Cmd::Exit => Press::Exit,
+            Cmd::Compact => Press::Compact,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Job {
     phase: Phase,
+    cmd: Cmd,
 }
 
 /// What became of a tab the runner let go.
@@ -276,10 +633,17 @@ pub enum Outcome {
     KeptDraft,
     /// Left alone: Claude's prompt box was not on the screen (a picker, a menu, an editor).
     NoPrompt,
-    /// Given up: it did not come to rest or the shell did not come back in time.
+    /// Given up: it did not come to rest, or "/exit" never showed in the box (no Enter was pressed).
     GaveUp,
+    /// "/exit" and its Enter went to Claude, but the shell did not show its prompt in time (a slow exit, a long
+    /// SessionEnd hook): Claude is most likely on its way out (rule 1544 waits for the prompt).
+    NotBack,
     /// The tab closed or stopped being a local shell.
     Gone,
+    /// "/compact" and its Enter went in (rule 1722).
+    Sent,
+    /// A queued compact was taken back, or its agent left the tab first (rule 1722).
+    Dropped,
 }
 
 /// The ends under way, one job a tab.
@@ -288,6 +652,8 @@ pub struct Runner {
     jobs: BTreeMap<String, Job>,
     /// Every tab let go since the last take, and why.
     done: Vec<(String, Outcome)>,
+    /// The same for the "Compact" jobs (rule 1531).
+    compacts_done: Vec<(String, Outcome)>,
 }
 
 impl Runner {
@@ -322,11 +688,66 @@ impl Runner {
                     until: None,
                 }
             };
-            self.jobs.insert(t.id.clone(), Job { phase });
+            self.jobs.insert(
+                t.id.clone(),
+                Job {
+                    phase,
+                    cmd: Cmd::Exit,
+                },
+            );
         }
         let facts = |id: &str| tabs.iter().find(|t| t.id == id).cloned();
         acts.extend(self.step_ids(now, fresh, &facts));
         acts
+    }
+
+    /// Compacts `tabs` (rule 1722): an idle Claude with an empty prompt box gets "/compact" now; a busy one, or one whose
+    /// box holds a draft or is not on the screen, is queued and gets it once that clears, with no time limit (the turn
+    /// ends, the draft is sent or cleared). Fired once: a tab with a job already (a compact queued or under way, an End)
+    /// is left as it is. Never interrupts, never sends a draft.
+    pub fn compact(&mut self, tabs: &[TabFacts], now: u64) -> Vec<Act> {
+        let mut fresh = Vec::new();
+        for t in tabs.iter().filter(|t| t.can_end()) {
+            if self.jobs.contains_key(&t.id) {
+                continue;
+            }
+            fresh.push(t.id.clone());
+            self.jobs.insert(
+                t.id.clone(),
+                Job {
+                    phase: Phase::Idle {
+                        not_before: now,
+                        until: None,
+                    },
+                    cmd: Cmd::Compact,
+                },
+            );
+        }
+        let facts = |id: &str| tabs.iter().find(|t| t.id == id).cloned();
+        self.step_ids(now, fresh, &facts)
+    }
+
+    /// A compact still waiting in `tab` (not yet typed).
+    pub fn compact_queued(&self, tab: &str) -> bool {
+        self.jobs
+            .get(tab)
+            .is_some_and(|j| j.cmd == Cmd::Compact && matches!(j.phase, Phase::Idle { .. }))
+    }
+
+    /// The tabs where a compact waits.
+    pub fn queued_compacts(&self) -> Vec<String> {
+        self.jobs
+            .keys()
+            .filter(|id| self.compact_queued(id))
+            .cloned()
+            .collect()
+    }
+
+    /// Takes back the compact waiting in `tab` (rule 1722); one already typed goes on.
+    pub fn cancel_compact(&mut self, tab: &str) {
+        if self.compact_queued(tab) {
+            self.finish(tab, Outcome::Dropped);
+        }
     }
 
     /// Starts Claude in `tabs` that can take it now (no job: nothing waits after the line).
@@ -378,18 +799,61 @@ impl Runner {
                         continue;
                     }
                     // The shell reported its prompt after the last key: it is in front, not Claude (a stale
-                    // agent mark), so nothing is typed. Claude is gone (the person ended it): the end is done.
+                    // agent mark), so nothing is typed. Claude is gone (the person ended it): the end is done, and a
+                    // queued compact has nothing left to compact.
                     if !f.claude || f.at_prompt {
-                        self.finish(&id, Outcome::Done);
+                        let why = match job.cmd {
+                            Cmd::Exit => Outcome::Done,
+                            Cmd::Compact => Outcome::Dropped,
+                        };
+                        self.finish(&id, why);
                         continue;
                     }
-                    if f.busy {
+                    // A Remote Control job has the box or the status panel (rule 1799): one job a tab.
+                    if f.busy || f.rc_job {
                         if until.is_some_and(|u| now >= u) {
                             self.finish(&id, Outcome::GaveUp);
                         }
                         continue;
                     }
+                    // A queued compact waits on: no box yet (the turn's last lines), or a draft the person is
+                    // writing (its Enter sends the draft, a turn that the compact then waits out). A draft pushes the
+                    // compact [`DRAFT_SETTLE_MS`] past the last step that saw it: a box the person just cleared to
+                    // type again is not typed into at once.
+                    if job.cmd == Cmd::Compact {
+                        match f.prompt_box.as_deref() {
+                            Some("") => {}
+                            Some(_) => {
+                                self.set_phase(
+                                    &id,
+                                    Phase::Idle {
+                                        not_before: now + DRAFT_SETTLE_MS,
+                                        until,
+                                    },
+                                );
+                                continue;
+                            }
+                            None => continue,
+                        }
+                    }
                     match f.prompt_box.as_deref() {
+                        // Claude's account-mismatch dialog has no prompt box, and `n` exits it cleanly without
+                        // confirming any account move or copy.
+                        None if f.account_dialog => {
+                            acts.push(Act::Press {
+                                tab: id.clone(),
+                                key: Press::AccountExit,
+                            });
+                            look = true;
+                            self.set_phase(
+                                &id,
+                                Phase::Leaving {
+                                    after: f.prompts,
+                                    until: now + LEAVE_WAIT_MS,
+                                },
+                            );
+                            continue;
+                        }
                         // No box: Claude shows something else, where "/exit" would be keys of its own.
                         None => {
                             self.finish(&id, Outcome::NoPrompt);
@@ -404,7 +868,7 @@ impl Runner {
                     }
                     acts.push(Act::Press {
                         tab: id.clone(),
-                        key: Press::Exit,
+                        key: job.cmd.press(),
                     });
                     self.set_phase(
                         &id,
@@ -423,9 +887,9 @@ impl Runner {
                         self.finish(&id, Outcome::GaveUp);
                         continue;
                     }
-                    // Only once the box shows "/exit" and nothing else: the Enter must not send words the person
+                    // Only once the box shows the word and nothing else: the Enter must not send words the person
                     // typed meanwhile, nor reach anything but Claude's prompt.
-                    if f.prompt_box.as_deref() != Some("/exit") {
+                    if f.prompt_box.as_deref() != Some(job.cmd.word()) {
                         if now >= until {
                             self.finish(&id, Outcome::GaveUp);
                         }
@@ -435,6 +899,11 @@ impl Runner {
                         tab: id.clone(),
                         key: Press::Enter,
                     });
+                    if job.cmd == Cmd::Compact {
+                        // Claude stays: there is no shell prompt to wait for.
+                        self.finish(&id, Outcome::Sent);
+                        continue;
+                    }
                     look = true;
                     self.set_phase(
                         &id,
@@ -449,7 +918,7 @@ impl Runner {
                         self.finish(&id, Outcome::Done);
                         look = true;
                     } else if now >= until {
-                        self.finish(&id, Outcome::GaveUp);
+                        self.finish(&id, Outcome::NotBack);
                     }
                 }
             }
@@ -467,14 +936,37 @@ impl Runner {
     }
 
     fn finish(&mut self, id: &str, why: Outcome) {
-        if self.jobs.remove(id).is_some() {
-            self.done.push((id.to_string(), why));
+        match self.jobs.remove(id).map(|j| j.cmd) {
+            Some(Cmd::Exit) => self.done.push((id.to_string(), why)),
+            Some(Cmd::Compact) => self.compacts_done.push((id.to_string(), why)),
+            None => {}
         }
     }
 
     /// Jobs under way.
     pub fn active(&self) -> bool {
         !self.jobs.is_empty()
+    }
+
+    /// A job is under way for tab `id` (an End the person asked for or a move's, or a Compact).
+    pub fn holds(&self, id: &str) -> bool {
+        self.jobs.contains_key(id)
+    }
+
+    /// A job of tab `id` has typed its command: its Enter is due, or Claude is leaving after it (rule 1800).
+    pub fn typed(&self, id: &str) -> bool {
+        self.jobs
+            .get(id)
+            .is_some_and(|j| !matches!(j.phase, Phase::Idle { .. }))
+    }
+
+    /// The tabs with a "Compact" job under way (rule 1581: a hidden session's is stepped with its own facts).
+    pub fn compact_tabs(&self) -> Vec<String> {
+        self.jobs
+            .iter()
+            .filter(|(_, j)| j.cmd == Cmd::Compact)
+            .map(|(id, _)| id.clone())
+            .collect()
     }
 
     /// The tabs under way.
@@ -491,7 +983,11 @@ impl Runner {
         self.jobs
             .values()
             .filter_map(|j| match j.phase {
-                Phase::Idle { not_before, until } => until.map(|u| next(not_before, u)),
+                // A settle still ahead is due on its own, a Wait's (no deadline) too.
+                Phase::Idle { not_before, until } => match until {
+                    Some(u) => Some(next(not_before, u)),
+                    None => (now < not_before).then_some(not_before),
+                },
                 Phase::Enter { at, until } => Some(next(at, until)),
                 Phase::Leaving { until, .. } => Some(until),
             })
@@ -501,6 +997,11 @@ impl Runner {
     /// The tabs let go since the last take, and why.
     pub fn take_done(&mut self) -> Vec<(String, Outcome)> {
         std::mem::take(&mut self.done)
+    }
+
+    /// The "Compact" jobs let go since the last take, and why (rule 1531).
+    pub fn take_compacts_done(&mut self) -> Vec<(String, Outcome)> {
+        std::mem::take(&mut self.compacts_done)
     }
 }
 
@@ -516,6 +1017,7 @@ mod tests {
             local: true,
             polled: true,
             claude: true,
+            shell_tab: true,
             prompt_box: Some(String::new()),
             shell: Some("pwsh".into()),
             session: Some(SID.into()),
@@ -529,13 +1031,10 @@ mod tests {
             local: true,
             polled: true,
             at_prompt: true,
+            shell_tab: true,
             shell: Some("pwsh".into()),
             ..TabFacts::default()
         }
-    }
-
-    fn labels(rows: &[(MenuRowData, String)]) -> Vec<String> {
-        rows.iter().map(|(r, _)| r.label.clone()).collect()
     }
 
     /// Rule 1380: End touches the local Claude tabs only; Start the polled local shells at their prompt with no agent.
@@ -579,44 +1078,427 @@ mod tests {
         );
     }
 
-    /// Rule 1380: the rows show their counts, a row with nothing to act on is left out, and the flyout with them.
+    fn hints(rows: &[(MenuRowData, String)]) -> Vec<(String, String, bool)> {
+        rows.iter()
+            .map(|(r, _)| (r.label.clone(), r.hint.clone(), r.disabled))
+            .collect()
+    }
+
+    fn labels(rows: &[(MenuRowData, String)]) -> Vec<String> {
+        rows.iter().map(|(r, _)| r.label.clone()).collect()
+    }
+
+    fn h(label: &str, hint: &str, off: bool) -> (String, String, bool) {
+        (label.into(), hint.into(), off)
+    }
+
+    /// Rule 1720: one "Manage session" flyout row, its children by the tab's state, greyed with a reason where they do
+    /// nothing; none for a tab that is no shell tab.
     #[test]
-    fn the_rows_show_counts_and_nothing_acts_on_zero_tabs() {
-        let tabs = vec![claude("a"), claude("b"), shell("c")];
-        let rows = menu_rows(Some(&tabs[0]), &tabs, 2);
+    fn the_tab_rows_follow_the_tabs_state() {
+        let idle = claude("a");
+        let rows = tab_rows(Some(&idle), false, None, 2);
+        assert_eq!(
+            hints(&rows),
+            [
+                h(MANAGE, "", false),
+                h(COMPACT_TAB, "", false),
+                h(END_TAB, "", false)
+            ]
+        );
+        assert!(rows[0].0.flyout && rows[0].0.group && rows[0].0.parent < 0);
+        assert!(
+            rows[1..].iter().all(|(r, _)| r.parent == 2),
+            "under index 2"
+        );
+        assert_eq!(Pick::of_path(&rows[1].1), Some(Pick::CompactTab));
+        assert_eq!(Pick::of_path(&rows[2].1), Some(Pick::EndTab));
+        // Busy: the compact waits for the turn, the end asks first.
+        let mut busy = claude("b");
+        busy.busy = true;
+        assert_eq!(
+            hints(&tab_rows(Some(&busy), false, None, 0))[1..],
+            [
+                h(COMPACT_TAB, AFTER_TURN, false),
+                h(END_TAB, ASKS_FIRST, false)
+            ]
+        );
+        // A compact queued: the row takes it back.
+        let rows = tab_rows(Some(&busy), true, None, 0);
+        assert_eq!(hints(&rows)[1], h(CANCEL_COMPACT, AFTER_TURN, false));
+        assert_eq!(Pick::of_path(&rows[1].1), Some(Pick::CancelCompact));
+        // A plain shell at its prompt: Start, the others greyed.
+        assert_eq!(
+            hints(&tab_rows(Some(&shell("c")), false, None, 0))[1..],
+            [
+                h(COMPACT_TAB, NO_SESSION, true),
+                h(END_TAB, NO_SESSION, true),
+                h(START_TAB, "", false)
+            ]
+        );
+        let mut running = shell("d");
+        running.at_prompt = false;
+        assert_eq!(
+            hints(&tab_rows(Some(&running), false, None, 0))[3],
+            h(START_TAB, SHELL_BUSY, true)
+        );
+        let mut unpolled = shell("e");
+        unpolled.polled = false;
+        assert_eq!(
+            hints(&tab_rows(Some(&unpolled), false, None, 0))[3],
+            h(START_TAB, NOT_READY, true)
+        );
+        let mut wsl = shell("w");
+        wsl.shell = Some("wsl-Arch".into());
+        assert_eq!(
+            hints(&tab_rows(Some(&wsl), false, None, 0))[3],
+            h(START_TAB, NO_START_LINE, true)
+        );
+        // Codex, agy, an agent not known: greyed and named, no Start.
+        for (agent, word) in [
+            (Some(DetectedAgent::Codex), "Not for Codex"),
+            (Some(DetectedAgent::Agy), "Not for Antigravity"),
+            (Some(DetectedAgent::Other), "Not for this agent"),
+            (None, "Not for this agent"),
+        ] {
+            let mut t = shell("x");
+            t.other_agent = true;
+            t.at_prompt = false;
+            t.agent = agent;
+            assert_eq!(
+                hints(&tab_rows(Some(&t), false, None, 0))[1..],
+                [h(COMPACT_TAB, word, true), h(END_TAB, word, true)]
+            );
+        }
+        // A remote tab: greyed, no Start.
+        let mut remote = claude("r");
+        remote.local = false;
+        remote.remote = true;
+        assert_eq!(
+            hints(&tab_rows(Some(&remote), false, None, 0))[1..],
+            [
+                h(COMPACT_TAB, REMOTE_TAB, true),
+                h(END_TAB, REMOTE_TAB, true)
+            ]
+        );
+        // Settings (no shell tab), or no facts: no row.
+        let settings = TabFacts {
+            id: "s".into(),
+            ..TabFacts::default()
+        };
+        assert!(tab_rows(Some(&settings), false, None, 0).is_empty());
+        assert!(tab_rows(None, false, None, 0).is_empty());
+        // No row says Claude: the words are the same for every agent.
+        for t in [idle, busy, shell("c"), remote] {
+            for (r, _) in tab_rows(Some(&t), false, None, 0) {
+                assert!(
+                    !r.label.contains("Claude") && !r.hint.contains("Claude"),
+                    "{r:?}"
+                );
+            }
+        }
+    }
+
+    /// Rule 1721: the mark's rows count what they reach; with nothing to act on they are greyed with a reason.
+    #[test]
+    fn the_mark_rows_show_counts_and_grey_with_a_reason() {
+        let mut busy = claude("b");
+        busy.busy = true;
+        let mut codex = shell("x");
+        codex.other_agent = true;
+        codex.at_prompt = false;
+        let tabs = vec![claude("a"), busy, claude("q"), codex, shell("c")];
+        let rows = mark_rows(&tabs, &["q".to_string()], &[], 5, "Ctrl+,");
+        assert_eq!(
+            hints(&rows),
+            [
+                h(COMPACT_ALL, "1 now, 2 later", false),
+                h(END_ALL, "3", false),
+                h(START_ALL, "1", false),
+                h(CLOSE_ALL, "5", false),
+                h(RC_HEAD, NONE_RUNNING, true),
+                h(SETTINGS, "Ctrl+,", false),
+            ]
+        );
+        assert!(rows[5].0.group && !rows[..5].iter().any(|(r, _)| r.group));
+        let picks: Vec<_> = rows.iter().filter_map(|(_, p)| Pick::of_path(p)).collect();
+        assert_eq!(
+            picks,
+            [
+                Pick::CompactAll,
+                Pick::EndAll,
+                Pick::StartAll,
+                Pick::CloseAll,
+                Pick::Settings
+            ]
+        );
+        assert_eq!(hints(&mark_rows(&[claude("a")], &[], &[], 1, ""))[0].1, "1");
+        let mut b2 = claude("b");
+        b2.busy = true;
+        assert_eq!(hints(&mark_rows(&[b2], &[], &[], 1, ""))[0].1, "1 later");
+        // Nothing anywhere: every session row greyed with its reason, Settings still there.
+        assert_eq!(
+            hints(&mark_rows(&[], &[], &[], 0, "Ctrl+,")),
+            [
+                h(COMPACT_ALL, NONE_RUNNING, true),
+                h(END_ALL, NONE_RUNNING, true),
+                h(START_ALL, NO_IDLE_SHELL, true),
+                h(CLOSE_ALL, NO_TABS, true),
+                h(RC_HEAD, NONE_RUNNING, true),
+                h(SETTINGS, "Ctrl+,", false),
+            ]
+        );
+        assert_eq!(Pick::of_path("C:\\session:end-all"), None);
+        assert_eq!(Pick::of_path(&format!("{ROW}nope")), None);
+        assert_eq!(
+            Pick::of_path("\u{0}claude:end-all"),
+            None,
+            "the old mark is gone"
+        );
+    }
+
+    /// The "Compact session" row of `t`'s flyout: (hint, greyed).
+    fn compact_child(t: &TabFacts, queued: bool) -> (String, bool) {
+        let rows = tab_rows(Some(t), queued, None, 0);
+        let (r, _) = rows
+            .iter()
+            .find(|(r, _)| r.label == COMPACT_TAB || r.label == CANCEL_COMPACT)
+            .expect("a compact row");
+        (r.hint.to_string(), r.disabled)
+    }
+
+    /// Rule 1531 on rule 1720's flyout: a local Claude tab's "Compact session" shows its context as the hint ("62%"),
+    /// none while not known, and "After this turn" while it works, asks or a compact waits.
+    #[test]
+    fn the_compact_row_shows_the_tabs_own_context() {
+        let mut a = claude("a");
+        a.context = Some(62);
+        assert_eq!(compact_child(&a, false), ("62%".to_string(), false));
+        assert_eq!(
+            compact_child(&claude("b"), false),
+            (String::new(), false),
+            "not known: no %"
+        );
+        assert_eq!(compact_child(&a, true), (AFTER_TURN.to_string(), false));
+        a.busy = true;
+        assert_eq!(compact_child(&a, false), (AFTER_TURN.to_string(), false));
+        let mut codex = shell("codex");
+        codex.other_agent = true;
+        codex.at_prompt = false;
+        codex.context = Some(10);
+        assert!(compact_child(&codex, false).1, "greyed for Codex");
+        assert!(!AFTER_TURN.contains('\u{2014}'));
+    }
+
+    /// Rule 1581: a remote Claude tab whose host answers `remote.compact` gets an enabled "Compact session" with the
+    /// host's context, greyed while the host says it works or asks. It is never ended, started or typed into from this
+    /// end: the runner refuses it, End is greyed and Start leaves it out.
+    #[test]
+    fn a_remote_claude_tab_gets_compact_through_its_host_only() {
+        let mut r = TabFacts {
+            id: "r".into(),
+            shell_tab: true,
+            remote: true,
+            remote_compact: true,
+            context: Some(41),
+            ..TabFacts::default()
+        };
+        assert_eq!(compact_child(&r, false), ("41%".to_string(), false));
+        let rows = tab_rows(Some(&r), false, None, 0);
+        let end = rows.iter().find(|(x, _)| x.label == END_TAB).unwrap();
+        assert!(end.0.disabled);
+        assert!(rows.iter().all(|(x, _)| x.label != START_TAB));
+        r.busy = true;
+        assert_eq!(compact_child(&r, false), (AFTER_TURN.to_string(), true));
+        r.busy = false;
+        assert!(!r.can_end() && !r.can_start_here());
+        let mut run = Runner::default();
+        assert!(
+            run.compact(std::slice::from_ref(&r), 0).is_empty(),
+            "nothing typed from this end"
+        );
+        assert!(!run.active());
+        assert!(end_targets(std::slice::from_ref(&r)).is_empty());
+        assert!(start_targets(std::slice::from_ref(&r)).is_empty());
+    }
+
+    fn view(check: Check, on: bool, enabled: bool) -> RowView {
+        RowView {
+            check,
+            word: "",
+            tone: Tone::Plain,
+            enabled,
+            on,
+            acts: enabled,
+        }
+    }
+
+    fn session(id: &str, v: RowView) -> RcSession {
+        RcSession {
+            id: id.into(),
+            title: format!("tab {id}"),
+            view: v,
+        }
+    }
+
+    /// Rule 1520: the Flare mark's menu has "Remote Control" with "N of M" after its session rows, and its flyout lists
+    /// "All sessions" and each session, every row keeping the menu open, with no icon.
+    #[test]
+    fn the_remote_control_row_counts_on_and_listed_sessions() {
+        let tabs = vec![claude("a"), claude("b"), claude("c"), shell("d")];
+        let rc = vec![
+            session("a", view(Check::Ticked, true, true)),
+            session("b", view(Check::Empty, false, true)),
+            session("c", view(Check::Empty, false, false)),
+        ];
+        let rows = mark_rows(&tabs, &[], &rc, 4, "Ctrl+,");
         assert_eq!(
             labels(&rows),
             [
-                END_TAB,
-                GROUP,
-                "End all Claude sessions (2)",
-                "Start Claude in all tabs (1)"
+                COMPACT_ALL,
+                END_ALL,
+                START_ALL,
+                CLOSE_ALL,
+                RC_HEAD,
+                RC_ALL,
+                "tab a",
+                "tab b",
+                "tab c",
+                SETTINGS
             ]
         );
-        assert!(rows[0].0.group, "this tab's row opens a group");
-        assert!(rows[1].0.flyout && !rows[1].0.group);
+        let head = &rows[4].0;
+        assert!(head.flyout && head.parent < 0 && !head.disabled);
+        assert_eq!(head.hint, "1 of 3");
+        assert_eq!(rows[4].1, rc_head_path());
+        let kids = &rows[5..9];
         assert!(
-            rows[2..].iter().all(|(r, _)| r.parent == 3),
-            "under the flyout at index 3"
+            kids.iter().all(|(r, _)| r.parent == 4),
+            "under the row at index 4"
         );
-        assert_eq!(Pick::of_path(&rows[0].1), Some(Pick::EndTab));
-        assert_eq!(Pick::of_path(&rows[3].1), Some(Pick::StartAll));
-        // A plain shell's own menu: Start Claude.
-        let rows = menu_rows(Some(&tabs[2]), &tabs, 2);
-        assert_eq!(labels(&rows)[0], START_TAB);
-        // Only plain shells: the end row is left out.
-        let shells = vec![shell("c"), shell("d")];
+        assert!(kids.iter().all(|(r, _)| r.keep_open && r.icon.is_empty()));
+        assert_eq!(kids[0].0.hint, "1 of 3 on");
+        assert_eq!(kids[0].0.check, Check::Half);
         assert_eq!(
-            labels(&menu_rows(None, &shells, 1)),
-            [GROUP, "Start Claude in all tabs (2)"]
+            kids[1..].iter().map(|(r, _)| r.check).collect::<Vec<_>>(),
+            [Check::Ticked, Check::Empty, Check::Empty]
         );
-        assert!(menu_rows(None, &shells, 1)[0].0.group, "its own group");
-        // Nothing to act on anywhere: no row at all.
-        let mut busy_shell = shell("e");
-        busy_shell.at_prompt = false;
-        assert!(menu_rows(Some(&busy_shell), &[busy_shell.clone()], 2).is_empty());
-        assert_eq!(Pick::of_path("C:\\claude:end-all"), None);
-        assert_eq!(Pick::of_path(&format!("{ROW}nope")), None);
+        assert!(kids[3].0.disabled, "the greyed session");
+        assert!(
+            rows[..5]
+                .iter()
+                .chain(&rows[9..])
+                .all(|(r, _)| !r.keep_open && r.check == Check::None && r.parent < 0)
+        );
+    }
+
+    /// Rule 1520: a local Claude tab's "Manage session" ends in its own tick, labelled "Remote Control" whatever the
+    /// tab's title, and a refresh keeps that label. A tab with no local Claude has no such row.
+    #[test]
+    fn a_tabs_own_tick_is_in_manage_session() {
+        let off = session("a", view(Check::Empty, false, true));
+        let rows = tab_rows(Some(&claude("a")), false, Some(&off), 2);
+        assert_eq!(labels(&rows), [MANAGE, COMPACT_TAB, END_TAB, RC_HEAD]);
+        let (tick, path) = &rows[3];
+        assert_eq!((tick.parent, tick.check), (2, Check::Empty));
+        assert!(tick.keep_open && !tick.disabled && !tick.flyout);
+        assert_eq!(RcPick::of_path(path), Some(RcPick::This("a".into())));
+        let mut now = session("a", view(Check::Working, false, false));
+        now.view.word = crate::remote_control::TURNING_ON;
+        let fresh = rc_refresh(tick, path, &[now], 1).expect("the row");
+        assert_eq!(fresh.label, RC_HEAD);
+        assert_eq!(fresh.hint, "Turning on");
+        assert!(fresh.disabled);
+        let mut remote = claude("r");
+        remote.local = false;
+        remote.remote = true;
+        for t in [shell("c"), remote] {
+            assert!(
+                !labels(&tab_rows(Some(&t), false, None, 0)).contains(&RC_HEAD.to_string()),
+                "{t:?}"
+            );
+        }
+    }
+
+    /// Rule 1520: only the local Claude tabs are listed (End all's tabs): no Codex, plain shell, remote or other tab.
+    #[test]
+    fn only_local_claude_tabs_are_listed() {
+        let mut remote = claude("remote");
+        remote.local = false;
+        let mut codex = shell("codex");
+        codex.other_agent = true;
+        assert_eq!(rc_listed(&[claude("a"), remote, codex, shell("s")]), ["a"]);
+    }
+
+    /// Rule 1525: "All sessions" is disabled when no row can act, and its box follows the acting rows only.
+    #[test]
+    fn all_sessions_never_touches_greyed_rows() {
+        let rc = vec![
+            session("a", view(Check::Ticked, true, true)),
+            session("b", view(Check::Empty, false, false)),
+        ];
+        let rows = rc_rows(&rc, 4);
+        assert_eq!(rows[1].0.check, Check::Ticked, "every acting row is on");
+        assert!(!rows[1].0.disabled);
+        let grey = vec![session("b", view(Check::Empty, false, false))];
+        assert!(rc_rows(&grey, 4)[1].0.disabled);
+    }
+
+    /// Rule 1520: the Remote Control paths name their row, and no other path reads as one.
+    #[test]
+    fn the_rc_paths_round_trip() {
+        assert_eq!(RcPick::of_path(&RcPick::All.path()), Some(RcPick::All));
+        let t = RcPick::Tab("tab-7".into());
+        assert_eq!(RcPick::of_path(&t.path()), Some(t));
+        let t = RcPick::This("tab-7".into());
+        assert_eq!(RcPick::of_path(&t.path()), Some(t));
+        assert_eq!(RcPick::of_path(&format!("{ROW}rc-this:")), None);
+        assert_eq!(RcPick::of_path(&rc_head_path()), None);
+        assert_eq!(RcPick::of_path(&format!("{ROW}rc:")), None);
+        assert_eq!(RcPick::of_path("rc:tab-7"), None);
+        assert_eq!(Pick::of_path(&RcPick::All.path()), None);
+    }
+
+    /// Rules 1520 and 1721: with no Claude session the row is greyed with its reason and has no flyout, and a refresh
+    /// leaves it so.
+    #[test]
+    fn no_claude_session_greys_the_remote_control_row() {
+        let shells = vec![shell("c"), shell("d")];
+        let rows = mark_rows(&shells, &[], &[], 2, "");
+        assert!(!labels(&rows).contains(&RC_ALL.to_string()));
+        let (head, path) = rows.iter().find(|(r, _)| r.label == RC_HEAD).expect("row");
+        assert!(head.disabled && !head.flyout);
+        assert_eq!(head.hint, NONE_RUNNING);
+        assert_eq!(rc_refresh(head, path, &[], 0), None);
+    }
+
+    /// Rule 1527: a refresh changes only the words, box and disabled of an existing row; a closed tab greys its row.
+    #[test]
+    fn a_refresh_changes_the_rows_in_place() {
+        let rc = vec![session("a", view(Check::Empty, false, true))];
+        let rows = rc_rows(&rc, 4);
+        let now = vec![session("a", view(Check::Ticked, true, true))];
+        let head = rc_refresh(&rows[0].0, &rows[0].1, &now, 1).expect("head");
+        assert_eq!(
+            (head.hint.as_str(), head.parent, head.flyout),
+            ("1 of 1", -1, true)
+        );
+        let all = rc_refresh(&rows[1].0, &rows[1].1, &now, 1).expect("all");
+        assert_eq!((all.check, all.hint.as_str()), (Check::Ticked, "1 of 1 on"));
+        let a = rc_refresh(&rows[2].0, &rows[2].1, &now, 1).expect("a");
+        assert_eq!((a.check, a.parent, a.keep_open), (Check::Ticked, 4, true));
+        let gone = rc_refresh(&rows[2].0, &rows[2].1, &[], 1).expect("gone");
+        assert!(gone.disabled && gone.label == "tab a");
+        // Spec 4.4: the closed tab's row stays, so it still counts in M.
+        let head = rc_refresh(&rows[0].0, &rows[0].1, &[], 1).expect("head");
+        assert_eq!(head.hint, "0 of 1");
+        let all = rc_refresh(&rows[1].0, &rows[1].1, &[], 1).expect("all");
+        assert_eq!(all.hint, "0 of 1 on");
+        assert_eq!(
+            rc_refresh(&rows[0].0, "", &now, 1),
+            None,
+            "not a Remote Control row"
+        );
     }
 
     #[test]
@@ -652,8 +1534,11 @@ mod tests {
                 if let Act::Press { tab, key } = a {
                     match key {
                         Press::Exit => self.set(tab, |t| t.prompt_box = Some("/exit".into())),
+                        Press::Compact => {
+                            self.set(tab, |t| t.prompt_box = Some("/compact".into()));
+                        }
                         Press::Enter => self.set(tab, |t| t.prompt_box = Some(String::new())),
-                        Press::Interrupt => {}
+                        Press::AccountExit | Press::Interrupt => {}
                     }
                 }
             }
@@ -797,7 +1682,8 @@ mod tests {
         assert_eq!(r.take_done(), [("a".to_string(), Outcome::GaveUp)]);
     }
 
-    /// Rule 1381: a shell that does not show its prompt again after the Enter is given up.
+    /// Rule 1381: a shell that does not show its prompt again after the Enter is let go, as not back (the Enter went
+    /// to Claude: rule 1544 still waits for the prompt).
     #[test]
     fn a_shell_that_never_comes_back_is_given_up() {
         let w = World::new(vec![claude("b")]);
@@ -805,7 +1691,7 @@ mod tests {
         w.end(&mut r, false, 0);
         w.step(&mut r, ENTER_AFTER_MS);
         assert!(w.step(&mut r, ENTER_AFTER_MS + LEAVE_WAIT_MS).is_empty());
-        assert_eq!(r.take_done(), [("b".to_string(), Outcome::GaveUp)]);
+        assert_eq!(r.take_done(), [("b".to_string(), Outcome::NotBack)]);
     }
     /// Rule 1380: a tab that closes, or turns remote, drops its job; nothing is typed into it.
     #[test]
@@ -955,5 +1841,187 @@ mod tests {
             done.contains(&("c".to_string(), Outcome::GaveUp)),
             "{done:?}"
         );
+    }
+
+    impl World {
+        fn compact(&self, r: &mut Runner, ids: &[&str], now: u64) -> Vec<Act> {
+            let tabs: Vec<TabFacts> = self
+                .all()
+                .into_iter()
+                .filter(|t| ids.contains(&t.id.as_str()))
+                .collect();
+            let acts = r.compact(&tabs, now);
+            self.echo(&acts);
+            acts
+        }
+    }
+
+    /// Rule 1722: an idle Claude gets "/compact" at once, its Enter once the box shows it, and the job is done: Claude
+    /// stays, nothing waits for a shell prompt.
+    #[test]
+    fn an_idle_claude_compacts_at_once_and_the_enter_waits_for_the_echo() {
+        let w = World::new(vec![claude("a")]);
+        let mut r = Runner::default();
+        assert_eq!(w.compact(&mut r, &["a"], 0), [press("a", Press::Compact)]);
+        assert!(!r.compact_queued("a"), "typed, no longer queued");
+        assert!(w.step(&mut r, ENTER_AFTER_MS - 1).is_empty());
+        assert_eq!(w.step(&mut r, ENTER_AFTER_MS), [press("a", Press::Enter)]);
+        assert_eq!(r.take_compacts_done(), [("a".to_string(), Outcome::Sent)]);
+        assert!(!r.active());
+    }
+
+    /// Rule 1722: a busy Claude's compact is queued, not refused, and fires once when the turn ends, with no limit on
+    /// the wait; a second pick while it waits adds nothing.
+    #[test]
+    fn a_busy_claudes_compact_waits_for_the_turn_and_fires_once() {
+        let mut b = claude("b");
+        b.busy = true;
+        let w = World::new(vec![b]);
+        let mut r = Runner::default();
+        assert!(w.compact(&mut r, &["b"], 0).is_empty());
+        assert!(r.compact_queued("b"));
+        assert_eq!(r.queued_compacts(), ["b"]);
+        assert_eq!(r.next_due(0), None, "waits on the tab, not the clock");
+        assert!(
+            w.step(&mut r, 3_600_000).is_empty(),
+            "an hour later still waits"
+        );
+        assert!(
+            w.compact(&mut r, &["b"], 10).is_empty(),
+            "a second pick adds nothing"
+        );
+        // The turn ends; a draft the person writes holds it back; the box shows no box at first.
+        w.set("b", |t| {
+            t.busy = false;
+            t.prompt_box = None;
+        });
+        assert!(w.step(&mut r, 3_600_100).is_empty());
+        w.set("b", |t| t.prompt_box = Some("half a thought".into()));
+        assert!(w.step(&mut r, 3_600_200).is_empty());
+        assert!(r.compact_queued("b"));
+        // The draft is cleared: the compact waits for the box to settle, then fires on its own clock.
+        w.set("b", |t| t.prompt_box = Some(String::new()));
+        let settled = 3_600_200 + DRAFT_SETTLE_MS;
+        assert!(w.step(&mut r, 3_600_300).is_empty(), "not at once");
+        assert_eq!(r.next_due(3_600_300), Some(settled));
+        assert_eq!(w.step(&mut r, settled), [press("b", Press::Compact)]);
+        assert_eq!(
+            w.step(&mut r, settled + ENTER_AFTER_MS),
+            [press("b", Press::Enter)]
+        );
+        assert_eq!(r.take_compacts_done(), [("b".to_string(), Outcome::Sent)]);
+        // Once: nothing more is typed.
+        assert!(w.step(&mut r, 3_700_000).is_empty());
+        assert!(!r.active());
+    }
+
+    /// Rule 1722: a queued compact goes with its tab, with its agent, or when taken back; one already typed goes on.
+    #[test]
+    fn a_queued_compact_is_dropped_with_its_tab_or_agent_or_on_cancel() {
+        let mut a = claude("a");
+        a.busy = true;
+        let mut b = a.clone();
+        b.id = "b".into();
+        let mut c = a.clone();
+        c.id = "c".into();
+        let w = World::new(vec![a, b, c]);
+        let mut r = Runner::default();
+        w.compact(&mut r, &["a", "b", "c"], 0);
+        assert_eq!(r.queued_compacts(), ["a", "b", "c"]);
+        // a closes, b's agent leaves, c is taken back.
+        w.set("a", |t| t.local = false);
+        w.left("b");
+        r.cancel_compact("c");
+        assert!(w.step(&mut r, 10).is_empty());
+        let done = r.take_compacts_done();
+        assert!(done.contains(&("a".to_string(), Outcome::Gone)), "{done:?}");
+        assert!(
+            done.contains(&("b".to_string(), Outcome::Dropped)),
+            "{done:?}"
+        );
+        assert!(
+            done.contains(&("c".to_string(), Outcome::Dropped)),
+            "{done:?}"
+        );
+        assert!(!r.active());
+        // A compact already typed is not taken back.
+        let w = World::new(vec![claude("d")]);
+        w.compact(&mut r, &["d"], 0);
+        r.cancel_compact("d");
+        assert_eq!(w.step(&mut r, ENTER_AFTER_MS), [press("d", Press::Enter)]);
+    }
+
+    /// Rule 1799: a compact picked while a Remote Control job has the tab waits for that job, then goes.
+    #[test]
+    fn a_compact_waits_for_a_remote_control_job() {
+        let mut run = Runner::default();
+        let mut a = claude("a");
+        a.rc_job = true;
+        assert!(run.compact(std::slice::from_ref(&a), 0).is_empty());
+        assert!(run.compact_queued("a"));
+        assert!(run.step(60_000, &|_| Some(a.clone())).is_empty());
+        a.rc_job = false;
+        assert_eq!(
+            run.step(60_010, &|_| Some(a.clone())),
+            [Act::Press {
+                tab: "a".into(),
+                key: Press::Compact
+            }]
+        );
+    }
+
+    /// Rule 1722: an End picked while a compact waits takes its place; a compact never joins an End under way.
+    #[test]
+    fn end_takes_the_place_of_a_queued_compact() {
+        let mut a = claude("a");
+        a.busy = true;
+        let w = World::new(vec![a, claude("b")]);
+        let mut r = Runner::default();
+        w.compact(&mut r, &["a"], 0);
+        assert!(w.end(&mut r, false, 0).contains(&press("b", Press::Exit)));
+        assert!(!r.compact_queued("a"), "the end waits there now");
+        assert!(
+            w.compact(&mut r, &["b"], 1).is_empty(),
+            "b's exit goes on alone"
+        );
+        w.set("a", |t| t.busy = false);
+        assert_eq!(w.step(&mut r, 2), [press("a", Press::Exit)]);
+    }
+
+    /// Rule 1722: Codex, agy, a remote or a plain shell get no compact.
+    #[test]
+    fn only_a_local_claude_compacts() {
+        let mut codex = shell("x");
+        codex.other_agent = true;
+        let mut remote = claude("r");
+        remote.local = false;
+        let w = World::new(vec![codex, remote, shell("s")]);
+        let mut r = Runner::default();
+        assert!(w.compact(&mut r, &["x", "r", "s"], 0).is_empty());
+        assert!(!r.active());
+    }
+
+    /// A tab sitting on Claude's "This session belongs to another account" dialog exits with `n` (`Press::AccountExit`)
+    /// instead of "/exit", and finishes Done once the shell prompt returns.
+    #[test]
+    fn the_account_mismatch_dialog_exits_with_n() {
+        let mut a = claude("a");
+        a.prompt_box = None;
+        a.account_dialog = true;
+        let w = World::new(vec![a]);
+        let mut r = Runner::default();
+        assert_eq!(
+            w.end(&mut r, false, 0),
+            [press("a", Press::AccountExit), Act::LookSoon]
+        );
+        assert!(r.take_done().is_empty());
+        w.set("a", |t| {
+            t.claude = false;
+            t.account_dialog = false;
+            t.at_prompt = true;
+            t.prompts = 1;
+        });
+        assert_eq!(w.step(&mut r, 200), [Act::LookSoon]);
+        assert_eq!(r.take_done(), [("a".to_string(), Outcome::Done)]);
     }
 }

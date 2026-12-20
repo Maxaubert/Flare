@@ -21,6 +21,7 @@ fn opt(id: &str, name: &str, face: &str) -> SetOption {
         name: name.into(),
         face: face.into(),
         vendor: Default::default(),
+        ..Default::default()
     }
 }
 

@@ -42,21 +42,58 @@ const STOPS_KEPT: usize = 64;
 pub enum PluginInput<'a> {
     Paste(&'a str),
     Enter,
+    /// One digit key, 1 to 9, that picks a numbered choice of the question on screen (`tabs.answer`, session bridge
+    /// phase 3): typed as a key, never a paste. Only the app's answer path sends it, after it read the choices on
+    /// screen; anything outside 1 to 9 writes nothing.
+    Choose(u8),
+    /// One key of a form answer (`tabs.answer` with several answers, a typed answer or the review; session bridge
+    /// forms): an arrow, Space or Enter, encoded with the tab's cursor-key mode. Only the app's answer path sends it,
+    /// one key per step, after it read the form's page on screen.
+    Key(flare_agent::form_widget::FormKey),
+    /// The words of a typed answer, typed as keys (never a paste) into the form's "Type something" row the app found
+    /// the cursor on. A text with any control character, or longer than a typed answer may be, writes nothing.
+    Type(&'a str),
 }
 
-/// What the tab menu's "Claude sessions" rows type (rules 2 and 1381): fixed words, never caller text. `Exit` ends an
-/// idle Claude the way the person's `/exit` does (its Enter is a separate `Enter`, a moment later); `Interrupt` is
-/// Claude's own Escape ("esc to interrupt"); `Start` types the start line of
-/// `flare_shells::resume::typed_start_line` and its Enter at a shell's prompt, the id checked again here.
+/// What the session rows type (rules 2, 1381 and 1722): fixed words, never caller text. `Exit` ends an idle Claude the
+/// way the person's `/exit` does (its Enter is a separate `Enter`, a moment later); `Compact` is `/compact`, its Enter
+/// a separate `Enter` the same way; `Interrupt` is Claude's own Escape ("esc to interrupt"); `Start` types the start
+/// line of `flare_shells::resume::typed_start_line` and its Enter at a shell's prompt, the id checked again here.
+/// `AccountExit` presses `n` on Claude's "This session belongs to another account" dialog (`n to exit`, rule 1623).
+/// `RemoteControl` and `PanelUp` are the Remote Control rows' (rules 1522 and 1523): the command `/remote-control`, and
+/// the Up arrow (`ESC [ A`, MEASURED in plan step 0) that walks Claude's status panel one choice up.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SessionKey<'a> {
     Exit,
+    Compact,
+    AccountExit,
     Enter,
     Interrupt,
+    RemoteControl,
+    PanelUp,
     Start {
         shell: &'a str,
         resume: Option<&'a str>,
+        /// `--allow-account-switch` on a resume (rule 1543): this PC has more than one Claude account.
+        switch: bool,
     },
+}
+
+impl SessionKey<'_> {
+    /// The bytes of a fixed key (all but `Start`, whose line is made for its shell). The one table `session_key`
+    /// writes from, so a test can hold it against the keys plan step 0 measured.
+    pub fn fixed_bytes(&self) -> Option<&'static [u8]> {
+        match self {
+            SessionKey::Exit => Some(b"/exit"),
+            SessionKey::Compact => Some(b"/compact"),
+            SessionKey::AccountExit => Some(b"n"),
+            SessionKey::Enter => Some(b"\r"),
+            SessionKey::Interrupt => Some(b"\x1b"),
+            SessionKey::RemoteControl => Some(b"/remote-control"),
+            SessionKey::PanelUp => Some(b"\x1b[A"),
+            SessionKey::Start { .. } => None,
+        }
+    }
 }
 
 /// What a remote viewer typed on a host tab (remote sessions PR 2, rule 279): the second typed path beside the plugin's,
@@ -541,18 +578,19 @@ impl TermHandle {
 
     /// `notches` > 0 is wheel up. Never typing, never snaps the view. True when the view itself
     /// moved: no output follows such a scroll, so the window must ask for the redraw (the GPU
-    /// path paints only on a request, M10 Task 70).
-    pub fn wheel(&self, notches: i32, col: usize, row: usize) -> bool {
-        self.wheel_step(notches, false, col, row)
+    /// path paints only on a request, M10 Task 70). With `shift` held the main screen's view
+    /// moves even when a program owns the mouse (rule 1710).
+    pub fn wheel(&self, notches: i32, col: usize, row: usize, shift: bool) -> bool {
+        self.wheel_step(notches, false, col, row, shift)
     }
 
     /// A macOS trackpad drag in whole lines (`lines` > 0 is up): the [`wheel`](Self::wheel) rules,
     /// one line a line (rule 1129). True when the view itself moved.
-    pub fn wheel_lines(&self, lines: i32, col: usize, row: usize) -> bool {
-        self.wheel_step(lines, true, col, row)
+    pub fn wheel_lines(&self, lines: i32, col: usize, row: usize, shift: bool) -> bool {
+        self.wheel_step(lines, true, col, row, shift)
     }
 
-    fn wheel_step(&self, steps: i32, lines: bool, col: usize, row: usize) -> bool {
+    fn wheel_step(&self, steps: i32, lines: bool, col: usize, row: usize, shift: bool) -> bool {
         let m = self.mode();
         let ctx = WheelContext {
             mouse: m.mouse,
@@ -560,6 +598,7 @@ impl TermHandle {
             alt_screen: m.alt_screen,
             alternate_scroll: m.alternate_scroll,
             app_cursor: m.app_cursor,
+            shift,
         };
         let action = if lines {
             crate::wheel::wheel_lines_action(steps, &ctx, col, row)
@@ -712,6 +751,7 @@ impl TermHandle {
                     alt_screen: mode.alt_screen,
                     alternate_scroll: mode.alternate_scroll,
                     app_cursor: mode.app_cursor,
+                    shift: false,
                 };
                 let notch = if m.act == RemoteMouseAct::WheelUp {
                     1
@@ -837,6 +877,38 @@ impl TermHandle {
                 self.sh.mgr.write(&self.sh.id, b"\r");
                 self.sh.mark_typed();
             }
+            PluginInput::Choose(n) => {
+                if !(1..=9).contains(&n) || self.is_remote() {
+                    return false;
+                }
+                self.sh.finish_reveal();
+                self.sh.snap_to_bottom();
+                self.sh.mgr.write(&self.sh.id, &[b'0' + n]);
+                self.sh.mark_typed();
+            }
+            PluginInput::Key(k) => {
+                if self.is_remote() {
+                    return false;
+                }
+                let bytes = k.bytes(self.mode().app_cursor);
+                self.sh.finish_reveal();
+                self.sh.snap_to_bottom();
+                self.sh.mgr.write(&self.sh.id, bytes);
+                self.sh.mark_typed();
+            }
+            PluginInput::Type(text) => {
+                if text.is_empty()
+                    || text.chars().count() > flare_agent::form_widget::TEXT_MAX
+                    || text.chars().any(char::is_control)
+                    || self.is_remote()
+                {
+                    return false;
+                }
+                self.sh.finish_reveal();
+                self.sh.snap_to_bottom();
+                self.sh.mgr.write(&self.sh.id, text.as_bytes());
+                self.sh.mark_typed();
+            }
         }
         true
     }
@@ -850,17 +922,20 @@ impl TermHandle {
         }
         let line;
         let bytes: &[u8] = match key {
-            SessionKey::Exit => b"/exit",
-            SessionKey::Enter => b"\r",
-            SessionKey::Interrupt => b"\x1b",
-            SessionKey::Start { shell, resume } => {
+            SessionKey::Start {
+                shell,
+                resume,
+                switch,
+            } => {
                 let resume = resume.filter(|r| flare_agent::signal::is_session_id(r));
-                let Some(l) = flare_shells::resume::typed_start_line(shell, resume) else {
+                let Some(l) = flare_shells::resume::typed_start_line_switch(shell, resume, switch)
+                else {
                     return false;
                 };
                 line = format!("{l}\r");
                 line.as_bytes()
             }
+            fixed => fixed.fixed_bytes().unwrap_or_default(),
         };
         self.sh.finish_reveal();
         self.sh.snap_to_bottom();
@@ -928,6 +1003,12 @@ impl TermHandle {
     /// empty prompt box is not a draft).
     pub fn typed_tail(&self, rows: usize) -> Vec<String> {
         self.emu.lock().typed_tail(rows)
+    }
+
+    /// The live screen's rows, top to bottom, whatever the viewport shows (trailing blanks trimmed): what the Remote
+    /// Control reader reads (the fullscreen header is the screen's top row, rule 1521).
+    pub fn screen_rows(&self) -> Vec<String> {
+        self.emu.lock().screen_rows()
     }
 
     /// The question watch's rows: the live screen and a screen of history above it.
@@ -1110,6 +1191,25 @@ mod tests {
         // A local key after it makes this machine the last typist again.
         assert!(t.h.send_key(&key_a()));
         assert_eq!(t.h.last_typist(), Some(Typist::Local));
+    }
+
+    /// Rules 1500 and 1502: a form key is the plain key's bytes; a typed answer is its words as keys, and one with a
+    /// control character (an escape that would start ANSI or a bracketed paste) writes nothing.
+    #[test]
+    fn form_keys_and_a_typed_answer_are_plain_keys() {
+        use flare_agent::form_widget::FormKey;
+        let t = T::started();
+        assert!(!t.h.plugin_input(PluginInput::Type("a\x1b[200~b")));
+        assert!(!t.h.plugin_input(PluginInput::Type("")));
+        assert!(t.h.plugin_input(PluginInput::Key(FormKey::Down)));
+        assert!(t.h.plugin_input(PluginInput::Key(FormKey::Space)));
+        assert!(t.h.plugin_input(PluginInput::Type("Dot run")));
+        assert!(t.h.plugin_input(PluginInput::Key(FormKey::Enter)));
+        wait_until("the writes", || t.fake().written().len() >= 12);
+        assert_eq!(
+            String::from_utf8_lossy(&t.fake().written()),
+            "\x1b[B Dot run\r"
+        );
     }
 
     fn remote_click(act: RemoteMouseAct, col: u16, row: u16) -> RemoteIntent {
@@ -1677,7 +1777,7 @@ mod tests {
     fn a_key_snaps_the_view_back_to_the_bottom() {
         let t = T::started();
         feed_lines(&t, 100);
-        t.h.wheel(2, 0, 0);
+        t.h.wheel(2, 0, 0, false);
         assert!(t.h.emu.lock().display_offset() > 0);
         t.h.send_key(&key_a());
         assert_eq!(t.h.emu.lock().display_offset(), 0);
@@ -1713,13 +1813,51 @@ mod tests {
     fn the_wheel_scrolls_the_normal_screen_and_sends_arrows_on_the_alt_screen() {
         let t = T::started();
         feed_lines(&t, 100);
-        t.h.wheel(1, 0, 0);
+        t.h.wheel(1, 0, 0, false);
         assert_eq!(t.h.emu.lock().display_offset(), 3);
         t.fake().feed(b"\x1b[?1049h");
         wait_until("the alt screen", || t.h.mode().alt_screen);
-        t.h.wheel(1, 0, 0);
+        t.h.wheel(1, 0, 0, false);
         wait_until("arrows", || {
             t.fake().written().ends_with(b"\x1b[A\x1b[A\x1b[A")
+        });
+        assert!(t.h.last_typed().is_none());
+    }
+
+    /// Rule 1710: a program that owns the mouse on the main screen (AGY's question) gets the plain
+    /// wheel as reports, but Shift+wheel moves Flare's view and writes nothing; on the alternate
+    /// screen Shift+wheel is a report as before.
+    #[test]
+    fn shift_wheel_scrolls_the_view_under_a_mouse_program_on_the_main_screen() {
+        let t = T::started();
+        feed_lines(&t, 100);
+        t.fake().feed(b"\x1b[?1000h\x1b[?1006h");
+        wait_until("mouse tracking", || {
+            t.h.mode().mouse != crate::click_caret::MouseTracking::None && t.h.mode().sgr_mouse
+        });
+        let before = t.fake().written().len();
+        assert!(t.h.wheel(1, 0, 0, true), "the view moved");
+        assert_eq!(t.h.emu.lock().display_offset(), 3);
+        assert!(t.h.wheel_lines(-1, 0, 0, true), "a Mac line moves it too");
+        assert_eq!(t.h.emu.lock().display_offset(), 2);
+        assert_eq!(
+            t.fake().written().len(),
+            before,
+            "no report for Shift+wheel"
+        );
+        assert!(!t.h.wheel(1, 0, 0, false));
+        wait_until("a plain wheel report", || {
+            t.fake().written().ends_with(b"\x1b[<64;1;1M")
+        });
+        t.fake().feed(b"\x1b[?1049h");
+        wait_until("the alt screen", || t.h.mode().alt_screen);
+        let n = t.fake().written().len();
+        assert!(
+            !t.h.wheel(-1, 0, 0, true),
+            "the alt screen has no view to move"
+        );
+        wait_until("a Shift+wheel report on the alt screen", || {
+            t.fake().written().len() > n && t.fake().written().ends_with(b"\x1b[<65;1;1M")
         });
         assert!(t.h.last_typed().is_none());
     }
@@ -1728,11 +1866,14 @@ mod tests {
     fn a_wheel_says_when_the_view_moved_so_the_window_can_redraw() {
         let t = T::started();
         feed_lines(&t, 100);
-        assert!(t.h.wheel(1, 0, 0), "a scroll of the view must be reported");
+        assert!(
+            t.h.wheel(1, 0, 0, false),
+            "a scroll of the view must be reported"
+        );
         t.fake().feed(b"\x1b[?1049h");
         wait_until("the alt screen", || t.h.mode().alt_screen);
         assert!(
-            !t.h.wheel(1, 0, 0),
+            !t.h.wheel(1, 0, 0, false),
             "arrows sent to the program are not a view change"
         );
     }
@@ -1971,27 +2112,32 @@ mod tests {
         let t = T::started();
         t.h.drain_events();
         assert!(t.h.session_key(SessionKey::Exit));
+        assert!(t.h.session_key(SessionKey::AccountExit));
         assert!(t.h.session_key(SessionKey::Enter));
         assert!(t.h.session_key(SessionKey::Interrupt));
-        wait_until("the keys", || t.fake().written() == b"/exit\r\x1b");
-        assert_eq!(
-            t.h.drain_events(),
-            vec![TermEvent::Typed, TermEvent::Typed, TermEvent::Typed]
-        );
+        assert!(t.h.session_key(SessionKey::RemoteControl));
+        assert!(t.h.session_key(SessionKey::PanelUp));
+        wait_until("the keys", || {
+            t.fake().written() == b"/exitn\r\x1b/remote-control\x1b[A"
+        });
+        assert_eq!(t.h.drain_events(), vec![TermEvent::Typed; 6]);
         let id = "5a1d0c2e-1111-4222-8333-94445555a666";
         assert!(t.h.session_key(SessionKey::Start {
             shell: "pwsh",
             resume: Some(id),
+            switch: false,
         }));
         assert!(t.h.session_key(SessionKey::Start {
             shell: "pwsh",
             resume: Some("x; calc"),
+            switch: true,
         }));
         assert!(!t.h.session_key(SessionKey::Start {
             shell: "wsl-Arch",
             resume: None,
+            switch: false,
         }));
-        let want = format!("/exit\r\x1bclaude --resume {id}\rclaude\r");
+        let want = format!("/exitn\r\x1b/remote-control\x1b[Aclaude --resume {id}\rclaude\r");
         wait_until("the lines", || t.fake().written() == want.as_bytes());
         std::thread::sleep(std::time::Duration::from_millis(50)); // sync-ok: test code only
         assert_eq!(
@@ -1999,6 +2145,10 @@ mod tests {
             want,
             "nothing for the unknown shell"
         );
+        // Rule 1722: the compact word, with no Enter of its own.
+        assert!(t.h.session_key(SessionKey::Compact));
+        let want = format!("{want}/compact");
+        wait_until("/compact", || t.fake().written() == want.as_bytes());
     }
 
     #[test]

@@ -1,0 +1,970 @@
+//! A plugin answers a tab's question or sends a message (`tabs.answer`, `tabs.send`, session bridge phase 3), in the
+//! window. The call's thread checked the params and the rate (`ctl_app`); here everything that can have changed is
+//! checked again, just before a key is written, and every outcome is logged (`plugin_answer`).
+//!
+//! - **Answer.** The tab is a strip shell tab of this machine where Claude runs, the plugin is still on in the
+//!   generation that was checked and holds `input`, `tabs` and `sessions`, and this run keeps an actions log. The tab's
+//!   pending question still has the id the caller names, and is of the kind it names. The live rows show a prompt of
+//!   that kind whose digest is the one `tabs.list` gave (`flare_agent::live_prompt`), with the same words. That prompt
+//!   was not answered before, and nothing was typed into the tab in the last [`ANSWER_QUIET_MS`] (the screen may not
+//!   show the last key's result yet). A permission prompt must have the hooks' tool, the one the caller names; a
+//!   question the hooks report as taking several answers is refused. Only then is the key chosen, from the words of the
+//!   choices on screen: "allow once" is the plain "Yes", "deny" the "No"; an AskUserQuestion's option must be one the
+//!   hooks reported, with the same options first on screen. The log line (key, label, digest, the box's rows) is
+//!   written first; if it cannot be written, nothing is pressed. Then one digit is written as a key
+//!   (`PluginInput::Choose`) and the prompt is remembered as answered. A digit is pressed only while the cursor stands
+//!   on a reported option (on the "Type something" row it would be typed as text).
+//! - **Form answers** (several ticks, a typed answer, the review's Submit or Cancel; rules 1500 to 1506). The same
+//!   checks, then a plan of keys from one reading of the page (`flare_agent::form_widget`), each with what the screen
+//!   must show after it. The whole plan is logged before its first key, the prompt remembered as answered, and the
+//!   first key pressed; the call's thread then asks for each next step ([`AppCtl::ctl_tab_answer_step`]): the tab,
+//!   the plugin and Claude checked again, nobody else typed since the last key, the screen shows that key's result,
+//!   then the next key. Anything else stops the plan with nothing more pressed, logged as refused. While a plan runs
+//!   the tab takes no other answer, message or input from a plugin.
+//! - **Send.** The tab is a Claude tab that neither works nor asks, with Claude's prompt box on screen and empty. The
+//!   log line is written first, then the text goes as a paste; its Enter follows after [`ENTER_AFTER_MS`] only if
+//!   Claude still runs there and neither works nor asks, and the box now holds that text
+//!   ([`plugin_answer::box_holds`]). The Enter is logged pressed or not.
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use flare_agent::form_widget::{
+    FormCursor, FormInput, FormPage, FormPlan, FormScreen, StepCheck, check_step, plan_multi,
+    plan_review, plan_text, read_form,
+};
+use flare_agent::kinds::DetectedAgent;
+use flare_agent::live_prompt::{
+    PermissionAnswer, PromptKind, choice_key, live_prompt, permission_key,
+};
+use flare_agent::question::{looks_like_question, prompt_text};
+use flare_ctl::text::clean_text;
+use flare_ctl::{CtlError, Permission, code};
+use flare_term::handle::PluginInput;
+use serde_json::{Value, json};
+
+use super::{AppCtl, UiMsg};
+use crate::mods_ctl::{ModsMsg, ModsMsgBox};
+use crate::pending_question::{DETAIL_MAX, TEXT_MAX};
+use crate::plugin_answer::{
+    self, ANSWER_QUIET_MS, ANSWERED_KEPT, AnswerReq, FORM_RUN_MS, FORM_WAITS, FormRun,
+};
+use crate::plugin_sessions::ENTER_AFTER_MS;
+
+fn refuse(code: &str, why: &str) -> CtlError {
+    CtlError::new(code, why.to_string())
+}
+
+/// An answer that passed every check: what will be pressed and what the log keeps of it.
+enum Planned {
+    /// One digit.
+    Key {
+        key: u8,
+        label: String,
+        detail: Option<String>,
+        rows: Vec<String>,
+    },
+    /// A form answer's keys.
+    Form { plan: FormPlan, rows: Vec<String> },
+}
+
+/// The reported options' words of a pending question.
+fn reported_of(pending: &Value) -> Vec<String> {
+    pending["options"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|o| o["label"].as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Where a form's page is now, for the reply.
+fn page_of(now: Option<&FormScreen>) -> Value {
+    match now.map(|s| &s.page) {
+        Some(FormPage::Question(t)) => json!({"page": "question", "text": clean_text(t, TEXT_MAX)}),
+        Some(FormPage::Review { .. }) => json!({"page": "review"}),
+        None => json!({"page": "none"}),
+    }
+}
+
+impl AppCtl {
+    /// `tabs.answer` on the UI thread (see the module's notes). Logged, done or refused; the line of a done answer is
+    /// written before its key.
+    pub(super) fn ctl_tab_answer(
+        &mut self,
+        plugin: String,
+        tab: String,
+        id: String,
+        digest: String,
+        answer: AnswerReq,
+        generation: u64,
+    ) -> Result<Value, CtlError> {
+        self.sweep_form_runs(None);
+        let what = format!("{} {} to {id}", answer.kind(), answer.describe());
+        let plan = match self.tab_answer_checked(&plugin, &tab, &id, &digest, &answer, generation) {
+            Ok(p) => p,
+            Err(e) => {
+                let r = Err(e);
+                let _ = self.log_plugin_action(
+                    &plugin,
+                    &tab,
+                    "answer",
+                    &what,
+                    &json!({"digest": digest}),
+                    &r,
+                );
+                return r;
+            }
+        };
+        let (key, label, detail, rows) = match plan {
+            Planned::Key {
+                key,
+                label,
+                detail,
+                rows,
+            } => (key, label, detail, rows),
+            Planned::Form { plan, rows } => {
+                return self.start_form_run(plugin, tab, id, digest, what, plan, rows, generation);
+            }
+        };
+        let done = Ok(json!({"answered": true, "key": key, "label": label}));
+        let extra = json!({
+            "key": key,
+            "label": label,
+            "digest": digest,
+            "detail": detail,
+            "screen": rows,
+        });
+        if let Err(why) = self.log_plugin_action(&plugin, &tab, "answer", &what, &extra, &done) {
+            log::warn!("a plugin's answer was refused: its log line could not be written: {why}");
+            return Err(refuse(
+                code::UNAVAILABLE,
+                "the actions log could not be written, so nothing was pressed",
+            ));
+        }
+        let pressed = self
+            .handle_of(&tab)
+            .is_some_and(|h| h.plugin_input(PluginInput::Choose(key)));
+        if !pressed {
+            let r = Err(refuse(code::UNAVAILABLE, "the key could not be written"));
+            let _ = self.log_plugin_action(&plugin, &tab, "answer", &what, &extra, &r);
+            return r;
+        }
+        self.remember_answered(tab, id, digest);
+        done
+    }
+
+    fn remember_answered(&mut self, tab: String, id: String, digest: String) {
+        if let Some(m) = self.mods.as_mut() {
+            if m.answered.len() >= ANSWERED_KEPT {
+                m.answered.pop_front();
+            }
+            m.answered.push_back((tab, id, digest));
+        }
+    }
+
+    /// `busy` while a form answer is being typed into `tab` (and not past its time).
+    pub(super) fn form_not_running(&self, tab: &str) -> Result<(), CtlError> {
+        let running = self.mods.as_ref().is_some_and(|m| {
+            m.form_runs
+                .get(tab)
+                .is_some_and(|r| Instant::now() <= r.deadline)
+        });
+        if running {
+            Err(refuse(
+                code::BUSY,
+                "a form answer is being typed into that tab: wait for it",
+            ))
+        } else {
+            Ok(())
+        }
+    }
+
+    /// `busy` while Flare itself types in `tab` (a Remote Control tick, a Compact, an End; rule 1800): words would join
+    /// its command, and an Enter would land on its panel.
+    pub(super) fn flare_not_typing(&self, tab: &str) -> Result<(), CtlError> {
+        if self.flare_types_in(tab) {
+            return Err(refuse(
+                code::BUSY,
+                "Flare is typing a command of its own into that tab: try again in a moment",
+            ));
+        }
+        Ok(())
+    }
+
+    /// A form answer that passed every check: its plan logged whole, the prompt remembered as answered, its first key
+    /// pressed, and the run kept for the call's thread to step (`{"running": n}`).
+    #[allow(clippy::too_many_arguments)]
+    fn start_form_run(
+        &mut self,
+        plugin: String,
+        tab: String,
+        id: String,
+        digest: String,
+        what: String,
+        plan: FormPlan,
+        rows: Vec<String>,
+        generation: u64,
+    ) -> Result<Value, CtlError> {
+        let extra = json!({
+            "keys": plan.keys(),
+            "picked": plan.picked,
+            "digest": digest,
+            "screen": rows,
+        });
+        let started = Ok(json!({"started": true, "keys": plan.steps.len()}));
+        if let Err(why) = self.log_plugin_action(&plugin, &tab, "answer", &what, &extra, &started) {
+            log::warn!(
+                "a plugin's form answer was refused: its log line could not be written: {why}"
+            );
+            return Err(refuse(
+                code::UNAVAILABLE,
+                "the actions log could not be written, so nothing was pressed",
+            ));
+        }
+        let Some(first) = plan.steps.first().map(|s| s.input.clone()) else {
+            return Err(refuse(code::BAD_PARAMS, "there is nothing to press"));
+        };
+        if !self.press_form_input(&tab, &first) {
+            let r = Err(refuse(code::UNAVAILABLE, "the key could not be written"));
+            let mut extra = extra;
+            extra["pressed"] = json!(0);
+            let _ = self.log_plugin_action(&plugin, &tab, "answer-stopped", &what, &extra, &r);
+            return r;
+        }
+        self.remember_answered(tab.clone(), id, digest.clone());
+        let Some(m) = self.mods.as_mut() else {
+            return Err(refuse(code::UNAVAILABLE, "plugins are not running"));
+        };
+        m.form_seq += 1;
+        let run = m.form_seq;
+        let now = Instant::now();
+        m.form_runs.insert(
+            tab,
+            FormRun {
+                run,
+                plugin,
+                generation,
+                what,
+                digest,
+                plan,
+                next: 0,
+                waits: 0,
+                last_key: now,
+                deadline: now + Duration::from_millis(FORM_RUN_MS),
+            },
+        );
+        Ok(json!({"running": run}))
+    }
+
+    /// One key of a form answer, as a plugin's typing.
+    fn press_form_input(&self, tab: &str, input: &FormInput) -> bool {
+        self.handle_of(tab).is_some_and(|h| match input {
+            FormInput::Key(k) => h.plugin_input(PluginInput::Key(*k)),
+            FormInput::Text(t) => h.plugin_input(PluginInput::Type(t)),
+        })
+    }
+
+    /// The next step of the form answer `run` in `tab`, asked by the call's thread: `{"running": n}` while keys remain,
+    /// the outcome when the last key's result shows, or why it stopped (logged, nothing more pressed).
+    pub(super) fn ctl_tab_answer_step(
+        &mut self,
+        plugin: String,
+        tab: String,
+        run: u64,
+    ) -> Result<Value, CtlError> {
+        let Some(mut r) = self.mods.as_mut().and_then(|m| m.form_runs.remove(&tab)) else {
+            return Err(refuse(code::NOT_FOUND, "that form answer is over"));
+        };
+        if r.run != run || r.plugin != plugin {
+            let e = refuse(code::NOT_FOUND, "that form answer is over");
+            if let Some(m) = self.mods.as_mut() {
+                m.form_runs.insert(tab, r);
+            }
+            return Err(e);
+        }
+        // Every stop below comes after step `next`'s key was written: `next + 1` keys pressed.
+        let pressed = r.next + 1;
+        if Instant::now() > r.deadline {
+            return Err(self.stop_form_run(&tab, &r, "it took too long", pressed));
+        }
+        if let Err(e) = self
+            .answer_scope(&plugin, &tab, r.generation)
+            .and_then(|()| self.claude_here(&tab))
+        {
+            return Err(self.stop_form_run(&tab, &r, &e.message, pressed));
+        }
+        let Some(h) = self.handle_of(&tab) else {
+            return Err(self.stop_form_run(&tab, &r, "that tab's shell is not running", pressed));
+        };
+        if h.last_typed().is_some_and(|t| t > r.last_key) {
+            return Err(self.stop_form_run(&tab, &r, "someone else typed into the tab", pressed));
+        }
+        let rows = h.question_rows();
+        let now = read_form(&rows);
+        // The form is over only on a positive reading (rule 1510): Claude's prompt box is up under the transcript. Not
+        // `prompt_text` (any two rules: a question page has them too), nor the indicator (another hook can move it).
+        let gone = now.is_none() && flare_agent::question::prompt_box_up(&rows);
+        match check_step(&r.plan, r.next, now.as_ref(), gone) {
+            StepCheck::Wait => {
+                r.waits += 1;
+                if r.waits > FORM_WAITS {
+                    let why = if r.next + 1 == r.plan.steps.len() {
+                        "the result of the last key is unknown (the screen showed neither the form nor Claude's \
+                         prompt box)"
+                            .to_string()
+                    } else {
+                        format!("the screen did not show the result of key {}", r.next + 1)
+                    };
+                    return Err(self.stop_form_run(&tab, &r, &why, pressed));
+                }
+            }
+            StepCheck::Wrong(why) => return Err(self.stop_form_run(&tab, &r, &why, pressed)),
+            StepCheck::Done => {
+                r.next += 1;
+                r.waits = 0;
+                if r.next == r.plan.steps.len() {
+                    let done = Ok(json!({
+                        "answered": true,
+                        "keys": r.plan.steps.len(),
+                        "picked": r.plan.picked,
+                        "now": page_of(now.as_ref()),
+                    }));
+                    let _ = self.log_plugin_action(
+                        &plugin,
+                        &tab,
+                        "answer-done",
+                        &r.what,
+                        &json!({"digest": r.digest, "keys": r.plan.keys()}),
+                        &done,
+                    );
+                    return done;
+                }
+                let input = r.plan.steps[r.next].input.clone();
+                if !self.press_form_input(&tab, &input) {
+                    // Keys 1 to `next` were written; this one was not.
+                    let pressed = r.next;
+                    return Err(self.stop_form_run(
+                        &tab,
+                        &r,
+                        "the key could not be written",
+                        pressed,
+                    ));
+                }
+                r.last_key = Instant::now();
+            }
+        }
+        if let Some(m) = self.mods.as_mut() {
+            m.form_runs.insert(tab, r);
+        }
+        Ok(json!({"running": run}))
+    }
+
+    /// Form answers that can go no further, taken out and logged as stopped (rule 1511): past their time (the call's
+    /// thread stopped asking for steps), in a tab that closed, or of a plugin that is off or is `off` now. Called from
+    /// the window's entry points, so a dead run never stays without its "answer-stopped" line.
+    pub(super) fn sweep_form_runs(&mut self, off: Option<&str>) {
+        let Some(m) = self.mods.as_ref() else {
+            return;
+        };
+        let now = Instant::now();
+        let dead: Vec<(String, &'static str)> = m
+            .form_runs
+            .iter()
+            .filter_map(|(tab, r)| {
+                let why = if off == Some(r.plugin.as_str())
+                    || self.plugin_still_on(&r.plugin, r.generation).is_err()
+                {
+                    "the plugin was turned off"
+                } else if !self.is_shell_tab(tab) {
+                    "that tab is closed"
+                } else if now > r.deadline {
+                    "it took too long"
+                } else {
+                    return None;
+                };
+                Some((tab.clone(), why))
+            })
+            .collect();
+        for (tab, why) in dead {
+            let Some(r) = self.mods.as_mut().and_then(|m| m.form_runs.remove(&tab)) else {
+                continue;
+            };
+            let _ = self.stop_form_run(&tab, &r, why, r.next + 1);
+        }
+    }
+
+    /// A form answer stops (the run was taken out already): logged as refused with how far it got, `pressed` keys.
+    fn stop_form_run(&self, tab: &str, r: &FormRun, why: &str, pressed: usize) -> CtlError {
+        let e = CtlError::new(
+            code::NOT_FOUND,
+            format!(
+                "stopped after {pressed} of {} keys: {why}. Nothing more was pressed: list the sessions again to see \
+                 where the form stands",
+                r.plan.steps.len()
+            ),
+        );
+        let _ = self.log_plugin_action(
+            &r.plugin,
+            tab,
+            "answer-stopped",
+            &r.what,
+            &json!({"digest": r.digest, "keys": r.plan.keys(), "pressed": pressed}),
+            &Err(e.clone()),
+        );
+        e
+    }
+
+    /// `tabs.send` on the UI thread (see the module's notes). Logged, done or refused; the line of a done send is
+    /// written before the paste.
+    pub(super) fn ctl_tab_send(
+        &mut self,
+        plugin: String,
+        tab: String,
+        text: String,
+        generation: u64,
+    ) -> Result<Value, CtlError> {
+        self.sweep_form_runs(None);
+        if let Err(e) = self.tab_send_checked(&plugin, &tab, generation) {
+            let r = Err(e);
+            let _ = self.log_plugin_action(&plugin, &tab, "send", &text, &Value::Null, &r);
+            return r;
+        }
+        let typed = Ok(json!({"typed": true}));
+        if let Err(why) = self.log_plugin_action(&plugin, &tab, "send", &text, &Value::Null, &typed)
+        {
+            log::warn!("a plugin's send was refused: its log line could not be written: {why}");
+            return Err(refuse(
+                code::UNAVAILABLE,
+                "the actions log could not be written, so nothing was typed",
+            ));
+        }
+        let pasted = self
+            .handle_of(&tab)
+            .is_some_and(|h| h.plugin_input(PluginInput::Paste(&text)));
+        if !pasted {
+            let r = Err(refuse(code::BAD_PARAMS, "there is nothing to type"));
+            let _ = self.log_plugin_action(&plugin, &tab, "send", &text, &Value::Null, &r);
+            return r;
+        }
+        let post = Arc::clone(&self.deps.post);
+        let job = move || {
+            std::thread::sleep(Duration::from_millis(ENTER_AFTER_MS)); // sync-ok: a worker of its own waits
+            post(UiMsg::Mods(ModsMsgBox(ModsMsg::Enter {
+                plugin,
+                tab,
+                generation,
+                send: Some(text),
+            })));
+        };
+        if let Err(e) = std::thread::Builder::new()
+            .name("flare-plugin-send".into())
+            .spawn(job)
+        {
+            log::warn!("a plugin's send could not schedule its Enter: {e}");
+            return Ok(json!({"typed": true, "enter": false}));
+        }
+        Ok(json!({"typed": true, "enter": true}))
+    }
+
+    /// The actions logs folder of this run, or None (no control channel, so no plugin can call).
+    fn actions_logs(&self) -> Option<std::path::PathBuf> {
+        self.mods.as_ref().and_then(|m| m.actions_logs.clone())
+    }
+
+    /// The tab and the plugin, as both methods need them: a strip shell tab of this machine, the plugin still on with
+    /// `input`, `tabs` and `sessions`, and an actions log to write to.
+    fn answer_scope(&self, plugin: &str, tab: &str, generation: u64) -> Result<(), CtlError> {
+        if !self.is_shell_tab(tab) {
+            return Err(refuse(code::NO_TAB, "that tab is closed"));
+        }
+        self.plugin_still_on(plugin, generation)?;
+        if ![Permission::Input, Permission::Tabs, Permission::Sessions]
+            .into_iter()
+            .all(|p| self.plugin_holds(plugin, p))
+        {
+            return Err(refuse(
+                code::FORBIDDEN,
+                "answering and sending need the input, tabs and sessions permissions together",
+            ));
+        }
+        if self.hub.is_remote(tab) {
+            return Err(refuse(
+                code::UNAVAILABLE,
+                "that tab runs on another machine: answer it there",
+            ));
+        }
+        if self.actions_logs().is_none() {
+            return Err(refuse(
+                code::UNAVAILABLE,
+                "this run of Flare keeps no actions log, so nothing is answered or sent",
+            ));
+        }
+        Ok(())
+    }
+
+    /// `bad_params` unless Claude runs in the tab now.
+    fn claude_here(&self, tab: &str) -> Result<(), CtlError> {
+        if self.hub.agent_here(tab) && self.hub.agent_kind(tab) == Some(DetectedAgent::Claude) {
+            Ok(())
+        } else {
+            Err(refuse(
+                code::BAD_PARAMS,
+                "only a tab where Claude runs is answered or takes a message",
+            ))
+        }
+    }
+
+    fn tab_answer_checked(
+        &self,
+        plugin: &str,
+        tab: &str,
+        id: &str,
+        digest: &str,
+        answer: &AnswerReq,
+        generation: u64,
+    ) -> Result<Planned, CtlError> {
+        self.answer_scope(plugin, tab, generation)?;
+        self.claude_here(tab)?;
+        self.form_not_running(tab)?;
+        let pending = self
+            .hub
+            .pending_question(tab)
+            .ok_or_else(|| refuse(code::NOT_FOUND, "the tab asks nothing now"))?;
+        if pending["id"].as_str() != Some(id) {
+            return Err(refuse(
+                code::NOT_FOUND,
+                "that question is no longer the one the tab shows: list the tabs again",
+            ));
+        }
+        if pending["kind"].as_str() != Some(answer.kind()) {
+            return Err(refuse(
+                code::BAD_PARAMS,
+                "the tab's question is of another kind",
+            ));
+        }
+        let h = self
+            .handle_of(tab)
+            .ok_or_else(|| refuse(code::UNAVAILABLE, "that tab's shell is not running"))?;
+        // One reading of the screen: the digest is checked and the keys planned on the same rows.
+        let rows = h.question_rows();
+        let live = live_prompt(&rows).ok_or_else(|| {
+            refuse(
+                code::NOT_FOUND,
+                "the screen shows no prompt that can be answered now",
+            )
+        })?;
+        let want_kind = match answer {
+            AnswerReq::Permission { .. } => PromptKind::Permission,
+            AnswerReq::Choice(_) | AnswerReq::Several(_) | AnswerReq::Typed(_) => {
+                PromptKind::Choice
+            }
+            AnswerReq::Review { .. } => PromptKind::Review,
+        };
+        // A review has no words of its own in the pending question: its digest holds its rows.
+        let words_match = want_kind == PromptKind::Review
+            || pending["text"].as_str() == Some(clean_text(&live.text, TEXT_MAX).as_str());
+        if live.kind != want_kind || live.digest != digest || !words_match {
+            return Err(refuse(
+                code::NOT_FOUND,
+                "the prompt on screen is not the one tabs.list gave, so nothing was pressed",
+            ));
+        }
+        let seen = self.mods.as_ref().is_some_and(|m| {
+            m.answered
+                .iter()
+                .any(|(t, q, d)| t == tab && q == id && d == digest)
+        });
+        if seen {
+            return Err(refuse(
+                code::NOT_FOUND,
+                "that prompt was answered already, so nothing was pressed: list the tabs again",
+            ));
+        }
+        if h.last_typed()
+            .is_some_and(|t| t.elapsed() < Duration::from_millis(ANSWER_QUIET_MS))
+        {
+            return Err(refuse(
+                code::BUSY,
+                "the tab was typed into just now, so its screen may be behind: list the tabs again",
+            ));
+        }
+        let bad = |why: String| CtlError::new(code::BAD_PARAMS, why);
+        let form = || {
+            read_form(&rows).ok_or_else(|| {
+                refuse(
+                    code::NOT_FOUND,
+                    "the form on screen cannot be read whole, so nothing was pressed",
+                )
+            })
+        };
+        let several = pending["multi"].as_bool();
+        let key = match answer {
+            AnswerReq::Permission { answer, tool } => {
+                if pending["tool"].as_str() != Some(tool.as_str()) {
+                    return Err(refuse(
+                        code::NOT_FOUND,
+                        "the prompt is not about that tool (or Flare does not know its tool), so nothing was pressed",
+                    ));
+                }
+                permission_key(&live.options, *answer).map_err(bad)?
+            }
+            AnswerReq::Choice(pick) => {
+                if several == Some(true) {
+                    return Err(refuse(
+                        code::BAD_PARAMS,
+                        "this question takes several answers: give the options to tick (labels)",
+                    ));
+                }
+                let reported = reported_of(&pending);
+                let key = choice_key(&live.options, &reported, pick).map_err(bad)?;
+                // A digit is a key only while the cursor stands on an option: on the "Type something" row it would be
+                // typed into the answer.
+                let on_option = matches!(
+                    form()?.cursor,
+                    Some(FormCursor::Option(c)) if usize::from(c) <= reported.len()
+                );
+                if !on_option {
+                    return Err(refuse(
+                        code::BUSY,
+                        "the cursor is not on one of the options (on the Type something row a digit would be typed \
+                         into it), so nothing was pressed",
+                    ));
+                }
+                key
+            }
+            AnswerReq::Several(labels) => {
+                if several != Some(true) {
+                    return Err(refuse(
+                        code::BAD_PARAMS,
+                        "this question takes one answer: give one option (index or label)",
+                    ));
+                }
+                let plan = plan_multi(&form()?, &reported_of(&pending), labels).map_err(bad)?;
+                return Ok(Planned::Form {
+                    plan,
+                    rows: live.rows,
+                });
+            }
+            AnswerReq::Typed(text) => {
+                if several != Some(false) {
+                    return Err(refuse(
+                        code::BAD_PARAMS,
+                        "a typed answer is only for a question that takes one answer",
+                    ));
+                }
+                let plan = plan_text(&form()?, &reported_of(&pending), text).map_err(bad)?;
+                return Ok(Planned::Form {
+                    plan,
+                    rows: live.rows,
+                });
+            }
+            AnswerReq::Review { action, form: key } => {
+                let screen = form()?;
+                if screen.form() != *key {
+                    return Err(refuse(
+                        code::NOT_FOUND,
+                        "the review on screen belongs to another form, so nothing was pressed",
+                    ));
+                }
+                // The review lists each answer by its question's words (2.1.301) or by its tab label (2.1.351).
+                let asked: Vec<&str> = ["questions", "headers"]
+                    .iter()
+                    .filter_map(|k| pending[*k].as_array())
+                    .flat_map(|a| a.iter().filter_map(Value::as_str))
+                    .collect();
+                let FormPage::Review { answers, .. } = &screen.page else {
+                    return Err(refuse(code::NOT_FOUND, "the screen shows no review"));
+                };
+                let ours = !asked.is_empty()
+                    && answers.iter().all(|(q, _)| {
+                        asked.iter().any(|a| {
+                            flare_agent::form_widget::norm(a) == flare_agent::form_widget::norm(q)
+                        })
+                    });
+                if !ours {
+                    return Err(refuse(
+                        code::NOT_FOUND,
+                        "the review lists a question this form's hooks did not report, so nothing was pressed",
+                    ));
+                }
+                let plan = plan_review(&screen, *action).map_err(bad)?;
+                return Ok(Planned::Form {
+                    plan,
+                    rows: live.rows,
+                });
+            }
+        };
+        let label = live
+            .options
+            .iter()
+            .find(|o| o.number == key)
+            .map(|o| clean_text(&o.label, 200))
+            .unwrap_or_default();
+        Ok(Planned::Key {
+            key,
+            label,
+            detail: pending["detail"].as_str().map(str::to_string),
+            rows: live.rows,
+        })
+    }
+
+    fn tab_send_checked(&self, plugin: &str, tab: &str, generation: u64) -> Result<(), CtlError> {
+        self.answer_scope(plugin, tab, generation)?;
+        self.claude_here(tab)?;
+        self.claude_waits(tab)?;
+        self.form_not_running(tab)?;
+        self.flare_not_typing(tab)?;
+        if self.claude_asks_on_screen(tab) {
+            return Err(refuse(
+                code::BUSY,
+                "Claude shows something that waits for an answer, so nothing was typed",
+            ));
+        }
+        let h = self
+            .handle_of(tab)
+            .ok_or_else(|| refuse(code::UNAVAILABLE, "that tab's shell is not running"))?;
+        let rows = h.question_rows();
+        if looks_like_question(&rows) || prompt_text(&rows).as_deref() != Some("") {
+            return Err(refuse(
+                code::BUSY,
+                "Claude's prompt box is not on screen and empty, so nothing was typed",
+            ));
+        }
+        Ok(())
+    }
+
+    /// What `tabs.list` adds to a pending question from the live rows (session bridge, phase 3): the prompt's `digest`
+    /// (a `tabs.answer` names it), `screen`, the rows the digest covers (the whole box: decide on these, not on the
+    /// hooks' `detail`), `detail_cut` when the hooks' preview was cut, and for a permission prompt the `answers` its
+    /// choices allow (`allow_once`, `deny`). Only when the live prompt is of the question's kind and has its words;
+    /// never for a tab on another machine.
+    pub(super) fn add_live_prompt(&self, tab: &str, q: &mut Value) {
+        if self.hub.is_remote(tab) {
+            return;
+        }
+        let Some(rows) = self.handle_of(tab).map(|h| h.question_rows()) else {
+            return;
+        };
+        let Some(live) = live_prompt(&rows) else {
+            return;
+        };
+        let is_review = live.kind == PromptKind::Review;
+        if q["kind"].as_str() != Some(live.kind.name())
+            || (!is_review && q["text"].as_str() != Some(clean_text(&live.text, TEXT_MAX).as_str()))
+        {
+            return;
+        }
+        if live.kind != PromptKind::Permission {
+            add_form(q, read_form(&rows).as_ref());
+        }
+        q["digest"] = json!(live.digest);
+        q["screen"] = json!(
+            live.rows
+                .iter()
+                .map(|r| clean_text(r, SCREEN_ROW_MAX))
+                .collect::<Vec<_>>()
+        );
+        if let Some(d) = q["detail"].as_str() {
+            q["detail_cut"] = json!(d.chars().count() > DETAIL_MAX);
+        }
+        if live.kind == PromptKind::Permission {
+            q["answers"] = json!(permission_answers(&live.options));
+        }
+    }
+
+    /// `busy` unless the tab's agent neither works nor asks.
+    fn claude_waits(&self, tab: &str) -> Result<(), CtlError> {
+        let ind = self.hub.indicator();
+        if ind.question_ids().contains(tab) {
+            return Err(refuse(
+                code::BUSY,
+                "the tab asks a question: answer it with tabs.answer instead",
+            ));
+        }
+        if ind.working_ids().contains(tab) {
+            return Err(refuse(
+                code::BUSY,
+                "the agent is working: send when it waits for a message",
+            ));
+        }
+        Ok(())
+    }
+
+    /// The Enter of a `tabs.send`, due now: pressed only when the tab and the plugin still pass, Claude still runs
+    /// there and neither works nor asks, and the prompt box holds `text`. Logged, pressed or not.
+    pub(super) fn plugin_send_enter(
+        &mut self,
+        plugin: &str,
+        tab: &str,
+        generation: u64,
+        text: &str,
+    ) {
+        let pressed = self.answer_scope(plugin, tab, generation).is_ok()
+            && self.claude_here(tab).is_ok()
+            && self.claude_waits(tab).is_ok()
+            && self.form_not_running(tab).is_ok()
+            && !self.claude_asks_on_screen(tab)
+            && self.handle_of(tab).is_some_and(|h| {
+                let rows = h.question_rows();
+                !looks_like_question(&rows)
+                    && prompt_text(&rows).is_some_and(|b| plugin_answer::box_holds(&b, text))
+                    && h.plugin_input(PluginInput::Enter)
+            });
+        let r = if pressed {
+            Ok(json!({"enter": true}))
+        } else {
+            Err(refuse(
+                code::BUSY,
+                "the Enter after the message was not pressed: the tab changed",
+            ))
+        };
+        let _ = self.log_plugin_action(plugin, tab, "send-enter", "", &Value::Null, &r);
+    }
+
+    /// A refusal on the call's thread (`ctl_app`), logged here with the window's: it goes to the refused log.
+    pub(super) fn ctl_log_refused(
+        &self,
+        plugin: &str,
+        tab: &str,
+        action: &str,
+        what: &str,
+        err: CtlError,
+    ) -> Result<Value, CtlError> {
+        let _ = self.log_plugin_action(plugin, tab, action, what, &Value::Null, &Err(err));
+        Ok(json!({}))
+    }
+
+    /// One line in the plugin's actions log (done) or refused log (`plugin_answer`). Err when there is no logs
+    /// folder or the line could not be written; a done action is then not carried out.
+    fn log_plugin_action(
+        &self,
+        plugin: &str,
+        tab: &str,
+        action: &str,
+        what: &str,
+        extra: &Value,
+        r: &Result<Value, CtlError>,
+    ) -> Result<(), String> {
+        let Some(logs) = self.actions_logs() else {
+            return Err("this run keeps no actions log".into());
+        };
+        let title = self
+            .tab_facts()
+            .into_iter()
+            .find(|f| f.id == tab)
+            .map(|f| f.title)
+            .unwrap_or_default();
+        let line = plugin_answer::log_line(
+            plugin_answer::now_ms(),
+            plugin,
+            tab,
+            &title,
+            action,
+            what,
+            extra,
+            r,
+        );
+        let (file, max) = if r.is_ok() {
+            (
+                plugin_answer::log_file(&logs, plugin),
+                plugin_answer::LOG_MAX,
+            )
+        } else {
+            (
+                plugin_answer::refused_file(&logs, plugin),
+                plugin_answer::REFUSED_MAX,
+            )
+        };
+        // A form answer that stopped after some of its keys pressed them: its line goes to the actions log too (with
+        // `pressed`), beside the plan logged before its first key, where refused calls can never roll it away.
+        if action == "answer-stopped" {
+            let _ = plugin_answer::append(
+                &plugin_answer::log_file(&logs, plugin),
+                &line,
+                plugin_answer::LOG_MAX,
+            );
+        }
+        plugin_answer::append(&file, &line, max).map_err(|e| {
+            log::warn!("the plugin actions log could not be written: {e}");
+            e.to_string()
+        })
+    }
+}
+
+/// The longest row of a prompt's `screen` in `tabs.list` (characters).
+const SCREEN_ROW_MAX: usize = 400;
+
+/// What `tabs.list` adds to a form's question or review from its page on screen (rules 1504 and 1505): `form` (the
+/// form's key, the same on every page of one form; a review answer names it), `tabs` (each question's tab label and
+/// whether it has an answer), `index` and `total` kept only when the hooks' count of questions matches the tabs; for a
+/// question with check boxes the options `ticked` now, for one that takes one answer `typed_answer` (its "Type
+/// something" row is empty and takes text); for the review the `review_answers` listed, `complete`, and the `actions`
+/// it allows. With no form read, `index` and `total` go too.
+fn add_form(q: &mut Value, form: Option<&FormScreen>) {
+    let Some(f) = form else {
+        if let Value::Object(m) = q {
+            m.remove("index");
+            m.remove("total");
+        }
+        return;
+    };
+    q["form"] = json!(f.form());
+    q["tabs"] = json!(
+        f.tabs
+            .iter()
+            .map(|t| json!({"label": clean_text(&t.label, 100), "answered": t.answered}))
+            .collect::<Vec<_>>()
+    );
+    if q["total"].as_u64() != Some(f.tabs.len() as u64)
+        && let Value::Object(m) = q
+    {
+        m.remove("index");
+        m.remove("total");
+    }
+    match &f.page {
+        FormPage::Question(_) => {
+            let reported = reported_of(q);
+            if q["multi"].as_bool() == Some(true) {
+                q["ticked"] = json!(f.ticked());
+            } else if q["multi"].as_bool() == Some(false) {
+                let free = f.options.get(reported.len()).is_some_and(|o| {
+                    o.tick.is_none()
+                        && o.more.is_empty()
+                        && flare_agent::form_widget::is_type_row(&o.label)
+                });
+                q["typed_answer"] = json!(free);
+            }
+        }
+        FormPage::Review { answers, complete } => {
+            q["review_answers"] = json!(
+                answers
+                    .iter()
+                    .map(|(question, answer)| json!({
+                        "question": clean_text(question, TEXT_MAX),
+                        "answer": clean_text(answer, TEXT_MAX),
+                    }))
+                    .collect::<Vec<_>>()
+            );
+            q["complete"] = json!(complete);
+            q["actions"] = if *complete {
+                json!(["submit", "cancel"])
+            } else {
+                json!(["cancel"])
+            };
+        }
+    }
+}
+
+/// What a permission prompt on these rows may be answered with, for `tabs.list`: the answers whose key exists.
+pub(super) fn permission_answers(
+    options: &[flare_agent::live_prompt::LiveOption],
+) -> Vec<&'static str> {
+    [PermissionAnswer::AllowOnce, PermissionAnswer::Deny]
+        .into_iter()
+        .filter(|a| permission_key(options, *a).is_ok())
+        .map(PermissionAnswer::name)
+        .collect()
+}

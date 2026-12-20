@@ -1,0 +1,3273 @@
+//! The accounts' state on the UI thread (rules 1533 to 1541): the store, what was read of each account, the statuses,
+//! the inline remove question. Shared by the quick view (which switches the account in use) and Settings > Accounts
+//! (which manages them and has no pick; rules 1538 and 1586 say when it still changes it). Every read, check and file change runs on a worker through the
+//! [`AccountsIo`] door and answers by `UiMsg::Accounts`.
+
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use flare_settings::page::accounts::{AccountRow, AccountsInfo, checked_text};
+
+use crate::account_moves::Why;
+use crate::accounts::{
+    AccountRead, Accounts, AccountsIo, DEFAULT_ID, Io, Login, Status, initial, multi,
+};
+use crate::appctl::{Post, UiMsg};
+use crate::auto_switch::{Decision, Facts, Reading};
+use crate::live_switch::{Done, Fail, Watch, Watched};
+
+/// How often the live login is looked at for a refresh of another account's (rule 1665), in seconds.
+pub const WATCH_S: i64 = 15;
+/// Right after a switch (rule 1732) the live login is looked at at once, then every [`WATCH_FAST_S`] for
+/// [`WATCH_AFTER_SWITCH_S`]: a session still on the old login may refresh it and write it back in that stretch.
+pub const WATCH_FAST_S: i64 = 3;
+pub const WATCH_AFTER_SWITCH_S: i64 = 300;
+
+/// How long a status stays fresh while the page shows (rule 1536): a check older than this runs again.
+pub const RECHECK_S: i64 = 5 * 60;
+
+/// Bumped whenever an account's own picture changes: the window's copy of each picture is made again then. (Slint's
+/// own `load_from_path` keeps a picture by its path, and an account's picture always has the same path, so a second
+/// "Change avatar…" would show the first picture until Flare restarts.)
+static PICTURES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn pictures_changed() {
+    PICTURES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+}
+
+thread_local! {
+    static PICTURE_CACHE: std::cell::RefCell<(u64, HashMap<String, Option<slint::Image>>)> =
+        std::cell::RefCell::new((0, HashMap::new()));
+}
+
+/// An account's own picture as the window draws it (rule 1541): a 128 px PNG Flare made, read once per change of the
+/// pictures and kept (UI thread).
+pub fn avatar_image(path: &str) -> Option<slint::Image> {
+    let now = PICTURES.load(std::sync::atomic::Ordering::SeqCst);
+    PICTURE_CACHE.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.0 != now {
+            *c = (now, HashMap::new());
+        }
+        c.1.entry(path.to_string())
+            .or_insert_with(|| {
+                // sync-ok: a 128 px picture of Flare's own, read once per change of the pictures
+                let bytes = std::fs::read(path).ok()?;
+                let rgba = image::load_from_memory(&bytes).ok()?.to_rgba8();
+                let buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
+                    rgba.as_raw(),
+                    rgba.width(),
+                    rgba.height(),
+                );
+                Some(slint::Image::from_rgba8(buf))
+            })
+            .clone()
+    })
+}
+
+/// What a worker says.
+#[derive(Debug)]
+pub enum AccountsMsg {
+    /// A live switch ended (rule 1660): made live, or why not. `quiet`: the one at start (no toast).
+    LiveDone {
+        from: String,
+        to: String,
+        auto: bool,
+        quiet: bool,
+        result: Result<Done, Fail>,
+    },
+    /// The live-file watch looked (rule 1665).
+    LiveWatched(Watched),
+    /// The use of the accounts not in use, read with their own logins (rule 1666).
+    Usages(Vec<(String, Option<Reading>)>),
+    /// The store, read at start, and whether agy is on this PC.
+    Loaded(Accounts, bool),
+    /// The store, read by the restore's worker before any tab is spawned (rule 1609), and the saved tabs' accounts that
+    /// are not listed any more.
+    Stored(Accounts, Vec<(String, String)>),
+    /// Account folders in the profile that the list read at start did not name (rule 1609).
+    Unlisted(Vec<(&'static str, String)>),
+    /// A folder made again for a removed account could not be deleted: tried again later.
+    GhostLeft { ai: &'static str, id: String },
+    /// What was read of an account.
+    Read {
+        ai: &'static str,
+        id: String,
+        read: AccountRead,
+    },
+    /// An account's status.
+    Status {
+        ai: &'static str,
+        id: String,
+        status: Status,
+    },
+    /// A new account's folder is made (or not): its sign-in tab opens.
+    Made {
+        ai: &'static str,
+        id: String,
+        ok: bool,
+    },
+    /// A removed account's folder is gone (rule 1602), or still there with a warning in the log: tried again later.
+    Dropped {
+        ai: &'static str,
+        id: String,
+        ok: bool,
+    },
+    /// A listed account an older Flare made before its sign-in has no login, for sure (rule 1617).
+    NeverSigned { ai: &'static str, id: String },
+    /// Such an account has a login after all, one no file may show: remembered, as it may sign out later (rule 1617).
+    WasSigned { ai: &'static str, id: String },
+    /// The look at an account whose sign-in was given up ended (rule 1617).
+    Discarded {
+        ai: &'static str,
+        id: String,
+        left: Left,
+    },
+    /// The default account's sign-out ended (rule 1600): done, or the line its row says.
+    SignedOut {
+        ai: &'static str,
+        result: Result<(), String>,
+    },
+    /// The removed default account's home is signed in again (rule 1603).
+    DefaultBack { ai: &'static str, read: AccountRead },
+    /// The look at a removed default account's home ended with no login there.
+    DefaultStillOut,
+    /// "/login" was typed in tab `tab` (rule 1604): its account, read and checked.
+    LoginChecked {
+        tab: String,
+        id: String,
+        read: AccountRead,
+        status: Status,
+    },
+    /// The account switched to has its shared conversations linked again (or not, `ok` false): open tabs move to it
+    /// only once they are (rule 1545).
+    Linked {
+        ai: &'static str,
+        id: String,
+        ok: bool,
+    },
+    /// The file picker answered for an account's avatar.
+    Picked {
+        ai: &'static str,
+        id: String,
+        file: Option<PathBuf>,
+    },
+    /// A picture was copied in (or not).
+    Avatar {
+        ai: &'static str,
+        id: String,
+        ok: bool,
+    },
+    /// An account read because its sign-in tab `tab` came back to its shell, or closed (rule 1587).
+    SignInRead {
+        tab: String,
+        ai: &'static str,
+        id: String,
+        read: AccountRead,
+    },
+    /// The same account's status after that read: the last answer for that end of the sign-in.
+    SignInChecked {
+        tab: String,
+        ai: &'static str,
+        id: String,
+        status: Status,
+    },
+    /// Open the sign-in tab of an account (Settings asks the window).
+    SignIn { ai: &'static str, id: String },
+}
+
+/// What became of an account whose sign-in was given up (rule 1617).
+#[derive(Debug)]
+pub enum Left {
+    /// It had no login: its folder is deleted.
+    Gone,
+    /// It has a login after all.
+    Login(AccountRead),
+    /// The AI's own program did not say: looked at again later.
+    Unsure,
+    /// The folder could not be deleted: tried again later.
+    Failed,
+}
+
+/// What the window does after a message.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Effect {
+    /// Draw the quick view and the Accounts page again.
+    Redraw,
+    /// The account in use changed: new tabs get new variables, the usage follows (rule 1535).
+    Switched(&'static str),
+    /// An account just added finished its sign-in and is in use now (rule 1586): what a pick in the quick view does,
+    /// the open Claude tabs' moves included.
+    Added(&'static str),
+    /// An account joined or left the list with the one in use as it was (rule 1617): new tabs and the windows follow.
+    Listed(&'static str),
+    /// An account left the list (rules 1538 and 1600), and whether it was the one in use: the window follows, and open
+    /// Claude tabs on it move to the one in use now.
+    Removed(&'static str, bool),
+    /// Open this account's sign-in tab (rule 1537).
+    SignIn(&'static str, String),
+    /// The store was read at start: new tabs get the accounts in use, and only an AI whose account in use is an extra
+    /// one forgets the numbers read so far (with the default accounts alone, nothing changes).
+    Loaded,
+    /// A live switch made `to` live (rule 1660; `moved`: the login changed, so the tabs follow on their next call).
+    /// Not `quiet`: the toast says so, with Undo back to `from`.
+    LiveSwitched {
+        from: String,
+        to: String,
+        auto: bool,
+        quiet: bool,
+        moved: bool,
+    },
+    /// A live switch failed; the live login is as it was (rule 1665).
+    LiveFailed {
+        still_on: String,
+    },
+    /// Another account's refreshed login was parked and the live one written back (rule 1665).
+    LiveRestored,
+    /// At the limit and no account has room (rule 1666): said once.
+    AllAtLimit,
+    Nothing,
+}
+
+/// Switching by itself (rule 1666): what is known of the accounts' use.
+#[derive(Debug, Default)]
+struct AutoState {
+    last_switch: Option<i64>,
+    /// "All accounts are at their limit" was said for this stretch at the limit.
+    said_full: bool,
+    /// The account in use's last reading, and a call seen refused for the limit since the last switch (a tab's
+    /// `rate_limit` stop, or the relay's 429 when it runs).
+    live_reading: Option<Reading>,
+    rejected: bool,
+    /// The other accounts' readings, when they were last asked for, and whether a read runs.
+    readings: HashMap<String, Reading>,
+    read_at: Option<i64>,
+    reading: bool,
+    /// When the live login last changed: calls still under way then run on the old login, so for
+    /// [`READINGS_WAIT_S`] what they say of the use is not the account in use's.
+    moved_at: Option<i64>,
+}
+
+/// How long after a switch the use a tab or the usage call reports is not taken for the account in use (rules 1671
+/// and 1733): calls under way when the login changed end on the old one (a stream can run for a while), and with the
+/// relay on its settle time is 35 s of that.
+pub const READINGS_WAIT_S: i64 = 45;
+
+/// A live switch waiting for the one under way (rule 1660).
+#[derive(Debug)]
+struct NextLive {
+    to: String,
+    quiet: bool,
+    /// The emails to tell the live login's owner by, taken when it was asked for (a removed account's included); None:
+    /// the list as it is when it runs.
+    emails: Option<Vec<(String, Option<String>)>>,
+}
+
+/// How long Flare waits before it tries again to delete a removed account's folder (rule 1602), in seconds.
+const DROP_AGAIN_S: i64 = 60;
+/// How long Flare waits before it asks again whether a given-up account has a login (rule 1617), in seconds.
+const UNSURE_AGAIN_S: i64 = RECHECK_S;
+/// The least time between two looks at a removed default account's home (rule 1603), in seconds.
+const LOOK_AGAIN_S: i64 = 60;
+/// The AI whose "/login" Flare answers (rule 1604).
+const CLAUDE: &str = "claude";
+
+/// The file picker for a picture: (where to start, its answer).
+pub type PickImage = std::rc::Rc<dyn Fn(Box<dyn FnOnce(Option<PathBuf>) + Send>)>;
+
+fn ai_static(ai: &str) -> Option<&'static str> {
+    crate::accounts::AIS.iter().copied().find(|a| *a == ai)
+}
+
+/// An account's sign-in tab while it is open (rule 1587).
+struct SignInTab {
+    ai: &'static str,
+    id: String,
+    /// The tab's prompt reports at the last read: a newer one means the sign-in's command ended.
+    prompts: u64,
+    /// The Accounts page asks for a read, whatever the prompts say (rule 1617).
+    again: bool,
+    /// A worker reads this account now.
+    reading: bool,
+    /// The tab has closed and its last read is under way or done.
+    last: bool,
+    /// What the last read found, with no login file: kept for the check that may still say "Signed in".
+    read: Option<AccountRead>,
+}
+
+/// An account: its AI and its id.
+type Key = (String, String);
+
+/// What [`AccountsHub::sign_in_step`] compares: it grows with each prompt of the tab's shell, and once when a Claude
+/// there names its session (a login made inside Claude shows no prompt).
+pub fn sign_in_mark(prompts: u64, session: bool) -> u64 {
+    prompts * 2 + u64::from(session)
+}
+
+pub struct AccountsHub {
+    io: Io,
+    post: Post,
+    store: Accounts,
+    loaded: bool,
+    status: HashMap<(String, String), (Status, Option<i64>)>,
+    /// Whether each account's login file was there at its last read (rule 1544).
+    logins: HashMap<(String, String), bool>,
+    /// Accounts switched to whose conversations are not linked yet (rule 1545): no tab moves to them until they are.
+    unlinked: HashSet<(String, String)>,
+    /// Accounts added in this run whose sign-in has not finished (rule 1586): the one that finishes is in use at once.
+    adding: HashSet<(String, String)>,
+    /// Accounts whose folder is being made: their sign-in tab is about to open (rule 1617).
+    opening: HashSet<Key>,
+    /// Given-up accounts a worker looks at now, and when the ones it could not delete are looked at next (rule 1617).
+    discarding: HashSet<Key>,
+    discard_at: HashMap<Key, i64>,
+    /// When the Accounts page last had the unfinished accounts looked at again.
+    unfinished_look: Option<i64>,
+    /// The open sign-in tabs, by tab id.
+    sign_ins: HashMap<String, SignInTab>,
+    confirm: Option<(String, String)>,
+    checking: HashSet<(String, String)>,
+    /// The AIs whose default account signs out now (rule 1600), and why the last try of one failed.
+    signing_out: HashSet<&'static str>,
+    sign_out_failed: HashMap<&'static str, String>,
+    /// Removed accounts' folders tried, and when (rule 1602).
+    dropping: HashMap<(String, String), i64>,
+    /// Folders that may be there for no listed account, and when each is looked at next (rule 1609): those found at
+    /// start, and a minute later the place of each one deleted, as a program on its way out can make it again.
+    ghosts: HashMap<(&'static str, String), i64>,
+    /// The last look at each removed default account's home (rule 1603).
+    looked: HashMap<&'static str, i64>,
+    /// The tabs where "/login" was typed and whose account is being checked (rule 1604).
+    login_asks: HashSet<String>,
+    pick: Option<PickImage>,
+    clock: Arc<dyn Fn() -> i64 + Send + Sync>,
+    /// The agy program is on this PC (its row and note show).
+    agy_here: bool,
+    /// The saves asked for so far, and the newest one written: two save workers never write an older store over a newer
+    /// one.
+    saves: Arc<(std::sync::atomic::AtomicU64, std::sync::Mutex<u64>)>,
+    /// Claude tabs follow a switch live through the one live login file (rule 1730): Windows, not `--e2e`, and no
+    /// `ANTHROPIC_BASE_URL` or `CLAUDE_CONFIG_DIR` of the person's own.
+    live: bool,
+    /// The relay's variables while the hidden fallback runs (rules 1660 to 1666 and 1731).
+    relay: Option<Vec<(String, String)>>,
+    /// A live switch runs (one at a time).
+    live_busy: bool,
+    /// A switch asked for while a live switch ran (a pick, an Undo, a removal): it runs when that one is done, the
+    /// latest winning.
+    live_next: Option<NextLive>,
+    /// The live-file watch (rule 1665), whether a look runs, and when the last one started.
+    watch: Arc<Mutex<Watch>>,
+    watching: bool,
+    watched_at: i64,
+    /// Until when the watch looks every [`WATCH_FAST_S`] (rule 1732).
+    watch_fast_until: i64,
+    auto: AutoState,
+}
+
+pub type Hub = std::rc::Rc<std::cell::RefCell<AccountsHub>>;
+
+impl AccountsHub {
+    pub fn new(io: Io, post: Post) -> AccountsHub {
+        AccountsHub {
+            io,
+            post,
+            store: Accounts::default(),
+            loaded: false,
+            status: HashMap::new(),
+            logins: HashMap::new(),
+            unlinked: HashSet::new(),
+            adding: HashSet::new(),
+            opening: HashSet::new(),
+            discarding: HashSet::new(),
+            discard_at: HashMap::new(),
+            unfinished_look: None,
+            sign_ins: HashMap::new(),
+            confirm: None,
+            checking: HashSet::new(),
+            signing_out: HashSet::new(),
+            sign_out_failed: HashMap::new(),
+            dropping: HashMap::new(),
+            ghosts: HashMap::new(),
+            looked: HashMap::new(),
+            login_asks: HashSet::new(),
+            pick: None,
+            clock: Arc::new(|| {
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_secs() as i64)
+            }),
+            agy_here: false,
+            saves: Arc::new((
+                std::sync::atomic::AtomicU64::new(0),
+                std::sync::Mutex::new(0),
+            )),
+            live: false,
+            relay: None,
+            live_busy: false,
+            live_next: None,
+            watch: Arc::new(Mutex::new(Watch::default())),
+            watching: false,
+            watched_at: i64::MIN / 2,
+            watch_fast_until: i64::MIN / 2,
+            auto: AutoState::default(),
+        }
+    }
+
+    /// The live switch is on (rule 1730): new tabs get no Claude folder, and a Claude pick switches the live login.
+    pub fn set_live(&mut self, on: bool) {
+        self.live = on;
+    }
+
+    /// The relay fallback runs (rules 1662 and 1731): new tabs get its variables too. It implies the live switch.
+    pub fn set_relay(&mut self, env: Option<Vec<(String, String)>>) {
+        self.relay = env;
+    }
+
+    /// Claude tabs follow a switch live (rule 1730, or the relay fallback).
+    pub fn live_mode(&self) -> bool {
+        self.live || self.relay.is_some()
+    }
+
+    /// The relay fallback runs (rule 1731).
+    pub fn relay_on(&self) -> bool {
+        self.relay.is_some()
+    }
+
+    /// The relay's address, as its tabs' `ANTHROPIC_BASE_URL`.
+    pub fn relay_url(&self) -> Option<String> {
+        self.relay.as_ref().and_then(|e| {
+            e.iter()
+                .find(|(k, _)| k == crate::claude_relay::BASE_VAR)
+                .map(|(_, v)| v.clone())
+        })
+    }
+
+    /// The relay's variables, while it runs.
+    pub fn relay_env(&self) -> Option<&[(String, String)]> {
+        self.relay.as_deref()
+    }
+
+    /// The Claude accounts as (id, email): whose a live login is.
+    fn claude_emails(&self) -> Vec<(String, Option<String>)> {
+        self.store
+            .claude
+            .list
+            .iter()
+            .map(|a| {
+                (
+                    a.id.clone(),
+                    a.email.as_ref().map(|e| e.as_str().to_ascii_lowercase()),
+                )
+            })
+            .collect()
+    }
+
+    /// What the toast calls an account: its email, else "the default account" or "another account".
+    pub fn claude_name(&self, id: &str) -> String {
+        match self.store.claude.find(id).and_then(|a| a.email.clone()) {
+            Some(e) => e.as_str().to_string(),
+            None if id == DEFAULT_ID => "the default account".to_string(),
+            None => "another account".to_string(),
+        }
+    }
+
+    /// Makes Claude account `to` live on a worker (rule 1660). False when one runs already, `to` is in use or not
+    /// listed.
+    pub fn live_switch(&mut self, to: &str, auto: bool) -> bool {
+        if !self.live_mode()
+            || !self.loaded
+            || self.live_busy
+            || self.store.active_id(CLAUDE) == to
+            || self.store.claude.find(to).is_none()
+        {
+            return false;
+        }
+        let emails = self.claude_emails();
+        self.live_switch_with(to, auto, false, emails);
+        true
+    }
+
+    /// A live switch runs.
+    #[cfg(test)]
+    pub fn live_busy(&self) -> bool {
+        self.live_busy
+    }
+
+    /// A call refused for the limit was seen since the last switch (rule 1733).
+    #[cfg(test)]
+    pub fn limit_rejected(&self) -> bool {
+        self.auto.rejected
+    }
+
+    /// A person's pick or Undo (rule 1667): it runs now, or right after the switch under way (never dropped).
+    pub fn pick_live(&mut self, to: &str) {
+        if self.live_busy {
+            self.live_next = Some(NextLive {
+                to: to.to_string(),
+                quiet: false,
+                emails: None,
+            });
+        } else {
+            self.live_switch(to, false);
+        }
+    }
+
+    fn live_switch_with(
+        &mut self,
+        to: &str,
+        auto: bool,
+        quiet: bool,
+        emails: Vec<(String, Option<String>)>,
+    ) {
+        self.live_busy = true;
+        let from = self.store.active_id(CLAUDE).to_string();
+        let to = to.to_string();
+        self.work("live-switch", move |io, post| {
+            let result = io.make_live(&to, &emails);
+            Self::say(
+                post,
+                AccountsMsg::LiveDone {
+                    from,
+                    to,
+                    auto,
+                    quiet,
+                    result,
+                },
+            );
+        });
+    }
+
+    /// At start with the live switch on (rule 1660): the account in use is made live if it is not (the first start after
+    /// this build, where `~/.claude` still holds the default account's login while an extra one is in use).
+    fn live_sync(&mut self) {
+        if !self.live_mode() || self.live_busy {
+            return;
+        }
+        let to = self.store.active_id(CLAUDE).to_string();
+        if self.store.claude.find(&to).is_none() {
+            return;
+        }
+        let emails = self.claude_emails();
+        self.live_switch_with(&to, false, true, emails);
+    }
+
+    /// The window's timer (rules 1665 and 1732): the live login is looked at every [`WATCH_S`], one look at a time; right
+    /// after a switch at once, then every [`WATCH_FAST_S`] for [`WATCH_AFTER_SWITCH_S`]. A look is a hash of the file;
+    /// only a changed file is asked about (rule 1670).
+    pub fn live_tick(&mut self) {
+        let now = (self.clock)();
+        let every = if now < self.watch_fast_until {
+            WATCH_FAST_S
+        } else {
+            WATCH_S
+        };
+        // With one Claude account there is no other account's login to tell apart: no look, no profile call.
+        if !self.live_mode()
+            || !self.loaded
+            || self.watching
+            || self.live_busy
+            || self.store.claude.list.len() < 2
+            || now - self.watched_at < every
+        {
+            return;
+        }
+        self.watching = true;
+        self.watched_at = now;
+        let live = self.store.active_id(CLAUDE).to_string();
+        let emails = self.claude_emails();
+        let watch = Arc::clone(&self.watch);
+        self.work("live-watch", move |io, post| {
+            let w = {
+                let mut w = watch.lock().unwrap_or_else(PoisonError::into_inner);
+                io.watch_live(&mut w, &live, &emails)
+            };
+            Self::say(post, AccountsMsg::LiveWatched(w));
+        });
+    }
+
+    /// Rule 1732: right after the live login changed, the watch looks at once and then every [`WATCH_FAST_S`] for
+    /// [`WATCH_AFTER_SWITCH_S`]. Without the relay a session on the old login takes whatever lands in the live file on
+    /// its next call, so a stray refresh is put right within seconds.
+    fn watch_after_switch(&mut self) {
+        let now = (self.clock)();
+        self.watch_fast_until = now + WATCH_AFTER_SWITCH_S;
+        self.watched_at = i64::MIN / 2;
+    }
+
+    /// The account in use's use, from the quick view's usage call (rule 1666).
+    pub fn usage_seen(&mut self, r: Reading) {
+        if self.readings_stale() {
+            return;
+        }
+        self.auto.live_reading = Some(r);
+        if !r.spent() {
+            self.auto.said_full = false;
+        }
+    }
+
+    /// A call of the account in use was refused for its limit (rules 1666 and 1733: a tab's `rate_limit` stop, or the
+    /// relay's 429): the other accounts are read again now.
+    pub fn limit_seen(&mut self) {
+        if self.readings_stale() {
+            return;
+        }
+        // The other accounts are read again once per stretch at the limit, not at every refused call.
+        if !self.auto.rejected {
+            self.auto.read_at = None;
+        }
+        self.auto.rejected = true;
+    }
+
+    /// Right after a switch: a reading may still be the old login's.
+    fn readings_stale(&self) -> bool {
+        let now = (self.clock)();
+        self.auto
+            .moved_at
+            .is_some_and(|t| now - t < READINGS_WAIT_S)
+    }
+
+    /// Switching by itself, on the window's timer (rule 1666): the other accounts' use is read every
+    /// [`crate::auto_switch::PARKED_EVERY_S`] while it is on, and the policy decides.
+    pub fn auto_step(&mut self, on: bool) -> Effect {
+        if !on || !self.live_mode() || !self.loaded {
+            self.auto.rejected = false;
+            return Effect::Nothing;
+        }
+        let now = (self.clock)();
+        let live = self.store.active_id(CLAUDE).to_string();
+        let order: Vec<String> = self
+            .store
+            .claude
+            .list
+            .iter()
+            .map(|a| a.id.clone())
+            .filter(|id| {
+                *id == live || self.logins.get(&(CLAUDE.to_string(), id.clone())) == Some(&true)
+            })
+            .collect();
+        let due = self
+            .auto
+            .read_at
+            .is_none_or(|t| now - t >= crate::auto_switch::PARKED_EVERY_S);
+        if due && !self.auto.reading {
+            self.auto.reading = true;
+            self.auto.read_at = Some(now);
+            let ids: Vec<String> = order.iter().filter(|id| **id != live).cloned().collect();
+            let l = live.clone();
+            self.work("usage", move |io, post| {
+                let got = ids.into_iter().map(|id| {
+                    let r = io.usage_of(&id, &l);
+                    (id, r)
+                });
+                Self::say(post, AccountsMsg::Usages(got.collect()));
+            });
+        }
+        // A decision waits for the other accounts' readings it asked for, and for a switch under way.
+        if self.live_busy || self.auto.reading {
+            return Effect::Nothing;
+        }
+        let d = crate::auto_switch::decide(&Facts {
+            on,
+            live: &live,
+            live_reading: self.auto.live_reading.as_ref(),
+            rejected: self.auto.rejected,
+            order: &order,
+            readings: &self.auto.readings,
+            now,
+            last_switch: self.auto.last_switch,
+        });
+        match d {
+            Decision::Hold => Effect::Nothing,
+            Decision::Switch(to) => {
+                self.auto.last_switch = Some(now);
+                self.live_switch(&to, true);
+                Effect::Nothing
+            }
+            Decision::NowhereToGo if !self.auto.said_full => {
+                self.auto.said_full = true;
+                Effect::AllAtLimit
+            }
+            Decision::NowhereToGo => Effect::Nothing,
+        }
+    }
+
+    /// The clock (seconds), for the tests.
+    #[cfg(test)]
+    pub fn with_clock(mut self, clock: Arc<dyn Fn() -> i64 + Send + Sync>) -> AccountsHub {
+        self.clock = clock;
+        self
+    }
+
+    pub fn set_pick(&mut self, pick: PickImage) {
+        self.pick = Some(pick);
+    }
+
+    fn work(&self, name: &str, job: impl FnOnce(&dyn AccountsIo, &Post) + Send + 'static) {
+        let (io, post) = (Arc::clone(&self.io), Arc::clone(&self.post));
+        let started = std::thread::Builder::new()
+            .name(format!("flare-accounts-{name}"))
+            .spawn(move || job(&*io, &post));
+        if let Err(e) = started {
+            log::warn!("accounts: a worker did not start: {e}");
+        }
+    }
+
+    fn say(post: &Post, m: AccountsMsg) {
+        post(UiMsg::Accounts(m));
+    }
+
+    /// At start: the store is read, then each account's email and plan (files only; agy's run waits for the page).
+    pub fn start(&self) {
+        self.work("load", |io, post| {
+            let a = io.load();
+            Self::say(post, AccountsMsg::Loaded(a.clone(), io.agy_here()));
+            let unlisted: Vec<_> = crate::accounts::AIS
+                .into_iter()
+                .flat_map(|ai| io.folders(ai).into_iter().map(move |id| (ai, id)))
+                .filter(|(ai, id)| !Self::knows(&a, ai, id))
+                .collect();
+            if !unlisted.is_empty() {
+                Self::say(post, AccountsMsg::Unlisted(unlisted));
+            }
+            // The extra accounts in use share the user's setup again before their next session (rule 1539).
+            for ai in crate::accounts::AIS.into_iter().filter(|a| multi(a)) {
+                let id = a.active_id(ai);
+                if id != DEFAULT_ID {
+                    io.relink(ai, id);
+                }
+            }
+            // What was changed in any Claude account while Flare was closed (rule 1625).
+            io.share_settings();
+            let mut left_over = Vec::new();
+            for ai in crate::accounts::AIS.into_iter().filter(|a| multi(a)) {
+                for acc in &a.of(ai).map(|x| x.list.clone()).unwrap_or_default() {
+                    let read = io.read(ai, &acc.id);
+                    if acc.never_signed() && !read.login {
+                        left_over.push((ai, acc.id.clone()));
+                    }
+                    Self::say(
+                        post,
+                        AccountsMsg::Read {
+                            ai,
+                            id: acc.id.clone(),
+                            read,
+                        },
+                    );
+                }
+                if a.of(ai).is_some_and(|x| x.default_removed) {
+                    Self::look(io, post, ai, false);
+                }
+            }
+            // Last: each asks a program.
+            for (ai, id) in left_over {
+                Self::look_never_signed(io, post, ai, id);
+            }
+        });
+    }
+
+    /// Asks whether a listed account with no sign of a login never had one (rule 1617). On a worker.
+    fn look_never_signed(io: &dyn AccountsIo, post: &Post, ai: &'static str, id: String) {
+        match io.login_there(ai, &id) {
+            Login::No => Self::say(post, AccountsMsg::NeverSigned { ai, id }),
+            Login::Yes => Self::say(post, AccountsMsg::WasSigned { ai, id }),
+            Login::Unsure => {}
+        }
+    }
+
+    /// Looks whether a removed default account's home is signed in again (rule 1603): its files first, and its status
+    /// only when they hold a login, so nothing runs for a home that is signed out. With `page` Codex is asked anyway: its
+    /// login may be in the system's keyring, where no file tells. On a worker.
+    fn look(io: &dyn AccountsIo, post: &Post, ai: &'static str, page: bool) {
+        let read = io.read(ai, DEFAULT_ID);
+        let back = (read.login || read.email.is_some() || (page && ai == "codex"))
+            && io.check(ai, DEFAULT_ID) == Status::SignedIn;
+        Self::say(
+            post,
+            if back {
+                AccountsMsg::DefaultBack { ai, read }
+            } else {
+                AccountsMsg::DefaultStillOut
+            },
+        );
+    }
+
+    /// The same look when something says the home may be signed in (the page opens, a usage answer came with no account
+    /// listed): at most once a minute for an AI.
+    pub fn look_for_defaults(&mut self) {
+        let now = (self.clock)();
+        for ai in crate::accounts::AIS.into_iter().filter(|a| multi(a)) {
+            let due = self
+                .looked
+                .get(ai)
+                .is_none_or(|at| now - at >= LOOK_AGAIN_S);
+            if !due || !self.store.of(ai).is_some_and(|x| x.default_removed) {
+                continue;
+            }
+            self.looked.insert(ai, now);
+            self.work("look", move |io, post| Self::look(io, post, ai, true));
+        }
+    }
+
+    /// Account `id` of `ai` is listed, its sign-in has not finished (rule 1617), or its folder already waits to be
+    /// deleted (rule 1602).
+    fn knows(a: &Accounts, ai: &str, id: &str) -> bool {
+        a.of(ai)
+            .is_some_and(|x| x.knows(id) || x.leaving.iter().any(|l| l == id))
+    }
+
+    /// The door, for the restore's worker (rule 1609).
+    pub fn io(&self) -> Io {
+        Arc::clone(&self.io)
+    }
+
+    pub fn store(&self) -> &Accounts {
+        &self.store
+    }
+
+    pub fn loaded(&self) -> bool {
+        self.loaded
+    }
+
+    /// The profile folder.
+    pub fn profile(&self) -> PathBuf {
+        self.io.profile()
+    }
+
+    /// The variables a new tab gets now (rule 1535).
+    pub fn tab_env(&self) -> Vec<(String, String)> {
+        let picks = crate::accounts::tab_accounts(&self.store);
+        let env = crate::accounts::tab_env(&self.io.profile(), &picks, &|ai, id| {
+            self.store.of(ai).is_some_and(|x| x.find(id).is_some())
+        });
+        crate::accounts::live_env(env, self.live_mode(), self.relay.as_deref())
+    }
+
+    /// No account of `ai` is in use (rule 1601): the last one was removed.
+    pub fn no_account(&self, ai: &str) -> bool {
+        self.store.of(ai).is_some_and(|a| a.active().is_none())
+    }
+
+    /// The account folders the usage sources read (rule 1536): None for a default account.
+    pub fn publish_active_dirs(&self) {
+        for ai in crate::accounts::AIS.into_iter().filter(|a| multi(a)) {
+            let id = self.store.active_id(ai);
+            // With the live switch on, Claude's account in use is always the live login at home (rule 1660).
+            let dir = if ai == CLAUDE && self.live_mode() {
+                None
+            } else {
+                crate::accounts::account_dir(&self.io.profile(), ai, id)
+            };
+            crate::accounts::set_active_dir(ai, dir);
+        }
+    }
+
+    /// The Settings page opened: every account is read again and each status older than [`RECHECK_S`] is checked,
+    /// one worker each (rule 1536).
+    pub fn page_shown(&mut self) {
+        self.look_for_defaults();
+        let now = (self.clock)();
+        // The accounts whose sign-in has not finished are looked at again too (rule 1617): one may have a login by now.
+        if self.unfinished_look.is_none_or(|at| now - at >= RECHECK_S) {
+            self.unfinished_look = Some(now);
+            self.discard_at.clear();
+            // Never a listed account's "Sign in again": its old login may still read as signed in, which would end the
+            // watch before the new sign-in did.
+            let store = &self.store;
+            for s in self.sign_ins.values_mut() {
+                s.again = store.of(s.ai).is_some_and(|a| a.adding.contains(&s.id));
+            }
+        }
+        let mut list: Vec<(&'static str, String, bool)> = Vec::new();
+        for ai in crate::accounts::AIS {
+            if ai == "agy" && !self.agy_here {
+                continue;
+            }
+            for acc in self
+                .store
+                .of(ai)
+                .map(|x| x.list.clone())
+                .unwrap_or_default()
+            {
+                list.push((ai, acc.id.clone(), acc.never_signed()));
+            }
+        }
+        for (ai, id, left_over) in list {
+            let key = (ai.to_string(), id.clone());
+            let fresh = self
+                .status
+                .get(&key)
+                .and_then(|(_, at)| *at)
+                .is_some_and(|at| now - at < RECHECK_S);
+            if fresh || self.checking.contains(&key) {
+                continue;
+            }
+            self.checking.insert(key);
+            self.status
+                .entry((ai.to_string(), id.clone()))
+                .and_modify(|s| s.0 = Status::Checking)
+                .or_insert((Status::Checking, None));
+            self.work("check", move |io, post| {
+                let read = io.read(ai, &id);
+                Self::say(
+                    post,
+                    AccountsMsg::Read {
+                        ai,
+                        id: id.clone(),
+                        read,
+                    },
+                );
+                let status = io.check(ai, &id);
+                let out = status == Status::SignedOut;
+                Self::say(
+                    post,
+                    AccountsMsg::Status {
+                        ai,
+                        id: id.clone(),
+                        status,
+                    },
+                );
+                if left_over && out {
+                    Self::look_never_signed(io, post, ai, id);
+                }
+            });
+        }
+    }
+
+    /// What the Accounts page shows.
+    pub fn info(&self) -> AccountsInfo {
+        let now = (self.clock)();
+        let profile = self.io.profile();
+        let mut rows = Vec::new();
+        for ai in crate::accounts::AIS {
+            if ai == "agy" && !self.agy_here {
+                continue;
+            }
+            let Some(list) = self.store.of(ai) else {
+                continue;
+            };
+            if list.list.is_empty() {
+                rows.push(AccountRow::none_left(ai));
+            }
+            for (acc, notice) in list.list.iter().zip(list.notices()) {
+                let key = (ai.to_string(), acc.id.clone());
+                let (mut status, at) = self
+                    .status
+                    .get(&key)
+                    .cloned()
+                    .unwrap_or((Status::Unknown, None));
+                let out = acc.is_default() && self.signing_out.contains(ai);
+                if out {
+                    status = Status::SigningOut;
+                }
+                let checked = match (&status, at) {
+                    (Status::SignedIn, Some(at)) => checked_text(now - at),
+                    _ => String::new(),
+                };
+                rows.push(AccountRow {
+                    ai,
+                    id: acc.id.clone(),
+                    email: acc
+                        .email
+                        .as_ref()
+                        .map(|e| e.as_str().to_string())
+                        .unwrap_or_default(),
+                    initial: initial(acc.email.as_ref(), ai),
+                    avatar: acc
+                        .avatar
+                        .then(|| crate::accounts::avatar_file(&profile, ai, &acc.id))
+                        .flatten()
+                        .map(|p| p.to_string_lossy().into_owned()),
+                    plan: acc.plan.clone().unwrap_or_default(),
+                    in_use: list.active == acc.id,
+                    status,
+                    checked,
+                    confirm: self.confirm.as_ref() == Some(&key),
+                    default: acc.is_default(),
+                    notice,
+                    failed: match self.sign_out_failed.get(ai) {
+                        Some(why) if acc.is_default() && !out => why.clone(),
+                        _ => String::new(),
+                    },
+                    empty: false,
+                });
+            }
+        }
+        AccountsInfo {
+            rows,
+            agy_note: self.agy_here,
+        }
+    }
+
+    fn save(&self) {
+        let a = self.store.clone();
+        let saves = Arc::clone(&self.saves);
+        let n = saves.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+        self.work("save", move |io, _| {
+            let mut written = saves
+                .1
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            // A newer store was written already: this one is stale.
+            if *written > n {
+                return;
+            }
+            match io.save(&a) {
+                Ok(()) => *written = n,
+                Err(e) => log::warn!("accounts: accounts.json was not saved: {e}"),
+            }
+        });
+    }
+
+    /// The quick view picked an account (rule 1534): it is in use from now on, for new tabs; the window moves the open
+    /// Claude tabs (rule 1544).
+    pub fn switch(&mut self, ai: &str, id: &str) -> Effect {
+        let Some(ai) = ai_static(ai) else {
+            return Effect::Nothing;
+        };
+        // With the live switch on, a Claude pick switches the live login first (rule 1660); the store follows once it is done.
+        if ai == CLAUDE && self.live_mode() {
+            self.pick_live(id);
+            return Effect::Nothing;
+        }
+        if self.store.active_id(ai) == id || !self.store.set_active(ai, id) {
+            return Effect::Nothing;
+        }
+        self.save();
+        self.now_in_use(ai);
+        Effect::Switched(ai)
+    }
+
+    /// `ai`'s account in use changed (a pick, a finished "Add account", a removal): the usage sources follow it, its
+    /// conversations are linked again before a tab moves to it (rule 1545), and it is read again (files only): one
+    /// signed in since the last read shows its email and plan.
+    fn now_in_use(&mut self, ai: &'static str) {
+        self.publish_active_dirs();
+        let Some(id) = self
+            .store
+            .of(ai)
+            .and_then(|a| a.active())
+            .map(|a| a.id.clone())
+        else {
+            return;
+        };
+        if id != DEFAULT_ID {
+            self.unlinked.insert((ai.to_string(), id.clone()));
+        }
+        let share = ai == "claude" && self.shares_settings();
+        self.work("switch", move |io, post| {
+            // A setting changed in the account left behind is there before a tab starts in this one (rule 1625).
+            if share {
+                io.share_settings();
+            }
+            if id != DEFAULT_ID {
+                let ok = io.relink(ai, &id);
+                Self::say(
+                    post,
+                    AccountsMsg::Linked {
+                        ai,
+                        id: id.clone(),
+                        ok,
+                    },
+                );
+            }
+            let read = io.read(ai, &id);
+            Self::say(post, AccountsMsg::Read { ai, id, read });
+        });
+    }
+
+    /// An account's sign-in tab opened (rule 1587): its account is read each time the tab's shell shows its prompt
+    /// again, until it is signed in, and once more when the tab closes.
+    pub fn sign_in_opened(&mut self, tab: &str, ai: &str, id: &str, prompts: u64) {
+        if let Some(ai) = ai_static(ai) {
+            self.sign_ins.insert(
+                tab.to_string(),
+                SignInTab {
+                    ai,
+                    id: id.to_string(),
+                    prompts,
+                    again: false,
+                    reading: false,
+                    last: false,
+                    read: None,
+                },
+            );
+        }
+    }
+
+    /// An open tab (`tabs`: its id and an account its shell names) in the folder of an account whose sign-in has not
+    /// finished is a sign-in tab (rule 1617): one restored after a restart, or one of an entry an older Flare made.
+    pub fn watch_unfinished(&mut self, tabs: &[(String, String, String)]) {
+        for (tab, ai, id) in tabs {
+            if self.unfinished_is(ai, id) && !self.sign_ins.contains_key(tab) {
+                self.sign_in_opened(tab, ai, id, 0);
+            }
+        }
+    }
+
+    /// This account's sign-in has not finished (rule 1617).
+    fn unfinished_is(&self, ai: &str, id: &str) -> bool {
+        self.store
+            .of(ai)
+            .is_some_and(|a| a.adding.iter().any(|x| x == id))
+    }
+
+    /// Looks at the accounts whose sign-in was given up (rule 1617): no tab of it is open or about to open, and no open
+    /// tab's shell names its folder (`used`). A worker deletes the folder, links first, when there is no login there for
+    /// sure. One it finds a login in is listed; any doubt keeps it, and it is asked again later.
+    pub fn drop_unfinished(&mut self, used: &dyn Fn(&str, &str) -> bool) {
+        let now = (self.clock)();
+        for ai in crate::accounts::AIS.into_iter().filter(|a| multi(a)) {
+            let ids = self.store.of(ai).map(|a| a.adding.clone());
+            for id in ids.unwrap_or_default() {
+                let key = (ai.to_string(), id.clone());
+                let waits = self.opening.contains(&key)
+                    || self.discarding.contains(&key)
+                    || self.sign_ins.values().any(|s| s.ai == ai && s.id == id)
+                    || self.discard_at.get(&key).is_some_and(|at| now < *at);
+                if waits || used(ai, &id) {
+                    continue;
+                }
+                self.discarding.insert(key);
+                self.work("discard", move |io, post| {
+                    let left = match io.discard(ai, &id) {
+                        Ok(Login::No) => Left::Gone,
+                        Ok(Login::Yes) => Left::Login(io.read(ai, &id)),
+                        Ok(Login::Unsure) => Left::Unsure,
+                        Err(e) => {
+                            log::warn!("accounts: a given-up {ai} account's folder is left: {e}");
+                            Left::Failed
+                        }
+                    };
+                    Self::say(post, AccountsMsg::Discarded { ai, id, left });
+                });
+            }
+        }
+    }
+
+    /// A sign-in tab is open: [`AccountsHub::sign_in_step`] has something to look at.
+    pub fn signing_in(&self) -> bool {
+        !self.sign_ins.is_empty()
+    }
+
+    /// Looks at the sign-in tabs (rule 1587). `prompts` is the tab's [`sign_in_mark`], None once the tab
+    /// is gone. A new prompt or a close reads the account on a worker, one at a time for a tab.
+    pub fn sign_in_step(&mut self, prompts: &dyn Fn(&str) -> Option<u64>) {
+        let mut go = Vec::new();
+        for (tab, s) in &mut self.sign_ins {
+            if s.reading || s.last {
+                continue;
+            }
+            match prompts(tab) {
+                Some(n) if n <= s.prompts && !s.again => continue,
+                Some(n) => s.prompts = n,
+                None => s.last = true,
+            }
+            s.again = false;
+            s.reading = true;
+            go.push((tab.clone(), s.ai, s.id.clone()));
+        }
+        for (tab, ai, id) in go {
+            self.work("signed-in", move |io, post| {
+                let read = io.read(ai, &id);
+                Self::say(
+                    post,
+                    AccountsMsg::SignInRead {
+                        tab: tab.clone(),
+                        ai,
+                        id: id.clone(),
+                        read,
+                    },
+                );
+                let status = io.check(ai, &id);
+                Self::say(
+                    post,
+                    AccountsMsg::SignInChecked {
+                        tab,
+                        ai,
+                        id,
+                        status,
+                    },
+                );
+            });
+        }
+    }
+
+    /// An account reads as signed in. One being added is listed only now (rule 1617), and it is in use from now on (rule
+    /// 1586). So is any account that signed in while none was in use (rule 1601).
+    fn added(&mut self, ai: &'static str, id: &str, read: Option<AccountRead>) -> Effect {
+        let new = self.list_it(ai, id, read);
+        if !(self.adding.remove(&(ai.to_string(), id.to_string())) || new) && !self.no_account(ai) {
+            return Effect::Redraw;
+        }
+        match self.switch(ai, id) {
+            Effect::Switched(ai) => Effect::Added(ai),
+            // Picked by hand before its sign-in ended: its tabs wait for this read already.
+            _ => Effect::Redraw,
+        }
+    }
+
+    /// A login was seen in this account: it is listed when it was being added (true then), and what was read is kept.
+    fn list_it(&mut self, ai: &str, id: &str, read: Option<AccountRead>) -> bool {
+        let new = self.store.finish(ai, id);
+        let told = read.is_some_and(|r| self.store.set_read(ai, id, r.email, r.plan));
+        if self.store.saw_login(ai, id) || told || new {
+            self.save();
+        }
+        new
+    }
+
+    /// Open tabs may be moved to this account now (the tests read it; the window asks for the reason).
+    #[cfg(test)]
+    pub fn signed_in(&self, ai: &str, id: &str) -> bool {
+        self.move_block(ai, id).is_none()
+    }
+
+    /// Why no tab may move to this account now (rules 1544 and 1584); None when one may: the default account always while
+    /// it is listed, and with no account in use (rule 1601: a moved tab is then as a new one, whose Claude asks for its
+    /// own login); an extra one when its last check said "Signed in", or, with no check yet, when its last read found its login file.
+    /// "Signed out" and "Login expired" never: a session moved to an account with no login would stop at its sign-in.
+    pub fn move_block(&self, ai: &str, id: &str) -> Option<Why> {
+        if id == DEFAULT_ID {
+            let may = self
+                .store
+                .of(ai)
+                .is_some_and(|a| a.find(DEFAULT_ID).is_some() || a.active().is_none());
+            return (!may).then_some(Why::NotSignedIn);
+        }
+        let key = (ai.to_string(), id.to_string());
+        // Its conversations are not linked yet: a moved tab would find no session (rule 1545).
+        if self.unlinked.contains(&key) {
+            return Some(Why::NotLinked);
+        }
+        let login = match self.status.get(&key).map(|(s, _)| s) {
+            Some(Status::SignedIn) => true,
+            Some(Status::SignedOut | Status::Expired) => false,
+            // Not checked (the checks run while the Accounts page shows): the login file says.
+            _ => self.logins.get(&key).copied().unwrap_or(false),
+        };
+        (!login).then_some(Why::NotSignedIn)
+    }
+
+    /// Claude has an extra account, so a setting changed in one is to reach the others (rule 1625).
+    fn shares_settings(&self) -> bool {
+        let a = &self.store.claude;
+        self.loaded
+            && (a.list.iter().any(|x| x.id != DEFAULT_ID)
+                || !a.adding.is_empty()
+                || !a.leaving.is_empty())
+    }
+
+    /// A Claude ended or a tab closed: a setting changed there reaches the other accounts now (rule 1625). On a worker.
+    pub fn share_settings(&self) {
+        if self.shares_settings() {
+            self.work("settings", |io, _| io.share_settings());
+        }
+    }
+
+    /// Links the shared setup of these extra accounts again, on a worker (rule 1539): a tab starts under them. A tab
+    /// under the default account only has the settings shared first (rule 1625).
+    pub fn relink_all(&self, picks: &[(String, String)]) {
+        let picks: Vec<(&'static str, String)> = picks
+            .iter()
+            .filter(|(_, id)| id != DEFAULT_ID)
+            // Never the folder of an account that is gone: one made again there would get the user's links (rule 1609).
+            .filter(|(ai, id)| !self.loaded || Self::knows(&self.store, ai, id))
+            .filter_map(|(ai, id)| Some((ai_static(ai)?, id.clone())))
+            .collect();
+        if picks.is_empty() {
+            return self.share_settings();
+        }
+        let share = self.shares_settings();
+        self.work("relink", move |io, _| {
+            if share {
+                io.share_settings();
+            }
+            for (ai, id) in &picks {
+                io.relink(ai, id);
+            }
+        });
+    }
+
+    /// "Add account" (rule 1537): a folder of its own for a new account of `ai`; its sign-in tab opens once the folder is
+    /// made, and it is an account only once its sign-in finished (rule 1617). One whose sign-in has not finished is used
+    /// again, so there are never two. agy keeps one login (rule 1533): nothing.
+    pub fn add(&mut self, ai: &str) -> Effect {
+        let Some(ai) = ai_static(ai).filter(|a| multi(a)) else {
+            return Effect::Nothing;
+        };
+        if let Some(id) = self.unfinished(ai) {
+            self.make(ai, id);
+            return Effect::Redraw;
+        }
+        let id = loop {
+            let id = crate::accounts::new_id();
+            if !Self::knows(&self.store, ai, &id) {
+                break id;
+            }
+        };
+        if !self.store.begin(ai, &id) {
+            return Effect::Nothing;
+        }
+        self.save();
+        self.make(ai, id);
+        Effect::Redraw
+    }
+
+    /// The folder of an account to add, then its sign-in tab (by [`AccountsMsg::Made`]).
+    fn make(&mut self, ai: &'static str, id: String) {
+        let key = (ai.to_string(), id.clone());
+        self.adding.insert(key.clone());
+        self.opening.insert(key);
+        self.work("make", move |io, post| {
+            let ok = match io.make(ai, &id) {
+                Ok(()) => true,
+                Err(e) => {
+                    log::warn!("accounts: a {ai} account's folder was not made: {e}");
+                    false
+                }
+            };
+            Self::say(post, AccountsMsg::Made { ai, id, ok });
+        });
+    }
+
+    /// This account's login is known not to work: its last check said so, or, with no check, its last read found no
+    /// login file.
+    pub fn login_out(&self, ai: &str, id: &str) -> bool {
+        let key = (ai.to_string(), id.to_string());
+        match self.status.get(&key).map(|(s, _)| s) {
+            Some(Status::SignedIn) => false,
+            Some(Status::SignedOut | Status::Expired) => true,
+            _ => self.logins.get(&key).is_some_and(|l| !l),
+        }
+    }
+
+    /// The open sign-in tabs of this account.
+    pub fn sign_in_tabs_of(&self, ai: &str, id: &str) -> Vec<String> {
+        self.sign_ins
+            .iter()
+            .filter(|(_, s)| s.ai == ai && s.id == id && !s.last)
+            .map(|(tab, _)| tab.clone())
+            .collect()
+    }
+
+    /// "/login" was typed in Claude tab `tab`, whose shell runs under `id` (rule 1604). It never overwrites an account:
+    /// one that is signed out or expired gets its own "Sign in again"; with a login that works (or an account that is
+    /// not listed any more) the person wants another one, so it is "Add account". `refused`: the tab's last turn failed
+    /// on its login, which says expired at once (`claude auth status` still says signed in then). The check runs on a
+    /// worker; typed again meanwhile, nothing more starts.
+    pub fn login_typed(&mut self, tab: &str, id: &str, refused: bool) -> Effect {
+        if self.login_asks.contains(tab) {
+            return Effect::Nothing;
+        }
+        if self.store.claude.find(id).is_none() {
+            return self.add(CLAUDE);
+        }
+        if refused {
+            self.forget_status(CLAUDE, id);
+            return Effect::SignIn(CLAUDE, id.to_string());
+        }
+        self.login_asks.insert(tab.to_string());
+        let (tab, id) = (tab.to_string(), id.to_string());
+        self.work("login", move |io, post| {
+            let ai = CLAUDE;
+            let read = io.read(ai, &id);
+            let status = io.check(ai, &id);
+            Self::say(
+                post,
+                AccountsMsg::LoginChecked {
+                    tab,
+                    id,
+                    read,
+                    status,
+                },
+            );
+        });
+        Effect::Nothing
+    }
+
+    /// The account of `ai` whose sign-in has not finished (rule 1617), the one with an open sign-in tab first, and none
+    /// being deleted now. Never a listed one: it may have a login no file shows, and a sign-in would replace it.
+    fn unfinished(&self, ai: &str) -> Option<String> {
+        let a = self.store.of(ai)?;
+        a.adding
+            .iter()
+            .filter(|id| !self.discarding.contains(&(ai.to_string(), (*id).clone())))
+            .max_by_key(|id| !self.sign_in_tabs_of(ai, id).is_empty())
+            .cloned()
+    }
+
+    /// A read or a check of this run found this account's login.
+    fn login_seen(&self, ai: &str, id: &str) -> bool {
+        let key = (ai.to_string(), id.to_string());
+        self.logins.get(&key).copied().unwrap_or(false)
+            || self.status.get(&key).map(|(s, _)| s) == Some(&Status::SignedIn)
+    }
+
+    /// The ⋯ menu's Remove: the question opens in the row.
+    pub fn ask_remove(&mut self, ai: &str, id: &str) {
+        if multi(ai) {
+            if id == DEFAULT_ID
+                && let Some(ai) = ai_static(ai)
+            {
+                self.sign_out_failed.remove(ai);
+            }
+            self.confirm = Some((ai.to_string(), id.to_string()));
+        }
+    }
+
+    pub fn cancel_remove(&mut self) {
+        self.confirm = None;
+    }
+
+    /// The question's Remove. An extra account leaves the list at once (rule 1538). The default one is signed out first,
+    /// on a worker, with the AI's own command (rule 1600): it leaves the list only once that worked.
+    pub fn remove(&mut self, ai: &str, id: &str) -> Effect {
+        self.confirm = None;
+        let Some(ai) = ai_static(ai) else {
+            return Effect::Nothing;
+        };
+        if id != DEFAULT_ID {
+            return self.take_out(ai, id);
+        }
+        if !multi(ai) || self.store.of(ai).is_none_or(|a| a.find(id).is_none()) {
+            return Effect::Nothing;
+        }
+        if self.signing_out.insert(ai) {
+            self.sign_out_failed.remove(ai);
+            self.work("sign-out", move |io, post| {
+                let result = io.sign_out_default(ai);
+                Self::say(post, AccountsMsg::SignedOut { ai, result });
+            });
+        }
+        Effect::Redraw
+    }
+
+    /// An account leaves the list: the one in use falls back to the default, else to the next (rule 1601). An extra
+    /// one's folder is deleted once no tab runs under it ([`AccountsHub::drop_left`]).
+    fn take_out(&mut self, ai: &'static str, id: &str) -> Effect {
+        let was_active = self.store.active_id(ai) == id;
+        // The removed account's email still names its live login (rule 1660).
+        let emails = self.claude_emails();
+        if !self.store.remove(ai, id) {
+            return Effect::Nothing;
+        }
+        // A removed account is never a move's target again (rule 1545), and no late answer is about it.
+        let key = (ai.to_string(), id.to_string());
+        self.status.remove(&key);
+        self.logins.remove(&key);
+        self.unlinked.remove(&key);
+        self.adding.remove(&key);
+        self.checking.remove(&key);
+        self.sign_ins.retain(|_, s| !(s.ai == ai && s.id == id));
+        self.save();
+        let rm = id.to_string();
+        self.work("avatar", move |io, _| io.drop_avatar(ai, &rm));
+        if was_active {
+            self.now_in_use(ai);
+            // With the live switch on, the account in use now is made live (rule 1660; its login is parked in the removed
+            // one's folder, which goes once no tab names it).
+            if ai == CLAUDE && self.live_mode() && self.store.claude.active().is_some() {
+                let to = self.store.active_id(ai).to_string();
+                if self.live_busy {
+                    // Never two switches at once: this one runs right after the one under way.
+                    self.live_next = Some(NextLive {
+                        to,
+                        quiet: true,
+                        emails: Some(emails),
+                    });
+                } else {
+                    self.live_switch_with(&to, false, true, emails);
+                }
+            }
+        }
+        Effect::Removed(ai, was_active)
+    }
+
+    /// This Claude account was removed and its folder is deleted (rule 1602): a Claude started in a shell that still
+    /// names the folder keeps its conversations there, in no store another account reads.
+    pub fn claude_gone(&self, id: &str) -> bool {
+        let a = &self.store.claude;
+        self.loaded && id != DEFAULT_ID && !a.knows(id) && !a.leaving.iter().any(|x| x == id)
+    }
+
+    /// A removed account's folder is still there (rule 1602), or may be there again (rule 1609), or a sign-in has not
+    /// finished (rule 1617).
+    pub fn leaving(&self) -> bool {
+        !self.ghosts.is_empty()
+            || crate::accounts::AIS
+                .into_iter()
+                .filter_map(|ai| self.store.of(ai))
+                .any(|a| !a.leaving.is_empty() || !a.adding.is_empty())
+    }
+
+    /// Deletes the folders of removed accounts (rule 1602), links first, on a worker. `used` says whether an open tab
+    /// still runs the account: its folder holds the link to the conversations, so it stays until the tab has moved or
+    /// closed. A folder that could not be deleted is tried again a minute later, and after a restart.
+    pub fn drop_left(&mut self, used: &dyn Fn(&str, &str) -> bool) {
+        let now = (self.clock)();
+        for ai in crate::accounts::AIS {
+            let ids = self
+                .store
+                .of(ai)
+                .map(|a| a.leaving.clone())
+                .unwrap_or_default();
+            // Never the user's own folder (it has no path there either, `account_dir`).
+            // A live switch may still park a login in a removed Claude account's folder: it goes after.
+            if ai == CLAUDE && self.live_busy {
+                continue;
+            }
+            for id in ids.into_iter().filter(|id| id != DEFAULT_ID) {
+                let key = (ai.to_string(), id.clone());
+                let due = self
+                    .dropping
+                    .get(&key)
+                    .is_none_or(|at| now - at >= DROP_AGAIN_S);
+                if !due || used(ai, &id) {
+                    continue;
+                }
+                self.dropping.insert(key, now);
+                self.work("remove", move |io, post| {
+                    let ok = match io.remove(ai, &id) {
+                        Ok(()) => true,
+                        Err(e) => {
+                            log::warn!("accounts: a removed {ai} account's folder is left: {e}");
+                            false
+                        }
+                    };
+                    Self::say(post, AccountsMsg::Dropped { ai, id, ok });
+                });
+            }
+        }
+    }
+
+    /// Deletes the folders made again for removed accounts (rule 1609), on a worker, once no open tab names them. The
+    /// worker keeps one that holds a login or conversations.
+    pub fn drop_ghosts(&mut self, used: &dyn Fn(&str, &str) -> bool) {
+        let now = (self.clock)();
+        let store = &self.store;
+        // Asked again here: an account added since the look at start is listed by now.
+        self.ghosts
+            .retain(|(ai, id), _| !Self::knows(store, ai, id));
+        let due: Vec<(&'static str, String)> = self
+            .ghosts
+            .iter()
+            .filter(|((ai, id), at)| **at <= now && !used(ai, id))
+            .map(|(k, _)| k.clone())
+            .collect();
+        for (ai, id) in due {
+            self.ghosts.remove(&(ai, id.clone()));
+            self.work("ghost", move |io, post| match io.remove_ghost(ai, &id) {
+                Ok(true) => {}
+                Ok(false) => log::info!(
+                    "accounts: the folder of a removed {ai} account stays: it holds a login or conversations"
+                ),
+                Err(e) => {
+                    log::warn!("accounts: a removed {ai} account's folder is left: {e}");
+                    Self::say(post, AccountsMsg::GhostLeft { ai, id });
+                }
+            });
+        }
+    }
+
+    /// "Keep this login" (rule 1606): the login that took the account's place is the right one.
+    pub fn keep_login(&mut self, ai: &str, id: &str) -> Effect {
+        if !self.store.keep_login(ai, id) {
+            return Effect::Nothing;
+        }
+        self.save();
+        Effect::Redraw
+    }
+
+    /// "Change avatar…" or a press on the avatar (rule 1541): the file picker opens at once.
+    pub fn pick_avatar(&self, ai: &str, id: &str) {
+        let (Some(ai), Some(pick)) = (ai_static(ai), self.pick.clone()) else {
+            return;
+        };
+        let (post, id) = (Arc::clone(&self.post), id.to_string());
+        pick(Box::new(move |file| {
+            Self::say(&post, AccountsMsg::Picked { ai, id, file });
+        }));
+    }
+
+    /// "Use the default avatar".
+    pub fn default_avatar(&mut self, ai: &str, id: &str) -> Effect {
+        let Some(ai) = ai_static(ai) else {
+            return Effect::Nothing;
+        };
+        if !self.store.set_avatar(ai, id, false) {
+            return Effect::Nothing;
+        }
+        pictures_changed();
+        self.save();
+        let id = id.to_string();
+        self.work("avatar", move |io, _| io.drop_avatar(ai, &id));
+        Effect::Redraw
+    }
+
+    /// The folder "Open its folder" shows.
+    pub fn folder(&self, ai: &str, id: &str) -> Option<PathBuf> {
+        self.io.folder(ai, id)
+    }
+
+    /// A worker's answer.
+    pub fn on_msg(&mut self, m: AccountsMsg) -> Effect {
+        match m {
+            AccountsMsg::LiveDone {
+                from,
+                to,
+                auto,
+                quiet,
+                result,
+            } => {
+                self.live_busy = false;
+                let effect = match result {
+                    Ok(done) => {
+                        let changed = self.store.active_id(CLAUDE) != to;
+                        if changed && self.store.set_active(CLAUDE, &to) {
+                            self.save();
+                        }
+                        let moved = done == Done::Switched;
+                        if changed || moved {
+                            self.now_in_use(CLAUDE);
+                        }
+                        if moved {
+                            self.auto.live_reading = None;
+                            self.auto.rejected = false;
+                            self.auto.moved_at = Some((self.clock)());
+                            self.watch_after_switch();
+                        }
+                        if !auto && !quiet {
+                            self.auto.said_full = false;
+                        }
+                        Effect::LiveSwitched {
+                            from,
+                            to,
+                            auto,
+                            quiet,
+                            moved,
+                        }
+                    }
+                    Err(f) => {
+                        log::warn!("accounts: a live switch did not happen: {f:?}");
+                        if quiet {
+                            Effect::Redraw
+                        } else {
+                            Effect::LiveFailed { still_on: from }
+                        }
+                    }
+                };
+                match self.live_next.take() {
+                    Some(NextLive {
+                        to,
+                        quiet,
+                        emails: Some(emails),
+                    }) if self.store.claude.find(&to).is_some() => {
+                        self.live_switch_with(&to, false, quiet, emails);
+                    }
+                    Some(next) => {
+                        self.live_switch(&next.to, false);
+                    }
+                    None => {}
+                }
+                effect
+            }
+            AccountsMsg::LiveWatched(w) => {
+                self.watching = false;
+                match w {
+                    Watched::Restored(id) => {
+                        log::info!(
+                            "accounts: a refreshed login of another account was parked (rule 1665)"
+                        );
+                        self.logins.insert((CLAUDE.to_string(), id), true);
+                        self.auto.moved_at = Some((self.clock)());
+                        self.watch_after_switch();
+                        Effect::LiveRestored
+                    }
+                    _ => Effect::Nothing,
+                }
+            }
+            AccountsMsg::Usages(got) => {
+                self.auto.reading = false;
+                for (id, r) in got {
+                    match r {
+                        Some(r) => {
+                            self.auto.readings.insert(id, r);
+                        }
+                        None => {
+                            self.auto.readings.remove(&id);
+                        }
+                    }
+                }
+                Effect::Nothing
+            }
+            AccountsMsg::Loaded(a, agy) => {
+                self.agy_here = agy;
+                // The restore's worker read it first, and it may have changed since.
+                if self.loaded {
+                    return Effect::Redraw;
+                }
+                self.store = a;
+                self.loaded = true;
+                self.publish_active_dirs();
+                self.live_sync();
+                Effect::Loaded
+            }
+            AccountsMsg::Stored(a, gone) => {
+                let first = !self.loaded;
+                if first {
+                    self.store = a;
+                    self.loaded = true;
+                    self.publish_active_dirs();
+                }
+                // A saved tab that names an account not listed any more proves a removal, also one by a Flare that did
+                // not write it down: conversations cross accounts from then on (rule 1602).
+                let mut changed = None;
+                for (ai, id) in &gone {
+                    if !Self::knows(&self.store, ai, id) && self.store.note_removal(ai) {
+                        changed = ai_static(ai);
+                    }
+                }
+                if changed.is_some() {
+                    self.save();
+                }
+                match changed {
+                    _ if first => Effect::Loaded,
+                    // The list was read before: the window hears of the removal now, so the tabs about to come back may
+                    // resume across accounts.
+                    Some(ai) => Effect::Removed(ai, false),
+                    None => Effect::Redraw,
+                }
+            }
+            AccountsMsg::Unlisted(found) => {
+                let now = (self.clock)();
+                self.ghosts.extend(found.into_iter().map(|k| (k, now)));
+                Effect::Redraw
+            }
+            AccountsMsg::GhostLeft { ai, id } => {
+                self.ghosts.insert((ai, id), (self.clock)() + DROP_AGAIN_S);
+                Effect::Nothing
+            }
+            AccountsMsg::Read { ai, id, read } => {
+                let login = read.login;
+                self.logins.insert((ai.to_string(), id.clone()), login);
+                let told = self.store.set_read(ai, &id, read.email, read.plan);
+                if (login && self.store.saw_login(ai, &id)) || told {
+                    self.save();
+                }
+                Effect::Redraw
+            }
+            AccountsMsg::SignInRead { tab, ai, id, read } => {
+                let key = (ai.to_string(), id.clone());
+                // The account was removed while the worker read.
+                let Some(s) = self.sign_ins.get_mut(&tab) else {
+                    return Effect::Nothing;
+                };
+                // What an earlier check said, or one still under way will say, is about the time before this sign-in.
+                self.status.remove(&key);
+                self.checking.remove(&key);
+                self.logins.insert(key, read.login);
+                if read.login {
+                    return self.added(ai, &id, Some(read));
+                }
+                s.read = Some(read.clone());
+                if self.store.set_read(ai, &id, read.email, read.plan) {
+                    self.save();
+                }
+                Effect::Redraw
+            }
+            AccountsMsg::SignInChecked {
+                tab,
+                ai,
+                id,
+                status,
+            } => {
+                let Some(s) = self.sign_ins.get_mut(&tab) else {
+                    return Effect::Nothing;
+                };
+                s.reading = false;
+                let last = s.last;
+                let read = s.read.take();
+                let key = (ai.to_string(), id.clone());
+                let signed = status == Status::SignedIn
+                    || (status == Status::Unknown
+                        && self.logins.get(&key).copied().unwrap_or(false));
+                let at = (status != Status::Unknown).then(|| (self.clock)());
+                self.status.insert(key.clone(), (status, at));
+                if signed || last {
+                    self.sign_ins.remove(&tab);
+                }
+                if signed {
+                    return self.added(ai, &id, read);
+                }
+                // The tab closed with no login: the sign-in was given up, nothing switches (rule 1586), and its folder
+                // goes next (rule 1617).
+                if last && !self.sign_ins.values().any(|s| s.ai == ai && s.id == id) {
+                    self.adding.remove(&key);
+                }
+                Effect::Redraw
+            }
+            AccountsMsg::Status { ai, id, status } => {
+                let key = (ai.to_string(), id.clone());
+                // A sign-in ended while this check ran (rule 1587): its answer is older than that sign-in's own.
+                if !self.checking.remove(&key) {
+                    return Effect::Nothing;
+                }
+                let at = (status != Status::Unknown).then(|| (self.clock)());
+                let signed = status == Status::SignedIn;
+                self.status.insert(key, (status, at));
+                // With no account in use, one that is signed in is taken (rule 1601).
+                if signed && self.no_account(ai) {
+                    return self.added(ai, &id, None);
+                }
+                if signed && self.store.saw_login(ai, &id) {
+                    self.save();
+                }
+                Effect::Redraw
+            }
+            AccountsMsg::NeverSigned { ai, id } => {
+                let in_use = self.store.active_id(ai) == id;
+                // Something may have said otherwise since the worker looked.
+                if self.login_seen(ai, &id) || !self.store.unlist(ai, &id) {
+                    return Effect::Nothing;
+                }
+                let key = (ai.to_string(), id);
+                self.status.remove(&key);
+                self.checking.remove(&key);
+                self.confirm.take_if(|c| *c == key);
+                self.save();
+                if in_use {
+                    self.now_in_use(ai);
+                    return Effect::Removed(ai, true);
+                }
+                Effect::Listed(ai)
+            }
+            AccountsMsg::WasSigned { ai, id } => {
+                if self.store.saw_login(ai, &id) {
+                    self.save();
+                }
+                Effect::Nothing
+            }
+            AccountsMsg::Discarded { ai, id, left } => {
+                let key = (ai.to_string(), id.clone());
+                let now = (self.clock)();
+                self.discarding.remove(&key);
+                match left {
+                    Left::Gone => {
+                        self.logins.remove(&key);
+                        self.status.remove(&key);
+                        self.discard_at.remove(&key);
+                        // A program on its way out may make the folder again (rule 1609).
+                        self.ghosts.insert((ai, id.clone()), now + DROP_AGAIN_S);
+                        if self.store.forget(ai, &id) {
+                            self.save();
+                        }
+                        Effect::Nothing
+                    }
+                    Left::Login(read) => {
+                        self.logins.insert(key, read.login);
+                        if self.no_account(ai) {
+                            return self.added(ai, &id, Some(read));
+                        }
+                        self.list_it(ai, &id, Some(read));
+                        Effect::Listed(ai)
+                    }
+                    Left::Unsure => {
+                        self.discard_at.insert(key, now + UNSURE_AGAIN_S);
+                        Effect::Nothing
+                    }
+                    Left::Failed => {
+                        self.discard_at.insert(key, now + DROP_AGAIN_S);
+                        Effect::Nothing
+                    }
+                }
+            }
+            AccountsMsg::Made { ai, id, ok } => {
+                self.opening.remove(&(ai.to_string(), id.clone()));
+                if ok {
+                    Effect::SignIn(ai, id)
+                } else {
+                    self.adding.remove(&(ai.to_string(), id));
+                    Effect::Redraw
+                }
+            }
+            AccountsMsg::Dropped { ai, id, ok } => {
+                if ok {
+                    self.dropping.remove(&(ai.to_string(), id.clone()));
+                    self.ghosts
+                        .insert((ai, id.clone()), (self.clock)() + DROP_AGAIN_S);
+                    if self.store.left(ai, &id) {
+                        self.save();
+                    }
+                }
+                Effect::Nothing
+            }
+            AccountsMsg::SignedOut { ai, result } => {
+                self.signing_out.remove(ai);
+                match result {
+                    Ok(()) => {
+                        // The next look at this home is a new one: nothing read before the sign-out counts.
+                        self.looked.remove(ai);
+                        self.take_out(ai, DEFAULT_ID)
+                    }
+                    Err(why) => {
+                        self.sign_out_failed.insert(ai, why);
+                        Effect::Redraw
+                    }
+                }
+            }
+            AccountsMsg::DefaultBack { ai, read } => {
+                if !self.store.restore_default(ai) {
+                    return Effect::Nothing;
+                }
+                let key = (ai.to_string(), DEFAULT_ID.to_string());
+                self.logins.insert(key.clone(), read.login);
+                self.status
+                    .insert(key, (Status::SignedIn, Some((self.clock)())));
+                self.store.set_read(ai, DEFAULT_ID, read.email, read.plan);
+                self.save();
+                Effect::Redraw
+            }
+            AccountsMsg::DefaultStillOut => Effect::Nothing,
+            AccountsMsg::LoginChecked {
+                tab,
+                id,
+                read,
+                status,
+            } => {
+                self.login_asks.remove(&tab);
+                let works = match status {
+                    Status::SignedIn => true,
+                    Status::SignedOut | Status::Expired => false,
+                    _ => read.login,
+                };
+                if works || self.store.claude.find(&id).is_none() {
+                    return self.add(CLAUDE);
+                }
+                Effect::SignIn(CLAUDE, id)
+            }
+            AccountsMsg::Linked { ai, id, ok } => {
+                if ok {
+                    self.unlinked.remove(&(ai.to_string(), id));
+                }
+                Effect::Redraw
+            }
+            AccountsMsg::Picked { ai, id, file } => {
+                if let Some(file) = file {
+                    self.work("avatar", move |io, post| {
+                        let ok = match io.import_avatar(ai, &id, &file) {
+                            Ok(()) => true,
+                            Err(e) => {
+                                log::warn!("accounts: the picture was not used: {e}");
+                                false
+                            }
+                        };
+                        Self::say(post, AccountsMsg::Avatar { ai, id, ok });
+                    });
+                }
+                Effect::Nothing
+            }
+            AccountsMsg::Avatar { ai, id, ok } => {
+                if ok {
+                    pictures_changed();
+                }
+                if ok && self.store.set_avatar(ai, &id, true) {
+                    self.save();
+                }
+                Effect::Redraw
+            }
+            AccountsMsg::SignIn { ai, id } => Effect::SignIn(ai, id),
+        }
+    }
+
+    /// An account's sign-in tab was asked for: it is checked again once the page shows next.
+    pub fn forget_status(&mut self, ai: &str, id: &str) {
+        self.status.remove(&(ai.to_string(), id.to_string()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::accounts::FakeIo;
+    use std::sync::Mutex;
+
+    type Seen = Arc<Mutex<Vec<UiMsg>>>;
+
+    fn hub() -> (AccountsHub, Arc<FakeIo>, Seen) {
+        let io = Arc::new(FakeIo::sample(PathBuf::from("prof")));
+        let seen: Seen = Arc::new(Mutex::new(Vec::new()));
+        let s = Arc::clone(&seen);
+        let post: Post = Arc::new(move |m| s.lock().unwrap().push(m));
+        let h = AccountsHub::new(io.clone(), post).with_clock(Arc::new(|| 1_000_000));
+        (h, io, seen)
+    }
+
+    /// Runs the workers' answers through the hub until none come.
+    fn settle(h: &mut AccountsHub, seen: &Seen) -> Vec<Effect> {
+        let mut out = Vec::new();
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let msgs: Vec<UiMsg> = std::mem::take(&mut *seen.lock().unwrap());
+            if msgs.is_empty() {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                if !seen.lock().unwrap().is_empty() {
+                    continue;
+                }
+                if std::time::Instant::now() > end || !out.is_empty() {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                    if seen.lock().unwrap().is_empty() {
+                        return out;
+                    }
+                }
+                continue;
+            }
+            for m in msgs {
+                if let UiMsg::Accounts(m) = m {
+                    out.push(h.on_msg(m));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_store_loads_and_the_reads_fill_the_rows() {
+        let (mut h, _io, seen) = hub();
+        h.start();
+        settle(&mut h, &seen);
+        let info = h.info();
+        assert_eq!(
+            info.rows.len(),
+            5,
+            "three Claude accounts, one Codex and agy's"
+        );
+        assert_eq!(info.rows[0].email, "name@example.com");
+        assert!(info.rows[0].in_use && info.rows[0].default);
+        assert_eq!(info.rows[1].email, "work@company.com");
+        assert_eq!(info.rows[1].plan, "Pro");
+        assert!(!info.rows[1].in_use);
+    }
+
+    /// Rule 1536: the checks run when the page shows, and a fresh one is not run again.
+    #[test]
+    fn the_page_checks_once_then_keeps_a_fresh_status() {
+        let (mut h, io, seen) = hub();
+        h.start();
+        settle(&mut h, &seen);
+        h.page_shown();
+        assert!(h.info().rows.iter().all(|r| r.status == Status::Checking));
+        settle(&mut h, &seen);
+        let info = h.info();
+        assert_eq!(info.rows[0].status, Status::SignedIn);
+        assert_eq!(info.rows[0].checked, "Checked just now");
+        assert_eq!(info.rows[2].status, Status::SignedOut);
+        assert_eq!(info.rows[3].status, Status::Expired);
+        let checks = io.calls().iter().filter(|c| c.starts_with("check")).count();
+        h.page_shown();
+        settle(&mut h, &seen);
+        assert_eq!(
+            io.calls().iter().filter(|c| c.starts_with("check")).count(),
+            checks
+        );
+    }
+
+    /// Rule 1534 and 1535: a switch changes the account in use and the new tabs' variables; the default adds none.
+    #[test]
+    fn a_switch_changes_what_new_tabs_get() {
+        let (mut h, _io, seen) = hub();
+        h.start();
+        settle(&mut h, &seen);
+        assert!(h.tab_env().is_empty());
+        assert_eq!(h.switch("claude", "3fa9c2d1"), Effect::Switched("claude"));
+        let env = h.tab_env();
+        assert_eq!(env.len(), 1);
+        assert_eq!(env[0].0, "CLAUDE_CONFIG_DIR");
+        assert_eq!(h.switch("claude", "3fa9c2d1"), Effect::Nothing);
+        assert_eq!(h.switch("claude", "nothere1"), Effect::Nothing);
+        h.switch("claude", DEFAULT_ID);
+        assert!(h.tab_env().is_empty());
+        crate::accounts::set_active_dir("claude", None);
+    }
+
+    /// Rule 1534: a switch reads the account again (a new one signed in since shows its email), and the store's
+    /// first read with the default accounts alone switches nothing (rule 1542).
+    #[test]
+    fn a_switch_reads_the_account_again_and_the_first_read_switches_nothing() {
+        let (mut h, io, seen) = hub();
+        io.store.lock().unwrap().add("codex", "00c0ffee");
+        io.set_read("codex", "00c0ffee", "two@example.com", "Plus");
+        h.start();
+        let fx = settle(&mut h, &seen);
+        assert!(fx.contains(&Effect::Loaded));
+        assert!(!fx.iter().any(|e| matches!(e, Effect::Switched(_))));
+        let new = "00c0ffee".to_string();
+        let reads = |io: &FakeIo| {
+            io.calls()
+                .iter()
+                .filter(|c| **c == format!("read codex {new}"))
+                .count()
+        };
+        let before = reads(&io);
+        assert_eq!(h.switch("codex", &new), Effect::Switched("codex"));
+        settle(&mut h, &seen);
+        assert_eq!(reads(&io), before + 1);
+        assert!(io.calls().contains(&format!("relink codex {new}")));
+        h.switch("codex", DEFAULT_ID);
+        crate::accounts::set_active_dir("codex", None);
+    }
+
+    /// Rule 1544: open tabs move only to an account that is signed in: the default always; an extra one once its read
+    /// found its login file, or a check said "Signed in"; "Signed out" and "Login expired" never.
+    #[test]
+    fn a_move_waits_for_a_signed_in_account() {
+        let (mut h, io, seen) = hub();
+        io.set_no_login("claude", "5be0a7c4");
+        assert!(!h.signed_in("claude", "3fa9c2d1"), "not read yet");
+        assert!(h.signed_in("claude", DEFAULT_ID));
+        h.start();
+        settle(&mut h, &seen);
+        assert!(h.signed_in("claude", "3fa9c2d1"));
+        assert!(!h.signed_in("claude", "5be0a7c4"), "no login file");
+        // The page's checks of both are under way.
+        for id in ["3fa9c2d1", "5be0a7c4"] {
+            h.checking.insert(("claude".into(), id.into()));
+        }
+        h.on_msg(AccountsMsg::Status {
+            ai: "claude",
+            id: "3fa9c2d1".into(),
+            status: Status::Expired,
+        });
+        assert!(!h.signed_in("claude", "3fa9c2d1"), "Login expired");
+        h.on_msg(AccountsMsg::Status {
+            ai: "claude",
+            id: "5be0a7c4".into(),
+            status: Status::SignedIn,
+        });
+        assert!(h.signed_in("claude", "5be0a7c4"), "a check said Signed in");
+        // Rule 1545: an account switched to takes moves only once its conversations are linked again.
+        assert_eq!(h.switch("claude", "5be0a7c4"), Effect::Switched("claude"));
+        assert!(!h.signed_in("claude", "5be0a7c4"), "not linked yet");
+        settle(&mut h, &seen);
+        assert!(h.signed_in("claude", "5be0a7c4"));
+    }
+
+    /// Rule 1537: Add makes the folder, then asks for the sign-in tab; agy has no Add.
+    #[test]
+    fn add_makes_the_folder_then_signs_in() {
+        let (mut h, io, seen) = hub();
+        h.start();
+        settle(&mut h, &seen);
+        assert_eq!(h.add("agy"), Effect::Nothing);
+        assert_eq!(h.add("codex"), Effect::Redraw);
+        let fx = settle(&mut h, &seen);
+        let new = signs_in(&fx, "codex");
+        assert_eq!(h.store().codex.adding, [new.as_str()]);
+        assert!(io.calls().contains(&format!("make codex {new}")));
+        assert_eq!(
+            h.store().codex.active,
+            DEFAULT_ID,
+            "no switch before its sign-in ends"
+        );
+    }
+
+    fn reads(io: &FakeIo, id: &str) -> usize {
+        let want = format!("read codex {id}");
+        io.calls().iter().filter(|c| **c == want).count()
+    }
+
+    /// Rules 1586 and 1587: the sign-in tab back at its shell has its account read; with no login nothing switches; the
+    /// next time its email and plan show and it is in use.
+    #[test]
+    fn a_finished_sign_in_shows_the_account_and_puts_it_in_use() {
+        let (mut h, io, seen) = hub();
+        h.start();
+        settle(&mut h, &seen);
+        let new = add_open(&mut h, &seen, "codex", "t");
+        io.set_no_login("codex", &new);
+        h.sign_in_step(&|_| Some(0));
+        assert_eq!(reads(&io, &new), 0, "the sign-in still runs");
+        // Ctrl+C in the sign-in: the prompt shows, no login.
+        h.sign_in_step(&|_| Some(1));
+        h.sign_in_step(&|_| Some(1));
+        let fx = settle(&mut h, &seen);
+        assert!(fx.iter().all(|e| *e == Effect::Redraw), "{fx:?}");
+        assert_eq!(reads(&io, &new), 1, "one read a prompt");
+        assert_eq!(h.store().codex.active, DEFAULT_ID);
+        assert_eq!(h.move_block("codex", &new), Some(Why::NotSignedIn));
+        // The person signs in from the same tab: the file says so before the check does.
+        io.set_read("codex", &new, "new@example.com", "Plus");
+        io.set_status("codex", &new, Status::SignedIn);
+        h.sign_in_step(&|_| Some(2));
+        let fx = settle(&mut h, &seen);
+        assert!(fx.contains(&Effect::Added("codex")), "{fx:?}");
+        assert_eq!(h.store().codex.active, new);
+        let row = h.info().rows.into_iter().find(|r| r.id == new).unwrap();
+        assert_eq!(
+            (row.email.as_str(), row.plan.as_str(), row.in_use),
+            ("new@example.com", "Plus", true)
+        );
+        assert!(h.signed_in("codex", &new));
+        assert!(!h.signing_in(), "its tab is a plain shell now");
+        h.switch("codex", DEFAULT_ID);
+        crate::accounts::set_active_dir("codex", None);
+    }
+
+    /// Rule 1587: a check the Accounts page started before the sign-in ended answers late: it never overrules the
+    /// sign-in's own read and check, so a move to the account is not held back.
+    #[test]
+    fn a_check_from_before_a_sign_in_never_overrules_it() {
+        let (mut h, io, seen) = hub();
+        h.start();
+        settle(&mut h, &seen);
+        io.set_read("claude", "5be0a7c4", "side@example.com", "Pro");
+        h.page_shown();
+        h.sign_in_opened("t", "claude", "5be0a7c4", 0);
+        h.on_msg(AccountsMsg::SignInRead {
+            tab: "t".into(),
+            ai: "claude",
+            id: "5be0a7c4".into(),
+            read: io.read("claude", "5be0a7c4"),
+        });
+        h.on_msg(AccountsMsg::SignInChecked {
+            tab: "t".into(),
+            ai: "claude",
+            id: "5be0a7c4".into(),
+            status: Status::SignedIn,
+        });
+        h.on_msg(AccountsMsg::Status {
+            ai: "claude",
+            id: "5be0a7c4".into(),
+            status: Status::SignedOut,
+        });
+        assert_eq!(h.move_block("claude", "5be0a7c4"), None);
+    }
+
+    /// Rules 1586 and 1617: a sign-in tab closed with no login switches nothing, and the account goes with its folder;
+    /// one closed right after its login still counts. While the check fails nothing is deleted, and it is asked again.
+    #[test]
+    fn an_abandoned_sign_in_leaves_nothing() {
+        let now = Arc::new(std::sync::atomic::AtomicI64::new(1_000_000));
+        let (h, io, seen) = hub();
+        let clock = Arc::clone(&now);
+        let mut h = h.with_clock(Arc::new(move || {
+            clock.load(std::sync::atomic::Ordering::SeqCst)
+        }));
+        h.start();
+        settle(&mut h, &seen);
+        let looks = |io: &FakeIo, id: &str| -> Vec<String> {
+            let c = io.calls().into_iter();
+            c.filter_map(|c| {
+                c.strip_prefix(&format!("discard codex {id} "))
+                    .map(str::to_string)
+            })
+            .collect()
+        };
+        let new = add_open(&mut h, &seen, "codex", "t");
+        io.set_status("codex", &new, Status::Unknown);
+        h.drop_unfinished(&|_, _| false);
+        h.sign_in_step(&|_| Some(1));
+        settle(&mut h, &seen);
+        h.drop_unfinished(&|_, _| false);
+        settle(&mut h, &seen);
+        assert!(looks(&io, &new).is_empty(), "Ctrl+C: its tab is still open");
+        h.sign_in_step(&|_| None);
+        settle(&mut h, &seen);
+        assert!(!h.signing_in());
+        h.drop_unfinished(&|ai, id| ai == "codex" && id == new);
+        settle(&mut h, &seen);
+        assert!(looks(&io, &new).is_empty(), "a shell names its folder");
+        h.drop_unfinished(&|_, _| false);
+        settle(&mut h, &seen);
+        h.drop_unfinished(&|_, _| false);
+        assert_eq!(looks(&io, &new), ["Unsure"], "the check failed: kept");
+        assert!(h.store().codex.knows(&new));
+        assert!(row(&h, "codex", &new).is_none());
+        now.fetch_add(UNSURE_AGAIN_S, std::sync::atomic::Ordering::SeqCst);
+        io.set_status("codex", &new, Status::SignedOut);
+        h.drop_unfinished(&|_, _| false);
+        settle(&mut h, &seen);
+        assert_eq!(looks(&io, &new), ["Unsure", "No"]);
+        assert!(!h.store().codex.knows(&new));
+        let saved = io.store.lock().unwrap().codex.clone();
+        assert!(saved.adding.is_empty() && saved.leaving.is_empty() && !saved.crossed);
+        assert_eq!(h.store().codex.active, DEFAULT_ID);
+        // A login found only then (Codex's keyring): it is listed, and nothing switches.
+        let late = add_open(&mut h, &seen, "codex", "u");
+        assert_ne!(late, new);
+        h.sign_in_step(&|_| None);
+        settle(&mut h, &seen);
+        io.set_status("codex", &late, Status::SignedIn);
+        h.drop_unfinished(&|_, _| false);
+        let fx = settle(&mut h, &seen);
+        assert!(fx.contains(&Effect::Listed("codex")), "{fx:?}");
+        assert!(row(&h, "codex", &late).is_some_and(|r| !r.in_use));
+        // Added, signed in, and the tab closed before its prompt showed.
+        let third = add_open(&mut h, &seen, "codex", "v");
+        io.set_read("codex", &third, "third@example.com", "Pro");
+        h.sign_in_step(&|_| None);
+        settle(&mut h, &seen);
+        assert_eq!(h.store().codex.active, third);
+        h.switch("codex", DEFAULT_ID);
+        crate::accounts::set_active_dir("codex", None);
+    }
+
+    /// Rule 1617: added again while the last read of the closed tab, or the delete, is under way: the account whose
+    /// tab is about to open is never deleted, and one that is being deleted is never used again.
+    #[test]
+    fn add_again_never_meets_the_delete() {
+        let (mut h, io, seen) = hub();
+        h.start();
+        settle(&mut h, &seen);
+        let first = add_open(&mut h, &seen, "claude", "t");
+        h.sign_in_step(&|_| None);
+        h.add("claude");
+        h.drop_unfinished(&|_, _| false);
+        assert_eq!(signs_in(&settle(&mut h, &seen), "claude"), first);
+        assert!(!io.calls().iter().any(|c| c.starts_with("discard")));
+        h.drop_unfinished(&|_, _| false);
+        h.add("claude");
+        assert_ne!(signs_in(&settle(&mut h, &seen), "claude"), first);
+        assert_eq!(h.store().claude.adding.len(), 1, "the first one is gone");
+    }
+
+    /// Rule 1538: Remove asks first, and the one in use falls back to the default.
+    #[test]
+    fn remove_asks_then_removes_the_account() {
+        let (mut h, io, seen) = hub();
+        h.start();
+        settle(&mut h, &seen);
+        h.ask_remove("agy", DEFAULT_ID);
+        assert!(h.info().rows.iter().all(|r| !r.confirm), "agy has none");
+        assert_eq!(h.remove("agy", DEFAULT_ID), Effect::Nothing);
+        h.ask_remove("claude", "3fa9c2d1");
+        assert!(h.info().rows[1].confirm);
+        h.cancel_remove();
+        assert!(!h.info().rows[1].confirm);
+        h.switch("claude", "3fa9c2d1");
+        assert_eq!(
+            h.remove("claude", "3fa9c2d1"),
+            Effect::Removed("claude", true)
+        );
+        settle(&mut h, &seen);
+        assert_eq!(h.store().active_id("claude"), DEFAULT_ID);
+        assert!(!io.calls().iter().any(|c| c.starts_with("sign-out")));
+        crate::accounts::set_active_dir("claude", None);
+    }
+
+    fn row(h: &AccountsHub, ai: &str, id: &str) -> Option<AccountRow> {
+        h.info().rows.into_iter().find(|r| r.ai == ai && r.id == id)
+    }
+
+    /// Rules 1600, 1601 and 1603: the default account in use is signed out with the AI's own command and only then
+    /// leaves the list; the next account is in use; Flare deletes nothing of the home; a restart does not bring the row
+    /// back, and a login made there later does.
+    #[test]
+    fn the_default_account_signs_out_leaves_and_comes_back_signed_in() {
+        let (mut h, io, seen) = hub();
+        h.start();
+        settle(&mut h, &seen);
+        h.ask_remove("claude", DEFAULT_ID);
+        assert!(h.info().rows[0].confirm);
+        assert_eq!(h.remove("claude", DEFAULT_ID), Effect::Redraw);
+        assert_eq!(h.remove("claude", DEFAULT_ID), Effect::Redraw, "twice");
+        let r = row(&h, "claude", DEFAULT_ID).expect("there until it is out");
+        assert_eq!(r.status, Status::SigningOut);
+        let seen_effects = settle(&mut h, &seen);
+        assert!(seen_effects.contains(&Effect::Removed("claude", true)));
+        assert!(row(&h, "claude", DEFAULT_ID).is_none());
+        assert_eq!(h.store().active_id("claude"), "3fa9c2d1");
+        let calls = io.calls();
+        let outs = calls.iter().filter(|c| *c == "sign-out claude").count();
+        assert_eq!(outs, 1);
+        assert!(!calls.contains(&"remove claude default".to_string()));
+
+        // A restart: still gone.
+        let again = |io: &Arc<FakeIo>| {
+            let seen: Seen = Arc::new(Mutex::new(Vec::new()));
+            let s = Arc::clone(&seen);
+            let post: Post = Arc::new(move |m| s.lock().unwrap().push(m));
+            let mut h = AccountsHub::new(io.clone(), post).with_clock(Arc::new(|| 1_000_000));
+            h.start();
+            settle(&mut h, &seen);
+            (h, seen)
+        };
+        let (h2, _) = again(&io);
+        assert!(row(&h2, "claude", DEFAULT_ID).is_none());
+        // A login file that no longer works is no login (rule 1603).
+        io.set_read("claude", DEFAULT_ID, "name@example.com", "Ultra");
+        let (mut h3, seen3) = again(&io);
+        assert!(row(&h3, "claude", DEFAULT_ID).is_none());
+        // Signed in again outside Flare: the open page finds it, and the account in use stays.
+        io.set_status("claude", DEFAULT_ID, Status::SignedIn);
+        h3.page_shown();
+        settle(&mut h3, &seen3);
+        assert!(row(&h3, "claude", DEFAULT_ID).is_some());
+        assert_eq!(h3.store().active_id("claude"), "3fa9c2d1");
+        crate::accounts::set_active_dir("claude", None);
+    }
+
+    /// Rule 1603: a removed Codex account whose login is in the system's keyring (no file tells) is found when the page
+    /// opens; the start asks no program for it.
+    #[test]
+    fn a_login_no_file_shows_is_found_when_the_page_opens() {
+        let (mut h, io, seen) = hub();
+        h.start();
+        settle(&mut h, &seen);
+        h.remove("codex", DEFAULT_ID);
+        settle(&mut h, &seen);
+        assert!(h.no_account("codex"));
+        io.set_status("codex", DEFAULT_ID, Status::SignedIn);
+        io.calls.lock().unwrap().clear();
+        h.start();
+        settle(&mut h, &seen);
+        assert!(!io.calls().contains(&"check codex default".to_string()));
+        assert!(h.no_account("codex"));
+        h.page_shown();
+        settle(&mut h, &seen);
+        assert!(row(&h, "codex", DEFAULT_ID).is_some());
+        crate::accounts::set_active_dir("codex", None);
+    }
+
+    /// Rule 1600: a sign-out that fails keeps the row and says why, and asking again clears the line.
+    #[test]
+    fn a_failed_sign_out_keeps_the_row_and_says_why() {
+        let (mut h, io, seen) = hub();
+        h.start();
+        settle(&mut h, &seen);
+        *io.sign_out_fails.lock().unwrap() = Some("Claude was not signed out: x.".into());
+        h.remove("claude", DEFAULT_ID);
+        settle(&mut h, &seen);
+        let r = row(&h, "claude", DEFAULT_ID).expect("the row stays");
+        assert_eq!(r.note(), "Claude was not signed out: x.");
+        assert!(r.in_use);
+        assert_ne!(r.status, Status::SigningOut);
+        h.ask_remove("claude", DEFAULT_ID);
+        assert_eq!(row(&h, "claude", DEFAULT_ID).unwrap().note(), "");
+    }
+
+    /// Rule 1601: with the only account gone the page says so, new tabs get no account variable, and the next account
+    /// that signs in is in use.
+    #[test]
+    fn the_last_account_leaves_an_empty_list() {
+        let (mut h, io, seen) = hub();
+        h.start();
+        settle(&mut h, &seen);
+        h.remove("codex", DEFAULT_ID);
+        settle(&mut h, &seen);
+        assert!(h.no_account("codex"));
+        let none: Vec<_> = h.info().rows.into_iter().filter(|r| r.empty).collect();
+        assert_eq!(none.len(), 1);
+        assert_eq!(none[0].ai, "codex");
+        assert!(h.tab_env().iter().all(|(k, _)| k != "CODEX_HOME"));
+        let new = add_open(&mut h, &seen, "codex", "t");
+        assert!(h.no_account("codex"), "not signed in yet");
+        assert!(h.info().rows.iter().any(|r| r.ai == "codex" && r.empty));
+        io.set_read("codex", &new, "new@example.com", "Plus");
+        io.set_status("codex", &new, Status::SignedIn);
+        h.sign_in_step(&|_| Some(1));
+        settle(&mut h, &seen);
+        assert_eq!(h.store().active_id("codex"), new);
+        crate::accounts::set_active_dir("codex", None);
+    }
+
+    /// Rule 1602: a removed account's folder is deleted once no tab runs under it, and a restart still knows of it.
+    #[test]
+    fn a_removed_folder_waits_for_its_tabs() {
+        let (mut h, io, seen) = hub();
+        h.start();
+        settle(&mut h, &seen);
+        let gone = || io.calls().contains(&"remove claude 3fa9c2d1".to_string());
+        assert_eq!(
+            h.remove("claude", "3fa9c2d1"),
+            Effect::Removed("claude", false)
+        );
+        h.drop_left(&|ai, id| ai == "claude" && id == "3fa9c2d1");
+        settle(&mut h, &seen);
+        assert!(!gone(), "a tab runs under it");
+        assert!(io.store.lock().unwrap().claude.leaving == ["3fa9c2d1"]);
+        h.drop_left(&|_, _| false);
+        settle(&mut h, &seen);
+        assert!(gone());
+        assert!(h.store().claude.leaving.is_empty());
+        assert!(io.store.lock().unwrap().claude.leaving.is_empty());
+    }
+
+    /// Rule 1609: a folder no account is listed for goes once no tab names it; one of an account added since the look at
+    /// start never does. The place of a folder just deleted is looked at once more a minute later.
+    #[test]
+    fn a_folder_made_again_waits_for_its_tabs_and_a_new_account_keeps_its_own() {
+        let now = Arc::new(std::sync::atomic::AtomicI64::new(1_000_000));
+        let (h, io, seen) = hub();
+        let clock = Arc::clone(&now);
+        let mut h = h.with_clock(Arc::new(move || {
+            clock.load(std::sync::atomic::Ordering::SeqCst)
+        }));
+        let key = |id: &str| ("claude".to_string(), id.to_string());
+        *io.folders.lock().unwrap() = vec![key("ff3d02f9"), key("3fa9c2d1"), key("00c0ffee")];
+        h.start();
+        settle(&mut h, &seen);
+        let ghosts = || -> Vec<String> {
+            let c = io.calls();
+            c.into_iter()
+                .filter(|c| c.starts_with("remove-ghost"))
+                .collect()
+        };
+        h.store.add("claude", "00c0ffee");
+        h.drop_ghosts(&|_, id| id == "ff3d02f9");
+        settle(&mut h, &seen);
+        assert!(ghosts().is_empty(), "a tab names it");
+        h.drop_ghosts(&|_, _| false);
+        settle(&mut h, &seen);
+        assert_eq!(ghosts(), ["remove-ghost claude ff3d02f9"]);
+        assert!(!h.leaving());
+        h.remove("claude", "3fa9c2d1");
+        h.drop_left(&|_, _| false);
+        settle(&mut h, &seen);
+        h.drop_ghosts(&|_, _| false);
+        now.fetch_add(DROP_AGAIN_S, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(ghosts().len(), 1, "not at once");
+        h.drop_ghosts(&|_, _| false);
+        settle(&mut h, &seen);
+        assert_eq!(ghosts()[1..], ["remove-ghost claude 3fa9c2d1"]);
+    }
+
+    /// Rules 1604 and 1605: "/login" adds an account when the tab's login works, signs the same account in again when
+    /// it does not, and typed again never leaves a second unfinished one.
+    #[test]
+    fn a_typed_login_adds_or_renews_and_never_overwrites() {
+        let (mut h, io, seen) = hub();
+        h.start();
+        settle(&mut h, &seen);
+        let count = |h: &AccountsHub| h.store().claude.list.len();
+        let signs = |e: &[Effect], id: &str| e.contains(&Effect::SignIn("claude", id.to_string()));
+        let before = count(&h);
+        // Signed out: renewed, never added.
+        h.login_typed("tab-1", "5be0a7c4", false);
+        assert!(signs(&settle(&mut h, &seen), "5be0a7c4"));
+        // Its last turn failed on the login: at once, whatever a check would say.
+        assert_eq!(
+            h.login_typed("tab-1", DEFAULT_ID, true),
+            Effect::SignIn("claude", DEFAULT_ID.into())
+        );
+        // Expired by its check: the same.
+        io.set_status("claude", "3fa9c2d1", Status::Expired);
+        h.login_typed("tab-1", "3fa9c2d1", false);
+        assert!(signs(&settle(&mut h, &seen), "3fa9c2d1"));
+        assert_eq!(count(&h), before);
+        // A login that works: a new account, in its own folder.
+        h.login_typed("tab-1", DEFAULT_ID, false);
+        assert_eq!(h.login_typed("tab-1", DEFAULT_ID, false), Effect::Nothing);
+        let e = settle(&mut h, &seen);
+        let new = signs_in(&e, "claude");
+        assert_eq!(h.store().claude.adding, [new.as_str()]);
+        assert_eq!(count(&h), before, "no account before its sign-in");
+        // Left unfinished and typed again: the same new account.
+        h.login_typed("tab-2", DEFAULT_ID, false);
+        assert!(signs(&settle(&mut h, &seen), &new));
+        assert_eq!(h.store().claude.adding.len(), 1);
+    }
+
+    /// The id of the account whose sign-in tab the effects open.
+    fn signs_in(fx: &[Effect], ai: &str) -> String {
+        fx.iter()
+            .find_map(|e| match e {
+                Effect::SignIn(a, id) if *a == ai => Some(id.clone()),
+                _ => None,
+            })
+            .expect("a sign-in tab")
+    }
+
+    /// "Add account", up to its sign-in tab `tab`.
+    fn add_open(h: &mut AccountsHub, seen: &Seen, ai: &str, tab: &str) -> String {
+        h.add(ai);
+        let id = signs_in(&settle(h, seen), ai);
+        h.sign_in_opened(tab, ai, &id, 0);
+        id
+    }
+
+    fn rows_of(h: &AccountsHub, ai: &str) -> Vec<String> {
+        let rows = h.info().rows.into_iter();
+        rows.filter(|r| r.ai == ai && !r.empty)
+            .map(|r| r.id)
+            .collect()
+    }
+
+    /// The same files read by a Flare that starts again.
+    fn restarted(io: &Arc<FakeIo>) -> (AccountsHub, Seen) {
+        let seen: Seen = Arc::new(Mutex::new(Vec::new()));
+        let s = Arc::clone(&seen);
+        let post: Post = Arc::new(move |m| s.lock().unwrap().push(m));
+        let mut h = AccountsHub::new(io.clone(), post).with_clock(Arc::new(|| 1_000_000));
+        h.start();
+        settle(&mut h, &seen);
+        (h, seen)
+    }
+
+    /// Rule 1617: an added account is nowhere before its sign-in finished: no row, no count, never one to fall back to.
+    /// It shows, in use, the moment its sign-in finished.
+    #[test]
+    fn an_added_account_shows_only_once_it_is_signed_in() {
+        for ai in crate::accounts::AIS.into_iter().filter(|a| multi(a)) {
+            let (mut h, io, seen) = hub();
+            h.start();
+            settle(&mut h, &seen);
+            let before = rows_of(&h, ai);
+            let several = h.store().of(ai).unwrap().several();
+            let new = add_open(&mut h, &seen, ai, "t");
+            h.page_shown();
+            settle(&mut h, &seen);
+            assert_eq!(rows_of(&h, ai), before, "{ai}");
+            assert_eq!(h.store().of(ai).unwrap().several(), several);
+            assert_eq!(h.switch(ai, &new), Effect::Nothing, "no pick of it");
+            for id in &before {
+                h.remove(ai, id);
+                settle(&mut h, &seen);
+            }
+            assert!(h.no_account(ai), "{ai}: never the next one");
+            assert!(h.info().rows.iter().any(|r| r.ai == ai && r.empty));
+            io.set_read(ai, &new, "new@example.com", "Pro");
+            io.set_status(ai, &new, Status::SignedIn);
+            h.sign_in_step(&|_| Some(1));
+            let fx = settle(&mut h, &seen);
+            assert!(fx.iter().any(|e| matches!(e, Effect::Added(_))), "{fx:?}");
+            let row = row(&h, ai, &new).expect("its row");
+            assert!(row.in_use && row.email == "new@example.com");
+            crate::accounts::set_active_dir(ai, None);
+        }
+    }
+
+    /// Rule 1617: "Add account" again while one is unfinished is the same account, for both AIs.
+    #[test]
+    fn add_again_uses_the_unfinished_account() {
+        for ai in crate::accounts::AIS.into_iter().filter(|a| multi(a)) {
+            let (mut h, _io, seen) = hub();
+            h.start();
+            settle(&mut h, &seen);
+            let first = add_open(&mut h, &seen, ai, "t");
+            h.add(ai);
+            assert_eq!(signs_in(&settle(&mut h, &seen), ai), first, "{ai}");
+        }
+    }
+
+    /// Rule 1617: an entry an older Flare left (no email, no login) goes at start. One that has, had or may have a login
+    /// stays: no email could be read, the check failed, the check finds one no file shows, or it signed out since.
+    #[test]
+    fn a_left_over_new_account_goes_at_start_and_any_doubt_keeps_it() {
+        for ai in crate::accounts::AIS.into_iter().filter(|a| multi(a)) {
+            let shown = |set: &dyn Fn(&FakeIo)| {
+                let io = Arc::new(FakeIo::sample(PathBuf::from("prof")));
+                io.store.lock().unwrap().add(ai, "00c0ffee");
+                set(&io);
+                let (h, _) = restarted(&io);
+                (rows_of(&h, ai).contains(&"00c0ffee".to_string()), io)
+            };
+            assert!(!shown(&|_| {}).0, "{ai}: never signed in");
+            // Also the one in use: the default is in use again, or none is.
+            let (there, io) = shown(&|io| {
+                // Signed out, or it would be listed again (rule 1603).
+                io.set_no_login(ai, DEFAULT_ID);
+                io.set_status(ai, DEFAULT_ID, Status::SignedOut);
+                let mut s = io.store.lock().unwrap();
+                let ids: Vec<String> = s
+                    .of(ai)
+                    .unwrap()
+                    .list
+                    .iter()
+                    .map(|x| x.id.clone())
+                    .collect();
+                assert!(s.set_active(ai, "00c0ffee"));
+                for id in ids.iter().filter(|id| *id != "00c0ffee") {
+                    s.remove(ai, id);
+                }
+            });
+            assert!(!there, "{ai}");
+            let left = io.store.lock().unwrap().of(ai).unwrap().clone();
+            assert!(left.active().is_none() && left.adding == ["00c0ffee"]);
+            crate::accounts::set_active_dir(ai, None);
+            let (there, _) = shown(&|io| {
+                assert!(io.store.lock().unwrap().set_active(ai, "00c0ffee"));
+                io.set_status(ai, "00c0ffee", Status::Unknown);
+            });
+            assert!(there, "{ai}: in use and not sure");
+            crate::accounts::set_active_dir(ai, None);
+            assert!(shown(&|io| io.set_status(ai, "00c0ffee", Status::Unknown)).0);
+            assert!(shown(&|io| io.set_status(ai, "00c0ffee", Status::SignedIn)).0);
+            let (there, _) = shown(&|io| {
+                io.set_read(ai, "00c0ffee", "", "");
+                io.set_status(ai, "00c0ffee", Status::Expired);
+            });
+            assert!(there, "{ai}: a login with no email");
+            // A login only the program knows of (a keyring) is never signed in over by "Add account".
+            let io = Arc::new(FakeIo::sample(PathBuf::from("prof")));
+            io.store.lock().unwrap().add(ai, "00c0ffee");
+            io.set_status(ai, "00c0ffee", Status::SignedIn);
+            let (mut h, seen) = restarted(&io);
+            h.add(ai);
+            assert_ne!(signs_in(&settle(&mut h, &seen), ai), "00c0ffee", "{ai}");
+            let (_, io) = shown(&|io| {
+                io.set_read(ai, "00c0ffee", "", "");
+                io.set_status(ai, "00c0ffee", Status::Expired);
+            });
+            // That login goes later: the account was signed in once, so it stays.
+            io.set_no_login(ai, "00c0ffee");
+            io.set_status(ai, "00c0ffee", Status::SignedOut);
+            let (mut h, seen) = restarted(&io);
+            h.page_shown();
+            settle(&mut h, &seen);
+            assert!(rows_of(&h, ai).contains(&"00c0ffee".to_string()), "{ai}");
+        }
+    }
+
+    /// Rule 1617: a login only the program knows of (a keyring), seen at start, is remembered: signed out later without
+    /// the Accounts page ever opened, the account stays.
+    #[test]
+    fn a_keyring_login_seen_at_start_is_remembered() {
+        for ai in crate::accounts::AIS.into_iter().filter(|a| multi(a)) {
+            let io = Arc::new(FakeIo::sample(PathBuf::from("prof")));
+            io.store.lock().unwrap().add(ai, "00c0ffee");
+            io.set_status(ai, "00c0ffee", Status::SignedIn);
+            restarted(&io);
+            io.set_status(ai, "00c0ffee", Status::SignedOut);
+            let (h, _) = restarted(&io);
+            assert!(rows_of(&h, ai).contains(&"00c0ffee".to_string()), "{ai}");
+        }
+    }
+
+    /// Rules 1587 and 1617: the Accounts page looks again at an unfinished sign-in, also in a shell that never showed a
+    /// prompt. It never ends the watch of a listed account's "Sign in again", whose old login still reads as signed in.
+    #[test]
+    fn the_page_looks_again_at_unfinished_sign_ins_only() {
+        let (mut h, io, seen) = hub();
+        h.start();
+        settle(&mut h, &seen);
+        let new = add_open(&mut h, &seen, "codex", "t");
+        h.sign_in_opened("again", "claude", "3fa9c2d1", 4);
+        io.set_read("codex", &new, "new@example.com", "Plus");
+        io.set_status("codex", &new, Status::SignedIn);
+        let marks = |t: &str| Some(if t == "again" { 4 } else { 0 });
+        h.sign_in_step(&marks);
+        settle(&mut h, &seen);
+        assert!(row(&h, "codex", &new).is_none(), "nothing said so yet");
+        h.page_shown();
+        h.sign_in_step(&marks);
+        settle(&mut h, &seen);
+        assert!(row(&h, "codex", &new).is_some_and(|r| r.in_use));
+        assert_eq!(h.sign_in_tabs_of("claude", "3fa9c2d1"), ["again"]);
+        crate::accounts::set_active_dir("codex", None);
+    }
+    /// Rule 1606: a login that changed and one that two rows share are said on the rows; "Keep this login" ends it.
+    #[test]
+    fn a_changed_or_shared_login_is_said_on_the_row() {
+        let (mut h, io, seen) = hub();
+        h.start();
+        settle(&mut h, &seen);
+        assert!(h.info().rows.iter().all(|r| r.note().is_empty()));
+        io.set_read("claude", DEFAULT_ID, "work@company.com", "Pro");
+        h.page_shown();
+        settle(&mut h, &seen);
+        let d = row(&h, "claude", DEFAULT_ID).unwrap();
+        assert!(d.note().contains("name@example.com"), "{}", d.note());
+        assert!(
+            row(&h, "claude", "3fa9c2d1").unwrap().note().is_empty(),
+            "one word for a pair, on the row that changed"
+        );
+        assert_eq!(h.keep_login("claude", DEFAULT_ID), Effect::Redraw);
+        let d = row(&h, "claude", DEFAULT_ID).unwrap();
+        assert!(!d.note().contains("name@example.com"));
+        assert!(d.note().is_empty());
+        let twin = row(&h, "claude", "3fa9c2d1").unwrap();
+        assert!(!twin.note().is_empty(), "still the same login twice");
+        crate::accounts::set_active_dir("claude", None);
+    }
+
+    /// Rule 1541: a picked picture is copied in and the row shows it; the default avatar takes it away.
+    #[test]
+    fn a_picked_picture_becomes_the_avatar() {
+        let (mut h, io, seen) = hub();
+        h.start();
+        settle(&mut h, &seen);
+        h.on_msg(AccountsMsg::Picked {
+            ai: "claude",
+            id: DEFAULT_ID.into(),
+            file: Some(PathBuf::from("me.png")),
+        });
+        settle(&mut h, &seen);
+        assert!(io.calls().contains(&"avatar claude default".to_string()));
+        assert!(h.info().rows[0].avatar.is_some());
+        h.default_avatar("claude", DEFAULT_ID);
+        assert!(h.info().rows[0].avatar.is_none());
+        // A cancelled picker changes nothing.
+        h.on_msg(AccountsMsg::Picked {
+            ai: "claude",
+            id: DEFAULT_ID.into(),
+            file: None,
+        });
+        assert!(h.info().rows[0].avatar.is_none());
+    }
+
+    // ---- the live switch (rules 1660 to 1667) ----
+
+    const RELAY_URL: &str = "http://127.0.0.1:4545";
+
+    fn live_hub() -> (AccountsHub, Arc<FakeIo>, Seen) {
+        let (mut h, io, seen) = hub();
+        h.set_relay(Some(crate::claude_relay::env_for(RELAY_URL)));
+        h.start();
+        settle(&mut h, &seen);
+        (h, io, seen)
+    }
+
+    /// Rule 1662: with the relay on, new tabs get its three variables and never a Claude folder; Codex's stays.
+    #[test]
+    fn with_the_relay_new_tabs_get_its_variables_and_no_claude_folder() {
+        let (mut h, io, seen) = live_hub();
+        let env = h.tab_env();
+        assert!(
+            env.iter()
+                .any(|(k, v)| k == "ANTHROPIC_BASE_URL" && v == RELAY_URL)
+        );
+        assert!(
+            env.iter()
+                .any(|(k, v)| k == "_CLAUDE_CODE_ASSUME_FIRST_PARTY_BASE_URL" && v == "1")
+        );
+        assert!(
+            env.iter()
+                .any(|(k, v)| k == "CLAUDE_GATEWAY_ALLOW_LOOPBACK" && v == "1")
+        );
+        // The start made the account in use live, quietly (it was already).
+        assert!(io.calls().iter().any(|c| c == "make-live claude default"));
+        // A pick switches the live login first; the store follows once that is done.
+        assert_eq!(h.switch("claude", "3fa9c2d1"), Effect::Nothing);
+        assert_eq!(
+            h.store().active_id("claude"),
+            DEFAULT_ID,
+            "not before the login is live"
+        );
+        let effects = settle(&mut h, &seen);
+        assert!(effects.contains(&Effect::LiveSwitched {
+            from: DEFAULT_ID.into(),
+            to: "3fa9c2d1".into(),
+            auto: false,
+            quiet: false,
+            moved: true,
+        }));
+        assert_eq!(h.store().active_id("claude"), "3fa9c2d1");
+        let env = h.tab_env();
+        assert!(env.iter().all(|(k, _)| k != "CLAUDE_CONFIG_DIR"), "{env:?}");
+        assert!(env.iter().any(|(k, _)| k == "ANTHROPIC_BASE_URL"));
+        assert_eq!(
+            crate::accounts::active_dir("claude"),
+            None,
+            "the usage reads the live login"
+        );
+        crate::accounts::set_active_dir("claude", None);
+    }
+
+    /// Rule 1665: a failed live switch leaves the account in use as it was and says so.
+    #[test]
+    fn a_failed_live_switch_keeps_the_account_in_use() {
+        let (mut h, io, seen) = live_hub();
+        *io.live_fails.lock().unwrap() = Some(Fail::OwnerUnknown);
+        h.switch("claude", "3fa9c2d1");
+        let effects = settle(&mut h, &seen);
+        assert!(effects.contains(&Effect::LiveFailed {
+            still_on: DEFAULT_ID.into()
+        }));
+        assert_eq!(h.store().active_id("claude"), DEFAULT_ID);
+        assert_eq!(h.claude_name(DEFAULT_ID), "name@example.com");
+    }
+
+    /// One live switch at a time; one to the account in use or to an unknown one does nothing.
+    #[test]
+    fn a_live_switch_runs_once_at_a_time() {
+        let (mut h, io, seen) = live_hub();
+        assert!(!h.live_switch(DEFAULT_ID, false), "already in use");
+        assert!(!h.live_switch("nothere1", false));
+        assert!(h.live_switch("3fa9c2d1", false));
+        assert!(!h.live_switch("5be0a7c4", false), "one runs");
+        settle(&mut h, &seen);
+        let makes = io
+            .calls()
+            .iter()
+            .filter(|c| {
+                c.starts_with("make-live claude 3fa9c2d1")
+                    || c.starts_with("make-live claude 5be0a7c4")
+            })
+            .count();
+        assert_eq!(makes, 1);
+    }
+
+    /// A pick made while a live switch runs (the start's own, or an earlier pick) is not lost: the latest one runs once
+    /// that switch is done (rule 1660).
+    #[test]
+    fn a_pick_while_a_live_switch_runs_follows_it() {
+        let (mut h, io, seen) = live_hub();
+        assert!(h.live_switch("3fa9c2d1", false));
+        assert_eq!(h.switch("claude", "5be0a7c4"), Effect::Nothing);
+        assert_eq!(h.switch("claude", DEFAULT_ID), Effect::Nothing);
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while h.store().active_id("claude") != DEFAULT_ID || h.live_busy {
+            settle(&mut h, &seen);
+            assert!(std::time::Instant::now() < end, "the later pick never ran");
+        }
+        let calls = io.calls();
+        let makes: Vec<&String> = calls
+            .iter()
+            .filter(|c| c.starts_with("make-live claude"))
+            .collect();
+        assert_eq!(
+            makes[makes.len() - 2..],
+            ["make-live claude 3fa9c2d1", "make-live claude default"]
+        );
+        assert!(
+            !calls.iter().any(|c| c == "make-live claude 5be0a7c4"),
+            "only the latest pick runs"
+        );
+    }
+
+    /// The live switch as it runs by default (rule 1730): the live file alone, no relay.
+    fn plain_live_hub() -> (AccountsHub, Arc<FakeIo>, Seen) {
+        let (mut h, io, seen) = hub();
+        h.set_live(true);
+        h.start();
+        settle(&mut h, &seen);
+        (h, io, seen)
+    }
+
+    /// Rule 1730: by default new tabs get none of the relay's variables (Claude talks to api.anthropic.com, so Remote
+    /// Control works) and no Claude folder; a pick still switches the live login, and the store follows.
+    #[test]
+    fn by_default_new_tabs_get_no_relay_variables_and_a_pick_switches_live() {
+        let (mut h, io, seen) = plain_live_hub();
+        assert!(h.live_mode());
+        assert!(!h.relay_on());
+        assert_eq!(h.relay_url(), None);
+        let no_relay = |env: &[(String, String)]| {
+            [
+                crate::claude_relay::BASE_VAR,
+                crate::claude_relay::FIRST_PARTY_VAR,
+                crate::claude_relay::LOOPBACK_VAR,
+                "CLAUDE_CONFIG_DIR",
+            ]
+            .iter()
+            .all(|v| env.iter().all(|(k, _)| k != v))
+        };
+        assert!(no_relay(&h.tab_env()), "{:?}", h.tab_env());
+        assert_eq!(h.switch("claude", "3fa9c2d1"), Effect::Nothing);
+        let effects = settle(&mut h, &seen);
+        assert!(effects.contains(&Effect::LiveSwitched {
+            from: DEFAULT_ID.into(),
+            to: "3fa9c2d1".into(),
+            auto: false,
+            quiet: false,
+            moved: true,
+        }));
+        assert!(io.calls().iter().any(|c| c == "make-live claude 3fa9c2d1"));
+        assert_eq!(h.store().active_id("claude"), "3fa9c2d1");
+        assert!(no_relay(&h.tab_env()), "{:?}", h.tab_env());
+        assert_eq!(
+            crate::accounts::active_dir("claude"),
+            None,
+            "the usage reads the live login"
+        );
+        crate::accounts::set_active_dir("claude", None);
+    }
+
+    /// Rule 1731: the hidden relay fallback puts the relay's three variables back.
+    #[test]
+    fn the_relay_fallback_restores_its_variables() {
+        let (mut h, _io, seen) = hub();
+        h.set_live(true);
+        h.set_relay(Some(crate::claude_relay::env_for(RELAY_URL)));
+        h.start();
+        settle(&mut h, &seen);
+        assert!(h.relay_on());
+        let env = h.tab_env();
+        for (var, want) in [
+            (crate::claude_relay::BASE_VAR, RELAY_URL),
+            (crate::claude_relay::FIRST_PARTY_VAR, "1"),
+            (crate::claude_relay::LOOPBACK_VAR, "1"),
+        ] {
+            assert!(
+                env.iter().any(|(k, v)| k == var && v == want),
+                "{var} in {env:?}"
+            );
+        }
+    }
+
+    /// Rule 1733: with no relay, the usage call's reading alone switches by itself at the limit.
+    #[test]
+    fn without_the_relay_the_usage_call_switches_at_the_limit() {
+        let (mut h, io, seen) = plain_live_hub();
+        signed_in_all(&mut h);
+        io.usages.lock().unwrap().push((
+            "3fa9c2d1".into(),
+            Reading {
+                five_hour: Some(10),
+                weekly: Some(20),
+            },
+        ));
+        // What `quick_api` hands in from the OAuth usage call.
+        h.usage_seen(Reading {
+            five_hour: Some(40),
+            weekly: Some(100),
+        });
+        h.auto_step(true);
+        settle(&mut h, &seen);
+        h.auto_step(true);
+        let effects = settle(&mut h, &seen);
+        assert!(effects.contains(&Effect::LiveSwitched {
+            from: DEFAULT_ID.into(),
+            to: "3fa9c2d1".into(),
+            auto: true,
+            quiet: false,
+            moved: true,
+        }));
+        assert_eq!(h.store().active_id("claude"), "3fa9c2d1");
+        crate::accounts::set_active_dir("claude", None);
+    }
+
+    /// Rule 1732: the watch looks every 15 s; right after a switch it looks at once, then every 3 s for 5 minutes, then
+    /// every 15 s again.
+    #[test]
+    fn the_watch_looks_often_for_a_while_after_a_switch() {
+        let now = Arc::new(std::sync::atomic::AtomicI64::new(1_000_000));
+        let io = Arc::new(FakeIo::sample(PathBuf::from("prof")));
+        let seen: Seen = Arc::new(Mutex::new(Vec::new()));
+        let s = Arc::clone(&seen);
+        let post: Post = Arc::new(move |m| s.lock().unwrap().push(m));
+        let n = Arc::clone(&now);
+        let mut h = AccountsHub::new(io.clone(), post).with_clock(Arc::new(move || {
+            n.load(std::sync::atomic::Ordering::SeqCst)
+        }));
+        h.set_live(true);
+        h.start();
+        settle(&mut h, &seen);
+        let looks = |io: &FakeIo| {
+            io.calls()
+                .iter()
+                .filter(|c| c.starts_with("watch claude"))
+                .count()
+        };
+        let step = |h: &mut AccountsHub, secs: i64| {
+            now.fetch_add(secs, std::sync::atomic::Ordering::SeqCst);
+            h.live_tick();
+            settle(h, &seen);
+        };
+        // No look due: nothing starts (no settle, which would wait for an answer that never comes).
+        let quiet = |h: &mut AccountsHub, secs: i64| {
+            now.fetch_add(secs, std::sync::atomic::Ordering::SeqCst);
+            h.live_tick();
+            !h.watching
+        };
+        step(&mut h, 0);
+        assert_eq!(looks(&io), 1);
+        assert!(quiet(&mut h, WATCH_FAST_S), "15 s apart before a switch");
+        h.switch("claude", "3fa9c2d1");
+        settle(&mut h, &seen);
+        assert_eq!(h.store().active_id("claude"), "3fa9c2d1");
+        step(&mut h, 0);
+        assert_eq!(looks(&io), 2, "at once after the switch");
+        assert!(io.calls().iter().any(|c| c == "watch claude 3fa9c2d1"));
+        step(&mut h, WATCH_FAST_S);
+        assert_eq!(looks(&io), 3, "every 3 s after it");
+        step(&mut h, WATCH_FAST_S);
+        assert_eq!(looks(&io), 4);
+        step(&mut h, WATCH_AFTER_SWITCH_S);
+        assert_eq!(looks(&io), 5);
+        assert!(
+            quiet(&mut h, WATCH_FAST_S),
+            "15 s apart again after 5 minutes"
+        );
+        step(&mut h, WATCH_S - WATCH_FAST_S);
+        assert_eq!(looks(&io), 6);
+        crate::accounts::set_active_dir("claude", None);
+    }
+
+    /// Without the live switch a pick is the old switch: the store at once, the tabs move the old way (rule 1544).
+    #[test]
+    fn without_the_relay_a_pick_is_the_old_switch() {
+        let (mut h, io, seen) = hub();
+        h.start();
+        settle(&mut h, &seen);
+        assert_eq!(h.switch("claude", "3fa9c2d1"), Effect::Switched("claude"));
+        assert!(io.calls().iter().all(|c| !c.starts_with("make-live")));
+        h.switch("claude", DEFAULT_ID);
+        crate::accounts::set_active_dir("claude", None);
+    }
+
+    fn signed_in_all(h: &mut AccountsHub) {
+        for id in [DEFAULT_ID, "3fa9c2d1", "5be0a7c4"] {
+            h.logins.insert(("claude".into(), id.into()), true);
+        }
+    }
+
+    /// Rule 1666: off by default nothing happens; on, at the limit, the next signed-in account with room is made live,
+    /// and the toast says the switch was by itself.
+    #[test]
+    fn at_the_limit_the_next_account_with_room_takes_over() {
+        let (mut h, io, seen) = live_hub();
+        signed_in_all(&mut h);
+        io.usages.lock().unwrap().push((
+            "3fa9c2d1".into(),
+            Reading {
+                five_hour: Some(10),
+                weekly: Some(20),
+            },
+        ));
+        h.usage_seen(Reading {
+            five_hour: Some(100),
+            weekly: Some(40),
+        });
+        assert_eq!(h.auto_step(false), Effect::Nothing);
+        assert!(
+            io.calls().iter().all(|c| !c.starts_with("usage")),
+            "off: no usage call"
+        );
+        // On: the other accounts are read first, then the decision.
+        h.auto_step(true);
+        settle(&mut h, &seen);
+        assert!(io.calls().iter().any(|c| c == "usage claude 3fa9c2d1"));
+        h.auto_step(true);
+        let effects = settle(&mut h, &seen);
+        assert!(effects.contains(&Effect::LiveSwitched {
+            from: DEFAULT_ID.into(),
+            to: "3fa9c2d1".into(),
+            auto: true,
+            quiet: false,
+            moved: true,
+        }));
+        assert_eq!(h.store().active_id("claude"), "3fa9c2d1");
+        crate::accounts::set_active_dir("claude", None);
+    }
+
+    #[test]
+    fn with_no_room_anywhere_it_says_so_once() {
+        let (mut h, io, seen) = live_hub();
+        signed_in_all(&mut h);
+        for id in ["3fa9c2d1", "5be0a7c4"] {
+            io.usages.lock().unwrap().push((
+                id.into(),
+                Reading {
+                    five_hour: Some(100),
+                    weekly: Some(0),
+                },
+            ));
+        }
+        h.limit_seen();
+        h.auto_step(true);
+        settle(&mut h, &seen);
+        assert_eq!(h.auto_step(true), Effect::AllAtLimit);
+        assert_eq!(h.auto_step(true), Effect::Nothing, "said once");
+        assert_eq!(h.store().active_id("claude"), DEFAULT_ID);
+    }
+
+    // ---- review (2026-12-16): what a break-it pass found ----
+
+    /// An Undo (or a pick) made while a switch runs is never dropped: it runs right after.
+    #[test]
+    fn an_undo_while_a_switch_runs_follows_it() {
+        let (mut h, io, seen) = live_hub();
+        assert!(h.live_switch("3fa9c2d1", false));
+        h.pick_live(DEFAULT_ID);
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            settle(&mut h, &seen);
+            if !h.live_busy && h.live_next.is_none() {
+                break;
+            }
+            assert!(std::time::Instant::now() < end, "the Undo never ran");
+        }
+        assert_eq!(h.store().active_id("claude"), DEFAULT_ID);
+        assert_eq!(io.live.lock().unwrap().as_str(), DEFAULT_ID);
+        crate::accounts::set_active_dir("claude", None);
+    }
+
+    /// Removing the account in use while a switch runs never starts a second switch at the same time: it waits, and the
+    /// live login and the store end on the same account.
+    #[test]
+    fn removing_the_account_in_use_during_a_switch_waits_for_it() {
+        let (mut h, io, seen) = live_hub();
+        h.pick_live("3fa9c2d1");
+        settle(&mut h, &seen);
+        assert_eq!(h.store().active_id("claude"), "3fa9c2d1");
+        assert!(h.live_switch("5be0a7c4", false));
+        h.remove("claude", "3fa9c2d1");
+        assert!(h.live_busy, "one switch at a time");
+        assert!(h.live_next.is_some(), "the removal's switch waits");
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            settle(&mut h, &seen);
+            if !h.live_busy && h.live_next.is_none() {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < end,
+                "the removal's switch never ran"
+            );
+        }
+        assert_eq!(
+            io.live.lock().unwrap().as_str(),
+            h.store().active_id("claude"),
+            "the live login is the account in use"
+        );
+        crate::accounts::set_active_dir("claude", None);
+    }
+
+    /// Rule 1666: right after a switch, the old login's calls still under way say it is at its limit. That is not the
+    /// new account's limit: no second switch, no "All accounts are at their limit".
+    #[test]
+    fn the_old_logins_limit_right_after_a_switch_is_not_the_new_ones() {
+        let now = Arc::new(std::sync::atomic::AtomicI64::new(1_000_000));
+        let io = Arc::new(FakeIo::sample(PathBuf::from("prof")));
+        let seen: Seen = Arc::new(Mutex::new(Vec::new()));
+        let s = Arc::clone(&seen);
+        let post: Post = Arc::new(move |m| s.lock().unwrap().push(m));
+        let n = Arc::clone(&now);
+        let mut h = AccountsHub::new(io.clone(), post).with_clock(Arc::new(move || {
+            n.load(std::sync::atomic::Ordering::SeqCst)
+        }));
+        h.set_relay(Some(crate::claude_relay::env_for(RELAY_URL)));
+        h.start();
+        settle(&mut h, &seen);
+        signed_in_all(&mut h);
+        for id in [DEFAULT_ID, "3fa9c2d1", "5be0a7c4"] {
+            io.usages.lock().unwrap().push((
+                id.into(),
+                Reading {
+                    five_hour: Some(10),
+                    weekly: Some(10),
+                },
+            ));
+        }
+        h.limit_seen();
+        h.auto_step(true);
+        settle(&mut h, &seen);
+        h.auto_step(true);
+        settle(&mut h, &seen);
+        assert_eq!(h.store().active_id("claude"), "3fa9c2d1");
+        // Within the settle time the old login's calls still end at the limit; then the cool-down passes.
+        now.fetch_add(10, std::sync::atomic::Ordering::SeqCst);
+        h.limit_seen();
+        h.usage_seen(Reading {
+            five_hour: Some(100),
+            weekly: Some(100),
+        });
+        now.fetch_add(
+            crate::auto_switch::COOL_DOWN_S,
+            std::sync::atomic::Ordering::SeqCst,
+        );
+        for _ in 0..3 {
+            let e = h.auto_step(true);
+            settle(&mut h, &seen);
+            assert_eq!(e, Effect::Nothing);
+        }
+        assert_eq!(
+            h.store().active_id("claude"),
+            "3fa9c2d1",
+            "no second switch"
+        );
+        crate::accounts::set_active_dir("claude", None);
+    }
+}

@@ -42,7 +42,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           cache-on-failure: true
-      - uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2.90.10
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
           tool: cargo-nextest,cargo-deny
       - name: No em-dashes
@@ -68,6 +68,17 @@ jobs:
           printf '%s\n' "$out"
           if grep -q '"skipped": "' <<<"$out"; then echo "::notice::flare-emu-host --self-test skipped: $(grep '"skipped"' <<<"$out")"; fi
           exit "$rc"
+      # The CPU temperature helper (rule 1485): its pinned module and PawnIO installer, the frame and the sensor maths.
+      # A runner is not elevated, so the driver is reported as skipped, never a failure. It installs nothing.
+      - name: CPU temperature helper self-test
+        shell: bash
+        run: |
+          set -euo pipefail
+          rc=0
+          out="$(cargo run --locked -p flare-temp-helper -- --self-test)" || rc=$?
+          printf '%s\n' "$out"
+          if grep -q '"skipped": "' <<<"$out"; then echo "::notice::flare-temp-helper --self-test skipped: $(grep '"skipped"' <<<"$out")"; fi
+          exit "$rc"
       - name: Deny
         run: cargo deny check
 
@@ -87,7 +98,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           cache-on-failure: true
-      - uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2.90.10
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
           tool: cargo-nextest,cargo-deny
       # The CEF engine (crates/flare-cef, port phase 5, rule 1020): cef-dll-sys builds CEF's C++ wrapper with CMake and
@@ -245,7 +256,7 @@ jobs:
             find "$w" -type f \( -name '*.log' -o -name '*.jsonl' -o -name '*.json' -o -name '*.txt' \) -size -5M \
               -exec cp {} "e2e-out/worlds/$n/" \; 2>/dev/null || true
           done
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
           name: e2e-macos

@@ -1,0 +1,19 @@
+import { Theme } from "theme.slint";
+
+// A plugin's tint of the top bar (`chrome.tint`, 2026-12-16, rule 1680): the whole bar in one fill from Flare's list,
+// and the inks picked on it in Rust (`plugin_chrome::tint_look`: 4.5:1 for words, the active tab's ink picked again on
+// its wash). `on` false draws the bar as the theme has it. `kind` is the colour's number (0 none), read back when the
+// theme changes.
+export global BarTint {
+    in property <bool> on: false;
+    in property <int> kind: 0;
+    in property <color> fill: Theme.accent;
+    in property <color> ink: Theme.text;
+    in property <color> soft: Theme.text;
+    in property <color> active-ink: Theme.text;
+    // Under a hovered tab or button: the fill moved away from the ink, picked in Rust so the ink reads at 4.5:1 on it.
+    in property <color> hover: Theme.hover-hi;
+    // The hairlines and the active tab's wash: the ink at a little strength.
+    out property <color> line: root.ink.with-alpha(0.18);
+    out property <color> wash: root.ink.with-alpha(0.12);
+}

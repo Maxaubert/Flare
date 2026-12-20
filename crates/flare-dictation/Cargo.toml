@@ -7,6 +7,7 @@ publish = false
 
 [dependencies]
 flare-shells = { path = "../flare-shells" }
+flare-agent = { path = "../flare-agent" }
 flare-win = { path = "../flare-win" }
 sha2.workspace = true
 serde.workspace = true
@@ -29,6 +30,8 @@ objc2.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+# The chip looks' previews (an ignored test writes them as PNG).
+png.workspace = true
 
 [[bin]]
 name = "flare-parakeet-host"

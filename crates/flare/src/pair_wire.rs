@@ -116,7 +116,8 @@ struct Keys {
 }
 
 fn keys_of(shared: &[u8]) -> Keys {
-    let hk = hkdf::Hkdf::<Sha256>::new(Some(b"flare-pair-v1"), shared);
+    // hkdf 0.13 takes the sha2 0.11 hash; the HMACs below stay on the 0.10 one SPAKE2 is built on.
+    let hk = hkdf::Hkdf::<sha2_hkdf::Sha256>::new(Some(b"flare-pair-v1"), shared);
     let out = |info: &[u8]| {
         let mut k = [0u8; 32];
         hk.expand(info, &mut k).expect("32 bytes is a valid length");
@@ -418,6 +419,31 @@ mod tests {
         send(&mut j, &json!({"t": "hello", "proto": 1})).unwrap();
         assert_eq!(kind(&recv(&mut j.as_slice()).unwrap()), "hello");
         assert!(recv(&mut [0u8, 0, 0, 1, b'{'].as_slice()).is_err());
+    }
+
+    /// The keys split from one shared secret, as fixed bytes computed outside Flare (RFC 5869 with Python's `hmac`): a
+    /// new hkdf or sha2 that gave others could not pair with a Flare already installed.
+    #[test]
+    fn the_pairing_keys_are_the_same_bytes_in_every_version() {
+        let shared: Vec<u8> = (0u8..32).collect();
+        let k = keys_of(&shared);
+        let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
+        assert_eq!(
+            hex(&k.confirm_viewer),
+            "1944f3af084913afac021588489102885f3777876534eb0c62aa2023db0d14e5"
+        );
+        assert_eq!(
+            hex(&k.confirm_host),
+            "3fe9300defed117016dbcd66abc9eddafc83f74c05b7841e75bfdec276a47a8d"
+        );
+        assert_eq!(
+            hex(&k.seal_viewer),
+            "f8d5404521013b8a123e74ec300b531c8a8137a45db3e45ae9f94a4930bc77d3"
+        );
+        assert_eq!(
+            hex(&k.seal_host),
+            "8c263a719a34eeafe24f992f8c8a99f7a2c460d6a2dc106c39eca65054328e11"
+        );
     }
 
     #[test]

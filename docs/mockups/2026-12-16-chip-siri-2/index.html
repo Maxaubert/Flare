@@ -1,0 +1,468 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Flare dictation, round 2: one Siri element, 12 variants</title>
+<style>
+:root{
+  --ui:"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;
+  --mono:"Cascadia Mono","Cascadia Code",Consolas,monospace;
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--secondary);color:var(--text);font:13px/1.45 var(--ui);padding:24px 22px 64px}
+::selection{background:color-mix(in srgb,#bc82f3 45%,transparent)}
+::-webkit-scrollbar{width:10px;height:10px}
+::-webkit-scrollbar-thumb{background:color-mix(in srgb,var(--text) 18%,transparent);border-radius:5px;border:2px solid var(--secondary)}
+::-webkit-scrollbar-track{background:transparent}
+header{max-width:1460px;margin:0 0 18px}
+h1{font-size:19px;font-weight:600;margin:0 0 6px;letter-spacing:-.01em}
+.lead{color:var(--textsoft);margin:0 0 10px;max-width:100ch}
+.notes{margin:0 0 14px;padding:0 0 0 18px;max-width:118ch;color:var(--textsoft);font-size:12.5px}
+.notes li{margin:2px 0}
+.notes b{color:var(--text);font-weight:600}
+code{font:12px var(--mono);color:var(--text)}
+.controls{display:flex;flex-wrap:wrap;gap:18px;align-items:center;position:sticky;top:0;z-index:5;background:var(--secondary);padding:8px 0;margin:0 -2px}
+.seg{display:inline-flex;gap:2px;background:var(--ground);border:1px solid var(--line);border-radius:7px;padding:2px}
+.seg button{font:500 12px var(--ui);color:var(--dim);background:transparent;border:0;border-radius:5px;padding:4px 10px;cursor:pointer}
+.seg button:hover{color:var(--text)}
+.seg button[aria-pressed=true]{background:var(--sideflat);color:var(--text);box-shadow:0 1px 2px var(--sh2)}
+.seg button:focus-visible{outline:2px solid #8d9fff;outline-offset:1px}
+.ctl-label{color:var(--dim);font-size:12px;margin-right:6px}
+.vu{display:inline-block;width:70px;height:6px;border-radius:3px;background:var(--line);vertical-align:middle;overflow:hidden}
+.vu i{display:block;height:100%;width:0;background:linear-gradient(90deg,#bc82f3,#8d9fff,#ff6778,#ffba71)}
+
+h3.part{font-size:14px;font-weight:600;margin:22px 0 4px}
+p.partnote{color:var(--textsoft);font-size:12.5px;margin:0 0 12px;max-width:110ch}
+
+/* silent vs loud */
+.cmp{display:grid;grid-template-columns:repeat(auto-fill,minmax(372px,1fr));gap:10px 14px;max-width:1460px;margin:0 0 30px}
+.card{border:1px solid var(--line);border-radius:8px;padding:8px 10px 10px;background:var(--ground)}
+.card.rec{border-color:transparent;background:linear-gradient(var(--ground),var(--ground)) padding-box,linear-gradient(90deg,#bc82f3,#f5b9ea,#8d9fff,#ff6778,#ffba71,#c686ff) border-box}
+.card h4{margin:0 0 6px;font:600 12.5px var(--ui);display:flex;gap:8px;align-items:baseline}
+.card h4 .n{font-variant-numeric:tabular-nums;color:var(--dim);min-width:1.4em}
+.quad{display:grid;grid-template-columns:repeat(4,1fr);gap:5px}
+.mini{position:relative;height:86px;border-radius:5px;overflow:hidden;border:1px solid var(--line)}
+.mini.d{background:#141414}.mini.w{background:#fff}
+.mini canvas{position:absolute;left:50%;top:4px;margin-left:-36px}
+.mini span{position:absolute;bottom:2px;left:0;right:0;text-align:center;font:9.5px var(--ui);opacity:.6}
+.mini.d span{color:#fff}.mini.w span{color:#000}
+
+/* variant rows */
+section.v{max-width:1460px;margin:0 0 28px;padding-top:16px;border-top:1px solid var(--line)}
+section.v.rec{border-top:2px solid transparent;border-image:linear-gradient(90deg,#bc82f3,#f5b9ea,#8d9fff,#ff6778,#ffba71,#c686ff) 1}
+.vh{display:flex;align-items:baseline;gap:12px;margin:0 0 4px;flex-wrap:wrap}
+.vh .num{font:600 15px var(--ui);font-variant-numeric:tabular-nums;min-width:1.4em}
+.vh h2{font-size:15px;font-weight:600;margin:0}
+.tag{font:600 11px var(--ui);padding:1px 8px;border-radius:9px;color:#15121a;background:linear-gradient(90deg,#f5b9ea,#8d9fff,#ffba71)}
+.vh .note{color:var(--textsoft);font-size:12.5px;flex-basis:100%;margin-left:calc(1.4em + 12px);max-width:120ch}
+.meta{display:flex;flex-wrap:wrap;gap:4px 18px;font-size:11.5px;color:var(--dim);margin:0 0 10px 30px}
+.meta b{color:var(--textsoft);font-weight:500}
+.meta .cheap b{color:#5fcf86}.meta .mid b{color:#e8b44f}.meta .dear b{color:#ff7a7a}
+.row{display:grid;grid-template-columns:repeat(4,minmax(340px,1fr));gap:12px;margin-left:30px}
+body.z2 .row{grid-template-columns:repeat(2,minmax(690px,1fr))}
+.cell{display:flex;flex-direction:column;gap:5px;min-width:0}
+.cap{font-size:11.5px;color:var(--dim)}
+.stage{position:relative;height:120px;border-radius:6px;overflow:hidden;border:1px solid var(--line)}
+body.z2 .stage{height:240px}
+body.z2 .stage .zoom{transform:scale(2);transform-origin:50% 0}
+.zoom{position:absolute;left:50%;top:0;width:340px;height:120px;margin-left:-170px}
+.zoom canvas{position:absolute;top:22px}
+.facecap{position:absolute;bottom:3px;font:9.5px/10px var(--ui);transform:translateX(-50%);white-space:nowrap;opacity:.55;pointer-events:none}
+
+/* grounds (same as round 1) */
+.bg-term{background:#141414}
+.bg-term .tx{position:absolute;inset:6px 8px;font:12px/16px var(--mono);color:#cfcbc0;white-space:pre;overflow:hidden}
+.bg-term .tx .m{color:#6e6c68}.bg-term .tx .g{color:#b1e969}.bg-term .tx .o{color:#f6a25b}.bg-term .tx .b{color:#5da9f6}
+.bg-light{background:#fdeee3}
+.bg-light .tx{position:absolute;inset:6px 8px;font:12px/16px var(--mono);color:#3e2a20;white-space:pre;overflow:hidden}
+.bg-light .tx .m{color:#948278}.bg-light .tx .g{color:#4f7a1f}.bg-light .tx .o{color:#ba5b29}.bg-light .tx .b{color:#2f62b0}
+.bg-desk{background:
+  radial-gradient(60% 70% at 78% 30%,#ffd38a 0,#f6a25b55 35%,transparent 60%),
+  radial-gradient(50% 60% at 15% 20%,#6f8fd8 0,transparent 70%),
+  linear-gradient(180deg,#3a4f86 0%,#c46a6f 52%,#f0a868 70%,#33293a 71%,#1d2231 100%)}
+.bg-desk .hill{position:absolute;left:-10px;right:-10px;bottom:0;height:62px;background:linear-gradient(180deg,#2f3b4f,#14161d);clip-path:polygon(0 60%,12% 30%,22% 52%,36% 10%,49% 46%,58% 28%,72% 64%,84% 22%,100% 48%,100% 100%,0 100%)}
+.bg-desk .tree{position:absolute;bottom:0;width:6px;background:#0d0f14;border-radius:3px 3px 0 0}
+.bg-desk .win{position:absolute;left:-12px;top:10px;width:96px;height:78px;background:#f3f3f1;border-radius:6px;box-shadow:0 8px 24px rgba(0,0,0,.4)}
+.bg-desk .win::before{content:"";position:absolute;left:0;right:0;top:0;height:16px;background:#e2e2de;border-radius:6px 6px 0 0}
+.bg-desk .icons{position:absolute;right:10px;top:8px;display:grid;grid-template-columns:repeat(2,18px);gap:6px}
+.bg-desk .icons i{width:18px;height:18px;border-radius:5px;background:#ffffffc0;box-shadow:0 1px 3px rgba(0,0,0,.3)}
+.bg-desk .icons i:nth-child(2){background:#5aa0ff}.bg-desk .icons i:nth-child(3){background:#2fbf71}.bg-desk .icons i:nth-child(4){background:#e8553f}
+.bg-web{background:#ffffff}
+.bg-web .nav{position:absolute;left:0;right:0;top:0;height:20px;border-bottom:1px solid #ececec;display:flex;gap:10px;align-items:center;padding:0 10px}
+.bg-web .nav i{height:6px;border-radius:3px;background:#d9d9d9;width:34px}.bg-web .nav i:first-child{background:#1a73e8;width:18px}
+.bg-web .art{position:absolute;left:12px;right:120px;top:28px;font:11px/15px var(--ui);color:#3c4043}
+.bg-web .art h4{font:600 13px/16px var(--ui);color:#202124;margin:0 0 3px}
+.bg-web .art a{color:#1a0dab;text-decoration:underline;text-underline-offset:2px}
+.bg-web .img{position:absolute;right:12px;top:28px;width:96px;height:62px;border-radius:4px;background:linear-gradient(135deg,#e8eef7,#cdd9ec)}
+</style></head>
+<body>
+<header>
+  <h1>Dictation indicator, round 2: one Siri element, 12 variants</h1>
+  <p class="lead">Max (2026-12-16) liked round 1's swelling ring (5), the Siri orb (8) and the liquid pill (10), but loved none. There is room for one indicator only: no bars, no waveform, no second element. Each variant below is a single element in the browser's Siri gradient (<code>#bc82f3 #f5b9ea #8d9fff #ff6778 #ffba71 #c686ff</code>). Its motion alone says two things: <b>"I am recording"</b> (it is alive even in silence: slow breathing and a slow spin) and <b>"I hear you"</b> (it grows, brightens, spins faster and deforms with your voice).</p>
+  <ul class="notes">
+    <li><b>Silent vs Loud</b> (first block) shows every variant at both levels at once, on the dark terminal and on a white page. That is the test: if the two halves look alike, the variant fails.</li>
+    <li><b>Each variant row</b> shows four grounds (dark terminal #141414, light Peach, busy desktop, white page) and four faces: listening (follows the Voice switch), working (calm slow spin, no voice), done (a bloom, then a white check), error (drains to red, then a struck mic). Done and error loop.</li>
+    <li><b>Voice</b> is fake speech through the browser's own level filter (fast attack 22, slow release 9). Spin speed is driven by the level too, so it turns slowly in silence and races while you talk.</li>
+    <li><b>Slint cost:</b> Slint has linear and radial gradients, drop-shadow blur, rotation and images; no conic gradient, no blur filter, no goo. Green = plain Slint. Amber = a pre-rendered image rotated or scaled per frame, or a Path rebuilt per frame. Red = our own renderer.</li>
+    <li><b>Recommended: 5 and 6</b> (gradient border on the cards and rows).</li>
+    <li><b>URL options:</b> <code>?t=3.2</code> (freeze the clock), <code>?z=2</code>, <code>?only=2,5</code>, <code>?theme=peach</code>, <code>?voice=loud</code>.</li>
+  </ul>
+  <div class="controls">
+    <span><span class="ctl-label">Page</span><span class="seg" id="themes"></span></span>
+    <span><span class="ctl-label">Size</span><span class="seg" id="zoom"><button data-z="1" aria-pressed="true">1x</button><button data-z="2" aria-pressed="false">2x</button></span></span>
+    <span><span class="ctl-label">Voice</span><span class="seg" id="voice"><button data-o="talk" aria-pressed="true">Talking</button><button data-o="loud" aria-pressed="false">Loud</button><button data-o="quiet" aria-pressed="false">Silent</button></span> <span class="vu" aria-hidden="true"><i id="vu"></i></span></span>
+    <span><span class="ctl-label">Clock</span><span class="seg" id="clock"><button data-p="0" aria-pressed="true">Running</button><button data-p="1" aria-pressed="false">Paused</button></span></span>
+  </div>
+</header>
+<main id="main">
+  <h3 class="part">Silent vs Loud, side by side</h3>
+  <p class="partnote">Listening face only. Left pair on the dark terminal, right pair on a white page. Silent should look calm but alive; Loud should look clearly bigger, brighter and faster.</p>
+  <div class="cmp" id="cmp"></div>
+  <div id="rows"></div>
+</main>
+<script>
+"use strict";
+const THEMES = {
+  "pt-default": {name:"Dark", ground:"#171717", sideflat:"#1f1f1e", secondary:"#0d0d0d", text:"#dedacf", textsoft:"#c2bfb5", dim:"#929089", line:"#ffffff17", sh2:"rgba(0,0,0,.3)"},
+  "peach": {name:"Peach (light)", ground:"#fdeee3", sideflat:"#f5e6db", secondary:"#eddfd5", text:"#3e2a20", textsoft:"#59453b", dim:"#6a5950", line:"#0000002b", sh2:"rgba(60,30,10,.14)"},
+};
+const Q = new URLSearchParams(location.search);
+let theme = THEMES[Q.get("theme")] ? Q.get("theme") : "pt-default";
+let paused = false, voice = Q.get("voice") || "talk";
+const FROZEN = Q.has("t") ? parseFloat(Q.get("t")) : null;
+const ONLY = Q.has("only") ? Q.get("only").split(",") : null;
+if (Q.get("z")==="2") document.body.classList.add("z2");
+
+// ---------- colour ----------
+const PAL = ["#bc82f3","#f5b9ea","#8d9fff","#ff6778","#ffba71","#c686ff"];
+const RED = "#ff3b3b";
+function rgb(h){ h=h.replace("#",""); return [0,2,4].map(i=>parseInt(h.slice(i,i+2),16)); }
+const hx = c => "#"+c.map(v=>Math.round(Math.max(0,Math.min(255,v))).toString(16).padStart(2,"0")).join("");
+function mix(a,b,k){ const A=rgb(a),B=rgb(b); return hx(A.map((v,i)=>v+(B[i]-v)*k)); }
+function rgba(h,a){ const c=rgb(h); return `rgba(${c[0]},${c[1]},${c[2]},${Math.max(0,Math.min(1,a)).toFixed(3)})`; }
+const TAU = Math.PI*2;
+const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+const ease=x=>1-Math.pow(1-clamp(x,0,1),3);
+
+// ---------- grounds ----------
+const TERM_ROWS = [
+  `<span class="m">❯</span> move the retry logic into its own function`,
+  `<span class="o">●</span> I'll pull <span class="b">retry_with_backoff</span> out of ingest.rs`,
+  `  <span class="m">⎿</span> Read <span class="b">src/ingest.rs</span> (412 lines)`,
+  `  <span class="m">⎿</span> <span class="g">Updated src/retry.rs with 38 additions</span>`,
+  `<span class="o">●</span> Now the timeout test, then the whole suite.`,
+  `  <span class="m">⎿</span> cargo test -p ingest  <span class="g">ok. 41 passed</span>`,
+];
+const BGS = [
+  {key:"term", light:false, name:"Flare dark terminal", html:`<div class="tx">${TERM_ROWS.join("\n")}</div>`},
+  {key:"light", light:true, name:"Flare, light theme", html:`<div class="tx">${TERM_ROWS.join("\n")}</div>`},
+  {key:"desk", light:false, name:"Busy desktop", html:`<div class="win"></div><div class="icons"><i></i><i></i><i></i><i></i></div><div class="hill"></div>`+
+      [30,44,190,203,300].map((x,i)=>`<div class="tree" style="left:${x}px;height:${[22,30,26,18,24][i]}px"></div>`).join("")},
+  {key:"web", light:true, name:"White web page", html:`<div class="nav"><i></i><i></i><i></i><i></i></div><div class="img"></div><div class="art"><h4>Retry policies that do not melt the queue</h4>Exponential backoff with jitter spreads the load after an outage. Cap the delay, and give up after a budget, not a count. See <a>the timeout section</a> for the test we used.</div>`},
+];
+
+// ---------- the fake voice (same as round 1) ----------
+function hash(n){ const x=Math.sin(n*127.1+311.7)*43758.5453; return x-Math.floor(x); }
+function lvl(t, mode){
+  if (mode==="quiet") return 0.02 + 0.02*hash(Math.floor(t*20));
+  const w = Math.sin(t*1.9) + Math.sin(t*0.63+1.3)*0.8;
+  const gate = w > -0.95 ? 1 : 0.06;
+  const syl = Math.pow(Math.abs(Math.sin(t*Math.PI*3.7 + Math.sin(t*2.3)*1.6)), 0.7);
+  const amp = (mode==="loud" ? 0.85 : 0.5) + 0.35*Math.sin(t*0.9+0.4);
+  return clamp(gate*(syl*amp*1.15 + hash(Math.floor(t*33))*0.12) + 0.02, 0, 1);
+}
+// peaks: local maxima on a fixed 20 ms grid, so they are the same every frame (works frozen too)
+function peaks(t, mode, span=1.3){
+  if (mode==="quiet") return [];
+  const out=[], G=.02, k0=Math.floor((t-span)/G), k1=Math.floor(t/G)-5;
+  const sm = k => (lvl(k*G,mode)+lvl((k-1)*G,mode)+lvl((k+1)*G,mode))/3;
+  for (let k=k0;k<=k1;k++){
+    const v=sm(k); if (v<.42) continue;
+    let top=true; for (let j=1;j<=6 && top;j++) if (sm(k-j)>=v || sm(k+j)>v) top=false;
+    if (top) out.push({age:t-k*G, s:clamp((v-.3)/.6,.3,1), id:k});
+  }
+  return out;
+}
+// idle pulses (silence and working): one slow soft pulse every P seconds
+function idlePeaks(t, P=2.6, s=.32){ const out=[]; for (let n=Math.floor(t/P); n>=Math.floor((t-1.3)/P); n--) out.push({age:t-n*P, s, id:n*997}); return out; }
+
+// ---------- level filters, one per voice ----------
+const LEV = {talk:0, loud:0, quiet:0}, ACC = {talk:0, loud:0, quiet:0};
+let lastT = null;
+function stepLevels(t){
+  for (const m of Object.keys(LEV)){
+    const target = lvl(t,m);
+    if (lastT===null || FROZEN!==null){ LEV[m]=target; ACC[m]= t*(m==="quiet"?.03:m==="loud"?.5:.32); }
+    else { const dt=clamp(t-lastT,0,.1); LEV[m] += (target-LEV[m])*(1-Math.exp(-dt*(target>LEV[m]?22:9))); ACC[m]+=LEV[m]*dt; }
+  }
+  lastT = t;
+}
+
+// ---------- drawing helpers ----------
+function conic(ctx, a, P, x=0, y=0){ const g=ctx.createConicGradient(a,x,y); P.forEach((c,i)=>g.addColorStop(i/6,c)); g.addColorStop(1,P[0]); return g; }
+function linAcross(ctx, a, r, P, idx=[0,2,3,4,5]){ const dx=Math.cos(a)*r, dy=Math.sin(a)*r; const g=ctx.createLinearGradient(-dx,-dy,dx,dy); idx.forEach((k,i)=>g.addColorStop(i/(idx.length-1),P[k])); return g; }
+function spot(ctx, x, y, r, col, a){ const g=ctx.createRadialGradient(x,y,0,x,y,r); g.addColorStop(0,rgba(col,a)); g.addColorStop(.5,rgba(col,a*.55)); g.addColorStop(1,rgba(col,0)); ctx.fillStyle=g; ctx.fillRect(x-r,y-r,2*r,2*r); }
+function circle(ctx, r, x=0, y=0){ ctx.beginPath(); ctx.arc(x,y,Math.max(.1,r),0,TAU); }
+function darkCore(ctx, r, light){
+  if (light){ ctx.save(); ctx.shadowColor="rgba(20,10,30,.35)"; ctx.shadowBlur=6; ctx.shadowOffsetY=1.5; }
+  const g=ctx.createRadialGradient(0,-r*.3,0,0,0,r); g.addColorStop(0,"#211b33"); g.addColorStop(1,"#09080d");
+  circle(ctx,r); ctx.fillStyle=g; ctx.fill();
+  if (light) ctx.restore();
+  circle(ctx,r-.5); ctx.strokeStyle="rgba(255,255,255,.10)"; ctx.lineWidth=1; ctx.stroke();
+}
+function ringStroke(ctx, r, w, style, a=1){ ctx.globalAlpha=a; circle(ctx,r); ctx.strokeStyle=style; ctx.lineWidth=Math.max(.2,w); ctx.stroke(); ctx.globalAlpha=1; }
+function softRim(ctx, r, light){ if (!light) return; circle(ctx,r+.3); ctx.strokeStyle="rgba(30,18,45,.30)"; ctx.lineWidth=1; ctx.stroke(); }
+function gloss(ctx, r){ const g=ctx.createRadialGradient(-r*.3,-r*.45,0,-r*.3,-r*.45,r*.75); g.addColorStop(0,"rgba(255,255,255,.38)"); g.addColorStop(1,"rgba(255,255,255,0)"); ctx.fillStyle=g; circle(ctx,r); ctx.fill(); }
+
+// glyphs
+function micD(size){ const s=size/24, X=v=>((v-12)*s).toFixed(2), Y=X;
+  return `M${X(9)} ${Y(9)}V${Y(5)}A${3*s} ${3*s} 0 0 1 ${X(15)} ${Y(5)}V${Y(10)} M${X(15)} ${Y(14.5)}A${3*s} ${3*s} 0 0 1 ${X(9)} ${Y(12)} M${X(5.5)} ${Y(11)}A${6.5*s} ${6.5*s} 0 0 0 ${X(16.8)} ${Y(16.4)} M${X(18.5)} ${Y(11)}A${6.5*s} ${6.5*s} 0 0 1 ${X(18)} ${Y(13.5)} M${X(12)} ${Y(17.5)}V${Y(21)}`; }
+const MIC = new Path2D(micD(15));
+function glyphLine(ctx, pts, prog, w){
+  let L=0; for (let i=1;i<pts.length;i++) L+=Math.hypot(pts[i][0]-pts[i-1][0],pts[i][1]-pts[i-1][1]);
+  ctx.beginPath(); pts.forEach((p,i)=>i?ctx.lineTo(p[0],p[1]):ctx.moveTo(p[0],p[1]));
+  ctx.lineCap="round"; ctx.lineJoin="round"; ctx.setLineDash([L*prog, L+10]);
+  ctx.strokeStyle="rgba(10,8,16,.55)"; ctx.lineWidth=w+2.4; ctx.stroke();
+  ctx.strokeStyle="#fff"; ctx.lineWidth=w; ctx.stroke(); ctx.setLineDash([]);
+}
+function backer(ctx, a, r=11){ if (a<=0) return; ctx.globalAlpha=a*.85; circle(ctx,r); ctx.fillStyle="#0b0a10"; ctx.fill(); ctx.globalAlpha=1; }
+
+// ---------- face timing ----------
+function faceState(face, t, mode){
+  const P = PAL.slice();
+  const s = {t, P, fl:0, rd:0, glyph:null, light:false};
+  if (face==="listen"){ s.v = LEV[mode]; s.spin = t*.45 + ACC[mode]*2.8; s.pk = mode==="quiet" ? idlePeaks(t) : peaks(t,mode).concat(LEV[mode]<.12?idlePeaks(t):[]); s.quiet = mode==="quiet"; }
+  else if (face==="dots"){ s.v = .1 + .06*Math.sin(t*1.6); s.spin = t*.32; s.pk = idlePeaks(t,3.2,.25); }
+  else if (face==="done"){ const p=(t%2.8)/2.8; s.fl = p<.1 ? ease(p/.1) : p<.38 ? 1-ease((p-.1)/.28) : 0;
+    s.v = .12 + .88*s.fl; s.spin = t*.32 + s.fl*.6; s.pk = p<.4 ? [{age:p*2.8, s:1, id:-1}] : [];
+    s.glyph = {k:"check", prog: clamp((p-.16)/.2,0,1)}; }
+  else { const p=(t%3.2)/3.2; s.rd = p<.12?0 : p<.46 ? ease((p-.12)/.34) : 1;
+    s.v = .3*(1-s.rd); s.spin = t*.32*(1-s.rd*.9); s.pk = [];
+    s.glyph = {k:"mic", a: clamp((p-.3)/.16,0,1), strike: clamp((p-.4)/.18,0,1)};
+    for (let i=0;i<6;i++) P[i]=mix(PAL[i],RED,s.rd); }
+  s.b = Math.sin(t*TAU/3.4);           // slow breath, -1..1
+  return s;
+}
+
+// ---------- the 12 variants ----------
+// d: {t, v level, spin rad, pk peaks, b breath, P palette (drained), fl flash, light}
+const VARIANTS = [
+  {id:1, name:"Swelling blob", core:false,
+   note:"A plain gradient blob, nothing else. Silent it is a 26 px pebble that breathes; every word swells it to about 46 px and brightens it, then it sinks back slowly (the browser's release).",
+   slint:["cheap","a circle with a rotating linear gradient and two moving radial spots, scaled by the level"], back:"pastel on white, so a dark hairline and soft shadow on light grounds",
+   draw(c,d){ const r=12.5+10.5*d.v+.9*d.b;
+     spot(c,0,0,r*1.9,d.P[(Math.floor(d.spin)%6+6)%6],.16+.36*d.v);
+     if (d.light){ c.save(); c.shadowColor="rgba(30,15,40,.3)"; c.shadowBlur=6; c.shadowOffsetY=1.5; circle(c,r); c.fillStyle=d.P[0]; c.fill(); c.restore(); }
+     c.save(); circle(c,r); c.clip(); c.fillStyle=linAcross(c,d.spin,r,d.P); c.fillRect(-r,-r,2*r,2*r);
+     spot(c,Math.cos(d.spin*1.7)*r*.45,Math.sin(d.spin*1.3)*r*.45,r*.9,d.P[1],.8);
+     spot(c,Math.cos(-d.spin*1.2+2)*r*.5,Math.sin(-d.spin*1.5+2)*r*.5,r*.8,d.P[5],.7);
+     spot(c,0,0,r,"#ffffff",.08+.3*d.v+.4*d.fl); c.restore();
+     gloss(c,r); softRim(c,r,d.light); }},
+  {id:2, name:"Liquid orb", core:false,
+   note:"Round 1's liquid blob as a single orb. The edge is a living surface: in silence it barely ripples; loud speech makes it wobble and bulge like a drop shaken by sound, and it grows.",
+   slint:["mid","a Path whose commands are rebuilt each frame (about 48 points), filled with a rotating gradient; outer glow as drop-shadow"], back:"pastel on white, dark hairline and shadow on light grounds",
+   draw(c,d){ const R=14+5.5*d.v+.6*d.b, amp=.025+.19*d.v+.06*d.fl, t=d.t;
+     spot(c,0,0,R*1.8,d.P[2],.14+.3*d.v);
+     c.beginPath(); const N=56;
+     for (let i=0;i<=N;i++){ const a=i/N*TAU;
+       const k=1+amp*(.55*Math.sin(3*a+1.9*t+d.spin)+.35*Math.sin(5*a-2.6*t+d.spin*.5)+.28*Math.sin(2*a+1.2*t));
+       const x=Math.cos(a)*R*k, y=Math.sin(a)*R*k; i?c.lineTo(x,y):c.moveTo(x,y); }
+     c.closePath();
+     if (d.light){ c.save(); c.shadowColor="rgba(30,15,40,.32)"; c.shadowBlur=6; c.shadowOffsetY=1.5; c.fillStyle=d.P[0]; c.fill(); c.restore(); }
+     c.save(); c.clip(); c.fillStyle=conic(c,d.spin,d.P); c.fillRect(-30,-30,60,60);
+     const g=c.createRadialGradient(0,0,0,0,0,R*1.1); g.addColorStop(0,"rgba(20,12,40,.45)"); g.addColorStop(.6,"rgba(20,12,40,.12)"); g.addColorStop(1,"rgba(20,12,40,0)"); c.fillStyle=g; c.fillRect(-30,-30,60,60);
+     spot(c,0,0,R,"#ffffff",.06+.25*d.v+.4*d.fl); c.restore();
+     gloss(c,R*.95); if (d.light){ c.strokeStyle="rgba(30,18,45,.28)"; c.lineWidth=1; c.stroke(); } }},
+  {id:3, name:"Breathing halo", core:true,
+   note:"A dark 26 px core with a gradient halo around it. Silent, the halo hugs the core and breathes slowly; when you talk it lifts off and swells outward to 56 px, thick and bright.",
+   slint:["mid","a pre-rendered ring image rotated and scaled by the level (or a circle with a gradient border plus drop-shadow)"], back:"own dark core, reads on all four",
+   draw(c,d){ const r=13, h=14.6+12*d.v+1.1*(d.b+1)*.5+5*d.fl, a=.55+.45*d.v;
+     ringStroke(c,h,7+9*d.v,conic(c,-d.spin*.8,d.P),.16+.18*d.v);
+     ringStroke(c,h,2+3.2*d.v,conic(c,d.spin,d.P),a);
+     darkCore(c,r,d.light); }},
+  {id:4, name:"Ripple halos", core:true,
+   note:"A dark core with a spinning gradient rim. Every loud moment sends a gradient ripple outward, like a stone in water. Talking makes a steady stream of rings; silence sends one faint slow ring every 2.6 s, so it still looks awake.",
+   slint:["cheap","a pool of 4 circles with a solid border, radius and opacity animated; the rim is a rotating linear gradient"], back:"own dark core, reads on all four",
+   draw(c,d){ const r=12+1.5*d.v;
+     for (const p of d.pk){ if (p.age<0 || p.age>1.2) continue; const k=p.age/1.2, e=ease(k);
+       const col=d.P[((p.id%6)+6)%6]; const rr=r+1+22*e*(.6+.4*p.s);
+       ringStroke(c,rr,(3.2*(1-k)+.7)*(.6+.5*p.s),d.light?mix(col,"#3a1f55",.25):col,Math.pow(1-k,1.4)*(.45+.55*p.s)); }
+     darkCore(c,r,d.light);
+     ringStroke(c,r-1,2+1.6*d.v+d.fl*2,conic(c,d.spin,d.P),1); }},
+  {id:5, rec:true, name:"Hollow ring that thickens", core:true,
+   note:"Round 1's swelling ring with the bars taken out: a spinning gradient ring around an empty dark core. Silent it is a thin 2 px line turning slowly; your voice thickens it to 11 px and speeds the spin. The core stays dark, so it reads on every ground and holds the check and mic.",
+   slint:["cheap","one gradient disc image, rotated per frame, with a dark circle on top whose size follows the level; no mask needed"], back:"own dark core, reads on all four",
+   draw(c,d){ const R=17+2.5*d.v+.5*d.b+2*d.fl, w=2+9*d.v+3*d.fl;
+     ringStroke(c,R+1,6+6*d.v,conic(c,-d.spin*.7,d.P),.1+.22*d.v);
+     if (d.light){ c.save(); c.shadowColor="rgba(20,10,30,.35)"; c.shadowBlur=6; c.shadowOffsetY=1.5; }
+     circle(c,R); c.fillStyle=conic(c,d.spin,d.P); c.fill(); if (d.light) c.restore();
+     const g=c.createRadialGradient(0,-3,0,0,0,R-w); g.addColorStop(0,"#1f1930"); g.addColorStop(1,"#08070c");
+     circle(c,R-w); c.fillStyle=g; c.fill();
+     circle(c,R-w); c.strokeStyle="rgba(0,0,0,.35)"; c.lineWidth=1; c.stroke(); }},
+  {id:6, rec:true, name:"Blooming Siri orb", core:true,
+   note:"Round 1's Siri orb, cleaned up: colour swirls inside a dark glass ball. Its glow is the voice: silent it is a faint aura; speech makes the glow bloom out bright and wide, and the swirl inside races. The ball itself never changes size, so it stays calm to look at.",
+   slint:["cheap","drop-shadow blur and colour bound to the level (colour cycles through the palette); swirl = 4 radial gradients in a clipped circle"], back:"own dark core; the bloom is faint on white, the ball carries it",
+   draw(c,d){ const r=15, gl=.2+.8*d.v+d.fl*.6;
+     for (let i=0;i<3;i++){ const a=d.spin*.6+i*TAU/3; spot(c,Math.cos(a)*3,Math.sin(a)*3,r+5+17*gl,d.P[[0,3,2][i]],(.14+.4*gl)*(d.light?.85:1)); }
+     darkCore(c,r,d.light);
+     c.save(); circle(c,r-1); c.clip(); c.globalCompositeOperation="screen";
+     for (let i=0;i<4;i++){ const a=d.spin*(1.2+.25*i)*(i%2?-1:1)+i*1.6, o=3.2+2.4*d.v; spot(c,Math.cos(a)*o,Math.sin(a*1.3)*o,6.5+5*d.v,d.P[[0,2,3,4][i]],.8+.2*d.v); }
+     c.restore(); ringStroke(c,r-.4,1.2,conic(c,d.spin,d.P),.9); gloss(c,r); }},
+  {id:7, name:"Stretching pill", core:false,
+   note:"A small gradient lozenge whose width is the voice: a 22 px bead in silence, stretching to a 54 px pill on loud words while the colours slide along it. Reads like a single elastic level, without any bars.",
+   slint:["cheap","a Rectangle with border-radius, animated width and a sliding linear gradient"], back:"pastel on white, dark hairline and shadow on light grounds",
+   draw(c,d){ const h=16+3*d.v+3*d.fl, w=Math.max(h,21+33*d.v+1.5*d.b+12*d.fl), x=-w/2, y=-h/2;
+     spot(c,0,1,w*.75,d.P[3],.12+.3*d.v);
+     const rr=()=>{ c.beginPath(); c.roundRect(x,y,w,h,h/2); };
+     if (d.light){ c.save(); c.shadowColor="rgba(30,15,40,.32)"; c.shadowBlur=6; c.shadowOffsetY=1.5; rr(); c.fillStyle=d.P[0]; c.fill(); c.restore(); }
+     const off=((d.spin*14)%60+60)%60; const g=c.createLinearGradient(-90+off,0,30+off,0);
+     for (let i=0;i<=12;i++) g.addColorStop(i/12,d.P[i%6]);
+     c.save(); rr(); c.clip(); c.fillStyle=g; c.fillRect(x,y,w,h);
+     const hl=c.createLinearGradient(0,y,0,y+h); hl.addColorStop(0,"rgba(255,255,255,.35)"); hl.addColorStop(.5,"rgba(255,255,255,0)"); hl.addColorStop(1,"rgba(40,20,60,.18)"); c.fillStyle=hl; c.fillRect(x,y,w,h);
+     c.restore(); if (d.light){ rr(); c.strokeStyle="rgba(30,18,45,.28)"; c.lineWidth=1; c.stroke(); } }},
+  {id:8, name:"Concentric halos", core:true,
+   note:"A small dark core inside three thin gradient rings, each turning its own way. Silent, the rings sit close together like one thick band; your voice pushes them apart, so the target opens out and the rings spin faster.",
+   slint:["mid","three ring images rotating (or three circles with solid borders, cheaper but less Siri)"], back:"own dark core, reads on all four",
+   draw(c,d){ const r=9, gap=2.6+4.6*d.v+.3*d.b+2*d.fl;
+     for (let i=2;i>=0;i--){ const rr=r+2.5+i*gap; ringStroke(c,rr,2-.35*i+d.v*.6,conic(c,d.spin*(1+.45*i)*(i%2?-1:1)+i,d.P),(1-.22*i)*(.65+.35*d.v)); }
+     darkCore(c,r,d.light); }},
+  {id:9, name:"Heartbeat orb", core:false,
+   note:"A gradient orb that thumps on each syllable: a quick swell and flash, then a slower ease back. In silence it keeps a slow resting beat (lub-dub every 1.5 s), so it feels alive and waiting.",
+   slint:["cheap","a scaled circle with a radial gradient; the beat is a decaying number fed by peaks"], back:"pastel on white, dark hairline and shadow on light grounds",
+   draw(c,d){ let env=0; for (const p of d.pk) if (p.age>=0 && p.id!==undefined && p.age<.8 && !(p.s<.33)) env+=.36*p.s*Math.exp(-p.age*7);
+     const bp=d.t%1.5; env+= .07*Math.exp(-bp*9)+.045*Math.exp(-Math.max(0,bp-.22)*9)*(bp>.22);
+     env=Math.min(env,.55)+d.fl*.4; const r=14*(1+env)+2*d.v;
+     spot(c,0,0,r*1.8,d.P[3],.12+.6*env);
+     if (d.light){ c.save(); c.shadowColor="rgba(30,15,40,.3)"; c.shadowBlur=6; c.shadowOffsetY=1.5; circle(c,r); c.fillStyle=d.P[0]; c.fill(); c.restore(); }
+     c.save(); circle(c,r); c.clip();
+     const g=c.createRadialGradient(-r*.25,-r*.25,0,0,0,r*1.1); g.addColorStop(0,d.P[1]); g.addColorStop(.35,d.P[0]); g.addColorStop(.7,d.P[2]); g.addColorStop(1,d.P[3]); c.fillStyle=g; c.fillRect(-r,-r,2*r,2*r);
+     spot(c,Math.cos(d.spin)*r*.5,Math.sin(d.spin)*r*.5,r*.8,d.P[4],.6);
+     spot(c,0,0,r,"#ffffff",Math.min(.7,env*1.1)); c.restore();
+     gloss(c,r); softRim(c,r,d.light); }},
+  {id:10, name:"Orbiting comet", core:true,
+   note:"A gradient comet circles a dark core. Silent, it drifts round slowly with a short tail; when you talk it races and its tail stretches most of the way round, growing a bright head.",
+   slint:["mid","about 14 trailing dots of shrinking size on a rotating parent (cheap), or a pre-rendered tail image"], back:"own dark core, reads on all four",
+   draw(c,d){ const r=11, R=16.5+1.5*d.v, head=d.spin*2.4, L=.7+3.2*d.v+d.fl*2, N=26;
+     ringStroke(c,R,1,d.light?"rgba(40,25,60,.18)":"rgba(255,255,255,.10)",1);
+     for (let i=N;i>=0;i--){ const k=i/N, a=head-k*L; c.beginPath(); c.arc(0,0,R,a-L/N-.01,a);
+       c.strokeStyle=d.P[Math.floor(k*5.99)]; c.globalAlpha=Math.pow(1-k,1.3); c.lineWidth=.6+(3.4+1.6*d.v)*(1-k); c.lineCap="round"; c.stroke(); }
+     c.globalAlpha=1; const hx_=Math.cos(head)*R, hy=Math.sin(head)*R;
+     spot(c,hx_,hy,5+5*d.v,d.P[1],.6+.3*d.v); circle(c,2.2+1.4*d.v,hx_,hy); c.fillStyle="#fff"; c.fill();
+     darkCore(c,r,d.light); }},
+  {id:11, name:"Aurora cloud", core:true,
+   note:"A soft dark puff with five gradient lights drifting in it. Silent they huddle as a dim glow; your voice makes them billow outward, brighten and swirl, like breath on cold air. Softest and most Siri-like, but the least crisp.",
+   slint:["cheap","five moving radial gradients over one soft radial backing; no clip needed"], back:"soft dark backing so it reads on white; edges are fuzzy by design",
+   draw(c,d){ const sp=3+8*d.v+2*d.fl;
+     const g=c.createRadialGradient(0,0,0,0,0,22+3*d.v); g.addColorStop(0,"rgba(10,8,16,.95)"); g.addColorStop(.62,"rgba(10,8,16,.85)"); g.addColorStop(1,"rgba(10,8,16,0)");
+     c.fillStyle=g; c.fillRect(-30,-30,60,60);
+     c.globalCompositeOperation=d.light?"source-over":"screen";
+     for (let i=0;i<5;i++){ const a=d.spin*(.8+.2*i)*(i%2?-1:1)+i*1.3, o=sp*(.6+.15*i);
+       spot(c,Math.cos(a)*o,Math.sin(a*1.2+i)*o*.85,7+6*d.v+i*.6,d.P[[0,2,3,4,1][i]],.55+.4*d.v); }
+     c.globalCompositeOperation="source-over"; }},
+  {id:12, name:"Tide orb", core:true,
+   note:"A dark glass ball with gradient liquid inside. Silent, a shallow pool sways at the bottom; your voice lifts the tide and whips up its surface, filling the ball. A level meter, but as one round object.",
+   slint:["mid","a clipped circle plus a Path for the wavy surface, rebuilt per frame; fill is a sliding linear gradient"], back:"own dark core, reads on all four",
+   draw(c,d){ const r=17;
+     darkCore(c,r,d.light);
+     c.save(); circle(c,r-1); c.clip();
+     const fill=clamp(.16+.8*d.v+.03*d.b+d.fl*.5,0,1.1), y0=r-fill*2*r, A=1+3.4*d.v;
+     for (const [ph,al,sh] of [[1.7,.45,-1.5],[0,1,0]]){
+       c.beginPath(); c.moveTo(-r,r);
+       for (let x=-r;x<=r;x+=1.5) c.lineTo(x,y0+sh+A*Math.sin(x*.32+d.t*3.2+d.spin*1.5+ph)+A*.4*Math.sin(x*.7-d.t*4.1));
+       c.lineTo(r,r); c.closePath();
+       const g=c.createLinearGradient(-r,0,r,0); const o=d.spin*.5; for (let i=0;i<=5;i++) g.addColorStop(i/5,d.P[Math.floor(i+o*3+60)%6]);
+       c.globalAlpha=al; c.fillStyle=g; c.fill(); }
+     c.globalAlpha=1; c.restore();
+     ringStroke(c,r-.5,1.3,conic(c,d.spin,d.P),.85); gloss(c,r); }},
+];
+
+// ---------- glyph overlay for done / error ----------
+function drawGlyph(c, V, s){
+  if (!s.glyph) return;
+  if (s.glyph.k==="check"){ const p=s.glyph.prog; if (p<=0) return; if (!V.core) backer(c,Math.min(1,p*3));
+    glyphLine(c,[[-5,.2],[-1.6,3.6],[5,-3.6]],p,2.2); }
+  else { const a=s.glyph.a; if (a<=0) return; if (!V.core) backer(c,a,12);
+    c.save(); c.globalAlpha=a; const k=.8+.2*a; c.scale(k,k);
+    c.lineCap="round"; c.lineJoin="round"; c.strokeStyle="rgba(10,8,16,.55)"; c.lineWidth=3.6; c.stroke(MIC); c.strokeStyle="#fff"; c.lineWidth=1.5; c.stroke(MIC); c.restore();
+    if (s.glyph.strike>0) glyphLine(c,[[-6.5,-7],[6.5,7]],s.glyph.strike,1.8); }
+}
+
+// ---------- canvases ----------
+const SZ = 72, live = [];
+let PR = Math.min(4, 2*(window.devicePixelRatio||1));
+function makeCanvas(V, face, light, mode){
+  const cv=document.createElement("canvas"); cv.width=SZ*PR; cv.height=SZ*PR; cv.style.width=SZ+"px"; cv.style.height=SZ+"px";
+  const x={cv, ctx:cv.getContext("2d"), V, face, light, mode, vis:true}; live.push(x); io.observe(cv); cv._x=x; return cv;
+}
+const io = new IntersectionObserver(es=>es.forEach(e=>{ e.target._x.vis=e.isIntersecting; }), {rootMargin:"120px"});
+function paint(x, t){
+  const s=faceState(x.face, t, x.mode||voice); s.light=x.light;
+  const c=x.ctx; c.setTransform(PR,0,0,PR,0,0); c.clearRect(0,0,SZ,SZ); c.translate(SZ/2,SZ/2);
+  c.globalAlpha=1; c.globalCompositeOperation="source-over";
+  x.V.draw(c,s); drawGlyph(c,x.V,s);
+}
+
+// ---------- build ----------
+const FACES = [{k:"listen",cx:48,label:"listening"},{k:"dots",cx:126,label:"working"},{k:"done",cx:204,label:"done"},{k:"err",cx:282,label:"error"}];
+const SL = {cheap:"cheap", mid:"medium", dear:"costly"};
+function build(){
+  const cmp=document.getElementById("cmp"), rows=document.getElementById("rows");
+  for (const V of VARIANTS){
+    if (ONLY && !ONLY.includes(String(V.id))) continue;
+    // compare card
+    const card=document.createElement("div"); card.className="card"+(V.rec?" rec":"");
+    card.innerHTML=`<h4><span class="n">${V.id}</span>${V.name}${V.rec?` <span class="tag">Top pick</span>`:""}</h4><div class="quad"></div>`;
+    const quad=card.querySelector(".quad");
+    for (const [cls,light,mode,lab] of [["d",false,"quiet","silent"],["d",false,"loud","loud"],["w",true,"quiet","silent"],["w",true,"loud","loud"]]){
+      const m=document.createElement("div"); m.className="mini "+cls; m.append(makeCanvas(V,"listen",light,mode));
+      const sp=document.createElement("span"); sp.textContent=lab; m.append(sp); quad.append(m); }
+    cmp.append(card);
+    // full row
+    const sec=document.createElement("section"); sec.className="v"+(V.rec?" rec":"");
+    sec.innerHTML=`<div class="vh"><span class="num">${V.id}</span><h2>${V.name}</h2>${V.rec?`<span class="tag">Top pick</span>`:""}<span class="note">${V.note}</span></div>
+      <div class="meta"><span class="${V.slint[0]}">Slint: <b>${SL[V.slint[0]]}</b>, ${V.slint[1]}</span><span>Grounds: <b>${V.back}</b></span></div><div class="row"></div>`;
+    const row=sec.querySelector(".row");
+    for (const B of BGS){
+      const cell=document.createElement("div"); cell.className="cell";
+      cell.innerHTML=`<div class="stage bg-${B.key}"><div class="zoom">${B.html}</div></div><div class="cap">${B.name}</div>`;
+      const zoom=cell.querySelector(".zoom");
+      for (const F of FACES){
+        const cv=makeCanvas(V,F.k,B.light,null); cv.style.left=(F.cx-SZ/2)+"px"; zoom.append(cv);
+        const cap=document.createElement("div"); cap.className="facecap"; cap.textContent=F.label; cap.style.left=F.cx+"px";
+        cap.style.color = B.light ? "#000" : "#fff"; zoom.append(cap);
+      }
+      row.append(cell);
+    }
+    rows.append(sec);
+  }
+}
+
+// ---------- clock ----------
+let t0=performance.now(), tPaused=0, last=-1;
+function now(){ return FROZEN!==null ? FROZEN : paused ? tPaused : (performance.now()-t0)/1000; }
+function draw(t, all){
+  stepLevels(t);
+  document.getElementById("vu").style.width=(LEV[voice]*100).toFixed(1)+"%";
+  for (const x of live) if (all || x.vis) paint(x,t);
+}
+function loop(ts){ if (ts-last>30 && !paused && FROZEN===null){ last=ts; draw(now()); } requestAnimationFrame(loop); }
+
+// ---------- controls ----------
+const root=document.documentElement.style;
+function applyTheme(){ const T=THEMES[theme]; for (const [k,v] of Object.entries(T)) if (k!=="name") root.setProperty("--"+k,v);
+  document.querySelectorAll("#themes button").forEach(b=>b.setAttribute("aria-pressed",b.dataset.t===theme)); }
+const themesEl=document.getElementById("themes");
+for (const [k,T] of Object.entries(THEMES)){ const b=document.createElement("button"); b.textContent=T.name; b.dataset.t=k; b.onclick=()=>{theme=k;applyTheme();}; themesEl.append(b); }
+function seg(id, attr, on){ document.querySelectorAll(`#${id} button`).forEach(b=>b.onclick=()=>{ on(b.dataset[attr]); document.querySelectorAll(`#${id} button`).forEach(x=>x.setAttribute("aria-pressed",x===b)); }); }
+seg("zoom","z",v=>document.body.classList.toggle("z2",v==="2"));
+document.querySelectorAll("#zoom button").forEach(b=>b.setAttribute("aria-pressed",(b.dataset.z==="2")===document.body.classList.contains("z2")));
+seg("voice","o",v=>{ voice=v; if (paused||FROZEN!==null) draw(now(),true); });
+document.querySelectorAll("#voice button").forEach(b=>b.setAttribute("aria-pressed",b.dataset.o===voice));
+seg("clock","p",v=>{ if (v==="1"){ tPaused=now(); paused=true; } else { t0=performance.now()-tPaused*1000; paused=false; } });
+applyTheme();
+build();
+draw(now(), true);
+if (matchMedia("(prefers-reduced-motion: reduce)").matches && FROZEN===null){ paused=true; tPaused=now(); }
+requestAnimationFrame(loop);
+</script>
+</body></html>

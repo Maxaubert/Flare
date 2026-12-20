@@ -29,6 +29,8 @@ pub enum Overlay {
     UpdateNotice,
     /// The toast under the "Build ready" chip (install when idle).
     StagedToast,
+    /// The toast after a Claude account switch (rule 1667), under the staged toast's spot.
+    AccountToast,
     /// A plugin's notice under the title bar (`notice.show`, rule 1275).
     PluginNotice,
     /// The Settings page is in front (it covers the page, panel included).
@@ -67,11 +69,17 @@ pub enum Overlay {
     TabDrag,
     /// The collapsed sidebar, out on a hover, reaching over the panel's slot.
     SidebarOverSlot,
+    /// The sidebar quick view's popover, "Show in the sidebar" (issue #354, rule 1405).
+    QuickView,
+    /// The CPU temperature helper's sheet before the UAC prompt, over any tab (rule 1485).
+    TempHelperSheet,
+    /// The quick view's account menu (rule 1534).
+    QuickAccount,
 }
 
 impl Overlay {
     /// All of them.
-    pub const ALL: [Overlay; 28] = [
+    pub const ALL: [Overlay; 32] = [
         Overlay::Menu,
         Overlay::Overflow,
         Overlay::PluginsDropdown,
@@ -81,6 +89,7 @@ impl Overlay {
         Overlay::UpdateWindow,
         Overlay::UpdateNotice,
         Overlay::StagedToast,
+        Overlay::AccountToast,
         Overlay::PluginNotice,
         Overlay::Settings,
         Overlay::SettingsSelect,
@@ -100,6 +109,9 @@ impl Overlay {
         Overlay::Diagnostics,
         Overlay::TabDrag,
         Overlay::SidebarOverSlot,
+        Overlay::QuickView,
+        Overlay::TempHelperSheet,
+        Overlay::QuickAccount,
     ];
 }
 

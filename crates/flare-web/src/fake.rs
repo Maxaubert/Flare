@@ -12,7 +12,7 @@ use flare_surfaces::web::PhysRect;
 
 use crate::backend::{
     ControllerProbe, ImeInput, KeyFilter, KeyInput, Nav, Pointer, PopupProbe, Sink, Slot,
-    ViewFrame, ViewSink, WebBackend, WebEvent,
+    ViewFrame, ViewLife, ViewSink, WebBackend, WebEvent,
 };
 use crate::seal::{Seal, plugin_seal};
 
@@ -45,6 +45,14 @@ pub enum Call {
     CloseAll,
     /// The answer to a download: its id and whether it may be saved.
     Download(u64, bool),
+    /// The answer to a page's dialog: its id, OK (true) or Cancel, and a prompt's text.
+    Dialog(u64, bool, String),
+    /// The person's sign-in: its id, the user name and the password.
+    SignIn(u64, String, String),
+    /// The browser's own file picker allowed (true) or kept from the page (rule 1781).
+    NativeUi(String, bool),
+    /// The print preview shown for the panel of a tab (or its pop-up).
+    Print(String, Option<u64>),
     Script(String, u64, String),
     Zoom(String, f64),
     /// A DevTools Protocol call: tab, id, method and params.
@@ -109,6 +117,24 @@ pub struct FakeState {
     pub frame: Option<ViewFrame>,
     /// The pop-ups over each tab's page, by site, the one on top last ([`FakeWeb::open_popup`]).
     pub popups: BTreeMap<String, Vec<String>>,
+    /// The life of each slot's view, as the host ties its handlers to it: it ends when the view is closed or replaced.
+    pub lives: BTreeMap<Slot, ViewLife>,
+}
+
+impl FakeState {
+    /// The slot has a new view: the old one's life ends.
+    fn born(&mut self, slot: &Slot) {
+        if let Some(old) = self.lives.insert(slot.clone(), ViewLife::new()) {
+            old.end();
+        }
+    }
+
+    /// The slot's view is gone.
+    fn died(&mut self, slot: &Slot) {
+        if let Some(old) = self.lives.remove(slot) {
+            old.end();
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -163,6 +189,15 @@ impl FakeWeb {
     pub fn view(&self, slot: &Slot) -> Option<FakeView> {
         self.state.borrow().views.get(slot).cloned()
     }
+
+    /// Where the slot's view as it is now sends its events, as the host's handlers hold it: a test keeps it to play a
+    /// late event of a view that was closed or replaced since (it is then heard by no one).
+    pub fn view_sink(&self, slot: &Slot) -> Option<ViewSink> {
+        let s = self.state.borrow();
+        s.lives
+            .get(slot)
+            .map(|life| ViewSink::of_view(&self.sink, slot, life))
+    }
 }
 
 /// The call that closes the view of `slot`: a tab's panel is recorded by its tab, as it always was.
@@ -182,6 +217,7 @@ impl WebBackend for FakeWeb {
         if s.views.get(&slot).is_some_and(|v| v.app.is_some()) {
             s.calls.push(Call::Close(tab.into()));
             s.views.remove(&slot);
+            s.died(&slot);
         }
         s.calls.push(Call::Open {
             tab: tab.into(),
@@ -197,6 +233,9 @@ impl WebBackend for FakeWeb {
                 missing_runtime,
             });
             return;
+        }
+        if !s.views.contains_key(&slot) {
+            s.born(&slot);
         }
         s.views.insert(
             slot,
@@ -222,6 +261,7 @@ impl WebBackend for FakeWeb {
         {
             s.calls.push(close_call(slot));
             s.views.remove(slot);
+            s.died(slot);
         }
         s.calls.push(if slot.is_panel() {
             Call::OpenApp {
@@ -250,6 +290,9 @@ impl WebBackend for FakeWeb {
             return;
         }
         let seal = app.module.is_some().then(|| plugin_seal(slot.kind));
+        if !s.views.contains_key(slot) {
+            s.born(slot);
+        }
         s.views.insert(
             slot.clone(),
             FakeView {
@@ -331,6 +374,7 @@ impl WebBackend for FakeWeb {
         let mut s = self.state.borrow_mut();
         s.calls.push(close_call(slot));
         s.views.remove(slot);
+        s.died(slot);
         // A panel's pop-ups go with it, as the host closes them.
         if slot.is_panel() {
             s.popups.remove(&slot.owner);
@@ -365,11 +409,43 @@ impl WebBackend for FakeWeb {
         }
         s.calls.push(Call::CloseAll);
         s.views.clear();
+        for (_, life) in std::mem::take(&mut s.lives) {
+            life.end();
+        }
         s.popups.clear();
     }
 
     fn answer_download(&mut self, id: u64, save: bool) {
         self.state.borrow_mut().calls.push(Call::Download(id, save));
+    }
+
+    fn answer_dialog(&mut self, id: u64, accept: bool, text: &str) {
+        self.state
+            .borrow_mut()
+            .calls
+            .push(Call::Dialog(id, accept, text.to_string()));
+    }
+
+    fn answer_sign_in(&mut self, id: u64, user: &str, password: &str) {
+        self.state.borrow_mut().calls.push(Call::SignIn(
+            id,
+            user.to_string(),
+            password.to_string(),
+        ));
+    }
+
+    fn allow_native_ui(&mut self, tab: &str, on: bool) {
+        self.state
+            .borrow_mut()
+            .calls
+            .push(Call::NativeUi(tab.to_string(), on));
+    }
+
+    fn show_print(&mut self, tab: &str, popup: Option<u64>) {
+        self.state
+            .borrow_mut()
+            .calls
+            .push(Call::Print(tab.to_string(), popup));
     }
 
     fn pump(&mut self) {}

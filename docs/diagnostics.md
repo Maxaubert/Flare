@@ -82,6 +82,7 @@ a field can never overwrite those four.
 | `web-refused`, `web-popup`, `web-close-ignored`, `web-permission` | the browser panel refused a navigation or a pop-up, opened a pop-up or sent a new-tab link to the panel, ignored `window.close()` or denied a permission, see below | `web_diag.rs`, `web_ctl.rs` |
 | `web-load-failed`, `web-process`, `web-cert` | a page failed to load, a browser process failed, or a certificate error (problem lines), see below | `web_diag.rs`, `web_ctl.rs` |
 | `web-nav` | the chain of sites a page went through; verbose only | `web_diag.rs`, `web_ctl.rs` |
+| `web-engine` | a browser of the web host was made, kept, used again, let go, waited for or timed out (rule 1790), see below | `web_diag.rs`, `web_ctl.rs`, `host.rs` |
 | `logger-error`, `logger-dropped` | the log could not write, or dropped lines (said once, then counted; past twice the 2 MB cap, while rotation keeps failing, lines are dropped and counted too) | `writer.rs` |
 
 The kinds the page version wrote have no native equivalent, so they are not written:
@@ -117,6 +118,7 @@ kept in a ring of 50 and written as `k = crumb` with a field `a`:
 | `first-run` | `version` | the Velopack first-run hook |
 | `path-click` | `how` (`click`, `menu-open`, `menu-reveal`), `route` (`panel`, `opened`, `revealed`, `missing`, `refused`), `ext`, `ms` | TermUi, once per file link click or menu Open (owner, 2026-11-13: a click that opened nothing left no trace) |
 | `open-failed` | `via` (`file`, `folder`, `reveal`), `ext`, `err` (the opener's own fixed text, at most 80 characters) | `WinOpeners`, when Windows refused the open |
+| `mark-clock-heal` | `why` (`window`, `switch`, `stopped`, `stalled`), `running`, `minimised`, `heldMinimised`, `animations` | AppCtl's mark-clock watchdog, when the agent marks should move and stood still (rule 1528) |
 
 `ext` is a fixed word, never the screen text: an extension from the click allowlist, `none` or `other`
 (`flare_term::path_open::ext_label`). No crumb at all after a click means Flare saw no file link there.
@@ -142,8 +144,9 @@ plugin's page), `site` and, when there was a page before it, `from` (that page's
 | `web-refused` | `why`: `scheme` (the browser panel opens http, https and about:blank only), `not-its-page` (a mini-app), `not-its-host` (a plugin), `frame` (a mini-app's or plugin's frame to another site), `app-link` (a mini-app's or plugin's `mailto:` or app link, refused; or the browser panel's, which the browser never opens and Flare asks the person about, site and scheme only, never the link), `popup` (a window of an address that may not open, or any window of a mini-app or plugin), `popup-blocked` (no click of the person's asked for it), `popup-limit` (2 pop-ups a tab or 4 in all are open) | no |
 | `web-popup` | `to: panel` (a plain new-tab link opened in the panel) or `to: popup` (a pop-up opened over the page, rule 249), `user` (the person's click opened it) | no |
 | `web-close-ignored` | none: the page called `window.close()` | no |
-| `web-load-failed` | `error`: the WebView2 error's name (`cert-expired`, `name-not-resolved`, `timeout` ...). A navigation Flare cancelled and a stream handed to the player are not failures | yes |
-| `web-process` | `process` (`browser`, `render`, `gpu` ...), and `reason` (`crashed`, `out-of-memory` ...) and `exit` when the Runtime says them | yes |
+| `web-load-failed` | `error`: the WebView2 error's name (`cert-expired`, `name-not-resolved`, `timeout` ...). `http`: the server's status when it answered (rule 1790). A navigation Flare cancelled and a stream handed to the player are not failures | yes |
+| `web-process` | `process` (`browser`, `render`, `gpu` ...), and `reason` (`crashed`, `out-of-memory` ...) and `exit` when the Runtime says them, and `described`, the Runtime's own name for the process (no path or address is kept, rule 1790) | yes |
+| `web-engine` | no tab: `step` (`create`, `ready`, `reuse`, `keep`, `drop`, `wait`, `ended`, `timeout`), the browser's kind in `site` (`web`, `app`, `plugin` ...) and `ms` when the step's time is known (rule 1790). Windows | no |
 | `web-cert` | `error`: the certificate error's name. Logged only: the browser's own handling is unchanged | yes |
 | `web-permission` | `permission` (`camera`, `microphone`, `location`, `notifications` ...), `user` | no |
 | `web-nav` | none: one step of the chain of sites. Verbose only | no |

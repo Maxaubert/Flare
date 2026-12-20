@@ -92,7 +92,7 @@ dictation scenarios, listed under "Dictation scenarios" below.
 
 Five scenarios from Prism Terminal's suite at `e5848cb` are ported in `tools/e2e/src/scenarios/dictation.rs`
 (`dictation`, `dictationPage`, `dictationParakeet`) and `anywhere.rs` (`dictateAnywhere`, `dictateTwoCopies`).
-Together they make 87 checks, one `ctx.ok` per PT `ok(`, in order (`docs/test-port.md`, "E2E map: the dictation
+Together they make 89 checks (87 ported, 2 new in `dictateAnywhere` for wait, then send), one `ctx.ok` per PT `ok(`, in order (`docs/test-port.md`, "E2E map: the dictation
 scenarios"). Run them by name, one at a time, like the others:
 
 ```powershell
@@ -232,7 +232,7 @@ Gated, each with its reason in `mac_gate.rs` (`flare-e2e --list` prints it):
 
 | Scenarios | Why |
 |---|---|
-| webPanel, webVideo, webNoRuntime, agentBrowser, agentCoveredClick, mcpBrowser, miniApp, diagram, mcpDiagram, pluginBrand, modsSample, pluginFill, devPreview, model, webLogins, webBotChecks (opt-in) | Mac port not written (phase 8): they drive the WebView2 controller; the Mac web panel is CEF, which runs only from the `Flare.app` bundle, and its scenarios are still to write |
+| webPanel, webVideo, webNoRuntime, webEngineRestart, agentBrowser, agentCoveredClick, mcpBrowser, miniApp, diagram, mcpDiagram, pluginBrand, modsSample, pluginFill, devPreview, model, webLogins, webBotChecks (opt-in) | Mac port not written (phase 8): they drive the WebView2 controller; the Mac web panel is CEF, which runs only from the `Flare.app` bundle, and its scenarios are still to write |
 | updateWindow, updateGuard, updateNotes, clickInstall | Mac port not written (phase 8): they drive Velopack's Windows install and swap; the Mac update is a whole-bundle swap |
 | dictation, dictationPage, dictationParakeet, dictateAnywhere, dictateTwoCopies | Mac port not written (phase 7): they drive the speech host processes, WASAPI and the Right Alt hook; Mac dictation is still to write |
 | dpiMatrix, monitorMove | Windows only: cmd.exe tabs through WM_DPICHANGED at the eight Windows scale steps and per-monitor moves; a Mac's backing scale is 1 or 2, per screen, and the runner has one 1x display |
@@ -315,6 +315,10 @@ the scenario waits for.
   decoded at 24 or more a second.
 - `webNoRuntime` pretends the runtime is missing: `browser.open` answers `unavailable` with the link, the panel shows the note and
   the button, no controller exists, the terminal answers and a text panel still opens.
+- `webEngineRestart` (`web_engine.rs`, rule 1788) opens a page, then closes the panel and opens a page again at once, ten
+  times: every open answers with the page loaded, the log has no browser process failure and no load that failed with
+  `unknown`, the kept browser is used again (`web-engine` `step: reuse`), and no new crash report appears in the world's own
+  WebView2 folder (counted by file name, never opened).
 - `webLogins` (`web_logins.rs`, rule 261) serves a site of its own on `127.0.0.1` that sets a cookie for a year, a session cookie
   and `localStorage`, then closes and opens the panel, quits and starts again, and installs a staged build from a temp install (as
   `clickInstall` does). The page reads `document.cookie` itself each time; the persistent cookies and the storage must be back.

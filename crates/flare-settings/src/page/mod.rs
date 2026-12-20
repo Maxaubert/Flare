@@ -3,6 +3,7 @@
 //! Every page is DATA: a list of sections, each a list of blocks, each row a `RowModel`. The
 //! Slint side draws what these models hold; the pages are tested here without a window.
 
+pub mod accounts;
 pub mod agents;
 pub mod appearance;
 pub mod dictation;
@@ -26,6 +27,12 @@ pub struct Opt {
     pub name: String,
     pub face: String,
     pub vendor: String,
+    /// A colour dot before the name (theme menus, rule 1750): "" for none, `rainbow` for the Custom item that opens
+    /// the full picker, else a colour. With `swatch_b` too the dot is split: a theme's ground and its accent.
+    pub swatch: String,
+    pub swatch_b: String,
+    /// What the closed menu shows while this option is picked, when it is not `name` ("" for `name`).
+    pub short: String,
 }
 
 /// The control a row draws.
@@ -49,6 +56,13 @@ pub enum Control {
         max: u32,
         text: String,
         disabled: bool,
+    },
+    /// A whole number from `min` to `max` (rule 1470): a minus button, the number in a field that can be typed in, and a
+    /// plus button. Each button steps by one and is off at its end.
+    Stepper {
+        value: u32,
+        min: u32,
+        max: u32,
     },
     /// `value` is the stored form in force (the picked one, else the theme's).
     Colour {
@@ -78,6 +92,15 @@ pub enum Control {
         testing: bool,
         level: f32,
         problem: Option<String>,
+    },
+    /// A window colour as a menu of named colours (theme menus, rule 1750). `pick` is the option in force (`theme`, a
+    /// named id or `custom`); `value` is the colour in force, the dot on the closed menu and what Custom opens the
+    /// picker on.
+    ColourMenu {
+        pick: String,
+        value: String,
+        options: Vec<Opt>,
+        range: AlphaRange,
     },
     /// The app icon picker (rule 1230): a row of icon tiles under the row's words. `value` is the picked icon's id; each
     /// option's `name` is its tile's tooltip and accessible label (the tiles carry no words).
@@ -137,7 +160,6 @@ pub enum BlockModel {
     Model(dictation::ModelRow),
     /// The NVIDIA GPU pack card (drawn only with an NVIDIA adapter).
     Gpu(dictation::GpuRow),
-    Wall,
     AboutCard {
         name: String,
         line_one: String,
@@ -149,6 +171,26 @@ pub enum BlockModel {
     /// over the page (machine pairing PR 1, rule 1251), not a block.
     MachineHead,
     Machine(machines::MachineRow),
+    /// One line of a tick list (rule 1532, the Git info switch's "Show" list).
+    Tick(TickRow),
+    /// The Accounts page's table (rules 1533 to 1541): its heading row and one account.
+    AccountHead,
+    Account(accounts::AccountRow),
+}
+
+/// One line of a tick list (rule 1532): a tick box and its words, and at the right a sample of what it shows. `off`
+/// greys the line and takes no press (the switch above it is off). `head` is a small heading drawn above the first
+/// line ("Show"), "" for none.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TickRow {
+    pub id: &'static str,
+    pub label: String,
+    pub on: bool,
+    pub off: bool,
+    pub sample: String,
+    /// The sample's ink: 0 dim, 1 red, 2 purple.
+    pub tone: i32,
+    pub head: String,
 }
 
 /// The Save changes action in a section heading (Mark colours).
@@ -189,6 +231,8 @@ pub struct ThemeColours {
     pub accent: String,
     pub background: String,
     pub secondary: String,
+    /// The theme's own raised surface, flat (`flare_theme::chrome::own_surface`).
+    pub surface: String,
 }
 
 /// Everything a page is built from. Pages read it and change nothing.
@@ -214,6 +258,11 @@ pub struct PageEnv<'a> {
     pub mods: Option<&'a mods::ModsInfo>,
     /// What the Machines page shows (remote sessions PR 7); `None` builds it with no machine.
     pub machines: Option<&'a machines::MachinesInfo>,
+    /// The CPU temperature helper's row on the Agents page (rule 1485); `None` (not a supported PC, or not known yet)
+    /// leaves it out.
+    pub temp_helper: Option<agents::TempHelperRow>,
+    /// What the Accounts page shows (rule 1533); `None` builds it with no account.
+    pub accounts: Option<&'a accounts::AccountsInfo>,
 }
 
 /// The Dictation page's content. The app's provider (`flare`'s `dictation_page`, M8 Task 24) fills it.
@@ -344,6 +393,7 @@ pub fn build_page(id: &str, env: &PageEnv<'_>, dictation: &dyn DictationPage) ->
         "dictation" => misc::build_dictation(env, dictation),
         "mods" => mods::build(env),
         "machines" => machines::build(env),
+        "accounts" => accounts::build(env),
         "diagnostics" => misc::build_diagnostics(env),
         "about" => misc::build_about(env),
         _ => appearance::build(env),
@@ -408,11 +458,14 @@ pub(crate) mod test_env {
                 accent: String::new(),
                 background: String::new(),
                 secondary: String::new(),
+                surface: String::new(),
             },
             agent_colours: [String::new(), String::new(), String::new()],
             face_of,
             mods: None,
             machines: None,
+            temp_helper: None,
+            accounts: None,
         };
         f(&env)
     }
@@ -441,11 +494,14 @@ pub(crate) mod test_env {
                 accent: String::new(),
                 background: String::new(),
                 secondary: String::new(),
+                surface: String::new(),
             },
             agent_colours: [String::new(), String::new(), String::new()],
             face_of,
             mods: Some(&info),
+            temp_helper: None,
             machines: None,
+            accounts: None,
         };
         f(&env)
     }
@@ -477,11 +533,53 @@ pub(crate) mod test_env {
                 accent: String::new(),
                 background: String::new(),
                 secondary: String::new(),
+                surface: String::new(),
+            },
+            agent_colours: [String::new(), String::new(), String::new()],
+            face_of,
+            temp_helper: None,
+            mods: None,
+            machines: Some(&info),
+            accounts: None,
+        };
+        f(&env)
+    }
+
+    /// A page environment that shows these accounts (rule 1533).
+    pub(crate) fn with_env_accounts<R>(
+        info: accounts::AccountsInfo,
+        f: impl FnOnce(&PageEnv<'_>) -> R,
+    ) -> R {
+        let prefs = PrefStore::memory();
+        let look = LookStore::new(PrefStore::memory());
+        let face_of: &dyn Fn(&str) -> String = &face;
+        let env = PageEnv {
+            prefs: &prefs,
+            look: &look,
+            shells: None,
+            verb: VerbState::Busy,
+            home: String::new(),
+            version: "0.0.0".to_string(),
+            copyright: String::new(),
+            diag: DiagInfo {
+                verbose: false,
+                dir: String::new(),
+            },
+            diag_marked: false,
+            nvidia: false,
+            dictation_wired: false,
+            theme_colours: ThemeColours {
+                accent: String::new(),
+                background: String::new(),
+                secondary: String::new(),
+                surface: String::new(),
             },
             agent_colours: [String::new(), String::new(), String::new()],
             face_of,
             mods: None,
-            machines: Some(&info),
+            machines: None,
+            temp_helper: None,
+            accounts: Some(&info),
         };
         f(&env)
     }
@@ -539,10 +637,11 @@ mod cross_page_tests {
     use crate::rows::{DICTATION_OPTIONS, ROW_ORDER, row};
     use std::collections::BTreeSet;
 
-    const SIX: [&str; 7] = [
+    const SIX: [&str; 8] = [
         "appearance",
         "terminal",
         "agents",
+        "accounts",
         "dictation",
         "machines",
         "diagnostics",
@@ -607,5 +706,59 @@ mod cross_page_tests {
                 assert_eq!(drawn, expected, "section {} on page {id}", section.id);
             }
         }
+    }
+}
+
+/// Rule 1741 (Max, 2026-12-18: "I'm not a fan of commas in descriptions of settings"): every subtext the pages
+/// draw, and every fixed one they draw only in some state, has no comma and no dash and fits one short line.
+#[cfg(test)]
+mod sub_text_rule {
+    use super::test_env::{with_env, with_env_bar};
+    use super::*;
+    use crate::copy_rules::sub_problem;
+    use crate::pages::PAGES;
+
+    fn drawn_subs(page: &PageModel) -> Vec<String> {
+        page.sections
+            .iter()
+            .flat_map(|s| s.blocks.iter())
+            .filter_map(|b| match b {
+                BlockModel::Row(r) => Some(r.sub.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn no_settings_sub_has_a_comma_or_a_dash_or_runs_long() {
+        let every_page = |env: &PageEnv<'_>| -> Vec<String> {
+            PAGES
+                .iter()
+                .flat_map(|p| drawn_subs(&build_page(p.id, env, &NoDictation)))
+                .collect()
+        };
+        let mut subs = with_env(every_page);
+        subs.extend(with_env_bar(every_page));
+        subs.extend(crate::rows::all_rows().map(|r| r.sub.to_string()));
+        subs.extend(
+            [
+                appearance::APP_ICON_SUB,
+                dictation::NO_MODEL,
+                dictation::SLOW_NO_GPU,
+                dictation::LIMITED_SUB,
+                dictation::GPU_FELL_BACK,
+                dictation::TOGGLE_SUB,
+                mods::INSTALL_SUB,
+                mods::INSTALLING,
+                mods::FOLDER_UNKNOWN,
+                mods::NO_AUTHOR,
+                mods::NEEDS_APPROVAL,
+                mods::NONE_FOUND,
+                mods::LOOKING,
+            ]
+            .map(str::to_string),
+        );
+        let problems: Vec<String> = subs.iter().filter_map(|t| sub_problem(t)).collect();
+        assert!(problems.is_empty(), "settings subtexts: {problems:#?}");
     }
 }

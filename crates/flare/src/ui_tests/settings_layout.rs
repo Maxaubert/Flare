@@ -12,41 +12,27 @@ use flare_settings::colour_format::colour_format;
 use flare_settings::icons::icon_path;
 use flare_settings::kv::PrefStore;
 use flare_settings::layout::{
-    self, BlockKind as LayoutBlock, PageLayout, RailLayout, SectionLayout, about_y, layout_page,
+    BlockKind as LayoutBlock, PageLayout, RailLayout, SectionLayout, about_y, layout_page,
     rail_layout, rail_width,
 };
 use flare_settings::look::LookStore;
 use flare_settings::page::{DiagInfo, PageEnv, PageModel, ThemeColours, build_page};
 use flare_settings::pages::PAGES;
 use flare_settings::verb::VerbState;
-use flare_settings::wall::{self, WallLayout};
-use flare_theme::colour::{Rgba, parse_colour};
 use slint::{ComponentHandle, ModelRc, VecModel};
 
 use crate::settings_ctl::{RowCtx, to_slint_section};
 use crate::ui_harness::{Frame, Harness, SCALES};
 use crate::{
     ColourPreview, ControlsPreview, RailItem, SelectPreview, SettingsBridge, SettingsPreview,
-    SliderPreview, WallCard,
+    SliderPreview,
 };
 
 /// The pages whose geometry Prism Terminal's file holds.
 pub(super) const MEASURED: [&str; 5] = ["appearance", "terminal", "agents", "diagnostics", "about"];
 /// The frame widths the tests use (css px, rail included): narrow, 900, the reference 1000, 1600.
 pub(super) const WIDTHS: [u32; 4] = [759, 900, 1000, 1600];
-/// The wall's side paddings inside the panel (as `settings_ctl::WALL_SIDE_PADS`).
-const WALL_SIDE_PADS: f64 = 32.0;
 const BADGE_H: f64 = 112.0;
-
-pub(super) fn colour_of(s: &str) -> slint::Color {
-    let b = |v: f64| v.round().clamp(0.0, 255.0) as u8;
-    match parse_colour(s) {
-        Some(Rgba { r, g, b: bl, a }) => {
-            slint::Color::from_argb_u8(b(a * 255.0), b(r), b(g), b(bl))
-        }
-        None => slint::Color::from_argb_u8(0, 0, 0, 0),
-    }
-}
 
 pub(super) fn page_id(page: &str) -> &'static str {
     PAGES
@@ -61,7 +47,6 @@ pub(super) struct Scene {
     pub h: Harness<SettingsPreview>,
     pub model: PageModel,
     pub layout: PageLayout,
-    pub wall: WallLayout,
     pub rail: RailLayout,
     pub scale: f64,
     pub frame_w: f64,
@@ -92,27 +77,16 @@ pub(super) fn build(page: &str, prefs: &PrefStore, look: &LookStore) -> PageMode
             accent: "#fe8f34".into(),
             background: "#101010".into(),
             secondary: "#181818".into(),
+            surface: "#181818".into(),
         },
         agent_colours: ["#111111".into(), "#222222".into(), "#333333".into()],
         face_of: &face,
         mods: None,
         machines: None,
+        temp_helper: None,
+        accounts: None,
     };
     build_page(page, &env, &crate::dictation_page::DictationPageProvider)
-}
-
-/// The wall's layout in a frame `frame_w` wide, the way `SettingsCtl::wall_for` computes it.
-pub(super) fn wall_at(frame_w: f64, expanded: bool, custom: bool, scale: f64) -> (WallLayout, f64) {
-    let m = layout::Metrics::reference();
-    let narrow = layout::is_narrow(frame_w);
-    let pad_x = if narrow { m.pad_x_narrow } else { m.pad_x };
-    let pane = frame_w - rail_width(frame_w);
-    let content = (m.column_max.min(pane) - 2.0 * pad_x).max(0.0);
-    let width = (content - 2.0 * m.border - WALL_SIDE_PADS).max(0.0);
-    let total = wall::total_themes(custom);
-    let base = wall::layout(width, total, expanded, scale);
-    let full = wall::layout(width, total, true, scale);
-    (base, full.full_h)
 }
 
 impl Scene {
@@ -131,8 +105,7 @@ impl Scene {
         let look = LookStore::new(prefs.clone());
         let model = build(page, &prefs, &look);
         let (fw, fh, sc) = (f64::from(frame_w), f64::from(frame_h), f64::from(scale));
-        let (wall, wall_full_h) = wall_at(fw, false, look.custom().is_some(), sc);
-        let lay = layout_page(&model, fw, sc, &wall, wall_full_h, BADGE_H);
+        let lay = layout_page(&model, fw, sc, BADGE_H);
         let rail = rail_layout(fw, sc, PAGES.len());
         let h = Harness::new(scale, frame_w, frame_h, || {
             SettingsPreview::new().expect("the preview builds")
@@ -178,42 +151,11 @@ impl Scene {
             .map(|(s, l)| to_slint_section(s, l, &ctx))
             .collect();
         b.set_sections(ModelRc::new(VecModel::from(sections)));
-        let total = wall::total_themes(look.custom().is_some());
-        let (aria, title) = wall::toggle_texts(false, total);
-        b.set_wall_expanded(false);
-        b.set_wall_toggle_aria(aria.into());
-        b.set_wall_toggle_title(title.into());
-        b.set_wall_clip_h(wall.clip_h as f32);
-        b.set_wall_full_h(wall_full_h as f32);
-        let cards: Vec<WallCard> = wall::wall_cards(&look)
-            .iter()
-            .zip(wall.positions.iter().zip(&wall.widths))
-            .map(|(c, ((x, y), w))| WallCard {
-                id: c.id.as_str().into(),
-                name: c.name.as_str().into(),
-                on: c.on,
-                edit: c.edit,
-                edit_name: "".into(),
-                bg: colour_of(&c.bg),
-                fg: colour_of(&c.fg),
-                cursor: colour_of(&c.cursor),
-                green: colour_of(&c.green),
-                yellow: colour_of(&c.yellow),
-                blue: colour_of(&c.blue),
-                cyan: colour_of(&c.cyan),
-                red: colour_of(&c.red),
-                x: *x as f32,
-                y: *y as f32,
-                w: *w as f32,
-            })
-            .collect();
-        b.set_wall_cards(ModelRc::new(VecModel::from(cards)));
         h.advance(0);
         Scene {
             h,
             model,
             layout: lay,
-            wall,
             rail,
             scale: sc,
             frame_w: fw,
@@ -640,11 +582,18 @@ fn the_rail_and_the_find_field_match_reference() {
                 } else {
                     r.items[i].0
                 };
-                // Flare's Mods page (Surfaces stage 8, DIFF-25 in docs/parity.md) and Machines page (remote sessions
-                // PR 7) are two items Prism Terminal does not have: the tab below them sits two items (36 + 2 each)
-                // lower than Prism Terminal's.
-                let below_mods = !p.end && i > 4;
-                let want = if below_mods { t.1 + 2.0 * 38.0 } else { t.1 };
+                // Flare's Accounts page (rule 1533), Mods page (Surfaces stage 8, DIFF-25 in docs/parity.md) and
+                // Machines page (remote sessions PR 7) are items Prism Terminal does not have: a tab below them sits
+                // one item (36 + 2) lower than Prism Terminal's for each.
+                let extra = if p.end {
+                    0
+                } else {
+                    PAGES[..i]
+                        .iter()
+                        .filter(|q| matches!(q.id, "accounts" | "mods" | "machines"))
+                        .count()
+                };
+                let want = t.1 + extra as f64 * 38.0;
                 assert!(
                     within(y, want, 1.0),
                     "{page} @{key}: tab {} y {y} vs {}",
@@ -851,18 +800,35 @@ fn the_section_and_header_rhythm_matches() {
                 first.panel_w,
                 panel.2
             );
-            // (Flare's About panel also holds the "Made with Slint" badge, decision O9, and its Window panel the
-            // app icon picker, rule 1230; Prism Terminal has neither, so the height is compared without them.)
+            // (Flare's About panel also holds the "Made with Slint" badge, decision O9, and the Hats credit line, rule
+            // 1667, and its Window panel the app icon picker, rule 1230; Prism Terminal has none of them, so the height
+            // is compared without them.)
             let badge: f64 = first
                 .rows
                 .iter()
-                .filter(|r| r.block == LayoutBlock::Slint || r.id == "app-icon")
+                .filter(|r| {
+                    r.block == LayoutBlock::Slint
+                        || r.id == "app-icon"
+                        || (page == "about" && r.block == LayoutBlock::Note)
+                })
                 .map(|r| r.h)
                 .sum();
+            // Prism Terminal's Tab marks panel also holds the four mark switches (finished, rainbow,
+            // asks, fails) that Flare removed on 2026-12-04 (the marks are always on): each was a
+            // switch row as tall as the taskbar badge row.
+            let gone: f64 = if page == "agents" {
+                4.0 * first
+                    .rows
+                    .iter()
+                    .find(|r| r.id == "taskbar-badge")
+                    .map_or(0.0, |r| r.h)
+            } else {
+                0.0
+            };
             assert!(
-                within(first.panel_h - badge, panel.3, 1.0),
+                within(first.panel_h - badge + gone, panel.3, 1.0),
                 "{page} @{key}: first panel h {} vs {}",
-                first.panel_h - badge,
+                first.panel_h - badge + gone,
                 panel.3
             );
             // The sections that have a heading: 18 under the header, 8 above the panel, 26 apart.

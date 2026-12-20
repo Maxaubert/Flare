@@ -421,31 +421,13 @@ impl WebCtl {
             let _ = reply.send(Err(CtlError::new(c, m.to_string())));
         };
         let now = self.now_ms();
+        if let Some(why) = self.not_usable(tab, now) {
+            say(code::UNAVAILABLE, &why);
+            return;
+        }
         let Some(t) = self.tabs.get_mut(tab) else {
-            say(
-                code::UNAVAILABLE,
-                "the page is not ready yet; try again in a moment",
-            );
             return;
         };
-        if let Some((why, missing)) = &t.failed {
-            say(
-                code::UNAVAILABLE,
-                &if *missing {
-                    format!("the WebView2 Runtime is not installed ({RUNTIME_URL})")
-                } else {
-                    format!("the web view could not be made: {why}")
-                },
-            );
-            return;
-        }
-        if !t.ready {
-            say(
-                code::UNAVAILABLE,
-                "the page is not ready yet; try again in a moment",
-            );
-            return;
-        }
         // The person finishes a pop-up first (rule 250): the page behind it is not pointed at.
         if !t.popups.is_empty() {
             say(code::UNAVAILABLE, POPUP_OPEN);

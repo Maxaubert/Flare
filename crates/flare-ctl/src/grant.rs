@@ -54,11 +54,17 @@ pub enum Permission {
     /// (`browser.fill`, `browser.fill.page`), and ask the person for a secret in Flare's own masked field
     /// (`secret.ask`). Plugins only, never the agent's: the values go to the page, never to the agent.
     Fill,
+    /// Flare's whole top bar in a colour from Flare's own list (`chrome.tint`, 2026-12-16): a name, never a hex.
+    /// Plugins only.
+    Chrome,
+    /// Holds back the programs in Flare's tabs (`limits.set`, `limits.clear`, 2026-12-16): a CPU cap and low
+    /// priorities, lifted when the plugin asks or is turned off. Plugins only.
+    Limits,
 }
 
 impl Permission {
     /// Every permission, in documentation order.
-    pub const ALL: [Permission; 17] = [
+    pub const ALL: [Permission; 19] = [
         Permission::Panel,
         Permission::View,
         Permission::Browser,
@@ -76,6 +82,8 @@ impl Permission {
         Permission::Process,
         Permission::AgentLooks,
         Permission::Fill,
+        Permission::Chrome,
+        Permission::Limits,
     ];
 
     pub fn name(self) -> &'static str {
@@ -97,6 +105,8 @@ impl Permission {
             Permission::Process => "process",
             Permission::AgentLooks => "agent-looks",
             Permission::Fill => "fill",
+            Permission::Chrome => "chrome",
+            Permission::Limits => "limits",
         }
     }
 
@@ -177,6 +187,38 @@ impl Grant {
         }
     }
 
+    /// Whether the wide `tabs.list` may carry each tab's pending question (question bridge, phase 1): its words, its
+    /// kind, the tool a permission prompt is about and a short preview of that tool's input. That is reading what the
+    /// session shows, so it takes `sessions` on top of `tabs`. The agent never gets it (rule S3), and neither does a
+    /// remote link or the bridge. The app's own interface may.
+    pub fn may_read_questions(&self) -> bool {
+        match self {
+            Grant::Ui => true,
+            Grant::Agent { .. } | Grant::Remote | Grant::Bridge => false,
+            Grant::Mod { permissions, .. } => {
+                permissions.contains(&Permission::Tabs)
+                    && permissions.contains(&Permission::Sessions)
+            }
+        }
+    }
+
+    /// Whether this grant may answer a tab's question and send a message to a waiting Claude tab (`tabs.answer`,
+    /// `tabs.send`, session bridge phase 3): a plugin that holds `input` (full control, typing into any tab it sees) and
+    /// also `tabs` and `sessions`, since it answers what it read with those. No new permission: these are narrower than
+    /// `tabs.input`, which the same plugin may already call. The agent never may (rule S3), nor a remote link or the
+    /// bridge. The app's own interface may.
+    pub fn may_answer(&self) -> bool {
+        match self {
+            Grant::Ui => true,
+            Grant::Agent { .. } | Grant::Remote | Grant::Bridge => false,
+            Grant::Mod { permissions, .. } => {
+                [Permission::Input, Permission::Tabs, Permission::Sessions]
+                    .iter()
+                    .all(|p| permissions.contains(p))
+            }
+        }
+    }
+
     /// Whether this grant may call `method`. The whole of rule S3 lives here.
     pub fn may_call(&self, method: Method) -> bool {
         let eval_ok = match self {
@@ -189,7 +231,14 @@ impl Grant {
         if *self == Grant::Bridge && method == Method::RemoteHello {
             return false;
         }
-        self.may_enter(method.namespace()) && (method != Method::BrowserEval || eval_ok)
+        // A question report is the agent's own hooks' only (question bridge, phase 2): a plugin that holds `convo`
+        // cannot plant a question's options or tool on a tab, so `hello` does not offer it one either. The app's own
+        // interface keeps its reach to every method but the device tools.
+        let question_ok = matches!(self, Grant::Agent { .. } | Grant::Ui);
+        self.may_enter(method.namespace())
+            && (method != Method::BrowserEval || eval_ok)
+            && (method != Method::ConvoQuestion || question_ok)
+            && (!matches!(method, Method::TabsAnswer | Method::TabsSend) || self.may_answer())
     }
 
     /// Whether this grant reaches anything in the namespace (`browser.eval` asks for more, see [`Grant::may_call`]).
@@ -229,6 +278,11 @@ impl Grant {
                 // Installing the staged build once every agent is idle, as the person's click on "Build ready" does
                 // (rule 1326): the agent may ask for it. It never cuts off a session: the install waits for idle.
                 N::Install => true,
+                // The status line feed of the sidebar quick view (rule 1401): the agent's tab reports its own numbers.
+                // No permission maps to it, so no plugin writes what the card shows.
+                N::Usage => true,
+                // "/login" typed in the tab's Claude (rule 1604): it only opens a sign-in the person does themselves.
+                N::Accounts => true,
                 // The plugin surfaces and a plugin's store are a plugin's; reading a session is not the agent's, and
                 // typing into a shell is never the agent's (rules 2 and 188).
                 // How agent icons move is a plugin's choice (`agent-looks`), never the agent's own. Filling a login
@@ -242,7 +296,10 @@ impl Grant {
                 | N::Agents
                 | N::Fill
                 // A notice on the person's screen is a plugin's answer to its own button, never the agent's.
-                | N::Notice => false,
+                | N::Notice
+                // Flare's top bar and the limits on the tabs' programs are a plugin's, never the agent's.
+                | N::Chrome
+                | N::Limits => false,
                 N::Hello | N::Tabs | N::Ui | N::Remote => unreachable!("handled above"),
             },
             Grant::Mod {
@@ -290,6 +347,55 @@ mod tests {
             permissions: perms.to_vec(),
             plugin: true,
         }
+    }
+
+    /// Rule 1440 (question bridge, phase 1): only a plugin that holds both `tabs` and `sessions` reads the pending
+    /// questions in the wide `tabs.list`. The agent never does, whatever its switches (rule S3).
+    #[test]
+    fn only_tabs_and_sessions_together_read_the_pending_questions() {
+        assert!(mod_with(&[P::Tabs, P::Sessions]).may_read_questions());
+        assert!(!mod_with(&[P::Tabs]).may_read_questions());
+        assert!(!mod_with(&[P::Sessions]).may_read_questions());
+        assert!(!mod_with(&[P::Tabs, P::Input, P::Convo]).may_read_questions());
+        assert!(!Grant::agent().may_read_questions());
+        assert!(!Grant::Agent { eval: true }.may_read_questions());
+        assert!(!Grant::Remote.may_read_questions());
+        assert!(!Grant::Bridge.may_read_questions());
+        assert!(Grant::Ui.may_read_questions());
+    }
+
+    /// Question bridge, phase 2: the agent may report its own tab's question (`convo.question`), and that is all it is:
+    /// it still reads no session and types nothing (rule S3).
+    #[test]
+    fn the_agent_may_report_its_question_but_still_reads_no_session() {
+        let g = Grant::agent();
+        assert!(g.may_call(Method::ConvoQuestion));
+        assert!(!g.may_call(Method::SessionRead) && !g.may_call(Method::TabsInput));
+        // No plugin may call it, `convo` or not, so `hello` never offers it one (the dispatcher refuses it again).
+        assert!(!mod_with(&[P::Tabs, P::Sessions]).may_call(Method::ConvoQuestion));
+        assert!(!mod_with(&[P::Convo]).may_call(Method::ConvoQuestion));
+        assert!(!mod_with(&Permission::ALL).may_call(Method::ConvoQuestion));
+        assert!(!v1_mod_with(&Permission::ALL).may_call(Method::ConvoQuestion));
+        assert!(!Grant::Remote.may_call(Method::ConvoQuestion));
+    }
+
+    /// Rule 1444 (session bridge, phase 3): answering a question and sending a message take `input`, `tabs` and
+    /// `sessions` together; `tabs.input` alone still takes only `input`. The agent never gets either (rule S3).
+    #[test]
+    fn answering_and_sending_take_input_tabs_and_sessions_and_never_the_agent() {
+        for m in [Method::TabsAnswer, Method::TabsSend] {
+            assert!(mod_with(&[P::Input, P::Tabs, P::Sessions]).may_call(m));
+            assert!(!mod_with(&[P::Input]).may_call(m));
+            assert!(!mod_with(&[P::Input, P::Tabs]).may_call(m));
+            assert!(!mod_with(&[P::Input, P::Sessions]).may_call(m));
+            assert!(!mod_with(&[P::Tabs, P::Sessions]).may_call(m));
+            assert!(!Grant::agent().may_call(m));
+            assert!(!Grant::Agent { eval: true }.may_call(m));
+            assert!(!Grant::Remote.may_call(m) && !Grant::Bridge.may_call(m));
+            assert!(Grant::Ui.may_call(m));
+        }
+        assert!(mod_with(&[P::Input]).may_call(Method::TabsInput));
+        assert!(!Grant::agent().may_answer());
     }
 
     fn v1_mod_with(perms: &[Permission]) -> Grant {
@@ -569,7 +675,7 @@ mod tests {
         assert_eq!(Permission::parse("root"), None);
         // The remote grant's name is no manifest permission: a mod.json cannot ask for it.
         assert_eq!(Permission::parse("remote"), None);
-        assert_eq!(Permission::ALL.len(), 17);
+        assert_eq!(Permission::ALL.len(), 19);
         assert_eq!(Permission::parse("fill"), Some(P::Fill));
         assert_eq!(Permission::parse("agent-looks"), Some(P::AgentLooks));
         let mut names: Vec<&str> = Permission::ALL.iter().map(|p| p.name()).collect();
@@ -621,6 +727,18 @@ mod tests {
                     Namespace::View => "view",
                     Namespace::Browser if m == Method::BrowserEval => "eval",
                     Namespace::Browser => "browser",
+                    // The agent's own hooks report its question (and the app reaches it); no plugin does, `convo` or
+                    // not.
+                    Namespace::Convo if m == Method::ConvoQuestion => {
+                        assert_eq!(
+                            g.may_call(m),
+                            matches!(g, Grant::Agent { .. } | Grant::Ui),
+                            "{} {}",
+                            g.kind(),
+                            m.name()
+                        );
+                        continue;
+                    }
                     Namespace::Convo => "convo",
                     Namespace::Tools => "tools",
                     Namespace::Decor => "decorate",
@@ -629,6 +747,8 @@ mod tests {
                     Namespace::Bar => "bar",
                     Namespace::Agents => "agent-looks",
                     Namespace::Fill => "fill",
+                    Namespace::Chrome => "chrome",
+                    Namespace::Limits => "limits",
                     Namespace::Session => "sessions",
                     Namespace::Input => "input",
                     // Every plugin keeps its own store and the app reaches it; a protocol 1 mod and the agent never do.
@@ -654,9 +774,12 @@ mod tests {
                         continue;
                     }
                     Namespace::Ui => "ui",
-                    // The agent and the app open a remote session, and install the staged build (rule 1326); no
-                    // permission name stands for either.
-                    Namespace::Open | Namespace::Install => {
+                    // The agent and the app open a remote session, install the staged build (rule 1326) and report
+                    // the status line's numbers (rule 1401); no permission name stands for any of them.
+                    Namespace::Open
+                    | Namespace::Install
+                    | Namespace::Usage
+                    | Namespace::Accounts => {
                         assert_eq!(
                             g.may_call(m),
                             matches!(g, Grant::Agent { .. } | Grant::Ui),
@@ -720,7 +843,7 @@ mod tests {
                     | Namespace::Remote
                     | Namespace::Open
                     | Namespace::Device => false,
-                    Namespace::Install => false,
+                    Namespace::Install | Namespace::Usage | Namespace::Accounts => false,
                     _ => ns.permission() == Some(p),
                 };
                 assert_eq!(g.may_enter(ns), want, "{ns:?} with {}", p.name());
@@ -779,6 +902,8 @@ mod tests {
             Namespace::Open,
             Namespace::Device,
             Namespace::Install,
+            Namespace::Usage,
+            Namespace::Accounts,
         ] {
             assert!(!all.may_enter(ns), "{ns:?}");
         }
@@ -807,6 +932,8 @@ mod tests {
                 Namespace::Agents,
                 Namespace::Fill,
                 Namespace::Notice,
+                Namespace::Chrome,
+                Namespace::Limits,
                 Namespace::Remote,
             ] {
                 assert!(!g.may_enter(ns), "{ns:?}");
@@ -911,6 +1038,54 @@ mod tests {
             );
         }
         assert!(Grant::Ui.may_call(Method::NoticeShow));
+    }
+
+    /// Rule 1680: `chrome` opens `chrome.tint` and `limits` opens `limits.*`, each alone; nothing else opens them, and
+    /// the agent, a remote link and the bridge never have them.
+    #[test]
+    fn chrome_and_limits_each_open_their_own_methods_only() {
+        for (perm, ns, methods) in [
+            (P::Chrome, Namespace::Chrome, vec![Method::ChromeTint]),
+            (
+                P::Limits,
+                Namespace::Limits,
+                vec![Method::LimitsSet, Method::LimitsClear],
+            ),
+        ] {
+            let g = mod_with(&[perm]);
+            for m in Method::ALL {
+                let want = matches!(
+                    m.namespace(),
+                    Namespace::Hello | Namespace::Tabs | Namespace::Storage
+                ) || m.namespace() == ns;
+                assert_eq!(g.may_call(m), want, "{}", m.name());
+            }
+            let rest: Vec<Permission> =
+                Permission::ALL.into_iter().filter(|p| *p != perm).collect();
+            for m in methods {
+                assert_eq!(m.namespace(), ns);
+                assert!(!mod_with(&rest).may_call(m), "{}", m.name());
+                for other in [
+                    Grant::agent(),
+                    Grant::Agent { eval: true },
+                    Grant::Remote,
+                    Grant::Bridge,
+                ] {
+                    assert_eq!(
+                        other.check(m).unwrap_err().code,
+                        code::FORBIDDEN,
+                        "{} {}",
+                        other.kind(),
+                        m.name()
+                    );
+                }
+                assert!(Grant::Ui.may_call(m));
+            }
+        }
+        assert_eq!(Permission::parse("chrome"), Some(P::Chrome));
+        assert_eq!(Permission::parse("limits"), Some(P::Limits));
+        assert_eq!(serde_json::to_string(&P::Chrome).unwrap(), "\"chrome\"");
+        assert_eq!(serde_json::to_string(&P::Limits).unwrap(), "\"limits\"");
     }
 
     /// Rule 276: the remote grant reaches its own `remote.*` methods and nothing else. No shell input (neither
@@ -1044,6 +1219,42 @@ mod tests {
             let e = g.check(Method::InstallStaged).unwrap_err();
             assert_eq!(e.code, code::FORBIDDEN, "{}", g.kind());
             assert!(e.message.contains("install.staged"), "{}", e.message);
+        }
+    }
+
+    /// Rule 1401: only the agent's tab token (and the app) reports the status line's numbers. No plugin, whatever it
+    /// holds (`decorate` included), no remote link and no bridge writes what the sidebar quick view shows.
+    #[test]
+    fn only_the_agent_and_the_app_report_usage() {
+        for g in [Grant::agent(), Grant::Agent { eval: true }, Grant::Ui] {
+            assert!(g.check(Method::UsageReport).is_ok(), "{}", g.kind());
+        }
+        for g in [
+            mod_with(&Permission::ALL),
+            mod_with(&[P::Decorate]),
+            v1_mod_with(&Permission::ALL),
+            Grant::Remote,
+            Grant::Bridge,
+        ] {
+            let e = g.check(Method::UsageReport).unwrap_err();
+            assert_eq!(e.code, code::FORBIDDEN, "{}", g.kind());
+            assert!(e.message.contains("usage.report"), "{}", e.message);
+        }
+    }
+
+    /// Rule 1604: only the agent's tab asks for a sign-in (the app has no tab, and the dispatcher refuses it); no
+    /// plugin, no remote link and no bridge does.
+    #[test]
+    fn only_the_agents_tab_asks_for_a_sign_in() {
+        assert!(Grant::agent().check(Method::AccountsLogin).is_ok());
+        for g in [
+            mod_with(&Permission::ALL),
+            v1_mod_with(&Permission::ALL),
+            Grant::Remote,
+            Grant::Bridge,
+        ] {
+            let e = g.check(Method::AccountsLogin).unwrap_err();
+            assert_eq!(e.code, code::FORBIDDEN, "{}", g.kind());
         }
     }
 

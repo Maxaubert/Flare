@@ -4,7 +4,7 @@
 //! Pure: no runtime dependencies.
 
 use crate::ansi::{contrast_ratio, ensure_contrast, normalize_color};
-use crate::chrome::{chrome_tokens, ChromeTokens};
+use crate::chrome::{chrome_tokens_with_surface, ChromeTokens};
 use crate::edges::WindowEdges;
 use crate::find_ink::{find_ink, FindInk};
 use crate::links::link_colour;
@@ -23,6 +23,8 @@ pub struct LookInput<'a> {
     pub background: Option<&'a str>,
     pub accent: Option<&'a str>,
     pub secondary: Option<&'a str>,
+    /// The raised surfaces (tab cards, settings cards, the quick view's cards); `None` follows the theme.
+    pub surface: Option<&'a str>,
     pub edges: WindowEdges,
 }
 
@@ -100,12 +102,13 @@ pub fn apply_look(i: &LookInput) -> AppliedLook {
         chrome_theme.background = b.to_string();
     }
     let wanted = preset_accent(id, id, i.custom, i.draft);
-    let chrome = chrome_tokens(
+    let chrome = chrome_tokens_with_surface(
         &chrome_theme,
         wanted.as_deref(),
         i.edges,
         i.accent,
         i.secondary,
+        i.surface,
     );
 
     let term = on_ground(
@@ -179,6 +182,7 @@ mod tests {
             background: None,
             accent: None,
             secondary: None,
+            surface: None,
             edges: WindowEdges::Hairline,
         }
     }

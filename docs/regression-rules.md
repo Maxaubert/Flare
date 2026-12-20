@@ -9,7 +9,7 @@ builds it; `docs/parity.md` holds the matching checklist lines.
 ## What reaches a shell
 
 1. **Input to a shell is inert until the user acts.** Strip every ESC and C0 control except TAB, LF, CR (plus DEL and C1 CSI) before any paste; quote each dropped path with a per-shell function (PowerShell single quotes with doubling, bash escape, cmd double quotes); start Windows tools by absolute System32 path. Native: pure functions `sanitize_paste` and `quote_path` in `flare-shells`, `Command::new` with absolute paths only, one unit test per quoting rule. Source: regression-rules.md inert-input (#1, #5); core/renderer/lib/termPaste.ts; core/main/sysTools.ts.
-2. **The only commands written into a shell are the agent resume, dictated text, and (open decision O1) the idle-prompt cd line.** The resume is the shell's startup command, built from argv Flare owns, with the id validated and carried in `FLARE_RESUME_ID`; dictation is one bracketed paste with a trailing space, never Enter. Exception (M8, N30; rule 182): dictation from another app types into a RUNNING Claude prompt and presses Enter, through the checked send only; inside the Flare window dictation only pastes at the cursor and never presses Enter; words for a copy whose window was in front are only pasted. Exception (plugins phase 5, 2026-10-26): a plugin that holds `input`, which the person approved in Settings as full control, types into a tab it may see (its own, any with `tabs`, one a click gave it) through `tabs.input`: one paste the way the person's paste goes (bracketed when the program asked; a control character other than tab and line breaks is refused, not stripped; at most 4 KB; 2 a second per tab) and, when asked, one Enter 300 ms later; the tab, the plugin's generation and its `input` are checked again before each write. The agent never has it (rule 188). Exception (rule 1381, 2026-11-28): the tab menu's "Claude sessions" rows, picked by the person, type only fixed words: `/exit` and a separate Enter into an idle Claude, Escape into a busy one after the person's End now, and the start line `claude [--resume <id>]` at a shell's prompt. Native: no generic "send text to shell" path in the tab code; the pty write API takes typed intents (the plugin's is `TermHandle::plugin_input` with `PluginInput::Paste` or `PluginInput::Enter`, called only by `AppCtl::ctl_tab_input` and `AppCtl::plugin_enter`; the session rows' is `TermHandle::session_key` with `SessionKey`, called only by the session runner in `appctl/claude_glue.rs`). Held for the plugin exception by `tabs_input_types_as_a_paste_with_its_checks_and_the_enter_comes_after`, `the_enter_is_not_pressed_once_the_plugin_is_off_and_a_closed_tab_takes_nothing` and `typing_is_refused_when_empty_too_long_or_holding_a_control_character`. Source: core/main/terminal.ts withResume; core/main/agentResume.ts validResume; core/renderer/lib/dictation.ts finishStop; core/shared/termCwd.ts cdCommand.
+2. **The only commands written into a shell are the agent resume, dictated text, and (open decision O1) the idle-prompt cd line.** The resume is the shell's startup command, built from argv Flare owns, with the id validated and carried in `FLARE_RESUME_ID`; dictation is one bracketed paste with a trailing space, never Enter. Exception (M8, N30; rule 182): dictation from another app types into a RUNNING Claude, Codex or agy prompt and presses Enter, through the checked send only; words for a tab whose agent asks a question are held and typed only after the answer, through the same checks (rule 1650); inside the Flare window dictation only pastes at the cursor and never presses Enter; words for a copy whose window was in front are only pasted. Exception (plugins phase 5, 2026-10-26): a plugin that holds `input`, which the person approved in Settings as full control, types into a tab it may see (its own, any with `tabs`, one a click gave it) through `tabs.input`: one paste the way the person's paste goes (bracketed when the program asked; a control character other than tab and line breaks is refused, not stripped; at most 4 KB; 2 a second per tab) and, when asked, one Enter 300 ms later; the tab, the plugin's generation and its `input` are checked again before each write. The agent never has it (rule 188). Exception (rules 1381 and 1722, 2026-11-28 and 2026-12-18): the session rows (the Flare mark's menu, a tab's "Manage session" flyout, the Mac's Sessions menu), picked by the person, type only fixed words: `/exit` or `/compact` and a separate Enter into an idle Claude, Escape into a busy one after the person's End now, and the start line `claude [--resume <id>]` at a shell's prompt. Exception (rules 1522 and 1523, 2026-12-11): the Remote Control rows type only `/remote-control`, a separate Enter, and the Up arrow of `SessionKey::PanelUp` inside Claude's measured status panel, each after its screen check. Native: no generic "send text to shell" path in the tab code; the pty write API takes typed intents (the plugin's is `TermHandle::plugin_input` with `PluginInput::Paste` or `PluginInput::Enter`, called only by `AppCtl::ctl_tab_input` and `AppCtl::plugin_enter`; the session rows' is `TermHandle::session_key` with `SessionKey`, called only by the session runners in `appctl/claude_glue.rs` and `appctl/rc_glue.rs`). Held for the plugin exception by `tabs_input_types_as_a_paste_with_its_checks_and_the_enter_comes_after`, `the_enter_is_not_pressed_once_the_plugin_is_off_and_a_closed_tab_takes_nothing` and `typing_is_refused_when_empty_too_long_or_holding_a_control_character`. Source: core/main/terminal.ts withResume; core/main/agentResume.ts validResume; core/renderer/lib/dictation.ts finishStop; core/shared/termCwd.ts cdCommand.
 3. **The resume id travels in the environment, and every shell of a kind has the same command line.** Defender judges each new command line inside CreateProcess (700 ms each in Prism Terminal, 3 ms when repeated). Native: set `FLARE_RESUME_ID`, clear it in the startup line before the agent starts, keep each shell kind's command line constant, spawn on a worker, measure a cold restored Claude tab on the release build. Source: regression-rules.md same-command-line (#180); core/main/terminal.ts.
 4. **A claude resume is the newest interactive session of that folder; nothing is guessed.** `--continue` once resumed the wrong conversation. Native: read each transcript's first 4096 bytes, drop a queue-operation first line or a non-cli entrypoint, no session means a plain shell; the lookup runs on a worker, 16 stats at a time. Since rule 1286 this is only the fallback for a Claude tab that saved no session of its own (a file from before the `session` key, or the hooks off); a tab with no session left now comes back as a new blank Claude, and a tab that saved one never takes another. Source: core/main/agentResume.ts; two-apps.md IT RESUMES ONLY YOUR OWN CONVERSATIONS (#87).
 5. **One Ctrl+V is one paste; one image key per agent.** The native paste and the app's paste both ran once. Native: the key handler consumes Ctrl+V and returns handled; the image key is a single lookup by agent kind (ESC v for Claude, ^V otherwise); a test asserts one pty write per key. Source: two-apps.md ONE CTRL+V IS ONE PASTE; core/renderer/lib/termPaste.ts imagePasteKey (#170).
@@ -80,11 +80,11 @@ builds it; `docs/parity.md` holds the matching checklist lines.
 ## Agent indicator
 
 57. **The indicator is the agent's own word.** Title first, Claude's hook signal above it, output scoring only for sessions with no title and no hook. Native: rules in `flare-agent` with no UI types so the timelines test runs without a window. Source: regression-rules.md indicator-agent-word, claude-hooks.
-58. **Claude's hooks run in exec form with a static echo.** Native: `cmd.exe /d /c call <root>\hook.cmd <args>`, never a shell string, no stdin read, timeout 15 s (5 s until 2026-11-26: under memory pressure a 30 ms hook took over 5 s to start and Claude Code showed "hook timed out"); a test reads hooks.json and checks event, matcher and args against the table. Source: core/renderer/lib/agentHookSignal.ts; core/claude-plugin.
+58. **Claude's hooks run in exec form with a static echo.** Native: `cmd.exe /d /c call <root>\hook.cmd <args>`, never a shell string, no stdin read, timeout 15 s (5 s until 2026-11-26: under memory pressure a 30 ms hook took over 5 s to start and Claude Code showed "hook timed out"); a test reads hooks.json and checks event, matcher and args against the table. Source: core/renderer/lib/agentHookSignal.ts; core/claude-plugin. Note (2026-12-04, at the owner's request): the Settings switch "Exact status from Claude Code" was removed. Claude's status hooks are always on: every new shell is handed the plugin when its folder was found, a stored `flare.term.agentHooks` is ignored, and the first-run import drops `prism.term.agentHooks`. The Agents page has no Claude Code section while it has no row.
 59. **A hooked session is never scored from output; the screen is read only to hold a question the hooks raised.** Native: the screen read is a function of the grid called only from the hook step path. Source: regression-rules.md claude-hooks.
 60. **While the question box is on screen the question stands (#148); a spinner after a question is the approved work but never from the answer key; a Stop with the spinner up waits for the next title (#149, STOP_SETTLE_MS 1500).** Native: a deadline on the tab's own timer, cancelled by any state change; pin with the measured timelines. Source: agentHookState.ts; agentHookState.timelines.test.
 61. **Failed and Finished are news; Question is state.** Native: done and failed clear on looking; question clears on answer, work again, agent gone or tab close; a look is focus plus the active tab. EXCEPT a done or failed mark raised on the tab in front while the window was unfocused: it is HELD, and neither focus returning nor the pointer moving takes it down (the 2026-10-14 pointer look is gone); only the front tab changing to a DIFFERENT tab (a click, a key, an overflow pick; clicking the tab already in front does nothing, and closing another tab keeps the mark), work again, agent gone or tab close does, and the badge counts it until then (owner, 2026-10-21, narrowed 2026-10-23; PT core 0.44.4, narrowed in PT #252). Source: regression-rules.md finished-and-question (#144).
-62. **Every working tab has its own mark; the taskbar counts marked tabs, as an overlay only.** Native: one mark per tab from its own state; the only window-level mark is the taskbar overlay (ITaskbarList3), never a window icon. Source: regression-rules.md finished-and-question.
+62. **Every working tab has its own mark; the taskbar counts marked tabs, as an overlay only.** Native: one mark per tab from its own state; the only window-level mark is the taskbar overlay (ITaskbarList3), never a window icon. Source: regression-rules.md finished-and-question. Note (2026-12-04, at the owner's request): the Settings switches "Mark tabs when an agent finishes", "Rainbow finished mark", "Mark tabs when an agent asks" and "Mark tabs when an agent fails" were removed. The finished, question and failed marks and the rainbow finished mark are always on; a stored `flare.term.agentDoneOn`, `agentQuestionOn`, `agentFailedOn` or `agentRainbow` is ignored, and the first-run import drops the `prism.*` twins. The taskbar count stays a switch, now labelled "Badge in taskbar".
 63. **Ring or Bar only, Ring by default, theme-coloured.** Native: stored off or full reads Ring; colours follow the theme until picked. Source: regression-rules.md indicator-minimal.
 64. **A folder path is not the program.** Native: match the agent by exact basename or first argv token, never by a path segment alone. Source: two-apps.md; resumeReveal.ts namesAgent; agentDetect.ts.
 65. **After a theme push, a resize nudge, never a key.** Native: a one-column resize and back; a test that the pty sees cols minus 1 then cols. Source: regression-rules.md redraw-nudge.
@@ -95,7 +95,7 @@ builds it; `docs/parity.md` holds the matching checklist lines.
 67. **Contrast is measured, never named; floors are fixed numbers.** Light or dark comes from measured luminance (above 0.4); text 4.5:1, marks 3:1, sidebar names 7:1, name flip 2:1. Native: pure functions in `flare-theme` with the same constants, tests over every preset. Source: core/shared/ground.ts; chromeTheme.ts; termAnsi.ts. M4 tests: `every_presets_text_reads_on_its_ground`, `all_sixteen_of_every_preset_clear_the_floor_against_its_background`, `ground_mode_is_measured_never_named`, `no_source_compares_a_luminance_with_a_typed_0_4`.
 68. **Alpha never reduces legibility, and alpha 1 changes nothing.** Native: composite once when the theme resolves, hand the renderer opaque or 8-digit hex only; golden snapshot tests byte for byte. Source: termTheme.legible.test; termTheme.snapshot.test. M4 tests: `a_custom_at_every_alpha_reads`, `legible_on_at_alpha_1_returns_the_pick_unchanged`, `legible_on_is_never_less_legible_than_the_opaque_pick`, `oracle_opaque_custom_with_a_failing_cursor` (`oracle_alpha_sweep` went with the see-through window on 2026-11-28, DIFF-30).
 69. **A theme id is a saved setting; retired ids map to their replacement at read time.** Native: the retired map is data in `flare-theme`, used wherever the id is read and by the import. Source: core/renderer/lib/termThemeRetired.ts. M4 tests: `each_retired_goes_to_a_listed_theme_and_none_is_listed`, `retired_map_equals_the_oracle`, `a_retired_theme_reads_as_its_replacement`, `a_retired_id_is_worn_as_its_replacement`.
-70. **The theme drives the chrome, and a switch asks first.** A pick with Save changes lit shows Save as Custom, Discard, Cancel (Escape and outside press cancel); a clean pick lands at once and forgets picked Background, Secondary and Accent unless Custom. Native: a Slint popup with focus trapped; one function in `flare-settings` clears the window colours. Source: regression-rules.md theme-switch-colours.
+70. **The theme drives the chrome, and a switch asks first.** A pick with Save changes lit shows Save as Custom, Discard, Cancel (Escape and outside press cancel); a clean pick lands at once and forgets picked Background, Secondary and Accent unless Custom. Native: a Slint popup with focus trapped; one function in `flare-settings` clears the window colours. Source: regression-rules.md theme-switch-colours. (Changed 2026-12-18 by rule 1775: a switch keeps the window colour picks, re-resolving named ones, and asks only over unsaved mark colours.)
 71. **Save as Custom saves the whole setup; font, font size, indicator and edges belong to no theme.** Native: theme state and settings state are separate structs; only the theme struct carries the palette (the see-through level it also carried went on 2026-11-28, DIFF-30). Source: termLook.ts resetTermExtras.
 72. **The editor's draft is worn but not saved.** Native: a draft slot in the settings model read each frame; Cancel drops it; the editor view re-mounts with the draft. Source: termLook.ts themeDraft.
 73. **(RETIRED 2026-11-28, with the see-through window (Max, 2026-11-28: "remove the see through window feature. I want that feature but only for mac, and it should be liquid glass, not just transparent or acrylic or whatever, so remove the current feature"; parity DIFF-30).)** It said material before colour: the backdrop was set before the ground, read back in a test, gated by the build and taken off before full screen. There is no backdrop; the number stays so the others keep theirs. What stays: the window is solid with its theme ground on Windows and macOS (`the_window_sheet_is_always_opaque`, `the_main_window_is_never_created_transparent`).
@@ -114,7 +114,7 @@ builds it; `docs/parity.md` holds the matching checklist lines.
 
 ## Dictation
 
-86. **Only the final text is pasted; partials are shown only; never Enter.** Native: the pill reads partials from the engine channel; only the final result reaches the pty write path, through the paste sanitiser with bracketed markers; a test asserts no CR, LF or ESC reaches the pty. Source: core/renderer/lib/dictation.ts; dictationClean.ts.
+86. **Only the final text is pasted; partials are shown only; never Enter.** Native: the chip reads partials from the engine channel and gives them to screen readers as its accessible description, never drawn (2026-12-15 chip spec; held by `the_live_words_are_the_chips_description`); only the final result reaches the pty write path, through the paste sanitiser with bracketed markers; a test asserts no CR, LF or ESC reaches the pty. Source: core/renderer/lib/dictation.ts; dictationClean.ts.
 87. **Off means off.** Native: no key handler, process or download while off; switching off or quitting kills whisper-server, parakeet-cli and the media helper, via a Job Object with kill-on-close so a crashed Flare orphans nothing. Source: dictation.ts armDictation; dictationEngine.ts.
 88. **The hotkey is a solo hold for bare modifiers so AltGr typing never records, and its Alt keyup is always swallowed.** Native: read physical key codes (winit `KeyCode` or Win32 scan codes), ControlLeft within 50 ms of AltRight is forgiven, the Alt key-up and key-down for the dictation key are consumed so no lone Alt reaches DefWindowProc; verify on a Norwegian layout. Source: core/renderer/lib/dictationKey.ts.
 89. **A dictation key is never a key that types or a chord the terminal owns.** Native: `usable_hotkey` is checked on capture and on read from settings. Source: dictationKey.ts usableHotkey (#27).
@@ -126,7 +126,7 @@ builds it; `docs/parity.md` holds the matching checklist lines.
 95. **The engine stands down after 5 minutes idle, except while dictation is on in the app (amended at `e5848cb`, M8 D11, N5).** The app passes no idle limit, so while dictation is on the engine stays up until `stop()` (switching dictation off, quitting, or the model's engine changing). The 5-minute stand-down is the engine's default for a host that sets none. Native: a timer on the engine actor that does not keep the process alive; `Option<Duration>` idle, where `None` never stands down (`engine/mod.rs`). Held by `never_stands_down_with_no_idle` and `kills_the_server_after_idle_with_no_request_and_starts_a_fresh_one_on_the_next` (`crates/flare-dictation/tests/engine.rs`). Source: dictationEngine.ts DICTATION_IDLE_MS; src/main/index.ts idleMs (Prism Terminal passes `Infinity`).
 96. **The microphone is the only permission, and opening Settings never opens it.** Native: capture starts only on a press or the Test button; a refused microphone shows "Microphone access was refused". Source: DictationPage.tsx header.
 97. **Pause media uses the Windows media session API, never the play/pause key, and resumes only what it paused.** Native: GSMTC through the `windows` crate, 3 s per call, never throws. Source: core/main/mediaPause.ts.
-98. **A limited-language model does not change the stored language; a recording is capped at 5 minutes and a clip under 0.35 s is dropped; the text cleaner removes only what is certainly not speech.** Native: picker shows Auto-detect disabled without writing; buffer bounded at 300 s of 16 kHz f32; lists ported verbatim. Source: dictationCatalog.ts languageFor; dictation.ts; dictationClean.ts.
+98. **A limited-language model does not change the stored language; a recording is capped at 30 minutes (5 until 2026-12-04, rule 1431) and a clip under 0.35 s is dropped; the text cleaner removes only what is certainly not speech.** Native: picker shows Auto-detect disabled without writing; buffer bounded at `MAX_SECONDS` (1800 s) of 16 kHz f32; lists ported verbatim. Source: dictationCatalog.ts languageFor; dictation.ts; dictationClean.ts.
 99. **Engine binaries are official whisper.cpp builds, pinned, with the C++ runtime Authenticode-checked and the MIT notice shipped.** Native: the fetch script copies the four runtime DLLs only when the signature is Valid from Microsoft Corporation and fails loudly otherwise; notices go into THIRD-PARTY-NOTICES.md. Source: tools/fetch-whisper.mjs.
 100. **The shared model folder survives an uninstall.** Native: the Velopack uninstaller does not delete the models folder. Source: dictation design spec.
 
@@ -198,7 +198,7 @@ builds it; `docs/parity.md` holds the matching checklist lines.
 
 ## Theme, material and fonts (M4)
 
-148. **The oracle is Prism Terminal's own code: a colour test compares exact strings against it.** Native: the fixtures in `crates/flare-theme/tests/fixtures` are written by `tools/oracle` from Prism Terminal's theme modules, and the `oracle_*` tests compare exact strings; if a Rust function disagrees with a fixture, the function is wrong, never the fixture (the one exception is the 1-unit floating-point note in the M4 plan). The see-through fixtures (`chrome_alpha_sweep.json`, `chrome_levels.json`) and PT's glass variants went with the see-through window on 2026-11-28 (DIFF-30): only the solid rows are compared. Pinned by `oracle_every_preset_resolves_as_it_did`, `oracle_every_preset_solid_variants`, `oracle_edges_picks_and_levels`, `presets_data_equals_the_oracle` and `retired_map_equals_the_oracle`. Source: tools/oracle/README.md; core/renderer/lib/termTheme.snapshot.test.ts.
+148. **The oracle is Prism Terminal's own code: a colour test compares exact strings against it.** Native: the fixtures in `crates/flare-theme/tests/fixtures` are written by `tools/oracle` from Prism Terminal's theme modules, and the `oracle_*` tests compare exact strings; if a Rust function disagrees with a fixture, the function is wrong, never the fixture (the one exception is the 1-unit floating-point note in the M4 plan). The see-through fixtures (`chrome_alpha_sweep.json`, `chrome_levels.json`) and PT's glass variants went with the see-through window on 2026-11-28 (DIFF-30): only the solid rows are compared. The one place Flare parts from Prism Terminal on purpose is the named-colour layer (rule 1490, `tools/oracle/flare_presets.mjs` over `named_ansi.json`): the fixtures carry it, and the parity check against Prism Terminal's snapshots runs with it off (`ORACLE_PT_ONLY=1`). Pinned by `oracle_every_preset_resolves_as_it_did`, `oracle_every_preset_solid_variants`, `oracle_edges_picks_and_levels`, `presets_data_equals_the_oracle` and `retired_map_equals_the_oracle`. Source: tools/oracle/README.md; core/renderer/lib/termTheme.snapshot.test.ts.
 149. **(RETIRED 2026-11-28, with the see-through window (Max, 2026-11-28: "remove the see through window feature. I want that feature but only for mac, and it should be liquid glass, not just transparent or acrylic or whatever, so remove the current feature"; parity DIFF-30).)** It said no frame shows a translucent ground without a backdrop behind it (the backdrop first going glass, the UI first leaving it). There is no translucent ground; the number stays so the others keep theirs.
 150. **(RETIRED 2026-11-28, with the see-through window (Max, 2026-11-28: "remove the see through window feature. I want that feature but only for mac, and it should be liquid glass, not just transparent or acrylic or whatever, so remove the current feature"; parity DIFF-30).)** It said a Windows build without the backdrop makes no DWM backdrop call. Flare makes no backdrop call on any build; the number stays so the others keep theirs.
 151. **No theme colour is typed outside the theme.** Native: colour literals of six or eight hex digits live only in `flare-theme` (the presets, the fixtures and `ground.rs`) or come from the look at run time; a scan of the app crates fails on any other `#rrggbb` literal not named in `crates/flare/tests/colour_literals_allow.txt`. Pinned by `no_theme_colour_literal_in_source` (`crates/flare/tests/colour_literals.rs`) and `no_source_file_types_the_default_ground_but_the_allowed_ones`. Source: core/renderer/lib/ground.ts; M4 plan Task 5.
@@ -206,7 +206,7 @@ builds it; `docs/parity.md` holds the matching checklist lines.
 153. **An idle window wakes for the window frame only when something is due.** Native: the border waits 250 ms after a change (rule 75); the frame (`frame_ctl::WindowFrame`, the window material until 2026-11-28) arms one Slint single-shot timer at that deadline after every change and disarms it when nothing is pending, so no repeating frame timer runs. The theme-report nudge (`LookCtl::tick`) follows the same rule once it is wired (docs/parity.md: deferred until `?2031h` is tracked per tab). Pinned by `the_wake_runs_only_while_the_border_is_due` and `under_e2e_the_wake_is_never_armed`. Source: M4 final review.
 154. **Selection, find and links work on cell boundaries and logical lines, never on strings.** A selection end is a boundary in `0..=cols` of an absolute row; a wide character is taken whole; text comes from `cell_text` and `selection_text`, and a search maps characters back to cells through the line's index. Native: `sel_machine.rs`, `sel_text.rs`, `find.rs`, tests `a_wide_character_is_taken_whole`, `wide_characters_count_two_cells`. Source: rule 21; xterm `SelectionService`.
 155. **A drop is typed, not pasted, and is inert.** Dropped paths go through `quote_paths` for the shell that RUNS in the tab (`TermHandle::shell_id`, never the requested id; nothing is typed before the shell started) and `send_text`; a refused path types nothing; no Enter, no trailing space; only over a live shell. Native: `drop_flow.rs`, tests `a_control_character_in_a_name_types_nothing`, `several_files_are_joined_by_one_space_and_never_end_in_enter`. Source: regression-rules file-drop-and-menu (#16); rule 135.
-156. **Mouse reports are bytes, not typing, and Shift gives the selection back.** A program that asked for the mouse gets press, release, motion and wheel; a right click still opens the menu; no report marks the tab typed. Native: `mouse_report.rs`, `TermHandle::write_report`, tests `a_program_that_owns_the_mouse_gets_press_release_and_motion`, `write_report_is_not_typing`. Source: xterm `MouseStateService`; rule 9.
+156. **Mouse reports are bytes, not typing, and Shift gives the selection back.** A program that asked for the mouse gets press, release, motion and wheel; a right click still opens the menu; no report marks the tab typed. Shift+wheel on the main screen moves Flare's view instead of a report (rule 1710). Native: `mouse_report.rs`, `TermHandle::write_report`, tests `a_program_that_owns_the_mouse_gets_press_release_and_motion`, `write_report_is_not_typing`. Source: xterm `MouseStateService`; rule 9.
 157. **A link click opens http(s) or an allowlisted path and a right click opens nothing; every path is opened through `open_term_path(base, text, ..)`, never by an absolute path from the UI; scans cover the viewport and no pass holds the UI.** Native: `link_target.rs`, `link_scan.rs`, `scan_plan.rs`, tests `any_other_button_opens_nothing`, `a_burst_of_scrollback_is_not_scanned`, `the_count_job_walks_in_slices_and_counts_in_reading_order`. Source: rules 14, 15, 16, 134; two-apps #95.
 158. **The clipboard is read and written off the UI thread; a copy is refused, never trimmed; the program is told nothing.** Native: `ClipboardPort`, `copy_async`, `read_async`, `BoundedClip` (8 ms), tests `copy_async_refuses_empty_and_oversize_without_touching_the_clipboard`, `no_blocking_clipboard_call_on_the_ui_thread`. Source: `ipc.ts writeCapped`; rules 10, 34.
 159. **Decorations are opaque solid colours in whole device pixels.** The selection is the theme colour blended over the ground in Rust; outlines and underlines are `max(1, floor(scale))` pixels; no alpha reaches a rectangle on either painter. Native: `decor.rs`, tests `the_selection_is_the_opaque_blend_over_the_ground`, `a_find_outline_is_hair_thick_and_outside_the_box`, `gpu_and_cpu_agree_with_a_decor`. Source: rules 23, 131; M3 Verified facts (hairline).
@@ -220,7 +220,7 @@ The M6 rules are numbered 162 to 169 (the M6 plan's rules (a) to (h), in order).
 162. **A hooked session is never scored from output, and its screen is read only to hold or settle.** Claude Code's hooks are the signal for a session they reach; output scoring and the screen would double-count or invent work. Native: `Indicator` routes a hooked tab past the scorer; the screen is read for a held question and for the settle check only. Held by `a_hooked_session_is_never_scored_and_its_screen_is_not_read_for_output`. Source: core/renderer/lib/useAgentIndicator.ts onTermData; docs/superpowers/plans/2026-10-17-flare-m6.md Task 18.
 163. **Flare accepts only `flare-agent`.** The OSC 777 signal of another program, Prism Terminal's own `prism-agent` among them, is refused, and every other OSC 777 user is left alone, so no foreign program can light a Flare tab. Native: `flare-agent` `signal.rs` checks the first part against `flare-agent` only. Held by `prism_agent_is_not_accepted` and `leaves_other_osc_777_users_alone`. Source: core/renderer/lib/agentHookSignal.ts.
 164. **A resume id is validated at the lookup, the host and the session manager.** Only a Claude session id or the markers `codex:last`, `agy:last` and `claude:new` (rule 1286) may reach a command line (a marker becomes `codex resume --last`, `agy -c` or plain `claude`, never text of its own), and cmd receives only the hex and `-` of a valid id through `FLARE_RESUME_ID`. Native: `valid_resume` in `flare-agent` `resume.rs`, called by the Claude lookup, `tab_host.rs` and `flare-term` `session.rs`. Held by `an_invalid_resume_id_is_no_resume`, `a_bad_resume_id_never_reaches_a_command_line` and `a_bad_resume_id_never_reaches_a_command_line_from_the_lookup`. Source: core/main/agentResume.ts validResume; core/main/terminal.ts withResume.
-165. **The mark clock runs only while something moves, never while minimised, and stops with Windows' animation effects.** A timer that ticks for a still tab wakes the CPU for nothing, and a motion that runs behind a hidden window costs power. Native: `AppCtl` owns one 16 ms timer that is stopped unless a mark moves, the window is shown and the effects switch is on; `MarkMotion` is the only animation source. Held by `the_clock_runs_only_while_something_moves` and `animation_effects_off_stills_every_mark`. Source: core/renderer/styles/marks.css; core/renderer/styles/marks.test.ts.
+165. **The mark clock runs only while something moves, never while minimised, and stops with Windows' animation effects.** A timer that ticks for a still tab wakes the CPU for nothing, and a motion that runs behind a hidden window costs power. Native: `AppCtl` owns one 16 ms timer that is stopped unless a mark moves, the window is shown and the effects switch is on; `MarkMotion` is the only animation source. Held by `the_clock_runs_only_while_something_moves` and `animation_effects_off_stills_every_mark`. One exception (rule 1528): while a mark would move, a 1.5 s watchdog beat checks that the clock is right. Source: core/renderer/styles/marks.css; core/renderer/styles/marks.test.ts.
 166. **Sonara is contacted on 127.0.0.1 only, off the UI thread.** The question post is a hand-written HTTP request to loopback, on a worker, with a 1500 ms timeout, and a failure is quiet. Native: `sonara.rs` connects only to 127.0.0.1; `agent_hub.rs` posts from a worker. Held by `only_loopback_is_ever_contacted` and `sonara_is_never_called_on_the_ui_thread`. Source: core/main/sonaraLink.ts. (This refines rule 66 for the native port.)
 167. **The diagnostics hold no title, screen or conversation text.** A log line carries the four agent kinds (hook, title, mark, restore), counts and states, never free text. Native: `flare-diag` `agent_diag.rs` writes only the kinds and their folds; the sink takes no text. Held by `no_free_text_reaches_the_sink` and `diagnostics_get_the_four_kinds_and_no_text`, and in the app by `the_log_has_the_marks_the_rules_and_no_text`. Source: core/renderer/lib/agentDiag.ts.
 168. **The indicator follows the measured timelines.** Each recorded hook timeline (a Yes, an Esc, auto mode with an ask rule, two prompts in a row, a subagent asking while its sibling works, the classifier denying) replays through `hook_step` and through the whole indicator, and must end in the measured state. Native: `tests/timelines.rs` is the TypeScript `replay`, not a simplification. Held by `timeline_a_a_yes`, `timeline_b_an_esc`, `timeline_c_auto_mode_with_an_ask_rule`, `timeline_d_two_prompts_in_a_row`, `timeline_e_auto_mode_with_a_hook_that_asks`, `timeline_g2_a_subagent_asks_while_its_sibling_works` and `timeline_c3_the_classifier_denies`. Source: core/renderer/lib/agentHookState.timelines.test.ts.
@@ -240,7 +240,7 @@ These older rules gained test names when M6 made them testable.
 - Rule 58 (Claude's hooks run in exec form): held by `hooks_json_matches_the_table`, `hooks_json_has_25_entries` and `hook_cmd_is_crlf_and_static`.
 - Rule 59 (a hooked session is never scored from output): held by `a_hooked_session_is_never_scored_and_its_screen_is_not_read_for_output` and the seven `timeline_*` tests.
 - Rule 60 (the question stands while the box is on screen): held by the seven `timeline_*` tests.
-- Rule 61 (Failed and Finished are news, Question is state): held by `finished_is_not_raised_on_the_tab_in_front_but_a_question_is` and `each_attention_mark_is_behind_its_own_switch`.
+- Rule 61 (Failed and Finished are news, Question is state): held by `finished_is_not_raised_on_the_tab_in_front_but_a_question_is` and `each_attention_mark_is_behind_its_own_switch`. The per-mark switches have no Settings row since 2026-12-04 (rule 62's note): the app always passes them on, and `each_attention_mark_is_behind_its_own_switch` holds only the `flare-agent` logic.
 - Rule 62 (every working tab has its own mark; the taskbar counts): held by `working_outranks_question_outranks_failed_outranks_done` and `the_badge_counts_marked_tabs_and_clears`.
 - Rule 63 (Ring or Bar only): held by `the_stored_word_minimal_is_bar_everything_else_ring` and `the_indicator_pick_turns_a_ring_row_into_a_run_bar`.
 - Rule 64 (a folder path is not the program): held by `a_title_names_the_agent_only_when_it_is_the_program` and `never_clears_on_a_shell_title_nor_on_a_folder_called_claude`.
@@ -314,7 +314,13 @@ dictated text with an Enter. Native: `route.rs` (`decide_into`, `type_checked`) 
 with the Windows check through the process tree. Held by `type_checked_types_nothing_where_windows_says_no_claude_runs`,
 `type_checked_types_nothing_when_the_tab_changed_while_windows_was_asked`,
 `type_checked_never_presses_enter_after_words_that_were_not_written`, `type_checked_holds_the_enter_back_when_a_question_opened_before_it`,
-`never_types_into_a_shell_or_into_a_question` and `dictation_answers_never_types_into_a_shell_or_a_question`. Source:
+`never_types_into_a_shell_or_into_a_question` and `dictation_answers_never_types_into_a_shell_or_a_question`. Since the
+2026-12-15 dictation spec (sections 5 and 6) an asking tab is held, never typed into: `typeable` answers `Wait`, the copy
+that owns the tab holds the words and delivers them through every check after the answer (rule 1650). The send types into
+Claude, Codex and agy, each through its own measured `AgentPrompt` reader (rule 1651): the process check wants the tab's own
+agent ("no Codex is running in X"), and Codex's and agy's identity is the agent's process id, so a restart between the
+checks holds the Enter back (`a_new_codex_process_before_the_enter_holds_it_back`,
+`type_checked_types_nothing_where_the_system_says_no_codex_or_agy_runs`). Source:
 orchestratorSend.ts decideInto and typeable; dictationClient.ts typeChecked (N24, N30).
 183. **The link is authenticated both ways.** Two copies prove the shared key with HMAC-SHA256 over fresh nonces, compared
 in constant time; a peer that has not proved itself within 5000 ms, or that fails the proof, is answered nothing and
@@ -330,7 +336,11 @@ above the other windows, never navigates, and lets clicks through except while t
 focus from the app in front, so the key keeps working where you are. It takes the scaling of the monitor it opens on.
 Native: `crates/flare/src/dictation_widget.rs` (`show_now`, `click_through`, `keep_style`). Held by
 `the_window_never_takes_focus`, `the_style_is_never_active_off_the_taskbar_and_on_top`,
-`the_card_is_480_wide_and_the_heights_follow_the_state` (at all eight scales) and `the_bounds_follow_the_scale_of_the_monitor`.
+`the_window_fits_each_face_at_all_eight_scales`, `the_window_takes_each_faces_size` and
+`the_bounds_follow_the_scale_of_the_monitor`. Since the 2026-12-15 chip spec the window is not 480 wide: it fits each
+face (the blob 80 x 72 since 2026-12-16, the blob with its toast, the picker 312 wide) and keeps the chip's bottom edge 22 css px above
+the work area's foot (`widget_size`, `bounds_for`); it grows before the picker opens and shrinks after it folds
+(`the_window_grows_before_the_picker_and_shrinks_after_the_fold`).
 Source: overlay.ts, overlay.css (N18).
 185. **The e2e never installs the keyboard hook.** A run under `--e2e` starts no hook; the scenario's keys reach the
 reducer only through the test seam (`DictLine` lines and `DictRoute`), and every key still takes the one path the real key
@@ -483,7 +493,7 @@ address a navigation answers with are page text too: they sit between the marker
 (`a_hostile_title_or_address_after_a_navigation_stays_inside_the_markers`, `an_eval_result_cannot_fake_the_end_with_a_line_separator`,
 `hidden_characters_of_every_kind_are_dropped` in `flare-ctl` `text.rs`, and the e2e `mcpBrowser`).
 196. **The person keeps control of the page.** A key of theirs in the page, or a mouse button pressed over it, ends the agent's running
-call with `interrupted`, ends the hold (glow and cursor go) and forgets the refs; the mouse is read every 16 ms and a press that came and went between two reads still
+call with `interrupted`, ends the hold (the pointer goes; since rule 1393 the turn's glow stays until the turn ends) and forgets the refs; the mouse is read every 16 ms and a press that came and went between two reads still
 counts (`GetAsyncKeyState`'s "pressed since" bit, cleared when the call starts), and the page taking the window's keyboard focus while a
 call runs is a takeover too (`the_person_focusing_the_page_while_a_call_runs_takes_over`); the agent's own key presses are neither the person's nor the app's
 chords (an agent pressing Ctrl+Shift+P closes nothing); a click in another window that covers the page is not a takeover. No keyboard
@@ -595,7 +605,8 @@ platform-3); rule 41.
 
 224. **Dictated words that cannot be sent are kept, never dropped** (owner, 2026-10-23: the owner dictated 1m42s from
 outside Flare, no Claude tab was open, the note said "No Claude session to send to" and the words were gone). Every
-finished transcript that ends unsent is copied to the clipboard and the widget note says so: no Claude session, Esc or
+finished transcript that ends unsent is copied to the clipboard and the toast above the chip says so, in the same
+words (the 2026-12-15 chip spec turned the notes into toasts; `toast_of_note` in `flare-dictation/src/tape.rs`): no Claude session, Esc or
 the 30 s timeout on the picker, a refused or failed checked send, a copy of the app that has closed. A picker that is
 dismissed, a new recording that replaces words still waiting, a newer text over an older one, and switching dictation
 off with words waiting copy them too, with no note. "Cancelled", "Heard nothing", a paste and a successful send copy
@@ -624,8 +635,13 @@ on a worker through `DictHost::copy_text`, `dictation_ctl.rs`). Held by `nothing
 `a_refused_send_keeps_its_own_words_and_one_that_lands_after_switch_off_too` and
 `a_remote_send_with_no_machinery_answers_no_and_keeps_the_words` (`dictation_ctl.rs`), plus
 `a_paste_with_no_shell_in_front_goes_on_to_the_list_and_never_claims_it_typed` and
-`two_sends_in_flight_each_copy_their_own_words` (`service.rs`). Quitting the app while words wait is not covered: the
-process is ending.
+`two_sends_in_flight_each_copy_their_own_words` (`service.rs`). Since the 2026-12-15 dictation spec the in-tab notes
+are toasts with the same words, "No Claude session" became "No agent tab to send to" (Codex and agy tabs are listed too),
+and words held for a question (rule 1650) that end unsent are copied once: the tab closed, the agent ended, ten minutes,
+the toast's close button, a refused delivery, switching off, and quitting. Quitting copies every held text on the quit
+path before the window closes, joined with a blank line, with a 500 ms bound on the clipboard
+(`cancel_quit_and_switch_off_copy_every_held_text_once`, `dictation_ctl.rs`). Other words still waiting when the app quits
+are not covered: the process is ending.
 
 ## Agent claims and background work
 
@@ -2233,7 +2249,7 @@ authorization with `+[AVCaptureDevice authorizationStatusForMediaType:]` only (n
 silence, which would read as "Heard nothing"); never asked lets the open go ahead, and the system's own question then
 comes once, worded by the bundle's `NSMicrophoneUsageDescription` (phase 8's Info.plist). The Settings row says
 "Microphone access is off. Turn it on in System Settings > Privacy & Security > Microphone." when the page lists the
-microphones and when a Test is refused; the pill keeps Prism Terminal's words. Held by
+microphones and when a Test is refused; the toast above the chip keeps Prism Terminal's words. Held by
 `access_that_is_off_refuses_before_any_device_is_touched`, `the_authorization_status_means_what_apple_says`,
 `reading_the_access_asks_nothing_and_answers`, `access_that_is_off_names_the_settings_pane_and_nothing_else_is_a_problem`
 and `the_mac_microphone_records_from_input_only_and_never_asks_by_itself`. Source: macOS port phase 7 (2026-11-09).
@@ -2298,8 +2314,8 @@ Source: macOS port phase 7 (2026-11-09).
 known only to MediaRemote, private and closed to third-party apps since macOS 15.4; `MPRemoteCommandCenter` and
 `MPNowPlayingInfoCenter` are an app's own player; the media key only toggles (with nothing playing it would start
 music); scripting each player asks for Automation. So the Mac has no media port (nothing is ever paused), and the
-"Pause media while dictating" switch is drawn off and dimmed with "Not on a Mac: macOS lets no app pause another app's
-player and resume only that.", even when an import stored it on. Held by
+"Pause media while dictating" switch is drawn off and dimmed with "Not on a Mac. macOS cannot pause and resume one
+app's player." (rule 1741 wording), even when an import stored it on. Held by
 `where_media_cannot_be_paused_the_switch_is_off_and_says_why` (`crates/flare-settings/src/page/dictation.rs`) and the
 media tests. Source: macOS port phase 7 (2026-11-09).
 1081. **macOS: no engine child runs outside the reaper.** The Windows kill-on-close job is, on a Mac, a process group
@@ -3017,7 +3033,8 @@ by Flare's window (`CursorWindow`, `GlowWindow`, `ArrowWindow`); on the Mac `win
 recording stand-ins `WebCtl` starts with drew nothing, and the tag's name had no ink (no GDI). Now the Mac gives
 `WebCtl` its own shells (`flare_win::page_overlay`): each picture is an `OverlayView` (a view class of its own) in
 the window's content view, raised over every other subview on each frame, its layer's contents the same premultiplied
-BGRA bitmap Windows draws (`compose_cursor`, `edge_glow`, `compose_arrow`, at the window's backing scale), placed in
+BGRA bitmap Windows draws (since rule 1393 the shared `flare_surfaces::agent_glow` glow strips and pointer picture,
+painted every frame; `compose_arrow` for the arrows; at the window's backing scale), placed in
 points from the device pixels `WebCtl` gives (the content view's top left is the origin, the Mac has no HWND), faded
 by its alpha value and hidden when `WebCtl` hides it, so the glide, the ripple, the hold, the fade, Reduce motion and
 the band layout are the shared code's. The view answers nil to `hitTest:` and refuses first responder (both
@@ -3027,8 +3044,8 @@ draws an arrow on stays off on the Mac (rule 1124). Not under `--e2e`, where the
 `crates/flare-win/src/macos/page_overlay.rs`, `crates/flare/src/window.rs`. Held by
 `agent_overlay_is_click_through_on_top_and_follows_the_view` (`crates/flare-win/tests/appkit.rs`, a window never
 shown), the `page_overlay` unit tests (device pixels to points, flipped or not; the glow's bands tiling the page's
-rectangle; an empty picture or no view refused; the tag's ink) and `the_tag_is_an_orange_pill_with_the_name_readable_on_it`
-(now also on macOS). Source: Max on his Mac (2026-11-11).
+rectangle; an empty picture or no view refused; the tag's ink) and `the_label_is_a_small_dark_bubble_with_the_agent_s_name`
+(was `the_tag_is_an_orange_pill_with_the_name_readable_on_it` before rule 1393; also on macOS). Source: Max on his Mac (2026-11-11).
 1160. **macOS: the page drawn in the web panel has its own keys; only the app's chords and the second Escape come back
 to Flare, and Cmd+Shift+O and a click move the keys.** On Windows WebView2's own window takes every key and its
 accelerator hook hands the app's chords back (`app_takes`); on the Mac the page is a picture in Slint's `page-keys`
@@ -3849,15 +3866,42 @@ let go and ^U went out from the walked caret, deleting more than the selection (
 Option as Meta" on, an Option key without Ctrl is no typed text (`classify` takes the setting): Option+B, F and D go out
 as ESC and the letter and let the selection go, never erase it first; with the setting off Option still types (Option+2
 is @ on a Norwegian layout) and replaces the selection. Shift+Enter (rule 6) and the image
-key (rule 5) already did what Max asked and are unchanged. Codex, agy and a plain shell keep every key: Flare knows no
-other agent's editor keys. Native: `flare_term::prompt_keys` (`prompt_key_of`, `read_box`, `plan`, `message_scroll`,
+key (rule 5) already did what Max asked and are unchanged. A plain shell keeps every key.
+
+**Codex and Antigravity (agy) too** (Max, 2026-12-14: "agent hotkeys are still not working inside Claude Code and
+probably not other AI harnesses"). Each agent Flare can arm has a row of `AgentPrompt` (`prompt_keys.rs`): its marks, its
+box, where it wraps, its chips, its tall prompt, its words and the bytes of its editor's keys. `term_key` gives the armed
+agent to `prompt_key`; there is no `if` per agent. Every row is measured on the real program on Windows (Codex 0.177.4,
+agy 1.5.30), and `agent_keys.script` presses the keys there.
+
+- Codex: the mark is `›`, or `!` in shell mode. The box is rows with a background of their own, or two rules when the
+  terminal does not say its background colour. The caret is the terminal's cursor. The text is three columns narrower
+  than the window. Undo is F7 (its Ctrl+Z is the undo on Windows only).
+- agy: the mark is `>` or `!`, between two rules. The text has the same width. Its arrows walk through a chip's letters,
+  its Backspace takes the chip whole. Undo is Ctrl+_ in the encoded form: the plain byte did nothing.
+- **Never ^K to agy** (it approves a subagent's action). Never ^C, ^D, Enter, Tab or Escape to either.
+- With an empty prompt the selection keys go to the agent: Codex has its own use for Left and Shift+Left there.
+- Codex does not count the rows of a tall prompt out of sight. Flare takes 100 for clearing it; a prompt with more keeps
+  the rest.
+- Ctrl+Shift+Up and Down go to the agent: the mark of a sent message was not measured (that needs a model's answer).
+- The keys go to the agent as before in a picker, while Codex's file menu has Left and Right (`arrows-taken`), and in the
+  vim modes the screen shows (`vim-mode`). agy shows nothing in its vim NORMAL mode, so Flare cannot tell it there.
+- On a Mac: Codex's bytes are from its source, not measured. agy is not measured there; its undo starts with an Escape,
+  which clears its prompt if it is not understood, so on a Mac that key goes to agy as before.
+- Shift+Enter sends Codex ESC CR (Alt+Enter): the backslash and CR of before left the backslash in the prompt.
+
+Held by `flare-term/tests/agent_box.rs`, `agys_undo_is_its_own_on_a_mac` (`prompt_keys.rs`), `every_prompt_key_works_in_codex_and_agy` (`ui_tests/term.rs`),
+`ctrl_a_selects_a_recorded_codex_or_agy_prompt` (`appctl.rs`) and, by hand after an update of the agent,
+`every_prompt_key_works_in_the_real_codex` and `_agy` (`agent_record.rs`).
+
+Native: `flare_term::prompt_keys` (`prompt_key_of`, `read_box`, `plan`, `message_scroll`,
 `prompt_key_label`), `Emulator::{prompt_lines, marked_rows, sel_cells}`, `TermUi::{prompt_key, message_key,
 prompt_tick}`, the check in `AppCtl::term_key`; Settings lists the keys on the Flare hotkeys sheet (rule 1262). Held by the
 `prompt_keys` unit tests, `the_prompt_keys_are_no_chords`, `the_mac_prompt_keys_are_no_chords`,
 the hotkeys sheet's tests (rule 1262) and the UI tests
 `ctrl_a_selects_the_claude_prompt_and_typing_replaces_it`,
 `shift_arrows_grow_the_highlight_and_it_survives_the_agents_repaint`,
-`the_prompt_keys_are_claudes_only_and_only_with_agent_hotkeys_on` and
+`the_prompt_keys_are_the_armed_agents_and_only_with_agent_hotkeys_on` and
 `ctrl_shift_up_and_down_step_through_your_messages`. Source: Max, 2026-11-14.
 
 ## File links: fallback folders (2026-11-14)
@@ -4574,7 +4618,9 @@ and `no_error_keeps_todays_look_and_the_error_does_not_move_the_box`. No line un
 `the_secret_box_ends_at_cancel_with_no_line_under_it` (`ui_tests/secret_error.rs`, both looks, every scale) and the
 e2e `brand` scenario (the box ends 16 px under Cancel). Source: Max, 2026-11-15, and 2026-11-16 for the line's removal.
 
-1269. **The folder menu leaves out the folders of open tabs.** Max, 2026-11-15: the New tab button's folder menu (and
+1269. **The folder menu leaves out the folders of open tabs.** (Amended by rule 1470 on 2026-12-05: this holds only
+while Settings > Terminal > "Hide folders open in a tab" is on; it is off by default, and then open folders are listed.)
+Max, 2026-11-15: the New tab button's folder menu (and
 the strip's right-click on +) listed folders that already had a terminal tab. Now, when the menu opens, an unpinned
 recent or starter folder that an open local shell tab is in is not listed. (Amended by rule 1357 on 2026-11-21: a pin
 with an open tab is left out too; it used to always stay.) Two spellings of one folder match: a trailing slash, either slash, the `\\?\` prefix and, on Windows, any
@@ -4943,7 +4989,8 @@ with the same TXT name, system and port, are one computer: the one without the s
 proof, so a copy is never tried first) (`merge_nearby` in `flare/src/pairing.rs`). Another port, another system or a suffix that is not a number
 stays apart. Held by `a_computer_found_twice_after_a_name_conflict_shows_once` (`flare/src/pairing_tests.rs`). Source:
 Max, 2026-11-18.
-1298. **Older recents fill the folder menu's spots that open tabs leave.** Max, 2026-11-18: "the new tab right click
+1298. **Older recents fill the folder menu's spots that open tabs leave.** (Amended by rule 1470 on 2026-12-05: only
+while hiding open folders is on, and "the newest five" is now the Recent folders shown count, 1 to 30.) Max, 2026-11-18: "the new tab right click
 menu only shows choose a folder on this machine or the mac, no recent folders". His `flare.recentRoots` held twelve
 folders, and the seven newest each had an open tab. Rule 1269 took the newest five first and then hid those with a
 tab, and a hidden folder's spot stayed empty, so all five spots were empty and only "Choose a folder…" and the
@@ -4998,7 +5045,8 @@ typed into, so that tab got an older conversation, or a plain shell when the fol
 tab saves `"session"`: the id its hooks (or its resume) named, or `"new"` when none was named and the tab's shell started with the hooks on
 (the `+sid` hooks name the session with the first message sent, so nothing was sent). The hooks state is the one the
 tab's shell started with (`TabHost::hooks_on_in`), not the setting now: a shell started before the hooks were switched
-on has no hooks, so its used session would read as unused. On restore a saved id is resumed
+on has no hooks, so its used session would read as unused. Note (2026-12-04): the hooks are always on since the
+Exact status switch was removed (rule 58's note), so a shell starts without them only when no plugin folder was found. On restore a saved id is resumed
 only when its transcript in that folder holds a user message (`claude_session_used`: streamed line by line, stops at
 the first `"type":"user"` line that is not `isMeta`, at most 1 MB, on the restore worker; a first message the cap cuts,
 such as one with pasted images, counts by its head, where Claude writes `type` before `message`) and no tab before took it;
@@ -5017,7 +5065,7 @@ SESSION_NEW}`, `TabModel::set_session`, `AppCtl::session_to_save`, `flare_agent:
 `resolve_restore_asks_the_lookup_whether_the_saved_session_was_used`, `saved_keeps_a_claude_tabs_session_only`,
 `a_session_is_used_only_when_its_transcript_holds_a_user_message`, `the_user_message_scan_is_bounded`,
 `a_first_message_longer_than_the_cap_still_counts`, `a_tab_started_with_the_hooks_off_never_saves_new`,
-`a_new_shell_gets_the_plugin_while_the_setting_is_on`,
+`every_new_shell_gets_the_plugin_whatever_is_stored`,
 `accepts_the_new_claude_marker_and_nothing_near_it`, `the_new_claude_marker_starts_plain_claude_on_every_windows_shell`,
 `a_restored_zsh_or_bash_tab_resumes_claude_through_the_login_shell`,
 `the_claude_lookup_says_a_session_is_used_only_with_a_user_message`,
@@ -5181,7 +5229,8 @@ an extra button, a sideways wheel or a malformed report is still dropped. `remot
 a button that fits it, `col` under 1000 and `row` under 500, no other field; else `bad_params` and nothing of the call
 is typed), and the viewer leaves out a cell past those limits before it sends. The host writes it with `encode_mouse` and
 its own tab's modes, only while its program asked for mouse reports and its tracking mode reports that event, and only
-for a cell inside its grid; a wheel is a wheel report and never scrolls the host's view. A press or a release counts as
+for a cell inside its grid; a wheel is a wheel report and never scrolls the host's view (how many reports a notch is, over a Mac's Claude: amended
+by rule 1616). A press or a release counts as
 the remote typist's typing (rule 282); a motion or a wheel is only a report (rule 9). Motion cannot flood the link: a
 motion right after a motion with the same button and modifiers takes its place in the tab's outbox, and the link sends
 a call of motion alone at most once each 40 ms (`MOTION_GAP`, half the 50 calls a second), the last place always sent.
@@ -5504,6 +5553,9 @@ counts a takeover (`device_state` says `took_over_last`); `flare-mcp` tells the 
 
 1321. **The agent's touches show as a finger dot, a tap ripple, a swipe trail and a keyboard badge, with the edge glow;
 drawn by Slint over the picture, never in `device_look`, and gone at once on takeover, close, tab behind or minimise.**
+(Changed by rule 1393, 2026-12-08: the dot, its ring ripple and the glow are now Flare Browser's pointer and turn glow,
+the glow follows the agent's turn and stays on the person's touch; the trail and the badge are as below. The text below
+is the rule as first written.)
 Max, 2026-11-16 (issue #248, "Touch indicators"). Device panel PR 5: `flare_device::indicator::Indicators` (pure, clock
 injected) is the web panel's agent cursor and border in device points: a 44 pt disc in `#fe8f34` at 35% with a 2 pt
 ring at 80% and the agent's name beside it (`web_ctl::cursor_tag`), gliding to each touch with the agent cursor's timing
@@ -5601,7 +5653,9 @@ fake `security` and `codesign`. Held by `the_mac_stage_script_refuses_a_bundle_t
 `the_mac_stage_script_signs_with_the_keychains_developer_id_and_prefers_the_owners_team` and
 `the_mac_stage_script_refuses_to_build_ad_hoc_unless_allowed` and
 `the_mac_stage_script_refuses_a_partly_signed_or_broken_developer_id_bundle` (`crates/flare-update/tests/stage_script.rs`).
-1344. **The dictation pick card never leaves the top of a short screen.** Audit #18 (issue #306): a pick face is
+1344. **The dictation pick card never leaves the top of a short screen.** (Amended 2026-12-15 by the chip spec: the
+picker is 2 + 12 + 30 per row + 20 per group line tall in a window 50 px taller, with no title, words or hint; the cap
+and the scroll stay, held by the same two tests.) Audit #18 (issue #306): a pick face is
 196 + 48 per row + 30 per group tall, and `bounds_for` put it 16 px above the work area's foot with no floor, so 9 rows
 on a short screen pushed the title and the heard words off the top or onto the monitor above. `bounds_for`
 (`crates/flare/src/dictation_widget.rs`) now caps the height to the work area and keeps the top at or under its top.
@@ -5742,7 +5796,8 @@ fits is laid out and behaves exactly as before. The wheel reaches the last row. 
 `a_menu_taller_than_the_window_is_capped_and_scrolls_to_its_last_row`, `a_tall_dropdown_stays_in_the_window` and
 `a_flyout_taller_than_the_window_is_capped_and_scrolls` (`crates/flare/src/ui_tests/menus.rs`). Source: audit report
 `research/audit/2026-11-18-flare-full.md`, 2026-11-20.
-1357. **The + menu is this PC, then the machines, then a rule and this PC's recents without a tab.** Max, 2026-11-21,
+1357. **The + menu is this PC, then the machines, then a rule and this PC's recents without a tab.** (Amended by rule
+1470 on 2026-12-05: "without a tab" only while hiding open folders is on; off by default.) Max, 2026-11-21,
 with a screenshot of the New tab folder menu: "move the remote option to be the second option 1 this pc 2 remote |
 recent folders, excluding ones that are open. only recents from this pc". His menu listed five pinned folders that all
 had an open tab, then remote folders, then the machine last. Now the menu is "Choose a folder…" (this PC), then right
@@ -6104,14 +6159,15 @@ the same key. No entitlement is needed: Flare is hardened, not sandboxed. Held b
 
 ## Claude sessions in all tabs (2026-11-28)
 
-1380. **The "Claude sessions" rows act only on tabs they can act on, and are left out with none.** A tab's menu has
-"End Claude session" while Claude Code (not Codex or agy) runs there, "Start Claude" while the shell waits at its
-prompt with no agent, and the "Claude sessions" flyout with "End all Claude sessions (N)" and "Start Claude in all
-tabs (N)". There is no restart row (Max, 2026-11-28). A tab counts only as a local shell tab of this window with a live
-shell (never a remote or hidden one). Start needs the poll to have looked and a prompt report after the last key typed.
-A row with N = 0 is left out, the flyout with both. No tab is ever closed and no shell process is touched. Held by
-`each_row_touches_only_its_own_tabs`, `the_rows_show_counts_and_nothing_acts_on_zero_tabs`,
-`the_rows_follow_the_tabs_and_show_their_counts`, `nothing_to_act_on_shows_no_row` and `a_closed_tab_drops_its_job`.
+1380. **The session rows act only on tabs they can act on.** End and Compact act where Claude Code (not Codex or agy)
+runs, Start where the shell waits at its prompt with no agent. There is no restart row (Max, 2026-11-28). A tab counts
+only as a local shell tab of this window with a live shell (never a remote or hidden one). Amended 2026-12-13 (rule 1581): "Compact session" is the one row a remote Claude tab
+can use, and only through its host (`remote.compact`); a hidden session is compacted only by that request, never by an
+End or a Start. Start needs the poll to have
+looked and a prompt report after the last key typed. Ending, compacting and starting never close a tab nor touch a
+shell process. Where the rows live and how they show "none" is rule 1720 and 1721 (2026-12-18; before, the tab menu
+held "End Claude session", "Start Claude" and a "Claude sessions" flyout). Held by `each_row_touches_only_its_own_tabs`,
+`the_tab_rows_follow_the_tabs_state`, `the_rows_follow_the_tabs_and_show_their_counts` and `a_closed_tab_drops_its_job`.
 Source: Max, 2026-11-28.
 
 1381. **Ending types `/exit` and a separate Enter, only into an idle Claude with an empty prompt box; starting types
@@ -6136,13 +6192,140 @@ the line is not made for. Held by `the_typed_start_line_resumes_a_known_session_
 `a_shell_that_never_comes_back_is_given_up` (an end whose shell shows no prompt in 15 s is given up). Source: Max,
 2026-11-28; review 2026-11-28.
 
-1382. **A busy Claude asks once: Cancel, Wait (the default), End now.** "N sessions are working". Cancel does nothing,
+1382. **A busy Claude asks once before an End: Cancel, Wait (the default), End now.** "N sessions are working". Cancel does nothing,
 the idle tabs included. Wait ends each busy tab as soon as it is idle, with no time limit. End now sends Escape once
 to each busy tab, looks again after 800 ms, and gives a tab 60 s to come to rest, then leaves it running. The dialog's
 third button exists only for this question; downloads and app-link questions wait behind it. Held by
 `wait_ends_each_busy_claude_when_it_next_goes_idle`, `end_now_interrupts_first_and_gives_up_on_a_turn_that_never_rests`,
 `a_busy_claude_asks_and_cancel_does_nothing`, `wait_ends_the_busy_claude_once_it_rests`,
 `end_now_interrupts_then_ends` and `a_third_button_is_the_default_and_tab_walks_the_row`. Source: Max, 2026-11-28.
+
+
+## Remote Control rows (2026-12-11)
+
+Spec `docs/superpowers/specs/2026-12-11-remote-control-flyout-design.md`, mockup variant 3 picked by Max on 2026-12-11.
+The rows moved with the merge of 2026-12-20: Max's newer decision of 2026-12-17 and 2026-12-18 (rules 1720 and 1721)
+puts what acts on all sessions in the Flare mark's menu and a tab's own actions in its "Manage session" flyout.
+Every screen string is MEASURED (plan step 0, Claude Code 2.1.345, fixture
+`crates/flare-agent/tests/fixtures/remote_control_screens.json`).
+
+1520. **The "Remote Control" row and its flyout.** The Flare mark's menu (rule 1721) has "Remote Control" after "Close all
+sessions", with the hint "N of M" (N on, M listed); with no Claude session it is greyed with "None running" and has no
+flyout. Its flyout: "All sessions", then one row per local Claude tab of this window (the tabs "End all sessions" counts,
+in strip order, labelled as the strip labels them). A local Claude tab's "Manage session" flyout (rule 1720) ends in one
+tick, "Remote Control", for that tab only; its label never becomes the tab's title. Other tabs have no such row.
+Each row has a tick box in the icon slot and a word only for progress or trouble ("Turning on", "Turning off", "Waits
+until idle", "Failed"). No icon on tabs and none in the rows. The rows a menu has are fixed when it opens. Held by
+`the_remote_control_row_counts_on_and_listed_sessions`, `only_local_claude_tabs_are_listed`,
+`no_claude_session_greys_the_remote_control_row`, `the_rc_paths_round_trip`, `a_tabs_own_tick_is_in_manage_session`,
+`a_tabs_own_tick_turns_only_that_tab`, `the_remote_control_rows_are_drawn_in_both_menus`,
+`the_flyout_lists_each_claude_tab_with_its_box`, `menu_tick_box_draws_each_state_at_every_scale`,
+`menu_tick_draws_at_full_size_at_every_scale` and `menu_hint_tones_use_their_ink`. Source: Max, 2026-12-11.
+
+1521. **The state is read hook first, screen second, and an unread state types nothing.** In order: the fullscreen
+header, read only on the alternate screen (its three logo rows at the top, the last ending ` · /rc` or
+` · /rc connecting…`, or whole with no `/rc` text and room for the longest suffix, which is `Off`); the selected
+`/remote-control` slash row or the status panel; the result row right under a transcript `❯ /remote-control` with
+nothing after it; the runner's own measured result until a newer hook report, in the Claude session it was read in
+only; the turn hooks' report (`rc=1` or `rc=0` from UserPromptSubmit and Stop: whether
+`CLAUDE_CODE_BRIDGE_SESSION_ID` is set, never its value, counted only for the tab's current Claude session). With none,
+the row is greyed, disabled, with no word (Max's Q2). Text inside the conversation never counts. Held by
+`each_measured_state_reads_as_itself`, `no_header_or_footer_reads_unknown`, `off_needs_the_row_that_would_carry_rc`,
+`a_narrow_tab_reads_unknown_not_off`, `a_reply_that_mentions_rc_active_is_not_the_state`,
+`the_result_row_counts_only_right_under_its_echo`, `the_reading_takes_the_screen_then_the_newest_report`,
+`unknown_state_types_nothing`, `the_bridge_flag_is_read_only_from_a_turns_signal`,
+`the_turn_hooks_say_remote_control_on_or_off_never_its_id`, `the_hook_reports_remote_control_for_its_own_session_only`,
+`the_screen_rows_are_the_live_screen_only`, `an_unknown_tab_is_greyed_and_gets_nothing` and
+`the_hook_report_reads_when_the_header_is_gone`, `a_header_off_the_alternate_screen_is_no_reading`,
+`a_result_counts_only_in_its_own_session` and `a_failure_goes_with_its_session`. Source: Max, 2026-12-11 (hook first,
+screen second).
+
+1522. **A tick types `/remote-control` and a separate Enter only into an idle Claude read off, with an empty box.**
+Never into a tab narrower than the 140 columns step 0 measured (the row is greyed), and never once the shell reported
+its prompt (a stale Claude mark). The Enter comes 300 ms later and only once the box shows exactly `/remote-control` and the selected slash row reads
+"Control this session from your phone or claude.ai/code" (given up after 2 s more with no Enter). A question box, a
+draft, no box, or a state that changed while it waited types nothing ("Failed" for a draft, no box or an unread
+state). The connect is watched for 30 s. A slash row that reads "Disconnect Remote Control" (on after all) gets the
+Enter and then Enter on `❯ Continue` only, which changes nothing. Claude's first-use question gets no key. Held by
+`a_tick_types_only_into_a_known_off_session`, `an_active_session_is_never_typed_into_by_a_tick`,
+`the_enter_waits_for_the_echo`, `a_question_after_the_command_holds_the_enter_back`,
+`a_draft_or_no_box_types_nothing_and_shows_failed`, `the_state_changed_while_queued_so_nothing_is_typed`,
+`the_connect_is_watched_until_active_or_failed_or_timeout`,
+`the_connected_panel_after_a_tick_is_closed_with_the_measured_key`, `the_first_use_dialog_gets_no_key`,
+`a_tick_types_the_command_then_enter_after_the_echo`, `a_tick_walks_the_fixture_screens`, `a_narrow_tab_types_nothing`,
+`a_narrow_tab_gets_no_key`, `a_stale_claude_mark_with_the_shell_prompt_types_nothing` and
+`a_reply_that_quotes_the_first_use_words_is_no_dialog`. Source: Max, 2026-12-11.
+
+1523. **An untick walks the measured panel one screen-checked key at a time.** `/remote-control`, then Enter only with
+the slash row "Disconnect Remote Control", then Up (`ESC [ A`) with `❯ Continue` up, Up with `❯ Show QR code` up, and
+Enter with `❯ Disconnect this session` up; each key only once its own screen shows exactly as measured (the whole
+panel: edge, title, text, the three choices in order, the footer), at least 120 ms apart. Any other screen in time: no
+more keys at all, and the row shows "Failed" (after an Up the screen may still show `❯ Continue` while the Up is on its
+way, so an exit Enter could land on another choice; the panel may stay up for Max). A slash row that reads "Control
+this session..." (off already) never gets its Enter: it would connect, and the command stays in the box (crumb
+outcome `left-in-box`). The disconnect is watched
+for 10 s. No `n`, Escape or Backspace is ever sent. Held by `an_untick_presses_each_panel_key_only_after_its_screen`,
+`a_panel_that_does_not_match_gets_no_disconnect_key`, `an_untick_never_presses_enter_on_the_connect_row`,
+`the_untick_is_watched_until_off`, `the_panel_steps_match_only_the_measured_screens`,
+`the_slash_row_names_its_direction`, `the_fixture_keys_are_the_measured_ones`, `the_keys_written_are_the_measured_bytes`,
+`an_untick_walks_the_measured_panel` and `an_untick_walks_the_fixture_screens`.
+Source: Max, 2026-12-11 (Q6: untick only with fixed, screen-checked keys); step 0 round 2.
+
+1524. **One job a tab; a busy session waits with no interrupt; a click cancels a waiting job.** A busy Claude shows
+"Waits until idle" for as long as the tab lives (Max's Q5); a click on that row cancels it with no key. A second click
+while a job types never types a second `/remote-control`. "End all" cancels a tab's Remote Control job that only waits;
+a tab whose job has typed the command or is in the status panel is left out of the End (crumb `claude-session-end`,
+outcome `skipped-remote-control`). No Remote Control job starts in a tab whose `/exit` is under way (a compact: rule 1799). A tab that closes
+or stops running Claude drops its job; a closed tab's row stays greyed in an open menu, typed into by nothing.
+Each finished job writes one `claude-remote-control` crumb (tab, on or off, outcome), never the bridge id. Held by
+`a_busy_session_waits_until_idle_with_no_interrupt`, `a_second_click_cancels_a_queued_job_and_types_nothing`,
+`a_second_click_never_types_twice`, `a_closed_tab_drops_its_job`, `a_busy_tab_shows_waits_until_idle_and_acts_when_idle`,
+`end_all_cancels_a_queued_remote_control_job`, `end_all_takes_only_a_waiting_job`,
+`end_all_leaves_a_tab_whose_remote_control_job_is_typing` and `a_tab_closed_under_the_open_menu_gets_nothing`. Source:
+Max, 2026-12-11.
+
+1525. **"All sessions".** Its box is ticked when every row that can act is on, half when some row is on, empty when
+none is; its hint is "N of M on" with the "Remote Control" row's numbers (M counts every listed session, Max's Q4, a
+closed tab's greyed row in an open menu included). A
+click ticks every acting row that is off, or unticks them all when every acting row is on. Greyed rows and rows with a
+job are never touched; with no acting row it is disabled. No confirm. Held by
+`all_sessions_ticks_the_off_ones_or_unticks_when_all_are_on`, `all_sessions_never_touches_greyed_rows` and
+`all_sessions_ticks_every_off_tab_once`. Source: Max, 2026-12-11.
+
+1526. **A context menu has at most two flyout levels.** The second flyout hangs from a flyout row of the first by the
+same rules (6 px overlap, flips left at the right edge, under or over its row when no side fits as rule 1331, capped
+and scrolling as rule 1333), and the 300 ms grace period covers each level: leaving a first-level row closes the
+second after it, leaving to a plain panel row closes both. A flyout row inside the second level opens nothing and
+draws no chevron. Escape, a press outside, a blur and every open reset both. No menu of Flare's has a second level since
+2026-12-20 (the Remote Control rows moved, rule 1520); the pointer opens it, the keys (rule 1724) enter the first only. Held by
+`there_are_two_flyout_levels_and_never_three`, `the_second_flyout_sits_beside_the_first_overlapping_6_px`,
+`the_second_flyout_flips_left_at_the_right_edge`, `the_second_flyout_stacks_when_no_side_fits`,
+`the_second_flyout_caps_and_scrolls`, `leaving_a_level_one_row_closes_level_two_after_the_grace_period`,
+`escape_closes_both_levels` and `a_nested_flyout_row_shows_its_hint_and_chevron`. Source: spec section 9.
+
+1527. **Keep-open rows act and leave every open panel up; rows update in place.** A Remote Control row's pick does not
+take the menu: it acts, and the open menu's Remote Control rows are written row by row on the existing model (label,
+hint, tone, box, disabled and the keys' links of rule 1724 only), at once on every pick, key typed or job let go, and for plain terminal output at
+most every 100 ms (a timer writes the last of it). A tab that closes or leaves Claude keeps its row, greyed. The other
+rows' counts refresh on the next open. Held by `a_keep_open_row_in_the_second_flyout_leaves_all_three_panels_up`,
+`rows_set_in_place_keep_both_flyouts_open`, `a_refresh_changes_the_rows_in_place`,
+`a_tick_types_the_command_then_enter_after_the_echo`, `the_keys_tick_a_session_and_walk_on` and
+`a_click_on_a_session_row_keeps_the_flyout_open` (the real window's own pick). Source: spec 3.4.
+
+1799. **A Remote Control job and every other thing that types into Claude take turns.** (2026-12-20, the merge of #387
+with #389, #414, #415 and #419.) While a tick or untick waits or types in a tab, a Compact picked there is queued and goes
+after it, and an account move (rule 1544) waits (log word `remote-control-under-way`); nothing joins the command and the
+move is not lost. While a Compact or an End, queued or typed, has the tab, its Remote Control row shows the state, greyed,
+and a click or "All sessions" types nothing there. A live switch without the relay (rule 1730) ends no tab and leaves a job
+under way alone. To dictation (rule 1798) a tab whose job has typed, or whose status panel or first-use dialog is up, is one
+that asks: words wait, and no Enter lands on a panel choice. The slash row and the result row are found above the prompt box
+with the prompt readers' own box finder, so a named session (rule 1795) reads the same. A turn hook's report and a measured
+result belong to one Claude process: both go when the agent leaves or the tab gets a new shell, the same session resumed
+included. A tab never inherits `CLAUDE_CODE_BRIDGE_SESSION_ID` (a Flare started from a Claude on Remote Control would read
+every tab as on). Held by `a_compact_and_a_tick_never_share_the_box`, `a_compact_waits_for_a_remote_control_job`,
+`an_account_move_waits_for_the_tick`, `a_live_switch_leaves_a_tick_under_way_alone`,
+`dictation_waits_while_a_tick_types_or_the_panel_is_up`, `a_named_sessions_box_reads_the_same`,
+`the_hook_reports_remote_control_for_its_own_session_only` and `never_passes_on_another_sessions_identity`.
 
 
 ## Panel launcher and "Open in" (2026-11-24)
@@ -6350,3 +6533,2790 @@ idle sleep stays the keep-awake's (rules 296, 1302); under `--e2e` a counter sta
 options checked on macOS only) and `the_host_holds_app_nap_off_while_a_remote_viewer_follows_a_tab`
 (`ui_tests/agent_flows/remote_flows.rs`). Source: Max, 2026-11-28 ("when i type since it uses ssh, theres a big
 delay"; step 1 approved: measure and quick wins, no push protocol).
+
+## The sidebar quick view's feed (2026-11-30)
+
+1400. **`flare-mcp --status-line` passes on only the limits and the context, prints nothing, exits 0 and never holds the status
+line.** It reads at most 64 KiB of the status line's JSON and sends one `usage.report` with `rate_limits.five_hour`
+and `.seven_day` (`used_percentage`, `resets_at`, as `five_hour` and `weekly`), percentages clamped to 0 to 100; every
+other key (session id, transcript path, folders, model, costs) stays in the process. Since 2026-12-12 it also sends
+`context_window.used_percentage` as `context` (null as null) for the tab menu's "Compact" row (rule 1531). Outside a Flare tab (no tab token) it returns at once; each connect or
+answer waits 250 ms and the whole run is capped at 300 ms; the same numbers within 2 s are not sent again (a note per
+tab under `%TEMP%\flare-mcp`, named by a hash, never the token). Held by the tests in `flare-mcp` `status_line.rs` and
+`the_status_line_feed_reports_to_its_tab_and_prints_nothing` (`tests/stdio.rs`). Source: issue #354, spec
+`docs/superpowers/specs/2026-11-30-sidebar-quick-view-design.md` (Max approved 2026-11-30).
+
+1401. **Only a tab's own token reports usage, for that tab.** `usage.report` lives in its own namespace (`usage`) that
+no permission opens, so no plugin (`decorate` included), protocol 1 mod, remote link or bridge reaches it; the
+dispatcher also turns away every grant but the agent's, and takes the tab from the token, never from the call.
+Held by `only_the_agent_and_the_app_report_usage` (`flare-ctl` `grant.rs`),
+`usage_report_is_vetted_and_only_a_tabs_own_token_sends_it` (`ctl_app.rs`) and the namespace tests in `grant.rs`.
+
+1402. **Limits are the account's, and a passed reset reads as unknown.** The window keeps the newest 5-hour and weekly
+readings from any tab, in memory only. A report's `context` is kept per tab, apart, for the tab menu only (rule 1531),
+never as a limits reading. A missing or null field keeps the last value; a limit whose `resets_at` has passed
+reads as none until a new reading. Reset times more than 8 days ahead or an hour back are dropped. Held by the tests in
+`usage_feed.rs`.
+
+## The sidebar quick view's card and popover (2026-11-30)
+
+1403. **The quick view is a fixed-height item between the plugin sections and the foot.** `quick-box` in
+`TabSidebar`'s `VerticalLayout` takes the card's own height (10 padding; its sections' rows from `card_layout`: 20 per
+Bars row and 8 between, 46 per row of dials, a 1 px rule with 9 either side between two sections) plus 4 above and 8
+below, and nothing while hidden. A taller card (v2, many items ticked) takes at most half of what the find box, the
+plugin sections and the foot leave and scrolls inside; the tab list (`flick`) stays the only stretch item and still
+scrolls to its last row with 30 tabs, and the plugin sections keep their 45 percent cap. Held by
+`the_card_sits_above_the_foot_and_the_tab_list_keeps_the_rest`, `a_tall_card_keeps_half_and_the_tab_list_still_scrolls`
+and `the_plugin_sections_keep_their_45_percent_with_the_card` (`ui_tests/quick_view.rs`, the last two with ten items
+ticked).
+
+1404. **The quick view shows only with the switch on, vertical tabs, an open sidebar and a ticked item; the last ticked
+item cannot be unticked.** `flare.quickview.on` (default on) is Settings > Agents > Claude Code > Usage in the sidebar;
+with horizontal tabs the row is greyed, drawn off, cannot be pressed and says why, the action refuses the change and the
+stored choice is kept. A collapsed sidebar (revealed on a hover too) draws no card. The ticks live in
+`flare.quickview.sections` (rule 1414); the last item the card draws, over all its sections, stays ticked (its box
+faint), so the card can always be clicked again; when nothing ticked can be drawn here (all from a newer Flare, or not
+readable on this machine) the usage section's default ticks join. A section with nothing ticked draws nothing. Held
+by `usage_in_the_sidebar_is_greyed_with_horizontal_tabs`, `the_quick_view_switch_changes_only_with_vertical_tabs`,
+`find_the_quick_view_switch` (`flare-settings`), `the_card_hides_collapsed_switched_off_or_empty`,
+`the_card_hides_with_the_switch_off_or_horizontal_tabs_and_the_popover_closes`,
+`the_popover_writes_ticks_and_each_sections_style`, `the_last_drawn_item_is_locked_and_a_tick_keeps_the_rows` and
+`unreadable_items_are_left_out` (`quick_items.rs`).
+
+1405. **The card has no header or buttons; the whole card opens the popover.** A click, Enter or Space on the card opens
+"Show in the sidebar" right of the sidebar with its foot on the card's; a press outside (the card included, so a second
+click closes it), Escape or a layout switch closes it. Its flag joins `overlay-open` (`Overlay::QuickView`), and it is
+open only while its card shows. Its rows keep their order on a tick (the box flips in place, so a second Space or click
+undoes the first), and its two lists are models changed row by row, so a reading every 2 s never ends a drag. Keys: Up
+and Down walk the items (passing the section headings), Space and Enter tick, Alt+Up and Alt+Down move the item inside
+its section, Alt+Shift+Up and Alt+Shift+Down move its section (rule 1412); the grips drag; the card follows the
+popover's order. Held by `a_click_enter_or_space_on_the_card_asks_for_the_popover`,
+`a_second_press_on_the_card_closes_the_popover_and_does_not_open_it_again`, `escape_and_a_press_outside_close_the_popover`,
+`the_keys_walk_the_items_tick_and_move`, `a_grip_drag_reports_start_moves_and_release` (`ui_tests/quick_view.rs`),
+`the_keys_move_an_item_and_a_section_with_the_glide` (`appctl/tests/quickview_tests.rs`),
+`the_last_drawn_item_is_locked_and_a_tick_keeps_the_rows` (`quick_items.rs`) and
+`every_overlay_turns_overlay_open_on_and_off_again` (`ui_tests/panel.rs`).
+
+1406. **Ticks and value turn warn at 80 percent and danger at 95, from theme tokens.** `Theme.warn` and `Theme.danger`
+are Flare inks (`--f-warn`, `--f-danger`, `agent_colours::quick_tones`): the theme's yellow (else the amber) and the
+Failed mark's red, each held at 4.5:1 on the sidebar and apart from each other on every preset. The count of agents
+never turns warn, and a tab with a question or a failure, or a hidden session, is never counted as working
+(`agents_working_leaves_out_questions_failures_and_hidden_sessions`). A limit with no reading or a passed reset shows "–" with no ticks lit. Held by
+`the_quick_view_tones_read_on_the_sidebar_of_every_preset` (`flare-theme`), `applying_a_theme_sets_every_slint_token`,
+`the_ticks_light_in_5_percent_steps_and_turn_warn_at_80`, `warn_from_80_and_danger_from_95` and
+`a_limit_whose_reset_passed_shows_the_dash`.
+
+1407. **A PC number is sampled only while an item that shows it is visible.** The worker (`pc_stats.rs`, rule 34)
+reads every 2 s only the items the card shows, or every item the popover lists while it is open (a bit set the window
+changes without restarting the worker, so the deltas carry on), and stops when there is none; a reading that comes
+after the stop is dropped. RAM and CPU: Windows `GlobalMemoryStatusEx` and `GetSystemTimes`; macOS
+`host_statistics64`, `host_statistics` and `sysctl hw.memsize`; the other readers are rule 1417's. Held by
+`the_pc_sampler_reads_only_what_shows` and the tests in `pc_stats.rs`. Source for 1403 to 1407: issue #354, spec
+`docs/superpowers/specs/2026-11-30-sidebar-quick-view-design.md` (Max approved 2026-11-30).
+
+## The sidebar quick view's account source (2026-11-30)
+
+1408. **The account source is always on; it asks only while the card shows.** There is no switch (2026-12-04: the
+owner asked for it always on; the Settings row "Read limits from your Claude account", `flare.quickview.api` and the
+popover's "Read from your account" link are gone, and a stored value is ignored). The worker (`usage_api::ApiPoller`)
+runs only while the card shows; no thread starts while the card is hidden or under `cfg(test)` (tests inject a
+fetcher); an answer that comes after it stopped is dropped. Held by
+`off_means_no_worker_and_a_restart_keeps_the_floor` (`usage_api.rs`), `the_account_is_asked_only_while_the_card_shows`
+and `a_failed_try_says_why_and_a_late_answer_is_dropped` (`quickview_tests.rs`).
+1409. **Claude Code's token is read-only and goes only into one request header.** Flare reads
+`claudeAiOauth.accessToken` (and `expiresAt`) from `<CLAUDE_CONFIG_DIR or ~/.claude>/.credentials.json`, on macOS from
+the keychain item "Claude Code-credentials" first, and never refreshes, writes, logs, prints or stores it. It lives in
+`usage_api::Token` (its `Debug` says `Token(hidden)`, no `Display`) only for the request, and is sent only as
+`Authorization: Bearer` to `https://api.anthropic.com/api/oauth/usage` with no redirect followed. Failures are unit
+variants (no serde or ureq error text is ever formatted, since it can quote the input), and `main` wraps the logger in
+`usage_api::NoRawHttpLog`, which drops `ureq_proto`'s debug and trace records (raw request bytes) whatever `RUST_LOG`
+says. An expired token is never sent. Held by `raw_http_traces_never_reach_the_log`,
+`the_token_never_appears_in_any_debug_or_error`, `an_expired_or_missing_login_makes_no_call`,
+`the_token_is_read_unless_missing_or_expired` and `the_request_carries_the_token_only_in_its_header` (`usage_api.rs`).
+
+1410. **The account is asked every 2 minutes at most, backs off, and never twice within 60 s.** At once when switched
+on or when the card appears, then every 120 s; on a popover open when the newest reading is over 30 s old. 429, 5xx or
+an answer that is not the usage: 10 minutes. 401, 403, no login or an expired one: when the credentials file changes, or
+5 minutes. A network error: the next 120 s tick. The 60 s floor holds against every one of these, also across a stop and
+a start (the `Pacer` is the window's, shared with each worker, and a try is claimed before its request; Flare runs one
+window per process and one process per user, so this is per PC user). Held by
+`the_backoff_timings` and `off_means_no_worker_and_a_restart_keeps_the_floor` (`usage_api.rs`).
+
+1411. **The newest limits reading wins whichever source gave it, and the popover names it.** An account reading
+(`five_hour`, `seven_day`, percent clamped, reset times outside the window of rule 1402 dropped) goes into the same
+limits as a `usage.report`; a null keeps the last reading until its reset passes. A 200 with both limits null still counts as asking the account. The popover no longer names the source
+(rule 1416: no foot while the limits read fine); with the source on and its last try failed, the foot says why; "How
+to set it up" shows only with no reading at all, "Read from your account" with no reading while the source is off.
+Held by `the_newest_reading_wins_whichever_source_it_came_from` (`usage_feed.rs`),
+`the_fixture_reads_weekly_5_and_its_reset_in_unix_seconds`, `nulls_bad_fields_and_far_resets_read_as_none`,
+`garbage_is_an_unexpected_answer` (`usage_api.rs`), `the_foot_shows_only_when_something_is_wrong_or_missing`
+(`quick_items.rs`), `an_account_reading_shows_on_the_card_and_the_foot_goes` (`quickview_tests.rs`),
+`the_foot_links_ask_for_the_account_and_the_setup_page` and `the_foot_shows_only_on_a_problem_or_no_reading`
+(`ui_tests/quick_view.rs`). Source for 1408 to 1411: issue #354, Max 2026-11-30 ("the status bar only updates when you
+use claude. so it can go stale say if i use my phone"), spec "Account source (added 2026-11-30)".
+
+## The sidebar quick view v2 (2026-11-30)
+
+1412. **The popover's drag uses the layout frozen at its start, with a 6 px dead zone, so a row never flickers between
+two slots.** One engine (`quick_drag.rs`) for an item inside its section and for a whole section: at the start every
+slot's top and height is taken once and only that is used for the whole drag (never the live, shifted rows). The lifted
+row follows the pointer 1:1, held inside its list; its centre against the other rows' frozen midpoints picks the slot,
+with a 6 px dead zone at each boundary that favours the slot it has, and held at either end of its list it is in the
+end slot. The other rows move aside by the lifted row's height plus the gap, eased over 160 ms (`animate` on `shift`,
+only while a drag runs); the lifted rows have no easing while they follow. On release the row glides to its slot
+(160 ms, phase 2), then the order is committed in one frame with the offsets gone and no easing, so nothing moves.
+Readings mid-drag (the PC, a status line report, the account) change values in place; a change in what the machine
+can read waits for the commit, so no row comes or goes under the pointer. Alt+Up and Alt+Down (the item) and
+Alt+Shift+Up and Alt+Shift+Down (its section) use the same glide; a key, a tick, a close or a new drag during a glide
+commits it first. Held by `the_slot_never_flickers_across_a_boundary`, `the_dead_zone_favours_the_slot_it_has`,
+`the_rows_make_room_and_the_release_commits_what_was_shown`, `the_keys_aim_one_place_without_the_pointer`
+(`quick_drag.rs`), `a_drag_never_flickers_between_two_slots`, `a_section_drag_swaps_the_sections_and_the_card_follows`,
+`readings_mid_drag_keep_the_drag`, `the_release_commits_the_order_shown_with_no_jump`,
+`the_keys_move_an_item_and_a_section_with_the_glide` (`appctl/tests/quickview_tests.rs`),
+`mid_drag_the_rows_are_drawn_moved_aside` and `the_commit_draws_the_new_order_with_no_jump` (`ui_tests/quick_view.rs`).
+Source: issue #354, Max 2026-11-30 ("it must never get into a state where it can't decide between up and down and
+flickers between two positions"), mockup `docs/superpowers/specs/2026-11-30-quick-view-v2.html`.
+
+1413. **An item never leaves its own section.** An item's drag is over its own section's rows only (it is held at the
+section's top and foot, and its slots are its section's), the commit rewrites only that section's order (unknown ids
+keep their places), and a known item stored in the other section (a hand edit) moves home with its tick. Held by
+`the_row_stays_inside_its_list` (`quick_drag.rs`), `reorders_stay_inside_their_section` (`quick_items.rs`) and
+`an_item_never_leaves_its_section` (`appctl/tests/quickview_tests.rs`).
+
+1414. **Each section has its own style and its own place; the sections are one pref.** `flare.quickview.sections` is
+JSON, `[{"id","style":"bars"|"dials","items":[...],"on":[...]}]`: the sections in the card's order, each one's items
+in order (ticked or not) and its ticks. Unknown ids and unknown sections are kept where they are and skipped; junk
+reads as the defaults (usage Bars with Weekly ticked and 5-hour and Agents working not, then Performance Dials with
+CPU, RAM and GPU), never a crash. Until it is written, v1's `flare.quickview.items` and `.look` are read into it (the ticked items first in their
+own section, the look on both, the first ticked item's section first) and never rewritten. The card draws each section
+in its own style with a hairline between two; Dials wrap three to a row. Held by
+`the_defaults_are_on_usage_bars_above_performance_dials`, `sections_round_trip_with_unknown_ids_kept_in_place`,
+`junk_reads_as_the_defaults_and_a_missing_section_joins`, `v1_prefs_migrate_to_sections` (`flare-settings`),
+`the_defaults_draw_usage_bars_then_performance_dials`, `sections_draw_in_their_order_and_style_and_dials_wrap`
+(`quick_items.rs`), `each_section_draws_in_its_own_style_with_a_rule_between` (`ui_tests/quick_view.rs`) and
+`the_popover_writes_ticks_and_each_sections_style` (`appctl/tests/quickview_tests.rs`).
+
+1415. **Only keyboard focus draws the card's accent ring.** A press on the card focuses it but draws no ring (Slint
+1.18's `focus-gained(reason)`: Tab and a programmatic focus draw it, a pointer click does not, a window coming back keeps
+what was), and a press clears a ring Tab drew. Held by `only_keyboard_focus_draws_the_ring` (`ui_tests/quick_view.rs`,
+pixels at 100 and 150 percent). Source: Max 2026-11-30 (a yellow border flashed on every click).
+
+1416. **The popover's foot shows only when something is wrong or missing.** Nothing while the limits read fine (no
+"N m ago", no source). With a limit ticked and no limits reading at all: what waits for one ("Limits need the status
+line feed.", "Asking your Claude account.", "No limits yet.") with "How to set it up" and, while the account source is
+off, "Read from your account"; with the account source's last try failed: why. With no limit ticked, no foot. Held by
+`the_foot_shows_only_when_something_is_wrong_or_missing` (`quick_items.rs`),
+`the_foot_shows_only_on_a_problem_or_no_reading`, `the_foot_links_ask_for_the_account_and_the_setup_page`
+(`ui_tests/quick_view.rs`), `an_account_reading_shows_on_the_card_and_the_foot_goes` and
+`a_failed_try_says_why_and_a_late_answer_is_dropped` (`appctl/tests/quickview_tests.rs`).
+
+1417. **A stat this machine cannot read is left out, and every reader is cheap, unprivileged and off the UI thread.**
+What a machine reads is probed once, on its own thread, when the card first shows (`Caps`; CPU temp alone is then kept
+current by the sampler, rule 1461); the popover and the card
+leave out an item it cannot read (no dash). Windows: cores `NtQuerySystemInformation`; GPU, VRAM and GPU temperature
+from NVML loaded at run time from System32 only (none without NVIDIA's driver), else GPU load and VRAM from PDH (the
+query made once, on the worker) with DXGI's total; disk `GetDiskFreeSpaceExW`; disk rates PDH; network `GetIfTable2`
+(hardware adapters that are up, no filter rows, no loopback); battery `GetSystemPowerStatus` (only with a battery);
+uptime `GetTickCount64`. macOS: cores `host_processor_info`, disk `statvfs`, network `getifaddrs` (`en` adapters),
+battery IOKit power sources, uptime `kern.boottime`; no GPU, VRAM, temperatures or disk rates. CPU temperature on Windows
+comes only from a hardware monitor the user runs, or the board's ACPI zone (rule 1460); never on macOS (private
+interfaces). No admin rights; under `cfg(test)` no thread starts (tests post readings and caps). Measured on the development PC 2026-11-30: every reader under 0.2 ms a tick, the network
+1.4 ms, all together 1.6 ms, the PDH GPU fallback 2.8 ms a tick. Held by `unreadable_items_are_left_out`,
+`every_item_reads_its_value_and_units` (`quick_items.rs`), `every_pc_item_has_a_bit_and_a_cap`,
+`rates_and_the_gpu_engines`, `the_cpu_share_is_busy_over_all_between_two_readings`,
+`the_sampler_runs_only_when_asked_and_starts_no_thread_in_tests`, `the_readers_cost_on_this_machine` (`#[ignore]`,
+`pc_stats.rs`) and `the_defaults_show_usage_then_performance_and_a_reading_fills_them`
+(`appctl/tests/quickview_tests.rs`). Source for 1413 to 1417: issue #354, Max 2026-11-30, spec "Quick view v2",
+research `Documents\Claude\research\flare\2026-11-30-quick-view-hardware-stats.md`.
+
+1418. **The quick view shows no per-session numbers.** The card is app-wide, so it offers only what is the same in
+every tab: the account's limits, the agents working and the PC. A session's own number (its context, its cost, its
+model) is not an item on the card. (Since 2026-12-12 the status line's context is read and kept per tab for the tab
+menu's "Compact" row only, rule 1531; it never reaches the card.) A stored pref that still names a dropped item
+(`claude.context`, removed 2026-11-30) loses it silently when read (`RETIRED` in `flare-settings` `quick_view.rs`): it
+is neither kept as an unknown id nor counted as ticked, so a card whose only ticked item it was falls back as rule
+1404 says. Held by `a_stored_context_item_drops_silently` (`flare-settings`) and `a_context_is_no_limits_reading`
+(`usage_feed.rs`). Source: Max, 2026-11-30 ("actaully dont have context as an optoin, it doesnt make sene just realized that, removee
+it, since thats per sesion").
+
+1419. **The Fable limit is an item, read from the account only.** Claude usage lists "Fable limit" (`claude.fable`)
+after Weekly, ticked by default. Its reading is the account answer's `limits` entry with `kind` "weekly_scoped" and
+`scope.model.display_name` "Fable" (any case): `percent` and `resets_at`, checked like the other limits. Its
+`is_active` is not read (it was false on an account whose Fable use counted, 2026-12-01). A status line never gives it,
+so a status line reading never blanks it; a passed reset reads as unknown, as for the others. With the account source
+off and Fable ticked with no value, the popover's foot says "The Fable limit needs your Claude account." and offers
+"Read from your account", even when the status line gives the other limits (2026-12-02: it showed only "–" with no
+hint). Since 2026-12-04 the account is always read (rule 1408), so that hint and the "off" row are gone. A stored list that lacks it
+gets it in its section, unticked (rule 1413). Held by `the_fable_fixture_reads_the_fable_limit_from_limits`,
+`only_a_weekly_scoped_fable_entry_is_the_fable_limit` (`usage_api.rs`, fixture `tests/fixtures/usage_api_fable.json`,
+a raw answer taken 2026-12-01), `the_foot_shows_only_when_something_is_wrong_or_missing` (`quick_items.rs`), `the_newest_reading_wins_whichever_source_it_came_from` (`usage_feed.rs`),
+`the_defaults_are_on_usage_bars_above_performance_dials` (`flare-settings`) and
+`the_defaults_draw_usage_bars_then_performance_dials` (`quick_items.rs`). Source: Max, 2026-12-01 ("add fable limit
+as a claude item").
+
+1420. **A tab row cut by the tab list's foot fades out.** In the vertical sidebar a row the list's lower edge cuts
+(it scrolls on under the quick view card, the plugin sections or the foot) is drawn with less opacity the less of it
+shows: fully drawn while it fits, gone once past the edge. It is the row's opacity, not a painted gradient, so a
+wallpaper behind the sidebar still shows through. Held by `a_row_cut_by_the_card_fades_out` (`ui_tests/quick_view.rs`;
+it fails with the fade taken out) and the `card-tabs-fade` screenshot. Source: Max, 2026-12-01 ("make is a fade out for
+the items that go behind the card").
+
+1460. **CPU temp is read from Flare's helper or a hardware monitor the user runs, in a fixed order, and left out when none reads.** The
+Performance item "CPU temp" (`pc.cpu_temp`, card label "CPU °C", next to GPU temp; listed in the popover but not
+ticked by default, `PERF_ON` leaves it out: Max, 2026-12-05) reads, first, (0) Flare's own CPU temperature helper when the person installed it
+(its pipe, rule 1485; amended 2026-12-05), then, all user mode with no driver and no admin rights: (1) LibreHardwareMonitor's WMI namespace `root\LibreHardwareMonitor` (LHM
+0.9.4 and older; 0.9.5 dropped WMI, LHM issue #2143), class `Sensor`, the CPU package sensor of `/amdcpu/N` or
+`/intelcpu/N` ("CPU Package", "Core (Tctl/Tdie)", "Core (Tdie)", "Core (Tctl)", "Core Max", in that order; picked by
+name and parent, its value judged on each read); (2) HWiNFO's shared memory `Global\HWiNFO_SENS_SM2` ("CPU Package",
+"CPU (Tctl/Tdie)", "CPU Tctl/Tdie", "CPU (Tctl)", "CPU Die (average)"; the header's own offsets and element sizes, every
+read bounds-checked, a copy parsed, a magic other than "HWiS" read as none, °F turned to °C; the layout checked against
+namazso's HWiNFOSharedMem header 2026-12-05, and the test fixture written with literal offsets, not the parser's
+constants); (3) the ACPI thermal zone through PDH (Kelvin; the board's zone, the hottest plausible one). Only 5 to
+125 °C counts. The order lives in one place, `cpu_temp::Order`, which the Windows reader calls. Nothing is opened up
+front, and every source is asked on the probe's or the sampler's own thread (never the UI thread): the WMI connect runs
+on a helper thread given up after 3 s, a thread that could not join COM's multithreaded apartment gets no WMI, each WMI
+step waits 1 s at most and a whole query 3 s (a timeout drops LHM for the run); the ACPI query is opened only on its
+first ask. The probe posts the other caps first and CPU temp after, so a slow monitor holds up nothing. No source
+reads: the item is left out of the popover and the card (rule 1417); the dash shows only before the first reading. A
+saved list gets it unticked at the end (rule 1413). Held by `cpu_temp::tests` (each parser on fake rows and buffers,
+the order, none reads none), `a_float_variant_reads_as_a_number` (`pc_read.rs`), `every_item_reads_its_value_and_units`,
+`unreadable_items_are_left_out` (left out without a source; drawn in Bars and Dials with one once ticked),
+`the_defaults_are_on_usage_bars_above_performance_dials` (flare-settings) and
+`the_defaults_draw_usage_bars_then_performance_dials` (listed, not ticked, not drawn by default) and the ignored live check
+`pc_read::win::live::each_cpu_temp_source_on_this_pc`. Source: Max, 2026-12-05 ("we dont have cpu temp in the small
+display quick view card, fix that"); on his PC (Ryzen 9 9950X3D, ASUS board) Windows' own thermal zone counters return
+nothing, so a monitor is needed.
+
+1461. **CPU temp follows its source while the card shows: a lost source takes the item off, a new one brings it back,
+and a monitor is never swapped for the board's zone.** This is about the item once the user ticked it (it is not
+ticked by default, rule 1460); unticked, it still leaves and rejoins the popover's list the same way. Once the helper (rule 1485), LHM or HWiNFO answered in this run, the ACPI zone is not
+asked again, so 65 °C never turns into the board's 28 °C under the same name. After a reading, one empty tick still
+shows the last value (a single failed WMI query does not blink); the next empty tick reads none, and the sampler then
+drops CPU temp's cap before it posts that reading, so the item leaves the card with no dash (HWiNFO free stops sharing
+after 12 hours). While the cap is off, the sampler asks the sources at its start and then every 15 ticks (30 s), so a
+monitor started after Flare shows up without a restart; LHM is reconnected the same way (every 30 s while absent, at
+once after a failed query). HWiNFO's data is stale once its poll time has not changed for 60 s of Flare's monotonic
+clock (Flare's own handle keeps a closed HWiNFO's mapping alive), never judged against the wall clock, so its time zone
+does not matter. Caps are posted only when they change, under one lock shared by the probe and the sampler, so the
+posts keep their order; a change during a drag waits for the commit (`caps_later`). Held by
+`a_monitor_that_stops_is_not_swapped_for_the_zone`, `hwinfo_is_stale_when_its_poll_time_stands_still`
+(`cpu_temp.rs`), `cpu_temp_follows_its_source_while_the_sampler_runs`, `caps_are_posted_only_when_they_change`
+(`pc_stats.rs`) and `cpu_temp_leaves_when_its_source_goes_and_comes_back_when_found`
+(`appctl/tests/quickview_tests.rs`). Not held by a test: the 3 s connect bound, the LHM give-up on a timeout and the
+HWiNFO reopen (they need a live WMI provider or shared memory). Source: review of PR #364, 2026-12-05.
+
+1480. **The CPU temperature helper's service runs only from %ProgramFiles%, owned by administrators.** `flare-temp-helper
+--install` (started elevated by Flare, one UAC prompt) copies itself to `%ProgramFiles%\Flare Helper` (the folder from
+`SHGetKnownFolderPath(FOLDERID_ProgramFiles)`, never an environment variable), checks that the folder and the exe can be
+written only by SYSTEM, Administrators and TrustedInstaller, and only then creates the LocalSystem service
+`FlareTempHelper` (delayed automatic start, restart on failure, required privileges `SeChangeNotifyPrivilege` and
+`SeCreateGlobalPrivilege` only). A service binary in a per-user folder would let any program of that user run as SYSTEM.
+The helper takes only `--service`, `--self-test`, `--install [--pawnio <file>]` and `--uninstall [--remove-pawnio]`; any
+other argument exits 91. The ACL check fails closed: a DACL or an ACE that cannot be read is an error. The elevated
+read of `--pawnio <file>` takes only a file on a local drive (no share, pipe or device path) through one handle, at most
+the pinned size plus one byte. Install never downgrades: a newer helper in the record exits 94 with nothing touched.
+Accepted risk until the exe is signed: Flare elevates the `flare-temp-helper.exe` in its own per-user folder, so a
+program of the same user that replaces that file before the UAC prompt gets its file installed as the LocalSystem
+service. This is the usual weakness of an unsigned per-user app that elevates; once signed, the elevated process checks
+the signature before the copy. Held by `install_plan::tests` (the order of the steps on a fake system), the
+`admin_only` tests (`win/sd.rs`), the `win::install` tests (Program Files passes the real check and a user folder fails
+it, the bounded local read, a wrong installer refused after the copy) and the modes test (`main.rs`). Not held by a
+test: a real install (the by-hand checklist in the PR). Source: spec `docs/superpowers/specs/2026-12-05-cpu-temp-helper.md`,
+2026-12-05; review findings, 2026-12-05.
+
+1481. **The helper's pipe reads nothing and writes one fixed frame; Flare trusts it only from SYSTEM in session 0.** The
+service's pipe `\\.\pipe\flare-temp-helper-v1` is outbound only (`PIPE_ACCESS_OUTBOUND`), created first (`FILE_FLAG_FIRST_PIPE_INSTANCE`,
+so a squatter makes the service fail rather than share the name), its descriptor `O:SYG:SYD:P(A;;GA;;;SY)(A;;GR;;;IU)`
+(SYSTEM full, interactive users read). Each connection gets one 32-byte frame (magic `FTH1`, protocol 1, helper
+version, status, Tdie and up to 8 CCD values in eighths of a degree) and is closed; the driver is read at most once a
+second. Flare's client opens the pipe read-only with identification-level impersonation, refuses it unless its owner
+is SYSTEM and its server process runs in session 0, reads with a deadline and decodes strictly (any other length,
+magic, protocol or non-zero padding is none). A squatter on the name, or a failed pipe instance, stops the service with
+an error code; its failure actions count that too (`fFailureActionsOnNonCrashFailures`), so Windows starts it again every
+5 s. Held by the `win::pipe` tests (bytes written to the pipe are never read, a second server fails, a checked client
+refuses a pipe not owned by SYSTEM), `the_service_pipe_is_system_owned_and_read_only_for_users` (the descriptor Windows
+builds: SYSTEM owner, users generic read only) and `frame::tests`. Not held by a test: the session 0 half of the client
+check and the restart after a squat (by hand). Source: spec, 2026-12-05.
+
+1482. **The helper loads only the pinned AMDFamily17 module and calls only `ioctl_read_smn` at fixed offsets.** The
+module is built in (`include_bytes!`) and loaded only when its SHA-256 matches `MODULE_SHA256` (PawnIO.Modules 0.2.12;
+the driver checks the module's own signature too). The only function name in the source is `ioctl_read_smn`, and the
+offsets come from `cpu::plan` (Tctl `0x59800`, CCDs `0x59B08` plus 4 each on Zen 4 and Zen 5 desktop): no MSR, no
+write, no other function, no offset from outside. The handle is held only while reading and closed after 60 s idle;
+PCI reads take LHM's `Global\Access_PCI` mutex (10 ms wait, busy otherwise). Held by `pawnio::tests` (a scan of the
+crate's source for MSR and write functions and any other `ioctl_` name, the module's hash) and `cpu::tests`,
+`sensor::tests`. Source: spec, 2026-12-05.
+
+1483. **Remove takes PawnIO only when Flare installed it and the person ticked the box.** The record
+`HKLM\SOFTWARE\Flare\TempHelper` keeps `InstalledPawnIO`, set to 1 only when the helper ran PawnIO's installer on a PC
+that had no PawnIO, and never turned back to 0. PawnIO is installed only when it is missing or older than 2.2.0, from
+the official installer whose size and SHA-256 match `pins.rs` (checked by Flare after the download and again by the
+elevated helper; a mismatch exits 93 and installs nothing); PawnIO already present (another app's, as on Max's PC) is
+used and never marked as Flare's. The sheet shows "Also remove PawnIO" (off by default) only on Flare's own PawnIO;
+`--remove-pawnio` is passed only then, and PawnIO's uninstaller runs only while PawnIO is still installed. Remove takes
+the Apps entry last, so a run that stops half way (PawnIO's uninstaller failed) can be run again from Windows' Apps list.
+A failed install step after the service was stopped starts it again. Held by `install_plan::tests` (Max's PC case included),
+`remove_passes_the_pawnio_flag_only_when_ticked_on_flares_pawnio` and `the_pawnio_box_shows_only_on_flares_pawnio`.
+Source: Max, 2026-12-05.
+
+1484. **The helper is offered only where it reads.** Windows on an AMD CPU of family 17h to 1Ah (`cpu::plan`); elsewhere
+no Settings row, no popover offer and no sheet. Held by `an_unsupported_pc_sees_nothing` (`temp_helper.rs`) and
+`cpu::tests`. Source: spec, 2026-12-05.
+
+1485. **Flare asks the helper first, offers it only while nothing reads, and says plainly what it costs.** The helper is
+the first CPU temp source (`cpu_temp::Order`, before LHM, HWiNFO and the ACPI zone) and counts as a monitor (rule 1461).
+While it is absent Flare asks its pipe again every 30 s. The quick view popover's foot shows "CPU temperature needs a
+helper." with Install helper only on a supported PC with no helper installed and no CPU temp source reading; Settings >
+Agents shows the row "CPU temperature helper" under Usage in the sidebar with its state and Install, Update helper or
+Remove. Both open one sheet (a modal over any tab) that names PawnIO (by namazso, signed by Microsoft), the service and,
+in its own paragraph, that FACEIT's anti-cheat blocks the PawnIO driver and how to undo it (Remove with the box when
+Flare installed PawnIO; Windows Settings > Apps otherwise). The PawnIO driver is a root-enumerated device started at
+boot: it stays loaded while PawnIO is installed whether or not the helper holds a handle, so only removing PawnIO
+helps with FACEIT. The row names the cause it can see: "the PawnIO driver is not running" when PawnIO is installed but
+has no device (Install is not offered: it would change nothing), "PawnIO is missing" only when PawnIO is gone, and "The
+PawnIO driver refused the helper" for a refusal. Space ticks the sheet's box. Under `--e2e` and in tests the offer, the row and the sheet use `NoHelperOs`: nothing is installed and no UAC prompt opens. Held by
+`temp_helper::tests`, `the_helper_is_asked_first_and_counts_as_a_monitor`,
+`the_popover_offers_the_helper_and_its_button_opens_the_sheet`, `the_foot_offers_the_cpu_temperature_helper`,
+`the_sheet_fits_and_its_buttons_and_keys_answer`, `the_agents_row_follows_the_helper_and_posts_its_button` and
+`the_package_ships_the_cpu_temperature_helper_beside_the_app`. Source: Max, 2026-12-05.
+
+1430. **Dictation begun in another app and stopped in this Flare window pastes at its front tab; only a stop made in
+another app asks which session.** Owner report (2026-12-04): a recording begun outside, then Alt+Tab into Flare, then
+the stop still opened the list of sessions. At a key stop with this copy's window in front, a recording whose press
+was in another app takes the stop's front instead (`Service::act`, `KeyAction::Stop`), and the tab in front then is
+noted (`SvcEffect::NoteFront`); the crumb says `"at": "stop"`. Begun in this window and stopped elsewhere keeps the
+tab it began in, and begun and stopped elsewhere still gets the list. Held by
+`begun_in_another_app_and_stopped_in_this_window_pastes_at_its_front_tab` and
+`a_stop_in_another_app_still_asks_and_a_window_start_keeps_its_tab` (`flare-dictation` `service.rs`). Source: Max,
+2026-12-04 ("it will still ask me what session, which should just happen when you're outside the terminal").
+
+1431. **A recording may run 30 minutes, its words may be 100 000 characters, and a long pass gets time to finish.**
+Owner report (2026-12-04): "way too limiting". The cap was 5 minutes (`MAX_SECONDS`) and heard text 8000 characters
+(`TEXT_MAX`, `link::MAX_TEXT`). Now 1800 s, and `TEXT_MAX` is `link::MAX_TEXT` (100 000; a link line may be 1 MiB).
+A pass waits its base timeout plus half the clip's length (`engine::pass_timeout`: a 30 minute clip gets 120 s + 900 s),
+the "still transcribing" window covers the cap plus that wait (`BUSY_MAX_MS`), and the Parakeet host takes a WAV up to
+128 MiB (a capped clip is 58 MB). MEASURED 2026-12-04 with the installed CPU Parakeet v3 on this PC (Windows TTS
+speech): 5 min in 42 s, 15 min in 40 s (17 886 characters), 30 min in 82 s (34 917 characters), every paragraph number
+heard in order. Held by `a_recording_is_capped_at_30_minutes` (`controller.rs`), `heard_text_and_messages_are_capped`
+(`service.rs`), `a_pass_gets_more_time_the_longer_its_clip` (`engine/mod.rs`),
+`a_pass_that_never_answers_is_killed_and_says_so` (`tests/engine.rs`), `reads_what_the_service_may_say_and_caps_the_text`
+and `a_line_over_the_line_cap_drops_the_peer` (`tests/link.rs`), and
+`a_malformed_head_or_an_oversized_pass_answers_a_bad_request_and_ends` (`flare_parakeet_host.rs`).
+## Question bridge: pending questions for plugins (2026-12-05)
+
+1440. **The wide `tabs.list` carries each asking tab's pending question only for a plugin that holds `tabs` and
+`sessions`.** The object is `{id, kind, text?, tool?, detail?, options?, multi?}` on a tab whose `state` is `question`
+(`protocol.md`, `tabs.list`). It rides on the answer only, never on `TabFact`, so no `tabs` or `agent` event carries it
+and a plugin with `tabs` alone never sees it. The agent never does (rule S3: it reads no session), nor a remote link or
+the bridge. A hidden session is never listed (rule 1302). The `id` hashes the tab, the time its question state began
+and a count the hub takes anew when a question state begins and when the words on screen (the widget's question or the
+permission line) change to other words in it. So it holds while the same question shows, from before the screen is read to after, on the
+review screen, through a flicker of the screen and when a hook report comes later; the next of several questions, the
+next prompt with another line, or the same words asked again in a new question state is a new id. The hub follows the
+question state after every indicator event, not once a batch, so a question, work and a question in one batch are two
+questions. When a local tab's question state begins, the watch is asked for a fresh look, and the screen counts only
+from a look taken since then (an older one may show the last question), so the first 150 ms read `unknown`. On a remote viewer tab only the host's widget words come: its permission prompt and review are `unknown`,
+and no hook report reaches it (the hooks run on the host). The rule is one predicate, `Grant::may_read_questions`. Held
+by `only_tabs_and_sessions_together_read_the_pending_questions` (`grant.rs`),
+`only_a_plugin_with_tabs_and_sessions_asks_for_the_questions` (`ctl_app.rs`),
+`the_wide_list_carries_the_pending_question_only_for_a_caller_that_may_read_it` (`remote_flows.rs`),
+`a_pending_question_lives_as_long_as_the_question_and_keeps_its_id`,
+`a_local_permission_prompt_pairs_its_report_and_the_next_prompt_keeps_none_of_it`,
+`the_next_prompt_in_one_question_state_is_a_new_question`,
+`a_local_ask_keeps_its_id_until_the_next_question_and_options_follow_the_words` (`agent_hub.rs`) and
+`the_id_is_stable_for_one_question_and_new_for_the_next` (`pending_question.rs`). Source: Max, 2026-12-05 (the session
+bridge design study, phase 1).
+
+1441. **A permission prompt keeps its "Do you want to ...?" line beside the question, and what the watch says is
+unchanged.** `question::permission_line` holds to `looks_like_question`'s guard (no prompt box up) and takes the line
+only from the few rows just above the last numbered "1. Yes", below any rule between them, joining a line wrapped over
+rows: the rows reach into scrollback where the conversation may quote the phrase, and a prompt that asks in other words
+("Would you like to proceed?") gives no line rather than an older one. The watch keeps it in its own field
+(`QuestionWatch::permission`), so `current`, `poll`, the remote link's `question_text`, Sonara's post and rule 1381's
+busy check are as before. Held by `the_permission_line_is_kept_only_while_the_prompt_shows`,
+`the_permission_line_is_the_last_one_and_never_with_the_prompt_box_up`,
+`the_permission_line_is_never_borrowed_and_a_wrapped_one_is_joined` (`question.rs`) and
+`keeps_the_permission_line_beside_the_question_and_drops_it_with_the_prompt` (`question_watch.rs`).
+
+1442. **The agent's hooks report what it is about to ask, write only, and Flare cleans every field again.**
+`flare-mcp --hook-context --question` runs as the `PermissionRequest` hook (every tool) and the `PreToolUse` hook of
+`AskUserQuestion`, beside the state hook of the same event (Claude Code runs an event's hooks in parallel, so either may
+come first, and Flare copes with both orders), and is left out with the other `flare-mcp` hooks when there is no
+program. It sends `convo.question` (a permission prompt's tool and a preview of its input of at most 300 characters: one
+field of a known tool, else the input's JSON cut, which is all of a short input; an AskUserQuestion's questions and
+options) and prints nothing, so it never answers and never holds the prompt past `HOOK_BUDGET`. It reads up to 32 MiB of
+input (a `PermissionRequest` holds the tool's whole input); an input cut at that cap does not parse and sends nothing.
+Flare takes it from the agent grant only, for the token's own tab: `Grant::may_call` refuses `convo.question` to every
+other pipe grant (the app's own interface keeps its reach, and never calls it), so `hello` never offers it to a plugin, and the dispatcher refuses it again (`forbidden`). Flare cleans and
+caps every string and count on the call's worker, since any process in the tab holds the token. Nothing is read back.
+Held by `the_question_hook_reports_an_ask_and_its_options`,
+`the_question_hook_reports_a_permission_prompt_with_a_short_preview`,
+`a_question_input_cut_at_the_cap_sends_nothing` (`flare-mcp` `hook.rs`),
+`a_permission_prompt_and_an_ask_tell_flare_what_is_asked` (`plugin.rs`),
+`the_agent_may_report_its_question_but_still_reads_no_session` (`grant.rs`),
+`only_the_agents_hooks_report_a_question_and_only_for_its_own_tab` (`ctl_app.rs`) and
+`a_report_is_cleaned_and_capped_here_again` (`pending_question.rs`). Source: Max, 2026-12-05 (phase 2); hook input
+fields from https://code.claude.com/docs/en/hooks, read 2026-12-05.
+
+1443. **A hook report is paired with one appearance of the question, and options are never guessed.** It must come at
+most `HOOK_PAIR_MS` (5 s) before the question state begins, goes when the question goes, and expires when no question
+followed it. A permission report also goes at the next state hook other than `question`, whether or not the tab still
+reads as asking (its prompt never showed, or is over; the indicator keeps the question while the old prompt is still on
+screen), and when the permission line on screen changes to another line (it came before the old line showed, so it was
+the old prompt's). Such a hook while the tab still asks with no widget words on screen also takes a new id; a parallel
+subagent's hook during a live prompt so loses that prompt's preview, the safe direction. A different report while one is held (prompts queued by parallel tool
+calls) marks the pair mixed, and none of either is given until the question goes; the same report twice is no mix; a
+held report past the window with no question begun is dropped, never mixed, and a run of reports does not renew a mixed
+pair. A permission report never lends its tool to a question widget, nor a choice report to a permission prompt. With
+nothing read off the screen (`unknown`), a report gives its kind and tool only, never words, options or a preview.
+Options go with the question on screen only when its words match exactly one question the hooks reported; otherwise
+there are none, since phase 3 will press their numbers. Known limit: two permission prompts with the same line and no
+hook of any kind between them (a denied prompt followed by another, say) share an id, and the second shows the first
+one's report if its own is missing. Held by
+`a_prompt_with_the_same_line_and_no_report_never_shows_the_last_ones_preview`, `options_go_only_with_the_question_they_belong_to`, `the_same_words_twice_give_no_options`,
+`each_kind_reads_as_the_protocol_says` (`pending_question.rs`),
+`a_pending_question_lives_as_long_as_the_question_and_keeps_its_id`,
+`a_local_permission_prompt_pairs_its_report_and_the_next_prompt_keeps_none_of_it`,
+`the_next_prompt_in_one_question_state_is_a_new_question` and
+`an_old_report_neither_mixes_with_the_next_nor_holds_the_pair_open` (`agent_hub.rs`).
+
+1444. **Answering and sending take `input`, `tabs` and `sessions` together, and never the agent.** `tabs.answer` and
+`tabs.send` (session bridge phase 3) are in the `Input` namespace, and `Grant::may_call` also asks
+`Grant::may_answer`: a plugin that holds all three. The dispatcher and the window check it again (the window with the
+plugin's live grant and generation). The agent, a remote link and the bridge grant never may (rule S3); `tabs.input`
+alone still takes only `input`. No new permission: these are narrower than `tabs.input`. Held by
+`answering_and_sending_take_input_tabs_and_sessions_and_never_the_agent` (`grant.rs`) and
+`an_answer_presses_only_the_plain_yes_of_the_prompt_that_was_listed` (`mods_tests/plugin_answer.rs`). Source: Max,
+2026-12-05.
+
+1445. **An answer lands only in the prompt that was listed.** The wide `tabs.list` gives each asking tab's prompt a
+`digest` of its live rows (the whole box from its top border, a solid rule from the first column, so a command row of
+dashes, which is indented, never cuts it: its words, the command or file, its numbered choices; the cursor mark and
+spacing left out), keyed with a random key for each run, and `screen`, the very rows the digest covers, so a caller
+decides on that text and not on the hooks' cut `detail`. A permission box with no top border on screen or taller than
+120 rows has no digest. Only when the live prompt is of the question's kind with its text. `tabs.answer` names the id
+and the digest; the window reads the rows again just before it presses a key and refuses (`not_found`, nothing
+written) when the id, the kind, the text or the digest differs, or, for a permission prompt, the hooks' tool is not
+the one named. So the next prompt with the same "Do you want to proceed?" line and the same tool, which can share the
+id (rule 1443), gets nothing. One prompt (tab, id, digest) is answered once (`not_found` after), an answer within a
+second of a key typed into the tab is `busy`, and a tab takes one `tabs.answer` at a time (burst 1), so a repeated
+call never presses a second digit into the next prompt. Only a tab where Claude runs is answered. No prompt on screen,
+the prompt box up, a question in other words, or numbered choices with a gap is no prompt to answer. A remote tab is
+never answered here. Held by `a_permission_prompt_is_read_with_its_choices`,
+`the_digest_tells_two_prompts_with_the_same_line_apart`, `the_digest_holds_the_command_of_a_ruled_box_and_all_of_a_long_one`, `nothing_is_answerable_without_a_prompt_on_screen`,
+`a_rule_row_inside_the_command_does_not_cut_the_digest`, `a_box_without_its_border_or_too_tall_is_not_answerable`,
+`the_widget_digest_holds_its_options` (`live_prompt.rs`),
+`an_answer_presses_only_the_plain_yes_of_the_prompt_that_was_listed` (a second identical call writes nothing) and
+`a_choice_is_answered_with_a_reported_option_only` (typed just now is `busy`). Source: Max, 2026-12-05; review of PR
+#369, 2026-12-05.
+
+1446. **A permission prompt is answered allow once or deny, never with a standing allow.** `tabs.answer` takes
+`allow_once` or `deny` and nothing else (`bad_params`). The key is chosen from the words of the choices on screen at
+answer time, never from a number the caller gives: allow once is the one choice that reads exactly "Yes"; deny the one
+that starts with "No". A choice with "don't ask", "always", "auto-accept", "this session" or "all edits" in it is
+never pressed, wherever it stands (a "No, and always deny" too); two plain "Yes" choices, or none, press nothing. The
+digit is written as one key
+(`PluginInput::Choose`, 1 to 9, never on a remote tab), never as a paste. The bridge's own `answer_permission` refuses
+any other decision before Flare is asked. Held by `allow_once_is_only_the_plain_yes_and_never_a_standing_allow`,
+`deny_is_never_a_standing_deny` (`live_prompt.rs`), `a_permission_answer_is_allow_once_or_deny_only` (`plugin_answer.rs`),
+`a_permission_answer_never_asks_flare_for_a_standing_allow` (`flare-session-bridge` `relay.rs`) and
+`an_answer_presses_only_the_plain_yes_of_the_prompt_that_was_listed`. Source: Max, 2026-12-05.
+
+1447. **An AskUserQuestion is answered only with an option its hooks reported.** By number (1 to 9) or exact words, only
+while the options on screen start with exactly the reported words in the reported order; Claude Code's own rows ("Type
+something.", "Chat about this") are never picked by a digit, a question with check boxes (several answers) takes
+the options to tick instead (rule 1501), and with no reported options nothing is pressed. A digit is pressed only
+while the cursor stands on a reported option (on the "Type something" row it would be typed: `busy`). `unknown` is
+not answered; the review is answered by rule 1503. Held by
+`a_choice_is_one_of_the_reported_options_on_screen`, `a_question_with_check_boxes_is_refused`,
+`measured_widgets_read_as_expected` (`live_prompt.rs`) and `a_choice_is_answered_with_a_reported_option_only`
+(`mods_tests/plugin_answer.rs`). Source: Max, 2026-12-05.
+
+1448. **A message goes only to a Claude tab that waits, as one plain line.** `tabs.send` refuses an empty text, more than
+2000 characters, any control character (tab, line breaks and the Unicode line and paragraph separators included: Flare
+presses the Enter), any invisible character (`flare_ctl::text::invisible`: zero-width, direction overrides, the
+byte-order mark, tags, variation selectors) and a text that starts with `/`, `!` or `#` (a slash command such as
+`/permissions`, bash mode, a memory). The window types it only into a tab whose agent is Claude, neither working nor
+asking (`busy`), with Claude's prompt box on screen and empty (a draft is `busy`), while the hub still sees the agent
+in the tab (an old box above a shell takes nothing). Its Enter is pressed only if, 300 ms later, the plugin is still
+on, Claude still runs there and neither works nor asks, and the box holds that text (`plugin_answer::box_holds`: the
+same characters with white space left out, or Claude Code's paste stand-in); else it is logged as not pressed. Held by
+`a_message_is_one_plain_line`, `the_box_holds_the_message_or_its_paste_stand_in` (`plugin_answer.rs`),
+`choices_and_messages_are_checked_before_flare` (`relay.rs`) and
+`a_message_goes_only_to_a_waiting_claude_with_an_empty_box` (other words in the box: no Enter). Source: Max,
+2026-12-05; review of PR #369, 2026-12-05.
+
+1449. **Every answer and send is logged, done or refused, and a done one before its key.** The window writes one JSON
+line per `tabs.answer`, `tabs.send` and send Enter: `at` (ms), `plugin`, `tab`, `title`, `action`, `what` (cleaned; a
+whole message) and `done`, with `why` when refused, and for an answer `key`, `label`, `digest`, `detail` and `screen`
+(the rows approved). A done line goes to `<profile>\plugins-logs\<id>.actions.log` BEFORE the key or the paste; if it
+cannot be written nothing is pressed (`unavailable`), and a run with no logs folder answers and sends nothing. A
+refusal, the window's or the call thread's (bad params, a refused text, `rate_limited`; at most a burst of 10 then 1 a
+second per plugin), goes to `<id>.refused.log`. The actions log moves to `.log.1` past 4 MB, the refused log past
+256 KB, so refused calls never roll a real action away. The rate table drops only refilled buckets when full, never a
+live one, and the answer and send buckets are per plugin as well as per tab, so made-up tab ids give no more calls. No
+token is ever in a log. A plugin switched off since the call was checked is refused (`unauthorized`) and nothing is
+typed. Held by `the_log_is_written_whole_and_moved_aside` (`plugin_answer.rs`),
+`a_full_bucket_map_never_resets_a_live_bucket` (`ctl_app.rs`),
+`an_answer_presses_only_the_plain_yes_of_the_prompt_that_was_listed` and
+`a_message_goes_only_to_a_waiting_claude_with_an_empty_box`. Source: Max, 2026-12-05; review of PR #369, 2026-12-05.
+
+1450. **The bridge's MCP tools are five, annotated, and list only agent tabs.** `list_sessions` and `read_session` say
+`readOnlyHint`; `send_message`, `answer_question` and `answer_permission` do not, and the message and the permission
+answer say `destructiveHint`. `answer_permission`'s `decision` is the enum `allow_once`, `deny`. `list_sessions` gives
+only tabs with an agent, with their question; `read_session` gives at most 50 entries of at most 1000 characters each.
+Held by `the_tools_and_their_annotations` (`mcp.rs`) and `sessions_and_reads_are_shaped_and_capped` (`relay.rs`).
+Source: Max, 2026-12-05.
+
+1451. **The bridge is off while its plugin is off, and serves its five tools only.** The MCP side (`--mcp`) reaches the
+helper over the owner-only local pipe; with no helper (the plugin off, the Flare switch) every tool answers that the
+bridge is off and does nothing. The helper takes the five tools only, never a raw method, and checks every argument
+before it asks Flare. The pipe is owner-only, so the helper also refuses a client that is Flare or runs under it (the
+process that started the helper; an agent in a tab and anything it starts), found from the pipe's client process id,
+the process list and each process's start time, and it fails closed (`link::client_refusal`): a client that has ended
+or cannot be read is refused; a parent younger than its child counts as gone (a reused pid); and a chain that ends at
+a process whose starter has ended (an orphan) is served only when that process is older than Flare or is Windows'
+shell. This is defence in depth, not a boundary: a scheduled task, WMI or the shell can still start a program for an
+agent. MCP request lines are capped at 1 MB. Held by `off_means_every_tool_says_so`, `an_over_long_line_is_skipped`
+(`mcp.rs`), `a_permission_answer_never_asks_flare_for_a_standing_allow` (`relay.rs`) and
+`the_mcp_side_reaches_the_helper_over_the_pipe_and_says_off_without_it`, `a_client_running_under_flare_is_refused`,
+`the_client_check_fails_closed` and `real_children_and_orphans_are_refused` (`tests/bridge.rs`). Source: Max,
+2026-12-05; review of PR #369, 2026-12-05.
+
+1452. **The bridge's plugin asks for exactly `tabs`, `sessions`, `input` and `process`, and its token stays in the
+helper.** `crates/flare-session-bridge/plugin/plugin.json` is a valid protocol 2 manifest with no page and no
+`network`; its helper starts with `--helper`. The helper reads `FLARE_PLUGIN_TOKEN` and never writes it or sends it on
+the pipe. The pipe (`flare_ctl::pipe::LocalListener`) is owner-only, rejects remote clients and is made first by the
+helper, so a second one fails; the MCP side checks the server runs as the same user. Held by
+`the_plugin_manifest_is_valid_and_asks_for_exactly_its_four_permissions` and
+`the_mcp_side_reaches_the_helper_over_the_pipe_and_says_off_without_it` (`tests/bridge.rs`). Source: Max, 2026-12-05.
+
+## Session bridge: forms (2026-12-06)
+
+Max's live test of 2026-12-06: the dot answered a single choice (Blue for Color) and stopped on the next page, a
+question with several answers. Owner request: the dot completes such forms. `docs/session-bridge.md`, protocol in
+`docs/surfaces/protocol.md` (`tabs.answer`).
+
+1500. **A form's page is read whole, or not at all.** `flare_agent::form_widget::read_form` reads the last tab row (its
+labels, `☒` for answered, Submit left out; the 2.1.351 tab row of rule 1683 too), the question's words or the review, every numbered row with its check box
+(`[ ]`, `[✔]`) split from its words, the one `❯` row (two cursors read as none), the "Next" row and the review's
+listed answers and its "not answered all questions" warning. Options not numbered 1, 2, 3 ..., no hint row under a
+question, anything under the hint (rule 1507), or the prompt box up read as no form. The form key (`f` and 16 hex) is a keyed hash of the tab labels:
+the same on every page of one form. Form keys are written with the tab's cursor-key mode (`ESC [ B` or `ESC O B`).
+Held by `a_form_page_is_read_whole` and `form_keys_are_plain_keys` (`form_widget/tests.rs`). Source: Max, 2026-12-06.
+
+1501. **Several answers tick exactly the named options, never untick, then move on.** `tabs.answer` with `labels` on a
+question the hooks report as `multi`: each name must be one reported option (not "Type something", not "Chat about
+this", not twice); the screen's first options must be the reported ones with check boxes and a "Next" row. An option
+already ticked and named gets no key; one ticked and not named (the "Type something" row too) refuses the whole answer
+before any key. Each option is reached with Down or Up and ticked with Space, then Right (2.1.301), or Down onto the
+"Next" row and Enter (2.1.351, rule 1683). Enter is never pressed on an option with a check box (it toggles it,
+measured). Held by
+`several_answers_tick_exactly_the_asked_options`, `several_answers_are_refused_on_any_mismatch`,
+`a_step_stops_on_any_screen_but_the_expected_one` (`form_widget/tests.rs`), `a_form_is_answered_page_by_page` and
+`a_form_answer_is_refused_or_stopped_on_any_mismatch` (`mods_tests/plugin_answer.rs`). Source: Max, 2026-12-06.
+
+1502. **A typed answer goes only into an empty "Type something" row of a one-answer question** ("Type something
+else" in 2.1.351). `text` is one line of
+at most 500 characters with the rules of `tabs.send` (no control or invisible character, so no ANSI or bracketed-paste
+sequence; no start with `/`, `!` or `#`), checked by the bridge, the call's thread and again by the plan. Refused on a
+question with check boxes and when the row holds words already. The cursor is moved onto the row, the text typed as
+keys (`PluginInput::Type`, never a paste), and Enter pressed only once the row shows exactly the text (wrapped rows
+joined; part of it waits). Held by `a_typed_answer_goes_into_the_type_something_row_only`,
+`form_answers_are_checked_on_the_calls_thread` (`plugin_answer.rs`) and `a_form_is_answered_page_by_page`. Source:
+Max, 2026-12-06.
+
+1503. **The review is answered with its own rows, for its own form.** `live_prompt` reads the review as `kind`
+`review`, its digest over the tab row to its last choice (the listed answers among them). `tabs.answer` `kind`
+`review` takes `action` (`submit`, `cancel`) and `form`: refused when the form key differs, when the review lists a
+question the hooks did not report (by its words, or in 2.1.351 by its tab label, the hooks' `header`; or the report is
+mixed or gone), with no single "Submit answers" or "Cancel" row,
+and for `submit` unless the review reads as complete (rule 1508). The cursor is moved onto that row, then
+Enter. "Chat about this" is never reached. Held by `the_review_is_submitted_or_cancelled_by_its_own_rows`,
+`the_review_is_a_prompt_with_its_answers_in_the_digest` (`live_prompt.rs`) and the two form tests in
+`mods_tests/plugin_answer.rs`. Source: Max, 2026-12-06.
+
+1504. **Each page of a form is its own pending question and says where it stands.** The next question's words give a
+new id (rule 1440); the review keeps the last one's id with its own digest. A matched `choice` carries `index` and
+`total` (dropped when `total` is not the number of tabs on screen), `tabs`, `form`, and `ticked` or `typed_answer`; a
+`review` carries `questions` and `headers` (the hooks'), `review_answers`, `complete`, `actions` and `form`. Held by
+`a_form_is_answered_page_by_page`. Source: Max, 2026-12-06.
+
+1505. **A form answer is planned from one reading, logged whole before its first key, and checked after every key.**
+The plan's keys, what was given, the digest and the rows are one `answer` line in the actions log before the first key
+(no line, no key); the digest is checked on the same rows the keys are planned from. The prompt is remembered as answered (a second call is `not_found`). The call's thread asks for
+each next step every 120 ms; the window checks the plugin, the tab and Claude again, that nobody typed since the last
+key, and that the screen shows the key's result (`check_step`): the screen from before waits (at most 12 looks a key,
+12 s in all), anything else stops with nothing more pressed (`not_found`, "stopped after N of M keys", an
+`answer-stopped` line in the refused log). The end is an `answer-done` line. While an answer runs, the tab takes no
+other `tabs.answer`, `tabs.send`, send Enter, `tabs.input` or its Enter from a plugin (`busy`). Held by
+`a_step_stops_on_any_screen_but_the_expected_one` and the two form tests in `mods_tests/plugin_answer.rs`. Source:
+Max, 2026-12-06.
+
+1506. **The bridge maps form answers and checks them before Flare.** `answer_question` takes exactly one of
+`option_index`, `option_label`, `option_labels` (1 to 10), `text` (at most 500 characters, a message's rules) and
+`review_action` (`submit`, `cancel`, with `form`; `form` with nothing else is refused); the tool count stays five and
+its description says what is not supported (notes on an option, a typed answer on a question with several answers,
+"Chat about this"). Flare's `tabs.answer` takes `labels`, `text`, `action` and `form` with the same limits. Held by
+`form_answers_are_checked_before_flare` (`relay.rs`), `the_tools_and_their_annotations` (`mcp.rs`) and
+`form_answers_are_checked_on_the_calls_thread` (`plugin_answer.rs`). Source: Max, 2026-12-06.
+
+Review of PR #377 (2026-12-06): a form frame printed above a live permission box, a review that does not parse, a
+typed answer into a row that takes no text, an unreadable screen after the last key, and runs nobody stepped.
+
+1507. **A question counts only while its widget is the lowest thing on screen.** `question_widget::lowest_hint`: under
+the hint row ("Enter to select ... Esc to cancel", or a 2.1.351 hint of rule 1683) stand only the rest of its own words (at most 2 wrapped rows) and
+blank rows. Anything else (a permission box Claude asks after printing rows that look like a form page, any output)
+and `extract_question` (the hub), `live_prompt` (`tabs.list`, `tabs.answer`) and `read_form` (the planner) read no
+question, so no digit, typed answer or tick is written. A form question whose options say Yes and No still reads. Held
+by `a_form_page_counts_only_as_the_lowest_thing_on_screen` (`form_widget/tests.rs`) and
+`a_form_frame_over_a_permission_box_gets_no_key` (`mods_tests/plugin_answer.rs`). Source: review of PR #377.
+
+1508. **A review is complete only on a positive reading.** `complete` needs no "not answered all questions" warning,
+every tab `☒`, one listed answer for each tab and no empty answer (2.1.351: every tab ending `✔`, one `Label:  answer`
+row for each tab in order, none "Not answered"). A review whose warning is worded otherwise, or whose
+answers do not parse, is incomplete: `tabs.list` offers only `cancel`, and `submit` is refused. Held by
+`a_review_is_complete_only_when_read_so` (`form_widget/tests.rs`). Source: review of PR #377.
+
+1509. **A typed answer's first character goes alone.** The plan types the first character, waits until the row shows
+exactly it (and the page and cursor unchanged), then types the rest. A text that starts with a digit or a space is
+refused before any key (off the row a digit picks an option). `PluginInput::Type` writes nothing over 500 characters.
+Held by `a_typed_answer_starts_with_one_checked_character` (`form_widget/tests.rs`) and
+`a_typed_answer_stops_when_the_row_takes_no_text` (`mods_tests/plugin_answer.rs`). Source: review of PR #377.
+
+1510. **The last key's result is read positively.** A step that leaves the page is done on another readable page, or
+when no form reads and Claude's prompt box is up (`question::prompt_box_up`: a rule, a `❯` row, a rule; not
+`prompt_text`, which any two rules satisfy, a question page too; not the indicator, which another hook can move). An
+unreadable screen waits, then stops with "the result of the last key is unknown". Held by
+`a_step_stops_on_any_screen_but_the_expected_one` (`form_widget/tests.rs`) and
+`the_last_key_is_done_only_when_the_form_is_known_gone` (`mods_tests/plugin_answer.rs`). Source: review of PR #377.
+
+1511. **A stopped or abandoned form run is always logged with the keys it pressed.** `pressed` counts the keys written
+(a key that could not be written does not count). A run past its time, in a closed tab or of a plugin that is off is
+taken out and logged `answer-stopped` at the next `tabs.answer`, `tabs.send` or `tabs.input`, and when the plugin is
+turned off. A run is stopped when someone else typed into the tab, when its time is up, and after 12 looks with no
+result. While a run is in the tab, the Enter of an earlier `tabs.input` is not pressed. Held by
+`a_form_run_stops_on_typing_time_and_waits` and `a_form_answer_is_refused_or_stopped_on_any_mismatch`
+(`mods_tests/plugin_answer.rs`). Source: review of PR #377.
+1470. **The folder menu lists as many recent folders as Settings says, and lists open folders unless told to hide
+them.** Max, 2026-12-05: "raise the limit of how many things can show up in the recently used folders for new tab. and
+add a setting for it where the user can choose, but it needs a cap though. maybe 30 folders with 5 as default, make it
+an input field with - number + in settings, also add a toggle of whether or not to show already open folders in that
+view that should by default be off, so that u still see folders in that list even if they are open as tabs". Settings >
+Terminal > Opening terminals has two new rows under "Folder for new tabs". "Recent folders shown"
+(`flare.newtab.recentShown`, 1 to 30, 5 by default) is a stepper: a minus button, the number in a field, a plus button,
+one 32 px box in the row-button look. Each button steps by one and is off at its end; both are icon-only, so they say a
+tooltip ("One fewer", "One more"); the field has none. A whole number typed in the field is stored at once, with no
+Enter (each change draws the Settings page again, so a number held only in the field would be lost to a click on another
+row): it is clamped to 1..30 (a huge one is 30, zero or a negative one is 1). Anything else waits in the field and is
+refused on Enter or when the focus leaves, and the field goes back to the number in force. A rebuilt page gives the keys
+back to the part that had them (minus, the field with what was typed, or plus), so typing and Space on a button go on
+across rebuilds; a button with the keys shows an accent hairline inside its square, and the tip goes when a step reaches
+the end. "Hide folders open in a tab" (`flare.newtab.hideOpen`) is a switch, off by default: off, a
+folder with an open local tab is listed like any other, its pin too; on, rules 1269, 1298 and 1357 hold as written. The
+folder menu (the strip's + right-click and the sidebar's arrow) lists the pins, then that many unpinned recents; the
+start screen lists the same number. The starters (Documents, Downloads, Desktop, the user folder) still fill only the
+first five spots, so a count of 30 with a few recents lists no starter. `flare.recentRoots` now keeps 40 folders (was
+12), so the menu has 30 to show even when some are hidden (with more than ten of the 40 pinned or hidden as open, fewer
+than 30 are listed; accepted); the remote list (`flare.recentRemoteRoots`) stays at 12. A
+menu taller than the window is capped and scrolls (as before), and the start screen's list scrolls above its footer
+(rule 1346). Both rows are found by Settings search and apply at once with Settings open. Native:
+`flare_settings::new_tab::{recent_shown, set_recent_shown, parse_recent_shown, hide_open_folders,
+set_hide_open_folders}`, `Control::Stepper` and `SetKind.stepper` with `SetStepper` (`ui/settings/controls.slint`),
+`menus_ui::folder_rows`, `flare_tabs::places::place_rows`, `recent_roots::{RECENT_CAP, REMOTE_CAP}`. Held by
+`the_count_is_five_until_set_and_stays_in_one_to_thirty`, `typed_counts_are_clamped_and_words_are_refused`,
+`open_folders_are_shown_until_hiding_is_switched_on` (`new_tab.rs`), `with_root_keeps_at_least_thirty_and_ignores_blank`
+(`recent_roots.rs`), `the_recent_folder_count_is_stored_clamped` (`actions.rs`),
+`the_recent_folder_rows_are_a_one_to_thirty_stepper_and_an_off_switch` (`page/terminal.rs`),
+`the_recent_folder_rows_are_found` (`find.rs`), `open_folders_stay_listed_until_hiding_them_is_switched_on`,
+`the_menu_lists_as_many_recents_as_the_setting_says`, `starters_fill_only_the_first_five_spots_whatever_the_count`
+(`menus_ui.rs`), the stepper tests in `ui_tests/settings_controls.rs`,
+`the_recent_folder_rows_apply_while_settings_is_open` and `the_recent_count_stepper_takes_clicks_and_keys_across_rebuilds`
+(`ui_tests/settings_live.rs`), `the_start_screen_lists_the_recent_folders_shown_count`,
+`thirty_recents_fill_the_folder_menu_and_open_ones_stay_until_hidden` (`ui_tests/flows.rs`) and
+`thirty_places_scroll_under_the_mark_to_the_last_one` (`ui_tests/start.rs`). Source: Max, 2026-12-05.
+## Terminal colours stay what the program asked (2026-12-06)
+
+1490. **A colour a program asks for is drawn as that colour, under every accent, and on every preset each hue slot
+of the sixteen reads as its name: red as red, green as green, blue as blue (Max, 2026-12-06).** The cell path never reads the
+chrome accent: SGR 30-37/90-97 and 40-47/100-107 and 38;5/48;5 indices 0-15 take the theme's sixteen (bold brightens
+the low eight, xterm's rule), indices 16-255 take xterm's fixed cube and greys, and 38;2/48;2 take the exact RGB. Only
+the caret (rule 1233), the find highlight and the chrome wear the accent; a cell inside a link span takes the link
+ink, which comes from the ground and the text, never the accent. The bundled ConPTY passes each form through as asked
+(PowerShell 5.1's `Write-Host -ForegroundColor Green` arrives as bright green, `DarkGreen` as green, bold 32 keeps its
+bold; pwsh 7 is not run, and Flare's pwsh bootstrap blanks its green table and list accents, `flare-shells`
+`prompt.rs`). An OSC 4 palette change is not applied (the theme's slot is still drawn), the OSC 10/11 answers carry
+the terminal's foreground and ground, never the accent, and the styled remote snapshot (rule 1213) re-encodes 32, 92,
+38;5;2 and 38;5;10 as 32, 92, 32 and 92. The names are one rule in `flare-theme` `named.rs`, with no exception list:
+each hue slot sits in its HSL hue family (red 336-20, yellow 33-70, green 75-165, cyan 165-199, blue 199-245, magenta
+245-336; the families do not overlap, orange 20-33 and chartreuse 70-75 are no name; the red and yellow edges sit in
+empty stretches between the presets' hues, none between 332.7 and 338.4 or between 20.2 and 35.0) with OKLCH chroma
+0.04 or more on the preset's own ground; on a picked ground every slot that is still a colour stays within 3 degrees
+of its family (the floor walk mixes toward white or black in sRGB and can turn a hue by about a degree; the derived
+bright blue at 199.9 reaches 198.9 on `#7575f0`; 0 exits on 213 swept grounds, 2026-12-06); and where the accent is a
+colour (HSL saturation 25% or more) that is not itself a green, green and bright green sit 20 degrees of hue or more
+from it. Black and white are left as each preset drew them (Prism Terminal's light derived themes invert them on
+purpose). A Custom palette a person made is not held. The presets are Prism Terminal's with Flare's fixes laid over
+them: `tools/oracle/fit_named.mjs` turns each slot that fails in OKLCH, 8 degrees inside its family as drawn on the
+preset's own ground, keeping 90% or more of its drawn chroma (the fit fails otherwise); lightness moves only where no
+hue in reach holds the chroma at the slot's own lightness (Synthwave's blue). A grey slot takes chroma 0.08 and its
+sibling's hue, and a moved green lands 30 degrees or more from the accent. It writes `tools/oracle/named_ansi.json`, and
+`flare_presets.mjs` lays it over `TERM_PRESETS` before `gen.mjs`, `gen_vectors.mjs` and `gen_rust.mjs` write the
+fixtures and `presets_data.rs` (terminal colours only: a preset with no accent of its own whose blue moves keeps Prism Terminal's blue as its accent, so its chrome does not move, Dracula; a fixed derived preset carries all sixteen; parity with Prism Terminal is checked
+with the layer off, `ORACLE_PT_ONLY=1`). The cause, investigated 2026-12-06 on the live copy
+(`%APPDATA%\FlareStable\settings.json`: theme `volt`, ground `#171717`, no picked accent): Volt's green `#c6f41f`
+and bright green `#e2ff5c` sat about two degrees of hue from its accent `#d8ff26`, so every green a script printed
+looked like the accent; no code path read it. They are now `#94fe63` and `#abff87` (hue 101 and 102, 30 degrees from
+the accent at 70.8). The audit moved 30 slots in 11 presets (Volt, Campbell, Solarized Dark, Gruvbox Dark, Tokyo
+Night, Monokai's blues, Kanagawa, Cobalt, Synthwave, Horizon, Dracula). Held by
+`every_preset_reads_as_its_names_on_its_own_ground`, `every_preset_keeps_its_hues_on_a_picked_ground`,
+`the_hue_families_do_not_overlap`, `the_cases_behind_the_rule_do_not_read_as_their_names`, `the_edges_sit_between_the_curated_hues` and `the_ground_slack_lets_a_degree_of_drift_through_and_no_more` (`named.rs`),
+`every_green_form_is_drawn_as_asked_under_every_accent_on_every_preset` and
+`every_green_form_is_drawn_as_asked_under_every_accent_on_a_custom_palette` (`ui_tests/term_green.rs`, eight accents,
+two grounds, 23 green forms with dim and inverse, slots read from the theme layer),
+`volt_draws_green_apart_from_its_lime_accent`, `a_preset_green_reads_apart_from_its_accent` (every preset, own and
+dark ground, no exceptions), `a_green_link_takes_the_link_ink_and_other_greens_stay_green_under_every_accent`
+(`build_scene_decor`), `an_osc_4_green_change_is_not_drawn`, `the_styled_snapshot_keeps_each_green`,
+`osc_11_and_10_queries_answer_the_ground` (`flare-term` `emulator.rs`), `every_green_form_reaches_the_grid_as_green`
+(`flare-term` `tests/green_conpty.rs`, the real ConPTY), and `shot_of_every_green_form_on_volt` and
+`shot_of_every_slot_on_three_presets` (write the shots when `FLARE_GREEN_SHOT` names a folder). Source: Max,
+2026-12-06 ("i ran a script that ran in the terminal and had the color green but in flare that color was yellow like
+my current accent"; then "it's just the terminal colours not the theme colours ... if py asks for green or ps asks for
+blue it should be green and blue").
+1393. **The agent's glow and pointer in the browser panel and the device panel are Flare Browser's, and the glow lasts
+the agent's turn from its first action on the panel.** Max, 2026-12-08 ("match Flare Browser's look exactly"). The look is `flare_surfaces::agent_glow`, a
+copy of Flare Browser's `glow.rs` with its tests: a conic rainbow (`#bc82f3, #f5b9ea, #8d9fff, #ff6778, #ffba71,
+#c686ff`) in two blurred hazes that spin (3.6 s backwards, 6.5 s forwards), grow with the level (attack 22/s, release
+9/s), come in from the right edge's middle (a conic mask over 0.62 s), fade in 0.18 s and out 0.38 s, and with
+animation effects off neither spin nor sweep. The pointer is the purple gradient 7-point arrow at `POINTER_SIZE` 2.0
+with a white rim and a soft shadow, the agent's name (`web_ctl::cursor_tag`, so Codex keeps its name) in a dark bubble
+(`#241d33`, ink `#f7f0ff`, hairline `#bc82f3`, 1x, `agent_label`), a `#bc82f3` ring ripple after each press's glide, a
+0.32 s glide on `cubic-bezier(.25,.8,.3,1)`, the first point coming in from the right edge, cut to the page. The
+`browser_point` arrows keep orange (agent) and blue (person). Timing (changed 2026-12-09, Max, verbatim: "on each
+message it dosent highlight the browser unitl it does one action on it, the glow stps when teh message repsoene is
+odne, and it resets on each turn, so every time it has to proove that it still sues the browser"): each turn of the
+agent in the tab that owns the panel (`AgentHub::turn_ids`, the hook phase, acted on only when it changes) starts dark,
+with no glow carried over from before (a glow still on from a call with no turn leaves, `ended` "turn"); the turn's
+first browser or device call on that panel brings the glow in, and it stays until the stop, then fades out
+(`flare_surfaces::agent_glow::TurnGate` keeps "in a turn" and "acted this turn" per tab, so a device panel back in
+sight wears the glow again only if its turn has acted). A turn is told by the hooks' count of turn edges
+(`AgentHub::turn_count`: UserPromptSubmit, Stop and StopFailure each move it), so a stop and a queued prompt read in
+one batch still end the glow and start the next turn dark. A hooked turn that leaves the working set with the same
+count (an answered question before the work shows again, an interrupt) is held for `TURN_HOLD_MS` (1.5 s): back in
+time, nothing changes; not back, the glow fades. Back later with the same count, it is lit again at once only if it
+left while asking the person (an answer, then a long tool); any other late return (an interrupt, then the next prompt's
+spinner before its hook) is a new turn, dark. An action at
+most `ACT_EARLY_MS` (300 ms) before the prompt that starts a turn belongs to that turn. Closing the panel forgets the
+turn's actions: a panel opened again in the same turn is dark until the agent acts on it. A browser or device call with
+no turn on lights it too, and it ends after 60 s with no call; a turn the hooks keep on never ends as idle. It grows
+while a call runs and shrinks between; navigate, open and the device panel's launch and boot pulse it. The agent's
+`browser_state` (`panel.state` with `"tool": true`, never a hook's call) and `device_state` only look at the panel:
+they pulse a glow that is on and never light a dark one. The
+person's own input ends the call and takes the pointer; the glow stays for the turn (Flare Browser's behaviour). It is
+hidden while the page is not live and in front, the splitter is held or the window is minimised. Windows paints the
+four strips and the pointer every frame into one DIB each (at most 6 paint threads, unchanged frames skipped, a new size
+settled for 0.12 s); the device panel paints the same strips into Slint images. Held by the `agent_glow`,
+`agent_cursor` and `agent_label` tests in `flare-surfaces`, the `agent_cursor` tests in `flare-win`,
+`the_glow_rings_the_page_from_the_turns_first_call_and_grows_while_a_call_runs`,
+`the_prompt_hook_starts_a_dark_turn_and_the_stop_hook_takes_the_glow_out`,
+`a_turn_the_hooks_keep_on_outlasts_a_minute_with_no_browser_call`,
+`the_agents_browser_state_pulses_a_lit_glow_but_never_lights_a_dark_page`,
+`a_stop_and_a_queued_prompt_at_once_still_end_the_glow`, `a_hooked_turn_out_of_the_set_is_held_and_then_ends`,
+`the_pointer_comes_in_from_the_right_edge_glides_to_a_click_and_ripples_on_the_press` (`web_tests.rs`),
+`a_turn_starts_dark_and_its_first_action_lights_it_to_the_end`, `an_action_with_no_turn_does_not_light_the_next_turn`,
+`a_hooked_turn_lights_at_its_first_action_and_ends_at_once_at_the_stop`,
+`a_stop_and_the_next_prompt_at_once_still_start_the_next_turn_dark`, `an_answered_question_keeps_the_turns_glow`,
+`an_interrupted_turn_ends_after_the_hold`, `the_glow_follows_the_gate_through_two_turns` (`agent_glow.rs`),
+`a_prompt_takes_a_glow_from_before_out` (`indicator.rs`),
+`only_the_agents_browser_state_tool_is_a_turn_call` (`ctl_app.rs`), `the_pointer_comes_in_glides_to_the_tap_and_ripples`,
+`the_glow_follows_the_agents_turn`, `a_stop_and_the_next_prompt_at_once_start_the_device_dark`,
+`an_action_out_of_sight_lights_the_panel_back_in_the_same_turn_only` (`ui_tests/device_agent.rs`), the `indicator.rs`
+tests and the e2e `agentBrowser`.
+Source: Max, 2026-12-08; the timing, Max, 2026-12-09.
+
+1462. **One tick list and one order for every AI; each AI draws its own numbers under it.** The usage section's items
+are shared (`ai.weekly`, `ai.models`, `ai.five_hour`, `ai.account`, `ai.credits`, `ai.agents`; `ai.plan` is retired by rule 1555; the old `claude.*` ids are
+migrated by `RENAMED`), so a tick made on one AI's tab is the tick on every tab. An item an AI never reports reads a dim
+"n/a" with no ticks and tone 0 (none today: agy's Credits come from `/credits`); an item with no reading yet reads "–".
+Model limits draw every non-main group under a heading (Claude's Fable row, Codex's `additional_rate_limits` by name);
+agy has none since rule 1530. One order everywhere (Max, 2026-12-11): the card draws the main limits first, 5-hour then Weekly
+whatever the ticks' order, then the model groups (each group 5-hour, Weekly, then other windows by name, `usage_feed::ordered`;
+Codex and agy readings are kept in that order), then the words in the ticks' order, after a hairline when a heading came
+before them, so a main row never lands under a model heading. In Dials a heading starts its own row. With only Model limits ticked and none to draw, one "Models –"
+row keeps the card clickable (rule 1404). Held by `agy_draws_one_weekly_and_is_never_taller`,
+`codex_main_rows_come_first_and_every_group_is_5_hour_then_weekly` (`quick_items.rs`), `one_order_for_every_ai`
+(`usage_feed.rs`),
+`the_shared_ticks_draw_each_ais_numbers`, `an_item_never_reported_reads_na` and
+`an_empty_model_list_alone_still_draws_a_row` (`quick_items.rs`), and the renamed-id tests in `flare-settings`
+`quick_view.rs`. Source: Max, 2026-12-10 ("share options"), spec
+`docs/superpowers/specs/2026-12-10-quick-view-provider-tabs-design.md`.
+
+1463. **Two AIs never mix.** Claude keeps its own fields; Codex and agy each keep an `AiUsage`, and a reading for one
+never lands on another (`UsageState::take` refuses Claude). The agy status line helper reports with `provider: "agy"`
+and goes to `CtlOp::AgyReport`, never to Claude's limits; an unknown provider is refused. Agents working counts only
+tabs whose agent is the selected AI (a tab whose agent is not named yet counts as Claude's). Held by `two_ais_never_mix`,
+`a_reading_keeps_what_it_lacks_and_a_missing_reset_never_expires` (`usage_feed.rs`),
+`an_agy_report_never_lands_on_claude` (`ctl_app.rs`), `an_agy_line_fills_agys_tab_only` (`quickview_tests.rs`) and
+`agents_working_leaves_out_questions_failures_and_hidden_sessions` (`quick_items.rs`). Source: the spec, 2026-12-10.
+
+1464. **Codex's login is read, never refreshed, and its token goes only to `chatgpt.com`.** `auth.json` (under
+`$CODEX_HOME`, else `~/.codex`) is read-only; the token's own `exp` is checked first and an expired token is never
+sent (the session files answer instead, and the foot says "Open Codex to refresh its login."). The request carries only
+`Authorization` and `ChatGPT-Account-Id` (and `User-Agent: flare`), follows no redirect, times out at 10 s, and the
+token and account id print as hidden in every `Debug`. It runs only while the card shows Codex, at the Claude pacer's
+pace and backoff. Held by `an_expired_token_is_never_sent`, `the_token_never_appears_in_any_debug_or_error`,
+`a_request_carries_only_the_two_headers`, `codex_home_follows_the_variable`, `the_jsonl_reads_the_newest_record`,
+`the_fixture_reads_every_shared_item` and `nulls_unlimited_and_junk` (`codex_usage.rs`), and
+`the_strip_shows_found_ais_and_a_pick_switches_the_source` (`quickview_tests.rs`). Source: the spec, 2026-12-10.
+
+1465. **`agy usage` runs only while the agy tab shows and its status line is quiet, with no window, killed after 20
+s.** It runs on the poller's worker at most every 5 min (never twice within 60 s), at once on selection only when the
+newest reading is over 2 min old, and not at all while the helper reported within 5 min. Windows: `CREATE_NO_WINDOW`,
+stdin and stderr null, stdout capped at 256 KiB. `/credits` runs right after it only while Credits is ticked, at most once in 30 min.
+A Gemini API key (its message; exit 2 alone is a failure, not API-key mode) hides the tab. The output is waited for at
+most 2 s after the program ends (a leftover child may hold the pipe); a timeout ends the whole tree (a job object on
+Windows). Held by `a_run_returns_its_output_and_the_code`, `a_leftover_holding_stdout_does_not_hang_the_run`,
+`a_hung_run_is_killed_with_its_children`, `credits_are_asked_at_most_every_30_minutes`,
+`credits_run_only_when_asked`, `a_gemini_api_key_hides_the_tab`, `the_fixture_reads_groups_by_id` and
+`amounts_unknown_groups_and_junk` (`agy_usage.rs`), and `an_agy_line_fills_agys_tab_only` (`quickview_tests.rs`, the
+quiet poller). Not held by a test: the 20 s kill against a real hung agy. Source: the spec, 2026-12-10.
+
+1466. **The agy hook keeps every other key of agy's settings, is written atomically, and never touches a file that does
+not parse.** Install reads `~/.gemini/antigravity-cli/settings.json` with `preserve_order`, changes only `statusLine`,
+writes a temp file beside it and renames it (0600 on Unix), and keeps the user's original object in
+`<profile>/agy-statusline.json`. A missing folder, a missing file, a file that does not parse or no original command
+installs nothing (the A4 fallback), and so does an original the group cannot hold (a bare `(` or `)` under `cmd`, or
+on Windows a `"`). The Windows line has no double quote at all (A2, agy 1.5.29, 2026-12-11: agy turns every `"` into
+`\"` before `cmd` sees it): each path stands bare when it holds no whitespace and none of `" & | < > ^ ( ) % ! , ; =`,
+else as the 8.3 short form of its nearest existing folder plus the rest; with no clean form nothing is installed. A
+quoted line from before A2 still reads as Flare's and is rewritten.
+Before the first write the file is copied once to `settings.json.flare-bak`; a write happens only if the file did not
+change since the read. Running install twice changes nothing; a moved Flare rewrites only the program path; a line the
+user changed after the install is theirs. A dev build never installs or restores. Held by
+`install_wraps_and_keeps_every_other_key_in_order`, `no_original_no_folder_and_a_broken_file`,
+`enabled_false_is_kept_and_restored`, `a_moved_program_and_a_changed_line`, `what_cannot_be_grouped_is_never_wrapped`,
+`the_first_write_keeps_a_backup`, `a_file_changed_since_the_read_is_not_overwritten`,
+`the_quoted_line_from_before_a2_is_rewritten_and_quoted_originals_are_left_alone`,
+`a_path_with_no_clean_form_installs_nothing`, `folders_with_a_space_go_in_as_short_paths` (`flare-agent` `agy_hook.rs`) and
+`the_agy_hook_follows_its_switches` (`quickview_tests.rs`). Source: the spec, 2026-12-10.
+
+1467. **The agy helper is invisible to the user's own status line.** `flare-mcp --agy-status-line <state>` passes
+agy's stdin to the original command byte for byte, prints the original's output unchanged, cuts a slow original at 4.4
+s, exits 0, and sends Flare only `quota` and `plan_tier` (never email, folder, transcript or anything else), not twice
+within 2 s. The original is grouped behind `||` (`(..)` under `cmd`, `{ ..` newline `}` under `sh`), so a compound
+original (`a && b`, `a & b`, `a; b`) runs once. If the helper is gone, or finds no original in its state file (it then
+exits 1 before reading stdin), the line's own group runs the original with stdin intact (real `cmd /c` and `sh -c`,
+A6), also as agy hands the line over (every `"` turned into `\"`, A2; a control shows the old quoted form fails that
+way). Held also by `a_compound_original_is_grouped` (`agy_hook.rs`), `the_real_helper_runs_a_compound_original_once`
+and `a_state_in_a_folder_with_a_space_reaches_the_helper` (`flare-mcp` `tests/agy_status_line.rs`, the real binary). Held by `only_quota_and_plan_leave`, `the_same_report_is_not_sent_twice_in_two_seconds`,
+`the_original_is_read_from_the_state_file`, `the_original_output_passes_through`, `a_slow_original_is_cut_at_its_budget`
+(`flare-mcp` `agy_status_line.rs`) and `the_fallback_runs_the_original_when_flare_is_gone` (`agy_hook.rs`). Source:
+the spec, 2026-12-10.
+
+1468. **Hiding agy, switching the quick view off, or uninstalling Flare puts the user's exact original `statusLine`
+back.** Restore puts the stored command back into the `statusLine` object as it is now (other keys the user changed
+since stay), or removes `statusLine` when there was none, only while the line is still Flare's, then deletes the state
+file; the window applies install or restore on a worker once per change of
+(agy found, quick view on, agy not hidden), never under `cfg(test)` or `--e2e`; Velopack's `before_uninstall` calls the
+same restore. Held by `enabled_false_is_kept_and_restored`, `restore_without_the_state_file`, `restore_keeps_other_keys_changed_since`
+and `the_marker` (`agy_hook.rs`), and `the_agy_hook_follows_its_switches` (`quickview_tests.rs`, the gate). Not held by a test: the window's worker and the uninstall hook (they edit the real home). Source: the
+spec, 2026-12-10.
+
+1469. **A tab shows only for an AI found on this computer and not hidden in Settings; with one AI there is no strip.**
+The start's look (a worker) finds Claude by its login file or folder, Codex by a ChatGPT login or a session record with
+limits, agy by its folder or program without a Gemini API key; a reading adds its AI. Settings > Agents > Quick view has
+one switch per AI, greyed when not found, and the last tab shown cannot be hidden. With none left, Claude shows alone
+(the card as before the tabs). A press on a logo selects that AI and never opens the popover; the choice is kept in
+`flare.quickview.provider`. Held by `the_strip_shows_found_ais_and_a_pick_switches_the_source`,
+`the_settings_ais_are_the_agent_list` (`quickview_tests.rs`), `the_ais_in_the_quick_view_hide_their_tabs_but_never_the_last`
+(`flare-settings` `page/agents.rs`), `detection_on_a_temp_home` (`codex_usage.rs`, `agy_usage.rs`) and
+`a_gemini_api_key_hides_the_tab`, `codex_alone_shows_codex_with_no_strip` (`quickview_tests.rs`),
+`a_logo_press_picks_its_ai_and_never_opens_the_popover` (with Left and Right), `one_ai_draws_no_strip` and
+`the_popover_strip_picks_and_moves_the_list_down` (`ui_tests/quick_view.rs`). The tooltips: rule 1590. Source: Max, 2026-12-10 (variant 1, icon strip).
+
+1470. **A Codex or agy reading is as old as its data, and old data leaves the card.** A reading's limits carry the
+reading's own time (a Codex session record's `timestamp`, else its file's time; a live answer's time otherwise); a
+reading with no limits (a plan-only agy line, an `agy usage` answer with every bucket disabled) never makes the kept
+limits look newer, and a reading older than the kept limits never replaces them. A Codex record's `resets_in_seconds`
+counts from its `timestamp`; a record with no reset expires one window after its `timestamp` (never shown as a reset).
+A plan-only agy line never keeps `agy usage` quiet, and an agy `usage.report` from a tab running Claude or Codex is
+ignored. Held by `only_new_limits_move_the_time` (`usage_feed.rs`) and `a_relative_reset_and_a_record_with_none`
+(`codex_usage.rs`). Not held by a test: the tab-kind check in the window's `AgyReport` (it needs a live agent in the
+hub). Source: review of PR #386, 2026-12-11.
+
+## The agent marks come back on their own (2026-12-11)
+
+1528. **The mark clock heals itself: a mark that should move always moves again, with no Flare restart.** Under
+load (Max builds games, and the PC runs out of resources) the agent icons and marks stood still until Flare
+restarted. The paths found: Slint updates its minimised state only after the window hook has seen the resize, so the
+geometry event of a minimise or a restore read the old state and the controller missed it; the frame timer then
+paused the marks itself and nothing ever lifted that pause (the clock read one instant forever), or the controller
+held "minimised" after a restore and every refresh kept the timer stopped; Windows' "Animation effects" switch was
+read only on a refresh, so a switch that went off and back on left the marks still; and nothing restarted a frame
+timer that stopped. Native: `window::is_minimised` reads winit's live answer (`IsIconic`, `isMiniaturized`) on every
+platform; `AppCtl::on_minimised` is the only writer of `MarksPause` and resyncs it on every call, not only on a change;
+the frame timer, seeing the window down, tells the controller instead of pausing alone. A watchdog
+(`WATCHDOG_MS`, 1500 ms) runs only while a mark would move (`needs_clock`, before the window and the switch are
+asked) and never while nothing moves; each beat reads the window and the switch again and decides with the pure
+`mark_motion::clock_heal`: a held minimised state the window no longer has, the switch back on, a stopped timer, or a
+timer that ran a whole beat and drew no frame is put right. A clock that should stand (nothing moves, the window is
+down, the switch is off, the motion settings) is never woken. The beat also runs while an agent works with the window
+minimised or the switch off (only the beat, never the 16 ms frame timer), so a missed restore or the switch coming
+back on is heard. On Linux Wayland winit has no minimised answer, so the old Slint state is read there and the
+watchdog, not the live read, heals a missed minimise: `why=window` crumbs are expected in Wayland logs. Each heal writes a `mark-clock-heal` crumb to the log
+with only names and switches (`why`, `running`, `minimised`, `heldMinimised`, `animations`; rule 167), so a future
+stop can be read from the log. Held by `a_minimise_the_controller_never_heard_does_not_freeze_the_marks`,
+`a_restore_the_controller_never_heard_does_not_hold_the_marks`, `the_effects_switch_coming_back_on_restarts_the_marks`,
+`a_stopped_frame_timer_is_started_again_and_the_heal_is_noted`,
+`a_starved_frame_timer_is_started_again_and_the_heal_is_noted`,
+`the_watchdog_runs_only_while_something_would_move_and_leaves_a_good_clock_alone` (`appctl/tests/mark_heal_tests.rs`),
+`the_watchdog_leaves_a_right_clock_alone` and `the_watchdog_names_each_stuck_clock` (`flare-agent` `mark_motion.rs`).
+Source: Max, 2026-12-11 ("agent animations have stopped once again ... the animations need to restart on their own").
+
+1529. **The Plan row shows the plan whenever it can be known, apart from the limits.** Claude's plan comes from
+1529. **The card has the plan whenever it can be known, apart from the limits.** Since rule 1555 the account row shows
+it: the accounts' plan for the account in use, else this plan. Claude's plan comes from
+Claude Code's login (`subscriptionType`, `rateLimitTier`) on every try of the account source: a try that fails (busy,
+refused, no connection, an expired token) still brings the plan, with no limits, no credits and no limits time, and the
+foot still says why the try failed. agy's plan is the status line's `plan_tier`, which agy sends only a few runs after
+its quota (probe of agy 1.5.29, 2026-12-12; `agy usage` and `/credits` have none). Every AI's last plan is kept by name
+only in `flare.quickview.plans` and shown before this run's first reading, so a restart or a failed try never blanks
+it. Only a truly gone Claude login forgets Claude's plan (no credentials file, or a whole JSON with no token); a file
+that could not be read or is half-written during a token refresh does not. Only agy's API-key mode forgets agy's plan;
+"agy was not found" does not, since it can be a brief spawn failure. The Plan row is gone (rule 1555), so the foot no
+longer has a "no plan" line; the plan is still read and kept as above, and the account row shows it.
+Held by `a_failed_try_still_gives_the_plan` and `only_a_gone_login_forgets_the_plan` (`usage_api.rs`),
+`plans_are_kept_per_ai` (`flare-settings` `quick_view.rs`),
+`the_account_row_shows_the_usage_plan_when_the_accounts_have_none` and
+`the_plan_shows_when_the_limits_fail_and_is_kept` (`quickview_tests.rs`). `a_plan_that_comes_late_is_still_sent`
+(`flare-mcp` `agy_status_line.rs`) is a characterization test: it documents agy's late `plan_tier`, which the helper
+already forwarded. Not
+held by a test: agy's real status line (it needs a signed-in agy). Source: Max, 2026-12-12 ("it's not telling me what
+plan I'm on for Claude and agy").
+
+1530. **agy draws only its Gemini group: one Weekly, no headings, never taller than another AI's card.** agy reports a
+Gemini group (`gemini-5h`, `gemini-weekly`) and a "Claude and GPT models" group (`3p-*`). `agy_usage::bucket` keeps
+only the main group (`MAIN_GROUP`, "gemini") from both sources (`agy usage --json` and the status line's `quota`), so
+agy has no Model limits, and `quick_items::usage_entries` has no agy branch: no "Gemini models in agy" or "Other
+models in agy" heading and no agy-only hairline before the words. With the default ticks (Weekly, Model limits) agy's
+card is one Weekly row, 40 px; before, it was two headings and two Weekly rows, 108 px. 5-hour still follows its shared
+tick. Held by `the_fixture_reads_only_the_gemini_group` and `the_status_line_quota_reads_only_buckets`
+(`agy_usage.rs`), `agy_draws_one_weekly_and_is_never_taller` (`quick_items.rs`) and
+`agys_card_is_as_tall_as_anothers_with_the_same_rows` (`ui_tests/quick_view.rs`). Source: Max, 2026-12-12 ("make agy
+in the quick view just show weekly, one weekly, drop the other one, and right now it's taller than the others").
+
+## Compact in the tab menu (2026-12-12)
+
+1531. **A Claude tab's menu has "Compact" with that tab's own context, and it never waits, interrupts or sends a
+draft.** Only a local Claude tab (`TabFacts::can_end`) gets the row (`claude_sessions::compact_row`), right above "End
+Claude session": it opens the group there and End joins it. Codex, agy, plain shells and non-shell tabs get none; a
+remote Claude tab gets it only through its host (amended 2026-12-13, rule 1581), and there is no "Compact all" and nothing in the "Claude sessions" flyout. The hint is the tab's context in
+use as a whole percent ("62%"), empty while not known; while Claude works or a question is up the row is disabled with
+"After this turn". The percent comes from `flare-mcp --status-line` (`context_window.used_percentage`, clamped, sent as
+`context`, fed by the plugin's context module (rule 1580) or a person's own status line; `null` when Claude Code gives null, which forgets the kept one, so no stale high percent shows after a
+compact), kept per tab in `UsageState` in memory and dropped when the tab goes, when Claude leaves it and when its session changes (`clear_agent_decor`), so a later Claude there shows none until its own status line reports. It is never a limits reading and never
+reaches the quick view (rule 1418 still holds for the card). A pick reads the tab's facts again and types `/compact`
+only into an idle Claude's empty prompt box, its Enter only once the box reads exactly `/compact` (within 2 s), and
+forgets the kept percent once the Enter is pressed; busy, a draft, no box, the shell in front, or a tab with an End under
+way types nothing (`Runner::compact`, outcomes logged as `claude-session-compact`). Held by
+`the_compact_row_shows_the_tabs_own_context`, `compact_types_its_command_and_its_enter_once_echoed`,
+`compact_gives_up_rather_than_wait_or_send_a_draft` (`claude_sessions.rs`), `compact_shows_the_tabs_own_context`,
+`compact_types_in_its_tab_only_and_waits_for_no_turn`, `compact_forgets_the_context_when_claude_leaves` (`appctl/tests/claude_sessions_tests.rs`),
+`a_context_is_no_limits_reading`, `a_tabs_context_is_kept_until_null_says_forget` (`usage_feed.rs`),
+`only_the_limits_and_the_context_go_to_flare_clamped`, `the_context_alone_goes_and_a_null_one_says_forget`
+(`flare-mcp` `status_line.rs`), `the_status_line_feed_reports_to_its_tab_and_prints_nothing` (`tests/stdio.rs`) and
+`the_session_keys_write_only_their_fixed_words` (`flare-term` `handle.rs`). Not held by a test: a real Claude Code's
+autocomplete list under `/compact` (the Enter picks its top entry, which is `/compact` itself, as for `/exit`). Source:
+Max, 2026-12-12 ("i think i want context to only show in the right click menu next to the compact button it says the
+top compact and on the right side it says a percentage which is the context"; mockup
+`docs/mockups/2026-12-12-session-context.html`, no sidebar indicator).
+## Git marks in the sidebar (2026-12-12)
+
+1532. **Git marks read nothing while off, never take the name's room, and never show a window.** While Settings >
+Appearance > Sidebar > Git info is off (the default), or the tabs run along the top, no worker runs, no file is statted and no program starts. On, a
+session row shows plain marks after its name on line 1 ("↑N" to push, "↓N" to pull, "#N" its branch's pull request:
+dim when open, draft or closed, red when its checks failed, purple when merged), each only while its tick is on (a failed
+or merged number shows with "Open PR number" off). A mark shows only when it and every more urgent mark fit beside the
+whole name, so whole marks drop in the order open PR, pull, push, merged, failed, and a count is never cut
+(`git_marks::fit`, the same sum in `SideRow`); a collapsed sidebar shows none. The folder is the agent's, else the
+shell's (`link_folder`); a remote tab, a UNC or `\\?\` path, and a folder outside git show nothing. One worker reads
+each repo once, runs `git -c core.fsmonitor=false --no-optional-locks status --porcelain=v2 --branch -uno` only when a named repo file changed
+(stat only), a turn ended or a folder is new, and asks GitHub with one `gh api graphql` call (names as variables, fork
+PRs skipped) every 3 minutes and soon after a push, only while a pull request tick is on; failures back off to 30
+minutes and a missing or logged-out `gh` shows no PR marks and no error. Every program runs with `CREATE_NO_WINDOW`,
+below normal priority, stdin closed, `GH_PROMPT_DISABLED=1` and a kill of its whole tree at its timeout; the app's tests and `--e2e`
+run none. Held by the tests in `git_marks.rs`, `git_watch.rs`, `appctl/git_glue.rs`, `ui_tests/git_marks.rs`,
+`the_git_marks_reach_the_row_only_while_on_and_vertical` (`appctl.rs`),
+`the_git_info_switch_and_a_tick_write_their_keys_and_redraw` (`settings_ctl.rs`),
+`git_info_is_off_with_every_tick_on_and_greyed_until_switched_on` (`flare-settings` `page/appearance.rs`) and
+`git_info_is_off_and_every_tick_on_until_chosen` (`sidebar.rs`). Source: Max, 2026-12-12 ("show github stuff in the
+sidebar for each session", "a toggle to turn it on and a list you can check the things you want to show", "ok yes this
+is good build it").
+## Accounts (2026-12-13)
+
+1533. **Accounts live in `accounts.json` in the profile, one default per AI.** (The default one can be removed too: rule 1600.) Each of Claude,
+Codex and agy has a default account (the user's own `~/.claude`, `~/.codex`, agy's own login) and Claude and Codex may
+have extra accounts with 8-hex ids; agy keeps one login. A file that is junk, an id that is not one, an email that is
+too long or a plan with a control character reads as nothing, so no path can leave the profile. Held by the tests of
+`flare-settings` `accounts.rs` and `paths_stay_in_the_profile` (`flare` `accounts.rs`). Source: Max, 2026-12-13 ("in settings add a new tab called accounts, here you can manage the account, change the avatar, you can see the status like is it logged in etc, you can delete or remove account, add new ones there too").
+
+1534. **Only a pick in the quick view switches the account in use (and a finished "Add account", rule 1586), and the card shows it in its list position.** The Account item
+(`ai.account`, ticked by default where Plan was) draws one 30 px row at its place in the list, among the words (after
+the limits, rule 1462; in Dials a full row), and only when the AI has an account to show (or
+its last one was removed: "No account", rule 1601). The row: avatar and email on
+the left, the plan in dim text at the right edge where the other rows' values end, no " · " between them, and a long
+email cut with "…" before the plan. The whole row opens a menu upward with one line per account of the AI shown, laid
+out the same way with a check on the one in use (rule 1585), then "Add account". Settings > Accounts has no pick. The email is never part of the card's
+accessible label or a quick view item. Held by `the_account_item_joins_a_stored_list_once_ticked` (`flare-settings`
+`quick_view.rs`), `the_account_row_follows_the_list_order` (`quick_items.rs`),
+`the_account_menu_opens_upward_inside_the_window` (`ui_tests` `quick_view.rs`) and `a_switch_changes_what_new_tabs_get`
+(`accounts_page.rs`). The row's look is checked only by the headless screenshots of
+`screenshots_of_the_account_row_and_menu` (`FLARE_ACCOUNTS_SHOTS`), not by an assertion. Source: Max, 2026-12-13 ("show the account in the quick view like the email"); Max, 2026-12-13 ("it needs a drop down since we're gonna use it to have multiple accounts for a given ai so you can easily switch"); Max, 2026-12-13 ("for account make it show it like this: email nothing plan all the way to the right no dot in between, so email and avatar is left aligned and plan is right aligned").
+
+1535. **New tabs get the account's variable; the default adds none.** (Open Claude tabs follow a switch: rule 1544.)
+An extra Claude
+account in use gives a new tab `CLAUDE_CONFIG_DIR=<profile>/accounts/claude/<id>`, Codex `CODEX_HOME`, set over any
+inherited value whatever its case. The account variables are part of the warm spare's key, so a spare made for one
+account is never adopted by a tab of another. Held by `a_tab_gets_the_variables_of_its_extra_accounts_only`
+(`accounts.rs`), `a_switch_changes_what_new_tabs_get` (`accounts_page.rs`) and the `flare-shells` `env.rs` tests. Source: Max, 2026-12-13 ("it needs a drop down since we're gonna use it to have multiple accounts for a given ai so you can easily switch").
+
+1536. **Statuses are checked only while the Accounts page shows and after a sign-in (rule 1587), for a removed default account (rule 1603) for a typed "/login" (rule 1604) and for an account that never signed in (rule 1617), and the usage follows the account in use.** A check
+runs `claude auth status` (with the API key and token variables removed), `codex login status` or `agy login --status`
+on a worker with no window, at below-normal priority, stdin closed, a 20 s budget and the whole tree killed on a
+timeout. Once when the page opens and again after 5 min. The quick view reads the login of the account in use only;
+a switch forgets the old account's numbers and backoff, and a status line report from a tab of another Claude account
+is not heard. Held by `the_status_signals` (`accounts.rs`), `the_page_checks_once_then_keeps_a_fresh_status`
+(`accounts_page.rs`). Source: Max, 2026-12-13 ("in settings add a new tab called accounts, here you can manage the account, change the avatar, you can see the status like is it logged in etc, you can delete or remove account, add new ones there too").
+
+1537. **Add account opens a sign-in tab, never an agent tab.** "+ Add account…" (Settings) or "Add account" (quick
+view) makes the account's folder, then opens a tab in the home folder that types the fixed line `claude auth login` or
+`codex login` with the account's variable: no agent, no reveal, no session saved. The markers `claude:login` and
+`codex:login` are the only new command lines and pass `valid_resume`. agy has no Add account. The account is listed
+only once its sign-in finished, and pressed again before that Add account goes on with the same one, for Claude and for
+Codex (rule 1617): its sign-in tab comes to the front while the sign-in runs, else a new tab starts it again. Held by
+`add_makes_the_folder_then_signs_in` and `add_again_uses_the_unfinished_account` (`accounts_page.rs`) and `accepts_the_new_claude_marker_and_nothing_near_it`
+(`flare-agent` `resume.rs`). Source: Max, 2026-12-13 ("in settings add a new tab called accounts, here you can manage the account, change the avatar, you can see the status like is it logged in etc, you can delete or remove account, add new ones there too").
+
+1538. **Remove asks in the row, unlinks first, and never reaches the user's own folder.** This rule is
+about the extra accounts; the default one's Remove signs out and deletes nothing (rule 1600). Remove asks "Remove
+<email>?" with Cancel and Remove; the account leaves the store at once (the one in use falls back to the default, else
+to the next: rule 1601) and its folder is removed on a worker once no tab runs under it (rule 1602): every link at its top is unlinked on its own, Flare
+checks that no link is left anywhere under it, and only then deletes the folder. Held by
+`removing_an_account_never_reaches_through_its_links` (`accounts.rs`, a sentinel file in a temp "main" folder must
+survive) and `remove_asks_then_removes_the_account` (`accounts_page.rs`). Source: Max, 2026-12-13 ("in settings add a new tab called accounts, here you can manage the account, change the avatar, you can see the status like is it logged in etc, you can delete or remove account, add new ones there too").
+
+1539. **An extra account shares the user's setup, never the login.** (The conversations are shared too: rule 1543.) Claude: junctions for `hooks`,
+`skills`, `plugins`, `agents`, `commands`, `output-styles`, `themes`; hard links for `settings.json`, `settings.local.json`,
+`CLAUDE.md`, `keybindings.json` (made again at start, on a switch and each time a tab starts under the account, since Claude saves by a
+rename, which breaks the link; a copy on another drive). What was changed in the account's copy: rule 1625. Codex: `prompts`, `rules`, `skills`; `config.toml`,
+`AGENTS.md`. Claude's `.claude.json` is never linked, it is filled (rule 1624). Nothing in `~/.claude` or `~/.codex` is written, moved or removed, but for Claude's `settings.json` and `settings.local.json`
+(rule 1625). Held by
+`the_shared_setup_links_back_and_main_is_never_touched` (`accounts.rs`). Source: Max, 2026-12-13 ("in settings add a new tab called accounts, here you can manage the account, change the avatar, you can see the status like is it logged in etc, you can delete or remove account, add new ones there too").
+
+1540. **The ⋯ menu is words only, with Remove in red after a rule.** "Change avatar…", "Use the default avatar",
+"Sign in again" and "Open its folder" (neither for agy, whose sign-in Flare never starts, so its row has no
+"Sign in" button either), "Keep this login" when another login took the account's place (rule 1606), a rule, "Remove account" in red (the
+default account of Claude and Codex too, rule 1600; not for agy). Held by
+`the_menu_follows_the_account` (`flare-settings` `page/accounts.rs`). Source: Max, 2026-12-13 ("in settings add a new tab called accounts, here you can manage the account, change the avatar, you can see the status like is it logged in etc, you can delete or remove account, add new ones there too").
+
+1541. **One default avatar, or the user's own picture.** The default is the first letter, dark `#1a1a1a` on a light
+`#e8e6e3` rounded square, the same for every account. "Change avatar…" and a press on the avatar open the system's
+file picker at once (PNG or JPG); the picture is cropped to its centre square, resized to 128 px and saved in the
+profile's `avatars` folder; the picked file is never changed. Held by
+`a_picture_is_cropped_to_its_centre_square_and_saved_as_png` (`accounts.rs`) and `a_picked_picture_becomes_the_avatar`
+(`accounts_page.rs`). Source: Max, 2026-12-13 ("in settings add a new tab called accounts, here you can manage the account, change the avatar, you can see the status like is it logged in etc, you can delete or remove account, add new ones there too").
+
+1542. **A restored tab runs under its own accounts, never the ones in use now.** `tabs.json` keeps each local tab's
+extra accounts as `"accounts":{"claude":"<id>","codex":"<id>"}`, and only those: a tab under the default accounts writes
+no key, so a file with one account per AI is exactly as before. A restored tab starts with its own accounts (no key:
+the default ones, with no variable) even when another account is in use; a launch folder is a new tab and gets the
+accounts in use. A key that is not an 8-hex id of Claude or Codex reads as the default account, and an account that is not
+listed any more, the default one too, gives way to the one in use (rules 1601 and 1609). A Claude tab of an extra account resumes its saved session when that
+account's folder (`<profile>/accounts/claude/<id>/projects`, a junction to the user's own store, rule 1543) or the
+user's own store holds it, and with no saved session it gets the folder's newest free session as any tab does
+(changed 2026-12-13: the accounts share one store). With only the default accounts, the store's first read changes nothing in the
+quick view (no numbers forgotten, no poll restarted). Hidden sessions (rule 1302) still start under the accounts in use.
+Held by `a_tabs_own_accounts_round_trip_and_the_default_writes_nothing` and
+`a_claude_tab_of_an_extra_account_resumes_from_the_shared_store` (`flare-tabs` `restore.rs`),
+`a_tabs_variables_name_its_accounts_and_nothing_else` (`accounts.rs`), `an_extra_accounts_session_is_looked_up_in_its_folder_then_the_shared_store`
+(`sessions.rs`), `a_restored_tab_runs_under_its_own_account_and_keeps_it` (`appctl.rs`) and
+`a_switch_reads_the_account_again_and_the_first_read_switches_nothing` (`accounts_page.rs`). Source: Max, 2026-12-13 ("it needs a drop down since we're gonna use it to have multiple accounts for a given ai so you can easily switch"), spec `docs/superpowers/specs/2026-12-13-accounts-design.md`.
+
+1543. **Every account of an AI shares the user's conversations, and a Claude resume may cross accounts.** An extra
+Claude account's folder links `projects`, `todos` and `file-history` back to `~/.claude` as junctions (each only when
+it exists there) and `history.jsonl` as a hard link made once; Codex links `sessions` and `archived_sessions`, and
+`history.jsonl` and `session_index.jsonl` once. A history file the account already has is never replaced (no line is
+lost), and a real history folder it made before the sharing is renamed aside inside the account folder (`projects.own`,
+then `.own-2`), never merged into the user's. sqlite files are never linked. Nothing in `~/.claude` or `~/.codex` is
+written, moved or removed, and removing an account never reaches through these links. While this PC has, or had, more than one
+Claude account (rule 1602), every Claude resume Flare starts (the restore's line in pwsh, Windows PowerShell and cmd, and the
+"Start Claude" typed line) carries `--allow-account-switch`; with one account every command line is exactly as before,
+and the markers (new Claude, sign-in, Codex, agy) never carry it. Held by `an_accounts_conversations_are_the_users_own`
+and `removing_an_account_never_reaches_through_its_links` (`accounts.rs`),
+`a_resume_lets_another_account_continue_only_when_asked` (`flare-shells` `resume.rs`) and
+`a_claude_tab_of_an_extra_account_resumes_from_the_shared_store` (`flare-tabs` `restore.rs`). Source: Max, 2026-12-13 ("i want old tabs to update to the new account, i usually wanna use it when my weekly usage is up").
+
+1544. **A Claude account switch in the quick view moves each open Claude tab, never in the middle of work.** The tabs
+taken are local strip tabs whose Claude runs with a known session; plain shells (but for a removed account's, rule 1608), remote and hidden tabs, and Codex and
+agy tabs are left alone. A tab moves only once the new account is signed in (the default always while it is listed; an extra one when its
+last check said Signed in, or with no check yet when its last read found its login file; Signed out and Login expired
+never) and Claude is idle with an empty prompt box (no turn, no question, no text typed). Then the "Claude sessions"
+runner ends it the safe way (rule 1381) and, once the shell is back at its prompt, the same tab gets a new shell, as a
+restored tab starts: the folder the session started in, the tab's other account variables plus the new Claude
+account's (none for the default), resuming the same session with `--allow-account-switch`; nothing is typed into the
+new shell, the old shell's exit never closes the tab, and `tabs.json` keeps the new account. A busy tab waits and moves
+the moment it rests; a draft or a question meanwhile puts it back to waiting. The latest pick wins, and picking the
+tab's own account again cancels its waiting move. Held by `account_moves.rs`'s tests,
+`a_move_waits_for_a_signed_in_account` (`accounts_page.rs`),
+`a_moved_tab_gets_a_new_shell_under_the_new_account_and_keeps_its_place` (`tab_host.rs`) and
+`a_switch_moves_each_claude_tab_once_it_rests`, `back_cancels_and_a_draft_holds_the_move` and
+`no_tab_moves_to_an_account_with_no_login` (`appctl` `claude_sessions_tests.rs`). Source: Max, 2026-12-13 ("i want old tabs to update to the new account, i usually wanna use it when my weekly usage is up").
+
+1545. **A move never leaves a conversation behind, never changes a tab's shell and never overrides the person's End.**
+Only a Claude in a shell whose new start can resume it moves (pwsh, Windows PowerShell, cmd, the macOS shells); a Claude
+in WSL or an unknown shell is never ended. The new shell is the tab's own kind, never the default shell picked since.
+Once "/exit" and its Enter went to Claude, the move is committed: a shell slower than the runner's wait to come back
+still starts again under the newest pick the moment its prompt shows. A tab moves to an extra account only after the
+switch's worker linked that account's conversations again (a failed link holds the moves; the next switch tries again),
+and a relink never makes a removed account's folder again. Link work on account folders runs one at a time. An End the
+person picks in the "Claude sessions" menu drops the tab's move (nothing starts again after it), and a tab with such an
+End under way is never handed to the runner by a move. Removing the account in use in Settings falls back to the
+default account, else the next (rule 1601), and moves the open Claude tabs as a pick does. Held by
+`a_slow_exit_still_starts_again_once_the_shell_is_back` and
+`a_shell_that_cannot_resume_is_left_alone_and_an_end_cancels` (`account_moves.rs`), `a_moved_tab_keeps_its_own_shell`
+(`tab_host.rs`), `a_move_waits_for_a_signed_in_account` (`accounts_page.rs`),
+`a_relink_reports_its_links_and_never_brings_back_a_removed_folder` (`accounts.rs`) and
+`a_slow_exit_still_moves_and_an_end_stands` (`appctl` `claude_sessions_tests.rs`). Source: Max, 2026-12-13 ("i want old tabs to update to the new account, i usually wanna use it when my weekly usage is up").
+1560. **A right-click always opens Flare's menu and never reaches a program.** The Settings row "Send right clicks to
+programs" (`right-click-reports`) is gone from the Terminal page, from Find and from the import map, with its pref
+reader and setter. A program that reads the mouse (Claude Code) gets no right press or release, so it never pastes on
+a right-click. A stored `flare.window.rightClickReports = 1` from an older build is not read. Native:
+`crates/flare/src/term_ui.rs` (the right press sends nothing). Held by
+`a_right_click_in_mouse_mode_opens_the_menu_and_sends_nothing` (`term_ui.rs`),
+`a_right_click_over_a_mouse_program_opens_the_menu_even_with_the_old_pref_on` and
+`an_outside_right_click_goes_where_a_normal_one_would` (`ui_tests/term.rs`). Source: Max, 2026-12-13 ("remove it
+always off").
+## Updater: stuck runs of the old build (2026-12-13)
+
+1561. **At start, a stuck run of the old build that holds a `.old` file open is ended, and nothing else is.**
+Before the start cleans up the leftovers that `install.json` lists (`Good` and `RolledBack` starts only, never in
+`confirm`), `staged::end_stuck_runs` ends a process only when all of these hold: its image path
+(`QueryFullProcessImageNameW`, resolved, case ignored) is exactly one of the listed `<name>.old` or `<name>.old<n>`
+files in `current\`; that file is not the main exe's `.old` (an open window of the old build in another profile
+runs from it); and its parent is gone or ended (a live `flare-mcp` that an agent still talks to has a parent). Every
+process is opened with read access only; a match alone is opened again with terminate access, and that handle checks
+the creation time and image again before the end, so a reused pid is never hit. A path is resolved on disk only when
+its file name matches. The wait is 2 s at most in all. macOS does nothing.
+Held by `a_stuck_run_of_an_old_file_is_ended_and_nothing_else_is` (`staged.rs`: a suspended orphan of a listed
+`.old` ends and its file goes; an unlisted `.old` orphan, a main exe `.old` orphan and a listed `.old` run with a
+live parent all stay) and the tests in `stuck.rs`. Source: issue #397, Max, 2026-12-13 (frozen
+`flare-mcp --status-line` runs kept `current\flare-mcp.exe.old` locked).
+1570. **The prompt reader takes a named session's box: the top rule may carry the session's name.** Claude Code
+2.1.346 draws a named session's top rule as `──── name ─`, or ` long name… ─` with no dash before a long name it cuts
+(recorded headless, `flare-term/tests/fixtures/claude_box`). Max's live sessions all carry a name (four of four on
+2026-12-13, set by him or by Claude), so the reader found no box and Ctrl+A went to Claude, which moved to the line's start. The bottom rule
+stays plain dashes; the top one is plain, or dashes up to a blank, the name, a blank and one dash at the right edge;
+with no dash before the name, the name must end in `…`. A typed row that ends in a dash is never a rule. When Claude is
+armed and the box still cannot be read, one `prompt-box-unread` crumb a minute per tab says the shape of the screen's
+last rows (`box_shape`: a letter per row and the reverse-video count, never a character of the screen) and the width.
+Held by `every_recorded_box_reads_its_text_and_caret`, `the_recorded_shapes` (`flare-term/tests/claude_box.rs`),
+`a_rule_with_the_sessions_name_is_the_boxs_top`, `a_dash_in_the_text_is_no_rule`,
+`the_shape_names_rows_never_their_text` (`prompt_keys.rs`) and
+`ctrl_a_selects_a_recorded_claude_prompt_armed_by_detection` (`appctl.rs`: the recorded bytes arm Claude by its title,
+or by the poll with the titles taken out). Re-record with `claude_record.rs` when Claude's box changes. Source: Max,
+2026-12-13 (Ctrl+A goes to the line's start, not select all).
+
+1618. **The prompt box's caret is the reverse-video cell, or the terminal's own cursor when Claude shows that one.** Max,
+2026-12-14: with the fix of rule 1570 in his build, Ctrl+A still went to the line's start. His Claude Code has the server
+flag `tengu_native_cursor` on (its cached flags say so; CLAUDE_CODE_NATIVE_CURSOR=1 does the same): it draws no
+reverse-video cell and puts the terminal's cursor on the caret, so the reader found a box with no caret. The recordings of
+rule 1570 could not show it: the recorder turns non-essential traffic off, and with that the flags. Now `read_box` takes
+the screen with its cursor (`Emulator::prompt_screen`, one read, so the key, the tick and the message keys all have it):
+one reverse-video cell in the box is the caret, else the cursor if it is shown and in the box's text. A hidden cursor is
+no caret: Claude hides it on its pickers and questions, and while it draws, but that inside a synchronized update the
+emulator holds back (`the_caret_is_there_at_every_piece_of_the_output`). Focus, a running command and an open menu change
+nothing. A hint's grey (`#999999` on the dark theme) is ghost ink like dim. On a remote tab the cursor comes with the snapshot
+(rule 293). Held by `every_box_with_the_native_cursor_reads_its_text_and_caret` (`flare-term/tests/claude_box.rs`),
+`the_terminals_cursor_is_the_caret_when_none_is_drawn`, `ghost_text_under_the_cursor_is_no_text` (`prompt_keys.rs`),
+`ctrl_a_selects_a_recorded_claude_prompt_armed_by_detection` (`appctl.rs`),
+`every_prompt_key_works_with_claudes_native_cursor` and `a_remote_tab_on_a_mac_gets_the_macs_word_keys_from_a_pc`
+(`ui_tests/term.rs`).
+
+1619. **Only Claude's own marks make a prompt box.** A question also stands between two plain rules, its first row starts
+with `←` or `☐`, and its "Type something" shows the cursor: with the cursor as a caret (rule 1618) any sign would have
+made it a prompt. The mark is in the first column and one of `❯ ! > # &`, followed by a blank. A dim mark counts: Claude dims it while
+something runs (the `running-typed` recording), and the reader refused the prompt then. Held by
+`a_question_between_two_rules_is_no_prompt` and `a_picker_is_no_prompt_with_the_native_cursor`.
+
+1620. **The reader counts the prompt as Claude's editor does.** Measured on the real 2.1.346. Claude wraps at `cols - 4`.
+The space it wraps at is a character (it was left out: a wrapped prompt was never deleted whole); a word longer than a row
+is cut with none; a row filled to its last cell has only the caret on the row after it. A chip (`[Pasted text #1 +11
+lines]`, `[Image #1]`) is one character for the arrows and for Backspace. Blanks at a line's end are drawn as nothing once
+the caret leaves them: a selection made from there still stands and takes them along (`PromptText::still`). All of a prompt
+of one row is deleted with ^E and ^U, one edit: Claude takes a run of Backspaces as two, and its undo then left the last
+letter out. Held by `a_wrap_keeps_its_space_and_a_cut_word_has_none`, `a_chip_is_one_character`,
+`a_selection_survives_the_blanks_its_caret_left` and, by hand against the real Claude,
+`every_prompt_key_does_its_work_in_the_real_claude` (`claude_record.rs`, steps in `claude_keys.script`).
+
+1621. **A prompt taller than its box is still the prompt.** Claude scrolls it and counts the rows out of sight in the
+rules (`─── ↑ 16 more ──`, `─── ↓ 2 more ──`); the first row then has no mark. Ctrl+A shows the rows on the screen as
+selected and stands for all of them: typing, Backspace and the clear key empty the whole prompt (`wipe_keys`). A cut does
+nothing there, since the clipboard could not have the rows out of sight; a copy has the rows on the screen only (and, as
+everywhere, the grid's text with the box's indent: `a_copy_of_the_native_prompt_never_stops_the_agent`). Held by
+`a_tall_prompts_rules_count_the_rows_out_of_sight` and the `tall` recordings.
+
+1622. **The `prompt-box-unread` crumb says why.** `why` is `no-rule`, `one-rule`, `empty-box`, `no-mark`, `cursor-hidden`
+or `cursor-outside`, for Codex and agy also `arrows-taken`, `vim-mode` or `in-chip` (`Unread`), `agent` the armed agent, `key` the prompt key that was pressed, `shape` the last 16 rows (`U` and `D`: a rule with
+a count, `F`: a row with a background of its own), `cols` the width; never a character of the screen. One a minute per tab and reason, and only for a prompt key:
+typing into a question is no failure. Held by `the_shape_names_rows_never_their_text`.
+Source for 1618 to 1622: Max, 2026-12-14 ("it still just moves to the start if I click Ctrl+A").
+
+1762. **The prompt keys are an armed agent's only; a plain shell gets every one of them as pressed.** Issue #384: the
+prompt keys (rule 1235) act in Claude, Codex and agy, each with its own row of `AgentPrompt`. With no agent armed in the
+tab, agent hotkeys on or off, all 18 of them go to the shell, even over a screen that looks like an agent's box: Ctrl+A
+stays readline's line start, Ctrl+Left its word key. Held by `every_prompt_key_passes_through_in_a_plain_shell`, which
+fails when the gate in `term_key` lets an unarmed tab read a box. Source: issue #384, 2026-12-18.
+
+## Compact context and remote Compact (2026-12-13)
+
+These numbers start at 1580: open PRs already use 1532 to 1570 (1541 and 1542 are taken on `feat/accounts`), so these
+skip past them.
+
+1580. **Flare's Claude plugin feeds each tab's context in use with no status line, and only inside a Flare tab.** The
+plugin's `hooks/hooks.json` names the hooks module `./flare.ts` under `modules` (one only: Claude Code refuses a second), which registers `context.ts` and rule 1604's `login.ts`, beside its classic hooks, and the
+install copies the module byte for byte with or without the MCP program. On `session.measure` with `context` among the
+changes it reads `FLARE_MCP_EXE` and `FLARE_TAB_TOKEN`; with either missing it does nothing. The percent is the last
+response's input tokens over the compaction window (`$.session.usage({ breakdown: 'summary' })` `rawMaxTokens`, so
+the number Claude shows; it may compact a little before 100), else the engine's own percent, rounded and clamped to 0 to 100, and null with no
+reading (a fresh session, just after a compact). It runs `$FLARE_MCP_EXE --status-line` with
+`{"context_window":{"used_percentage":N}}` on stdin only when the value moved (a first value, to or from null, or 1
+point or more). The feed program always exits 0, so a value Flare did not take (busy or restarting) goes again only once
+it moves; a session end (a /clear too) forgets the last value, so the next session's first one always goes. It writes no
+file and never changes or fails the measurement. `flare-mcp --status-line` takes this JSON with no `rate_limits` and sends `context` alone; a context alone
+never clears or ages the limits. A person's own status line feed keeps working beside it, and the newest value wins.
+Not checked: that a Claude Code older than 2.1.346 loads the classic hooks of a `hooks.json` that also has `modules`. Held by `the_context_module_is_named_and_installed_as_is`,
+`the_plugin_carries_no_refused_name` (`flare-agent` `plugin.rs`), `the_pack_flags_are_the_d8_flags` (`tests/release_files.rs`: the package needs `hooks/context.ts`), `the_context_modules_minimal_json_goes_without_limits`
+(`flare-mcp` `status_line.rs`), `a_context_alone_keeps_the_limits_read_before` (`usage_feed.rs`) and the module's own
+tests (`crates/flare-agent/claude-plugin-tests/context.test.ts`, run by `python tools/claude-plugin-test.py`, which
+renders the plugin, runs `claude plugin validate` and `claude plugin test`; not in CI). Checked by hand on 2026-12-13
+with Claude Code 2.1.346: the module loads from `CLAUDE_CODE_PLUGIN_DIRS` in `claude -p` and in an interactive session
+in a hidden pseudo-terminal, and one turn sent `null` then `14`. Source: Max, 2026-12-13 (AskUserQuestion: "Flare adds
+its own", his settings.json unchanged; spec `docs/superpowers/specs/2026-12-13-compact-context-and-fixes-design.md`).
+
+1581. **A remote Claude tab's Compact asks its host, which compacts with its own runner; an older host gives no row.**
+The host adds `context` (0 to 100, or null while not known or with no Claude there) to each tab of `remote.status`.
+Saying the key is also how a host says it answers `remote.compact`: the viewer keeps both per remote tab
+(`HostStatus::context`, `HostStatus::compact`). A remote tab whose host names Claude and says `context` gets "Compact"
+with the host's percent as the hint, greyed with "After this turn" while the host says it works or asks; a tab whose
+host says no `context` gets no row, never a dead one, and a Codex or agy tab gets none. A pick sends one
+`Errand::Compact` on the tab's link, which calls `remote.compact {tab}` and only logs the word
+(`claude-session-compact`, outcome `remote-<word>`); nothing is typed from the viewer, which never reads its replayed
+screen for a box. The host answers only for a hidden session (`no_tab` otherwise) and runs `Runner::compact` with that
+session's own facts (`claude_facts_of`): `ok` once "/compact" is typed, `busy` for a turn, a question, a draft, no box
+or an End under way (nothing typed), `not_claude` with no Claude there. The Enter follows the echo as in rule 1531, and
+the host forgets the kept percent once it is pressed, so the viewer's next status shows none. End, Start and the
+flyout never act on a remote or hidden tab, and agents still cannot type into a remote tab: this is the menu only.
+`remote.compact` rides the anchor connection and is never sent twice. Out of scope here: a remote permission prompt
+shows as "working" (issue #393), so until that is fixed a remote row can read "After this turn" during one. Held by
+`a_remote_claude_tab_gets_compact_through_its_host_only` (`claude_sessions.rs`),
+`a_status_answer_says_the_context_and_whether_the_host_compacts` (`remote_status.rs`),
+`a_compact_errand_asks_the_host_and_types_nothing` (`remote_link_tests.rs`, a fake host),
+`a_broken_pipe_is_opened_again_for_a_call_that_changes_nothing` (`serve_remote.rs`: on the anchor, never retried),
+`a_remote_compact_types_compact_into_a_hidden_claude_only_at_rest` (`ui_tests/agent_flows/remote_flows.rs`) and
+`a_remote_claude_tabs_compact_row_asks_its_host` (`ui_tests/term.rs`). Not held by a test: a real link between two
+machines (Max checks it by hand with the new build on both). Source: Max, 2026-12-13 (spec section 2).
+
+1546. **Codex's status check reads stderr too.** `codex login status` prints "Logged in using ChatGPT" on stderr and
+nothing on stdout, so a check that reads stdout alone shows a signed-in Codex as not signed in, however often the
+person signs in again (Max, 2026-12-13). The Codex check reads stdout, then stderr; Claude's and agy's checks read
+stdout only, where they print. Test: `agy_usage::tests::a_run_reads_stderr_only_when_asked`.
+
+1555. **There is no Plan item; a stored list that names it still loads.** `ai.plan` is retired (`RETIRED` in
+`flare-settings` `quick_view.rs`): it is not in the item list, the defaults or the popover, and a stored usage list
+that names it (ticked or not) loads fine and drops it silently, never kept as an unknown id and never drawn. Account
+takes Plan's place when a stored list gets Account for the first time (rule 1537's `ADDED_ON` uses Plan as its anchor
+before Plan is dropped). The foot has no "no plan" line any more. Held by `a_stored_plan_item_drops_silently` and
+`the_account_item_joins_a_stored_list_once_ticked` (`flare-settings` `quick_view.rs`) and
+`the_popover_lists_each_section_under_its_heading` (`quick_items.rs`). Source: Max, 2026-12-13 ("also remove the
+option called plan for the quick view since account already shows that").
+
+1582. **A named session's prompt box is read.** Claude Code 2.1.346 draws the session's name in the box's top rule
+(`──── name ─`, or ` long name… ─` with no dash before it). The row readers of `flare-agent` (`prompt_text`,
+`prompt_draft`, `looks_like_question`, `looks_like_background_work`) take that row as the top rule, and `typed_tail`
+keeps it whole in grey or dim ink. Without it an idle named Claude reads as "no box": it is never moved to another
+account, "End Claude session" gives up, dictation cannot see its draft and a background shell is missed. The bottom rule
+is always plain, and a row typed in the box (it starts with the mark or two blanks) is never a rule. Held by
+`every_recorded_box_reads_its_text` (`flare-term` `tests/claude_box_text.rs`, real recordings),
+`a_named_top_rule_is_the_boxs_top_and_typed_text_is_not` (`question.rs`), `a_named_sessions_background_shell_is_seen_too`
+(`background.rs`), `a_grey_or_dim_rule_still_shows_a_draft_in_the_box` (`emulator.rs`) and
+`a_named_session_moves_and_ends` (`appctl` `claude_sessions_tests.rs`). Source: Max, 2026-12-13 (an idle tab did not move).
+
+1583. **A new shell in a tab starts with no prompt seen.** A moved tab gets a new shell in the same tab. The old shell's
+last prompt report must not count as the new one's: the tab would read as "at the shell's prompt" until a key is typed,
+so its idle Claude would never move again and an End would do nothing. Held by
+`a_moved_tab_moves_again_with_no_key_typed_in_it` (`appctl` `claude_sessions_tests.rs`). Source: found 2026-12-13 in the
+work on rule 1582.
+
+1584. **The log says why an account move waits.** A crumb `account-move-wait` with the tab's id and one fixed word, once
+per tab per change of the reason and again after a new switch: `busy`, `question`, `text-in-box`, `box-not-read`,
+`shell-at-prompt`, `end-under-way`, `shell-not-back`, `target-not-signed-in`, `links-not-done`, or `not-movable:` with
+the fact (`not-local`, `no-claude`, `no-session`, `shell-not-known`, `shell-cannot-resume`, `same-account`). Never a word
+of the prompt, a session's name or an email. Held by `a_waiting_move_says_why_once_per_change` (`account_moves.rs`).
+Source: Max, 2026-12-13.
+
+1585. **The account menu's lines look like the card's row.** Avatar and email on the left, the plan at the line's right
+edge (8 px in, as the avatar is at the left), no dot between them. The check of the account in use sits left of the plan
+and touches neither the plan nor the email; a long email is cut with "…" before them. Held by
+`the_account_menus_plans_end_at_the_right_edge_clear_of_the_check` (`ui_tests` `quick_view.rs`) at every scale, and seen
+in the images of `screenshots_of_the_account_row_and_menu` (`FLARE_ACCOUNTS_SHOTS`). Source: Max, 2026-12-13.
+
+1547. **The AI strip's logos are changed in place, never rebuilt.** The card is given to the window again on every tooltip,
+reading and PC sample. A new model for the strip rebuilt its cells each time, so the logo under the pointer lost its hover
+for a moment as the pointer moved, and a tooltip showing took the highlight away (Max, 2026-12-13). The strip has one
+model for the window's life; a change sets only the logos that differ, and a new count replaces the list.
+
+1590. **The logo under the pointer is lit at every pixel of the AI strip, and its tooltip is above it.** Three things took
+the highlight away. A new strip model on every reading rebuilt the cells, so a logo under a still pointer went dark
+anywhere inside its cell (rule 1547 stopped that). The 2 px gaps between the cells and the strip's ends belonged to no
+cell. And the tip stood right of its logo, over the next one. The strip (`QuickSegmented`, the popover's Bars | Dials too)
+now has one press area, and the lit cell comes from the pointer's place (`cell-at`): a gap is split between its two cells,
+an end belongs to the cell beside it, and cells made again keep the hover. A press let go on another cell picks nothing.
+An AI found under a still pointer changes the tip to the logo now there.
+The logos' tips go through `quick-ai-tip` and ask for above (`tip_request_toward` with `TipSide::Above`), in the card and
+in the popover. With no leave between two logos, the last tip goes as soon as the next one is asked for. Sidebar rows
+keep their tip on the right. Held by `the_logo_under_the_pointer_is_lit_at_every_pixel_of_the_strip` and
+`a_logos_tip_is_above_it_and_never_hides_the_next_logos_highlight`, `a_logo_in_the_popover_has_its_tip_above_it`,
+`the_tip_follows_the_logos_when_an_ai_is_found_under_a_still_pointer` (`quickview_tests.rs`),
+`a_logo_press_picks_its_ai_and_never_opens_the_popover` (`ui_tests/quick_view.rs`) and
+`the_tip_never_takes_the_pointer` (`tip_tests.rs`). Source: Max, 2026-12-13 ("don't show the tooltip to the sides of the
+icons, have them above the icons").
+
+1591. **Every tooltip is one raised grey bubble with an arrow at the item it names.** `Tip` (`ui/tip.slint`) draws them all: fill
+`#2e2d2b`, words `#f0ede8`, no border, 12 px, padding 4 8, radius 6, a soft shadow (0 6 18 `#000000aa`), the same in every
+theme (`TipInk`). The words hold 11.8:1 on the fill. The fill is 1.30:1 on the default ground and 1.41:1 on its sidebar, and
+at least 8.5:1 on every light preset. On dark presets with a mid ground it is 1.15:1 or less on the window or the sidebar
+(cinder, umber, marine, retro, ocean, solarized-dark, gruvbox-dark, monokai, cobalt, synthwave, nord): there the words and
+the shadow show the tip more than its fill does. The arrow is
+6 px out and 12 px at its base, and the bubble is 10 px from the item (`TIP_GAP`: the arrow and 4 px of air). `place_tip`
+gives the arrow's place from the item's centre, not the bubble's, so it still points at the item when the window's edge
+holds the bubble in; it stops 8 px from the bubble's corner, and a bubble with no room clear of its item has none. A side
+tip with no room on either hand goes below, or above at the window's foot (it lay over its item there). A tip only fades in, at its final place: its place was animated, so each tip slid in from
+where the last one was. The device panel's
+slow mark used a bubble of its own; it now asks for this tip, after the same 1 s rest, and the tip goes with the mark. Not tooltips of
+Flare's, so unchanged: the hover thumbnail (a picture panel, 6 px from its path, `THUMB_GAP`) and the `title` of an
+element in a web page, a mini-app or a markdown page, which Chromium draws. Held by
+`the_arrow_points_at_the_items_centre_on_every_side_and_at_every_edge`,
+`a_side_tip_with_no_room_on_either_hand_goes_above_at_the_windows_foot` and `a_bubble_over_its_item_has_no_arrow`
+(`tip_place.rs`), `the_arrow_points_at_the_item_on_every_side_at_every_scale` and
+`a_tip_appears_at_its_item_and_never_slides_from_the_last_one` (`tip_tests.rs`),
+`the_tooltip_reads_and_stands_off_the_default_theme_and_every_light_one` (`theme_slint_text.rs`),
+`the_cog_has_a_tip_with_its_key_and_it_stays_inside_the_window` (`flows.rs`) and `the_cpu_path_shows_the_slow_mark`
+(`device_panel.rs`). Not held by a test: the shadow (the test renderer draws none). Source: Max, 2026-12-13 ("do that for
+all tooltips we use in the app and make them white instead of dark"), mockup
+`docs/mockups/2026-12-13-tooltips-white-arrow.html`, variant A: white first, `#fafafa` with `#161616` words. Changed
+2026-12-14, when Max had tried it ("i dont liek them beign white actually, so new mockups"): the colours are variant A,
+"Raised grey", of `docs/mockups/2026-12-14-tooltips-not-white.html`. That mockup dims a shortcut after the name; the app
+does not, as a tip's text is one string ("Settings (Ctrl+,)").
+
+1586. **An added account is in use once its sign-in finished; an abandoned one switches nothing and goes.** "Add account" in the
+quick view and "+ Add account…" in Settings both do this: when the new account's sign-in ended and it reads as signed
+in (its login file, or the AI's own status check), it becomes the account in use by the same path as a pick, so the
+open Claude tabs get their moves (rule 1544). A sign-in stopped with Ctrl+C keeps its tab: signing in from there later
+still counts. A sign-in tab closed with no login gives the adding up: nothing switches, and the account and its folder
+go (rule 1617). "Sign in" and "Sign in again" never switch. Held by
+`a_finished_sign_in_shows_the_account_and_puts_it_in_use` and `an_abandoned_sign_in_leaves_nothing`
+(`accounts_page.rs`) and `an_added_account_is_in_use_once_its_sign_in_ends` (`appctl` `claude_sessions_tests.rs`).
+Source: Max, 2026-12-13.
+
+1587. **A sign-in that ended shows its email and plan at once.** Flare watches each account's sign-in tab: when its
+shell shows its prompt again (the sign-in command ended), and when the tab closes, the account's files are read and its
+status is checked on an accounts worker, one read at a time for a tab, never on the UI thread. The watch ends once the
+account is signed in. What an older check said ("Signed out", "Login expired") is dropped first, also when it answers
+late. Held by the tests of rule 1586 and `a_check_from_before_a_sign_in_never_overrules_it` (`accounts_page.rs`). Source: Max, 2026-12-13.
+
+1600. **The default Claude and Codex account can be removed, and removing it signs this PC out.** Its ⋯ menu has "Remove
+account" too, also when it is in use and when it is the only one; agy has none (its login is in Windows' Credential
+Manager, which Flare never touches). The question in the row says that it signs this PC out, also outside Flare, that
+open sessions on it stop until the next sign-in, and that chats and settings stay; its red button is "Remove and sign
+out". A yes runs the AI's own command (`claude auth logout`, `codex logout`) in the user's own home, on a worker, with
+no window, a 20 s budget, no account variable set and Claude's key and token variables taken out. Flare itself deletes
+and edits no file in `~/.claude` or `~/.codex`. The row leaves only once the login is really gone (its files, else the
+status check), not on the program's word; until then it says "Signing out…". A sign-out that fails keeps the row and
+says why in Flare's own words, never the program's output. An account with no login there runs no sign-out and leaves,
+but only when the status check says so too: Codex can keep its login in the system's keyring, which no file shows, and
+that one is signed out as well.
+No test may run the real program for the default account: it would sign the developer out. Held by
+`the_sign_out_is_the_ais_own_command_in_the_default_home` and `a_sign_out_counts_only_once_the_login_is_gone`
+(`flare` `accounts.rs`, a script in a temp folder), `the_default_account_signs_out_leaves_and_comes_back_signed_in` and
+`a_failed_sign_out_keeps_the_row_and_says_why` (`accounts_page.rs`) and `the_default_account_is_removed_from_the_page`
+(`ui_tests` `settings_live.rs`). Source: Max, 2026-12-14 ("i should be able to remove the active account in settings"; he chose "Remove and sign out").
+
+1601. **The next account takes over, and no account at all is a state the window shows.** When the account in use is
+removed, the default is in use if it is listed, else the next account that has signed in (never one with no sign of a login, rule 1617), and open Claude
+tabs follow as after a pick (rule 1544). With none left, Settings shows one "No account" row for that AI with "Add
+account", and the quick view's row says "No account" with "Add account" at the right: a press adds one at once, or
+opens the menu when another account waits there. New tabs still open, with no account variable, so Claude asks for its
+own login; a moved tab starts the same way. An account that signs in while none is in use is taken. Held by
+`the_last_account_leaves_an_empty_list` (`accounts_page.rs`), `removing_the_default_in_use_moves_its_tabs_to_the_next_account`
+and `removing_the_last_account_leaves_a_working_window` (`appctl` `claude_sessions_tests.rs`) and
+`a_press_on_no_account_adds_one` (`ui_tests` `quick_view.rs`). Source: Max, 2026-12-14 ("i should be able to remove the active account in settings"; he chose "Remove and sign out").
+
+1602. **A removed account's folder goes only when no tab needs it, and no tab stays on it.** An extra account's folder
+holds the links to the conversations, so it stays (`leaving` in `accounts.json`) while the shell of an open tab, hidden ones
+too, names it, whatever runs there: a Claude whose box cannot be read or that has named no session, one not seen yet, a
+sign-in, or only the shell (changed 2026-12-14: a folder that went from under a shell was made again, empty, by the next
+Claude in it). It is deleted, links first (rule 1538), once those tabs moved, started again (rule 1608) or closed; a delete that fails is tried again a minute later and after a restart. The user's own folder has no
+path there, so it is never one of them. Conversations that are only in the account's folder (`projects.own`, or a history folder
+that could not be linked) stay there when the login and the rest go. Claude tabs on a removed
+account that was not in use move to the one in use. After a removal every Claude resume keeps `--allow-account-switch`,
+also with one account left, as the conversations may be another account's. Where the folder went all the same (an older
+Flare, or by hand), a Claude started in a shell that still names it makes a folder of its own there, with conversations no other account reads: it is never
+ended to move it, as its conversation would not be found. Held by `a_claude_started_in_a_deleted_accounts_shell_is_left_alone`
+and `a_claude_started_in_a_removed_accounts_shell_moves_with_its_conversation`
+(`appctl` `claude_sessions_tests.rs`), `a_claude_that_cannot_move_keeps_its_folder` (`appctl` `account_remove_tests.rs`),
+`a_removed_folder_waits_for_its_tabs` (`accounts_page.rs`), `a_removed_accounts_own_conversations_stay` (`accounts.rs`) and
+`a_tab_on_a_removed_account_not_in_use_moves_to_the_one_in_use` (`appctl` `claude_sessions_tests.rs`). Source: found
+2026-12-14 in the work on rule 1600.
+
+1603. **A removed default account stays away until its home is signed in again.** `accounts.json` keeps the removal, so a
+restart does not bring the row back. Flare looks at start, when the Accounts page opens and when a usage answer comes
+with no account listed, at most once a minute: the login files first, then the status check, and only "Signed in" lists
+it again. When the page opens Codex is asked also with no login file (a login in the system's keyring). It comes back not in use, unless no account is. Held by
+`the_default_account_signs_out_leaves_and_comes_back_signed_in` and `a_login_no_file_shows_is_found_when_the_page_opens`
+(`accounts_page.rs`) and the `flare-settings` `accounts.rs` tests. Source: Max, 2026-12-14 ("i should be able to remove the active account in settings"; he chose "Remove and sign out").
+
+1604. **"/login" typed in a Claude tab of Flare never overwrites an account.** Claude keeps one login per folder, so its
+own "/login" writes over the account the tab runs on. The plugin's hooks module (`claude-plugin/hooks/login.ts`, registered by `flare.ts`, rule 1580,
+`command.run`) answers it: it runs `flare-mcp --login`, which calls `accounts.login` with the tab's token, and Flare
+opens a sign-in tab. "Add account" when the tab's login works (or its account is not listed any more). Typed again, the
+sign-in tab of the same account comes to the front while its sign-in runs; an added account whose sign-in has not finished is used again (rule 1617), so there is never a second
+one. When Flare is there and does not take it, the person is told where to go and Claude's own "/login" does not
+run. Outside a Flare tab (no `FLARE_TAB_TOKEN` or `FLARE_MCP_EXE`, Flare ended, the tab closed) Claude's own runs as
+ever. No mod, plugin, remote link or bridge can call `accounts.login`. Needs a Claude Code that runs hooks modules
+(proved with 2.1.346); on an older one "/login" is Claude's own and rule 1606 catches it. Held by
+`claude-plugin-tests/login.test.ts` (run by `tools/claude-plugin-test.py`, not in CI),
+`the_login_module_is_named_and_installed_as_is` (`flare-agent` `plugin.rs`), `the_word_says_who_answers_the_login`
+(`flare-mcp` `login.rs`), `only_the_agents_tab_asks_for_a_sign_in` (`flare-ctl` `grant.rs`),
+`a_login_is_asked_only_by_a_tabs_own_token` (`ctl_app.rs`), `a_typed_login_adds_or_renews_and_never_overwrites`
+(`accounts_page.rs`) and `a_typed_login_opens_one_sign_in_tab_for_each_account` (`appctl` `claude_sessions_tests.rs`). Source: issue #402.
+
+1605. **An account that expired can always be renewed from "/login".** When the tab's account is signed out or expired,
+"/login" opens "Sign in again" for that same account, never a new one, also while another account's sign-in tab is open. A turn that failed on the login
+(`authentication_failed`) counts at once, as `claude auth status` still says signed in then; else the account is checked
+on a worker. In a session shown on another machine no tab can open there: with a login that does not work Claude's own
+"/login" runs and renews it, else the text says to add the account in Flare on the machine it runs on. Held by the
+tests of rule 1604. Source: issue #402.
+
+1606. **A login that changed, and one login on two rows, are said on the row.** When an account's email becomes another
+one, its row says which it was and offers "Sign in again" (to get the old one back) and "Keep this login" in the ⋯
+menu, which ends the notice (agy's row has only the second, as Flare never starts its sign-in). Of two rows of one AI with one email (the case of the letters does not count), one says
+so: the one that changed, else the later. The quick view's menu shows "Login changed" or "Same login" where the plan
+is. This also catches `claude auth login` and `codex login` typed in a shell, which Flare cannot answer. The log never
+names an email. Held by the notice tests of `flare-settings` `accounts.rs` and `page/accounts.rs`,
+`a_changed_or_shared_login_is_said_on_the_row` (`accounts_page.rs`) and the images of
+`the_default_account_is_removed_from_the_page` (`FLARE_ACCOUNTS_SHOTS`). Source: issue #402.
+
+1607. **A Flare started from a Flare tab never takes that tab's account for the user's own.** The tab's `CLAUDE_CONFIG_DIR`
+or `CODEX_HOME` names an extra account's folder, and the new Flare would read it as its default account: "Remove and sign
+out" there would sign the extra account out, and its new tabs would run under it. `main` drops such a variable before any
+thread starts (a folder named `accounts/<ai>/<8 hex>`, of any profile); a folder the user chose stays. Held by
+`an_inherited_extra_account_is_never_the_default_one` (`flare` `accounts.rs`). Source: found 2026-12-14 in the review of
+rule 1600.
+
+1608. **A tab on a removed account starts again on the account in use, when nothing is lost by it.** A Claude with a
+session moves by rule 1602. One that has named no session is ended by the same safe "/exit" when it is idle with an empty
+box, the hooks are on and nothing was typed or pasted in the tab since Flare started its shell; it comes back as a new Claude, or
+with the session of rule 1609 when the tab has one. After any key it waits until the person ends it: a session is named
+with the first message, so a conversation resumed by hand (`claude -c`, `/resume`) looks just like a blank Claude. A shell (pwsh, Windows PowerShell, cmd, the macOS shells) whose variables name a removed
+Claude or Codex account starts again in the same tab and folder, without that variable, when it is at its prompt, nothing is typed, no
+agent runs, and a worker found that it runs no program of its own; when it does, it is looked at again after 30 s or at
+the next prompt. It stays a plain shell: a Claude the person ended is not brought back. Only a resume that failed there,
+with nothing entered since, is resumed. Anything else waits: a turn, a question, a picker, the login or theme screen,
+text in the box, a hidden tab, WSL, a remote tab. The new shell has none of the old one's scrollback or shell variables.
+Held by `a_shell_at_its_prompt_leaves_the_removed_account`, `a_shell_that_runs_a_program_waits`,
+`a_claude_with_nothing_sent_starts_again_on_the_account_in_use`, `a_conversation_resumed_by_hand_is_never_replaced`,
+`a_wsl_shell_is_left_alone`, `a_key_typed_during_the_look_is_not_lost` and `a_failed_resume_is_tried_again_on_the_account_in_use`
+(`appctl` `account_remove_tests.rs`). Source: found 2026-12-14 (a removed account's tab kept `CLAUDE_CONFIG_DIR` at the
+deleted folder, and Claude made it again, signed out).
+
+1609. **A removed account never comes back through a saved tab, and a failed resume never forgets the session.** The
+restore's worker reads `accounts.json` before any tab is spawned and puts each saved tab whose account is not listed on
+the account in use; its session is looked up there and `tabs.json` is corrected. Such a tab proves a removal, so
+conversations cross accounts from then on (rule 1602), also where an older Flare did not write that down. A session that
+was saved and could not be resumed (Claude ended before anything was typed in its tab, or said "No conversation found with session ID", it never showed within the
+restore's grace, or its file was not found) stays in `tabs.json` with the tab, at the bare shell and under a Claude that
+has named none, also once the person ended that one; a session a Claude names, or another agent, takes its place. A
+Claude the person ended in a tab with no failed resume leaves no session, as before. Claude's words matter only when a key
+was typed during the resume: should they change, the session goes with the Claude in that case. A kept session that another
+tab is in goes from the first one: one conversation is never resumed in two tabs. A folder under `accounts/<ai>/` that no
+account is listed for is deleted once no tab's shell names it: those found at start, and the place of a deleted one a
+minute later. It stays when it holds, or may hold, a login (Claude: `.credentials.json`, or an account or key in
+`.claude.json`; Codex: `auth.json`, or a status check that does not say signed out) or a conversation file of its own,
+when it is a link itself, and all stay while `accounts.json` cannot be read (nor does the restore write over it then). Links in it are unlinked, never followed,
+and no link is made in it. Held by
+`the_real_case_comes_back_on_the_account_in_use`, `the_real_case_comes_back_also_when_the_list_was_read_first`,
+`a_resume_that_ended_by_itself_keeps_the_session`, `a_session_not_found_stays_when_the_blank_claude_is_ended`,
+`a_kept_session_another_tab_runs_is_not_resumed_twice`, `a_gone_account_gives_way_to_the_one_in_use`,
+`a_failed_resume_never_forgets_the_session`, `a_broken_list_is_not_written_over_by_the_restore` and `a_claude_the_person_ended_keeps_nothing` (`appctl`
+`account_remove_tests.rs`), `saved_keeps_the_session_a_resume_did_not_find` (`flare-tabs` `model.rs`),
+`a_folder_made_again_waits_for_its_tabs_and_a_new_account_keeps_its_own` (`accounts_page.rs`),
+`a_folder_made_again_goes_only_when_it_holds_nothing_of_the_users`, `a_broken_list_makes_no_folder_a_removed_one` and
+`a_gone_pick_is_settled_on_the_account_in_use` (`accounts.rs`). Source: found 2026-12-14, the same case.
+
+1617. **An added account is an account only once its sign-in finished.** Until then its id is only under `adding` in
+`accounts.json`, so Settings, the quick view and its menu, the count of accounts, the next account (rule 1601) and the
+leave to resume across accounts do not know it. A finished sign-in lists it and puts it in use (rule 1586). Given up, it
+goes: with no tab of its sign-in open and no open tab's shell naming its folder, a worker deletes the folder, links
+first (rule 1538), and the id. That needs proof that there is no login: no file shows one, the folder has no conversation
+of its own, and the AI's own status command says signed out in its own words. A program that is missing, fails, is too
+late or says something else is doubt: the folder stays, hidden, and is looked at again after 5 min and when the Accounts
+page opens. A login found there lists the account. A restart does the same once the saved tabs are back; a restored
+tab that names the folder is its sign-in tab again. An entry an older Flare listed before its sign-in (no email, plan,
+picture or login) is taken off the list at start and when the Accounts page opens, on the same proof; in use, it gives
+way as a removed account does (rule 1601). An account that was
+signed in once stays listed, signed out or expired too: its email says so, or `signed` where no email could be read (a
+login only the AI's own program knows of, found at start, sets it too). The page's look never touches the watch of a listed
+account's "Sign in again". It shows as "New account" then. Held by `an_account_being_added_is_in_no_list` (`flare-settings` `accounts.rs`),
+`an_added_account_shows_only_once_it_is_signed_in`, `add_again_uses_the_unfinished_account`,
+`add_again_never_meets_the_delete`, `an_abandoned_sign_in_leaves_nothing` and
+`a_left_over_new_account_goes_at_start_and_any_doubt_keeps_it`, `a_keyring_login_seen_at_start_is_remembered` and
+`the_page_looks_again_at_unfinished_sign_ins_only` (`accounts_page.rs`),
+`a_given_up_folder_goes_only_when_signed_out_for_sure` (`accounts.rs`), `a_left_over_new_account_goes_after_a_restart`,
+`a_hidden_session_keeps_an_unfinished_accounts_folder` and `a_restored_sign_in_tab_keeps_its_account_until_it_closes` (`appctl` `account_remove_tests.rs`) and
+`a_closed_sign_in_tab_with_no_login_leaves_nothing` (`appctl` `claude_sessions_tests.rs`). Source: Max, 2026-12-14 ("i
+only want the new account to show up after its added").
+
+## A remote host that stopped answering (2026-12-14)
+
+What happened (2026-12-13 21:19 to 2026-12-14 09:46): a Mac with two hidden remote sessions ran out of memory and its
+main Flare stopped completely (no CPU time for 12.5 hours, `ps` state `S`; most likely paused by macOS). `kill -CONT`
+woke it. The viewer showed its tabs as working all night, and its links started the host's serve process again and again
+without an answer.
+
+1610. **The serve process wakes a paused Flare with SIGCONT, and does nothing else to it.** A paused process's socket
+still takes connections (the kernel makes them), so only an answer counts: `Heard` notes the first question the running
+Flare has not answered, and any answer, a refusal too, settles it. After 5 s owed, `host_wake::outage` asks once more on
+a connection of its own and waits until the silence is 30 s long, between two readings of the process's CPU time (at
+least 5 s apart). Only when the time did not move at all does it send SIGCONT. A Flare that answers late or uses CPU time
+is busy and gets nothing. Never SIGKILL, never a quit or a restart: that would end the person's sessions. The viewer
+drops a silent link after 10 to 15 s, so the serve process stays after its link closed until it has seen the silence out
+(about 35 s at most, at once when nothing is owed). Each outcome but an answer is a `host-wake` line in the diagnostics
+log (`what`, `silentMs`); the serve process never rotates that file. macOS only: a Windows host resumes nothing, and
+Flare has no control channel on other systems. Native: `crates/flare/src/host_wake.rs`, `serve_remote.rs`
+(`BridgeDispatcher::hear`, `run`), `flare-proc` `macos.rs` (`cpu_ticks`, `Signal::Cont`). Held by `host_wake::tests`
+(`a_host_silent_for_thirty_seconds_that_used_no_cpu_time_is_resumed`,
+`a_host_that_answers_late_or_is_only_busy_gets_no_signal`, `the_watch_outlives_its_link_only_to_see_a_silence_out` and, on
+a Mac, `real::a_stopped_child_is_found_by_its_socket_and_resumed_even_with_a_full_backlog`),
+`serve_remote::tests::only_a_question_without_any_answer_leaves_the_flare_owing_one` and, on a Mac,
+`a_stopped_childs_cpu_time_stands_still_until_it_is_continued` (`flare-proc`).
+1611. **Only the process that serves the channel is woken, once a minute at most.** Its pid is the kernel's word for the
+other end of the socket (`LOCAL_PEERPID`, which answers for a connection that was never accepted), never a name. A paused
+Flare's backlog fills up in the end and a connect is refused, so there is no peer to ask: the server writes its pid into
+the lock file it holds for its whole life, and that is read only while the lock is held and only for a process that
+started before the file was written (a pid used again is refused). The process must be this user's, the same one (pid and
+start time) at both readings and right before the signal. An older Flare wrote no pid: with a full backlog it is not
+woken. One wake a minute for all serve processes of one Flare (there is one for each remote tab): the time of the last one
+is in `<socket>.wake`, taken under its lock. Native: `flare-ctl` `uds.rs` (`served_by`, `lock_holder`, `note_holder`),
+`host_wake.rs` (`take_turn_in`). Held by `only_the_same_known_process_is_resumed_and_once_a_minute`,
+`the_wake_of_a_minute_goes_to_one_serve_process` and, on a Mac,
+`who_serves_a_socket_is_told_before_the_accept_and_with_a_full_backlog` (`flare-ctl` `tests/pipe.rs`).
+1612. **A Flare that takes no connection is still running: no second one is started beside it.** Each link to a paused
+Flare leaves a few connections in its backlog; once that is full the hidden start (rule 301) took it for not running,
+started another Flare and waited 60 s for it, on every link. `SystemStarter::running` now takes a connect that stayed
+busy until its timeout as running (`is_up`): a Mac's socket with its lock held, a PC's pipe with every instance taken. A
+held lock alone is not enough: a Flare that starts holds it a moment before its socket opens. The back-off itself is
+right and stays: 1 s doubled to 30 s, started over only by a link that went live. With the 10 to 15 s a silent attach is
+tried (rule 1210) and ssh's login that is one link about every 45 s to a minute, which costs little and is what brings
+the wake and finds the host again. Held by `hidden_start::tests::a_flare_too_busy_to_take_a_connection_is_running`,
+`a_stopped_child_is_found_by_its_socket_and_resumed_even_with_a_full_backlog` (a Mac) and
+`the_back_off_doubles_from_one_second_to_thirty`.
+1613. **A remote tab shows no old state: after 30 s without an answer it says its machine is not responding.** One watch
+for all remote tabs (a thread that looks once a second while there are any; the links themselves can be stuck in a call
+for 90 s) counts each machine's answers over all its tabs. An answer is the host's Flare's own: the link's hello is its
+serve process's, and `unavailable`, `timeout` and `host_not_ready` are what that says for a Flare that gives it nothing,
+so a host of any version is read right. The two `unavailable` a link can get from the Flare itself (`NO_SHELL`,
+`RESTORING`) are known by their words and are answers: keep those words. At 30 s the tab's working and question marks go
+with nothing raised (`AgentHub::on_remote_silent`, `Indicator::remote_silent`; its icon stays), and its terminal shows
+the red line the link's other news use: "<machine> is not responding. This tab goes on when it answers." Any answer
+starts the count over, so a hiccup or a reconnect shows nothing. Only time this PC was awake and running counts: a look
+more than 5 s after the last one (either clock) is a sleep or a stall, and then the links get 30 s more to come back.
+Native: `crates/flare/src/remote_silence.rs`, `remote_link.rs` (`Watched`), `flare-term` `remote_pty.rs`
+(`RemoteLive::set_silent`). Held by the tests in `remote_silence.rs`,
+`remote_link::tests::a_paused_hosts_tab_says_so_and_comes_back_by_itself`,
+`a_silent_machine_takes_the_work_down_and_its_next_word_is_the_real_state` (`indicator.rs`) and
+`remote_flows::a_silent_machines_tab_shows_no_old_work_and_is_told_once`.
+1614. **A long silence is one notification for the machine.** After 5 minutes, through the questions' path
+(`show_toast`, rule 206), on one of the machine's tabs: "<machine> is not responding". Once for each outage, however
+long it lasts and however many tabs there are; none while the person looks at a tab of that machine, and none for a
+machine that did not answer at all since this Flare started (one that was off all along is no news; its tabs still say
+it). The switch "Notify me when an agent asks" is about questions and does not hold it back. Native: `surfaces7.rs`
+(`notify_silence`). Held by `a_silence_is_said_at_thirty_seconds_told_once_and_ends_with_an_answer`,
+`a_machine_that_never_answered_gets_no_notification`, `every_tab_of_a_silent_machine_is_marked_and_one_is_told` and
+`remote_flows::a_silent_machines_tab_shows_no_old_work_and_is_told_once`.
+1615. **The first answer brings the real state back by itself.** The link takes a fresh snapshot, so the host's screen
+is drawn without the line, as the first thing after its attach: what the link says next (typing that was not sent, rule
+1210; a restarted Flare, rule 1307) stays on the screen. It asks the status again, which is news even when its word is
+the one from before the silence. Work that ended during the silence raises this viewer's Finished or Failed mark then,
+once, as if it had been shown all along (rule 298); a tab that showed no work raises nothing. Native: `remote_link.rs`
+(`Worker::follow`, `Worker::pump`, `take_redraw`), `indicator.rs` (`silenced`). Held by the tests of rule 1613 and
+`remote_link::tests::what_the_link_says_after_a_silence_stays_on_the_screen`.
+
+## Remote tabs: the wheel at this machine's speed (2026-12-14)
+
+1616. **On a PC, the wheel over a Mac's Claude scrolls the rows it would scroll over a Claude here.** Claude Code in
+full screen mode scrolls itself, by a curve of the system it runs on, and in a remote tab it runs on the host: on
+Windows a slow notch is 3 rows and notches under 80 ms apart speed up to 36, on a Mac a wheel report is 1 row and only
+reports under about 36 ms apart speed up, to 6. So a Mac's session scrolled 3 times slower than a tab beside it, and 11
+to 17 times slower in a quick spin. The viewer's link worker turns the notches, by the time each was typed, into the
+rows of the Windows curve (`PcCurve`), adds them up (up and down cancel out), and sends them as the wheel reports the
+Mac's curve turns back into those rows (`reports_for`): one burst a `remote.input`, at most 100 reports, never more rows
+than are owed, the next burst at the earliest 45 ms after the answer to the last (`CALL_GAP`), so the Mac never chains
+two. The first notch goes at once. A key, a click or text never waits: the rows owed go before it in the same call,
+counted as the last burst going on when that was under 45 ms ago (the Mac chains the two, so never more rows go than are
+owed), and the few no burst gives are dropped; what is turned after it waits for the next call. A motion neither waits nor hurries them. Only when all of this holds
+(`remote_wheel::applies`): this machine is a PC, the host's `remote.hello` says `mac`, and its `remote.status` names
+`claude` in the tab. Anything else (another program or agent, a PC host, a Mac viewer, an older host that does not say)
+keeps one report a notch, as rule 1317 has it; a host without mouse intents still gets none; nothing on the host, in the
+protocol or in a local tab changes. What is owed is dropped when the link goes down. The shell's own history in a remote
+tab is this machine's view and always moved 3 lines a notch. The numbers are Claude Code 2.1.346's, measured on both
+systems on 2026-12-14 with default settings; a Claude that changes its curve, or a Mac with `CLAUDE_CODE_SCROLL_SPEED` or
+`wheelScrollAccelerationEnabled` set, scrolls another amount until they are measured again. Native:
+`crates/flare/src/remote_wheel.rs`, `crates/flare/src/remote_link.rs` (`pump`, `Link::host_os`). Held by the tests in
+`remote_wheel.rs` (the measured tables, `a_macs_claude_scrolls_the_rows_one_on_this_pc_would`, `a_key_right_after_a_burst_never_scrolls_past_the_rows_owed`,
+`notches_after_a_key_in_one_take_wait_for_the_next_call`), `the_link_speaks_the_remote_protocol_over_a_stdio_wire`,
+`a_notch_over_a_macs_claude_is_three_reports_in_one_call`,
+`a_fast_spin_crosses_in_spaced_calls_and_a_key_after_it_comes_last` and `any_other_tabs_notch_stays_one_report`
+(`remote_link_tests.rs`). Source: Max, 2026-12-14 (remote sessions "have their own speed, it's the Mac scrolling. I'd
+like it to scroll like any other session on this machine").
+
+1623. **Extra Claude accounts inherit rejected API keys, and tabs on Claude's account-mismatch dialog still move.**
+When the OS environment carries `ANTHROPIC_API_KEY` and `~/.claude.json` already rejected it under
+`customApiKeyResponses.rejected`, `make` and `relink` copy those rejected entries into the extra account's
+`.claude.json` (never writing `~/.claude.json`, never overriding an explicit approval in the extra account, and leaving
+`may_hold_login` false on an unsigned folder). If a resumed tab still lands on Claude Code's "This session belongs to
+another account" dialog, switching accounts or ending the session exits it with one `n` (`SessionKey::AccountExit`)
+instead of stalling on `box-not-read`. The dialog is only its title on a row of its own, its `Exit Claude Code` choice
+and its `n to exit` footer as the last row with text: the same words quoted in a conversation get no key, and an old
+prompt box still on the screen above the dialog never gets a "/exit" typed into it. Held by
+`rejected_api_keys_are_seeded_into_extra_claude_accounts` (`accounts.rs`),
+`the_account_mismatch_dialog_is_seen_without_a_prompt_box` and
+`the_account_mismatch_dialog_is_the_bottom_of_the_screen` (`flare-agent` `question.rs`),
+`a_switch_leaves_the_account_dialog_under_an_old_prompt_box` and
+`a_switch_types_nothing_where_the_account_dialog_is_only_quoted` (`appctl` `claude_sessions_tests.rs`),
+`the_session_keys_write_only_their_fixed_words` (`flare-term` `handle.rs`),
+`the_account_mismatch_dialog_exits_with_n` (`claude_sessions.rs`) and
+`a_tab_on_the_account_mismatch_dialog_moves_on_switch` (`account_moves.rs`). Source: Max, 2026-12-15 (new account
+approved `ANTHROPIC_API_KEY` and switching back stalled on `box-not-read`).
+
+1624. **A new Claude account starts already set up.** Claude keeps its first-run answers in `.claude.json`, one per
+account. `make` and each `relink` fill an extra account's file from the default account's (`~/.claude.json`, only read):
+`hasCompletedOnboarding`, the user's `mcpServers`, the rejected API keys (rule 1623) and, per folder, the accepted trust,
+`allowedTools`, `mcpServers`, `disabledMcpServers` and the answer about imports from outside the folder. Only these
+names: never `oauthAccount`, `primaryApiKey`, an approved API key, `userID`, `machineID`, a cache or a session's
+numbers. `enabledMcpjsonServers` and `disabledMcpjsonServers` are not copied: Claude moves them into the project's own
+`.claude/settings.local.json`, so every account sees them there, and an old copy would be added there again. Only what
+the account lacks is filled, and what Claude writes by itself (false, an empty list) counts as lacking; a choice made
+in the account stays. An MCP server removed in an extra account comes back at the next relink: remove it in the default
+account, or turn it off with `/mcp disable`, which stays. The file is read and written under Claude's own lock (the
+folder `.claude.json.lock`); held for 0.5 s, nothing is written and the next relink does it. A save Claude makes
+meanwhile without its lock (its last one) is read again, never replaced. A filled file still reads as signed out (rule
+1617). Held by `a_new_claude_account_starts_set_up`, `a_relink_fills_what_an_account_lacks_and_keeps_its_choices`,
+`an_unused_default_account_seeds_nothing`, `a_seed_waits_for_claudes_lock` and
+`a_seed_never_loses_what_claude_saves_meanwhile` (`accounts.rs`). Source: Max, 2026-12-15 ("for each new account I have
+to set up Claude Code again").
+
+1625. **A setting changed in any Claude account applies to all of them.** Claude saves `settings.json` by a rename, so a
+change made in an extra account ends in a file of its own. Flare carries it into the user's `~/.claude/settings.json`
+(and `settings.local.json`), the only files there it writes, and links every account to it again.
+- **When.** At start, on an account switch, when a tab starts, when a Claude ends in a tab, when a tab closes and before
+an account is removed. On a worker, for every account in one go, never on a timer.
+- **The merge.** Both files are compared with the version they last had in common (`.flare-shared` in the account's folder,
+owner only, gone with the account), key by key and into objects. What one side changed, added or removed carries over.
+`permissions.allow`, `deny`, `ask` and `additionalDirectories` are merged entry by entry; any other list is one value.
+Where both changed the same key to something else the user's file wins (so between two extra accounts the one shared
+first), and the account's whole copy is kept as `settings.json.own`.
+- **No version in common** (an account an older Flare made): nothing tells a change from an old copy, and an old copy could
+bring a removed permission back. The user's file stays to the byte, a copy that differs is kept as `settings.json.own`,
+and changes are shared from then on. Where the user has no such file, it is not made from that copy either: the account
+keeps it, and its changes are shared once the user has a file again.
+- **A file started over is no change.** Claude takes an empty or missing `settings.json` for no settings and saves its one
+change alone (seen with 2.1.347). Read as removals that would empty the user's file. So a copy where more than half of the
+shared keys (two or more) are gone, or where none is as it was, one is gone and there is another difference, is kept as
+`settings.json.own` and the user's file stays.
+- **An edit in place is the user's.** It goes through the hard link, so it is in the account's file too. Flare remembers
+which file it linked (`.flare-shared/<name>.link`): while the account's is still that one, its text is never carried over,
+so a rule the user took out (or put back) by a later save stays so. A differing text is kept as `settings.json.own`.
+- **A change is shared once.** The account's text is remembered as soon as it is in the user's file, so when the link cannot
+be made (a program holds the file) it does not return after the user took it back.
+- **Never damaged.** A side that is not a JSON object, a write-protected file or a link to nothing: both files stay as
+they are and the next time tries again. The write is one rename, after a last look that neither file changed; the order
+of the keys, unknown keys, the indent, the line ends and who may read the file stay. The file before the write is kept
+once, owner only, as `accounts/claude/main-settings.json.bak` in the profile. A `settings.json` that is a link is written
+through. Nothing is written when no value changed. A file the user deleted is not made again. No key or value is logged.
+- **Removal.** The last change is shared first; one that cannot be stays in the folder as `settings.json.own`. Only an
+account the saved list names may write, so a folder made again after the removal never does.
+- `CLAUDE.md` and `keybindings.json` are never written: a copy changed in an account is kept as `CLAUDE.md.own` (it stays
+after a removal too). Codex's `config.toml` is as before: a change inside an extra account is replaced.
+
+Held by `crates/flare/src/account_settings.rs` (among them `a_setting_changed_in_one_account_reaches_all`,
+`the_merge_goes_key_by_key_and_rule_by_rule`, `without_a_remembered_version_the_users_file_stays`,
+`a_broken_file_leaves_both_as_they_are`, `an_account_file_started_over_never_empties_the_users`,
+`an_edit_in_place_the_user_took_back_never_returns`, `a_change_shared_without_its_link_is_not_shared_twice`,
+`without_a_remembered_version_a_deleted_file_is_not_made_again`, `a_save_that_comes_meanwhile_is_never_lost` and
+`a_removed_account_shares_its_last_change_and_nothing_after`), `a_claude_that_ends_has_its_settings_shared_once`
+(`appctl` `claude_sessions_tests.rs`) and `a_replacing_file_lets_in_the_same_ones` (`flare-win` `private_file.rs`). Source:
+Max, 2026-12-15 ("Share across accounts: a setting changed in any account applies to all of them. Flare would write the
+change into your main ~/.claude/settings.json").
+
+1633. **A new Claude account keeps the user's choices about Claude's screen.** Claude 2.1.347 opens its own diff panel
+("files changed", "No changes this session") by itself at the first edit in a terminal wide enough for it, unless that
+account's `.claude.json` has `diffSidebarOpen: false`. That answer lives per account, so an extra account opened the panel
+again although the user had closed it for good (seen with the real Claude in a temp config dir at 160 columns: with the
+key false no panel after a Write, without it the panel opened). `make` and each `relink` (rule 1624) now also carry, only
+where the account has no answer of its own (a `false` there is an answer and stays): `diffSidebarOpen` when it is
+`false` in the default account (open is Claude's own default, never carried) and `autoConnectIde` (`/config` "Auto-connect
+to IDE"), either answer. Nothing else at the top level: the rest are counters, caches, per-login, per-org or consent
+keys, notices Claude marks seen by itself, or `autoUpdates`, which steers the one Claude install all accounts share.
+The panel itself is Claude's, drawn inside the terminal; Flare's panel launcher does not see it (rule 1384). Held by
+`the_users_claude_ui_choices_reach_an_account_that_lacks_them` (`accounts.rs`). Source: Max, 2026-12-15 ("i really just
+dont want that files changed panel").
+
+## Audit fixes (2026-12-15)
+
+1626. **A canary stuck in a disk call never holds the quit.** Audit 2026-12-15 #1: the watchdog joined `flare-canary`,
+and the quit joins the watchdog, so a canary inside `std::fs::metadata` on a stalled profile disk (the case it exists
+to see) held Flare's quit until the disk answered. The canary now says when it ended; the watchdog waits at most
+`CANARY_QUIT_WAIT_MS` (500 ms) for that, then lets the thread go. A call that comes back after the stop writes no
+`fs-slow` line. Held by `a_canary_stuck_in_a_disk_call_never_holds_the_quit` (`flare-diag/tests/stall_flow.rs`).
+
+1627. **A key whose record cannot be saved comes out again.** Audit 2026-12-15 #2: after `install_key` the host saved
+`machines_in.json` and only logged a failure, then told the viewer `ok`. The host then kept a key with no record, and
+Remove finds a key only through its record. A failed save now takes the key out again (only a key that was not in
+before, with the admin rule of rule 1258) and refuses the viewer with "This computer's list of linked computers could
+not be saved.". Held by `a_key_whose_record_cannot_be_saved_comes_out_and_the_viewer_is_refused` (`pairing_tests.rs`).
+
+1628. **Superscript `COM` and `LPT` names are devices too.** Audit 2026-12-15 #4: `put_name` keeps any alphanumeric
+character, and superscript digits are numeric, so `COM¹.txt` passed. Windows takes `COM¹` to `COM³` and `LPT¹` to
+`LPT³` as devices, so a `remote.put` of that name wrote to a port. `is_device_name` now holds those six as well
+(`DEVICES_SUPERSCRIPT`), so a put file is kept as `_COM¹.txt`, a dropped folder's part of that name is refused and a
+fetch of it is refused. Held by `superscript_com_and_lpt_names_are_devices` (`flare-ctl/src/remote.rs`).
+
+1629. **A dropped folder counts only what it holds.** Audit 2026-12-15 #5: `Uploads::put_in` raised a dropped folder's
+file and byte count before it checked the chunk, so a refused chunk (no chunks, a chunk past the end, a chunk too big,
+one out of turn, a write that failed) still counted, and a file sent again counted twice, until the caps refused good
+files. The chunk is now checked before it is counted; a chunk refused later gives its count back, and a file that is
+dropped (out of turn, over `FILE_MAX` or `FOLDER_MAX`, a failed write or rename) gives back its earlier bytes and its
+place. A failed append now drops the file too, since part of the chunk may be in it. Held by
+`a_refused_chunk_or_a_dropped_file_counts_nothing_against_the_folder` (`remote_files.rs`).
+
+1630. **`booted.json` is written whole and in order.** Audit 2026-12-15 #6: each save spawned a worker that ran
+`fs::write` on the same file with no order, so two quick boots could leave mixed bytes (no valid JSON, so `Booted::load`
+read an empty list and Flare stopped shutting its simulators down), and a late worker could land its stale list after
+quit's empty save. Each save now takes a ticket from `BootedWrites` on the UI thread; a worker skips its write when a
+newer ticket was written, quit's save goes through the same gate, and the file is written by `write_atomic`. Held by
+`a_stale_booted_write_never_lands_over_a_newer_one` (`device_ctl.rs`).
+
+1631. **A line for the sim host sent while its writer opens is never stranded.** Audit 2026-12-15 #3: `spawn` took the
+queued lines under the state lock but set the new writer after it let go. A `send` in that gap saw no writer and
+queued its line after the queue was taken, so the request waited for the next restart. The queue and the writer are
+now one lock (`Outbox` in `flare-device/src/client.rs`): a line is queued before the writer takes the queue, or goes
+to the writer. Held by `a_line_sent_while_the_writer_opens_is_never_stranded` (`client.rs`, four senders against an
+opening writer, 300 rounds; the two-lock handoff failed it in round 0).
+
+1632. **The to-do sample takes no to-do it cannot show.** Audit 2026-12-15 #7: Flare shows at most 50 items in one
+sidebar section (`plugin_ui::MAX_ITEMS`), and open to-dos of closed tabs stay, so past 50 `add_todo` still answered an
+id for a to-do nobody would see. The page now holds at most 50: past them `add_todo` fails with "the list is full (50
+to-dos): tick some off first" and the tab menu's "Add to-do" adds nothing; the tool's description says so. Held by
+`the_todo_sample_refuses_a_to_do_past_the_fifty_it_shows` (`plugin_samples.rs`), which runs the page's script under
+Node with a stub `window.flare` (CI has Node; without it the test passes only off CI).
+
+1393. **The dictation chip and picker follow the theme.** Every colour the Tape chip, its toast and picker 09 draw is a
+theme token (`side-flat`, `divider`, `line`, `text`, `text-soft`, `dim`, `icon`, `accent`, `accent-hi`, `accent-ink`) or
+the failed agent colour, the Flare flame watermark included (accent at 7 percent on dark, accent-hi at 9 percent on
+light); the agent marks in a picker row are one tone in the icon ink (the accent ink on the picked row), never their
+brand colours; no status (working, asking, disabled) shows anywhere in the picker, and every row can be picked. The
+widget window has no theme of its own: the inks are handed over at each outside start (N32). Native:
+`crates/flare/ui/tape_chip.slint`, `crates/flare/ui/dictation_widget.slint`, `AgentIcon`'s `tint` in `tabmark.slint`,
+`dictation_widget::inks_of`. Held by `every_colour_is_a_theme_token_in_three_themes` (`ui_tests/dictation_chip.rs`),
+`the_agent_marks_are_tinted_with_the_theme`, `the_flame_watermark_is_theme_tinted_and_faint`,
+`the_card_wears_the_inks_it_is_given` (`ui_tests/dictation_widget.rs`) and
+`pick_rows_numbers_the_rows_and_disables_none_not_even_an_asking_tab` (`flare-dictation/src/route.rs`). Source: Max,
+2026-12-15 (picker 09: "minimal, clean, sleek, shows tab names, theme-adaptive with the Flare logo, no finished or
+question status"; docs/superpowers/specs/2026-12-15-dictation-chip-and-picker-design.md).
+Amended 2026-12-16 (Max picked the swelling blob, variant 1 of `docs/mockups/2026-12-16-chip-siri-2/index.html`): the
+chip itself is NOT a theme token. It is one blob in the browser's fixed Siri palette (`#bc82f3 #f5b9ea #8d9fff
+#ff6778 #ffba71 #c686ff`, `tape::SIRI`), drained to `#ff3b3b` on an error, with a white check, clipboard or struck
+microphone on a theme-independent near-black disc (`ChipInk` in `theme.slint`), and a dark hairline and soft shadow on
+a light ground (always in the widget, whose ground is another app). The toast and picker 09 still wear the theme. The
+blob is painted by Rust (`tape::paint`) because Slint's software renderer cannot round a gradient or clip to a
+circle. Held by `the_blob_wears_the_siri_palette_in_every_theme` (`ui_tests/dictation_chip.rs`) and the paint tests in
+`flare-dictation/src/tape.rs`.
+
+1660. **A pick moves every relay tab without closing it, and a tab never gets two 401s for one switch.** (Since
+2026-12-18 only with the hidden relay fallback, rule 1731; by default tabs follow the live file alone, rule 1730.) Claude Code
+rereads `~/.claude/.credentials.json` after a 401 and goes on in the same session (spike 2, 2026-12-16, interactive,
+2.1.348). The relay (`claude_relay.rs`, after Hats' GatewayRefusal) waits 35 s after a switch, then answers each
+session's (`x-claude-code-session-id`) next `/v1/messages` or `/v1/complete` call once with 401
+`authentication_error`; a call with no token (an API key's) is never refused; 256 sessions are remembered. Every other
+call is passed on unchanged, the answer streamed back chunk by chunk. Held by
+`a_switch_refuses_each_session_once_after_the_settle_time`, `after_a_switch_each_session_gets_one_401_then_goes_on`,
+`a_call_is_forwarded_byte_for_byte`, `an_answer_streams_and_is_never_held_whole` (`claude_relay_tests.rs`) and
+`a_live_switch_never_ends_a_relay_tab_and_moves_an_old_one_once` (`appctl` `live_switch_tests.rs`). A pick made while a
+switch runs (the start's own included) is kept, and the latest one runs after it
+(`a_pick_while_a_live_switch_runs_follows_it`). Source: Max,
+2026-12-16 ("all tabs cahgne, they dont close and resume").
+
+1661. **The relay binds loopback only and refuses a Host that is not its own loopback port** (DNS rebinding), with 403
+and nothing sent upstream. A request body over 64 MiB is refused unread (413). Held by `a_foreign_host_is_refused`,
+`the_host_must_be_this_loopback_port` and `a_body_over_the_limit_is_refused_unread`.
+
+1662. **New tabs get the relay's three variables and no `CLAUDE_CONFIG_DIR`; tabs without them move once the old way.**
+(Since 2026-12-18 only with the relay fallback, rule 1731. By default tabs get no relay variable, rule 1730, and which
+tabs move is rule 1734.)
+`ANTHROPIC_BASE_URL=http://127.0.0.1:<port>`, `_CLAUDE_CODE_ASSUME_FIRST_PARTY_BASE_URL=1`,
+`CLAUDE_GATEWAY_ALLOW_LOOPBACK=1`. A tab whose base URL is this Flare's relay is never ended for a switch; one without
+it (from before this build, or another Flare's port) counts as on no account and moves once with rule 1544 (only when
+there is more than one Claude account). Codex keeps `CODEX_HOME`. Held by
+`with_the_relay_new_tabs_get_its_variables_and_no_claude_folder`, `live_env_drops_the_claude_folder_and_adds_the_relay`
+and `a_live_switch_never_ends_a_relay_tab_and_moves_an_old_one_once`.
+
+1663. **A Flare started from a Flare tab drops the relay variables it inherited.** A loopback `http` base URL with both
+flags set is another Flare's relay, never the person's own; `main` removes the three before any thread, as rule 1607
+does for the account folder. Held by `inherited_relay_variables_are_told_from_the_persons_own`.
+
+1664. **Tabs with the person's own `ANTHROPIC_BASE_URL` (or `CLAUDE_CONFIG_DIR`) are never changed.** The live switch
+(rule 1730) and the relay are off, tabs keep what they had and a pick is the old switch (rule 1544). The same under `--e2e` and on macOS (the live
+login there is a keychain item). Held by `without_the_relay_a_pick_is_the_old_switch`.
+
+1665. **The live login is copied whole and never logged or shown; its token is read only for the watch's profile call; a
+failed switch restores it; a wrong account's refresh is parked.** A switch (`live_switch.rs`, after Hats' AccountStore+Activate) parks the live bytes under the account whose
+email `~/.claude.json` names (a live login no account owns is never overwritten: "Couldn't switch. Still on X."), writes
+the incoming login and its `oauthAccount` (only that key of `~/.claude.json`), reads both back, and puts the old bytes back
+on any failure. An account with no parked login or identity is refused untouched. Every 15 s the live file is looked at:
+a change is asked about once with its access token (`api.anthropic.com/api/oauth/profile`, in memory); the live
+account's own refresh is parked again, another account's is parked under that account and the live login is written
+back (the sessions follow on their next call; with the relay fallback the relay answers each session once more); when
+the owner is not certain nothing is touched. Logs carry an
+8-hex fingerprint at most. Held by `a_switch_parks_the_outgoing_login_and_makes_the_incoming_one_live`,
+`a_failed_identity_write_rolls_the_login_back`, `a_failed_login_write_leaves_the_live_files_as_they_were`,
+`an_account_with_no_parked_login_or_identity_is_refused_untouched`,
+`a_wrong_accounts_refresh_is_parked_and_the_live_account_restored`,
+`the_live_accounts_own_refresh_is_parked_and_an_unsure_owner_touches_nothing`,
+`after_a_live_switch_each_account_is_read_from_its_own_place` and `a_failed_live_switch_says_it_is_still_on_the_account`.
+
+1666. **"Switch account at the limit" (Settings > Accounts, off by default).** At 100% of the 5-hour or weekly window of
+the account in use (the usage API's reading, or the relay's `anthropic-ratelimit-unified-*` headers with the relay
+fallback; what it reads by default is rule 1733), or a call refused for the limit, the first signed-in account in the table's order under 100% on both is made live; one whose use cannot
+be read is tried last; none with room: "All accounts are at their limit." once. At least 5 minutes between two such
+switches. The others' use is read every 10 minutes with their own parked logins, only while it is on. No thresholds and
+no reorder list (Max, 2026-12-16). Held by `auto_switch.rs`'s tests, `at_the_limit_the_next_account_with_room_takes_over`
+and `with_no_room_anywhere_it_says_so_once`.
+
+1667. **The switch toast and the credit.** After a pick: "Switched to <account>. Tabs follow on their next message."
+(rule 1730; "Tabs follow in 35 s." with the relay fallback) with Undo (back to the account before); after a switch by itself: "Limit reached on <account>. Switched to <account2>." with Undo; the
+StagedToast look and spot (mockup B1, `docs/mockups/2026-12-16-live-switch/index.html`), gone after 8 s. Settings >
+About says "Live account switching is based on Hats by Filip Sushko (github.com/zyuzka/hats), MIT licence."; `NOTICE`
+holds the licence. Held by `a_live_switch_never_ends_a_relay_tab_and_moves_an_old_one_once` and
+`about_is_the_card_the_version_pill_and_the_slint_badge`.
+
+
+1668. **A live login is parked only under its real owner (review, 2026-12-16).** A switch finds the owner of the live
+login by its bytes first: when they are byte for byte one account's parked copy, that account owns it, whatever
+`~/.claude.json`'s identity says (a running session or another Flare can leave it stale). Only otherwise the identity's
+email decides, and a login no account has is never touched. The live note (`accounts/claude/live`) is written before
+the files and put back when the switch fails, so a failed switch never leaves a note that names the wrong account.
+Held by `a_stale_identity_never_parks_one_accounts_login_under_another`,
+`a_live_login_that_is_a_parked_copy_belongs_to_that_account`, `a_switch_whose_note_cannot_be_written_changes_nothing`
+and `a_failed_switch_puts_the_note_back`.
+
+1669. **`~/.claude.json` is merged as it is at the moment of the write (review, 2026-12-16).** Running Claude sessions
+write it all the time: the identity is merged into the file read right before the write, only the identity is checked
+after, and a failed switch puts back the identity alone. Temp files carry the process id, so two Flare copies never
+share one. Held by `a_sessions_write_to_claude_json_during_a_switch_is_kept` and
+`a_failed_switch_puts_back_the_identity_and_keeps_a_sessions_write`.
+
+1670. **The live-file watch never fights and never polls (review, 2026-12-16).** It runs only with two or more Claude
+accounts, under the same lock as a switch, and only while the account it looks for is still the live one. Each new login
+is asked about once (one profile call per change of the file). When the identity changed together with the login
+(another Flare copy switched, or a sign-in by hand) it is left alone; only a login-only change (a stray token refresh)
+is parked and the live account written back, and never over a newer write. Held by
+`a_look_for_an_account_no_longer_live_touches_nothing`, `an_unknown_owner_is_asked_once_per_change`,
+`a_login_whose_identity_changed_too_is_never_fought` and `a_write_while_the_owner_is_asked_is_never_overwritten`.
+
+1671. **Switches never overlap and are never dropped (review, 2026-12-16).** A pick, an Undo or the removal of the
+account in use asked for while a switch runs waits and runs right after it (the latest wins); a removed account's
+folder is not deleted while a switch may still park into it. For 45 s after the live login changed, a limit a tab, the
+relay or the usage call reports is the old login's and is not taken for the new account's (a fixed 45 s since rule
+1733, no longer the relay's settle time plus 10). Held by
+`an_undo_pressed_while_a_switch_runs_still_goes_back`, `an_undo_while_a_switch_runs_follows_it`,
+`removing_the_account_in_use_during_a_switch_waits_for_it` and `the_old_logins_limit_right_after_a_switch_is_not_the_new_ones`.
+
+1672. **The relay never reads without bound (review, 2026-12-16).** A chunk size that would overflow or pass 64 MiB is
+a 413; a head line, chunk-size line or trailer longer than 64 KiB is a 400, never read whole into memory. The relay
+runs on Windows only and never over the person's own `ANTHROPIC_BASE_URL` or `CLAUDE_CONFIG_DIR`. Held by
+`a_huge_chunk_size_is_refused_not_overflowed`, `an_overflowing_chunk_is_a_413_on_the_wire`,
+`chunks_past_the_limit_are_refused`, `a_line_with_no_end_is_cut_at_the_heads_limit` and
+`the_relay_never_runs_over_the_persons_own_base_url_or_folder`. Checked by hand with the real interactive `claude`
+2.1.348 through the relay in front of a fake server (`tools/live-switch-spike/relay_drive.py`): streamed replies, one
+401 after the switch, the next call on the new login, no second 401.
+
+1394. **Only one dictation chip is ever on screen.** A recording started by the "Dictate from any app" key is drawn by
+the widget window alone, wherever the key was pressed: with another app in front, and with Flare itself in front (the
+hook reads the key there too). Flare's in-tab Tape chip shows nothing for it (`chip_face` is 0 for an `OUTSIDE`
+session) and its frame clock does not run. The window's own key (no "any app") shows the in-tab chip only, never the
+widget. With Flare in front the words still go to the front tab, and the widget ends with "Typed into the tab in
+front" (spec section 4). Native: `dictation_ctl::chip_face`, `Dict::set_view`, `Dict::sync_chip_clock`. Held by
+`the_any_app_key_with_another_app_in_front_shows_one_chip_the_widget`,
+`the_any_app_key_with_flare_in_front_shows_one_chip_and_types_into_the_front_tab`,
+`the_any_app_key_with_flare_in_front_and_no_shell_picks_in_the_widget_only`, `the_window_key_shows_the_in_tab_chip_only`
+(`dictation_ctl.rs`, each step asserts that the two never show together) and
+`the_chip_face_follows_the_state_and_transcribing_wins_over_listening` (`e2e_probes/dictation.rs`). Source: Max,
+2026-12-16 (screenshot of the installed #413 build: "there are two widgets when doing dictation").
+
+1395. **The dictation widget's chip never moves between faces.** From show to hide, the any-app widget's chip keeps its
+centre and its bottom edge on the same device pixel for every face: listening (80 px), working (44 px), the end faces
+(28 px), beside a toast, and the picker's box as it grows and folds. A toast grows up above the chip, and the picker
+grows up from it. The anchor is the monitor's, chosen once at show: centre `work.x + work.w / 2`, bottom
+`round(22 * scale)` device pixels above the work area's foot. The window is an even number of device pixels wide,
+centred on that pixel, and its foot sits `round(foot * scale)` under the anchor (`bounds_for`), the same rounding the
+card draws with (`foot_css`). The chip's y is never animated, only the leave's 6 px drop (`TapeChip`'s `drop`): an
+animated y slid the chip in from where the last window size had it. Should Windows keep the window bigger than asked
+(winit's undecorated window keeps `WS_CAPTION`, so its minimum tracking height applies to a flat 28 px chip), the
+widget reads the rectangle back and grows the bounds up about the anchor (`move_to_bounds`). The leave's drop is the
+only motion. Amended 2026-12-16 (the swelling blob): the chip is a fixed 28 px slot (`chip-x/y/w/h`) whose bottom edge
+is the anchor and whose centre is the blob's; the blob swells (25 to 48 px), breathes and blooms about that centre and
+never moves it. The blob's window is sized once for the largest blob and its glow (80 x 72, the slot's foot 22 px up;
+52 x 52 with the foot 11 px up on a flat surface), so the level never resizes it; a toast sits 8 px above the largest
+blob (`ChipGeo.reach`, 38 px above the slot's foot), and the picker folds back into the 28 px slot. Held as well by
+`the_anchor_never_moves_across_faces_at_all_eight_scales` and `the_blob_is_centred_on_the_slot_16px_up_at_all_eight_scales`
+(`ui_tests/dictation_chip.rs`). Native: `crates/flare/src/dictation_widget.rs` (`bounds_for`, `foot_css`, `move_to_bounds`,
+`win::rect`), `crates/flare/ui/tape_chip.slint`. Held by `the_chip_holds_one_spot_for_every_face_at_all_eight_scales`,
+`a_window_windows_keeps_taller_grows_up_and_the_chip_stays` and `the_bounds_follow_the_scale_of_the_monitor`
+(`ui_tests/dictation_widget.rs`). Source: Max, 2026-12-16 (installed #413 build: "the dictation widget moves around:
+the recording widget and the done widget or sent widget, they're all in different places, some sitting a bit higher
+than others").
+
+1690. **The dictation chip wears the look the "Dictation look" setting names, read live, in both chips.** Settings,
+Dictation, While dictating, "Dictation look" offers, in this order, Swelling blob (the default), Lava, Living pill,
+Triad, Duotone, Obsidian, Halo, Beads and Breathing ring; it is stored as `flare.dictation.look` (`blob`, `lava`,
+`pill`, `triad`, `duotone`, `obsidian`, `halo`, `beads`, `ring`; anything else reads as the blob), the page's list
+matches `ChipLook::ALL` id for id and name for name, and the key is read on every change, so
+the next frame of the in-tab chip and of the any-app widget wears the new look with no restart. Both chips take the
+same look; one chip still shows at a time (rule 1394). A look picked while the widget shows reaches it at once, with no
+new state from the service: `dictation_widget::set_look` gives the window the look's own square and paints the chip for
+it even when no frame clock runs (an end face at reduced motion); a chip that has left beside its toast stays gone.
+The blob's numbers are unchanged by the other looks. Also held by
+`a_look_picked_while_the_widget_shows_reaches_it_at_once` (`ui_tests/dictation_widget.rs`). Native:
+`flare_dictation::tape::ChipLook`, `tape::chip_look`, `prefs::KEYS[9]`, `dictation_ctl::page_choose`,
+`Dict::apply_prefs` (`dictation_widget::set_look`), `flare_settings::page::dictation::look_row`. Held by
+`the_chip_wears_the_stored_look_read_live` and `the_switches_and_the_choices_write_their_own_keys` (`dictation_ctl.rs`),
+`the_look_row_offers_every_look` (`page/dictation.rs`), `the_flags_mode_and_strings_read_as_stored`
+and `every_dictation_key_has_a_reader` (`prefs.rs`), `the_look_ids_read_back_and_anything_else_is_the_blob` and
+`the_blob_look_is_unchanged_by_the_forms` (`form/tests.rs`). Source: Max, 2026-12-17 ("12 Lava, 10 Living pill ... start
+building these two, we'll have some options for the users' dictation"); Max, 2026-12-18 (round 5 picks: "1 Triad, 3
+Duotone, 4 Obsidian, 6 Halo, 7 Beads, 10 Breathing ring" of `docs/mockups/2026-12-17-chip-round5/index.html`).
+
+1691. **Every look but the blob is one vivid object that grows about a fixed centre, with no white and no hard
+edge.** Lava, the Living pill (round 4) and Triad, Duotone, Obsidian, Halo, Beads and the Breathing ring (round 5) are
+each a 48 px drop in silence and swell when loud about the SAME centre: Lava and the pill to about 140 px (125 to 160
+px by their opaque alpha), the round 5 looks to about 140 to 165 px (125 to 170; the page's `24 + 50 * level`). The pill
+stretches into a wide capsule, Lava's droplets push apart, Triad's three drops and Duotone's eight push apart, Obsidian's
+glass body grows with its inner lights, Halo's nine droplets spread into a ring with an open middle, Beads' five drops
+string out into a wide pill that bounces, and the Breathing ring (a turning ring in silence) closes its hole and
+stretches into a pill. Gooey bodies keep their opaque body's centre of mass within 2 css px of the anchor (their balls
+are moved by their r²-weighted centre, then by the cut body's own); none leans (no Rising-style plume). The colours are
+deep and saturated (round 4's palette; round 5's own per look while listening, working and kept); no pixel is near
+white (alpha over 230 and every channel over 225); the glyphs are dark tinted glass painted into the body, except
+Obsidian's and an open Halo's (`ease(level)` over 0.45), which are a pale tint of the body (`form::glyph_is_dark`);
+the blob's white glyphs and disc stay out (`ChipBlob.form`); the edge falls off over at least 2 css px with a colour
+aura behind it. Working shows three dots, Done is mint with a check whole 400 ms before the 920 ms leave, an error is
+ember red with a '!' and a short shake, kept unsent a clipboard; the pill and Beads show a small dark mic in silence
+that fades as the voice rises. Each look has its own fixed slot (rule 1395 per look), from `ChipLook::cap`,
+`flat_cap` and `reach`: in a tab the slot's foot is the cap less half the slot up so the painted square (twice the cap)
+ends on the foot; the widget's window is that square (twice `flat_cap` flat) standing on the work area's foot with the
+slot's foot that far up (`anchor_of`), and a toast sits 8 px above the reach. Lava and the pill: cap 96 (192 px square,
+foot 82 up), flat 80, reach 90. Round 5: cap 112 (224 px square, foot 98 up; their under-shadow reaches about 107 px),
+flat caps Triad 90, Duotone 88, Obsidian 92, Halo 92, Beads 94, Ring 82, reaches Triad 100, Duotone 96, Obsidian 102,
+Halo 102, Beads 68, Ring 64 (`form::tests::measure`). Reduced motion holds the shape still and shows the level by the
+body's opacity. Paint cost at the loudest size and scale 2.0, release, best of six runs while another agent built in
+the same target (so a little high): Triad 1.23 ms, Duotone 1.35, Obsidian 1.49, Halo 1.25, Beads 1.12, the Breathing ring 1.21 per frame (Lava 1.49 and the pill 1.53 on the same runs, about 1.3 alone; the blob 0.40; worst runs, taken while the machine was loaded and partly before the
+last speed-up, reached 3.18 ms for the ring and 2.56 ms for Obsidian) (`form::tests::paint_cost`). The round 5 looks
+take their smooth parts
+(shadow, aura, colour) from a 2 css px node grid and cut only the edge and the glyph per pixel (`form::grid_raster`).
+Native: `crates/flare-dictation/src/form/` (`mod.rs`: `form_look`, `raster`, `grid_raster`, `glyph_is_dark`;
+`pill.rs`; `lava.rs`; `goo.rs`: `Goo`; `ring.rs`: `Ring`), `tape::ChipLook::cap`, `flat_cap`, `reach`,
+`tape::FORM_CAP`, `tape::FORM_REACH`, `dictation_widget::chip_box`, `widget_size_for`, `bounds_at`,
+`crates/flare/ui/tape_chip.slint`. Held by `each_form_grows_with_the_level_from_a_48px_drop_to_about_140px`,
+`each_form_keeps_its_centre_on_the_anchor_within_2px`, `no_form_has_a_white_centre`,
+`each_form_has_a_soft_edge_and_is_clear_outside`, `done_is_mint_with_a_check_whole_400ms_before_the_leave`,
+`an_error_is_ember_red_with_a_mark_and_a_short_shake`, `working_turns_with_dots_and_kept_fades_its_clipboard_in`,
+`the_pill_and_beads_show_a_dark_mic_in_silence_that_fades_with_the_voice`,
+`reduced_motion_holds_each_form_still_and_shows_the_level_by_opacity` (`form/tests.rs`, each over all eight looks),
+`each_form_grows_about_its_fixed_centre_at_all_eight_scales` (Obsidian's opaque body found as what a white ground does
+not change), `a_forms_ink_stays_in_its_square_at_all_eight_scales`,
+`the_forms_draw_tinted_glyphs_and_no_white_at_all_eight_scales`, `the_toast_sits_8px_above_a_forms_reach`,
+`reduced_motion_holds_each_form_still` (`ui_tests/dictation_chip.rs`), `a_form_takes_its_own_square_and_anchor` and
+`each_form_holds_one_spot_for_every_face_at_all_eight_scales` (`ui_tests/dictation_widget.rs`). Previews:
+`docs/mockups/2026-12-17-chip-round4/rust-previews/<look>-sheet.png` (`form::tests::write_previews`). Source: Max,
+2026-12-17 (round 4 picks, variants 12 and 10 of `docs/mockups/2026-12-17-chip-round4/index.html`; earlier rounds: "it
+doesn't grow ... I want it to expand", "not like a sun in the middle", "the colours are too dull"); Max, 2026-12-18
+(round 5 picks 1, 3, 4, 6, 7 and 10 of `docs/mockups/2026-12-17-chip-round5/index.html`).
+
+## Game mode: the top bar's tint, labelled top-bar buttons and limits on the tabs (2026-12-16)
+
+1680. **A plugin tints the whole top bar with a theme colour by name, every ink on it reads, and the tint goes with the
+plugin.** `chrome.tint {color}` (permission `chrome`, protocol 2 only, never the agent) takes `accent`, `warn` or
+`danger` and nothing else (no hex). The bar's fill covers the horizontal bar and the sidebar layout's title row with
+the mark's corner; the body under it keeps the theme's colours. The inks on it (`BarTint` in `ui/bar_tint.slint`,
+picked in `plugin_chrome::tint_look`) are 4.5:1 or more on the fill for the window buttons, the tab titles, the active
+tab's line and a checked button, on every stock theme, over both `--p-tabs` and `--p-secondary`. A hovered tab or
+button lies on `BarTint.hover`, the fill moved away from the ink (a wash of the ink itself fell to 3.7:1 on Paper's
+warn, review of 2026-12-16, `the_ink_reads_on_the_hover_wash_on_every_theme`); a theme change paints them
+again (`chrome_apply::apply_chrome` calls `plugin_chrome::repaint`). One tint per plugin, the newest wins, and
+`chrome.tint {off: true}`, the plugin turned off or removed, or its page ending puts back the older one or none. Held by
+`plugin_chrome::tests`, `ui_tests::top_tint` and `appctl::tests::mods_tests::plugin_chrome`. Source: Max, 2026-12-16
+("the top toolbar goes orange or the accent colour"; picked tint 1 "Full accent fill").
+
+1681. **A top-bar action with `"label": true` shows its words beside its icon and has no tooltip.** The manifest takes
+`label` only as a bool and only on an action whose `where` holds `top-bar`. The chip is as wide as its words (7 + 14 +
+5 + the words + 9 px, or 9 + the words + 9 px with no icon), the plugins' corner keeps its 10 px gap from the window buttons, and the corner's width is known
+before the first frame (three fixed slots, not a repeater). The words stop at 120 px, cut with an ellipsis, so three
+long titles never push the tabs off the bar (`long_labels_are_cut_so_the_tabs_keep_their_room`). Hover asks for no
+tooltip (tooltips are for icons only).
+Checked on a tinted bar it is a pill filled with the bar's ink, its icon and words in the fill's colour. An icon chip
+stays 26 px with its tooltip. Held by `ui_tests::top_tint`, `ui_tests::plugin_surfaces`, `plugin_ui::tests` and the
+manifest tests. Source: Max, 2026-12-16 (picked toggle B, "icon + 'Game'").
+
+1682. **A plugin's limit holds every program in the tabs back, Flare holds it, and lifting it puts each program back.**
+`limits.set {cpu}` (permission `limits`, 5 to 100, Windows only, else `unavailable`) gives every program under the
+tabs' shells the idle priority class, memory priority low and I/O priority very low, and puts them in a job object of
+Flare's own (never the shells' kill-on-close job, which they break away from) with a hard CPU cap. The shells
+themselves are left as they are: Windows hands a parent's idle class, low memory and very low I/O priority to every
+child, so a held shell would give them to a program no walk sees (one that came in the last second, or whose parent
+ended at once, as `code .` and `start` do), which kept them after off (review of 2026-12-16,
+`a_program_no_walk_saw_is_not_left_idle_after_off`). A worker walks the tabs' trees every second; a reused pid (a
+process that started after its parent) is skipped. Lifting it (clear, the plugin off or removed, its page ending,
+Flare quitting) lifts the cap and puts back each program's own values from before, or the normal ones for a program
+that started while held; a touched process is matched by its start time as well as its pid, so a later process that
+got the pid (a game at its own class) is left alone (`off_never_resets_a_later_process_that_got_a_touched_pid`). Flare's own process and
+its WebView2 pages are never held. No helper program does it: a helper killed while holding would leave the limits on
+(tested 2026-12-16: a process stays in a job after the last handle closes). Held by `flare-term` `limits::tests` and
+`appctl::tests::mods_tests::plugin_chrome`. Source: Max, 2026-12-16 (game mode approved, "Yes, build it").
+
+Live test of the bridge with Claude Code 2.1.351 (2026-12-17): the multi-select page got no digest, so nothing was
+answerable. 2.1.351 redrew the widget; the screens were then measured with `tools/question-probe`.
+
+1683. **Claude Code 2.1.351's form is read as measured, beside 2.1.301's.** Its tab row has no glyphs: `Ask`, the
+labels two or more spaces apart, `Submit` last, an answered tab ending in `✔`, straight under the full-width rule
+(`Ask · Label` for a form of one question: no Submit tab and no review; its several-answer page ends in a "Submit" row
+that sends the answer). The hint is worded after the cursor's row ("↑/↓ to navigate · ←/→ to switch · space to toggle ·
+esc to cancel", "enter to confirm ...", "enter to submit ..."), so it is left out of the choice digest and the cursor
+never changes it; `looks_like_question` takes such a hint too, also wrapped over up to two more rows in a narrow tab
+("esc to" / "cancel", measured at 60 columns). The typed row reads "Type something else"; an answer
+given to a one-answer question shows a trailing `✔`, left out of its words; a wrapped option label matches its
+reported words. Several answers leave by Down onto "Next" and Enter (Right leaves only from an option's row, and on a
+lone question it moves onto "Submit"). The review has no heading: `Label:  answer` rows by tab label, then "1. Submit
+answers" and "2. Cancel"; the hook sends each question's `header` so the review can be checked as this form's. The
+fixtures are measured (`question_screens_measured.json`, `question_form3_raw.json`, Claude Code 2.1.351), and the
+planner's keys drove a real claude to send Apple+Cherry, "teal" and Monday+Friday. Held by `measured_forms.rs`
+(flare-agent), `flares_terminal_reads_the_measured_form_as_measured` (flare-term),
+`the_2_1_351_form_is_answered_page_by_page` (`mods_tests/plugin_answer/ask_layout.rs`),
+`a_wrapped_2_1_351_hint_is_still_a_question` (`question.rs`), `the_review_carries_the_tab_labels` (`pending_question.rs`) and `the_question_hook_reports_an_ask_and_its_options`
+(`hook.rs`). Source: Max's live test, 2026-12-17.
+
+Live test on build 49ae9f57 (2026-12-17): a three-question form in Max's fullscreen, auto-mode tab read as `unknown` in
+`tabs.list` (only `id`, `kind`, `tool`). A sandbox with his own settings, fullscreen, Flare's plugin and auto mode
+(`probe.py --like-max`, run `max150`) did not repeat it: nothing stood under the hint and the watch read every page.
+
+1684. **A question that reads as `unknown` says why in `diag.jsonl`, in shapes only.** When a plugin reads a local tab's
+pending question and the screen gives nothing, after a settled look (one since the question state began and none
+pending) or 2 s into the state, the hub writes one `question-unread` line a question (`seq`): whether the tab is
+Claude, has a watch, looked since the state began, has a look pending, is on the alternate screen, how long the state
+has lasted, where the tab row and hint are (or a tab row's words with no rule above, and that row's shape), and the
+shapes of the rows under the hint. A shape keeps no words: letters `a`, digits `9`, a long run of one character
+`c(n)`. A read before the look writes nothing and does not spend the line. The Max-like measured run reads and is
+answered. Held by `an_unread_question_leaves_one_diag_line_with_shapes_and_no_words` (`agent_hub.rs`),
+`a_row_shape_keeps_no_words` and `unread_shape_says_where_the_widget_stops_and_what_is_under_it` (`question_widget.rs`)
+and `the_planner_answers_the_form_in_a_max_like_fullscreen_session` (`measured_forms.rs`). Source: Max's live test,
+2026-12-17.
+
+1695. **The question watch looks within 1 s even when the screen never stops redrawing.** Each output puts the look
+150 ms off, but never past `MAX_WAIT_MS` (1000 ms) after the first output not yet looked at, so a tab that redraws
+without pause (a spinner, a Remote Control status) is still read and its question gets a digest. Held by
+`a_screen_that_never_stops_redrawing_is_still_read_within_the_max_wait` (`question_watch.rs`). Source: Max's live test
+2026-12-17, where the dot got no digest and a sandbox copy of his setup could not reproduce it.
+
+## Window colours: Reset only for a real change, and the Surface colour (2026-12-17)
+
+1700. **A window colour row shows Reset only when its pick differs from the theme's colour.** Picking the theme's own
+colour again (Max picked `#000000` on a theme whose Background is `#000000`) is no change: `colour_row` compares the
+pick with the colour the row shows for the theme through `same_colour` (case, `#rgb` against `#rrggbb` and an `ff` alpha
+against none compare equal; `window_colours.rs`). This holds for Background, Secondary, Accent and Surface. Held by
+`reset_hides_when_the_pick_is_the_themes_own_colour` (fails on the old `picked.is_some()`) and
+`same_colour_ignores_case_short_form_and_an_opaque_alpha` (`page/appearance.rs`) and, through the controller and the
+picker's commit, `picking_the_themes_own_colour_offers_no_reset_another_does` (`ui_tests/settings_flows.rs`). Source: Max, 2026-12-17 ("it says
+reset even though you choose the same colour as it was").
+
+1701. **A pick equal to the theme's own colour does not light Save changes.** `extra_dirty` reads each pick, and each
+colour Custom keeps, that equals the theme's colour (`theme_colours`, as the rows show it) as no pick
+(`without_theme_equal`) before `colours_differ`, so outside Custom such a pick is clean, and inside Custom a kept colour
+equal to the theme's and nothing picked agree both ways. Held by `a_pick_equal_to_the_themes_own_colour_does_not_light_save`.
+
+1702. **The Surface colour is the last window colour row.** "Surface colour", "Paints tab cards and settings cards.", stored under
+`flare.window.surface` (unset follows the theme, junk reads as unset), opaque like Background and Secondary, after
+Accent on the Appearance page and in the row order, saved into Custom's `flare.window.customColours` with the others and
+restored with them, heard by the look (`LOOK_KEYS`). While nothing is picked the swatch shows the theme's own surface,
+the text at 3.6 percent on the ground (`flare_theme::chrome::own_surface`, measured on a picked Background). Held by
+`the_surface_row_is_last_opaque_and_shows_the_themes_surface` and the row tables' tests (`rows.rs`, `find.rs`).
+
+1703. **With no Surface picked, the window looks exactly as before.** `chrome_tokens_with_surface` with `None`, an empty
+string, junk or the theme's own surface (in any case or form) returns exactly `chrome_tokens`'s tokens for every preset,
+and `surface_picked` stays false, so `SurfaceInk` (`theme.slint`) paints every raised surface with the very expression it
+had: the text at 3 percent (a sidebar tab card, its Tab layout preview), 6 under the pointer, 5 for the icon band, 3.6
+for a settings card and 6 for a settings icon tile. Held by `with_no_surface_picked_every_token_of_every_preset_is_unchanged`
+(`chrome.rs`) and the existing oracle tests.
+
+1704. **A picked Surface paints the raised surfaces and keeps their text readable.** With a pick (`--surface` for one
+run), `--f-surface` is the pick, opaque, kept when the text, soft text, sidebar text and its dim and the accent as text
+(`--f-accent-ink`) read at 4.5, the dim inks and icons at their floor (3 on dark, 4.5 on light) and the accent line and
+the OFF switch track at 3, both on it and on its hover step, else mixed away from the text (darker on a dark theme,
+lighter on a light one) only as far as that (`hold_surface`). So a vivid pick may be painted darker or lighter than
+the swatch shows. The card under the pointer, the icon band and the settings icon tile are the same steps toward the
+text as before (3, 2 and 2.4 percent). The settings form control (`--p-control`) is the same step off the surface it
+takes off the ground (held so the text reads at 4.5), and on a dark theme the chosen segment (`--p-pressed`) follows
+it with its ink held at 4.5. Every other token is unchanged. They paint the sidebar's tab cards (not the chosen one,
+which keeps the accent tint), the Tab layout preview, the settings cards (`SettingsInk.panel-fill`) and icon tiles
+(`tile-fill`); the quick view's cards are to read `SurfaceInk.card` too. Menus, dialogs and tips keep `--p-side-flat`,
+and the horizontal strip keeps its one-sheet look. Held by `a_picked_surface_is_worn_and_every_ink_on_a_card_still_reads`
+(every preset, twelve picks from pure red to white, black, mid greys and the preset's own accent) and
+`a_readable_surface_pick_is_kept_exactly_and_its_steps_go_toward_the_text` (`chrome.rs`). Source: Max, 2026-12-17 ("a
+last colour option picker that would be for the colour that applies to the tab backgrounds, setting card backgrounds,
+quick view background etc").
+
+1705. **The chosen tab card's icon band is not the Surface.** The chosen sidebar card is the accent tint
+(`Theme.accent-hi` at 14 percent), not the Surface, so its icon band stays the text at 5 percent over that tint, as
+before a Surface existed; only the other cards' bands read `SurfaceInk.band`. The same holds for the Tab layout
+preview's first (chosen) card. A Surface band on the chosen card drew a Surface-coloured square on the accent tint.
+Held by `the_chosen_tab_cards_band_keeps_the_text_over_the_accent_tint` (`tests/theme_slint_text.rs`). Source: review
+of PR 417, 2026-12-17.
+
+## Shift+wheel scrolls under a mouse program (2026-12-18)
+
+1710. **Holding Shift while turning the wheel scrolls Flare's own view on the main screen, even when a program owns
+the mouse.** A plain wheel over a program that asked for the mouse is still one report a step (rule 156); with Shift
+held, `wheel.rs` `step_action` returns `ScrollView` on the main screen before the mouse branch, so the scrollback
+moves and nothing is written to the program. On the alternate screen (no scrollback) Shift changes nothing: reports
+to a mouse program, arrows otherwise. Ctrl+wheel (Cmd on the Mac) still zooms first, Shift or not (rule 1154). The
+window's wheel arm reads Shift from the modifiers and passes it through `KeyPath::wheel` to `TermHandle::wheel` and
+`wheel_lines` (`WheelContext::shift`); the e2e wheel and a remote viewer's wheel pass no Shift. AppKit turns Shift
+plus a plain mouse wheel into a sideways scroll (y 0, x the turn), so on macOS that x is read as the vertical turn
+(`shift_wheel_y`; not yet tried on a real Mac); Windows keeps Shift+wheel vertical and never reads a sideways tilt.
+Shift+wheel over a web or device panel is unchanged (the panel gets the modifiers). Native:
+`crates/flare-term/src/wheel.rs`, `crates/flare-term/src/handle.rs`, `crates/flare/src/window.rs`. Held by
+`shift_wheel_scrolls_the_view_on_the_main_screen_even_when_a_program_owns_the_mouse`,
+`shift_wheel_on_the_alt_screen_keeps_reports_and_arrows` (`wheel.rs`),
+`shift_wheel_scrolls_the_view_under_a_mouse_program_on_the_main_screen` (`handle.rs`) and
+`shift_reaches_the_terminal_wheel_and_a_mac_shift_wheel_is_vertical` (`window.rs`). Source: Max, 2026-12-18: in a
+tab running AGY (Google Antigravity CLI) the scrollback would not scroll while it showed a question, since AGY turns
+on mouse tracking and ignores wheel reports.
+
+## Session menus: the Flare mark and Manage session (2026-12-18)
+
+Max, 2026-12-17 and 2026-12-18; mockups `docs/mockups/2026-12-17-session-menus/`. The rows are
+`crate::claude_sessions`'s (pure), `appctl/claude_glue.rs` reads the facts and does the picks, `ui/menus.slint` draws.
+
+1720. **A tab's menu has one "Manage session" row, a flyout, and nothing about all sessions.** After the tab's own
+rows (Close tab and Copy folder path stay first) comes "Manage session" with a flyout: "Compact session" and "End
+session" always, greyed with a short reason where they do nothing ("No session" for a plain shell, "Remote tab",
+"Not for Codex", "Not for Antigravity", "Not for this agent"), and "Start session" for a local shell with no agent
+(greyed with "Not ready yet" before the poll looked, "Shell is busy" without a fresh prompt report, "Not for this shell"
+where no start line is made), and for a local Claude tab its Remote Control tick (rule 1520). While Claude works, Compact's hint is "After this turn" and End's "Asks
+first"; while a
+compact waits the row reads "Cancel queued compact" and takes it back. A tab that is no shell tab (Settings) has no
+such row. No row or hint says "Claude". Held by `the_tab_rows_follow_the_tabs_state`,
+`the_rows_follow_the_tabs_and_show_their_counts` and `a_codex_tab_is_greyed_and_left_alone`. Source: Max, 2026-12-17
+("on each tab have one item in the right click menu called manage session") and 2026-12-18 ("don't focus on Claude
+specifically").
+
+1721. **A click on the Flare mark opens the session menu; a drag on it still moves the window.** The mark (top left,
+the top row and the sidebar's bar) is a button inside the window's move area: a press released without moving past
+Slint's drag threshold opens a plain Flare menu, its top-left corner at (8, 36) under the mark; a press that moves past
+it moves the window and opens nothing. The mark is lit while hovered and while the menu is up; a press with the menu up
+lands on the menu's scrim and closes it. It is icon-only, so it has a tooltip, "Sessions"; Tab reaches it as it does the
+title buttons (a focus ring), Space or Enter opens the menu, and screen readers see a button named "Flare menu". A
+double-click on the mark itself opens and closes the menu (in the sidebar's bar the rest of the bar still maximises). Its rows, each with its count as the hint, greyed with a reason when nothing
+applies: "Compact all sessions" ("N", "N now, M later", "M later"; "None running"), "End all sessions" ("None
+running"), "Start sessions in all tabs" ("No idle shell"), "Close all sessions" (the tabs of the strip; "No tabs"),
+"Remote Control" with its flyout (rule 1520; "None running"),
+then, in its own group, "Settings" with its shortcut (opens Settings or brings it to the front, never closes it).
+"Close all sessions" closes every tab of the strip (hidden sessions are left) and the window stays; when an agent works
+in one it asks first, the window's close question worded "Stop the agent and close all tabs?" with "Close all tabs";
+Cancel closes none. Held by `the_mark_rows_show_counts_and_grey_with_a_reason`,
+`a_click_on_the_mark_opens_its_menu_and_a_drag_does_not`, `close_all_closes_every_tab_and_asks_when_one_works`,
+`the_settings_row_opens_settings`, `nothing_to_act_on_greys_the_rows`, `the_mark_has_a_tooltip` and
+`both_menus_are_drawn_where_they_belong`.
+Source: Max, 2026-12-18.
+
+1722. **A compact waits for the turn, is typed once, and goes with its tab.** Compact types `/compact` into an idle
+Claude's empty prompt box and presses Enter only once the box shows exactly `/compact` (rule 1381's echo check, given
+up after 2 s). While Claude works, a question is up, the box holds a draft or no box is on the screen, the compact is
+queued, with no time limit, and fires on the first step that finds the box empty and Claude at rest; a draft holds it
+until the box has been empty for 1.5 s (`DRAFT_SETTLE_MS`), so a box the person just cleared to type again is not typed
+into at once. It is never refused and never interrupts. A second pick adds nothing; an End picked meanwhile replaces a
+compact not yet typed; a compact never joins an End under way. It is dropped when its tab closes, its agent leaves, or the person picks "Cancel
+queued compact"; once typed it goes on. Codex, agy, Gemini and remote tabs get none. Held by
+`an_idle_claude_compacts_at_once_and_the_enter_waits_for_the_echo`,
+`a_busy_claudes_compact_waits_for_the_turn_and_fires_once`,
+`a_queued_compact_is_dropped_with_its_tab_or_agent_or_on_cancel`, `end_takes_the_place_of_a_queued_compact`,
+`only_a_local_claude_compacts`, `compact_types_the_word_then_the_enter`,
+`a_busy_compact_waits_for_the_turn_and_fires_once`, `a_compact_held_by_a_draft_waits_for_the_box_to_settle`,
+`a_queued_compact_is_cancelled_or_goes_with_its_tab` and
+`the_session_keys_write_only_their_fixed_words`. Source: Max, 2026-12-17 (mockup variant 7, "Queue after the turn").
+Combined with rule 1531 (2026-12-18): the "Compact session" row keeps 1531's context hint ("62%") while the compact
+would go at once ("After this turn" while it waits), and Sent forgets the kept percent; where 1531 and this rule differ
+(the row's place, never waiting, greyed while busy) this rule wins for local tabs. A remote Claude tab whose host answers
+`remote.compact` (rule 1581) keeps an enabled row, greyed while the host says Claude works, and the host never queues
+it: one that would wait is taken back and answered `busy`. Compact outcomes stay on their own channel
+(`Runner::take_compacts_done`), apart from the ends the account moves read.
+
+1723. **macOS has a Sessions menu in the menu bar.** The mark is hidden behind the traffic lights there, so the bar has
+"Sessions" between View and Window: "Compact All Sessions", "End All Sessions", "Start Sessions in All Tabs", then
+"Close All Sessions", each the mark's own pick (`mac_menu::session_pick`), no key. Their tags come after every older
+item's, so no tag moves. Settings stays in the Flare menu. The bar has no Remote Control item: on a Mac each tab's own
+tick (rule 1520) is the way. Held by `the_sessions_menu_runs_the_marks_picks` and
+`the_bar_has_the_mac_menus_in_order`. Not checked on a Mac yet: `window.rs`'s `run_menu_cmd` is built on macOS only.
+Source: the 2026-12-18 task.
+
+1724. **The keys walk every menu.** In any Flare menu, Down and Up move a light over the rows that are not greyed in
+the menu or the open flyout, wrapping (Down first lands on the first row, Up on the last). Right, or Enter or Space on
+a flyout row, opens its flyout beside the row, placed as a hovered one is (edge-aware, rule 1331), with its first live
+row lit; Left goes back to the row. Enter or Space picks the lit row. Escape in a flyout the keys entered goes back to
+its row, else closes the menu. The pointer takes over: a hover moves the light to its row and hides the keys' own
+light. Each row carries its links (`nav-down`, `nav-up`, `nav-in`, the index plus one, from `link_menu_rows`). Held by
+`the_links_skip_greyed_rows_and_wrap_in_their_level`, `the_keys_walk_the_rows_open_the_flyout_and_pick`,
+`escape_steps_back_and_a_keyed_flyout_flips_at_the_edge` and `a_hover_takes_the_keys_row_over`. Source: the 2026-12-18
+task ("keyboard reachable and Esc closes").
+
+## The live switch without the relay (2026-12-18)
+
+Claude Code turns Remote Control off whenever `ANTHROPIC_BASE_URL` is not api.anthropic.com ("ANTHROPIC_BASE_URL is set
+and does not point at api.anthropic.com ... (_CLAUDE_CODE_ASSUME_FIRST_PARTY_BASE_URL does not apply to Remote
+Control.)"), so the relay broke `/rc` and `remoteControlAtStartup` in every tab. A probe of Claude Code 2.1.352 on
+Windows (fake logins, a fake API, no real login read) found it follows a changed live login by itself: research note
+`docs/research/2026-12-18-claude-code-live-login-reload.md`. Source: Max, 2026-12-18 ("Yes, drop the relay").
+
+1730. **By default new Claude tabs get no relay variable: the live file alone moves them, and Remote Control works.**
+`live_env` drops only `CLAUDE_CONFIG_DIR`; `ANTHROPIC_BASE_URL`, `_CLAUDE_CODE_ASSUME_FIRST_PARTY_BASE_URL` and
+`CLAUDE_GATEWAY_ALLOW_LOOPBACK` are never set. The switch writes what it wrote before (`make_live`, a temp file and a
+rename, so the modified time changes) and Claude Code reads the new login and `oauthAccount` before its next call, even
+inside a turn; a reply already streaming ends on the old login. No 401, no 35 s wait, no once-per-session list. The
+toast says "Switched to <account>. Tabs follow on their next message." The live switch runs on Windows only, never
+under `--e2e` and never over the person's own `ANTHROPIC_BASE_URL` or `CLAUDE_CONFIG_DIR` (rule 1664); macOS keeps the
+old move (its live login is a keychain item with no modified time). Held by
+`by_default_live_env_drops_only_the_claude_folder`, `by_default_new_tabs_get_no_relay_variables_and_a_pick_switches_live`
+and `by_default_a_live_switch_ends_no_tab_and_tabs_follow_on_their_next_message`.
+
+1731. **The relay is a hidden fallback, off by default.** `flare.accounts.liveRelay` = `1` (no Settings row, read once
+at start) runs the relay as before (rules 1660 to 1663, 1672): its three variables in new tabs, one 401 per session 35 s
+after a switch, the "Tabs follow in 35 s." toast and its usage headers for switching by itself. Remote Control is off
+in its tabs. It is there for a Claude Code that stops reading a changed login file by itself. Held by
+`the_live_relay_is_off_until_stored_on`, `the_live_relay_has_no_row`, `the_relay_fallback_restores_its_variables` and
+the relay tests of rules 1660 to 1662.
+
+1732. **Right after a switch the watch looks at once, then every 3 s for 5 minutes.** Without the relay a session still
+on the old login takes whatever lands in the live file on its next call, so a stray refresh of the old account's token
+would move every tab back until rule 1665 parks it. After each switch (and each such park) the next look is at once,
+then every 3 s for 300 s, then every 15 s as before. A look is a hash of the file; only a change is asked about (rule
+1670). Held by `the_watch_looks_often_for_a_while_after_a_switch`.
+
+1733. **Switching by itself reads the usage call, a tab's `rate_limit` stop and a spent status line, not the relay's
+headers.** While "Switch account at the limit" is on (with two or more Claude accounts) the OAuth usage call runs every
+2 minutes whatever the quick view shows, and its reading is the account in use's. A Claude tab that reads the live
+login and whose turn stops with Claude's `rate_limit` StopFailure (after Claude's own retries) is a call refused for
+the limit, once per stop: a tab still stopped after a switch never counts for the new account. A status line at 100%
+only asks the usage call again (its numbers are that tab's last call's, maybe the old login's). Lost against the relay:
+the per-call `anthropic-ratelimit-unified-*` reading, so a limit is normally seen within 2 minutes (longer while the
+usage call backs off, and a reading in the 45 s after a switch is dropped) or at the first refused turn, and a 429
+that Claude's retries hide. Only local, non-WSL tabs that read the live login count (a remote machine's or WSL's
+Claude is on another login). Held by `without_the_relay_the_usage_call_switches_at_the_limit`,
+`a_rate_limit_stop_switches_by_itself_once`, `switching_by_itself_keeps_the_usage_call_running` and
+`the_usage_calls_answer_at_the_limit_switches_by_itself`.
+
+1734. **A tab moves the old way only when it does not read the live login.** By default a Claude tab with no
+`CLAUDE_CONFIG_DIR` and no relay address of its own follows a switch and is never ended; one with a Claude folder, or
+a relay address that is not this Flare's, moves once with rule 1544. Tabs never outlive Flare: after the update every
+restored tab starts with the new build's variables, so no tab is left under the old relay and none is moved for it.
+Held by `by_default_a_live_switch_ends_no_tab_and_tabs_follow_on_their_next_message` and
+`a_live_switch_never_ends_a_relay_tab_and_moves_an_old_one_once`.
+
+## Theme menus: named colours and a shorter theme list (2026-12-18)
+
+Max picked variant 9 of `docs/mockups/2026-12-18-theme-picker` ("Named menus in the rows"). These rules replace the
+Appearance page's wall: rules about the wall's cards, its Show all toggle and its pencil hold the wall component, which
+the page no longer draws.
+
+1750. **Named colours are worked out in Rust against the theme in force.** `flare_theme::named_colours` lists each slot's names
+and resolves one to `#rrggbb`: Accent names are fixed colours; Background names start from the theme's own ground and
+a tint keeps its lightness (dark on a dark theme, light on a light one, measured through `LIGHT_GROUND`); Secondary and
+Surface names are measured on the Background in force and Accent tint on the Accent in force. Held by
+`every_choice_resolves_to_a_colour_on_dark_and_light`, `the_lists_are_the_mockups`,
+`background_tints_follow_the_themes_lightness` and `surface_and_secondary_are_measured_on_the_ground_in_force`
+(`named_colours.rs`).
+
+1751. **The Theme menu lists exactly eight themes.** Flare, Pitch, Graphite, Cinder, Tokyo Night, Catppuccin, Paper and
+Mist (`flare_theme::listed::LISTED_THEMES`), each with a dot of its ground and accent, then Custom once one is saved.
+PT Default is named Flare and Catppuccin Mocha Catppuccin; their ids are unchanged. A pick goes through `wall_pick`, so
+it asks first over unsaved mark colours (window colour picks stay, rule 1775). Save changes is the Theme section's
+heading action. Held by `the_theme_menu_lists_exactly_the_eight_themes`, `the_theme_menu_asks_only_over_unsaved_mark_colours`,
+`save_title_is_the_sentence_when_dirty_and_nothing_to_save_when_clean` (`page/appearance.rs`),
+`eight_themes_are_listed_and_each_is_a_preset` (`listed.rs`) and `the_theme_menu_opens_with_the_eight_themes`
+(`settings_ctl.rs`).
+
+1752. **Edit all colours opens the full editor on the theme in force.** The last row of the Theme section; its labelled
+Edit button (no tooltip) makes the same draft the wall's pencil made. Held by
+`edit_all_colours_opens_the_editor_on_the_theme_in_force`.
+
+1753. **A dropped theme still loads and the menu never lies about it.** The 31 themes the menu leaves out stay presets:
+a saved one is worn as before, and the menu shows it as the current item after the eight until another is picked. A
+retired id still lands on its replacement, shown the same way. Find reaches the Theme row by each dropped name.
+Held by `a_hidden_saved_theme_still_loads_and_the_menu_shows_it`, `a_retired_saved_theme_still_loads` and the Theme
+row's keywords.
+
+1754. **Each colour row is a menu: Theme, the named colours, Custom.** A pick of a name stores the colour it resolves to
+in the row's `flare.window.*` key (no new storage), and the menu reads the name back by comparing with `same_colour`.
+The row draws no Reset link; its Theme item is the reset. The menu is 200 px wide, holds the Accent's twelve items
+without scrolling (352 px), and moves with the keyboard like every Select. Held by
+`each_colour_menu_is_theme_the_names_then_custom`, `picking_a_named_colour_stores_and_paints_it` and
+`a_named_colour_from_the_menu_is_stored_and_painted`.
+
+1755. **Theme clears the pick, and a name equal to the theme's colour is no change.** Theme writes no colour (Reset's
+write). A named colour equal to the theme's own (Ember on Flare) reads Theme, shows no reset and does not light Save
+changes (rule 1701). Held by `theme_clears_the_pick` and `ember_on_flare_reads_theme_and_does_not_light_save`.
+
+1756. **Custom opens the full picker under the menu.** Custom stores nothing; it closes the menu and opens the colour
+picker on that row's colour, anchored on the menu's trigger, and the picker stays open. A colour no name paints reads
+Custom and its dot shows it. Held by `custom_opens_the_picker` (`page/appearance.rs`) and
+`custom_in_a_colour_menu_opens_the_picker_under_the_menu` (`settings_ctl.rs`).
+
+1757. **Named colours follow their ground, and the Theme menu never shows a blank pick.** A named Secondary or Surface
+pick is stored again on the new ground when the Background or Accent changes (by menu, picker or typed code), so Raised
+stays raised and the menu keeps its name; a Custom pick stays as typed. A name that paints the theme's own colour stores
+nothing. A theme id no preset knows, or Custom with none saved, paints Flare and the menu shows Flare. Every saved
+preset and retired id loads its colours and the menu shows it. Held by
+`named_secondary_and_surface_follow_a_new_background_and_accent`, `the_theme_menu_never_shows_a_blank_pick` and
+`every_saved_theme_loads_and_the_menu_shows_it` (`page/appearance.rs`).
+
+1763. **The theme wall is gone, and closing the editor gives the keys back to Edit all colours.** Nothing drew the wall
+of cards once the Theme menu came (rule 1751), so its code went: `flare_settings::wall`, `ThemeWallView`,
+`BlockModel::Wall`, the Show all toggle and its timer, and `--settings-open wall-expanded`. The theme order helpers
+(`flare_theme::order`) stay. When the full editor closes (Save, Cancel or Escape), focus returns to the Edit all colours
+button, which opened it, and not to a card that no longer exists: Enter opens the editor again at once. The live e2e
+picks themes in the Theme menu and window colours through their menus (Custom opens the picker with its code field), and
+a hidden theme a scenario picked (Fawn, Volt, Nord, Campbell) is swapped for a listed one of the same kind. Held by
+`closing_the_editor_gives_the_keys_back_to_edit_all_colours` and
+`edit_all_colours_opens_the_editor_seeded_from_the_theme_in_force` (`ui_tests/settings_flows.rs`), and in the e2e by
+`driver::pick_theme`, `driver::open_edit_all` and `driver::colour_menu_custom`.
+
+1775. **A theme switch keeps the window colour picks.** Max, 2026-12-18: the picks stay when the theme changes, as in
+variant 9 of the mockup. `actions::switch_theme` reads each of Background, Accent, Secondary and Surface on the old
+theme first. A pick that reads as Theme is cleared, so it follows the new theme. A named pick (Navy, Plum, Raised,
+Accent tint, Same as background and the rest) is stored again as that name on the new theme's ground, in the order
+Background, Accent, Secondary, Surface, so each is measured on the rows before it. A name that paints the new theme's
+own colour (Ember on Flare) stores nothing and reads Theme. A Custom colour stays as set, byte for byte. A preset keeps
+the picks as they are; a saved Custom keeps them too and fills only the rows with no pick from the colours it kept. The
+picks still light Save changes. The switch question now opens only over unsaved mark colours, which a preset still
+puts back to their defaults (its text says so); window picks ask nothing. The editor's save (`land_theme("custom",
+true)`) still clears the picks, so the edited ground shows. Held by `window_picks_over_a_switch_ask_nothing_and_stay`,
+`named_picks_are_stored_again_on_the_new_theme`, `custom_picks_stay_as_set_across_a_switch`,
+`a_name_equal_to_the_new_themes_own_colour_reads_theme`, `a_pick_lands_at_once_and_keeps_the_picked_window_colours`,
+`picking_custom_fills_the_rows_with_no_pick_from_its_kept_colours` (`actions.rs`),
+`landing_a_preset_keeps_the_window_colours` and `landing_custom_restores_what_it_kept` (`look.rs`),
+`the_theme_menu_asks_only_over_unsaved_mark_colours` (`page/appearance.rs`), and in the e2e by `driver::pick_theme`
+(it answers the question only when it opens), `window_colours_save`, `accent_ask` and `theme_switch` (`settings_b.rs`).
+
+1741. **A Settings subtext has no comma and no dash and fits one short line.** Max (2026-12-18): "I'm not a fan of
+commas in descriptions of settings", and sub texts must stay short. Every subtext the Settings window draws (the row
+tables, the words a page draws only in some state, the speech model notes) has no comma, no en or em dash and at most
+70 characters (`copy_rules::SUB_MAX_CHARS`, `copy_rules::sub_problem`); the row tables keep the eight-word cap, with
+Flare hotkeys still the one exception (rule 1262). The same pass shortened titles
+(Mark finished tabs, Mark tabs with questions, Mark failed tabs, Working indicator, Exact Claude Code status, Shut down
+simulators on quit, Show image thumbnails on hover, Preview local servers, Let mini apps use the internet, Tab switch
+order), renamed the Panel edges choice Hairline to Thin (the stored value stays `hairline`), titled the Links section
+Links and previews, and took the tooltip off the worded Details button of a plugin card. Held by
+`no_settings_sub_has_a_comma_or_a_dash_or_runs_long` (`page/mod.rs`),
+`the_row_tables_describe_every_setting_in_plain_words` and `the_slint_string_tables_follow_the_rules`
+(`copy_rules.rs`) and `every_model_note_is_short_with_no_comma_or_dash` (`flare-dictation` `catalog.rs`, which also
+holds the macOS pause-media reason, `media::UNAVAILABLE_ON_MAC`).
+
+1742. **The theme wall always marks the theme the window wears.** A stored theme id the window cannot wear (Custom with
+no saved Custom, a corrupt Custom, or an id no preset has) is drawn as the host default by `resolve_saved_theme`, but
+the wall marked no card, so nothing looked picked. `wall::wall_cards` now marks the host default's card then.
+`LookStore::theme_id` itself is unchanged: the import reads it back as the stored text. Held by
+`a_theme_the_window_cannot_wear_marks_the_host_default` (`wall.rs`). In the combined build the wall is gone (rule 1763), so the Theme menu's
+own fallback (rule 1757) holds this now.
+
+1743. **An ANSI colour a Custom never set shows what the terminal draws, and Escape keeps it unset.** The theme editor's
+well showed a stand-in grey for an unset slot while the terminal drew pt-default's colour (decision D10), and Escape
+after a drag stored that grey for good. The well now shows `chrome_apply::palette_of`'s colour for the slot, and
+`EditorSet` with no value leaves the slot unset. Held by `two_editor_picks_in_one_frame_keep_both` in `actions.rs` (the slot stays
+`None`) and `an_unset_ansi_well_shows_the_colour_the_terminal_draws` in `settings_ctl.rs`.
+
+1744. **Settings search keeps letters outside a to z inside their word.** `find::words` split on anything outside
+`a` to `z` and `0` to `9`, so a letter with no decomposition (`ø`, `æ`, `ß`) broke a word in two ("søk" read as "s"
+and "k"). It now splits on any character that is not a letter or digit; accents still fold away. Held by
+`a_letter_outside_a_to_z_stays_in_its_word` (`find.rs`).
+
+## Sidebar: reveal only at the window edge (2026-12-18)
+
+1761. **The collapsed sidebar opens only when the pointer is at the window's left edge: within 6 DIPs of it, or in the
+8 DIPs just outside it.** `flare_win::edge_watch::REVEAL_ZONE.left` is 6.0 (it was Prism Terminal's 24, and the
+sidebar slid out while the pointer was still in the terminal's first columns); `top` 16 and `outside` 8 are unchanged,
+and `flare_tabs::reveal::side_wants` reads the same table on Windows and macOS (one constant, no per-platform copy).
+The zone stays wider than the Windows left resize band (`resize_edges::Band`, 5 DIPs at 100 percent and at most
+5.33 DIPs at any scale), so a strip of it is client area the page's own pointer moves reach; inside the band and
+outside the window the edge watch reads the cursor. Held by `the_collapsed_sidebar_opens_at_six_dips_and_not_at_seven`
+and `the_sidebar_comes_within_the_left_zone_below_its_top` (`flare-tabs` `reveal.rs`),
+`at_the_left_edge_along_the_window_only` (`edge_watch.rs`),
+`the_left_reveal_zone_reaches_past_the_resize_band_at_every_scale` (`resize_edges.rs`) and the e2e verticalTabs
+collapsed checks (20 px in stays shut, 5 px in opens). Source: issue #383, approved by Max 2026-12-18.
+
+## Tooltips: instant on icons, a short rest on names, no jump (2026-12-18)
+
+1770. **Every place that asks for a tooltip says its kind, and the kind decides the wait.** `TipKind.icon` (a control
+with no words of its own: an icon button, a swatch, a logo, an icon tab, the narrow Settings nav) shows its tip in the
+same frame as the hover: `tip_request_toward` places it at once, with no tick of the controller's 50 ms timer.
+`TipKind.name` (words the item already shows, in full or with more: a tab's whole path, a cut sub text, a sidebar or
+plugin row, the Preview and Plugins chips) waits `TIP_SHOW_MS` (500 ms, Windows' own first tooltip delay), unless a
+tip is open or went with the pointer under `TIP_WARM_MS` (300 ms) ago: then it shows at once, so a tip follows the
+pointer from tab to tab as a native toolbar's do. A press, a key, the wheel or focus lost (`clear_tip`) leaves nothing
+warm. The kind is the last argument of every `tip` callback (`ui/tip.slint`), never guessed from the text. Held by the
+`TipHost` tests in `menus_ui.rs` (`an_icon_tip_is_due_at_once`, `a_name_tip_shows_after_its_rest_and_only_once`,
+`a_name_tip_is_warm_just_after_a_tip_went`) and `ui_tests::flows` (`an_icon_tip_shows_on_the_first_hover_frame`,
+`a_name_tip_waits_its_rest_and_is_centred_under_the_tab`). Source: Max, 2026-12-18 ("appear immediately for icon
+tooltips ... a small delay for name tooltips, for example hovering on a tab and seeing the full path").
+
+1771. **A leave hides only at the end of its round of hover changes.** Slint tells the item the pointer entered before
+the one it left (`send_exit_events` runs after the new item's event), so on a move straight from one tab onto the next
+the old tab's leave came after the new tab's request and wiped it: the next tab showed no tip at all. A leave (an
+empty text) now only marks the round; a zero timer (`tip_round`) settles it after every change handler of the round,
+and a leave with a request beside it hides nothing. Held by `a_tip_follows_the_pointer_to_the_next_item_at_once`
+(both orders) and `a_tip_follows_the_pointer_from_tab_to_tab_at_once` (flow; it fails with a leave that hides at once).
+
+1772. **A tip is drawn at its final place from its first frame.** The bubble's `x` and `y` were animated (120 ms) and it
+leaned 2 px in from its side, so each tip slid from where the last one had been and then settled a couple of px: the
+quick view's Codex logo tip "appears then adjusts itself". Its place is now never animated; it only fades in. The text
+is set and measured before the place is worked out, so the size the place is made from is the drawn size. Held by
+`a_tip_never_moves_after_its_first_frame` (flow: the drawn place equals the placed one from the first frame and 8, 16,
+40 and 200 ms later, for an icon tip, a name tip elsewhere, and a switch straight between them; it fails with the
+animated place). Source: Max, 2026-12-18.
+
+1773. **A move over the same item keeps its tip; the wheel takes it away and keeps tips quiet until the pointer moves.**
+Every pointer move in the window reaches `AppCtl::on_cursor`, which used to hide a shown tip. With a 1 s rest that
+went unseen; with an icon's tip shown at once, the next pixel of travel over the icon would take it away for good. The
+item's own leave hides it now (rule 1771), and a press, a key or focus lost as before. A wheel turn (`tip_wheel`, from
+the window's `MouseWheel`) hides the tip and hushes `TipHost` until the next move, so items scrolled under a still
+pointer pop no tips; a tip asked for meanwhile shows on that move. Held by
+`after_the_wheel_no_tip_shows_until_the_pointer_moves` (`menus_ui.rs`) and
+`a_move_keeps_a_tip_and_the_wheel_quiets_tips_until_the_next_move` (flow). Source: the task's "hide on press, on
+scroll, on leave", 2026-12-18.
+
+1774. **A tip whose leave never comes still goes.** Since rule 1773 a move no longer hides a tip, so a tip lived on
+its item's leave. An item that goes or moves under a still pointer (a tab that closes by itself, a row that reorders)
+never tells Slint's leave, and the updater's disabled Cancel sent no leave at all: its tip stayed until a press. Now
+`AppCtl::on_cursor` drops the tip (shown or waited on) once the pointer is more than 8 px outside its item's box
+(`TipHost::strayed`), the Cancel tip sends a leave and names its own box, and a leave the zero timer could not settle
+(the controller busy) settles on the next tick. Held by `a_tip_goes_when_the_pointer_strays_from_its_item`
+(`menus_ui.rs`). Source: review of #423, 2026-12-18.
+
+1776. **A question the screen shows is read when a plugin asks, and every `unknown` read is logged.** When a plugin
+reads a local Claude tab's pending question and the question watch has no look since the question state began that gave
+words (no watch, or its look still pending), the hub reads the screen now with the same reader, but only 150 ms
+(`QUESTION_SETTLE_MS`) into the state, so an older frame is never taken for the new question. A local tab that enters
+the question state with no watch gets one, armed, so it is read even if no more output comes. A read is still answered
+only after the digest check on the rows of that moment. Every read that stays `unknown` writes its
+`question-unread` line: a state with no record too (`record: false`, once a state), and a read made now (`readNow`) at
+once. The diag sink keeps the `question-unread` kind (it had dropped every such line, so no line ever reached
+`diag.jsonl`). Held by `a_read_before_the_watch_looks_reads_the_screen_now`,
+`a_question_state_starts_a_watch_that_looks_without_more_output` and
+`every_unknown_read_leaves_a_line_the_sink_keeps` (`agent_hub.rs`),
+`the_live_multi_select_form_of_2026_12_19_is_listed_whole` (`plugin_answer/ask_layout.rs`, 90 and 60 columns) and
+`the_live_multi_select_form_of_2026_12_19_reads_whole` (`measured_forms.rs`). Source: Max's live test 2026-12-19, where
+the bridge got only the id and kind of a one-question multi-select form; the form, measured with tools/question-probe
+on 2.1.353 at 90 and 60 columns, reads whole, end to end through Flare's emulator too.
+
+1795. **What Claude Code draws around a form does not hide it, and only its exact shapes are let through.** Measured on
+2.1.353 with tools/question-probe (2026-12-19): a named session (`claude --name`, `/rename`) draws a rule with its name
+as the last row, under the hint of every question and permission box (`──── my-session ─`; a long name is cut and leaves
+no dashes), and as the top border of the prompt box. Every question in a named session read as `unknown` and no prompt
+box was seen, so the bridge got only an id and a kind, a form's last key ended in "result unknown" and `tabs.send` was
+refused. That rule is now let through only as the very last row, as wide as the widget's own rule (`is_name_rule`, wide
+characters counted), and as the prompt box's top border only straight over its `❯` row. Plan mode's "Planning: <file>"
+rows may stand between the widget's rule and its tab row. A tab row that a narrow tab wraps (four long labels under
+about 80 columns) is joined, only under the widget's rule, ending in Submit, with a blank row under it
+(`with_whole_tab_row`). The widget's hint starts within four columns, so a description that starts "Enter to confirm" is
+none. A tab too short for every option gives the question's words, never the "↑ 3 more" row with them, and refuses an
+answer before any key. A tab so short that the widget's own rule is cut off stays `unknown`. Rule 1507 holds: anything
+else under the hint and there is no question. Held by `a_form_in_a_named_session_or_in_plan_mode_reads_whole`,
+`the_planner_answers_the_form_in_a_named_session`, `only_a_named_sessions_own_rule_may_stand_under_the_hint`,
+`a_wrapped_tab_row_is_read_whole`, `a_form_partly_off_screen_is_read_but_not_answered`,
+`a_description_worded_like_the_hint_does_not_hide_the_form` (`measured_forms.rs`),
+`a_named_sessions_prompt_box_is_a_prompt_box` (`question.rs`) and
+`the_form_of_a_named_session_is_answered_page_by_page` (`plugin_answer/ask_layout.rs`).
+
+1796. **A read for a plugin takes a settled screen, its words count as seen, and one early miss does not hide a later
+one.** The first read of a question waits while a look waits for output to settle (the page may be half drawn); once its
+words were seen the rows of the moment are read, so a tab that keeps redrawing can still be answered, behind the same
+digest check. Words given before the watch looked are the words seen, so the next page gets its own id (rule 1440). A
+question writes one `question-unread` line a reason, at most 4 (it wrote one in all, spent on a read before the form was
+painted). Its row shapes keep only letters as `a`, digits as `9`, box drawing, Claude's own marks and plain punctuation;
+any other sign or emoji is `*`, since a session's name or a password holds those too. Held by
+`a_read_waits_while_output_still_comes`, `the_page_after_an_early_read_gets_its_own_id`,
+`a_read_before_the_paint_does_not_hide_a_later_miss` (`agent_hub.rs`), `a_row_shape_keeps_no_words`
+(`question_widget.rs`) and `the_sink_adapter_accepts_agent_kinds_and_refuses_session` (`diag_ctl.rs`).
+
+## Browser panel: page dialogs (2026-12-19)
+
+1781. **A page's dialog is never the browser's own window, and nothing waits for it on the UI thread.** The web
+panel's, a pop-up's and a mini-app's `alert`, `confirm`, `prompt` and leave-page question (`beforeunload`) are held by
+the backend (WebView2: default script dialogs off, `ScriptDialogOpening` with a deferral, `HeldDialog`, whose drop
+completes it unanswered; macOS: the CEF view's held `Ask::Script` and `Ask::Leave`) and told to the window as
+`WebEvent::Dialog`, answered by `WebBackend::answer_dialog`. A plugin's view keeps its seal (dismissed at once). The
+window decides (`web_ctl::dialogs`): a navigate, back, forward or reload call of the agent's that is waiting answers
+the leave-page question Leave at once, and an agent navigate or open lets any dialog up go first (Leave, else
+Cancel); while the dialog is the agent's (a call or the hold after one, or within `AGENT_OWNS_MS`, 60 s, of its last
+call or answer unless the person used the page since; an answer restarts the hold) the running call ends `unavailable` with the
+kind, the site and the message (one line, 300 characters at most, quotes made single), every later call is told the
+same without reaching the page, `browser_press Enter` answers OK (Leave), `Escape` Cancel (Stay), `browser_type`
+gives a prompt its text, a key with a modifier is no answer, and after `AGENT_DIALOG_MS` (30 s) it is dismissed;
+otherwise Flare's own dialog asks the person for the tab in front only (`AppCtl::sync_page_dialog`: "<site> says" or
+"Leave site?", the message as plain text, OK only for an alert, a text field for a prompt, Cancel first for a confirm
+and the leave question), after the close, busy-sessions, download and app-link questions, and the agent is told the
+person must answer. The person's input on the page (`WebCtl::user_input`, the page taking focus) hands a dialog held
+for the agent to the person, and so does a step in the browser bar (an address, back, forward, reload, stop:
+`WebCtl::person_steps`), which also makes a leave question it raises the person's; with a dialog already up the step
+is not taken until it is answered. The MCP tool splits Flare's words at the last "Nothing else works" so a page's text
+that copies them stays between the page-content markers. A tab closed or a page gone lets its dialogs go. Held by
+`appctl::tests::page_dialog_tests` (every kind, the agent's navigate and reload, the dismiss in time, the person's
+dialog with its field and OK-only alert, a dialog whose page went, a late answer, the 60 s ownership, the takeover, the browser-bar step), `web_ctl::dialogs::tests`, `page_dialog::tests`
+and the e2e scenario `agentPageDialogs` (WebView2, hidden window). Source: Max, 2026-12-19: a session driving the
+browser panel made "some sort of window above the flare window. It's totally invisible, but I can't interact with
+anything" (every click a "not allowed" ding until Escape), and its browser tools timed out. Proven: default script
+dialogs were on for the web panel. Inferred: WebView2's dialog is a window owned by Flare's that disables it, placed
+near the view, which was parked off the screen for the agent.
+The browser's other windows follow the same rule (Windows, `flare_web::host::native_ui`, `web_ctl::dialogs`): a site's
+sign-in (`BasicAuthenticationRequested`) is held as `DialogKind::SignIn` and cancelled unless answered by
+`WebBackend::answer_sign_in`, so the browser's own sign-in window never shows; on the agent's page (the same ownership
+as a dialog) it is cancelled at once and the call or waiting navigation ends `unavailable` naming the site only, never
+the realm; on the person's page Flare's dialog asks for a user name and a hidden password (Cancel the default), and the
+password is never logged, kept or put in `web.state`. A client certificate (`ClientCertificateRequested`) is answered
+with none at once (`SetHandled`, no certificate) and told (`WebEvent::Withheld`). The file picker is taken by the
+DevTools protocol (`Page.setInterceptFileChooserDialog`, `Page.fileChooserOpened`, in the page and, over `Target.setAutoAttach`, in each
+frame with a process of its own) unless `WebBackend::allow_native_ui`
+says the person's page is on screen (`WebCtl::person_on_screen`: in front, live, not parked, no agent call, hold,
+waiting navigation or `AGENT_OWNS_MS`), synced in `update_parked` before any agent call reaches the page;
+`showOpenFilePicker` and its kin are always refused by the page script. A page opened again in a tab starts with
+the picker off (`forget_tab`). `window.print()`, `execCommand('print')` and the print of a blank pop-up the page just
+opened are replaced by the page script with an `alert` carrying a private-use marker (`native_ui::ask_of`) that `hold_dialogs` answers at once and
+tells as `WebEvent::Withheld` (no `Runtime.enable`, a bot-check signal, on the person's browser), and Flare shows the
+preview (`WebBackend::show_print`) only for the person's page on screen; the agent's Control+P, with or without Shift (not with Alt or Meta), is refused. The PDF
+viewer's print button is hidden (`hide_pdf_print`). A screen share (`ScreenCaptureStarting`) is cancelled unless the
+person's page is on screen. Save As (`SaveAsUIShowing`) is held as
+`DialogKind::SaveAs` and let through only for the person's page on screen. Whatever is kept from the agent's page ends
+its running call or waiting navigation `unavailable`, or else is told on its next look once (`flare_note`). Held by
+the native-window tests in `appctl::tests::page_dialog_tests`, `page_dialog::tests`, the `flare-mcp` look test and
+`a_page_opened_again_in_the_tab_starts_without_the_browsers_file_picker` and `agentPageDialogs` (upload, a sandboxed
+frame's upload, print, `execCommand('print')`, a blank pop-up's print, file system picker, Control+P, no new window, a sign-in to a local 401 site for
+the agent and for the person). Source: the review of PR #424, 2026-12-19, which listed these as able to freeze Flare
+the same way (not seen in use).
+
+## Browser panel: surviving engine crashes and restarts (2026-12-19)
+
+1786. **A page whose browser died answers every waiting call with why, and a plain web page opens again by itself, twice
+a minute at most.** `WebEvent::Gone` settles the tab's `open_page` or navigate call (`pending`), its agent call and its diagram
+check at once with `unavailable` and the real reason (`flare_web::BROWSER_ENDED` or `PAGE_ENDED`), where the waiting call used
+to run to its deadline and every later call said "could not be made". When the whole browser ended (`flare_web::browser_ended`)
+and the tab shows a plain web page (not a mini-app; a mod's page is opened again by the mods' glue), the tab's view is closed
+and opened again hidden at the address the page last committed, and the call is told so; at most `REOPEN_MAX` (2) times in
+`REOPEN_WINDOW_MS` (60 s) per tab, counted on the agent's clock outside the tab's state; past that the page stays failed with
+words that say it kept stopping and that `open_page` opens it again. A page whose own process ended is not opened again by
+itself. Held by `a_lost_browser_answers_the_waiting_call_and_opens_the_page_again_at_its_last_address`,
+`a_browser_that_keeps_dying_is_left_failed_after_two_reopens`, `a_lost_renderer_answers_the_waiting_call_with_why` and
+`a_lost_renderer_takes_the_window_off_and_says_so` (`web_tests.rs`). macOS: the calls are answered the same way (the logic is
+`web_ctl`'s), but the CEF host never says `BROWSER_ENDED` (its `Gone` is a page that closed or a renderer that ended), so no page
+is opened again by itself there. Source: crash report 2026-12-19 (two browser CHECK crashes, open_page hung until
+its timeout, then "could not be made").
+
+1787. **A view's late events reach no one, and a late browser failure never ends the browser that replaced it.** Every
+handler of a view sends through a `ViewSink::of_view` tied to the view's `ViewLife`, which ends when the view is dropped
+(closed, replaced, failed, lost with its browser, the window ending), so a `Loaded`, `Gone` or process failure of a closed or
+replaced controller is never applied to the tab's next view. `Live::shut` takes the page handlers `configure` added off by
+token before it closes the controller. A browser failure names its environment (`Inbound::BrowserExited { kind, env }`, the
+pop-ups' too) and is let go unless that environment is still the kind's. Held by
+`a_late_event_of_a_closed_view_never_reaches_the_tabs_next_view` (`web_tests.rs`) and
+`a_closed_views_sink_is_quiet_and_the_next_views_is_heard` (`backend.rs`, the fake ties its views to a life as the host does).
+Windows only (the WebView2 host): the CEF host on macOS already queues every view event with the view's generation and
+drops one whose generation is not the slot's view now (`macos/host.rs`, the pump). Source: crash report
+2026-12-19, repro B.
+With rule 1781: the dialog, sign-in, Save As and other native window handlers send through the view's life too, and a late
+ask of a closed view or pop-up is dismissed, never held (`view_heard`). A view that closes, fails or loses its browser ends
+its life first, then lets go of every dialog it holds, its frames' sessions and its file picker permission
+(`WebHost::let_go_dialogs`). `WebCtl::page_gone` takes Flare's own dialog down, and a page opened again by itself stays the
+agent's for what was left of `AGENT_OWNS_MS`. Held by `a_dialog_of_a_view_or_a_pop_up_that_closed_is_not_held` (`host.rs`),
+`a_dialog_for_the_person_goes_with_its_pages_engine_and_the_reopened_page_asks_again`,
+`a_dialog_goes_when_only_the_pages_process_ended`, `a_page_the_agent_used_is_still_the_agents_after_its_browser_died`
+(`page_dialog_tests.rs`), `a_look_after_stay_names_no_address_the_page_goes_to` (`web_tests.rs`) and the e2e scenario
+`webEngineRestart`.
+
+1788. **A browser is never made on a folder whose last browser is still closing; the web panel's is kept 30 s; a start has
+20 s.** The closing browsers and the kept one live in `flare_web::engines::Engines`, one book per UI thread outside any host,
+because the window drops its whole web host with its last view. A browser let go (idle, failed, given up, its host dropped)
+is held until `ICoreWebView2Environment5::BrowserProcessExited` says its processes ended, or `EXIT_WAIT` (5 s); `ensure` waits
+(`Env::Waiting`) until then before `CreateCoreWebView2EnvironmentWithOptions` runs again on that folder. The web panel's
+environment is kept `KEEP_IDLE` (30 s) after its last view closes and used again by the next open, then it starts closing.
+Keeping it does not keep the browser's processes: WebView2 ends them with the last view (the e2e `webPanel` still sees the
+process end), and the kept environment starts new ones for the next view, so no second environment is ever made on a folder
+whose browser is shutting down. `BrowserProcessExited` frees a closing folder only: it never ends views (a browser that fails
+under its views says so by `ProcessFailed`), and an end said while kept or in use is not taken for a later one, which once
+failed a page the kept environment had just been used again for. The runtime check, the environment and each controller have `START_LIMIT` (20 s): past it the views
+fail with "did not start within 20 seconds; open_page tries again", and an environment that arrives for an attempt given up is
+let go. Deadlines are met by a worker that sleeps and posts `WebEvent::Pump` (`wake_after`, marked `sync-ok`); with no host
+left the window's `Pump` calls `host::sweep_engines`, and `close_all` calls `host::drop_engines`. Held by the tests in
+`engines.rs` and the e2e `webEngineRestart` (ten closes and opens at once: every open loads, no browser failure, no `unknown`
+load failure, the kept browser reused, no new crash report in the world's folder). Windows only. Source: crash report
+2026-12-19, hypothesis 4 and repro D. Review fixes (2026-12-19): a view that could not be made (an error or no answer in
+time) marks its browser `spoiled`, which is never kept, so a wedged browser is not handed to the next page; `fail` closes the
+view's controllers (a mini-app's controller waiting for its script wall) and lets an idle browser go at once. A timed-out
+environment attempt is retired on its folder, so a retry waits for it. Handles a browser's `BrowserProcessExited` frees are
+parked and released by the next sweep, never inside that browser's own event. A kept browser that ended while kept is
+released at once when its time is up (no 5 s wait). Sweeps are woken by one waiting thread at a time (`arm_sweep`), with
+the window's sink remembered so a sweep is woken with no host left. The pump takes what has arrived before it looks at
+the deadlines (`take_inbox`, then `check_times`), so a start that finished while the window was busy or the PC slept is
+used, not timed out with its answer waiting.
+
+1789. **A look reports the committed address; a tab behind is made and waited for; "not ready" says why.** `TabWeb.committed`
+is the address of the document the page shows (set by `Url`, `SameDocument` and `Loaded`) and `going` the navigation sent or
+begun that has not committed (the end of an older, cancelled navigation does not clear it); the agent's `Page` gets the committed address and a look adds `navigating_to` while one is
+pending (the panel's bar still shows `url`, the address asked for); the MCP `browser_look` prints it as a quoted
+"Navigating to" line inside the page markers (`render_look`). `browser.open` and `browser.navigate` to an address in a
+tab that is behind call `ensure_hidden` and wait for the load, instead of answering `loaded: false` at once. An agent call on a
+page not up yet says "the browser is starting (N s)", and one in a tab with no page yet "the page is not made yet (its tab is
+behind)"; `browser.point` gives the same words (`WebCtl::not_usable`), and a page lost to a crash says "open_page opens
+the page again" on Windows and macOS alike (`TabWeb.lost`, never a match on the words). Held by
+`a_look_during_a_navigation_says_where_the_page_is_going_inside_the_markers` (`flare-mcp`),
+`a_page_lost_for_any_reason_tells_a_look_and_a_point_that_open_page_brings_it_back`,
+`a_look_reports_the_committed_address_and_the_navigation_pending`,
+`a_tab_behind_gets_its_page_made_hidden_and_the_call_waits_for_its_load` and
+`an_agent_in_a_tab_behind_gets_a_hidden_page_and_does_not_loop_on_open_page` (`web_tests.rs`). macOS: the same. Source: crash
+report 2026-12-19, symptoms 3 and 5, repro E.
+
+1790. **The diagnostics log says what the browser did.** `web-engine` lines (no tab) name a browser step (`create`, `ready`
+with its `ms`, `reuse`, `keep`, `drop`, `wait` with its `ms`, `ended`, `timeout`) and the browser's kind in `site`;
+`web-load-failed` carries `http`, the server's status (`ICoreWebView2NavigationCompletedEventArgs2`); `web-process` carries
+`described`, the browser's name for the process (`ProcessDescription`), kept only with no slash, backslash or `@`, cut to
+letters, digits and `: . _ -`, 48 at most (`WebNote::described`). `FailedModule` is not in the bindings Flare uses
+(`webview2-com` 0.39.1) and is not logged. Held by `a_browser_step_and_a_failed_loads_status_and_a_processs_name_are_logged`,
+`no_line_holds_an_address_a_path_a_query_or_a_login` (`web_ctl.rs`) and
+`a_process_description_keeps_a_name_and_never_a_path_or_an_address` (`backend.rs`). Windows only (the CEF host logs as
+before). Source: crash report 2026-12-19, plan item 7.
+
+1797. **A page opened again after its browser died stays the agent's when the agent was using it.** `WebCtl::page_gone` reads,
+before it answers the waiting calls, whether an agent call was running on the tab or the agent's own open or navigate was
+waiting (`Pending::agent`, the agent's label; `None` for a mod's or a plugin's call and a mini-app's load), and then gives
+the new page `agent_owns_until` of now plus `AGENT_OWNS_MS` and that label; with neither, the old page's own time and label
+go over as they were. So a dialog the page raises as it loads is told to the agent, not put in front of the person. Held by
+`a_browser_that_died_during_an_agent_call_leaves_the_reopened_page_the_agents`,
+`a_browser_that_died_during_the_agents_open_or_navigate_leaves_the_reopened_page_the_agents` and
+`a_browser_that_died_during_a_mods_open_or_navigate_leaves_the_page_the_persons` (`page_dialog_tests.rs`). Windows only in
+practice: the CEF host never says `BROWSER_ENDED`, so no page is opened again by itself there. Source: the last note on
+#426, 2026-12-19.
+
+## Dictation: wait, then send (2026-12-15 dictation spec, PR 2)
+
+1650. **Held words: never typed into a question; delivered once answered; copied on every other end.** Max, 2026-12-15
+(Q8: "wait, then send", also inside Flare's window). A pick of a tab whose agent asks a question (Claude by its hooks and
+the question watch, Codex by its `Action Required` title, agy by OSC 7501 `blocked`), and a dictation inside the window
+into such a tab, types nothing: the copy that owns the tab holds the words (`flare-dictation/src/held.rs`, one hold per
+tab). A look every 250 ms runs only while something is held; "answered" is two looks in a row with no question and an
+empty prompt (a chained question keeps them waiting, and so does the person's own draft). Codex and agy also wait while
+a turn runs, until a recording proves that their Enter queues. Then the words go in on the send worker through every
+check of rule 182: from another app the checked send with one Enter; inside the window one paste, never Enter (rules 2
+and 86); only to the session or agent process they waited for. A second dictation for the tab is joined with a blank
+line; past 8000 characters the new words are copied ("Too long to join. Copied."). The tab closing, the agent ending
+or changing, ten minutes after the first hold, the toast's close button, a refused delivery, switching off and quitting
+each copy the words exactly once. Over the link a service asks to hold (`hold`) and a copy answers `held`; an older copy
+is never asked and refuses as before, so the words are copied once, never held and copied. The toasts are 3 to 8 words
+("Question open. Sends after you answer.", "Sent to X", "X closed. Words copied." and the rest of spec 4.1) in the
+window's toast; the widget says it once for 3 s and never comes back for a delivery (Q6); a later failure flashes the
+taskbar button. agy behind its gate (rule 1651) is never held: its words are copied at once ("Can't type into agy yet.
+Copied."). Native: `held.rs`, `route.rs` (`SendDecision::Wait`, `Held`, `deliver`), `service.rs` (`ClientHost::hold`,
+`deliver_held`), `link.rs` (`hold`, `held`), `dictation_ctl/held_ctl.rs`. Held by the `held.rs` tests
+(`a_hold_waits_while_the_question_is_open_and_is_delivered_after_two_clear_looks`, `a_chained_question_keeps_the_words_waiting`,
+`a_draft_in_the_prompt_keeps_the_words_waiting_until_it_is_sent_or_cleared`, `a_join_past_the_send_cap_copies_the_new_words_and_keeps_the_held_ones`,
+`ten_minutes_after_the_first_hold_the_words_are_copied`, `cancel_switch_off_and_quit_copy_every_hold_once_even_one_out_for_delivery`,
+`every_toast_is_three_to_eight_words`), `an_any_app_pick_of_an_asking_tab_is_held_and_sent_after_the_answer`,
+`an_in_tab_paste_into_an_asking_tab_is_held_and_placed_without_enter`,
+`held_words_are_copied_once_when_the_tab_closes_the_agent_ends_or_ten_minutes_pass`,
+`cancel_quit_and_switch_off_copy_every_held_text_once`, `a_second_dictation_joins_and_one_too_long_is_copied`
+(`dictation_ctl.rs`), `dictation_answers_holds_an_asking_tabs_words_only_when_asked_to_and_able`,
+`an_asking_row_can_be_picked_and_its_words_are_held` (`service.rs`) and
+`a_held_answer_crosses_the_link_and_an_older_peer_still_says_no` (`tests/link.rs`). Source: Max, 2026-12-15;
+docs/superpowers/specs/2026-12-15-dictation-chip-and-picker-design.md, sections 4.1 and 6.
+Review of PR #414 (2026-12-16): a delivery of held words never types blind. A Claude box that cannot be read at the
+delivery, or a draft that appeared, puts the words back to wait (a question can open between the last look and the
+delivery); a box that showed the words and is gone right before the Enter holds the Enter back (it would answer a
+question box). A cancel, a switch-off or a quit closes the holds' own gate, so a delivery that is out writes nothing
+after it (the words were copied), and each delivery's answer names its round, so a late answer never ends newer words
+held for the same tab. Held by `held_words_wait_again_when_the_box_cannot_be_read_or_holds_a_draft`,
+`held_words_get_no_enter_once_the_box_that_showed_them_is_gone`,
+`codex_gets_no_enter_when_the_box_stops_showing_the_words_right_before_it` (`route.rs`),
+`a_late_answer_of_an_ended_delivery_never_touches_the_next_one` (`held.rs`),
+`a_cancel_stops_a_delivery_that_is_out_and_its_late_answer_leaves_newer_words_alone` and
+`held_words_wait_while_claudes_box_cannot_be_read_or_codex_still_works` (`dictation_ctl.rs`).
+
+1651. **Dictation types into an agent only through its measured prompt reader.** Claude keeps its own box check (a timed
+Enter when no box can be read, as before); Codex and agy are typed into only when `read_prompt` with their `AgentPrompt`
+row (rule 1235, `flare_term::prompt_keys`) reads their box empty: no box to read means nothing is typed (no timed Enter),
+a draft is refused, `!` and `/` at the start are refused (shell mode, the command menu), the box must read the pasted
+words (agy: exactly; one chip stands for a long paste) before the Enter and again right before it (a menu or a vim mode
+that took the keys reads `Unread`: no Enter), and the Enter took only when the box reads empty again (a box that is gone
+is `Typed`, not sent). agy shows nothing in its vim NORMAL mode, so its gate (`route::AGY_OPEN`) stays shut until a
+recording proves a bracketed paste there is text: while shut, agy rows stay listed (Q10) and a pick copies the words.
+The recorded send stages are `paste-lines`, `paste-sent`, `paste-working*` and `paste-vim-normal` (`agent_send.script`,
+`agent_vim.script`; fixtures in `flare-term/tests/fixtures/codex_box` and `agy_box`); a stage not recorded and tested
+stays on the safe side (hold, refuse or copy, never type). Held by `codex_and_agy_with_no_box_to_read_type_nothing_not_even_a_timed_enter`,
+`codex_and_agy_take_the_words_and_one_enter_through_their_reader`, `codex_and_agy_refuse_words_that_open_shell_mode_or_the_command_menu`,
+`a_menu_or_a_vim_mode_that_takes_the_keys_gets_no_enter`, `agy_needs_its_box_to_read_the_exact_words_and_codex_the_same_words`,
+`a_codex_box_that_is_gone_after_the_enter_is_typed_not_sent`, `agys_gate_shut_copies_every_pick_and_open_types_through_its_reader`,
+`a_working_codex_or_agy_tab_waits_until_its_enter_is_proven_to_queue` (`route.rs`),
+`dictation_route_lists_claude_codex_and_agy_tabs_the_orchestrator_first_nine_at_most`,
+`a_pick_of_an_agy_tab_is_copied_while_its_gate_is_shut` (`service.rs`) and
+`an_asking_agy_tab_behind_its_gate_copies_the_words_at_once` (`dictation_ctl.rs`). Source: Max, 2026-12-15 (Q1: every
+agent tab is listed; Q10: agy rows stay listed and copy until the gate is proven).
+
+1798. **Dictation reads Claude's screen for a question; the tab's mark alone does not decide.** The mark comes from the
+hooks and from a watch that settles first, so a question can be on the screen while the tab still reads as working or
+idle, and a send with no prompt box to read ends in a timed Enter: that Enter would answer it. So `AppCtl::dictation_tabs`
+gives a local Claude tab the state `question` when `claude_asks_on_screen` says so (the watch, a question or permission
+box, or the account dialog of rule 1623, even with an old prompt box above it). It only ever adds the state. Every check
+of rules 182 and 1650 reads the tabs through it: the pick, the look at held words, the paste inside the window, and the
+check right before the Enter. A remote tab keeps the host's mark. It asks only where the hub still names Claude: once
+the poll says it left, what it left on the screen asks nothing. An asking tab whose words cannot be held (a Claude whose
+session is not known, or an agent dictation does not know) gets nothing pasted inside the window: the words are copied
+("Question still open. Words copied."). Held by `dictation_sees_a_question_on_claudes_screen_before_the_mark_does`
+(`ui_tests/agent_flows/stage7_flows.rs`) and `an_asking_claude_with_no_session_copies_the_words_and_types_nothing`
+(`dictation_ctl.rs`). Source: the open note in the review of PR #414, closed while merging it, 2026-12-20.
+
+1800. **Nothing else types into a tab while Flare types its own command there.** A Remote Control job past waiting, and a
+Compact or an End that has typed its word, own the tab until they are done (`AppCtl::flare_types_in`). Before this, a
+plugin's `tabs.input` Enter that was due in the middle of a tick sent the box as it stood ("hi/remote-control"), or would
+have pressed a choice of the status panel. So `tabs.send` and `tabs.input` answer `busy` then, and an Enter already on its
+way is not pressed (checked again when it is due). Dictation sees such a tab as one that asks (rule 1798): words wait. A
+Compact that only waits for the turn holds nothing. A Remote Control screen holds typing back by its frame alone
+(`remote_control::screen_up`: the panel's top edge with its title under it and no prompt box below, or the first-use
+question), so the QR code or a panel that a newer Claude words differently does too; keys are still pressed only on the
+exact measured panel (rule 1523). With such a screen up the session rows read no prompt box: two rules of a reply above the
+panel are not one. `tabs.send` also refuses on all that `claude_asks_on_screen` sees, the account dialog under an old
+prompt box included. Held by `a_plugin_never_types_beside_flares_own_command` (`mods_tests/plugin_answer.rs`),
+`dictation_waits_for_a_typed_compact_and_for_a_panel_that_changed` (`remote_control_tests.rs`) and
+`a_remote_control_screen_is_up_whatever_its_rows_say` (`flare-agent`). Source: the review of the joined branch,
+2026-12-20.

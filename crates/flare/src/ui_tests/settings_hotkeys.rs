@@ -68,6 +68,7 @@ fn fx_sized(scale: f32, w: u32, h: u32) -> Fx {
             accent: String::new(),
             background: String::new(),
             secondary: String::new(),
+            surface: String::new(),
         }),
         agent_colours: Rc::new(|| [String::new(), String::new(), String::new()]),
         post,
@@ -154,7 +155,7 @@ fn the_row_is_flare_hotkeys_with_an_info_button_before_its_switch() {
         assert_eq!(r.label.as_str(), "Flare hotkeys", "{s}");
         assert_eq!(
             r.sub.as_str(),
-            "Text box keys in agent prompts, and spare keys for tabs."
+            "Text box keys for agent prompts and spare tab keys."
         );
         assert!(r.on, "on by default");
         assert_eq!(r.row_tip.as_str(), "", "a labelled control has no tooltip");
@@ -173,7 +174,7 @@ fn the_row_is_flare_hotkeys_with_an_info_button_before_its_switch() {
             .find(|s| s.id == "keys")
             .expect("the keys section");
         let ids: Vec<String> = sec.rows.iter().map(|r| r.id.to_string()).collect();
-        assert_eq!(ids, ["agent-keys", "agent-guard", "right-click-reports"]);
+        assert_eq!(ids, ["agent-keys", "agent-guard"]);
     }
 }
 

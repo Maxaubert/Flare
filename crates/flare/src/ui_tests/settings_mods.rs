@@ -147,6 +147,7 @@ fn fx_at(scale: f32, page: ModsInfo) -> Fx {
             accent: String::new(),
             background: String::new(),
             secondary: String::new(),
+            surface: String::new(),
         }),
         agent_colours: Rc::new(|| [String::new(), String::new(), String::new()]),
         post,
@@ -220,6 +221,7 @@ fn the_rail_lists_mods_between_dictation_and_diagnostics() {
                 "appearance",
                 "terminal",
                 "agents",
+                "accounts",
                 "dictation",
                 "mods",
                 "machines",
@@ -724,7 +726,7 @@ fn every_card_is_one_row_with_update_details_and_remove_and_a_branded_one_draws_
             b,
             [
                 ("update".into(), String::new(), true, false),
-                ("info".into(), "Details and permissions".into(), true, false),
+                ("info".into(), String::new(), true, false),
                 (
                     "remove".into(),
                     flare_settings::page::mods::REMOVE_TIP.into(),
@@ -748,7 +750,7 @@ fn the_plugins_folder_button_opens_the_plugins_folder() {
     let row = f.row("plugins-folder").expect("the plugins folder row");
     assert_eq!(
         row.buttons.iter().next().unwrap().label.as_str(),
-        "Open plugins folder"
+        "Open folder"
     );
     f.b()
         .invoke_row_button("plugins-folder".into(), "open".into());

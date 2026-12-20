@@ -49,7 +49,7 @@ pub fn make_private(path: &Path) -> io::Result<()> {
 /// BLOCKING: a new file at `path`, open for writing, that its owner alone may read from the moment it exists: mode 600
 /// off Windows; on Windows it is made with a protected DACL with one ACE, full control for the user, so no other
 /// account can ever open it (rule 1277). Fails when the file exists already.
-// sync-ok: only `pair_keys::write_private` calls it, on the `flare-pair-viewer` worker
+// sync-ok: only workers call it (`pair_keys::write_private`, and `accounts::write_owner_only`)
 pub fn create_private_new(path: &Path) -> io::Result<std::fs::File> {
     #[cfg(windows)]
     {
@@ -91,6 +91,33 @@ pub fn keep_private(path: &Path) -> io::Result<bool> {
     Ok(true)
 }
 
+/// BLOCKING: `to` lets in who `from` lets in (its mode off Windows). On Windows what `from` takes from its folder `to`
+/// takes from its own, and only the rest is copied: for two files in one folder the access is the same.
+pub fn same_access(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        win::same_access(from, to)
+    }
+    #[cfg(not(windows))]
+    {
+        let mode = std::fs::metadata(from)?.permissions(); // sync-ok: a worker's call
+        std::fs::set_permissions(to, mode) // sync-ok: a worker's call
+    }
+}
+
+/// BLOCKING: `path`, made private, takes its folder's access as any new file there does. Off Windows it stays private.
+pub fn inherit_access(path: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        win::inherit_access(path)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        Ok(())
+    }
+}
+
 /// BLOCKING: who `path`'s DACL lets in. Windows only.
 #[cfg(windows)]
 pub fn access(path: &Path) -> io::Result<Access> {
@@ -125,6 +152,7 @@ mod win {
         ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, DACL_SECURITY_INFORMATION, GetAce,
         GetSecurityDescriptorControl, GetSecurityDescriptorDacl,
         PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SE_DACL_PROTECTED,
+        UNPROTECTED_DACL_SECURITY_INFORMATION,
     };
 
     /// ACE kinds (winnt.h): the plain allow ACE, and the deny ones, which let no one in.
@@ -171,7 +199,8 @@ mod win {
         Some(s)
     }
 
-    pub fn access(path: &Path) -> io::Result<Access> {
+    /// `path`'s descriptor, and its DACL inside it (null: everyone is let in).
+    fn dacl_of(path: &Path) -> io::Result<(Descriptor, *mut ACL)> {
         let name = wide(path);
         let mut dacl: *mut ACL = std::ptr::null_mut();
         let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
@@ -191,12 +220,21 @@ mod win {
         if rc != 0 {
             return Err(io::Error::from_raw_os_error(rc as i32));
         }
-        let sd = Descriptor(sd);
+        Ok((Descriptor(sd), dacl))
+    }
+
+    /// Whether a descriptor's DACL takes nothing from the folder.
+    fn is_protected(sd: &Descriptor) -> bool {
         let mut control: u16 = 0;
         let mut revision: u32 = 0;
-        // SAFETY: `sd.0` is the descriptor the call above returned.
+        // SAFETY: `sd.0` is a live descriptor; the out-values outlive the call.
         unsafe { GetSecurityDescriptorControl(sd.0, &mut control, &mut revision) };
-        let protected = control & SE_DACL_PROTECTED != 0;
+        control & SE_DACL_PROTECTED != 0
+    }
+
+    pub fn access(path: &Path) -> io::Result<Access> {
+        let (sd, dacl) = dacl_of(path)?;
+        let protected = is_protected(&sd);
         if dacl.is_null() {
             return Ok(Access {
                 protected,
@@ -297,6 +335,26 @@ mod win {
 
     /// `path`'s DACL set from SDDL, protected (nothing inherited from its folder).
     pub fn set_dacl(path: &Path, sddl: &str) -> io::Result<()> {
+        dacl_from(path, sddl, PROTECTED_DACL_SECURITY_INFORMATION)
+    }
+
+    pub fn inherit_access(path: &Path) -> io::Result<()> {
+        dacl_from(path, "D:", UNPROTECTED_DACL_SECURITY_INFORMATION)
+    }
+
+    pub fn same_access(from: &Path, to: &Path) -> io::Result<()> {
+        let (sd, dacl) = dacl_of(from)?;
+        let how = if is_protected(&sd) {
+            PROTECTED_DACL_SECURITY_INFORMATION
+        } else {
+            // Windows works out what is inherited again, from `to`'s folder.
+            UNPROTECTED_DACL_SECURITY_INFORMATION
+        };
+        // SAFETY: `dacl` points into `sd`, alive across the call; null is the DACL of a file open to everyone.
+        unsafe { put_dacl(to, dacl, how) }
+    }
+
+    fn dacl_from(path: &Path, sddl: &str, how: u32) -> io::Result<()> {
         let sd = descriptor(sddl)?;
         let mut present = 0;
         let mut defaulted = 0;
@@ -307,13 +365,22 @@ mod win {
         if ok == 0 || present == 0 || dacl.is_null() {
             return Err(io::Error::other("the DACL could not be built"));
         }
+        // SAFETY: `dacl` points into `sd`, alive across the call.
+        unsafe { put_dacl(path, dacl, how) }
+    }
+
+    /// Sets `path`'s DACL.
+    ///
+    /// # Safety
+    /// `dacl` is null or points to a valid ACL that outlives the call.
+    unsafe fn put_dacl(path: &Path, dacl: *const ACL, how: u32) -> io::Result<()> {
         let name = wide(path);
-        // SAFETY: `name` is NUL-terminated; `dacl` points into `sd`, alive across the call.
+        // SAFETY: `name` is NUL-terminated; `dacl` is valid by this function's contract.
         let rc = unsafe {
             SetNamedSecurityInfoW(
                 name.as_ptr(),
                 SE_FILE_OBJECT,
-                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                DACL_SECURITY_INFORMATION | how,
                 std::ptr::null_mut(),
                 std::ptr::null_mut(),
                 dacl,
@@ -410,6 +477,46 @@ mod tests {
             create_private_new(&key).unwrap_err().kind(),
             std::io::ErrorKind::AlreadyExists
         );
+    }
+
+    /// Rule 1625: a file that is to replace another one lets in the same ones, inherited or its own; one made private
+    /// takes its folder's access again.
+    #[test]
+    fn a_replacing_file_lets_in_the_same_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join("old");
+        let new = dir.path().join("new");
+        std::fs::write(&old, "a").unwrap();
+        drop(create_private_new(&new).unwrap());
+        #[cfg(windows)]
+        {
+            let me = current_user_sid().unwrap();
+            set_dacl(
+                dir.path(),
+                &format!("D:P(A;OICI;FA;;;{me})(A;OICI;FR;;;BU)"),
+            )
+            .unwrap();
+            let folder = access(&old).unwrap();
+            assert!(!folder.protected && folder.allowed.iter().any(|s| s == "S-1-5-32-545"));
+            assert_ne!(access(&new).unwrap(), folder);
+            same_access(&old, &new).unwrap();
+            assert_eq!(access(&new).unwrap(), folder);
+            make_private(&new).unwrap();
+            inherit_access(&new).unwrap();
+            assert_eq!(access(&new).unwrap(), folder);
+            make_private(&old).unwrap();
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o640)).unwrap();
+            same_access(&old, &new).unwrap();
+            let mode = std::fs::metadata(&new).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o640);
+            make_private(&old).unwrap();
+        }
+        same_access(&old, &new).unwrap();
+        assert!(is_private(&new).unwrap());
     }
 
     /// Rule 1277: a key written into a folder that lets an extra group in ends with its owner alone, nothing

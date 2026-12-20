@@ -911,6 +911,7 @@ fn on_start_locked(layout: &Layout, mut m: Marker) -> Start {
             Start::Interrupted { commit, restart }
         }
         MarkerState::Good => {
+            end_stuck_runs(layout, &m);
             sweep(layout, &mut m);
             Start::Plain
         }
@@ -921,6 +922,7 @@ fn on_start_locked(layout: &Layout, mut m: Marker) -> Start {
             let _ = fs::remove_dir_all(layout.staged());
             m.state = MarkerState::Good;
             m.moved.clear();
+            end_stuck_runs(layout, &m);
             sweep(layout, &mut m);
             Start::RolledBack { commit }
         }
@@ -975,6 +977,24 @@ pub fn confirm(layout: &Layout) {
     m.moved.clear();
     // `staged\` is not touched: the first start removed this build's stage, so what is there now is a newer one.
     sweep(layout, &mut m);
+}
+
+/// At start, before the leftovers go: ends the stuck runs of the old build that hold its `.old` files open (#397;
+/// rule 1561; what counts as stuck is in [`crate::stuck`]). Not in [`confirm`], which runs while the new build is
+/// up. macOS: nothing (a bundle is the unit).
+fn end_stuck_runs(layout: &Layout, m: &Marker) {
+    if layout.bundle().is_some() {
+        return;
+    }
+    let cur = layout.current();
+    let files: Vec<PathBuf> = crate::stuck::candidates(&m.left, layout.exe_name())
+        .iter()
+        .map(|n| cur.join(n))
+        .collect();
+    let n = crate::stuck::end_stuck(&files);
+    if n > 0 {
+        log::warn!("ended {n} stuck run(s) of the old build before its cleanup");
+    }
 }
 
 /// Deletes the leftovers a good marker lists; removes the marker once none is left.
@@ -1723,6 +1743,161 @@ mod tests {
         fs::remove_dir_all(i.layout.current().join("busy.old")).unwrap();
         assert_eq!(on_start(&i.layout), Start::Plain);
         assert!(read_marker(&i.layout).is_none());
+    }
+
+    /// Helper for the test below, run as a separate process: starts each exe in `FLARE_STUCK_HELPER` (`|` between
+    /// them) suspended and with no window, writes their pids to `FLARE_STUCK_HELPER_OUT`, and exits. What it started
+    /// has no parent left then, like the frozen status line runs of #397.
+    #[cfg(windows)]
+    #[test]
+    fn stuck_helper_starts_suspended_orphans() {
+        use std::os::windows::process::CommandExt;
+        let (Ok(exes), Ok(out)) = (
+            std::env::var("FLARE_STUCK_HELPER"),
+            std::env::var("FLARE_STUCK_HELPER_OUT"),
+        ) else {
+            return;
+        };
+        // CREATE_SUSPENDED | CREATE_NO_WINDOW
+        let pids: Vec<String> = exes
+            .split('|')
+            .map(|e| {
+                std::process::Command::new(e)
+                    .creation_flags(0x4 | 0x0800_0000)
+                    .spawn()
+                    .unwrap()
+                    .id()
+                    .to_string()
+            })
+            .collect();
+        fs::write(out, pids.join(" ")).unwrap();
+    }
+
+    #[cfg(windows)]
+    fn alive(pid: u32) -> bool {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::Threading::{
+            GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        };
+        // SAFETY: plain values in; a null handle means failure and is checked.
+        let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if h.is_null() {
+            return false;
+        }
+        let mut code = 0u32;
+        // SAFETY: `h` is live and `code` is a live out value.
+        let ok = unsafe { GetExitCodeProcess(h, &mut code) } != 0;
+        // SAFETY: `h` is ours and closed once.
+        unsafe { CloseHandle(h) };
+        ok && code == 259
+    }
+
+    /// Ends the processes this test started, whatever the outcome.
+    #[cfg(windows)]
+    struct EndAll(Vec<u32>);
+    #[cfg(windows)]
+    impl Drop for EndAll {
+        fn drop(&mut self) {
+            use windows_sys::Win32::Foundation::CloseHandle;
+            use windows_sys::Win32::System::Threading::{
+                OpenProcess, PROCESS_TERMINATE, TerminateProcess,
+            };
+            for &pid in &self.0 {
+                // SAFETY: plain values in; a null handle means failure and is checked.
+                let h = unsafe { OpenProcess(PROCESS_TERMINATE, 0, pid) };
+                if !h.is_null() {
+                    // SAFETY: `h` is live with terminate access, closed once.
+                    unsafe {
+                        TerminateProcess(h, 1);
+                        CloseHandle(h);
+                    }
+                }
+            }
+        }
+    }
+
+    /// #397: a suspended orphan that runs from a listed `.old` file is ended at start, and the file goes. An orphan
+    /// of an unlisted `.old`, an orphan of the main exe's `.old`, and a listed `.old` whose parent is alive all stay.
+    #[cfg(windows)]
+    #[test]
+    fn a_stuck_run_of_an_old_file_is_ended_and_nothing_else_is() {
+        use std::os::windows::process::CommandExt;
+        let i = Inst::new();
+        let cur = i.layout.current();
+        let dummy = std::path::PathBuf::from(std::env::var("SystemRoot").unwrap())
+            .join(r"System32\ping.exe");
+        for name in ["flare-mcp.exe", "other.exe", "FlareStable.exe", "kept.exe"] {
+            fs::copy(&dummy, cur.join(name)).unwrap();
+        }
+        let out = cur.join("pids.txt");
+        let orphans = ["flare-mcp.exe", "other.exe", "FlareStable.exe"]
+            .map(|n| cur.join(n).to_string_lossy().into_owned())
+            .join("|");
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "staged::tests::stuck_helper_starts_suspended_orphans",
+                "--nocapture",
+            ])
+            .env("FLARE_STUCK_HELPER", orphans)
+            .env("FLARE_STUCK_HELPER_OUT", &out)
+            .status()
+            .unwrap();
+        assert!(status.success(), "the helper ran");
+        let pids: Vec<u32> = fs::read_to_string(&out)
+            .unwrap()
+            .split_whitespace()
+            .map(|s| s.parse().unwrap())
+            .collect();
+        assert_eq!(pids.len(), 3);
+        let mut guard = EndAll(pids.clone());
+        // A child of this test: its parent is alive.
+        let kept = std::process::Command::new(cur.join("kept.exe"))
+            .creation_flags(0x4 | 0x0800_0000)
+            .spawn()
+            .unwrap()
+            .id();
+        guard.0.push(kept);
+        let (stuck, other, main) = (pids[0], pids[1], pids[2]);
+        for p in [stuck, other, main, kept] {
+            assert!(alive(p), "process {p} runs before the start");
+        }
+        // The update renames the running files aside, as a swap does.
+        for name in ["flare-mcp.exe", "other.exe", "FlareStable.exe", "kept.exe"] {
+            fs::rename(cur.join(name), cur.join(format!("{name}.old"))).unwrap();
+        }
+        let m = Marker {
+            commit: "c".into(),
+            state: MarkerState::Good,
+            starts: 1,
+            moved: Vec::new(),
+            left: vec![
+                "flare-mcp.exe.old".into(),
+                "FlareStable.exe.old".into(),
+                "kept.exe.old".into(),
+            ],
+            app: None,
+        };
+        write_marker(&i.layout, &m).unwrap();
+        assert_eq!(on_start(&i.layout), Start::Plain);
+        assert!(!alive(stuck), "the stuck run of flare-mcp.exe.old ended");
+        assert!(
+            !cur.join("flare-mcp.exe.old").exists(),
+            "and its file was deleted"
+        );
+        assert!(alive(other), "an unlisted .old run is never touched");
+        assert!(alive(main), "a run of the main exe's .old is never touched");
+        assert!(alive(kept), "a run whose parent is alive is never touched");
+        let mut left = read_marker(&i.layout).unwrap().left;
+        left.sort();
+        assert_eq!(
+            left,
+            vec![
+                "FlareStable.exe.old".to_string(),
+                "kept.exe.old".to_string()
+            ]
+        );
+        drop(guard);
     }
 }
 

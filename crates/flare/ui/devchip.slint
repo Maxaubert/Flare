@@ -3,6 +3,7 @@
 // is above it, covers it while open) and takes no key: it is a pointer control, like the update chip.
 
 import { Theme, Px } from "theme.slint";
+import { TipKind } from "tip.slint";
 
 export component PreviewChip inherits Rectangle {
     // "localhost:5173"; the chip is hidden while this is empty.
@@ -10,7 +11,7 @@ export component PreviewChip inherits Rectangle {
     // The full origin the chip opens ("http://localhost:5173/"), shown as the tooltip.
     in property <string> tip-text;
     callback clicked();
-    callback tip(string, length, length, length, length);
+    callback tip(string, length, length, length, length, TipKind);
 
     height: Px.snap(26px);
     width: Px.snap(10px + 12px + 6px + words.preferred-width + 6px + host.preferred-width + 12px);
@@ -57,9 +58,9 @@ export component PreviewChip inherits Rectangle {
         changed has-hover => {
             if (root.tip-text != "") {
                 if (self.has-hover) {
-                    root.tip(root.tip-text, root.absolute-position.x, root.absolute-position.y, root.width, root.height);
+                    root.tip(root.tip-text, root.absolute-position.x, root.absolute-position.y, root.width, root.height, TipKind.name);
                 } else {
-                    root.tip("", 0px, 0px, 0px, 0px);
+                    root.tip("", 0px, 0px, 0px, 0px, TipKind.icon);
                 }
             }
         }

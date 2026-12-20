@@ -82,6 +82,7 @@ pub mod visual {
     super::gated_stubs!(visual_tour);
 }
 pub mod web;
+pub mod web_engine;
 pub mod web_logins;
 
 use crate::ctx::Scenario;
@@ -695,6 +696,12 @@ pub const ALL: &[Scenario] = &[
         limit_secs: 120,
     },
     Scenario {
+        name: "webEngineRestart",
+        group: "web",
+        run: web_engine::web_engine_restart,
+        limit_secs: 420,
+    },
+    Scenario {
         name: "agentBrowser",
         group: "web",
         run: agent_web::agent_browser,
@@ -705,6 +712,12 @@ pub const ALL: &[Scenario] = &[
         group: "web",
         run: agent_web::agent_covered_click,
         limit_secs: 120,
+    },
+    Scenario {
+        name: "agentPageDialogs",
+        group: "web",
+        run: agent_web::agent_page_dialogs,
+        limit_secs: 180,
     },
     Scenario {
         name: "mcpBrowser",

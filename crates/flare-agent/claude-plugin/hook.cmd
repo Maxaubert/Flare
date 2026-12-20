@@ -15,18 +15,28 @@ rem Claude's CLAUDE_CODE_SESSION_ID (the transcript's file name). It is read wit
 rem DELAYED expansion, which is inert to & | ^ ) and quotes, and printed only when
 rem it is 36 characters of 0-9 a-f and -; anything else is left out and the state
 rem is printed as before, so an odd value never costs the tab its indicator.
+rem
+rem +sid also adds rc=1 or rc=0: whether CLAUDE_CODE_BRIDGE_SESSION_ID is set,
+rem that is whether Remote Control is connected in this session (rule 1521). Only
+rem "if defined" looks at it: the value is never expanded, printed or logged.
 setlocal EnableDelayedExpansion
 set "FL_ID="
+set "FL_RC="
 if "%~2"=="+sid" call :sid
+if "%~2"=="+sid" call :rc
 if defined FL_ID (
-  echo {"terminalSequence":"\u001b]777;flare-agent;state=%~1;session=!FL_ID!\u0007"}
+  echo {"terminalSequence":"\u001b]777;flare-agent;state=%~1;session=!FL_ID!!FL_RC!\u0007"}
 ) else if "%~2"=="" (
   echo {"terminalSequence":"\u001b]777;flare-agent;state=%~1\u0007"}
 ) else if "%~2"=="+sid" (
-  echo {"terminalSequence":"\u001b]777;flare-agent;state=%~1\u0007"}
+  echo {"terminalSequence":"\u001b]777;flare-agent;state=%~1!FL_RC!\u0007"}
 ) else (
   echo {"terminalSequence":"\u001b]777;flare-agent;state=%~1;kind=%~2\u0007"}
 )
+exit /b 0
+
+:rc
+if defined CLAUDE_CODE_BRIDGE_SESSION_ID (set "FL_RC=;rc=1") else (set "FL_RC=;rc=0")
 exit /b 0
 
 :sid

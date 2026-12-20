@@ -693,16 +693,16 @@ pub fn minimised_from(slint_says: bool, system_says: Option<bool>) -> bool {
     system_says.unwrap_or(slint_says)
 }
 
-/// Whether the window is minimised (see `minimised_from`): on macOS winit's `is_minimized`, read live
-/// from the native window (`isMiniaturized`), else Slint's own state.
+/// Whether the window is minimised (see `minimised_from`): winit's `is_minimized`, read live from the native
+/// window (`IsIconic` on Windows, `isMiniaturized` on macOS), else Slint's own state (a window with no winit
+/// window, as in the tests).
+///
+/// Rule 1528: Windows read Slint's state alone, and Slint updates it only after the window hook has seen the
+/// resize, so the geometry event of a minimise read "not minimised" and the one of a restore read "minimised".
+/// The controller missed the change and the agent marks stood still after a restore.
 pub fn is_minimised(window: &slint::Window) -> bool {
     use slint::winit_030::WinitWindowAccessor;
-    // Windows keeps Slint's state, which its minimise resize keeps right.
-    let system = if cfg!(target_os = "macos") {
-        window.with_winit_window(|w| w.is_minimized()).flatten()
-    } else {
-        None
-    };
+    let system = window.with_winit_window(|w| w.is_minimized()).flatten();
     minimised_from(window.is_minimized(), system)
 }
 
@@ -1244,11 +1244,12 @@ fn run_window_with(
             host: tab_host,
             // Under --e2e nothing resumes the owner's real conversations, unless a scenario hands
             // over a sandboxed HOME with FLARE_E2E_SESSIONS=1.
-            lookup: crate::startup::session_lookup(
+            lookup: crate::startup::session_lookup_in(
                 e2e_on,
                 e2e::global()
                     .env(&["FLARE_E2E", "_SESSIONS"].concat())
                     .as_deref(),
+                Some(inst.profile.dir.clone()),
             ),
             // sync-ok: runs on the stat workers, never on the UI thread
             is_dir: Arc::new(|p: &str| Path::new(p).is_dir()),
@@ -1752,6 +1753,73 @@ fn run_window_with(
             if let Err(e) = started {
                 log::warn!("could not read the machines: {e}");
             }
+            // The CPU temperature helper (rule 1485): the real OS calls, none under --e2e (no pipe read, no UAC
+            // prompt). Settings' row reads the window's state.
+            rc.borrow_mut()
+                .set_temp_os(crate::temp_helper::os_for(e2e::global().on()));
+            settings
+                .borrow_mut()
+                .set_temp_helper(rc.borrow().temp_helper());
+            // Settings > Accounts and the quick view's account row (rules 1533 to 1541): the real door, except under
+            // --e2e, where a fake with placeholder addresses reads nothing and runs nothing.
+            let accounts_io: crate::accounts::Io = if e2e::global().on() {
+                Arc::new(crate::accounts::FakeIo::sample(inst.profile.dir.clone()))
+            } else {
+                Arc::new(crate::accounts::RealIo {
+                    profile: inst.profile.dir.clone(),
+                    home: Some(PathBuf::from(crate::app_facts::home())),
+                })
+            };
+            let accounts = Rc::new(RefCell::new(crate::accounts_page::AccountsHub::new(
+                accounts_io,
+                Arc::clone(&post),
+            )));
+            // The live account switch (rules 1660 to 1666 and 1730): Claude tabs read the one live login and follow a
+            // switch on their next call. Windows only (the Mac's live login is a keychain item), never under --e2e, never
+            // over the person's own ANTHROPIC_BASE_URL or CLAUDE_CONFIG_DIR. The relay is only the hidden fallback
+            // (rule 1731, read once at start): its ANTHROPIC_BASE_URL turns Remote Control off in every tab.
+            if !e2e::global().on() {
+                match crate::claude_relay::launch_allowed(cfg!(windows), &|k| std::env::var_os(k)) {
+                    Ok(()) => {
+                        accounts.borrow_mut().set_live(true);
+                        if flare_settings::agent_prefs::live_relay_on(&prefs)
+                            && let Some(relay) = crate::claude_relay::launch()
+                        {
+                            accounts.borrow_mut().set_relay(Some(relay.env()));
+                        }
+                    }
+                    Err(why) => log::info!("live account switch: {why}"),
+                }
+            }
+            {
+                // "Change avatar…" (rule 1541): the system's Open dialog for a PNG or JPG, parented to the window.
+                // Under --e2e an unset seam is a cancel: no real dialog shows.
+                let weak = app.as_weak();
+                accounts.borrow_mut().set_pick(Rc::new(move |answer| {
+                    let parent = weak
+                        .upgrade()
+                        .and_then(|a| hwnd_of(&a))
+                        .map(|hwnd| ParentWindow { hwnd });
+                    let seam = e2e::global().dialog_seam(
+                        &["FLARE_E2E", "_PICK_AVATAR"].concat(),
+                        "",
+                        |_| true,
+                    );
+                    flare_win::pick::pick_file(
+                        PickOptions {
+                            parent,
+                            default_dir: None,
+                            fallback_dir: None,
+                            seam,
+                        },
+                        ("Picture (PNG or JPG)", &["png", "jpg", "jpeg"]),
+                        answer,
+                    );
+                }));
+            }
+            accounts.borrow().start();
+            settings.borrow_mut().set_accounts(Rc::clone(&accounts));
+            rc.borrow_mut().set_accounts(accounts);
             rc.borrow_mut().set_settings(settings);
         }
         *inputs_cell.borrow_mut() = Some(rc.borrow().decor_inputs());
@@ -2377,12 +2445,14 @@ impl KeyPath {
     ///
     /// On macOS `phase` filters it first (rule 1129): momentum moves nothing, and a trackpad drag
     /// moves one line per cell height, as in Terminal.app. Off macOS the phase is never read.
+    /// `shift` moves the main screen's view even when a program owns the mouse (rule 1710).
     pub(crate) fn wheel(
         &self,
         delta: WheelDelta,
         phase: ScrollPhase,
         cursor_phys: (f64, f64),
         ctrl: bool,
+        shift: bool,
     ) -> EventResult {
         let Some(app) = self.app.upgrade() else {
             return EventResult::Propagate;
@@ -2429,8 +2499,8 @@ impl KeyPath {
             );
             let (col, row) = cell_at(x, y, origin, &m, cols, rows);
             let moved = match step {
-                WheelStep::Notches(n) => handle.wheel(n, col, row),
-                WheelStep::Lines(n) => handle.wheel_lines(n, col, row),
+                WheelStep::Notches(n) => handle.wheel(n, col, row, shift),
+                WheelStep::Lines(n) => handle.wheel_lines(n, col, row, shift),
             };
             if moved {
                 app.window().request_redraw();
@@ -2483,6 +2553,14 @@ fn run_menu_cmd(kp: &KeyPath, app: &slint::Weak<AppWindow>, cmd: crate::mac_menu
             }
         }
         MenuCmd::CommandHelp => kp.with_ctl(&mut |c| c.menu_command_help()),
+        MenuCmd::CompactAllSessions
+        | MenuCmd::EndAllSessions
+        | MenuCmd::StartAllSessions
+        | MenuCmd::CloseAllSessions => {
+            if let Some(pick) = crate::mac_menu::session_pick(cmd) {
+                kp.with_ctl(&mut |c| c.session_pick("", pick));
+            }
+        }
         _ => {
             let Some(ev) = crate::mac_menu::key_event(cmd) else {
                 return;
@@ -3194,20 +3272,41 @@ fn install_window_filter(app: &AppWindow, st: FilterState) -> Rc<KeyPath> {
                 }
             }
             WindowEvent::MouseWheel { delta, phase, .. } => {
+                let shift = mods.get().shift_key();
+                let mac = cfg!(target_os = "macos");
                 let delta = match delta {
-                    MouseScrollDelta::LineDelta(_, y) => WheelDelta::Lines(*y),
-                    MouseScrollDelta::PixelDelta(p) => WheelDelta::Pixels(p.y),
+                    MouseScrollDelta::LineDelta(x, y) => {
+                        WheelDelta::Lines(shift_wheel_y(*x, *y, shift, mac))
+                    }
+                    MouseScrollDelta::PixelDelta(p) => {
+                        WheelDelta::Pixels(shift_wheel_y(p.x, p.y, shift, mac))
+                    }
                 };
                 let phase = wheel_phase(delta, *phase);
                 let mut os = crate::keymap::app_key_os();
-                kp.with_ctl(&mut |c| os = c.key_os());
+                // The wheel takes the tooltip away and keeps tips quiet until the pointer moves (rule 1773).
+                kp.with_ctl(&mut |c| {
+                    os = c.key_os();
+                    c.tip_wheel();
+                });
                 let zoom = crate::keymap::zoom_wheel_held(os, mods.get());
-                kp.wheel(delta, phase, cursor.get(), zoom)
+                kp.wheel(delta, phase, cursor.get(), zoom, shift)
             }
             _ => EventResult::Propagate,
         }
     });
     kp_out
+}
+
+/// The vertical wheel delta, with Shift (rule 1710). AppKit turns Shift plus a plain mouse wheel
+/// into a sideways scroll (y is 0, x carries the turn), so on macOS that x stands in for y; Windows
+/// keeps the wheel vertical with Shift, and a sideways tilt there is never read.
+fn shift_wheel_y<T: PartialEq + Default + Copy>(x: T, y: T, shift: bool, mac: bool) -> T {
+    if mac && shift && y == T::default() {
+        x
+    } else {
+        y
+    }
 }
 
 /// A wheel event's gesture phase (rule 1129). On macOS it is read from the NSEvent AppKit is
@@ -3401,16 +3500,42 @@ mod tests {
     /// A wheel scroll makes no output, so nothing else wakes the GPU path: the shared wheel asks for
     /// the redraw itself when the view moved (M10 Task 70, B5 counted no GPU frame at all before
     /// this). The winit arm and the e2e wheel both go through that one function (audit 2026-10-20).
+    /// Rule 1710: Shift reaches the terminal's wheel from the real arm, Ctrl still zooms first, and
+    /// on macOS a Shift+wheel's sideways delta (AppKit's swap) is read as the vertical turn.
+    #[test]
+    fn shift_reaches_the_terminal_wheel_and_a_mac_shift_wheel_is_vertical() {
+        assert_eq!(shift_wheel_y(0.0f32, 2.0, true, false), 2.0);
+        assert_eq!(shift_wheel_y(3.0f32, 0.0, true, false), 0.0, "Windows tilt");
+        assert_eq!(shift_wheel_y(3.0f64, 0.0, true, true), 3.0, "AppKit's swap");
+        assert_eq!(shift_wheel_y(-1.5f64, 0.0, true, true), -1.5);
+        assert_eq!(shift_wheel_y(3.0f64, 0.0, false, true), 0.0, "no Shift");
+        assert_eq!(shift_wheel_y(3.0f32, 1.0, true, true), 1.0, "a real y wins");
+        let src = include_str!("window.rs").replace("\r\n", "\n");
+        let arm = &src[src
+            .find("WindowEvent::MouseWheel {")
+            .expect("the wheel arm")..];
+        let arm = &arm[..arm.find("_ => EventResult::Propagate").expect("end")];
+        assert!(arm.contains("let shift = mods.get().shift_key();"));
+        assert!(arm.contains("kp.wheel(delta, phase, cursor.get(), zoom, shift)"));
+        let from = src.find("pub(crate) fn wheel(").expect("the shared wheel");
+        let body = &src[from..from + src[from..].find("\n    }\n").expect("end")];
+        let zoom = body.find("if ctrl {").expect("Ctrl zooms");
+        let term = body
+            .find("handle.wheel(n, col, row, shift)")
+            .expect("Shift is passed");
+        assert!(zoom < term, "Ctrl+Shift+wheel still zooms");
+    }
+
     #[test]
     fn a_wheel_that_moves_the_view_asks_for_a_redraw() {
         let src = include_str!("window.rs").replace("\r\n", "\n");
         let from = src.find("pub(crate) fn wheel(").expect("the shared wheel");
         let body = &src[from..from + src[from..].find("\n    }\n").expect("end")];
         let call = body
-            .find("WheelStep::Notches(n) => handle.wheel(n, col, row),")
+            .find("WheelStep::Notches(n) => handle.wheel(n, col, row, shift),")
             .expect("the wheel's answer is used");
         assert!(
-            body[call..].contains("WheelStep::Lines(n) => handle.wheel_lines(n, col, row),"),
+            body[call..].contains("WheelStep::Lines(n) => handle.wheel_lines(n, col, row, shift),"),
             "a Mac trackpad's lines are used too (rule 1129)"
         );
         assert!(body[call..].contains("if moved {"), "the answer decides");

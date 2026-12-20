@@ -26,10 +26,12 @@ pub const PLUGIN_DIRS_SEP: &str = if cfg!(windows) { ";" } else { ":" };
 /// sets the switch instead of answering, so every shell gets it `on` unless the user set it already.
 pub const AGY_STATUS_VAR: &str = "AGY_CLI_OSC7501";
 /// Variables that name another session; a shell in a Flare tab never inherits them.
-pub const SESSION_MARKERS: [&str; 12] = [
+pub const SESSION_MARKERS: [&str; 13] = [
     "CLAUDECODE",
     "CLAUDE_CODE_CHILD_SESSION",
     "CLAUDE_CODE_SESSION_ID",
+    // Set while that session is on Remote Control: a Flare started from it would read every tab as on (rule 1799).
+    "CLAUDE_CODE_BRIDGE_SESSION_ID",
     "CLAUDE_CODE_ENTRYPOINT",
     "CLAUDE_CODE_EXECPATH",
     "CLAUDE_CODE_MESSAGING_SOCKET",
@@ -54,10 +56,16 @@ pub struct CtlEnv {
 }
 
 /// Whether the Claude Code plugin folder is on for a tab, and where it is.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct PluginEnv {
     pub dir: String,
     pub on: bool,
+    /// The account variables a new tab gets (rule 1535): `CLAUDE_CONFIG_DIR` and `CODEX_HOME` of an extra account in
+    /// use, set over any inherited value whatever its case. Empty for the default accounts: no variable at all.
+    pub env: Vec<(String, String)>,
+    /// A Claude session's resume lets the account the tab runs under continue a session another account started
+    /// (`--allow-account-switch`, rule 1543): on while this PC has more than one Claude account.
+    pub account_switch: bool,
 }
 
 /// Case-insensitive lookup (Windows names are case-blind).
@@ -75,7 +83,14 @@ pub fn env_has(env: &Env, key: &str) -> bool {
 pub fn plugin_key(p: Option<&PluginEnv>) -> String {
     match p {
         None => String::new(),
-        Some(p) => format!("{}|{}", if p.on { 1 } else { 0 }, p.dir),
+        // A warm spare is adopted only by a tab of the same accounts (rule 1535).
+        Some(p) => {
+            let mut k = format!("{}|{}", if p.on { 1 } else { 0 }, p.dir);
+            for (name, v) in &p.env {
+                k.push_str(&format!("|{name}={v}"));
+            }
+            k
+        }
     }
 }
 
@@ -154,6 +169,12 @@ pub fn pty_env(
         out.push(("PROMPT".to_string(), cmd_prompt(prompt.as_deref())));
     }
     if let Some(p) = plugin {
+        for (k, v) in &p.env {
+            out.retain(|(o, _)| !o.eq_ignore_ascii_case(k));
+            out.push((k.clone(), v.clone()));
+        }
+    }
+    if let Some(p) = plugin.filter(|p| !p.dir.is_empty()) {
         let never = |_: &str| false;
         let ours: &dyn Fn(&str) -> bool = is_ours.unwrap_or(&never);
         let existing = out
@@ -224,6 +245,8 @@ mod tests {
         PluginEnv {
             dir: DIR.to_string(),
             on: true,
+            env: Vec::new(),
+            account_switch: false,
         }
     }
 
@@ -231,6 +254,8 @@ mod tests {
         PluginEnv {
             dir: DIR.to_string(),
             on: false,
+            env: Vec::new(),
+            account_switch: false,
         }
     }
 
@@ -399,6 +424,7 @@ mod tests {
                     "CLAUDE_CODE_SESSION_ID",
                     "9fa24458-8fe5-4386-81d3-58cd302bee2d",
                 ),
+                ("CLAUDE_CODE_BRIDGE_SESSION_ID", "cse_x"),
                 ("CLAUDE_CODE_MESSAGING_SOCKET", "\\\\.\\pipe\\cc-msg-abc"),
                 ("CLAUDE_CODE_MESSAGING_TOKEN", "secret"),
                 ("CODEX_COMPANION_SESSION_ID", "x"),
@@ -414,6 +440,7 @@ mod tests {
             "CLAUDECODE",
             "CLAUDE_CODE_CHILD_SESSION",
             "CLAUDE_CODE_SESSION_ID",
+            "CLAUDE_CODE_BRIDGE_SESSION_ID",
             "CLAUDE_CODE_MESSAGING_SOCKET",
             "CLAUDE_CODE_MESSAGING_TOKEN",
             "CODEX_COMPANION_SESSION_ID",

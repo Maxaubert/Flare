@@ -75,6 +75,10 @@ pub fn bootstrap() {
                 if let Some(root) = classes_root_for_hook() {
                     uninstall_hook(&WinRegistry::current_user(), &root);
                 }
+                // Rule 1468: agy gets its own status line back (never under `--e2e`, which runs with the real home).
+                if !e2e::global().on() {
+                    crate::appctl::quickview_glue::restore_agy_hook_now();
+                }
             }),
             first_run: Box::new(|v| {
                 let _ = FIRST_RUN.set(v);

@@ -39,6 +39,7 @@ use flare_dictation::controller::{
 };
 use flare_dictation::cues::Cue;
 use flare_dictation::engine::{Engine, EngineConfig, Reason, TranscribeRequest, TranscribeResult};
+use flare_dictation::held::HeldSends;
 use flare_dictation::hotkey::{
     HOST_TICK_MS, Hotkey, KeyAction, KeyChord, KeyConfig, KeyEvt, KeyState, Phase as KeyPhase,
     extra_cancel, format_hotkey_here, parse_hotkey_from_event, reduce_key, usable_hotkey_here,
@@ -50,12 +51,13 @@ use flare_dictation::link::{self, LinkClient, LinkService};
 use flare_dictation::media::{MediaPause, Token};
 use flare_dictation::mic::{self, Capture, CaptureFailure, DoneFn, FrameFn, LostFn, MicSource};
 use flare_dictation::prefs::{self, DictPrefs, read as read_prefs};
-use flare_dictation::route::{RemoteCopy, SendDecision, SendTab, merge_tabs};
+use flare_dictation::route::{PromptBox, RemoteCopy, SendDecision, SendTab, merge_tabs};
 use flare_dictation::service::{
     AnywhereConfig, ClientHost, LivePhase, LiveView, OverlayState, Service, ServiceOpts, SvcEffect,
     SvcEvent, TimerId, Tone, dictation_answers,
 };
 use flare_dictation::store::{Store, default_root};
+use flare_dictation::tape::{self, BlobLevel, BlobLook, ChipEnd, ChipFace, EndKind};
 use flare_e2e_proto::RouteResult as WireRouteResult;
 use flare_term::keys::KeyEvent;
 use flare_win::names;
@@ -67,11 +69,13 @@ use crate::AppWindow;
 use crate::appctl::AppCtl;
 use crate::config::Args;
 
+mod held_ctl;
+
 // ---------------------------------------------------------------------------------------------------------------------
-// What the pill, the tab mark and the widget read
+// What the chip, the tab mark and the widget read
 // ---------------------------------------------------------------------------------------------------------------------
 
-/// What the pill and the tab mark draw. Task 23 reads it through [`view`].
+/// What the chip and the tab mark draw. Task 23 reads it through [`view`].
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DictView {
     /// A recording exists (listening or transcribing): the tab mark shows.
@@ -86,10 +90,23 @@ pub struct DictView {
     pub live_text: String,
     /// The speech engine is still starting.
     pub starting: bool,
-    /// A short line the pill says when something needs saying.
+    /// A short line the toast says when something needs saying.
     pub message: Option<String>,
     /// The meter, 0 to 1.
     pub level: f32,
+    /// The chip's face (2026-12-15 spec, 2.2).
+    pub face: ChipFace,
+    /// The blob as the chip draws it this frame (tape.rs, `blob_look`).
+    pub blob: BlobLook,
+    /// The chip is leaving (330 ms), then it is out of the tree.
+    pub leaving: bool,
+    /// The chip's accessible label.
+    pub a11y: String,
+    /// The toast of "Wait, then send" (2026-12-15 spec, 4.1 and 6.6): held words, or what became of them. Shown when the
+    /// controller has nothing to say.
+    pub held_note: String,
+    /// The held toast carries its close button (cancel and copy): words are waiting.
+    pub held_close: bool,
 }
 
 thread_local! {
@@ -105,27 +122,67 @@ pub fn view() -> DictView {
     VIEW.with(|v| v.borrow().clone())
 }
 
-/// The pill's face as the window's dict-phase counts it: 0 nothing (no pill in the tree), 1 listening,
-/// 2 transcribing, 3 a message. Transcribing wins over listening.
-pub fn pill_phase(v: &DictView) -> i32 {
-    if v.transcribing {
-        2
+/// The chip's face as the window's dict-face counts it (`tape::ChipFace`): 0 nothing (no chip in the tree), 1
+/// listening, 2 transcribing, 3 done, 4 kept, 5 error, 6 quiet end. Transcribing wins over listening. A recording
+/// from the any-app key (`OUTSIDE`) is drawn by the widget alone, so the in-tab chip shows nothing (rule 1394).
+pub fn chip_face(v: &DictView) -> i32 {
+    if v.session.as_deref() == Some(OUTSIDE) {
+        ChipFace::None.number()
+    } else if v.transcribing {
+        ChipFace::Working.number()
     } else if v.listening {
-        1
-    } else if v.message.is_some() {
-        3
+        ChipFace::Listening.number()
     } else {
-        0
+        v.face.number()
     }
 }
 
-/// Feeds the pill mounted over the terminal area from the view (M8 Task 23's Appendix D call site).
-fn push_pill(app: &AppWindow, v: &DictView) {
-    app.set_dict_phase(pill_phase(v));
+/// The chip's accessible label for a face (spec section 8). The error's label is its words.
+pub fn chip_label(face: ChipFace, starting: bool, message: Option<&str>) -> String {
+    match face {
+        ChipFace::None | ChipFace::Quiet => String::new(),
+        ChipFace::Listening if starting => "Starting the speech engine".into(),
+        ChipFace::Listening => "Listening".into(),
+        ChipFace::Working => "Transcribing".into(),
+        ChipFace::Done => "Pasted".into(),
+        ChipFace::Kept => "Kept unsent, copied".into(),
+        ChipFace::Error => message.unwrap_or("Dictation failed").to_string(),
+    }
+}
+
+/// The in-tab toast's words: the controller's message ("Cancelled" says nothing; in a tab it never comes).
+pub fn chip_note(v: &DictView) -> String {
+    match v.message.as_deref() {
+        Some("Cancelled") | None => String::new(),
+        Some(m) => m.to_string(),
+    }
+}
+
+/// Feeds the chip mounted over the terminal area, and its toast, from the view.
+fn push_chip(app: &AppWindow, v: &DictView) {
+    app.set_dict_face(chip_face(v));
     app.set_dict_starting(v.starting);
+    if chip_face(v) != 0 {
+        use crate::dictation_widget::{blob_cap, chip_blob};
+        let light = app.global::<crate::Theme>().get_light();
+        let scale = app.window().scale_factor();
+        // The look's own slot (rule 1690): a form's slot sits higher so its painted square ends on the foot.
+        let lift = v.blob.kind.tab_lift();
+        app.set_dict_lift(lift);
+        app.set_dict_reach(v.blob.kind.reach());
+        app.set_dict_blob(chip_blob(&v.blob, light, scale, blob_cap(lift)));
+    }
+    app.set_dict_leaving(v.leaving);
+    app.set_dict_label(v.a11y.as_str().into());
     app.set_dict_live_text(v.live_text.as_str().into());
-    app.set_dict_message(v.message.clone().unwrap_or_default().as_str().into());
-    app.set_dict_level(v.level);
+    let note = chip_note(v);
+    if note.is_empty() {
+        app.set_dict_note(v.held_note.as_str().into());
+        app.set_dict_note_closable(v.held_close);
+    } else {
+        app.set_dict_note(note.as_str().into());
+        app.set_dict_note_closable(false);
+    }
 }
 
 /// Counts every change of the view, so a drawing loop redraws only when it moved.
@@ -197,6 +254,12 @@ pub enum DictMsg {
     },
     /// A call a link thread wants run on the UI thread.
     Call(Box<dyn FnOnce(&mut Dict) + Send>),
+    /// The delivery of held words for `tab` answered (never the widget: Max, Q6).
+    Delivered {
+        tab: String,
+        round: u64,
+        decision: SendDecision,
+    },
 }
 
 /// The stored text of a dictation key, or nothing.
@@ -260,6 +323,16 @@ pub enum TimerKey {
     WidgetHide,
     /// A hook that died is armed again (N15).
     SvcRearm,
+    /// The chip's frame clock while it listens or transcribes (16 ms, or 390 ms with reduced motion).
+    ChipFrame,
+    /// The chip's end face has held long enough: it leaves.
+    ChipLeave,
+    /// The chip has left: out of the tree.
+    ChipGone,
+    /// Held words: a look at each held tab (250 ms, only while something is held).
+    Held,
+    /// A short toast of "Wait, then send" has been read.
+    HeldNote,
 }
 
 impl TimerKey {
@@ -273,10 +346,15 @@ impl TimerKey {
             TimerKey::SvcPick => "dictation.pick",
             TimerKey::WidgetHide => "dictation.widget-hide",
             TimerKey::SvcRearm => "dictation.hook-rearm",
+            TimerKey::ChipFrame => "dictation.chip-frame",
+            TimerKey::ChipLeave => "dictation.chip-leave",
+            TimerKey::ChipGone => "dictation.chip-gone",
+            TimerKey::Held => "dictation.held",
+            TimerKey::HeldNote => "dictation.held-note",
         }
     }
 
-    fn all() -> [TimerKey; 7] {
+    fn all() -> [TimerKey; 12] {
         [
             TimerKey::WindowKey,
             TimerKey::Partial,
@@ -285,6 +363,11 @@ impl TimerKey {
             TimerKey::SvcPick,
             TimerKey::WidgetHide,
             TimerKey::SvcRearm,
+            TimerKey::ChipFrame,
+            TimerKey::ChipLeave,
+            TimerKey::ChipGone,
+            TimerKey::Held,
+            TimerKey::HeldNote,
         ]
     }
 }
@@ -313,8 +396,18 @@ pub trait DictHost {
     fn prompt_draft(&self, _tab: &str) -> Option<bool> {
         None
     }
+    /// Codex's or agy's prompt box in this tab (`kind`), read with its measured reader (`read_prompt`).
+    fn prompt_box(&self, _tab: &str, _kind: &str) -> PromptBox {
+        PromptBox::Unread("no-reader".into())
+    }
     /// This copy's tabs, as the send rules see them.
     fn send_tabs(&self) -> Vec<SendTab>;
+    /// A later failure of held words: the taskbar button flashes if the window is not in front (no widget, Max Q6).
+    fn flash(&self) {}
+    /// Puts words on the clipboard now, on this thread, within a short bound (the quit path: no worker outlives it).
+    fn copy_now(&self, _text: &str) -> bool {
+        false
+    }
     fn set_timer(&self, key: TimerKey, ms: u64, repeat: bool);
     fn clear_timer(&self, key: TimerKey);
     /// A bare Alt key-up was swallowed: the window menu it would open must not open.
@@ -326,8 +419,12 @@ pub trait DictHost {
     fn ask_for_anywhere(&self, _hotkey: &Hotkey) -> bool {
         false
     }
-    /// The pill or the mark has something new to draw.
+    /// The chip or the mark has something new to draw.
     fn view_changed(&self) {}
+    /// Whether motion is reduced (the chip's bars sample every 390 ms and its faces swap at once).
+    fn reduced_motion(&self) -> bool {
+        false
+    }
     /// The widget's face (Task 26 draws it); `None` hides it.
     fn widget(&self, _face: Option<&OverlayState>) {}
     /// Puts words on the clipboard, on a worker; `done(true)` only when it took the exact text. The default
@@ -395,6 +492,10 @@ pub trait Parts {
 /// What Windows says runs under a tab's shell. Called on link threads.
 pub trait AgentProbe: Send + Sync {
     fn agent_under(&self, tab: &str) -> Option<String>;
+    /// The agent process under the tab's shell, as `<kind>:<pid>` (Codex's and agy's identity).
+    fn agent_id(&self, _tab: &str) -> Option<String> {
+        None
+    }
 }
 
 /// What the machines need to know about this run.
@@ -468,12 +569,15 @@ impl Bridge {
         let (tx, rx) = channel();
         let state = Arc::new(AtomicU8::new(CALL_PENDING));
         let theirs = Arc::clone(&state);
+        let gate = Arc::clone(&self.gate);
         (self.post)(DictMsg::Call(Box::new(move |d| {
             // A call the caller already gave up on does not run: a late write of the words or of the Enter
-            // would land outside the check that was made right before it.
-            if theirs
-                .compare_exchange(CALL_PENDING, CALL_TAKEN, Ordering::SeqCst, Ordering::SeqCst)
-                .is_ok()
+            // would land outside the check that was made right before it. Nor does one past a closed gate (the
+            // caller is let go: a cancel of held words, a switch-off, a quit), even before the caller has seen it.
+            if !gate.load(Ordering::SeqCst)
+                && theirs
+                    .compare_exchange(CALL_PENDING, CALL_TAKEN, Ordering::SeqCst, Ordering::SeqCst)
+                    .is_ok()
             {
                 let _ = tx.send(f(d));
             }
@@ -540,6 +644,29 @@ impl ClientHost for Bridge {
     fn prompt_draft(&self, id: &str) -> Option<bool> {
         let id = id.to_string();
         self.call(move |d| d.host.prompt_draft(&id)).flatten()
+    }
+
+    fn prompt_box(&self, id: &str) -> PromptBox {
+        let id = id.to_string();
+        self.call(move |d| d.prompt_box_of(&id))
+            .unwrap_or_else(|| PromptBox::Unread("busy".into()))
+    }
+
+    fn agent_id(&self, id: &str) -> Option<String> {
+        self.probe.agent_id(id)
+    }
+
+    fn hold(&self, t: &SendTab, text: &str) -> bool {
+        // The identity is read here, off the UI thread (the process tree); the hold itself is the UI thread's, and
+        // `held` is answered only once it took the words.
+        let identity = if t.agent.as_deref() == Some("claude") {
+            t.session.clone()
+        } else {
+            self.probe.agent_id(&t.id)
+        };
+        let (t, text) = (t.clone(), text.to_string());
+        self.call(move |d| d.hold_words(&t, text, identity, flare_dictation::held::HoldMode::Send))
+            .unwrap_or(false)
     }
 
     fn stage(&self, what: &str, n: u64) {
@@ -630,6 +757,23 @@ pub struct Dict {
     rec_session: Option<String>,
     /// The last paste found its tab gone.
     paste_gone: bool,
+    /// The chip's level filter (tape.rs): fast attack, slow release, and the heard total that turns the blob.
+    blob: BlobLevel,
+    /// The chip's end face, while it shows.
+    chip_end: Option<ChipEnd>,
+    /// Whether the chip's frame clock runs.
+    chip_clock: bool,
+    /// Words held for asking tabs ("Wait, then send", `held_ctl.rs`).
+    holds: HeldSends,
+    /// A short toast of "Wait, then send" and whether it warns, until `TimerKey::HeldNote`.
+    held_flash: Option<(String, bool)>,
+    /// The in-tab paste just held its words (or copied them): the chip's end is this, not the check.
+    paste_end: Option<EndKind>,
+    /// Whether the 250 ms look at held tabs runs.
+    held_clock: bool,
+    /// The gate the deliveries of held words hold: closed when the holds end (a cancel, a switch-off, a quit) or the
+    /// link threads are let go.
+    held_gate: Arc<AtomicBool>,
 }
 
 /// Prism Terminal's second lock against an Enter (`pasteSpokenText`, parity 576): every run of line breaks (CR, LF,
@@ -704,6 +848,14 @@ impl Dict {
             stopped: false,
             rec_session: None,
             paste_gone: false,
+            blob: BlobLevel::new(),
+            chip_end: None,
+            chip_clock: false,
+            holds: HeldSends::new(),
+            held_flash: None,
+            paste_end: None,
+            held_clock: false,
+            held_gate: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -738,6 +890,8 @@ impl Dict {
         let p = read_prefs(&*kv, &[]);
         let changed = self.prefs != p;
         self.prefs = p.clone();
+        // Rule 1690: the widget's chip wears the same look as the in-tab chip, read live.
+        crate::dictation_widget::set_look(p.look);
         if p.enabled {
             self.bring_up();
         }
@@ -804,6 +958,12 @@ impl Dict {
 
     /// Drops the machinery.
     fn tear_down(&mut self, quit: bool) {
+        // Held words are copied before anything stops (rule 224): on a quit at once, on this thread.
+        self.end_holds(if quit {
+            flare_dictation::held::Why::Quit
+        } else {
+            flare_dictation::held::Why::Off
+        });
         // First: the link threads stop waiting on this thread, so nothing below waits for them.
         self.rotate_gate();
         for p in self.media.pending.values() {
@@ -822,6 +982,9 @@ impl Dict {
         for k in TimerKey::all() {
             self.host.clear_timer(k);
         }
+        // The timer that clears a short toast of held words is gone: the toast goes with it.
+        self.held_flash = None;
+        self.show_held();
         self.partial_on = false;
         self.widget = None;
         self.host.widget(None);
@@ -852,6 +1015,8 @@ impl Dict {
     fn rotate_gate(&mut self) {
         self.gate.store(true, Ordering::SeqCst);
         self.gate = Arc::new(AtomicBool::new(false));
+        self.held_gate.store(true, Ordering::SeqCst);
+        self.held_gate = Arc::new(AtomicBool::new(false));
     }
 
     /// Quit: the machinery stops before the shells are killed.
@@ -1055,6 +1220,30 @@ impl Dict {
                 self.widget = None;
                 self.host.widget(None);
             }
+            TimerKey::ChipFrame => self.chip_frame(),
+            TimerKey::ChipLeave => {
+                if self.chip_end.is_some() && !self.view.listening && !self.view.transcribing {
+                    self.view.leaving = true;
+                    let reduced = self.host.reduced_motion();
+                    self.host
+                        .set_timer(TimerKey::ChipGone, tape::leave_ms(reduced).max(1), false);
+                    self.publish_view();
+                }
+            }
+            TimerKey::ChipGone => {
+                if self.chip_end.is_some() && !self.view.listening && !self.view.transcribing {
+                    self.end_chip();
+                    self.view.face = ChipFace::None;
+                    self.view.a11y.clear();
+                    self.sync_chip_clock();
+                    self.publish_view();
+                }
+            }
+            TimerKey::Held => self.poll_held(),
+            TimerKey::HeldNote => {
+                self.held_flash = None;
+                self.show_held();
+            }
         }
     }
 
@@ -1112,6 +1301,11 @@ impl Dict {
                 fallback,
             } => self.on_copied(ok, shown, fallback),
             DictMsg::Call(f) => f(self),
+            DictMsg::Delivered {
+                tab,
+                round,
+                decision,
+            } => self.on_delivered(&tab, round, decision),
         }
     }
 
@@ -1187,6 +1381,48 @@ impl Dict {
     fn set_view(&mut self, v: View) {
         let (listening, transcribing) = phase_of(v.phase);
         let outside = v.session.as_deref() == Some(OUTSIDE);
+        let was = self.view.clone();
+        let now = self.host.now_ms();
+        if listening && !was.listening {
+            // A new recording: a silent blob, and whatever end face was showing goes at once.
+            self.blob.clear();
+            self.chip_end = None;
+            self.host.clear_timer(TimerKey::ChipLeave);
+            self.host.clear_timer(TimerKey::ChipGone);
+        }
+        let mut leaving = was.leaving && !listening && !transcribing;
+        let mut v = v;
+        if let Some(kind) = self.paste_end.take() {
+            // The paste held its words (a quiet end) or copied them (kept): no check for words that are not in.
+            if v.end == Some(EndKind::Done) {
+                v.end = Some(kind);
+            }
+        }
+        match v.end {
+            Some(kind) if was.active || self.chip_end.is_none_or(|e| e.kind != kind) => {
+                self.start_end(kind, now);
+                leaving = self.view.leaving;
+            }
+            Some(_) => {}
+            // An idle view with no end (an outside recording ended, a message expired, a quit): the chip is gone,
+            // unless an end face is still on its way out.
+            None if v.phase == Phase::Idle && self.chip_end.is_some() && was.active => {
+                self.end_chip();
+                leaving = false;
+            }
+            None => {}
+        }
+        // Rule 1394: one chip on screen. The any-app key's recording is the widget's, wherever it was pressed.
+        let face = if outside {
+            ChipFace::None
+        } else if transcribing {
+            ChipFace::Working
+        } else if listening {
+            ChipFace::Listening
+        } else {
+            self.chip_end
+                .map_or(ChipFace::None, |e| ChipFace::of_end(e.kind))
+        };
         self.view = DictView {
             active: v.phase != Phase::Idle,
             listening,
@@ -1196,11 +1432,113 @@ impl Dict {
             starting: v.starting,
             message: v.message.clone(),
             level: if listening { self.level } else { 0.0 },
+            face,
+            blob: self.look(face, v.starting, now),
+            leaving,
+            a11y: chip_label(face, v.starting, v.message.as_deref()),
+            held_note: was.held_note.clone(),
+            held_close: was.held_close,
         };
+        self.sync_chip_clock();
         self.publish_view();
         if outside {
             self.send_live(&v, true);
         }
+    }
+
+    /// An end face begins: it holds (920 ms, 1600 ms for an error), then the chip leaves (330 ms). A quiet end
+    /// leaves at once.
+    fn start_end(&mut self, kind: EndKind, now: f64) {
+        let reduced = self.host.reduced_motion();
+        self.chip_end = Some(ChipEnd {
+            kind,
+            began_ms: now.max(0.0) as u64,
+        });
+        self.host.clear_timer(TimerKey::ChipLeave);
+        self.host.clear_timer(TimerKey::ChipGone);
+        let hold = tape::hold_ms(kind, reduced);
+        if hold == 0 {
+            self.view.leaving = true;
+            self.host
+                .set_timer(TimerKey::ChipGone, tape::leave_ms(reduced).max(1), false);
+        } else {
+            self.view.leaving = false;
+            self.host.set_timer(TimerKey::ChipLeave, hold, false);
+        }
+    }
+
+    /// The chip is out of the tree.
+    fn end_chip(&mut self) {
+        self.chip_end = None;
+        self.view.leaving = false;
+        self.host.clear_timer(TimerKey::ChipLeave);
+        self.host.clear_timer(TimerKey::ChipGone);
+    }
+
+    /// The blob for a face now: an end face counts from when it began.
+    fn look(&self, face: ChipFace, starting: bool, now: f64) -> BlobLook {
+        let face_ms = self
+            .chip_end
+            .filter(|_| {
+                matches!(
+                    face,
+                    ChipFace::Done | ChipFace::Kept | ChipFace::Error | ChipFace::Quiet
+                )
+            })
+            .map_or(0.0, |e| now - e.began_ms as f64);
+        tape::chip_look(
+            self.prefs.look,
+            face,
+            starting,
+            &self.blob,
+            now,
+            face_ms,
+            self.host.reduced_motion(),
+        )
+    }
+
+    /// Whether the in-tab chip's blob moves now: while it listens or transcribes, and while an end face blooms or
+    /// drains (full motion only: with reduced motion an end face stands still). Never for the widget's recording.
+    fn chip_moves(&self) -> bool {
+        if self.view.session.as_deref() == Some(OUTSIDE) {
+            return false;
+        }
+        self.view.listening
+            || self.view.transcribing
+            || (self.chip_end.is_some()
+                && self.view.face != ChipFace::None
+                && !self.host.reduced_motion())
+    }
+
+    /// The frame clock runs only while the in-tab chip's blob moves (never for the widget's recording).
+    fn sync_chip_clock(&mut self) {
+        let want = self.chip_moves();
+        if want == self.chip_clock {
+            return;
+        }
+        self.chip_clock = want;
+        if want {
+            let every = if self.host.reduced_motion() {
+                tape::REDUCED_MS as u64
+            } else {
+                tape::FRAME_MS
+            };
+            self.host.set_timer(TimerKey::ChipFrame, every, true);
+        } else {
+            self.host.clear_timer(TimerKey::ChipFrame);
+        }
+    }
+
+    /// One frame of the chip's clock: the filter takes the level, the blob swells, breathes and turns.
+    fn chip_frame(&mut self) {
+        if !self.chip_moves() {
+            return;
+        }
+        let now = self.host.now_ms();
+        let level = if self.view.listening { self.level } else { 0.0 };
+        self.blob.frame(level, now);
+        self.view.blob = self.look(self.view.face, self.view.starting, now);
+        self.publish_frame();
     }
 
     fn set_level(&mut self, l: f32) {
@@ -1239,6 +1577,13 @@ impl Dict {
         let v = self.view.clone();
         VIEW.with(|c| *c.borrow_mut() = v);
         VIEW_EPOCH.with(|e| e.set(e.get() + 1));
+        self.host.view_changed();
+    }
+
+    /// A frame of the chip only: the view's blob moves, the epoch (which the marks read) does not.
+    fn publish_frame(&self) {
+        let v = self.view.clone();
+        VIEW.with(|c| *c.borrow_mut() = v);
         self.host.view_changed();
     }
 
@@ -1403,6 +1748,10 @@ impl Dict {
         // Typed as text: the transcript's controls and escapes never reach the shell as keystrokes.
         let clean = one_line(&flare_shells::paste::sanitize_paste(text));
         if clean.is_empty() {
+            return;
+        }
+        // An agent that asks a question in this tab: the words wait for the answer (Max, Q8), never typed into it.
+        if self.hold_in_tab(session, &clean) {
             return;
         }
         match self.host.paste(session, &clean) {
@@ -1713,6 +2062,16 @@ impl Dict {
         self.paste_gone = false;
         let fx = self.ctl_on(Event::PasteFront(text.clone()));
         self.run(fx);
+        // The tab in front asks a question: its words wait (or, for agy behind its gate, were copied). The widget says
+        // so; no view follows here, so the end the paste left is cleared.
+        if let Some(end) = self.paste_end.take() {
+            // Copied words: the widget gives the reason the window's toast just gave.
+            let (message, warn) = match &self.held_flash {
+                Some(flash) if end != EndKind::Quiet => flash.clone(),
+                _ => (flare_dictation::held::toast::HELD.to_string(), false),
+            };
+            return self.svc_on(SvcEvent::Note { message, warn });
+        }
         if !had {
             self.svc_on(SvcEvent::Pasted(false));
         } else if self.paste_gone {
@@ -1827,7 +2186,8 @@ impl Dict {
         let spawned = std::thread::Builder::new()
             .name("flare-dictation-send".into())
             .spawn(move || {
-                let d = handlers.send(&id, &text);
+                // This copy shows held words, so an asking tab's words are held here.
+                let d = handlers.send(&id, &text, true);
                 post(DictMsg::Sent(d, text));
             });
         if spawned.is_err() {
@@ -2521,6 +2881,8 @@ pub fn page_choose(row: &str, option: &str) -> bool {
         "dictation-language" if flare_dictation::catalog::valid_language(option) == option => {
             page_put(4, option);
         }
+        // Rule 1690: the chip's look, read live by both chips.
+        "dictation-look" if tape::ChipLook::of_id(option).id() == option => page_put(9, option),
         _ => return false,
     }
     true
@@ -2891,6 +3253,10 @@ pub fn install(app: &AppWindow, ctl: &Rc<RefCell<AppCtl>>, args: &Args) {
         },
     };
     DICT.with(|c| *c.borrow_mut() = Some(Dict::new(deps)));
+    // The held toast's close button: cancel and copy (2026-12-15 spec, 4.1).
+    app.on_dict_note_close(|| {
+        with_dict(Dict::cancel_held);
+    });
     let subs: Vec<flare_settings::kv::Subscription> = prefs::KEYS
         .iter()
         .map(|k| {
@@ -3041,6 +3407,60 @@ impl DictHost for AppHost {
         }
     }
 
+    fn prompt_box(&self, tab: &str, kind: &str) -> PromptBox {
+        let busy = || PromptBox::Unread("busy".into());
+        let Some(agent) = flare_agent::kinds::AgentKind::parse(kind) else {
+            return PromptBox::Unread("no-agent".into());
+        };
+        let Some(rc) = self.ctl.upgrade() else {
+            return busy();
+        };
+        let Ok(c) = rc.try_borrow() else {
+            return busy();
+        };
+        let Some(h) = c.handle_of(tab) else {
+            return PromptBox::Unread("no-tab".into());
+        };
+        prompt_box_of(agent, &h.with_emu_quiet(|em| em.prompt_screen()))
+    }
+
+    fn flash(&self) {
+        if let Some(c) = self
+            .ctl
+            .upgrade()
+            .as_ref()
+            .and_then(|rc| rc.try_borrow().ok())
+        {
+            c.dictation_flash();
+        }
+    }
+
+    fn copy_now(&self, text: &str) -> bool {
+        let fresh = self
+            .ctl
+            .upgrade()
+            .and_then(|rc| rc.try_borrow().ok().map(|c| c.dictation_clip()));
+        let Some(port) = fresh.or_else(|| self.clip.borrow().clone()) else {
+            return false;
+        };
+        let (tx, rx) = channel();
+        let text = text.to_string();
+        let spawned = std::thread::Builder::new()
+            .name("flare-dictation-quit-copy".into())
+            .spawn(move || {
+                let _ = tx.send(
+                    port.write_text(&text, flare_win::clipboard_port::COPY_MAX)
+                        .is_ok(),
+                );
+            });
+        if spawned.is_err() {
+            return false;
+        }
+        // sync-ok: the quit path waits at most 500 ms for the clipboard, so held words are not lost (spec 6.5)
+        rx.recv_timeout(Duration::from_millis(QUIT_COPY_MS))
+            .unwrap_or(false)
+    }
+
     fn set_timer(&self, key: TimerKey, ms: u64, repeat: bool) {
         crate::timer_registry::set(key.name(), ms, repeat, move || {
             with_dict(|d| d.on_timer(key));
@@ -3071,8 +3491,12 @@ impl DictHost for AppHost {
 
     fn view_changed(&self) {
         if let Some(app) = self.app.upgrade() {
-            push_pill(&app, &view());
+            push_chip(&app, &view());
         }
+    }
+
+    fn reduced_motion(&self) -> bool {
+        !crate::e2e::animations_enabled()
     }
 
     fn copy_text(&self, text: String, done: Box<dyn FnOnce(bool) + Send>) {
@@ -3103,10 +3527,57 @@ impl DictHost for AppHost {
     }
 }
 
+/// How long the quit path waits for the clipboard to take held words.
+const QUIT_COPY_MS: u64 = 500;
+
+/// What an agent's measured reader reads in a prompt screen, as the send rules take it: a chip as `route::CHIP`.
+pub fn prompt_box_of(
+    agent: flare_agent::kinds::AgentKind,
+    screen: &flare_term::prompt_keys::BoxScreen,
+) -> PromptBox {
+    use flare_term::prompt_keys as pk;
+    match pk::read_prompt(pk::agent_prompt(agent), screen) {
+        Ok(t) if t.is_empty() => PromptBox::Empty,
+        Ok(t) => PromptBox::Draft(
+            t.chars
+                .iter()
+                .map(|p| {
+                    if p.c == pk::CHIP {
+                        flare_dictation::route::CHIP
+                    } else {
+                        p.c
+                    }
+                })
+                .collect(),
+        ),
+        Err(why) => PromptBox::Unread(why.name().into()),
+    }
+}
+
 /// The process tree under a tab's shell (and on macOS its foreground job).
 struct MgrProbe(Arc<flare_term::session::SessionManager>);
 
 impl AgentProbe for MgrProbe {
+    fn agent_id(&self, tab: &str) -> Option<String> {
+        let pid = self
+            .0
+            .live_pids()
+            .into_iter()
+            .find(|(id, _)| id == tab)
+            .map(|(_, pid)| pid)?;
+        let rows = crate::agent_hub::tab_process_rows(&self.0, &[pid])?;
+        use flare_agent::kinds::DetectedAgent;
+        let kind = flare_agent::detect::tab_agent_kind(&rows, pid)?;
+        let word = match kind {
+            DetectedAgent::Claude => "claude",
+            DetectedAgent::Codex => "codex",
+            DetectedAgent::Agy => "agy",
+            DetectedAgent::Other => return None,
+        };
+        let agent = flare_agent::detect::tab_agent_pid(&rows, pid, kind)?;
+        Some(format!("{word}:{agent}"))
+    }
+
     fn agent_under(&self, tab: &str) -> Option<String> {
         let pid = self
             .0
@@ -3489,6 +3960,37 @@ impl Parts for RealParts {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Spec 4.1 and 6: the held words' toast reaches the window's toast with its close button; a chip note of the
+    /// moment shows over it, with no close button, and the held toast comes back after it.
+    #[test]
+    fn the_held_toast_reaches_the_window_with_its_close_button_and_a_chip_note_shows_over_it() {
+        let h = crate::ui_harness::Harness::new(1.0, 1000, 640, || {
+            crate::AppWindow::new().expect("the window builds")
+        });
+        let mut v = DictView {
+            held_note: flare_dictation::held::toast::HELD.into(),
+            held_close: true,
+            ..DictView::default()
+        };
+        push_chip(&h.comp, &v);
+        assert_eq!(
+            h.comp.get_dict_note().as_str(),
+            "Question open. Sends after you answer."
+        );
+        assert!(h.comp.get_dict_note_closable());
+        v.message = Some("Heard nothing".into());
+        push_chip(&h.comp, &v);
+        assert_eq!(h.comp.get_dict_note().as_str(), "Heard nothing");
+        assert!(!h.comp.get_dict_note_closable());
+        v.message = None;
+        push_chip(&h.comp, &v);
+        assert_eq!(
+            h.comp.get_dict_note().as_str(),
+            "Question open. Sends after you answer."
+        );
+        assert!(h.comp.get_dict_note_closable());
+    }
     use flare_dictation::hotkey::Hotkey;
     use std::collections::VecDeque;
 
@@ -3512,6 +4014,14 @@ mod tests {
         /// What was written into a tab's shell (its PTY): (tab, bytes).
         writes: RefCell<Vec<(String, String)>>,
         asks: Cell<u32>,
+        reduced: Cell<bool>,
+        /// Claude's prompt box reads: empty, then the words once a paste is the last write, empty again after an Enter.
+        claude_screen: Cell<bool>,
+        /// What the quit path copied, on the UI thread.
+        quit_copies: RefCell<Vec<String>>,
+        flashes: Cell<u32>,
+        /// Codex's box reads empty (else it cannot be read).
+        codex_empty: Cell<bool>,
     }
 
     impl FakeHost {
@@ -3532,6 +4042,11 @@ mod tests {
                 faces: RefCell::default(),
                 writes: RefCell::default(),
                 asks: Cell::new(0),
+                reduced: Cell::new(false),
+                claude_screen: Cell::new(false),
+                quit_copies: RefCell::default(),
+                flashes: Cell::new(0),
+                codex_empty: Cell::new(false),
             })
         }
     }
@@ -3565,6 +4080,32 @@ mod tests {
         fn send_tabs(&self) -> Vec<SendTab> {
             self.tabs.borrow().clone()
         }
+        fn prompt_box(&self, _tab: &str, _kind: &str) -> PromptBox {
+            if self.codex_empty.get() {
+                PromptBox::Empty
+            } else {
+                PromptBox::Unread("no-rule".into())
+            }
+        }
+        fn prompt_draft(&self, tab: &str) -> Option<bool> {
+            if !self.claude_screen.get() {
+                return None;
+            }
+            let w = self.writes.borrow();
+            let last = w
+                .iter()
+                .rev()
+                .find(|(t, _)| t == tab)
+                .map(|(_, b)| b.as_str());
+            Some(last.is_some_and(|b| b != "\r"))
+        }
+        fn flash(&self) {
+            self.flashes.set(self.flashes.get() + 1);
+        }
+        fn copy_now(&self, text: &str) -> bool {
+            self.quit_copies.borrow_mut().push(text.to_string());
+            true
+        }
         fn set_timer(&self, key: TimerKey, ms: u64, repeat: bool) {
             self.timers.borrow_mut().insert(key, (ms, repeat));
         }
@@ -3584,6 +4125,9 @@ mod tests {
         }
         fn widget(&self, face: Option<&OverlayState>) {
             *self.faces.borrow_mut() = face.cloned();
+        }
+        fn reduced_motion(&self) -> bool {
+            self.reduced.get()
         }
         fn ask_for_anywhere(&self, _hotkey: &Hotkey) -> bool {
             // The system asks once per run; later presses ask nothing.
@@ -4091,6 +4635,212 @@ mod tests {
         assert!(!r.d.view.active);
     }
 
+    /// Rule 1690: the chip wears the look the setting names, read live: a change of `flare.dictation.look` reaches the
+    /// next frame of the in-tab chip and the widget's look, and a value it does not know is the blob.
+    #[test]
+    fn the_chip_wears_the_stored_look_read_live() {
+        let mut r = Rig::on_with_model(false);
+        assert_eq!(crate::dictation_widget::look(), tape::ChipLook::Blob);
+        r.set("flare.dictation.look", "lava");
+        r.d.apply_prefs();
+        assert_eq!(crate::dictation_widget::look(), tape::ChipLook::Lava);
+        r.at(1000.0);
+        r.key("AltRight", false);
+        r.at(1210.0);
+        r.d.on_timer(TimerKey::WindowKey);
+        let done = r.s.done.borrow_mut().take().expect("open_mic gave a done");
+        done(Ok(Box::new(FakeCapture)));
+        r.pump();
+        r.at(1300.0);
+        r.d.on_timer(TimerKey::ChipFrame);
+        assert_eq!(r.d.view.blob.kind, tape::ChipLook::Lava);
+        // Switched while listening: the next frame wears the pill.
+        r.set("flare.dictation.look", "pill");
+        r.d.apply_prefs();
+        r.at(1316.0);
+        r.d.on_timer(TimerKey::ChipFrame);
+        assert_eq!(r.d.view.blob.kind, tape::ChipLook::Pill);
+        assert_eq!(crate::dictation_widget::look(), tape::ChipLook::Pill);
+        r.set("flare.dictation.look", "sun");
+        r.d.apply_prefs();
+        r.at(1332.0);
+        r.d.on_timer(TimerKey::ChipFrame);
+        assert_eq!(r.d.view.blob.kind, tape::ChipLook::Blob);
+        crate::dictation_widget::set_look(tape::ChipLook::Blob);
+    }
+
+    /// The chip (2026-12-15 spec, 2): listening runs the frame clock and fills the tape, transcribing shows the
+    /// dots, a paste shows the check for 920 ms, then the chip leaves for 330 ms and is gone.
+    #[test]
+    fn the_chip_listens_transcribes_checks_and_leaves_on_its_timers() {
+        let mut r = Rig::on_with_model(false);
+        r.at(1000.0);
+        r.key("AltRight", false);
+        r.at(1210.0);
+        r.d.on_timer(TimerKey::WindowKey);
+        let done = r.s.done.borrow_mut().take().expect("open_mic gave a done");
+        done(Ok(Box::new(FakeCapture)));
+        r.pump();
+        assert_eq!(chip_face(&r.d.view), 1);
+        assert_eq!(r.d.view.a11y, "Listening");
+        assert_eq!(
+            r.host.timers.borrow().get(&TimerKey::ChipFrame),
+            Some(&(16, true)),
+            "the frame clock runs while listening"
+        );
+        // Loud frames; the clock's frames swell the blob.
+        let mut on_frame = r.s.on_frame.borrow_mut().take().expect("a frame callback");
+        for _ in 0..120 {
+            on_frame(&[0.9f32; 160]);
+        }
+        r.pump();
+        for k in 0..10 {
+            r.at(1300.0 + 60.0 * f64::from(k));
+            r.d.on_timer(TimerKey::ChipFrame);
+        }
+        assert!(
+            r.d.view.blob.v > 0.5 && r.d.view.blob.r > tape::R_REST + tape::R_BREATH,
+            "the blob swells with the level: {:?}",
+            r.d.view.blob
+        );
+        assert!(view().blob == r.d.view.blob, "the frame is published");
+        r.at(2400.0);
+        r.key("AltRight", true);
+        assert_eq!(chip_face(&r.d.view), 2);
+        r.pump();
+        // Pasted: the bloom and the check, held 920 ms; the frame clock runs on for the bloom.
+        assert_eq!(r.d.view.face, ChipFace::Done);
+        assert_eq!(chip_face(&r.d.view), 3);
+        assert_eq!(r.d.view.a11y, "Pasted");
+        assert_eq!(
+            r.host.timers.borrow().get(&TimerKey::ChipFrame),
+            Some(&(16, true)),
+            "the frame clock runs while the done face blooms"
+        );
+        r.at(2400.0 + tape::DONE_CYCLE_MS * 0.4);
+        r.d.on_timer(TimerKey::ChipFrame);
+        assert_eq!(
+            r.d.view.blob.check, 1.0,
+            "the check is whole: {:?}",
+            r.d.view.blob
+        );
+        assert_eq!(
+            r.host.timers.borrow().get(&TimerKey::ChipLeave),
+            Some(&(920, false))
+        );
+        assert!(!r.d.view.leaving);
+        r.d.on_timer(TimerKey::ChipLeave);
+        assert!(r.d.view.leaving);
+        assert_eq!(chip_face(&r.d.view), 3, "the check leaves with the chip");
+        assert_eq!(
+            r.host.timers.borrow().get(&TimerKey::ChipGone),
+            Some(&(330, false))
+        );
+        r.d.on_timer(TimerKey::ChipGone);
+        assert_eq!(chip_face(&r.d.view), 0);
+        assert!(!r.d.view.leaving);
+        assert_eq!(chip_note(&r.d.view), "", "a paste says nothing");
+        assert!(
+            !r.host.timers.borrow().contains_key(&TimerKey::ChipFrame),
+            "the frame clock stops once the chip is gone"
+        );
+    }
+
+    /// An error holds 1600 ms and its words go to the toast; a quiet end leaves at once.
+    #[test]
+    fn an_error_holds_1600_ms_with_its_toast_and_a_cancel_leaves_at_once() {
+        let mut r = Rig::on_with_model(false);
+        r.at(1000.0);
+        r.key("AltRight", false);
+        r.at(1210.0);
+        r.d.on_timer(TimerKey::WindowKey);
+        let done = r.s.done.borrow_mut().take().expect("open_mic gave a done");
+        done(Err(CaptureFailure::Denied));
+        r.pump();
+        assert_eq!(r.d.view.face, ChipFace::Error);
+        assert_eq!(chip_face(&r.d.view), 5);
+        assert_eq!(chip_note(&r.d.view), "Microphone access was refused");
+        assert_eq!(r.d.view.a11y, "Microphone access was refused");
+        assert_eq!(
+            r.host.timers.borrow().get(&TimerKey::ChipLeave),
+            Some(&(1600, false))
+        );
+        // A new recording clears the end face at once.
+        let mut listening = View::idle();
+        listening.phase = Phase::Listening;
+        listening.session = Some("t1".into());
+        r.d.set_view(listening);
+        assert_eq!(chip_face(&r.d.view), 1);
+        assert!(!r.host.timers.borrow().contains_key(&TimerKey::ChipLeave));
+        // Cancelled: a quiet end that leaves at once, with no words.
+        r.d.set_view(View::ended(EndKind::Quiet));
+        assert_eq!(chip_face(&r.d.view), 6);
+        assert!(r.d.view.leaving, "a quiet end just leaves");
+        assert_eq!(
+            r.host.timers.borrow().get(&TimerKey::ChipGone),
+            Some(&(330, false))
+        );
+        assert_eq!(chip_note(&r.d.view), "");
+        r.d.on_timer(TimerKey::ChipGone);
+        assert_eq!(chip_face(&r.d.view), 0);
+    }
+
+    #[test]
+    fn the_live_words_are_the_chips_description() {
+        let v = DictView {
+            listening: true,
+            live_text: "the newest words".into(),
+            ..DictView::default()
+        };
+        assert_eq!(chip_face(&v), 1);
+        assert_eq!(chip_label(ChipFace::Listening, false, None), "Listening");
+        assert_eq!(
+            chip_label(ChipFace::Listening, true, None),
+            "Starting the speech engine"
+        );
+        assert_eq!(
+            chip_label(ChipFace::Kept, false, None),
+            "Kept unsent, copied"
+        );
+        assert_eq!(
+            chip_label(ChipFace::Quiet, false, Some("Heard nothing")),
+            ""
+        );
+        // app.slint hands dict-live-text to the chip as its accessible description (rule 86): checked in the source,
+        // as the software renderer reads no accessibility tree.
+        let app = include_str!("../ui/app.slint");
+        assert!(app.contains("description: root.dict-live-text;"));
+    }
+
+    #[test]
+    fn reduced_motion_holds_the_blob_still_and_samples_every_390_ms() {
+        // The pure rule (tape.rs) is tested there; here the clock period follows the host.
+        let mut r = Rig::on_with_model(false);
+        r.host.reduced.set(true);
+        r.at(1000.0);
+        r.key("AltRight", false);
+        r.at(1210.0);
+        r.d.on_timer(TimerKey::WindowKey);
+        let done = r.s.done.borrow_mut().take().expect("open_mic gave a done");
+        done(Ok(Box::new(FakeCapture)));
+        r.pump();
+        assert_eq!(
+            r.host.timers.borrow().get(&TimerKey::ChipFrame),
+            Some(&(390, true))
+        );
+        r.at(1500.0);
+        r.d.on_timer(TimerKey::ChipFrame);
+        let a = r.d.view.blob;
+        r.at(1890.0);
+        r.d.on_timer(TimerKey::ChipFrame);
+        assert_eq!(a.r, tape::R_STILL, "no swell with reduced motion");
+        assert_eq!(
+            (r.d.view.blob.r, r.d.view.blob.spin),
+            (a.r, a.spin),
+            "no breath, no turn"
+        );
+    }
+
     #[test]
     fn a_microphone_lost_mid_recording_ends_it_with_the_failure_and_pastes_nothing() {
         let mut r = Rig::on_with_model(false);
@@ -4398,6 +5148,353 @@ mod tests {
         );
     }
 
+    /// A Claude tab that asks a question.
+    fn asking(id: &str, label: &str) -> SendTab {
+        SendTab {
+            state: Some("question".into()),
+            ..claude_tab(id, label)
+        }
+    }
+
+    /// Pumps until `done`, at most 5 s.
+    fn pump_until(r: &mut Rig, what: &str, done: impl Fn(&Rig) -> bool) {
+        let end = Instant::now() + Duration::from_secs(5);
+        while !done(r) {
+            r.pump();
+            assert!(Instant::now() < end, "never: {what}");
+        }
+    }
+
+    /// The question is answered: two clear looks in a row.
+    fn answer(r: &mut Rig, id: &str) {
+        for t in r.host.tabs.borrow_mut().iter_mut().filter(|t| t.id == id) {
+            t.state = None;
+        }
+        r.d.on_timer(TimerKey::Held);
+        r.d.on_timer(TimerKey::Held);
+    }
+
+    /// 2026-12-15 spec, 6: a pick of an asking tab from another app types nothing into the question, the widget says
+    /// so for 3 s with a quiet end, the window's toast keeps it with its close button, and once the question is answered
+    /// the words and one Enter go in. The widget never comes back for it (Max, Q6): Flare's toast says "Sent to Web".
+    #[test]
+    fn an_any_app_pick_of_an_asking_tab_is_held_and_sent_after_the_answer() {
+        let mut r = Rig::on_with_model(true);
+        r.set("flare.dictation.anywhere", "1");
+        r.d.apply_prefs();
+        r.d.on_msg(DictMsg::Hook(HookEvent::Ready));
+        r.host.claude_screen.set(true);
+        *r.host.tabs.borrow_mut() = vec![claude_tab("t1", "Wind"), asking("t2", "Web")];
+        assert!(r.d.e2e_route("check the build".into(), Some(777)));
+        r.pump();
+        r.d.on_msg(DictMsg::Pick("t2".into()));
+        pump_until(&mut r, "held", |r| !r.d.held_now().is_empty());
+        pump_until(&mut r, "the widget's note", |r| {
+            note_now(r).as_deref() == Some("Question open. Sends after you answer.")
+        });
+        assert!(
+            r.host.writes.borrow().is_empty(),
+            "nothing is typed into a question"
+        );
+        assert!(r.host.copies.borrow().is_empty(), "held, not copied");
+        assert_eq!(r.d.view.held_note, "Question open. Sends after you answer.");
+        assert!(r.d.view.held_close);
+        assert_eq!(
+            r.host.timers.borrow().get(&TimerKey::Held),
+            Some(&(250, true))
+        );
+        // Still asking: nothing moves.
+        r.d.on_timer(TimerKey::Held);
+        r.d.on_timer(TimerKey::Held);
+        r.pump();
+        assert!(r.host.writes.borrow().is_empty());
+        let widget = r.host.faces.borrow().clone();
+        answer(&mut r, "t2");
+        pump_until(&mut r, "the Enter", |r| {
+            r.host.writes.borrow().iter().any(|(_, b)| b == "\r")
+        });
+        pump_until(&mut r, "sent", |r| r.d.view.held_note == "Sent to Web");
+        assert_eq!(
+            *r.host.writes.borrow(),
+            [
+                (
+                    "t2".to_string(),
+                    "\u{1b}[200~check the build\u{1b}[201~".to_string()
+                ),
+                ("t2".to_string(), "\r".to_string()),
+            ]
+        );
+        assert!(r.d.held_now().is_empty());
+        assert!(
+            !r.host.timers.borrow().contains_key(&TimerKey::Held),
+            "the look stops"
+        );
+        assert_eq!(
+            *r.host.faces.borrow(),
+            widget,
+            "no widget pops up for the delivery (Q6)"
+        );
+        assert!(r.host.copies.borrow().is_empty());
+    }
+
+    /// Max, Q8: inside the window, an asking tab gets nothing pasted; once answered the words are placed at its prompt,
+    /// never with an Enter. The chip takes a quiet end, not the check.
+    #[test]
+    fn an_in_tab_paste_into_an_asking_tab_is_held_and_placed_without_enter() {
+        let mut r = Rig::on_with_model(true);
+        r.host.claude_screen.set(true);
+        *r.host.tabs.borrow_mut() = vec![asking("t1", "Wind")];
+        r.d.paste("t1", "fix it ");
+        assert!(
+            r.host.pastes.borrow().is_empty(),
+            "nothing at the cursor of a question"
+        );
+        assert_eq!(
+            r.d.held_now(),
+            vec![("t1".to_string(), "fix it ".to_string())]
+        );
+        assert_eq!(r.d.paste_end, Some(EndKind::Quiet));
+        assert_eq!(r.d.view.held_note, "Question open. Sends after you answer.");
+        answer(&mut r, "t1");
+        pump_until(&mut r, "placed", |r| !r.host.writes.borrow().is_empty());
+        pump_until(&mut r, "toast", |r| {
+            r.d.view.held_note == "Words placed in Wind"
+        });
+        assert_eq!(
+            *r.host.writes.borrow(),
+            [(
+                "t1".to_string(),
+                "\u{1b}[200~fix it \u{1b}[201~".to_string()
+            )],
+            "one paste, never Enter"
+        );
+        // A tab that does not ask is pasted at the cursor as today.
+        *r.host.tabs.borrow_mut() = vec![claude_tab("t1", "Wind")];
+        r.d.paste("t1", "more ");
+        assert_eq!(r.host.pastes.borrow().len(), 1);
+    }
+
+    /// Spec 5.4: agy's vim NORMAL mode cannot be seen, so while its gate is shut words for an asking agy tab are copied
+    /// at once (a hold could never deliver), with their toast and the kept face.
+    #[test]
+    fn an_asking_agy_tab_behind_its_gate_copies_the_words_at_once() {
+        let mut r = Rig::on_with_model(true);
+        *r.host.tabs.borrow_mut() = vec![SendTab {
+            agent: Some("agy".into()),
+            session: None,
+            ..asking("t1", "Web")
+        }];
+        r.d.paste("t1", "fix it ");
+        assert!(r.host.pastes.borrow().is_empty());
+        assert!(r.d.held_now().is_empty());
+        assert_eq!(*r.host.copies.borrow(), ["fix it "]);
+        assert_eq!(r.d.view.held_note, "Can't type into agy yet. Copied.");
+        assert_eq!(r.d.paste_end, Some(EndKind::Kept));
+    }
+
+    /// A Claude that asks before its session is known (its hooks off) has nobody to hold for: the words are copied once,
+    /// never pasted into the question.
+    #[test]
+    fn an_asking_claude_with_no_session_copies_the_words_and_types_nothing() {
+        let mut r = Rig::on_with_model(true);
+        *r.host.tabs.borrow_mut() = vec![SendTab {
+            session: None,
+            ..asking("t1", "Web")
+        }];
+        r.d.paste("t1", "fix it ");
+        assert!(r.host.pastes.borrow().is_empty(), "nothing at the question");
+        assert!(r.host.writes.borrow().is_empty());
+        assert!(r.d.held_now().is_empty());
+        assert_eq!(*r.host.copies.borrow(), ["fix it "]);
+        assert_eq!(r.d.view.held_note, "Question still open. Words copied.");
+        assert_eq!(r.d.paste_end, Some(EndKind::Kept));
+    }
+
+    /// Spec 6.5: every end that is not a delivery copies the words exactly once and says why in 3 to 8 words.
+    #[test]
+    fn held_words_are_copied_once_when_the_tab_closes_the_agent_ends_or_ten_minutes_pass() {
+        type End = (&'static str, fn(&mut Rig));
+        let ends: [End; 3] = [
+            ("Wind closed. Words copied.", |r| {
+                r.host.tabs.borrow_mut().clear()
+            }),
+            ("Wind ended. Words copied.", |r| {
+                r.host.tabs.borrow_mut()[0].session = Some("another".into())
+            }),
+            ("Question still open. Words copied.", |r| {
+                r.at(1000.0 + 600_000.0)
+            }),
+        ];
+        for (toast, end) in ends {
+            let mut r = Rig::on_with_model(true);
+            *r.host.tabs.borrow_mut() = vec![asking("t1", "Wind")];
+            r.d.paste("t1", "fix it ");
+            end(&mut r);
+            r.d.on_timer(TimerKey::Held);
+            r.d.on_timer(TimerKey::Held);
+            assert_eq!(*r.host.copies.borrow(), ["fix it "], "{toast}");
+            assert_eq!(r.d.view.held_note, toast);
+            assert!(!r.d.view.held_close);
+            assert_eq!(
+                r.host.flashes.get(),
+                1,
+                "{toast}: the taskbar flashes (no widget)"
+            );
+            assert!(r.host.writes.borrow().is_empty());
+            assert!(r.host.pastes.borrow().is_empty());
+        }
+    }
+
+    /// The close button copies every held text once; a quit copies on its own thread before the window closes; a
+    /// switch-off copies too.
+    #[test]
+    fn cancel_quit_and_switch_off_copy_every_held_text_once() {
+        let mut r = Rig::on_with_model(true);
+        *r.host.tabs.borrow_mut() = vec![asking("t1", "Wind"), asking("t2", "Web")];
+        r.d.paste("t1", "one ");
+        r.d.paste("t2", "two ");
+        assert_eq!(r.d.view.held_note, "2 questions open. Sends after answers.");
+        r.d.cancel_held();
+        assert_eq!(*r.host.copies.borrow(), ["one \n\ntwo "]);
+        assert_eq!(r.d.view.held_note, "Cancelled. Words copied.");
+        r.d.cancel_held();
+        assert_eq!(r.host.copies.borrow().len(), 1, "never twice");
+
+        let mut r = Rig::on_with_model(true);
+        *r.host.tabs.borrow_mut() = vec![asking("t1", "Wind")];
+        r.d.paste("t1", "one ");
+        r.d.stop();
+        assert_eq!(*r.host.quit_copies.borrow(), ["one "]);
+        assert!(r.host.copies.borrow().is_empty());
+
+        let mut r = Rig::on_with_model(true);
+        *r.host.tabs.borrow_mut() = vec![asking("t1", "Wind")];
+        r.d.paste("t1", "one ");
+        r.set("flare.dictation.enabled", "0");
+        r.d.apply_prefs();
+        assert_eq!(*r.host.copies.borrow(), ["one "]);
+        assert!(r.d.held_now().is_empty());
+    }
+
+    /// A cancel while a delivery is out: the words are copied once and that delivery writes nothing after it. New
+    /// words held for the same tab go out on their own, and a late answer of the first delivery leaves them alone.
+    #[test]
+    fn a_cancel_stops_a_delivery_that_is_out_and_its_late_answer_leaves_newer_words_alone() {
+        let mut r = Rig::on_with_model(true);
+        r.host.claude_screen.set(true);
+        *r.host.tabs.borrow_mut() = vec![asking("t1", "Wind")];
+        r.d.paste("t1", "one ");
+        answer(&mut r, "t1");
+        let first = r.d.holds.get("t1").map(|h| h.round()).expect("out");
+        r.d.cancel_held();
+        assert_eq!(*r.host.copies.borrow(), ["one "]);
+        for _ in 0..20 {
+            r.pump();
+            std::thread::sleep(Duration::from_millis(10)); // test: let the delivery's worker run
+        }
+        assert!(
+            r.host.writes.borrow().is_empty(),
+            "nothing is written after the cancel"
+        );
+        // New words for the tab, held and sent out in turn.
+        r.host.tabs.borrow_mut()[0].state = Some("question".into());
+        r.d.paste("t1", "two ");
+        answer(&mut r, "t1");
+        assert!(r.d.holds.get("t1").is_some_and(|h| h.round() != first));
+        // The first delivery's answer comes late: it is not this one's.
+        r.d.on_msg(DictMsg::Delivered {
+            tab: "t1".into(),
+            round: first,
+            decision: SendDecision::Ok(claude_tab("t1", "Wind")),
+        });
+        assert_eq!(r.d.held_now(), vec![("t1".to_string(), "two ".to_string())]);
+        pump_until(&mut r, "placed", |r| !r.host.writes.borrow().is_empty());
+        pump_until(&mut r, "answered", |r| r.d.held_now().is_empty());
+        assert_eq!(
+            *r.host.writes.borrow(),
+            [("t1".to_string(), "\u{1b}[200~two \u{1b}[201~".to_string())]
+        );
+        assert_eq!(
+            r.host.copies.borrow().len(),
+            1,
+            "copied once, the first words"
+        );
+    }
+
+    /// A held tab is not delivered to while its question may still stand: a Claude box that cannot be read, or a Codex
+    /// turn that still runs after the answer (its Enter is not proven to queue).
+    #[test]
+    fn held_words_wait_while_claudes_box_cannot_be_read_or_codex_still_works() {
+        let mut r = Rig::on_with_model(true);
+        *r.host.tabs.borrow_mut() = vec![asking("t1", "Wind")];
+        r.d.paste("t1", "one ");
+        answer(&mut r, "t1");
+        r.d.on_timer(TimerKey::Held);
+        assert!(
+            r.d.holds.get("t1").is_some_and(|h| !h.delivering()),
+            "no box to read: still waiting"
+        );
+
+        let mut r = Rig::on_with_model(true);
+        r.host.codex_empty.set(true);
+        *r.host.tabs.borrow_mut() = vec![SendTab {
+            agent: Some("codex".into()),
+            session: None,
+            ..asking("t1", "Api")
+        }];
+        r.d.paste("t1", "one ");
+        assert_eq!(r.d.held_now().len(), 1);
+        r.host.tabs.borrow_mut()[0].state = Some("working".into());
+        for _ in 0..3 {
+            r.d.on_timer(TimerKey::Held);
+        }
+        assert!(
+            r.d.holds.get("t1").is_some_and(|h| !h.delivering()),
+            "a turn still runs: still waiting"
+        );
+        r.host.tabs.borrow_mut()[0].state = None;
+        r.d.on_timer(TimerKey::Held);
+        r.d.on_timer(TimerKey::Held);
+        assert!(
+            r.d.holds.get("t1").is_some_and(|h| h.delivering()),
+            "the turn ended: out for delivery"
+        );
+    }
+
+    /// A switch-off clears the window's toast of held words: the timer that would have cleared it is gone with the
+    /// machinery, so a short toast must not stay on screen for good.
+    #[test]
+    fn a_switch_off_clears_the_held_toast() {
+        let mut r = Rig::on_with_model(true);
+        *r.host.tabs.borrow_mut() = vec![asking("t1", "Wind")];
+        r.d.paste("t1", "one ");
+        r.d.cancel_held();
+        assert_eq!(r.d.view.held_note, "Cancelled. Words copied.");
+        r.set("flare.dictation.enabled", "0");
+        r.d.apply_prefs();
+        assert_eq!(r.d.view.held_note, "");
+        assert!(!r.d.view.held_close);
+    }
+
+    /// A second dictation for the same tab joins the held words with a blank line, one delivery; past the send cap
+    /// the new words are copied instead.
+    #[test]
+    fn a_second_dictation_joins_and_one_too_long_is_copied() {
+        let mut r = Rig::on_with_model(true);
+        *r.host.tabs.borrow_mut() = vec![asking("t1", "Wind")];
+        r.d.paste("t1", "one ");
+        r.d.paste("t1", "two ");
+        assert_eq!(
+            r.d.held_now(),
+            vec![("t1".to_string(), "one \n\ntwo ".to_string())]
+        );
+        let long = "a".repeat(8000);
+        r.d.paste("t1", &long);
+        assert_eq!(r.host.copies.borrow().len(), 1);
+        assert_eq!(r.d.view.held_note, "Too long to join. Copied.");
+        assert_eq!(r.d.held_now()[0].1, "one \n\ntwo ");
+    }
+
     /// Rule 1139: a click in another app while the picker is open cancels it like Esc: nothing is typed and the
     /// words are kept on the clipboard.
     #[test]
@@ -4425,7 +5522,10 @@ mod tests {
         let mut r = Rig::on_with_model(true);
         heard_with_no_session(&mut r);
         assert_eq!(*r.host.copies.borrow(), ["what I said"]);
-        assert_eq!(note_now(&r).as_deref(), Some("No Claude session, copied"));
+        assert_eq!(
+            note_now(&r).as_deref(),
+            Some("No agent tab to send to, copied")
+        );
     }
 
     #[test]
@@ -4434,10 +5534,7 @@ mod tests {
         r.host.copy_ok.set(false);
         heard_with_no_session(&mut r);
         assert_eq!(*r.host.copies.borrow(), ["what I said"]);
-        assert_eq!(
-            note_now(&r).as_deref(),
-            Some("No Claude session to send to")
-        );
+        assert_eq!(note_now(&r).as_deref(), Some("No agent tab to send to"));
     }
 
     fn note_of(message: &str) -> OverlayState {
@@ -4459,24 +5556,21 @@ mod tests {
         );
         assert_eq!(note_now(&r), None);
         // A newer ", copied" note of another event is not replaced by the earlier fallback.
-        r.d.widget = Some(note_of("No Claude session, copied"));
+        r.d.widget = Some(note_of("No agent tab to send to, copied"));
         r.d.on_copied(
             false,
             Some(note_of("Not sent, copied")),
             Some(note_of("Not sent")),
         );
         assert_eq!(note_now(&r), None, "the host was not told");
-        assert_eq!(r.d.widget, Some(note_of("No Claude session, copied")));
+        assert_eq!(r.d.widget, Some(note_of("No agent tab to send to, copied")));
         // The same note still showing: the plain one goes back.
         r.d.on_copied(
             false,
-            Some(note_of("No Claude session, copied")),
-            Some(note_of("No Claude session to send to")),
+            Some(note_of("No agent tab to send to, copied")),
+            Some(note_of("No agent tab to send to")),
         );
-        assert_eq!(
-            note_now(&r).as_deref(),
-            Some("No Claude session to send to")
-        );
+        assert_eq!(note_now(&r).as_deref(), Some("No agent tab to send to"));
     }
 
     #[test]
@@ -4506,7 +5600,10 @@ mod tests {
         r.pump();
         assert!(r.host.pastes.borrow().is_empty());
         assert_eq!(*r.host.copies.borrow(), ["no shell here"]);
-        assert_eq!(note_now(&r).as_deref(), Some("No Claude session, copied"));
+        assert_eq!(
+            note_now(&r).as_deref(),
+            Some("No agent tab to send to, copied")
+        );
     }
 
     #[test]
@@ -4536,6 +5633,151 @@ mod tests {
         assert_eq!(r.host.pastes.borrow().len(), 1);
         assert!(r.host.copies.borrow().is_empty());
         assert_eq!(note_now(&r).as_deref(), Some("Typed into the tab in front"));
+    }
+
+    /// Which chips are on screen: (the in-tab chip, the widget).
+    fn chips(r: &Rig) -> (bool, bool) {
+        (chip_face(&view()) != 0, r.host.faces.borrow().is_some())
+    }
+
+    /// Rule 1394: never two chips at once.
+    fn one_chip_at_most(r: &Rig, step: &str) {
+        let (tab, widget) = chips(r);
+        assert!(
+            !(tab && widget),
+            "{step}: the in-tab chip ({}) and the widget ({:?}) both show",
+            chip_face(&view()),
+            r.host.faces.borrow()
+        );
+    }
+
+    /// Dictation on with "Dictate from any app": the hook is ready, so the hook reads the key in every app.
+    fn any_app_rig() -> Rig {
+        let mut r = Rig::on_with_model(false);
+        r.set("flare.dictation.anywhere", "1");
+        r.d.apply_prefs();
+        r.d.on_msg(DictMsg::Hook(HookEvent::Ready));
+        r.pump();
+        assert!(!r.d.window_reads_key(), "the hook has the key");
+        r
+    }
+
+    /// The any-app key held with `front` in front, through the hook, until the microphone opens and listens.
+    fn hook_listen(r: &mut Rig, front: Option<u32>, at: f64) {
+        r.at(at);
+        r.d.on_msg(DictMsg::Hook(HookEvent::Key {
+            down: true,
+            code: "AltRight".into(),
+            front,
+        }));
+        one_chip_at_most(r, "key down");
+        r.at(at + HOST_TICK_MS as f64);
+        r.d.on_timer(TimerKey::SvcKey);
+        one_chip_at_most(r, "the hold armed");
+        let done = r.s.done.borrow_mut().take().expect("open_mic gave a done");
+        done(Ok(Box::new(FakeCapture)));
+        r.pump();
+        one_chip_at_most(r, "listening");
+        let mut on_frame = r.s.on_frame.borrow_mut().take().expect("a frame callback");
+        for _ in 0..120 {
+            on_frame(&[0.5f32; 160]);
+        }
+        r.pump();
+        one_chip_at_most(r, "listening with a level");
+        assert!(r.d.view.listening, "the recording listens");
+        let (tab, widget) = chips(r);
+        assert!(tab || widget, "a chip shows while listening");
+    }
+
+    /// The key let go: transcribing, then the words go where the front says.
+    fn hook_release(r: &mut Rig, at: f64) {
+        r.at(at);
+        r.d.on_msg(DictMsg::Hook(HookEvent::Key {
+            down: false,
+            code: "AltRight".into(),
+            front: None,
+        }));
+        one_chip_at_most(r, "key up, transcribing");
+        for _ in 0..5 {
+            r.pump();
+            one_chip_at_most(r, "after the words came back");
+        }
+    }
+
+    /// Rule 1394: the any-app key pressed with another app in front shows the widget only, never Flare's in-tab
+    /// chip as well (Max, 2026-12-16: "there are two widgets when doing dictation").
+    #[test]
+    fn the_any_app_key_with_another_app_in_front_shows_one_chip_the_widget() {
+        let mut r = any_app_rig();
+        *r.host.tabs.borrow_mut() = vec![claude_tab("t1", "Wind"), claude_tab("t2", "Web")];
+        hook_listen(&mut r, Some(777), 2000.0);
+        assert_eq!(chips(&r), (false, true), "the widget, not the in-tab chip");
+        assert!(
+            !r.host.timers.borrow().contains_key(&TimerKey::ChipFrame),
+            "the in-tab chip's frame clock does not run for the widget's recording"
+        );
+        hook_release(&mut r, 3500.0);
+        assert!(
+            matches!(&*r.host.faces.borrow(), Some(OverlayState::Pick { .. })),
+            "the picker: {:?}",
+            r.host.faces.borrow()
+        );
+        assert_eq!(chip_face(&view()), 0);
+    }
+
+    /// Rule 1394: the any-app key pressed with Flare itself in front (the hook reads the key there too) shows one
+    /// chip, the widget, whose "Typed into the tab in front" ends it (spec section 4); the words go to the front tab.
+    #[test]
+    fn the_any_app_key_with_flare_in_front_shows_one_chip_and_types_into_the_front_tab() {
+        let mut r = any_app_rig();
+        hook_listen(&mut r, Some(4242), 2000.0);
+        assert_eq!(chips(&r), (false, true), "the widget, not the in-tab chip");
+        hook_release(&mut r, 3500.0);
+        assert_eq!(
+            *r.host.pastes.borrow(),
+            [("t1".to_string(), "hello there ".to_string())]
+        );
+        assert_eq!(note_now(&r).as_deref(), Some("Typed into the tab in front"));
+        assert_eq!(chip_face(&view()), 0);
+        // A second press right after, with the note still up: still one chip.
+        hook_listen(&mut r, Some(4242), 6000.0);
+        assert_eq!(chips(&r), (false, true));
+        hook_release(&mut r, 7500.0);
+    }
+
+    /// Rule 1394: Flare in front with no shell there: the words go on to the picker, in the widget only.
+    #[test]
+    fn the_any_app_key_with_flare_in_front_and_no_shell_picks_in_the_widget_only() {
+        let mut r = any_app_rig();
+        *r.host.tabs.borrow_mut() = vec![claude_tab("t1", "Wind"), claude_tab("t2", "Web")];
+        *r.host.front.borrow_mut() = None;
+        hook_listen(&mut r, Some(4242), 2000.0);
+        hook_release(&mut r, 3500.0);
+        assert!(
+            matches!(&*r.host.faces.borrow(), Some(OverlayState::Pick { .. })),
+            "the picker: {:?}",
+            r.host.faces.borrow()
+        );
+        assert_eq!(chip_face(&view()), 0);
+    }
+
+    /// Rule 1394: the window's own key (no "any app") shows the in-tab chip only, never the widget.
+    #[test]
+    fn the_window_key_shows_the_in_tab_chip_only() {
+        let mut r = Rig::on_with_model(false);
+        r.at(1000.0);
+        r.key("AltRight", false);
+        r.at(1210.0);
+        r.d.on_timer(TimerKey::WindowKey);
+        let done = r.s.done.borrow_mut().take().expect("open_mic gave a done");
+        done(Ok(Box::new(FakeCapture)));
+        r.pump();
+        assert_eq!(chips(&r), (true, false));
+        r.at(2400.0);
+        r.key("AltRight", true);
+        one_chip_at_most(&r, "transcribing");
+        r.pump();
+        assert_eq!(chips(&r), (true, false), "the done face, in the tab");
     }
 
     #[test]
@@ -4887,6 +6129,36 @@ mod tests {
         // And a call made after the gate closed is not even posted.
         assert_eq!(b.call(|_d| 2), None);
         assert_eq!(q.lock().unwrap().len(), 1, "only the first was posted");
+    }
+
+    /// A call posted before the gate closed and taken by the UI thread right after it (before the waiting thread saw
+    /// the gate) does not run: a delivery that was out writes nothing once its holds ended.
+    #[test]
+    fn a_call_taken_after_the_gate_closed_never_runs() {
+        let gate = Arc::new(AtomicBool::new(false));
+        let (b, q) = bridge(&gate, 3000);
+        let ran = Arc::new(AtomicBool::new(false));
+        let r2 = Arc::clone(&ran);
+        let h = std::thread::spawn(move || {
+            b.call(move |_d| {
+                r2.store(true, Ordering::SeqCst);
+                1
+            })
+        });
+        let m = loop {
+            if let Some(m) = q.lock().unwrap().pop_front() {
+                break m;
+            }
+            std::thread::sleep(Duration::from_millis(1)); // test: the call thread posts
+        };
+        gate.store(true, Ordering::SeqCst);
+        let mut rig = Rig::new(false);
+        rig.d.on_msg(m);
+        assert_eq!(h.join().unwrap(), None);
+        assert!(
+            !ran.load(Ordering::SeqCst),
+            "nothing runs past a closed gate"
+        );
     }
 
     #[test]
@@ -5488,6 +6760,23 @@ mod page_tests {
         assert_eq!(p.prefs.get(prefs::KEYS[4]).as_deref(), Some("no"));
         assert!(!page_choose("dictation-language", "klingon"));
         assert_eq!(p.prefs.get(prefs::KEYS[4]).as_deref(), Some("no"));
+        // Rule 1690: the look takes the nine looks only, and the page lists them in the look's own order.
+        assert_eq!(
+            flare_settings::page::dictation::LOOKS,
+            tape::ChipLook::ALL.map(|l| (l.id(), l.name()))
+        );
+        for l in tape::ChipLook::ALL {
+            assert!(page_choose("dictation-look", l.id()), "{l:?}");
+            assert_eq!(p.prefs.get(prefs::KEYS[9]).as_deref(), Some(l.id()));
+        }
+        assert!(page_choose("dictation-look", "lava"));
+        assert_eq!(p.prefs.get(prefs::KEYS[9]).as_deref(), Some("lava"));
+        assert!(page_choose("dictation-look", "pill"));
+        assert_eq!(p.prefs.get(prefs::KEYS[9]).as_deref(), Some("pill"));
+        assert!(!page_choose("dictation-look", "sun"));
+        assert_eq!(p.prefs.get(prefs::KEYS[9]).as_deref(), Some("pill"));
+        assert!(page_choose("dictation-look", "blob"));
+        assert_eq!(p.prefs.get(prefs::KEYS[9]).as_deref(), Some("blob"));
         // Off: nothing waits, listens or asks.
         start_capture_field();
         PAGE.with(|q| q.borrow_mut().ask = Some("parakeet-v3".into()));

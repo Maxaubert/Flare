@@ -466,9 +466,9 @@ Flare-only tests (not in Appendix C), the same count method:
 | `flare/src/dictation_page.rs` | 4 | 24 | the `DictationPage` provider |
 | `flare/src/dictation_ctl.rs` | 37 | 22, 25, 27 | the controller on the UI thread: key path, paste, pill, Settings actions, the e2e seams |
 | `flare/src/dictation_widget.rs` | (in `ui_tests`) | 26 | the widget window (its tests are in the next rows) |
-| `flare/src/ui_tests/dictation_pill.rs` | 8 | 23 | the pill and the tab mark at all eight scales |
+| `flare/src/ui_tests/dictation_chip.rs` | 21 | 23, chip spec 2026-12-15 | the Tape chip, its toast and the tab mark at all eight scales |
 | `flare/src/ui_tests/dictation_page.rs` | 9 | 25 | the page's controls at all eight scales |
-| `flare/src/ui_tests/dictation_widget.rs` | 16 | 26 | the widget's card, faces, inks and focus, at all eight scales |
+| `flare/src/ui_tests/dictation_widget.rs` | 28 | 26, chip spec 2026-12-15 | the widget's chip and picker 09, sizes, inks and focus, at all eight scales |
 | `flare/src/e2e_probes/dictation.rs` | 17 | 27 | the dictation probes the e2e reads |
 | `flare-dictation/tests/host.rs` | (1 ignored) | 14 | `the_real_host_answers_like_parakeet_cli` needs `vendor/whisper` and the q4 model |
 
@@ -506,8 +506,8 @@ checks or lists each drop with a reason in a `// DROPPED:` note in its scenario 
 | `spawn` | 8 | `scenarios/lifecycle.rs`, `spawn` | 9 | 0 | ok |
 | `cwdLabel` | 3 | `scenarios/lifecycle.rs`, `cwd_label` | 3 | 0 | ok |
 | `indicator` | 12 | `scenarios/indicators.rs`, `indicator` | 12 | 0 | ok |
-| `attention` | 25 | `scenarios/indicators.rs`, `attention` | 25 | 3 | ok |
-| `agentHooks` | 48 | `scenarios/agent_hooks.rs`, `agent_hooks` | 51 | 0 | ok |
+| `attention` | 25 | `scenarios/indicators.rs`, `attention` | 21 | 7 | ok |
+| `agentHooks` | 48 | `scenarios/agent_hooks.rs`, `agent_hooks` | 47 | 4 | ok |
 | `agentDiag` | 12 | `scenarios/agent_misc.rs`, `agent_diag` | 12 | 0 | ok |
 | `theme` | 8 | `scenarios/chrome.rs`, `theme` | 7 | 1 | ok |
 | `newTabFolder` | 6 | `scenarios/chrome.rs`, `new_tab_folder` | 6 | 0 | ok |
@@ -523,8 +523,8 @@ checks or lists each drop with a reason in a `// DROPPED:` note in its scenario 
 | `tabLooks` | 18 | `scenarios/strip.rs`, `tab_looks` | 17 | 1 | ok |
 | `tabSwitch` | 9 | `scenarios/strip.rs`, `tab_switch` | 15 | 1 | ok |
 | `indicatorStyles` | 8 | `scenarios/indicators.rs`, `indicator_styles` | 17 | 0 | ok |
-| `verticalTabs` | 82 | `scenarios/vertical.rs`, `vertical_tabs` | 75 | 10 | ok |
-| `windowColoursSave` | 9 | `scenarios/settings_b.rs`, `window_colours_save` | 10 | 0 | ok |
+| `verticalTabs` | 82 | `scenarios/vertical.rs`, `vertical_tabs` | 76 | 10 | ok |
+| `windowColoursSave` | 9 | `scenarios/settings_b.rs`, `window_colours_save` | 11 | 0 | ok |
 | `tooltips` | 11 | `scenarios/strip.rs`, `tooltips` | 18 | 1 | ok |
 | `manyTabs` | 13 | `scenarios/strip.rs`, `many_tabs` | 13 | 0 | ok |
 | `backgroundWork` | 3 | `scenarios/agent_misc.rs`, `background_work` | 5 | 0 | ok |
@@ -565,7 +565,7 @@ checks or lists each drop with a reason in a `// DROPPED:` note in its scenario 
 | `pickedGround` | 3 | `scenarios/settings_c.rs`, `picked_ground` | 4 | 0 | ok |
 | `opacityAlpha` | 19 | `scenarios/settings_c.rs`, `opacity_alpha` | 11 | 8 | ok |
 | `seeThrough` | 22 | retired 2026-11-28: the see-through window was removed (Liquid Glass on the Mac comes later) | - | 0 | retired |
-| `themeCards` | 7 | `scenarios/settings_d.rs`, `theme_cards` | 18 | 0 | ok |
+| `themeCards` | 7 | `scenarios/settings_d.rs`, `theme_cards` | 9 | 3 | ok |
 | `edges` | 25 | `scenarios/settings_d.rs`, `edges` | 25 | 1 | ok |
 | `accent` | 33 | `scenarios/settings_d.rs`, `accent` | 32 | 2 | ok |
 | `updateWindow` | 78 | `scenarios/update.rs`, `update_window` | 78 | 0 | ok |
@@ -577,7 +577,7 @@ checks or lists each drop with a reason in a `// DROPPED:` note in its scenario 
 | `dictationParakeet` | 11 | `scenarios/dictation.rs`, `dictation_parakeet` | 11 | 0 | ok |
 | `exitClosesTab` | 3 | `scenarios/lifecycle.rs`, `exit_closes_tab` | 3 | 0 | ok |
 | `promptLayout` | 2 | `scenarios/lifecycle.rs`, `prompt_layout` | 2 | 0 | ok |
-| `dictateAnywhere` | 9 | `scenarios/anywhere.rs`, `dictate_anywhere` | 9 | 0 | ok |
+| `dictateAnywhere` | 9 | `scenarios/anywhere.rs`, `dictate_anywhere` | 11 | 0 | ok |
 | `dictateTwoCopies` | 10 | `scenarios/anywhere.rs`, `dictate_two_copies` | 10 | 0 | ok |
 
 `settingsKeys` is judged by hand: the `reach` closure runs three walks (5 checks run, 3 DROPPED notes; 8 of 8 PT checks accounted).

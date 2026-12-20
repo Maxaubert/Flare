@@ -134,6 +134,13 @@ pub struct TabHost {
     viewer_typed: RefCell<std::collections::HashSet<String>>,
     /// Hidden sessions (rule 1302): sized by their opener from birth and never handed back to this window.
     hidden: RefCell<std::collections::HashSet<String>>,
+    /// The variables of the extra accounts in use (rule 1535), handed to every new shell.
+    account_env: RefCell<Vec<(String, String)>>,
+    /// The account variables each tab's shell started with (its status line reports are kept only when they match the
+    /// account in use, rule 1536).
+    tab_env: RefCell<HashMap<String, Vec<(String, String)>>>,
+    /// This PC has more than one Claude account: a Claude resume gets `--allow-account-switch` (rule 1543).
+    account_switch: std::cell::Cell<bool>,
 }
 
 impl TabHost {
@@ -176,21 +183,129 @@ impl TabHost {
             remote_sized: RefCell::new(HashMap::new()),
             viewer_typed: RefCell::new(std::collections::HashSet::new()),
             hidden: RefCell::new(std::collections::HashSet::new()),
+            account_env: RefCell::new(Vec::new()),
+            tab_env: RefCell::new(HashMap::new()),
+            account_switch: std::cell::Cell::new(false),
         }
     }
 
-    /// The plugin handed to a NEW shell: the folder found at startup, switched by the setting
-    /// read now (only a new shell sees a change).
+    /// The plugin handed to a NEW shell: the folder found at startup. Exact status from Claude Code
+    /// is always on since 2026-12-04, so every new shell gets it when the folder was found.
     pub fn plugin_env(&self) -> Option<PluginEnv> {
-        self.plugin_dir.as_ref().map(|dir| PluginEnv {
-            dir: dir.clone(),
-            on: agent_hooks_on(&self.prefs),
-        })
+        self.plugin_env_with(self.account_env.borrow().clone())
+    }
+
+    /// [`TabHost::plugin_env`] with the account variables `env` (rule 1535): a tab with no plugin folder still gets them.
+    fn plugin_env_with(&self, env: Vec<(String, String)>) -> Option<PluginEnv> {
+        let account_switch = self.account_switch.get();
+        match &self.plugin_dir {
+            Some(dir) => Some(PluginEnv {
+                dir: dir.clone(),
+                on: agent_hooks_on(&self.prefs),
+                env,
+                account_switch,
+            }),
+            None if !env.is_empty() || account_switch => Some(PluginEnv {
+                env,
+                account_switch,
+                ..PluginEnv::default()
+            }),
+            None => None,
+        }
+    }
+
+    /// Whether a Claude resume lets another account continue its session (rule 1543): on while this PC has more than
+    /// one Claude account.
+    pub fn set_account_switch(&self, on: bool) {
+        self.account_switch.set(on);
+    }
+
+    pub fn account_switch(&self) -> bool {
+        self.account_switch.get()
+    }
+
+    /// A tab moved to another account (rule 1544): its shell is ended and a new one starts in the same tab, in `cwd`,
+    /// under `env`, resuming `resume`, exactly as a restored tab starts. The old shell's events end with its handle, so
+    /// its exit never reads as the tab closing. Nothing for a tab this host has no local shell of.
+    pub fn respawn_with(
+        &mut self,
+        id: &str,
+        cwd: &str,
+        resume: Option<&str>,
+        env: Vec<(String, String)>,
+    ) -> bool {
+        if !self.handles.contains_key(id) || self.hidden.borrow().contains(id) {
+            return false;
+        }
+        // The new shell is the tab's own kind (rule 1545), never the default shell chosen since: a tab opened in cmd
+        // comes back in cmd, where the resume line is made for it.
+        let Some(shell) = self.handles.get(id).and_then(|h| h.shell_id()) else {
+            return false;
+        };
+        let at = self.order.iter().position(|x| x == id);
+        self.kill(id);
+        self.spawn_in(id, cwd, resume, env, Some(shell));
+        // The tab keeps its place among the live ones.
+        if let Some(at) = at {
+            self.order.retain(|x| x != id);
+            self.order.insert(at.min(self.order.len()), id.to_string());
+        }
+        true
+    }
+
+    /// The account variables every NEW shell gets from now on (rule 1535); open Claude tabs move through `respawn_with`
+    /// (rule 1544).
+    pub fn set_account_env(&self, env: Vec<(String, String)>) {
+        *self.account_env.borrow_mut() = env;
+    }
+
+    /// The value of the account variable `var` tab `id`'s shell started with (none: the default account).
+    pub fn tab_account_var(&self, id: &str, var: &str) -> Option<String> {
+        self.tab_env
+            .borrow()
+            .get(id)
+            .and_then(|e| e.iter().find(|(k, _)| k == var).map(|(_, v)| v.clone()))
+    }
+
+    /// The account variables tab `id`'s shell started with (empty: the default accounts).
+    pub fn tab_env_of(&self, id: &str) -> Vec<(String, String)> {
+        self.tab_env.borrow().get(id).cloned().unwrap_or_default()
+    }
+
+    /// The account variables a new shell gets now.
+    pub fn account_env(&self) -> Vec<(String, String)> {
+        self.account_env.borrow().clone()
     }
 
     /// Remembers the folder, makes a handle at the CURRENT grid size and starts its shell on a
     /// worker thread. `resume` only ever reaches the shell through `StartOptions` (rule 2).
     pub fn spawn(&mut self, id: &str, cwd: &str, resume: Option<&str>) {
+        let env = self.account_env();
+        self.spawn_with(id, cwd, resume, env);
+    }
+
+    /// [`TabHost::spawn`] under the account variables `env` (rule 1535): a restored tab's own accounts, an account's
+    /// sign-in tab (rule 1537).
+    pub fn spawn_with(
+        &mut self,
+        id: &str,
+        cwd: &str,
+        resume: Option<&str>,
+        env: Vec<(String, String)>,
+    ) {
+        let shell_id = shell_id_of(&self.prefs);
+        self.spawn_in(id, cwd, resume, env, shell_id);
+    }
+
+    /// [`TabHost::spawn_with`] in the shell `shell_id` (None: the default).
+    fn spawn_in(
+        &mut self,
+        id: &str,
+        cwd: &str,
+        resume: Option<&str>,
+        env: Vec<(String, String)>,
+        shell_id: Option<String>,
+    ) {
         if self.handles.contains_key(id) {
             return;
         }
@@ -198,7 +313,6 @@ impl TabHost {
         let (cols, rows) = self.dims;
         let handle = TermHandle::new(id, Arc::clone(&self.mgr), cols, rows);
         handle.set_waker(Arc::clone(&self.waker));
-        let shell_id = shell_id_of(&self.prefs);
         // The second of the three validations of a resume id (rule 2): only a session id or the
         // Codex marker ever reaches a command line.
         let valid = valid_resume(resume);
@@ -208,7 +322,10 @@ impl TabHost {
                 resume.map_or(0, str::len)
             );
         }
-        let plugin = self.plugin_env();
+        self.tab_env
+            .borrow_mut()
+            .insert(id.to_string(), env.clone());
+        let plugin = self.plugin_env_with(env);
         if plugin.as_ref().is_some_and(|p| p.on) {
             self.hooked.insert(id.to_string());
         } else {
@@ -298,6 +415,7 @@ impl TabHost {
         self.mgr.kill(id);
         self.order.retain(|x| x != id);
         self.shell_ids.remove(id);
+        self.tab_env.borrow_mut().remove(id);
         self.hooked.remove(id);
         self.remote_sized.borrow_mut().remove(id);
         self.hidden.borrow_mut().remove(id);
@@ -1142,6 +1260,88 @@ mod tests {
         assert!(!last.contains(SESSION));
     }
 
+    /// Rule 1544: a tab moved to another account gets a new shell in the same tab: the old one is killed, the new one
+    /// starts in the folder under the new account's variable, resuming the session with `--allow-account-switch`, and
+    /// the old shell's end never reaches the window as the tab's exit.
+    #[test]
+    fn a_moved_tab_gets_a_new_shell_under_the_new_account_and_keeps_its_place() {
+        let (mut h, sp, _p) = host_over(pwsh_def(), None, Some(Vec::new()));
+        h.spawn("a", "C:\\a", None);
+        h.spawn("b", "C:\\b", None);
+        made(&sp, 2);
+        wait_until("the shells", || {
+            h.handle("a").is_some_and(|x| x.shell_id().is_some())
+        });
+        let _ = h.drain_events();
+        let old_a = sp
+            .made()
+            .into_iter()
+            .find(|m| m.spec().cwd == "C:\\a")
+            .expect("a's shell");
+        let dir = "C:\\p\\accounts\\claude\\3fa9c2d1".to_string();
+        h.set_account_switch(true);
+        assert!(h.respawn_with(
+            "a",
+            "C:\\a",
+            Some(SESSION),
+            vec![("CLAUDE_CONFIG_DIR".into(), dir.clone())]
+        ));
+        made(&sp, 3);
+        wait_until("the old shell to end", || old_a.killed());
+        let m = &sp.made()[2];
+        assert_eq!(
+            env_of(m, "CLAUDE_CONFIG_DIR").as_deref(),
+            Some(dir.as_str())
+        );
+        assert_eq!(env_of(m, "FLARE_RESUME_ID").as_deref(), Some(SESSION));
+        let last = m.spec().args.last().cloned().unwrap_or_default();
+        assert!(
+            last.ends_with("claude --resume $r --allow-account-switch }"),
+            "{last}"
+        );
+        assert!(m.written().is_empty(), "nothing is typed");
+        assert_eq!(
+            h.tab_env_of("a"),
+            vec![("CLAUDE_CONFIG_DIR".to_string(), dir)]
+        );
+        assert_eq!(h.live_ids(), vec!["a".to_string(), "b".to_string()]);
+        std::thread::sleep(Duration::from_millis(100)); // sync-ok: test code only
+        let evs = h.drain_events();
+        assert!(
+            !evs.iter()
+                .any(|e| matches!(e, HostEvent::Exited { id, .. } if id == "a")),
+            "{evs:?}"
+        );
+        assert!(!h.respawn_with("nope", "C:\\a", None, Vec::new()));
+        // The default account: no variable; one Claude account: the line as before.
+        h.set_account_switch(false);
+        assert!(h.respawn_with("b", "C:\\b", Some(SESSION), Vec::new()));
+        made(&sp, 4);
+        let m = &sp.made()[3];
+        assert!(env_of(m, "CLAUDE_CONFIG_DIR").is_none());
+        let last = m.spec().args.last().cloned().unwrap_or_default();
+        assert!(last.ends_with("claude --resume $r }"), "{last}");
+    }
+
+    /// Rule 1545: a moved tab comes back in its own kind of shell, never the default shell picked since, so its
+    /// resume line is the one made for it.
+    #[test]
+    fn a_moved_tab_keeps_its_own_shell() {
+        let (mut h, sp, prefs) = host_with(FakeShells::with(vec![pwsh_def(), cmd_def()]));
+        prefs.set("flare.term.shell", "cmd");
+        h.spawn("a", "C:\\a", None);
+        made(&sp, 1);
+        wait_until("the shell", || {
+            h.handle("a").is_some_and(|x| x.shell_id().is_some())
+        });
+        prefs.set("flare.term.shell", "pwsh");
+        assert!(h.respawn_with("a", "C:\\a", Some(SESSION), Vec::new()));
+        made(&sp, 2);
+        let m = &sp.made()[1];
+        assert_eq!(m.spec().exe, "cmd.exe");
+        assert_eq!(env_of(m, "FLARE_RESUME_ID").as_deref(), Some(SESSION));
+    }
+
     #[test]
     fn no_resume_command_line_uses_an_encoded_command() {
         for def in [pwsh_def(), powershell_def(), cmd_def()] {
@@ -1180,30 +1380,24 @@ mod tests {
         }
     }
 
+    /// Exact status from Claude Code is always on (2026-12-04): a "0" stored before changes nothing.
     #[test]
-    fn a_new_shell_gets_the_plugin_while_the_setting_is_on() {
+    fn every_new_shell_gets_the_plugin_whatever_is_stored() {
         let dir = "C:\\Flare\\claude-plugin";
         let (mut h, sp, prefs) = host_over(pwsh_def(), Some(dir), Some(Vec::new()));
         h.spawn("a", "C:\\a", None);
         made(&sp, 1);
         let first = env_of(&sp.made()[0], "CLAUDE_CODE_PLUGIN_DIRS").unwrap_or_default();
         assert!(first.ends_with(dir), "{first}");
-        flare_settings::agent_prefs::set_agent_hooks_on(&prefs, false);
+        prefs.set("flare.term.agentHooks", "0");
         h.spawn("b", "C:\\b", None);
         made(&sp, 2);
-        let second = sp.made()[1].clone();
-        assert!(env_of(&second, "CLAUDE_CODE_PLUGIN_DIRS").is_none());
-        // The shell that was running keeps what it started with.
-        assert!(
-            env_of(&sp.made()[0], "CLAUDE_CODE_PLUGIN_DIRS")
-                .unwrap_or_default()
-                .ends_with(dir)
-        );
-        // Rule 1286: each tab remembers whether its own shell started with the hooks, whatever the setting says now.
-        flare_settings::agent_prefs::set_agent_hooks_on(&prefs, true);
+        let second = env_of(&sp.made()[1], "CLAUDE_CODE_PLUGIN_DIRS").unwrap_or_default();
+        assert!(second.ends_with(dir), "{second}");
+        // Rule 1286: each tab remembers whether its own shell started with the hooks.
         assert!(h.hooks_on_in("a"));
-        assert!(!h.hooks_on_in("b"), "started while the hooks were off");
-        assert!(!h.hooks_on_in("never"));
+        assert!(h.hooks_on_in("b"));
+        assert!(!h.hooks_on_in("never"), "a tab this host never spawned");
         h.kill("a");
         assert!(!h.hooks_on_in("a"));
     }

@@ -175,6 +175,72 @@ impl MarksPause {
     }
 }
 
+/// How often the mark clock's watchdog looks, while something would move (rule 1528).
+pub const WATCHDOG_MS: u64 = 1500;
+
+/// What the watchdog sees at one beat (rule 1528). `need` is the raw "something moves" answer, before the
+/// window and the effects switch are asked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClockCheck {
+    pub need: bool,
+    /// The effects switch as read now, and as the clock last read it.
+    pub animations: bool,
+    pub held_animations: bool,
+    /// The window as it is now, and as the controller last heard it.
+    pub live_minimised: bool,
+    pub held_minimised: bool,
+    /// The frame timer runs now, and ran at the last beat too.
+    pub running: bool,
+    pub ran_last_beat: bool,
+    /// A frame was drawn since the last beat.
+    pub framed: bool,
+}
+
+/// Why the watchdog had to put the clock right (the crumb's `why`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClockHeal {
+    /// The controller held a minimised state the window no longer has, or never heard one it has.
+    Window,
+    /// Windows' "Animation effects" switch came back on with no refresh to hear it.
+    Switch,
+    /// The marks should move and the frame timer was not running.
+    Stopped,
+    /// The frame timer ran over a whole beat and drew no frame.
+    Stalled,
+}
+
+impl ClockHeal {
+    pub fn name(self) -> &'static str {
+        match self {
+            ClockHeal::Window => "window",
+            ClockHeal::Switch => "switch",
+            ClockHeal::Stopped => "stopped",
+            ClockHeal::Stalled => "stalled",
+        }
+    }
+}
+
+/// The watchdog's decision (rule 1528): `None` when the clock is where it should be, else why it must be put
+/// right. A clock that should stand still (nothing moves, the window is down, the switch is off) is never healed.
+pub fn clock_heal(c: ClockCheck) -> Option<ClockHeal> {
+    if c.live_minimised != c.held_minimised {
+        return Some(ClockHeal::Window);
+    }
+    if !(c.need && c.animations && !c.live_minimised) {
+        return None;
+    }
+    if !c.held_animations {
+        return Some(ClockHeal::Switch);
+    }
+    if !c.running {
+        return Some(ClockHeal::Stopped);
+    }
+    if c.ran_last_beat && !c.framed {
+        return Some(ClockHeal::Stalled);
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -280,5 +346,88 @@ mod tests {
         p.set_minimized(false, 5000);
         assert!(!p.paused());
         assert_eq!(p.clock(5100), 1100);
+    }
+    fn healthy() -> ClockCheck {
+        ClockCheck {
+            need: true,
+            animations: true,
+            held_animations: true,
+            live_minimised: false,
+            held_minimised: false,
+            running: true,
+            ran_last_beat: true,
+            framed: true,
+        }
+    }
+
+    /// Rule 1528: a ticking clock is left alone, and a clock that should stand still is never woken.
+    #[test]
+    fn the_watchdog_leaves_a_right_clock_alone() {
+        assert_eq!(clock_heal(healthy()), None);
+        let idle = ClockCheck {
+            need: false,
+            running: false,
+            framed: false,
+            ..healthy()
+        };
+        assert_eq!(clock_heal(idle), None, "nothing moves");
+        let off = ClockCheck {
+            animations: false,
+            held_animations: false,
+            running: false,
+            framed: false,
+            ..healthy()
+        };
+        assert_eq!(clock_heal(off), None, "the effects switch is off");
+        let down = ClockCheck {
+            live_minimised: true,
+            held_minimised: true,
+            running: false,
+            framed: false,
+            ..healthy()
+        };
+        assert_eq!(clock_heal(down), None, "the window is down");
+        let fresh = ClockCheck {
+            ran_last_beat: false,
+            framed: false,
+            ..healthy()
+        };
+        assert_eq!(
+            clock_heal(fresh),
+            None,
+            "a clock started since the last beat has had no beat to frame in"
+        );
+    }
+
+    /// Rule 1528: each stuck clock is named.
+    #[test]
+    fn the_watchdog_names_each_stuck_clock() {
+        let missed_restore = ClockCheck {
+            held_minimised: true,
+            running: false,
+            ..healthy()
+        };
+        assert_eq!(clock_heal(missed_restore), Some(ClockHeal::Window));
+        let missed_minimise = ClockCheck {
+            live_minimised: true,
+            ..healthy()
+        };
+        assert_eq!(clock_heal(missed_minimise), Some(ClockHeal::Window));
+        let switch_back = ClockCheck {
+            held_animations: false,
+            running: false,
+            ..healthy()
+        };
+        assert_eq!(clock_heal(switch_back), Some(ClockHeal::Switch));
+        let stopped = ClockCheck {
+            running: false,
+            ..healthy()
+        };
+        assert_eq!(clock_heal(stopped), Some(ClockHeal::Stopped));
+        let stalled = ClockCheck {
+            framed: false,
+            ..healthy()
+        };
+        assert_eq!(clock_heal(stalled), Some(ClockHeal::Stalled));
     }
 }

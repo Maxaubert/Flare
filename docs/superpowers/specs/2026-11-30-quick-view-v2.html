@@ -1,0 +1,266 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Quick view v2: sections, per-section style, smooth drag (#354)</title>
+<style>
+  :root {
+    --side: #0d0d0d; --term: #171717; --row: #121212; --row-2: #161616;
+    --pop: #1c1c1c; --pop-line: #2b2b2b; --line-2: #262626;
+    --ink: #dedacf; --ink-2: #9a978f; --ink-3: #6d6c67;
+    --warn: #f0a934; --danger: #e5484d; --off: #2a2a29; --on: #b9b5ab; --accent: #e07a2f;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: #262626; color: var(--ink);
+    font: 13px/1.35 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; user-select: none; }
+  .page { padding: 22px 28px 40px; display: grid; gap: 14px; }
+  h1 { font-size: 17px; font-weight: 600; margin: 0; color: #f4f1ea; }
+  .note { color: #a9a69e; margin: 0; max-width: 120ch; font-size: 12.5px; }
+  .note b { color: #dedacf; font-weight: 600; }
+
+  .frame { position: relative; width: 820px; height: 760px; background: var(--term); border-radius: 8px; overflow: hidden; }
+  .sb { position: absolute; left: 0; top: 0; bottom: 0; width: 230px; background: var(--side); padding: 8px;
+    display: flex; flex-direction: column; gap: 6px; }
+  .grow { flex: 1; }
+  .tab { height: 46px; flex: none; border-radius: 6px; background: var(--row); display: grid; grid-template-columns: 46px 1fr; align-items: center; overflow: hidden; }
+  .tab .ic { height: 100%; background: var(--row-2); }
+  .tab .t { padding: 0 10px; font-size: 13.5px; }
+  .newtab { height: 34px; flex: none; border: 1px solid var(--line-2); border-radius: 6px; display: flex; align-items: center; justify-content: center; }
+
+  /* The card */
+  .card { background: #181818; box-shadow: inset 0 0 0 1px #2e2e2e; border-radius: 8px; padding: 10px; display: grid; gap: 9px;
+    flex: none; cursor: pointer; outline: none; }
+  .card:hover { background: #1c1c1c; }
+  .card.open { box-shadow: inset 0 0 0 1px #3a3a3a; background: #1c1c1c; }
+  .card:focus-visible { box-shadow: inset 0 0 0 1.5px var(--accent); } /* keyboard only: no ring on a click */
+  .cs + .cs { border-top: 1px solid #262626; padding-top: 9px; }
+  .cs.bars { display: grid; gap: 7px; }
+  .r { display: grid; grid-template-columns: 54px 1fr 40px; align-items: center; gap: 6px; font-size: 12px; }
+  .r .k { color: var(--ink-2); white-space: nowrap; overflow: hidden; }
+  .r b { text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .tk { display: flex; gap: 2px; }
+  .tk i { flex: 1; height: 12px; border-radius: 1px; background: var(--off); }
+  .tk i.on { background: var(--on); }
+  .tk.w i.on { background: var(--warn); } .tk.d i.on { background: var(--danger); }
+  .w-t { color: var(--warn); } .d-t { color: var(--danger); }
+  .cores { display: grid; grid-auto-flow: column; gap: 2px; align-items: end; height: 12px; }
+  .cores i { background: var(--off); border-radius: 1px; height: 12px; position: relative; overflow: hidden; }
+  .cores i s { position: absolute; left: 0; right: 0; bottom: 0; background: var(--on); }
+  .cs.dials { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px 4px; justify-items: center; }
+  .dl { display: grid; justify-items: center; gap: 0; }
+  .dl svg { width: 58px; height: 32px; overflow: visible; }
+  .dl .n { font-size: 12.5px; font-weight: 600; margin-top: -16px; font-variant-numeric: tabular-nums; }
+  .dl .l { font-size: 11px; color: var(--ink-3); white-space: nowrap; }
+  .dl.wide { grid-column: 1 / -1; width: 100%; }
+  .dl.wide .cores { height: 18px; } .dl.wide .cores i { height: 18px; }
+
+  /* The popover */
+  .pop { position: absolute; left: 244px; bottom: 50px; width: 360px; background: var(--pop); border-radius: 8px;
+    box-shadow: 0 12px 32px #000b, 0 0 0 1px #2e2e2e; padding: 12px; display: grid; gap: 8px; }
+  .pop h3 { margin: 0; font-size: 13px; font-weight: 600; color: #f4f1ea; }
+  .hr { height: 1px; background: var(--pop-line); margin: 0 -12px; }
+  .secs { position: relative; display: grid; gap: 6px; }
+  .sec { background: #1c1c1c; border-radius: 6px; position: relative; }
+  .sec.lift, .it.lift { z-index: 5; box-shadow: 0 8px 22px #000c, 0 0 0 1px #3a3a3a; background: #222; transition: none !important; }
+  .sh { display: flex; align-items: center; gap: 8px; padding: 6px 6px 4px; }
+  .sh .name { font-size: 11.5px; color: var(--ink-2); font-weight: 600; letter-spacing: .02em; }
+  .sh .seg { margin-left: auto; }
+  .items { position: relative; display: grid; gap: 0; padding-bottom: 2px; }
+  .it { display: flex; align-items: center; gap: 9px; font-size: 12.5px; padding: 0 6px; height: 30px; border-radius: 4px; position: relative; background: transparent; }
+  .it:hover { background: #262626; }
+  .it .v { margin-left: auto; color: var(--ink-3); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+  .it .soon { font-size: 10.5px; color: var(--ink-3); border: 1px solid #333; border-radius: 3px; padding: 0 4px; margin-left: 4px; }
+  .box { width: 14px; height: 14px; border-radius: 3px; border: 1px solid #4a4a48; display: grid; place-items: center; flex: none; cursor: pointer; }
+  .box.on { background: var(--ink); border-color: var(--ink); }
+  .box.on::after { content: ""; width: 7px; height: 4px; border: solid #111; border-width: 0 0 1.6px 1.6px; transform: rotate(-45deg) translate(1px, -1px); }
+  .grip { width: 14px; height: 22px; flex: none; display: grid; place-items: center; cursor: grab; border-radius: 3px; touch-action: none; }
+  .grip:hover { background: #2c2c2c; }
+  .grip span { display: grid; grid-template-columns: 2px 2px; gap: 2px; opacity: .6; }
+  .grip span i { width: 2px; height: 2px; background: var(--ink-2); border-radius: 1px; }
+  .dragging, .dragging * { cursor: grabbing !important; }
+  .seg { display: inline-flex; background: #141414; border-radius: 6px; padding: 2px; gap: 2px; }
+  .seg span { padding: 2px 9px; border-radius: 4px; font-size: 11.5px; color: var(--ink-2); cursor: pointer; }
+  .seg span.on { background: #2e2e2e; color: var(--ink); }
+  .foot { color: var(--ink-3); font-size: 11.5px; }
+
+  .side-notes { position: absolute; left: 620px; top: 16px; width: 186px; display: grid; gap: 10px; font-size: 11.5px; color: #a3a097; }
+  .side-notes b { color: #dedacf; font-weight: 600; display: block; margin-bottom: 2px; }
+  .ctl { display: grid; gap: 6px; }
+  .ctl label { display: flex; gap: 6px; align-items: center; cursor: pointer; }
+</style>
+</head>
+<body>
+<div class="page">
+  <h1>Quick view v2: sections you can move, a style per section, smooth drag</h1>
+  <p class="note">This is live, so try it. <b>Drag a section's grip</b> to put Performance above or below Usage. <b>Drag an item's grip</b> to reorder it inside its own section; it can't leave the section. While you drag, the other rows slide aside to make room. The slot is measured against where the rows were when the drag began, so a row can't flicker between two places. <b>Bars | Dials</b> is set per section. Ticking a box updates the card on the left at once.</p>
+
+  <div class="frame">
+    <div class="sb">
+      <div class="tab"><div class="ic"></div><div class="t">flare</div></div>
+      <div class="tab"><div class="ic"></div><div class="t">site</div></div>
+      <div class="grow"></div>
+      <div class="card open" id="card" tabindex="0" role="button" aria-label="Quick view"></div>
+      <div class="newtab">+ New tab</div>
+    </div>
+
+    <div class="pop" id="pop">
+      <h3>Show in the sidebar</h3>
+      <div class="secs" id="secs"></div>
+    </div>
+
+    <div class="side-notes">
+      <div><b>Motion</b>Rows follow the pointer 1:1. The others ease aside over 160 ms. On release, the row glides into its slot. Nothing jumps.</div>
+      <div><b>No flicker</b>The slot comes from where the rows were when the drag began, plus a 6 px dead zone at each boundary.</div>
+      <div><b>Keys</b>Alt+Up/Down moves an item, and Alt+Shift+Up/Down moves its section, with the same glide.</div>
+      <div class="ctl"><b>Try</b>
+        <label><input type="checkbox" id="slow"> Slow motion (x4)</label>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+const ITEMS = {
+  five:   { label: '5-hour limit',  short: '5-hour',  val: 62, txt: '62% · 14:40' },
+  weekly: { label: 'Weekly limit',  short: 'Weekly',  val: 84, txt: '84% · Thu 09:00' },
+  ctx:    { label: 'Context',       short: 'Context', val: 41, txt: '41%' },
+  agents: { label: 'Agents working',short: 'Agents',  val: 40, txt: '2 of 5', count: '2/5' },
+  cpu:    { label: 'CPU',           short: 'CPU',     val: 23, txt: '23%' },
+  cores:  { label: 'CPU cores',     short: 'Cores',   val: 0,  txt: '16 cores', cores: [12,55,8,31,90,4,22,17,64,9,38,5,71,13,27,46] },
+  ram:    { label: 'RAM',           short: 'RAM',     val: 33, txt: '21 / 64 GB' },
+  gpu:    { label: 'GPU',           short: 'GPU',     val: 47, txt: '47%', soon: 1 },
+  vram:   { label: 'VRAM',          short: 'VRAM',    val: 58, txt: '9.3 / 16 GB', soon: 1 },
+  ctemp:  { label: 'CPU temp',      short: 'CPU °C',  val: 64, txt: '64 °C', unit: '°', soon: 1 },
+  gtemp:  { label: 'GPU temp',      short: 'GPU °C',  val: 71, txt: '71 °C', unit: '°', soon: 1 },
+  disk:   { label: 'Disk C:',       short: 'Disk',    val: 81, txt: '812 / 1000 GB', soon: 1 },
+  net:    { label: 'Network',       short: 'Net',     val: 12, txt: '↓ 4.2 · ↑ 0.3 MB/s', soon: 1 },
+};
+const state = {
+  sections: [
+    { id: 'usage', name: 'CLAUDE USAGE', style: 'bars',  items: ['ctx','weekly','five','agents'], on: { ctx:1, weekly:1 } },
+    { id: 'perf',  name: 'PERFORMANCE',  style: 'dials', items: ['cpu','cores','ram','gpu','vram','ctemp','gtemp','disk','net'], on: { cpu:1, ram:1, gpu:1 } },
+  ],
+};
+const DUR = () => document.getElementById('slow').checked ? 640 : 160;
+const tone = v => v >= 95 ? 'd' : v >= 80 ? 'w' : '';
+
+function bars(id) {
+  const it = ITEMS[id];
+  if (id === 'cores') return `<div class="r"><span class="k">${it.short}</span><div class="cores" style="grid-template-columns:repeat(${it.cores.length},1fr)">${it.cores.map(c => `<i><s style="height:${c}%;${c>=80?'background:var(--warn)':''}"></s></i>`).join('')}</div><b></b></div>`;
+  const n = Math.floor(it.val / 5), t = tone(it.val);
+  const ticks = Array.from({ length: 20 }, (_, i) => `<i class="${i < n ? 'on' : ''}"></i>`).join('');
+  const shown = it.count || (it.unit ? it.val + '°' : it.val + '%');
+  return `<div class="r"><span class="k">${it.short}</span><div class="tk ${t}">${ticks}</div><b class="${t ? t + '-t' : ''}">${shown}</b></div>`;
+}
+function dial(id) {
+  const it = ITEMS[id];
+  if (id === 'cores') return `<div class="dl wide"><div class="cores" style="grid-template-columns:repeat(${it.cores.length},1fr)">${it.cores.map(c => `<i><s style="height:${c}%;${c>=80?'background:var(--warn)':''}"></s></i>`).join('')}</div><span class="l">Cores</span></div>`;
+  const t = tone(it.val), col = t === 'd' ? 'var(--danger)' : t === 'w' ? 'var(--warn)' : 'var(--on)';
+  const a = Math.PI * (1 - it.val / 100), x = 29 + 24 * Math.cos(a), y = 29 - 24 * Math.sin(a);
+  const shown = it.count || it.val;
+  return `<div class="dl"><svg viewBox="0 0 58 32"><path d="M5 29 A24 24 0 0 1 53 29" stroke="#2a2a29" stroke-width="4.5" fill="none" stroke-linecap="round"/>
+    ${it.val > 0 ? `<path d="M5 29 A24 24 0 0 1 ${x.toFixed(2)} ${y.toFixed(2)}" stroke="${col}" stroke-width="4.5" fill="none" stroke-linecap="round"/>` : ''}</svg>
+    <span class="n ${t ? t + '-t' : ''}">${shown}</span><span class="l">${it.short}</span></div>`;
+}
+function drawCard() {
+  const card = document.getElementById('card');
+  card.innerHTML = state.sections.map(s => {
+    const ids = s.items.filter(i => s.on[i]);
+    if (!ids.length) return '';
+    return `<div class="cs ${s.style}">${ids.map(s.style === 'bars' ? bars : dial).join('')}</div>`;
+  }).join('');
+}
+function grip() { return `<span class="grip"><span><i></i><i></i><i></i><i></i><i></i><i></i></span></span>`; }
+function drawPop() {
+  document.getElementById('secs').innerHTML = state.sections.map((s, si) => `
+    <div class="sec" data-s="${si}">
+      <div class="sh">${grip()}<span class="name">${s.name}</span>
+        <span class="seg"><span data-st="bars" class="${s.style === 'bars' ? 'on' : ''}">Bars</span><span data-st="dials" class="${s.style === 'dials' ? 'on' : ''}">Dials</span></span></div>
+      <div class="items">${s.items.map(id => `
+        <div class="it" data-id="${id}">${grip()}<span class="box ${s.on[id] ? 'on' : ''}"></span>
+          <span>${ITEMS[id].label}</span><span class="v">${ITEMS[id].txt}</span></div>`).join('')}
+      </div>
+    </div>`).join('');
+}
+function draw() { drawPop(); drawCard(); }
+
+/* Drag: one engine for items (inside their section) and sections (inside the list). */
+let drag = null;
+document.addEventListener('pointerdown', e => {
+  const g = e.target.closest('.grip'); if (!g) return;
+  e.preventDefault();
+  const it = g.closest('.it'), sec = g.closest('.sec');
+  const el = it || sec;
+  const list = it ? it.parentElement : sec.parentElement;
+  const sibs = [...list.children];
+  const from = sibs.indexOf(el);
+  // The layout as it was when the drag began: every slot's top and height, fixed for the whole drag.
+  const lt = list.getBoundingClientRect().top;
+  const slots = sibs.map(n => { const r = n.getBoundingClientRect(); return { top: r.top - lt, h: r.height }; });
+  const gap = sibs.length > 1 ? slots[1].top - (slots[0].top + slots[0].h) : 0;
+  sibs.forEach(n => { if (n !== el) n.style.transition = `transform ${DUR()}ms cubic-bezier(.2,.7,.2,1)`; });
+  el.classList.add('lift');
+  document.body.classList.add('dragging');
+  drag = { el, list, sibs, from, to: from, slots, gap, y0: e.clientY, kind: it ? 'item' : 'sec', si: +(sec.dataset.s) };
+  g.setPointerCapture(e.pointerId);
+});
+document.addEventListener('pointermove', e => {
+  if (!drag) return;
+  const d = drag, s = d.slots, h = s[d.from].h;
+  let dy = e.clientY - d.y0;
+  // Kept inside its own list: an item can't leave its section.
+  const minDy = s[0].top - s[d.from].top, maxDy = (s[s.length - 1].top + s[s.length - 1].h) - (s[d.from].top + h);
+  dy = Math.max(minDy, Math.min(maxDy, dy));
+  d.el.style.transform = `translateY(${dy}px)`;
+  // The slot: the dragged row's centre against the other rows' centres from the start layout, with a dead zone.
+  const c = s[d.from].top + dy + h / 2, DEAD = 6;
+  let to = d.from;
+  for (let i = 0; i < s.length; i++) {
+    if (i === d.from) continue;
+    const mid = s[i].top + s[i].h / 2;
+    if (i > d.from && c > mid + (d.to >= i ? -DEAD : DEAD)) to = Math.max(to, i);
+    if (i < d.from && c < mid + (d.to <= i ? DEAD : -DEAD)) to = Math.min(to, i);
+  }
+  if (to !== d.to) {
+    d.to = to;
+    d.sibs.forEach((n, i) => {
+      if (n === d.el) return;
+      let shift = 0;
+      if (d.from < to && i > d.from && i <= to) shift = -(h + d.gap);
+      if (d.from > to && i >= to && i < d.from) shift = h + d.gap;
+      n.style.transform = shift ? `translateY(${shift}px)` : '';
+    });
+  }
+});
+document.addEventListener('pointerup', () => {
+  if (!drag) return;
+  const d = drag; drag = null;
+  const s = d.slots, h = s[d.from].h;
+  // Glide into the slot, then commit the order with no visible jump.
+  const target = d.to > d.from ? (s[d.to].top + s[d.to].h - h) - s[d.from].top : s[d.to].top - s[d.from].top;
+  d.el.style.transition = `transform ${DUR()}ms cubic-bezier(.2,.7,.2,1)`;
+  d.el.style.transform = `translateY(${target}px)`;
+  setTimeout(() => {
+    document.body.classList.remove('dragging');
+    if (d.kind === 'item') {
+      const arr = state.sections[d.si].items; const [m] = arr.splice(d.from, 1); arr.splice(d.to, 0, m);
+    } else {
+      const [m] = state.sections.splice(d.from, 1); state.sections.splice(d.to, 0, m);
+    }
+    draw();
+  }, DUR());
+});
+
+document.addEventListener('click', e => {
+  const box = e.target.closest('.box');
+  if (box) {
+    const it = box.closest('.it'), s = state.sections[+box.closest('.sec').dataset.s];
+    s.on[it.dataset.id] = s.on[it.dataset.id] ? 0 : 1; draw(); return;
+  }
+  const st = e.target.closest('.seg span');
+  if (st) { state.sections[+st.closest('.sec').dataset.s].style = st.dataset.st; draw(); }
+});
+draw();
+</script>
+</body>
+</html>

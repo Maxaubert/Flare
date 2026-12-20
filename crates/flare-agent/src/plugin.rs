@@ -635,7 +635,7 @@ mod tests {
     fn the_prompt_hook_runs_flare_mcp_by_its_placeholder_with_one_flag() {
         let value = hooks_value();
         let entries = mcp_hook_entries(&value);
-        assert_eq!(entries.len(), 3);
+        assert_eq!(entries.len(), 5);
         let (_, matcher, hook) = entries
             .iter()
             .find(|e| e.0 == "UserPromptSubmit")
@@ -661,7 +661,7 @@ mod tests {
         assert!(hooks_commands_are_absolute(&with));
         let value: serde_json::Value = serde_json::from_str(&with).expect("json");
         let entries = mcp_hook_entries(&value);
-        assert_eq!(entries.len(), 3);
+        assert_eq!(entries.len(), 5);
         assert!(entries.iter().all(|e| e.2["command"].as_str() == Some(exe)));
         assert_eq!(
             hook_entries(&value).len(),
@@ -701,7 +701,7 @@ mod tests {
         let text = std::fs::read_to_string(with.join("hooks").join("hooks.json")).expect("hooks"); // sync-ok: test fixture on a temp folder
         let value: serde_json::Value = serde_json::from_str(&text).expect("json");
         let entries = mcp_hook_entries(&value);
-        assert_eq!(entries.len(), 3);
+        assert_eq!(entries.len(), 5);
         assert!(
             entries
                 .iter()
@@ -972,6 +972,119 @@ mod tests {
         );
     }
 
+    /// Rule 1442 (question bridge, phase 2): a permission prompt and an AskUserQuestion tell Flare what is asked, through
+    /// `flare-mcp --hook-context --question`, beside the state hook of the same event and never instead of it. The order
+    /// in the array is not a run order (Claude Code runs an event's matching hooks in parallel); Flare copes with either.
+    #[test]
+    fn a_permission_prompt_and_an_ask_tell_flare_what_is_asked() {
+        let value = hooks_value();
+        let entries = mcp_hook_entries(&value);
+        let mut question: Vec<(&str, &str)> = entries
+            .iter()
+            .filter(|e| e.2["args"] == serde_json::json!(["--hook-context", "--question"]))
+            .map(|e| (e.0.as_str(), e.1.as_str()))
+            .collect();
+        question.sort();
+        assert_eq!(
+            question,
+            [
+                ("PermissionRequest", "*"),
+                ("PreToolUse", "AskUserQuestion")
+            ]
+        );
+        for (event, _, hook) in entries.iter().filter(|e| e.0 != "UserPromptSubmit") {
+            assert_eq!(
+                hook["command"].as_str(),
+                Some(MCP_EXE_PLACEHOLDER),
+                "{event}"
+            );
+            assert!(hook["timeout"].as_u64().expect("timeout") <= 15);
+        }
+        for event in ["PermissionRequest", "PreToolUse"] {
+            let first = &value["hooks"][event][0];
+            assert_eq!(first["matcher"].as_str(), Some("*"));
+            assert_eq!(
+                first["hooks"][0]["command"].as_str(),
+                Some(SYSTEM_CMD_PLACEHOLDER)
+            );
+        }
+        // Left out with the other flare-mcp hooks when there is no program.
+        let without = render_hooks(
+            &read_plugin_file("hooks/hooks.json"),
+            "C:\\Windows\\System32\\cmd.exe",
+        )
+        .expect("renders");
+        assert!(!without.contains("\"--question\""));
+    }
+
+    /// Rule 1580: `hooks.json` names one module (Claude Code refuses a second), which registers the context module and
+    /// the login one, beside its classic hooks, and the install keeps them all: the
+    /// `modules` list as written and the module file byte for byte, with or without the MCP program.
+    #[test]
+    fn the_context_module_is_named_and_installed_as_is() {
+        assert_eq!(hooks_value()["modules"], serde_json::json!(["./flare.ts"]));
+        let entry = read_plugin_file("hooks/flare.ts");
+        assert!(entry.contains("from './context'") && entry.contains("registerContext(on)"));
+        let module = read_plugin_file("hooks/context.ts");
+        assert!(module.contains("on('session.measure'"));
+        assert!(module.contains("'--status-line'"));
+        let tmp = tempfile::tempdir().expect("tmp");
+        let system = fake_system32(tmp.path());
+        let exe = tmp.path().join(MCP_NAME);
+        for (name, mcp) in [("with", Some(exe.as_path())), ("without", None)] {
+            let dest = tmp.path().join(name);
+            install_plugin_with(&plugin_root(), &dest, &system, mcp).expect("install");
+            let text =
+                std::fs::read_to_string(dest.join("hooks").join("hooks.json")).expect("hooks"); // sync-ok: test fixture on a temp folder
+            let value: serde_json::Value = serde_json::from_str(&text).expect("json");
+            assert_eq!(
+                value["modules"],
+                serde_json::json!(["./flare.ts"]),
+                "{name}"
+            );
+            assert_eq!(
+                std::fs::read_to_string(dest.join("hooks").join("context.ts")).expect("module"), // sync-ok: test fixture on a temp folder
+                module,
+                "{name}"
+            );
+            assert_eq!(
+                std::fs::read_to_string(dest.join("hooks").join("flare.ts")).expect("entry"), // sync-ok: test fixture on a temp folder
+                entry,
+                "{name}"
+            );
+        }
+    }
+
+    /// Rule 1604: the module `hooks.json` names registers the one that answers "/login", and the install keeps the list and the file as
+    /// they are, with or without the MCP program.
+    #[test]
+    fn the_login_module_is_named_and_installed_as_is() {
+        let named = |v: &serde_json::Value| {
+            v["modules"]
+                .as_array()
+                .is_some_and(|m| m.iter().any(|x| x == "./flare.ts"))
+        };
+        assert!(named(&hooks_value()));
+        let entry = read_plugin_file("hooks/flare.ts");
+        assert!(entry.contains("from './login'") && entry.contains("registerLogin(on)"));
+        let module = read_plugin_file("hooks/login.ts");
+        assert!(module.contains("on('command.run', { command: 'login' }"));
+        assert!(module.contains("'--login'"));
+        let tmp = tempfile::tempdir().expect("tmp");
+        let system = fake_system32(tmp.path());
+        let exe = tmp.path().join(MCP_NAME);
+        for (name, mcp) in [("with", Some(exe.as_path())), ("without", None)] {
+            let dest = tmp.path().join(name);
+            install_plugin_with(&plugin_root(), &dest, &system, mcp).expect("install");
+            let read = |f: &str| {
+                std::fs::read_to_string(dest.join("hooks").join(f)).expect(f) // sync-ok: test fixture on a temp folder
+            };
+            let value: serde_json::Value = serde_json::from_str(&read("hooks.json")).expect("json");
+            assert!(named(&value), "{name}");
+            assert_eq!(read("login.ts"), module, "{name}");
+        }
+    }
+
     #[test]
     fn hooks_json_has_25_entries() {
         assert_eq!(hook_entries(&hooks_value()).len(), 25);
@@ -986,6 +1099,9 @@ mod tests {
             "hooks/hooks.json",
             "commands/browser.md",
             "commands/device.md",
+            "hooks/flare.ts",
+            "hooks/context.ts",
+            "hooks/login.ts",
         ] {
             let text = read_plugin_file(rel).to_lowercase();
             for name in ["\"prism-agent", "\"prism-terminal-status"] {
@@ -1392,6 +1508,101 @@ mod tests {
             .expect("cmd.exe runs the hook");
         let stdout = String::from_utf8_lossy(&output.stdout).to_string();
         assert!(stdout.contains(&format!("session={SESSION}")), "{stdout}");
+    }
+
+    /// Rule 1521: a turn's hook says whether Remote Control is connected (rc=1 or rc=0), never the bridge id, and a
+    /// hook without +sid says nothing of it.
+    #[cfg(windows)]
+    #[test]
+    fn the_turn_hooks_say_remote_control_on_or_off_never_its_id() {
+        use crate::signal::parse_bridge;
+        use std::os::windows::process::CommandExt;
+        use std::process::{Command, Stdio};
+
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let system = system_directory().expect("system directory");
+        install_plugin(&plugin_root(), tmp.path(), &system).expect("install"); // sync-ok: test fixture on a temp folder
+        let hook = tmp.path().join("hook.cmd");
+        let cmd = system_cmd_path(&system).expect("cmd path");
+        let bridge = "cse_0123456789abcdefSECRET&calc";
+        let run = |args: &[&str], value: Option<&str>| {
+            let mut c = Command::new(&cmd); // sync-ok: test fixture on a temp folder
+            c.args(["/d", "/c", "call"])
+                .arg(&hook)
+                .args(args)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .env("CLAUDE_CODE_SESSION_ID", SESSION)
+                .env_remove("CLAUDE_CODE_BRIDGE_SESSION_ID")
+                .creation_flags(CREATE_NO_WINDOW);
+            if let Some(v) = value {
+                c.env("CLAUDE_CODE_BRIDGE_SESSION_ID", v);
+            }
+            let out = c.output().expect("cmd.exe runs the hook");
+            let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+            let line: serde_json::Value = serde_json::from_str(stdout.trim()).expect("json");
+            let seq = line["terminalSequence"].as_str().expect("seq").to_string();
+            seq[6..seq.len() - 1].to_string()
+        };
+        let on = run(&["done", "+sid"], Some(bridge));
+        assert_eq!(parse_bridge(&on), Some(true), "{on}");
+        assert!(!on.contains("SECRET") && !on.contains("cse_"), "{on}");
+        assert_eq!(parse_bridge(&run(&["working", "+sid"], None)), Some(false));
+        assert_eq!(
+            parse_bridge(&run(&["working", "+sid"], Some(""))),
+            Some(false)
+        );
+        assert_eq!(parse_bridge(&run(&["question"], Some(bridge))), None);
+        assert_eq!(
+            parse_bridge(&run(&["failed", "rate_limit"], Some(bridge))),
+            None
+        );
+    }
+
+    /// Rule 1521 on macOS: as the Windows test, through `/bin/sh` and `hook.sh`.
+    #[cfg(not(windows))]
+    #[test]
+    fn the_turn_hooks_say_remote_control_on_or_off_never_its_id_on_macos() {
+        use crate::signal::parse_bridge;
+        use std::process::{Command, Stdio};
+        let tmp = tempfile::tempdir().expect("tempdir");
+        install_plugin(
+            &plugin_root(),
+            tmp.path(),
+            &system_directory().expect("bin"),
+        )
+        .expect("install");
+        let hook = tmp.path().join("hook.sh");
+        let bridge = "cse_0123456789abcdefSECRET$(id)";
+        let run = |args: &[&str], value: Option<&str>| {
+            let mut c = Command::new("/bin/sh"); // sync-ok: test fixture
+            c.arg(&hook)
+                .args(args)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .env("CLAUDE_CODE_SESSION_ID", SESSION)
+                .env_remove("CLAUDE_CODE_BRIDGE_SESSION_ID");
+            if let Some(v) = value {
+                c.env("CLAUDE_CODE_BRIDGE_SESSION_ID", v);
+            }
+            let out = c.output().expect("/bin/sh runs the hook");
+            let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+            let line: serde_json::Value = serde_json::from_str(stdout.trim()).expect("json");
+            let seq = line["terminalSequence"].as_str().expect("seq").to_string();
+            seq[6..seq.len() - 1].to_string()
+        };
+        let on = run(&["done", "+sid"], Some(bridge));
+        assert_eq!(parse_bridge(&on), Some(true), "{on}");
+        assert!(!on.contains("SECRET") && !on.contains("cse_"), "{on}");
+        assert_eq!(parse_bridge(&run(&["working", "+sid"], None)), Some(false));
+        assert_eq!(
+            parse_bridge(&run(&["working", "+sid"], Some(""))),
+            Some(false)
+        );
+        assert_eq!(parse_bridge(&run(&["question"], Some(bridge))), None);
     }
 
     /// A stand-in for the system folder the hooks' program comes from: `<tmp>\Windows\System32` on

@@ -29,6 +29,7 @@ flare-proc = { path = "../flare-proc" }
 
 [dev-dependencies]
 tempfile.workspace = true
+serde_json.workspace = true
 
 # A thread's own CPU time for the flood test's bounds (tests/common/mod.rs).
 [target.'cfg(unix)'.dev-dependencies]

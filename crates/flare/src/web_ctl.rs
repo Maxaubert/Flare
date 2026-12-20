@@ -19,19 +19,23 @@
 //!
 //! The agent (stage 4): a call to look at the page or use it is a [`Job`] (`flare_surfaces::agent_job`),
 //! a state machine that says which DevTools Protocol calls to make. The browser answers each as a
-//! `WebEvent::Cdp` through the window's queue and the job goes on from there; nothing waits. While a
-//! job runs, and for a moment after (the hold), the page wears the agent's glow and cursor. The person's own key or click in
-//! the page ends the job (`interrupted`): the keys are heard in the key hook, a click by looking at the
+//! `WebEvent::Cdp` through the window's queue and the job goes on from there; nothing waits. The person's own key or
+//! click in the page ends the job (`interrupted`): the keys are heard in the key hook, a click by looking at the
 //! real mouse buttons on a timer (no hook is installed).
 //!
-//! The agent's cursor: a pointer action says where it lands before its events go, and an orange arrow
-//! (`flare_win::agent_cursor`, a window of Flare's own above the page, never in it) glides there,
-//! ripples on each press, stays while the hold does and fades after. It never jumps: after its fade the
-//! next action on the same page starts it where it rested. While the agent uses the page, from its first
-//! call until its hold ends, an orange glow comes in from the page's edges (four more such
-//! windows, one per edge band) and fades with the arrow; it is off the page while the splitter is held. Both are drawn only over the page in front and live: a takeover, a closed
-//! panel, a tab behind, a Flare menu over the page (the still) or a minimised window takes them away at
-//! once. The agent tick places them again each turn, so they follow the window and the splitter.
+//! The glow and the pointer are Flare Browser's (Max, 2026-12-08: "match Flare Browser's look exactly",
+//! `flare_surfaces::agent_glow`). The glow shows in the tab that owns the page from the turn's first browser call on
+//! that page to the turn's stop (Max, 2026-12-09: each turn starts dark and has to act on the page again; the turn is
+//! the tab's hook phase, [`WebCtl::set_turns`]), or from a browser call with no turn on until a minute passes without
+//! one. It grows while a call runs and shrinks back between calls; navigate and open pulse it.
+//! It comes in from the right edge, spins, and fades out when the turn ends. A pointer action says where it lands
+//! before its events go, and the agent's pointer (a window of Flare's own above the page, never in it) glides there
+//! in 0.32 s and ripples on each press; it stays for the turn. The glow is drawn in four windows, one per edge strip,
+//! painted again every frame. Both are drawn only over the page in front and live: a closed panel, a tab behind, a
+//! Flare menu over the page (the still), a held splitter or a minimised window takes them off the screen (the turn
+//! goes on), and the person's own input takes the pointer at once (the glow stays for the turn). A turn the hooks say
+//! is on does not end for want of browser calls. The agent tick moves them on each frame, so they follow
+//! the window and the splitter.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -42,7 +46,8 @@ use std::time::Instant;
 use flare_ctl::{CancelFlag, CtlError, code};
 use flare_diag::agent_diag::DiagValue;
 use flare_diag::web_diag::{WebDiag, WebLine};
-use flare_surfaces::agent_cursor::{AgentBorder, AgentCursor};
+use flare_surfaces::agent_cursor::AgentCursor;
+use flare_surfaces::agent_glow::{self, Glow, Look, Pic, TurnGate, Turns};
 use flare_surfaces::agent_job::{
     Fail, GLIDE_MAX_MS, Ids, Job, JobError, Op as AgentOp, Out as JobOut, Page, RefMap,
 };
@@ -55,8 +60,7 @@ use flare_tabs::keymap::{ChordId, KeyContext, chord_of};
 use flare_term::keys::KeyEvent;
 use flare_web::{KeyFilter, KeyPress, Nav, NoteKind, Sink, WebBackend, WebEvent, WebNote};
 use flare_win::agent_cursor::{
-    CursorArt, CursorBitmap, CursorShell, EdgeGlow, GlowShell, RecordBorder, RecordCursor,
-    edge_glow,
+    CursorBitmap, CursorShell, GlowShell, RecordBorder, RecordCursor, label_bubble,
 };
 use serde_json::{Value, json};
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
@@ -71,6 +75,8 @@ use crate::panel_ctl::PanelCtl;
 
 pub mod arrows;
 pub use arrows::PointReq;
+pub mod dialogs;
+pub use dialogs::PageDialog;
 
 /// Where a person gets the WebView2 Runtime when it is missing (Microsoft's evergreen bootstrapper page).
 pub const RUNTIME_URL: &str = "https://go.microsoft.com/fwlink/p/?LinkId=2124703";
@@ -88,9 +94,22 @@ const AGENT_TIMER: &str = "web.agent";
 /// How often that timer looks (the person's mouse, a wait, a deadline, the hold). It runs only while
 /// a call is on a page or a hold is on, and is about one frame, so a quick click is seen.
 const AGENT_TICK_MS: u64 = 16;
-/// How long the agent counts as using the page after its call ends: the glow and the cursor stay
-/// this long, then fade. It was the ribbon's hold; the panel header and its ribbon went (Max 2026-10-27).
+/// How long the agent counts as using the page after its call ends (`web.state`'s words). It was the ribbon's hold;
+/// the panel header and its ribbon went (Max 2026-10-27). The glow and the pointer follow the turn instead.
 pub const AGENT_HOLD_MS: u64 = 1_500;
+
+/// One tab's turn glow: the model and the look of its last frame (None once it is gone).
+#[derive(Debug)]
+struct TurnGlow {
+    glow: Glow,
+    look: Option<Look>,
+}
+
+/// The pointer's art for (the scale's bits, the tag): the arrow and the label's bubble.
+pub(crate) type PointerArt = (u32, String, (Pic, i32), Option<(Pic, i32)>);
+
+/// What the pointer last drew: the tip on the screen, the part of its picture shown and the ripples' steps.
+type CursorDrawn = ((i32, i32), (i32, i32, i32, i32), Vec<u32>);
 /// How long a page the agent used while it was not on screen keeps painting after the call ends: what the
 /// page does in its next frames (a menu opening, a switch flipping, a banner leaving) happens before the
 /// agent looks again (issue #120).
@@ -98,6 +117,13 @@ pub const PARK_AWAKE_MS: u64 = 5_000;
 /// Where such a page is kept painting: far off the window's client area (a child window is clipped to it),
 /// at the panel's size so its layout does not change.
 pub const PARK_AT: i32 = -32_000;
+
+/// How many times a tab's page is opened again by itself after its browser died, within [`REOPEN_WINDOW_MS`]. A browser
+/// that keeps dying past that is left failed, with words that say so (rule 1786).
+pub const REOPEN_MAX: usize = 2;
+
+/// The window [`REOPEN_MAX`] counts in.
+pub const REOPEN_WINDOW_MS: u64 = 60_000;
 
 /// Makes the browser (the first time a web panel needs it).
 pub type WebFactory = Box<dyn FnMut(Sink) -> Box<dyn WebBackend>>;
@@ -176,6 +202,9 @@ pub enum WebOut {
         file: String,
         host: String,
     },
+    /// A page's dialog for the person came or went (rule 1781): the window shows `WebCtl::person_dialog` on its
+    /// dialog, or takes it down.
+    PageDialog,
     /// The person's page went to a link to an app: the window asks whether to open it (rule 252). Never sent while an
     /// agent uses the page.
     AppLink {
@@ -308,6 +337,11 @@ struct Pending {
     /// The address the page was on when the call began: a same-document entry answers a call with no
     /// address only when it moved the page off this one.
     from: String,
+    /// The page's sign-in was cancelled: the words the call ends with, and when at the latest
+    /// ([`dialogs::SIGN_IN_END_MS`]). It waits for the cancelled navigation to end first.
+    told: Option<(String, u64)>,
+    /// The agent that made the call, by its label; `None` for a mod's or a plugin's call, whose page is not the agent's.
+    agent: Option<String>,
 }
 
 /// A diagram page that has loaded: its tab, the call waiting and what the load said.
@@ -523,7 +557,15 @@ fn real_button_down_over(hwnd: isize, r: &PhysRect) -> bool {
 
 #[derive(Default)]
 struct TabWeb {
+    /// The address the panel shows: the one asked for from the moment a navigation is sent, then the page's own.
     url: String,
+    /// The address of the document the page shows now (its last commit): what a look reports (rule 1789). Empty
+    /// until the first one commits.
+    committed: String,
+    /// A navigation sent or begun that has not committed or ended yet: where the page is going.
+    going: Option<String>,
+    /// When the view was asked for (the agent's clock): "the browser is starting" says how long ago.
+    opened_at: u64,
     title: String,
     loading: bool,
     can_back: bool,
@@ -531,6 +573,9 @@ struct TabWeb {
     ready: bool,
     /// Why the browser cannot be shown, and whether the runtime is simply missing.
     failed: Option<(String, bool)>,
+    /// The failure is a page that was there and went (its process, its browser, or on a Mac its page closing), not
+    /// one that could not be made: a call is told `open_page` brings it back.
+    lost: bool,
     /// A navigation the address field or a caller refused or the page was sent away from.
     notice: String,
     pending: Option<Pending>,
@@ -567,6 +612,17 @@ struct TabWeb {
     point: Option<arrows::AgentPoint>,
     /// The person's arrow, kept for the agent's next look (rule 255).
     user_arrow: Option<arrows::UserArrow>,
+    /// The page's dialogs the browser holds for an answer, the one asked now first (rule 1781).
+    dialogs: Vec<PageDialog>,
+    /// A dialog of the page is the agent's until then (its last call or answer, `dialogs::AGENT_OWNS_MS`), unless the
+    /// person uses the page first; and who that agent was.
+    agent_owns_until: u64,
+    agent_label: Option<String>,
+    /// What the backend was last told of the browser's own file picker on this page (`dialogs::sync_native_ui`).
+    native_ok: bool,
+    /// What Flare kept from the page while the agent had it and no call was there to hear it: the agent's next look
+    /// is told, once (rule 1781).
+    agent_note: Option<String>,
 }
 
 /// What the agent's input calls answer while a pop-up is open over the page (rule 250).
@@ -611,6 +667,9 @@ struct KeyState {
 
 pub struct WebCtl {
     post: Post,
+    /// A dialog held for the agent went to the person (`dialogs::person_takes_dialogs`): the window hears of it after
+    /// the message.
+    dialogs_moved: bool,
     /// The page's picture in the page box and the input over it (macOS: the backend draws off screen).
     live: live::Live,
     factory: Option<WebFactory>,
@@ -672,29 +731,33 @@ pub struct WebCtl {
     /// window's size changes, so it moves into the panel once, at the window's new size, not first into a panel
     /// laid out for the full-screen window (the tab, and the size it covered).
     hold: Option<(String, (u32, u32))>,
-    /// The agent's cursor: its state, the shell that draws it (a recording one until the real window is
+    /// The agent's pointer: its state, the shell that draws it (a recording one until the real window is
     /// handed in), the tab and the name it is drawn for.
     cursor: AgentCursor,
     cursor_shell: Box<dyn CursorShell>,
     cursor_tab: Option<String>,
     cursor_label: String,
-    /// The art for (scale in hundredths, tag), and its bitmap with no ripple.
-    cursor_art: Option<(u32, String, CursorArt, CursorBitmap)>,
-    /// What was last drawn: the tip on the screen, the opacity and whether ripples were in it.
-    cursor_last: Option<(i32, i32, u8, bool)>,
+    /// The pointer's art for (the scale's bits, the tag): the arrow and the label's bubble, made once per scale.
+    pointer_art: Option<PointerArt>,
+    /// The pointer's whole picture for the art and the ripples' steps (60 a ripple), and where its tip is in it.
+    pointer_pic: Option<(Vec<u32>, Pic, (i32, i32))>,
+    /// What was last drawn: the tip on the screen, the part of the picture shown and the ripples' steps.
+    cursor_last: Option<CursorDrawn>,
     /// The tip in client pixels, while drawn (the e2e reads it).
     cursor_client: Option<(i32, i32)>,
-    /// Which document of its tab the cursor last pointed on (`TabWeb::doc`): a spot it rested at on an
-    /// earlier page is forgotten.
-    cursor_doc: u64,
-    /// The glow round the page while the agent uses it: its state, its shell, its tab, its edge bands for
-    /// (page width, height, scale in hundredths), and what was last drawn (top left on the screen, size,
-    /// opacity) and where in client pixels.
-    border: AgentBorder,
+    /// The glow of each tab's agent turn (Flare Browser's model): from the turn's first browser call to the stop (the
+    /// hooks), or from a browser call with no turn on to [`agent_glow::IDLE_END_S`] without one; grown while a call
+    /// runs.
+    glows: HashMap<String, TurnGlow>,
+    /// The tabs whose agent is in a turn, as the hooks last said ([`WebCtl::set_turns`]), and whether each turn has
+    /// acted on its page yet (Max, 2026-12-09: dark until it does).
+    gate: TurnGate,
+    /// The glow's shell, the tab it is drawn for, whether it was handed a frame since its last hide, whether it
+    /// shows, and the page's rectangle in client pixels while it does.
     border_shell: Box<dyn GlowShell>,
     border_tab: Option<String>,
-    border_bmp: Option<((i32, i32, u32), EdgeGlow)>,
-    border_last: Option<((i32, i32, i32, i32), u8)>,
+    border_up: bool,
+    border_shown: bool,
     border_client: Option<PhysRect>,
     /// Windows' animation effects switch, read once per agent call (tests pin it).
     motion: Rc<dyn Fn() -> bool>,
@@ -706,6 +769,9 @@ pub struct WebCtl {
     web_diag: WebDiag,
     /// The arrows over the page and the person's draw mode (rules 254 to 256).
     arrows: arrows::Arrows,
+    /// When each tab's page was last opened again by itself after its browser died (the agent's clock), kept apart
+    /// from the tab's state, which the reopening replaces (rule 1786).
+    reopens: HashMap<String, Vec<u64>>,
 }
 
 /// The keys WebView2 reports in Win32 virtual-key codes, as the chord table knows them.
@@ -895,6 +961,13 @@ const WEB_LINES: &[WebLineRow] = &[
         field: "",
         word: None,
     },
+    WebLineRow {
+        note: NoteKind::Engine,
+        when: None,
+        line: "web-engine",
+        field: "step",
+        word: None,
+    },
 ];
 
 /// The diagnostics line of a note of `tab`'s view (`web`, `app` or `mod`): the tab, the view, the site, the site it
@@ -925,6 +998,16 @@ pub fn web_line(tab: &str, view: &'static str, note: &WebNote) -> Option<WebLine
         // A Windows exit code is a DWORD: an NTSTATUS such as 0xC0000005 reads as itself, not as a negative number.
         fields.push(("exit", DiagValue::Num(u64::from(exit as u32))));
     }
+    // Rule 1790: the server's status of a failed load, the browser's name for a failed process, a browser step's time.
+    if let Some(http) = note.http_status() {
+        fields.push(("http", DiagValue::Num(u64::from(http.max(0) as u32))));
+    }
+    if let Some(what) = note.described_as() {
+        fields.push(("described", DiagValue::Str(what.to_string())));
+    }
+    if let Some(ms) = note.ms() {
+        fields.push(("ms", DiagValue::Num(ms)));
+    }
     Some(WebLine {
         kind: row.line,
         site: note.site().to_string(),
@@ -939,6 +1022,41 @@ fn epoch_ms() -> u64 {
         .map_or(0, |d| d.as_millis() as u64)
 }
 
+impl WebCtl {
+    /// Why an agent call cannot use the tab's page now, or None when it can (rule 1789: why, and for how long).
+    fn not_usable(&self, tab: &str, now: u64) -> Option<String> {
+        let Some(t) = self.tabs.get(tab) else {
+            // The tab has a web panel (the caller checked) but its page is not made: its tab is behind.
+            return Some(
+                "the page is not made yet (its tab is behind); try again in a moment".into(),
+            );
+        };
+        if let Some((why, missing)) = &t.failed {
+            return Some(failed_words(why, *missing, t.lost));
+        }
+        if !t.ready {
+            let secs = now.saturating_sub(t.opened_at) / 1000;
+            return Some(format!(
+                "the page is not ready yet: the browser is starting ({secs} s); try again in a moment"
+            ));
+        }
+        None
+    }
+}
+
+/// What a call on a page that failed answers: the runtime's link, or why the page is not there and what brings it back.
+fn failed_words(why: &str, missing: bool, lost: bool) -> String {
+    if missing {
+        format!("the WebView2 Runtime is not installed ({RUNTIME_URL})")
+    } else if why.contains("open_page") {
+        why.to_string()
+    } else if lost {
+        format!("{why}; open_page opens the page again")
+    } else {
+        format!("the web view could not be made: {why}")
+    }
+}
+
 fn runtime_missing_note() -> String {
     format!(
         "Flare shows web pages with the Microsoft Edge WebView2 Runtime, and this PC does not have it. Install it from {RUNTIME_URL}, then open the page again."
@@ -949,6 +1067,7 @@ impl WebCtl {
     pub fn new(post: Post) -> Self {
         Self {
             post,
+            dialogs_moved: false,
             live: live::Live::default(),
             factory: None,
             backend: None,
@@ -993,21 +1112,23 @@ impl WebCtl {
             cursor_shell: Box::new(RecordCursor),
             cursor_tab: None,
             cursor_label: String::new(),
-            cursor_art: None,
+            pointer_art: None,
+            pointer_pic: None,
             cursor_last: None,
             cursor_client: None,
-            cursor_doc: 0,
-            border: AgentBorder::default(),
-            border_shell: Box::new(RecordBorder),
+            glows: HashMap::new(),
+            gate: TurnGate::default(),
+            border_shell: Box::new(RecordBorder::default()),
             border_tab: None,
-            border_bmp: None,
-            border_last: None,
+            border_up: false,
+            border_shown: false,
             border_client: None,
             motion: Rc::new(crate::e2e::animations_enabled),
             scale: 1.0,
             clock_skew: 0,
             web_diag: WebDiag::new(crate::diag_ctl::agent_sink()),
             arrows: arrows::Arrows::default(),
+            reopens: HashMap::new(),
         }
     }
 
@@ -1023,7 +1144,8 @@ impl WebCtl {
     pub fn set_border_shell(&mut self, shell: Box<dyn GlowShell>) {
         self.border_shell.hide();
         self.border_shell = shell;
-        self.border_last = None;
+        self.border_up = false;
+        self.border_shown = false;
         self.update_cursor();
     }
 
@@ -1175,7 +1297,7 @@ impl WebCtl {
         self.keys.agent_keys.set(false);
         self.cursor.hide();
         self.cursor_off();
-        self.border.hide();
+        self.glows.clear();
         self.border_off();
         self.arrows_off();
         self.backgrounds.clear();
@@ -1183,6 +1305,8 @@ impl WebCtl {
         if let Some(mut b) = self.backend.take() {
             b.close_all();
         }
+        // A browser kept for reuse or still closing goes with the window (rule 1788).
+        flare_web::host::drop_engines();
         // The Mac's engine is the process's and outlives an idle host: it shuts down here even with no host left
         // (rule 1156).
         #[cfg(target_os = "macos")]
@@ -1445,6 +1569,8 @@ impl WebCtl {
         let shown = self.shown_tab.clone();
         let phase = self.phase;
         let bounds = self.bounds.clone();
+        // The browser's own file picker only for the person's page on screen (rule 1781).
+        self.sync_native_ui();
         let Some(b) = self.backend.as_mut() else {
             return;
         };
@@ -1484,15 +1610,19 @@ impl WebCtl {
         if self.closed {
             return;
         }
+        let opened_at = self.now_ms();
         self.tabs.insert(
             tab.to_string(),
             TabWeb {
                 url: url.to_string(),
+                going: Some(url.to_string()),
+                opened_at,
                 app_host: app.as_ref().map(|a| a.host.clone()),
                 source: app.as_ref().and_then(|a| a.source.clone()),
                 ..TabWeb::default()
             },
         );
+        // A page opened in a turn is dark until the agent acts on it (its own open pulses the glow, `agent_pulse`).
         match self.backend() {
             Some(b) => match app {
                 Some(a) => b.open_app(tab, a, rect, visible),
@@ -1613,9 +1743,18 @@ impl WebCtl {
     /// tab had a page (its browser view is the caller's to close).
     fn forget_tab(&mut self, tab: &str) -> bool {
         self.arrows_tab_gone(tab);
+        // Its page's dialogs are let go (the window's dialog follows at its next refresh).
+        self.drop_dialogs(tab);
         let Some(t) = self.tabs.remove(tab) else {
             return false;
         };
+        // A page opened here later starts with no file picker of the browser's own, as `TabWeb::native_ok` does (the
+        // agent may be the one that opens it, rule 1781).
+        if t.native_ok
+            && let Some(b) = self.backend.as_mut()
+        {
+            b.allow_native_ui(tab, false);
+        }
         // Kept, not removed: the browser may still answer, and that answer has to be dropped here too.
         for ask in self.selection_asks.values_mut() {
             if ask.tab == tab {
@@ -1635,8 +1774,9 @@ impl WebCtl {
             self.cursor.hide();
             self.cursor_off();
         }
+        self.glows.remove(tab);
+        self.gate.forget(tab);
         if self.border_tab.as_deref() == Some(tab) {
-            self.border.hide();
             self.border_off();
         }
         if let Some(p) = t.probe {
@@ -2100,6 +2240,7 @@ impl WebCtl {
         if let Some(t) = self.tabs.get_mut(tab) {
             t.notice.clear();
             t.url = url.to_string();
+            t.going = Some(url.to_string());
         }
         if self.tabs.contains_key(tab)
             && let Some(b) = self.backend()
@@ -2151,8 +2292,9 @@ impl WebCtl {
         reply: Sender<Result<Value, CtlError>>,
         deadline: Instant,
         url: &str,
+        agent: Option<String>,
     ) {
-        self.wait_for_load_then(tab, reply, deadline, url, false);
+        self.wait_for_load_then(tab, reply, deadline, url, false, agent);
     }
 
     /// [`WebCtl::wait_for_load`], and for a `diagram` the answer is the page's own word on whether the
@@ -2164,6 +2306,7 @@ impl WebCtl {
         deadline: Instant,
         url: &str,
         diagram: bool,
+        agent: Option<String>,
     ) {
         let Some(t) = self.tabs.get_mut(tab) else {
             let _ = reply.send(Err(CtlError::new(
@@ -2179,6 +2322,8 @@ impl WebCtl {
             nav: None,
             diagram,
             from: t.url.clone(),
+            told: None,
+            agent,
         };
         if let Some(old) = t.pending.replace(pending) {
             let _ = old.reply.send(Err(CtlError::new(
@@ -2374,24 +2519,22 @@ impl WebCtl {
         let on_screen = self.cursor_on(tab);
         let still = !(self.motion)();
         self.cursor.set_still(still);
-        self.border.set_still(still);
+        // A dialog on the page: the call answers it, or is told about it, at once (rule 1781).
+        if self.agent_meets_dialog(tab, &op, &reply) {
+            return;
+        }
+        // Control+P and Control+Shift+P open the browser's print window, which nothing could answer (rule 1781).
+        if dialogs::prints(&op) {
+            say(dialogs::PRINT_AGENT);
+            return;
+        }
+        if let Some(why) = self.not_usable(tab, now) {
+            say(&why);
+            return;
+        }
         let Some(t) = self.tabs.get_mut(tab) else {
-            // The tab has a web panel (the caller checked) but its page is not made: its tab is behind.
-            say("the page is not ready yet; try again in a moment");
             return;
         };
-        if let Some((why, missing)) = &t.failed {
-            say(&if *missing {
-                format!("the WebView2 Runtime is not installed ({RUNTIME_URL})")
-            } else {
-                format!("the web view could not be made: {why}")
-            });
-            return;
-        }
-        if !t.ready {
-            say("the page is not ready yet; try again in a moment");
-            return;
-        }
         if t.agent.is_some() {
             say("another browser call is still running on this page; wait for it");
             return;
@@ -2436,6 +2579,8 @@ impl WebCtl {
         t.hold = None;
         flush_button_edges();
         self.refresh_key_flags();
+        // The call is part of a turn (one starts if none is on), and the glow grows while it runs.
+        self.glow_request(tab, now, false);
         self.ensure_agent_timer();
         // A page that is not on screen paints while the agent works on it (issue #120).
         self.update_parked();
@@ -2450,19 +2595,14 @@ impl WebCtl {
         let point = self
             .tabs
             .get_mut(tab)
-            .and_then(|t| t.agent.as_mut().map(|a| (a, t.doc)))
-            .and_then(|(a, doc)| a.job.take_point().map(|p| (p, a.label.clone(), doc)));
-        if let Some((p, label, doc)) = point {
+            .and_then(|t| t.agent.as_mut())
+            .and_then(|a| a.job.take_point().map(|p| (p, a.label.clone())));
+        if let Some((p, label)) = point {
             let mut glide = 0;
             if self.cursor_on(tab) {
                 if self.cursor_tab.as_deref() != Some(tab) {
                     self.cursor.hide();
                 }
-                // A spot it rested at on the page before a navigation is no place to glide from.
-                if self.cursor_doc != doc && !self.cursor.shown() {
-                    self.cursor.forget();
-                }
-                self.cursor_doc = doc;
                 self.cursor_tab = Some(tab.to_string());
                 self.cursor_label = label;
                 glide = self.cursor.point(p, now);
@@ -2515,21 +2655,127 @@ impl WebCtl {
             self.cursor_shell.hide();
         }
         self.cursor_client = None;
-        if !self.cursor.shown() && !self.cursor.remembers() {
+        if !self.cursor.shown() {
             self.cursor_tab = None;
         }
     }
 
-    /// The border's window comes off the screen (its state is the caller's).
+    /// The glow's windows come off the screen (the turn's state stays).
     fn border_off(&mut self) {
-        if self.border_last.take().is_some() {
+        if std::mem::take(&mut self.border_up) {
             self.border_shell.hide();
         }
+        self.border_shown = false;
         self.border_client = None;
-        if !self.border.shown() {
-            self.border_tab = None;
-            // The glow's bands are not kept while nothing draws them.
-            self.border_bmp = None;
+        self.border_tab = None;
+    }
+
+    /// Seconds on the agent's clock, the glow's.
+    fn glow_now(now_ms: u64) -> f64 {
+        now_ms as f64 / 1000.0
+    }
+
+    /// A browser call on the tab's page (`instant`: one answered at once, navigate or open): the glow comes in (the
+    /// turn's first call lights it, Max 2026-12-09; with no turn on, one starts), and it grows while the call runs, or
+    /// pulses for a moment.
+    fn glow_request(&mut self, tab: &str, now: u64, instant: bool) {
+        self.gate.act(tab, now);
+        let reduced = !(self.motion)();
+        let busy = self.tabs.get(tab).is_some_and(|t| t.agent.is_some());
+        let s = Self::glow_now(now);
+        let g = self
+            .glows
+            .entry(tab.to_string())
+            .or_insert_with(|| TurnGlow {
+                glow: Glow::new(reduced),
+                look: None,
+            });
+        g.glow.set_reduced(reduced);
+        g.glow.request(s, instant);
+        g.look = g.glow.frame(s, busy);
+    }
+
+    /// `browser.open` or `browser.navigate` reached the tab's page: the glow pulses (a turn starts if none is on).
+    pub fn agent_pulse(&mut self, tab: &str) {
+        let now = self.now_ms();
+        self.glow_request(tab, now, true);
+        self.ensure_agent_timer();
+        self.update_cursor();
+    }
+
+    /// `browser_state` from the agent: a look at the panel, not an action on the page. It pulses a glow already on
+    /// and never lights a dark one (Max, 2026-12-09: the turn has to act on the page).
+    pub fn agent_glance(&mut self, tab: &str) {
+        if self.glows.get(tab).is_some_and(|g| g.glow.on()) {
+            self.agent_pulse(tab);
+        }
+    }
+
+    /// The tabs whose agent is in a turn, as the hub says (the prompt to the stop). Max, 2026-12-09: a turn starts
+    /// dark (a glow still on from a call with no turn leaves), its first browser call on the page lights the glow
+    /// ([`WebCtl::glow_request`]), and the stop takes it out. Only the changes count.
+    pub fn set_turns(&mut self, turns: &Turns) {
+        let now = self.now_ms();
+        let change = self.gate.set(now, turns);
+        if change == Default::default() {
+            return;
+        }
+        let s = Self::glow_now(now);
+        for tab in &change.ended {
+            if let Some(g) = self.glows.get_mut(tab) {
+                g.glow.turn_stop(s, "stop");
+            }
+        }
+        let reduced = !(self.motion)();
+        for tab in &change.began {
+            if self.gate.lit(tab, now) {
+                // The turn has already acted (it is back after a gap, or its call came just before the prompt).
+                let g = self.glows.entry(tab.clone()).or_insert_with(|| TurnGlow {
+                    glow: Glow::new(reduced),
+                    look: None,
+                });
+                g.glow.turn_start(s);
+            } else if let Some(g) = self.glows.get_mut(tab) {
+                g.glow.turn_stop(s, "turn");
+            }
+        }
+        self.step_glows(now);
+        if self.glows.values().any(|g| g.glow.visible()) {
+            self.ensure_agent_timer();
+        }
+        self.update_cursor();
+    }
+
+    /// One frame of every tab's glow: each moves on (grown while its tab's call runs); a glow that is gone is let go,
+    /// and the pointer goes with its turn.
+    fn step_glows(&mut self, now: u64) {
+        let s = Self::glow_now(now);
+        // A turn held after it left the hub's set with no stop said ends when its hold runs out.
+        for tab in self.gate.expire(now) {
+            if let Some(g) = self.glows.get_mut(&tab) {
+                g.glow.turn_stop(s, "stop");
+            }
+        }
+        let mut gone = Vec::new();
+        for (tab, g) in self.glows.iter_mut() {
+            // A turn the hooks still say is on does not end for a minute with no browser call (the agent may code for
+            // longer); the idle end is for a turn no hook tells of.
+            if self.gate.in_turn(tab, now) && g.glow.on() {
+                g.glow.turn_start(s);
+            }
+            let busy = self.tabs.get(tab).is_some_and(|t| t.agent.is_some());
+            g.look = g.glow.frame(s, busy);
+            if g.look.is_none() {
+                gone.push(tab.clone());
+            }
+        }
+        for tab in gone {
+            self.glows.remove(&tab);
+        }
+        if let Some(t) = &self.cursor_tab
+            && !self.glows.get(t).is_some_and(|g| g.glow.on())
+        {
+            self.cursor.hide();
         }
     }
 
@@ -2540,146 +2786,153 @@ impl WebCtl {
         })
     }
 
-    /// Draws the border round the page in front while the agent uses it, fading once it does not; a
-    /// frame that is the same as the last is not drawn again, and a fade only changes the opacity.
+    /// Draws the glow round the page in front for its tab's turn, a new frame of it each tick (Flare Browser's
+    /// look); off the screen while the page is not live in front or the splitter is held.
     fn update_border(&mut self, now: u64) {
         let place = match (&self.shown_tab, &self.bounds) {
             (Some(t), Some((bt, r))) if t == bt && self.cursor_on(t) => Some((t.clone(), *r)),
             _ => None,
         };
         let Some((tab, rect)) = place else {
-            self.border.hide();
             self.border_off();
             return;
         };
-        if self.border_tab.as_deref() != Some(tab.as_str()) {
-            self.border.hide();
-        }
-        if self.agent_active(&tab, now) {
-            self.border.show();
-            self.border_tab = Some(tab);
-        } else {
-            self.border.fade(now);
-        }
-        let Some(a) = self.border.frame(now) else {
+        let Some(look) = self.glows.get(&tab).and_then(|g| g.look) else {
             self.border_off();
             return;
         };
         if self.splitting {
-            // The person is moving the splitter: a glow rebuilt for every step would cost the drag its frames.
-            // It is back, at the page's new size, once the splitter is let go.
-            if self.border_last.take().is_some() {
-                self.border_shell.hide();
-            }
-            self.border_client = None;
+            // The person is moving the splitter: a glow painted for every step would cost the drag its frames. It is
+            // back, at the page's new size, once the splitter is let go and the size settles.
+            self.border_off();
             return;
-        }
-        let alpha = (a * 255.0).round().clamp(0.0, 255.0) as u8;
-        let scale_key = (self.scale.clamp(0.5, 4.0) * 100.0).round() as u32;
-        let size = (rect.w, rect.h, scale_key);
-        if self.border_bmp.as_ref().is_none_or(|(k, _)| *k != size) {
-            let bmp = edge_glow(
-                rect.w.max(0) as u32,
-                rect.h.max(0) as u32,
-                f64::from(scale_key) / 100.0,
-            );
-            self.border_bmp = Some((size, bmp));
-            self.border_last = None;
         }
         let (ox, oy) = self.hwnd.map_or((0, 0), client_origin);
-        let key = (ox + rect.x, oy + rect.y, rect.w, rect.h);
-        self.border_client = Some(rect);
-        match self.border_last {
-            Some((k, was)) if k == key && was == alpha => return,
-            Some((k, _)) if k == key && self.border_shell.set_alpha(alpha) => {
-                self.border_last = Some((key, alpha));
-                return;
-            }
-            _ => {}
-        }
-        let Some((_, bmp)) = self.border_bmp.as_ref() else {
-            return;
-        };
-        let shown = self.border_shell.show_at(key.0, key.1, bmp, alpha);
-        self.border_last = shown.then_some((key, alpha));
+        self.border_up = true;
+        let shown = self.border_shell.frame(
+            (ox + rect.x, oy + rect.y),
+            (rect.w, rect.h),
+            self.scale,
+            &look,
+            Self::glow_now(now),
+        );
+        self.border_shown = shown;
+        self.border_client = shown.then_some(rect);
+        self.border_tab = Some(tab);
     }
 
-    /// Draws the cursor as it is now, where the page is now; a frame that is the same as the last is not
-    /// drawn again. It fades once its tab has neither a call nor a hold.
+    /// Draws the pointer as it is now, where the page is now, cut to the page; a frame that is the same as the last is
+    /// not drawn again. It shows while its tab's turn is on.
     fn update_cursor(&mut self) {
         let now = self.now_ms();
+        // A glow that rested while its page was out of sight moves again once the page is back in front, caught up
+        // to the clock first (a turn that ended meanwhile is not drawn for one frame).
+        if self.glow_needs_tick() && !crate::timer_registry::running(AGENT_TIMER) {
+            self.step_glows(now);
+            self.ensure_agent_timer();
+        }
         self.update_arrows();
         self.update_border(now);
         let place = match &self.cursor_tab {
-            Some(t) if self.cursor_on(t) => self.bounds.as_ref().map(|(t, r)| (t.clone(), *r)),
+            Some(t) if self.cursor_on(t) && self.glows.get(t).is_some_and(|g| g.glow.on()) => {
+                self.bounds.as_ref().map(|(t, r)| (t.clone(), *r))
+            }
             _ => None,
         };
-        let Some((tab, rect)) = place else {
-            self.cursor.hide();
+        let Some((_, rect)) = place else {
             self.cursor_off();
             return;
         };
-        if !self.agent_active(&tab, now) {
-            self.cursor.fade(now);
-        }
         let Some(f) = self.cursor.frame(now) else {
             self.cursor_off();
             return;
         };
         // CSS pixels of the viewport onto the page's rectangle (its zoom included), then onto the screen.
-        let cx = rect.x + (f.at.x * f64::from(rect.w) / f.at.vp_w.max(1.0)).round() as i32;
-        let cy = rect.y + (f.at.y * f64::from(rect.h) / f.at.vp_h.max(1.0)).round() as i32;
-        let (ox, oy) = self.hwnd.map_or((0, 0), client_origin);
-        let (sx, sy) = (ox + cx, oy + cy);
-        let alpha = (f.alpha * 255.0).round().clamp(0.0, 255.0) as u8;
-        let scale_key = (self.scale.clamp(0.5, 4.0) * 100.0).round() as u32;
+        let dx = (f.at.x * f64::from(rect.w) / f.at.vp_w.max(1.0)).round() as i32;
+        let dy = (f.at.y * f64::from(rect.h) / f.at.vp_h.max(1.0)).round() as i32;
+        let (cx, cy) = (rect.x + dx, rect.y + dy);
+        self.cursor_client = Some((cx, cy));
+        let scale = self.scale;
         let tag = cursor_tag(&self.cursor_label);
         if self
-            .cursor_art
+            .pointer_art
             .as_ref()
-            .is_none_or(|(k, t, _, _)| *k != scale_key || *t != tag)
+            .is_none_or(|(b, t, _, _)| *b != scale.to_bits() || *t != tag)
         {
-            let art = CursorArt::new(f64::from(scale_key) / 100.0, &tag);
-            let plain = art.frame(&[]);
-            self.cursor_art = Some((scale_key, tag, art, plain));
-            self.cursor_last = self.cursor_last.map(|_| (i32::MIN, 0, 0, true));
+            let arrow = agent_glow::arrow(scale);
+            let chip = label_bubble(scale, &tag);
+            self.pointer_art = Some((scale.to_bits(), tag, arrow, chip));
+            self.pointer_pic = None;
+            self.cursor_last = None;
         }
-        let rippling = !f.ripples.is_empty();
-        let key = (sx, sy, alpha, rippling);
-        self.cursor_client = Some((cx, cy));
-        if self.cursor_last == Some(key) && !rippling {
-            return;
+        // The ripples in 60 steps each: as smooth as the frames, and an unchanged step is not drawn again.
+        let steps: Vec<u32> = f
+            .ripples
+            .iter()
+            .map(|k| (k.clamp(0.0, 1.0) * 60.0).round() as u32)
+            .collect();
+        if self
+            .pointer_pic
+            .as_ref()
+            .is_none_or(|(s, _, _)| *s != steps)
+        {
+            let Some((_, _, arrow, chip)) = self.pointer_art.as_ref() else {
+                return;
+            };
+            let ks: Vec<f64> = steps.iter().map(|s| f64::from(*s) / 60.0).collect();
+            let (pic, tip) = agent_glow::pointer_pic_with(scale, arrow, chip.as_ref(), &ks);
+            self.pointer_pic = Some((steps.clone(), pic, tip));
         }
-        let Some((_, _, art, plain)) = self.cursor_art.as_ref() else {
+        let Some((_, pic, tip)) = self.pointer_pic.as_ref() else {
             return;
         };
-        let shown = if rippling {
-            self.cursor_shell
-                .show_at(sx, sy, &art.frame(&f.ripples), alpha)
-        } else {
-            self.cursor_shell.show_at(sx, sy, plain, alpha)
+        // The picture's corner from the page's corner, and the part of it inside the page (the pointer near an edge
+        // would show over the terminal panel or outside the window).
+        let rel = (dx - tip.0, dy - tip.1);
+        let Some(crop) = agent_glow::clip_to_area(rel, (pic.w, pic.h), (rect.w, rect.h)) else {
+            if self.cursor_last.take().is_some() {
+                self.cursor_shell.hide();
+            }
+            return;
         };
+        let (ox, oy) = self.hwnd.map_or((0, 0), client_origin);
+        let (sx, sy) = (ox + cx, oy + cy);
+        let key = ((sx, sy), crop, steps);
+        if self.cursor_last.as_ref() == Some(&key) {
+            return;
+        }
+        let part = pic.crop(crop.0, crop.1, crop.2, crop.3);
+        let bmp = CursorBitmap::from_pic(part, (tip.0 - crop.0, tip.1 - crop.1));
+        let shown = self.cursor_shell.show_at(sx, sy, &bmp, 255);
         self.cursor_last = shown.then_some(key);
     }
 
-    /// The agent's cursor as the e2e reads it: drawn or not, its tip in client pixels, its tag, how many
-    /// presses rippled, whether a spot is kept for the next glide, and the border round the page (drawn
-    /// or not, its rectangle in client pixels, its opacity).
+    /// The agent's pointer as the e2e reads it: drawn or not, its tip in client pixels, its tag, how many presses it
+    /// showed and points it went to, and the glow round the page (drawn or not, its rectangle in client pixels, its
+    /// opacity and level 0..255, whether the turn is on, how many turns began and why the last one ended).
     pub fn cursor_probe(&self) -> Value {
         let rec = flare_win::agent_cursor::recorded();
         let brec = flare_win::agent_cursor::recorded_border();
+        let tab = self.shown_tab.as_deref().unwrap_or_default();
+        let g = self.glows.get(tab);
+        let byte = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
         json!({
             "shown": self.cursor_last.is_some(),
             "client": self.cursor_client.map(|(x, y)| json!([x, y])),
             "tag": self.cursor_tab.as_ref().map(|_| cursor_tag(&self.cursor_label)),
             "presses": self.cursor.presses(),
-            "remembers": self.cursor.remembers(),
+            "moves": self.cursor.moves(),
             "recorded": {"shown": rec.shown, "x": rec.x, "y": rec.y, "alpha": rec.alpha, "draws": rec.draws},
             "border": {
-                "shown": self.border_last.is_some(),
+                "shown": self.border_shown,
                 "client": self.border_client.map(|r| json!([r.x, r.y, r.w, r.h])),
-                "alpha": self.border_last.map(|(_, a)| a),
-                "recorded": {"shown": brec.shown, "w": brec.w, "h": brec.h, "alpha": brec.alpha, "draws": brec.draws},
+                "alpha": g.and_then(|g| g.look).map(|l| byte(l.opacity)),
+                "level": g.and_then(|g| g.look).map(|l| byte(l.level)),
+                "on": g.is_some_and(|g| g.glow.on()),
+                "turns": g.map_or(0, |g| g.glow.turns()),
+                "ended": g.map(|g| g.glow.ended()),
+                "recorded": {"shown": brec.shown, "w": brec.w, "h": brec.h, "alpha": brec.alpha, "level": brec.level, "draws": brec.draws},
+                "windows": self.border_shell.facts(),
             },
         })
     }
@@ -2717,11 +2970,11 @@ impl WebCtl {
             if self.cursor_tab.as_deref() == Some(tab) {
                 self.cursor.hide();
             }
-            if self.border_tab.as_deref() == Some(tab) {
-                self.border.hide();
-            }
+            t.agent_owns_until = 0;
         } else {
             t.hold = Some((a.label.clone(), now + AGENT_HOLD_MS));
+            t.agent_owns_until = now + dialogs::AGENT_OWNS_MS;
+            t.agent_label = Some(a.label.clone());
         }
         // What the page does next (in its next frames) still happens if it is not on screen.
         t.awake_until = now + PARK_AWAKE_MS;
@@ -2730,7 +2983,23 @@ impl WebCtl {
         if a.job.op() == "look"
             && let Ok(v) = result.as_mut()
         {
+            // A navigation that has not committed: the look read the old document, and says where the page is going.
+            if let Some(to) = self
+                .tabs
+                .get(tab)
+                .and_then(|t| t.going.clone())
+                .filter(|to| v["url"].as_str() != Some(to.as_str()))
+                && let Some(o) = v.as_object_mut()
+            {
+                o.insert("navigating_to".into(), Value::String(to));
+            }
             self.look_gets_arrow(tab, v);
+            // What Flare kept from the page meanwhile (rule 1781), once.
+            if let Some(note) = self.tabs.get_mut(tab).and_then(|t| t.agent_note.take())
+                && let Some(o) = v.as_object_mut()
+            {
+                o.insert("flare_note".into(), json!(note));
+            }
         }
         let _ = a.reply.send(result.map_err(ctl_error));
         self.refresh_key_flags();
@@ -2746,15 +3015,17 @@ impl WebCtl {
         } else if let Some(t) = self.tabs.get_mut(&tab) {
             t.hold = None;
         }
-        // The person's own input takes the cursor, the border and the agent's arrow away at once, and ends the hold.
+        // A dialog held for the agent is the person's now (rule 1781).
+        self.person_takes_dialogs(&tab);
+        // The person's own input takes the pointer and the agent's arrow away at once, and ends the hold. The turn's
+        // glow stays (Flare Browser's: only the turn's end takes it), back at rest now that no call runs; the pointer
+        // comes in again with the agent's next call.
         self.arrows_user_input(&tab);
         if self.cursor_tab.as_deref() == Some(tab.as_str()) {
             self.cursor.hide();
         }
-        if self.border_tab.as_deref() == Some(tab.as_str()) {
-            self.border.hide();
-        }
         self.update_cursor();
+        self.sync_native_ui();
     }
 
     /// One turn of the agent timer. False when nothing is left for it to watch.
@@ -2778,6 +3049,19 @@ impl WebCtl {
             && self.tabs.get(&tab).is_some_and(|t| t.agent.is_some())
             && self.phase == Phase::Live
             && real_key_pressed()
+        {
+            self.user_input();
+        }
+        // The person's click or key on a page frozen by a dialog held for the agent: it is the person's to answer.
+        if let (Some(hwnd), Some((tab, rect)), false) =
+            (self.hwnd, self.bounds.clone(), self.splitting)
+            && self
+                .tabs
+                .get(&tab)
+                .is_some_and(|t| t.agent.is_none() && t.dialogs.first().is_some_and(|d| d.agent))
+            && self.shown_tab.as_deref() == Some(tab.as_str())
+            && self.phase == Phase::Live
+            && (real_button_down_over(hwnd, &rect) || (self.has_focus && real_key_pressed()))
         {
             self.user_input();
         }
@@ -2814,13 +3098,32 @@ impl WebCtl {
             }
         }
         self.arrows_tick(now);
+        let dialogs = self.dialogs_tick(now);
         self.update_parked();
+        self.step_glows(now);
         self.update_cursor();
-        self.agent_busy()
+        dialogs
+            || self.agent_busy()
             || self.arrows_busy()
             || self.tabs.values().any(|t| t.hold.is_some() || t.parked)
-            || self.cursor.shown()
-            || self.border.shown()
+            || self.cursor.needs_tick(now)
+            || self.glow_needs_tick()
+    }
+
+    /// Does a glow need the timer: the one of the page in front while it can be drawn (live, the window not
+    /// minimised, the splitter not held), or one still fading out. A glow out of sight rests: its model works the
+    /// frame out from the clock, so it catches up when its page is back in front (`update_cursor` starts the timer
+    /// again then). A long turn with Flare minimised or the page behind no longer wakes the UI thread every frame.
+    fn glow_needs_tick(&self) -> bool {
+        let front = self
+            .shown_tab
+            .as_deref()
+            .is_some_and(|t| !self.splitting && self.cursor_on(t) && self.glows.contains_key(t));
+        front
+            || self
+                .glows
+                .values()
+                .any(|g| !g.glow.on() && g.glow.visible())
     }
 
     /// A DevTools call answered.
@@ -2829,7 +3132,13 @@ impl WebCtl {
         let Some(t) = self.tabs.get_mut(tab) else {
             return;
         };
-        let (url, title) = (t.url.clone(), t.title.clone());
+        // A look reports the document the page shows, not an address it is still on its way to (rule 1789).
+        let url = if t.committed.is_empty() {
+            t.url.clone()
+        } else {
+            t.committed.clone()
+        };
+        let title = t.title.clone();
         let Some(a) = t.agent.as_mut() else {
             return;
         };
@@ -3005,6 +3314,15 @@ impl WebCtl {
     // ---- the browser's messages --------------------------------------------------------------------------
 
     pub fn on_msg(&mut self, app: &AppWindow, msg: WebMsg) -> Vec<WebOut> {
+        let mut out = self.on_msg_inner(app, msg);
+        // A dialog held for the agent went to the person: the window shows it (rule 1781).
+        if std::mem::take(&mut self.dialogs_moved) {
+            out.push(WebOut::PageDialog);
+        }
+        out
+    }
+
+    fn on_msg_inner(&mut self, app: &AppWindow, msg: WebMsg) -> Vec<WebOut> {
         match msg {
             WebMsg::Event(e) => self.on_event(app, e),
             WebMsg::Decoded { tab, token, image } => {
@@ -3141,6 +3459,9 @@ impl WebCtl {
             WebEvent::Pump => {
                 if let Some(b) = self.backend.as_mut() {
                     b.pump();
+                } else {
+                    // No host is left to let go of a browser kept or closing past its time (rule 1788).
+                    let _ = flare_web::host::sweep_engines();
                 }
                 // A backend that draws off screen (macOS) painted in its turn; Windows has no picture.
                 self.show_live_frame(app);
@@ -3167,6 +3488,7 @@ impl WebCtl {
                 self.end_probe(&tab, "the web view could not be made");
                 if let Some(t) = self.tabs.get_mut(&tab) {
                     t.failed = Some((why.clone(), missing_runtime));
+                    t.lost = false;
                     if let Some(p) = t.pending.take() {
                         let msg = if missing_runtime {
                             format!("the WebView2 Runtime is not installed ({RUNTIME_URL})")
@@ -3204,6 +3526,8 @@ impl WebCtl {
                     {
                         p.nav = Some(nav);
                     }
+                    // Not committed yet: the old document still shows until the new one's address changes.
+                    t.going = Some(url.clone());
                     t.url = url;
                 }
                 // A new document: the arrows on the old one point at nothing now.
@@ -3225,8 +3549,18 @@ impl WebCtl {
                     if latest {
                         t.loading = false;
                     }
+                    // Only the end of the newest navigation ends where the page is going: the browser says an older
+                    // one was cancelled after the newer one began, and a call's own may not have begun yet.
+                    if t.started_nav.is_none_or(|n| n == nav)
+                        && t.pending
+                            .as_ref()
+                            .is_none_or(|p| p.url.is_empty() || p.nav == Some(nav))
+                    {
+                        t.going = None;
+                    }
                     if !url.is_empty() {
                         t.url = url.clone();
+                        t.committed = url.clone();
                     }
                     // The page's own latest navigation could not reach its site (`youtube` typed as an address):
                     // the address field says so, as a refused navigation does. The next load clears it.
@@ -3245,13 +3579,25 @@ impl WebCtl {
                         status,
                     };
                     t.last = Some(settled.clone());
-                    if t.pending.as_ref().is_some_and(|p| p.nav == Some(nav)) {
+                    // A cancelled sign-in ends its navigation twice: the site's "sign in" first, then the one the
+                    // browser gave up. Only then can the agent's next navigation start without being cut off.
+                    let between = settled.status == dialogs::AUTH_REQUIRED;
+                    if t.pending
+                        .as_ref()
+                        .is_some_and(|p| p.nav == Some(nav) && !(between && p.told.is_some()))
+                    {
                         let p = t.pending.take().expect("checked just above");
                         // A call whose caller has given up (past its deadline) is let go.
                         if Instant::now() <= p.deadline {
                             if p.diagram && ok {
                                 // Loaded is not drawn: the page is asked, and its answer is the call's.
                                 diagram_ask = Some((tab.clone(), p.reply, settled));
+                            } else if let Some((words, _)) = p.told {
+                                out.push(WebOut::Settle {
+                                    reply: p.reply,
+                                    tab: tab.clone(),
+                                    result: Err(CtlError::new(code::UNAVAILABLE, words)),
+                                });
                             } else if p.diagram {
                                 out.push(WebOut::Settle {
                                     reply: p.reply,
@@ -3283,6 +3629,8 @@ impl WebCtl {
                     && !url.is_empty()
                 {
                     t.url = url.clone();
+                    t.committed = url.clone();
+                    t.going = None;
                     // A new document: the last page's title is not its title (a page with none, a sound file,
                     // would wear it). Its own title follows as a title change, or when its load ends.
                     if !t.title.is_empty() {
@@ -3300,6 +3648,10 @@ impl WebCtl {
                     && !url.is_empty()
                 {
                     t.url.clone_from(&url);
+                    t.committed.clone_from(&url);
+                    if t.going.as_deref() == Some(url.as_str()) {
+                        t.going = None;
+                    }
                     // No navigation is raised for it: a call that sent the page to exactly this address
                     // (a `#fragment` of the page it is on) is answered here, and so is a back, forward or reload
                     // (no address) that stepped through the history inside one document.
@@ -3371,6 +3723,7 @@ impl WebCtl {
                     let shown: String = url.chars().take(60).collect();
                     t.notice = format!("Not opened here: {shown}");
                     t.loading = false;
+                    t.going = None;
                     // A call waiting for a page that was sent somewhere it may not go is answered.
                     if let Some(p) = t.pending.take() {
                         out.push(WebOut::Settle {
@@ -3390,6 +3743,21 @@ impl WebCtl {
                 scheme,
                 site,
             } => out.extend(self.app_link(&tab, uri, scheme, site)),
+            WebEvent::Dialog {
+                tab,
+                id,
+                kind,
+                message,
+                default,
+                site,
+            } => out.extend(self.page_dialog(&tab, id, kind, &message, &default, site)),
+            WebEvent::DialogGone { tab, id } => out.extend(self.page_dialog_gone(&tab, id)),
+            WebEvent::Withheld {
+                tab,
+                kind,
+                site,
+                popup,
+            } => out.extend(self.withheld(&tab, kind, &site, popup)),
             WebEvent::Still { tab, token, png } => {
                 if self.shown_tab.as_deref() == Some(tab.as_str())
                     && let Some((phase, acts)) = web::captured(self.phase, token)
@@ -3427,17 +3795,12 @@ impl WebCtl {
                 if has && self.tabs.get(&tab).is_some_and(|t| t.agent.is_some()) {
                     self.finish_agent(&tab, Err(Job::interrupted()));
                 }
-            }
-            WebEvent::Gone { tab, why } => {
-                self.fail_view(&tab);
-                self.end_agent(&tab, "the page's process ended");
-                self.end_probe(&tab, "the page's process ended");
-                if let Some(t) = self.tabs.get_mut(&tab) {
-                    t.failed = Some((why, false));
-                    t.loading = false;
+                // The person's page: a dialog of it is theirs from now on (rule 1781).
+                if has {
+                    self.person_takes_dialogs(&tab);
                 }
-                out.push(WebOut::Changed);
             }
+            WebEvent::Gone { tab, why } => out.extend(self.page_gone(&tab, why)),
             WebEvent::Script { id, result } => {
                 if self.fills.remove(&id) {
                     out.push(WebOut::Filled { id, result });
@@ -3638,6 +4001,105 @@ impl WebCtl {
                 message: crate::app_ask::APP_LINK_AGENT_ANSWER.to_string(),
             }),
         );
+        out
+    }
+
+    /// The tab's page went (its process, or its whole browser): every call waiting on it is answered `unavailable` with
+    /// why (rule 1786), and the window takes the dead page off the screen. A plain web page whose browser died is opened
+    /// again by itself at the address it last showed, at most [`REOPEN_MAX`] times in [`REOPEN_WINDOW_MS`]; past that,
+    /// or for a page whose own process ended, it stays failed until `open_page`. A mini-app's or a mod's page is not
+    /// opened here (the mods' glue opens a mod's again itself).
+    fn page_gone(&mut self, tab: &str, why: String) -> Vec<WebOut> {
+        let mut out = Vec::new();
+        let now = self.now_ms();
+        // Its page's dialogs go with it, the one Flare shows the person too (rule 1781).
+        if self.tabs.get(tab).is_some_and(|t| !t.dialogs.is_empty()) {
+            self.drop_dialogs(tab);
+            out.push(WebOut::PageDialog);
+        }
+        self.fail_view(tab);
+        let plain = self.tabs.get(tab).is_some_and(|t| t.app_host.is_none());
+        let browser = flare_web::browser_ended(&why);
+        // Old ones count no more, and a tab closed since leaves nothing here.
+        self.reopens.retain(|_, ats| {
+            ats.retain(|at| now.saturating_sub(*at) < REOPEN_WINDOW_MS);
+            !ats.is_empty()
+        });
+        let recent = self.reopens.entry(tab.to_string()).or_default();
+        let reopen = plain && browser && recent.len() < REOPEN_MAX;
+        let told = if reopen {
+            recent.push(now);
+            format!("{why}; Flare is opening the page again, try again in a moment")
+        } else if plain && browser {
+            format!(
+                "{why} {} times in a minute, so Flare stopped opening it again; open_page opens the page again",
+                recent.len() + 1
+            )
+        } else {
+            format!("{why}; open_page opens the page again")
+        };
+        // Whether the agent was using the page as its browser died: its call running, or its own open or navigate waiting
+        // (a mod's is not the agent's). Read before both are answered.
+        let using = self.tabs.get(tab).and_then(|t| {
+            t.agent
+                .as_ref()
+                .map(|a| a.label.clone())
+                .or_else(|| t.pending.as_ref().and_then(|p| p.agent.clone()))
+        });
+        self.end_agent(tab, &told);
+        self.end_probe(tab, &told);
+        let mut at = None;
+        if let Some(t) = self.tabs.get_mut(tab) {
+            if let Some(p) = t.pending.take() {
+                out.push(WebOut::Settle {
+                    reply: p.reply,
+                    tab: tab.to_string(),
+                    result: Err(CtlError::new(code::UNAVAILABLE, told.clone())),
+                });
+            }
+            t.failed = Some((
+                if reopen || !(plain && browser) {
+                    why
+                } else {
+                    told
+                },
+                false,
+            ));
+            t.lost = true;
+            t.loading = false;
+            t.going = None;
+            // The address it last showed; one that never committed is the one it was opened for.
+            at = Some(if t.committed.is_empty() {
+                t.url.clone()
+            } else {
+                t.committed.clone()
+            });
+        }
+        if reopen && let Some(url) = at.filter(|u| !u.is_empty()) {
+            log::info!("the browser of a web panel ended; its page is opened again");
+            if let Some(b) = self.backend.as_mut() {
+                b.close(tab);
+            }
+            // The page the agent was using is still the agent's once it is back: a dialog it raises as it loads is
+            // not put in front of the person (rules 1781 and 1797).
+            let owner = match using {
+                Some(label) => Some((now + dialogs::AGENT_OWNS_MS, Some(label))),
+                None => self
+                    .tabs
+                    .get(tab)
+                    .map(|t| (t.agent_owns_until, t.agent_label.clone())),
+            };
+            self.replace_tab(tab, &url, None);
+            if let Some((until, label)) = owner
+                && let Some(t) = self.tabs.get_mut(tab)
+            {
+                t.agent_owns_until = until;
+                t.agent_label = label;
+            }
+        }
+        // No page is there to open the browser's own file picker.
+        self.sync_native_ui();
+        out.push(WebOut::Changed);
         out
     }
 
@@ -4212,6 +4674,29 @@ mod web_line_tests {
     }
 
     #[test]
+    fn a_browser_step_and_a_failed_loads_status_and_a_processs_name_are_logged() {
+        let e = WebNote::engine("ready", "web", Some(1234));
+        let l = web_line("", "web", &e).expect("a line");
+        assert_eq!(l.kind, "web-engine");
+        assert!(l.fields.contains(&("step", DiagValue::Str("ready".into()))));
+        assert!(l.fields.contains(&("site", DiagValue::Str("web".into()))));
+        assert!(l.fields.contains(&("ms", DiagValue::Num(1234))));
+        let f = note(NoteKind::LoadFailed, "https://x.example/a?b", "")
+            .detail("unknown")
+            .http(503);
+        let l = web_line("t1", "web", &f).expect("a line");
+        assert!(l.fields.contains(&("http", DiagValue::Num(503))));
+        let p = note(NoteKind::Process, "", "")
+            .detail("browser")
+            .described("Utility: Network Service");
+        let l = web_line("t1", "web", &p).expect("a line");
+        assert!(l.fields.contains(&(
+            "described",
+            DiagValue::Str("Utility: Network Service".into())
+        )));
+    }
+
+    #[test]
     fn a_process_line_says_its_reason_and_a_windows_exit_code() {
         let n = note(NoteKind::Process, "https://x.example/", "")
             .detail("render")
@@ -4242,7 +4727,13 @@ mod web_line_tests {
             NoteKind::Nav,
         ];
         for (i, kind) in kinds.into_iter().enumerate() {
-            let n = note(kind, url, url).detail("word").user(false);
+            // A process's description that is a path or an address is never kept (rule 1790).
+            let n = note(kind, url, url)
+                .detail("word")
+                .user(false)
+                .http(404)
+                .described(url)
+                .described("C:\\Users\\alice\\AppData\\token.dll");
             d.log(web_line("t1", "web", &n).expect("a line"), i as u64);
         }
         let lines = sink.lines();

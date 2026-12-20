@@ -1,6 +1,7 @@
 //! flare-settings: atomic file writes, the debounced file, and the preference store that holds
 //! the settings of the window (tabs, sidebar, new tab, recent and pinned folders).
 
+pub mod accounts;
 pub mod actions;
 pub mod agent_prefs;
 pub mod app_icon;
@@ -22,6 +23,7 @@ pub mod new_tab;
 pub mod page;
 pub mod pages;
 pub mod picker;
+pub mod quick_view;
 pub mod recent_roots;
 pub mod rows;
 pub mod sections;
@@ -30,5 +32,4 @@ pub mod tab_layout;
 pub mod tab_switch;
 pub mod term_prefs;
 pub mod verb;
-pub mod wall;
 pub mod window_colours;

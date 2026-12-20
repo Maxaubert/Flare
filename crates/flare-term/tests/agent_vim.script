@@ -1,0 +1,15 @@
+-- A bracketed paste in vim NORMAL mode (2026-12-15 dictation spec, 5.4): record_the_vim_fixtures_of_codex and _agy, with
+-- vim on in the agent's own settings in the recorder's home. Escape puts it in NORMAL mode; after the paste, Escape and
+-- `i` show INSERT, which proves vim was on (agy shows nothing in NORMAL mode).
+save vim-start
+keys ^[
+sleep 800
+save vim-normal-before
+keys ^[[200~hello world^[[201~
+sleep 1500
+save paste-vim-normal
+keys ^[
+sleep 600
+keys i
+sleep 800
+save vim-insert-after

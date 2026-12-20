@@ -229,7 +229,7 @@ impl AppCtl {
     /// `convo`, `detach`) need a follow, and only `remote.attach` makes one, here.
     pub(super) fn ctl_remote(&mut self, op: CtlOp) -> Result<Value, CtlError> {
         let closed = || CtlError::new(code::NO_TAB, "that tab is closed");
-        let not_running = || CtlError::new(code::UNAVAILABLE, "that tab's shell is not running");
+        let not_running = || CtlError::new(code::UNAVAILABLE, crate::remote_silence::NO_SHELL);
         match op {
             CtlOp::RemoteOpen {
                 folder,
@@ -384,13 +384,20 @@ impl AppCtl {
                 Ok(json!({"tab": tab, "closed": true}))
             }
             CtlOp::RemoteStatus => Ok(json!({"tabs": self.remote_status_tabs()})),
+            CtlOp::RemoteCompact { tab } => {
+                if !self.model.is_hidden(&tab) {
+                    return Err(closed());
+                }
+                let result = self.claude_compact_hidden(&tab);
+                Ok(json!({"tab": tab, "result": result}))
+            }
             CtlOp::RemoteFind { open_id } => {
                 // Rule 1307: until the saved tabs are back, a hidden session that will come back is not in the list
                 // yet; a passing refusal, so the opener asks again and never ends a session that is still coming.
                 if !self.model.restore_done() {
                     return Err(CtlError::new(
                         code::UNAVAILABLE,
-                        "this Flare is still restoring its tabs",
+                        crate::remote_silence::RESTORING,
                     ));
                 }
                 // Only a hidden session answers (rule 1303): the open id is its opener's, and a strip tab has none.
@@ -469,6 +476,9 @@ impl AppCtl {
                     "folder": f.folder,
                     "title": f.title,
                     "sized": sized,
+                    // Rule 1581: the tab's context in use (0 to 100, null while not known). Its key also tells the
+                    // viewer this host answers `remote.compact`: an older host has neither.
+                    "context": (f.agent == Some("claude")).then(|| self.usage.context_of(id)).flatten(),
                 });
                 match TabState::parse(f.state) {
                     Some(TabState::Working) => {
@@ -645,6 +655,30 @@ impl AppCtl {
         }
     }
 
+    /// Rules 1613 and 1614 on the viewer: a remote tab whose machine stopped answering shows no work and no question any
+    /// more (its line is in the terminal), and one that has been silent for long is told once for the machine.
+    pub(crate) fn sync_remote_silence(&mut self) {
+        let news: Vec<(String, flare_term::remote_pty::SilenceNews)> = self
+            .model
+            .state
+            .tabs
+            .iter()
+            .filter(|t| t.remote.is_some())
+            .filter_map(|t| {
+                let n = self.model.remote_live(&t.id)?.take_silence();
+                (n.news || n.tell).then(|| (t.id.clone(), n))
+            })
+            .collect();
+        for (id, n) in news {
+            if n.news {
+                self.hub.on_remote_silent(&id);
+            }
+            if n.tell {
+                self.notify_silence(&id);
+            }
+        }
+    }
+
     /// Remote sessions PR 4 on the viewer (rule 294): a remote tab's link brought the host's status of it. Each remote
     /// tab's newest status is applied once; the hub turns it into marks (question and working, never a copied done).
     /// Rule 1279: the folder the host names (already a safe path, `remote_status::host_folder`) becomes the tab's, so
@@ -669,6 +703,11 @@ impl AppCtl {
         for (id, st) in news {
             self.rconvo.heard(&id, st.host_sized, st.session.is_some());
             self.hub.on_remote_status(&id, &st);
+            if st.compact {
+                self.remote_compact.insert(id.clone(), st.context);
+            } else {
+                self.remote_compact.remove(&id);
+            }
             if let Some(folder) = st
                 .folder
                 .as_deref()

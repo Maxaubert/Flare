@@ -491,73 +491,6 @@ fn pick_seg(ctx: &mut Ctx, app: &mut App, id: &str, want: &[&str]) -> bool {
     row_is(app, id, want)
 }
 
-/// Wheels the pane until `find` says its subject is in view (the same loop `reveal` runs).
-fn bring_into_view(
-    ctx: &mut Ctx,
-    app: &mut App,
-    what: &str,
-    find: &mut dyn FnMut(&mut App) -> Option<(f64, bool)>,
-) -> bool {
-    let (gx, gy, gw, gh) = ui_rect(app, "grid").unwrap_or((0.0, 36.0, 800.0, 600.0));
-    let at = ((gx + gw / 2.0) as f32, (gy + gh / 2.0) as f32);
-    ctx.until(
-        &format!("{what} to be in view"),
-        12_000,
-        &mut || match find(app) {
-            Some((_, true)) => true,
-            Some((y, false)) => {
-                let dy = if y > gy + gh / 2.0 { -160.0 } else { 160.0 };
-                let _ = app.session.call(&Request::Pointer {
-                    x: at.0,
-                    y: at.1,
-                    action: PointerAction::Wheel { dx: 0.0, dy },
-                });
-                false
-            }
-            None => false,
-        },
-    )
-}
-
-/// Picks a theme card by id: the wall is opened so every card is a target, the card is wheeled into
-/// view and pressed (`picker.wall` answers for the wall and its cards).
-fn pick_card_in_view(ctx: &mut Ctx, app: &mut App, id: &str) -> bool {
-    let card_of = |app: &mut App| -> Option<Value> {
-        probe(app, "picker.wall", Value::Null)["cards"]
-            .as_array()?
-            .iter()
-            .find(|c| c["id"] == json!(id))
-            .cloned()
-    };
-    if probe(app, "picker.wall", Value::Null)["expanded"] == json!(false) {
-        bring_into_view(ctx, app, "the wall's toggle", &mut |a| {
-            let w = probe(a, "picker.wall", Value::Null);
-            Some((
-                w["toggle"]["y"].as_f64()?,
-                w["toggle_visible"] == json!(true),
-            ))
-        });
-        if let Some(r) = rect_of(&probe(app, "picker.wall", Value::Null)["toggle"]) {
-            click(app, centre(r));
-        }
-        ctx.until("the wall to open", 4_000, &mut || {
-            probe(app, "picker.wall", Value::Null)["expanded"] == json!(true)
-        });
-    }
-    if !bring_into_view(ctx, app, &format!("the {id} card"), &mut |a| {
-        let c = card_of(a)?;
-        Some((c["rect"]["y"].as_f64()?, c["visible"] == json!(true)))
-    }) {
-        return false;
-    }
-    match card_of(app).and_then(|c| rect_of(&c["rect"])) {
-        Some(r) => {
-            click(app, centre(r));
-            true
-        }
-        None => false,
-    }
-}
 /// PT's `backToFirst`: Settings closed, the first tab in front.
 fn back_to_first(ctx: &mut Ctx, app: &mut App) {
     if settings_open(app) {
@@ -1004,20 +937,24 @@ fn vertical_a(ctx: &mut Ctx, app: &mut App) -> Result<(), String> {
             "and the sidebar a step darker than the terminal ({secondary:?} against {ground:?})"
         ),
     );
+    // Campbell is hidden from the Theme menu since rule 1751: Pitch is the listed black-on-black theme.
     let mut campbell = false;
-    if goto_row(ctx, app, "term-theme") && pick_card_in_view(ctx, app, "campbell") {
-        ctx.until("Campbell's colours", 6_000, &mut || {
+    if super::driver::pick_theme(ctx, app, "pitch") {
+        ctx.until("Pitch's colours", 6_000, &mut || {
             token(&side(app), "ground") != ground
         });
         back_to_first(ctx, app);
         hold(ctx, 300);
         let s3 = side(app);
-        if let Some(sn) = snap(ctx, app, "campbell") {
+        if let Some(sn) = snap(ctx, app, "pitch") {
             campbell = line_on(&sn, num(&s3["nav"]["w"]), token(&s3, "secondary"));
         }
     }
     // PT: run.mjs:2266
-    ctx.ok(campbell, "Campbell, black on black: the same line");
+    ctx.ok(
+        campbell,
+        "Pitch, black on black: the same line (PT reads Campbell, hidden since rule 1751)",
+    );
     // PT: run.mjs:2282. Panel edges: None hides the line, Solid makes it stronger.
     let alpha = |app: &mut App| -> u8 {
         alpha_of_hex(side(app)["theme"]["divider"].as_str().unwrap_or("#000000"))
@@ -1036,10 +973,10 @@ fn vertical_a(ctx: &mut Ctx, app: &mut App) -> Result<(), String> {
     pick_seg(ctx, app, "window-edges", &["hairline"]);
     ctx.ok(
         none == 0 && hair > 0 && solid > hair,
-        format!("the line follows Panel edges: None {none}, Hairline {hair}, Solid {solid}"),
+        format!("the line follows Panel edges: None {none}, Thin {hair}, Solid {solid}"),
     );
     if goto_row(ctx, app, "term-theme") {
-        pick_card_in_view(ctx, app, "pt-default");
+        super::driver::pick_theme(ctx, app, "pt-default");
         hold(ctx, 300);
     }
     back_to_first(ctx, app);
@@ -1186,17 +1123,11 @@ fn vertical_a(ctx: &mut Ctx, app: &mut App) -> Result<(), String> {
     let nav_w = num(&s["nav"]["w"]);
     let k = scale(app);
     let (frame_left, _, _, _) = ui_rect(app, "grid").unwrap_or((0.0, 0.0, 0.0, 0.0));
-    // The rows end under the last card; the empty panel below them must show nothing of the page.
+    // The rows end under the last card; the empty band below them, above the quick view card, must show nothing of the
+    // page.
     let rows_end = BAR_H + 50.0 + (rows(&s).len() as f64) * 50.0 + 12.0;
-    let leak = snap(ctx, app, "settings-narrow").is_some_and(|sn| {
-        let foot = num(&s["window"]["h"]) - 60.0;
-        region_clean(
-            &sn,
-            k,
-            (2.0, rows_end, nav_w - 12.0, foot - rows_end),
-            secondary,
-        )
-    });
+    let leak = snap(ctx, app, "settings-narrow")
+        .is_some_and(|sn| region_clean(&sn, k, (2.0, rows_end, nav_w - 12.0, 16.0), secondary));
     // PT: run.mjs:2371
     ctx.ok(
         opened && leak && frame_left >= num(&s["nav"]["right"]) - 1.0,
@@ -1317,10 +1248,10 @@ fn vertical_a(ctx: &mut Ctx, app: &mut App) -> Result<(), String> {
             let k = scale(app);
             // A question's ring breathes: a picture at its faintest shows too little ink, so each card is
             // looked at over a breath (up to six pictures, 250 ms apart) and counts once it shows its ring
-            // (the Mac runner caught infra's at its low once; rule 1119). Windows looks once, as before.
+            // (the Mac runner caught infra's at its low once, Windows 2 runs in 9 on 2026-12-20; rule 1119).
             let marked = [0usize, 2, 3, 4, 5];
             let mut seen = [false; 5];
-            let tries = if MAC_CAPTION { 6 } else { 1 };
+            let tries = 6;
             for attempt in 0..tries {
                 if let Some(sn) = snap(ctx, app, "side-ring") {
                     for (n, i) in marked.iter().enumerate() {
@@ -1465,13 +1396,20 @@ fn vertical_a(ctx: &mut Ctx, app: &mut App) -> Result<(), String> {
     });
     // PT: run.mjs:2489
     ctx.ok(gone, "and goes when the pointer leaves it");
+    // Issue #383: the zone is 6 px, not Prism Terminal's 24, so 20 px in stays shut and 5 px in opens.
     move_to(app, 60.0, 300.0);
     move_to(app, 20.0, 305.0);
-    let twenty = ctx.until("the pointer 20 px in to show it", 3_000, &mut || {
+    hold(ctx, 400);
+    ctx.ok(
+        side(app)["shown"] == json!(false),
+        "the pointer 20 px in from the left does not show it",
+    );
+    move_to(app, 5.0, 305.0);
+    let five = ctx.until("the pointer 5 px in to show it", 3_000, &mut || {
         side(app)["shown"] == json!(true)
     });
-    // PT: run.mjs:2493
-    ctx.ok(twenty, "the pointer 20 px in from the left shows it");
+    // PT: run.mjs:2493 (there 20 px)
+    ctx.ok(five, "the pointer 5 px in from the left shows it");
     move_to(app, 800.0, 400.0);
     ctx.until("it to go", 3_000, &mut || {
         side(app)["shown"] == json!(false)
@@ -1658,8 +1596,11 @@ fn vertical_b(ctx: &mut Ctx, app: &mut App) -> Result<(), String> {
         ),
     );
     // PT: run.mjs:2600
+    // The sidebar is read just under the last tab: the quick view card takes the space above New tab, and it grows with
+    // its rows.
     let wear = sn.as_ref().is_some_and(|sn| {
-        near(sn.at(dv(nav_w / 2.0, k), dv(500.0, k)), secondary, 8)
+        let bare = dv(last_bottom + 20.0, k);
+        near(sn.at(dv(nav_w / 2.0, k), bare), secondary, 8)
             && near(
                 sn.at(dv(nav_w + 100.0, k), dv(BAR_H / 2.0, k)),
                 secondary,

@@ -16,6 +16,7 @@ use std::thread;
 use std::time::Instant;
 
 use flare_agent::keys::{AgentView, newline_key, word_rubout_key};
+use flare_agent::kinds::AgentKind;
 use flare_render::decor::{Decor, DecorInk};
 use flare_render::hit::{Hit, hit_cell, past_edge_px};
 use flare_render::metrics::CellMetrics;
@@ -167,9 +168,6 @@ pub struct TermDeps {
     pub agent: Rc<dyn AgentView>,
     pub home: String,
     pub dbl: DoubleClick,
-    /// The opt-in "Send right-clicks to programs" setting, read on every right press. Off (the
-    /// default): a right-click opens Flare's menu and sends nothing to the program.
-    pub right_click_reports: Rc<dyn Fn() -> bool>,
 }
 
 /// The front tab as M3's tab model keeps it. `cwd` is the folder a relative file link is read from: the folder
@@ -410,7 +408,6 @@ pub struct TermUi {
     watch_until: u64,
     held: Option<u8>,
     reporting: bool,
-    reported_right: bool,
     reported_middle: bool,
     press: Option<PressInfo>,
     last_cell: Option<(usize, usize)>,
@@ -432,11 +429,16 @@ pub struct TermUi {
     /// "Open previews in Flare" (Surfaces stage 1): a click on a path to a picture or a text file
     /// asks the app to show it in the tab's panel. Set from the setting on every refresh.
     previews: bool,
-    /// "Show thumbnails when hovering image paths": Some only while the setting is on.
+    /// "Show image thumbnails on hover": Some only while the setting is on.
     thumbs: Option<ThumbState>,
     /// Flare's selection over an agent's prompt, and the tab it was made on (rule 1235).
     prompt_sel: Option<(String, PromptSel)>,
+    /// When each tab last logged a prompt box it could not read, per reason (rule 1622), so the diag line stays rare.
+    box_diag: HashMap<(String, pk::Unread), Instant>,
 }
+
+/// The least time between two "the box cannot be read" diag lines of one tab and one reason (rules 1570 and 1622).
+const BOX_DIAG_GAP: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// How often the prompt's selection is looked at while it stands: should the agent's repaint drop the highlight
 /// (the selection guard covers the usual erase), the tick puts it back (rule 1235).
@@ -611,7 +613,6 @@ impl TermUi {
             watch_until: 0,
             held: None,
             reporting: false,
-            reported_right: false,
             reported_middle: false,
             press: None,
             last_cell: None,
@@ -633,6 +634,7 @@ impl TermUi {
             previews: true,
             thumbs: None,
             prompt_sel: None,
+            box_diag: HashMap::new(),
         }
     }
 
@@ -850,7 +852,7 @@ impl TermUi {
         self.previews = on;
     }
 
-    /// "Show thumbnails when hovering image paths". Off drops the state, the memory and any worker's claim on them.
+    /// "Show image thumbnails on hover". Off drops the state, the memory and any worker's claim on them.
     pub fn set_thumbs(&mut self, on: bool) {
         if on == self.thumbs.is_some() {
             return;
@@ -1132,19 +1134,6 @@ impl TermUi {
                 });
                 self.redraw();
             }
-            2 => {
-                let has = tab.handle.with_emu_quiet(|em| em.has_selection());
-                if mouse_owned && !has && (self.deps.right_click_reports)() {
-                    self.reported_right = true;
-                    self.report(
-                        tab,
-                        e,
-                        MouseKind::Press,
-                        Some(MouseButton::Right),
-                        (col, row_c),
-                    );
-                }
-            }
             1 if mouse_owned => {
                 self.reported_middle = true;
                 self.report(
@@ -1304,16 +1293,6 @@ impl TermUi {
                 None
             }
             2 => {
-                if self.reported_right {
-                    self.reported_right = false;
-                    self.report(
-                        tab,
-                        e,
-                        MouseKind::Release,
-                        Some(MouseButton::Right),
-                        (col, row_c),
-                    );
-                }
                 let mut ctx = tab.handle.with_emu_quiet(|em| em.context_at(row_c, col));
                 if !hit.inside {
                     // Off the cells (the strip below the last row, the padding): the menu offers no link (rule 1354).
@@ -1450,7 +1429,7 @@ impl TermUi {
         }
     }
 
-    /// A key for an agent's prompt (rule 1235), called only while agent hotkeys are on and Claude runs in the tab:
+    /// A key for an agent's prompt (rule 1235), called only while agent hotkeys are on and `agent` runs in the tab:
     /// a prompt key acts, and a key over Flare's prompt selection replaces, deletes or cuts it. `None`: the key
     /// goes on its usual way (after any bytes sent here, such as the deletion of the selection it replaces).
     /// `option_as_meta`: the Mac's "Use Option as Meta" (Option+letter is then a Meta key, not text). `os` is the system
@@ -1459,11 +1438,13 @@ impl TermUi {
     pub fn prompt_key(
         &mut self,
         tab: &TabInfo,
+        agent: AgentKind,
         ev: &KeyEvent,
         os: KeyOs,
         shell_os: KeyOs,
         option_as_meta: bool,
     ) -> Option<KeyDone> {
+        let agent = pk::agent_prompt(agent);
         let input = pk::classify(ev, os, option_as_meta);
         match input {
             Input::Ignore => return None,
@@ -1472,27 +1453,33 @@ impl TermUi {
                 return None;
             }
             Input::Key(k @ (PromptKey::PrevMessage | PromptKey::NextMessage)) => {
-                return self.message_key(tab, k == PromptKey::PrevMessage);
+                return self.message_key(tab, agent, k == PromptKey::PrevMessage);
             }
             _ => {}
         }
         let (text, bounds, app_cursor) = tab.handle.with_emu_quiet(|em| {
-            (
-                pk::read_box(&em.prompt_lines(), em.cols()),
-                em.sel_bounds(),
-                em.mode().app_cursor,
-            )
+            let screen = em.prompt_screen();
+            // The shape only when the box is unreadable: what the diag line says (rule 1570).
+            let text = pk::read_prompt(agent, &screen)
+                .map_err(|why| (why, pk::box_shape(&screen.lines), screen.cols));
+            (text, em.sel_bounds(), em.mode().app_cursor)
         });
-        let Some(text) = text else {
-            self.prompt_sel = None;
-            return None;
+        let mut text = match text {
+            Ok(t) => t,
+            Err((why, shape, cols)) => {
+                self.prompt_sel = None;
+                // Typed text goes to a question or a picker all the time: only a prompt key that did nothing counts.
+                if let Input::Key(k) = input {
+                    self.log_unread_box(tab.id, agent, k, why, &shape, cols);
+                }
+                return None;
+            }
         };
         // Flare's own selection, made on this tab over this very text; else one the mouse made in the box.
-        let now_text = text.text();
         let sel = self
             .prompt_sel
             .take()
-            .filter(|(t, s)| t == tab.id && s.text == now_text)
+            .filter(|(t, s)| t == tab.id && text.still(s))
             .map(|(_, s)| s)
             .or_else(|| {
                 let (s, e, block) = bounds?;
@@ -1501,7 +1488,8 @@ impl TermUi {
                     anchor: a,
                     head: b,
                     caret: text.caret,
-                    text: now_text.clone(),
+                    text: text.text(),
+                    whole: false,
                 })
             });
         let plan = pk::plan(input, &text, sel.as_ref(), app_cursor, shell_os);
@@ -1525,17 +1513,59 @@ impl TermUi {
         (!plan.pass).then_some(KeyDone::Handled)
     }
 
+    /// An agent is armed in the tab but its prompt box cannot be read, so the key goes to it as it is (rule 1570).
+    /// One `prompt-box-unread` crumb a minute per tab and reason at most: the reason, the prompt key that was pressed,
+    /// and the shape of the screen's last rows, never their text (rule 1622). A change in Claude Code's box then shows
+    /// in the log, apart from the questions and pickers that are no prompt.
+    fn log_unread_box(
+        &mut self,
+        tab: &str,
+        agent: &pk::AgentPrompt,
+        key: PromptKey,
+        why: pk::Unread,
+        shape: &str,
+        cols: usize,
+    ) {
+        let now = Instant::now();
+        let slot = (tab.to_string(), why);
+        if self
+            .box_diag
+            .get(&slot)
+            .is_some_and(|t| now.duration_since(*t) < BOX_DIAG_GAP)
+        {
+            return;
+        }
+        self.box_diag.insert(slot, now);
+        crate::diag_ctl::crumb(
+            "prompt-box-unread",
+            &[
+                ("agent", crate::diag_ctl::txt(agent.name)),
+                ("why", crate::diag_ctl::txt(why.name())),
+                ("key", crate::diag_ctl::txt(&format!("{key:?}"))),
+                ("shape", crate::diag_ctl::txt(shape)),
+                ("cols", serde_json::Value::from(cols)),
+            ],
+        );
+    }
+
     /// Ctrl+Shift+Up and Down: the view to your previous or next message (`❯` in the first column, the box's own
-    /// row left out). A full-screen agent has no scrollback here: the key is the agent's then.
-    fn message_key(&mut self, tab: &TabInfo, up: bool) -> Option<KeyDone> {
+    /// row left out). A full-screen agent has no scrollback here: the key is the agent's then, and so it is where the
+    /// mark of a sent message is not known (Codex, agy).
+    fn message_key(
+        &mut self,
+        tab: &TabInfo,
+        agent: &'static pk::AgentPrompt,
+        up: bool,
+    ) -> Option<KeyDone> {
+        let mark = agent.message_mark?;
         if tab.handle.mode().alt_screen {
             return None;
         }
         let step = tab.handle.with_emu_quiet(|em| {
             let box_top =
-                pk::read_box(&em.prompt_lines(), em.cols()).map_or(usize::MAX, |t| t.rows.0);
+                pk::read_prompt(agent, &em.prompt_screen()).map_or(usize::MAX, |t| t.rows.0);
             let marks: Vec<usize> = em
-                .marked_rows('\u{276f}')
+                .marked_rows(mark)
                 .into_iter()
                 .filter(|&r| r < box_top)
                 .collect();
@@ -1558,13 +1588,15 @@ impl TermUi {
             self.prompt_sel = None;
             return false;
         };
+        let Some(agent) = self.deps.agent.armed(tab.id).map(pk::agent_prompt) else {
+            self.prompt_sel = None;
+            return false;
+        };
         let (text, has) = tab.handle.with_emu_quiet(|em| {
-            (
-                pk::read_box(&em.prompt_lines(), em.cols()),
-                em.has_selection(),
-            )
+            let text = pk::read_prompt(agent, &em.prompt_screen()).ok();
+            (text, em.has_selection())
         });
-        let Some(text) = text.filter(|t| t.text() == s.text) else {
+        let Some(text) = text.and_then(|mut t| t.still(&s).then_some(t)) else {
             self.prompt_sel = None;
             return false;
         };
@@ -2044,7 +2076,6 @@ mod tests {
     }
     use super::*;
     use crate::openers::{OpenedRecord, RecordingOpeners};
-    use flare_agent::kinds::AgentKind;
     use flare_render::glyph::{FakeGlyphs, GlyphSource};
     use flare_render::hit::SCALES;
     use flare_render::metrics::cell_metrics;
@@ -2143,7 +2174,6 @@ mod tests {
         /// Every `set_thumb` call: the caption and box of a picture going up, None for one coming down.
         thumbs: ThumbCalls,
         agent: Rc<TestAgent>,
-        rcr: Rc<Cell<bool>>,
         g: GridGeom,
         cwd: Option<String>,
         /// The tab's own shell folder (None: read from `cwd`).
@@ -2202,7 +2232,6 @@ mod tests {
             let cursors = Rc::new(RefCell::new(Vec::new()));
             let thumbs = Rc::new(RefCell::new(Vec::new()));
             let agent = Rc::new(TestAgent(Cell::new(None)));
-            let rcr = Rc::new(Cell::new(false));
             let deps = TermDeps {
                 clipboard: port,
                 openers: openers.clone(),
@@ -2232,10 +2261,6 @@ mod tests {
                 agent: agent.clone(),
                 home: std::env::temp_dir().to_string_lossy().to_string(),
                 dbl: FALLBACK,
-                right_click_reports: {
-                    let f = Rc::clone(&rcr);
-                    Rc::new(move || f.get())
-                },
             };
             let metrics = cell_metrics(&FakeGlyphs::new(8, 16).font_units(), scale);
             let mut rig = Rig {
@@ -2250,7 +2275,6 @@ mod tests {
                 cursors,
                 thumbs,
                 agent,
-                rcr,
                 g: GridGeom {
                     metrics,
                     scale,
@@ -3789,29 +3813,6 @@ mod tests {
         assert!(r.written().is_empty());
     }
 
-    #[test]
-    fn with_the_setting_on_a_right_press_is_reported_unless_a_selection_stands() {
-        let mut r = Rig::new(1.0);
-        r.rcr.set(true);
-        r.feed("hello world");
-        r.feed(MOUSE_ON);
-        let out = r.right_click(2, 0);
-        assert!(out.open_menu.is_some());
-        let want = b"[<2;3;1M[<2;3;1m";
-        assert_eq!(r.wait_written(want.len()), want);
-        // A standing selection (made with shift) keeps the press from the program.
-        let a = r.css(0, 0, false);
-        let b = r.css(5, 0, false);
-        r.ptr_at(0, 0, a, true, false);
-        r.ptr_at(2, 0, b, true, false);
-        r.ptr_at(1, 0, b, true, false);
-        let n = r.written().len();
-        let out = r.right_click(2, 0);
-        assert!(out.open_menu.is_some());
-        thread::sleep(Duration::from_millis(30));
-        assert_eq!(r.written().len(), n);
-    }
-
     // ---- the menu ----
 
     #[test]
@@ -3970,7 +3971,7 @@ mod tests {
         assert_eq!(r.wait_written(1), b"\n");
         r.agent.0.set(Some(AgentKind::Codex));
         r.key(KeyEvent::new("Enter", "Enter").shift());
-        assert_eq!(r.wait_written(3), b"\n\\\r");
+        assert_eq!(r.wait_written(3), b"\n\x1b\r");
     }
 
     #[test]

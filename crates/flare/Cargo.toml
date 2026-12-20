@@ -25,6 +25,7 @@ memmap2.workspace = true
 # device_install's `.apk` check, its zip's central directory only (Android plan PR A5); flare-mods links it already.
 zip.workspace = true
 flare-mods = { path = "../flare-mods" }
+flare-temp-helper = { path = "../flare-temp-helper" }
 flare-convo = { path = "../flare-convo" }
 flare-web = { path = "../flare-web" }
 flare-ctl = { path = "../flare-ctl" }
@@ -41,6 +42,9 @@ base64.workspace = true
 log.workspace = true
 env_logger.workspace = true
 serde_json.workspace = true
+# The quick view's account source (rules 1408 to 1411): one GET to api.anthropic.com, the ureq the plugins and dictation
+# already use.
+ureq.workspace = true
 raw-window-handle.workspace = true
 flare-update = { path = "../flare-update" }
 velopack.workspace = true
@@ -48,6 +52,7 @@ velopack.workspace = true
 # OS's random bytes, and the nearby computers on the network (mDNS).
 spake2.workspace = true
 hkdf.workspace = true
+sha2-hkdf.workspace = true
 hmac.workspace = true
 sha2.workspace = true
 chacha20poly1305.workspace = true

@@ -55,7 +55,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: steps.ver.outputs.fresh == 'true'
 
-      - uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2.90.10
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         if: steps.ver.outputs.fresh == 'true'
         with:
           tool: cargo-nextest,cargo-deny
@@ -129,6 +129,10 @@ jobs:
         if: steps.ver.outputs.fresh == 'true'
         run: cargo build --release -p flare-emu-host
 
+      - name: Build the CPU temperature helper (pack.ps1 copies it from beside flare.exe)
+        if: steps.ver.outputs.fresh == 'true'
+        run: cargo build --release -p flare-temp-helper
+
       - name: Fetch the speech engine (vendor/whisper, gitignored)
         if: steps.ver.outputs.fresh == 'true'
         shell: pwsh
@@ -166,6 +170,17 @@ jobs:
           if ($skip) { Write-Host "::notice::flare-emu-host --self-test skipped: $($skip[0].Line.Trim())" }
           exit $rc
 
+      # The CPU temperature helper as the package ships it (rule 1485): its pinned module and PawnIO installer, its frame
+      # and sensor maths. It installs nothing and, not elevated, opens no driver.
+      - name: CPU temperature helper self-test, from the packed folder
+        if: steps.ver.outputs.fresh == 'true'
+        shell: pwsh
+        run: |
+          $out = & "$env:RUNNER_TEMP\flare-stage\flare-temp-helper.exe" --self-test | Out-String
+          $rc = $LASTEXITCODE
+          Write-Host $out
+          exit $rc
+
       - name: Verify the pack
         if: steps.ver.outputs.fresh == 'true'
         shell: pwsh
@@ -173,7 +188,7 @@ jobs:
 
       - name: Keep the symbols
         if: steps.ver.outputs.fresh == 'true'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: flare-symbols-${{ steps.ver.outputs.version }}
           path: target/release/flare.pdb

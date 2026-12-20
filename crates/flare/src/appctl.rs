@@ -25,7 +25,10 @@ use flare_agent::close::holds_window_close;
 use flare_agent::icon_motion::{ICON_STILL, IconPhase, MotionPicks, icon_phase};
 use flare_agent::keys::AgentView;
 use flare_agent::kinds::{AgentKind, DetectedAgent};
-use flare_agent::mark_motion::{MarkPhase, MarksPause, STILL, mark_phase, needs_clock, pulse_at};
+use flare_agent::mark_motion::{
+    ClockCheck, ClockHeal, MarkPhase, MarksPause, STILL, WATCHDOG_MS, clock_heal, mark_phase,
+    needs_clock, pulse_at,
+};
 use flare_agent::resume::valid_resume;
 use flare_agent::reveal::agent_of_resume;
 use flare_agent::tab_look::{Switches, TabSets};
@@ -60,7 +63,7 @@ use flare_tabs::reveal::Point;
 use flare_tabs::tab_drag::Release;
 use flare_tabs::tabs::{Pending, TabKind};
 use flare_tabs::tabs_store::TabsStore;
-use flare_tabs::tip_place::{BoxF, TipSide};
+use flare_tabs::tip_place::{BoxF, TipKind, TipSide};
 use flare_term::click_caret::MouseTracking;
 use flare_term::emulator::TermEvent;
 use flare_term::handle::TermHandle;
@@ -118,6 +121,12 @@ use crate::{
 /// call `pump()`.
 #[derive(Debug)]
 pub enum UiMsg {
+    /// A worker of the accounts answered (rules 1533 to 1541).
+    Accounts(crate::accounts_page::AccountsMsg),
+    /// An account of an AI was removed in Settings, and whether it was the one in use (rules 1538 and 1600).
+    AccountRemoved(&'static str, bool),
+    /// What a worker found of a tab that is to leave a removed account (rule 1608).
+    AccountTabChecked(accounts_glue::TabChecked),
     RestoreDone(Restored),
     Picked(Option<PathBuf>),
     /// The starter folders of the folder menu (Documents, Downloads, Desktop, the user folder: those that exist),
@@ -202,19 +211,40 @@ pub enum UiMsg {
     Device(DeviceMsg),
     /// The panel launcher's workers (2026-11-24): a picked file the panel cannot show, a default app's name.
     Launcher(launcher_glue::LauncherMsg),
+    /// The quick view's RAM and CPU reading (rule 1407), every 2 s while an item shows them.
+    Pc(crate::pc_stats::PcReading),
+    /// What this machine can read for the quick view (the probe, once per run).
+    PcCaps(crate::pc_stats::Caps),
+    /// One try's answer from the quick view's account source (rules 1408 to 1411).
+    UsageApi(crate::usage_api::ApiAnswer<crate::usage_api::ClaudeReading>),
+    /// One try's answer from Codex's source (provider tabs, rule 1464).
+    CodexApi(crate::usage_api::ApiAnswer<crate::codex_usage::CodexReading>),
+    /// One try's answer from `agy usage` (rule 1465).
+    AgyApi(crate::usage_api::ApiAnswer<crate::agy_usage::AgyReading>),
+    /// The AIs found on this computer (the start's look, rule 1469).
+    QuickFound(Vec<crate::usage_feed::AgentKind>),
+    /// The CPU temperature helper (rule 1485): a worker's look or run, or a Settings row button.
+    TempHelper(crate::temp_helper::TempMsg),
+    /// The git marks worker read something new (rule 1532): every folder it reads, with its branch and pull request.
+    Git(crate::git_watch::Snapshot),
 }
 
+mod accounts_glue;
+mod answer_glue;
 mod app_keys_glue;
 mod ask_glue;
 mod bar_glue;
 mod claude_glue;
 mod device_glue;
+mod git_glue;
 mod install_glue;
 mod launcher_glue;
 mod mods_glue;
 mod notice_glue;
 mod plugins_glue;
+pub(crate) mod quickview_glue;
 mod quiet_glue;
+mod rc_glue;
 mod remote_files_glue;
 mod remote_folder_glue;
 mod remote_glue;
@@ -374,6 +404,23 @@ struct MarkClock {
     /// The pause clock's reading when the marks started moving; `None` while nothing moves, so a
     /// restart after a pure stop begins at phase zero and a restore after minimising goes on.
     start: Option<u64>,
+    /// Rule 1528: the slow check that puts a stuck clock right. It runs only while a mark would move, whatever
+    /// the window and the effects switch say, so a missed restore or a switch back on is still heard.
+    watchdog: slint::Timer,
+    /// Frames the timer drew: the watchdog's sign of life.
+    frames: Rc<Cell<u64>>,
+    /// `frames` at the watchdog's last beat, and whether the frame timer ran then.
+    seen_frames: u64,
+    ran_last_beat: bool,
+    /// The effects switch as `update_clock` last read it.
+    animations: bool,
+    /// The heals made so far, for the tests (the log has each as a `mark-clock-heal` crumb).
+    #[cfg(test)]
+    heals: Vec<ClockHeal>,
+    /// Test only: the frame timer keeps running but its callbacks draw nothing (a starved timer). Cleared when the
+    /// timer is started again, as a fresh timer would tick.
+    #[cfg(test)]
+    starve: Rc<Cell<bool>>,
 }
 
 impl MarkClock {
@@ -382,11 +429,28 @@ impl MarkClock {
             timer: slint::Timer::default(),
             pause: Rc::new(RefCell::new(MarksPause::new())),
             start: None,
+            watchdog: slint::Timer::default(),
+            frames: Rc::new(Cell::new(0)),
+            seen_frames: 0,
+            ran_last_beat: false,
+            animations: true,
+            #[cfg(test)]
+            heals: Vec::new(),
+            #[cfg(test)]
+            starve: Rc::new(Cell::new(false)),
         }
     }
 }
 
 /// A row's mark state integer back to the state (0 is none).
+/// A tooltip's kind as the UI says it (rule 1770).
+fn tip_kind(k: crate::TipKind) -> TipKind {
+    match k {
+        crate::TipKind::Icon => TipKind::Icon,
+        crate::TipKind::Name => TipKind::Name,
+    }
+}
+
 fn mark_state_of(n: i32) -> Option<MarkState> {
     match n {
         1 => Some(MarkState::Working),
@@ -497,6 +561,9 @@ pub struct AppCtl {
     model: TabModel,
     sidebar: SidebarCtl,
     tips: TipHost,
+    /// Ends a round of tooltip hover changes (rule 1770): a zero timer, so it runs after every change handler of the
+    /// round and before the next round's.
+    tip_round: slint::Timer,
     strip_drag: StripDrag,
     side_drag: SideDrag,
     /// The tab a press landed on (a click that never travels picks it).
@@ -595,6 +662,15 @@ pub struct AppCtl {
     decor: Decors,
     /// How each agent's icon moves while it works: the plugins' picks (`agents.motion.*`, owner 2026-10-26).
     pub(crate) motions: MotionPicks,
+    /// The git marks in the sidebar (rule 1532): the worker, while the switch is on, and what it read.
+    git: git_glue::GitMarks,
+    /// The plugins' tints of the top bar (`chrome.tint`, rule 1680): the newest wins.
+    pub(crate) tints: crate::plugin_chrome::Newest<crate::plugin_chrome::TintColour>,
+    /// The plugins' limits on the tabs' programs (`limits.set`, rule 1682): the newest wins.
+    pub(crate) limit_picks: crate::plugin_chrome::Newest<u8>,
+    /// What puts the limit in force: the real limiter in the window (`surfaces7::install`), none in the tests and
+    /// under `--e2e` (the picks are kept and answered all the same; nothing touches a process).
+    pub(crate) limiter: Option<flare_term::limits::Limiter>,
     /// The tabs as the plugins last heard of them (plugins phase 3): the next refresh tells them what changed.
     /// None while no page listens.
     plugin_seen: Option<Vec<crate::appctl::mods_glue::TabFact>>,
@@ -602,8 +678,6 @@ pub struct AppCtl {
     handles: Rc<RefCell<HashMap<String, Arc<TermHandle>>>>,
     /// The colours the marks wear, from the look and the picks.
     marks: UiMarks,
-    /// The rainbow switch `marks` was made with.
-    marks_rainbow: bool,
     _look_subs: Vec<Subscription>,
     /// The listeners of every other key a Settings row stores, and the flag that makes many
     /// changes in one turn one `PrefsChanged`.
@@ -646,6 +720,8 @@ pub struct AppCtl {
     web_full_was: Option<bool>,
     /// The Settings controller (Task 41); the window hands it over after the controller exists.
     settings: Option<Rc<RefCell<SettingsCtl>>>,
+    /// The accounts (rules 1533 to 1541), shared with Settings > Accounts.
+    accounts: Option<crate::accounts_page::Hub>,
     /// The Settings page is in front now.
     settings_shown: bool,
     /// A Settings tab exists.
@@ -675,6 +751,10 @@ pub struct AppCtl {
     mods: Option<crate::mods_ctl::ModCtl>,
     /// The tabs' panels (Surfaces stage 1).
     panels: PanelCtl,
+    /// The status line's limits for the sidebar quick view (issue #354), app-wide.
+    usage: crate::usage_feed::UsageState,
+    /// The sidebar quick view: its popover, the PC sampler and the timer (rules 1403 to 1407).
+    quick: quickview_glue::QuickState,
     /// The conversation panels' transcript trackers (Surfaces stage 6; none run while no such panel is open).
     convo: ConvoCtl,
     /// The web panel's browser (made by the first web panel; nothing exists while none is open).
@@ -692,10 +772,31 @@ pub struct AppCtl {
     downloads: crate::download_ask::DownloadQueue,
     /// The app links of web pages waiting for the person's Open (rule 252).
     app_asks: crate::app_ask::AppAsks,
+    /// The page dialog on Flare's dialog now: its tab and the backend's id (rule 1781).
+    page_dialog_shown: Option<(String, u64)>,
     /// The "Claude sessions" rows' ends under way (rule 1381).
     claude_run: crate::claude_sessions::Runner,
+    /// Open Claude tabs on their way to the account in use (rule 1544).
+    account_moves: crate::account_moves::Moves,
+    /// The account the account toast's Undo goes back to (rule 1667).
+    account_undo: Option<String>,
+    /// The Claude tabs whose turn last stopped at the rate limit (rule 1733): a tab new here is a limit seen.
+    limit_tabs: std::collections::HashSet<String>,
+    /// The usage call runs for switching by itself while the quick view does not show Claude (rule 1733).
+    auto_poll: bool,
+    /// The tabs to leave a removed account: their checks, and the resumes that failed (rules 1608 and 1609).
+    leaving: accounts_glue::Leaving,
+    /// The Remote Control rows' ticks and unticks under way (rules 1522 to 1524).
+    rc_run: crate::remote_control::RcRunner,
+    /// When the open menu's Remote Control rows were last written, and whether newer terminal output waits for a
+    /// write (the rows follow the screens at most every `RC_MENU_MS`).
+    rc_menu_at: Option<u64>,
+    rc_menu_dirty: bool,
     /// The busy Claude sessions question while it is on the dialog (rule 1382).
     claude_ask: Option<claude_glue::ClaudeAsk>,
+    /// The remote tabs whose host answers `remote.compact`, with the context in use it said (rule 1581). A tab not
+    /// here gets no Compact row.
+    remote_compact: std::collections::HashMap<String, Option<u8>>,
     /// What opens an app link after Open: a recorder until startup hands in the shell (rule 252).
     app_launcher: Rc<dyn crate::app_ask::AppLauncher>,
     /// A plugin's question in Flare's own dialog (a fill to approve, a secret to type), one at a time (the `fill`
@@ -764,6 +865,7 @@ fn agent_menu_row(label: &str, icon: &'static str) -> (MenuRowData, String) {
             parent: -1,
             icon_cmd: String::new(),
             logo: None,
+            ..MenuRowData::plain("")
         },
         String::new(),
     )
@@ -970,6 +1072,47 @@ macro_rules! bind {
     }};
 }
 
+/// A menu's rows as the menu draws them, with the keys' way through them (rule 1724).
+pub(crate) fn menu_model<P>(rows: &[(MenuRowData, P)]) -> Vec<MenuRow> {
+    let mut model: Vec<MenuRow> = rows.iter().map(|(r, _)| menu_row(r)).collect();
+    link_menu_rows(&mut model);
+    model
+}
+
+/// Sets each row's `nav-down`, `nav-up` and `nav-in` (rule 1724): the next and the previous row of its level (the menu
+/// itself, or one flyout) that is not greyed, wrapping, and a flyout row's first child that is not greyed; each the
+/// index plus one, 0 for none.
+pub(crate) fn link_menu_rows(rows: &mut [MenuRow]) {
+    let plus_one = |i: usize| i32::try_from(i + 1).unwrap_or(0);
+    let levels: Vec<i32> = rows.iter().map(|r| r.parent.max(-1)).collect();
+    let live: Vec<bool> = rows.iter().map(|r| !r.disabled).collect();
+    for i in 0..rows.len() {
+        let same: Vec<usize> = (0..rows.len())
+            .filter(|&j| levels[j] == levels[i] && live[j])
+            .collect();
+        let down = same
+            .iter()
+            .find(|&&j| j > i)
+            .or_else(|| same.first())
+            .copied();
+        let up = same
+            .iter()
+            .rev()
+            .find(|&&j| j < i)
+            .or_else(|| same.last())
+            .copied();
+        let inside =
+            (0..rows.len()).find(|&j| levels[j] == i32::try_from(i).unwrap_or(-2) && live[j]);
+        rows[i].nav_down = down.map_or(0, plus_one);
+        rows[i].nav_up = up.map_or(0, plus_one);
+        rows[i].nav_in = if rows[i].flyout {
+            inside.map_or(0, plus_one)
+        } else {
+            0
+        };
+    }
+}
+
 pub(crate) fn menu_row(r: &MenuRowData) -> MenuRow {
     MenuRow {
         label: r.label.as_str().into(),
@@ -985,17 +1128,23 @@ pub(crate) fn menu_row(r: &MenuRowData) -> MenuRow {
         trailing_icon: r.trailing_icon.map_or("", glyph_path).into(),
         trailing_filled: r.trailing_filled,
         trailing_tip: r.trailing_tip.as_str().into(),
-        keep_open: false,
+        keep_open: r.keep_open,
+        danger: false,
         group: r.group,
         flyout: r.flyout,
         flyout_pick: false,
         parent: r.parent,
+        check: r.check.code(),
+        hint_tone: r.hint_tone.code(),
         logo: r.logo.as_ref().map_or("", |(p, _)| p.as_str()).into(),
         logo_fill: r
             .logo
             .as_ref()
             .map(|(_, c)| crate::plugin_look::brand_colours(c).0)
             .unwrap_or_default(),
+        nav_down: 0,
+        nav_up: 0,
+        nav_in: 0,
     }
 }
 
@@ -1033,6 +1182,10 @@ impl AppCtl {
         for (id, saved) in slot_ids.iter().zip(&boot_saved.tabs) {
             if saved.agent.is_some() {
                 model.set_agent(id, saved.agent);
+            }
+            // Kept until the tab resumes it, or its Claude names another one (rule 1609).
+            if saved.remote.is_none() && saved.agent == Some(AgentKind::Claude) {
+                model.keep_session(id, saved.session.as_deref());
             }
         }
         let rows_model: Rc<VecModel<TabRow>> = Rc::new(VecModel::default());
@@ -1077,7 +1230,6 @@ impl AppCtl {
         let agent_view: Rc<dyn AgentView> = deps.term.agent.clone().unwrap_or_else(|| hub.view());
         let term = Self::make_term(app, &deps, Rc::clone(&agent_view));
         let marks = compute_marks(&prefs);
-        let marks_rainbow = agent_rainbow(&prefs);
         let look_subs = {
             let on_change = {
                 let post = Arc::clone(&deps.post);
@@ -1115,6 +1267,7 @@ impl AppCtl {
             let clock = Rc::clone(&deps.clock);
             Rc::new(move || clock() as f64)
         };
+        let quick = quickview_glue::QuickState::new(Arc::clone(&deps.post), deps.e2e);
         let ctl = AppCtl {
             weak: app.as_weak(),
             me: Weak::new(),
@@ -1123,6 +1276,7 @@ impl AppCtl {
             deps,
             model,
             tips: TipHost::new(),
+            tip_round: slint::Timer::default(),
             strip_drag: StripDrag::new(),
             side_drag: SideDrag::new(),
             pressed: None,
@@ -1194,10 +1348,13 @@ impl AppCtl {
             hub_known: HashSet::new(),
             decor: Decors::default(),
             motions: MotionPicks::new(),
+            git: git_glue::GitMarks::default(),
+            tints: crate::plugin_chrome::Newest::default(),
+            limit_picks: crate::plugin_chrome::Newest::default(),
+            limiter: None,
             plugin_seen: None,
             handles,
             marks,
-            marks_rainbow,
             _look_subs: look_subs,
             _prefs_subs: prefs_subs,
             prefs_dirty,
@@ -1219,6 +1376,7 @@ impl AppCtl {
             agent_panel_seen: HashSet::new(),
             web_full_was: None,
             settings: None,
+            accounts: None,
             settings_shown: false,
             settings_present: false,
             help: None,
@@ -1234,14 +1392,26 @@ impl AppCtl {
             spawn_marks: HashMap::new(),
             s7: surfaces7::Surf7::new(),
             panels,
+            usage: crate::usage_feed::UsageState::default(),
+            quick,
             convo,
             web,
             device,
             device_gate: None,
             downloads: crate::download_ask::DownloadQueue::default(),
             app_asks: crate::app_ask::AppAsks::default(),
+            page_dialog_shown: None,
             claude_run: crate::claude_sessions::Runner::default(),
+            account_moves: crate::account_moves::Moves::default(),
+            account_undo: None,
+            limit_tabs: std::collections::HashSet::new(),
+            auto_poll: false,
+            leaving: accounts_glue::Leaving::default(),
+            rc_run: crate::remote_control::RcRunner::default(),
+            rc_menu_at: None,
+            rc_menu_dirty: false,
             claude_ask: None,
+            remote_compact: std::collections::HashMap::new(),
             app_launcher: Rc::new(crate::app_ask::RecordingLauncher::default()),
             plugin_ask: None,
             plugin_ask_seq: 0,
@@ -1490,6 +1660,41 @@ impl AppCtl {
         );
         bind!(app, rc, on_new_tab, |c| c.new_tab());
         // The plugins' sections and actions (plugins phase 4).
+        bind!(app, rc, on_quick_clicked, |c| c.quick_clicked());
+        bind!(app, rc, on_quick_dismissed, |c| c.quick_dismissed());
+        bind!(app, rc, on_quick_toggle, |c, id: SharedString| c
+            .quick_toggle(&id));
+        bind!(
+            app,
+            rc,
+            on_quick_style_picked,
+            |c, id: SharedString, k: i32| c.quick_style_picked(&id, k)
+        );
+        bind!(
+            app,
+            rc,
+            on_quick_drag_start,
+            |c, id: SharedString, k: i32| c.quick_drag_start(&id, k)
+        );
+        bind!(app, rc, on_quick_drag_move, |c, dy: f32| c
+            .quick_drag_move(dy));
+        bind!(app, rc, on_quick_drag_end, |c| c.quick_drag_end());
+        bind!(
+            app,
+            rc,
+            on_quick_key_move,
+            |c, id: SharedString, d: i32, s: bool| c.quick_key_move(&id, d, s)
+        );
+        bind!(app, rc, on_quick_link_clicked, |c| c.quick_link_clicked());
+        bind!(app, rc, on_quick_offer_clicked, |c| c.quick_offer_clicked());
+        bind!(app, rc, on_temp_sheet_cancel, |c| c.temp_sheet_cancel());
+        bind!(app, rc, on_temp_sheet_primary, |c| c.temp_sheet_primary());
+        bind!(app, rc, on_temp_sheet_tick, |c| c.temp_sheet_tick());
+        bind!(app, rc, on_quick_ai_picked, |c, id: SharedString| c
+            .quick_ai_picked(&id));
+        bind!(app, rc, on_quick_account_picked, |c, id: SharedString| c
+            .quick_account_picked(&id));
+        bind!(app, rc, on_quick_account_add, |c| c.quick_account_add());
         bind!(app, rc, on_plugins_clicked, |c| c.plugins_clicked());
         bind!(app, rc, on_plugins_dismissed, |c| c.plugins_dismissed());
         bind!(app, rc, on_plugin_top_clicked, |c, i: i32| c
@@ -1548,6 +1753,8 @@ impl AppCtl {
         bind!(app, rc, on_staged_chip_clicked, |c| c.staged_chip_clicked());
         bind!(app, rc, on_staged_toast_clicked, |c| c
             .staged_toast_clicked());
+        bind!(app, rc, on_account_toast_clicked, |c| c
+            .account_toast_clicked());
         bind!(app, rc, on_plugin_notice_closed, |c, id: SharedString| c
             .plugin_notice_closed(&id));
         bind!(
@@ -1599,18 +1806,25 @@ impl AppCtl {
             app,
             rc,
             on_tip_request,
-            |c, t: SharedString, x: f32, y: f32, w: f32, h: f32| c.tip_request(&t, x, y, w, h)
+            |c, t: SharedString, x: f32, y: f32, w: f32, h: f32, k: crate::TipKind| c.tip_request(
+                &t,
+                x,
+                y,
+                w,
+                h,
+                tip_kind(k)
+            )
         );
         // The Settings view's tooltips go the same way as every other surface's.
         {
             let weak = Rc::downgrade(rc);
-            // untimed: a tooltip request only records the hover and returns at once
+            // untimed: a tooltip request records the hover and at most places one bubble
             app.global::<SettingsBridge>().on_tip(
-                move |t: SharedString, x: f32, y: f32, w: f32, h: f32| {
+                move |t: SharedString, x: f32, y: f32, w: f32, h: f32, k: crate::TipKind| {
                     if let Some(rc) = weak.upgrade()
                         && let Ok(mut c) = rc.try_borrow_mut()
                     {
-                        c.tip_request(&t, x, y, w, h);
+                        c.tip_request(&t, x, y, w, h, tip_kind(k));
                     }
                 },
             );
@@ -1623,19 +1837,28 @@ impl AppCtl {
         }
         {
             let weak = Rc::downgrade(rc);
-            // untimed: a tooltip request only records the hover and returns at once
+            // untimed: a tooltip request records the hover and at most places one bubble
             app.global::<HelpBridge>().on_tip(
-                move |t: SharedString, x: f32, y: f32, w: f32, h: f32| {
+                move |t: SharedString, x: f32, y: f32, w: f32, h: f32, k: crate::TipKind| {
                     if let Some(rc) = weak.upgrade()
                         && let Ok(mut c) = rc.try_borrow_mut()
                     {
-                        c.tip_request(&t, x, y, w, h);
+                        c.tip_request(&t, x, y, w, h, tip_kind(k));
                     }
                 },
             );
         }
+        bind!(
+            app,
+            rc,
+            on_quick_ai_tip,
+            |c, t: SharedString, x: f32, y: f32, w: f32, h: f32, k: crate::TipKind| {
+                c.tip_request_toward(&t, x, y, w, h, tip_kind(k), Some(TipSide::Above));
+            }
+        );
         bind!(app, rc, on_bar_double_clicked, |c| c.bar_double_clicked());
         bind!(app, rc, on_title_pressed, |c| c.title_pressed());
+        bind!(app, rc, on_mark_clicked, |c| c.mark_clicked());
         bind!(
             app,
             rc,
@@ -1694,8 +1917,8 @@ impl AppCtl {
             app,
             rc,
             on_panel_web_more_tip,
-            |c, t: SharedString, x: f32, y: f32, w: f32, h: f32| {
-                c.tip_request_toward(&t, x, y, w, h, Some(TipSide::Left));
+            |c, t: SharedString, x: f32, y: f32, w: f32, h: f32, k: crate::TipKind| {
+                c.tip_request_toward(&t, x, y, w, h, tip_kind(k), Some(TipSide::Left));
             }
         );
         bind!(app, rc, on_panel_pressed, |c| c.panel_focus_seen = true);
@@ -1820,10 +2043,6 @@ impl AppCtl {
             agent,
             home: deps.home.clone(),
             dbl: deps.term.dbl,
-            right_click_reports: {
-                let prefs = deps.prefs.clone();
-                Rc::new(move || flare_settings::term_prefs::right_click_reports(&prefs))
-            },
         })
     }
 
@@ -1981,7 +2200,6 @@ impl AppCtl {
             self.sync_model_agents();
         }
         self.sync_looking();
-        self.sync_marks(&app);
         let none: HashMap<String, f32> = HashMap::new();
         let base = {
             let ind = self.hub.indicator();
@@ -2066,6 +2284,8 @@ impl AppCtl {
         }
         self.plugin_hover_rows(&mut view.rows);
         crate::tabs_ui::wear_motions(&mut view.rows, &self.motions);
+        let working = self.hub.indicator().working_ids().clone();
+        self.wear_git(&mut view.rows, &working);
 
         sync_rows(&self.rows_model, &view.rows);
         self.push_plugins(&app);
@@ -2101,17 +2321,22 @@ impl AppCtl {
         app.set_version_text(format!("Version {}", crate::app_facts::version()).into());
 
         if view.front_kind == 2 {
-            let places: Vec<Place> =
-                place_rows(&pinned_roots(&self.prefs), &recent_roots(&self.prefs))
-                    .into_iter()
-                    .map(|p| Place {
-                        path: p.path.into(),
-                        name: p.name.into(),
-                        near: p.near.into(),
-                        label: p.label.into(),
-                        pinned: p.pinned,
-                    })
-                    .collect();
+            // The Recent folders shown setting counts here too (rule 1470).
+            let shown = flare_settings::new_tab::recent_shown(&self.prefs) as usize;
+            let places: Vec<Place> = place_rows(
+                &pinned_roots(&self.prefs),
+                &recent_roots(&self.prefs),
+                shown,
+            )
+            .into_iter()
+            .map(|p| Place {
+                path: p.path.into(),
+                name: p.name.into(),
+                near: p.near.into(),
+                label: p.label.into(),
+                pinned: p.pinned,
+            })
+            .collect();
             app.set_places(ModelRc::from(Rc::new(VecModel::from(places))));
         }
 
@@ -2122,6 +2347,7 @@ impl AppCtl {
         app.set_sidebar_revealed(sv.revealed);
         app.set_sidebar_width(sv.width_css as f32);
         app.set_sidebar_sliding(sv.sliding);
+        self.push_quick_view(&app);
         self.aim_slide(&app, &sv);
         if sv.frozen {
             if app.get_grid_frozen_width() <= 0.0 {
@@ -2289,12 +2515,20 @@ impl AppCtl {
             .chain(self.model.hidden().iter().map(|h| &h.tab))
             .map(|t| t.id.clone())
             .collect();
+        // The browser and device panels' glow follows each tab's turn (the prompt to the stop hook): dark until the
+        // turn's first action on the panel (Max, 2026-12-09).
+        let turns = self.hub.turn_ids();
+        self.web.set_turns(&turns);
+        self.device.agent_set_turns(&turns);
         // Hidden sessions save their agent and session too (rules 1286, 1302).
         for id in ids {
             let want = self
                 .hub
                 .saved_agent(&id)
                 .or_else(|| self.restoring.get(&id).map(|(k, _)| *k));
+            if want != Some(AgentKind::Claude) {
+                self.note_claude_left(&id, want);
+            }
             if self.model.agent_kind(&id) != want {
                 self.model.set_agent(&id, want);
             }
@@ -2373,7 +2607,12 @@ impl AppCtl {
             .collect();
         let any = !gone.is_empty();
         for id in gone {
-            self.restoring.remove(&id);
+            if let Some((AgentKind::Claude, _)) = self.restoring.remove(&id)
+                && !self.hub.agent_here(&id)
+            {
+                // Its Claude never came: the resume failed (rule 1609).
+                self.leaving.never_came.insert(id);
+            }
         }
         any
     }
@@ -2496,8 +2735,15 @@ impl AppCtl {
             });
         }
         *self.handles.borrow_mut() = live;
+        // A Claude may have ended with its tab: the settings it changed are shared (rule 1625).
+        if !gone.is_empty()
+            && let Some(hub) = &self.accounts
+        {
+            hub.borrow().share_settings();
+        }
         for id in gone {
             self.hub.on_closed(&id);
+            self.rc_tab_gone(&id);
             // Whatever was put on the tab goes with it.
             self.decor.remove_tab(&id);
             self.plugin_tab_gone(&id);
@@ -2505,28 +2751,21 @@ impl AppCtl {
             crate::dictation_ctl::tab_gone(&id);
         }
         self.hub_known = self.handles.borrow().keys().cloned().collect();
-    }
-
-    /// The rainbow switch moves the stops with it; the other changes arrive as `LookChanged`.
-    fn sync_marks(&mut self, app: &AppWindow) {
-        let rainbow = agent_rainbow(&self.prefs);
-        if rainbow != self.marks_rainbow {
-            self.marks_rainbow = rainbow;
-            self.marks = compute_marks(&self.prefs);
-            Self::push_rainbow(app, &self.marks);
-        }
+        // A sign-in tab that closed has its account read (rule 1587): no shell event may come after a close.
+        self.sign_in_step();
     }
 
     fn push_rainbow(app: &AppWindow, marks: &UiMarks) {
         app.global::<MarkMotion>()
             .set_rainbow(ModelRc::new(VecModel::from(marks.rainbow.clone())));
+        // The dictation chip's error face wears the theme's failed colour (2026-12-15 spec, 7).
+        app.set_dict_failed(marks.failed);
     }
 
     /// The theme, the indicator, a pick or a switch changed: the marks wear the new colours, and the
     /// grid wears the terminal font and size in force (a no-op when they did not change).
     pub fn on_look_changed(&mut self) {
         self.marks = compute_marks(&self.prefs);
-        self.marks_rainbow = agent_rainbow(&self.prefs);
         if let Some(app) = self.app() {
             Self::push_rainbow(&app, &self.marks);
         }
@@ -2557,15 +2796,24 @@ impl AppCtl {
 
     /// The window was minimised or restored: nothing moves while it is down, and the marks go on
     /// from where they stood.
+    ///
+    /// Rule 1528: this is the only writer of the marks' pause, so the pause and `minimised` never disagree, and the
+    /// pause follows every call, not only a change: a pause left behind can never freeze the marks.
     pub fn on_minimised(&mut self, minimised: bool) {
+        let pause_behind = self.clock.pause.borrow().paused() != minimised;
+        if pause_behind {
+            let now = self.now();
+            self.clock.pause.borrow_mut().set_minimized(minimised, now);
+        }
         if minimised == self.minimised {
+            if pause_behind {
+                self.update_clock();
+            }
             return;
         }
         self.minimised = minimised;
         self.device.set_minimised(minimised);
         self.refresh();
-        let now = self.now();
-        self.clock.pause.borrow_mut().set_minimized(minimised, now);
         self.update_clock();
         self.sync_chip();
     }
@@ -2573,6 +2821,30 @@ impl AppCtl {
     /// Whether a minimised window holds the marks (what `marks.state` reports as `paused`).
     pub fn marks_paused(&self) -> bool {
         self.minimised
+    }
+
+    /// Stops the frame timer behind the controller's back (a timer lost under load, rule 1528).
+    #[cfg(test)]
+    pub(crate) fn stop_mark_timer_for_test(&mut self) {
+        self.clock.timer.stop();
+    }
+
+    /// The heals the watchdog made, oldest first (rule 1528).
+    #[cfg(test)]
+    pub(crate) fn mark_heals(&self) -> Vec<ClockHeal> {
+        self.clock.heals.clone()
+    }
+
+    /// Keeps the frame timer running but starves its callbacks until it is started again (rule 1528).
+    #[cfg(test)]
+    pub(crate) fn starve_mark_timer_for_test(&mut self) {
+        self.clock.starve.set(true);
+    }
+
+    /// Whether the mark clock's watchdog runs (only while a mark would move, rule 1528).
+    #[cfg(test)]
+    pub(crate) fn mark_watchdog_running(&self) -> bool {
+        self.clock.watchdog.running()
     }
 
     /// Whether the mark clock's timer is running (it must not while no mark moves).
@@ -2584,15 +2856,13 @@ impl AppCtl {
     /// and Windows' animation effects on. Otherwise the timer is stopped and the marks stand still.
     fn update_clock(&mut self) {
         let Some(app) = self.app() else { return };
-        let states: Vec<MarkState> = self
-            .view
-            .rows
-            .iter()
-            .filter_map(|r| mark_state_of(r.mark_state))
-            .collect();
-        let loading = self.view.rows.iter().any(|r| r.loading) || self.skeleton.get();
-        let sw = switches_of(&self.prefs);
-        let need = needs_clock(&states, sw.indicator, sw.rainbow, loading) && (self.animations)();
+        let moving = self.marks_would_move();
+        self.arm_mark_watchdog(moving);
+        let need = moving && {
+            let on = (self.animations)();
+            self.clock.animations = on;
+            on
+        };
         if !need {
             self.clock.timer.stop();
             self.clock.start = None;
@@ -2611,19 +2881,37 @@ impl AppCtl {
             .get_or_insert_with(|| self.clock.pause.borrow().clock(now));
         if !self.clock.timer.running() {
             let weak = app.as_weak();
+            let me = self.me.clone();
             let pause = Rc::clone(&self.clock.pause);
             let clock = Rc::clone(&self.deps.clock);
             let skeleton = Rc::clone(&self.skeleton);
+            let frames = Rc::clone(&self.clock.frames);
+            #[cfg(test)]
+            let starve = {
+                self.clock.starve.set(false);
+                Rc::clone(&self.clock.starve)
+            };
             self.clock.timer.start(
                 slint::TimerMode::Repeated,
                 Duration::from_millis(MARK_FRAME_MS),
                 move || {
                     let Some(app) = weak.upgrade() else { return };
-                    let now = clock();
-                    if crate::window::is_minimised(app.window()) {
-                        pause.borrow_mut().set_minimized(true, now);
+                    #[cfg(test)]
+                    if starve.get() {
                         return;
                     }
+                    let now = clock();
+                    if crate::window::is_minimised(app.window()) {
+                        // Rule 1528: the window went down and no event told the controller. It alone pauses
+                        // the marks (it used to be paused here and never lifted: frozen until a restart).
+                        if let Some(rc) = me.upgrade()
+                            && let Ok(mut c) = rc.try_borrow_mut()
+                        {
+                            c.on_minimised(true);
+                        }
+                        return;
+                    }
+                    frames.set(frames.get().wrapping_add(1));
                     crate::diag_ctl::timed("mark_frame", || {
                         Self::mark_frame(&app, &pause.borrow(), now, start, skeleton.get());
                     });
@@ -2636,6 +2924,100 @@ impl AppCtl {
             now,
             start,
             self.skeleton.get(),
+        );
+    }
+
+    /// Whether a mark would move now, before the window and the effects switch are asked.
+    fn marks_would_move(&self) -> bool {
+        let states: Vec<MarkState> = self
+            .view
+            .rows
+            .iter()
+            .filter_map(|r| mark_state_of(r.mark_state))
+            .collect();
+        let loading = self.view.rows.iter().any(|r| r.loading) || self.skeleton.get();
+        let sw = switches_of(&self.prefs);
+        needs_clock(&states, sw.indicator, sw.rainbow, loading)
+    }
+
+    /// Rule 1528: the watchdog runs while a mark would move (one beat every `WATCHDOG_MS`), and not at all
+    /// otherwise, so an idle Flare still wakes for nothing.
+    fn arm_mark_watchdog(&mut self, moving: bool) {
+        if !moving {
+            self.clock.watchdog.stop();
+            self.clock.ran_last_beat = false;
+            return;
+        }
+        if self.clock.watchdog.running() {
+            return;
+        }
+        self.clock.seen_frames = self.clock.frames.get();
+        self.clock.ran_last_beat = false;
+        let me = self.me.clone();
+        self.clock.watchdog.start(
+            slint::TimerMode::Repeated,
+            Duration::from_millis(WATCHDOG_MS),
+            move || {
+                // A busy controller is asked again at the next beat; the beat itself never stops.
+                if let Some(rc) = me.upgrade()
+                    && let Ok(mut c) = rc.try_borrow_mut()
+                {
+                    crate::diag_ctl::timed("mark_watchdog", || c.mark_watchdog_beat());
+                }
+            },
+        );
+    }
+
+    /// One beat of the watchdog (rule 1528): the window and the effects switch are read again, and a clock that
+    /// should run but stands (a missed restore, the switch back on, a stopped or starved timer) is started again.
+    fn mark_watchdog_beat(&mut self) {
+        let Some(app) = self.app() else { return };
+        let check = ClockCheck {
+            need: self.marks_would_move(),
+            animations: (self.animations)(),
+            held_animations: self.clock.animations,
+            live_minimised: crate::window::is_minimised(app.window()),
+            held_minimised: self.minimised,
+            running: self.clock.timer.running(),
+            ran_last_beat: self.clock.ran_last_beat,
+            framed: self.clock.frames.get() != self.clock.seen_frames,
+        };
+        match clock_heal(check) {
+            Some(why) => {
+                self.note_mark_heal(why, &check);
+                match why {
+                    ClockHeal::Window => self.on_minimised(check.live_minimised),
+                    ClockHeal::Stalled => {
+                        self.clock.timer.stop();
+                        self.update_clock();
+                    }
+                    ClockHeal::Switch | ClockHeal::Stopped => self.update_clock(),
+                }
+            }
+            // The switch went off with no refresh to hear it: the marks stand still now (no heal, no crumb).
+            None if check.need && !check.animations && self.clock.timer.running() => {
+                self.update_clock()
+            }
+            None => {}
+        }
+        self.clock.seen_frames = self.clock.frames.get();
+        self.clock.ran_last_beat = self.clock.timer.running();
+    }
+
+    /// The crumb that says the watchdog had to put the clock right: only names and switches (rule 167).
+    fn note_mark_heal(&mut self, why: ClockHeal, check: &ClockCheck) {
+        use serde_json::Value;
+        #[cfg(test)]
+        self.clock.heals.push(why);
+        crate::diag_ctl::crumb(
+            "mark-clock-heal",
+            &[
+                ("why", Value::from(why.name())),
+                ("running", Value::from(check.running)),
+                ("minimised", Value::from(check.live_minimised)),
+                ("heldMinimised", Value::from(check.held_minimised)),
+                ("animations", Value::from(check.animations)),
+            ],
         );
     }
 
@@ -2686,14 +3068,37 @@ impl AppCtl {
         self.deps.host.handle(&t.id).map(|_| t.id.clone())
     }
 
+    /// Flashes the taskbar button unless the window is in front (a later failure of held dictated words).
+    pub(crate) fn dictation_flash(&self) {
+        (self.flash)()
+    }
+
     /// The clipboard dictation keeps unsent words on.
     pub(crate) fn dictation_clip(&self) -> Arc<dyn ClipboardPort> {
         Arc::clone(&self.deps.term.clip_port)
     }
 
-    /// The tabs as the dictation send rules see them: the hub's, each named by its folder.
+    /// The tabs as the dictation send rules see them: the hub's, each named as the strip names it. A Claude whose screen
+    /// shows a question the mark has not seen yet asks all the same (rule 1798).
     pub(crate) fn dictation_tabs(&self) -> Vec<flare_dictation::route::SendTab> {
-        self.hub.send_tabs()
+        let strip: Vec<(String, String)> = self
+            .model
+            .state
+            .tabs
+            .iter()
+            .map(|t| t.id.clone())
+            .zip(self.model.labels())
+            .collect();
+        let mut tabs = self.hub.send_tabs_named(&strip);
+        for t in &mut tabs {
+            if t.agent.as_deref() == Some("claude")
+                && t.state.as_deref() != Some("question")
+                && self.claude_asks_on_screen(&t.id)
+            {
+                t.state = Some("question".into());
+            }
+        }
+        tabs
     }
 
     /// The live terminal of a tab (dictation pastes through it; window flow tests send keys through it).
@@ -2725,7 +3130,7 @@ impl AppCtl {
     /// A worker thread resolves the saved strip; [`UiMsg::RestoreDone`] answers. Runs ONCE. The folder menu's
     /// starter folders are asked for here too, once; [`UiMsg::StarterFolders`] answers.
     pub fn start_restore(this: &Rc<RefCell<AppCtl>>) {
-        let (saved, is_dir, lookup, post, starters) = {
+        let (saved, is_dir, lookup, post, starters, accounts) = {
             let mut c = this.borrow_mut();
             if c.restore_started {
                 return;
@@ -2737,6 +3142,7 @@ impl AppCtl {
                 Arc::clone(&c.deps.lookup),
                 Arc::clone(&c.deps.post),
                 Rc::clone(&c.deps.starter_folders),
+                c.accounts.as_ref().map(|h| h.borrow().io()),
             )
         };
         {
@@ -2748,6 +3154,22 @@ impl AppCtl {
             .spawn({
                 let post = Arc::clone(&post);
                 move || {
+                    let mut saved = saved;
+                    // Rule 1609: which accounts are still listed is read here, before any tab is spawned, so a tab
+                    // never starts in a removed account's folder; its session is looked up where it will run.
+                    if let Some(io) = accounts {
+                        let store = io.load();
+                        let mut gone = Vec::new();
+                        for t in saved.tabs.iter_mut().filter(|t| t.remote.is_none()) {
+                            gone.extend(crate::accounts::gone_picks(&store, &t.accounts));
+                            t.accounts = crate::accounts::settled_picks(&store, &t.accounts);
+                        }
+                        // A list that is lost or broken proves no removal, and is not written over here.
+                        gone.retain(|(ai, _)| io.list_reads(ai));
+                        post(UiMsg::Accounts(crate::accounts_page::AccountsMsg::Stored(
+                            store, gone,
+                        )));
+                    }
                     let plan = resolve_restore(&saved, is_dir, lookup);
                     post(UiMsg::RestoreDone(plan));
                 }
@@ -2797,7 +3219,17 @@ impl AppCtl {
                         .host
                         .spawn_hidden(&s.id, &s.cwd, s.resume.as_deref(), size);
                 }
-                None => self.deps.host.spawn(&s.id, &s.cwd, s.resume.as_deref()),
+                // Rule 1542: a saved tab runs under its own accounts again (none saved: the default ones), never the
+                // accounts in use now; a new tab (a launch folder) gets those.
+                None => match &s.accounts {
+                    Some(picks) => {
+                        let env = self.restored_account_env(picks);
+                        self.deps
+                            .host
+                            .spawn_with(&s.id, &s.cwd, s.resume.as_deref(), env);
+                    }
+                    None => self.deps.host.spawn(&s.id, &s.cwd, s.resume.as_deref()),
+                },
             }
             self.note_spawn(&s.id, &s.cwd, s.resume.is_some());
             self.hub.on_spawned(&s.id, &s.cwd, s.resume.as_deref());
@@ -2915,6 +3347,14 @@ impl AppCtl {
     /// A tab was added and its shell asked for: the `tab-open` crumb, and the clock of `shell-spawn`.
     fn note_spawn(&mut self, id: &str, cwd: &str, resume: bool) {
         crate::startup_trace::mark(crate::startup_trace::Phase::ShellSpawn);
+        // Rule 1542: the accounts the shell started under, for `tabs.json`.
+        let picks = crate::accounts::picks_of_env(&self.deps.host.tab_env_of(id));
+        // Rule 1539: an extra account's shared setup is linked again as its session starts (a file Claude rewrote
+        // whole is no longer the user's own until it is).
+        if let Some(hub) = &self.accounts {
+            hub.borrow().relink_all(&picks);
+        }
+        self.model.set_accounts(id, picks);
         crate::diag_ctl::crumb(
             "tab-open",
             &[
@@ -3086,6 +3526,8 @@ impl AppCtl {
         self.panels.forget(id);
         self.agent_panel_seen.remove(id);
         self.convo.forget(id);
+        self.usage
+            .context(id, crate::usage_feed::ContextNews::Forget);
         self.dev_forget(id);
         self.s7.notifier.forget(id);
         self.web.close_tab(id);
@@ -3099,6 +3541,7 @@ impl AppCtl {
         // Remote sessions PR 6: this run's copies of the host files the tab fetched.
         self.forget_remote_copies(id);
         self.remote_home.remove(id);
+        self.remote_compact.remove(id);
     }
 
     fn toggle_settings(&mut self) {
@@ -3405,7 +3848,7 @@ impl AppCtl {
         let Some(app) = self.app() else { return };
         match &self.menu {
             Some(m) => {
-                let rows: Vec<MenuRow> = m.rows.iter().map(|(r, _)| menu_row(r)).collect();
+                let rows: Vec<MenuRow> = menu_model(&m.rows);
                 app.set_menu_rows(ModelRc::from(Rc::new(VecModel::from(rows))));
                 app.set_menu_open(true);
             }
@@ -3415,6 +3858,11 @@ impl AppCtl {
             self.menu
                 .as_ref()
                 .is_some_and(|m| matches!(m.kind, MenuKind::WebMore { .. })),
+        );
+        app.set_mark_menu_open(
+            self.menu
+                .as_ref()
+                .is_some_and(|m| matches!(m.kind, MenuKind::Sessions)),
         );
     }
 
@@ -3451,6 +3899,17 @@ impl AppCtl {
     }
 
     fn menu_picked(&mut self, i: i32) {
+        // A keep-open row (the Remote Control rows, rule 1527) acts and leaves the menu and its flyouts up: the menu is
+        // not taken, and its rows are set in place.
+        let keep = self.menu.as_ref().and_then(|m| {
+            let (row, path) = m.rows.get(usize::try_from(i).ok()?)?;
+            (row.keep_open && matches!(m.kind, MenuKind::Tab { .. } | MenuKind::Sessions))
+                .then(|| path.clone())
+        });
+        if let Some(path) = keep {
+            self.rc_menu_picked(&path);
+            return;
+        }
         let Some(m) = self.menu.take() else { return };
         self.push_menu();
         let Some((row, path)) = usize::try_from(i).ok().and_then(|i| m.rows.get(i)) else {
@@ -3472,6 +3931,9 @@ impl AppCtl {
                 }
             }
             MenuKind::Tab { id, .. } if self.claude_menu_picked(&id.clone(), &path.clone()) => {}
+            MenuKind::Sessions => {
+                self.claude_menu_picked("", &path.clone());
+            }
             MenuKind::Tab { id, .. } if self.plugin_menu_picked(&id.clone(), &path.clone()) => {}
             MenuKind::Section { sid } => self.section_menu_picked(&sid.clone(), &row.label.clone()),
             MenuKind::Machines => self.machine_menu_picked(&path.clone()),
@@ -3627,12 +4089,16 @@ impl AppCtl {
     // ---- tooltips ---------------------------------------------------------------------------------------
 
     /// A tooltip where tips usually go: right of a vertical sidebar's items, else below.
-    fn tip_request(&mut self, text: &str, x: f32, y: f32, w: f32, h: f32) {
-        self.tip_request_toward(text, x, y, w, h, None);
+    fn tip_request(&mut self, text: &str, x: f32, y: f32, w: f32, h: f32, kind: TipKind) {
+        self.tip_request_toward(text, x, y, w, h, kind, None);
     }
 
     /// A tooltip on the side `side` asks for (still flipped when there is no room), or where tips usually go. The web
-    /// bar's More button asks for the left (rule 1389): below it is the page's own window, which would hide the tip.
+    /// bar's More button asks for the left (rule 1389): below it is the page's own window, which would hide the tip. The
+    /// quick view's logos ask for above (rule 1590): beside a logo is the next one.
+    /// A tip that is due at once (an icon's, or a name's while a tip is open) shows here, in the same frame as the
+    /// hover (rule 1770); an empty text is a leave, settled when the round of hover changes is over.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn tip_request_toward(
         &mut self,
         text: &str,
@@ -3640,13 +4106,23 @@ impl AppCtl {
         y: f32,
         w: f32,
         h: f32,
+        kind: TipKind,
         side: Option<TipSide>,
     ) {
+        let now = self.now();
         if text.is_empty() {
-            self.clear_tip();
+            let none = BoxF {
+                left: 0.0,
+                top: 0.0,
+                width: 0.0,
+                height: 0.0,
+            };
+            self.tips.request(text, none, TipSide::Below, kind, now);
+            self.tip_round_end();
+            // The tick settles the round if the zero timer could not (rule 1774).
+            self.kick();
             return;
         }
-        let now = self.now();
         let side_width = self.sidebar.view(self.scale, now).width_css as f32;
         let prefer = match side {
             Some(s) => s,
@@ -3659,8 +4135,43 @@ impl AppCtl {
             width: f64::from(w),
             height: f64::from(h),
         };
-        self.tips.request(text, item, prefer, now);
+        self.tips.request(text, item, prefer, kind, now);
+        self.tip_round_end();
+        if !self.tips.shown() {
+            // The last item's tip goes as this one's is asked for; this one shows now or after its rest.
+            if let Some(app) = self.app() {
+                app.set_tip_visible(false);
+            }
+            self.tip_tick(now);
+        }
         self.kick();
+    }
+
+    /// Settles this round of hover changes once its change handlers are all done (the zero timer runs at the top of the
+    /// next event loop turn, before that turn's handlers).
+    fn tip_round_end(&mut self) {
+        if self.tip_round.running() {
+            return;
+        }
+        let weak = self.me.clone();
+        self.tip_round
+            .start(slint::TimerMode::SingleShot, Duration::ZERO, move || {
+                if let Some(rc) = weak.upgrade()
+                    && let Ok(mut c) = rc.try_borrow_mut()
+                {
+                    c.tip_settle();
+                }
+            });
+    }
+
+    /// The round is over: a leave with no new tip beside it takes the tip away.
+    fn tip_settle(&mut self) {
+        let now = self.now();
+        if self.tips.settle(now)
+            && let Some(app) = self.app()
+        {
+            app.set_tip_visible(false);
+        }
     }
 
     fn clear_tip(&mut self) {
@@ -3670,7 +4181,19 @@ impl AppCtl {
         }
     }
 
+    /// The wheel turned (rule 1773): the tip goes, and items scrolled under a still pointer show none until it moves.
+    pub fn tip_wheel(&mut self) {
+        self.clear_tip();
+        self.tips.quiet();
+    }
+
+    /// Shows the waited-on tip once it is due: measured with its text in place, then placed, then shown, so its first
+    /// frame is already its final place (rule 1770).
     fn tip_tick(&mut self, now: u64) {
+        // A round the zero timer could not settle (the controller was busy) settles on the next tick.
+        if self.tips.unsettled() && !self.tip_round.running() {
+            self.tip_settle();
+        }
         let Some(due) = self.tips.next_due() else {
             return;
         };
@@ -3681,7 +4204,6 @@ impl AppCtl {
         let Some(text) = self.tips.text().map(str::to_string) else {
             return;
         };
-        // The tip is measured with its text in place, then placed.
         app.set_tip_text(text.as_str().into());
         let size = (f64::from(app.get_tip_w()), f64::from(app.get_tip_h()));
         let win = app.window().size();
@@ -3698,6 +4220,7 @@ impl AppCtl {
                 TipSide::Right => 2,
                 TipSide::Left => 3,
             });
+            app.set_tip_arrow(spot.arrow.map_or(-1.0, |a| a as f32));
             app.set_tip_visible(true);
         }
     }
@@ -3920,15 +4443,15 @@ impl AppCtl {
             self.quiet_prompt_seen(&tab);
         }
         let option_as_meta = self.option_as_meta();
-        // Agent hotkeys with Claude in front: the prompt is a text box (rule 1235). Only Claude: Flare knows no
-        // other agent's editor keys.
+        // Agent hotkeys with an agent in front: its prompt is a text box (rule 1235), read and edited as that agent's row
+        // of `flare_term::prompt_keys::AgentPrompt` says.
         // The keys are this machine's; the editor keys sent are those of the system the agent runs on (rule 1391).
         let shell_os = self.shell_key_os(&front.id);
         if ctx.agent_keys
-            && armed == Some(flare_agent::kinds::AgentKind::Claude)
+            && let Some(agent) = armed
             && let Some(KeyDone::Handled) =
                 self.term
-                    .prompt_key(&info, ev, self.key_os, shell_os, option_as_meta)
+                    .prompt_key(&info, agent, ev, self.key_os, shell_os, option_as_meta)
         {
             self.push_term();
             self.wake_term();
@@ -4045,6 +4568,7 @@ impl AppCtl {
         self.sync_mods();
         self.prune_downloads();
         self.prune_app_asks();
+        self.sync_page_dialog();
         let had = self.panel_focus_seen;
         self.panel_focus_seen = app.get_panel_has_focus();
         if had && !app.get_panel_shown() {
@@ -4377,6 +4901,10 @@ impl AppCtl {
         let mut changed = false;
         for (tab, _why) in self.hub.take_decor_gone() {
             changed |= self.decor.clear_source(&tab, &DecorSource::Agent);
+            // The context percent was that session's (rule 1531): a new session or a later Claude in this tab must
+            // not show it before its own status line reports.
+            self.usage
+                .context(&tab, crate::usage_feed::ContextNews::Forget);
         }
         changed
     }
@@ -4517,10 +5045,29 @@ impl AppCtl {
                     .collect();
                 Ok(json!({"tabs": tabs}))
             }
-            CtlOp::TabsWide => {
-                let tabs: Vec<serde_json::Value> =
-                    self.tab_facts().iter().map(|f| f.to_json()).collect();
+            CtlOp::TabsWide { questions } => {
+                // The pending question rides on the answer only, never on `TabFact` (whose `tabs` and `agent` events
+                // reach plugins without `sessions`), and only for a caller that may read it (rule 1440).
+                let tabs: Vec<serde_json::Value> = self
+                    .tab_facts()
+                    .iter()
+                    .map(|f| {
+                        let mut v = f.to_json();
+                        if questions
+                            && f.state == "question"
+                            && let Some(mut q) = self.hub.pending_question(&f.id)
+                        {
+                            self.add_live_prompt(&f.id, &mut q);
+                            v["question"] = q;
+                        }
+                        v
+                    })
+                    .collect();
                 Ok(json!({"tabs": tabs}))
+            }
+            CtlOp::HookQuestion { tab, question } => {
+                self.hub.on_hook_question(&tab, question);
+                Ok(json!({}))
             }
             CtlOp::TabCwd { tab } => {
                 let cwd = self.session_tab_folder(&tab).ok_or_else(no_tab)?;
@@ -4529,10 +5076,16 @@ impl AppCtl {
             // The window routes this one through `ctl_panel_context`, which also reads a page's selection; here it is
             // answered at once with what is known without the page, and only for a prompt the person sent.
             CtlOp::PanelContext { tab, cwd } => self.panel_context_once(&tab, cwd),
-            CtlOp::PanelState { tab, cwd } => {
+            CtlOp::PanelState { tab, cwd, tool } => {
                 // A hidden session's hooks ask too (rule 1302): its agent folder is kept, its panel is never open.
                 if self.session_tab_folder(&tab).is_none() {
                     return Err(no_tab());
+                }
+                // The agent's `browser_state` only looks at the panel: it pulses a glow already on (Flare Browser's
+                // `PULSE_S`) but does not light a dark one, since the turn has to act on the page (Max, 2026-12-09).
+                // A hook's call (no `tool`) never pulses.
+                if tool && self.web.has_tab(&tab) {
+                    self.web.agent_glance(&tab);
                 }
                 // The agent's hooks name the folder its session works in: a relative file link is read from it.
                 if let Some(cwd) = cwd
@@ -4720,6 +5273,29 @@ impl AppCtl {
                 enter,
                 generation,
             } => self.ctl_tab_input(plugin, tab, text, enter, generation),
+            // Answers and sends (session bridge phase 3): checked again and logged in `answer_glue`.
+            CtlOp::TabAnswer {
+                plugin,
+                tab,
+                id,
+                digest,
+                answer,
+                generation,
+            } => self.ctl_tab_answer(plugin, tab, id, digest, answer, generation),
+            CtlOp::TabAnswerStep { plugin, tab, run } => self.ctl_tab_answer_step(plugin, tab, run),
+            CtlOp::TabSend {
+                plugin,
+                tab,
+                text,
+                generation,
+            } => self.ctl_tab_send(plugin, tab, text, generation),
+            CtlOp::LogRefused {
+                plugin,
+                tab,
+                action,
+                what,
+                err,
+            } => self.ctl_log_refused(&plugin, &tab, &action, &what, err),
             // The session bar (plugins phase 6): checked on the worker, applied in `bar_glue`.
             CtlOp::BarShow {
                 plugin,
@@ -4736,6 +5312,20 @@ impl AppCtl {
                 generation,
             } => self.ctl_motion_set(plugin, agent, motion, generation),
             CtlOp::MotionClear { plugin, agent } => self.ctl_motion_clear(plugin, agent),
+            // A plugin's tint of the top bar and its limit on the tabs' programs (rules 1680, 1682): checked on the
+            // worker, applied in `plugins_glue`.
+            CtlOp::TintSet {
+                plugin,
+                colour,
+                generation,
+            } => self.ctl_tint_set(&plugin, colour, generation),
+            CtlOp::TintClear { plugin } => self.ctl_tint_clear(&plugin),
+            CtlOp::LimitsSet {
+                plugin,
+                cpu,
+                generation,
+            } => self.ctl_limits_set(&plugin, cpu, generation),
+            CtlOp::LimitsClear { plugin } => self.ctl_limits_clear(&plugin),
             // A plugin's notice (rule 1275): checked on the worker, shown in `notice_glue`.
             CtlOp::NoticeShow {
                 plugin,
@@ -4754,6 +5344,7 @@ impl AppCtl {
             | CtlOp::RemoteRelease { .. }
             | CtlOp::RemoteClose { .. }
             | CtlOp::RemoteStatus
+            | CtlOp::RemoteCompact { .. }
             | CtlOp::RemoteFind { .. }) => self.ctl_remote(op),
             // Remote sessions PR 5: a tab here that shows a session on another machine (the agent's `open.remote` and
             // `flare open --on`). The worker checked the machine and the params; the link connects on its own worker.
@@ -4769,6 +5360,64 @@ impl AppCtl {
             }
             // Rule 1326: an agent's install of the staged build, armed until every agent is idle (`staged_glue`).
             CtlOp::InstallStaged { sig, check } => Ok(self.staged_arm(&sig, check)),
+            // The sidebar quick view's numbers (rules 1400 to 1402). A hidden session's status line reports too: its
+            // limits are the account's.
+            CtlOp::UsageReport {
+                tab,
+                report,
+                context,
+            } => {
+                if self.session_tab_folder(&tab).is_none() {
+                    return Err(no_tab());
+                }
+                // The tab's own context, for its menu's "Compact" row only (rule 1531): the quick view is not drawn
+                // for it (rule 1418).
+                self.usage.context(&tab, context);
+                // The quick view is drawn again only when a number it shows changed. A tab running under another
+                // Claude account than the one in use is not heard (rule 1536).
+                // A status line at its limit asks the usage call again now (rule 1733). Its numbers are that tab's
+                // last call's, maybe the old login's, so they never switch by themselves.
+                let spent = [report.five_hour, report.weekly]
+                    .iter()
+                    .flatten()
+                    .any(|l| l.used >= f32::from(crate::auto_switch::LIMIT_PCT));
+                if spent && self.auto_poll {
+                    self.quick.api.poke();
+                }
+                if self.report_is_for_active_account(&tab)
+                    && self.usage.report(report, crate::usage_feed::unix_now())
+                {
+                    self.quick_saw(crate::usage_feed::AgentKind::Claude);
+                    self.quick_redraw();
+                }
+                Ok(json!({}))
+            }
+            // "/login" typed in a Claude tab (rule 1604).
+            CtlOp::AccountLogin { tab } => {
+                if self.session_tab_folder(&tab).is_none() {
+                    return Err(no_tab());
+                }
+                self.tab_login(&tab)
+            }
+            // agy's status line helper (provider tabs): agy's own numbers, never Claude's (rule 1463).
+            CtlOp::AgyReport { tab, usage } => {
+                if self.session_tab_folder(&tab).is_none() {
+                    return Err(no_tab());
+                }
+                // Only a tab running agy (or one whose agent is not known yet) feeds the agy tab: a Claude or Codex
+                // tab's status line never does, and never keeps `agy usage` quiet.
+                if matches!(
+                    self.hub.agent_kind(&tab),
+                    Some(
+                        flare_agent::kinds::DetectedAgent::Claude
+                            | flare_agent::kinds::DetectedAgent::Codex
+                    )
+                ) {
+                    return Ok(json!({}));
+                }
+                self.quick_agy_line(usage);
+                Ok(json!({}))
+            }
             // Answered by the browser's message, never here (see `ctl_browser`), or by the person (`ask_glue`).
             CtlOp::BrowserOpen { .. }
             | CtlOp::BrowserNavigate { .. }
@@ -5070,6 +5719,8 @@ impl AppCtl {
         [
             self.sidebar.next_due(),
             self.tips.next_due(),
+            // A round of hover changes the zero timer has not settled yet (rule 1774).
+            self.tips.unsettled().then(|| self.now()),
             term,
             self.hub.next_due(),
             self.skeleton_due(),
@@ -5077,6 +5728,7 @@ impl AppCtl {
             reveal,
             self.host_convo_due(),
             self.claude_next_due(),
+            self.rc_next_due(),
         ]
         .into_iter()
         .flatten()
@@ -5140,6 +5792,8 @@ impl AppCtl {
             self.sync_model_agents();
             changed = true;
         }
+        // Remote Control first: a compact or a move that waited for its job goes in the same step (rule 1799).
+        self.rc_step();
         self.claude_step();
         let resuming: Vec<_> = self
             .deps
@@ -5364,11 +6018,20 @@ impl AppCtl {
     }
 
     /// The pointer in window css pixels.
+    /// A move no longer hides a shown tip (rule 1773): an icon's tip shows at once, so the next pixel of travel over
+    /// the same icon would take it away for good. Its item's leave hides it. A move ends the quiet after a wheel.
     pub fn on_cursor(&mut self, x_css: f32, y_css: f32) {
-        if self.tips.shown() {
-            self.clear_tip();
-        }
         let now = self.now();
+        // An item that went or moved under a still pointer never tells its leave: the tip goes once the pointer is
+        // well away from it (rule 1774).
+        if self.tips.strayed(f64::from(x_css), f64::from(y_css), now)
+            && let Some(app) = self.app()
+        {
+            app.set_tip_visible(false);
+        }
+        if self.tips.moved() {
+            self.tip_tick(now);
+        }
         self.sidebar.pointer(
             Some(Point {
                 x: f64::from(x_css),
@@ -5640,6 +6303,13 @@ impl AppCtl {
 
     /// The agents at work now: the tab's label, the agent, and for how long.
     fn busy_agents(&self) -> Vec<(String, DetectedAgent, u64)> {
+        let mut busy = self.busy_shown_agents();
+        busy.extend(self.busy_hidden());
+        busy
+    }
+
+    /// The agents at work in the strip's tabs (hidden sessions left out): "Close all sessions" asks about these.
+    fn busy_shown_agents(&self) -> Vec<(String, DetectedAgent, u64)> {
         let labels = self.model.labels();
         self.model
             .state
@@ -5655,7 +6325,6 @@ impl AppCtl {
                     for_ms,
                 ))
             })
-            .chain(self.busy_hidden())
             .collect()
     }
 
@@ -5778,6 +6447,9 @@ impl AppCtl {
         // The browser goes before the window does (rule 28): its views are closed and its calls answered
         // while the window and the COM apartment are still up, so no callback lands during the teardown.
         self.mods_shutdown();
+        // A plugin's limit on the tabs' programs is lifted before the shells go (rule 1682): the limiter's drop waits
+        // for its worker to put every program back (2 s at most), so nothing opened from a tab stays held back.
+        self.limiter = None;
         self.web.close_all();
         // The sim host goes, and the simulators Flare booted are shut down, detached (rule 1319).
         self.device_quit();
@@ -5867,6 +6539,10 @@ impl AppCtl {
             self.answer_app(false);
             return;
         }
+        if self.ask.is_none() && self.page_dialog_shown.is_some() {
+            self.answer_page_dialog(false);
+            return;
+        }
         self.ask = None;
         let install = self.install_cb.take();
         self.show_ask();
@@ -5903,6 +6579,10 @@ impl AppCtl {
             self.answer_app(true);
             return;
         }
+        if self.ask.is_none() && self.page_dialog_shown.is_some() {
+            self.answer_page_dialog(true);
+            return;
+        }
         let Some(ask) = self.ask.take() else { return };
         // Confirmed: the window stays put away (the tab is closing, or the install is going ahead).
         self.update_stepped_aside = false;
@@ -5920,6 +6600,7 @@ impl AppCtl {
                 self.close_now(&id);
                 self.focus_terminal();
             }
+            crate::startup::AskTarget::AllTabs => self.close_all_now(),
             crate::startup::AskTarget::Window => {
                 match self.close_flow.confirm() {
                     Confirmed::Quit | Confirmed::Close => {}
@@ -5951,6 +6632,14 @@ impl AppCtl {
             UiMsg::RemoteFolder(m) => self.rfolder_answered(m),
             UiMsg::Device(m) => self.device_msg(m),
             UiMsg::Launcher(m) => self.launcher_msg(m),
+            UiMsg::Pc(r) => self.quick_pc(r),
+            UiMsg::PcCaps(caps) => self.quick_caps(caps),
+            UiMsg::UsageApi(a) => self.quick_api(a),
+            UiMsg::TempHelper(m) => self.temp_helper_msg(m),
+            UiMsg::CodexApi(a) => self.quick_codex(a),
+            UiMsg::AgyApi(a) => self.quick_agy(a),
+            UiMsg::QuickFound(f) => self.quick_found(f),
+            UiMsg::Git(snap) => self.git_msg(snap),
             UiMsg::StarterFolders(list) => self.starters = list,
             UiMsg::Machines(list) => self.set_machines(list),
             UiMsg::HostConvo(read) => self.on_host_convo(read),
@@ -5968,6 +6657,9 @@ impl AppCtl {
             UiMsg::HostWake => self.host_wake(),
             UiMsg::LookChanged => self.on_look_changed(),
             UiMsg::PrefsChanged => self.on_prefs_changed(),
+            UiMsg::Accounts(m) => self.on_accounts_msg(m),
+            UiMsg::AccountRemoved(ai, in_use) => self.account_removed(ai, in_use),
+            UiMsg::AccountTabChecked(c) => self.account_tab_checked(c),
             UiMsg::Settings(m) => {
                 if let Some(s) = self.settings.clone()
                     && let Ok(mut s) = s.try_borrow_mut()
@@ -6161,6 +6853,8 @@ impl AppCtl {
         let mut changed = false;
         let mut terminal_news = false;
         self.sync_hub();
+        // A remote machine stopped answering (rule 1613): its tabs' old marks go before the line they show is heard.
+        self.sync_remote_silence();
         self.hub.on_host_events(&events);
         // A remote tab's link brought the host's status of it (remote sessions PR 4, rule 294), or its conversation
         // (PR 7's fitted view).
@@ -6273,7 +6967,9 @@ impl AppCtl {
             self.push_term();
             self.wake_term();
         }
-        // The Claude sessions rows' ends follow the tabs' new state (rule 1381).
+        // The Claude sessions rows' ends follow the tabs' new state (rule 1381), and the Remote Control jobs and rows
+        // (rules 1522 to 1527), which go first (rule 1799).
+        self.rc_step();
         self.claude_step();
     }
 }
@@ -6436,10 +7132,12 @@ impl AppCtl {
 
 #[cfg(test)]
 mod tests {
+    mod account_remove_tests;
     mod app_keys_tests;
     mod arrow_tests;
     mod ask_tests;
     mod claude_sessions_tests;
+    mod remote_control_tests;
     // Rule 1118: a timer steps the slide without an OS window and on a Mac under --e2e only.
     #[test]
     fn a_timer_steps_the_slide_without_frames_and_in_a_mac_e2e_run() {
@@ -6455,11 +7153,16 @@ mod tests {
     mod device_input_tests;
     mod key_release_tests;
     mod launcher_tests;
+    mod live_switch_tests;
+    mod mark_heal_tests;
     mod md_tests;
     mod mods_tests;
+    mod page_dialog_tests;
     mod page_keys_tests;
+    mod quickview_tests;
     mod splitter_tests;
     mod text_sel_tests;
+    mod tip_tests;
     mod web_tests;
     use super::*;
     use crate::menus_ui::CHOOSE_FOLDER;
@@ -6512,6 +7215,8 @@ mod tests {
         plugin_dir: Option<String>,
         /// The places of saved tabs that are remote tabs on the machine `mac` (rule 1390).
         saved_remote: Vec<usize>,
+        /// The extra accounts each saved tab ran under, by place (rule 1542); missing places: the default ones.
+        saved_accounts: Vec<Vec<(&'static str, &'static str)>>,
     }
 
     struct Fx {
@@ -6540,6 +7245,15 @@ mod tests {
                     .iter()
                     .enumerate()
                     .map(|(i, (cwd, agent))| SavedTab {
+                        accounts: opts
+                            .saved_accounts
+                            .get(i)
+                            .map(|a| {
+                                a.iter()
+                                    .map(|(ai, id)| ((*ai).to_string(), (*id).to_string()))
+                                    .collect()
+                            })
+                            .unwrap_or_default(),
                         cwd: (*cwd).to_string(),
                         agent: *agent,
                         remote: opts.saved_remote.contains(&i).then(|| {
@@ -6582,12 +7296,23 @@ mod tests {
             Some(defs) => FakeShells::with(defs),
             None => FakeShells::new(),
         };
-        let host = TabHost::new(
+        // The tests may run in a Flare tab of an extra account: its variables are not the fake shells' (rule 1535).
+        let base_env = std::env::vars()
+            .filter(|(k, _)| {
+                let k = k.to_ascii_uppercase();
+                k != crate::accounts::CLAUDE_VAR && k != crate::accounts::CODEX_VAR
+            })
+            .collect();
+        let host = TabHost::with_options(
             sp.clone(),
             shells,
             prefs.clone(),
             waker,
             opts.plugin_dir.clone(),
+            flare_term::session::SessionOptions {
+                base_env: Some(base_env),
+                ..Default::default()
+            },
         );
         let clip = Arc::new(MemoryClipboard::new());
         let openers = Arc::new(RecordingOpeners::new());
@@ -6806,6 +7531,56 @@ mod tests {
         );
         assert_eq!(c.model().agent_kind(&id), Some(AgentKind::Claude));
         assert_eq!(c.model().saved().tabs[0].agent, Some(AgentKind::Claude));
+    }
+
+    /// Rule 1542: a restored tab runs under the account it was saved with (its variable), a tab saved under the default
+    /// account gets none, and the next save keeps each tab's own. Fake accounts, a fake spawner: nothing is read or run.
+    #[test]
+    fn a_restored_tab_runs_under_its_own_account_and_keeps_it() {
+        let f = fx_with(Opts {
+            saved: vec![("C:\\a", None), ("C:\\b", None)],
+            saved_accounts: vec![vec![("claude", "3fa9c2d1")]],
+            active: 0,
+            ..Opts::default()
+        });
+        let post: Post = Arc::new(|_| {});
+        let hub = Rc::new(RefCell::new(crate::accounts_page::AccountsHub::new(
+            Arc::new(crate::accounts::FakeIo::sample(PathBuf::from("prof"))),
+            post,
+        )));
+        f.ctl.borrow_mut().set_accounts(hub);
+        f.start_restore_and_wait();
+        // Both tabs' shells, not their count: a warm spare is one too.
+        f.pump_until("both spawns", |f| {
+            ["C:\\a", "C:\\b"]
+                .iter()
+                .all(|c| !f.made_with(c).is_empty())
+        });
+        let made = f.sp.made();
+        let env_of = |cwd: &str| {
+            made.iter()
+                .find(|m| m.spec().cwd == cwd)
+                .map(|m| m.spec().env)
+                .expect("a spawn")
+        };
+        assert!(
+            env_of("C:\\a")
+                .iter()
+                .any(|(k, v)| k == "CLAUDE_CONFIG_DIR" && v.ends_with("3fa9c2d1")),
+            "the saved account"
+        );
+        assert!(
+            !env_of("C:\\b")
+                .iter()
+                .any(|(k, v)| k.eq_ignore_ascii_case("CLAUDE_CONFIG_DIR") && v.contains("3fa9c2d1")),
+            "the default account: no variable"
+        );
+        let saved = f.ctl.borrow().model().saved();
+        assert_eq!(
+            saved.tabs[0].accounts,
+            vec![("claude".to_string(), "3fa9c2d1".to_string())]
+        );
+        assert!(saved.tabs[1].accounts.is_empty());
     }
 
     #[test]
@@ -7690,7 +8465,9 @@ mod tests {
         f.h.comp.invoke_menu_picked(1); // Copy folder path
         assert_eq!(f.log.borrow().clipboard, ["C:\\a"]);
         assert!(!f.h.comp.get_menu_open());
-        // C:\a has a tab, so the menu leaves it out (rule 1269); the older recent C:\b is row 1.
+        // C:\a has a tab, so the menu leaves it out while hiding is on (rules 1269 and 1470); the older recent C:\b is
+        // row 1.
+        flare_settings::new_tab::set_hide_open_folders(&f.prefs, true);
         flare_settings::recent_roots::remember_root(&f.prefs, "C:\\b");
         flare_settings::recent_roots::remember_root(&f.prefs, "C:\\a");
         f.ctl.borrow_mut().open_plus_menu(10.0, 10.0);
@@ -8237,6 +9014,7 @@ mod tests {
             crate::ctl_app::CtlOp::PanelState {
                 tab: id.clone(),
                 cwd: Some(agent_dir.clone()),
+                tool: false,
             },
         )
         .unwrap();
@@ -9945,6 +10723,7 @@ two",
                 crate::ctl_app::CtlOp::PanelState {
                     tab: id.clone(),
                     cwd: None,
+                    tool: false,
                 },
             )
             .unwrap()
@@ -10017,6 +10796,7 @@ two",
                 crate::ctl_app::CtlOp::PanelState {
                     tab: tab.into(),
                     cwd: None,
+                    tool: false,
                 },
                 crate::ctl_app::CtlOp::PanelClose { tab: tab.into() },
                 crate::ctl_app::CtlOp::TabCwd { tab: tab.into() },
@@ -10122,6 +10902,7 @@ two",
             crate::ctl_app::CtlOp::PanelState {
                 tab: id.clone(),
                 cwd: None,
+                tool: false,
             },
         )
         .unwrap();
@@ -10349,6 +11130,74 @@ two",
     /// tooltip), and only the tab they were put on.
     #[test]
     fn a_badge_and_a_progress_from_the_channel_reach_the_drawn_row() {
+        a_badge_and_a_progress_from_the_channel_reach_the_drawn_row_body();
+    }
+
+    /// Rule 1532: what the git worker read reaches the row of the tab in that folder (marks and one tooltip line), only
+    /// while the switch is on and the tabs run down the side.
+    #[test]
+    fn the_git_marks_reach_the_row_only_while_on_and_vertical() {
+        use crate::git_marks::{LocalGit, PrInfo, PrState};
+        use crate::git_watch::FolderGit;
+        // The sidebar: the fixture's default is the strip along the top.
+        let f = fx_with_prefs(Opts::default(), |p| set_tab_layout(p, TabLayout::Vertical));
+        f.open_tabs(&["C:\\a", "C:\\b"]);
+        let snap = || {
+            let mut s = crate::git_watch::Snapshot::new();
+            s.insert(
+                "C:\\a".to_string(),
+                FolderGit {
+                    local: Some(LocalGit {
+                        branch: Some("feat/x".into()),
+                        upstream: Some("origin/feat/x".into()),
+                        ahead: 2,
+                        behind: 0,
+                        counted: true,
+                    }),
+                    pr: Some(PrInfo {
+                        number: 77,
+                        state: PrState::Open,
+                        draft: false,
+                        ci_failed: true,
+                    }),
+                },
+            );
+            s
+        };
+        // Off (the default): a snapshot is dropped and the row stays bare.
+        f.ctl.borrow_mut().on_msg(UiMsg::Git(snap()));
+        f.ctl.borrow_mut().refresh();
+        assert_eq!(f.row(0).git_push.as_str(), "");
+        flare_settings::sidebar::set_git_on(&f.prefs, true);
+        f.ctl.borrow_mut().refresh();
+        f.ctl.borrow_mut().on_msg(UiMsg::Git(snap()));
+        let r = f.row(0);
+        assert_eq!(
+            (r.git_push.as_str(), r.git_pr.as_str(), r.git_pr_tone),
+            ("\u{2191}2", "#77", 1)
+        );
+        assert!(
+            r.tip
+                .as_str()
+                .ends_with("\nfeat/x: 2 to push, PR #77 checks failed"),
+            "{}",
+            r.tip
+        );
+        // The other folder has nothing to say.
+        assert_eq!(f.row(1).git_push.as_str(), "");
+        assert_eq!(f.row(1).tip.as_str(), "C:\\b");
+        // A tick off hides its mark.
+        flare_settings::sidebar::set_git_tick(&f.prefs, "git-push", false);
+        f.ctl.borrow_mut().refresh();
+        assert_eq!(f.row(0).git_push.as_str(), "");
+        assert_eq!(f.row(0).git_pr.as_str(), "#77");
+        // Tabs along the top: everything goes.
+        set_tab_layout(&f.prefs, TabLayout::Horizontal);
+        f.ctl.borrow_mut().refresh();
+        assert_eq!(f.row(0).git_pr.as_str(), "");
+    }
+
+    fn a_badge_and_a_progress_from_the_channel_reach_the_drawn_row_body() {
         let f = fx();
         let ids = f.open_tabs(&["C:\\a", "C:\\b"]);
         let a = ids[0].clone();
@@ -10714,7 +11563,9 @@ two",
 
     #[test]
     fn eight_scales() {
-        // Three marked tabs under Bar: question, failed and finished lines, standing still.
+        // Three marked tabs under Bar: question, failed and finished lines, standing still. The
+        // finished line is the rainbow (always on since 2026-12-04), so only the two one-colour
+        // lines are measured by colour.
         for scale in [1.0f32, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5, 3.0] {
             let f = fx_with_prefs(
                 Opts {
@@ -10724,7 +11575,6 @@ two",
                 |p| {
                     flare_settings::look::LookStore::new(p.clone())
                         .set_agent_indicator(flare_settings::look::AgentIndicator::Minimal);
-                    flare_settings::agent_prefs::set_agent_rainbow(p, false);
                 },
             );
             f.ctl.borrow_mut().set_animations_source(Rc::new(|| false));
@@ -10736,7 +11586,8 @@ two",
             f.h.advance(50);
             let frame = f.h.render();
             let want = (3.0 * scale).round() as u32;
-            for i in 0..3 {
+            assert!(f.row(2).mark_rainbow, "the finished line is the rainbow");
+            for i in 0..2 {
                 let row = f.row(i);
                 let c = row.mark_color;
                 let target = [c.red(), c.green(), c.blue(), 255];
@@ -11042,22 +11893,20 @@ two",
         assert_eq!(sessions, vec![Some(SESSION_A.into()), Some("new".into())]);
     }
 
-    /// Rule 1286: a Claude tab whose shell started with the hooks off names no session even when used, so it never
-    /// saves `new`, also after the setting is switched on (only a new shell sees that change).
+    /// Rule 1286: a Claude tab whose shell started without the hooks names no session even when used, so it never
+    /// saves `new`. Exact status from Claude Code is always on since 2026-12-04, so a shell starts without the hooks
+    /// only when no plugin folder was found.
     #[test]
     fn a_tab_started_with_the_hooks_off_never_saves_new() {
         let lookup = FixedSessions::new(&[]);
-        let f = fx_with_prefs(
-            Opts {
-                saved: vec![("C:\\c", Some(AgentKind::Claude))],
-                saved_sessions: vec![Some("new")],
-                lookup: lookup_of(&lookup),
-                shells: Some(vec![resume_pwsh()]),
-                plugin_dir: Some("C:\\plugin".into()),
-                ..Opts::default()
-            },
-            |p| flare_settings::agent_prefs::set_agent_hooks_on(p, false),
-        );
+        let f = fx_with(Opts {
+            saved: vec![("C:\\c", Some(AgentKind::Claude))],
+            saved_sessions: vec![Some("new")],
+            lookup: lookup_of(&lookup),
+            shells: Some(vec![resume_pwsh()]),
+            plugin_dir: None,
+            ..Opts::default()
+        });
         f.start_restore_and_wait();
         f.wait_made("C:\\c");
         let line = f.made_with("C:\\c")[0]
@@ -11069,7 +11918,6 @@ two",
         assert!(line.ends_with("; claude"), "{line}");
         let id = f.ids()[0].clone();
         assert_eq!(f.ctl.borrow().model().session(&id), None);
-        flare_settings::agent_prefs::set_agent_hooks_on(&f.prefs, true);
         f.ctl.borrow_mut().sync_model_agents();
         assert_eq!(f.ctl.borrow().model().session(&id), None);
     }
@@ -11514,7 +12362,144 @@ two",
             f.ctl.borrow().agent_view.armed(&f.ids()[0]) == Some(AgentKind::Codex)
         });
         assert_eq!(f.key(shift_enter()), KeyOutcome::Consumed);
-        wait_for(b"\\\r");
+        wait_for(b"\x1b\r");
+    }
+
+    /// Bytes recorded from the real Claude Code 2.1.346 (`flare-term/tests/fixtures/claude_box`, rule 1570).
+    fn recorded(name: &str) -> Vec<u8> {
+        recorded_from("claude", name)
+    }
+
+    fn recorded_from(agent: &str, name: &str) -> Vec<u8> {
+        let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("../flare-term/tests/fixtures/{agent}_box"))
+            .join(format!("{name}.raw"));
+        std::fs::read(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display())) // sync-ok: test code only
+    }
+
+    /// The recording less its title sequences (`ESC ] 0 ; ... ESC \`): only the poll can arm the tab then.
+    fn without_titles(raw: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(raw.len());
+        let mut i = 0;
+        while i < raw.len() {
+            if raw[i..].starts_with(b"\x1b]0;")
+                && let Some(end) = raw[i..].windows(2).position(|w| w == b"\x1b\\")
+            {
+                i += end + 2;
+                continue;
+            }
+            out.push(raw[i]);
+            i += 1;
+        }
+        out
+    }
+
+    /// Max, 2026-12-13: with Flare hotkeys on, Ctrl+A went to the line's start in Claude. Every live Claude session is
+    /// named, and a named session's box carries the name in its top rule, which the reader did not take for a rule
+    /// (rule 1570). Here the recorded screens arm Claude the way the app does, by the title Claude prints or by the
+    /// process poll, never by hand, and Ctrl+A selects the prompt.
+    #[test]
+    fn ctrl_a_selects_a_recorded_claude_prompt_armed_by_detection() {
+        for (name, cols, by_title, want) in [
+            ("named-120-typed", 120, true, "hello world"),
+            (
+                "named-120-two-lines",
+                120,
+                false,
+                "hello world\nsecond line",
+            ),
+            ("named-60-two-lines", 60, true, "hello world\nsecond line"),
+            ("plain-120-typed", 120, true, "hello world"),
+            // Claude's native cursor (rule 1618): no reverse-video caret on the screen.
+            ("native-typed", 120, true, "hello world"),
+            ("native-typed-unfocused", 120, false, "hello world"),
+            ("native-running-typed", 120, true, "hello world"),
+            ("native-caret-inside", 120, true, "hello world\nsecond line"),
+            ("native-slash-menu", 120, true, "/mod"),
+        ] {
+            let f = fx();
+            set_agent_keys(&f.prefs, true);
+            let a = f.open_tabs(&["C:\\a"])[0].clone();
+            let h = f.ctl.borrow().deps.host.handle(&a).unwrap();
+            h.resize(cols, 40);
+            let raw = recorded(name);
+            let raw = if by_title {
+                raw
+            } else {
+                let mut c = f.ctl.borrow_mut();
+                c.hub_mut()
+                    .queue_poll_answer(&a, true, Some(DetectedAgent::Claude));
+                c.host_wake();
+                without_titles(&raw)
+            };
+            f.made_with("C:\\a")[0].feed(&raw);
+            f.pump_until("claude armed", |f| {
+                f.ctl.borrow().agent_view.armed(&a) == Some(AgentKind::Claude)
+            });
+            f.pump_until("the recorded box", |_| {
+                want.lines()
+                    .all(|l| h.screen_tail(40).join("\n").contains(l))
+            });
+            assert_eq!(f.key(ctrl("a", "KeyA")), KeyOutcome::Consumed, "{name}");
+            // The highlight covers the prompt's cells: the grid's text, its second row with the box's indent.
+            assert_eq!(
+                h.with_emu_quiet(|e| e.sel_text()),
+                want.replace('\n', "\r\n  "),
+                "{name}"
+            );
+            // The emulator's answers to Claude's queries reach the pty; a ^A never does.
+            assert!(
+                !f.made_with("C:\\a")[0].written().contains(&0x01),
+                "{name}: no ^A reached Claude"
+            );
+        }
+    }
+
+    /// The same for Codex and agy, from what the real programs drew, armed by the poll: the key goes to the armed agent's
+    /// own reader (rule 1235).
+    #[test]
+    fn ctrl_a_selects_a_recorded_codex_or_agy_prompt() {
+        for (agent, found, kind) in [
+            ("codex", DetectedAgent::Codex, AgentKind::Codex),
+            ("agy", DetectedAgent::Agy, AgentKind::Agy),
+        ] {
+            for (name, want) in [
+                ("typed", "hello world"),
+                ("two-lines", "hello world\nsecond line"),
+                ("running-typed", "hello world"),
+                ("slash-menu", "/mod"),
+            ] {
+                let f = fx();
+                set_agent_keys(&f.prefs, true);
+                let a = f.open_tabs(&["C:\\a"])[0].clone();
+                let h = f.ctl.borrow().deps.host.handle(&a).unwrap();
+                h.resize(120, 40);
+                {
+                    let mut c = f.ctl.borrow_mut();
+                    c.hub_mut().queue_poll_answer(&a, true, Some(found));
+                    c.host_wake();
+                }
+                f.made_with("C:\\a")[0].feed(&recorded_from(agent, name));
+                f.pump_until("the agent armed", |f| {
+                    f.ctl.borrow().agent_view.armed(&a) == Some(kind)
+                });
+                f.pump_until("the recorded box", |_| {
+                    want.lines()
+                        .all(|l| h.screen_tail(40).join("\n").contains(l))
+                });
+                let key = f.key(ctrl("a", "KeyA"));
+                assert_eq!(key, KeyOutcome::Consumed, "{agent} {name}");
+                assert_eq!(
+                    h.with_emu_quiet(|e| e.sel_text()),
+                    want.replace('\n', "\r\n  "),
+                    "{agent} {name}"
+                );
+                assert!(
+                    !f.made_with("C:\\a")[0].written().contains(&0x01),
+                    "{agent} {name}: no ^A reached the agent"
+                );
+            }
+        }
     }
 
     #[test]

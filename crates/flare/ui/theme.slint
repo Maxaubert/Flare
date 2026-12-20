@@ -15,6 +15,9 @@ export global Theme {
     in property <color> accent-hi: #f6a25b;   // --p-accent-hi
     out property <color> close-hover: #fb2c36cc; // Tailwind v4 red-500 at 80%
     out property <color> clawd: #d77757;       // Clawd as Claude Code draws it (flare_agent::icon::CLAWD_ORANGE); the agent's colour, never themed
+    out property <color> failed: #e5484d;      // the failed agent colour's default; the dictation chip's error face is handed the theme's own (AppWindow dict-failed)
+    out property <color> shadow-warm-soft: #3c1e0a2e; // a light theme's shadow under the dictation chip and toast (2026-12-15 mockup)
+    out property <color> shadow-warm: #3c1e0a47;      // a light theme's shadow under the dictation picker (picker 09)
     out property <color> agent-touch: #fe8f34; // the agent's finger dot, ripples, trail, badge and glow on the device panel (flare_win::agent_cursor's orange, rule 1321); never themed
     out property <[color]> agy: [#15aabf, #40c057, #94d82d, #fab005, #fd7e14, #fa5252, #e64980, #be4bdb, #7950f2, #4c6ef5]; // the agy icon (flare_agent::icon::AGY_COLOURS), along the arch; never themed
     out property <length> bar-height: 36px;    // chromeLayout.ts BAR_H
@@ -28,7 +31,7 @@ export global Theme {
     in property <color> text-soft: #c2bfb5;   // --p-text-soft
     in property <color> dim2: #716f6a;        // --p-dim2
     in property <color> hover: #ffffff0f;     // --p-hover
-    in property <color> side-flat: #1f1f1e;   // --p-side-flat (menus, tips, dialogs, the +N list)
+    in property <color> side-flat: #1f1f1e;   // --p-side-flat (menus, dialogs, the +N list)
     in property <color> side-text: #dedacf;   // --p-side-text
     in property <color> side-dim: #959390;    // --p-side-dim
     in property <color> accent-solid: #fe8f34; // --p-accent-solid (the app mark, the loading ring)
@@ -55,6 +58,15 @@ export global Theme {
     in property <color> hover-ink: #dedacf;      // --f-hover-ink (text on the chosen rail page)
     in property <color> pressed-text: #dedacf;   // --f-pressed-ink (text on a chosen segment)
     in property <color> track-off: #5e5c59;      // --f-track (the OFF switch track, 3:1 on the ground)
+    in property <color> warn: #f0a934;           // --f-warn (the quick view from 80 %, 4.5:1 on the sidebar, rule 1406)
+    in property <color> danger: #ef4444;         // --f-danger (the quick view from 95 %, the Failed mark's red)
+    // The raised surfaces (the Surface colour, 2026-12-17): read through SurfaceInk, never directly.
+    in property <color> surface: #1e1e1e;        // --f-surface (a card at rest)
+    in property <color> surface-hover: #242423;  // --f-surface-hover (a card under the pointer)
+    in property <color> surface-band: #222222;   // --f-surface-band (a sidebar card's icon band)
+    in property <color> surface-tile: #232322;   // --f-surface-tile (a settings icon tile)
+    // A Surface colour is picked (ChromeTokens::surface_picked): false paints the surfaces as before.
+    in property <bool> surface-picked: false;
 
     // The window edge colour from edge_for (docs/material.md E4); transparent for none, maximised or full screen.
     in property <color> edge: transparent;
@@ -104,6 +116,8 @@ export global SettingsShape {
     out property <length> switch-knob: 16px;
     out property <length> control-h: 32px;
     out property <length> select-min-w: 168px;
+    // A window colour menu (theme menus, rule 1750): wide enough for "Same as background" after its dot.
+    out property <length> colour-menu-w: 200px;
     out property <length> option-h: 28px;
     out property <length> slider-w: 168px;
     out property <length> slider-track-h: 6px;
@@ -114,15 +128,25 @@ export global SettingsShape {
     out property <length> bar-h: 12px;
     out property <length> bar-thumb: 16px;
     out property <length> card-w: 196px;
-    out property <length> wall-gap: 12px;
     out property <length> help-min-w: 420px;
     out property <length> help-max-w: 1100px;
 }
 
+// The raised surfaces: the sidebar's tab cards (and their preview on the Tab layout row), the settings cards and icon
+// tiles, the quick view's cards. With no Surface picked each is the text at a low alpha over what lies beneath, exactly
+// as before (rule 1703); with one picked, the picked colour and steps toward the text from it (rule 1704).
+export global SurfaceInk {
+    out property <color> card: Theme.surface-picked ? Theme.surface : Theme.text.with-alpha(0.03);
+    out property <color> card-hover: Theme.surface-picked ? Theme.surface-hover : Theme.text.with-alpha(0.06);
+    out property <color> band: Theme.surface-picked ? Theme.surface-band : Theme.text.with-alpha(0.05);
+    out property <color> panel: Theme.surface-picked ? Theme.surface : Theme.text.with-alpha(0.036);
+    out property <color> tile: Theme.surface-picked ? Theme.surface-tile : Theme.text.with-alpha(0.06);
+}
+
 export global SettingsInk {
     // every one derived from Theme tokens, so a theme switch moves them with no code
-    out property <color> panel-fill: Theme.text.with-alpha(0.036);       // color-mix(text 3.6%, transparent)
-    out property <color> tile-fill: Theme.text.with-alpha(0.06);
+    out property <color> panel-fill: SurfaceInk.panel;       // color-mix(text 3.6%, transparent), or the picked Surface
+    out property <color> tile-fill: SurfaceInk.tile;
     out property <color> row-hover: Theme.text.with-alpha(0.025);
     out property <color> sub: Theme.dim.mix(Theme.text, 0.72);            // color-mix(dim 72%, text)
     out property <color> warn: Theme.light ? SettingsFixed.warn-light.mix(Theme.text, 0.75) : SettingsFixed.warn-dark.mix(Theme.text, 0.85);
@@ -162,6 +186,40 @@ export global BrandInk {
     out property <color> shadow-soft: #000000aa;
 }
 
+// The AIs' brand colours in the quick view's strip (provider tabs, 2026-12-10, mockup variant 1): fixed whatever the
+// theme, as the logos are the brands'. Codex's logo is drawn in `Theme.text`.
+export global AiInk {
+    out property <color> claude: #d97757;
+    out property <color> agy-blue: #4285f4;
+    out property <color> agy-green: #34a853;
+    out property <color> agy-yellow: #fbbc04;
+    out property <color> agy-red: #ea4335;
+}
+
+// The accounts (rules 1536 and 1541, mockup docs/mockups/2026-12-13-settings-accounts.html): the default avatar (its
+// letter dark on a light rounded square, one look for every account), the "In use" tag's edge, and the statuses' dots
+// and words (Signed in green, Login expired amber, Signed out red).
+export global AccountInk {
+    out property <color> avatar-ground: #e8e6e3;
+    out property <color> avatar-letter: #1a1a1a;
+    out property <color> tag-edge: #ffffff24;
+    out property <color> in-dot: #3fb950;
+    out property <color> in-text: #56d364;
+    out property <color> expired-dot: #d29922;
+    out property <color> expired-text: #e3b341;
+    out property <color> out-dot: #f85149;
+    out property <color> out-text: #ff7b72;
+    out property <color> on-danger: #ffffff;
+}
+
+// The tooltip: a raised grey bubble with light words and no border, the same in every theme (rule 1591). Mockup
+// docs/mockups/2026-12-14-tooltips-not-white.html, variant A. It was white for a day (2026-12-13); Max did not like it.
+export global TipInk {
+    out property <color> fill: #2e2d2b;
+    out property <color> text: #f0ede8;
+    out property <color> shadow: #000000aa;
+}
+
 export global SettingsFixed {
     out property <color> warn-dark: #e0a84b;
     out property <color> warn-light: #a46400;
@@ -195,6 +253,13 @@ export global SettingsFixed {
     out property <string> font-mono: PlatformFonts.mono;
 }
 
+// Git marks in the sidebar (rule 1532, the approved mockup 2026-12-12): a pull request whose checks failed (the danger
+// red of a plugin question's error) and a merged one (purple), each readable on the sidebar in dark and light themes.
+export global GitInk {
+    out property <color> failed: Theme.light ? SettingsFixed.error-light : SettingsFixed.error-edge;
+    out property <color> merged: Theme.light ? #7048c8 : #b48cff;
+}
+
 // The icon artwork's own colours (assets/icon/flare-color.svg: the orange flame and the golden one over it,
 // each a gradient from the first stop to the second), fixed: never part of a theme.
 export global IconArt {
@@ -212,4 +277,14 @@ export global Motion {
     pure public function d(ms: duration) -> duration {
         return reduced ? 0ms : ms;
     }
+}
+
+// The dictation chip's glyph inks (tape_chip.slint): fixed, not theme tokens, so the chip reads the same on every theme
+// and over every app behind the widget (rule 1393 as amended 2026-12-16, Max's swelling blob). The blob's own Siri
+// palette is painted by Rust (flare_dictation::tape::SIRI).
+export global ChipInk {
+    // The dark disc behind the check, the clipboard and the microphone (the mockup's near-black, at 85 percent).
+    out property <color> disc: #0b0a10;
+    // A glyph's soft dark outline (rgba(10, 8, 16, .55)).
+    out property <color> outline: #0a08168c;
 }

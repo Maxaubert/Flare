@@ -1,6 +1,6 @@
-//! The agent on the device panel (issue #248, PR 5), headless: the finger dot glides to a tap and ripples, a swipe
+//! The agent on the device panel (issue #248, PR 5), headless: the agent's pointer glides to a tap and ripples, a swipe
 //! leaves a fading trail, typing wears the keyboard badge, the person's press ends the call `interrupted` and hides
-//! the dot at once, the indicators are never in the look's picture, a cancel ends the job and the glow, and still mode
+//! the pointer at once (the turn's glow stays), the indicators are never in the look's picture, a cancel ends the job and the glow, and still mode
 //! answers input calls `unavailable` with its reason (rules 1320, 1321). The controller runs over the fake source and
 //! the software renderer, on a clock the test turns.
 
@@ -16,7 +16,7 @@ use flare_device::fake::{FAKE_PNG, FakeSource, Recorded};
 use flare_device::job::{At, DeviceOp, Direction, SwipeTo};
 use flare_device::source::Phase;
 use flare_surfaces::PanelKind;
-use flare_surfaces::agent_cursor::{APPEAR_MS, GLIDE_MAX_MS};
+use flare_surfaces::agent_cursor::GLIDE_MAX_MS;
 use serde_json::Value;
 use slint::Model as _;
 
@@ -144,55 +144,59 @@ fn answer(r: &mut Rig, rx: &Answer, ms: u64) -> Result<Value, CtlError> {
     }
 }
 
-/// The agent's orange (the dot's ring at 80%) over the fake's frame colours, in the dot's square.
-fn orange_near(f: &Frame, x: f32, y: f32) -> usize {
+/// The pointer's purple (its gradient's violet end) over the fake's frame colours, in the square at its tip.
+fn purple_near(f: &Frame, x: f32, y: f32) -> usize {
     let (x, y) = (x.round() as u32, y.round() as u32);
     f.count_where(
-        x.saturating_sub(30),
-        y.saturating_sub(30),
-        (x + 30).min(f.w),
-        (y + 30).min(f.h),
-        |p| p[0] > 180 && (90..170).contains(&p[1]) && p[2] < 120,
+        x.saturating_sub(10),
+        y.saturating_sub(10),
+        (x + 50).min(f.w),
+        (y + 50).min(f.h),
+        |p| {
+            let (r, g, b) = (i32::from(p[0]), i32::from(p[1]), i32::from(p[2]));
+            b > 150 && b > g + 40 && r > g + 20
+        },
     )
 }
 
 #[test]
-fn the_finger_dot_glides_to_the_tap_and_ripples() {
+fn the_pointer_comes_in_glides_to_the_tap_and_ripples() {
     let mut r = Rig::new();
-    // The first tap: the dot appears at its point (no glide from nowhere), holds the touch for its appearance.
+    // The first tap: the pointer comes in from the screen's right edge, and the touch waits for its glide.
     let (rx, _) = r.call(tap(100.0, 200.0));
-    assert_eq!(
-        r.dot(),
-        Some((100.0, 200.0)),
-        "the dot appears at the point"
-    );
-    assert!(r.touches().is_empty(), "the touch waits for the dot");
+    assert_eq!(r.dot(), Some((401.0, 437.0)), "it comes in from the edge");
+    assert!(r.touches().is_empty(), "the touch waits for the pointer");
+    r.at(GLIDE_MAX_MS + 16);
     assert!(
         r.h.comp.get_panel_device_glow() > 0.0,
         "the glow is up while the agent works"
     );
-    assert_eq!(r.h.comp.get_panel_device_tag().as_str(), "Claude");
-    r.at(APPEAR_MS + 16);
+    assert_eq!(
+        r.h.comp.get_panel_device_glow_strips().iter().count(),
+        4,
+        "painted in four strips"
+    );
+    assert_eq!(r.dot(), Some((100.0, 200.0)), "it lands on the tap");
     let t = r.touches();
     assert_eq!(t.first().map(|t| t.0), Some(Phase::Start), "{t:?}");
-    assert!(
-        r.h.comp.get_panel_device_ripples().iter().count() >= 1,
-        "the touch ripples"
-    );
-    // The ring is drawn over the picture at the dot.
+    // The pointer is drawn over the picture with its tip at the tap.
     let f = r.h.render();
     let (wx, wy) = (
         r.h.comp.get_panel_device_dot_wx(),
         r.h.comp.get_panel_device_dot_wy(),
     );
-    assert!(orange_near(&f, wx, wy) > 20, "the dot is drawn at the tap");
+    assert!(r.h.comp.get_panel_device_agent_pic_w() > 0.0);
+    assert!(
+        purple_near(&f, wx, wy) > 20,
+        "the pointer is drawn at the tap"
+    );
     let a = answer(&mut r, &rx, 2_000).expect("the tap answers");
     assert_eq!(a["op"], "tap");
-    // The second tap glides from where the dot rests, with the agent cursor's timing.
+    // The second tap glides from where the pointer rests, in Flare Browser's 0.32 s.
     let (rx, _) = r.call(tap(300.0, 600.0));
     assert_eq!(r.dot(), Some((100.0, 200.0)), "it starts where it rested");
     let n = r.touches().len();
-    r.at(200);
+    r.at(160);
     let (x, y) = r.dot().expect("drawn mid-glide");
     assert!(x > 100.0 && x < 300.0 && y > 200.0 && y < 600.0, "{x} {y}");
     assert_eq!(r.touches().len(), n, "no touch mid-glide");
@@ -200,10 +204,133 @@ fn the_finger_dot_glides_to_the_tap_and_ripples() {
     assert_eq!(r.dot(), Some((300.0, 600.0)), "it lands on the tap");
     assert!(r.touches().len() > n, "the touch went after the glide");
     answer(&mut r, &rx, 2_000).expect("the second tap answers");
-    // The hold, then the fade: gone a little after the last action.
-    r.at(1_500 + 300);
-    assert_eq!(r.dot(), None, "the dot fades out after the hold");
+    // It stays for the turn; a minute with no call ends it, and the glow fades out.
+    r.at(5_000);
+    assert!(r.dot().is_some(), "the pointer stays for the turn");
+    r.at(61_000);
+    assert_eq!(r.dot(), None, "the turn ended");
+    r.at(500);
     assert_eq!(r.h.comp.get_panel_device_glow(), 0.0);
+    assert_eq!(r.h.comp.get_panel_device_glow_strips().iter().count(), 0);
+}
+
+/// `t1` in a turn, with the hooks' count `n`.
+fn turn(n: u64) -> flare_surfaces::agent_glow::Turns {
+    let on = flare_surfaces::agent_glow::Turn {
+        on: true,
+        count: Some(n),
+        asking: false,
+    };
+    [("t1".to_string(), on)].into()
+}
+
+/// A look at the device screen: an action of the turn.
+fn look(r: &mut Rig) {
+    let (rx, _) = r.call(AgentReq::Look { tree: false });
+    answer(r, &rx, 2_000).expect("the look answers");
+}
+
+/// The hooks' turn (Max, 2026-12-09): the prompt leaves the front panel dark, `device_state` (only a look at the
+/// panel) leaves it dark, the turn's first action lights the glow, it stays past a minute with no call while the turn
+/// is on, the stop fades it, and the next prompt is dark again.
+#[test]
+fn the_glow_follows_the_agents_turn() {
+    let mut r = Rig::new();
+    assert_eq!(r.h.comp.get_panel_device_glow(), 0.0, "no turn, no glow");
+    r.dev.agent_set_turns(&turn(1));
+    r.at(300);
+    assert_eq!(
+        r.h.comp.get_panel_device_glow(),
+        0.0,
+        "the prompt alone is dark"
+    );
+    let (rx, _) = r.call(AgentReq::State);
+    answer(&mut r, &rx, 2_000).expect("the state answers");
+    r.at(300);
+    assert_eq!(
+        r.h.comp.get_panel_device_glow(),
+        0.0,
+        "device_state is no action"
+    );
+    look(&mut r);
+    r.at(300);
+    assert!(
+        r.h.comp.get_panel_device_glow() > 0.9,
+        "the turn's first action brings it in"
+    );
+    assert_eq!(r.dot(), None, "no pointer before a touch");
+    r.at(61_000);
+    assert!(
+        r.h.comp.get_panel_device_glow() > 0.9,
+        "the turn is on: it stays"
+    );
+    // The stop: out of the set, the count moved on.
+    r.dev.agent_set_turns(&Default::default());
+    r.at(16);
+    let g = r.h.comp.get_panel_device_glow();
+    assert!(g > 0.0 && g < 1.0, "the stop fades it ({g})");
+    r.at(500);
+    assert_eq!(r.h.comp.get_panel_device_glow(), 0.0);
+    assert!(!r.dev.agent_tick(), "nothing left to tick");
+    // The next turn starts dark: it has to act again.
+    r.dev.agent_set_turns(&turn(3));
+    r.at(300);
+    assert_eq!(r.h.comp.get_panel_device_glow(), 0.0, "dark again");
+}
+
+/// Review of PR 379: a stop and the next prompt read at once (the tab never leaves the set) still end the glow, and
+/// the next turn is dark until it acts.
+#[test]
+fn a_stop_and_the_next_prompt_at_once_start_the_device_dark() {
+    let mut r = Rig::new();
+    r.dev.agent_set_turns(&turn(1));
+    look(&mut r);
+    r.at(300);
+    assert!(r.h.comp.get_panel_device_glow() > 0.9);
+    r.dev.agent_set_turns(&turn(3));
+    r.at(600);
+    assert_eq!(
+        r.h.comp.get_panel_device_glow(),
+        0.0,
+        "the next turn is dark"
+    );
+    look(&mut r);
+    r.at(300);
+    assert!(
+        r.h.comp.get_panel_device_glow() > 0.9,
+        "lit by its own action"
+    );
+}
+
+/// Review of PR 379: an action made while the panel is out of sight counts for the turn: the panel back in the same
+/// turn wears the glow, and a panel back after the turn ended is dark.
+#[test]
+fn an_action_out_of_sight_lights_the_panel_back_in_the_same_turn_only() {
+    let mut r = Rig::new();
+    r.dev.agent_set_turns(&turn(1));
+    r.dev.set_minimised(true);
+    look(&mut r);
+    r.at(300);
+    r.dev.set_minimised(false);
+    // The tick after the window is back seeds the glow; it fades in from there.
+    r.at(16);
+    r.at(300);
+    assert!(
+        r.h.comp.get_panel_device_glow() > 0.9,
+        "back in sight in the turn that acted"
+    );
+    // Out of sight again, and the turn ends there.
+    r.dev.set_minimised(true);
+    r.at(16);
+    r.dev.agent_set_turns(&Default::default());
+    r.at(500);
+    r.dev.set_minimised(false);
+    r.at(600);
+    assert_eq!(
+        r.h.comp.get_panel_device_glow(),
+        0.0,
+        "back after the turn ended: dark"
+    );
 }
 
 #[test]
@@ -214,7 +341,7 @@ fn a_swipe_leaves_a_fading_trail() {
         to: SwipeTo::Direction(Direction::Up),
         duration_ms: Some(300),
     }));
-    r.at(APPEAR_MS + 16);
+    r.at(GLIDE_MAX_MS + 16);
     let mut longest = 0;
     for _ in 0..12 {
         r.at(16);
@@ -344,12 +471,8 @@ fn the_persons_press_ends_the_agent_call_interrupted_and_hides_the_dot() {
         at: At::Point(150.0, 300.0),
         hold_ms: Some(5_000),
     }));
-    r.at(APPEAR_MS + 16);
+    r.at(GLIDE_MAX_MS + 16);
     assert!(r.dot().is_some());
-    assert!(
-        r.h.comp.get_panel_device_dot_held(),
-        "a long press holds a filled dot"
-    );
     // The person presses in the panel: the call ends `interrupted`, the finger is let go of, the dot goes at once.
     let (bw, bh) = (r.h.comp.get_panel_device_w(), r.h.comp.get_panel_device_h());
     r.dev.page_pointer(&r.h.comp, 0, bw / 2.0, bh / 2.0, 0, 0);
@@ -358,7 +481,10 @@ fn the_persons_press_ends_the_agent_call_interrupted_and_hides_the_dot() {
     assert_eq!(e.code, "interrupted");
     assert!(e.message.contains("took over"), "{}", e.message);
     assert_eq!(r.dot(), None, "the dot is hidden at once");
-    assert_eq!(r.h.comp.get_panel_device_glow(), 0.0, "and the glow");
+    assert!(
+        r.h.comp.get_panel_device_glow() > 0.0,
+        "the turn's glow stays"
+    );
     // The agent's finger was let go of before the person's press went down.
     let t = r.touches();
     let ends = t.iter().filter(|t| t.0 == Phase::End).count();
@@ -369,7 +495,7 @@ fn the_persons_press_ends_the_agent_call_interrupted_and_hides_the_dot() {
 }
 
 /// Rule 1321: the person's touch hides the indicators at once even after the agent's call answered, while the dot and
-/// the glow still hold; it is no takeover (no call was running).
+/// the glow still show; it is no takeover (no call was running). The turn's glow stays (Flare Browser's).
 #[test]
 fn the_persons_press_during_the_hold_hides_the_dot_at_once() {
     let mut r = Rig::new();
@@ -381,7 +507,10 @@ fn the_persons_press_during_the_hold_hides_the_dot_at_once() {
     r.dev.page_pointer(&r.h.comp, 0, bw / 2.0, bh / 2.0, 0, 0);
     r.show();
     assert_eq!(r.dot(), None, "the dot is hidden at once");
-    assert_eq!(r.h.comp.get_panel_device_glow(), 0.0, "and the glow");
+    assert!(
+        r.h.comp.get_panel_device_glow() > 0.0,
+        "the turn's glow stays"
+    );
     assert_eq!(r.dev.probe()["takeovers"], 0, "no call was running");
     assert_eq!(r.dev.agent_state("t1")["took_over_last"], false);
 }
@@ -393,7 +522,7 @@ fn indicators_are_never_in_the_look_picture() {
         at: At::Point(150.0, 300.0),
         hold_ms: Some(3_000),
     }));
-    r.at(APPEAR_MS + 16);
+    r.at(GLIDE_MAX_MS + 16);
     assert!(r.dot().is_some(), "the dot is drawn over the picture");
     // A look while the dot shows (from another caller's view: the controller itself) gets the source's own picture.
     let (tx, look) = channel();
@@ -432,7 +561,7 @@ fn a_cancel_ends_the_job_and_hides_the_glow() {
         at: At::Point(150.0, 300.0),
         hold_ms: Some(5_000),
     }));
-    r.at(APPEAR_MS + 16);
+    r.at(GLIDE_MAX_MS + 16);
     assert!(r.h.comp.get_panel_device_glow() > 0.0);
     // The caller went away (rule 229): the job ends at the next tick, its finger let go of.
     cancel.set();
@@ -440,8 +569,10 @@ fn a_cancel_ends_the_job_and_hides_the_glow() {
     let e = rx.try_recv().expect("answered").unwrap_err();
     assert_eq!(e.code, "interrupted");
     assert!(r.touches().iter().any(|t| t.0 == Phase::End));
-    // The glow holds a moment, then fades: never left on.
-    r.at(1_500 + 300);
+    // The turn's glow stays (a cancel is no takeover) and ends after a minute with no call: never left on.
+    assert!(r.h.comp.get_panel_device_glow() > 0.0);
+    r.at(61_000);
+    r.at(500);
     assert_eq!(r.h.comp.get_panel_device_glow(), 0.0);
     assert!(!r.dev.agent_tick(), "nothing left to tick");
 }

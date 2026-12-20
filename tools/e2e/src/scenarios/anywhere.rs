@@ -44,10 +44,11 @@ fn pause(ctx: &mut Ctx, ms: u64) {
     });
 }
 
-/// PT's `card.textContent`: the widget's head line, words, rows (number, label, folder, chip) and headers, joined.
+/// The widget's words: its face's label, the words, the toast, the picker's group lines and rows (number, tab name,
+/// folder), joined. The picker draws only the number and the name; the probe still reports the rest.
 pub fn widget_text_of(w: &Value) -> String {
     let mut parts: Vec<String> = Vec::new();
-    for key in ["title", "text"] {
+    for key in ["title", "text", "toast"] {
         if let Some(s) = w[key].as_str() {
             parts.push(s.to_string());
         }
@@ -61,7 +62,7 @@ pub fn widget_text_of(w: &Value) -> String {
         if let Some(n) = r["n"].as_i64() {
             parts.push(n.to_string());
         }
-        for key in ["label", "folder", "chip", "reason"] {
+        for key in ["label", "folder"] {
             if let Some(s) = r[key].as_str() {
                 parts.push(s.to_string());
             }
@@ -177,7 +178,12 @@ fn type_line(app: &mut App, tab: &str, cmd: &str) {
 
 /// PT `hookSay('done', ';session=<sid>')`: a PowerShell line that writes the hook line of a finished turn.
 fn say_done(session: &str) -> String {
-    let raw = hook_line("done", &json!({ "session": session }));
+    say(session, "done")
+}
+
+/// The hook line of `state` for the stand-in's session, as a PowerShell line that prints it.
+fn say(session: &str, state: &str) -> String {
+    let raw = hook_line(state, &json!({ "session": session }));
     let body = raw
         .trim_start_matches('\u{1b}')
         .trim_end_matches('\u{7}')
@@ -332,6 +338,33 @@ pub fn dictate_anywhere(ctx: &mut Ctx) -> Result<(), String> {
         rows_text(&mut app, &tab).contains("LEAD-OK")
     });
     ctx.ok(arrived, "a pick sends it");
+
+    // NEW (2026-12-15 dictation spec, 6; rule 1650): a pick of a tab whose agent asks a question types nothing and
+    // the widget says the words wait. The stand-in has no Claude prompt box to read, so the words stay held.
+    pause(ctx, 3_000);
+    type_line(&mut app, &tab, &say(sid, "question"));
+    pause(ctx, 1_500);
+    routed(&mut app, "Write-Output ('HELD-' + 'OK')");
+    let asked = ctx.until("the widget to list the asking tab", 10_000, &mut || {
+        widget_text(&mut app).contains("Send to")
+    });
+    line(&mut app, "p 1");
+    let held = ctx.until("the widget to say the words wait", 10_000, &mut || {
+        widget_text(&mut app).contains("Question open")
+    });
+    ctx.ok(
+        asked && held,
+        format!(
+            "a pick of an asking tab is held ({})",
+            widget_text(&mut app).chars().take(80).collect::<String>()
+        ),
+    );
+    pause(ctx, 2_000);
+    ctx.ok(
+        !rows_text(&mut app, &tab).contains("HELD-OK"),
+        "nothing is typed into the question",
+    );
+    type_line(&mut app, &tab, &say(sid, "done"));
 
     // 3. The key, with the app not in front (the suite's window is parked and unfocused): Ctrl then Win,
     // held past the solo wait.
@@ -517,7 +550,8 @@ mod tests {
             "title": "Send to",
             "text": "hello",
             "headers": ["Flare (Dev)"],
-            "rows": [{"n": 1, "label": "alpha", "folder": "dir", "chip": "", "reason": ""}],
+            "toast": "",
+            "rows": [{"n": 1, "label": "alpha", "folder": "dir", "agent": 1}],
         });
         let t = widget_text_of(&w);
         assert!(t.contains("Send to") && t.contains("hello") && t.contains("Flare (Dev)"));

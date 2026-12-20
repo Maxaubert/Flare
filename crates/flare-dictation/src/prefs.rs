@@ -9,9 +9,10 @@ use serde_json::Value;
 
 use crate::catalog::valid_language;
 use crate::hotkey::{default_hotkey, usable_hotkey_here, DictMode, Hotkey};
+use crate::tape::ChipLook;
 
 /// Flare's stored dictation keys, in the order of the Dictation page (the import writes them too).
-pub const KEYS: [&str; 9] = [
+pub const KEYS: [&str; 10] = [
     "flare.dictation.enabled",
     "flare.dictation.mode",
     "flare.dictation.hotkey",
@@ -21,6 +22,7 @@ pub const KEYS: [&str; 9] = [
     "flare.dictation.sounds",
     "flare.dictation.model",
     "flare.dictation.anywhere",
+    "flare.dictation.look",
 ];
 
 /// The dictation preferences as this copy reads them.
@@ -40,6 +42,8 @@ pub struct DictPrefs {
     pub model: String,
     /// On unless switched off (N12).
     pub anywhere: bool,
+    /// The chip's look (rule 1690): the swelling blob unless another look was chosen.
+    pub look: ChipLook,
 }
 
 /// Reads every dictation key through `kv` (the stored text, or None). `app_keys` are the keys this
@@ -60,6 +64,7 @@ pub fn read(kv: &dyn Fn(&str) -> Option<String>, app_keys: &[Hotkey]) -> DictPre
         sounds: get(KEYS[6]).as_deref() != Some("0"),
         model: get(KEYS[7]).unwrap_or_default(),
         anywhere: get(KEYS[8]).as_deref() != Some("0"),
+        look: ChipLook::of_id(get(KEYS[9]).as_deref().unwrap_or("")),
     }
 }
 
@@ -123,6 +128,7 @@ mod tests {
                 sounds: true,
                 model: String::new(),
                 anywhere: true,
+                look: ChipLook::Blob,
             }
         );
     }
@@ -221,11 +227,21 @@ mod tests {
             on("flare.dictation.model", "parakeet-v3").model,
             "parakeet-v3"
         );
+        // Rule 1690: the look reads as stored; anything else is the blob.
+        assert_eq!(on("flare.dictation.look", "lava").look, ChipLook::Lava);
+        assert_eq!(on("flare.dictation.look", "pill").look, ChipLook::Pill);
+        for l in ChipLook::ALL {
+            assert_eq!(on("flare.dictation.look", l.id()).look, l);
+        }
+        assert_eq!(on("flare.dictation.look", "Ring").look, ChipLook::Blob);
+        assert_eq!(on("flare.dictation.look", "blob").look, ChipLook::Blob);
+        assert_eq!(on("flare.dictation.look", "Pill").look, ChipLook::Blob);
+        assert_eq!(on("flare.dictation.look", "").look, ChipLook::Blob);
     }
 
     #[test]
     fn every_dictation_key_has_a_reader() {
-        let cases: [(&str, &str); 9] = [
+        let cases: [(&str, &str); 10] = [
             ("flare.dictation.enabled", "1"),
             ("flare.dictation.mode", "toggle"),
             (
@@ -238,6 +254,7 @@ mod tests {
             ("flare.dictation.sounds", "0"),
             ("flare.dictation.model", "parakeet-v3"),
             ("flare.dictation.anywhere", "0"),
+            ("flare.dictation.look", "lava"),
         ];
         assert_eq!(KEYS.len(), cases.len());
         let base = read(&none, &[]);

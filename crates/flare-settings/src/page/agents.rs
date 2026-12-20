@@ -1,7 +1,9 @@
 //! The Agents page model (M7 Task 22).
 //!
-//! Sections in order: the tab marks (the indicator, the finished, rainbow, question and failed
-//! switches, then the taskbar count), Claude Code (the exact status switch), the mark colours
+//! Sections in order: the tab marks (the indicator, then the taskbar badge; the finished, rainbow,
+//! question and failed marks are always on, their switches removed 2026-12-04), Quick view (Usage
+//! in the sidebar, the CPU temperature helper and one switch per AI; Claude Code had only Exact
+//! status, always on since 2026-12-04, so it is no longer drawn), the mark colours
 //! (three colour rows under one Save changes heading action) and Notifications. The mark colours
 //! are drawn only while the indicator is Bar: the Ring marks are mono, in the tab name's ink, so
 //! the three colours change nothing on them (Max, 2026-11-11: "these should be hidden if you use
@@ -9,14 +11,14 @@
 //! overflowing strip; a pick made under Bar stays in force there (regression rule 1140).
 
 use super::{
-    BlockModel, Control, HeadingAction, PageEnv, PageModel, RowModel, SectionModel, opts,
+    BlockModel, Button, Control, HeadingAction, PageEnv, PageModel, RowModel, SectionModel, opts,
     plain_row, section, switch_row,
 };
-use crate::agent_prefs::{
-    agent_done_on, agent_failed_on, agent_hooks_on, agent_question_on, agent_rainbow,
-    device_shutdown_on_quit, notify_ask_on, taskbar_badge_on,
-};
+use crate::agent_prefs::{device_shutdown_on_quit, notify_ask_on, taskbar_badge_on};
 use crate::look::{AgentColourState, AgentIndicator};
+use crate::quick_view::{
+    AIS, found_ais, hidden_ais, quickview_on, quickview_switch_open, shown_ais,
+};
 use crate::rows::{RowDef, row};
 use flare_theme::colour_contrast::AlphaRange;
 
@@ -25,7 +27,7 @@ const SAVE_TITLE: &str = "Saves the theme and agent colours as Custom";
 const SAVE_CLEAN: &str = "Nothing to save yet";
 
 /// The subtext of each indicator choice (PT's `INDICATOR_SUB`, Ring and Bar).
-const RING_SUB: &str = "One small mark at the end of the tab, in its ink.";
+const RING_SUB: &str = "One small mark at the end of the tab.";
 const BAR_SUB: &str = "A line under the tab while it works.";
 
 /// A mark colour that is picked (PT's `OWN`).
@@ -36,7 +38,9 @@ const PAGE_ID: &str = "agents";
 
 /// The Agents page: marks, Claude Code, the mark colours (Bar only) and Notifications.
 pub fn build(env: &PageEnv<'_>) -> PageModel {
-    let mut sections = vec![marks_section(env), claude_section(env)];
+    // Claude Code has no rows left (Exact status is always on since 2026-12-04, and Usage in the sidebar moved to
+    // its own Quick view section with the provider tabs), so it is not drawn.
+    let mut sections = vec![marks_section(env), quickview_section(env)];
     if mark_colours_drawn(env.look.agent_indicator()) {
         sections.push(colours_section(env));
     }
@@ -80,16 +84,6 @@ fn marks_section(env: &PageEnv<'_>) -> SectionModel {
     };
     let blocks = vec![
         BlockModel::Row(indicator),
-        BlockModel::Row(switch_row(def("agent-done-on"), agent_done_on(env.prefs))),
-        BlockModel::Row(switch_row(def("agent-rainbow"), agent_rainbow(env.prefs))),
-        BlockModel::Row(switch_row(
-            def("agent-question-on"),
-            agent_question_on(env.prefs),
-        )),
-        BlockModel::Row(switch_row(
-            def("agent-failed-on"),
-            agent_failed_on(env.prefs),
-        )),
         BlockModel::Row(switch_row(
             def("taskbar-badge"),
             taskbar_badge_on(env.prefs),
@@ -98,14 +92,116 @@ fn marks_section(env: &PageEnv<'_>) -> SectionModel {
     section("marks", blocks)
 }
 
-fn claude_section(env: &PageEnv<'_>) -> SectionModel {
-    section(
-        "claude",
-        vec![BlockModel::Row(switch_row(
-            def("agent-hooks"),
-            agent_hooks_on(env.prefs),
-        ))],
-    )
+/// The CPU temperature helper's row id (rule 1485). Not in the row tables: it is drawn only on a PC the helper reads
+/// (an AMD CPU of family 17h to 1Ah on Windows), so Find and the row order leave it out.
+pub const TEMP_HELPER_ROW: &str = "temp-helper";
+
+/// What the app says about the helper: the row's line, its one button (id, label; none while a run is in progress)
+/// and whether the line is a warning.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TempHelperRow {
+    pub sub: String,
+    pub button: Option<(&'static str, &'static str)>,
+    pub warn: bool,
+}
+
+/// "CPU temperature helper" under Usage in the sidebar: its state and Install, Update helper or Remove.
+fn temp_helper_row(t: &TempHelperRow) -> RowModel {
+    RowModel {
+        id: TEMP_HELPER_ROW,
+        icon: "chip",
+        label: "CPU temperature helper".into(),
+        sub: t.sub.clone(),
+        warn: t.warn,
+        off: false,
+        tap: false,
+        row_tip: String::new(),
+        control: Control::None,
+        reset: false,
+        buttons: t
+            .button
+            .iter()
+            .map(|(id, label)| Button {
+                id,
+                label: (*label).into(),
+                alt: None,
+                off: false,
+                icon: "",
+                tip: String::new(),
+                warn: false,
+                lead: false,
+            })
+            .collect(),
+        logo: None,
+    }
+}
+
+/// The Quick view section (provider tabs, issue #354): the switch, then one switch per AI. An AI not found on this
+/// computer is greyed and says so; the last tab shown cannot be hidden (rule 1469).
+fn quickview_section(env: &PageEnv<'_>) -> SectionModel {
+    let found = found_ais(env.prefs);
+    let hidden = hidden_ais(env.prefs);
+    let found_list: Vec<String> = found
+        .clone()
+        .unwrap_or_else(|| AIS.iter().map(|a| a.to_string()).collect());
+    let shown = shown_ais(&found_list, &hidden);
+    let mut blocks = vec![BlockModel::Row(quickview_row(env.prefs))];
+    // Rule 1485: the CPU temperature helper's row sits under Usage in the sidebar, on a PC the helper reads.
+    if let Some(t) = &env.temp_helper {
+        blocks.push(BlockModel::Row(temp_helper_row(t)));
+    }
+    for ai in AIS {
+        let here = found_list.iter().any(|f| f == ai);
+        let mut row = switch_row(def(ai_row_id(ai)), here && shown.contains(&ai));
+        row.sub = if here { ai_note(ai) } else { AI_NOT_FOUND }.to_string();
+        let last = shown == [ai];
+        row.off = !here || last;
+        row.tap &= here && !last;
+        blocks.push(BlockModel::Row(row));
+    }
+    section("quickview", blocks)
+}
+
+/// The row of an AI's switch.
+fn ai_row_id(ai: &str) -> &'static str {
+    match ai {
+        "codex" => "quickview-ai-codex",
+        "agy" => "quickview-ai-agy",
+        _ => "quickview-ai-claude",
+    }
+}
+
+/// Where an AI's numbers come from, in a few words.
+fn ai_note(ai: &str) -> &'static str {
+    match ai {
+        "codex" => "ChatGPT login found. Limits from your Codex login.",
+        "agy" => "Installed. Limits via agy; hiding it restores your agy status line.",
+        _ => "Signed in. Limits from your Claude login.",
+    }
+}
+
+/// An AI not found on this computer.
+pub const AI_NOT_FOUND: &str = "Not found on this computer.";
+
+/// The quick view's words with vertical tabs (the sidebar holds the card).
+pub const QUICKVIEW_SUB: &str = "Limits plus CPU and RAM at the sidebar foot. Click it to pick.";
+/// ...and with horizontal tabs, where there is no sidebar to hold it.
+pub const QUICKVIEW_SUB_HORIZONTAL: &str =
+    "Only with vertical tabs. Set Tab position to Vertical under Appearance.";
+
+/// "Usage in the sidebar" (rule 1404): greyed and drawn off with horizontal tabs, the stored choice kept.
+fn quickview_row(prefs: &crate::kv::PrefStore) -> RowModel {
+    let open = quickview_switch_open(prefs);
+    let mut row = switch_row(def("quickview-on"), open && quickview_on(prefs));
+    row.sub = (if open {
+        QUICKVIEW_SUB
+    } else {
+        QUICKVIEW_SUB_HORIZONTAL
+    })
+    .to_string();
+    row.off = !open;
+    row.tap &= open;
+    row
 }
 
 /// The Notifications section (Surfaces stage 7): the switch for the Windows notification of a question.
@@ -226,11 +322,14 @@ mod tests {
                 accent: String::new(),
                 background: String::new(),
                 secondary: String::new(),
+                surface: String::new(),
             },
             agent_colours: colours.map(str::to_string),
             face_of,
             mods: None,
             machines: None,
+            temp_helper: None,
+            accounts: None,
         };
         f(&env)
     }
@@ -263,25 +362,24 @@ mod tests {
     }
 
     #[test]
-    fn the_marks_rows_are_in_order_with_the_rainbow_after_finished_and_the_badge_last() {
+    fn the_marks_rows_are_the_indicator_then_the_badge() {
         let prefs = PrefStore::memory();
         let look = bar_look(PrefStore::memory());
         with_env(&prefs, &look, ["#ff0000", "#00ff00", "#0000ff"], |env| {
             let page = build(env);
             let ids: Vec<&str> = page.sections.iter().map(|s| s.id).collect();
-            let mut want = vec!["marks", "claude", "colours", "notify"];
+            let mut want = vec!["marks", "quickview", "colours", "notify"];
             if device_section_drawn() {
                 want.push("device");
             }
             assert_eq!(ids, want);
             let mut rows = vec![
                 "agent-indicator",
-                "agent-done-on",
-                "agent-rainbow",
-                "agent-question-on",
-                "agent-failed-on",
                 "taskbar-badge",
-                "agent-hooks",
+                "quickview-on",
+                "quickview-ai-claude",
+                "quickview-ai-codex",
+                "quickview-ai-agy",
                 "agent-color",
                 "agent-done-color",
                 "agent-question-color",
@@ -358,7 +456,7 @@ mod tests {
             let page = build(env);
             assert_eq!(
                 the_row(&page, "agent-indicator").sub,
-                "One small mark at the end of the tab, in its ink."
+                "One small mark at the end of the tab."
             );
         });
         look.set_agent_indicator(AgentIndicator::Minimal);
@@ -373,14 +471,7 @@ mod tests {
 
     #[test]
     fn every_switch_reads_on_unless_stored_zero() {
-        const SWITCHES: [&str; 6] = [
-            "agent-done-on",
-            "agent-rainbow",
-            "agent-question-on",
-            "agent-failed-on",
-            "agent-hooks",
-            "taskbar-badge",
-        ];
+        const SWITCHES: [&str; 1] = ["taskbar-badge"];
         for id in SWITCHES {
             let key = def(id).keys[0];
             let prefs = PrefStore::memory();
@@ -443,17 +534,66 @@ mod tests {
         }
     }
 
+    /// The owner (2026-12-04): Exact status from Claude Code is always on, so the page has no
+    /// row for it. Usage in the sidebar lives in the Quick view section (provider tabs), so the
+    /// Claude Code section has no rows and is not drawn.
     #[test]
-    fn exact_status_from_claude_code_is_its_own_section() {
-        fresh(|env| {
+    fn there_is_no_exact_status_row_and_the_quick_view_has_its_own_section() {
+        let prefs = PrefStore::memory();
+        prefs.set("flare.term.agentHooks", "0");
+        let look = bar_look(PrefStore::memory());
+        with_env(&prefs, &look, ["", "", ""], |env| {
             let page = build(env);
-            let claude = section_of(&page, "claude");
-            assert_eq!(claude.title, "Claude Code");
-            assert_eq!(claude.blocks.len(), 1);
-            let row = the_row(&page, "agent-hooks");
-            assert_eq!(row.label, def("agent-hooks").label);
-            assert!(row.tap, "a press on the row flips the switch");
+            assert!(row_of(&page, "agent-hooks").is_none());
+            assert!(page.sections.iter().all(|s| s.id != "claude"));
+            assert_eq!(section_of(&page, "quickview").blocks.len(), 4);
         });
+        assert!(row("agent-hooks").is_none());
+    }
+
+    /// Rule 1404: "Usage in the sidebar" opens the Quick view section (provider tabs), on by default; with horizontal
+    /// tabs it is greyed, drawn off, cannot be pressed and says why, and the stored choice is kept.
+    #[test]
+    fn usage_in_the_sidebar_is_greyed_with_horizontal_tabs() {
+        use crate::tab_layout::{TabLayout, set_tab_layout};
+        let prefs = PrefStore::memory();
+        let look = LookStore::new(PrefStore::memory());
+        with_env(&prefs, &look, ["", "", ""], |env| {
+            let page = build(env);
+            let ids: Vec<&str> = section_of(&page, "quickview")
+                .blocks
+                .iter()
+                .filter_map(|b| match b {
+                    BlockModel::Row(r) => Some(r.id),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                ids,
+                vec![
+                    "quickview-on",
+                    "quickview-ai-claude",
+                    "quickview-ai-codex",
+                    "quickview-ai-agy"
+                ]
+            );
+            let row = the_row(&page, "quickview-on");
+            assert_eq!(row.label, "Usage in the sidebar");
+            assert_eq!(row.sub, QUICKVIEW_SUB);
+            assert_eq!(row.control, Control::Switch { on: true });
+            assert!(row.tap && !row.off);
+        });
+        set_tab_layout(&prefs, TabLayout::Horizontal);
+        with_env(&prefs, &look, ["", "", ""], |env| {
+            let row = the_row(&build(env), "quickview-on").clone();
+            assert_eq!(row.sub, QUICKVIEW_SUB_HORIZONTAL);
+            assert_eq!(row.control, Control::Switch { on: false });
+            assert!(row.off && !row.tap);
+        });
+        assert!(
+            crate::quick_view::quickview_on(&prefs),
+            "the stored choice is kept"
+        );
     }
 
     #[test]
@@ -584,7 +724,7 @@ mod tests {
         fresh(|env| {
             let page = build(env);
             let ids: Vec<&str> = page.sections.iter().map(|s| s.id).collect();
-            let mut want = vec!["marks", "claude", "notify"];
+            let mut want = vec!["marks", "quickview", "notify"];
             if device_section_drawn() {
                 want.push("device");
             }
@@ -629,5 +769,74 @@ mod tests {
         assert!(!has_colours(&look), "back to Ring: hidden again");
         look.set_agent_indicator(AgentIndicator::Minimal);
         assert!(has_colours(&look), "Bar again: shown again");
+    }
+
+    /// Rule 1485: the helper's row is drawn only when the app says the PC is one it reads, under Usage in the
+    /// sidebar, with its one button.
+    #[test]
+    fn the_temp_helper_row_shows_its_state_and_one_button() {
+        let prefs = PrefStore::memory();
+        let look = LookStore::new(PrefStore::memory());
+        with_env(&prefs, &look, ["", "", ""], |env| {
+            assert!(
+                row_of(&build(env), TEMP_HELPER_ROW).is_none(),
+                "not a supported PC"
+            );
+        });
+        let r = temp_helper_row(&TempHelperRow {
+            sub: "Reads the CPU's own sensor. Not installed.".into(),
+            button: Some(("install", "Install")),
+            warn: false,
+        });
+        assert_eq!(r.label, "CPU temperature helper");
+        assert_eq!(r.icon, "chip");
+        assert_eq!(r.buttons.len(), 1);
+        assert_eq!(
+            (r.buttons[0].id, r.buttons[0].label.as_str()),
+            ("install", "Install")
+        );
+        assert!(
+            r.buttons[0].tip.is_empty(),
+            "a labelled button has no tooltip"
+        );
+        let busy = temp_helper_row(&TempHelperRow {
+            sub: "Installing. Windows asks for admin rights.".into(),
+            button: None,
+            warn: false,
+        });
+        assert!(busy.buttons.is_empty());
+    }
+
+    /// Rule 1469: one switch per AI; an AI not found here is greyed and says so; the last tab shown cannot be hidden.
+    #[test]
+    fn the_ais_in_the_quick_view_hide_their_tabs_but_never_the_last() {
+        use crate::quick_view::{hidden_ais, set_ai_shown, set_found_ais};
+        let prefs = PrefStore::memory();
+        let look = LookStore::new(PrefStore::memory());
+        set_found_ais(&prefs, &[AIS[0], AIS[2]]);
+        with_env(&prefs, &look, ["", "", ""], |env| {
+            let page = build(env);
+            let codex = the_row(&page, "quickview-ai-codex");
+            assert_eq!(codex.sub, AI_NOT_FOUND);
+            assert!(codex.off && !codex.tap);
+            assert_eq!(codex.control, Control::Switch { on: false });
+            let agy = the_row(&page, "quickview-ai-agy");
+            assert!(agy.tap && !agy.off);
+            assert!(agy.sub.contains("restores your agy status line"));
+        });
+        assert!(set_ai_shown(&prefs, "claude", false));
+        assert_eq!(hidden_ais(&prefs), vec!["claude"]);
+        assert!(
+            !set_ai_shown(&prefs, "agy", false),
+            "the last tab shown stays"
+        );
+        with_env(&prefs, &look, ["", "", ""], |env| {
+            let agy = the_row(&build(env), "quickview-ai-agy").clone();
+            assert!(agy.off && !agy.tap, "locked");
+            assert_eq!(agy.control, Control::Switch { on: true });
+        });
+        assert!(set_ai_shown(&prefs, "claude", true));
+        assert!(hidden_ais(&prefs).is_empty());
+        assert!(!set_ai_shown(&prefs, "nope", false));
     }
 }

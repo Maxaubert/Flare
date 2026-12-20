@@ -503,6 +503,7 @@ fn convo_state_summarises_the_tabs_own_conversation() {
         CtlOp::PanelState {
             tab: id.clone(),
             cwd: None,
+            tool: false,
         },
     );
     assert_eq!(st["panel"]["kind"], json!("changes"));

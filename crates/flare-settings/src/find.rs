@@ -49,12 +49,13 @@ pub fn fold(text: &str) -> String {
         .to_lowercase()
 }
 
-/// The words of a text: folded, split on every run outside `a` to `z` and `0` to `9`, empties
-/// dropped.
+/// The words of a text: folded, split on every run of characters that are not letters or digits,
+/// empties dropped. A letter with no decomposition (`ø`, `æ`, `ß`) stays inside its word: PT split on
+/// `a` to `z` only, which broke "søk" into "s" and "k".
 pub fn words(text: &str) -> Vec<String> {
     let folded = fold(text);
     folded
-        .split(|c: char| !(c.is_ascii_lowercase() || c.is_ascii_digit()))
+        .split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())
         .map(str::to_string)
         .collect()
@@ -258,10 +259,20 @@ mod tests {
         list.iter().map(|x| x.to_string()).collect()
     }
 
+    /// Rule 1744: a letter with no decomposition stays inside its word; accents still fold away.
+    #[test]
+    fn a_letter_outside_a_to_z_stays_in_its_word() {
+        assert_eq!(words("Søk på språk"), vec!["søk", "pa", "sprak"]);
+        assert_eq!(words("Æble, Straße!"), vec!["æble", "straße"]);
+        assert_eq!(words("Tab-width 2"), vec!["tab", "width", "2"]);
+    }
+
     #[test]
     fn the_index_has_46_rows_without_nvidia() {
-        // 37 rows outside dictation (Computer sharing, Add a machine, the app icon and the two caret rows among them),
-        // 8 dictation rows and From any app (the GPU row needs NVIDIA). The See-through row went on 2026-11-28.
+        // 38 rows outside dictation (Computer sharing, Add a machine, the app icon, Git info, the two caret rows,
+        // the account switch at the limit and Surface among them),
+        // 8 dictation rows and From any app (the GPU row needs NVIDIA). The See-through row went on 2026-11-28,
+        // the four tab mark switches and Exact status from Claude Code on 2026-12-04.
         let n = settings_index(&IndexEnv {
             nvidia: false,
             dictation_wired: true,
@@ -269,9 +280,10 @@ mod tests {
         })
         .len();
         // The device panel's row is drawn on macOS only.
+        // Rule 1470 added the two recent folder rows.
         assert_eq!(
             n,
-            51 + usize::from(crate::page::agents::device_section_drawn())
+            57 + usize::from(crate::page::agents::device_section_drawn())
         );
         assert!(
             settings_index(&IndexEnv {
@@ -290,6 +302,45 @@ mod tests {
             dictation_wired: true,
             mark_colours: true,
         })
+    }
+
+    /// Rule 1470: both recent folder rows are found by their words, on the Terminal page.
+    #[test]
+    fn the_recent_folder_rows_are_found() {
+        let index = index_all();
+        let names = page_names();
+        for (q, id) in [
+            ("recent folders", "recent-shown"),
+            ("how many folders", "recent-shown"),
+            ("hide open folders", "recent-hide-open"),
+            ("folders open in a tab", "recent-hide-open"),
+        ] {
+            let found = search_settings(&index, q, &names);
+            assert!(
+                found.iter().any(|e| e.id == id && e.page == "terminal"),
+                "{q} finds {id}"
+            );
+        }
+        let both: Vec<&str> = search_settings(&index, "recent folders", &names)
+            .iter()
+            .map(|e| e.id.as_str())
+            .collect();
+        assert!(both.contains(&"recent-shown") && both.contains(&"recent-hide-open"));
+    }
+
+    /// Rule 1753: every theme the Theme menu leaves out, and the two old names, still find the Theme row.
+    #[test]
+    fn every_dropped_theme_name_finds_the_theme_row() {
+        let index = index_all();
+        let names = page_names();
+        let dropped = flare_theme::listed::hidden_presets().map(|p| p.name);
+        for q in dropped.chain(["PT Default", "Catppuccin Mocha"]) {
+            let found = search_settings(&index, q, &names);
+            assert!(
+                found.iter().any(|e| e.id == "term-theme"),
+                "{q} finds the Theme row"
+            );
+        }
     }
 
     #[test]
@@ -341,6 +392,22 @@ mod tests {
             } else {
                 assert!(found.iter().all(|e| e.id != "device-shutdown"), "{q}");
             }
+        }
+    }
+
+    /// Rule 1404: "Usage in the sidebar" is found by the words people use for it, under Claude Code on Agents.
+    #[test]
+    fn find_the_quick_view_switch() {
+        let index = index_all();
+        let names = page_names();
+        for q in ["usage", "quick view", "limits"] {
+            let found = search_settings(&index, q, &names);
+            let hit = found
+                .iter()
+                .find(|e| e.id == "quickview-on")
+                .unwrap_or_else(|| panic!("{q} misses the quick view row"));
+            assert_eq!(hit.page, "agents", "{q}");
+            assert_eq!(hit.section, "Quick view", "{q}");
         }
     }
 
@@ -477,9 +544,9 @@ mod tests {
         };
         assert_eq!(count(true, false), 0);
         assert_eq!(count(false, false), 0);
-        // Eight dictation rows, From any app (N12, N31), and the GPU row with NVIDIA.
-        assert_eq!(count(false, true), 9);
-        assert_eq!(count(true, true), 10);
+        // Nine dictation rows (the look since 2026-12-17), From any app (N12, N31), and the GPU row with NVIDIA.
+        assert_eq!(count(false, true), 10);
+        assert_eq!(count(true, true), 11);
     }
 
     #[test]
@@ -496,25 +563,24 @@ mod tests {
         assert_eq!(at("window-accent"), "appearance/Theme");
         assert_eq!(at("term-shell"), "terminal/Shell");
         assert_eq!(at("taskbar-badge"), "agents/Tab marks");
-        assert_eq!(at("agent-rainbow"), "agents/Tab marks");
-        assert_eq!(at("agent-hooks"), "agents/Claude Code");
         assert_eq!(at("dictation-enabled"), "dictation/");
         assert_eq!(at("app-version"), "about/");
         assert_eq!(at("diag-verbose"), "diagnostics/");
     }
 
     #[test]
-    fn there_is_no_tab_style_row_and_rainbow_follows_finished() {
+    fn there_is_no_tab_style_row_and_no_mark_switch_rows() {
         let ids: Vec<String> = index_all().into_iter().map(|e| e.id).collect();
-        assert!(!ids.contains(&"tab-style".to_string()));
-        let done = ids
-            .iter()
-            .position(|id| id == "agent-done-on")
-            .expect("done row");
-        assert_eq!(
-            ids.iter().position(|id| id == "agent-rainbow"),
-            Some(done + 1)
-        );
+        for gone in [
+            "tab-style",
+            "agent-done-on",
+            "agent-rainbow",
+            "agent-question-on",
+            "agent-failed-on",
+            "agent-hooks",
+        ] {
+            assert!(!ids.contains(&gone.to_string()), "{gone} must not be a row");
+        }
     }
 
     #[test]

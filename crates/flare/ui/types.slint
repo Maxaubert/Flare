@@ -47,6 +47,15 @@ export struct TabRow {
     hov2-tip: string,
     hov2-on: bool,
     hov2-off: bool,
+    // Git marks (rule 1532): plain text after the name on line 1 of a sidebar row, "" for none. The commits to push
+    // (an up arrow and the count) and to pull (a down arrow and the count), the pull request's number (a hash and the number), its
+    // ink (0 dim, 1 red: checks failed, 2 purple: merged) and its rank in the drop order (git_marks::RANK_*; push is 3,
+    // pull 2).
+    git-push: string,
+    git-pull: string,
+    git-pr: string,
+    git-pr-tone: int,
+    git-pr-rank: int,
 }
 
 // One row of the plugins' sidebar sections (plugins phase 4), the sidebar's and the Plugins dropdown's alike:
@@ -57,7 +66,8 @@ export struct PluginRow { kind: int, sid: string, id: string, text: string, sub:
 
 // A plugin's button in the top bar (plugins phase 4): its glyph path ("" draws its letter), its tooltip (the
 // plugin's name first), ticked, and enabled.
-export struct PluginButton { cmd: string, letter: string, tip: string, checked: bool, enabled: bool }
+// `label`: the words a labelled top-bar button shows beside its icon (an action with `"label": true`); "" for an icon chip.
+export struct PluginButton { cmd: string, letter: string, tip: string, checked: bool, enabled: bool, label: string }
 
 export struct StripGeom { more-x: int, more-w: int, plus-x: int, plus-w: int, more-count: int, dots: [color] }
 
@@ -76,7 +86,18 @@ export struct MenuRow { label: string, hint: string, icon: string, filled-icon: 
                         flyout: bool, flyout-pick: bool, parent: int,
                         // A plugin's brand logo in place of the icon (its item in the tab menu): path data, filled in
                         // logo-fill on a white rounded tile.
-                        logo: string, logo-fill: color }
+                        logo: string, logo-fill: color,
+                        // A row that removes something (an account's "Remove account", rule 1540): its words in red.
+                        danger: bool,
+                        // The keys' way through the menu (rule 1724), each the target row's index PLUS ONE, 0 for none (so a
+                        // row built with defaults goes nowhere): the next and the previous row of its level that is not
+                        // greyed (wrapping), and a flyout row's first child that is not greyed. Set by `link_menu_rows`.
+                        nav-down: int, nav-up: int, nav-in: int,
+                        // A tick box in the icon slot (rule 1520): 0 none, 1 empty, 2 ticked, 3 half, 4 working (a
+                        // spinner), 5 failed (an error border).
+                        check: int,
+                        // The hint's ink: 0 plain (dim), 1 progress (accent), 2 error.
+                        hint-tone: int }
 
 export struct OverflowRow { id: string, label: string, folder: string, needs: bool, loading: bool, settings: bool,
                             mark-state: int, mark-color: color, agent: int }
@@ -87,3 +108,32 @@ export struct NoteSection { heading: string, entries: [string] }
 // there; `last`: the folder shown, in bold).
 export struct RemoteFolderRow { name: string, dir: bool }
 export struct RemoteCrumb { label: string, live: bool, last: bool }
+
+// One thing the sidebar quick view's card draws (issue #354, quick view v2): its label, the value (the dial's value
+// for Dials), the ticks lit (0 to 20), the tone (0 neutral, 1 warn, 2 danger), the dial's arc path in the 54 by 30 box
+// ("" for none), what it is (0 a gauge, 1 a strip of cores, 2 words only), its section's style (0 Bars, 1 Dials), its
+// dial cell (0 to 2; -1 the full width), its top and height in the card, a rule above it (the first row of a section
+// after another), and each core's load (0 to 1) for the strip.
+export struct QuickRow { id: string, label: string, value: string, dial: string, ticks: int, tone: int, arc: string,
+                         kind: int, style: int, col: int, y: length, h: length, rule: bool, cores: [float],
+                         na: bool }
+
+// One AI of the quick view's strip (provider tabs): its id ("claude", "codex", "agy"), name, logo (0 Claude, 1 Codex,
+// 2 Antigravity; -1 a word only, as "Bars") and whether it is selected.
+export struct QuickAi { id: string, name: string, logo: int, on: bool }
+
+// The account in use on the quick view's card (rule 1534), and one line of its menu: the email, the plan, the default
+// avatar's letter or the account's own picture (`own`), and whether it is the one in use (`on`, the menu's check).
+export struct QuickAccount { id: string, email: string, plan: string, letter: string, own: bool, avatar: image, on: bool,
+                            // No account is in use (rule 1601): the card's row says so.
+                            none: bool }
+
+// One row of the quick view's popover: a section's heading (kind 0: its id, name and style) or an item (kind 1: its
+// name, live value, ticked, locked: the last ticked item, its box faint). `sec` is its section's place; `y` and `h`
+// its place in the list; `shift` how far a drag moves it aside (animated); `lifted` it moves with the pointer.
+export struct QuickPick { id: string, kind: int, sec: int, name: string, value: string, ticked: bool, locked: bool,
+                          tone: int, style: int, y: length, h: length, shift: length, lifted: bool, na: bool }
+
+// The CPU temperature helper's sheet (rule 1485): its title, body (lines split by \n), the FACEIT paragraph, the
+// "Also remove PawnIO" box (shown only when Flare installed PawnIO) and the primary button's word.
+export struct TempSheetLook { title: string, body: string, faceit: string, tick-shown: bool, ticked: bool, primary: string }

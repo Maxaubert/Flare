@@ -1631,47 +1631,12 @@ fn goto_page(ctx: &mut Ctx, app: &mut App, id: &str) -> bool {
 /// PT: run.mjs:5005-5030. A paper theme, and the panel over Settings, read in light.
 fn light_theme_checks(ctx: &mut Ctx, app: &mut App) -> Result<(), String> {
     let at_settings = open_settings(ctx, app) && goto_page(ctx, app, "appearance");
-    // The paper card when the wall shows it, else any light card; the wall is wheeled until it is in view.
-    let g = grid_rect(app);
-    let picked = at_settings
-        && ctx.until("a light theme card in view", 12_000, &mut || {
-            let wall = probe(app, "picker.wall", Value::Null);
-            let cards = wall["cards"].as_array().cloned().unwrap_or_default();
-            let light = |c: &Value| lum(rgb_of_hex(c["bg"].as_str().unwrap_or("#000000ff"))) > 0.4;
-            let pick = cards
-                .iter()
-                .find(|c| c["id"] == json!("paper") && c["shown"] == json!(true))
-                .or_else(|| cards.iter().find(|c| light(c) && c["shown"] == json!(true)))
-                .cloned();
-            match pick {
-                Some(c) if c["visible"] == json!(true) => {
-                    if let Some(r) = rect_of(&c["rect"]) {
-                        click_rect(app, r);
-                    }
-                    true
-                }
-                Some(c) => {
-                    let y = c["rect"]["y"].as_f64().unwrap_or(0.0);
-                    let dy = if y > g.1 + g.3 / 2.0 { -160.0 } else { 160.0 };
-                    wheel(app, g.0 + g.2 / 2.0, g.1 + g.3 / 2.0, dy);
-                    false
-                }
-                None if wall["expanded"] == json!(false) => {
-                    // Only the first themes show until the wall is opened out.
-                    if wall["toggle_visible"] == json!(true) {
-                        if let Some(r) = rect_of(&wall["toggle"]) {
-                            click_rect(app, r);
-                        }
-                    } else {
-                        let y = wall["toggle"]["y"].as_f64().unwrap_or(0.0);
-                        let dy = if y > g.1 + g.3 / 2.0 { -160.0 } else { 160.0 };
-                        wheel(app, g.0 + g.2 / 2.0, g.1 + g.3 / 2.0, dy);
-                    }
-                    false
-                }
-                None => false,
-            }
-        });
+    // Paper, through the Theme menu (rule 1751; a wall card before rule 1763). The menu sits at the page's
+    // right, under where the panel just slid out (460 ms): the pick waits for the slide to end.
+    for _ in 0..12 {
+        ctx.settle(50);
+    }
+    let picked = at_settings && super::driver::pick_theme(ctx, app, "paper");
     let light = picked
         && ctx.until("a light ground", 6_000, &mut || {
             probe(app, "window.ground", Value::Null)["light"] == json!(true)

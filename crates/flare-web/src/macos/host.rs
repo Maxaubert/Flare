@@ -33,9 +33,9 @@ use std::time::{Duration, Instant};
 use flare_cef::macos::context::{Context, Profile};
 use flare_cef::macos::engine::{Engine, EngineConfig, Schedule};
 use flare_cef::macos::view::{
-    Answer, Button, Downloads, EventSink, Key, KeyKind, Made, NavRule, NewWindow, NewWindowRule,
-    NewWindows, Options, PopupSpec, Reply, RequestRule, View, ViewEvent, ViewSize, Wake, Walls,
-    WindowAsk,
+    Answer, Ask, Button, Downloads, EventSink, Key, KeyKind, Made, NavRule, NewWindow,
+    NewWindowRule, NewWindows, Options, PopupSpec, Reply, RequestRule, View, ViewEvent, ViewSize,
+    Wake, Walls, WindowAsk,
 };
 use flare_cef::status::{self, flags};
 use flare_surfaces::app::AppSpec;
@@ -48,9 +48,9 @@ use flare_surfaces::web::{
 
 use crate::asks::{AskKey, Asker, Sheets, page_origin};
 use crate::backend::{
-    ControllerProbe, ImeInput, KeyFilter, KeyInput, KeyPress, Mods, Nav, NoteKind, Pointer,
-    PointerAct, PointerButton, PopupProbe, Sink, Slot, ViewFrame, ViewSink, WebBackend, WebEvent,
-    WebNote,
+    ControllerProbe, DialogKind, ImeInput, KeyFilter, KeyInput, KeyPress, Mods, Nav, NoteKind,
+    Pointer, PointerAct, PointerButton, PopupProbe, Sink, Slot, ViewFrame, ViewSink, WebBackend,
+    WebEvent, WebNote,
 };
 use crate::popups::PopupBook;
 use crate::seal::{DownloadWall, plugin_seal};
@@ -220,6 +220,14 @@ pub fn engine_starts() -> (usize, usize) {
         ENGINE_SHUTDOWNS.load(Ordering::SeqCst),
     )
 }
+
+/// No browser outlives its host here (rule 1788 is the Windows host's): nothing to sweep.
+pub fn sweep_engines() -> Option<std::time::Instant> {
+    None
+}
+
+/// No browser outlives its host here: nothing to let go.
+pub fn drop_engines() {}
 
 /// The window is ending: the process's CEF shuts down if it is up, after the browsers still closing finished (the
 /// cookies and the profiles on disk are written then). For the quit with no host left (the last panel closed and
@@ -552,6 +560,10 @@ pub struct WebHost {
     asker: Box<dyn Asker>,
     /// The person's replies, for the host's next turn.
     replies: Replies,
+    /// The page's script dialogs and leave-page questions told to the window (`WebEvent::Dialog`, rule 1781), by the
+    /// id the window answers: the ask each answers. The window shows them (or the agent answers them), as on Windows.
+    dialogs: HashMap<u64, AskKey>,
+    dialog_seq: u64,
 }
 
 type Replies = Arc<Mutex<Vec<(AskKey, Reply)>>>;
@@ -683,12 +695,30 @@ impl WebHost {
             serial: 0,
             asker: Sheets::for_view(cfg.parent),
             replies: Arc::default(),
+            dialogs: HashMap::new(),
+            dialog_seq: 0,
         }
     }
 
     /// Who puts the web panel's asks in front of the person (the tests' own, which shows nothing).
     pub fn set_asker(&mut self, asker: Box<dyn Asker>) {
         self.asker = asker;
+    }
+
+    /// The dialogs told to the window that `gone` picks are over (their page went on, their view closed): the window
+    /// hears each is gone (rule 1781).
+    fn drop_dialogs(&mut self, gone: &dyn Fn(&AskKey) -> bool) {
+        let ended: Vec<(u64, Slot)> = self
+            .dialogs
+            .iter()
+            .filter(|(_, k)| gone(k))
+            .map(|(id, k)| (*id, k.slot.clone()))
+            .collect();
+        for (id, slot) in ended {
+            self.dialogs.remove(&id);
+            self.view_sink(&slot)
+                .send(|tab| WebEvent::DialogGone { tab, id });
+        }
     }
 
     /// The person's replies go to their views.
@@ -1130,6 +1160,7 @@ impl WebHost {
         self.started.remove(slot);
         lock(&self.links.seen).remove(slot);
         self.asker.withdraw(&|k: &AskKey| k.slot == *slot);
+        self.drop_dialogs(&|k: &AskKey| k.slot == *slot);
         if let Some(v) = self.views.remove(slot) {
             let held: Vec<u64> = self
                 .downloads
@@ -1441,6 +1472,46 @@ impl WebHost {
                     generation: v.generation,
                     id,
                 };
+                // A script dialog or the leave-page question is the window's to show or the agent's to answer, as on
+                // Windows (rule 1781); a file chooser and the page's menu stay sheets and menus on the window.
+                let dialog = match &ask {
+                    Ask::Script {
+                        kind,
+                        message,
+                        default,
+                        origin,
+                    } => Some((
+                        match *kind {
+                            "confirm" => DialogKind::Confirm,
+                            "prompt" => DialogKind::Prompt,
+                            _ => DialogKind::Alert,
+                        },
+                        message.clone(),
+                        default.clone(),
+                        site_of(origin),
+                    )),
+                    Ask::Leave { .. } => Some((
+                        DialogKind::Leave,
+                        String::new(),
+                        String::new(),
+                        site_of(&self.live(slot).map(View::url).unwrap_or_default()),
+                    )),
+                    _ => None,
+                };
+                if let Some((kind, message, default, site)) = dialog {
+                    self.dialog_seq += 1;
+                    let id = self.dialog_seq;
+                    self.dialogs.insert(id, key);
+                    sink.send(|tab| WebEvent::Dialog {
+                        tab,
+                        id,
+                        kind,
+                        message,
+                        default,
+                        site,
+                    });
+                    return;
+                }
                 let page = page_origin(v.bounds, self.scale);
                 let (replies, wake, k) = (Arc::clone(&self.replies), self.wake(), key.clone());
                 let done = Box::new(move |r: Reply| {
@@ -1451,6 +1522,9 @@ impl WebHost {
             }
             ViewEvent::AskGone { id } => {
                 let generation = self.views.get(slot).map(|v| v.generation);
+                self.drop_dialogs(&|k: &AskKey| {
+                    k.slot == *slot && Some(k.generation) == generation && k.id == id
+                });
                 self.asker.withdraw(&|k: &AskKey| {
                     k.slot == *slot && Some(k.generation) == generation && k.id == id
                 });
@@ -1870,6 +1944,20 @@ impl WebBackend for WebHost {
             end_engine();
         }
         lock(&self.inbox).clear();
+    }
+
+    fn answer_dialog(&mut self, id: u64, accept: bool, text: &str) {
+        let Some(key) = self.dialogs.remove(&id) else {
+            return;
+        };
+        let reply = if accept {
+            Reply::Yes(text.to_string())
+        } else {
+            Reply::No
+        };
+        // Taken in at the host's next turn (`take_replies`), never waited for.
+        lock(&self.replies).push((key, reply));
+        (self.wake())();
     }
 
     fn answer_download(&mut self, id: u64, save: bool) {

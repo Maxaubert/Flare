@@ -24,8 +24,8 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 #[path = "device_agent.rs"]
 mod agent;
@@ -269,16 +269,46 @@ impl Booted {
         })
     }
 
-    /// Writes the file (its folder made). BLOCKING: a worker, or the quit (a file of a few lines).
-    pub fn save(&self, path: &Path) {
+    /// Writes the file (its folder made) whole: a temp file renamed over it (rule 1630). BLOCKING: a worker, or the
+    /// quit (a file of a few lines). Through [`BootedWrites`], so the writes land in order.
+    fn save(&self, path: &Path) {
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir); // sync-ok: a worker or the quit, a tiny file
         }
         let text = serde_json::to_string_pretty(&self.to_json()).unwrap_or_default();
-        if let Err(e) = std::fs::write(path, text) {
-            // sync-ok: a worker or the quit, a tiny file
+        // sync-ok: a worker or the quit, a tiny file
+        if let Err(e) = flare_settings::atomic::write_atomic(path, &text) {
             log::warn!("device: booted.json not written: {e}");
         }
+    }
+}
+
+/// Rule 1630 (audit 2026-12-15): the order of `booted.json`'s writes. Each save takes a ticket on the calling thread
+/// (the UI thread, so tickets follow the changes) and writes on its own worker; a worker whose ticket is older than
+/// the last one written skips its write. So a late worker with a stale list never lands over a newer one, quit's empty
+/// list included, and two workers never write the file at once.
+#[derive(Debug, Default)]
+pub struct BootedWrites {
+    issued: AtomicU64,
+    written: Mutex<u64>,
+}
+
+impl BootedWrites {
+    /// The next ticket.
+    pub fn ticket(&self) -> u64 {
+        self.issued.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    /// Writes `booted` as ticket `ticket`, unless a newer ticket was written already (then false). BLOCKING: a worker,
+    /// or the quit.
+    pub fn write(&self, ticket: u64, booted: &Booted, path: &Path) -> bool {
+        let mut last = self.written.lock().unwrap_or_else(|e| e.into_inner());
+        if *last > ticket {
+            return false;
+        }
+        booted.save(path);
+        *last = ticket;
+        true
     }
 }
 
@@ -432,6 +462,8 @@ struct Real {
     /// No device panel since then (ms on the clock): the hosts stop after `IDLE_MS`.
     idle_since: Option<u64>,
     booted_path: Option<PathBuf>,
+    /// The order of `booted.json`'s writes (rule 1630).
+    booted_writes: Arc<BootedWrites>,
     spawn: ShutdownSpawn,
     emu_spawn: Option<EmuShutdown>,
 }
@@ -1091,6 +1123,7 @@ impl DeviceCtl {
             sdk: None,
             idle_since: None,
             booted_path,
+            booted_writes: Arc::default(),
             spawn,
             emu_spawn: None,
         });
@@ -1437,6 +1470,8 @@ impl DeviceCtl {
         if self.shown.is_none() {
             self.press = None;
         }
+        // A panel come to the front while its tab's agent is in a turn wears the turn's glow.
+        self.agent_seed_turn();
         // The list is read once a device panel exists (on a worker for the simulator).
         let now = self.now();
         if !list.is_empty()
@@ -1626,13 +1661,18 @@ impl DeviceCtl {
         );
     }
 
-    /// Saves `booted.json` on a worker (rule 34).
+    /// Saves `booted.json` on a worker (rule 34), in the order of the calls (rule 1630).
     fn save_booted(&self) {
-        let Some(path) = self.real.as_ref().and_then(|r| r.booted_path.clone()) else {
+        let Some(real) = self.real.as_ref() else {
             return;
         };
+        let Some(path) = real.booted_path.clone() else {
+            return;
+        };
+        let writes = Arc::clone(&real.booted_writes);
+        let ticket = writes.ticket();
         let b = self.booted.clone();
-        std::thread::spawn(move || b.save(&path));
+        std::thread::spawn(move || writes.write(ticket, &b, &path));
     }
 
     fn on_event(&mut self, kind: Option<SourceKind>, ev: SourceEvent) {
@@ -2857,6 +2897,7 @@ impl DeviceCtl {
         let spawn = Rc::clone(&real.spawn);
         let emu_spawn = real.emu_spawn.clone();
         let path = real.booted_path.clone();
+        let writes = Arc::clone(&real.booted_writes);
         self.stop_source();
         if !shutdown_on {
             return Vec::new();
@@ -2899,7 +2940,7 @@ impl DeviceCtl {
         }
         self.booted = Booted::default();
         if let Some(p) = path {
-            self.booted.save(&p);
+            writes.write(writes.ticket(), &self.booted, &p);
         }
         handed
     }
@@ -3361,6 +3402,33 @@ mod tests {
         );
         assert!(b.forget("sim/00000000-0000-4000-8000-00000000000b"));
         assert!(b.devices.is_empty());
+    }
+
+    /// Rule 1630 (audit 2026-12-15): `booted.json` is written in the order of the saves. A save's worker that runs
+    /// late (a stale list) never lands over a newer one, quit's empty list included, and the file is always whole JSON.
+    #[test]
+    fn a_stale_booted_write_never_lands_over_a_newer_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = booted_file(dir.path());
+        let writes = BootedWrites::default();
+        let mut old = Booted::default();
+        old.record("sim/00000000-0000-4000-8000-00000000000b", 7);
+        let boot = writes.ticket();
+        let quit = writes.ticket();
+        assert!(writes.write(quit, &Booted::default(), &path));
+        assert!(
+            !writes.write(boot, &old, &path),
+            "the stale save is skipped"
+        );
+        assert_eq!(Booted::load(&path), Booted::default());
+        let text = std::fs::read_to_string(&path).unwrap(); // sync-ok: test code only, never the app
+        assert!(
+            serde_json::from_str::<serde_json::Value>(&text).is_ok(),
+            "{text}"
+        );
+        let next = writes.ticket();
+        assert!(writes.write(next, &old, &path));
+        assert_eq!(Booted::load(&path), old);
     }
 
     /// Open check 5: a list that fails because Xcode needs its setup is not asked again at once. Each answer refreshes

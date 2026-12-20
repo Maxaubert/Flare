@@ -317,6 +317,51 @@ fn ends_every_thread() {
     assert!(t.elapsed() < Duration::from_secs(1));
 }
 
+/// Rule 1626 (audit 2026-12-15): a canary stuck in a disk call never holds the quit. The watchdog waits a moment for
+/// it, then lets it go; once stopped it writes no `fs-slow` line after the quit.
+#[test]
+fn a_canary_stuck_in_a_disk_call_never_holds_the_quit() {
+    let r = rig();
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel::<()>();
+    let (gate_tx, gate_rx) = std::sync::mpsc::channel::<()>();
+    let entered = Mutex::new(entered_tx);
+    let gate = Mutex::new(gate_rx);
+    let canary: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+        let _ = entered.lock().unwrap().send(());
+        // The disk call that does not come back until the test lets it.
+        let _ = gate.lock().unwrap().recv();
+    });
+    let mut d = StallDeps::new(
+        r.sink.clone(),
+        r.work.clone(),
+        r.clock.clone(),
+        r.crumbs.clone(),
+        canary,
+    );
+    d.canary_ms = 1;
+    d.canary_slow_ms = 0;
+    let w = StallWatch::new(d);
+    let h = w.clone().spawn();
+    entered_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the canary runs");
+    w.stop();
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = h.join();
+        let _ = done_tx.send(());
+    });
+    let ended = done_rx.recv_timeout(Duration::from_secs(5)).is_ok();
+    // The disk call comes back after the quit: it writes nothing then.
+    let _ = gate_tx.send(());
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(
+        ended,
+        "the watchdog ended with its canary still in the disk call"
+    );
+    assert!(r.sink.of("fs-slow").is_empty(), "{}", r.sink.all_text());
+}
+
 #[test]
 fn frame_slow_carries_the_last_five_crumbs() {
     let r = rig();

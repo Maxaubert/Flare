@@ -466,6 +466,8 @@ fn a_real_conpty_shell_is_handed_the_plugin_and_prints_the_agents_word() {
     let plugin = PluginEnv {
         dir: plugin_dir.clone(),
         on: true,
+        env: Vec::new(),
+        account_switch: false,
     };
     let live = Live::new(Some(test_env(&bin.path, &home.path)));
     live.spawn("t1", &home.path, "cmd", None, Some(&plugin));
@@ -603,7 +605,10 @@ fn a_real_hook_script_reaches_the_pty_as_the_parser_reads_it() {
         serde_json::from_str(json_line.trim()).expect("the hook line is JSON");
     assert_eq!(
         value["terminalSequence"].as_str(),
-        Some("\u{1b}]777;flare-agent;state=done;session=b44e954e-a9cf-4ba9-a3c0-99ec6795d1d9\u{7}")
+        // `rc=0`: Remote Control is off (no `CLAUDE_CODE_BRIDGE_SESSION_ID`), rule 1521.
+        Some(
+            "\u{1b}]777;flare-agent;state=done;session=b44e954e-a9cf-4ba9-a3c0-99ec6795d1d9;rc=0\u{7}"
+        )
     );
 
     // The same sequence written through ConPTY by a stand-in reaches the parser unchanged.

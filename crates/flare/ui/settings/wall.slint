@@ -1,13 +1,15 @@
-// The theme wall, the editor and the switch question (M7 Task 37).
-// Source: Prism Terminal's ThemeWall.tsx (TermThemeCard, TermThemeEditor, the wall and its toggle),
+// The theme card, the editor and the switch question (M7 Task 37). The wall of cards is gone: the
+// Appearance page picks a theme from its Theme menu (theme menus, rule 1751), and the card is left as
+// the editor's preview. Source: Prism Terminal's ThemeWall.tsx (TermThemeCard, TermThemeEditor),
 // ThemeSwitchAsk.tsx and Modal.tsx.
 //
-// Rust owns every rule (the wall order, the card positions, the clip heights, what a pick does);
-// this file draws what it is given and reports events back. Every edge snaps to a whole device pixel.
-// The wall's card is the same height at every scale: 124 px plus its two 1 device pixel borders.
+// Rust owns every rule (what a pick does); this file draws what it is given and reports events back.
+// Every edge snaps to a whole device pixel. The card is the same height at every scale: 124 px plus its
+// two 1 device pixel borders.
 import { Theme, Px, SettingsShape, SettingsFixed, SettingsInk, Motion } from "../theme.slint";
 import { WallCard, EditorWell } from "types.slint";
 import { ColourField } from "colour.slint";
+import { TipKind } from "../tip.slint";
 
 // One coloured run of the card's miniature terminal (10.5 px mono on a 15.75 px line). The rows that hold the
 // runs take 2 px of padding below: Slint centres Cascadia's line a little lower than Chromium does, and
@@ -27,24 +29,7 @@ export component ThemeCard inherits Rectangle {
     in property <bool> focusable: true;
     callback picked(string);
     callback edit(string);
-    // The pencil took the keys (a closed editor hands them back to it).
-    callback pencil-focused();
-    callback tip(string, length, length, length, length);
-    // The editor this card's pencil opened has closed: the pencil takes the keys, so Enter opens it
-    // again. A rebuilt wall makes a new card, so this works from init as well as from a change.
-    in property <bool> take-pencil;
-    changed take-pencil => {
-        root.take-the-pencil();
-    }
-    init => {
-        root.take-the-pencil();
-    }
-    function take-the-pencil() {
-        if (root.take-pencil && root.card.on && root.card.edit) {
-            pencil-fs.focus();
-            root.pencil-focused();
-        }
-    }
+    callback tip(string, length, length, length, length, TipKind);
 
     property <length> hair: Px.hair();
     property <bool> by-key;
@@ -280,141 +265,9 @@ export component ThemeCard inherits Rectangle {
             }
             changed has-hover => {
                 if self.has-hover {
-                    root.tip("Edit colours, saved as Custom", pencil.absolute-position.x, pencil.absolute-position.y, pencil.width, pencil.height);
+                    root.tip("Edit colours and save as Custom", pencil.absolute-position.x, pencil.absolute-position.y, pencil.width, pencil.height, TipKind.icon);
                 } else {
-                    root.tip("", 0px, 0px, 0px, 0px);
-                }
-            }
-        }
-    }
-}
-
-// The wall: the cards where Rust put them, inside a clip that eases open over 240 ms and snaps shut,
-// and the toggle 8 px under it. The clip reaches 8 px past the cards on three sides so the chosen
-// card's outer ring is never cut; the host places the wall inside its block padding.
-export component ThemeWallView inherits Rectangle {
-    in property <[WallCard]> cards;
-    // the collapsed clip (two rows, 268) and the height of every card
-    in property <length> clip-h: 268px;
-    in property <length> full-h: 268px;
-    in property <bool> expanded;
-    in property <string> toggle-aria;
-    in property <string> toggle-title;
-    // Windows' reduced animation: the clip jumps
-    in property <bool> still;
-    callback picked(string);
-    callback edit(string);
-    // The card whose pencil opened the editor, and whether the keys are due back to it.
-    in property <string> pencil-id;
-    in property <bool> pencil-pending;
-    callback pencil-taken();
-    callback toggled();
-    callback tip(string, length, length, length, length);
-
-    property <length> shown-h: root.expanded ? root.full-h : root.clip-h;
-    // Ease OPEN only: the duration is 240 ms exactly while the wall is (being) expanded.
-    animate shown-h {
-        duration: Motion.d(root.expanded && !root.still ? 240ms : 0ms);
-        easing: cubic-bezier(0.16, 1, 0.3, 1);
-    }
-    out property <length> clip-now: root.shown-h;
-    out property <length> toggle-x: toggle.absolute-position.x;
-    out property <length> toggle-y: toggle.absolute-position.y;
-    out property <length> toggle-w: toggle.width;
-    out property <length> toggle-h: toggle.height;
-    out property <bool> toggle-key-focus: toggle-fs.has-focus && !root.toggle-by-pointer;
-    property <bool> toggle-by-pointer;
-
-    height: root.shown-h + 8px + 28px;
-
-    clipper := Rectangle {
-        x: -8px;
-        y: -8px;
-        width: root.width + 16px;
-        height: root.shown-h + 8px;
-        clip: true;
-
-        for c in root.cards: ThemeCard {
-            x: c.x + 8px;
-            y: c.y + 8px;
-            card: c;
-            take-pencil: root.pencil-pending && root.pencil-id == c.id;
-            pencil-focused => {
-                root.pencil-taken();
-            }
-            picked(id) => {
-                root.picked(id);
-            }
-            edit(id) => {
-                root.edit(id);
-            }
-            tip(t, tx, ty, tw, th) => {
-                root.tip(t, tx, ty, tw, th);
-            }
-        }
-    }
-
-    toggle := Rectangle {
-        x: Px.snap((root.width - 40px) / 2);
-        y: Px.snap(root.shown-h + 8px);
-        width: 40px;
-        height: 28px;
-        border-radius: 4px;
-        background: toggle-ta.has-hover ? Theme.hover : (root.toggle-key-focus ? Theme.hover-hi : transparent);
-        accessible-role: button;
-        accessible-label: root.toggle-aria;
-        accessible-expanded: root.expanded;
-        accessible-action-default => {
-            root.toggled();
-        }
-
-        // M6 9l6 6 6-6 (down) turned half a turn is M6 15l6-6 6 6 (up)
-        Path {
-            x: (Px.snap((parent.width - 15px) / 2)) - (2.2 * 15px / 24) / 2;
-            y: (Px.snap((parent.height - 15px) / 2)) - (2.2 * 15px / 24) / 2;
-            width: 15px + (2.2 * 15px / 24);
-            height: 15px + (2.2 * 15px / 24);
-            // Slint insets a stroked path by its stroke; the box grows by it so the 24 units span the full size (Task 53).
-            viewbox-width: 24;
-            viewbox-height: 24;
-            commands: root.expanded ? "M6 15l6-6 6 6" : "M6 9l6 6 6-6";
-            fill: transparent;
-            stroke: toggle-ta.has-hover ? Theme.text : Theme.icon;
-            stroke-width: 2.2 * 15px / 24;
-            stroke-line-cap: round;
-            stroke-line-join: round;
-        }
-
-        toggle-fs := FocusScope {
-            width: parent.width;
-            height: parent.height;
-            key-pressed(e) => {
-                if e.text == Key.Space || e.text == Key.Return {
-                    root.toggle-by-pointer = false;
-                    root.toggled();
-                    return accept;
-                }
-                return reject;
-            }
-        }
-
-        toggle-ta := TouchArea {
-            width: parent.width;
-            height: parent.height;
-            pointer-event(e) => {
-                if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
-                    root.toggle-by-pointer = true;
-                    toggle-fs.focus();
-                }
-            }
-            clicked => {
-                root.toggled();
-            }
-            changed has-hover => {
-                if self.has-hover {
-                    root.tip(root.toggle-title, toggle.absolute-position.x, toggle.absolute-position.y, toggle.width, toggle.height);
-                } else {
-                    root.tip("", 0px, 0px, 0px, 0px);
+                    root.tip("", 0px, 0px, 0px, 0px, TipKind.icon);
                 }
             }
         }
@@ -506,7 +359,7 @@ component WellRow inherits Rectangle {
     callback committed();
     callback swatch(length, length, length, length);
     callback reveal();
-    callback tip(string, length, length, length, length);
+    callback tip(string, length, length, length, length, TipKind);
     // Escape closed this well's picker: its swatch takes the keys back ("editor:" and the label).
     in property <string> swatch-back;
     callback swatch-back-taken();
@@ -561,8 +414,8 @@ component WellRow inherits Rectangle {
         swatch-clicked(sx, sy, sw, sh) => {
             root.swatch(sx, sy, sw, sh);
         }
-        tip(t, tx, ty, tw, th) => {
-            root.tip(t, tx, ty, tw, th);
+        tip(t, tx, ty, tw, th, tk) => {
+            root.tip(t, tx, ty, tw, th, tk);
         }
     }
 }
@@ -582,7 +435,7 @@ export component ThemeEditor inherits Rectangle {
     in property <string> swatch-back;
     callback swatch-back-taken();
     callback focus-restore();
-    callback tip(string, length, length, length, length);
+    callback tip(string, length, length, length, length, TipKind);
 
     // layout, in logical px; the box is the modal's p-6 grid cell, padding 20
     property <bool> any-wide: root.wells[0].wide || root.wells[1].wide || root.wells[2].wide || root.wells[3].wide || root.wells[4].wide || root.wells[5].wide || root.wells[6].wide || root.wells[7].wide || root.wells[8].wide || root.wells[9].wide || root.wells[10].wide || root.wells[11].wide || root.wells[12].wide || root.wells[13].wide || root.wells[14].wide || root.wells[15].wide || root.wells[16].wide || root.wells[17].wide || root.wells[18].wide || root.wells[19].wide;
@@ -770,8 +623,8 @@ export component ThemeEditor inherits Rectangle {
                         reveal => {
                             root.reveal(self.y);
                         }
-                        tip(t, tx, ty, tw, th) => {
-                            root.tip(t, tx, ty, tw, th);
+                        tip(t, tx, ty, tw, th, tk) => {
+                            root.tip(t, tx, ty, tw, th, tk);
                         }
                     }
 
@@ -797,8 +650,8 @@ export component ThemeEditor inherits Rectangle {
                         reveal => {
                             root.reveal(self.y);
                         }
-                        tip(t, tx, ty, tw, th) => {
-                            root.tip(t, tx, ty, tw, th);
+                        tip(t, tx, ty, tw, th, tk) => {
+                            root.tip(t, tx, ty, tw, th, tk);
                         }
                     }
 
@@ -1057,14 +910,7 @@ export component WallPreview inherits Window {
     preferred-height: 640px;
     background: Theme.ground;
 
-    in-out property <[WallCard]> cards;
     in-out property <WallCard> solo;
-    in-out property <length> clip-h: 268px;
-    in-out property <length> full-h: 600px;
-    in-out property <bool> expanded;
-    in-out property <bool> still;
-    in-out property <string> toggle-aria: "Show all themes";
-    in-out property <string> toggle-title: "Show all themes";
     in-out property <bool> editor-open;
     in-out property <[EditorWell]> wells;
     in-out property <WallCard> preview;
@@ -1073,7 +919,6 @@ export component WallPreview inherits Window {
     // what the components reported
     in-out property <string> picked-id;
     in-out property <string> edited-id;
-    in-out property <int> toggles;
     in-out property <int> behind-clicks;
     in-out property <int> saves;
     in-out property <int> cancels;
@@ -1084,8 +929,6 @@ export component WallPreview inherits Window {
     in-out property <string> edit-text;
     in-out property <string> committed-key;
     in-out property <int> restores;
-    in-out property <bool> solo-take-pencil;
-    in-out property <int> pencil-takes;
     in-out property <int> popover-clicks;
     in-out property <string> tip-text;
     out property <bool> page-has-focus: page-fs.has-focus;
@@ -1102,16 +945,6 @@ export component WallPreview inherits Window {
         page-fs.focus();
     }
 
-    // wall geometry
-    out property <length> wall-x: wall.absolute-position.x;
-    out property <length> wall-y: wall.absolute-position.y;
-    out property <length> wall-w: wall.width;
-    out property <length> wall-h: wall.height;
-    out property <length> clip-now: wall.clip-now;
-    out property <length> toggle-x: wall.toggle-x;
-    out property <length> toggle-y: wall.toggle-y;
-    out property <length> toggle-w: wall.toggle-w;
-    out property <length> toggle-h: wall.toggle-h;
     // the lone card
     out property <length> solo-x: solo-card.absolute-position.x;
     out property <length> solo-y: solo-card.absolute-position.y;
@@ -1177,40 +1010,10 @@ export component WallPreview inherits Window {
         height: 0px;
     }
 
-    wall := ThemeWallView {
-        x: Px.snap(40px);
-        y: Px.snap(40px);
-        width: 700px;
-        cards: root.cards;
-        clip-h: root.clip-h;
-        full-h: root.full-h;
-        expanded: root.expanded;
-        still: root.still;
-        toggle-aria: root.toggle-aria;
-        toggle-title: root.toggle-title;
-        picked(id) => {
-            root.picked-id = id;
-        }
-        edit(id) => {
-            root.edited-id = id;
-        }
-        toggled => {
-            root.toggles += 1;
-            root.expanded = !root.expanded;
-        }
-        tip(t, tx, ty, tw, th) => {
-            root.tip-text = t;
-        }
-    }
-
     solo-card := ThemeCard {
         x: Px.snap(760px);
         y: Px.snap(40px);
         card: root.solo;
-        take-pencil: root.solo-take-pencil;
-        pencil-focused => {
-            root.pencil-takes += 1;
-        }
         picked(id) => {
             root.picked-id = id;
         }

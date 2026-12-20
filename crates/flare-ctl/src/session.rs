@@ -238,6 +238,13 @@ impl Bucket {
         }
     }
 
+    /// Whether the bucket would be full at `now`: no call spent from it is still counting, so dropping it changes
+    /// nothing a caller could use.
+    pub fn idle(&self, now: Instant) -> bool {
+        let dt = now.saturating_duration_since(self.last).as_secs_f64();
+        self.tokens + dt * self.rate >= self.burst
+    }
+
     pub fn take(&mut self, now: Instant) -> bool {
         let dt = now.saturating_duration_since(self.last).as_secs_f64();
         self.last = now;

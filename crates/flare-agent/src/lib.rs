@@ -2,18 +2,21 @@
 //! only what the close question and the restore use; M6 fills the rest).
 
 pub mod activity;
+pub mod agy_hook;
 pub mod arm;
 pub mod background;
 pub mod badge;
 pub mod clock;
 pub mod close;
 pub mod detect;
+pub mod form_widget;
 pub mod hook_state;
 pub mod icon;
 pub mod icon_motion;
 pub mod indicator;
 pub mod keys;
 pub mod kinds;
+pub mod live_prompt;
 pub mod mark_motion;
 pub mod osc7501;
 pub mod plugin;
@@ -21,6 +24,7 @@ pub mod poll;
 pub mod question;
 pub mod question_watch;
 pub mod question_widget;
+pub mod remote_control;
 pub mod resume;
 pub mod reveal;
 pub mod signal;

@@ -944,6 +944,13 @@ fn ui_on(ctx: &mut Ctx, host: &mut App, alpha: &Path) -> Result<(), String> {
             .to_string(),
     )
     .map_err(|e| e.to_string())?;
+    // Open folders stay in the + menu unless this is on, and they would come after the machine: the click below takes
+    // the menu's last row.
+    std::fs::write(
+        world.profile.join("settings.json"),
+        json!({"flare.newtab.hideOpen": "1"}).to_string(),
+    )
+    .map_err(|e| e.to_string())?;
     let exe = ctx.exe.clone();
     let mut a = ctx.launch_in(
         &world,

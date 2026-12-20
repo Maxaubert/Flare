@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Quick view: account switcher</title>
+<style>
+  :root{
+    --bg:#141414; --side:#0f0f0f; --card:#1a1a1a; --strip:#111; --pill:#2a2a2a;
+    --menu:#222; --menu-line:#333; --hover:#2d2d2d;
+    --text:#e8e6e3; --soft:#b9b6b1; --dim:#8a8782; --faint:#5d5a56; --line:#262626;
+    --amber:#f0a429; --claude:#e8714a; --font:"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);font:13px/1.4 var(--font);padding:28px 32px 80px}
+  h1{font-size:18px;font-weight:600;margin:0 0 4px}
+  .lead{color:var(--dim);margin:0 0 24px;max-width:980px}
+  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:34px 26px}
+  .v h2{font-size:13px;font-weight:600;margin:0 0 2px}
+  .v p{color:var(--dim);margin:0 0 12px;font-size:12px;min-height:50px}
+  .stage{position:relative;height:430px}
+  .side{background:var(--side);border-radius:10px;padding:10px;width:270px;position:absolute;bottom:0;left:0}
+  .card{background:var(--card);border-radius:10px;padding:10px 12px 12px;position:relative}
+  .strip{display:flex;background:var(--strip);border-radius:7px;padding:3px;margin-bottom:10px;position:relative}
+  .strip span{flex:1;text-align:center;padding:3px 0;border-radius:5px;color:var(--dim);font-size:13px}
+  .strip span.on{background:var(--pill);color:var(--claude)}
+  .row{display:flex;align-items:center;height:28px;gap:8px}
+  .row .l{color:var(--soft);width:58px;flex:none}
+  .bar{flex:1;display:flex;gap:2px;height:13px}
+  .bar i{flex:1;background:#2c2c2c;border-radius:1px}
+  .bar i.f{background:#cfccc7}
+  .bar.a i.f{background:var(--amber)}
+  .row .n{width:36px;text-align:right;font-weight:600;flex:none}
+  .row .n.a{color:var(--amber)}
+  .row .w{margin-left:auto;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+  .acc{font-weight:400!important;color:var(--soft)}
+  .trig{display:flex;align-items:center;gap:6px;border-radius:6px;padding:0 6px;margin:0 -6px;cursor:pointer}
+  .trig.open{background:var(--hover)}
+  .caret{color:var(--dim);font-size:10px;flex:none}
+  .sub{color:var(--dim);font-size:11.5px}
+  .chip{width:18px;height:18px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;font-size:10.5px;font-weight:700;flex:none}
+  .c1{background:#3a2a22;color:var(--claude)} .c2{background:#22303a;color:#6fb3e8} .c3{background:#2c3a22;color:#9bd36a}
+  .foot{border-top:1px solid var(--line);margin-top:6px;padding-top:7px;color:var(--dim);font-size:11.5px;display:flex;justify-content:center;gap:6px}
+  /* the menu */
+  .menu{position:absolute;background:var(--menu);border:1px solid var(--menu-line);border-radius:9px;padding:5px;width:262px;box-shadow:0 10px 30px rgba(0,0,0,.55);z-index:5}
+  .mi{display:flex;align-items:center;gap:8px;height:34px;padding:0 8px;border-radius:6px}
+  .mi.hov{background:var(--hover)}
+  .mi .em{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .mi .pl{color:var(--dim);font-size:11.5px;white-space:nowrap}
+  .mi .ck{width:14px;color:var(--text);flex:none;text-align:center}
+  .mi .two{display:flex;flex-direction:column;flex:1;min-width:0;line-height:1.25}
+  .mi .two small{color:var(--dim);font-size:11px}
+  .sep{border-top:1px solid var(--menu-line);margin:4px 2px}
+  .add{color:var(--soft)}
+  .add .plus{width:14px;text-align:center;color:var(--soft);flex:none}
+  .addbtn{display:flex;justify-content:center;align-items:center;gap:6px;margin:4px 2px 2px;height:30px;border:1px solid var(--menu-line);border-radius:6px;color:var(--text)}
+  .mh{color:var(--dim);font-size:11px;padding:4px 8px 2px;text-transform:uppercase;letter-spacing:.04em}
+  .mini{display:flex;gap:2px;width:44px;height:7px;flex:none}
+  .mini i{flex:1;background:#333;border-radius:1px}.mini i.f{background:#bdb9b3}.mini.a i.f{background:var(--amber)}
+  .inline{background:#151515;border-radius:7px;padding:3px;margin-top:4px}
+  .note{color:var(--dim);font-size:12px;max-width:980px;margin-top:40px;line-height:1.6}
+</style>
+</head>
+<body>
+<h1>Quick view: account switcher</h1>
+<p class="lead">Each variant shows the Claude tab with its account menu open. Click the account (or the icon it names) to open it; the menu lists every saved account for that AI, a check on the one in use, and "Add account". Codex and agy get the same menu with their own accounts. Addresses are placeholders.</p>
+
+<div class="grid" id="grid"></div>
+
+<p class="note">What "Add account" does (all variants): it opens a new Flare tab that runs the AI's own login in a fresh folder for that account (Claude: <code>/login</code>, Codex: <code>codex login</code>, agy: <code>agy login</code>). When the login is done, the account shows in this menu. Picking an account sets it for new sessions of that AI and for the numbers in this card; sessions already running keep theirs.</p>
+
+<script>
+const A = [
+  {e:"name@example.com", p:"Max 20x", c:"c1", i:"N", w:17, on:true},
+  {e:"work@company.com", p:"Pro", c:"c2", i:"W", w:6},
+  {e:"side.project@example.com", p:"Max 5x", c:"c3", i:"S", w:12},
+];
+const bars = (n, amber) => `<div class="bar${amber?' a':''}">${Array.from({length:20},(_,i)=>`<i class="${i<n?'f':''}"></i>`).join('')}</div>`;
+const mini = (n) => `<span class="mini${n>15?' a':''}">${Array.from({length:10},(_,i)=>`<i class="${i<n/2?'f':''}"></i>`).join('')}</span>`;
+const strip = (open) => `<div class="strip"><span class="on${open?' trigon':''}">✳</span><span>◎</span><span>∩</span></div>`;
+const weekly = `<div class="row"><span class="l">Weekly</span>${bars(17,true)}<span class="n a">84%</span></div>`;
+const plan = `<div class="row"><span class="l">Plan</span><span class="w">Max 20x</span></div>`;
+const card = (inner, menu='', top=false) => `<div class="stage"><div class="side"${top?' style="top:0;bottom:auto"':''}><div class="card">${inner}</div></div>${menu}</div>`;
+const mask = e => e[0] + "•••" + e.slice(e.indexOf('@'));
+
+// menu builders
+const add = `<div class="sep"></div><div class="mi add"><span class="plus">+</span><span class="em">Add account</span></div>`;
+const addBtn = `<div class="addbtn">+ Add account</div>`;
+const plain = (pos, opts={}) => `<div class="menu" style="${pos}">${opts.head?`<div class="mh">${opts.head}</div>`:''}${A.map((a,k)=>`
+  <div class="mi${k===1?' hov':''}"><span class="ck">${a.on?'✓':''}</span><span class="em">${opts.mask?mask(a.e):a.e}</span><span class="pl">${a.p}</span></div>`).join('')}${opts.btn?addBtn:add}</div>`;
+const withChips = (pos) => `<div class="menu" style="${pos}">${A.map((a,k)=>`
+  <div class="mi${k===1?' hov':''}"><span class="chip ${a.c}">${a.i}</span><span class="two"><span class="em">${a.e}</span><small>${a.p}</small></span><span class="ck">${a.on?'✓':''}</span></div>`).join('')}${add}</div>`;
+const withUsage = (pos) => `<div class="menu" style="${pos};width:280px">${A.map((a,k)=>`
+  <div class="mi${k===1?' hov':''}"><span class="ck">${a.on?'✓':''}</span><span class="em">${a.e}</span>${mini(a.w)}</div>`).join('')}${add}</div>`;
+
+const V = [
+  ["1. Account row with a caret", "An Account row like Plan, with ▾. With room below (card higher up), the menu drops right under it: check, email, plan; Add account at the bottom.",
+    card(`${strip()}${weekly}${plan}<div class="row trig open"><span class="l">Account</span><span class="w acc">name@example.com</span><span class="caret">▾</span></div>`,
+      plain("left:14px;top:150px"), true)],
+  ["2. Menu opens upward", "Same row, but the card sits at the bottom of the sidebar, so the menu opens above it and never leaves the window.",
+    card(`${strip()}${weekly}${plan}<div class="row trig open"><span class="l">Account</span><span class="w acc">name@example.com</span><span class="caret">▾</span></div>`,
+      plain("left:14px;bottom:64px"))],
+  ["3. Click the AI's icon", "No new row: click the selected AI's icon in the tab strip (a small dot marks that it has a menu). The menu drops from the strip.",
+    card(`<div class="strip"><span class="on" style="outline:1px solid #444">✳<span style="font-size:8px;color:var(--dim);margin-left:3px">▾</span></span><span>◎</span><span>∩</span></div>${weekly}${plan}`,
+      plain("left:14px;bottom:20px", {head:"Claude accounts"}))],
+  ["4. Initial chip at the strip's end", "A round chip with the account's first letter sits at the right end of the tab strip. Click it for the menu, which shows each account's chip.",
+    card(`<div style="display:flex;gap:6px;align-items:center;margin-bottom:10px"><div class="strip" style="flex:1;margin:0"><span class="on">✳</span><span>◎</span><span>∩</span></div><span class="chip c1" style="width:24px;height:24px;outline:2px solid #444">N</span></div>${weekly}${plan}`,
+      withChips("right:0;bottom:116px"))],
+  ["5. Line under the tabs", "A small dim line under the icons names the account, with ▾. A click opens the menu from that line.",
+    card(`${strip().replace('margin-bottom:10px','')}<div class="trig open" style="justify-content:center;margin:-4px 0 6px;height:22px"><span class="sub">name@example.com</span><span class="caret">▾</span></div>${weekly}${plan}`,
+      plain("left:14px;bottom:4px"))],
+  ["6. Masked everywhere", "Like 1, but every address is masked (first letter and domain) in the row and in the menu. Safe when you share your screen; the tooltip has the full one.",
+    card(`${strip()}${weekly}${plan}<div class="row trig open"><span class="l">Account</span><span class="w acc">n•••@example.com</span><span class="caret">▾</span></div>`,
+      plain("left:14px;bottom:64px", {mask:true}))],
+  ["7. Chips and two lines", "Row shows a chip and the email; the menu gives each account a chip, the email and its plan under it. Easiest to scan with many accounts.",
+    card(`${strip()}${weekly}${plan}<div class="row trig open"><span class="chip c1">N</span><span class="w acc" style="margin-left:0">name@example.com</span><span class="caret">▾</span></div>`,
+      withChips("left:14px;bottom:64px"))],
+  ["8. With each account's weekly bar", "The menu shows each account's weekly use as a tiny bar, so you see which one has room before you switch.",
+    card(`${strip()}${weekly}${plan}<div class="row trig open"><span class="l">Account</span><span class="w acc">name@example.com</span><span class="caret">▾</span></div>`,
+      withUsage("left:14px;bottom:64px"))],
+  ["9. At the foot, Add as a button", "The account sits at the card's foot. The menu ends in a full-width 'Add account' button instead of a row.",
+    card(`${strip()}${weekly}${plan}<div class="foot trig open" style="margin:6px 0 0;padding:7px 0 0"><span>name@example.com</span><span class="caret">▾</span></div>`,
+      plain("left:14px;bottom:50px", {btn:true}))],
+  ["10. Opens inside the card", "No floating menu: the Account row expands in place into the list, pushing nothing outside the card. Click again or pick one to fold it.",
+    card(`${strip()}${weekly}${plan}<div class="row trig open"><span class="l">Account</span><span class="w acc">name@example.com</span><span class="caret">▴</span></div><div class="inline">${A.map((a,k)=>`<div class="mi${k===1?' hov':''}" style="height:28px"><span class="ck">${a.on?'✓':''}</span><span class="em" style="font-size:12px">${a.e}</span><span class="pl">${a.p}</span></div>`).join('')}<div class="mi add" style="height:28px"><span class="plus">+</span><span class="em" style="font-size:12px">Add account</span></div></div>`)],
+];
+document.getElementById('grid').innerHTML = V.map(([t,d,h]) => `<div class="v"><h2>${t}</h2><p>${d}</p>${h}</div>`).join('');
+</script>
+</body>
+</html>

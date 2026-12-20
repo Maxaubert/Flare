@@ -49,6 +49,10 @@ pub const PING_EVERY: Duration = Duration::from_secs(10);
 /// A background page is started again at most this many times in [`RESTART_WINDOW`]; the next death stops it.
 pub const MAX_RESTARTS: usize = 3;
 pub const RESTART_WINDOW: Duration = Duration::from_secs(5 * 60);
+/// A ping round that comes more than this past [`PING_EVERY`] after the one before shows the window's own thread
+/// stalled: the pages' answers may still wait in its queue, so that round judges no page (2026-12-08: a two-minute
+/// run of 5 to 54 s stalls stopped two healthy plugins).
+pub const ROUND_LATE: Duration = Duration::from_secs(2);
 /// The sentence Settings shows for a background page that ended too often.
 pub const STOPPED_CRASHED: &str = "Stopped: its background page ended again after 3 restarts in 5 minutes. Turn it off and on to start it again.";
 /// The sentence for a plugin past the cap of background pages (only a switch file edited by hand gets there).
@@ -103,6 +107,9 @@ pub enum ModsMsg {
         tab: String,
         /// The plugin's generation when the call was checked: a plugin switched off since presses nothing.
         generation: u64,
+        /// The Enter of a `tabs.send` (session bridge, phase 3), with the text it sent: pressed only while Claude
+        /// neither works nor asks and the prompt box holds that text. None for a `tabs.input` Enter.
+        send: Option<String>,
     },
     /// Settings: install a plugin from a `.zip` file (the picker opens).
     InstallFile,
@@ -237,6 +244,8 @@ pub struct ModCtl {
     restarts: HashMap<String, Vec<Instant>>,
     /// Source of ping ids.
     ping_seq: u64,
+    /// When the last ping round ran, to tell a stalled window from a hung page.
+    last_round: Option<Instant>,
     /// Messages dropped because a plugin was over its budget (the tests and the probe read it).
     pub dropped: u64,
     /// Safe mode's record of this run (`plugin_safe`), told once a plugin is on; None writes nothing (tests, e2e).
@@ -247,6 +256,17 @@ pub struct ModCtl {
     pub install: Arc<Mutex<InstallState>>,
     /// The plugins' helper programs (plugins phase 7); None without the control channel (a helper needs its pipe).
     pub helpers: Option<flare_mods::helper::Host>,
+    /// The plugins' logs folder (`<profile>\plugins-logs`), where each plugin's answers and sends are logged
+    /// (`plugin_answer`); None without the control channel (nothing can answer without it).
+    pub actions_logs: Option<std::path::PathBuf>,
+    /// The prompts a plugin answered (tab, question id, digest), newest last, at most `plugin_answer::ANSWERED_KEPT`:
+    /// one prompt is answered once, so a repeated call never presses a second digit into the next prompt.
+    pub answered: std::collections::VecDeque<(String, String, String)>,
+    /// The form answers being typed, by tab (`plugin_answer::FormRun`): at most one per tab, and while it runs the tab
+    /// takes no other plugin answer, message or input.
+    pub form_runs: std::collections::HashMap<String, crate::plugin_answer::FormRun>,
+    /// Source of form run numbers.
+    pub form_seq: u64,
     /// Where events for a plugin's helper go (the channel); None without it.
     pub owner_events: Option<OwnerEvents>,
     /// The file picker of Install from file; None in a run without a window (the tests answer through it too).
@@ -269,11 +289,16 @@ impl ModCtl {
             bg: HashMap::new(),
             restarts: HashMap::new(),
             ping_seq: 0,
+            last_round: None,
             dropped: 0,
             run_record: None,
             record_told: false,
             install: Arc::new(Mutex::new(InstallState::default())),
             helpers: None,
+            actions_logs: None,
+            answered: std::collections::VecDeque::new(),
+            form_runs: std::collections::HashMap::new(),
+            form_seq: 0,
             owner_events: None,
             pick_zip: None,
         }
@@ -593,13 +618,29 @@ impl ModCtl {
     /// The ping timer: every running background page that is ready is pinged, unless the ping sent before is still
     /// unanswered after [`PING_EVERY`] (then the page counts as dead and is in `silent`). A page still loading
     /// [`PING_EVERY`] after it began is silent too (a script that never lets it finish).
+    ///
+    /// A round that comes late ([`ROUND_LATE`]) follows a stall of the window's own thread, which held the pages'
+    /// answers too: it judges no page and starts their waits again from `now` (an answer still in the queue counts).
     pub fn ping_round(&mut self, now: Instant) -> PingRound {
         let mut round = PingRound::default();
+        let stalled = self
+            .last_round
+            .replace(now)
+            .is_some_and(|last| now.saturating_duration_since(last) > PING_EVERY + ROUND_LATE);
         for id in self.backgrounds() {
             let ready = self.is_ready(Slot::background(&id));
             let Some(run) = self.bg.get_mut(&id) else {
                 continue;
             };
+            if stalled {
+                if let Some((_, sent)) = run.ping.as_mut() {
+                    *sent = now;
+                }
+                if let Some(since) = run.loading.as_mut() {
+                    *since = now;
+                }
+                continue;
+            }
             match run.ping {
                 Some((_, sent)) if now.saturating_duration_since(sent) >= PING_EVERY => {
                     round.silent.push(id);

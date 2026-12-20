@@ -1,24 +1,26 @@
 import { Theme, Px, Motion } from "theme.slint";
+import { BarTint } from "bar_tint.slint";
 import { Glyphs } from "glyphs.slint";
 import { AppMark } from "mark.slint";
 import { TabStrip, TabStripPreview } from "tabs.slint";
 import { TabSidebar, TabSidebarPreview } from "sidebar.slint";
 import { StartScreen, StartScreenPreview } from "start.slint";
 import { ContextMenu, OverflowList, MenusPreview } from "menus.slint";
-import { Tip } from "tip.slint";
+import { Tip, TipKind } from "tip.slint";
 import { ThumbBubble } from "thumb.slint";
 import { Dialog, DialogPreview } from "dialog.slint";
 import { PluginAsk } from "plugin_ask.slint";
 import { RemoteFolder } from "remote_folder.slint";
 import { PluginLook } from "plugin_look.slint";
 import { PluginNotices, PluginNoticeRow } from "plugin_notice.slint";
-import { TabRow, StripGeom, Place, MenuRow, OverflowRow, NoteSection, PluginRow, PluginButton, RemoteFolderRow, RemoteCrumb } from "types.slint";
-import { PluginChip } from "decor.slint";
+import { TabRow, StripGeom, Place, MenuRow, OverflowRow, NoteSection, PluginRow, PluginButton, RemoteFolderRow, RemoteCrumb, QuickRow, QuickPick, QuickAi, TempSheetLook, QuickAccount } from "types.slint";
+import { PluginChip, DecorGlyph } from "decor.slint";
 import { PluginsDropdown } from "plugin_sections.slint";
+import { QuickViewPopover, TempHelperSheet, QuickAccountMenu } from "quick_view.slint";
 import { FindBar } from "find.slint";
 import { CopiedBadge } from "badge.slint";
 import { TermScrollbar } from "scrollbar.slint";
-import { DictationPill } from "dictation_pill.slint";
+import { TapeChip, DictToast, ChipBlob, ChipGeo } from "tape_chip.slint";
 import { MarkMotion } from "tabmark.slint";
 import { ResumeSkeleton } from "skeleton.slint";
 import { SettingsView, SettingsBridge } from "settings/view.slint";
@@ -27,11 +29,13 @@ import { ColourPopover } from "settings/colour.slint";
 import { ThemeEditor, AskThree } from "settings/wall.slint";
 import { DictAsk } from "settings/dictation.slint";
 import { MachineAddDialog, SharingAskDialog, PairCodeDialog } from "settings/machines.slint";
+// Settings > Accounts' rows (rules 1533 to 1541), drawn by the Settings view.
+import { SetAccountRow } from "settings/accounts.slint";
 import { SetNotice } from "settings/notice.slint";
 import { PluginSheet } from "settings/plugin_sheet.slint";
 import { HotkeySheet } from "settings/hotkey_sheet.slint";
 import { HelpPanel, HelpBridge } from "settings/help_panel.slint";
-import { PanelSlot, DeviceRow, DeviceTrailPoint } from "panel.slint";
+import { PanelSlot, DeviceRow, DeviceTrailPoint, DeviceGlowStrip } from "panel.slint";
 import { ConvoFileRow, ConvoDiffRow } from "convo.slint";
 import { RemoteConvoLine, RemoteConvoView } from "remote_convo.slint";
 import { PreviewChip } from "devchip.slint";
@@ -39,8 +43,9 @@ import { PanelLauncher, LauncherRow } from "launcher.slint";
 import { UpdateChip, UpdateNotice, UpdateWindow, UpdateBridge, UpdateChipPreview, UpdateWindowPreview, StagedToast } from "update.slint";
 
 export { Theme, Px, Motion, SettingsFixed } from "theme.slint";
+export { BarTint } from "bar_tint.slint";
 export { MarkMotion, MarkPreview, DictationTabMarkPreview, DictationTabMarkScene } from "tabmark.slint";
-export { DictationPillPreview } from "dictation_pill.slint";
+export { TapeChipPreview, ChipBlob } from "tape_chip.slint";
 export { DictationWidget } from "dictation_widget.slint";
 export { DictationPageControls } from "settings/dictation.slint";
 export { SkeletonPreview } from "skeleton.slint";
@@ -50,13 +55,14 @@ export { ThumbBubblePreview } from "thumb.slint";
 export { ScrollbarPreview } from "scrollbar.slint";
 export { TabStripPreview } from "tabs.slint";
 export { TabSidebarPreview } from "sidebar.slint";
+export { QuickViewPopoverPreview, TempHelperSheetPreview } from "quick_view.slint";
 export { StartScreenPreview } from "start.slint";
 export { MenusPreview, LogoPreview } from "menus.slint";
 export { DialogPreview } from "dialog.slint";
 export { RemoteFolderPreview } from "remote_folder.slint";
-export { TabRow, StripGeom, Place, MenuRow, OverflowRow, PluginRow, PluginButton, RemoteFolderRow, RemoteCrumb } from "types.slint";
+export { TabRow, StripGeom, Place, MenuRow, OverflowRow, PluginRow, PluginButton, RemoteFolderRow, RemoteCrumb, QuickRow, QuickPick, QuickAi, TempSheetLook } from "types.slint";
 export { ConvoFileRow, ConvoDiffRow, ConvoInk } from "convo.slint";
-export { DeviceRow, DeviceTrailPoint } from "panel.slint";
+export { DeviceRow, DeviceTrailPoint, DeviceGlowStrip } from "panel.slint";
 export { RemoteConvoLine } from "remote_convo.slint";
 
 // The Settings tab (M7 Task 1): every file is listed so the compiler checks it, and the
@@ -89,11 +95,11 @@ component TitleButton inherits Rectangle {
     // A tooltip, when the button has one (the Command help button).
     in property <string> tip-text;
     callback clicked();
-    callback tip(string, length, length, length, length);
+    callback tip(string, length, length, length, length, TipKind);
     width: 32px;
     height: 28px;
     border-radius: Theme.radius-button;
-    background: ta.has-hover ? (root.danger ? Theme.close-hover : Theme.hover-hi) : transparent;
+    background: ta.has-hover ? (root.danger ? Theme.close-hover : (BarTint.on ? BarTint.hover : Theme.hover-hi)) : transparent;
     accessible-role: button;
     accessible-label: root.label;
     accessible-action-default => { root.clicked(); }
@@ -106,7 +112,8 @@ component TitleButton inherits Rectangle {
         viewbox-height: 24;
         commands: root.commands;
         fill: transparent;
-        stroke: ta.has-hover ? (root.danger ? #ffffff : (root.on-secondary ? Theme.secondary-text : Theme.text)) : (root.on-secondary ? Theme.secondary-icon : Theme.icon);
+        // On a plugin's tint (rule 1680) every button wears the ink picked on the fill; close still turns white on red.
+        stroke: ta.has-hover && root.danger ? #ffffff : BarTint.on ? BarTint.ink : ta.has-hover ? (root.on-secondary ? Theme.secondary-text : Theme.text) : (root.on-secondary ? Theme.secondary-icon : Theme.icon);
         stroke-width: root.stroke-units * root.icon-size / 24;
         stroke-line-cap: round;
         stroke-line-join: round;
@@ -128,9 +135,9 @@ component TitleButton inherits Rectangle {
         changed has-hover => {
             if (root.tip-text != "") {
                 if (self.has-hover) {
-                    root.tip(root.tip-text, root.absolute-position.x, root.absolute-position.y, root.width, root.height);
+                    root.tip(root.tip-text, root.absolute-position.x, root.absolute-position.y, root.width, root.height, TipKind.icon);
                 } else {
-                    root.tip("", 0px, 0px, 0px, 0px);
+                    root.tip("", 0px, 0px, 0px, 0px, TipKind.icon);
                 }
             }
         }
@@ -150,10 +157,97 @@ component TitleButton inherits Rectangle {
     out property <bool> keyboard-focused: keys.has-focus;
 }
 
+// One plugin button in the top bar (plugins phase 4): Flare's outlined chip with the action's icon (or its title's
+// first letter), 26 px; an action with `"label": true` (2026-12-16, rule 1681) shows its title beside its icon instead
+// and has no tooltip (it has words). Checked: the accent's outline and ink, or on a plugin's tint (rule 1680) a pill
+// filled with the bar's ink, the icon and words in the fill's colour. Disabled: faint, and a click does nothing.
+component TopChip inherits Rectangle {
+    in property <string> cmd;
+    in property <string> letter;
+    in property <string> tip-text;
+    in property <string> label;
+    in property <bool> on;
+    in property <bool> off;
+    in property <color> ink;
+    callback clicked();
+    callback tip(string, length, length, length, length, TipKind);
+    property <bool> worded: root.label != "";
+    property <bool> tinted: BarTint.on;
+    // What the icon and the words are drawn in.
+    property <color> face: root.on ? (root.tinted ? BarTint.fill : Theme.accent-hi) : root.ink;
+    // The words stop at 120 px, cut with an ellipsis: three long titles must not push the tabs off the bar.
+    property <length> words-w: min(words.preferred-width, 120px);
+    // Its width: the layout it sits in reads it from here (a `width` set inside a component is not its preferred one).
+    out property <length> want-w: root.worded ? Px.snap((root.cmd != "" ? 7px + 14px + 5px : 9px) + root.words-w + 9px) : 26px;
+    height: 22px;
+    border-radius: 11px;
+    border-width: Px.hair();
+    border-color: root.on ? (root.tinted ? root.ink : Theme.accent-hi) : root.ink.with-alpha(0.38);
+    background: root.off ? transparent
+        : (root.on && root.tinted) ? root.ink
+        : ta.has-hover ? (root.tinted ? BarTint.hover : Theme.hover-hi)
+        : root.on ? Theme.accent-hi.with-alpha(0.14) : transparent;
+    opacity: root.off ? 0.45 : 1;
+    accessible-role: button;
+    accessible-label: root.worded ? root.label : root.tip-text;
+    accessible-checkable: true;
+    accessible-checked: root.on;
+    accessible-enabled: !root.off;
+    accessible-action-default => {
+        if !root.off { root.clicked(); }
+    }
+    if root.cmd != "" : DecorGlyph {
+        x: root.worded ? Px.snap(7px) : Px.snap((root.width - 14px) / 2);
+        y: Px.snap((root.height - 14px) / 2);
+        cmd: root.cmd;
+        ink: root.face;
+    }
+    if root.cmd == "" && !root.worded : Text {
+        text: root.letter;
+        width: root.width;
+        height: root.height;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        font-family: Theme.font-ui;
+        font-size: 10.5px;
+        font-weight: 600;
+        color: root.face;
+    }
+    words := Text {
+        visible: root.worded;
+        x: root.cmd != "" ? Px.snap(7px + 14px + 5px) : Px.snap(9px);
+        width: root.words-w;
+        height: root.height;
+        text: root.label;
+        overflow: elide;
+        font-family: Theme.font-ui;
+        font-size: 11.5px;
+        font-weight: root.on ? 600 : 400;
+        color: root.face;
+        vertical-alignment: center;
+    }
+    ta := TouchArea {
+        enabled: !root.off;
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.clicked(); }
+        changed has-hover => {
+            // Words need no tooltip (tooltips on icons only).
+            if root.worded {
+                return;
+            }
+            if self.has-hover {
+                root.tip(root.tip-text, root.absolute-position.x, root.absolute-position.y, root.width, root.height, TipKind.icon);
+            } else {
+                root.tip("", 0px, 0px, 0px, 0px, TipKind.icon);
+            }
+        }
+    }
+}
+
 // The plugins' corner of the title bar (plugins phase 4): the Plugins button that opens the sections as a dropdown
 // (horizontal tabs only, while any plugin has a section), then each plugin's top-bar button (three at most), in
-// Flare's outlined chips. Its width is what it draws plus the gap that keeps it apart from the window buttons, and
-// nothing when it draws nothing.
+// Flare's outlined chips, 4 px apart. Its width is what it draws plus the gap that keeps it apart from the window
+// buttons, and nothing when it draws nothing.
 component PluginBar inherits Rectangle {
     // False draws nothing (the other bar's corner is the one on show).
     in property <bool> shown: true;
@@ -163,11 +257,11 @@ component PluginBar inherits Rectangle {
     in property <color> ink;
     callback menu-clicked();
     callback clicked(int);
-    callback tip(string, length, length, length, length);
+    callback tip(string, length, length, length, length, TipKind);
     property <int> n: root.shown ? root.buttons.length : 0;
     property <length> menu-w: (root.shown && root.menu-shown) ? Px.snap(menu-label.preferred-width + 20px) : 0px;
     property <length> first-x: root.menu-w > 0 && root.n > 0 ? root.menu-w + 4px : root.menu-w;
-    property <length> content-w: root.first-x + root.n * 26px + max(0, root.n - 1) * 4px;
+    property <length> content-w: root.n == 0 ? root.first-x : (root.n == 1 ? chip0.x + chip0.want-w : root.n == 2 ? chip1.x + chip1.want-w : chip2.x + chip2.want-w);
     // The gap kept on the right, apart from the update chip and the window buttons (which add their own 8).
     out property <length> gap: 10px;
     width: root.content-w > 0 ? Px.snap(root.content-w + root.gap) : 0px;
@@ -180,8 +274,8 @@ component PluginBar inherits Rectangle {
         visible: root.menu-w > 0;
         border-radius: 11px;
         border-width: Px.hair();
-        border-color: root.menu-open ? Theme.accent-hi : root.ink.with-alpha(0.38);
-        background: mta.has-hover || root.menu-open ? Theme.hover-hi : transparent;
+        border-color: root.menu-open ? (BarTint.on ? root.ink : Theme.accent-hi) : root.ink.with-alpha(0.38);
+        background: mta.has-hover || root.menu-open ? (BarTint.on ? BarTint.hover : Theme.hover-hi) : transparent;
         accessible-role: button;
         accessible-label: "Plugins";
         accessible-action-default => { root.menu-clicked(); }
@@ -197,27 +291,59 @@ component PluginBar inherits Rectangle {
             clicked => { root.menu-clicked(); }
             changed has-hover => {
                 if self.has-hover {
-                    root.tip("The plugins' sections", menu-chip.absolute-position.x, menu-chip.absolute-position.y, menu-chip.width, menu-chip.height);
+                    root.tip("The plugins' sections", menu-chip.absolute-position.x, menu-chip.absolute-position.y, menu-chip.width, menu-chip.height, TipKind.name);
                 } else {
-                    root.tip("", 0px, 0px, 0px, 0px);
+                    root.tip("", 0px, 0px, 0px, 0px, TipKind.icon);
                 }
             }
         }
     }
-    for b[i] in root.buttons : PluginChip {
-        x: root.first-x + i * 30px;
+    // Three slots (the top bar holds three at most, `TOP_BAR_MAX`), each as wide as its words need, 4 px apart. Fixed
+    // slots, not a repeater, so the corner's width is known before the first frame is laid out.
+    chip0 := TopChip {
+        x: root.first-x;
         y: Px.snap((root.height - 22px) / 2);
-        width: 26px;
-        height: 22px;
-        visible: root.shown;
-        cmd: b.cmd;
-        letter: b.letter;
-        tip-text: b.tip;
-        on: b.checked;
-        off: !b.enabled;
+        width: self.want-w;
+        visible: root.n > 0;
+        cmd: root.n > 0 ? root.buttons[0].cmd : "";
+        letter: root.n > 0 ? root.buttons[0].letter : "";
+        tip-text: root.n > 0 ? root.buttons[0].tip : "";
+        label: root.n > 0 ? root.buttons[0].label : "";
+        on: root.n > 0 && root.buttons[0].checked;
+        off: root.n > 0 && !root.buttons[0].enabled;
         ink: root.ink;
-        clicked => { root.clicked(i); }
-        tip(t, x, y, w, h) => { root.tip(t, x, y, w, h); }
+        clicked => { root.clicked(0); }
+        tip(t, x, y, w, h, tk) => { root.tip(t, x, y, w, h, tk); }
+    }
+    chip1 := TopChip {
+        x: chip0.x + chip0.want-w + 4px;
+        y: Px.snap((root.height - 22px) / 2);
+        width: self.want-w;
+        visible: root.n > 1;
+        cmd: root.n > 1 ? root.buttons[1].cmd : "";
+        letter: root.n > 1 ? root.buttons[1].letter : "";
+        tip-text: root.n > 1 ? root.buttons[1].tip : "";
+        label: root.n > 1 ? root.buttons[1].label : "";
+        on: root.n > 1 && root.buttons[1].checked;
+        off: root.n > 1 && !root.buttons[1].enabled;
+        ink: root.ink;
+        clicked => { root.clicked(1); }
+        tip(t, x, y, w, h, tk) => { root.tip(t, x, y, w, h, tk); }
+    }
+    chip2 := TopChip {
+        x: chip1.x + chip1.want-w + 4px;
+        y: Px.snap((root.height - 22px) / 2);
+        width: self.want-w;
+        visible: root.n > 2;
+        cmd: root.n > 2 ? root.buttons[2].cmd : "";
+        letter: root.n > 2 ? root.buttons[2].letter : "";
+        tip-text: root.n > 2 ? root.buttons[2].tip : "";
+        label: root.n > 2 ? root.buttons[2].label : "";
+        on: root.n > 2 && root.buttons[2].checked;
+        off: root.n > 2 && !root.buttons[2].enabled;
+        ink: root.ink;
+        clicked => { root.clicked(2); }
+        tip(t, x, y, w, h, tk) => { root.tip(t, x, y, w, h, tk); }
     }
 }
 
@@ -237,7 +363,7 @@ component TitleButtons inherits Rectangle {
     callback minimize();
     callback maximize();
     callback close();
-    callback tip(string, length, length, length, length);
+    callback tip(string, length, length, length, length, TipKind);
     width: Px.snap((root.help-visible ? 190px : 154px) - (root.window-buttons ? 0px : 108px));
     HorizontalLayout {
         padding-left: 8px;
@@ -254,7 +380,7 @@ component TitleButtons inherits Rectangle {
                 stroke-units: 1.8;
                 commands: "M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18z M9.4 9.3a2.7 2.7 0 1 1 4 2.4c-.9.5-1.4 1.1-1.4 2.1 M12 17.2v.01";
                 clicked => { root.help(); }
-                tip(a, b, c, d, e) => { root.tip(a, b, c, d, e); }
+                tip(a, b, c, d, e, tk) => { root.tip(a, b, c, d, e, tk); }
             }
         }
         VerticalLayout {
@@ -267,7 +393,7 @@ component TitleButtons inherits Rectangle {
                 stroke-units: 1.7;
                 commands: Glyphs.cog;
                 clicked => { root.settings(); }
-                tip(a, b, c, d, e) => { root.tip(a, b, c, d, e); }
+                tip(a, b, c, d, e, tk) => { root.tip(a, b, c, d, e, tk); }
             }
         }
         if root.window-buttons: VerticalLayout {
@@ -516,7 +642,7 @@ export component AppWindow inherits Window {
     // button's right edge, top and foot; its tooltip goes left of it, over the bar (below it is the page's window).
     in property <bool> panel-web-more-open;
     callback panel-web-more-clicked(length, length, length);
-    callback panel-web-more-tip(string, length, length, length, length);
+    callback panel-web-more-tip(string, length, length, length, length, TipKind);
     out property <bool> panel-web-more-visible: panel-slot.web-more-visible;
     out property <length> panel-web-more-x: panel-slot.web-more-x;
     out property <length> panel-web-more-y: panel-slot.web-more-y;
@@ -626,10 +752,12 @@ export component AppWindow inherits Window {
     in property <bool> panel-device-dot;
     in property <float> panel-device-dot-x;
     in property <float> panel-device-dot-y;
-    in property <float> panel-device-dot-alpha;
-    in property <bool> panel-device-dot-held;
-    in property <[float]> panel-device-ripples;
-    in property <string> panel-device-tag;
+    in property <image> panel-device-agent-pic;
+    in property <length> panel-device-agent-pic-x;
+    in property <length> panel-device-agent-pic-y;
+    in property <length> panel-device-agent-pic-w;
+    in property <length> panel-device-agent-pic-h;
+    in property <[DeviceGlowStrip]> panel-device-glow-strips;
     in property <[DeviceTrailPoint]> panel-device-trail;
     in property <string> panel-device-badge;
     in property <float> panel-device-glow;
@@ -688,7 +816,7 @@ export component AppWindow inherits Window {
     // The collapsed sidebar, out on a hover (or sliding), reaches over the panel's slot (a wide sidebar beside a
     // wide panel): it is drawn over the page, so a web panel hides under it like under any overlay.
     property <bool> sidebar-over-slot: root.side-mode && root.sidebar-collapsed && (root.sidebar-revealed || root.sidebar-sliding) && root.panel-slot-w > 0px && root.sidebar-width > page.width - root.panel-slot-w;
-    out property <bool> overlay-open: root.menu-open || root.overflow-open || root.plugins-open || root.dialog-open || root.pask-open || root.rfolder-open || root.update-open || root.update-notice != "" || root.staged-toast != "" || root.plugin-notices.length > 0 || root.front-kind == 1 || SettingsBridge.select-open || SettingsBridge.row-menu-open || SettingsBridge.editor-open || SettingsBridge.ask-open || SettingsBridge.dict-ask-open || SettingsBridge.machine-add-open || SettingsBridge.sharing-ask-open || SettingsBridge.pair-code-open || SettingsBridge.notice-open || SettingsBridge.sheet-open || SettingsBridge.keys-open || SettingsBridge.picker-open || HelpBridge.open || root.find-open || root.overlay-visible || root.carrying || root.sidebar-over-slot;
+    out property <bool> overlay-open: root.menu-open || root.overflow-open || root.plugins-open || root.dialog-open || root.pask-open || root.rfolder-open || root.update-open || root.update-notice != "" || root.staged-toast != "" || root.account-toast != "" || root.plugin-notices.length > 0 || root.front-kind == 1 || SettingsBridge.select-open || SettingsBridge.row-menu-open || SettingsBridge.editor-open || SettingsBridge.ask-open || SettingsBridge.dict-ask-open || SettingsBridge.machine-add-open || SettingsBridge.sharing-ask-open || SettingsBridge.pair-code-open || SettingsBridge.notice-open || SettingsBridge.sheet-open || SettingsBridge.keys-open || SettingsBridge.picker-open || HelpBridge.open || root.find-open || root.overlay-visible || root.carrying || root.sidebar-over-slot || root.quick-pop-open || root.temp-sheet-open || root.quick-account-open;
     changed overlay-open => { root.overlay-changed(); }
 
     // ---- tabs ----
@@ -753,6 +881,74 @@ export component AppWindow inherits Window {
     changed bar-web-y => { root.panel-web-moved(); }
     changed bar-web-w => { root.panel-web-moved(); }
     changed bar-web-h => { root.panel-web-moved(); }
+    // ---- the sidebar quick view (issue #354, rules 1403 to 1407 and 1412 to 1417) ----
+    // The card's rows and their height, whether it shows and its accessible name; the popover's state, its list (and
+    // the list's height), the drag (phase, offset and the lifted block's frozen place), the highlighted row, and the
+    // foot (only when something is wrong or missing) with its links.
+    in property <[QuickRow]> quick-rows;
+    in property <length> quick-content-h;
+    in property <bool> quick-shown;
+    in property <string> quick-label;
+    in property <bool> quick-open;
+    in property <[QuickPick]> quick-picks;
+    in property <length> quick-list-h;
+    in property <int> quick-phase;
+    in property <length> quick-drag-dy;
+    in property <length> quick-lift-y;
+    in property <length> quick-lift-h;
+    in-out property <int> quick-hi: -1;
+    in property <string> quick-missing;
+    in property <bool> quick-link;
+    in property <string> quick-problem;
+    // The CPU temperature helper (rule 1485): the popover foot's offer and its button, and the sheet before the UAC
+    // prompt (over any tab).
+    in property <string> quick-offer;
+    in property <bool> quick-offer-button;
+    in property <bool> temp-sheet-open;
+    in property <TempSheetLook> temp-sheet;
+    callback quick-offer-clicked();
+    callback temp-sheet-cancel();
+    callback temp-sheet-primary();
+    callback temp-sheet-tick();
+    // The AI strip (provider tabs): the shown AIs, the selected one's place, the strip's top in the card.
+    in property <[QuickAi]> quick-ais;
+    in property <int> quick-ai-sel: -1;
+    in property <length> quick-strip-y;
+    callback quick-ai-picked(string);
+    // The account in use on the card and its menu (rule 1534).
+    in property <length> quick-account-y: -1px;
+    in property <QuickAccount> quick-account;
+    in-out property <bool> quick-account-open;
+    in property <[QuickAccount]> quick-account-lines;
+    in property <bool> quick-account-can-add: true;
+    in-out property <length> quick-account-x;
+    in-out property <length> quick-account-top;
+    in-out property <length> quick-account-w;
+    callback quick-account-picked(string);
+    callback quick-account-add();
+    // A logo's tooltip, which goes above it (rule 1590).
+    callback quick-ai-tip(string, length, length, length, length, TipKind);
+    // The popover is open only while its card shows: a layout switch, a collapse or the switch going off closes it.
+    property <bool> quick-pop-open: root.quick-open && root.side-mode && sb.quick-visible;
+    out property <bool> quick-visible: root.side-mode && sb.quick-visible;
+    out property <bool> quick-popover-open: root.quick-pop-open;
+    out property <length> quick-card-x: sb.quick-x;
+    out property <length> quick-card-y: sb.quick-y;
+    out property <length> quick-card-w: sb.quick-w;
+    out property <length> quick-card-h: sb.quick-h;
+    out property <length> quick-pop-x: qpop.card-x;
+    out property <length> quick-pop-y: qpop.card-y;
+    out property <length> quick-pop-w: qpop.card-w;
+    out property <length> quick-pop-h: qpop.card-h;
+    callback quick-clicked();
+    callback quick-dismissed();
+    callback quick-toggle(string);
+    callback quick-style-picked(string, int);
+    callback quick-drag-start(string, int);
+    callback quick-drag-move(length);
+    callback quick-drag-end();
+    callback quick-key-move(string, int, bool);
+    callback quick-link-clicked();
     // ---- sidebar ----
     in property <bool> sidebar-collapsed;
     in property <bool> sidebar-revealed;
@@ -818,6 +1014,10 @@ export component AppWindow inherits Window {
     in property <string> staged-chip-aria;
     in property <string> staged-toast;
     in property <string> staged-toast-button;
+    // The account toast after a live switch (rule 1667, mockup B1): the StagedToast look, one line, Undo.
+    in property <string> account-toast;
+    in property <string> account-toast-button;
+    callback account-toast-clicked();
     // A click installs the staged build (no menu since 2026-11-10).
     callback staged-chip-clicked();
     callback staged-toast-clicked();
@@ -884,6 +1084,14 @@ export component AppWindow inherits Window {
     in property <int> dialog-question;
     // The third button's words; "" for every question but the busy Claude sessions one (rule 1382).
     in property <string> dialog-alt-label;
+    // A page's `prompt` on the dialog: its line of text (rule 1781).
+    in property <bool> dialog-field-shown;
+    in property <bool> dialog-cancel-shown: true;
+    in-out property <string> dialog-field-text;
+    // A site's sign-in on the dialog: the field's grey words and the hidden password line (rule 1781).
+    in property <string> dialog-field-placeholder;
+    in property <bool> dialog-password-shown;
+    in-out property <string> dialog-password-text;
     // A plugin's question (the `fill` permission): a fill to approve (kind 0) or a secret to type (kind 1).
     in property <bool> pask-open;
     in property <int> pask-kind;
@@ -935,8 +1143,13 @@ export component AppWindow inherits Window {
     in property <length> tip-y;
     // Added beyond the contract: the side the tip was placed on (0 below, 1 above, 2 right, 3 left).
     in property <int> tip-side;
+    // The arrow's point along the bubble's edge (the item's centre); negative for none.
+    in property <length> tip-arrow: -1px;
     out property <length> tip-w: tipbox.tip-w;
     out property <length> tip-h: tipbox.tip-h;
+    // Where the bubble is drawn this frame (rule 1770: from its first frame, its place).
+    out property <length> tip-drawn-x: tipbox.drawn-x;
+    out property <length> tip-drawn-y: tipbox.drawn-y;
     // The hover thumbnail: placed like a tip, from the controller.
     in property <bool> thumb-visible;
     in property <image> thumb-picture;
@@ -989,6 +1202,11 @@ export component AppWindow inherits Window {
     out property <length> menu-panel-y: menu.panel-y;
     out property <length> menu-w: menu.panel-w;
     out property <length> menu-h: menu.panel-h;
+    // The menu's flyout (rule 1526) and the row the keys are on (rule 1724), for the tests.
+    in-out property <int> menu-open-sub <=> menu.open-sub;
+    out property <length> menu-fly-x: menu.fly-x;
+    out property <length> menu-fly-y: menu.fly-y;
+    out property <int> menu-kb: menu.kb;
     // A Settings row's action menu's panel (rule 1281), for the tests.
     out property <length> row-menu-panel-x: row-menu.panel-x;
     out property <length> row-menu-panel-y: row-menu.panel-y;
@@ -1077,12 +1295,25 @@ export component AppWindow inherits Window {
     in property <float> scroll-top: 0;
     in property <float> scroll-len: 1;
     in property <bool> scroll-back: false;
-    // The dictation pill (M8): fed from dictation_ctl::view() by dictation_ctl's host; 0 mounts nothing.
-    in property <int> dict-phase: 0;
+    // The dictation chip (2026-12-15, the Tape): fed from dictation_ctl::view() by dictation_ctl's host; face 0
+    // mounts nothing. The face numbers are flare_dictation::tape::ChipFace's.
+    in property <int> dict-face: 0;
     in property <bool> dict-starting: false;
+    // The chip's blob, one frame of it (flare_dictation::tape::BlobLook, from the chip's frame clock).
+    in property <ChipBlob> dict-blob: { side: 60, r: 12.5 };
+    // The look's slot (rule 1690): its foot above the terminal area's foot, and how far above it the largest body
+    // reaches (the toast sits 8 px above that). The blob's 16 and 38 px; a form's slot sits higher.
+    in property <length> dict-lift: 16px;
+    in property <length> dict-reach: ChipGeo.reach;
+    in property <bool> dict-leaving: false;
+    in property <string> dict-label;
     in property <string> dict-live-text;
-    in property <string> dict-message;
-    in property <float> dict-level: 0;
+    // The in-tab toast above the chip ("" hides it), and its close button (used by "Wait, then send").
+    in property <string> dict-note;
+    in property <bool> dict-note-closable: false;
+    callback dict-note-close();
+    // The theme's failed agent colour (mark_colours), for the chip's error face.
+    in property <color> dict-failed: Theme.failed;
     out property <length> scroll-strip-x: scroll-bar.strip-x;
     out property <length> scroll-strip-w: scroll-bar.strip-w;
     out property <length> scroll-thumb-x: scroll-bar.thumb-x;
@@ -1151,9 +1382,13 @@ export component AppWindow inherits Window {
     callback rfolder-open-here();
     callback rfolder-cancel();
     callback rfolder-retry();
-    callback tip-request(string, length, length, length, length);
+    callback tip-request(string, length, length, length, length, TipKind);
     callback bar-double-clicked();
     callback title-pressed();
+    // The Flare mark was clicked (rule 1721): a press that never moved, so a drag on the mark still moves the window.
+    callback mark-clicked();
+    // The mark's menu is up: the mark stays lit.
+    in property <bool> mark-menu-open;
 
     init => { Px.scale = root.scale; }
     changed scale => {
@@ -1186,7 +1421,8 @@ export component AppWindow inherits Window {
             Rectangle {
                 height: root.side-mode ? 0px : Theme.bar-height;
                 visible: !root.side-mode;
-                background: Theme.tabs;
+                // A plugin's tint (`chrome.tint`, rule 1680) fills the whole row.
+                background: BarTint.on ? BarTint.fill : Theme.tabs;
                 HorizontalLayout {
                     padding: 0px;
                     spacing: 0px;
@@ -1197,21 +1433,74 @@ export component AppWindow inherits Window {
                         // macOS: the traffic lights' corner. AppKit passes every point of it but
                         // the lights to Flare, so the double click (zoom, or what System Settings
                         // says) is Flare's here as on the rest of the row.
+                        // Elsewhere (rule 1721) the mark is a button: a click opens its menu, while a press that moves
+                        // past the drag threshold is the move area's and moves the window (the TouchArea sits INSIDE the
+                        // move area, which takes the grab from it once the pointer moves).
                         WindowMoveArea {
                             if root.native-caption: TouchArea {
                                 double-clicked => { root.bar-double-clicked(); }
                             }
+                            top-mark-ta := TouchArea {
+                                enabled: !root.native-caption;
+                                accessible-role: button;
+                                accessible-label: "Flare menu";
+                                accessible-action-default => { root.mark-clicked(); }
+                                pointer-event(e) => {
+                                    if e.kind == PointerEventKind.down { root.title-pressed(); }
+                                }
+                                clicked => { root.mark-clicked(); }
+                                changed has-hover => {
+                                    if self.has-hover {
+                                        root.tip-request("Sessions", self.absolute-position.x, self.absolute-position.y, self.width, self.height, TipKind.icon);
+                                    } else {
+                                        root.tip-request("", 0px, 0px, 0px, 0px, TipKind.icon);
+                                    }
+                                }
+                            }
+                        }
+                        Rectangle {
+                            visible: !root.native-caption && (top-mark-ta.has-hover || root.mark-menu-open);
+                            x: Px.snap(8px);
+                            y: Px.snap((parent.height - 28px) / 2);
+                            width: Px.snap(29px);
+                            height: Px.snap(28px);
+                            border-radius: 4px;
+                            background: Theme.hover;
+                        }
+                        // Tab reaches the mark as it does the title buttons; Space and Enter open its menu.
+                        top-mark-keys := FocusScope {
+                            width: 0px;
+                            height: 0px;
+                            enabled: !root.native-caption && !root.side-mode;
+                            key-pressed(event) => {
+                                if (event.text == " " || event.text == "\n") {
+                                    root.mark-clicked();
+                                    return accept;
+                                }
+                                return reject;
+                            }
+                        }
+                        if top-mark-keys.has-focus: Rectangle {
+                            x: Px.snap(8px) - 2px;
+                            y: Px.snap((parent.height - 28px) / 2) - 2px;
+                            width: Px.snap(29px) + 4px;
+                            height: Px.snap(28px) + 4px;
+                            border-radius: 6px;
+                            border-width: 2px;
+                            border-color: Theme.accent-hi;
+                            background: transparent;
                         }
                         AppMark {
                             visible: !root.native-caption;
                             x: Px.snap(14px);
                             y: (parent.height - self.height) / 2;
                             size: 17px;
+                            fill: BarTint.on ? BarTint.ink : Theme.icon;
                         }
                         Rectangle {
                             x: parent.width - Px.hair();
                             width: Px.hair();
-                            background: Theme.divider;
+                            background: BarTint.on ? BarTint.line : Theme.divider;
                         }
                     }
                     Rectangle {
@@ -1236,7 +1525,7 @@ export component AppWindow inherits Window {
                             new-tab() => { root.new-tab(); }
                             plus-menu(a, b) => { root.plus-menu(a, b); }
                             more-clicked(a, b) => { root.more-clicked(a, b); }
-                            tip(a, b, c, d, e) => { root.tip-request(a, b, c, d, e); }
+                            tip(a, b, c, d, e, tk) => { root.tip-request(a, b, c, d, e, tk); }
                             hover-action(a, b) => { root.tab-hover-action(a, b); }
                         }
                         // The empty part of the row after the + button: the window moves by it and a
@@ -1260,10 +1549,10 @@ export component AppWindow inherits Window {
                         menu-shown: root.plugin-rows.length > 0;
                         menu-open: root.plugins-open;
                         buttons: root.plugin-top-buttons;
-                        ink: Theme.text;
+                        ink: BarTint.on ? BarTint.ink : Theme.text;
                         menu-clicked => { root.plugins-clicked(); }
                         clicked(i) => { root.plugin-top-clicked(i); }
-                        tip(a, b, c, d, e) => { root.tip-request(a, b, c, d, e); }
+                        tip(a, b, c, d, e, tk) => { root.tip-request(a, b, c, d, e, tk); }
                     }
                     // The "Build ready" chip (a click installs): left of the update chip, 8 px from it.
                     Rectangle {
@@ -1303,7 +1592,7 @@ export component AppWindow inherits Window {
                         help-tip: "Command help (" + root.help-key + ")";
                         settings-tip: "Settings (" + root.settings-key + ")";
                         help => { root.help-clicked(); }
-                        tip(a, b, c, d, e) => { root.tip-request(a, b, c, d, e); }
+                        tip(a, b, c, d, e, tk) => { root.tip-request(a, b, c, d, e, tk); }
                         settings => { root.settings-clicked(); }
                         minimize => { root.minimize-clicked(); }
                         maximize => { root.maximize-clicked(); }
@@ -1314,7 +1603,7 @@ export component AppWindow inherits Window {
                 Rectangle {
                     y: parent.height - Px.hair();
                     height: Px.hair();
-                    background: Theme.divider;
+                    background: BarTint.on ? BarTint.line : Theme.divider;
                 }
             }
 
@@ -1322,7 +1611,7 @@ export component AppWindow inherits Window {
             Rectangle {
                 height: root.side-mode ? Theme.bar-height : 0px;
                 visible: root.side-mode;
-                background: Theme.secondary;
+                background: BarTint.on ? BarTint.fill : Theme.secondary;
                 // The TouchArea sits INSIDE the move area, as on the top row: as a sibling above it,
                 // it took the press and the window never moved (owner bug 2026-10-21).
                 WindowMoveArea {
@@ -1332,12 +1621,65 @@ export component AppWindow inherits Window {
                         }
                         double-clicked => { root.bar-double-clicked(); }
                     }
+                    // The mark's button (rule 1721), over the bar's own touch area and inside the move area, as on
+                    // the top row.
+                    side-mark-ta := TouchArea {
+                        x: Px.snap(10px);
+                        width: Px.snap(29px);
+                        enabled: !root.native-caption;
+                        accessible-role: button;
+                        accessible-label: "Flare menu";
+                        accessible-action-default => { root.mark-clicked(); }
+                        pointer-event(e) => {
+                            if e.kind == PointerEventKind.down { root.title-pressed(); }
+                        }
+                        clicked => { root.mark-clicked(); }
+                        changed has-hover => {
+                            if self.has-hover {
+                                root.tip-request("Sessions", self.absolute-position.x, self.absolute-position.y, self.width, self.height, TipKind.icon);
+                            } else {
+                                root.tip-request("", 0px, 0px, 0px, 0px, TipKind.icon);
+                            }
+                        }
+                    }
+                }
+                Rectangle {
+                    visible: !root.native-caption && (side-mark-ta.has-hover || root.mark-menu-open);
+                    x: Px.snap(10px);
+                    y: Px.snap((parent.height - 28px) / 2);
+                    width: Px.snap(29px);
+                    height: Px.snap(28px);
+                    border-radius: 4px;
+                    background: Theme.hover;
+                }
+                side-mark-keys := FocusScope {
+                    width: 0px;
+                    height: 0px;
+                    enabled: !root.native-caption && root.side-mode;
+                    key-pressed(event) => {
+                        if (event.text == " " || event.text == "\n") {
+                            root.mark-clicked();
+                            return accept;
+                        }
+                        return reject;
+                    }
+                }
+                if side-mark-keys.has-focus: Rectangle {
+                    x: Px.snap(10px) - 2px;
+                    y: Px.snap((parent.height - 28px) / 2) - 2px;
+                    width: Px.snap(29px) + 4px;
+                    height: Px.snap(28px) + 4px;
+                    border-radius: 6px;
+                    border-width: 2px;
+                    border-color: Theme.accent-hi;
+                    background: transparent;
                 }
                 AppMark {
                     visible: !root.native-caption;
                     x: Px.snap(16px);
                     y: (parent.height - self.height) / 2;
                     size: 17px;
+                    fill: BarTint.on ? BarTint.ink : Theme.icon;
                 }
                 side-plugins := PluginBar {
                     x: (root.staged-chip-shown ? side-staged.x - Px.snap(10px) : root.update-chip-shown ? side-chip.x - Px.snap(10px) : side-buttons.x) - self.width;
@@ -1346,9 +1688,9 @@ export component AppWindow inherits Window {
                     shown: root.side-mode;
                     menu-shown: false;
                     buttons: root.plugin-top-buttons;
-                    ink: Theme.secondary-text;
+                    ink: BarTint.on ? BarTint.ink : Theme.secondary-text;
                     clicked(i) => { root.plugin-top-clicked(i); }
-                    tip(a, b, c, d, e) => { root.tip-request(a, b, c, d, e); }
+                    tip(a, b, c, d, e, tk) => { root.tip-request(a, b, c, d, e, tk); }
                 }
                 side-staged := UpdateChip {
                     x: (root.update-chip-shown ? side-chip.x - Px.snap(8px) : side-buttons.x - Px.snap(10px - 8px)) - self.width;
@@ -1379,7 +1721,7 @@ export component AppWindow inherits Window {
                     help-tip: "Command help (" + root.help-key + ")";
                         settings-tip: "Settings (" + root.settings-key + ")";
                     help => { root.help-clicked(); }
-                    tip(a, b, c, d, e) => { root.tip-request(a, b, c, d, e); }
+                    tip(a, b, c, d, e, tk) => { root.tip-request(a, b, c, d, e, tk); }
                     settings => { root.settings-clicked(); }
                     minimize => { root.minimize-clicked(); }
                     maximize => { root.maximize-clicked(); }
@@ -1446,16 +1788,26 @@ export component AppWindow inherits Window {
                             len: root.scroll-len;
                             back: root.scroll-back;
                         }
-                        dict-pill := DictationPill {
+                        dict-chip := TapeChip {
                             x: 0px;
                             y: 0px;
                             width: parent.width;
                             height: parent.height;
-                            phase: root.dict-phase;
+                            face: root.dict-face;
                             starting: root.dict-starting;
-                            live-text: root.dict-live-text;
-                            message: root.dict-message;
-                            level: root.dict-level;
+                            blob: root.dict-blob;
+                            lift: root.dict-lift;
+                            leaving: root.dict-leaving;
+                            label: root.dict-label;
+                            description: root.dict-live-text;
+                        }
+                        // The toast: centred on the terminal area, its bottom 8 px above the largest body.
+                        dict-note-box := DictToast {
+                            x: Px.snap((parent.width - self.width) / 2);
+                            y: Px.snap(parent.height - root.dict-lift - root.dict-reach - 8px - self.height);
+                            text: root.dict-note;
+                            closable: root.dict-note-closable;
+                            close => { root.dict-note-close(); }
                         }
                         // A remote tab's fitted conversation view, over the terminal (remote sessions PR 7).
                         rconvo := RemoteConvoView {
@@ -1476,7 +1828,7 @@ export component AppWindow inherits Window {
                             visible: root.preview-chip-label != "";
                             label: root.preview-chip-label;
                             tip-text: root.preview-chip-tip;
-                            tip(a, b, c, d, e) => { root.tip-request(a, b, c, d, e); }
+                            tip(a, b, c, d, e, tk) => { root.tip-request(a, b, c, d, e, tk); }
                             clicked => { root.preview-chip-clicked(); }
                         }
                         // The panel launcher, over the terminal's top right (rule 1384). Only its button and its open
@@ -1526,7 +1878,7 @@ export component AppWindow inherits Window {
                             off: !b.enabled;
                             ink: Theme.secondary-text;
                             clicked => { root.bar-chip-clicked(i); }
-                            tip(a, c, d, e, f) => { root.tip-request(a, c, d, e, f); }
+                            tip(a, c, d, e, f, tk) => { root.tip-request(a, c, d, e, f, tk); }
                         }
                     }
                     // The panel slot and its splitter (Surfaces stage 1), right of the grid. Declared before
@@ -1573,7 +1925,7 @@ export component AppWindow inherits Window {
                         draw-arrow => { root.panel-draw-arrow(); }
                         web-more-open: root.panel-web-more-open;
                         web-more-clicked(r, t, b) => { root.panel-web-more-clicked(r, t, b); }
-                        web-more-tip(s, x, y, w, h) => { root.panel-web-more-tip(s, x, y, w, h); }
+                        web-more-tip(s, x, y, w, h, tk) => { root.panel-web-more-tip(s, x, y, w, h, tk); }
                         convo-files: root.panel-convo-files;
                         convo-rows: root.panel-convo-rows;
                         convo-max-cols: root.panel-convo-max-cols;
@@ -1595,16 +1947,19 @@ export component AppWindow inherits Window {
                         device-rows: root.panel-device-rows;
                         device-still: root.panel-device-still;
                         device-slow: root.panel-device-slow;
+                        device-slow-tip(s, x, y, w, h, tk) => { root.tip-request(s, x, y, w, h, tk); }
                         device-dim: root.panel-device-dim;
                         device-foot: root.panel-device-foot;
                         device-controls: root.panel-device-controls;
                         device-dot: root.panel-device-dot;
                         device-dot-x: root.panel-device-dot-x;
                         device-dot-y: root.panel-device-dot-y;
-                        device-dot-alpha: root.panel-device-dot-alpha;
-                        device-dot-held: root.panel-device-dot-held;
-                        device-ripples: root.panel-device-ripples;
-                        device-tag: root.panel-device-tag;
+                        device-agent-pic: root.panel-device-agent-pic;
+                        device-agent-pic-x: root.panel-device-agent-pic-x;
+                        device-agent-pic-y: root.panel-device-agent-pic-y;
+                        device-agent-pic-w: root.panel-device-agent-pic-w;
+                        device-agent-pic-h: root.panel-device-agent-pic-h;
+                        device-glow-strips: root.panel-device-glow-strips;
                         device-trail: root.panel-device-trail;
                         device-badge: root.panel-device-badge;
                         device-glow: root.panel-device-glow;
@@ -1701,7 +2056,7 @@ export component AppWindow inherits Window {
                         place-picked(p) => { root.place-picked(p); }
                         settings => { root.start-settings(); }
                         github => { root.start-github(); }
-                        tip(a, b, c, d, e) => { root.tip-request(a, b, c, d, e); }
+                        tip(a, b, c, d, e, tk) => { root.tip-request(a, b, c, d, e, tk); }
                     }
 
                     // Command help (M7 Task 43) and the find bar share the top right of the page by
@@ -1821,6 +2176,30 @@ export component AppWindow inherits Window {
                     find-key: root.find-tab-key;
                     new-tab-title: root.new-tab-side-title;
                     plugin-rows: root.plugin-rows;
+                    quick-rows: root.quick-rows;
+                    quick-content-h: root.quick-content-h;
+                    quick-shown: root.quick-shown;
+                    quick-label: root.quick-label;
+                    quick-open: root.quick-pop-open;
+                    quick-ais: root.quick-ais;
+                    quick-ai-sel: root.quick-ai-sel;
+                    quick-strip-y: root.quick-strip-y;
+                    quick-ai-picked(id) => { root.quick-ai-picked(id); }
+                    quick-account-y: root.quick-account-y;
+                    quick-account: root.quick-account;
+                    quick-account-open: root.quick-account-open;
+                    quick-account-clicked(x, y, w, h) => {
+                        root.quick-account-x = x;
+                        root.quick-account-top = y;
+                        root.quick-account-w = w;
+                        // With no account at all there is nothing to pick: the press adds one (rule 1601).
+                        if root.quick-account.none && root.quick-account-lines.length == 0 {
+                            root.quick-account-add();
+                        } else {
+                            root.quick-account-open = !root.quick-account-open;
+                        }
+                    }
+                    quick-clicked() => { root.quick-clicked(); }
                     hover-action(a, b) => { root.tab-hover-action(a, b); }
                     plugin-fold(s) => { root.plugin-fold(s); }
                     plugin-header-menu(s, x, y) => { root.plugin-header-menu(s, x, y); }
@@ -1838,7 +2217,8 @@ export component AppWindow inherits Window {
                     find-escape() => { root.side-find-escape(); }
                     grip-moved(a) => { root.grip-moved(a); }
                     grip-released(a) => { root.grip-released(a); }
-                    tip(a, b, c, d, e) => { root.tip-request(a, b, c, d, e); }
+                    tip(a, b, c, d, e, tk) => { root.tip-request(a, b, c, d, e, tk); }
+                    quick-ai-tip(a, b, c, d, e, tk) => { root.quick-ai-tip(a, b, c, d, e, tk); }
                 }
             }
         }
@@ -1874,6 +2254,14 @@ export component AppWindow inherits Window {
             y: Px.snap((root.staged-chip-shown ? root.staged-chip-y + root.staged-chip-h : Theme.bar-height) + 8px);
             clicked => { root.staged-toast-clicked(); }
         }
+        // The account toast (rule 1667): the same look and spot, under the staged toast when both show.
+        atoast := StagedToast {
+            text: root.account-toast;
+            button: root.account-toast-button;
+            x: root.width - self.width - Px.snap(10px);
+            y: Px.snap((root.staged-toast != "" ? stoast.y + stoast.height : Theme.bar-height) + 8px);
+            clicked => { root.account-toast-clicked(); }
+        }
         // Why "Ask agent about this selection" or "Draw arrow" did nothing. Over the terminal, never the panel: a page's browser window sits above
         // anything drawn there.
         ask-note-box := StagedToast {
@@ -1894,7 +2282,7 @@ export component AppWindow inherits Window {
             top: Px.snap(max(max(root.staged-toast != "" ? stoast.y + stoast.height : (root.staged-chip-shown ? root.staged-chip-y + root.staged-chip-h : Theme.bar-height), root.update-notice != "" ? unote.y + unote.height : 0px), root.staged-chip-shown ? root.staged-chip-y + root.staged-chip-h : Theme.bar-height) + 8px);
             closed(id) => { root.plugin-notice-closed(id); }
             hover(id, on) => { root.plugin-notice-hover(id, on); }
-            tip(a, b, c, d, e) => { root.tip-request(a, b, c, d, e); }
+            tip(a, b, c, d, e, tk) => { root.tip-request(a, b, c, d, e, tk); }
         }
         SelectMenu {
             x: 0px;
@@ -1930,7 +2318,59 @@ export component AppWindow inherits Window {
             fold(s) => { root.plugin-fold(s); }
             header-menu(s, x, y) => { root.plugin-header-menu(s, x, y); }
             item(s, i, b) => { root.plugin-item(s, i, b); }
-            tip(a, b, c, d, e) => { root.tip-request(a, b, c, d, e); }
+            tip(a, b, c, d, e, tk) => { root.tip-request(a, b, c, d, e, tk); }
+        }
+        // The quick view's popover (rule 1405), right of the sidebar with its foot on the card's, under the menus.
+        qpop := QuickViewPopover {
+            x: 0px;
+            y: 0px;
+            width: root.width;
+            height: root.height;
+            open: root.quick-pop-open;
+            picks: root.quick-picks;
+            list-h: root.quick-list-h;
+            phase: root.quick-phase;
+            drag-dy: root.quick-drag-dy;
+            lift-y: root.quick-lift-y;
+            lift-h: root.quick-lift-h;
+            hi <=> root.quick-hi;
+            missing: root.quick-missing;
+            link: root.quick-link;
+            problem: root.quick-problem;
+            offer: root.quick-offer;
+            offer-button: root.quick-offer-button;
+            ais: root.quick-ais;
+            ai-sel: root.quick-ai-sel;
+            ai-picked(id) => { root.quick-ai-picked(id); }
+            tip(a, b, c, d, e, tk) => { root.quick-ai-tip(a, b, c, d, e, tk); }
+            anchor-left: Px.snap(sb.panel-left + root.sidebar-width + 14px);
+            anchor-bottom: Px.snap(sb.quick-y + sb.quick-h);
+            dismissed => { root.quick-dismissed(); }
+            outside-right(x, y) => { root.quick-dismissed(); root.menu-outside-right(x, y); }
+            toggle(id) => { root.quick-toggle(id); }
+            style-picked(id, k) => { root.quick-style-picked(id, k); }
+            drag-start(id, k) => { root.quick-drag-start(id, k); }
+            drag-move(dy) => { root.quick-drag-move(dy); }
+            drag-end => { root.quick-drag-end(); }
+            key-move(id, d, sh) => { root.quick-key-move(id, d, sh); }
+            link-clicked => { root.quick-link-clicked(); }
+            offer-clicked => { root.quick-offer-clicked(); }
+        }
+        // The quick view's account menu (rule 1534): upward from the account row, inside the window.
+        QuickAccountMenu {
+            x: 0px;
+            y: 0px;
+            width: root.width;
+            height: root.height;
+            open: root.quick-account-open && root.quick-visible;
+            lines: root.quick-account-lines;
+            can-add: root.quick-account-can-add;
+            anchor-x: root.quick-account-x;
+            anchor-y: root.quick-account-top;
+            anchor-w: root.quick-account-w;
+            picked(id) => { root.quick-account-open = false; root.quick-account-picked(id); }
+            add => { root.quick-account-open = false; root.quick-account-add(); }
+            dismissed => { root.quick-account-open = false; }
         }
         menu := ContextMenu {
             x: 0px;
@@ -2006,7 +2446,7 @@ export component AppWindow inherits Window {
             swatch-back: SettingsBridge.swatch-back;
             swatch-back-taken => { SettingsBridge.swatch-back = ""; }
             focus-restore => { SettingsBridge.pencil-pending = SettingsBridge.pencil-id != ""; }
-            tip(t, x, y, w, h) => { SettingsBridge.tip(t, x, y, w, h); }
+            tip(t, x, y, w, h, tk) => { SettingsBridge.tip(t, x, y, w, h, tk); }
         }
         ask := AskThree {
             x: 0px;
@@ -2125,7 +2565,7 @@ export component AppWindow inherits Window {
             }
             outside-pressed => { SettingsBridge.picker-outside(); }
             focus-left => { SettingsBridge.picker-focus-left(); }
-            tip(t, x, y, w, h) => { SettingsBridge.tip(t, x, y, w, h); }
+            tip(t, x, y, w, h, tk) => { SettingsBridge.tip(t, x, y, w, h, tk); }
         }
         // The update window: a modal, above the Settings overlays, below the close question (M9 Task 30).
         uwin := UpdateWindow {
@@ -2152,7 +2592,7 @@ export component AppWindow inherits Window {
             install => { root.update-install(); }
             cancel => { root.update-cancel(); }
             abort => { root.update-abort(); }
-            tip-request(a, b, c, d, e) => { root.tip-request(a, b, c, d, e); }
+            tip-request(a, b, c, d, e, tk) => { root.tip-request(a, b, c, d, e, tk); }
         }
         // A plugin's details sheet (the info button on its card, 2026-11-08): a modal over
         // the Settings overlays, under a plugin's question and the close question.
@@ -2173,7 +2613,7 @@ export component AppWindow inherits Window {
             toggled(k, v) => { SettingsBridge.sheet-toggle(k, v); }
             chosen(k, v) => { SettingsBridge.sheet-choose(k, v); }
             turn-on => { SettingsBridge.sheet-turn-on(); }
-            tip(t, x, y, w, h) => { SettingsBridge.tip(t, x, y, w, h); }
+            tip(t, x, y, w, h, tk) => { SettingsBridge.tip(t, x, y, w, h, tk); }
         }
         // The Flare hotkeys sheet (Settings > Terminal > Keys, the info button, rule 1262): a modal like the plugin
         // sheet, under a plugin's question and the close question.
@@ -2188,6 +2628,19 @@ export component AppWindow inherits Window {
             query <=> SettingsBridge.keys-query;
             close => { SettingsBridge.keys-close(); }
             query-edited(q) => { SettingsBridge.keys-query-edited(q); }
+        }
+        // The CPU temperature helper's sheet (rule 1485): a modal like the hotkeys sheet, over any tab (the popover's
+        // Install helper or the Settings row opens it), under a plugin's question and the close question.
+        temp-sheet := TempHelperSheet {
+            x: 0px;
+            y: 0px;
+            width: root.width;
+            height: root.height;
+            open: root.temp-sheet-open;
+            look: root.temp-sheet;
+            cancel => { root.temp-sheet-cancel(); }
+            primary => { root.temp-sheet-primary(); }
+            tick => { root.temp-sheet-tick(); }
         }
         // The remote folder browser (rule 1282): over the Settings overlays, under a plugin's question and the close
         // question.
@@ -2215,7 +2668,7 @@ export component AppWindow inherits Window {
             open-here => { root.rfolder-open-here(); }
             cancel => { root.rfolder-cancel(); }
             retry => { root.rfolder-retry(); }
-            tip(a, b, c, d, e) => { root.tip-request(a, b, c, d, e); }
+            tip(a, b, c, d, e, tk) => { root.tip-request(a, b, c, d, e, tk); }
         }
         // A plugin's question sits under the close question: that one is answered first.
         pask := PluginAsk {
@@ -2256,6 +2709,12 @@ export component AppWindow inherits Window {
             default-cancel: root.dialog-default-cancel;
             question: root.dialog-question;
             alt-label: root.dialog-alt-label;
+            field-shown: root.dialog-field-shown;
+            cancel-shown: root.dialog-cancel-shown;
+            field-text <=> root.dialog-field-text;
+            field-placeholder: root.dialog-field-placeholder;
+            password-shown: root.dialog-password-shown;
+            password-text <=> root.dialog-password-text;
             cancel => { root.dialog-cancel(); }
             confirm => { root.dialog-confirm(); }
             alt => { root.dialog-alt(); }
@@ -2280,6 +2739,7 @@ export component AppWindow inherits Window {
             at-y: root.tip-y;
             visible-tip: root.tip-visible;
             side: root.tip-side;
+            arrow: root.tip-arrow;
         }
         // The window edge (the DWM border does not show on a frameless window, docs/material.md E4):
         // one device pixel in the colour edge_for answers; transparent when none, maximised or full screen.

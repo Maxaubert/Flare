@@ -72,7 +72,7 @@ pub const ASKABLE_V1: [Permission; 5] = [
 ];
 
 /// The permissions a protocol 2 manifest may ask for: the protocol 1 list and the plugin ones. Never `eval`.
-pub const ASKABLE_V2: [Permission; 16] = [
+pub const ASKABLE_V2: [Permission; 18] = [
     Permission::Panel,
     Permission::View,
     Permission::Browser,
@@ -89,6 +89,8 @@ pub const ASKABLE_V2: [Permission; 16] = [
     Permission::Process,
     Permission::AgentLooks,
     Permission::Fill,
+    Permission::Chrome,
+    Permission::Limits,
 ];
 
 const TOP_KEYS_V1: [&str; 8] = [
@@ -135,7 +137,7 @@ const TOOL_KEYS: [&str; 3] = ["name", "description", "input_schema"];
 const BAR_KEYS: [&str; 2] = ["entry", "height"];
 const CONTRIBUTES_KEYS: [&str; 3] = ["sidebar", "actions", "icons"];
 const SIDEBAR_KEYS: [&str; 2] = ["key", "title"];
-const ACTION_KEYS: [&str; 4] = ["key", "title", "icon", "where"];
+const ACTION_KEYS: [&str; 5] = ["key", "title", "icon", "where", "label"];
 const HELPER_KEYS: [&str; 2] = ["command", "args"];
 /// The systems `helpers` may name a program for (macOS port phase 6, regression rule 1057).
 const HELPERS_KEYS: [&str; 2] = ["windows", "macos"];
@@ -370,6 +372,9 @@ pub struct ActionDef {
     pub icon: Option<String>,
     /// Where it shows (`where` in the manifest), at least one, each once.
     pub places: Vec<Place>,
+    /// `"label": true` (2026-12-16): in the top bar it shows its title beside its icon, and no tooltip. Only with
+    /// `top-bar` in `where`.
+    pub label: bool,
 }
 
 /// Where an action shows.
@@ -979,11 +984,22 @@ fn actions(c: &Map<String, Value>, icons: &[IconDef]) -> Result<Vec<ActionDef>, 
                 ));
             }
         }
+        let label = match o.get("label") {
+            None => false,
+            Some(Value::Bool(b)) => *b,
+            Some(_) => return Err(format!("{ctx}.label must be true or false")),
+        };
+        if label && !places.contains(&Place::TopBar) {
+            return Err(format!(
+                "{ctx}.label is for an action in \"top-bar\": its title shows beside its icon there"
+            ));
+        }
         out.push(ActionDef {
             key,
             title,
             icon,
             places,
+            label,
         });
     }
     Ok(out)
@@ -2274,6 +2290,18 @@ mod tests {
             plugin_err(|v| v["contributes"]["actions"] = tops.clone())
                 .contains("only one action in \"top-bar\"")
         );
+        // Rule 1681: `label` is a boolean, and only for a top-bar action.
+        let top =
+            serde_json::json!([{"key": "a", "title": "Game", "where": ["top-bar"], "label": true}]);
+        let m = with_plugin(|v| v["contributes"]["actions"] = top.clone()).unwrap();
+        assert!(m.contributes.actions[0].label);
+        let plain = serde_json::json!([{"key": "a", "title": "Game", "where": ["top-bar"]}]);
+        let m = with_plugin(|v| v["contributes"]["actions"] = plain.clone()).unwrap();
+        assert!(!m.contributes.actions[0].label);
+        let e = plugin_err(|v| v["contributes"]["actions"][0]["label"] = true.into());
+        assert!(e.contains("label is for an action in \"top-bar\""), "{e}");
+        let e = plugin_err(|v| v["contributes"]["actions"][0]["label"] = "yes".into());
+        assert_eq!(e, "contributes.actions[0].label must be true or false");
         // An icon is a built-in or one of the plugin's own; there is no built-in check or dot.
         assert!(with_plugin(|v| v["contributes"]["actions"][0]["icon"] = "globe".into()).is_ok());
         assert!(

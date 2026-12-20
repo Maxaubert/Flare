@@ -41,6 +41,13 @@ pub enum Method {
     /// Text typed into a tab's shell as one paste, and an Enter after it when asked (plugins phase 5), under `input`.
     /// The only way a caller outside Flare's own interface writes into a shell (rule 2's plugin exception).
     TabsInput,
+    /// Answers the question a tab shows (session bridge, phase 3): a permission prompt with `allow_once` or `deny` only,
+    /// an AskUserQuestion with one of the options its hooks reported. Under `input`, and only with `tabs` and `sessions`
+    /// too (`Grant::may_answer`). Flare checks the question's id and its screen again before it presses one digit.
+    TabsAnswer,
+    /// Sends a message to a Claude tab that waits for one (session bridge, phase 3): one line, no control character, into
+    /// Claude's empty prompt box, then Enter. Under `input`, with `tabs` and `sessions` too.
+    TabsSend,
     /// A plugin's own small store (plugins phase 5): what it keeps, read back. No permission, never the agent's.
     StorageGet,
     StorageSet,
@@ -91,8 +98,20 @@ pub enum Method {
     /// A short notice from a plugin under the title bar (`notice.show`, 2026-11-17): one line, its logo, a close button,
     /// gone after 6 s. Under `actions`, never the agent's.
     NoticeShow,
+    /// Flare's whole top bar in one colour from Flare's own list (`chrome.tint {color}` or `{off: true}`, 2026-12-16),
+    /// under `chrome`. A name, never a hex; the newest tint wins and a plugin turned off takes its tint with it.
+    ChromeTint,
+    /// Holds back every program in Flare's tabs (`limits.set {cpu}`, 2026-12-16), under `limits`: a CPU cap for all of
+    /// them together, the idle priority class, low memory and very low I/O priority. Windows only. The newest wins.
+    LimitsSet,
+    /// Takes the caller's limit away (`limits.clear`); another plugin's older one then holds, else nothing.
+    LimitsClear,
     /// Reserved: what Flare knows about the conversation of the tab.
     ConvoState,
+    /// The agent's own hooks report the question its tab is about to show or shows (question bridge, phase 2): the
+    /// tool, a short preview of its input, and an AskUserQuestion's options. Write only, and only from the agent for
+    /// its own tab: nothing is read back, so rule S3 stands. Flare cleans and caps every field again.
+    ConvoQuestion,
     /// Reserved, UI only: a mod answers a tool call the agent made.
     ToolsRespond,
     /// Reserved, UI only (never over the pipe): bytes into a shell. Rules 1 and 2.
@@ -146,6 +165,9 @@ pub enum Method {
     /// Flare restarted, its opener finds the session again. Only hidden sessions are searched; `no_tab` when none holds
     /// the id.
     RemoteFind,
+    /// Compacts a hidden session's Claude the way its own tab menu does (rule 1581): the host's runner types `/compact`
+    /// only into an idle Claude's empty prompt box. Answers `ok`, `busy` or `not_claude`; it never waits for a turn.
+    RemoteCompact,
     /// Opens a tab in this Flare that shows a session on another machine (remote sessions PR 5): a machine named in
     /// `machines.json`, a folder there and an optional Claude session to resume. The agent's (owner decision: no
     /// prompt) and the `flare open --on` command's. The opened tab takes no typing from either (rule 299).
@@ -177,6 +199,12 @@ pub enum Method {
     /// 1326): it arms the install and answers at once (`armed`, `installing`, `none` or `refused`, the commit and who
     /// signed it). The agent's and the `flare --install-staged` command's; no permission opens it.
     InstallStaged,
+    /// The numbers a Claude Code or agy status line passes on (`usage.report`, sidebar quick view, rules 1400 and
+    /// 1463): the account's limits, for the `provider` named (none: Claude). The agent's tab token only.
+    UsageReport,
+    /// "/login" was typed in the Claude tab (rule 1604): Flare opens "Sign in again" for that tab's account when its
+    /// login does not work, else "Add account", and answers at once what it does. The agent's tab token only.
+    AccountsLogin,
 }
 
 /// What a method belongs to, which decides which grants may call it.
@@ -218,6 +246,10 @@ pub enum Namespace {
     /// A plugin's short notice under the title bar (`notice.show`), under `actions`: the answer to what the person
     /// clicked. Never the agent's.
     Notice,
+    /// Flare's top bar in a colour of Flare's list (`chrome.tint`), under `chrome`. Never the agent's.
+    Chrome,
+    /// The limits on the programs in Flare's tabs (`limits.set`, `limits.clear`), under `limits`. Never the agent's.
+    Limits,
     /// A remote link's methods (`remote.*`, remote sessions): only the remote grant, which only the serve stdio path
     /// issues, enters it. No permission opens it, so no mod or plugin can ask for it.
     Remote,
@@ -230,11 +262,18 @@ pub enum Namespace {
     /// The staged build (`install.staged`, rule 1326): the agent's and the app's. No permission opens it, so no mod or
     /// plugin reaches it, and neither does a remote link or the bridge.
     Install,
+    /// The status line feed for the sidebar quick view (`usage.report`, rule 1401): the agent's and the app's. No
+    /// permission opens it, so no mod or plugin writes the numbers the card shows, and neither does a remote link or the
+    /// bridge.
+    Usage,
+    /// The accounts (`accounts.login`, rule 1604): the agent's tab only, and only to ask the person to sign in. No
+    /// permission opens it, so no mod or plugin reaches it, and neither does a remote link or the bridge.
+    Accounts,
 }
 
 impl Namespace {
     /// Every namespace.
-    pub const ALL: [Namespace; 23] = [
+    pub const ALL: [Namespace; 27] = [
         Namespace::Hello,
         Namespace::Tabs,
         Namespace::Decor,
@@ -254,10 +293,14 @@ impl Namespace {
         Namespace::Agents,
         Namespace::Fill,
         Namespace::Notice,
+        Namespace::Chrome,
+        Namespace::Limits,
         Namespace::Remote,
         Namespace::Open,
         Namespace::Device,
         Namespace::Install,
+        Namespace::Usage,
+        Namespace::Accounts,
     ];
 
     /// The one permission that opens this namespace to a plugin. `None` for the open ones (`hello`, `tabs.list`), for a
@@ -273,7 +316,7 @@ impl Namespace {
             | Namespace::Remote
             | Namespace::Open
             | Namespace::Device => None,
-            Namespace::Install => None,
+            Namespace::Install | Namespace::Usage | Namespace::Accounts => None,
             Namespace::Decor => Some(Permission::Decorate),
             Namespace::Panel => Some(Permission::Panel),
             Namespace::View => Some(Permission::View),
@@ -290,13 +333,15 @@ impl Namespace {
             // A notice is the answer to a plugin's own button or menu item, so it rides on `actions` (2026-11-17): a
             // new permission would make a plugin that asks for it fail to install on every older Flare.
             Namespace::Notice => Some(Permission::Actions),
+            Namespace::Chrome => Some(Permission::Chrome),
+            Namespace::Limits => Some(Permission::Limits),
         }
     }
 }
 
 impl Method {
     /// Every method, in documentation order.
-    pub const ALL: [Method; 78] = [
+    pub const ALL: [Method; 87] = [
         Method::Hello,
         Method::TabsList,
         Method::TabsBadgeSet,
@@ -307,6 +352,8 @@ impl Method {
         Method::ActionsSet,
         Method::SessionRead,
         Method::TabsInput,
+        Method::TabsAnswer,
+        Method::TabsSend,
         Method::StorageGet,
         Method::StorageSet,
         Method::BarShow,
@@ -338,7 +385,11 @@ impl Method {
         Method::SecretAsk,
         Method::SecretResult,
         Method::NoticeShow,
+        Method::ChromeTint,
+        Method::LimitsSet,
+        Method::LimitsClear,
         Method::ConvoState,
+        Method::ConvoQuestion,
         Method::ToolsRespond,
         Method::ShellInput,
         Method::SettingsSet,
@@ -361,6 +412,7 @@ impl Method {
         Method::RemoteFetch,
         Method::RemotePut,
         Method::RemoteFind,
+        Method::RemoteCompact,
         Method::OpenRemoteSession,
         Method::DeviceList,
         Method::DeviceBoot,
@@ -375,6 +427,8 @@ impl Method {
         Method::DeviceInstall,
         Method::DeviceState,
         Method::InstallStaged,
+        Method::UsageReport,
+        Method::AccountsLogin,
     ];
 
     /// The wire name.
@@ -390,6 +444,8 @@ impl Method {
             Method::ActionsSet => "actions.set",
             Method::SessionRead => "session.read",
             Method::TabsInput => "tabs.input",
+            Method::TabsAnswer => "tabs.answer",
+            Method::TabsSend => "tabs.send",
             Method::StorageGet => "storage.get",
             Method::StorageSet => "storage.set",
             Method::BarShow => "bar.show",
@@ -421,7 +477,11 @@ impl Method {
             Method::SecretAsk => "secret.ask",
             Method::SecretResult => "secret.result",
             Method::NoticeShow => "notice.show",
+            Method::ChromeTint => "chrome.tint",
+            Method::LimitsSet => "limits.set",
+            Method::LimitsClear => "limits.clear",
             Method::ConvoState => "convo.state",
+            Method::ConvoQuestion => "convo.question",
             Method::ToolsRespond => "tools.respond",
             Method::ShellInput => "shell.input",
             Method::SettingsSet => "settings.set",
@@ -444,6 +504,7 @@ impl Method {
             Method::RemoteFetch => "remote.fetch",
             Method::RemotePut => "remote.put",
             Method::RemoteFind => "remote.find",
+            Method::RemoteCompact => "remote.compact",
             Method::OpenRemoteSession => "open.remote",
             Method::DeviceList => "device.list",
             Method::DeviceBoot => "device.boot",
@@ -458,6 +519,8 @@ impl Method {
             Method::DeviceInstall => "device.install",
             Method::DeviceState => "device.state",
             Method::InstallStaged => "install.staged",
+            Method::UsageReport => "usage.report",
+            Method::AccountsLogin => "accounts.login",
         }
     }
 
@@ -477,7 +540,7 @@ impl Method {
             Method::SidebarSet => Namespace::Sidebar,
             Method::ActionsSet => Namespace::Actions,
             Method::SessionRead => Namespace::Session,
-            Method::TabsInput => Namespace::Input,
+            Method::TabsInput | Method::TabsAnswer | Method::TabsSend => Namespace::Input,
             Method::StorageGet | Method::StorageSet => Namespace::Storage,
             Method::BarShow | Method::BarHide => Namespace::Bar,
             Method::AgentsMotionSet | Method::AgentsMotionClear => Namespace::Agents,
@@ -504,7 +567,9 @@ impl Method {
             | Method::SecretAsk
             | Method::SecretResult => Namespace::Fill,
             Method::NoticeShow => Namespace::Notice,
-            Method::ConvoState => Namespace::Convo,
+            Method::ChromeTint => Namespace::Chrome,
+            Method::LimitsSet | Method::LimitsClear => Namespace::Limits,
+            Method::ConvoState | Method::ConvoQuestion => Namespace::Convo,
             Method::ToolsRespond => Namespace::Tools,
             Method::ModsTools | Method::ModsCall => Namespace::AgentTools,
             Method::ShellInput | Method::SettingsSet | Method::ModsEnable => Namespace::Ui,
@@ -523,7 +588,8 @@ impl Method {
             | Method::RemoteConvo
             | Method::RemoteFetch
             | Method::RemotePut
-            | Method::RemoteFind => Namespace::Remote,
+            | Method::RemoteFind
+            | Method::RemoteCompact => Namespace::Remote,
             Method::OpenRemoteSession => Namespace::Open,
             Method::DeviceList
             | Method::DeviceBoot
@@ -538,6 +604,8 @@ impl Method {
             | Method::DeviceInstall
             | Method::DeviceState => Namespace::Device,
             Method::InstallStaged => Namespace::Install,
+            Method::UsageReport => Namespace::Usage,
+            Method::AccountsLogin => Namespace::Accounts,
         }
     }
 
@@ -618,10 +686,14 @@ mod tests {
                 Namespace::Agents => prefix == "agents",
                 Namespace::Fill => matches!(prefix, "browser" | "secret"),
                 Namespace::Notice => prefix == "notice",
+                Namespace::Chrome => prefix == "chrome",
+                Namespace::Limits => prefix == "limits",
                 Namespace::Remote => prefix == "remote",
                 Namespace::Open => prefix == "open",
                 Namespace::Device => prefix == "device",
                 Namespace::Install => prefix == "install",
+                Namespace::Usage => prefix == "usage",
+                Namespace::Accounts => prefix == "accounts",
             };
             assert!(ok, "{} is filed under the wrong namespace", m.name());
         }
@@ -667,8 +739,8 @@ mod tests {
 
     #[test]
     fn every_method_and_namespace_is_listed_once() {
-        assert_eq!(Method::ALL.len(), 78);
-        assert_eq!(Namespace::ALL.len(), 23);
+        assert_eq!(Method::ALL.len(), 87);
+        assert_eq!(Namespace::ALL.len(), 27);
         for (i, ns) in Namespace::ALL.iter().enumerate() {
             assert!(!Namespace::ALL[..i].contains(ns), "{ns:?} twice");
         }
@@ -705,6 +777,7 @@ mod tests {
             Method::RemoteStatus,
             Method::RemoteConvo,
             Method::RemoteFind,
+            Method::RemoteCompact,
         ] {
             assert_eq!(m.timeout(), DEFAULT_TIMEOUT, "{}", m.name());
             assert_eq!(m.namespace(), Namespace::Remote, "{}", m.name());

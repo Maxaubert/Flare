@@ -2,14 +2,13 @@
 //! rest of the terminal settings.
 //!
 //! Keys `flare.term.shell` (the shell id; unset until chosen) and `flare.window.agentKeys` (a bool,
-//! default ON: the agent hotkeys of the chord table are the app's while it is on), and
-//! `flare.window.rightClickReports` (a bool, default OFF: a right press reaches a mouse-reporting program).
+//! default ON: the agent hotkeys of the chord table are the app's while it is on). The old
+//! `flare.window.rightClickReports` key is no longer read: a right-click always opens Flare's menu.
 
 use crate::kv::{PrefStore, Subscription, bool_pref_get, bool_pref_set};
 
 const SHELL_KEY: &str = "flare.term.shell";
 const AGENT_KEYS: &str = "flare.window.agentKeys";
-const RIGHT_CLICK_REPORTS: &str = "flare.window.rightClickReports";
 const OPEN_PREVIEWS: &str = "flare.window.openPreviews";
 const AGENT_EVAL: &str = "flare.web.agentEval";
 const APP_NETWORK: &str = "flare.web.appNetwork";
@@ -29,16 +28,6 @@ pub fn agent_keys(s: &PrefStore) -> bool {
 
 pub fn set_agent_keys(s: &PrefStore, on: bool) {
     bool_pref_set(s, AGENT_KEYS, on);
-}
-
-/// Send right-clicks to programs that read the mouse (default OFF, 2026-10-22): a right-click opens
-/// Flare's menu and sends nothing, so a program (Claude Code) never pastes on it.
-pub fn right_click_reports(s: &PrefStore) -> bool {
-    bool_pref_get(s, RIGHT_CLICK_REPORTS, false)
-}
-
-pub fn set_right_click_reports(s: &PrefStore, on: bool) {
-    bool_pref_set(s, RIGHT_CLICK_REPORTS, on);
 }
 
 /// Open previews in Flare (Surfaces stage 1): a left click on a path to a picture or a text file
@@ -73,7 +62,7 @@ pub fn set_wrap_previews(s: &PrefStore, on: bool) {
     bool_pref_set(s, WRAP_PREVIEWS, on);
 }
 
-/// Show thumbnails when hovering image paths (#17): pointing at a picture's path shows a small picture over the
+/// Show image thumbnails on hover (#17): pointing at a picture's path shows a small picture over the
 /// grid. Default ON; only a stored "0" is off. Off means no hover state and no worker at all.
 pub fn hover_thumbs(s: &PrefStore) -> bool {
     bool_pref_get(s, HOVER_THUMBS, true)
@@ -93,7 +82,7 @@ pub fn set_agent_eval(s: &PrefStore, on: bool) {
     bool_pref_set(s, AGENT_EVAL, on);
 }
 
-/// Let mini apps use the network (Surfaces stage 5): a page an agent wrote may load `https:` content only
+/// Let mini apps use the internet (Surfaces stage 5): a page an agent wrote may load `https:` content only
 /// when the agent asks AND this is on. Default OFF; only a stored "1" is on. Read from the control
 /// channel's threads at every request.
 pub fn app_network(s: &PrefStore) -> bool {
@@ -104,7 +93,7 @@ pub fn set_app_network(s: &PrefStore, on: bool) {
     bool_pref_set(s, APP_NETWORK, on);
 }
 
-/// Offer previews of local servers (Surfaces stage 7): a tab whose output names a local dev server gets a
+/// Preview local servers (Surfaces stage 7): a tab whose output names a local dev server gets a
 /// "Preview" chip that opens it in the web panel. Default ON; only a stored "0" is off.
 pub fn dev_preview(s: &PrefStore) -> bool {
     bool_pref_get(s, DEV_PREVIEW, true)

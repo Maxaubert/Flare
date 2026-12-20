@@ -404,6 +404,65 @@ fn remote_status_says_the_windows_own_marks_as_words() {
     assert!(f.posts.lock().unwrap().is_empty(), "no question post here");
 }
 
+/// Rule 1440 (question bridge, phase 1): the wide `tabs.list` carries a tab's pending question (its id, kind and words)
+/// only when the window is asked for it; without it the tab says `question` and nothing more. A hook's report that
+/// comes in through the window (`convo.question`) adds the options of the question on screen. Which caller may ask
+/// (`questions: true`) is the grant's, held by `only_a_plugin_with_tabs_and_sessions_asks_for_the_questions`
+/// (`ctl_app.rs`); this test drives the window's op directly.
+#[test]
+fn the_wide_list_carries_the_pending_question_only_for_a_caller_that_may_read_it() {
+    let f = Fx::new();
+    f.tabs(&["C:\\work"]);
+    claude(&f, "C:\\work");
+    f.say("C:\\work", Q);
+    f.say("C:\\work", &paint_owned(&screens("run2-01-question-1")));
+    let asking = |v: &Value| -> Value {
+        v["tabs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["folder"] == "C:\\work")
+            .cloned()
+            .expect("the tab")
+    };
+    until(&f, "the question's words", |f| {
+        let v = ask(f, CtlOp::TabsWide { questions: true }).expect("wide");
+        asking(&v)["question"]["text"] == "Pick a colour?"
+    });
+    let tab = asking(&ask(&f, CtlOp::TabsWide { questions: true }).unwrap());
+    assert_eq!(tab["question"]["kind"], "choice");
+    let id = tab["question"]["id"].clone();
+    assert!(id.as_str().is_some_and(|s| s.starts_with('q')));
+    let plain = asking(&ask(&f, CtlOp::TabsWide { questions: false }).unwrap());
+    assert_eq!(plain["state"], "question");
+    assert!(plain.get("question").is_none());
+    let report = crate::pending_question::HookQuestion::from_params(&serde_json::json!({
+        "kind": "choice",
+        "questions": [
+            {"text": "Pick a colour?", "options": [{"label": "Red"}, {"label": "Blue"}]},
+            {"text": "Pick a size?", "options": [{"label": "S"}]}
+        ]
+    }))
+    .unwrap();
+    ask(
+        &f,
+        CtlOp::HookQuestion {
+            tab: tab["id"].as_str().unwrap().to_string(),
+            question: report,
+        },
+    )
+    .unwrap();
+    let tab = asking(&ask(&f, CtlOp::TabsWide { questions: true }).unwrap());
+    assert_eq!(
+        tab["question"]["id"], id,
+        "a report coming later keeps the id"
+    );
+    assert_eq!(
+        tab["question"]["options"],
+        serde_json::json!([{"label": "Red"}, {"label": "Blue"}])
+    );
+}
+
 /// Rules 1302 and 280: a hidden session is born remote-sized; the opener's resize sizes it and is saved; its last
 /// follower going leaves the size as it is (never this window's), and the session runs on.
 #[test]
@@ -527,6 +586,7 @@ fn a_hidden_tabs_agent_cannot_open_a_panel_or_front_the_window() {
             title: None,
         },
         CtlOp::BrowserOpen {
+            agent: true,
             tab: id.clone(),
             url: "https://example.com/".into(),
         },
@@ -555,6 +615,7 @@ fn a_hidden_tabs_agent_cannot_open_a_panel_or_front_the_window() {
         CtlOp::PanelState {
             tab: id.clone(),
             cwd: Some("C:\\there\\sub".into()),
+            tool: false,
         },
     )
     .expect("its hooks' panel.state");
@@ -698,7 +759,7 @@ fn plugins_tabs_list_and_events_leave_hidden_sessions_out() {
         .map(|t| t.id)
         .collect();
     assert_eq!(facts, strip);
-    let wide = ask(&f, CtlOp::TabsWide).expect("tabs.list wide");
+    let wide = ask(&f, CtlOp::TabsWide { questions: true }).expect("tabs.list wide");
     assert_eq!(wide["tabs"].as_array().unwrap().len(), 1);
     let all = ask(&f, CtlOp::Tabs { own: None }).expect("tabs.list");
     assert!(
@@ -946,4 +1007,152 @@ fn a_click_from_the_opener_picks_an_option_in_the_hidden_sessions_menu() {
         shell.written().len() >= before.len() + want.len()
     });
     assert_eq!(&shell.written()[before.len()..], want);
+}
+
+/// Rule 1581: `remote.compact` compacts a hidden session's Claude with this window's own runner: "/compact" only into an
+/// idle Claude's empty box (`ok`), its Enter only once the box echoes it; `not_claude` with no Claude there; `busy`
+/// while it works, with nothing typed; `no_tab` for a strip tab. Its status says the context and, by saying it, that it
+/// answers `remote.compact`.
+#[test]
+fn a_remote_compact_types_compact_into_a_hidden_claude_only_at_rest() {
+    let f = Fx::new();
+    let strip = f.tabs(&["C:\\work"]);
+    serving(&f);
+    let id = hidden(&f, "C:\\there");
+    let compact = |tab: &str| ask(&f, CtlOp::RemoteCompact { tab: tab.into() });
+    let e = compact(&strip[0]).expect_err("a strip tab");
+    assert_eq!(e.code, flare_ctl::code::NO_TAB);
+    assert_eq!(compact(&id).expect("an answer")["result"], "not_claude");
+    let v = ask(&f, CtlOp::RemoteStatus).expect("the status");
+    assert_eq!(v["tabs"][0]["context"], Value::Null, "said, and not known");
+    claude_in(&f, &id, "C:\\there");
+    ask(
+        &f,
+        CtlOp::UsageReport {
+            tab: id.clone(),
+            report: crate::usage_feed::Report::default(),
+            context: crate::usage_feed::ContextNews::Used(62.4),
+        },
+    )
+    .expect("the report");
+    let v = ask(&f, CtlOp::RemoteStatus).expect("the status");
+    assert_eq!(v["tabs"][0]["context"], 62);
+    let boxed = |text: &str| {
+        let rule = "\u{2500}".repeat(40);
+        f.say(
+            "C:\\there",
+            &format!("\r\n{rule}\r\n\u{276f} {text}\r\n{rule}\r\n  auto mode on"),
+        );
+    };
+    boxed("");
+    let shell = f.shell("C:\\there");
+    let before = shell.written().len();
+    assert_eq!(compact(&id).expect("an answer")["result"], "ok");
+    until(&f, "/compact", |_| {
+        shell.written()[before..].starts_with(b"/compact")
+    });
+    boxed("/compact");
+    until(&f, "the Enter", |_| {
+        &shell.written()[before..] == b"/compact\r"
+    });
+    // At work: busy, and nothing more is typed.
+    f.say("C:\\there", W);
+    until(&f, "the work", |f| working(f, &id));
+    let typed = shell.written().len();
+    assert_eq!(compact(&id).expect("an answer")["result"], "busy");
+    for _ in 0..10 {
+        f.step(100);
+    }
+    assert_eq!(shell.written().len(), typed, "nothing typed while it works");
+}
+
+/// Rules 1613 to 1615 in the viewer's window: a remote tab that showed work shows none once its machine is silent, and no
+/// Finished mark; the long silence is one notification, the questions' switch off or not, and none while a tab of that
+/// machine is in view; the machine's next word is the tab's state again.
+#[test]
+fn a_silent_machines_tab_shows_no_old_work_and_is_told_once() {
+    use flare_term::remote_pty::{HostStatus, RemoteLive};
+    let f = Fx::new();
+    let got: Rc<RefCell<Vec<Toast>>> = Rc::default();
+    let sink = Rc::clone(&got);
+    f.ctl
+        .borrow_mut()
+        .set_toast_sink(Rc::new(move |t: &Toast| sink.borrow_mut().push(t.clone())));
+    f.tabs(&["C:\\work"]);
+    let open = || {
+        f.ctl
+            .borrow_mut()
+            .open_remote("mac", "/Users/max/p", None, false)
+    };
+    let (id, other) = (open(), open());
+    let live = |id: &str| -> RemoteLive {
+        f.ctl
+            .borrow()
+            .model()
+            .remote_live(id)
+            .expect("remote")
+            .clone()
+    };
+    let says = |state: &str| {
+        live(&id).set_status(HostStatus {
+            state: state.into(),
+            agent: Some("claude".into()),
+            ..HostStatus::default()
+        });
+        f.ctl.borrow_mut().host_wake();
+    };
+    let done = |id: &str| {
+        f.ctl
+            .borrow_mut()
+            .hub_mut()
+            .indicator()
+            .done_ids()
+            .contains(id)
+    };
+    says("working");
+    assert!(working(&f, &id));
+    // A status from before the silence that the window has not read yet goes with it.
+    live(&id).set_status(HostStatus {
+        state: "question".into(),
+        ..HostStatus::default()
+    });
+    for t in [&id, &other] {
+        assert!(live(t).set_silent(true));
+    }
+    f.ctl.borrow_mut().host_wake();
+    for _ in 0..40 {
+        f.step(100);
+    }
+    assert!(!working(&f, &id), "the old state is gone");
+    assert!(!done(&id), "and nobody said the work ended");
+    assert!(f.ctl.borrow_mut().hub_mut().question_tabs().is_empty());
+    assert!(got.borrow().is_empty());
+
+    live(&id).tell_silence();
+    f.ctl.borrow_mut().host_wake();
+    f.ctl.borrow_mut().host_wake();
+    assert_eq!(got.borrow().len(), 1, "{:?}", got.borrow());
+    assert_eq!(got.borrow()[0].tab, id);
+    assert_eq!(got.borrow()[0].title, "mac is not responding");
+
+    // It answers: working still, then done while nobody looks.
+    live(&id).set_silent(false);
+    says("working");
+    assert!(working(&f, &id));
+    live(&id).set_silent(true);
+    f.ctl.borrow_mut().host_wake();
+    live(&id).set_silent(false);
+    says("done");
+    assert!(
+        !working(&f, &id) && done(&id),
+        "the work that ended meanwhile"
+    );
+
+    // Another tab of the machine is in view: its own line says it.
+    f.ctl.borrow_mut().on_focus(true);
+    f.visit(1);
+    live(&id).set_silent(true);
+    live(&id).tell_silence();
+    f.ctl.borrow_mut().host_wake();
+    assert_eq!(got.borrow().len(), 1);
 }

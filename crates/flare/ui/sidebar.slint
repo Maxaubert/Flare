@@ -1,25 +1,29 @@
 // The tab sidebar (Task 21): PT TabSidebar.tsx. One card per tab, an icon band at its left,
 // the name over its folder, the ring or X at its end; a find box above, a New tab button below,
 // a grip on its right edge. Every edge between surfaces is a whole device pixel (Px).
-import { Theme, Px, Motion } from "theme.slint";
+import { Theme, Px, Motion, GitInk, SurfaceInk } from "theme.slint";
 import { Glyphs } from "glyphs.slint";
-import { TabRow, PluginRow } from "types.slint";
+import { TabRow, PluginRow, QuickRow, QuickAi, QuickAccount } from "types.slint";
 import { MarkRing, MarkBar, AgentIcon } from "tabmark.slint";
 import { LoadingRing } from "tabs.slint";
 import { DecorPill, PluginChip } from "decor.slint";
 import { PluginSections } from "plugin_sections.slint";
+import { QuickViewCard } from "quick_view.slint";
+import { TipKind } from "tip.slint";
 
 // One 46 px slot of the column; the visible card moves inside it by the carry offset.
 component SideRow inherits Rectangle {
     in property <TabRow> tab;
     in property <int> index;
     in property <bool> carrying;
+    // The sidebar is collapsed (it slides over the terminal): no git marks (rule 1532).
+    in property <bool> collapsed;
     callback press(length /*pointer y, window*/);
     callback drag-moved(length);
     callback drag-released();
     callback closed();
     callback tab-menu(length, length);
-    callback tip(string, length, length, length, length);
+    callback tip(string, length, length, length, length, TipKind);
     // A plugin's hover button (plugins phase 4) was clicked: its place, 0 or 1.
     callback hover-action(int);
 
@@ -46,6 +50,22 @@ component SideRow inherits Rectangle {
     // Where the card's 8 px corner curve ends on the bar's bottom device row, rounded up to a whole device pixel.
     // The software renderer ignores a clip's border-radius, so the Bar starts and ends here instead of
     // being clipped by the corner: no bar pixel ever lies outside the rounded card, in either renderer.
+    // Git marks (rule 1532): each shows when it and every more urgent mark fit beside the WHOLE name (the name keeps
+    // priority), so whole marks drop, least urgent first, and a count is never cut. The same sum as git_marks::fit.
+    // Push ranks 3 and pull 2; the pull request's rank comes with it (1 open, 4 merged, 5 checks failed).
+    property <length> git-gap: 6px;
+    property <length> git-room: name-col.width - name-probe.preferred-width;
+    property <length> w-push: root.tab.git-push != "" ? push-probe.preferred-width + root.git-gap : 0px;
+    property <length> w-pull: root.tab.git-pull != "" ? pull-probe.preferred-width + root.git-gap : 0px;
+    property <length> w-pr: root.tab.git-pr != "" ? pr-probe.preferred-width + root.git-gap : 0px;
+    property <int> pr-rank: root.tab.git-pr-rank;
+    property <bool> git-on: !root.collapsed && !root.tab.settings;
+    out property <bool> push-shown: root.git-on && root.w-push > 0
+        && root.w-push + (root.pr-rank >= 3 ? root.w-pr : 0px) <= root.git-room;
+    out property <bool> pull-shown: root.git-on && root.w-pull > 0
+        && root.w-pull + root.w-push + (root.pr-rank >= 2 ? root.w-pr : 0px) <= root.git-room;
+    out property <bool> pr-shown: root.git-on && root.w-pr > 0
+        && root.w-pr + (root.pr-rank <= 3 ? root.w-push : 0px) + (root.pr-rank <= 2 ? root.w-pull : 0px) <= root.git-room;
     property <float> inset-css: 8 - Math.sqrt(64 - Math.pow(8 - 0.5 / Px.scale, 2));
     property <length> bar-inset: Math.ceil(root.inset-css * Px.scale) / Px.scale * 1px;
     height: 46px;
@@ -58,14 +78,14 @@ component SideRow inherits Rectangle {
         border-radius: 8px;
         clip: true;
         background: root.tab.active ? Theme.accent-hi.with-alpha(0.14)
-            : (root.hov ? Theme.text.with-alpha(0.06) : Theme.text.with-alpha(0.03));
+            : (root.hov ? SurfaceInk.card-hover : SurfaceInk.card);
 
         ta := TouchArea {
             mouse-cursor: root.carrying ? MouseCursor.grabbing : MouseCursor.default;
             pointer-event(e) => {
                 if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
                     root.left-held = true;
-                    root.tip("", 0px, 0px, 0px, 0px);
+                    root.tip("", 0px, 0px, 0px, 0px, TipKind.icon);
                     root.press(self.mouse-y + card.absolute-position.y);
                 } else if (e.kind == PointerEventKind.up) {
                     if (e.button == PointerEventButton.left) {
@@ -86,19 +106,20 @@ component SideRow inherits Rectangle {
             changed has-hover => {
                 if (self.has-hover && !self.pressed) {
                     root.tip(root.tab.tip != "" ? root.tab.tip : root.tab.label,
-                        card.absolute-position.x, card.absolute-position.y, card.width, card.height);
+                        card.absolute-position.x, card.absolute-position.y, card.width, card.height, TipKind.name);
                 } else if (!self.has-hover && !xta.has-hover) {
-                    root.tip("", 0px, 0px, 0px, 0px);
+                    root.tip("", 0px, 0px, 0px, 0px, TipKind.icon);
                 }
             }
         }
 
-        // The icon band: a square the card's height, a shade lighter than the card.
+        // The icon band: a square the card's height, a shade lighter than the card. The chosen card is the accent
+        // tint, not the Surface, so its band stays the text over that tint (rule 1705).
         Rectangle {
             x: 0px;
             width: 46px;
             height: 46px;
-            background: Theme.text.with-alpha(0.05);
+            background: root.tab.active ? Theme.text.with-alpha(0.05) : SurfaceInk.band;
             AgentIcon {
                 x: (46px - 18px) / 2;
                 y: (46px - 18px) / 2;
@@ -108,8 +129,37 @@ component SideRow inherits Rectangle {
             }
         }
 
+        // The git marks' measures (rule 1532): never drawn and never in a layout, so a mark's own width never decides
+        // whether it is laid out (that would loop).
+        Rectangle {
+            width: 0px;
+            height: 0px;
+            opacity: 0;
+            name-probe := Text {
+                text: root.tab.label;
+                font-size: 13px;
+                font-weight: root.tab.active ? 600 : 400;
+                font-family: Theme.font-ui;
+            }
+            push-probe := Text {
+                text: root.tab.git-push;
+                font-size: 11.5px;
+                font-family: Theme.font-ui;
+            }
+            pull-probe := Text {
+                text: root.tab.git-pull;
+                font-size: 11.5px;
+                font-family: Theme.font-ui;
+            }
+            pr-probe := Text {
+                text: root.tab.git-pr;
+                font-size: 11.5px;
+                font-family: Theme.font-ui;
+            }
+        }
+
         // The name over the folder it sits in.
-        VerticalLayout {
+        name-col := VerticalLayout {
             x: 56px;
             y: 0px;
             width: max(0px, card.width - 56px - 8px - root.end-w - 10px - (pill.width > 0 ? pill.width + 6px : 0px)
@@ -118,13 +168,41 @@ component SideRow inherits Rectangle {
             alignment: center;
             padding-top: 4px;
             padding-bottom: 4px;
-            Text {
-                text: root.tab.label;
-                color: Theme.side-text;
-                font-size: 13px;
-                font-weight: root.tab.active ? 600 : 400;
-                font-family: Theme.font-ui;
-                overflow: elide;
+            // The name, then the git marks right after it (take A of the approved mockup, rule 1532): plain text in
+            // the folder's dim ink, the pull request red when its checks failed and purple when merged.
+            HorizontalLayout {
+                alignment: start;
+                spacing: root.git-gap;
+                Text {
+                    text: root.tab.label;
+                    color: Theme.side-text;
+                    font-size: 13px;
+                    font-weight: root.tab.active ? 600 : 400;
+                    font-family: Theme.font-ui;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                if root.push-shown: Text {
+                    text: root.tab.git-push;
+                    color: Theme.side-dim;
+                    font-size: 11.5px;
+                    font-family: Theme.font-ui;
+                    vertical-alignment: center;
+                }
+                if root.pull-shown: Text {
+                    text: root.tab.git-pull;
+                    color: Theme.side-dim;
+                    font-size: 11.5px;
+                    font-family: Theme.font-ui;
+                    vertical-alignment: center;
+                }
+                if root.pr-shown: Text {
+                    text: root.tab.git-pr;
+                    color: root.tab.git-pr-tone == 1 ? GitInk.failed : root.tab.git-pr-tone == 2 ? GitInk.merged : Theme.side-dim;
+                    font-size: 11.5px;
+                    font-family: Theme.font-ui;
+                    vertical-alignment: center;
+                }
             }
             // A remote tab's machine (remote sessions PR 7, owner pick Vertical 4): its system's logo before the folder.
             if !root.tab.settings && root.tab.folder != "": HorizontalLayout {
@@ -187,7 +265,7 @@ component SideRow inherits Rectangle {
             off: root.tab.hov1-off;
             ink: Theme.side-text;
             clicked => { root.hover-action(0); }
-            tip(t, x, y, w, h) => { root.tip(t, x, y, w, h); }
+            tip(t, x, y, w, h, tk) => { root.tip(t, x, y, w, h, tk); }
         }
         hb2 := PluginChip {
             x: hb1.x + 22px + 3px;
@@ -200,7 +278,7 @@ component SideRow inherits Rectangle {
             off: root.tab.hov2-off;
             ink: Theme.side-text;
             clicked => { root.hover-action(1); }
-            tip(t, x, y, w, h) => { root.tip(t, x, y, w, h); }
+            tip(t, x, y, w, h, tk) => { root.tip(t, x, y, w, h, tk); }
         }
 
         // The end: the loading ring or the mark ring when there is one, and the X.
@@ -288,6 +366,36 @@ export component TabSidebar inherits Rectangle {
     in property <[PluginRow]> plugin-rows;
     out property <length> sections-y: sec-box.absolute-position.y;
     out property <length> sections-h: sec-box.height;
+    // The quick view (issue #354, rules 1403 to 1405): its rows and their height (from the glue), whether the glue
+    // shows it (the switch, the vertical layout and a ticked item), its accessible name and whether its popover is
+    // open. Collapsed, it never shows. Its place in the window anchors the popover.
+    in property <[QuickRow]> quick-rows;
+    in property <length> quick-content-h;
+    in property <bool> quick-shown;
+    in property <string> quick-label;
+    in property <bool> quick-open;
+    in property <[QuickAi]> quick-ais;
+    in property <int> quick-ai-sel: -1;
+    in property <length> quick-strip-y;
+    callback quick-ai-picked(string);
+    in property <length> quick-account-y: -1px;
+    in property <QuickAccount> quick-account;
+    in property <bool> quick-account-open;
+    callback quick-account-clicked(length, length, length, length);
+    callback quick-ai-tip(string, length, length, length, length, TipKind);
+    property <bool> quick-on: root.quick-shown && !root.collapsed && root.quick-rows.length > 0;
+    out property <bool> quick-visible: root.quick-on;
+    out property <length> quick-x: quick.absolute-position.x;
+    out property <length> quick-y: quick.absolute-position.y;
+    out property <length> quick-w: quick.width;
+    out property <length> quick-h: quick.height;
+    out property <length> list-h: flick.height;
+    out property <length> list-scroll: flick.content-y;
+    out property <length> list-content-h: flick.content-height;
+    out property <bool> quick-has-focus: quick.has-focus;
+    out property <bool> quick-ring: quick.ring;
+    callback quick-clicked();
+    public function focus-quick() { quick.focus-card(); }
     out property <bool> find-has-focus: find-input.has-focus;
     out property <length> slot-width: collapsed ? 0px : side-width;
     out property <length> slot-visual: slot.width;
@@ -305,7 +413,7 @@ export component TabSidebar inherits Rectangle {
     callback find-escape();
     callback grip-moved(length);
     callback grip-released(length);
-    callback tip(string, length, length, length, length);
+    callback tip(string, length, length, length, length, TipKind);
     callback hover-action(string, int);
     callback plugin-fold(string);
     callback plugin-header-menu(string, length, length);
@@ -437,7 +545,14 @@ export component TabSidebar inherits Rectangle {
                         index: i;
                         visible: row.kept;
                         height: row.kept ? 46px : 0px;
+                        // A row cut by the list's foot (it scrolls on under the quick view card, the plugin sections or
+                        // the foot) fades out as it goes: fully drawn while it fits, gone once it is past the edge.
+                        // Opacity, not a painted gradient, so a wallpaper behind the sidebar still shows through.
+                        opacity: self.height > 0
+                            ? clamp(1 + (flick.height - (self.y + flick.content-y + self.height)) / self.height, 0, 1)
+                            : 1;
                         carrying: root.carrying;
+                        collapsed: root.collapsed;
                         press(y) => {
                             root.press(row.id, i, y, rows-col.absolute-position.y,
                                 flick.absolute-position.y, flick.absolute-position.y + flick.height);
@@ -446,7 +561,7 @@ export component TabSidebar inherits Rectangle {
                         drag-released => { root.drag-released(); }
                         closed => { root.closed(row.id); }
                         tab-menu(x, y) => { root.tab-menu(row.id, x, y); }
-                        tip(t, x, y, w, h) => { root.tip(t, x, y, w, h); }
+                        tip(t, x, y, w, h, tk) => { root.tip(t, x, y, w, h, tk); }
                         hover-action(n) => { root.hover-action(row.id, n); }
                     }
                 }
@@ -473,8 +588,38 @@ export component TabSidebar inherits Rectangle {
                         fold(s) => { root.plugin-fold(s); }
                         header-menu(s, x, y) => { root.plugin-header-menu(s, x, y); }
                         item(s, i, b) => { root.plugin-item(s, i, b); }
-                        tip(t, x, y, w, h) => { root.tip(t, x, y, w, h); }
+                        tip(t, x, y, w, h, tk) => { root.tip(t, x, y, w, h, tk); }
                     }
+                }
+            }
+
+            // The quick view (rule 1403): a fixed-height item between the plugin sections and the foot, so the tab list
+            // keeps the stretch and the sections keep their 45 percent. 4 above the card, 8 below it. A tall card
+            // (many items ticked) takes at most half of what the find box, the sections and the foot leave, and
+            // scrolls inside, so the tab list always keeps the other half.
+            quick-box := Rectangle {
+                height: root.quick-on ? Px.snap(quick.want-h) + 4px + 8px : 0px;
+                visible: root.quick-on;
+                quick := QuickViewCard {
+                    x: 8px;
+                    y: 4px;
+                    width: parent.width - 16px;
+                    height: Px.snap(self.want-h);
+                    rows: root.quick-rows;
+                    content-h: root.quick-content-h;
+                    max-h: Px.snap(max(40px, (root.height - 50px - 51px - 12px - sec-box.height) / 2));
+                    open: root.quick-open;
+                    label: root.quick-label;
+                    ais: root.quick-ais;
+                    ai-sel: root.quick-ai-sel;
+                    strip-y: root.quick-strip-y;
+                    account-y: root.quick-account-y;
+                    account: root.quick-account;
+                    account-open: root.quick-account-open;
+                    account-clicked(x, y, w, h) => { root.quick-account-clicked(x, y, w, h); }
+                    clicked => { root.quick-clicked(); }
+                    ai-picked(id) => { root.quick-ai-picked(id); }
+                    tip(t, x, y, w, h, tk) => { root.quick-ai-tip(t, x, y, w, h, tk); }
                 }
             }
 
@@ -548,9 +693,9 @@ export component TabSidebar inherits Rectangle {
                         }
                         changed has-hover => {
                             if (self.has-hover) {
-                                root.tip(root.new-tab-title, self.absolute-position.x, self.absolute-position.y, self.width, self.height);
+                                root.tip(root.new-tab-title, self.absolute-position.x, self.absolute-position.y, self.width, self.height, TipKind.icon);
                             } else {
-                                root.tip("", 0px, 0px, 0px, 0px);
+                                root.tip("", 0px, 0px, 0px, 0px, TipKind.icon);
                             }
                         }
                     }
@@ -591,9 +736,9 @@ export component TabSidebar inherits Rectangle {
                             }
                             changed has-hover => {
                                 if (self.has-hover) {
-                                    root.tip(root.folder-title, self.absolute-position.x, self.absolute-position.y, self.width, self.height);
+                                    root.tip(root.folder-title, self.absolute-position.x, self.absolute-position.y, self.width, self.height, TipKind.icon);
                                 } else {
-                                    root.tip("", 0px, 0px, 0px, 0px);
+                                    root.tip("", 0px, 0px, 0px, 0px, TipKind.icon);
                                 }
                             }
                         }
@@ -695,6 +840,32 @@ export component TabSidebarPreview inherits Window {
     in property <string> new-tab-title: "New tab (Ctrl+T)";
     in property <bool> folder-open;
     in property <[PluginRow]> plugin-rows;
+    in property <[QuickRow]> quick-rows;
+    in property <length> quick-content-h;
+    in property <bool> quick-shown;
+    in property <string> quick-label;
+    in property <bool> quick-open;
+    in property <[QuickAi]> quick-ais;
+    in property <int> quick-ai-sel: -1;
+    in property <length> quick-strip-y;
+    callback quick-ai-picked(string);
+    in property <length> quick-account-y: -1px;
+    in property <QuickAccount> quick-account;
+    in property <bool> quick-account-open;
+    callback quick-account-clicked(length, length, length, length);
+    callback quick-ai-tip(string, length, length, length, length, TipKind);
+    out property <bool> quick-visible: sb.quick-visible;
+    out property <length> quick-x: sb.quick-x;
+    out property <length> quick-y: sb.quick-y;
+    out property <length> quick-w: sb.quick-w;
+    out property <length> quick-h: sb.quick-h;
+    out property <length> list-h: sb.list-h;
+    out property <length> list-scroll: sb.list-scroll;
+    out property <length> list-content-h: sb.list-content-h;
+    out property <bool> quick-has-focus: sb.quick-has-focus;
+    out property <bool> quick-ring: sb.quick-ring;
+    callback quick-clicked();
+    public function focus-quick() { sb.focus-quick(); }
     out property <length> sections-y: sb.sections-y;
     out property <length> sections-h: sb.sections-h;
     out property <bool> find-has-focus: sb.find-has-focus;
@@ -715,7 +886,7 @@ export component TabSidebarPreview inherits Window {
     callback find-escape();
     callback grip-moved(length);
     callback grip-released(length);
-    callback tip(string, length, length, length, length);
+    callback tip(string, length, length, length, length, TipKind);
     callback hover-action(string, int);
     callback plugin-fold(string);
     callback plugin-header-menu(string, length, length);
@@ -741,6 +912,21 @@ export component TabSidebarPreview inherits Window {
         new-tab-title: root.new-tab-title;
         folder-open: root.folder-open;
         plugin-rows: root.plugin-rows;
+        quick-rows: root.quick-rows;
+        quick-content-h: root.quick-content-h;
+        quick-shown: root.quick-shown;
+        quick-label: root.quick-label;
+        quick-open: root.quick-open;
+        quick-ais: root.quick-ais;
+        quick-ai-sel: root.quick-ai-sel;
+        quick-strip-y: root.quick-strip-y;
+        quick-ai-picked(id) => { root.quick-ai-picked(id); }
+        quick-account-y: root.quick-account-y;
+        quick-account: root.quick-account;
+        quick-account-open: root.quick-account-open;
+        quick-account-clicked(x, y, w, h) => { root.quick-account-clicked(x, y, w, h); }
+        quick-ai-tip(t, x, y, w, h, tk) => { root.quick-ai-tip(t, x, y, w, h, tk); }
+        quick-clicked => { root.quick-clicked(); }
         hover-action(id, n) => { root.hover-action(id, n); }
         plugin-fold(s) => { root.plugin-fold(s); }
         plugin-header-menu(s, x, y) => { root.plugin-header-menu(s, x, y); }
@@ -757,6 +943,6 @@ export component TabSidebarPreview inherits Window {
         find-escape => { root.find-escape(); }
         grip-moved(w) => { root.grip-moved(w); }
         grip-released(w) => { root.grip-released(w); }
-        tip(t, x, y, w, h) => { root.tip(t, x, y, w, h); }
+        tip(t, x, y, w, h, tk) => { root.tip(t, x, y, w, h, tk); }
     }
 }

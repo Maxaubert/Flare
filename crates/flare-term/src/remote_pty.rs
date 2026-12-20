@@ -83,6 +83,27 @@ struct LiveInner {
     convo_want: std::sync::atomic::AtomicBool,
     convo: Mutex<(u64, Vec<ConvoLine>)>,
     retake: std::sync::atomic::AtomicBool,
+    /// Whether the tab's machine answers (rules 1613 to 1615).
+    silence: Mutex<Silence>,
+}
+
+/// What the watch over the remote machines says of a tab's machine.
+#[derive(Default)]
+struct Silence {
+    silent: bool,
+    /// What the window has not taken yet.
+    news: SilenceNews,
+    /// The line that says so is in the terminal: the link draws the host's screen anew once the host answers.
+    line: bool,
+}
+
+/// What the window takes of it ([`RemoteLive::take_silence`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SilenceNews {
+    /// The machine stopped answering: the tab's marks are old.
+    pub news: bool,
+    /// It has been silent for long: one notification, on this tab for all of the machine's.
+    pub tell: bool,
 }
 
 /// One line of a remote tab's fitted conversation view (remote sessions PR 7): who said it (`user`, `assistant`,
@@ -144,6 +165,7 @@ pub enum ErrandFail {
 
 type FetchDone = Box<dyn FnOnce(Result<Fetched, ErrandFail>) + Send>;
 type PutDone = Box<dyn FnOnce(Result<Vec<String>, ErrandFail>) + Send>;
+type CompactDone = Box<dyn FnOnce(Result<String, ErrandFail>) + Send>;
 
 /// File work a remote tab's link does between its polls, on its own worker (rule 34): the window asks, the link answers
 /// through `done` (on the link's thread: `done` posts to the window).
@@ -159,6 +181,9 @@ pub enum Errand {
         folders: Vec<UploadFolder>,
         done: PutDone,
     },
+    /// Ask the host to compact the tab's Claude (rule 1581): its own runner types `/compact` only into an idle Claude's
+    /// empty prompt box. `done` gets the host's word (`ok`, `busy`, `not_claude`). Nothing is typed from this end.
+    Compact { done: CompactDone },
 }
 
 impl Errand {
@@ -167,6 +192,7 @@ impl Errand {
         match self {
             Errand::Fetch { done, .. } => done(Err(why)),
             Errand::Put { done, .. } => done(Err(why)),
+            Errand::Compact { done } => done(Err(why)),
         }
     }
 }
@@ -191,6 +217,11 @@ pub struct HostStatus {
     /// The tab's folder as the host's shell names it (`C:\Users\Admin`), once it is a safe path: the viewer's tab
     /// takes it, so a tab opened in the host's home (`~`) shows its real folder (rule 1279).
     pub folder: Option<String>,
+    /// How full the tab's Claude context is on the host, 0 to 100, while the host knows it (rule 1581).
+    pub context: Option<u8>,
+    /// The host answers `remote.compact` (rule 1581): its status carries `context`, null or not. An older host has
+    /// neither, and its tabs get no Compact row.
+    pub compact: bool,
 }
 
 /// What a remote tab has reached, shared by its link (which writes it) and the window (which saves it in `tabs.json`):
@@ -251,6 +282,49 @@ impl RemoteLive {
     /// The link heard a new status of the tab from the host (it keeps only the newest until the window takes it).
     pub fn set_status(&self, s: HostStatus) {
         *lk(&self.0.status) = Some(s);
+    }
+
+    /// The tab's machine stopped answering (rule 1613), or answers again (rule 1615). True when that is a change. A status
+    /// the window has not taken yet is from before the silence, so it goes.
+    pub fn set_silent(&self, silent: bool) -> bool {
+        let mut s = lk(&self.0.silence);
+        if s.silent == silent {
+            return false;
+        }
+        s.silent = silent;
+        if silent {
+            s.news.news = true;
+            lk(&self.0.status).take();
+        } else {
+            s.news = SilenceNews::default();
+        }
+        true
+    }
+
+    /// Whether the tab's machine does not answer now.
+    pub fn silent(&self) -> bool {
+        lk(&self.0.silence).silent
+    }
+
+    /// The machine has been silent for long and this tab carries the one notification (rule 1614).
+    pub fn tell_silence(&self) {
+        lk(&self.0.silence).news.tell = true;
+    }
+
+    /// What the window has not taken yet of its machine's silence (the UI thread, at each wake).
+    pub fn take_silence(&self) -> SilenceNews {
+        std::mem::take(&mut lk(&self.0.silence).news)
+    }
+
+    /// The line about the silence is in the tab's terminal (rule 1613): its screen is to be drawn anew. Said after the
+    /// line, and said again by a link that took it and could not draw.
+    pub fn want_redraw(&self) {
+        lk(&self.0.silence).line = true;
+    }
+
+    /// Whether the screen is to be drawn anew, taken (the link's worker, when the host answers; rule 1615).
+    pub fn take_redraw(&self) -> bool {
+        std::mem::take(&mut lk(&self.0.silence).line)
     }
 
     /// The host's status the window has not taken yet, taken (the UI thread, at each wake).
@@ -460,6 +534,18 @@ impl RemoteIo {
                 .0;
         }
         if f.closed {
+            return;
+        }
+        f.held += bytes.len();
+        f.chunks.push_back(bytes.to_vec());
+        drop(f);
+        self.feed_cv.notify_all();
+    }
+
+    /// [`RemoteIo::push_output`] for a thread that must not wait: text for a reader that is far behind is dropped.
+    pub fn try_push_output(&self, bytes: &[u8]) {
+        let mut f = lk(&self.feed);
+        if bytes.is_empty() || f.closed || f.held >= FEED_MAX {
             return;
         }
         f.held += bytes.len();
@@ -1822,7 +1908,7 @@ mod tests {
             .iter()
             .map(|e| match e {
                 Errand::Put { files, .. } => files[0].name.clone(),
-                Errand::Fetch { .. } => String::new(),
+                Errand::Fetch { .. } | Errand::Compact { .. } => String::new(),
             })
             .collect();
         assert_eq!(names, ["a", "b"]);

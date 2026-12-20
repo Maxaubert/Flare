@@ -112,6 +112,36 @@ pub fn theme_agent_colours(
     }
 }
 
+/// The quick view's amber where the theme's yellow cannot serve (the approved mockup's, issue #354).
+pub const WARN_AMBER: &str = "#f0a934";
+
+/// The sidebar quick view's two tones (rule 1406): `warn` from 80 % and `danger` from 95 %, as (warn, danger).
+/// Danger is the Failed mark's red (the theme's red, else the plain one); warn is the theme's yellow, else the amber.
+/// Both are small text and fills on the sidebar, so each is held to 4.5:1 on `ground` (the flat sidebar), and warn
+/// must read apart from danger. Takes the ground, not the chrome tokens: `chrome_tokens` calls this.
+pub fn quick_tones(theme: &TermTheme, ground: &str) -> (String, String) {
+    const INK_FLOOR: f64 = 4.5;
+    let held = |c: Option<&str>, fallback: &str| {
+        ensure_contrast(
+            &normalize_color(c.unwrap_or(""), fallback),
+            ground,
+            INK_FLOOR,
+        )
+    };
+    let danger = held(theme.red(), FAILED_RED);
+    let tries = [
+        held(theme.ansi_at(crate::ansi::idx::YELLOW), WARN_AMBER),
+        held(Some(WARN_AMBER), WARN_AMBER),
+        held(theme.ansi_at(crate::ansi::idx::BRIGHT_YELLOW), WARN_AMBER),
+    ];
+    let warn = tries
+        .iter()
+        .find(|c| marks_apart(c, &danger))
+        .cloned()
+        .unwrap_or_else(|| tries[1].clone());
+    (warn, danger)
+}
+
 /// Hue (degrees) and saturation (0 to 1) of a colour; grey for an unparseable one (PT `hueSat`).
 fn hue_sat(hex: &str) -> (f64, f64) {
     match parse_colour(hex) {
@@ -170,6 +200,43 @@ mod tests {
     fn colours(id: &str) -> AgentColours {
         let p = preset(id);
         theme_agent_colours(&resolve_preset(p), p.accent, None, None)
+    }
+
+    /// Rule 1406: on every preset the quick view's warn and danger read on the sidebar at 4.5:1 and apart from each
+    /// other, and they are the tokens the chrome publishes.
+    #[test]
+    fn the_quick_view_tones_read_on_the_sidebar_of_every_preset() {
+        for p in presets() {
+            let tokens = chrome_tokens(
+                &resolve_preset(p),
+                p.accent,
+                WindowEdges::Hairline,
+                None,
+                None,
+            );
+            let side = crate::colour_contrast::composite(
+                &tokens.vars["--p-secondary"],
+                &tokens.vars["--p-bg-solid"],
+            );
+            let (warn, danger) = (&tokens.extra["--f-warn"], &tokens.extra["--f-danger"]);
+            assert!(
+                contrast_ratio(warn, &side) >= 4.49,
+                "{}: warn {warn} on {side}",
+                p.id
+            );
+            assert!(
+                contrast_ratio(danger, &side) >= 4.49,
+                "{}: danger {danger} on {side}",
+                p.id
+            );
+            assert!(marks_apart(warn, danger), "{}: {warn} and {danger}", p.id);
+            assert_eq!(
+                (warn.clone(), danger.clone()),
+                quick_tones(&resolve_preset(p), &side),
+                "{}",
+                p.id
+            );
+        }
     }
 
     #[test]

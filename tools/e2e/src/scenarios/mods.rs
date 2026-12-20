@@ -33,9 +33,9 @@ use super::mini_app::{say, until_says};
 use super::web::{script, state};
 use crate::ctx::{App, Ctx, Launch};
 
-/// How many tools flare-mcp lists before any mod's (`flare_mcp`'s own list): 24 built in, and the 12 device tools
+/// How many tools flare-mcp lists before any mod's (`flare_mcp`'s own list): 25 built in, and the 12 device tools
 /// (device panel PR 5), which `--e2e` lists because its fake device source makes the device panel work.
-const BUILT_IN_TOOLS: usize = 36;
+const BUILT_IN_TOOLS: usize = 37;
 
 const SAMPLE: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -303,7 +303,7 @@ fn first_run(ctx: &mut Ctx, app: &mut App, exe: &Path, profile: &Path) -> Result
     );
     ctx.ok(
         row(app, "plugins-folder")["rect"].is_object(),
-        "the Open plugins folder row is there",
+        "the Open folder row is there",
     );
 
     // Off: the agent has no mod tool.
@@ -707,7 +707,7 @@ fn second_run(ctx: &mut Ctx, app: &mut App, exe: &Path, profile: &Path) -> Resul
         say["on"] == json!(false)
             && say["sub"]
                 .as_str()
-                .is_some_and(|t| t.contains("Asks for new permissions")),
+                .is_some_and(|t| t.contains("Needs new permissions")),
         format!("the Mods page says it needs to be switched on again ({say})"),
     );
     // Switching it on approves the new list.

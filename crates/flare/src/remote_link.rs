@@ -34,6 +34,7 @@
 //! the quit (rule 28).
 
 use crate::remote_timing::LinkWatch;
+use crate::remote_wheel::WheelPace;
 use base64::Engine as _;
 use flare_ctl::framing::Wire;
 use flare_ctl::remote::{
@@ -91,6 +92,11 @@ pub trait Link: Send {
         params: Value,
         timeout: Duration,
     ) -> Result<Value, LinkError>;
+
+    /// The host's system, as its `remote.hello` named it; None from an older host, which names none (rule 1616).
+    fn host_os(&self) -> Option<Os> {
+        None
+    }
 }
 
 /// Starts links. BLOCKING (it starts ssh and waits for `remote.hello`): only a tab's worker calls it.
@@ -102,11 +108,23 @@ pub trait Connector: Send + Sync {
 pub struct ClientLink<W: Wire> {
     client: Client<W>,
     child: Option<std::process::Child>,
+    os: Option<Os>,
 }
 
 impl<W: Wire> ClientLink<W> {
     pub fn new(client: Client<W>, child: Option<std::process::Child>) -> Self {
-        Self { client, child }
+        Self {
+            client,
+            child,
+            os: None,
+        }
+    }
+
+    /// `remote.hello`: what the host answered, its system kept for [`Link::host_os`] (rule 1616).
+    fn greet(&mut self) -> Result<RemoteHelloInfo, LinkError> {
+        let info = hello_info(&mut self.client)?;
+        self.os = crate::machines::os_of_hello(&info.os);
+        Ok(info)
     }
 }
 
@@ -118,6 +136,10 @@ impl<W: Wire + Send> Link for ClientLink<W> {
         timeout: Duration,
     ) -> Result<Value, LinkError> {
         self.client.call(method, params, timeout).map_err(of_client)
+    }
+
+    fn host_os(&self) -> Option<Os> {
+        self.os
     }
 }
 
@@ -381,7 +403,7 @@ fn start_link(argv: &[String]) -> Result<(ClientLink<StdioWire>, RemoteHelloInfo
         }
     };
     let mut link = ClientLink::new(Client::new(wire), Some(child));
-    match hello_info(&mut link.client) {
+    match link.greet() {
         Ok(info) => Ok((link, info)),
         // A link that never came up says what ssh said: its last lines, once it ended (a moment at most).
         Err(LinkError::Down(m)) => {
@@ -438,12 +460,6 @@ impl Connector for SshConnector {
 /// answered (Settings > Machines checks a link with it, remote sessions PR 7). The ssh child ends with the link.
 pub fn hello_over(argv: &[String]) -> Result<RemoteHelloInfo, LinkError> {
     start_link(argv).map(|(_, info)| info)
-}
-
-/// `remote.hello` over a fresh client (the tests' links).
-#[cfg(test)]
-pub fn hello<W: Wire>(c: &mut Client<W>) -> Result<(), LinkError> {
-    hello_info(c).map(|_| ())
 }
 
 /// `remote.hello` over a fresh client, and what the host answered.
@@ -964,6 +980,8 @@ pub struct Timing {
     pub attach_patience: Duration,
     /// The oldest typing kept while the link is down and sent after the next attach (rule 1210).
     pub typing_kept: Duration,
+    /// When a machine that does not answer is said to be silent (rules 1613 and 1614).
+    pub silence: crate::remote_silence::Times,
 }
 
 /// The most typing kept while the link is down, in the bytes `remote.input` counts (rule 1210).
@@ -985,6 +1003,7 @@ impl Default for Timing {
             attach_retry: Duration::from_millis(250),
             attach_patience: Duration::from_secs(10),
             typing_kept: Duration::from_secs(30),
+            silence: crate::remote_silence::Times::default(),
         }
     }
 }
@@ -1000,6 +1019,10 @@ pub struct RemoteSpawner {
     timing: Timing,
     /// Wakes the window when a tab's link heard a new status from the host (remote sessions PR 4).
     wake: Option<Wake>,
+    /// Sees that a machine stopped answering, whatever its tabs' links wait for (rule 1613).
+    silence: Arc<crate::remote_silence::Watch>,
+    /// This machine is a PC: the wheel of a Mac's Claude scrolls as one here would (rule 1616).
+    pc: bool,
 }
 
 /// Wakes the UI thread (the window's `HostWake`).
@@ -1011,11 +1034,22 @@ impl RemoteSpawner {
             connector,
             timing,
             wake: None,
+            silence: crate::remote_silence::Watch::new(timing.silence, None),
+            pc: cfg!(windows),
         }
+    }
+
+    /// The tests' viewer, the same on every system they run on.
+    #[cfg(test)]
+    pub fn on_a_pc(mut self, pc: bool) -> Self {
+        self.pc = pc;
+        self
     }
 
     /// The window is woken when a remote tab's status changes on the host.
     pub fn with_wake(mut self, wake: Wake) -> Self {
+        self.silence =
+            crate::remote_silence::Watch::new(self.timing.silence, Some(Arc::clone(&wake)));
         self.wake = Some(wake);
         self
     }
@@ -1027,6 +1061,7 @@ impl PtySpawner for RemoteSpawner {
         let remote = spec.remote.clone().ok_or("not a remote tab")?;
         let io = RemoteIo::new();
         let pty = RemotePty::new(Arc::clone(&io));
+        let seat = self.silence.join(&remote.machine, &remote.live, &io);
         let worker = Worker {
             connector: Arc::clone(&self.connector),
             t: self.timing,
@@ -1048,7 +1083,11 @@ impl PtySpawner for RemoteSpawner {
             styled_on: true,
             mouse_on: true,
             pace: MotionPace::default(),
+            pc: self.pc,
+            agent: None,
+            wheel: WheelPace::default(),
             watch: Arc::new(Mutex::new(LinkWatch::new(Instant::now()))),
+            seat,
         };
         std::thread::Builder::new()
             .name("flare-remote-link".into())
@@ -1118,17 +1157,25 @@ struct Worker {
     mouse_on: bool,
     /// The pace of the tab's mouse motion (rule 1317).
     pace: MotionPace,
+    /// This machine is a PC, the agent the host last named in this tab on this link, and the tab's wheel (rule 1616).
+    pc: bool,
+    agent: Option<String>,
+    wheel: WheelPace,
     /// The link's timings and call budget (rule 1392), shared with the [`Watched`] link that records every call.
     watch: Arc<Mutex<LinkWatch>>,
+    /// The tab's place in the watch over the machines: its link counts the answers it gets there (rule 1613).
+    seat: crate::remote_silence::Seat,
 }
 
 /// How long the status and conversation polls wait at most while a key waits for its echo (rule 1392).
 pub const PUT_OFF_MAX: Duration = Duration::from_millis(500);
 
-/// A link whose every call is timed into the tab's [`LinkWatch`] (rule 1392).
+/// A link whose every call is timed into the tab's [`LinkWatch`] (rule 1392), and whose answers count for its machine
+/// (rule 1613).
 struct Watched {
     link: Box<dyn Link>,
     watch: Arc<Mutex<LinkWatch>>,
+    answers: Arc<std::sync::atomic::AtomicU64>,
 }
 
 fn watch_of(w: &Mutex<LinkWatch>) -> std::sync::MutexGuard<'_, LinkWatch> {
@@ -1144,9 +1191,17 @@ impl Link for Watched {
     ) -> Result<Value, LinkError> {
         let t = Instant::now();
         let r = self.link.call(method, params, timeout);
+        if crate::remote_silence::is_answer(&r) {
+            self.answers
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
         let now = Instant::now();
         watch_of(&self.watch).call(method, now.saturating_duration_since(t), now);
         r
+    }
+
+    fn host_os(&self) -> Option<Os> {
+        self.link.host_os()
     }
 }
 
@@ -1503,6 +1558,7 @@ impl Worker {
                 Box::new(Watched {
                     link: l,
                     watch: Arc::clone(&self.watch),
+                    answers: self.seat.answers(),
                 })
             }
             Err(e) => {
@@ -1532,6 +1588,8 @@ impl Worker {
         // A new link asks again whether its host takes mouse intents; a motion held for the old one is gone (rule 1317).
         self.mouse_on = true;
         self.pace.clear();
+        self.agent = None;
+        self.wheel.clear();
         if let Some(step) = self.attach(link, tab) {
             return step;
         }
@@ -1556,12 +1614,18 @@ impl Worker {
         {
             return self.failed(e);
         }
-        let caught = if self.fresh {
+        // Rule 1615: after a silence the host's screen is drawn anew, over the line that said so, and before anything the
+        // link says below.
+        let redraw = live.take_redraw();
+        let caught = if self.fresh || redraw {
             self.snapshot(link, tab)
         } else {
             self.catch_up(link, tab)
         };
         if let Err(e) = caught {
+            if redraw {
+                live.want_redraw();
+            }
             return self.failed(e);
         }
         self.fresh = false;
@@ -1774,6 +1838,7 @@ impl Worker {
         match link.call(Method::RemoteStatus, json!({}), self.t.call) {
             Ok(v) => {
                 if let Some(s) = self.status.news(&v, tab) {
+                    self.agent.clone_from(&s.agent);
                     self.spec.live.set_status(s);
                     if let Some(w) = &self.wake {
                         w();
@@ -1889,6 +1954,28 @@ impl Worker {
                     Err(err)
                 }
             },
+            // Rule 1581: the host's own runner compacts; this end only asks and hears its word.
+            Errand::Compact { done } => {
+                match link.call(Method::RemoteCompact, json!({"tab": tab}), self.t.call) {
+                    Ok(v) => {
+                        let word = v["result"].as_str().unwrap_or("").to_string();
+                        done(Ok(word));
+                        Ok(())
+                    }
+                    Err(LinkError::Refused(r)) => {
+                        done(Err(ErrandFail::Failed(r.message.clone())));
+                        if r.code == code::NO_TAB {
+                            Err(LinkError::Refused(r))
+                        } else {
+                            Ok(())
+                        }
+                    }
+                    Err(err) => {
+                        done(Err(ErrandFail::Failed("the link broke".into())));
+                        Err(err)
+                    }
+                }
+            }
         }
     }
 
@@ -1914,6 +2001,15 @@ impl Worker {
                 self.io.take_outgoing(idle)
             };
             fast_wait = false;
+            // Rule 1615: the silence was one long call of this very link. The host's screen is drawn anew, without the line
+            // that said so, and its status is asked again and is news whatever it was.
+            if out.leaving.is_none() && self.spec.live.take_redraw() {
+                if let Err(e) = self.snapshot(link, tab) {
+                    self.spec.live.want_redraw();
+                    return self.failed(e);
+                }
+                self.status.attached();
+            }
             if let Some(how) = out.leaving {
                 let m = match how {
                     Leaving::Close => Method::RemoteClose,
@@ -1941,8 +2037,18 @@ impl Worker {
                 .filter(|(i, _)| !matches!(i, RemoteIntent::Mouse(_)))
                 .map(|(_, at)| *at)
                 .min();
-            let typed = self.pace.pace(out.intents, Instant::now());
-            match self.send_typing(link, tab, typed, &mut busy) {
+            // Rule 1616: over a Mac's Claude, the notches go as the reports that scroll the rows one on this PC would.
+            let on = self.mouse_on
+                && crate::remote_wheel::applies(self.pc, link.host_os(), self.agent.as_deref());
+            let now = Instant::now();
+            let typed = self.wheel.pace(out.intents, &out.typed_at, now, on);
+            let wheeled = typed.iter().any(crate::remote_wheel::is_wheel);
+            let typed = self.pace.pace(typed, now);
+            let sent = self.send_typing(link, tab, typed, &mut busy);
+            if wheeled {
+                self.wheel.sent(Instant::now());
+            }
+            match sent {
                 Ok(true) => {
                     let now = Instant::now();
                     if !self.t.fast_for.is_zero() {
@@ -2056,8 +2162,13 @@ impl Worker {
             if let Some(fields) = watch_of(&self.watch).report(now) {
                 flare_diag::writer::main().write("app", "remote-typing", fields);
             }
-            // A motion held for its pace goes when its time comes, not at the next idle poll (rule 1317).
-            if let Some(due) = self.pace.due(Instant::now()) {
+            // A motion held for its pace goes when its time comes, not at the next idle poll (rule 1317), and so do the
+            // rows the wheel owes (rule 1616).
+            let now = Instant::now();
+            for due in [self.pace.due(now), self.wheel.due(now)]
+                .into_iter()
+                .flatten()
+            {
                 idle = idle.min(due.max(Duration::from_millis(1)));
             }
         }

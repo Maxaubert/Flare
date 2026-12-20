@@ -352,3 +352,267 @@ fn pill_widths_hold(widths: &[(f32, f32)], whose: &str) {
         );
     }
 }
+
+// ---- the stepper (rule 1470) ----------------------------------------------------------------------------------
+
+fn step_rect(h: &Harness<ControlsPreview>) -> (f32, f32, f32, f32) {
+    (
+        h.comp.get_step_x(),
+        h.comp.get_step_y(),
+        h.comp.get_step_w(),
+        h.comp.get_step_h(),
+    )
+}
+
+/// The preview answers a typed number the way Settings does: parsed and clamped in Rust, or refused.
+fn wire_commits(h: &Harness<ControlsPreview>) -> std::rc::Rc<std::cell::RefCell<Vec<String>>> {
+    use slint::ComponentHandle;
+    let seen: std::rc::Rc<std::cell::RefCell<Vec<String>>> = Default::default();
+    let weak = h.comp.as_weak();
+    let log = seen.clone();
+    h.comp.on_step_committed(move |t| {
+        log.borrow_mut().push(t.to_string());
+        if let (Some(c), Some(v)) = (
+            weak.upgrade(),
+            flare_settings::new_tab::parse_recent_shown(&t),
+        ) {
+            c.set_step_value(v as i32);
+        }
+    });
+    seen
+}
+
+/// Types `text` into the focused stepper field over what is there, then presses Enter.
+fn type_count(h: &Harness<ControlsPreview>, text: &str) {
+    h.comp.invoke_focus_stepper();
+    h.key_with(false, true, "a");
+    h.key_text(text);
+    h.key_text("\n");
+    h.advance(0);
+}
+
+#[test]
+fn the_stepper_is_one_32_high_box_of_minus_field_plus_at_every_scale() {
+    for s in SCALES {
+        let h = harness(s);
+        let (x, y, w, hh) = step_rect(&h);
+        assert!(close(hh, 32.0), "scale {s}: {hh} high");
+        assert!(close(w, 108.0), "scale {s}: {w} wide (32 + 44 + 32)");
+        let f = h.render();
+        // Both buttons and the field sit on the control fill; nothing wears the accent until the field has the focus.
+        let (x0, y0, x1, y1) = (h.phys(x), h.phys(y), h.phys(x + w), h.phys(y + hh));
+        assert!(
+            f.count_where(x0, y0, x1, y1, |p| Frame::near(p, CONTROL, 2)) > 0,
+            "scale {s}"
+        );
+        assert_eq!(f.count_where(x0, y0, x1, y1, is_accent), 0, "scale {s}");
+        assert_eq!(h.comp.get_step_text().as_str(), "5");
+    }
+}
+
+#[test]
+fn minus_and_plus_step_by_one_and_are_off_at_their_ends() {
+    let h = harness(1.0);
+    let (x, y, w, hh) = step_rect(&h);
+    let (minus, plus) = ((x + 16.0, y + hh / 2.0), (x + w - 16.0, y + hh / 2.0));
+    h.click(plus.0, plus.1);
+    h.advance(0);
+    assert_eq!(h.comp.get_step_value(), 6);
+    assert_eq!(h.comp.get_step_text().as_str(), "6");
+    h.click(minus.0, minus.1);
+    h.click(minus.0, minus.1);
+    h.advance(0);
+    assert_eq!(h.comp.get_step_value(), 4);
+    // At 1 the minus is off: a click does nothing.
+    h.comp.set_step_value(1);
+    h.advance(0);
+    assert!(!h.comp.get_step_less_on() && h.comp.get_step_more_on());
+    let steps = h.comp.get_step_steps();
+    h.click(minus.0, minus.1);
+    assert_eq!(h.comp.get_step_steps(), steps, "the minus is off at 1");
+    assert_eq!(h.comp.get_step_value(), 1);
+    // At 30 the plus is off.
+    h.comp.set_step_value(30);
+    h.advance(0);
+    assert!(h.comp.get_step_less_on() && !h.comp.get_step_more_on());
+    h.click(plus.0, plus.1);
+    assert_eq!(h.comp.get_step_value(), 30, "the plus is off at 30");
+    // A disabled stepper steps neither way.
+    h.comp.set_step_value(10);
+    h.comp.set_step_off(true);
+    h.advance(0);
+    assert!(!h.comp.get_step_less_on() && !h.comp.get_step_more_on());
+}
+
+#[test]
+fn the_icon_only_buttons_say_their_tooltip_and_the_field_says_none() {
+    let h = harness(1.0);
+    let (x, y, w, hh) = step_rect(&h);
+    h.move_to(x + 16.0, y + hh / 2.0);
+    h.advance(0);
+    assert_eq!(h.comp.get_step_tip().as_str(), "One fewer");
+    h.move_to(x + w - 16.0, y + hh / 2.0);
+    h.advance(0);
+    assert_eq!(h.comp.get_step_tip().as_str(), "One more");
+    h.move_to(x + w / 2.0, y + hh / 2.0);
+    h.advance(0);
+    assert_eq!(
+        h.comp.get_step_tip().as_str(),
+        "",
+        "the field has no tooltip"
+    );
+}
+
+#[test]
+fn a_typed_count_is_clamped_and_words_go_back_to_the_count() {
+    for s in [1.0_f32, 1.5] {
+        let h = harness(s);
+        let seen = wire_commits(&h);
+        type_count(&h, "12");
+        assert_eq!(h.comp.get_step_value(), 12, "scale {s}");
+        assert_eq!(h.comp.get_step_text().as_str(), "12");
+        type_count(&h, "99");
+        assert_eq!(h.comp.get_step_value(), 30, "scale {s}: clamped to 30");
+        assert_eq!(h.comp.get_step_text().as_str(), "30");
+        type_count(&h, "0");
+        assert_eq!(h.comp.get_step_value(), 1, "scale {s}: clamped to 1");
+        assert_eq!(h.comp.get_step_text().as_str(), "1");
+        type_count(&h, "abc");
+        assert_eq!(
+            h.comp.get_step_value(),
+            1,
+            "scale {s}: words change nothing"
+        );
+        assert_eq!(
+            h.comp.get_step_text().as_str(),
+            "1",
+            "scale {s}: and go back"
+        );
+        // A number is sent as it is typed (each key that leaves one); words only on Enter, and Rust refuses them.
+        assert_eq!(
+            *seen.borrow(),
+            ["1", "12", "9", "99", "0", "abc"],
+            "scale {s}"
+        );
+        // Typing the count in force sends nothing.
+        type_count(&h, "1");
+        assert_eq!(seen.borrow().len(), 6);
+    }
+}
+
+#[test]
+fn a_typed_count_is_sent_at_once_and_words_go_back_when_the_focus_leaves() {
+    let h = harness(1.0);
+    wire_commits(&h);
+    h.comp.invoke_focus_stepper();
+    h.advance(0);
+    assert!(h.comp.get_step_focused());
+    // The focused field wears the accent hairline.
+    let (x, y, w, hh) = step_rect(&h);
+    let f = h.render();
+    let (x0, y0, x1, y1) = (h.phys(x), h.phys(y), h.phys(x + w), h.phys(y + hh));
+    assert!(
+        f.count_where(x0, y0, x1, y1, is_accent) > 0,
+        "the focus ring"
+    );
+    // No Enter and no Tab: the number is stored as it is typed, so a click elsewhere loses nothing.
+    h.key_with(false, true, "a");
+    h.key_text("8");
+    h.advance(0);
+    assert_eq!(h.comp.get_step_value(), 8, "sent while typing");
+    // Words are kept in the field until the focus leaves, then the number in force comes back.
+    h.key_with(false, true, "a");
+    h.key_text("x");
+    h.advance(0);
+    assert_eq!(h.comp.get_step_text().as_str(), "x");
+    h.comp.invoke_focus_switch();
+    h.advance(0);
+    assert_eq!(h.comp.get_step_value(), 8);
+    assert_eq!(h.comp.get_step_text().as_str(), "8");
+}
+
+/// Review of #370: the step that reaches an end turns that button off under the pointer; its tip goes with it, and
+/// moving over the off button says nothing.
+#[test]
+fn the_tip_goes_when_a_step_reaches_the_end() {
+    let h = harness(1.0);
+    let (x, y, w, hh) = step_rect(&h);
+    let plus = (x + w - 16.0, y + hh / 2.0);
+    h.comp.set_step_value(29);
+    h.advance(0);
+    h.move_to(plus.0, plus.1);
+    h.advance(0);
+    assert_eq!(h.comp.get_step_tip().as_str(), "One more");
+    h.click(plus.0, plus.1);
+    h.advance(0);
+    assert_eq!(h.comp.get_step_value(), 30);
+    assert_eq!(h.comp.get_step_tip().as_str(), "", "the tip went at 30");
+    h.move_to(plus.0 + 2.0, plus.1);
+    h.advance(0);
+    assert_eq!(
+        h.comp.get_step_tip().as_str(),
+        "",
+        "the off plus says nothing"
+    );
+}
+
+/// Review of #370: Tab from the field reaches the plus, which then wears an accent ring inside its square, and Space
+/// steps by one.
+#[test]
+fn tab_reaches_the_plus_which_shows_a_ring_and_steps_on_space() {
+    for s in [1.0_f32, 1.5] {
+        let h = harness(s);
+        let (x, y, w, hh) = step_rect(&h);
+        h.comp.invoke_focus_stepper();
+        h.advance(0);
+        h.key_text("\t");
+        h.advance(0);
+        assert!(
+            h.comp.get_step_more_focused(),
+            "scale {s}: Tab reached the plus"
+        );
+        assert!(!h.comp.get_step_focused());
+        let f = h.render();
+        if let Ok(dir) = std::env::var("FLARE_SAVE_STEPPER_PNG") {
+            let name = format!("stepper-plus-ring-{}.png", (s * 100.0) as u32);
+            f.save_png(&std::path::Path::new(&dir).join(name)).unwrap();
+        }
+        let (x0, y0, x1, y1) = (
+            h.phys(x + w - 32.0),
+            h.phys(y),
+            h.phys(x + w),
+            h.phys(y + hh),
+        );
+        assert!(
+            f.count_where(x0, y0, x1, y1, is_accent) > 0,
+            "scale {s}: the plus wears the ring"
+        );
+        // The field and the minus do not.
+        let (fx0, fx1) = (h.phys(x), h.phys(x + w - 34.0));
+        assert_eq!(
+            f.count_where(fx0, y0, fx1, y1, is_accent),
+            0,
+            "scale {s}: only the plus"
+        );
+        h.key_text(" ");
+        h.advance(0);
+        assert_eq!(h.comp.get_step_value(), 6, "scale {s}");
+    }
+}
+
+/// `FLARE_SAVE_STEPPER_PNG=<dir>` saves the controls preview with the stepper at 100% and 150%.
+#[test]
+fn the_stepper_preview_can_be_saved() {
+    let Ok(dir) = std::env::var("FLARE_SAVE_STEPPER_PNG") else {
+        return;
+    };
+    for s in [1.0_f32, 1.5] {
+        let h = harness(s);
+        h.comp.set_step_value(30);
+        h.advance(300);
+        let name = format!("stepper-preview-{}.png", (s * 100.0) as u32);
+        h.render()
+            .save_png(&std::path::Path::new(&dir).join(name))
+            .unwrap();
+    }
+}

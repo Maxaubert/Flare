@@ -1,8 +1,9 @@
-//! What the web panel's page asks the person, shown on the Mac window as WebView2 shows its own on Windows: a
-//! script dialog (`alert`, `confirm`, `prompt`) and the leave-page question as an `NSAlert` sheet, a file chooser as
-//! an `NSOpenPanel` (or `NSSavePanel`) sheet, and the right-click menu as an `NSMenu` where the click was. The CEF
-//! view holds each one (`flare_cef::macos::view::ViewEvent::Ask`) until the reply comes back through the host's
-//! queue.
+//! What the web panel's page asks the person, shown on the Mac window: a file chooser as an `NSOpenPanel` (or
+//! `NSSavePanel`) sheet, and the right-click menu as an `NSMenu` where the click was. The CEF view holds each one
+//! (`flare_cef::macos::view::ViewEvent::Ask`) until the reply comes back through the host's queue. A script dialog
+//! (`alert`, `confirm`, `prompt`) and the leave-page question no longer come here: the host tells the window
+//! (`WebEvent::Dialog`, rule 1781), which shows Flare's own dialog or lets the agent answer, as on Windows; the
+//! `NSAlert` sheets below are kept for an asker a test hands in.
 //!
 //! Only the plain web panel asks: a mini-app's and a plugin's views keep their seals ([`crate::seal`]), so their
 //! dialogs are still answered at once and never shown. A host with no window (the tests, parent 0) answers every ask

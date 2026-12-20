@@ -40,7 +40,8 @@ fn clawd_is_filled_from_the_theme_token_that_holds_the_agent_crates_orange() {
         "Theme.clawd is {}: {line}",
         flare_agent::icon::CLAWD_ORANGE
     );
-    assert!(ui_file("tabmark.slint").contains("fill: Theme.clawd;"));
+    // The dictation picker draws the mark in one tone (`tint`, rule 1393); everywhere else it is Theme.clawd.
+    assert!(ui_file("tabmark.slint").contains("fill: root.tint ? root.ink : Theme.clawd;"));
 }
 
 /// The items of `out property <[KIND]> NAME: [A, B, ...];` as written (quotes kept off strings).
@@ -74,7 +75,10 @@ fn the_agy_arch_is_filled_from_the_theme_list_that_holds_the_agent_crates_colour
     let mark = ui_file("tabmark.slint");
     assert!(mark.contains("for cells[i] in Glyphs.agy : Path"));
     // Still, each path wears its Theme.agy colour; A1 swaps in the colour the mark clock pushed for it.
-    assert!(mark.contains("fill: root.flows ? MarkMotion.agy-flow[i] : Theme.agy[i];"));
+    // (The dictation picker's one-tone `tint` comes first, rule 1393.)
+    assert!(mark.contains(
+        "fill: root.tint ? root.ink.with-alpha(0.55 + i * 0.05) : root.flows ? MarkMotion.agy-flow[i] : Theme.agy[i];"
+    ));
     let (x, y, w, h) = flare_agent::icon::AGY_VIEWBOX;
     for line in [
         format!("viewbox-x: {x};"),
@@ -101,7 +105,7 @@ fn the_shut_clawd_is_the_agent_crates_path_swapped_in_for_the_body() {
         mark[at..]
             .trim_start_matches(swap)
             .trim_start()
-            .starts_with("fill: Theme.clawd;")
+            .starts_with("fill: root.tint ? root.ink : Theme.clawd;")
     );
     assert_eq!(
         mark.matches("Glyphs.clawd").count(),

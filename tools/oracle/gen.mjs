@@ -2,7 +2,7 @@
 // Usage: node --no-warnings gen.mjs <out folder>      (after: node prep.mjs <pt export folder>)
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { TERM_PRESETS } from './src/presets.ts'
+import { TERM_PRESETS } from './flare_presets.mjs'
 import { resolvePreset, resolveCustom } from './resolve.mjs'
 import { onGround } from './src/termGround.ts'
 import { chromeTokens, CHROME_COLOUR_TOKENS } from './src/chromeTheme.ts'

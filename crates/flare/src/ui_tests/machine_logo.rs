@@ -169,6 +169,7 @@ fn paint(h: &Harness<MenusPreview>, id: &str) {
         background: None,
         accent: None,
         secondary: None,
+        surface: None,
         edges: DEFAULT_WINDOW_EDGES,
     });
     let tok = |n: &str| colour(&l.chrome.vars[n]);

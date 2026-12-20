@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Picker 02</title>
+<link rel="stylesheet" href="common.css">
+<style>
+/* Slint: the flame path is pre-rotated (or transform-rotation on the Path), 150 px, opacity 0.08. */
+.v{width:256px;padding:6px}
+.v .wm{left:-46px;bottom:-58px;opacity:.08;transform:rotate(-16deg)}
+:root[data-light="1"] .v .wm{opacity:.1}
+.v .row{height:28px;padding:0 10px 0 11px;gap:10px;border-radius:6px;border:1px solid transparent}
+.v .on{border-color:color-mix(in srgb,var(--accent) 60%,transparent);background:color-mix(in srgb,var(--accent) 6%,transparent)}
+.v .on .dg{color:var(--accentink)}
+</style></head><body>
+<script src="art.js"></script>
+<script>
+window.VARIANT = { no: "02", name: "Watermark, tilted left", line: "A bigger one-tone flame leans in from the bottom left, tilted 16 degrees, at 8 percent. Name leads; the digit moves to the right edge. Picked row has a thin accent outline.",
+  render: H => `<div class="pk v"><span class="wm">${H.flame(150, {tone:"accent"})}</span>${H.TABS.map(t => `<div class="row ${t.picked ? "on" : ""}">${H.name(t)}<span class="sp"></span>${H.dg(t)}</div>`).join("")}</div>` };
+</script>
+<script src="common.js"></script>
+</body></html>

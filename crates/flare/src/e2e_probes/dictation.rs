@@ -137,9 +137,10 @@ pub fn view_json(v: &DictView) -> Value {
     })
 }
 
-/// The pill's face (0 nothing, 1 listening, 2 transcribing, 3 a message), as the Slint `face` property counts it.
+/// The chip's face (0 nothing, 1 listening, 2 transcribing, 3 done, 4 kept, 5 error, 6 quiet end), as the Slint
+/// `dict-face` property counts it (`flare_dictation::tape::ChipFace`).
 pub fn pill_face(v: &DictView) -> i32 {
-    dictation_ctl::pill_phase(v)
+    dictation_ctl::chip_face(v)
 }
 
 /// `dict.pill`: whether the pill is mounted, its face and its meter.
@@ -221,9 +222,7 @@ pub fn widget_json(s: &Snapshot) -> Value {
                 "n": i.n,
                 "label": i.label,
                 "folder": i.folder,
-                "chip": i.chip,
-                "reason": i.reason,
-                "disabled": i.disabled,
+                "agent": i.agent,
             })
         })
         .collect();
@@ -245,7 +244,10 @@ pub fn widget_json(s: &Snapshot) -> Value {
         "headers": headers,
         "bounds": { "x": s.bounds.x, "y": s.bounds.y, "w": s.bounds.w, "h": s.bounds.h },
         "parked": s.parked,
+        "width": s.width,
         "height": s.height,
+        "chip": s.chip,
+        "toast": s.toast,
     })
 }
 
@@ -385,6 +387,7 @@ fn app_pid(_: &ProbeCtx, _: &Value) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use flare_dictation::tape::ChipFace;
 
     fn idle() -> DictView {
         DictView::default()
@@ -417,7 +420,7 @@ mod tests {
     }
 
     #[test]
-    fn the_pill_face_follows_the_state_and_transcribing_wins_over_listening() {
+    fn the_chip_face_follows_the_state_and_transcribing_wins_over_listening() {
         assert_eq!(pill_face(&idle()), 0);
         assert_eq!(pill_face(&listening_into("t")), 1);
         let transcribing = DictView {
@@ -426,11 +429,32 @@ mod tests {
             ..DictView::default()
         };
         assert_eq!(pill_face(&transcribing), 2);
+        // Rule 1394: the any-app key's recording is the widget's; the in-tab chip draws nothing for it.
+        let outside = DictView {
+            active: true,
+            listening: true,
+            session: Some(OUTSIDE.into()),
+            ..DictView::default()
+        };
+        assert_eq!(pill_face(&outside), 0);
+        // The end faces are the chip's (tape::ChipFace): a message alone draws no face.
         let message = DictView {
             message: Some("Heard nothing".into()),
             ..DictView::default()
         };
-        assert_eq!(pill_face(&message), 3);
+        assert_eq!(pill_face(&message), 0);
+        for (face, n) in [
+            (ChipFace::Done, 3),
+            (ChipFace::Kept, 4),
+            (ChipFace::Error, 5),
+            (ChipFace::Quiet, 6),
+        ] {
+            let v = DictView {
+                face,
+                ..DictView::default()
+            };
+            assert_eq!(pill_face(&v), n);
+        }
     }
 
     #[test]
@@ -581,9 +605,7 @@ mod tests {
             n: 0,
             label: label.into(),
             folder: String::new(),
-            chip: String::new(),
-            reason: String::new(),
-            disabled: false,
+            agent: 1,
         };
         let snap = Snapshot {
             exists: true,
@@ -601,7 +623,10 @@ mod tests {
                 h: 4,
             },
             parked: false,
+            width: 116,
             height: 80,
+            chip: 2,
+            toast: String::new(),
         };
         let v = widget_json(&snap);
         assert_eq!(v["rows"].as_array().unwrap().len(), 1);

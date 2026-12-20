@@ -9,14 +9,50 @@
 use regex::Regex;
 use std::sync::LazyLock;
 
+use crate::question_widget::is_name_rule;
+
 static FOOTER_SELECT: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)Enter to select").expect("FOOTER_SELECT"));
 static FOOTER_CANCEL: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)Esc to cancel").expect("FOOTER_CANCEL"));
+/// The question widget's hint of Claude Code 2.1.351, from its opening at the start of a row to "esc to cancel" at the
+/// end of one (measured 2026-12-17): it words the hint after the cursor's row, and a page with several answers has no
+/// "Enter to select". In a narrow tab the hint wraps over up to two more rows, "cancel" alone on the last (measured at
+/// 60 columns).
+static FOOTER_ROW: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?im)^[ \t]*(?:↑/↓ to navigate|enter to (?:select|confirm|submit)|space to toggle|←/→ to switch)\b[^\n]*(?:\n[^\n]*){0,2}?\besc(?:[ \t]+|[ \t]*\n[ \t]*)to(?:[ \t]+|[ \t]*\n[ \t]*)cancel[ \t]*$",
+    )
+    .expect("FOOTER_ROW")
+});
 static PERMISSION_ASK: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)Do you want to [^\n]*\?").expect("PERMISSION_ASK"));
-static PERMISSION_YES: LazyLock<Regex> =
+pub(crate) static PERMISSION_YES: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?m)(^|\s)1\.\s+Yes\b").expect("PERMISSION_YES"));
+
+/// True when Claude shows its "This session belongs to another account" dialog (rule 1623): its title on a row of its
+/// own, its "Exit Claude Code" choice below that, and its footer on the last row with text. The same words quoted in a
+/// conversation have something else under them, so they are no dialog; an old prompt box above it does not matter.
+/// Pressing `n` exits Claude cleanly without approving an account move or copy.
+pub fn account_mismatch_dialog(rows: &[String]) -> bool {
+    let Some(last) = rows.iter().rposition(|r| !r.trim().is_empty()) else {
+        return false;
+    };
+    let footer = rows[last].trim();
+    if !(footer.starts_with("enter to confirm") && footer.ends_with("n to exit")) {
+        return false;
+    }
+    let title = rows[..last]
+        .iter()
+        .rposition(|r| r.trim() == "This session belongs to another account");
+    title.is_some_and(|t| {
+        let body = &rows[t + 1..last];
+        !input_box_up(body)
+            && body
+                .iter()
+                .any(|r| r.trim().trim_start_matches('❯').trim_start() == "Exit Claude Code")
+    })
+}
 
 /// True when the rows show a question box: the question tool's footer, or a permission prompt.
 pub fn looks_like_question(rows: &[String]) -> bool {
@@ -28,25 +64,98 @@ pub fn looks_like_question(rows: &[String]) -> bool {
     }
     let text = rows.join("\n");
     // The question tool's footer.
-    if FOOTER_SELECT.is_match(&text) && FOOTER_CANCEL.is_match(&text) {
+    if (FOOTER_SELECT.is_match(&text) && FOOTER_CANCEL.is_match(&text))
+        || FOOTER_ROW.is_match(&text)
+    {
         return true;
     }
     // A permission prompt: the question and its first, numbered answer.
     PERMISSION_ASK.is_match(&text) && PERMISSION_YES.is_match(&text)
 }
 
+/// How many rows above its "1. Yes" a permission prompt's "Do you want to ...?" line may start (a long line wraps).
+const ASK_ROWS_ABOVE_YES: usize = 5;
+
+/// The "Do you want to ...?" line of the permission prompt on these rows (question bridge, phase 1), trimmed, or None
+/// when no permission prompt shows. It holds to [`looks_like_question`]'s guard (no prompt box up), and takes the line
+/// only from the few rows just above the LAST numbered "1. Yes", and below any rule between them: the rows reach into
+/// scrollback, where the conversation may quote the phrase, and a prompt that asks in other words ("Would you like to
+/// proceed?") must not borrow an older line. A line wrapped over rows is joined first.
+pub fn permission_line(rows: &[String]) -> Option<String> {
+    if input_box_up(rows) {
+        return None;
+    }
+    let yes = rows.iter().rposition(|r| PERMISSION_YES.is_match(r))?;
+    let floor = rows[..yes]
+        .iter()
+        .rposition(|r| RULE.is_match(r))
+        .map_or(0, |i| i + 1);
+    let start = yes.saturating_sub(ASK_ROWS_ABOVE_YES).max(floor);
+    // The line starts its own row: a command or a quote that holds the phrase further along a row is not it.
+    let start = start
+        + rows[start..yes]
+            .iter()
+            .rposition(|r| r.trim_start().to_lowercase().starts_with("do you want to "))?;
+    let joined = rows[start..yes]
+        .iter()
+        .map(|r| r.trim())
+        .filter(|r| !r.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let line = PERMISSION_ASK.find_iter(&joined).last()?.as_str().trim();
+    (!line.is_empty()).then(|| line.to_string())
+}
+
 /// A rule of the prompt's box: a long run of box-drawing dashes.
-static RULE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*─{20,}\s*$").expect("RULE"));
+pub(crate) static RULE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^\s*─{20,}\s*$").expect("RULE"));
+/// The top rule of a named session's box (Claude Code 2.1.346, recorded; rule 1582): the session's name sits in it,
+/// `──── name ─`. A long name is cut and leaves no dash before it: ` long name… ─`. One blank goes before the name and
+/// one after it. A row inside the box starts with the mark or two blanks, so typed text never reads as this rule.
+static NAMED_RULE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^(?:─+ \S.*| \S.*…) ─\s*$").expect("NAMED_RULE"));
+/// A named rule is a screen wide: shorter rows are text.
+const NAMED_RULE_MIN: usize = 20;
+
+/// The row is a plain rule of the prompt's box (its bottom, and its top while the session has no name).
+pub(crate) fn is_rule(row: &str) -> bool {
+    RULE.is_match(row)
+}
+
+/// The row can be the prompt box's top rule: a plain one, or one that carries the session's name (rule 1582).
+pub fn is_top_rule(row: &str) -> bool {
+    is_rule(row) || (NAMED_RULE.is_match(row) && row.trim_end().chars().count() >= NAMED_RULE_MIN)
+}
+
+/// Row `i` is the top border of the prompt box whose lower rule is row `low`: a plain rule, or in a named session one as
+/// wide as `low` with the session's name in it, straight above the box's `❯` row (rule 1795; a draft's own row that ends
+/// in a dash is none).
+fn box_top(rows: &[String], i: usize, low: usize) -> bool {
+    RULE.is_match(&rows[i])
+        || (rows.get(i + 1).is_some_and(|p| p.starts_with('❯'))
+            && is_name_rule(&rows[i], rows[low].chars().count()))
+}
 
 /// The prompt box is on the screen: a rule, the `❯` input row (and any more rows of a draft), a rule.
-fn input_box_up(rows: &[String]) -> bool {
-    rows.iter().enumerate().any(|(i, r)| {
-        RULE.is_match(r)
-            && rows.get(i + 1).is_some_and(|p| p.starts_with('❯'))
-            && rows[i + 2..rows.len().min(i + 8)]
-                .iter()
-                .any(|x| RULE.is_match(x))
+pub(crate) fn input_box_up(rows: &[String]) -> bool {
+    (0..rows.len()).any(|i| {
+        rows.get(i + 1).is_some_and(|p| p.starts_with('❯'))
+            && (i + 2..rows.len().min(i + 8))
+                .any(|low| RULE.is_match(&rows[low]) && box_top(rows, i, low))
     })
+}
+
+/// The two lowest borders on these rows, top and bottom: the prompt box's, when one is up.
+pub(crate) fn box_borders(rows: &[String]) -> Option<(usize, usize)> {
+    let low = rows.iter().rposition(|r| RULE.is_match(r))?;
+    let top = (0..low).rev().find(|i| box_top(rows, *i, low))?;
+    Some((top, low))
+}
+
+/// The rows between them.
+fn box_rows(rows: &[String]) -> Option<&[String]> {
+    let (top, low) = box_borders(rows)?;
+    Some(&rows[top + 1..low])
 }
 
 /// Text already typed in Claude's prompt box, unsent: a row of the box (between its two rules) holds
@@ -59,9 +168,7 @@ pub fn prompt_has_draft(rows: &[String]) -> bool {
 /// [`prompt_has_draft`], telling "no box on the screen" (`None`) from an empty box (`Some(false)`): the
 /// dictation send watches its words land in the box and its Enter empty it, and can only when it is there.
 pub fn prompt_draft(rows: &[String]) -> Option<bool> {
-    let low = rows.iter().rposition(|r| RULE.is_match(r))?;
-    let top = rows[..low].iter().rposition(|r| RULE.is_match(r))?;
-    Some(rows[top + 1..low].iter().any(|r| {
+    Some(box_rows(rows)?.iter().any(|r| {
         let body = r.trim_start_matches(['❯', '>']);
         !body
             .trim_matches(|c: char| c.is_whitespace() || c == '\u{a0}')
@@ -69,13 +176,17 @@ pub fn prompt_draft(rows: &[String]) -> Option<bool> {
     }))
 }
 
+/// Claude's prompt box is up: a rule, a `❯` row under it, and a rule a few rows below. Unlike [`prompt_text`] (any two
+/// rules), never true for a question widget's page (rule 1510).
+pub fn prompt_box_up(rows: &[String]) -> bool {
+    input_box_up(rows)
+}
+
 /// The text in Claude's prompt box (its rows between the two rules, the `❯` mark and blank rows dropped, joined by
 /// one space): `None` when no box is on the screen, `Some("")` for an empty one. The "Claude sessions" rows press the
 /// Enter after `/exit` only once the box shows exactly that (rule 1381).
 pub fn prompt_text(rows: &[String]) -> Option<String> {
-    let low = rows.iter().rposition(|r| RULE.is_match(r))?;
-    let top = rows[..low].iter().rposition(|r| RULE.is_match(r))?;
-    let parts: Vec<&str> = rows[top + 1..low]
+    let parts: Vec<&str> = box_rows(rows)?
         .iter()
         .map(|r| {
             r.trim_start_matches(['❯', '>'])
@@ -111,6 +222,32 @@ mod tests {
     /// Build a row list from string slices.
     fn rows(lines: &[&str]) -> Vec<String> {
         lines.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    /// Rule 1795: a named session's prompt box has the name in its top border. The box is up, its draft is read, and a
+    /// draft's own row that ends in a dash is no border.
+    #[test]
+    fn a_named_sessions_prompt_box_is_a_prompt_box() {
+        let top = format!("{} my-session ─", "─".repeat(27));
+        let low = "─".repeat(40);
+        let boxed = |inner: &[&str]| {
+            let mut r = rows(&["Do you want to go on?", "1. Yes", "", &top]);
+            r.extend(rows(inner));
+            r.extend(rows(&[&low, "  ⏵⏵ auto mode on"]));
+            r
+        };
+        let empty = boxed(&["❯ "]);
+        assert!(prompt_box_up(&empty) && !looks_like_question(&empty));
+        assert_eq!(prompt_draft(&empty), Some(false));
+        assert_eq!(prompt_text(&empty).as_deref(), Some(""));
+        let dash = format!("  {} ─", "x".repeat(36));
+        let draft = boxed(&["❯ hello", &dash, ""]);
+        assert!(prompt_text(&draft).is_some_and(|t| t.starts_with("hello")));
+        assert_eq!(prompt_draft(&draft), Some(true));
+        // A top border of another width is none.
+        let mut other = empty;
+        other[3] = "──── my-session ─".into();
+        assert!(!prompt_box_up(&other));
     }
 
     fn question_box() -> Vec<String> {
@@ -302,6 +439,43 @@ mod tests {
         assert_eq!(prompt_text(&rows(&["PS C:\\w> /exit"])), None);
     }
 
+    /// Rule 1582: the session's name in the top rule is still the box's top; a typed row never is, and the bottom
+    /// rule never carries a name.
+    #[test]
+    fn a_named_top_rule_is_the_boxs_top_and_typed_text_is_not() {
+        let dashes = "─".repeat(40);
+        let named = format!("{} fix login ─", "─".repeat(28));
+        let cut = " a very long name that goes on and on… ─";
+        for top in [named.as_str(), cut] {
+            let with = |input: &[&str]| {
+                let mut r = vec!["● Enter to select · Esc to cancel", "", top];
+                r.extend(input);
+                r.extend([dashes.as_str(), "  ⏵⏵ auto mode on"]);
+                rows(&r)
+            };
+            assert_eq!(prompt_text(&with(&["❯ "])).as_deref(), Some(""));
+            assert_eq!(prompt_draft(&with(&["❯ "])), Some(false));
+            assert_eq!(prompt_draft(&with(&["❯ fix it"])), Some(true));
+            assert!(!looks_like_question(&with(&["❯ "])), "a quoted footer");
+            // Rows of a draft that look like a rule stay text.
+            let draft = with(&["❯ one", "  two goes on and on and on… ─", "  ── three ─"]);
+            assert_eq!(
+                prompt_text(&draft).as_deref(),
+                Some("one two goes on and on and on… ─ ── three ─")
+            );
+        }
+        for no in [
+            "── a ─",
+            "─── note",
+            " a name cut by nobody ─",
+            "  two blanks before the words… ─",
+        ] {
+            assert!(!is_top_rule(no), "{no}");
+        }
+        // A name at the bottom is no bottom rule.
+        assert_eq!(prompt_text(&rows(&[&dashes, "❯ ", &named])), None);
+    }
+
     #[test]
     fn conversation_that_quotes_a_question_above_the_prompt_box_is_not_one() {
         let dashes = "─".repeat(40);
@@ -362,6 +536,49 @@ mod tests {
         assert!(!question_answered("\x1b[B", &finished()));
     }
 
+    /// Rule 1683: Claude Code 2.1.351's hint wraps in a narrow tab (measured 2026-12-17, tools/question-probe, 60
+    /// columns, `tui: fullscreen`): "esc to" ends one row and "cancel" stands alone on the next. The question is still on
+    /// screen, so a key typed there (a digit in the typed row) must not read as the box gone.
+    #[test]
+    fn a_wrapped_2_1_351_hint_is_still_a_question() {
+        let typed_row = rows(&[
+            "  Ask  Fruits ✔   Colour   Days   Submit",
+            "",
+            "  │ What is your favourite colour? Type it if it is not",
+            "  │ listed.",
+            "    1. Red",
+            "       Warm.",
+            "    2. Blue",
+            "       Cool.",
+            "  ❯ 3. t",
+            "",
+            "  enter to submit · ctrl+g to edit in Notepad · esc to",
+            "  cancel",
+        ]);
+        assert!(looks_like_question(&typed_row));
+        assert!(!question_answered("1", &typed_row));
+        let multi_typed_row = rows(&[
+            "    4. [ ] Mango",
+            "           Tropical.",
+            "  ❯ 5. [ ] Type something else",
+            "       Next",
+            "",
+            "  enter to confirm · ctrl+g to edit in Notepad · esc to",
+            "  cancel",
+        ]);
+        assert!(looks_like_question(&multi_typed_row));
+        // The hint's words inside a line of conversation (not opening a row, not ending one) are not one, even with no
+        // prompt box on the rows.
+        assert!(!looks_like_question(&rows(&[
+            "● The hint says enter to submit, and esc to",
+            "  cancel the form.",
+        ])));
+        assert!(!looks_like_question(&rows(&[
+            "● Press enter to submit · then esc to",
+            "  cancel",
+        ])));
+    }
+
     #[test]
     fn the_permission_box_is_seen_main_agents_and_a_subagents() {
         assert!(looks_like_question(&a_box()));
@@ -378,5 +595,167 @@ mod tests {
     fn the_box_fits_the_16_rows() {
         assert!(a_box().len() <= 16);
         assert!(g2_box().len() <= 16);
+    }
+
+    /// Rule 1441: a permission prompt keeps its "Do you want to ...?" line; the question box, a finished turn and the
+    /// repaint after the answer have none.
+    #[test]
+    fn the_permission_line_is_kept_only_while_the_prompt_shows() {
+        assert_eq!(
+            permission_line(&permission()).as_deref(),
+            Some("Do you want to proceed?")
+        );
+        assert_eq!(
+            permission_line(&a_box()).as_deref(),
+            Some("Do you want to proceed?")
+        );
+        assert_eq!(permission_line(&question_box()), None);
+        assert_eq!(permission_line(&finished()), None);
+        assert_eq!(permission_line(&a_after_yes()), None);
+    }
+
+    /// Rule 1441: the rows reach into scrollback, so an older "Do you want to ...?" in the conversation never wins over
+    /// the live prompt's own line; with the prompt box up nothing is asked at all.
+    #[test]
+    fn the_permission_line_is_the_last_one_and_never_with_the_prompt_box_up() {
+        let mut quoted = rows(&["● The tool asked: Do you want to delete the cache?", ""]);
+        quoted.extend(permission());
+        assert_eq!(
+            permission_line(&quoted).as_deref(),
+            Some("Do you want to proceed?")
+        );
+        let mut talk = rows(&["● Do you want to try it? 1. Yes it works"]);
+        talk.extend(finished());
+        assert_eq!(permission_line(&talk), None);
+    }
+
+    /// Rule 1441: a prompt that asks in other words never borrows an older "Do you want to ...?" from the
+    /// conversation, and a long line wrapped over two rows is read whole.
+    #[test]
+    fn the_permission_line_is_never_borrowed_and_a_wrapped_one_is_joined() {
+        let mut other = rows(&[
+            "● Earlier I asked: Do you want to delete the cache?",
+            "",
+            " Ready to code?",
+            "",
+            " Here is Claude's plan:",
+            " Step one",
+            " Step two",
+            " Step three",
+            "",
+            " Would you like to proceed?",
+        ]);
+        other.extend(rows(&[
+            " ❯ 1. Yes, and auto-accept edits",
+            "   2. No, keep planning",
+        ]));
+        assert_eq!(permission_line(&other), None);
+        let wrapped = rows(&[
+            " Edit file",
+            "",
+            " Do you want to make this edit to",
+            " C:\\Users\\me\\a\\very\\long\\path\\main.rs?",
+            " ❯ 1. Yes",
+            "   2. No",
+        ]);
+        assert_eq!(
+            permission_line(&wrapped).as_deref(),
+            Some("Do you want to make this edit to C:\\Users\\me\\a\\very\\long\\path\\main.rs?")
+        );
+        // The phrase inside the command is not the line.
+        let in_command = rows(&[
+            " Bash command",
+            "",
+            "   echo \"Do you want to deploy?\"",
+            "",
+            " Do you want to proceed?",
+            " ❯ 1. Yes",
+            "   2. No",
+        ]);
+        assert_eq!(
+            permission_line(&in_command).as_deref(),
+            Some("Do you want to proceed?")
+        );
+        let quote_over_other_words = rows(&[
+            "   echo \"Do you want to deploy?\"",
+            " Would you like to proceed?",
+            " ❯ 1. Yes",
+        ]);
+        assert_eq!(permission_line(&quote_over_other_words), None);
+    }
+
+    #[test]
+    fn the_account_mismatch_dialog_is_seen_without_a_prompt_box() {
+        let api_key_dialog = rows(&[
+            "  This session belongs to another account",
+            "",
+            "  Started as    another account",
+            "  Using         API key (ANTHROPIC_API_KEY)",
+            "",
+            "  To go back, exit, turn the API key on or off (shell, settings, or /config in a new session), then resume.",
+            "",
+            "  ❯ Exit Claude Code",
+            "    Copy to API key (ANTHROPIC_API_KEY) and continue",
+            "",
+            "  enter to confirm · n to exit",
+        ]);
+        assert!(account_mismatch_dialog(&api_key_dialog));
+        let oauth_dialog = rows(&[
+            "  This session belongs to another account",
+            "  Started as    old@example.com",
+            "  Using         new@example.com",
+            "  ❯ Exit Claude Code",
+            "    Continue this session as new@example.com",
+            "    Continue, and don't ask again for old@example.com",
+            "  enter to confirm · n to exit",
+        ]);
+        assert!(account_mismatch_dialog(&oauth_dialog));
+        // Quoted inside a conversation above an open prompt box: not a live dialog.
+        let mut quoted = api_key_dialog.clone();
+        quoted.extend(rows(&[
+            "────────────────────────────────────",
+            "❯ ",
+            "────────────────────────────────────",
+        ]));
+        assert!(!account_mismatch_dialog(&quoted));
+        assert!(!account_mismatch_dialog(&finished()));
+    }
+
+    /// Rule 1623: the dialog is the last thing on the screen. Its words quoted above something else that has no prompt
+    /// box (the transcript view, a picker) are conversation, and an old prompt box above a live dialog hides nothing.
+    #[test]
+    fn the_account_mismatch_dialog_is_the_bottom_of_the_screen() {
+        let dialog = rows(&[
+            "  This session belongs to another account",
+            "  Started as    old@example.com",
+            "    Exit Claude Code",
+            "  ❯ Continue this session as new@example.com",
+            "  enter to confirm · n to exit",
+            "",
+        ]);
+        assert!(account_mismatch_dialog(&dialog));
+        let with = |above: &[&str], below: &[&str]| {
+            let mut r = rows(above);
+            r.extend(dialog.clone());
+            r.extend(rows(below));
+            r
+        };
+        let rule = "────────────────────────────────────";
+        assert!(account_mismatch_dialog(&with(&[rule, "❯ ", rule], &[])));
+        for below in [
+            &["  Showing detailed transcript · ctrl+o to toggle"][..],
+            &[
+                "  Select model",
+                "  ❯ 1. Opus",
+                "  enter to confirm · esc to cancel",
+            ][..],
+        ] {
+            assert!(!account_mismatch_dialog(&with(&[], below)), "{below:?}");
+        }
+        // Words in a sentence are no dialog, even on the last row.
+        assert!(!account_mismatch_dialog(&rows(&[
+            "● It says This session belongs to another account, with Exit Claude Code",
+            "  as a choice and the footer: enter to confirm · n to exit",
+        ])));
     }
 }

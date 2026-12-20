@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Picker 10</title>
+<link rel="stylesheet" href="common.css">
+<style>
+.v{width:256px;padding:6px}
+.v .wm{right:-18px;bottom:-30px;opacity:.08}
+.v .row{height:29px;padding:0 9px;gap:9px;border-radius:6px}
+.v .slot{width:13px;height:16px;flex:none;display:grid;place-items:center}
+.v .on{background:var(--hoverhi)}
+.v .on .nm{font-weight:600}
+.v .on .ag{color:var(--text)}
+</style></head><body>
+<script src="art.js"></script>
+<script>
+window.VARIANT = { no: "10", name: "All three, calm", line: "Tinted agent marks lead, a small faint flame (8 percent) sits in the bottom right, and the picked row's digit becomes the flame, which breathes gently (2.4 s). Picked row is a soft hover-hi fill; no outline, so the three ideas stay quiet.",
+  render: H => `<div class="pk v"><span class="wm">${H.flame(92)}</span>${H.TABS.map(t => `<div class="row ${t.picked ? "on" : ""}">${H.agent(t.agent, 14, "tint")}${H.name(t)}<span class="sp"></span><span class="slot">${t.picked ? H.flame(13, {cls:"breathe"}) : H.dg(t)}</span></div>`).join("")}</div>` };
+</script>
+<script src="common.js"></script>
+</body></html>

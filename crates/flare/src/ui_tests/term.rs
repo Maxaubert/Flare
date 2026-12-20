@@ -757,6 +757,7 @@ mod flow {
             }
             let saved = SavedTabs {
                 tabs: vec![SavedTab {
+                    accounts: Vec::new(),
                     cwd: work_s.clone(),
                     agent: None,
                     remote: None,
@@ -1567,13 +1568,11 @@ mod flow {
         }
     }
 
-    /// A right click inside the open menu keeps its old meaning (nothing happens, the menu stays), and
-    /// a program that owns the mouse still gets the outside right click it would get without a menu.
+    /// A right click inside the open menu keeps its old meaning (nothing happens, the menu stays). An outside
+    /// right click over a program that owns the mouse moves the menu to the new point and sends nothing.
     #[test]
     fn an_outside_right_click_goes_where_a_normal_one_would() {
         let w = Wx::new(1.0);
-        // A right click is reported to a mouse program only when the owner switched that on (default off).
-        flare_settings::term_prefs::set_right_click_reports(&w.prefs, true);
         w.feed("hello world");
         w.settle();
         w.right_click(2, 0);
@@ -1582,28 +1581,39 @@ mod flow {
         w.h.right_click(inside.0, inside.1);
         w.pump();
         assert!(w.h.comp.get_menu_open(), "inside the menu: unchanged");
-        // The program turns the mouse on; an outside right click closes the menu and is reported.
+        // The program turns the mouse on; an outside right click closes the old menu and opens a new one.
         w.feed(MOUSE_ON);
         let at = w.cell_center_css(10, 6);
         w.h.right_click(at.0, at.1);
         w.pump();
-        // A right click over a mouse program is reported and still offers the menu; the outside one does
-        // exactly that, once, and the old menu is gone.
         assert!(w.h.comp.get_menu_open(), "the new menu");
         assert!(
             (w.h.comp.get_menu_x() - at.0).abs() < 1.0,
             "hung at the new point"
         );
-        w.wait_written(b"\x1b[<2;11;7M\x1b[<2;11;7m");
-        // Once: more turns of the loop bring no second report.
-        for _ in 0..5 {
-            w.pump();
-        }
-        assert_eq!(
-            w.fake.written(),
-            b"\x1b[<2;11;7M\x1b[<2;11;7m",
-            "reported once"
-        );
+        assert_eq!(w.quiet(), b"", "a right click never reaches the program");
+    }
+
+    /// The "Send right clicks to programs" switch is gone (2026-12-13). A stored
+    /// `flare.window.rightClickReports = 1` from an older build is ignored: a right-click over a program that
+    /// reads the mouse still opens Flare's menu and sends the program nothing.
+    #[test]
+    fn a_right_click_over_a_mouse_program_opens_the_menu_even_with_the_old_pref_on() {
+        let w = Wx::new(1.0);
+        w.prefs.set("flare.window.rightClickReports", "1");
+        w.feed("hello world");
+        w.feed(MOUSE_ON);
+        w.settle();
+        let at = w.cell_center_css(3, 1);
+        w.h.right_click(at.0, at.1);
+        w.pump();
+        assert!(w.h.comp.get_menu_open(), "Flare's menu opens");
+        assert_eq!(w.quiet(), b"", "no press or release reaches the program");
+        // A left click still reaches it, so the program really reads the mouse.
+        w.escape();
+        w.down(at, PointerEventButton::Left);
+        w.up(at, PointerEventButton::Left);
+        w.wait_written(b"\x1b[<0;4;2M\x1b[<0;4;2m");
     }
 
     /// PT scenario selectionEdit.
@@ -2333,17 +2343,17 @@ mod flow {
             KeyOutcome::Consumed
         );
         w.wait_written(b"\x16\x1bvignored");
-        // Shift+Enter: a newline for Claude, a backslash and Enter for Codex, plain Enter elsewhere.
+        // Shift+Enter: a newline for Claude, Alt+Enter for Codex, plain Enter elsewhere.
         let enter = KeyEvent::new("Enter", "Enter").shift();
         assert_eq!(w.key(enter.clone()), KeyOutcome::Consumed);
         w.wait_written(b"\x16\x1bvignored\n");
         w.agent.0.set(Some(AgentKind::Codex));
         assert_eq!(w.key(enter.clone()), KeyOutcome::Consumed);
-        w.wait_written(b"\x16\x1bvignored\n\\\r");
+        w.wait_written(b"\x16\x1bvignored\n\x1b\r");
         w.agent.0.set(None);
         let n = w.written().len();
         assert_eq!(w.key(enter), KeyOutcome::Pty);
-        w.wait_written(&[&b"\x16\x1bvignored\n\\\r"[..], b"\r"].concat());
+        w.wait_written(&[&b"\x16\x1bvignored\n\x1b\r"[..], b"\r"].concat());
         assert_eq!(w.quiet().len(), n + 1);
     }
 
@@ -2385,11 +2395,127 @@ mod flow {
         assert_eq!(w.count_in(&f, 2, 0..2, SELECTION), 0, "the mark is not");
         assert_eq!(w.count_in(&f, 1, 0..20, SELECTION), 0, "the rule is not");
         assert_eq!(w.quiet(), b"", "selecting sends nothing");
-        // A letter replaces it: thirteen Backspaces (the caret is at the end), then the letter itself.
+        // A letter replaces it: the line is deleted in one edit (rule 1620), then the letter itself.
         assert_eq!(w.key(KeyEvent::new("x", "KeyX").text("x")), KeyOutcome::Pty);
-        let mut want = vec![BS; 13];
-        want.push(b'x');
-        w.wait_written(&want);
+        w.wait_written(b"\x05\x15x");
+        assert!(!w.has_sel());
+    }
+
+    /// The same box as Claude draws it with its native cursor (rule 1618): nothing in reverse video, the terminal's
+    /// cursor on the caret.
+    fn native_box(text: &str, caret: usize) -> String {
+        let rule = "\u{2500}".repeat(40);
+        format!(
+            "\x1b[?25l\x1b[H\x1b[2Jdone\r\n{rule}\r\n\u{276f} {text}\r\n{rule}\r\n  auto mode on\x1b[3;{}H\x1b[?25h",
+            caret + 1
+        )
+    }
+
+    /// Ctrl+C over the prompt's selection copies it and sends no ^C (the agent would stop). The copy is the grid's text:
+    /// the box's indent is in it, where a cut has the prompt's own text (rule 1620).
+    #[test]
+    fn a_copy_of_the_native_prompt_never_stops_the_agent() {
+        let w = Wx::new(1.0);
+        flare_settings::term_prefs::set_agent_keys(&w.prefs, true);
+        w.agent.0.set(Some(AgentKind::Claude));
+        w.feed(&native_box("fix the bug\r\n  and more", 13));
+        assert_eq!(w.key(ctrl("a", "KeyA")), KeyOutcome::Consumed);
+        assert_eq!(w.key(ctrl("c", "KeyC")), KeyOutcome::Consumed);
+        w.pump_until("the copy", |w| w.clip_text().is_some());
+        assert_eq!(w.clip_text().as_deref(), Some("fix the bug\r\n  and more"));
+        assert_eq!(w.quiet(), b"");
+        assert_eq!(w.key(ctrl("a", "KeyA")), KeyOutcome::Consumed);
+        assert_eq!(w.key(ctrl("x", "KeyX")), KeyOutcome::Consumed);
+        w.pump_until("the cut", |w| {
+            w.clip_text().as_deref() == Some("fix the bug\nand more")
+        });
+    }
+
+    /// Full-screen Claude (the alternate screen) keeps its messages to itself: the two message keys are Claude's there
+    /// (rule 1235), while Ctrl+A is the prompt's.
+    #[test]
+    fn the_message_keys_are_full_screen_claudes_own() {
+        let w = Wx::new(1.0);
+        flare_settings::term_prefs::set_agent_keys(&w.prefs, true);
+        w.agent.0.set(Some(AgentKind::Claude));
+        w.feed(&("\x1b[?1049h".to_string() + &native_box("fix the bug", 13)));
+        for key in ["ArrowUp", "ArrowDown"] {
+            let got = w.key(KeyEvent::new(key, key).ctrl().shift());
+            assert_eq!(got, KeyOutcome::Pty, "{key}");
+        }
+        assert_eq!(w.key(ctrl("a", "KeyA")), KeyOutcome::Consumed);
+        assert_eq!(w.text(), "fix the bug");
+    }
+
+    /// Max, 2026-12-14: "it still just moves to the start if I click Ctrl+A". Every prompt key with Claude's native
+    /// cursor, each on a fresh box with the caret at the end of "fix the bug": what is selected, and what Claude gets.
+    #[test]
+    fn every_prompt_key_works_with_claudes_native_cursor() {
+        let k = |key: &str| KeyEvent::new(key, key);
+        let left = |n: usize| "\x1b[D".repeat(n);
+        let cases: [(&str, KeyEvent, &str, String); 15] = [
+            ("all", ctrl("a", "KeyA"), "fix the bug", String::new()),
+            ("left", k("ArrowLeft").shift(), "g", left(1)),
+            ("word", k("ArrowLeft").ctrl().shift(), "bug", left(3)),
+            ("home", k("Home").shift(), "fix the bug", left(11)),
+            ("right", k("ArrowRight").shift(), "", String::new()),
+            (
+                "word right",
+                k("ArrowRight").ctrl().shift(),
+                "",
+                String::new(),
+            ),
+            ("end", k("End").shift(), "", String::new()),
+            ("word left", k("ArrowLeft").ctrl(), "", "\x1bb".into()),
+            ("word on", k("ArrowRight").ctrl(), "", "\x1bf".into()),
+            ("line start", k("Home"), "", "\x01".into()),
+            ("line end", k("End"), "", "\x05".into()),
+            ("rubout", k("Backspace").ctrl(), "", "\x08".into()),
+            ("word delete", k("Delete").ctrl(), "", "\x1bd".into()),
+            ("undo", ctrl("z", "KeyZ"), "", "\x1f".into()),
+            (
+                "clear",
+                k("Backspace").ctrl().shift(),
+                "",
+                "\x05\x15".into(),
+            ),
+        ];
+        for (name, key, selected, sent) in cases {
+            let w = Wx::new(1.0);
+            flare_settings::term_prefs::set_agent_keys(&w.prefs, true);
+            w.agent.0.set(Some(AgentKind::Claude));
+            w.feed(&native_box("fix the bug", 13));
+            assert_eq!(w.key(key), KeyOutcome::Consumed, "{name}");
+            assert_eq!(w.has_sel(), !selected.is_empty(), "{name}");
+            if !selected.is_empty() {
+                assert_eq!(w.text(), selected, "{name}");
+            }
+            assert_eq!(w.quiet(), sent.as_bytes(), "{name}");
+        }
+        // Over a selection: typing, Backspace and cut, after the repaint that shows the caret Flare walked.
+        for (key, outcome, after) in [
+            (k("x").text("x"), KeyOutcome::Pty, "x"),
+            (k("Backspace"), KeyOutcome::Consumed, ""),
+            (ctrl("x", "KeyX"), KeyOutcome::Consumed, ""),
+        ] {
+            let w = Wx::new(1.0);
+            flare_settings::term_prefs::set_agent_keys(&w.prefs, true);
+            w.agent.0.set(Some(AgentKind::Claude));
+            w.feed(&native_box("fix the bug", 13));
+            w.key(k("ArrowLeft").ctrl().shift());
+            w.feed("\x1b[3;11H");
+            w.run(200);
+            assert_eq!(w.text(), "bug", "the selection stands over the repaint");
+            assert_eq!(w.key(key), outcome);
+            let want = left(3) + &"\x1b[C".repeat(3) + &"\x7f".repeat(3) + after;
+            w.wait_written(want.as_bytes());
+        }
+        // A picker hides the cursor: Ctrl+A is Claude's there.
+        let w = Wx::new(1.0);
+        flare_settings::term_prefs::set_agent_keys(&w.prefs, true);
+        w.agent.0.set(Some(AgentKind::Claude));
+        w.feed(&(native_box("fix the bug", 13) + "\x1b[?25l"));
+        assert_eq!(w.key(ctrl("a", "KeyA")), KeyOutcome::Pty);
         assert!(!w.has_sel());
     }
 
@@ -2435,13 +2561,13 @@ mod flow {
     }
 
     #[test]
-    fn the_prompt_keys_are_claudes_only_and_only_with_agent_hotkeys_on() {
+    fn the_prompt_keys_are_the_armed_agents_and_only_with_agent_hotkeys_on() {
         let w = Wx::new(1.0);
         w.feed(&claude_box("fix", 5));
         // A plain shell keeps Ctrl+A (line start) and Ctrl+Z.
         assert_eq!(w.key(ctrl("a", "KeyA")), KeyOutcome::Pty);
         assert!(!w.has_sel());
-        // Codex: Flare knows none of its editor keys.
+        // Codex: this box is not one it draws, so the key is its own.
         w.agent.0.set(Some(AgentKind::Codex));
         assert_eq!(w.key(ctrl("a", "KeyA")), KeyOutcome::Pty);
         // Claude with agent hotkeys off.
@@ -2459,6 +2585,139 @@ mod flow {
         );
         assert_eq!(w.key(KeyEvent::new("Home", "Home")), KeyOutcome::Consumed);
         w.wait_written(b"\x01\x01\x01\x1f\x1bb\x01");
+    }
+
+    /// Issue #384: the prompt keys are an armed agent's only. In a plain shell, with agent hotkeys on, every one of them
+    /// goes to the shell as it was pressed, even over a screen that looks like a Claude, Codex or agy box (a `cat` of a
+    /// log, a prompt that starts with `>`): Ctrl+A is the line start of readline, Ctrl+Left its word key (rule 1235).
+    #[test]
+    fn every_prompt_key_passes_through_in_a_plain_shell() {
+        let k = |key: &str| KeyEvent::new(key, key);
+        let keys: [(&str, KeyEvent); 18] = [
+            ("all", ctrl("a", "KeyA")),
+            ("left", k("ArrowLeft").shift()),
+            ("right", k("ArrowRight").shift()),
+            ("select word left", k("ArrowLeft").ctrl().shift()),
+            ("select word right", k("ArrowRight").ctrl().shift()),
+            ("select home", k("Home").shift()),
+            ("select end", k("End").shift()),
+            ("word left", k("ArrowLeft").ctrl()),
+            ("word on", k("ArrowRight").ctrl()),
+            ("line start", k("Home")),
+            ("line end", k("End")),
+            ("rubout", k("Backspace").ctrl()),
+            ("word delete", k("Delete").ctrl()),
+            ("undo", ctrl("z", "KeyZ")),
+            ("cut", ctrl("x", "KeyX")),
+            ("clear", k("Backspace").ctrl().shift()),
+            ("message up", k("ArrowUp").ctrl().shift()),
+            ("message down", k("ArrowDown").ctrl().shift()),
+        ];
+        let screens = [
+            ("claude", claude_box("fix the bug", 13)),
+            ("claude native", native_box("fix the bug", 13)),
+            ("codex", codex_box("fix the bug", 13)),
+            (
+                "agy",
+                native_box("fix the bug", 13).replace('\u{276f}', ">"),
+            ),
+        ];
+        for (screen, drawn) in &screens {
+            for (name, key) in keys.clone() {
+                let w = Wx::new(1.0);
+                flare_settings::term_prefs::set_agent_keys(&w.prefs, true);
+                assert_eq!(w.agent.0.get(), None, "a plain shell");
+                w.feed(drawn);
+                w.quiet();
+                assert_eq!(w.key(key), KeyOutcome::Pty, "{screen} {name}");
+                assert!(!w.has_sel(), "{screen} {name}: no prompt selection");
+            }
+        }
+    }
+
+    /// The box as Codex draws it: rows on a ground of their own, its mark, the terminal's cursor on the caret.
+    fn codex_box(text: &str, caret: usize) -> String {
+        let row = |t: &str| format!("\x1b[48;2;50;50;50m{t}\x1b[K\x1b[0m\r\n");
+        format!(
+            "\x1b[H\x1b[2Jdone\r\n{}{}{}  footer\x1b[3;{}H",
+            row(""),
+            row(&format!("\u{203a} {text}")),
+            row(""),
+            caret + 1
+        )
+    }
+
+    /// The same keys in Codex and agy, each with its own bytes (rule 1235), all proven on the real programs
+    /// (`flare-term/tests/agent_keys.script`). agy never gets ^K (it approves a subagent's action).
+    #[test]
+    fn every_prompt_key_works_in_codex_and_agy() {
+        let k = |key: &str| KeyEvent::new(key, key);
+        let left = |n: usize| "\x1b[D".repeat(n);
+        for (agent, undo) in [
+            (AgentKind::Codex, "\x1b[18~"),
+            (AgentKind::Agy, "\x1b[95;5u"),
+        ] {
+            let cases: [(&str, KeyEvent, &str, String); 13] = [
+                ("all", ctrl("a", "KeyA"), "fix the bug", String::new()),
+                ("left", k("ArrowLeft").shift(), "g", left(1)),
+                ("word", k("ArrowLeft").ctrl().shift(), "bug", left(3)),
+                ("home", k("Home").shift(), "fix the bug", left(11)),
+                ("right", k("ArrowRight").shift(), "", String::new()),
+                ("word left", k("ArrowLeft").ctrl(), "", "\x1b[1;5D".into()),
+                ("word on", k("ArrowRight").ctrl(), "", "\x1b[1;5C".into()),
+                ("line start", k("Home"), "", "\x1b[H".into()),
+                ("line end", k("End"), "", "\x1b[F".into()),
+                ("rubout", k("Backspace").ctrl(), "", "\x17".into()),
+                ("word delete", k("Delete").ctrl(), "", "\x1b[3;5~".into()),
+                ("undo", ctrl("z", "KeyZ"), "", undo.into()),
+                (
+                    "clear",
+                    k("Backspace").ctrl().shift(),
+                    "",
+                    "\x1b[F\x15".into(),
+                ),
+            ];
+            let draw = |text: &str| match agent {
+                AgentKind::Codex => codex_box(text, 2 + text.len()),
+                _ => native_box(text, 2 + text.len()).replace('\u{276f}', ">"),
+            };
+            for (name, key, selected, sent) in cases {
+                let w = Wx::new(1.0);
+                flare_settings::term_prefs::set_agent_keys(&w.prefs, true);
+                w.agent.0.set(Some(agent));
+                w.feed(&draw("fix the bug"));
+                assert_eq!(w.key(key), KeyOutcome::Consumed, "{agent:?} {name}");
+                assert_eq!(w.has_sel(), !selected.is_empty(), "{agent:?} {name}");
+                if !selected.is_empty() {
+                    assert_eq!(w.text(), selected, "{agent:?} {name}");
+                }
+                assert_eq!(w.quiet(), sent.as_bytes(), "{agent:?} {name}");
+            }
+            let w = Wx::new(1.0);
+            flare_settings::term_prefs::set_agent_keys(&w.prefs, true);
+            w.agent.0.set(Some(agent));
+            w.feed(&draw("fix the bug"));
+            // The message keys are the agent's: the mark of a sent message is not known.
+            let up = k("ArrowUp").ctrl().shift();
+            assert_eq!(w.key(up), KeyOutcome::Pty, "{agent:?}");
+            w.quiet();
+            // Typing over the selection replaces it.
+            assert_eq!(w.key(ctrl("a", "KeyA")), KeyOutcome::Consumed);
+            assert_eq!(w.key(k("x").text("x")), KeyOutcome::Pty, "{agent:?}");
+            assert!(w.quiet().ends_with(b"\x1b[F\x15x"), "{agent:?}");
+            // Ctrl+C over the selection copies it: a ^C would stop the agent.
+            w.feed(&draw("fix the bug"));
+            let before = w.quiet();
+            assert_eq!(w.key(ctrl("a", "KeyA")), KeyOutcome::Consumed);
+            assert_eq!(w.key(ctrl("c", "KeyC")), KeyOutcome::Consumed, "{agent:?}");
+            w.pump_until("the copy", |w| w.clip_text().is_some());
+            assert_eq!(w.clip_text().as_deref(), Some("fix the bug"), "{agent:?}");
+            assert_eq!(w.quiet(), before, "{agent:?}: no ^C");
+            // With an empty prompt the selection keys are the agent's own, Ctrl+A too.
+            w.feed(&draw(""));
+            assert_eq!(w.key(k("ArrowLeft").shift()), KeyOutcome::Pty, "{agent:?}");
+            assert_eq!(w.key(ctrl("a", "KeyA")), KeyOutcome::Pty, "{agent:?}");
+        }
     }
 
     #[test]
@@ -3749,6 +4008,81 @@ mod flow {
         );
     }
 
+    /// Rule 1581: a remote Claude tab's "Compact session" (rule 1720's flyout) is enabled with the host's context only
+    /// when its host answers `remote.compact` (its status says `context`); an older host's tab and a Codex tab get it
+    /// greyed with "Remote tab". A pick asks the
+    /// host through the tab's link and types nothing here; while the host says it works, the row is greyed.
+    #[test]
+    fn a_remote_claude_tabs_compact_row_asks_its_host() {
+        use flare_term::remote_pty::{Errand, HostStatus};
+        let w = Wx::new(1.0);
+        let (id, live) = remote_in_front(&w);
+        let compact_row = |w: &Wx| {
+            w.h.comp.invoke_tab_menu(id.as_str().into(), 10.0, 10.0);
+            let rows = w.h.comp.get_menu_rows();
+            (0..rows.row_count())
+                .filter_map(|i| rows.row_data(i).map(|r| (i, r)))
+                .find(|(_, r)| r.label == crate::claude_sessions::COMPACT_TAB)
+                .map(|(i, r)| (i, r.hint.to_string(), r.disabled))
+        };
+        let status = |state: &str, agent: &str, compact: bool| HostStatus {
+            state: state.into(),
+            agent: Some(agent.into()),
+            context: compact.then_some(41),
+            compact,
+            ..HostStatus::default()
+        };
+        let apply = |w: &Wx, s: HostStatus| {
+            live.set_status(s);
+            w.ctl.borrow_mut().on_msg(UiMsg::HostWake);
+            w.pump();
+        };
+        apply(&w, status("idle", "claude", false));
+        let remote = crate::claude_sessions::REMOTE_TAB.to_string();
+        assert_eq!(
+            compact_row(&w).map(|(_, h, d)| (h, d)),
+            Some((remote.clone(), true)),
+            "an older host: greyed"
+        );
+        apply(&w, status("idle", "codex", true));
+        assert_eq!(
+            compact_row(&w).map(|(_, h, d)| (h, d)),
+            Some((remote, true)),
+            "Codex: greyed"
+        );
+        apply(&w, status("idle", "claude", true));
+        let (i, hint, disabled) = compact_row(&w).expect("the row");
+        assert_eq!((hint.as_str(), disabled), ("41%", false));
+        let before = w.written();
+        w.h.comp.invoke_menu_picked(i as i32);
+        w.pump();
+        let got = errands_of(&w, &live);
+        assert_eq!(got.len(), 1);
+        assert!(
+            matches!(got[0], Errand::Compact { .. }),
+            "the host is asked"
+        );
+        for e in got {
+            if let Errand::Compact { done } = e {
+                done(Ok("ok".into()));
+            }
+        }
+        assert_eq!(w.written(), before, "nothing typed from this end");
+        let io = w.remote.made()[0].1.clone();
+        assert!(
+            io.take_outgoing(Duration::from_millis(50))
+                .intents
+                .is_empty(),
+            "nothing typed into the remote tab"
+        );
+        apply(&w, status("working", "claude", true));
+        let (_, hint, disabled) = compact_row(&w).expect("the row");
+        assert_eq!(
+            (hint.as_str(), disabled),
+            (crate::claude_sessions::AFTER_TURN, true)
+        );
+    }
+
     /// The tab row's agent icon (0 a shell, 1 Claude, 2 Codex).
     fn row_agent(w: &Wx, id: &str) -> i32 {
         let rows = w.h.comp.get_tab_rows();
@@ -3865,6 +4199,22 @@ mod flow {
         assert_eq!(
             typed_on(&io, &w, 1),
             vec![I::Key(KeyEvent::new("Backspace", "Backspace").alt())]
+        );
+        // With Claude's native cursor on the host (rule 1618) the box reads the same here: Ctrl+A selects, and a
+        // Backspace takes the line, as the keys the link carries.
+        io.push_output(native_box("fix the bug", 13).as_bytes());
+        w.pump_until("the native prompt box", |_| {
+            front.screen_tail(6).join("\n").contains("fix the bug")
+        });
+        for key in [ctrl("a", "KeyA"), KeyEvent::new("Backspace", "Backspace")] {
+            assert_eq!(w.ctl.borrow_mut().on_key(&key), KeyOutcome::Consumed);
+        }
+        assert_eq!(
+            typed_on(&io, &w, 2),
+            vec![
+                I::Key(KeyEvent::new("e", "KeyE").ctrl()),
+                I::Key(KeyEvent::new("u", "KeyU").ctrl()),
+            ]
         );
         assert!(w.ctl.borrow().model().remote_of(&id).is_some());
     }

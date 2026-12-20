@@ -145,14 +145,14 @@ fn reads_what_the_service_may_say_and_caps_the_text() {
         parse_to_client(r#"{"t":"paste","text":"hi"}"#),
         Some(ToClient::Paste { text: "hi".into() })
     );
-    let long = "x".repeat(9000);
+    let long = "x".repeat(MAX_TEXT + 1000);
     assert_eq!(
         parse_to_client(&format!(
             r#"{{"t":"send","rid":2,"id":"p1","text":"{long}"}}"#
         )),
         None
     );
-    let ok = "y".repeat(8000);
+    let ok = "y".repeat(MAX_TEXT);
     assert!(parse_to_client(&format!(
         r#"{{"t":"send","rid":2,"id":"p1","text":"{ok}"}}"#
     ))
@@ -252,6 +252,10 @@ fn messages_survive_their_own_encoding() {
             rid: 4,
             res: SendDecision::Typed(t.clone()),
         },
+        ToService::Sent {
+            rid: 5,
+            res: SendDecision::Held(t.clone()),
+        },
     ];
     for m in msgs {
         let line = encode_to_service(&m);
@@ -266,6 +270,13 @@ fn messages_survive_their_own_encoding() {
             rid: 2,
             id: "p1".into(),
             text: "line one\nline \"two\"".into(),
+            hold: true,
+        },
+        ToClient::Send {
+            rid: 5,
+            id: "p1".into(),
+            text: "x".into(),
+            hold: false,
         },
         ToClient::Paste {
             text: "tab\tand \u{e5}".into(),
@@ -387,13 +398,21 @@ impl ClientHandlers for Handlers {
             t.label = "Sonara".into();
         })]
     }
-    fn send(&self, id: &str, text: &str) -> SendDecision {
+    fn send(&self, id: &str, text: &str, hold: bool) -> SendDecision {
         std::thread::sleep(self.delay);
         self.sent.lock().unwrap().push(format!("{id}:{text}"));
-        SendDecision::Ok(tab(|t| {
+        let t = tab(|t| {
             t.id = id.into();
             t.label = "Sonara".into();
-        }))
+        });
+        // The tab `ask` asks a question: held when the service can show it, else refused as before.
+        match id {
+            "ask" if hold => SendDecision::Held(t),
+            "ask" => {
+                SendDecision::No("Sonara is waiting on a question: answer it there first".into())
+            }
+            _ => SendDecision::Ok(t),
+        }
     }
     fn paste(&self, text: &str) {
         self.pasted.lock().unwrap().push(text.into());
@@ -654,7 +673,7 @@ fn read_nonce_line(f: &mut RawEnd) -> Vec<u8> {
 }
 
 #[test]
-fn a_line_over_64_kib_drops_the_peer() {
+fn a_line_over_the_line_cap_drops_the_peer() {
     let pipe = pipe_name();
     let svc = LinkService::start(&pipe, key(), |e| panic!("link error: {e}"));
     let mut f = raw(&pipe);
@@ -676,7 +695,7 @@ fn a_buffer_that_never_ends_a_line_drops_the_peer_too() {
     let svc = LinkService::start(&pipe, key(), |e| panic!("link error: {e}"));
     let mut f = raw(&pipe);
     read_nonce_line(&mut f);
-    let junk = vec![b'z'; 300 * 1024];
+    let junk = vec![b'z'; MAX_LINE + 300 * 1024];
     let _ = f.write_all(&junk);
     assert!(read_to_end_within(f, 4000).is_some());
     svc.close();
@@ -919,6 +938,7 @@ fn asks() -> Vec<ToClient> {
             rid: 1,
             id: "p1".into(),
             text: "rm -rf".into(),
+            hold: false,
         },
         ToClient::TabsAsk { rid: 2 },
     ]
@@ -1137,4 +1157,50 @@ mod unix_socket {
             svc.close();
         }
     }
+}
+
+/// 2026-12-15 spec, 6.3: a copy holds the words of an asking tab and says `held`; the service asks it to hold, and an
+/// older copy that knows nothing of holding answers as before (`No`, so the words are copied, never twice).
+#[test]
+fn a_held_answer_crosses_the_link_and_an_older_peer_still_says_no() {
+    let pipe = pipe_name();
+    let k = key();
+    let svc = LinkService::start(&pipe, k, |e| panic!("link error: {e}"));
+    let h = Handlers::new(Duration::ZERO);
+    let (client, trusted) = client_with_state(&pipe, k, copy(778, "Flare"), Arc::clone(&h));
+    assert!(until(|| svc.copies().len() == 1 && *trusted.lock().unwrap()));
+    let res = svc
+        .send(778, "ask", "hello", Duration::from_secs(5))
+        .recv()
+        .unwrap();
+    assert!(
+        matches!(res, SendDecision::Held(t) if t.id == "ask"),
+        "the service asks to hold"
+    );
+    client.close();
+    svc.close();
+
+    // An older service's send has no `hold`: the copy is not asked to hold.
+    let old = r#"{"t":"send","rid":1,"id":"p1","text":"x"}"#;
+    assert!(matches!(
+        parse_to_client(old),
+        Some(ToClient::Send { hold: false, .. })
+    ));
+    // An older copy's answer has no `held`: an ok is a send, and a refusal is a refusal.
+    let t = tab(|_| {});
+    let held = encode_to_service(&ToService::Sent {
+        rid: 3,
+        res: SendDecision::Held(t.clone()),
+    });
+    assert!(held.contains(r#""held":true"#));
+    let mut v: serde_json::Value = serde_json::from_str(held.trim_end()).unwrap();
+    v["res"].as_object_mut().unwrap().remove("held");
+    let plain = v.to_string();
+    assert_eq!(
+        parse_to_service(plain.trim_end()),
+        Some(ToService::Sent {
+            rid: 3,
+            res: SendDecision::Ok(t)
+        })
+    );
 }

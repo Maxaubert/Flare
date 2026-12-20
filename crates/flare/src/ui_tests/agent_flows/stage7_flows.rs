@@ -609,3 +609,73 @@ fn a_click_looks_again_and_opens_nothing_when_the_port_changed_hands() {
     assert!(!open, "a foreign server's page never opens");
     assert_eq!(probe(&f)["tracked"], 0, "the chip is gone, not on a grace");
 }
+
+/// Rule 1650: dictated words are decided by what Claude's screen shows, not by the tab's mark alone. A permission
+/// prompt, a question form or the account dialog that the hub has not marked yet makes the tab wait; the prompt box
+/// that comes back, even with words that quote a question above it, lets it take words again.
+#[test]
+fn dictation_sees_a_question_on_claudes_screen_before_the_mark_does() {
+    use flare_agent::kinds::DetectedAgent;
+    use flare_dictation::route::{SendDecision, decide_into};
+    let f = Fx::new();
+    let id = f.tabs(&["C:\\work"])[0].clone();
+    f.say("C:\\work", "\x1b]0;\u{2733} Claude Code\x07");
+    f.pump_until("the agent", |f| {
+        f.ctl.borrow_mut().hub_mut().agent_here(&id)
+    });
+    f.say(
+        "C:\\work",
+        "\x1b]777;flare-agent;state=working;session=b44e954e-a9cf-4ba9-a3c0-99ec6795d1d9\x07",
+    );
+    f.pump_until("the work", |f| f.ctl.borrow_mut().hub_mut().working(&id));
+    let rule = "\u{2500}".repeat(40);
+    let bx = format!("{rule}\r\n\u{276f} \r\n{rule}");
+    let paint = |rows: &str| format!("\x1b[2J\x1b[3J\x1b[H{rows}");
+    let decide = |f: &Fx| decide_into(&id, &f.ctl.borrow().dictation_tabs());
+    let marked = |f: &Fx| f.ctl.borrow().hub().question_tabs().contains(&id);
+    let ask = " Do you want to proceed?\r\n \u{276f} 1. Yes\r\n   2. No";
+    let screens = [
+        ("a permission prompt", ask.to_string()),
+        (
+            "a question form",
+            " Which one?\r\n \u{276f} 1. A\r\n   2. B\r\n\r\nEnter to select \u{b7} Esc to cancel"
+                .to_string(),
+        ),
+        (
+            "the account dialog, an old prompt box above it",
+            format!(
+                "{bx}\r\n This session belongs to another account\r\n\r\n \u{276f} Exit Claude Code\r\n\r\n enter to confirm \u{b7} n to exit"
+            ),
+        ),
+    ];
+    for (what, screen) in screens {
+        f.say("C:\\work", &paint(&bx));
+        f.pump_until("the prompt box", |f| {
+            matches!(decide(f), SendDecision::Ok(_))
+        });
+        f.say("C:\\work", &paint(&screen));
+        f.pump_until(what, |f| matches!(decide(f), SendDecision::Wait(_)));
+        assert!(!marked(&f), "{what}: the mark has not seen it");
+    }
+    // Answered: the box is back, and the question is only quoted above it.
+    f.say("C:\\work", &paint(&format!("{ask}\r\n{bx}")));
+    f.pump_until("answered", |f| matches!(decide(f), SendDecision::Ok(_)));
+    // Claude, which the process poll had found, quits and leaves a prompt on the screen: the tab is a shell again and
+    // asks nothing.
+    let poll = |f: &Fx, kind: Option<DetectedAgent>| {
+        let mut c = f.ctl.borrow_mut();
+        c.hub_mut().queue_poll_answer(&id, kind.is_some(), kind);
+        c.hub_mut().drain_poll();
+    };
+    poll(&f, Some(DetectedAgent::Claude));
+    f.say("C:\\work", &paint(ask));
+    f.pump_until("the last question", |f| {
+        matches!(decide(f), SendDecision::Wait(_))
+    });
+    poll(&f, None);
+    let tabs = f.ctl.borrow().dictation_tabs();
+    assert_eq!(
+        (tabs[0].agent.as_deref(), tabs[0].state.as_deref()),
+        (None, None)
+    );
+}

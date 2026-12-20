@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use flare_agent::kinds::AgentKind;
 use flare_settings::kv::PrefStore;
-use flare_settings::new_tab::set_new_tab_folder;
+use flare_settings::new_tab::{set_hide_open_folders, set_new_tab_folder, set_recent_shown};
 use flare_settings::recent_roots::{forget_root, pinned_roots, recent_roots, remember_root};
 use flare_settings::sidebar::{SidebarMode, sidebar_mode};
 use flare_settings::tab_layout::{TabLayout, set_tab_layout};
@@ -132,6 +132,7 @@ impl Fx {
                     .saved
                     .iter()
                     .map(|(cwd, agent)| SavedTab {
+                        accounts: Vec::new(),
                         cwd: cwd.clone(),
                         agent: *agent,
                         remote: None,
@@ -726,6 +727,9 @@ fn the_cog_has_a_tip_with_its_key_and_it_stays_inside_the_window() {
         f.h.comp.get_tip_x() + f.h.comp.get_tip_w() <= 1000.0,
         "the tip stays inside the window"
     );
+    // Rule 1591: held in by the edge or not, the arrow points at the cog.
+    let point = f.h.comp.get_tip_x() + f.h.comp.get_tip_arrow();
+    assert!((point - cx).abs() <= 0.5, "{point} for {cx}");
 }
 
 #[test]
@@ -753,6 +757,29 @@ fn closing_the_last_tab_lands_on_the_start_screen() {
     assert_eq!(f.cwds(), std::slice::from_ref(&want));
     f.wait_made(&want);
     assert_eq!(f.log.borrow().quit, 0);
+}
+
+/// Rule 1470 (review of #370): the real start screen lists "Recent folders shown" places, and follows the setting
+/// while it is in front: 5 by default, then 30, then 12.
+#[test]
+fn the_start_screen_lists_the_recent_folders_shown_count() {
+    let f = Fx::with_prefs(Opts::default().saved(&["C:\\p1"]), |p| {
+        for n in names(36).iter().rev() {
+            remember_root(p, n);
+        }
+    });
+    f.restore();
+    let (x, y) = f.tab_center(0);
+    f.h.middle_click(x, y);
+    f.h.advance(500);
+    assert_eq!(f.h.comp.get_front_kind(), 2, "the start screen");
+    assert_eq!(f.h.comp.get_places().row_count(), 5, "the default count");
+    set_recent_shown(&f.prefs, 30);
+    f.pump();
+    assert_eq!(f.h.comp.get_places().row_count(), 30, "the count at 30");
+    set_recent_shown(&f.prefs, 12);
+    f.pump();
+    assert_eq!(f.h.comp.get_places().row_count(), 12, "the count at 12");
 }
 
 #[test]
@@ -1303,6 +1330,8 @@ fn a_row_dragged_over_the_next_swaps_and_a_filtered_list_refuses() {
 fn plus_opens_at_once_in_the_chosen_folder_and_does_not_ask_again() {
     let f = Fx::with_prefs(Opts::default().saved(&["C:\\a"]), |p| {
         set_new_tab_folder(p, "D:\\w");
+        // Rule 1470: open folders are listed by default; this test holds rule 1269's hiding.
+        set_hide_open_folders(p, true);
         remember_root(p, "C:\\r1");
         remember_root(p, "C:\\r2");
         remember_root(p, "C:\\r3");
@@ -1369,6 +1398,76 @@ fn plus_opens_at_once_in_the_chosen_folder_and_does_not_ask_again() {
         [crate::menus_ui::CHOOSE_FOLDER, "No recent folders"]
     );
     assert!(f.h.comp.get_menu_rows().row_data(1).unwrap().disabled);
+}
+
+/// Rule 1470 (Max, 2026-12-05): with "Recent folders shown" at 30 the folder menu lists 30 recents, the ones with an
+/// open tab among them while "Hide folders open in a tab" is off (the default); the menu is taller than the window, so
+/// it is capped and the wheel reaches its last row. At 100% and 150%. `FLARE_SAVE_RECENT_PNG=<dir>` saves the menu.
+#[test]
+fn thirty_recents_fill_the_folder_menu_and_open_ones_stay_until_hidden() {
+    for s in [1.0_f32, 1.5] {
+        let f = Fx::with_prefs(
+            Opts::default()
+                .saved(&[r"C:\w\proj01", r"C:\w\proj02"])
+                .scale(s),
+            |p| {
+                for n in names(36).iter().rev() {
+                    remember_root(p, n);
+                }
+                set_recent_shown(p, 30);
+            },
+        );
+        f.restore();
+        let labels = |f: &Fx| -> Vec<String> {
+            let rows = f.h.comp.get_menu_rows();
+            (0..rows.row_count())
+                .map(|i| rows.row_data(i).unwrap().label.to_string())
+                .collect()
+        };
+        let (px, py) = f.plus_center();
+        f.h.right_click(px, py);
+        f.h.advance(0);
+        assert!(f.h.comp.get_menu_open(), "scale {s}");
+        let shown = labels(&f);
+        assert_eq!(shown.len(), 31, "scale {s}: choose, then 30 recents");
+        // The two open tabs' folders are the newest (every spawn remembers its folder) and stay listed.
+        let mut open = [shown[1].as_str(), shown[2].as_str()];
+        open.sort_unstable();
+        assert_eq!(
+            open,
+            ["proj01", "proj02"],
+            "scale {s}: the open folders are listed"
+        );
+        assert_eq!(shown[30], "proj30");
+        if let Ok(dir) = std::env::var("FLARE_SAVE_RECENT_PNG") {
+            let name = format!("folder-menu-30-{}.png", (s * 100.0) as u32);
+            f.h.render()
+                .save_png(&std::path::Path::new(&dir).join(name))
+                .unwrap();
+        }
+        // The panel is capped inside the window: its foot never passes the window's.
+        let foot = f.h.comp.get_menu_panel_y() + f.h.comp.get_menu_h();
+        assert!(
+            foot <= f.css.1 as f32 + 0.5,
+            "scale {s}: the menu ends at {foot}, past the window"
+        );
+        f.h.leave();
+        f.h.comp.invoke_menu_dismissed();
+        f.h.advance(0);
+
+        // Hiding on: the two open folders leave, older recents take their spots, still 30.
+        set_hide_open_folders(&f.prefs, true);
+        f.pump();
+        f.h.right_click(px, py);
+        f.h.advance(0);
+        let hidden = labels(&f);
+        assert_eq!(hidden.len(), 31, "scale {s}");
+        assert_eq!(
+            hidden[1], "proj03",
+            "scale {s}: the open folders are left out"
+        );
+        assert_eq!(hidden[30], "proj32");
+    }
 }
 
 #[test]
@@ -1758,8 +1857,10 @@ fn tabs_in_the_top_row_buttons_at_the_right_one_row_above_the_terminal() {
     assert_eq!(f.log.borrow().close_clicks, 1);
 }
 
+/// Rule 1770: a tab's tip names its whole path, so it waits a short rest, then sits centred under the tab.
 #[test]
-fn a_tip_waits_a_second_and_is_centred_under_the_tab() {
+fn a_name_tip_waits_its_rest_and_is_centred_under_the_tab() {
+    use flare_tabs::tip_place::TIP_SHOW_MS;
     for s in [1.0_f32, 2.25] {
         let f = Fx::new(
             Opts::default()
@@ -1774,15 +1875,17 @@ fn a_tip_waits_a_second_and_is_centred_under_the_tab() {
         let tab_bottom = BAR_H - f.hair_phys() as f32 / s;
         f.h.move_to(x, y);
         f.h.advance(0);
-        f.clock.set(f.clock.get() + 999);
+        assert!(!f.h.comp.get_tip_visible(), "scale {s}: not at once");
+        f.clock.set(f.clock.get() + TIP_SHOW_MS - 1);
         f.ctl.borrow_mut().tick();
         assert!(
             !f.h.comp.get_tip_visible(),
-            "scale {s}: 999 ms is too early"
+            "scale {s}: {} ms is too early",
+            TIP_SHOW_MS - 1
         );
         f.clock.set(f.clock.get() + 2);
         f.ctl.borrow_mut().tick();
-        assert!(f.h.comp.get_tip_visible(), "scale {s}: 1001 ms shows it");
+        assert!(f.h.comp.get_tip_visible(), "scale {s}: after its rest");
         assert_eq!(f.h.comp.get_tip_text().as_str(), "C:\\w\\bravo");
         let centre = f.h.comp.get_tip_x() + f.h.comp.get_tip_w() / 2.0;
         assert!(
@@ -1792,7 +1895,7 @@ fn a_tip_waits_a_second_and_is_centred_under_the_tab() {
         assert_eq!(f.h.comp.get_tip_side(), 0, "below the tab");
         let gap = f.h.comp.get_tip_y() - tab_bottom;
         assert!(
-            (gap - 6.0).abs() <= 1.0,
+            (gap - 10.0).abs() <= 1.0,
             "scale {s}: {gap} css px below the tab"
         );
         // A press clears it.
@@ -1803,6 +1906,133 @@ fn a_tip_waits_a_second_and_is_centred_under_the_tab() {
             "scale {s}: a press clears the tip"
         );
     }
+}
+
+/// Rule 1770: the + button has no words, so its tip shows in the very frame the hover lands, with no tick of the
+/// controller's timer.
+#[test]
+fn an_icon_tip_shows_on_the_first_hover_frame() {
+    for s in [1.0_f32, 1.5] {
+        let f = Fx::new(Opts::default().scale(s).saved(&["C:\\w\\a"]));
+        f.restore();
+        let (x, y) = f.plus_center();
+        f.park_pointer();
+        f.h.move_to(x, y);
+        f.h.advance(0);
+        assert!(f.h.comp.get_tip_visible(), "scale {s}: at once");
+        assert_eq!(
+            f.h.comp.get_tip_text(),
+            f.h.comp.get_new_tab_title(),
+            "scale {s}"
+        );
+        // Leaving takes it away when the round of hover changes is over.
+        f.park_pointer();
+        f.h.advance(0);
+        assert!(!f.h.comp.get_tip_visible(), "scale {s}: leaving hides it");
+    }
+}
+
+/// Rule 1770: from one tab straight onto the next, the next tab's tip shows at once (no new rest), and the leave of the
+/// first tab, told after the enter of the second, does not take it away.
+#[test]
+fn a_tip_follows_the_pointer_from_tab_to_tab_at_once() {
+    use flare_tabs::tip_place::TIP_SHOW_MS;
+    let f = Fx::new(Opts::default().saved(&["C:\\w\\a", "C:\\w\\bravo", "C:\\w\\c"]));
+    f.restore();
+    let (x0, y) = f.tab_center(0);
+    let (x1, _) = f.tab_center(1);
+    let edges = f.divider_edges(&f.h.render());
+    // The pointer rests on tab 0 until its tip shows.
+    f.h.move_to(x0, y);
+    f.h.advance(0);
+    f.clock.set(f.clock.get() + TIP_SHOW_MS);
+    f.ctl.borrow_mut().tick();
+    assert_eq!(f.h.comp.get_tip_text().as_str(), "C:\\w\\a");
+    // Then onto tab 1, through the shared edge: one move, no gap.
+    let edge = edges[1] as f32;
+    f.h.move_to(edge - 1.0, y);
+    f.h.advance(0);
+    f.h.move_to(edge + 1.0, y);
+    f.h.advance(0);
+    f.h.advance(0);
+    assert!(f.h.comp.get_tip_visible(), "the next tab's tip is up");
+    assert_eq!(f.h.comp.get_tip_text().as_str(), "C:\\w\\bravo");
+    f.h.move_to(x1, y);
+    f.h.advance(0);
+    f.h.advance(0);
+    assert!(f.h.comp.get_tip_visible(), "and stays");
+}
+
+/// Rule 1770: a tip is drawn at its final place from its first shown frame; it never slides from the last tip's place
+/// nor leans in (the quick view's logo tips moved a couple of px after they showed).
+#[test]
+fn a_tip_never_moves_after_its_first_frame() {
+    let f = Fx::new(Opts::default().saved(&["C:\\w\\a", "C:\\w\\bravo"]));
+    f.restore();
+    let (tx, ty) = f.tab_center(0);
+    let (px, py) = f.plus_center();
+    let still = |what: &str| {
+        let at = (f.h.comp.get_tip_x(), f.h.comp.get_tip_y());
+        for step in [0, 8, 16, 40, 200] {
+            f.h.advance(step);
+            let drawn = (f.h.comp.get_tip_drawn_x(), f.h.comp.get_tip_drawn_y());
+            assert_eq!(
+                drawn, at,
+                "{what}: drawn at {drawn:?}, placed at {at:?}, after {step} ms more"
+            );
+        }
+    };
+    // An icon tip, then a name tip somewhere else (after the first went), then the icon's again.
+    f.h.move_to(px, py);
+    f.h.advance(0);
+    assert!(f.h.comp.get_tip_visible());
+    still("the + button's tip");
+    f.park_pointer();
+    f.h.advance(500);
+    f.h.move_to(tx, ty);
+    f.h.advance(0);
+    f.clock.set(f.clock.get() + 5_000);
+    f.ctl.borrow_mut().tick();
+    assert!(f.h.comp.get_tip_visible());
+    still("the tab's tip");
+    f.h.move_to(px, py);
+    f.h.advance(0);
+    f.h.advance(0);
+    assert!(f.h.comp.get_tip_visible());
+    assert_eq!(f.h.comp.get_tip_text(), f.h.comp.get_new_tab_title());
+    still("the + button's tip again, straight from the tab's");
+}
+
+/// Rule 1773: moving over the same icon keeps its tip (the window tells the controller every move); the wheel takes it
+/// away, and an item under the still pointer shows no tip until the pointer moves again.
+#[test]
+fn a_move_keeps_a_tip_and_the_wheel_quiets_tips_until_the_next_move() {
+    let f = Fx::new(Opts::default().saved(&["C:\\w\\a"]));
+    f.restore();
+    let (px, py) = f.plus_center();
+    f.park_pointer();
+    f.h.move_to(px, py);
+    f.h.advance(0);
+    assert!(f.h.comp.get_tip_visible());
+    for dx in [1.0, 2.0, 3.0] {
+        f.ctl.borrow_mut().on_cursor(px + dx, py);
+        f.h.move_to(px + dx, py);
+        f.h.advance(0);
+        f.h.advance(0);
+        assert!(f.h.comp.get_tip_visible(), "still up after a {dx} px move");
+    }
+    // The wheel: the tip goes.
+    f.ctl.borrow_mut().tip_wheel();
+    assert!(!f.h.comp.get_tip_visible(), "the wheel hides it");
+    // An item that comes under the still pointer (here: the pointer leaves and comes back with no move told) waits.
+    f.park_pointer();
+    f.h.advance(0);
+    f.h.move_to(px, py);
+    f.h.advance(0);
+    f.h.advance(0);
+    assert!(!f.h.comp.get_tip_visible(), "quiet until the pointer moves");
+    f.ctl.borrow_mut().on_cursor(px, py);
+    assert!(f.h.comp.get_tip_visible(), "a move shows it");
 }
 
 #[test]

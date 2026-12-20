@@ -213,7 +213,7 @@ impl ShellRestart for FakeShellRestart {
 /// What a tile says: the icon's name, and that the original is the default.
 pub fn tile_name(icon: &AppIcon) -> String {
     if icon.id == ORIGINAL {
-        format!("{}, the default", icon.name)
+        format!("{} (default)", icon.name)
     } else {
         icon.name.to_string()
     }
@@ -325,7 +325,7 @@ mod tests {
 
     #[test]
     fn the_original_tile_says_it_is_the_default() {
-        assert_eq!(tile_name(&APP_ICONS[0]), "Original, the default");
+        assert_eq!(tile_name(&APP_ICONS[0]), "Original (default)");
         assert_eq!(tile_name(icon_of("daybreak")), "Daybreak");
     }
 }

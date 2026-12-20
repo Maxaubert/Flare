@@ -1,22 +1,31 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod account_moves;
+mod account_settings;
+mod accounts;
+mod accounts_page;
 mod agent_hub;
+mod agy_usage;
 mod app_ask;
 mod app_facts;
 mod app_icon;
 mod appctl;
 mod ask_agent;
+mod auto_switch;
 mod backend;
 mod badge;
 mod caret_blink;
 mod chords;
 mod chrome_apply;
+mod claude_relay;
 mod claude_sessions;
 mod cli_install;
 mod cli_open;
 mod clip_flow;
+mod codex_usage;
 mod config;
 mod convo_ctl;
+mod cpu_temp;
 mod ctl_app;
 mod device_ctl;
 mod device_frames;
@@ -35,16 +44,20 @@ mod e2e_hook;
 mod e2e_probes;
 mod font_ctl;
 mod frame_ctl;
+mod git_marks;
+mod git_watch;
 mod headless;
 mod help_ctl;
 mod hidden_start;
 mod host;
 mod host_os;
+mod host_wake;
 mod ime;
 mod keymap;
 mod launcher;
 mod link_bases;
 mod live;
+mod live_switch;
 mod look_ctl;
 mod mac_menu;
 mod machine_follow;
@@ -55,14 +68,20 @@ mod memory;
 mod menus_ui;
 mod mods_ctl;
 mod openers;
+mod page_dialog;
 mod pair_keys;
 mod pair_wire;
 mod pairing;
 mod panel_ctl;
 mod panel_sel;
+mod pc_read;
+mod pc_stats;
+mod pending_question;
 mod picker_ctl;
+mod plugin_answer;
 mod plugin_ask;
 mod plugin_bar;
+mod plugin_chrome;
 mod plugin_install;
 mod plugin_look;
 mod plugin_notice;
@@ -71,15 +90,20 @@ mod plugin_safe;
 mod plugin_sessions;
 mod plugin_ui;
 mod pulse_watch;
+mod quick_drag;
+mod quick_items;
 mod quiet_context;
+mod remote_control;
 mod remote_convo;
 mod remote_files;
 mod remote_folder;
 mod remote_host;
 mod remote_link;
+mod remote_silence;
 mod remote_status;
 mod remote_timing;
 mod remote_tunnel;
+mod remote_wheel;
 mod scrollbar;
 mod serve_remote;
 mod sessions;
@@ -96,6 +120,7 @@ mod startup;
 mod startup_trace;
 mod tab_host;
 mod tabs_ui;
+mod temp_helper;
 mod term_menu;
 mod term_ui;
 mod theme_scene;
@@ -104,6 +129,8 @@ mod timer_registry;
 mod ui_clock;
 mod ui_font;
 mod update_ctl;
+mod usage_api;
+mod usage_feed;
 mod web_ctl;
 mod window;
 
@@ -119,9 +146,20 @@ slint::include_modules!();
 fn main() {
     // Velopack's hooks may end the process here, before anything else starts.
     ship_ctl::bootstrap();
+    // A Flare started from a Flare tab never takes that tab's account for the user's own (rule 1607). Before any thread.
+    accounts::forget_inherited_accounts();
+    // Nor another Flare's relay for the person's own base URL (rule 1663).
+    claude_relay::forget_inherited();
     startup_trace::mark(startup_trace::Phase::Main);
     let start = std::time::Instant::now();
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    // `ureq_proto` traces the raw bytes of every request, headers and all: the wrapper drops its debug and trace records
+    // whatever RUST_LOG says, so the quick view's account request never puts Claude Code's token in a log (rule 1409).
+    let logger =
+        env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).build();
+    let max = logger.filter();
+    if log::set_boxed_logger(Box::new(usage_api::NoRawHttpLog(logger))).is_ok() {
+        log::set_max_level(max);
+    }
     let argv: Vec<String> = startup::args_after_exe();
     let env_renderer = std::env::var("FLARE_RENDERER").ok();
     // The GPU device is built on a worker thread while the rest of start-up runs (Task 64).

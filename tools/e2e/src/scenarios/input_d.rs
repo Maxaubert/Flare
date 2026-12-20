@@ -437,13 +437,13 @@ fn link_paint_stall_run(ctx: &mut Ctx, app: &mut App) -> Result<(), String> {
     );
 
     // PT: run.mjs:3707-3712. A full pass over B's 10,000 lines: a theme, and back, picked on the
-    // real Settings wall (driver::pick_theme). PT counts long tasks; Flare's counterpart is M9's
+    // real Settings Theme menu (driver::pick_theme). PT counts long tasks; Flare's counterpart is M9's
     // stall lines in the diag log (`main-lag` for a UI thread held, `frame-slow` for a frame that
     // took long, `ui-stack` for one held a long while). The frame gap is not read here: Settings
     // hides the grid, so no frame is drawn for the while it is in front.
     let profile = ctx.ensure_world().profile.clone();
     let from = epoch_ms();
-    let picked = pick_theme(ctx, app, "fawn");
+    let picked = pick_theme(ctx, app, "paper");
     pause(2_000);
     let back = pick_theme(ctx, app, "pt-default");
     pause(3_000);
@@ -677,6 +677,8 @@ pub fn drop_and_menu(ctx: &mut Ctx) -> Result<(), String> {
     let opts = Launch {
         renderer: Some("software"),
         folders: vec![alpha],
+        // Beside the sidebar the grid is too narrow for the prompt and the dropped path on one row.
+        tabs_along_the_top: true,
         ..Launch::default()
     };
     with_app(ctx, opts, move |ctx, app| {

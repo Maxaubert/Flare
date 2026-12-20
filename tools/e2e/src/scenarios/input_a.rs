@@ -744,8 +744,9 @@ fn scrollbar_run(ctx: &mut Ctx, app: &mut App) -> Result<(), String> {
         format!("on a dark theme it is lighter than the ground ({thumb:?})"),
     );
     // PT: run.mjs:1673-1680 picks the light theme (Fawn) on the Settings wall by pointer, comes
-    // back to the shell and measures again.
-    let picked = pick_theme(ctx, app, "fawn");
+    // back to the shell and measures again. Fawn is hidden from the Theme menu (rule 1751): Paper is
+    // the listed light theme, picked in that menu by pointer.
+    let picked = pick_theme(ctx, app, "paper");
     let first = app
         .session
         .state()

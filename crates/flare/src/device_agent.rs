@@ -25,13 +25,14 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use base64::Engine as _;
 use flare_ctl::{CancelFlag, CtlError, code};
 use flare_device::indicator::{IndicatorFrame, Indicators};
-use flare_device::job::{DeviceOp, Fail, Input, Job, JobError, Out, Press, TAP_MS};
+use flare_device::job::{DeviceOp, Fail, Input, Job, JobError, Out, Press};
 use flare_device::tree::{RefMap, UiNode, filter_tree};
+use flare_surfaces::agent_glow::{self, Step, TurnGate, Turns};
 use serde_json::{Value, json};
 use slint::{ModelRc, VecModel};
 
 use super::*;
-use crate::DeviceTrailPoint;
+use crate::{DeviceGlowStrip, DeviceTrailPoint};
 
 /// Where an agent call's answer goes (the control channel's worker waits on it).
 pub type Reply = std::sync::mpsc::Sender<Result<Value, CtlError>>;
@@ -87,9 +88,16 @@ pub(super) struct AgentJob {
     target: Target,
     reply: Reply,
     cancel: CancelFlag,
-    /// A tap held longer than a tap: the dot is drawn filled while the finger is down.
-    long: bool,
 }
+
+/// The pointer's picture as last made: (the scale's bits, the tag, the ripples' steps), the image, the tip in it
+/// (px) and its size (px).
+type PointerImage = (
+    (u32, String, Vec<u32>),
+    slint::Image,
+    (i32, i32),
+    (i32, i32),
+);
 
 /// A request the agent's call waits on.
 #[derive(Clone, Debug)]
@@ -146,7 +154,17 @@ pub(super) struct Agent {
     /// The tab the indicators belong to (drawn only while it is the front device panel).
     ind_tab: Option<String>,
     label: String,
-    held: bool,
+    /// The tabs whose agent is in a turn, as the hooks last said (`agent_set_turns`), and whether each turn has acted
+    /// on its device yet (Max, 2026-12-09: dark until it does).
+    gate: TurnGate,
+    /// The glow's painting over the picture (Flare Browser's), and the size it was last pushed for (px and the scale's
+    /// bits); a frame still settling a new size is pushed again.
+    painter: flare_surfaces::agent_glow::Painter,
+    glow_size: (i32, i32, u32),
+    glow_settling: bool,
+    /// The pointer's art (arrow and bubble) for (the scale's bits, the tag), and its last picture.
+    pointer_art: Option<crate::web_ctl::PointerArt>,
+    pointer_img: Option<PointerImage>,
     pub(super) ticking: bool,
     pub(super) effects: Vec<Effect>,
     /// Devices whose input session typed a key already (the first key waits longer).
@@ -173,7 +191,13 @@ impl Default for Agent {
             ind: Indicators::default(),
             ind_tab: None,
             label: String::new(),
-            held: false,
+            gate: TurnGate::default(),
+            // The device panel's images take RGBA: the painter writes it.
+            painter: flare_surfaces::agent_glow::Painter::rgba(),
+            glow_size: (0, 0, 0),
+            glow_settling: false,
+            pointer_art: None,
+            pointer_img: None,
             ticking: false,
             effects: Vec::new(),
             typed: HashSet::new(),
@@ -183,6 +207,16 @@ impl Default for Agent {
             motion: std::rc::Rc::new(crate::e2e::animations_enabled),
         }
     }
+}
+
+/// A Slint image of premultiplied BGRA pixels (the glow's and the pointer's paint).
+fn bgra_image(px: &[u8], w: i32, h: i32) -> slint::Image {
+    let (w, h) = (w.max(0) as u32, h.max(0) as u32);
+    let mut buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(w, h);
+    for (o, p) in buf.make_mut_slice().iter_mut().zip(px.as_chunks::<4>().0) {
+        *o = slint::Rgba8Pixel::new(p[2], p[1], p[0], p[3]);
+    }
+    slint::Image::from_rgba8_premultiplied(buf)
 }
 
 fn ctl_err(e: JobError) -> CtlError {
@@ -261,6 +295,39 @@ impl DeviceCtl {
         if let Err(e) = self.agent_ready(kind) {
             send(&call.reply, Err(e));
             return;
+        }
+        // A call with no touch on the tab's own panel is part of the agent's turn too: the glow grows a moment (a
+        // touch call's glow is the job's, `agent_act`).
+        let instant = match &call.req {
+            AgentReq::Look { .. } | AgentReq::Ui | AgentReq::Install { .. } => Some(false),
+            AgentReq::Launch { .. } | AgentReq::State | AgentReq::Boot { .. } => Some(true),
+            AgentReq::List | AgentReq::Shutdown | AgentReq::Act(_) => None,
+        };
+        // `device_state` only looks: it pulses a glow already on but never lights a dark one (Max, 2026-12-09: the
+        // turn has to act on the device).
+        let glance = matches!(call.req, AgentReq::State);
+        let glow_on =
+            self.agent.ind_tab.as_deref() == Some(call.tab.as_str()) && self.agent.ind.on();
+        // The turn has acted on its device (Max, 2026-12-09), counted even while the panel is out of sight, so the
+        // glow is there when it comes back.
+        if instant.is_some() && !glance {
+            let now = self.now();
+            self.agent.gate.act(&call.tab, now);
+        }
+        if let Some(instant) = instant
+            && (!glance || glow_on)
+            && self.indicators_drawn(&call.tab)
+            && self.agent.ind_tab.as_deref().is_none_or(|t| t == call.tab)
+        {
+            let now = self.now();
+            if self.agent.ind_tab.is_none() {
+                self.agent.ind.hide();
+                self.agent.ind_tab = Some(call.tab.clone());
+            }
+            self.agent.label = call.label.clone();
+            self.agent.ind.set_still(!(self.agent.motion)());
+            self.agent.ind.request(now, instant);
+            self.ensure_agent_tick();
         }
         match call.req.clone() {
             AgentReq::State => {
@@ -823,7 +890,6 @@ impl DeviceCtl {
             return;
         };
         let refs = self.agent.refs.get(&call.tab).cloned().unwrap_or_default();
-        let long = matches!(&op, DeviceOp::Tap { hold_ms: Some(h), .. } if *h > TAP_MS);
         let mut job = match Job::start(op, &refs, screen) {
             Ok(j) => j,
             Err(e) => {
@@ -836,6 +902,7 @@ impl DeviceCtl {
         }
         self.agent.took_over.remove(&call.tab);
         let now = self.now();
+        self.agent.gate.act(&call.tab, now);
         let drawn = self.indicators_drawn(&call.tab);
         if drawn {
             if self.agent.ind_tab.as_deref() != Some(call.tab.as_str()) {
@@ -845,7 +912,7 @@ impl DeviceCtl {
             self.agent.label = call.label.clone();
             self.agent.ind.set_still(!(self.agent.motion)());
             self.agent.ind.set_screen(screen);
-            self.agent.ind.job_started();
+            self.agent.ind.job_started(now);
             if let Some(b) = job.badge() {
                 self.agent.ind.badge(&call.label, b, now);
             }
@@ -865,7 +932,6 @@ impl DeviceCtl {
                 target: t,
                 reply: call.reply,
                 cancel: call.cancel,
-                long,
             },
         );
         self.ensure_agent_tick();
@@ -913,7 +979,21 @@ impl DeviceCtl {
         {
             self.agent.ind.hide();
             self.agent.ind_tab = None;
-            self.agent.held = false;
+        }
+        // A turn held after it left the hub's set with no stop said ends when its hold runs out.
+        for t in self.agent.gate.expire(now) {
+            if self.agent.ind_tab.as_deref() == Some(t.as_str()) {
+                self.agent.ind.turn_stop(now);
+            }
+        }
+        self.agent_seed_turn();
+        if self
+            .agent
+            .ind_tab
+            .as_ref()
+            .is_some_and(|t| self.agent.gate.in_turn(t, now))
+        {
+            self.agent.ind.keep_on(now);
         }
         let more = !self.agent.jobs.is_empty() || self.agent.ind.needs_tick(now);
         if !more && self.agent.ticking {
@@ -929,8 +1009,7 @@ impl DeviceCtl {
             Out::Idle => {}
             Out::Done(r) => self.finish_job(tab, r),
             Out::Send(inputs) => {
-                let Some((t, long)) = self.agent.jobs.get(tab).map(|j| (j.target.clone(), j.long))
-                else {
+                let Some(t) = self.agent.jobs.get(tab).map(|j| j.target.clone()) else {
                     return;
                 };
                 let now = self.now();
@@ -940,12 +1019,9 @@ impl DeviceCtl {
                         Input::Touch(touch) => {
                             if drawn {
                                 match touch.phase {
-                                    Phase::Start => {
-                                        self.agent.ind.press(now);
-                                        self.agent.held = long;
-                                    }
+                                    Phase::Start => self.agent.ind.press(now),
                                     Phase::Move => self.agent.ind.drag_to(touch.x, touch.y, now),
-                                    Phase::End => self.agent.held = false,
+                                    Phase::End => {}
                                 }
                             }
                             if let Some(s) = self.source() {
@@ -1004,7 +1080,6 @@ impl DeviceCtl {
             }
         }
         if self.agent.ind_tab.as_deref() == Some(tab) {
-            self.agent.held = false;
             let now = self.now();
             self.agent.ind.job_ended(now);
         }
@@ -1174,11 +1249,10 @@ impl DeviceCtl {
             self.finish_job(tab, Err(Job::interrupted()));
             self.agent.took_over.insert(tab.to_string());
         }
-        // Rule 1321: the person's touch hides the indicators at once, also while they hold after the agent's last
-        // call (the dot and glow would otherwise linger over the person's own finger for 1.5 s).
+        // Rule 1321: the person's touch hides the pointer, the trail and the badge at once. The turn's glow stays
+        // (Flare Browser's: only the turn's end takes it, Max 2026-12-08).
         if self.agent.ind_tab.as_deref() == Some(tab) {
-            self.agent.ind.hide();
-            self.agent.held = false;
+            self.agent.ind.hide_pointer();
         }
         running
     }
@@ -1195,6 +1269,7 @@ impl DeviceCtl {
             );
         }
         self.agent.refs.remove(tab);
+        self.agent.gate.forget(tab);
         if self.agent.ind_tab.as_deref() == Some(tab) {
             self.agent.ind.hide();
             self.agent.ind_tab = None;
@@ -1205,7 +1280,54 @@ impl DeviceCtl {
     pub(super) fn agent_hide_indicators(&mut self) {
         self.agent.ind.hide();
         self.agent.ind_tab = None;
-        self.agent.held = false;
+    }
+
+    /// The tabs whose agent is in a turn, as the hooks say (the prompt to the stop). Max, 2026-12-09: a turn starts
+    /// dark (the front panel's glow from before leaves), its first device call lights the glow, and the stop takes it
+    /// out. Only the changes count.
+    pub fn agent_set_turns(&mut self, turns: &Turns) {
+        let now = self.now();
+        let change = self.agent.gate.set(now, turns);
+        if change == Default::default() {
+            return;
+        }
+        if let Some(t) = self.agent.ind_tab.clone() {
+            if change.began.contains(&t) && self.agent.gate.lit(&t, now) {
+                // The turn has already acted (it is back after a gap, or its call came just before the prompt).
+                self.agent.ind.light(now);
+            } else if change.ended.contains(&t) {
+                self.agent.ind.turn_stop(now);
+            } else if change.began.contains(&t) {
+                self.agent.ind.prompt(now);
+            }
+        }
+        self.agent_seed_turn();
+        if self.agent.ind.needs_tick(now) {
+            self.ensure_agent_tick();
+        }
+    }
+
+    /// The front panel's tab is in a turn that has acted on its device and shows no indicators yet (it came to the
+    /// front again): they belong to it now and its glow comes back.
+    pub(super) fn agent_seed_turn(&mut self) {
+        if self.agent.ind_tab.is_some() {
+            return;
+        }
+        let Some(tab) = self.shown.clone() else {
+            return;
+        };
+        let now = self.now();
+        if !self.agent.gate.lit(&tab, now) || !self.indicators_drawn(&tab) {
+            return;
+        }
+        self.agent.ind.hide();
+        if let Some(screen) = self.target_of(&tab).and_then(|t| self.screen_pt(&t)) {
+            self.agent.ind.set_screen(screen);
+        }
+        self.agent.ind.set_still(!(self.agent.motion)());
+        self.agent.ind.light(now);
+        self.agent.ind_tab = Some(tab);
+        self.ensure_agent_tick();
     }
 
     // ---- what the agent reads ---------------------------------------------------------------------------
@@ -1272,36 +1394,37 @@ impl DeviceCtl {
         Some(self.agent.ind.frame(now))
     }
 
-    /// The indicators into the window's `panel-device-*` properties (only what changed).
+    /// The indicators into the window's `panel-device-*` properties (only what changed): the glow's strips and the
+    /// pointer are painted here (Flare Browser's look) at the window's scale, over the picture's size.
     pub fn push_indicators(&mut self, app: &AppWindow) {
         let frame = self.indicator_frame().unwrap_or_default();
-        if self.agent.pushed.as_ref() == Some(&frame) {
+        let scale = slint::ComponentHandle::window(app).scale_factor();
+        let (pw, ph) = (app.get_panel_device_pic_w(), app.get_panel_device_pic_h());
+        let size = (
+            (pw * scale).round() as i32,
+            (ph * scale).round() as i32,
+            scale.to_bits(),
+        );
+        if self.agent.pushed.as_ref() == Some(&frame)
+            && self.agent.glow_size == size
+            && !self.agent.glow_settling
+        {
             return;
         }
+        self.agent.glow_size = size;
+        self.push_glow(app, frame.glow.as_ref(), size, scale);
         match &frame.dot {
             Some(d) => {
                 app.set_panel_device_dot(true);
                 app.set_panel_device_dot_x(d.at.x as f32);
                 app.set_panel_device_dot_y(d.at.y as f32);
-                app.set_panel_device_dot_alpha(d.alpha);
-                app.set_panel_device_ripples(ModelRc::from(std::rc::Rc::new(VecModel::from(
-                    d.ripples.clone(),
-                ))));
+                self.push_pointer(app, d, (pw, ph), scale);
             }
             None => {
                 app.set_panel_device_dot(false);
-                app.set_panel_device_ripples(ModelRc::default());
+                app.set_panel_device_agent_pic(slint::Image::default());
             }
         }
-        app.set_panel_device_dot_held(self.agent.held && frame.dot.is_some());
-        app.set_panel_device_tag(
-            if frame.dot.is_some() {
-                crate::web_ctl::cursor_tag(&self.agent.label)
-            } else {
-                String::new()
-            }
-            .into(),
-        );
         let trail: Vec<DeviceTrailPoint> = frame
             .trail
             .iter()
@@ -1320,8 +1443,123 @@ impl DeviceCtl {
                 .unwrap_or_default()
                 .into(),
         );
-        app.set_panel_device_glow(frame.glow.unwrap_or(0.0));
+        app.set_panel_device_glow(frame.glow.map_or(0.0, |g| g.opacity as f32));
         self.agent.pushed = Some(frame);
+    }
+
+    /// The glow's four strips over the picture (`size`: its width and height in px and the scale's bits): painted
+    /// again only when the look changed, hidden while a new size settles.
+    fn push_glow(
+        &mut self,
+        app: &AppWindow,
+        look: Option<&agent_glow::Look>,
+        size: (i32, i32, u32),
+        scale: f32,
+    ) {
+        self.agent.glow_settling = false;
+        let Some(look) = look.filter(|_| size.0 > 0 && size.1 > 0) else {
+            self.agent.painter.forget_drawn();
+            app.set_panel_device_glow_strips(ModelRc::default());
+            return;
+        };
+        let now = self.now() as f64 / 1000.0;
+        match self
+            .agent
+            .painter
+            .begin(size.0, size.1, scale, look, (0, 0), now)
+        {
+            Step::Settling => {
+                self.agent.glow_settling = true;
+                app.set_panel_device_glow_strips(ModelRc::default());
+                return;
+            }
+            Step::Unchanged => return,
+            Step::Paint => {}
+        }
+        // The painter writes RGBA straight into the images' own pixel buffers: no copy and no channel swap per frame.
+        // Each painted frame still makes four new buffers, and Slint uploads them as new textures: an image handed to
+        // Slint is shared with it, so its buffer cannot be written again. This is the accepted cost of a moving glow,
+        // and only while it moves (an unchanged frame is not painted, a glow out of sight is dropped).
+        let st = self.agent.painter.strips();
+        let mut bufs = st.map(|s| {
+            slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(s.w.max(0) as u32, s.h.max(0) as u32)
+        });
+        let ready = st.map(|s| s.w > 0 && s.h > 0);
+        let [a, b, c, d] = &mut bufs;
+        self.agent.painter.paint(
+            scale,
+            look,
+            (0, 0),
+            [
+                a.make_mut_bytes(),
+                b.make_mut_bytes(),
+                c.make_mut_bytes(),
+                d.make_mut_bytes(),
+            ],
+            ready,
+        );
+        let px = |v: i32| v as f32 / scale;
+        let strips: Vec<DeviceGlowStrip> = st
+            .into_iter()
+            .zip(bufs)
+            .zip(ready)
+            .filter(|(_, r)| *r)
+            .map(|((s, buf), _)| DeviceGlowStrip {
+                img: slint::Image::from_rgba8_premultiplied(buf),
+                x: px(s.x),
+                y: px(s.y),
+                w: px(s.w),
+                h: px(s.h),
+            })
+            .collect();
+        app.set_panel_device_glow_strips(ModelRc::from(std::rc::Rc::new(VecModel::from(strips))));
+    }
+
+    /// The pointer's picture (the arrow, its ripples and the agent's name) placed with its tip at the dot; `pic` is
+    /// the device picture's size (logical px). Made again only when the scale, the name or a ripple's step changed.
+    fn push_pointer(
+        &mut self,
+        app: &AppWindow,
+        d: &flare_surfaces::agent_cursor::CursorFrame,
+        pic: (f32, f32),
+        scale: f32,
+    ) {
+        let tag = crate::web_ctl::cursor_tag(&self.agent.label);
+        if self
+            .agent
+            .pointer_art
+            .as_ref()
+            .is_none_or(|(b, t, _, _)| *b != scale.to_bits() || *t != tag)
+        {
+            let arrow = agent_glow::arrow(scale);
+            let chip = flare_win::agent_cursor::label_bubble(scale, &tag);
+            self.agent.pointer_art = Some((scale.to_bits(), tag.clone(), arrow, chip));
+        }
+        let steps: Vec<u32> = d
+            .ripples
+            .iter()
+            .map(|k| (k.clamp(0.0, 1.0) * 60.0).round() as u32)
+            .collect();
+        let key = (scale.to_bits(), tag, steps);
+        if self.agent.pointer_img.as_ref().is_none_or(|p| p.0 != key) {
+            let Some((_, _, arrow, chip)) = self.agent.pointer_art.as_ref() else {
+                return;
+            };
+            let ks: Vec<f64> = key.2.iter().map(|s| f64::from(*s) / 60.0).collect();
+            let (p, tip) = agent_glow::pointer_pic_with(scale, arrow, chip.as_ref(), &ks);
+            let img = bgra_image(&p.px, p.w, p.h);
+            self.agent.pointer_img = Some((key, img, tip, (p.w, p.h)));
+        }
+        let Some((_, img, tip, (w, h))) = self.agent.pointer_img.as_ref() else {
+            return;
+        };
+        let x = (d.at.x / d.at.vp_w.max(1.0)) as f32 * pic.0 - tip.0 as f32 / scale;
+        let y = (d.at.y / d.at.vp_h.max(1.0)) as f32 * pic.1 - tip.1 as f32 / scale;
+        app.set_panel_device_agent_pic(img.clone());
+        app.set_panel_device_agent_pic_x(x);
+        app.set_panel_device_agent_pic_y(y);
+        app.set_panel_device_agent_pic_w(*w as f32 / scale);
+        app.set_panel_device_agent_pic_h(*h as f32 / scale);
     }
 
     /// The agent's calls and indicators for the `device.state` probe.
@@ -1329,8 +1567,10 @@ impl DeviceCtl {
         json!({
             "jobs": self.agent.jobs.iter().map(|(t, j)| json!({"tab": t, "op": j.job.op()})).collect::<Vec<_>>(),
             "indicators": self.agent.ind_tab,
-            "glow": self.agent.pushed.as_ref().and_then(|f| f.glow),
-            "dot": self.agent.pushed.as_ref().and_then(|f| f.dot.as_ref()).map(|d| json!({"x": d.at.x, "y": d.at.y, "alpha": d.alpha, "ripples": d.ripples.len()})),
+            "glow": self.agent.pushed.as_ref().and_then(|f| f.glow).map(|g| g.opacity),
+            "level": self.agent.pushed.as_ref().and_then(|f| f.glow).map(|g| g.level),
+            "turn": self.agent.ind.on(),
+            "dot": self.agent.pushed.as_ref().and_then(|f| f.dot.as_ref()).map(|d| json!({"x": d.at.x, "y": d.at.y, "ripples": d.ripples.len()})),
             "badge": self.agent.pushed.as_ref().and_then(|f| f.badge.as_ref()).map(|b| b.text.clone()),
             "trail": self.agent.pushed.as_ref().map_or(0, |f| f.trail.len()),
         })

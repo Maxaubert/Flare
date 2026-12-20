@@ -13,6 +13,7 @@ pub mod preview;
 pub mod signing;
 pub mod staged;
 pub mod staged_flow;
+pub mod stuck;
 pub mod types;
 pub mod velopack_feed;
 pub mod version;

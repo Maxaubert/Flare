@@ -1196,6 +1196,35 @@ fn a_broken_list_file_stops_pairing_and_is_not_saved_over() {
     }
 }
 
+/// Rule 1627 (audit 2026-12-15): when the host cannot save the record of a key it just added, the key comes out
+/// again and the viewer is refused, so no key stays on the host that Remove could not find.
+#[test]
+fn a_key_whose_record_cannot_be_saved_comes_out_and_the_viewer_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let os = Arc::new(FakeOs::new(Platform::Windows));
+    let (host_io, view_io) = (Arc::new(FakeIo::default()), Arc::new(FakeIo::default()));
+    *host_io.save_fails.lock().unwrap() = Some("machines_in.json could not be saved".into());
+    let (v, host_events, ht) = host_thread(Arc::clone(&os), Arc::clone(&host_io));
+    let (codes, view_events, vt) =
+        viewer_thread(v, Arc::clone(&view_io), PairFiles::new(dir.path()));
+    let HostEvent::Ask { code, .. } = next(&host_events) else {
+        panic!("ask");
+    };
+    next(&view_events);
+    codes.send(code).unwrap();
+    let got = next(&view_events);
+    vt.join().unwrap(); // sync-ok: a test waits for its threads and reads its own files
+    ht.join().unwrap(); // sync-ok: a test waits for its threads and reads its own files
+    assert!(matches!(got, ViewerEvent::Failed(_)), "{got:?}");
+    let done: Vec<HostEvent> = host_events.try_iter().collect();
+    assert!(
+        matches!(done.last(), Some(HostEvent::Done { linked: None, .. })),
+        "{done:?}"
+    );
+    assert_eq!(os.removed_keys.lock().unwrap().len(), 1, "taken out");
+    assert!(view_io.list().is_empty(), "the viewer saved no machine");
+}
+
 /// Rule 1258: when sharing turns off while a request adds its key, the key comes out again and no entry stays; an
 /// admin key is noted for the clean up at once, and the clean up (not a second prompt) removes it.
 #[test]

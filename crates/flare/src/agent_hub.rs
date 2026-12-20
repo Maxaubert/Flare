@@ -23,7 +23,7 @@ use flare_agent::question_watch::{QuestionWatch, RowSource};
 use flare_agent::question_widget::ShownQuestion;
 use flare_agent::resume::valid_resume;
 use flare_agent::reveal::agent_of_resume;
-use flare_agent::signal::{is_session_id, parse_agent_signal};
+use flare_agent::signal::{HookState, is_session_id, parse_agent_signal, parse_bridge};
 use flare_agent::sonara::post_question_shown;
 use flare_agent::tab_look::Switches;
 use flare_diag::agent_diag::{AgentDiag, DiagSink, DiagValue, MarkSets};
@@ -156,6 +156,12 @@ fn kind_word(k: DetectedAgent) -> String {
     .to_string()
 }
 
+/// How long into a question state a read that still gives nothing (`unknown`) is logged even with no settled look
+/// (`AgentHub::log_unread`).
+const UNREAD_STALE_MS: u64 = 2_000;
+/// The most `question-unread` lines one question writes.
+const UNREAD_LINES: usize = 4;
+
 /// The production Sonara post: a short-lived thread per post, so the UI thread never waits on the
 /// network (rule 34). `env` is how a test points it at a fake `runtime.json`.
 pub fn threaded_post(
@@ -215,6 +221,32 @@ pub fn e2e_sonara_post() -> Arc<dyn Fn(String, ShownQuestion) + Send + Sync> {
     )
 }
 
+/// One tab's question state while it lasts (question bridge, phase 1).
+struct QuestionRec {
+    /// When the question state began (ms).
+    since: u64,
+    /// The hub's question count when this question showed: taken anew when the state begins and when the words on
+    /// screen change to other words in it (the next of several questions, or the next prompt). With `since`, the
+    /// pending question's id; a count, not only the time, since a question, work and a question in one batch of events
+    /// share one time.
+    seq: u64,
+    /// The last words seen on screen (the widget's question or the permission line), and when they first showed.
+    words: Option<(String, u64)>,
+    /// The words a read of the screen gave a plugin before the watch looked (`AgentHub::read_now`), and when: the next
+    /// sync takes them as the words seen, so another question after them gets its own id.
+    given: std::cell::RefCell<Option<(String, u64)>>,
+    /// The `seq` the `question-unread` lines were written for, and the reasons they gave: one line a reason, at most
+    /// [`UNREAD_LINES`] a question, however often a plugin asks.
+    unread_logged: std::cell::RefCell<(u64, Vec<String>)>,
+}
+
+/// What a read of a tab's screen found now (`AgentHub::read_now`): the widget's question or review, and the permission
+/// prompt's line.
+struct FreshRead {
+    question: Option<ShownQuestion>,
+    permission: Option<String>,
+}
+
 pub struct AgentHub {
     deps: HubDeps,
     ind: Indicator,
@@ -232,8 +264,14 @@ pub struct AgentHub {
     /// Each tab's last Claude session, kept after the agent leaves (rule 1381: "Start Claude" resumes it). Gone with
     /// the tab.
     last_sessions: HashMap<String, String>,
+    /// Each tab's last Remote Control report from its turn hooks (rule 1521): the session it came with, on or off, and
+    /// its number (every report gets the next one, so a newer report is told from an older without a clock).
+    bridge: HashMap<String, (Option<String>, bool, u64)>,
+    bridge_seq: u64,
     /// Tabs whose shell reported its prompt (OSC 9;9 or OSC 7) after the last key typed there (rule 1381).
     prompt_fresh: HashSet<String>,
+    /// The tabs in which something was typed or pasted since their shell started (rule 1608).
+    typed_since_start: HashSet<String>,
     /// How many prompt reports each tab's shell has made (rule 1381: an end is done at the next one).
     prompts_seen: HashMap<String, u64>,
     /// Each tab's agent folder: the folder its Claude session works in, as its hooks last named it (`panel.state`
@@ -260,6 +298,22 @@ pub struct AgentHub {
     /// Hidden sessions this machine runs for another machine (rule 1302): tracked as any tab (`remote.status` reads
     /// their marks and question), but they never ring, count or take dictation here (rule 1304).
     hidden: HashSet<String>,
+    /// Each tab's question state while it lasts (question bridge, phase 1): when it began, and a count of the
+    /// questions shown in it, for the pending question's id. Gone when the question goes. Kept in step after every
+    /// indicator event, not once a batch, so a question, work and a question in one batch are two questions.
+    question_recs: HashMap<String, QuestionRec>,
+    /// Tabs whose question state had no record when a plugin read it, and a `question-unread` line said so (rule 1776):
+    /// one line a question state. Cleared when the state ends.
+    unread_no_record: std::cell::RefCell<HashSet<String>>,
+    /// How many questions the hub has seen begin or change, over all tabs (`QuestionRec::seq`).
+    question_count: u64,
+    /// What each tab's agent hooks last said it is about to ask, and when (question bridge, phase 2,
+    /// `convo.question`). Paired with one appearance of the question only (`pending_question::HOOK_PAIR_MS`).
+    /// The flag is "mixed": a different report came while one was held, so none of it is given.
+    hook_questions: HashMap<String, (u64, crate::pending_question::HookQuestion, bool)>,
+    /// Each tab's count of turn edges its hooks said (UserPromptSubmit, Stop, StopFailure): the panels' glow resets on
+    /// each one (Max, 2026-12-09), even when the stop and the next prompt land in one batch.
+    turn_counts: HashMap<String, u64>,
     diag: AgentDiag,
     poll: Option<Box<dyn PollCtl>>,
     tx: Sender<PollMsg>,
@@ -281,7 +335,10 @@ impl AgentHub {
             folders: HashMap::new(),
             sessions: HashMap::new(),
             last_sessions: HashMap::new(),
+            bridge: HashMap::new(),
+            bridge_seq: 0,
             prompt_fresh: HashSet::new(),
+            typed_since_start: HashSet::new(),
             prompts_seen: HashMap::new(),
             agent_folders: HashMap::new(),
             agent_start_folders: HashMap::new(),
@@ -292,6 +349,11 @@ impl AgentHub {
             remote_question: HashMap::new(),
             remote_kind: HashMap::new(),
             hidden: HashSet::new(),
+            question_recs: HashMap::new(),
+            unread_no_record: std::cell::RefCell::new(HashSet::new()),
+            question_count: 0,
+            hook_questions: HashMap::new(),
+            turn_counts: HashMap::new(),
             diag,
             poll: None,
             tx,
@@ -369,6 +431,7 @@ impl AgentHub {
             if self.sessions.remove(tab).is_some() {
                 self.changed = true;
             }
+            self.bridge.remove(tab);
             self.agent_folders.remove(tab);
             self.agent_start_folders.remove(tab);
             (self.deps.reports_off)(tab);
@@ -416,10 +479,353 @@ impl AgentHub {
         };
         let effects = self.ind.handle(now, ev, &screen);
         self.run_effects(effects);
+        // The question state may begin or end at any event of a batch: kept in step here, not only at `settle`.
+        self.sync_questions(now);
+    }
+
+    /// Keeps the pending questions' records in step with the question marks: a question that began now gets its start
+    /// time, and a hook report older than [`crate::pending_question::HOOK_PAIR_MS`] is dropped then; a question that
+    /// went takes its record and its report with it; a report no question followed in time expires. While a question
+    /// shows, its words on screen changing to other words is the next question: a new id, and a permission report that
+    /// came before the old words showed belonged to the old prompt and goes.
+    fn sync_questions(&mut self, now: u64) {
+        use crate::pending_question::HOOK_PAIR_MS;
+        let asking = self.ind.question_ids().clone();
+        let gone: Vec<String> = self
+            .question_recs
+            .keys()
+            .filter(|t| !asking.contains(*t))
+            .cloned()
+            .collect();
+        for t in gone {
+            self.question_recs.remove(&t);
+            self.hook_questions.remove(&t);
+        }
+        self.unread_no_record
+            .get_mut()
+            .retain(|t| asking.contains(t));
+        for t in &asking {
+            if !self.question_recs.contains_key(t) {
+                self.question_count += 1;
+                self.question_recs.insert(
+                    t.clone(),
+                    QuestionRec {
+                        since: now,
+                        seq: self.question_count,
+                        words: None,
+                        given: std::cell::RefCell::default(),
+                        unread_logged: std::cell::RefCell::default(),
+                    },
+                );
+                if self
+                    .hook_questions
+                    .get(t)
+                    .is_some_and(|(at, _, _)| now.saturating_sub(*at) > HOOK_PAIR_MS)
+                {
+                    self.hook_questions.remove(t);
+                }
+                // What the watch read before the state began may be the last question's: a fresh look is asked for, and
+                // until it comes the screen gives nothing (`shown`). A local tab with no watch yet gets one here, so its
+                // question is read even if no more output comes (rule 1776).
+                if !self.remote.contains(t) {
+                    self.watches
+                        .entry(t.clone())
+                        .or_insert_with(|| QuestionWatch::new(QUESTION_SETTLE_MS))
+                        .on_output(now);
+                }
+            }
+            let Some(words) = self.shown_words(t) else {
+                continue;
+            };
+            let Some(rec) = self.question_recs.get_mut(t) else {
+                continue;
+            };
+            if let Some(given) = rec.given.take()
+                && rec.words.is_none()
+            {
+                rec.words = Some(given);
+            }
+            match &rec.words {
+                Some((held, _)) if *held == words => {}
+                Some((_, seen_at)) => {
+                    let seen_at = *seen_at;
+                    self.question_count += 1;
+                    rec.seq = self.question_count;
+                    rec.words = Some((words, now));
+                    // A choice report covers all its questions (their words guard their options), so it stays.
+                    if self.hook_questions.get(t).is_some_and(|(at, q, _)| {
+                        *at <= seen_at
+                            && matches!(q, crate::pending_question::HookQuestion::Permission { .. })
+                    }) {
+                        self.hook_questions.remove(t);
+                    }
+                }
+                None => rec.words = Some((words, now)),
+            }
+        }
+        let recs = &self.question_recs;
+        self.hook_questions.retain(|t, (at, _, _)| {
+            recs.contains_key(t) || now.saturating_sub(*at) <= HOOK_PAIR_MS
+        });
+    }
+
+    /// What the screen shows of `tab`'s question (question bridge, phase 1). A local tab's screen counts only from a look
+    /// taken since its question state began: an older one may show the last question.
+    fn shown(&self, tab: &str) -> crate::pending_question::Screen<'_> {
+        use crate::pending_question::Screen as Shown;
+        // A remote tab's screen is the host's: only the words of its question widget come (rule 294).
+        if self.remote.contains(tab) {
+            return self
+                .remote_question
+                .get(tab)
+                .map_or(Shown::Unknown, |t| Shown::Choice(t));
+        }
+        let since = self.question_recs.get(tab).map_or(0, |r| r.since);
+        let watch = self
+            .watches
+            .get(tab)
+            .filter(|w| w.looked_at().is_some_and(|at| at >= since));
+        match watch.and_then(QuestionWatch::current) {
+            Some(ShownQuestion::Text(t)) => Shown::Choice(t),
+            Some(ShownQuestion::Review) => Shown::Review,
+            None => watch
+                .and_then(QuestionWatch::permission)
+                .map_or(Shown::Unknown, Shown::Permission),
+        }
+    }
+
+    /// The words that tell one question on screen from the next: the widget's question or the permission prompt's line,
+    /// None for the review and when the screen gave nothing (neither of those is another question).
+    fn shown_words(&self, tab: &str) -> Option<String> {
+        Self::words_of(self.shown(tab))
+    }
+
+    fn words_of(screen: crate::pending_question::Screen<'_>) -> Option<String> {
+        use crate::pending_question::Screen as Shown;
+        match screen {
+            Shown::Choice(t) => Some(format!("c:{t}")),
+            Shown::Permission(l) => Some(format!("p:{l}")),
+            Shown::Review | Shown::Unknown => None,
+        }
+    }
+
+    /// A state hook other than `question` came for `tab`: a permission report held for it belonged to a prompt that never
+    /// showed or is over (answered, or decided by another hook), and goes, whether or not the tab still reads as asking
+    /// (the indicator keeps the question while the old prompt is still on screen, and the next prompt may already be
+    /// painted with the same line). If the tab still asks with no widget words on screen, what shows next is another
+    /// question: a new id. A choice report stays: its `PreToolUse` hook runs beside a `working` one, so either may come
+    /// first, and the words on screen guard its options anyway. The cost is safe: a parallel subagent's hook during a
+    /// live prompt loses that prompt's preview and renews its id.
+    fn on_state_hook_not_question(&mut self, tab: &str) {
+        use crate::pending_question::{HookQuestion, Screen as Shown};
+        if matches!(
+            self.hook_questions.get(tab),
+            Some((_, HookQuestion::Permission { .. }, _))
+        ) {
+            self.hook_questions.remove(tab);
+        }
+        if !self.ind.question_ids().contains(tab)
+            || matches!(self.shown(tab), Shown::Choice(_) | Shown::Review)
+        {
+            return;
+        }
+        if let Some(rec) = self.question_recs.get_mut(tab) {
+            self.question_count += 1;
+            rec.seq = self.question_count;
+            rec.words = None;
+            rec.given.take();
+        }
+    }
+
+    /// The agent's own hooks said what it is about to ask in `tab` (question bridge, phase 2, `convo.question`).
+    pub fn on_hook_question(&mut self, tab: &str, q: crate::pending_question::HookQuestion) {
+        use crate::pending_question::HOOK_PAIR_MS;
+        if !self.tabs.contains(tab) {
+            return;
+        }
+        let now = self.now();
+        // A report held past the pair window with no question begun is no longer anyone's: it neither mixes with this
+        // one nor stays.
+        let asking = self.question_recs.contains_key(tab);
+        if !asking
+            && self
+                .hook_questions
+                .get(tab)
+                .is_some_and(|(at, _, _)| now.saturating_sub(*at) > HOOK_PAIR_MS)
+        {
+            self.hook_questions.remove(tab);
+        }
+        // A different report while one is still held (two prompts queued, say from parallel tool calls) cannot be told
+        // apart from the one on screen: the pair is marked mixed and none of it is given until the question goes. A
+        // mixed pair keeps its first time, so a run of reports does not hold it open past the window.
+        match self.hook_questions.get_mut(tab) {
+            Some((_, held, mixed)) if *held != q => *mixed = true,
+            Some((_, _, true)) => {}
+            Some(slot) => *slot = (now, q, false),
+            None => {
+                self.hook_questions.insert(tab.to_string(), (now, q, false));
+            }
+        }
+    }
+
+    /// The question `tab` waits on, as a plugin with `tabs` and `sessions` reads it in `tabs.list` (question bridge,
+    /// phases 1 and 2): None unless the tab is in the question state. When the watch has no look since the state began
+    /// that gave words, the screen is read now with the same reader (rule 1776): a read is never answered from less
+    /// than a verified screen read, so nothing is given that the screen does not show.
+    pub fn pending_question(&self, tab: &str) -> Option<serde_json::Value> {
+        use crate::pending_question::{Screen as Shown, pending_json};
+        if !self.ind.question_ids().contains(tab) {
+            return None;
+        }
+        let rec = self.question_recs.get(tab);
+        let (since, seq) = rec.map_or((0, 0), |r| (r.since, r.seq));
+        let hook = self
+            .hook_questions
+            .get(tab)
+            .filter(|(_, _, mixed)| !mixed)
+            .map(|(_, q, _)| q);
+        let shown = self.shown(tab);
+        let fresh = if shown == Shown::Unknown {
+            self.read_now(tab, rec)
+        } else {
+            None
+        };
+        let screen = match &fresh {
+            Some(FreshRead {
+                question: Some(ShownQuestion::Text(t)),
+                ..
+            }) => Shown::Choice(t),
+            Some(FreshRead {
+                question: Some(ShownQuestion::Review),
+                ..
+            }) => Shown::Review,
+            Some(FreshRead {
+                question: None,
+                permission: Some(l),
+            }) => Shown::Permission(l),
+            _ => shown,
+        };
+        if screen == Shown::Unknown {
+            self.log_unread(tab, fresh.is_some());
+        } else if fresh.is_some()
+            && let Some(rec) = rec
+            && let Some(words) = Self::words_of(screen)
+        {
+            *rec.given.borrow_mut() = Some((words, self.now()));
+        }
+        Some(pending_json(tab, since, seq, screen, hook))
+    }
+
+    /// The question on `tab`'s screen now, read with the watch's own reader, for a read the watch cannot answer yet (no
+    /// watch, no look since the question state began, or a look that is overdue): only a local Claude tab, and only
+    /// [`QUESTION_SETTLE_MS`] into the state, as the watch's first look would be (an earlier read may show the last
+    /// question). The first read of a question also waits while a look waits for output to settle, since the page may be
+    /// half drawn; once its words were seen the screen of the moment is read, so a tab that keeps redrawing can be
+    /// answered. None when it may not be read.
+    fn read_now(&self, tab: &str, rec: Option<&QuestionRec>) -> Option<FreshRead> {
+        let rec = rec?;
+        let settling = || {
+            rec.words.is_none()
+                && rec.given.borrow().is_none()
+                && self
+                    .watches
+                    .get(tab)
+                    .and_then(QuestionWatch::next_due)
+                    .is_some_and(|due| due > self.now())
+        };
+        if self.remote.contains(tab)
+            || !self.is_claude(tab)
+            || self.now().saturating_sub(rec.since) < QUESTION_SETTLE_MS
+            || settling()
+        {
+            return None;
+        }
+        let rows = (self.deps.handle)(tab)?.question_rows();
+        Some(FreshRead {
+            question: flare_agent::question_widget::extract_question(&rows),
+            permission: flare_agent::question::permission_line(&rows),
+        })
+    }
+
+    /// A plugin read `tab`'s question and the screen gave nothing (`unknown`): a `question-unread` line (one a question
+    /// and reason, at most [`UNREAD_LINES`], so a form not yet painted does not hide a later miss) says why (no record of the state, no look since the state began, a look pending, or what the reader found), with
+    /// row shapes only (`question_widget::unread_shape`), never words. Only a settled read counts (a look since the
+    /// state began and none pending), a stale one ([`UNREAD_STALE_MS`] into the state), one the screen was read for
+    /// now (`fresh`), or a state with no record: a read before the form is painted or looked at is no miss.
+    /// 2026-12-17: a live form read as `unknown` and no sandbox run could repeat it; this line is how the next one is
+    /// explained. Rule 1776: the line reaches `diag.jsonl` (the sink lets its kind through).
+    fn log_unread(&self, tab: &str, fresh: bool) {
+        if self.remote.contains(tab) {
+            return;
+        }
+        let rec = self.question_recs.get(tab);
+        let now = self.now();
+        let watch = self.watches.get(tab);
+        let looked = watch.and_then(QuestionWatch::looked_at);
+        let since = rec.map_or(0, |r| r.since);
+        let looked_since = rec.is_some() && looked.is_some_and(|at| at >= since);
+        let due = watch.is_some_and(|w| w.next_due().is_some());
+        let since_ms = rec.map_or(0, |r| now.saturating_sub(r.since));
+        match rec {
+            Some(r) => {
+                let mut logged = r.unread_logged.borrow_mut();
+                if logged.0 != r.seq {
+                    *logged = (r.seq, Vec::new());
+                }
+                if logged.1.len() >= UNREAD_LINES
+                    || (!(looked_since && !due) && !fresh && since_ms < UNREAD_STALE_MS)
+                {
+                    return;
+                }
+            }
+            None => {
+                if !self.unread_no_record.borrow_mut().insert(tab.to_string()) {
+                    return;
+                }
+            }
+        }
+        let handle = (self.deps.handle)(tab);
+        let rows = handle
+            .as_ref()
+            .map(|h| h.question_rows())
+            .unwrap_or_default();
+        let (why, under) = flare_agent::question_widget::unread_shape(&rows);
+        if let Some(r) = rec {
+            let mut logged = r.unread_logged.borrow_mut();
+            if logged.1.contains(&why) {
+                return;
+            }
+            logged.1.push(why.clone());
+        }
+        let mut fields = vec![
+            ("id", DiagValue::Str(tab.to_string())),
+            ("record", DiagValue::Bool(rec.is_some())),
+            ("seq", DiagValue::Num(rec.map_or(0, |r| r.seq))),
+            ("claude", DiagValue::Bool(self.is_claude(tab))),
+            ("watch", DiagValue::Bool(watch.is_some())),
+            ("lookedSinceStart", DiagValue::Bool(looked_since)),
+            ("lookDue", DiagValue::Bool(due)),
+            ("readNow", DiagValue::Bool(fresh)),
+            ("handle", DiagValue::Bool(handle.is_some())),
+            (
+                "altScreen",
+                DiagValue::Bool(handle.is_some_and(|h| h.mode().alt_screen)),
+            ),
+            ("sinceMs", DiagValue::Num(since_ms)),
+            ("why", DiagValue::Str(why)),
+            ("under", DiagValue::List(under)),
+        ];
+        if let Some(at) = looked {
+            fields.push(("lookMs", DiagValue::Num(now.saturating_sub(at))));
+        }
+        self.deps
+            .diag
+            .record("question-unread", &fields, epoch_ms());
     }
 
     /// Diagnostics for what the indicator just logged, and the mark moves.
     fn settle(&mut self, now: u64) {
+        self.sync_questions(now);
         for item in self.ind.drain_log() {
             match item {
                 flare_agent::indicator::LogItem::Hook { tab, state, kind } => {
@@ -506,7 +912,24 @@ impl AgentHub {
                     self.apply_arm(id, step);
                 }
                 HostEvent::Osc777 { id, data } => {
+                    if let Some(on) = parse_bridge(data) {
+                        self.bridge_seq += 1;
+                        let session = parse_agent_signal(data).and_then(|s| s.session);
+                        self.bridge
+                            .insert(id.clone(), (session, on, self.bridge_seq));
+                    }
                     if let Some(signal) = parse_agent_signal(data) {
+                        // A turn's edge: its prompt (the only working signal that names the session) or its end. The
+                        // marks may not move (a stop and a queued prompt in one batch), so it is a change of its own.
+                        let edge = match signal.state {
+                            HookState::Working => signal.session.is_some(),
+                            HookState::Done | HookState::Failed => true,
+                            HookState::Question => false,
+                        };
+                        if edge {
+                            *self.turn_counts.entry(id.clone()).or_default() += 1;
+                            self.changed = true;
+                        }
                         if let Some(session) = &signal.session {
                             self.last_sessions.insert(id.clone(), session.clone());
                             let old = self.sessions.insert(id.clone(), session.clone());
@@ -523,6 +946,7 @@ impl AgentHub {
                                     .push((id.clone(), DecorGone::SessionChanged));
                             }
                         }
+                        let not_asked = signal.state != flare_agent::signal::HookState::Question;
                         self.ind_handle(
                             now,
                             Event::Signal {
@@ -530,6 +954,9 @@ impl AgentHub {
                                 signal,
                             },
                         );
+                        if not_asked {
+                            self.on_state_hook_not_question(id);
+                        }
                     }
                 }
                 HostEvent::Osc7501 { id, data } => {
@@ -564,6 +991,7 @@ impl AgentHub {
                 }
                 HostEvent::Typed { id } => {
                     self.prompt_fresh.remove(id);
+                    self.typed_since_start.insert(id.clone());
                     self.ind.activity.mark_touched(id, now);
                 }
                 HostEvent::AnswerKey { id, key } => {
@@ -598,6 +1026,11 @@ impl AgentHub {
         self.folders.insert(tab.to_string(), cwd.to_string());
         self.agent_folders.remove(tab);
         self.agent_start_folders.remove(tab);
+        // A new shell has shown no prompt yet: the old shell's prompt report says nothing about it (rule 1583).
+        self.prompt_fresh.remove(tab);
+        self.typed_since_start.remove(tab);
+        // Nor does the old Claude's Remote Control report, even when the new one resumes its session (rule 1799).
+        self.bridge.remove(tab);
         let resumed = valid_resume(resume);
         // A restored Claude tab already has its session: the resume id (only a UUID).
         let old = match resumed {
@@ -736,6 +1169,22 @@ impl AgentHub {
         self.settle(now);
     }
 
+    /// A remote tab's machine stopped answering (rule 1613): its work and its question are taken down with nothing raised,
+    /// and whatever the host says next is news. The line the tab shows about it is no work either.
+    pub fn on_remote_silent(&mut self, tab: &str) {
+        if !self.remote.contains(tab) {
+            return;
+        }
+        let now = self.now();
+        self.remote_said.remove(tab);
+        if self.remote_question.remove(tab).is_some() {
+            self.changed = true;
+        }
+        self.ind.activity.suppress(tab, now, REMOTE_ATTACH_QUIET_MS);
+        self.ind.remote_silent(now, tab);
+        self.settle(now);
+    }
+
     /// A remote tab holds the agent its host names, or none (rule 1390): the indicator's kind and membership (the
     /// strip's icon), and the arm (Flare's prompt keys: Ctrl+A, Shift and Ctrl+Shift with the arrows, cut). A change
     /// is a change to draw and to save.
@@ -784,6 +1233,9 @@ impl AgentHub {
         self.remote_question.remove(tab);
         self.remote_kind.remove(tab);
         self.hidden.remove(tab);
+        self.question_recs.remove(tab);
+        self.hook_questions.remove(tab);
+        self.turn_counts.remove(tab);
         self.ind.forget(tab);
         self.arms.remove(tab);
         if let Some(mut w) = self.watches.remove(tab) {
@@ -794,7 +1246,9 @@ impl AgentHub {
         self.folders.remove(tab);
         self.sessions.remove(tab);
         self.last_sessions.remove(tab);
+        self.bridge.remove(tab);
         self.prompt_fresh.remove(tab);
+        self.typed_since_start.remove(tab);
         self.prompts_seen.remove(tab);
         self.agent_folders.remove(tab);
         self.agent_start_folders.remove(tab);
@@ -847,6 +1301,19 @@ impl AgentHub {
                 }
             })
             .collect()
+    }
+
+    /// `send_tabs`, each named as the strip names it (`flare_tabs::tab_labels`: two "api" tabs read "api - backend"
+    /// and "api - web"), so the dictation picker shows the tab's name (2026-12-15 spec, 3.1). `strip` pairs each tab
+    /// id with its label; a tab the strip does not name keeps its folder's name.
+    pub fn send_tabs_named(&self, strip: &[(String, String)]) -> Vec<SendTab> {
+        let mut tabs = self.send_tabs();
+        for t in &mut tabs {
+            if let Some((_, label)) = strip.iter().find(|(id, l)| *id == t.tab && !l.is_empty()) {
+                t.label = label.clone();
+            }
+        }
+        tabs
     }
 
     pub fn set_looking(&mut self, active: Option<&str>, focused: bool) {
@@ -997,6 +1464,15 @@ impl AgentHub {
         self.sessions.get(tab).map(String::as_str)
     }
 
+    /// The tab's last Remote Control report from its turn hooks (rule 1521): connected or not, and the report's number.
+    /// Only a report made in the Claude session the tab is in now counts (none once the agent left or another session
+    /// took its place).
+    pub fn rc_hook(&self, tab: &str) -> Option<(bool, u64)> {
+        let now = self.claude_session(tab)?;
+        let (session, on, seq) = self.bridge.get(tab)?;
+        (session.as_deref() == Some(now)).then_some((*on, *seq))
+    }
+
     /// The tab's last Claude session (rule 1381): the one its agent is in, or the one it was in before it left. None
     /// while Codex or agy is the tab's agent, and for a tab that never named one.
     pub fn last_claude_session(&self, tab: &str) -> Option<&str> {
@@ -1016,6 +1492,11 @@ impl AgentHub {
     /// half typed and no command started since.
     pub fn at_prompt(&self, tab: &str) -> bool {
         self.prompt_fresh.contains(tab)
+    }
+
+    /// Something was typed or pasted in the tab since its shell started (rule 1608).
+    pub fn typed_since_start(&self, tab: &str) -> bool {
+        self.typed_since_start.contains(tab)
     }
 
     /// How many prompt reports the tab's shell has made.
@@ -1067,6 +1548,59 @@ impl AgentHub {
 
     pub fn working(&self, tab: &str) -> bool {
         self.ind.working_ids().contains(tab)
+    }
+
+    /// The tabs whose agent is in a turn: from the prompt to the stop (its hooks), working or asking the person. The
+    /// browser and device panels' glow follows it.
+    /// Each tab carries its hooks' turn count when its agent has hooks ([`AgentHub::turn_count`]), so a stop and the
+    /// next prompt in one batch still read as a new turn. A hooked tab out of a turn is listed too (`on` false), so
+    /// its stop's new count is seen as it leaves.
+    pub fn turn_ids(&self) -> flare_surfaces::agent_glow::Turns {
+        use flare_surfaces::agent_glow::Turn;
+        let on: HashSet<&String> = self
+            .ind
+            .working_ids()
+            .union(self.ind.question_ids())
+            .collect();
+        let count = |t: &str| {
+            self.ind
+                .is_hooked(t)
+                .then(|| self.turn_counts.get(t).copied().unwrap_or(0))
+        };
+        let mut turns: flare_surfaces::agent_glow::Turns = self
+            .turn_counts
+            .keys()
+            .filter(|t| !on.contains(t))
+            .filter_map(|t| {
+                let count = count(t.as_str())?;
+                Some((
+                    t.clone(),
+                    Turn {
+                        on: false,
+                        count: Some(count),
+                        asking: false,
+                    },
+                ))
+            })
+            .collect();
+        for t in on {
+            let count = count(t.as_str());
+            let asking = self.ind.question_ids().contains(t);
+            turns.insert(
+                t.clone(),
+                Turn {
+                    on: true,
+                    count,
+                    asking,
+                },
+            );
+        }
+        turns
+    }
+
+    /// How many turn edges (a prompt hook, a stop or failure hook) the tab's hooks have said.
+    pub fn turn_count(&self, tab: &str) -> u64 {
+        self.turn_counts.get(tab).copied().unwrap_or(0)
     }
 
     pub fn working_for(&self, tab: &str) -> Option<u64> {
@@ -1666,6 +2200,54 @@ mod tests {
         assert_eq!(r.hub.last_claude_session("b"), Some(SID));
     }
 
+    /// Rule 1521: a turn hook's Remote Control flag is the tab's report, numbered so a newer one is told apart; it
+    /// counts only in the session it came from, and goes with the agent and the tab.
+    #[test]
+    fn the_hook_reports_remote_control_for_its_own_session_only() {
+        const OTHER: &str = "c55e954e-a9cf-4ba9-a3c0-99ec6795d1d9";
+        let mut r = Rig::new();
+        r.open("a", None);
+        let rc = |state: &str, session: &str, on: u8| {
+            format!("\x1b]777;flare-agent;state={state};session={session};rc={on}\x07").into_bytes()
+        };
+        assert_eq!(r.hub.rc_hook("a"), None);
+        r.print("a", &rc("working", SID, 1));
+        r.title("a", "\u{2733} Claude Code");
+        let (on, first) = r.hub.rc_hook("a").expect("a report");
+        assert!(on);
+        r.print("a", &rc("done", SID, 0));
+        let (on, second) = r.hub.rc_hook("a").expect("a report");
+        assert!(!on && second > first, "the newer report");
+        // A hook with no flag (a question) leaves the report as it was.
+        r.print("a", b"\x1b]777;flare-agent;state=question\x07");
+        assert_eq!(r.hub.rc_hook("a"), Some((false, second)));
+        // Another session in the tab: its own report only.
+        r.print("a", &osc_session("working", OTHER));
+        assert_eq!(
+            r.hub.rc_hook("a"),
+            None,
+            "the old session's report is not this one's"
+        );
+        r.print("a", &rc("done", OTHER, 1));
+        assert_eq!(r.hub.rc_hook("a").map(|x| x.0), Some(true));
+        // The agent leaves: no report.
+        r.title("a", "");
+        r.ev(HostEvent::Cwd {
+            id: "a".into(),
+            path: "C:\\proj".into(),
+        });
+        assert_eq!(r.hub.rc_hook("a"), None);
+        // The same session again, in a new Claude: the old one's report does not count (rule 1799).
+        r.print("a", &osc_session("working", OTHER));
+        assert_eq!(r.hub.claude_session("a"), Some(OTHER));
+        assert_eq!(r.hub.rc_hook("a"), None, "left and resumed");
+        r.print("a", &rc("done", OTHER, 1));
+        assert!(r.hub.rc_hook("a").is_some());
+        r.hub.on_spawned("a", "C:\\proj", Some(OTHER));
+        assert_eq!(r.hub.claude_session("a"), Some(OTHER));
+        assert_eq!(r.hub.rc_hook("a"), None, "a new shell that resumes it");
+    }
+
     /// Rule 1381: a tab is at its prompt after a prompt report, and no longer once a key is typed there; each report
     /// is counted.
     #[test]
@@ -1735,6 +2317,49 @@ mod tests {
         assert_eq!(a.state.as_deref(), Some("done"));
     }
 
+    /// Rule 1393 (review of PR 379): each prompt, stop and failure hook moves the tab's turn count, a tool's working
+    /// hook and a question do not, and a stop with the next prompt in one batch is a change though no mark moves. The
+    /// turns the panels get carry the count, and a hooked tab out of a turn is listed with it.
+    #[test]
+    fn the_hooks_turn_edges_move_the_turn_count() {
+        let mut r = Rig::new();
+        r.open("a", None);
+        r.title("a", CLAUDE_TITLE);
+        r.print("a", &osc_session("working", SID));
+        r.pump_until("a working", |h| h.working("a"));
+        assert_eq!(r.hub.turn_count("a"), 1);
+        r.print("a", &osc("working"));
+        r.print("a", &osc("question"));
+        assert_eq!(
+            r.hub.turn_count("a"),
+            1,
+            "a tool's hook and a question are no edge"
+        );
+        let t = r.hub.turn_ids();
+        assert_eq!(t["a"].count, Some(1));
+        assert!(t["a"].on);
+        let _ = r.hub.take_changed();
+        r.print(
+            "a",
+            &[osc_session("done", SID), osc_session("working", SID)].concat(),
+        );
+        assert_eq!(r.hub.turn_count("a"), 3);
+        assert!(
+            r.hub.take_changed(),
+            "a change though the tab stays working"
+        );
+        assert_eq!(r.hub.turn_ids()["a"].count, Some(3));
+        r.print("a", &osc_session("done", SID));
+        r.pump_until("a done", |h| !h.working("a"));
+        let t = r.hub.turn_ids();
+        assert_eq!(
+            t["a"].count,
+            Some(4),
+            "the stop's count is seen as the tab leaves"
+        );
+        assert!(!t["a"].on);
+    }
+
     /// Rule 1286, 2026-11-19: a session the hooks name is a change the window saves, also when no mark moves with it.
     /// Claude's title shows the work about 25 ms before the turn's UserPromptSubmit hook names the session, so the
     /// mark is already "working" when the id lands; the window syncs `tabs.json` only on `take_changed`, so the tab
@@ -1750,8 +2375,12 @@ mod tests {
         r.print("a", &osc_session("working", SID));
         assert!(r.hub.indicator().working_ids().contains("a"));
         assert!(r.hub.take_changed(), "the session named is a change");
+        // The same session again is the next prompt of it: no new session, but a new turn, which the panels' glow
+        // needs to hear of (rule 1393).
+        let n = r.hub.turn_count("a");
         r.print("a", &osc_session("working", SID));
-        assert!(!r.hub.take_changed(), "the same session again is none");
+        assert_eq!(r.hub.turn_count("a"), n + 1);
+        assert!(r.hub.take_changed(), "the next prompt is a turn edge");
         let next = "11111111-2222-4333-8444-555555555555";
         r.print("a", &osc_session("working", next));
         assert!(r.hub.take_changed(), "another session is a change");
@@ -1859,6 +2488,25 @@ mod tests {
         // The tabs come in the order they opened.
         let order: Vec<String> = r.hub.send_tabs().into_iter().map(|t| t.tab).collect();
         assert_eq!(order, vec!["a", "b", "c"]);
+    }
+
+    /// The dictation picker names a tab as the strip does (2026-12-15 spec, 3.1).
+    #[test]
+    fn the_send_tabs_take_the_strips_names() {
+        let mut r = Rig::new();
+        r.open("a", Some(ID));
+        r.open("b", None);
+        let strip = vec![
+            ("a".to_string(), "api - backend".to_string()),
+            ("b".to_string(), String::new()),
+        ];
+        let tabs = r.hub.send_tabs_named(&strip);
+        assert_eq!(tabs[0].label, "api - backend");
+        assert_eq!(
+            tabs[1].label,
+            tab_of(&r.hub, "b").label,
+            "an empty strip name keeps the folder's"
+        );
     }
 
     /// Rule 1286: a tab started as a new blank Claude (`claude:new`) is a Claude tab from its first moment, holds no
@@ -2516,6 +3164,8 @@ mod tests {
             failed: None,
             host_sized: false,
             folder: None,
+            context: None,
+            compact: false,
         };
         let mut r = Rig::new();
         r.open("b", None);
@@ -2566,6 +3216,8 @@ mod tests {
             failed: None,
             host_sized: false,
             folder: None,
+            context: None,
+            compact: false,
         };
         let mut r = Rig::new();
         r.open("b", None);
@@ -2632,6 +3284,8 @@ mod tests {
             failed: None,
             host_sized: false,
             folder: None,
+            context: None,
+            compact: false,
         };
         let mut r = Rig::new();
         r.open("b", None);
@@ -2661,5 +3315,570 @@ mod tests {
             r.hub.question_text("r").as_deref(),
             Some("Allow the command?")
         );
+    }
+
+    fn host_status(state: &str, question: Option<&str>) -> flare_term::remote_pty::HostStatus {
+        flare_term::remote_pty::HostStatus {
+            state: state.into(),
+            agent: Some("claude".into()),
+            session: None,
+            question: question.map(str::to_string),
+            failed: None,
+            host_sized: false,
+            folder: None,
+            context: None,
+            compact: false,
+        }
+    }
+
+    fn signal(id: &str, state: &str) -> HostEvent {
+        HostEvent::Osc777 {
+            id: id.into(),
+            data: format!("flare-agent;state={state}"),
+        }
+    }
+
+    fn perm_report(cmd: &str) -> crate::pending_question::HookQuestion {
+        crate::pending_question::HookQuestion::from_params(
+            &serde_json::json!({"kind": "permission", "tool": "Bash", "detail": cmd}),
+        )
+        .expect("report")
+    }
+
+    /// A Claude tab beside a front tab, so its marks show.
+    fn claude_rig() -> Rig {
+        let mut r = Rig::new();
+        r.open("front", None);
+        r.open("a", None);
+        r.hub.set_looking(Some("front"), true);
+        r.hub
+            .queue_poll_answer("a", true, Some(DetectedAgent::Claude));
+        r.hub.drain_poll();
+        r
+    }
+
+    fn permission_rows(cmd: &str, ask: &str) -> Vec<String> {
+        [
+            " Bash command".to_string(),
+            String::new(),
+            format!("   {cmd}"),
+            String::new(),
+            format!(" {ask}"),
+            " ❯ 1. Yes".to_string(),
+            "   2. No".to_string(),
+        ]
+        .to_vec()
+    }
+
+    /// Rules 1440 and 1442, on a local tab as it runs: the state hook, the screen's permission line and the hook's report
+    /// make one pending question, whose id holds from before the screen is read to after; a prompt approved and the next
+    /// one asked in one batch of events is a new question that keeps nothing of the first one's report.
+    #[test]
+    fn a_local_permission_prompt_pairs_its_report_and_the_next_prompt_keeps_none_of_it() {
+        let mut r = claude_rig();
+        r.print("a", &osc("working"));
+        assert_eq!(r.hub.pending_question("a"), None, "working asks nothing");
+        r.hub.on_hook_question("a", perm_report("ls -la"));
+        r.print(
+            "a",
+            &paint(&permission_rows("ls -la", "Do you want to proceed?")),
+        );
+        r.hub.on_host_events(&[signal("a", "question")]);
+        let early = r.hub.pending_question("a").expect("asking");
+        assert_eq!(
+            (early["kind"].as_str(), early["tool"].as_str()),
+            (Some("permission"), Some("Bash"))
+        );
+        assert!(
+            early.get("detail").is_none(),
+            "nothing on screen backs the preview yet"
+        );
+        r.advance(150);
+        let read = r.hub.pending_question("a").expect("asking");
+        assert_eq!(read["id"], early["id"]);
+        assert_eq!(read["text"], "Do you want to proceed?");
+        assert_eq!(read["detail"], "ls -la");
+        // The same question hook again (PermissionRequest, then the Notification of the same prompt): one question.
+        r.hub.on_host_events(&[signal("a", "question")]);
+        assert_eq!(r.hub.pending_question("a").unwrap(), read);
+        // Approved (the prompt goes from the screen), a quick tool, the next prompt: the two hooks in one batch. A new
+        // id, and the first prompt's report is gone.
+        let ran: Vec<String> = (0..80).map(|i| format!("● output line {i}")).collect();
+        r.print("a", &paint(&ran));
+        r.hub
+            .on_host_events(&[signal("a", "working"), signal("a", "question")]);
+        let next = r.hub.pending_question("a").expect("asking again");
+        assert_ne!(next["id"], read["id"]);
+        assert!(next.get("tool").is_none() && next.get("detail").is_none());
+        // A report whose prompt never showed (another hook allowed it) goes with the next state hook.
+        r.hub.on_host_events(&[signal("a", "working")]);
+        r.hub.on_hook_question("a", perm_report("cargo build"));
+        r.hub.on_host_events(&[signal("a", "working")]);
+        r.hub.on_host_events(&[signal("a", "question")]);
+        assert!(r.hub.pending_question("a").unwrap().get("tool").is_none());
+        // Two different reports for one appearance (prompts queued by parallel tool calls): none of either is given;
+        // the same report twice is no mix.
+        r.hub.on_host_events(&[signal("a", "working")]);
+        r.hub.on_hook_question("a", perm_report("ls"));
+        r.hub.on_hook_question("a", perm_report("ls"));
+        r.hub.on_host_events(&[signal("a", "question")]);
+        assert_eq!(r.hub.pending_question("a").unwrap()["tool"], "Bash");
+        r.hub.on_hook_question("a", perm_report("rm -rf build"));
+        let mixed = r.hub.pending_question("a").unwrap();
+        assert!(mixed.get("tool").is_none() && mixed.get("detail").is_none());
+        // A tab that never asked has none, and a closed tab forgets.
+        assert_eq!(r.hub.pending_question("front"), None);
+        r.hub.on_closed("a");
+        assert_eq!(r.hub.pending_question("a"), None);
+    }
+
+    /// Rule 1684: a question the screen gives nothing for (`unknown`) leaves one `question-unread` diagnostics line a
+    /// question state, with where the reader stopped and the row shapes under the hint, never their words.
+    #[test]
+    fn an_unread_question_leaves_one_diag_line_with_shapes_and_no_words() {
+        let mut r = claude_rig();
+        r.print("a", &osc("working"));
+        let mut rows = screens("run2-01-question-1");
+        rows.push("SECRET status words 42".to_string());
+        r.print("a", &paint(&rows));
+        r.hub.on_host_events(&[signal("a", "question")]);
+        // Read before the look: no line yet, and the one line is not spent on it.
+        assert_eq!(
+            r.hub.pending_question("a").expect("asking")["kind"],
+            "unknown"
+        );
+        assert!(r.lines("question-unread").is_empty());
+        r.advance(150);
+        let q = r.hub.pending_question("a").expect("asking");
+        assert_eq!(q["kind"], "unknown");
+        r.hub.pending_question("a");
+        let lines = r.lines("question-unread");
+        assert_eq!(lines.len(), 1, "one line a question state: {lines:?}");
+        let l = &lines[0];
+        assert!(
+            l.text("why").is_some_and(|w| w.contains("tab row")),
+            "{l:?}"
+        );
+        assert_eq!(
+            l.get("under"),
+            Some(&DiagValue::List(vec!["a a a 9".to_string()]))
+        );
+        assert_eq!(l.get("lookedSinceStart"), Some(&DiagValue::Bool(true)));
+        assert!(!format!("{lines:?}").contains("SECRET"));
+        // A question that reads gives no line.
+        let mut b = claude_rig();
+        b.print("a", &osc("working"));
+        b.print("a", &paint(&screens("run2-01-question-1")));
+        b.hub.on_host_events(&[signal("a", "question")]);
+        b.advance(150);
+        assert_eq!(
+            b.hub.pending_question("a").expect("asking")["kind"],
+            "choice"
+        );
+        assert!(b.lines("question-unread").is_empty());
+    }
+
+    /// Rule 1440: in one question state, a prompt whose line on screen differs from the last one is the next question:
+    /// a new id, and a report that came before the old line showed is not lent to it.
+    #[test]
+    fn the_next_prompt_in_one_question_state_is_a_new_question() {
+        let mut r = claude_rig();
+        r.print("a", &osc("working"));
+        r.hub.on_hook_question("a", perm_report("ls"));
+        r.print(
+            "a",
+            &paint(&permission_rows("ls", "Do you want to proceed?")),
+        );
+        r.print("a", &osc("question"));
+        r.advance(150);
+        let first = r.hub.pending_question("a").expect("asking");
+        assert_eq!(first["detail"], "ls");
+        r.advance(100);
+        r.print(
+            "a",
+            &paint(&permission_rows("rm x", "Do you want to delete x?")),
+        );
+        r.advance(150);
+        let second = r.hub.pending_question("a").expect("asking");
+        assert_eq!(second["text"], "Do you want to delete x?");
+        assert_ne!(second["id"], first["id"]);
+        assert!(second.get("tool").is_none() && second.get("detail").is_none());
+    }
+
+    /// Rules 1440 and 1443: prompt A answered and prompt B (the same line, another command) already painted when the
+    /// hooks come, so the tab never stops asking: B's report missing, it never shows A's tool or preview, and its id
+    /// is new.
+    #[test]
+    fn a_prompt_with_the_same_line_and_no_report_never_shows_the_last_ones_preview() {
+        let mut r = claude_rig();
+        r.print("a", &osc("working"));
+        r.hub.on_hook_question("a", perm_report("ls"));
+        r.print(
+            "a",
+            &paint(&permission_rows("ls", "Do you want to proceed?")),
+        );
+        r.print("a", &osc("question"));
+        r.advance(150);
+        let first = r.hub.pending_question("a").expect("asking");
+        assert_eq!(first["detail"], "ls");
+        r.print(
+            "a",
+            &paint(&permission_rows("rm -rf build", "Do you want to proceed?")),
+        );
+        r.hub.on_host_events(&[
+            signal("a", "working"),
+            signal("a", "working"),
+            signal("a", "question"),
+        ]);
+        r.advance(150);
+        let second = r.hub.pending_question("a").expect("asking");
+        assert_eq!(second["text"], "Do you want to proceed?");
+        assert!(second.get("tool").is_none() && second.get("detail").is_none());
+        assert_ne!(second["id"], first["id"]);
+    }
+
+    /// Rules 1440 and 1443, an AskUserQuestion on a local tab: its report (whose `PreToolUse` hook runs beside a
+    /// `working` one) survives that hook; the id holds from before the widget is read to its words; the next of its
+    /// questions is a new id with its own options.
+    #[test]
+    fn a_local_ask_keeps_its_id_until_the_next_question_and_options_follow_the_words() {
+        use crate::pending_question::HookQuestion;
+        let ask = HookQuestion::from_params(&serde_json::json!({"kind": "choice", "questions": [
+            {"text": "Pick a colour?", "options": [{"label": "Red"}, {"label": "Blue"}]},
+            {"text": "Pick a size?", "options": [{"label": "S"}, {"label": "L"}], "multi": true}]}))
+        .expect("report");
+        let mut r = claude_rig();
+        r.hub.on_hook_question("a", ask);
+        r.hub
+            .on_host_events(&[signal("a", "working"), signal("a", "question")]);
+        let unread = r.hub.pending_question("a").expect("asking");
+        assert_eq!(
+            (unread["kind"].as_str(), unread["tool"].as_str()),
+            (Some("choice"), Some("AskUserQuestion"))
+        );
+        assert!(unread.get("options").is_none() && unread.get("text").is_none());
+        r.print("a", &paint(&screens("run2-01-question-1")));
+        r.advance(150);
+        let first = r.hub.pending_question("a").expect("asking");
+        assert_eq!(
+            first["id"], unread["id"],
+            "the screen read late is the same question"
+        );
+        assert_eq!(first["text"], "Pick a colour?");
+        assert_eq!(
+            first["options"],
+            serde_json::json!([{"label": "Red"}, {"label": "Blue"}])
+        );
+        r.print("a", &paint(&screens("run2-02-right")));
+        r.advance(150);
+        let second = r.hub.pending_question("a").expect("asking");
+        assert_ne!(second["id"], first["id"]);
+        assert_eq!(second["text"], "Pick a size?");
+        assert_eq!(
+            second["options"],
+            serde_json::json!([{"label": "S"}, {"label": "L"}])
+        );
+        assert_eq!(second["multi"], true);
+    }
+
+    /// Rules 1440 and 1443 on a remote viewer tab: the host's words make the question, its id holds while they do and is
+    /// new when it is asked again; a report is paired with one appearance only, and goes with it.
+    #[test]
+    fn a_pending_question_lives_as_long_as_the_question_and_keeps_its_id() {
+        use crate::pending_question::{HOOK_PAIR_MS, HookQuestion};
+        let st = host_status;
+        let ask = HookQuestion::from_params(&serde_json::json!({"kind": "choice", "questions": [
+            {"text": "Overwrite main.rs?", "options": [{"label": "Yes"}, {"label": "No"}]}]}))
+        .expect("report");
+        let mut r = Rig::new();
+        r.open("b", None);
+        r.open_remote("r");
+        r.hub.set_looking(Some("b"), true);
+        r.hub.on_remote_status("r", &st("working", None));
+        assert_eq!(r.hub.pending_question("r"), None, "working asks nothing");
+        r.hub.on_hook_question("r", ask.clone());
+        r.hub
+            .on_remote_status("r", &st("question", Some("Overwrite main.rs?")));
+        let first = r.hub.pending_question("r").expect("asking");
+        assert_eq!(first["kind"], "choice");
+        assert_eq!(first["text"], "Overwrite main.rs?");
+        assert_eq!(
+            first["options"],
+            serde_json::json!([{"label": "Yes"}, {"label": "No"}])
+        );
+        r.advance(500);
+        assert_eq!(
+            r.hub.pending_question("r").expect("asking")["id"],
+            first["id"]
+        );
+        r.hub.on_remote_status("r", &st("working", None));
+        assert_eq!(r.hub.pending_question("r"), None);
+        // Asked again: a new id, and the old report is gone with the first question.
+        r.advance(1000);
+        r.hub
+            .on_remote_status("r", &st("question", Some("Overwrite main.rs?")));
+        let again = r.hub.pending_question("r").expect("asking again");
+        assert_ne!(again["id"], first["id"]);
+        assert!(again.get("options").is_none());
+        // The host's next question in the same state: a new id.
+        r.hub
+            .on_remote_status("r", &st("question", Some("Delete main.rs?")));
+        let next = r.hub.pending_question("r").expect("asking");
+        assert_ne!(next["id"], again["id"]);
+        // A report that no question followed in time is never paired with a later one.
+        r.hub.on_remote_status("r", &st("working", None));
+        r.hub.on_hook_question("r", ask);
+        r.advance(HOOK_PAIR_MS + 1000);
+        r.hub
+            .on_remote_status("r", &st("question", Some("Overwrite main.rs?")));
+        assert!(r.hub.pending_question("r").expect("asking")["options"].is_null());
+    }
+
+    /// A held report past the pair window, with no question begun, neither mixes with the next report nor is renewed by
+    /// a run of them.
+    #[test]
+    fn an_old_report_neither_mixes_with_the_next_nor_holds_the_pair_open() {
+        let mut r = claude_rig();
+        r.print("a", &osc("working"));
+        r.hub.on_hook_question("a", perm_report("ls"));
+        r.clock
+            .set(r.clock.get() + crate::pending_question::HOOK_PAIR_MS + 1);
+        r.hub.on_hook_question("a", perm_report("cargo test"));
+        r.print(
+            "a",
+            &paint(&permission_rows("cargo test", "Do you want to proceed?")),
+        );
+        r.hub.on_host_events(&[signal("a", "question")]);
+        r.advance(150);
+        assert_eq!(r.hub.pending_question("a").unwrap()["detail"], "cargo test");
+    }
+
+    fn measured(name: &str) -> Vec<String> {
+        let all: Value = serde_json::from_str(include_str!(
+            "../../flare-agent/tests/fixtures/question_screens_measured.json"
+        ))
+        .expect("fixture parses");
+        all[name]
+            .as_array()
+            .expect("array")
+            .iter()
+            .map(|v| v.as_str().expect("row").to_string())
+            .collect()
+    }
+
+    /// Max's live form of 2026-12-19 (one multi-select question over two or three rows, four options with
+    /// descriptions), as measured at `cols` columns.
+    fn test4(cols: u16) -> Vec<String> {
+        measured(&format!("test4-{cols}/t4-initial"))
+    }
+
+    const TEST4_TEXT: &str = "Test of a multi-select question after the plugin restart. Pick any items. Which of these \
+                              would you like me to do next?";
+
+    fn test4_report() -> crate::pending_question::HookQuestion {
+        let opt = |l: &str, d: &str| serde_json::json!({"label": l, "description": d});
+        crate::pending_question::HookQuestion::from_params(&serde_json::json!({"kind": "choice", "questions": [
+            {"text": TEST4_TEXT, "header": "Test", "multi": true, "options": [
+                opt("Merge questions", "Ask merge questions one PR at a time for the PRs you have tested."),
+                opt("Rebase quick view", "Rebase the quick view PRs (#386, #392, #395, #403) on the tooltip change."),
+                opt("Next issues", "Start on the next items from the issue triage, such as #404 or #380."),
+                opt("Nothing now", "Just a test, do nothing."),
+            ]}]}))
+        .expect("report")
+    }
+
+    /// Rule 1776: a read whose watch has not looked since the question state began (the look still pending, as when
+    /// the timer has not run) reads the screen now with the same reader, so Max's live multi-select form of 2026-12-19
+    /// gives its words and options at 90 and 60 columns, in a front tab or not. Before the watch's settle it still
+    /// gives nothing (an earlier read may show the last question).
+    #[test]
+    fn a_read_before_the_watch_looks_reads_the_screen_now() {
+        for cols in [90, 60] {
+            for front in [true, false] {
+                let mut r = claude_rig();
+                if front {
+                    r.hub.set_looking(Some("a"), true);
+                }
+                r.print("a", &osc("working"));
+                r.hub.on_hook_question("a", test4_report());
+                r.print("a", &paint(&test4(cols)));
+                r.hub
+                    .on_host_events(&[signal("a", "working"), signal("a", "question")]);
+                let early = r.hub.pending_question("a").expect("asking");
+                assert_eq!(early["kind"], "choice", "{cols} {front}");
+                assert!(early.get("text").is_none(), "{cols} {front}: {early}");
+                // The clock moves past the settle, but the hub's timer has not run: no look yet.
+                r.clock.set(r.clock.get() + QUESTION_SETTLE_MS + 50);
+                let q = r.hub.pending_question("a").expect("asking");
+                assert_eq!(q["text"], TEST4_TEXT, "{cols} {front}");
+                assert_eq!(q["multi"], true, "{cols} {front}");
+                let labels: Vec<&str> = q["options"]
+                    .as_array()
+                    .expect("options")
+                    .iter()
+                    .map(|o| o["label"].as_str().unwrap())
+                    .collect();
+                assert_eq!(
+                    labels,
+                    [
+                        "Merge questions",
+                        "Rebase quick view",
+                        "Next issues",
+                        "Nothing now"
+                    ]
+                );
+                assert_eq!(
+                    q["id"], early["id"],
+                    "the screen read late is the same question"
+                );
+                // The watch's own look later reads the same words: the same question.
+                r.advance(0);
+                assert_eq!(r.hub.pending_question("a").unwrap()["id"], q["id"]);
+                assert!(r.lines("question-unread").is_empty());
+            }
+        }
+    }
+
+    /// Rule 1776: a local tab that asks with no watch yet gets one when its question state begins, and the watch's look
+    /// reads the form even when no more output comes.
+    #[test]
+    fn a_question_state_starts_a_watch_that_looks_without_more_output() {
+        let mut r = claude_rig();
+        r.hub.set_looking(Some("a"), true);
+        r.print("a", &osc("working"));
+        r.print("a", &paint(&test4(90)));
+        r.hub.watches.remove("a");
+        r.hub
+            .on_host_events(&[signal("a", "working"), signal("a", "question")]);
+        assert!(
+            r.hub
+                .watches
+                .get("a")
+                .is_some_and(|w| w.next_due().is_some())
+        );
+        r.advance(QUESTION_SETTLE_MS);
+        assert_eq!(
+            r.hub.watches.get("a").and_then(QuestionWatch::current),
+            Some(&ShownQuestion::Text(TEST4_TEXT.to_string()))
+        );
+        assert_eq!(r.hub.pending_question("a").unwrap()["text"], TEST4_TEXT);
+    }
+
+    /// Rule 1776: every cause of an `unknown` read leaves its `question-unread` line, a question state with no record
+    /// too (once), and the diag sink lets the line through (it had dropped it: no line ever reached `diag.jsonl`).
+    #[test]
+    fn every_unknown_read_leaves_a_line_the_sink_keeps() {
+        let mut r = claude_rig();
+        r.print("a", &osc("working"));
+        r.print("a", &paint(&["plain words".to_string()]));
+        r.hub.on_host_events(&[signal("a", "question")]);
+        r.hub.question_recs.remove("a");
+        assert_eq!(r.hub.pending_question("a").unwrap()["kind"], "unknown");
+        r.hub.pending_question("a");
+        let lines = r.lines("question-unread");
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0].get("record"), Some(&DiagValue::Bool(false)));
+        assert!(!format!("{lines:?}").contains("plain"));
+        // Read now (past the settle, no look yet) and still nothing: a line at once, with readNow.
+        let mut b = claude_rig();
+        b.print("a", &osc("working"));
+        b.print("a", &paint(&["plain words".to_string()]));
+        b.hub.on_host_events(&[signal("a", "question")]);
+        b.clock.set(b.clock.get() + QUESTION_SETTLE_MS);
+        assert_eq!(b.hub.pending_question("a").unwrap()["kind"], "unknown");
+        let lines = b.lines("question-unread");
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0].get("readNow"), Some(&DiagValue::Bool(true)));
+        assert_eq!(lines[0].get("record"), Some(&DiagValue::Bool(true)));
+        for l in r.sink.lines().iter().chain(b.sink.lines().iter()) {
+            assert!(
+                flare_diag::summary::sink_allows(&l.k, false),
+                "the diag sink drops `{}`",
+                l.k
+            );
+        }
+    }
+
+    /// Rule 1796: the screen is not read for a plugin while a look still waits for output to settle (the page may be
+    /// half drawn), and is once that look is overdue.
+    #[test]
+    fn a_read_waits_while_output_still_comes() {
+        let mut r = claude_rig();
+        r.print("a", &osc("working"));
+        r.hub.on_host_events(&[signal("a", "question")]);
+        r.clock.set(r.clock.get() + QUESTION_SETTLE_MS - 10);
+        r.print("a", &paint(&test4(90)));
+        r.clock.set(r.clock.get() + 20);
+        let q = r.hub.pending_question("a").expect("asking");
+        assert!(q.get("text").is_none(), "{q}");
+        r.clock.set(r.clock.get() + QUESTION_SETTLE_MS);
+        assert_eq!(r.hub.pending_question("a").unwrap()["text"], TEST4_TEXT);
+        // Seen once, it stays readable while the tab redraws: its answer is checked on the rows of that moment.
+        r.print("a", &paint(&test4(90)));
+        assert_eq!(r.hub.pending_question("a").unwrap()["text"], TEST4_TEXT);
+    }
+
+    /// Rules 1440 and 1796: words given to a plugin before the watch looked are the words seen: the next page, read by
+    /// the watch's first look, is another question with its own id.
+    #[test]
+    fn the_page_after_an_early_read_gets_its_own_id() {
+        let mut r = claude_rig();
+        r.print("a", &osc("working"));
+        r.print("a", &paint(&screens("run2-01-question-1")));
+        r.hub
+            .on_host_events(&[signal("a", "working"), signal("a", "question")]);
+        r.clock.set(r.clock.get() + QUESTION_SETTLE_MS + 10);
+        let first = r.hub.pending_question("a").expect("asking");
+        assert_eq!(first["text"], "Pick a colour?");
+        r.print("a", &paint(&screens("run2-02-right")));
+        r.advance(QUESTION_SETTLE_MS);
+        let next = r.hub.pending_question("a").expect("asking");
+        assert_eq!(next["text"], "Pick a size?");
+        assert_ne!(first["id"], next["id"]);
+    }
+
+    /// Rule 1796: a read before the form is painted does not use up the question's diagnostics line: a later miss, for
+    /// another reason, writes its own. The same reason is written once, and a question writes at most [`UNREAD_LINES`].
+    #[test]
+    fn a_read_before_the_paint_does_not_hide_a_later_miss() {
+        let mut r = claude_rig();
+        r.print("a", &osc("working"));
+        r.hub.on_host_events(&[signal("a", "question")]);
+        r.advance(QUESTION_SETTLE_MS);
+        r.hub.pending_question("a");
+        assert_eq!(r.lines("question-unread").len(), 1);
+        let mut rows = screens("run2-01-question-1");
+        rows.push("SECRET words".into());
+        r.print("a", &paint(&rows));
+        r.advance(QUESTION_SETTLE_MS);
+        r.hub.pending_question("a");
+        r.hub.pending_question("a");
+        let lines = r.lines("question-unread");
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(lines[1].text("why").is_some_and(|w| w.contains("tab row")));
+        for i in 0..10 {
+            rows.insert(0, format!("row {i}"));
+            r.print("a", &paint(&rows));
+            r.advance(QUESTION_SETTLE_MS);
+            r.hub.pending_question("a");
+        }
+        assert_eq!(r.lines("question-unread").len(), UNREAD_LINES);
+    }
+
+    /// Rule 1795: Max's form in a named session, its rule with the name under the hint, is read by the watch with its
+    /// words and options (it was `unknown`: only an id and a kind).
+    #[test]
+    fn the_form_in_a_named_session_gives_its_words_and_options() {
+        let mut r = claude_rig();
+        r.print("a", &osc("working"));
+        r.hub.on_hook_question("a", test4_report());
+        r.print("a", &paint(&measured("test4-90-named/t4-initial")));
+        r.hub
+            .on_host_events(&[signal("a", "working"), signal("a", "question")]);
+        r.advance(QUESTION_SETTLE_MS);
+        let q = r.hub.pending_question("a").expect("asking");
+        assert_eq!(q["text"], TEST4_TEXT);
+        assert_eq!(q["options"].as_array().map(Vec::len), Some(4));
+        assert!(r.lines("question-unread").is_empty());
     }
 }

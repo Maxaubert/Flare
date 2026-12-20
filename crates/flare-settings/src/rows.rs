@@ -5,10 +5,11 @@
 //! subtext and keywords of every row are copied from there (Appendix C of the M7 plan); the keys
 //! are Flare's own (`flare.*`, decision O10). The Explorer row reads "Add to the Explorer menu"
 //! (D5). Only the Flare hotkeys row's subtext breaks the eight-word rule, on purpose (rule 1262). The
-//! See-through row went with the see-through window on 2026-11-28.
+//! See-through row went with the see-through window on 2026-11-28. On 2026-12-18 the titles were shortened and every
+//! subtext lost its commas (rule 1741).
 //!
 //! Every row carries the storage keys its module reads and writes. `ROW_ORDER` is the draw order
-//! of the 47 rows; within each section the order follows the tables.
+//! of every row; within each section the order follows the tables.
 
 /// What control a row draws. `Registry` is the Explorer verb (read back from Windows, M9);
 /// `Info` is a row that stores nothing (the version).
@@ -30,7 +31,6 @@ pub enum RowKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
     Terminal,
-    Marks,
     Dictation,
     Help,
     Diagnostics,
@@ -53,8 +53,8 @@ pub struct RowDef {
     pub only_nvidia: bool,
 }
 
-/// The rows of the terminal list, in PT's order (the marks row is separate; see `MARK_OPTIONS`).
-pub const TERMINAL_OPTIONS: [RowDef; 14] = [
+/// The rows of the terminal list, in PT's order.
+pub const TERMINAL_OPTIONS: [RowDef; 10] = [
     RowDef {
         id: "term-shell",
         label: "Default shell",
@@ -84,7 +84,7 @@ pub const TERMINAL_OPTIONS: [RowDef; 14] = [
     RowDef {
         id: "term-font",
         label: "Terminal text size",
-        sub: "Text size for every terminal.",
+        sub: "Scales the text in every terminal.",
         section: "text",
         page: "terminal",
         icon: "size",
@@ -122,77 +122,29 @@ pub const TERMINAL_OPTIONS: [RowDef; 14] = [
     },
     RowDef {
         id: "agent-indicator",
-        label: "Agent working indicator",
+        label: "Working indicator",
         sub: "A line under the tab while it works.",
         section: "marks",
         page: "agents",
         icon: "working",
-        keywords: "claude codex busy bar minimal full mark ring spinner solid fill",
+        keywords: "claude codex busy working bar line mark ring spinner",
         keys: &["flare.term.agentIndicator"],
         kind: RowKind::Choice,
         source: Source::Terminal,
         only_nvidia: false,
     },
     RowDef {
-        id: "agent-done-on",
-        label: "Mark tabs when an agent finishes",
-        sub: "Stays until you open the tab.",
-        section: "marks",
-        page: "agents",
-        icon: "done",
-        keywords: "finished complete done indicator",
-        keys: &["flare.term.agentDoneOn"],
-        kind: RowKind::Switch,
-        source: Source::Terminal,
-        only_nvidia: false,
-    },
-    RowDef {
-        id: "agent-question-on",
-        label: "Mark tabs when an agent asks",
-        sub: "Stays until you answer or open it.",
-        section: "marks",
-        page: "agents",
-        icon: "ask",
-        keywords: "question waiting answer indicator",
-        keys: &["flare.term.agentQuestionOn"],
-        kind: RowKind::Switch,
-        source: Source::Terminal,
-        only_nvidia: false,
-    },
-    RowDef {
-        id: "agent-failed-on",
-        label: "Mark tabs when an agent fails",
-        sub: "When it stops on an error.",
-        section: "marks",
-        page: "agents",
-        icon: "fail",
-        keywords: "failed error crash stopped indicator",
-        keys: &["flare.term.agentFailedOn"],
-        kind: RowKind::Switch,
-        source: Source::Terminal,
-        only_nvidia: false,
-    },
-    RowDef {
-        id: "agent-hooks",
-        label: "Exact status from Claude Code",
-        sub: "Applies to terminals opened after a change.",
-        section: "claude",
-        page: "agents",
-        icon: "hook",
-        keywords: "hooks plugin status anthropic",
-        keys: &["flare.term.agentHooks"],
-        kind: RowKind::Switch,
-        source: Source::Terminal,
-        only_nvidia: false,
-    },
-    RowDef {
         id: "term-theme",
-        label: "Terminal theme",
-        sub: "Colours of the terminal and the window.",
+        label: "Theme",
+        sub: "The base look of the window and terminal.",
         section: "theme",
         page: "appearance",
         icon: "brush",
-        keywords: "colors palette scheme dark light preset custom",
+        // The themes the menu leaves out are still found here (rule 1751), and the two renamed ones by their old names.
+        keywords: "terminal colors palette scheme dark light preset custom pt default catppuccin mocha \
+            indigo volt umber fawn rosewood blossom moss sage phosphor amber marine retro campbell ocean garnet plum \
+            lavender sky peach butter mint solarized dark gruvbox tokyo night catppuccin latte monokai kanagawa cobalt \
+            synthwave horizon nord dracula",
         keys: &["flare.term.theme", "flare.term.custom"],
         kind: RowKind::Theme,
         source: Source::Terminal,
@@ -239,27 +191,12 @@ pub const TERMINAL_OPTIONS: [RowDef; 14] = [
     },
 ];
 
-/// The tab marks' own row (drawn only where the marks live).
-pub const MARK_OPTIONS: [RowDef; 1] = [RowDef {
-    id: "agent-rainbow",
-    label: "Rainbow finished mark",
-    sub: "The colours of the app icon, flowing.",
-    section: "marks",
-    page: "agents",
-    icon: "rainbow",
-    keywords: "colors gradient finished done icon",
-    keys: &["flare.term.agentRainbow"],
-    kind: RowKind::Switch,
-    source: Source::Marks,
-    only_nvidia: false,
-}];
-
 /// The dictation rows. The GPU row is offered only with an NVIDIA adapter.
-pub const DICTATION_OPTIONS: [RowDef; 10] = [
+pub const DICTATION_OPTIONS: [RowDef; 11] = [
     RowDef {
         id: "dictation-enabled",
         label: "Use dictation",
-        sub: "Speech to text on this PC, never sent.",
+        sub: "Speech to text that stays on this PC.",
         section: "dictation",
         page: "dictation",
         icon: "mic",
@@ -337,7 +274,7 @@ pub const DICTATION_OPTIONS: [RowDef; 10] = [
     RowDef {
         id: "dictation-sounds",
         label: "Play start and stop sounds",
-        sub: "A short sound as the microphone opens.",
+        sub: "A short sound when dictation starts and stops.",
         section: "while",
         page: "dictation",
         icon: "sound",
@@ -348,9 +285,22 @@ pub const DICTATION_OPTIONS: [RowDef; 10] = [
         only_nvidia: false,
     },
     RowDef {
+        id: "dictation-look",
+        label: "Dictation look",
+        sub: "How the dictation chip looks while you talk.",
+        section: "while",
+        page: "dictation",
+        icon: "brush",
+        keywords: "chip widget blob lava pill style animation colour color appearance",
+        keys: &["flare.dictation.look"],
+        kind: RowKind::Choice,
+        source: Source::Dictation,
+        only_nvidia: false,
+    },
+    RowDef {
         id: "dictation-model",
         label: "Speech models",
-        sub: "Downloaded once, kept on this PC.",
+        sub: "Downloaded once and kept on this PC.",
         section: "models",
         page: "dictation",
         icon: "download",
@@ -408,7 +358,7 @@ pub const DIAGNOSTICS_OPTIONS: [RowDef; 3] = [
     RowDef {
         id: "diag-verbose",
         label: "Detailed logging",
-        sub: "Records every call, for tracking down a problem.",
+        sub: "Records every call to help find a problem.",
         section: "diagnostics",
         page: "diagnostics",
         icon: "log",
@@ -421,7 +371,7 @@ pub const DIAGNOSTICS_OPTIONS: [RowDef; 3] = [
     RowDef {
         id: "diag-folder",
         label: "Log files",
-        sub: "Kept on this PC, never sent.",
+        sub: "Kept on this PC and never sent.",
         section: "diagnostics",
         page: "diagnostics",
         icon: "folder",
@@ -447,11 +397,11 @@ pub const DIAGNOSTICS_OPTIONS: [RowDef; 3] = [
 ];
 
 /// This app's own rows, in draw order (section by section, as the pages draw them).
-pub const APP_OPTIONS: [RowDef; 24] = [
+pub const APP_OPTIONS: [RowDef; 34] = [
     RowDef {
         id: "tab-layout",
         label: "Tab position",
-        sub: "Tabs along the top, or down the side.",
+        sub: "Tabs along the top or down the side.",
         section: "window",
         page: "appearance",
         icon: "sidebar",
@@ -467,7 +417,7 @@ pub const APP_OPTIONS: [RowDef; 24] = [
     },
     RowDef {
         id: "tab-switch",
-        label: "Tab switching",
+        label: "Tab switch order",
         sub: "Which tab comes next when you switch.",
         section: "window",
         page: "appearance",
@@ -485,7 +435,7 @@ pub const APP_OPTIONS: [RowDef; 24] = [
         section: "window",
         page: "appearance",
         icon: "edges",
-        keywords: "border lines hairline outline faint solid",
+        keywords: "border lines hairline thin outline faint solid",
         keys: &["flare.window.edges"],
         kind: RowKind::Choice,
         source: Source::App,
@@ -504,14 +454,35 @@ pub const APP_OPTIONS: [RowDef; 24] = [
         source: Source::App,
         only_nvidia: false,
     },
+    // The Git info switch (rule 1532), its own Sidebar section; the tick list under it stores the other five keys.
+    RowDef {
+        id: "git-info",
+        label: "Git info",
+        sub: "Show small marks next to each session name.",
+        section: "sidebar",
+        page: "appearance",
+        icon: "branch",
+        keywords: "git github branch push pull commits pr pull request ci checks merged sidebar",
+        keys: &[
+            "flare.sidebar.git",
+            "flare.sidebar.git.push",
+            "flare.sidebar.git.pull",
+            "flare.sidebar.git.pr",
+            "flare.sidebar.git.fail",
+            "flare.sidebar.git.merged",
+        ],
+        kind: RowKind::Switch,
+        source: Source::App,
+        only_nvidia: false,
+    },
     RowDef {
         id: "window-background",
         label: "Background colour",
-        sub: "Behind the text in window and terminal.",
+        sub: "Behind the text in the window and terminal.",
         section: "theme",
         page: "appearance",
         icon: "viewer",
-        keywords: "ground backdrop color transparent alpha opacity",
+        keywords: "ground backdrop color transparent alpha opacity neutral deeper lighter warm rose plum navy teal moss tint",
         keys: &["flare.window.background"],
         kind: RowKind::Colour,
         source: Source::App,
@@ -523,8 +494,8 @@ pub const APP_OPTIONS: [RowDef; 24] = [
         sub: "The sidebar and title bar beside the terminal.",
         section: "theme",
         page: "appearance",
-        icon: "brush",
-        keywords: "sidebar title bar panel surface chrome secondary color vertical tabs",
+        icon: "sidebar",
+        keywords: "sidebar title bar panel surface chrome secondary color vertical tabs deeper lighter accent tint",
         keys: &["flare.window.secondary"],
         kind: RowKind::Colour,
         source: Source::App,
@@ -533,20 +504,47 @@ pub const APP_OPTIONS: [RowDef; 24] = [
     RowDef {
         id: "window-accent",
         label: "Accent colour",
-        sub: "Highlights, the active tab and selection.",
+        sub: "Highlights the active tab and your selection.",
         section: "theme",
         page: "appearance",
         icon: "accent",
-        keywords: "highlight color selection",
+        keywords: "highlight color selection ember amber red rose plum indigo blue teal green grey gray",
         keys: &["flare.window.accent"],
         kind: RowKind::Colour,
         source: Source::App,
         only_nvidia: false,
     },
     RowDef {
+        id: "window-surface",
+        label: "Surface colour",
+        sub: "Paints tab cards and settings cards.",
+        section: "theme",
+        page: "appearance",
+        icon: "cards",
+        keywords: "surface card cards panel panels tab tabs quick view background raised color flat soft strong accent tint",
+        keys: &["flare.window.surface"],
+        kind: RowKind::Colour,
+        source: Source::App,
+        only_nvidia: false,
+    },
+    // The full editor behind the colour rows (theme menus, rule 1752): it opens on the theme in force.
+    RowDef {
+        id: "theme-edit",
+        label: "Edit all colours",
+        sub: "Opens all 20 colours. Saves as Custom.",
+        section: "theme",
+        page: "appearance",
+        icon: "pencil",
+        keywords: "editor palette ansi custom colors foreground cursor selection",
+        keys: &[],
+        kind: RowKind::Action,
+        source: Source::App,
+        only_nvidia: false,
+    },
+    RowDef {
         id: "newtab-mode",
         label: "Folder for new tabs",
-        sub: "Opens in your user folder.",
+        sub: "New tabs open in your user folder.",
         section: "opening",
         page: "terminal",
         icon: "newtab",
@@ -556,10 +554,38 @@ pub const APP_OPTIONS: [RowDef; 24] = [
         source: Source::App,
         only_nvidia: false,
     },
+    // Rule 1470 (Max, 2026-12-05): how many recent folders the folder menu and the start screen list, 1 to 30, and
+    // whether the menu leaves out folders that already have a tab (off by default).
+    RowDef {
+        id: "recent-shown",
+        label: "Recent folders shown",
+        sub: "How many the menu and start screen list.",
+        section: "opening",
+        page: "terminal",
+        icon: "folder",
+        keywords: "recent folders count number how many more fewer list menu new tab start screen limit",
+        keys: &["flare.newtab.recentShown"],
+        kind: RowKind::Range,
+        source: Source::App,
+        only_nvidia: false,
+    },
+    RowDef {
+        id: "recent-hide-open",
+        label: "Hide folders open in a tab",
+        sub: "Off lists them like any other folder.",
+        section: "opening",
+        page: "terminal",
+        icon: "folder",
+        keywords: "recent folders open already tabs hide show leave out menu new tab list",
+        keys: &["flare.newtab.hideOpen"],
+        kind: RowKind::Switch,
+        source: Source::App,
+        only_nvidia: false,
+    },
     RowDef {
         id: "explorer-verb",
         label: "Add to the Explorer menu",
-        sub: "Open in Flare, on every folder.",
+        sub: "Adds Open in Flare to every folder.",
         section: "opening",
         page: "terminal",
         icon: "menu",
@@ -572,7 +598,7 @@ pub const APP_OPTIONS: [RowDef; 24] = [
     RowDef {
         id: "agent-keys",
         label: "Flare hotkeys",
-        sub: "Text box keys in agent prompts, and spare keys for tabs.",
+        sub: "Text box keys for agent prompts and spare tab keys.",
         section: "keys",
         page: "terminal",
         icon: "key",
@@ -591,19 +617,6 @@ pub const APP_OPTIONS: [RowDef; 24] = [
         icon: "key",
         keywords: "ctrl c ctrl d exit close quit clear input interrupt claude codex agent session keys protect",
         keys: &["flare.window.agentGuard"],
-        kind: RowKind::Switch,
-        source: Source::App,
-        only_nvidia: false,
-    },
-    RowDef {
-        id: "right-click-reports",
-        label: "Send right clicks to programs",
-        sub: "Off keeps right clicks for the menu.",
-        section: "keys",
-        page: "terminal",
-        icon: "key",
-        keywords: "right click mouse paste menu context claude codex agent clicks program mouse mode",
-        keys: &["flare.window.rightClickReports"],
         kind: RowKind::Switch,
         source: Source::App,
         only_nvidia: false,
@@ -636,7 +649,7 @@ pub const APP_OPTIONS: [RowDef; 24] = [
     },
     RowDef {
         id: "hover-thumbs",
-        label: "Show thumbnails when hovering image paths",
+        label: "Show image thumbnails on hover",
         sub: "A small picture appears over the path.",
         section: "links",
         page: "terminal",
@@ -650,7 +663,7 @@ pub const APP_OPTIONS: [RowDef; 24] = [
     RowDef {
         id: "agent-eval",
         label: "Let agents run scripts in pages",
-        sub: "Agents may run code in their web panel.",
+        sub: "Agents can run code in their web panel.",
         section: "links",
         page: "terminal",
         icon: "viewer",
@@ -662,7 +675,7 @@ pub const APP_OPTIONS: [RowDef; 24] = [
     },
     RowDef {
         id: "app-network",
-        label: "Let mini apps use the network",
+        label: "Let mini apps use the internet",
         sub: "Pages Claude writes may load from the web.",
         section: "links",
         page: "terminal",
@@ -675,8 +688,8 @@ pub const APP_OPTIONS: [RowDef; 24] = [
     },
     RowDef {
         id: "dev-preview",
-        label: "Offer previews of local servers",
-        sub: "A Preview chip for sites you start.",
+        label: "Preview local servers",
+        sub: "Shows a Preview button for sites you start.",
         section: "links",
         page: "terminal",
         icon: "viewer",
@@ -688,13 +701,69 @@ pub const APP_OPTIONS: [RowDef; 24] = [
     },
     RowDef {
         id: "taskbar-badge",
-        label: "Count marked tabs on the taskbar",
+        label: "Badge in taskbar",
         sub: "A number on the taskbar button.",
         section: "marks",
         page: "agents",
         icon: "taskbar",
-        keywords: "count number badge overlay",
+        keywords: "count number overlay marked tabs",
         keys: &["flare.window.taskbarBadge"],
+        kind: RowKind::Switch,
+        source: Source::App,
+        only_nvidia: false,
+    },
+    RowDef {
+        id: "quickview-on",
+        label: "Usage in the sidebar",
+        sub: "Limits plus CPU and RAM under the tabs.",
+        section: "quickview",
+        page: "agents",
+        icon: "quickview",
+        keywords: "usage quick view limits rate limit five hour weekly ram cpu gpu performance status line card",
+        keys: &[
+            "flare.quickview.on",
+            "flare.quickview.items",
+            "flare.quickview.look",
+        ],
+        kind: RowKind::Switch,
+        source: Source::App,
+        only_nvidia: false,
+    },
+    RowDef {
+        id: "quickview-ai-claude",
+        label: "Claude",
+        sub: "Its tab in the quick view.",
+        section: "quickview",
+        page: "agents",
+        icon: "quickview",
+        keywords: "ais in the quick view usage limits claude anthropic tab",
+        keys: &["flare.quickview.hidden_ais"],
+        kind: RowKind::Switch,
+        source: Source::App,
+        only_nvidia: false,
+    },
+    RowDef {
+        id: "quickview-ai-codex",
+        label: "Codex",
+        sub: "Its tab in the quick view.",
+        section: "quickview",
+        page: "agents",
+        icon: "quickview",
+        keywords: "ais in the quick view usage limits codex chatgpt openai tab",
+        keys: &["flare.quickview.hidden_ais"],
+        kind: RowKind::Switch,
+        source: Source::App,
+        only_nvidia: false,
+    },
+    RowDef {
+        id: "quickview-ai-agy",
+        label: "Antigravity",
+        sub: "Its tab in the quick view.",
+        section: "quickview",
+        page: "agents",
+        icon: "quickview",
+        keywords: "ais in the quick view usage limits antigravity agy gemini google tab status line",
+        keys: &["flare.quickview.hidden_ais"],
         kind: RowKind::Switch,
         source: Source::App,
         only_nvidia: false,
@@ -716,8 +785,8 @@ pub const APP_OPTIONS: [RowDef; 24] = [
     // page and Find leave it out elsewhere).
     RowDef {
         id: "device-shutdown",
-        label: "Shut down simulators Flare started when Flare quits",
-        sub: "Simulators you started yourself are never shut down.",
+        label: "Shut down simulators on quit",
+        sub: "Only the ones Flare started.",
         section: "device",
         page: "agents",
         icon: "device",
@@ -732,7 +801,7 @@ pub const APP_OPTIONS: [RowDef; 24] = [
     RowDef {
         id: "machines-sharing",
         label: "Computer sharing",
-        sub: "Allows you to control sessions from other devices",
+        sub: "Lets other devices control sessions on this computer.",
         section: "this-computer",
         page: "machines",
         icon: "share",
@@ -758,6 +827,36 @@ pub const APP_OPTIONS: [RowDef; 24] = [
         source: Source::App,
         only_nvidia: false,
     },
+    // Accounts (rules 1533 to 1541): the Accounts page's add row. Its words are for Find; the page draws no subtext, and
+    // a press opens a small menu of the AIs (Claude, Codex).
+    RowDef {
+        id: "accounts-add",
+        label: "Add account",
+        sub: "Sign in with another Claude or Codex account.",
+        section: "accounts",
+        page: "accounts",
+        icon: "plus",
+        keywords: "account accounts login sign in email switch claude codex avatar",
+        keys: &[],
+        kind: RowKind::Action,
+        source: Source::App,
+        only_nvidia: false,
+    },
+    // Switching by itself at the limit (rule 1666; Max, 2026-12-16: "a toggle to auto switch at the limit"): the one row
+    // under the Accounts table, off by default.
+    RowDef {
+        id: "accounts-auto-switch",
+        label: "Switch account at the limit",
+        sub: "Moves Claude to another account at its limit.",
+        section: "accounts",
+        page: "accounts",
+        icon: "flag",
+        keywords: "account accounts auto automatic switch limit usage weekly 5-hour rate claude",
+        keys: &["flare.accounts.autoSwitch"],
+        kind: RowKind::Switch,
+        source: Source::App,
+        only_nvidia: false,
+    },
     RowDef {
         id: "app-version",
         label: "Version",
@@ -774,21 +873,25 @@ pub const APP_OPTIONS: [RowDef; 24] = [
 ];
 
 /// The row ids in draw order (Appendix C, the `#` column), with Flare's own rows where their pages draw them.
-pub const ROW_ORDER: [&str; 53] = [
+pub const ROW_ORDER: [&str; 59] = [
     "tab-layout",
     "tab-switch",
     "window-edges",
     "app-icon",
+    "git-info",
     "term-theme",
     "window-background",
     "window-secondary",
     "window-accent",
+    "window-surface",
+    "theme-edit",
     "term-shell",
     "newtab-mode",
+    "recent-shown",
+    "recent-hide-open",
     "explorer-verb",
     "agent-keys",
     "agent-guard",
-    "right-click-reports",
     "open-previews",
     "wrap-previews",
     "hover-thumbs",
@@ -801,12 +904,11 @@ pub const ROW_ORDER: [&str; 53] = [
     "term-caret-blink",
     "help-enabled",
     "agent-indicator",
-    "agent-done-on",
-    "agent-rainbow",
-    "agent-question-on",
-    "agent-failed-on",
     "taskbar-badge",
-    "agent-hooks",
+    "quickview-on",
+    "quickview-ai-claude",
+    "quickview-ai-codex",
+    "quickview-ai-agy",
     "agent-color",
     "agent-done-color",
     "agent-question-color",
@@ -819,11 +921,14 @@ pub const ROW_ORDER: [&str; 53] = [
     "dictation-language",
     "dictation-pause-media",
     "dictation-sounds",
+    "dictation-look",
     "dictation-model",
     "dictation-gpu",
     "dictation-anywhere",
     "machines-sharing",
     "machines-add",
+    "accounts-add",
+    "accounts-auto-switch",
     "diag-verbose",
     "diag-folder",
     "diag-mark",
@@ -834,7 +939,6 @@ pub const ROW_ORDER: [&str; 53] = [
 pub fn row(id: &str) -> Option<&'static RowDef> {
     TERMINAL_OPTIONS
         .iter()
-        .chain(MARK_OPTIONS.iter())
         .chain(DICTATION_OPTIONS.iter())
         .chain(HELP_OPTIONS.iter())
         .chain(DIAGNOSTICS_OPTIONS.iter())
@@ -856,16 +960,10 @@ mod tests {
     use crate::sections::section_title;
     use std::collections::BTreeSet;
 
-    /// The rows in the order the pages draw them: the terminal table with the marks row after
-    /// `agent-done-on`, then dictation, help, diagnostics and this app's rows.
+    /// The rows in the order the pages draw them: the terminal table, then dictation, help,
+    /// diagnostics and this app's rows.
     fn table_order() -> Vec<&'static RowDef> {
-        let mut out: Vec<&'static RowDef> = Vec::new();
-        for r in TERMINAL_OPTIONS.iter() {
-            out.push(r);
-            if r.id == "agent-done-on" {
-                out.extend(MARK_OPTIONS.iter());
-            }
-        }
+        let mut out: Vec<&'static RowDef> = TERMINAL_OPTIONS.iter().collect();
         out.extend(DICTATION_OPTIONS.iter());
         out.extend(HELP_OPTIONS.iter());
         out.extend(DIAGNOSTICS_OPTIONS.iter());
@@ -892,23 +990,23 @@ mod tests {
     #[test]
     fn the_tables_name_the_46_rows_in_row_order() {
         let ids: Vec<&str> = table_order().iter().map(|r| r.id).collect();
-        assert_eq!(ids.len(), 53);
+        assert_eq!(ids.len(), 59);
         let mut sorted_tables = ids.clone();
         sorted_tables.sort_unstable();
         let mut sorted_order: Vec<&str> = ROW_ORDER.to_vec();
         sorted_order.sort_unstable();
         assert_eq!(sorted_tables, sorted_order);
         let distinct: BTreeSet<&str> = ROW_ORDER.iter().copied().collect();
-        assert_eq!(distinct.len(), 53);
+        assert_eq!(distinct.len(), 59);
         let drawn: Vec<&str> = all_rows().map(|r| r.id).collect();
         assert_eq!(drawn, ROW_ORDER.to_vec());
     }
 
     #[test]
     fn each_core_option_has_unique_keys_under_flare_term() {
-        assert_eq!(TERMINAL_OPTIONS.len(), 14);
+        assert_eq!(TERMINAL_OPTIONS.len(), 10);
         let mut keys: Vec<&str> = Vec::new();
-        for r in TERMINAL_OPTIONS.iter().chain(MARK_OPTIONS.iter()) {
+        for r in TERMINAL_OPTIONS.iter() {
             for k in r.keys {
                 assert!(k.starts_with("flare.term."), "{} has key {k}", r.id);
                 keys.push(k);
@@ -932,7 +1030,7 @@ mod tests {
 
     #[test]
     fn dictation_has_one_key_per_option_under_flare_dictation_and_only_gpu_has_none() {
-        assert_eq!(DICTATION_OPTIONS.len(), 10);
+        assert_eq!(DICTATION_OPTIONS.len(), 11);
         let mut keys: Vec<&str> = Vec::new();
         for r in DICTATION_OPTIONS.iter() {
             if r.id == "dictation-gpu" {
@@ -979,11 +1077,6 @@ mod tests {
                 "term-caret=flare.term.caretShape",
                 "term-caret-blink=flare.term.caretBlink",
                 "agent-indicator=flare.term.agentIndicator",
-                "agent-done-on=flare.term.agentDoneOn",
-                "agent-rainbow=flare.term.agentRainbow",
-                "agent-question-on=flare.term.agentQuestionOn",
-                "agent-failed-on=flare.term.agentFailedOn",
-                "agent-hooks=flare.term.agentHooks",
                 "term-theme=flare.term.theme+flare.term.custom",
                 "agent-color=flare.term.agentColor",
                 "agent-done-color=flare.term.agentDoneColor",
@@ -995,6 +1088,7 @@ mod tests {
                 "dictation-language=flare.dictation.language",
                 "dictation-pause-media=flare.dictation.pauseMedia",
                 "dictation-sounds=flare.dictation.sounds",
+                "dictation-look=flare.dictation.look",
                 "dictation-model=flare.dictation.model",
                 "dictation-gpu=",
                 "dictation-anywhere=flare.dictation.anywhere",
@@ -1004,7 +1098,7 @@ mod tests {
                 "diag-mark=",
             ]
         );
-        assert_eq!(core.len(), 29);
+        assert_eq!(core.len(), 25);
 
         let app: Vec<String> = APP_OPTIONS.iter().map(store_line).collect();
         assert_eq!(
@@ -1014,14 +1108,18 @@ mod tests {
                 "tab-switch=flare.window.tabSwitch",
                 "window-edges=flare.window.edges",
                 "app-icon=flare.window.appIcon",
+                "git-info=flare.sidebar.git+flare.sidebar.git.push+flare.sidebar.git.pull+flare.sidebar.git.pr+flare.sidebar.git.fail+flare.sidebar.git.merged",
                 "window-background=flare.window.background",
                 "window-secondary=flare.window.secondary",
                 "window-accent=flare.window.accent",
+                "window-surface=flare.window.surface",
+                "theme-edit=",
                 "newtab-mode=flare.newtab.mode+flare.newtab.folder",
+                "recent-shown=flare.newtab.recentShown",
+                "recent-hide-open=flare.newtab.hideOpen",
                 "explorer-verb=registry",
                 "agent-keys=flare.window.agentKeys",
                 "agent-guard=flare.window.agentGuard",
-                "right-click-reports=flare.window.rightClickReports",
                 "open-previews=flare.window.openPreviews",
                 "wrap-previews=flare.window.wrapPreviews",
                 "hover-thumbs=flare.window.hoverThumbs",
@@ -1029,14 +1127,29 @@ mod tests {
                 "app-network=flare.web.appNetwork",
                 "dev-preview=flare.window.devPreview",
                 "taskbar-badge=flare.window.taskbarBadge",
+                "quickview-on=flare.quickview.on+flare.quickview.items+flare.quickview.look",
+                "quickview-ai-claude=flare.quickview.hidden_ais",
+                "quickview-ai-codex=flare.quickview.hidden_ais",
+                "quickview-ai-agy=flare.quickview.hidden_ais",
                 "notify-ask=flare.window.notifyAsk",
                 "device-shutdown=flare.device.shutdown_on_quit",
                 "machines-sharing=flare.machines.sharing",
                 "machines-add=",
+                "accounts-add=",
+                "accounts-auto-switch=flare.accounts.autoSwitch",
                 "app-version=",
             ]
         );
-        assert_eq!(app.len(), 24);
+        assert_eq!(app.len(), 34);
+    }
+
+    /// Rule 1731: the relay fallback is a hidden pref, never a Settings row.
+    #[test]
+    fn the_live_relay_has_no_row() {
+        assert!(
+            all_rows().all(|r| !r.keys.contains(&"flare.accounts.liveRelay")),
+            "the relay fallback stays hidden"
+        );
     }
 
     #[test]
@@ -1115,7 +1228,6 @@ mod tests {
         assert_eq!(sorted.len(), app_ids.len());
         let core_ids: Vec<&str> = TERMINAL_OPTIONS
             .iter()
-            .chain(MARK_OPTIONS.iter())
             .chain(DICTATION_OPTIONS.iter())
             .chain(HELP_OPTIONS.iter())
             .chain(DIAGNOSTICS_OPTIONS.iter())
@@ -1138,15 +1250,19 @@ mod tests {
             assert!(
                 [
                     "window",
+                    "sidebar",
                     "opening",
                     "keys",
                     "links",
                     "theme",
                     "marks",
                     "notify",
+                    "claude",
+                    "quickview",
                     "device",
                     "this-computer",
                     "machines",
+                    "accounts",
                     "about"
                 ]
                 .contains(&r.section),
@@ -1174,6 +1290,7 @@ mod tests {
             include_str!("custom_theme.rs"),
             include_str!("window_colours.rs"),
             include_str!("machine_prefs.rs"),
+            include_str!("quick_view.rs"),
         ];
         for r in all_rows() {
             for k in r.keys {

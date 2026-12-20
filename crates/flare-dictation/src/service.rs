@@ -13,8 +13,9 @@
 //!   recording remembers which window was in front.
 //! - Routing what was heard (N22): this copy's window in front pastes at its front tab, no Enter; another linked
 //!   copy's window in front pastes there; otherwise the list of every copy's Claude tabs, at most nine.
-//! - The picker (N23): a digit or a click picks a row; Esc, or 30 s with no pick, says "Not sent"; a disabled row
-//!   cannot be picked. While it is open the hook swallows digits and Esc.
+//! - The picker (N23): a digit or a click picks a row; Esc, or 30 s with no pick, says "Not sent". Every row can be
+//!   picked (2026-12-15); the send refuses a tab that cannot take the words. While it is open the hook swallows digits
+//!   and Esc.
 //! - The checked send (N24) is `route::type_checked`; the client's half is `dictation_answers` below.
 //! - Off means off (N13): no hook while dictation or "Dictate from any app" is off or the binding has no Windows
 //!   virtual key; under `--e2e` no hook is ever started (N16): lines arrive only as `SvcEvent::Hook`.
@@ -29,12 +30,13 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 
 use crate::controller::{OutsideAction, Role, RouteResult};
+use crate::held::toast;
 use crate::hotkey::{DictMode, Hotkey, KeyAction, KeyConfig};
 use crate::keyfeed::{keys_for, masks_start, HookEvent, KeyFeed};
 use crate::link::ClientHandlers;
 use crate::route::{
-    decide_into, dictation_route, pick_rows, publish_tabs, type_checked, OverlayRow, Route,
-    SendDecision, SendHost, SendTab,
+    decide_into, dictation_route, pick_rows, publish_tabs, type_checked, OverlayRow, PromptBox,
+    Route, SendDecision, SendHost, SendTab, AGY_SHUT,
 };
 
 /// Thirty seconds with no pick says "Not sent".
@@ -46,26 +48,20 @@ pub const NOTE_HIDE_MS: u64 = 3000;
 /// A warning stays this long: it says words were NOT sent or typed, and three seconds was too short to
 /// read it (review #93). The next press or the next face replaces it sooner.
 pub const WARN_HIDE_MS: u64 = 12_000;
-/// About how many characters of a note's message fit one line of the card.
-const NOTE_LINE_CHARS: usize = 34;
 /// The key feed's tick while a bare-modifier press is deciding (the hold time is up a little before it).
 pub const KEY_TICK_MS: u64 = 210;
 /// A hook that died is armed again after this long (N15; appHelper.ps1 HookLoop).
 pub const HOOK_REARM_MS: u64 = 1000;
-/// The widget is 480 css px wide.
-pub const WIDGET_WIDTH: u32 = 480;
 /// What separates two texts kept together: a blank line.
 const WAITING_JOIN: &str = "\n\n";
-/// What a heard text may be, and a message.
-pub const TEXT_MAX: usize = 8000;
+/// What a heard text may be (30 minutes of speech is about 35 000 characters, MEASURED 2026-12-04), and a message.
+pub const TEXT_MAX: usize = crate::link::MAX_TEXT;
 pub const MESSAGE_MAX: usize = 200;
-/// A recording whose words have not come back counts as busy this long (the 300 s cap and a final pass).
-const BUSY_MAX_MS: f64 = 330_000.0;
+/// A recording whose words have not come back counts as busy this long: the cap, the final pass's longest wait
+/// (`engine::pass_timeout` of a capped clip) and a little more.
+const BUSY_MAX_MS: f64 = (crate::controller::MAX_SECONDS * 1.5 + 120.0 + 30.0) * 1000.0;
 /// What a note adds when the words were copied.
 const COPIED: &str = ", copied";
-
-/// The line a disabled row carries (N19).
-pub const NO_PICK_REASON: &str = "Waiting on a question: answer it there first";
 
 /// The binding as this service reads it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -133,35 +129,6 @@ pub enum OverlayState {
     },
 }
 
-impl OverlayState {
-    /// The widget's height in css px for a face (N18): 196 listening, 196 + 48 per row + 30 per group header when
-    /// picking, 104 otherwise.
-    pub fn height(&self) -> u32 {
-        match self {
-            OverlayState::Listening { .. } => 196,
-            OverlayState::Pick { rows, .. } => {
-                let mut groups: Vec<&str> = Vec::new();
-                for g in rows.iter().filter_map(|r| r.group.as_deref()) {
-                    if !groups.contains(&g) {
-                        groups.push(g);
-                    }
-                }
-                196 + 48 * rows.len() as u32 + 30 * groups.len() as u32
-            }
-            // A note wraps (up to four lines) and the card grows with it.
-            OverlayState::Note { message, .. } => {
-                let lines = message
-                    .chars()
-                    .count()
-                    .div_ceil(NOTE_LINE_CHARS)
-                    .clamp(1, 4) as u32;
-                104 + 22 * (lines - 1)
-            }
-            _ => 104,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TimerId {
     /// The picker's 30 s.
@@ -195,6 +162,12 @@ pub enum SvcEvent {
     Away,
     /// The paste into the tab in front at the start found it gone: say so.
     PasteFailed,
+    /// Something the widget says as is: the paste into the tab in front held its words for a question, or copied them
+    /// (agy's gate). `warn`: a warning.
+    Note {
+        message: String,
+        warn: bool,
+    },
     /// The answer to `AskTabs`: this copy's tabs and every linked copy's, merged (`route::merge_tabs`).
     Tabs(Vec<SendTab>),
     /// The answer to `SendLocal` or `SendRemote`, with the words that were sent (they travel with the answer, so
@@ -511,6 +484,27 @@ impl Service {
                         fx.push(SvcEffect::Widget(OverlayState::Sent { to: t.label }));
                         fx.push(SvcEffect::WidgetHide { after_ms: SHOW_MS });
                     }
+                    // The words wait in the copy that owns the tab (2026-12-15 spec, 6.6): a quiet end, and a toast
+                    // for 3 s. Nothing is copied: they are that copy's now, to deliver or to copy.
+                    SendDecision::Held(_) | SendDecision::Wait(_) => {
+                        fx.push(SvcEffect::Crumb(json!({ "held": true })));
+                        self.note(&mut fx, toast::HELD, Tone::Quiet);
+                    }
+                    // agy's gate is shut (spec 5.4): copied, with its own short toast.
+                    SendDecision::No(why) if why == AGY_SHUT => {
+                        self.note(&mut fx, toast::AGY_GATE, Tone::Warn);
+                        fx.push(SvcEffect::CopyText {
+                            text,
+                            shown: Some(OverlayState::Note {
+                                message: toast::AGY_GATE.into(),
+                                tone: Tone::Warn,
+                            }),
+                            fallback: Some(OverlayState::Note {
+                                message: "Not sent: can't type into agy yet".into(),
+                                tone: Tone::Warn,
+                            }),
+                        });
+                    }
                     // The words are in the prompt, but the Enter did not send them: say so, plainly.
                     SendDecision::Typed(t) => self.note(
                         &mut fx,
@@ -529,6 +523,14 @@ impl Service {
                 }
             }
             SvcEvent::Stop => self.stop(&mut fx),
+            SvcEvent::Note { message, warn } => {
+                self.pending_paste = None;
+                self.note(
+                    &mut fx,
+                    message,
+                    if warn { Tone::Warn } else { Tone::Quiet },
+                );
+            }
             SvcEvent::PasteFailed => {
                 // The host kept the words (the paste found the tab gone), so nothing waits on an answer.
                 self.pending_paste = None;
@@ -717,6 +719,18 @@ impl Service {
             }
             KeyAction::Stop => {
                 self.rec = false;
+                // Begun in another app and stopped with this copy's window in front: the words go to its front
+                // tab, not the list of sessions. The list is for a stop made in another app (2026-12-04, owner).
+                // Begun in this window and stopped elsewhere keeps its tab, as before.
+                let me = Some(self.opts.self_pid);
+                let now_front = self.last_front;
+                if now_front == me && self.rec_front != me {
+                    self.rec_front = now_front;
+                    let mut crumb = self.front_crumb(now_front);
+                    crumb["at"] = json!("stop");
+                    fx.push(SvcEffect::Crumb(crumb));
+                    fx.push(SvcEffect::NoteFront);
+                }
                 OutsideAction::Stop
             }
             KeyAction::Cancel => {
@@ -904,7 +918,7 @@ impl Service {
     }
 
     fn on_live(&mut self, fx: &mut Vec<SvcEffect>, v: LiveView) {
-        // The recording ended without the key (the 300 s cap): the key must not think it is still on, or its
+        // The recording ended without the key (the 30 minute cap): the key must not think it is still on, or its
         // next press is a dead stop and the one after starts a recording nobody wanted.
         if v.phase != LivePhase::Listening && self.feed.listening() {
             self.feed.to_idle();
@@ -987,8 +1001,8 @@ impl Service {
                     return self.unsent_as(
                         fx,
                         Some(text),
-                        "No Claude session",
-                        "No Claude session to send to",
+                        "No agent tab to send to",
+                        "No agent tab to send to",
                         Tone::Warn,
                     );
                 }
@@ -1040,9 +1054,6 @@ impl Service {
         let Some(row) = p.rows.iter().find(|r| r.id == id) else {
             return;
         };
-        if row.disabled.is_some() {
-            return;
-        }
         let (rid, label, text) = (row.id.clone(), row.label.clone(), p.text.clone());
         fx.push(SvcEffect::Crumb(
             json!({ "pick": "picked", "row": row.n, "id": rid, "by": how }),
@@ -1111,6 +1122,19 @@ pub trait ClientHost: Send + Sync + 'static {
     fn prompt_draft(&self, _id: &str) -> Option<bool> {
         None
     }
+    /// Codex's or agy's prompt box, read with its measured reader. The default reads nothing (nothing is typed).
+    fn prompt_box(&self, _id: &str) -> PromptBox {
+        PromptBox::Unread("no-reader".into())
+    }
+    /// The agent process under the tab's shell (`codex:<pid>`).
+    fn agent_id(&self, _id: &str) -> Option<String> {
+        None
+    }
+    /// Holds `text` for the asking tab `t` until its question is answered (2026-12-15 spec, 6.3). True only when this
+    /// copy took the words: they are its to deliver or to copy from then on. The default holds nothing.
+    fn hold(&self, _t: &SendTab, _text: &str) -> bool {
+        false
+    }
     /// Wait this long (the send watches its words land and its Enter take). The link's handler thread sleeps; the
     /// UI thread never calls this.
     fn pause(&self, ms: u64) {
@@ -1135,6 +1159,12 @@ impl<H: ClientHost> SendHost for Checked<'_, H> {
     fn prompt_draft(&self, id: &str) -> Option<bool> {
         self.0.prompt_draft(id)
     }
+    fn prompt_box(&self, id: &str) -> PromptBox {
+        self.0.prompt_box(id)
+    }
+    fn agent_id(&self, id: &str) -> Option<String> {
+        self.0.agent_id(id)
+    }
     fn later(&self, ms: u64, f: Box<dyn FnOnce() + '_>) {
         self.0.pause(ms);
         f();
@@ -1155,14 +1185,40 @@ impl<H: ClientHost> ClientHandlers for Answers<H> {
         publish_tabs(h.tabs(), h.orchestrator_on(), &|id| h.agent_under(id))
     }
 
-    fn send(&self, id: &str, text: &str) -> SendDecision {
+    fn send(&self, id: &str, text: &str, hold: bool) -> SendDecision {
         let h = &*self.0;
-        type_checked(&|| decide_into(id, &h.tabs()), text, &Checked(h))
+        match type_checked(&|| decide_into(id, &h.tabs()), text, &Checked(h)) {
+            // The tab asks: its words wait here, in the copy that can read its screen, and go in after the answer.
+            SendDecision::Wait(t) if hold && h.hold(&t, text) => SendDecision::Held(t),
+            SendDecision::Wait(t) => SendDecision::No(format!(
+                "{} is waiting on a question: answer it there first",
+                t.label
+            )),
+            other => other,
+        }
     }
 
     fn paste(&self, text: &str) {
         self.0.paste(text);
     }
+}
+
+/// Delivers held words into this copy's tab `id` once its question was answered (2026-12-15 spec, 6.4): the checked
+/// send with one Enter, or one paste with none (`how`), and only to the session or agent process they waited for.
+pub fn deliver_held<H: ClientHost>(
+    host: &H,
+    id: &str,
+    text: &str,
+    how: crate::route::Deliver,
+    identity: Option<&str>,
+) -> SendDecision {
+    crate::route::deliver(
+        &|| decide_into(id, &host.tabs()),
+        text,
+        &Checked(host),
+        how,
+        identity,
+    )
 }
 
 /// What a client answers the service with, for this app: its tabs, a checked send, and a paste into its front tab.
@@ -1642,6 +1698,53 @@ mod tests {
         );
     }
 
+    /// Toggled on in another app (77), toggled off with this copy (1) in front: the words go to this window's
+    /// front tab, with no list of sessions (2026-12-04).
+    #[test]
+    fn begun_in_another_app_and_stopped_in_this_window_pastes_at_its_front_tab() {
+        let mut s = toggling();
+        s.on(key(true, Some(77)), 10.0);
+        s.on(key(false, None), 11.0);
+        let fx = s.on(key(true, Some(1)), 50.0);
+        assert!(
+            has(&fx, &SvcEffect::ToController(OutsideAction::Stop)),
+            "{fx:?}"
+        );
+        assert!(
+            has(&fx, &SvcEffect::NoteFront),
+            "the tab in front at the stop: {fx:?}"
+        );
+        s.on(key(false, None), 51.0);
+        let fx = s.on(SvcEvent::Routed(RouteResult::Text("words".into())), 60.0);
+        assert!(has(&fx, &SvcEffect::PastePage("words".into())), "{fx:?}");
+        assert!(
+            !has(&fx, &SvcEffect::AskTabs),
+            "no list of sessions: {fx:?}"
+        );
+    }
+
+    /// The other ways round keep what they did: stopped in another app gets the list; begun in this window and
+    /// stopped in another app still pastes at the tab it began in.
+    #[test]
+    fn a_stop_in_another_app_still_asks_and_a_window_start_keeps_its_tab() {
+        let mut s = toggling();
+        s.on(key(true, None), 10.0);
+        s.on(key(false, None), 11.0);
+        let fx = s.on(key(true, None), 50.0);
+        assert!(!has(&fx, &SvcEffect::NoteFront), "{fx:?}");
+        s.on(key(false, None), 51.0);
+        let fx = s.on(SvcEvent::Routed(RouteResult::Text("words".into())), 60.0);
+        assert!(has(&fx, &SvcEffect::AskTabs), "{fx:?}");
+
+        let mut s = toggling();
+        s.on(key(true, Some(1)), 10.0);
+        s.on(key(false, None), 11.0);
+        s.on(key(true, None), 50.0);
+        s.on(key(false, None), 51.0);
+        let fx = s.on(SvcEvent::Routed(RouteResult::Text("words".into())), 60.0);
+        assert!(has(&fx, &SvcEffect::PastePage("words".into())), "{fx:?}");
+    }
+
     #[test]
     fn a_changed_binding_mid_recording_still_resets_the_key_feed() {
         let mut s = Service::new(opts(true, false));
@@ -1813,6 +1916,7 @@ mod tests {
             .iter()
             .any(|e| matches!(e, SvcEffect::SetTimer(TimerId::HookRearm, _))));
     }
+
     #[test]
     fn a_digit_outside_the_picker_does_nothing() {
         let mut s = started();
@@ -2011,13 +2115,13 @@ mod tests {
         });
         let fx = s.on(SvcEvent::Tabs(vec![shell]), 21.0);
         assert!(fx.iter().any(|e| matches!(e,
-            SvcEffect::Widget(OverlayState::Note { message, tone: Tone::Warn }) if message == "No Claude session, copied")));
+            SvcEffect::Widget(OverlayState::Note { message, tone: Tone::Warn }) if message == "No agent tab to send to, copied")));
         assert!(has(
             &fx,
             &SvcEffect::CopyText {
                 text: "hi".into(),
-                shown: Some(plain("No Claude session, copied", Tone::Warn)),
-                fallback: Some(plain("No Claude session to send to", Tone::Warn)),
+                shown: Some(plain("No agent tab to send to, copied", Tone::Warn)),
+                fallback: Some(plain("No agent tab to send to", Tone::Warn)),
             }
         ));
         assert!(!s.picking());
@@ -2043,7 +2147,11 @@ mod tests {
     #[test]
     fn heard_text_and_messages_are_capped() {
         let mut s = serving();
-        let fx = hear(&mut s, Some(1), &"a".repeat(9000));
+        let fx = hear(&mut s, Some(1), &"a".repeat(TEXT_MAX + 1000));
+        assert_eq!(
+            TEXT_MAX, 100_000,
+            "30 minutes of speech is about 35 000 characters"
+        );
         let pasted = fx
             .iter()
             .find_map(|e| match e {
@@ -2200,8 +2308,10 @@ mod tests {
         ));
     }
 
+    /// No row is disabled (2026-12-15): an asking tab can be picked, and the pick goes to the send, which holds the
+    /// words in the copy that owns the tab (`dictation_answers_holds_an_asking_tabs_words_only_when_asked_to_and_able`).
     #[test]
-    fn a_disabled_row_cannot_be_picked() {
+    fn an_asking_row_can_be_picked_and_its_words_are_held() {
         let mut s = serving();
         let fx = open_picker(
             &mut s,
@@ -2209,11 +2319,41 @@ mod tests {
                 t.state = Some("question".into());
             })],
         );
-        let rows = rows_of(&fx);
-        assert_eq!(rows[0].disabled.as_deref(), Some(NO_PICK_REASON));
-        assert!(s.on(SvcEvent::Hook(HookEvent::Digit(1)), 30.0).is_empty());
-        assert!(s.on(SvcEvent::Pick("p1".into()), 31.0).is_empty());
-        assert!(s.picking());
+        assert_eq!(rows_of(&fx).len(), 1);
+        let fx = s.on(SvcEvent::Hook(HookEvent::Digit(1)), 30.0);
+        assert!(fx
+            .iter()
+            .any(|e| matches!(e, SvcEffect::SendLocal { id, .. } if id == "p1")));
+        assert!(!s.picking());
+        // Held: a quiet end with the 3 s toast; nothing is copied here (the owning copy holds the words).
+        let fx = s.on(
+            SvcEvent::Sent(SendDecision::Held(tab(|_| {})), "send this".into()),
+            40.0,
+        );
+        assert!(fx.iter().any(|e| matches!(e,
+            SvcEffect::Widget(OverlayState::Note { message, tone: Tone::Quiet }) if message == "Question open. Sends after you answer.")));
+        assert!(has(
+            &fx,
+            &SvcEffect::WidgetHide {
+                after_ms: NOTE_HIDE_MS
+            }
+        ));
+        assert!(!fx.iter().any(|e| matches!(e, SvcEffect::CopyText { .. })));
+    }
+
+    /// Spec 5.4: while agy's gate is shut a pick of an agy tab is copied, with its own toast.
+    #[test]
+    fn a_pick_of_an_agy_tab_is_copied_while_its_gate_is_shut() {
+        let mut s = serving();
+        let fx = s.on(
+            SvcEvent::Sent(SendDecision::No(AGY_SHUT.into()), "send this".into()),
+            40.0,
+        );
+        assert!(fx.iter().any(|e| matches!(e,
+            SvcEffect::Widget(OverlayState::Note { message, tone: Tone::Warn }) if message == "Can't type into agy yet. Copied.")));
+        assert!(fx
+            .iter()
+            .any(|e| matches!(e, SvcEffect::CopyText { text, .. } if text == "send this")));
     }
 
     #[test]
@@ -2420,8 +2560,8 @@ mod tests {
             &fx,
             &SvcEffect::CopyText {
                 text: "hi".into(),
-                shown: Some(plain("No Claude session, copied", Tone::Warn)),
-                fallback: Some(plain("No Claude session to send to", Tone::Warn)),
+                shown: Some(plain("No agent tab to send to, copied", Tone::Warn)),
+                fallback: Some(plain("No agent tab to send to", Tone::Warn)),
             }
         ));
     }
@@ -2627,57 +2767,10 @@ mod tests {
             .is_empty());
     }
 
+    /// Review #93: a warning stays longer than a note. (The toast that shows a note is sized by the widget, which
+    /// measures it: `dictation_widget::widget_size`.)
     #[test]
-    fn the_widget_heights_follow_the_face() {
-        let row = |g: Option<&str>| OverlayRow {
-            id: "x".into(),
-            n: 1,
-            label: "l".into(),
-            folder: "f".into(),
-            state: None,
-            disabled: None,
-            lead: false,
-            group: g.map(String::from),
-        };
-        let pick = |rows| OverlayState::Pick {
-            text: "t".into(),
-            rows,
-        };
-        assert_eq!(
-            OverlayState::Listening {
-                text: String::new(),
-                level: 0.0,
-                starting: false
-            }
-            .height(),
-            196
-        );
-        assert_eq!(OverlayState::Transcribing.height(), 104);
-        assert_eq!(OverlayState::Sent { to: "x".into() }.height(), 104);
-        assert_eq!(pick(vec![row(None), row(None)]).height(), 196 + 96);
-        assert_eq!(
-            pick(vec![row(Some("A")), row(Some("A")), row(Some("B"))]).height(),
-            196 + 144 + 60
-        );
-    }
-
-    /// Review #93: a long note wraps and the card grows with it, and a warning stays longer than a note.
-    #[test]
-    fn a_long_note_grows_the_card_and_a_warning_is_held_longer() {
-        let note = |m: &str| OverlayState::Note {
-            message: m.into(),
-            tone: Tone::Warn,
-        };
-        assert_eq!(note("Not sent").height(), 104);
-        let long = "Not sent: Wind has unsent text in its prompt: send or clear it first";
-        assert!(
-            note(long).height() > 104,
-            "the card must grow for two lines"
-        );
-        assert!(
-            note(&"x".repeat(200)).height() <= 104 + 22 * 3,
-            "four lines at most"
-        );
+    fn a_warning_is_held_longer() {
         let mut s = serving();
         let fx = s.on(SvcEvent::PasteFailed, 1.0);
         assert!(
@@ -2811,9 +2904,21 @@ mod tests {
         written: Mutex<Vec<String>>,
         pasted: Mutex<Vec<String>>,
         pauses: Mutex<Vec<u64>>,
+        /// Whether a hold is taken, and the holds taken (tab id, words).
+        takes: bool,
+        held: Mutex<Vec<(String, String)>>,
     }
 
     impl ClientHost for Host {
+        fn hold(&self, t: &SendTab, text: &str) -> bool {
+            if self.takes {
+                self.held
+                    .lock()
+                    .unwrap()
+                    .push((t.id.clone(), text.to_string()));
+            }
+            self.takes
+        }
         fn tabs(&self) -> Vec<SendTab> {
             self.tabs.lock().unwrap().clone()
         }
@@ -2844,12 +2949,12 @@ mod tests {
         let h = host(Some("claude"));
         let a = dictation_answers(h.clone());
         assert_eq!(a.tabs(), vec![tab(|_| {})]);
-        assert!(matches!(a.send("p1", "hi"), SendDecision::Ok(_)));
+        assert!(matches!(a.send("p1", "hi", true), SendDecision::Ok(_)));
         assert_eq!(h.written.lock().unwrap()[0], "\u{1b}[200~hi\u{1b}[201~");
         // The Enter follows after 300 ms, once the same tab is still sendable.
         assert_eq!(*h.written.lock().unwrap().last().unwrap(), "\r");
         assert_eq!(*h.pauses.lock().unwrap(), vec![300]);
-        assert!(matches!(a.send("nope", "hi"), SendDecision::No(_)));
+        assert!(matches!(a.send("nope", "hi", true), SendDecision::No(_)));
         a.paste("typed");
         assert_eq!(*h.pasted.lock().unwrap(), vec!["typed".to_string()]);
     }
@@ -2859,7 +2964,7 @@ mod tests {
         let h = host(Some("pwsh"));
         let a = dictation_answers(h.clone());
         assert_eq!(
-            a.send("p1", "hi"),
+            a.send("p1", "hi", true),
             SendDecision::No(format!(
                 "no Claude is running in Wind (checked with {})",
                 crate::route::SYSTEM
@@ -2876,10 +2981,35 @@ mod tests {
             t.session = None;
         })];
         let a = dictation_answers(h.clone());
-        assert!(matches!(a.send("p1", "hi"), SendDecision::No(_)));
+        assert!(matches!(a.send("p1", "hi", true), SendDecision::No(_)));
         *h.tabs.lock().unwrap() = vec![tab(|t| t.state = Some("question".into()))];
-        assert!(matches!(a.send("p1", "hi"), SendDecision::No(_)));
+        // A host that cannot hold refuses the question, as before.
+        assert!(matches!(a.send("p1", "hi", true), SendDecision::No(_)));
         assert!(h.written.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn dictation_answers_holds_an_asking_tabs_words_only_when_asked_to_and_able() {
+        let mut h = Host {
+            takes: true,
+            ..Default::default()
+        };
+        *h.tabs.get_mut().unwrap() = vec![tab(|t| t.state = Some("question".into()))];
+        *h.under.get_mut().unwrap() = Some("claude".into());
+        let h = Arc::new(h);
+        let a = dictation_answers(h.clone());
+        // An older service did not ask to hold: refused, and its words are copied there.
+        assert!(matches!(a.send("p1", "hi", false), SendDecision::No(_)));
+        assert!(h.held.lock().unwrap().is_empty());
+        assert!(matches!(a.send("p1", "hi", true), SendDecision::Held(t) if t.id == "p1"));
+        assert_eq!(
+            *h.held.lock().unwrap(),
+            vec![("p1".to_string(), "hi".to_string())]
+        );
+        assert!(
+            h.written.lock().unwrap().is_empty(),
+            "nothing is typed into the question"
+        );
     }
 
     #[test]

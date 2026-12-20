@@ -2,6 +2,13 @@
 
 Status: approved by Max (2026-11-30): Dials as a second look (yes), dashes with no feed, PR 2 and 3 ship together. Plan: `docs/superpowers/plans/2026-11-30-sidebar-quick-view.md`.
 Issue: #354. Research: `Documents\Claude\research\flare\2026-11-30-sidebar-stats-card.md`.
+
+**Context removed 2026-11-30: per session, not app-wide.** Max: "actaully dont have context as an optoin, it doesnt
+make sene just realized that, removee it, since thats per sesion". The `claude.context` item, the per-tab context
+store, `usage.report`'s `context` and the status line feed's `context_window` are gone (rule 1418: the quick view
+shows no per-session numbers). Usage defaults are now Weekly limit, 5-hour limit, Agents working, with only Weekly
+ticked; a stored pref that names `claude.context` drops it silently. Where this document still speaks of Context, it
+is history.
 Mockups: `2026-11-30-quick-view-cards.html` (Max picked Blocks 04 "Fine ticks" and named Dials 01 "Classic"; Dials as a
 second look you switch to, confirmed by Max) and `2026-11-30-quick-view-popover.html` (Max picked popover
 01 "Checklist"; Settings switch at the bottom).
@@ -41,7 +48,9 @@ Words used here:
   issue's "Later"). The item list is built so that it can take them (see "Items").
 - A quick view in the horizontal tab layout, or in the collapsed sidebar (Max chose: hide it).
 - Dimming old numbers (Max chose: never). The popover says how old they are.
-- Reading Claude's account usage API with the stored Claude login. It is undocumented and fragile.
+- Reading Claude's account usage API with the stored Claude login. It is undocumented and fragile. (Changed
+  2026-11-30: added as an opt-in second source after the status line feed went stale with use on the phone; see
+  "Account source (added 2026-11-30)".)
 - Reading transcripts for the context number. Context comes from the feed only in v1.
 - Changing the user's Claude Code settings or status line script for them.
 
@@ -140,19 +149,19 @@ draw any item the same way, so later items (plugins) need no new drawing.
 ### The feed
 
 - New flag: `flare-mcp --status-line`. It reads stdin (at most 64 KiB), takes only these fields, and sends one ctl
-  call without waiting for the answer. It prints nothing and always exits 0. Target: under 60 ms in the normal case
-  (measured in a test); 300 ms at most when Flare does not answer, then it gives up silently.
+  call, waiting at most 250 ms for its answer. It prints nothing and always exits 0. Under 60 ms in the normal case
+  (17 ms measured in the binary test, 2026-11-30); 300 ms at most when Flare does not answer, then it gives up
+  silently.
   - `rate_limits.five_hour.used_percentage`, `.resets_at`
   - `rate_limits.seven_day.used_percentage`, `.resets_at`
   - `context_window.used_percentage`
-  - `session_id` (same rule as `hook.rs:207`: 1 to 100 bytes of letters, digits, `-`, `_`)
 - Percentages are clamped to 0 to 100; a non-number is dropped. A null or missing field sends nothing for that item,
   so the card keeps its last reading (until that reading's reset time passes, then "–"). Reset times must be within 8 days of now, or they
   are dropped. Raw JSON is never forwarded.
-- New ctl method `usage.report {five_hour?, weekly?, context?, session?}`, in the Decor namespace (the Agent grant
-  reaches it). A plugin with `decorate` also reaches Decor (`grant.rs:477`), so the `call_inner` arm answers
-  `forbidden` to every grant but `Grant::Agent`, as the `PanelState` arm does (`ctl_app.rs:3261`). The tab is the
-  caller's token tab, never a value in the call.
+- New ctl method `usage.report {five_hour?, weekly?, context?}` in a namespace of its own, `usage`, that no permission
+  opens (built 2026-11-30: Decor was the first plan, but a plugin with `decorate` reaches Decor). The `call_inner` arm
+  also answers `forbidden` to every grant but `Grant::Agent`. The tab is the caller's token tab, never a value in the
+  call. The session id is not sent: the tab token already names the tab.
 - Throttle in `flare-mcp`: a small state file per tab (`state_dir`, `state_key`) skips a call when the values are the
   same as the last call less than 2 s ago. The status line runs often; this keeps calls far under the session bucket.
 - Flare keeps: the newest limits reading (with the time it came), for the whole app, and the last context reading per
@@ -167,7 +176,8 @@ draw any item the same way, so later items (plugins) need no new drawing.
 ### Settings
 
 - Agents > Claude Code, below "Exact status from Claude Code": switch **Usage in the sidebar**, default on.
-  - Vertical tabs: sub line "Limits, context and more at the foot of the sidebar. Click it to choose what it shows."
+  - Vertical tabs: sub line "Limits, CPU, RAM and more at the foot of the sidebar. Click it to choose what it shows."
+    (Until 2026-11-30 "Limits, context and more"; Context was removed.)
   - Horizontal tabs: the row is greyed and cannot be changed; sub line "Only with vertical tabs. Set Tab position to
     Vertical under Appearance."
   - Find (Settings search) finds it by "usage", "quick view", "limits".
@@ -180,6 +190,9 @@ draw any item the same way, so later items (plugins) need no new drawing.
 Not yet seen in a real run; one real status line run with Flare's env must confirm them before code:
 - The status line command inherits `FLARE_TAB_TOKEN`, `FLARE_CTL_PID` and `FLARE_MCP_EXE` from Claude Code (seen in a
   Claude tab's shell on Windows, 2026-11-30; not yet in the status line process itself, and not on macOS).
+- Confirmed on Windows 2026-11-30 by one real run: the status line process has the three `FLARE_*` variables, and the
+  JSON has `rate_limits.seven_day.{used_percentage, resets_at}`, `context_window.used_percentage` and `session_id`;
+  `rate_limits.five_hour` was absent in that run. macOS not yet checked.
 - The status line JSON has `session_id`, and `rate_limits` with the field names above (seen in Max's `statusline.ps1`,
   which reads them; Claude Code docs to be quoted in `docs/quick-view.md`).
 - Hooks do not get `rate_limits` (from the Claude Code docs; to quote).
@@ -211,3 +224,109 @@ Not yet seen in a real run; one real status line run with Flare's env must confi
 - Settings: the row exists, is greyed in horizontal, and Find finds it.
 - Headless e2e on the hidden desktop: a fake status line run sends a reading and the card shows 62 %.
 - Pixel check of the card and popover at 100, 150 and 225 % against the mockups.
+
+## Account source (added 2026-11-30)
+
+Max (2026-11-30): "i wanted this to replace the staus bar and be better. teh status bar only updates when you use
+claude. so it can go stale say if i use my phone with aclude". The status line feed moves only while a Claude Code
+session in a Flare tab runs, so a second source reads the limits from the account itself.
+
+- **Switch:** `flare.quickview.api`, default off. Settings > Agents > Claude Code, right under "Usage in the sidebar":
+  "Read limits from your Claude account", greyed with that row (off or horizontal tabs). Find: usage, account,
+  limits. The popover offers "Read from your account" while it is off (a press switches it on).
+- **Request:** `GET https://api.anthropic.com/api/oauth/usage`, `Authorization: Bearer <Claude Code's accessToken>`,
+  `anthropic-beta: oauth-2025-04-20`; no redirects, 10 s timeout. Read: `five_hour` and `seven_day`, each null or
+  `{utilization, resets_at}` (ISO-8601). Verified with a real call on 2026-11-30. Undocumented: it can change.
+- **Token:** `<CLAUDE_CONFIG_DIR or ~/.claude>/.credentials.json`, `claudeAiOauth.accessToken` and `.expiresAt` (ms);
+  macOS: keychain item "Claude Code-credentials" first. Read-only: never refreshed, written, logged or stored. Expired:
+  not sent.
+- **Pace:** a worker thread, only while the switch is on and the card shows: every 120 s; at once on switch-on or when
+  the card appears; on popover open when the newest reading is over 30 s old. 429 or 5xx (or an answer that is not the
+  usage): 10 min. 401, 403, no login, expired: the credentials file changing, or 5 min. Network error: next tick.
+  Floor: 60 s between tries, kept across a stop and a start.
+- **Merge:** a reading goes into the same limits as a `usage.report`; the newest wins whatever its source; a null
+  keeps the last reading until its reset passes. The context stays the status line's, per tab.
+- **Popover foot:** "From your Claude account, 1 m ago" or "From the status line, 3 m ago"; with the source on and its
+  last try failed, a second line says why ("Anthropic is busy, trying again at 14:20."). Links on a third line: "Read
+  from your account" while off; "How to set it up" only while there is no reading at all.
+- **Not done:** making the account source the default (it sends a login to Anthropic, so it stays opt-in), and
+  replacing the status line feed (it still gives the per-tab context, which the account does not have).
+- Rules 1408 to 1411.
+
+## Quick view v2 (added 2026-11-30)
+
+Approved mockup: `2026-11-30-quick-view-v2.html` (live; Max approved it). Branch `feat/quickview-v2`, rules 1412 to 1417.
+
+Max's asks (condensed): the popover's drag was broken; other rows must move aside while you drag, it must never flicker
+between two places, and the motion must be natural with no snapping. Mix styles: each section (Claude usage,
+Performance) has its own Bars | Dials, and the single Ticks | Dials switch goes. Sections move as a whole (Performance
+above or below usage); items move only inside their own section. No accent border on a click, only for Tab. More
+Performance items. Context first, the 5-hour limit unticked by default. No foot line in the normal state.
+
+### What changed
+
+- **Sections.** The card draws its sections in the person's order, each in its own style, a 1 px rule between two (9 px
+  either side). Bars: a 20 px row per item, 8 apart. Dials: three to a row (a third of the width each), 46 px rows 8
+  apart; a strip of cores (34 px) or a text item (20 px) takes a full row of its own. A section with nothing ticked
+  takes no room. A tall card takes at most half of what the find box, the plugin sections and the foot leave, and
+  scrolls inside with the wheel, so the tab list keeps the other half.
+- **The popover.** "Show in the sidebar", 360 px wide (the mockup's). Each section: a 32 px heading (grip, name in
+  capitals, Bars | Dials on the right), then its items (30 px each: grip, box, name, live value); 6 px between two
+  sections. The foot shows only when something is wrong or missing (see below). Taller than the window, the list
+  scrolls inside.
+- **The drag (rule 1412).** One engine (`quick_drag.rs`) for an item inside its section and for a whole section. At the
+  start every slot's top and height is frozen; only that layout is used for the whole drag. The lifted row follows the
+  pointer 1:1, held inside its list (an item cannot leave its section, rule 1413). Its centre against the other rows'
+  frozen midpoints picks the slot, with a 6 px dead zone at each boundary that favours the slot it has; held at either
+  end, it is in the end slot (the dead zone would otherwise make the end slots unreachable). The others ease aside by
+  the lifted row's height plus the gap over 160 ms (Slint `animate`, ease-out). On release the lifted row glides to its
+  slot (160 ms), then the order is committed in one frame with the offsets gone and no easing, so nothing moves.
+  Readings mid-drag change values in place; a change in what the machine can read waits for the commit. Keys: Alt+Up
+  and Alt+Down move the item, Alt+Shift+Up and Alt+Shift+Down its section, with the same glide; Space and Enter tick,
+  Escape closes. A key, tick, close or new drag during a glide commits the glide first.
+- **Focus ring (rule 1415).** The card's accent ring shows only for focus from the keyboard: Slint 1.18's FocusScope
+  `focus-gained(reason)` tells Tab (and a programmatic focus) from a pointer click; a press on the card clears it.
+- **Foot (rule 1416).** Nothing while the limits read fine. With a limit ticked and no reading at all: what waits for
+  one ("Limits need the status line feed.", "Asking your Claude account.", "No limits yet.") and the links ("Read from
+  your account" while the account source is off, "How to set it up"). With the account source failing: its reason. No
+  "N m ago" line and no source line any more.
+- **Defaults.** Usage (Bars): Weekly limit, 5-hour limit, Agents working; Weekly ticked (Context, first here at
+  first, was removed on 2026-11-30, see the note at the top).
+  Performance (Dials): CPU, CPU cores, RAM, GPU, VRAM, GPU temp, Disk, Disk activity, Network, Battery, Uptime; CPU,
+  RAM and GPU ticked. Usage above Performance.
+- **Prefs (rule 1414).** `flare.quickview.sections`, JSON: `[{"id":"usage","style":"bars","items":[...],"on":[...]},
+  ...]`. Items keep their order ticked or not; unknown ids and unknown sections are kept where they are; junk reads as
+  the defaults. Until it is written, v1's `flare.quickview.items` and `.look` are read into sections: the ticked items
+  keep their order at the head of their own section, the old look goes to both sections, and the section of the first
+  ticked item comes first; with only a look stored, v2's defaults in that look. v1's keys are never rewritten (an older
+  Flare still reads them). The last item the card draws cannot be unticked (rule 1404, across both sections); with
+  nothing drawable ticked (all unknown or unreadable here) the usage defaults join, so the card can always be clicked.
+
+### Performance items (rule 1417)
+
+Read on the sampler's worker, every 2 s, only those the card shows (or all the popover lists while it is open); the
+window changes the wanted set without restarting the worker. What a machine can read is probed once on its own thread
+when the card first shows; an item it cannot read is left out of the popover and the card.
+
+| Item | Windows | macOS | Draws |
+|---|---|---|---|
+| CPU, RAM | as v1 | as v1 | percent |
+| CPU cores | `NtQuerySystemInformation` (SystemProcessorPerformanceInformation; the processor group Flare runs in) | `host_processor_info` | strip of bars, warn from 80 % |
+| GPU | NVML `nvmlDeviceGetUtilizationRates`, else PDH `GPU Engine(*)` summed per engine type, busiest type | not read | percent |
+| VRAM | NVML `nvmlDeviceGetMemoryInfo`, else PDH `GPU Adapter Memory(*)\Dedicated Usage` with DXGI's largest `DedicatedVideoMemory` | not read | percent, "9.3 / 16 GB" |
+| GPU temp | NVML `nvmlDeviceGetTemperature` | not read | 0 to 100 °C, warn 80, danger 95 |
+| Disk | `GetDiskFreeSpaceExW` on `%SystemDrive%` | `statvfs` on the data volume | percent, "812 / 1000 GB" |
+| Disk activity | PDH `PhysicalDisk(_Total)` read and write bytes/s | not read | text "R 1.2 · W 0.3 MB/s" |
+| Network | `GetIfTable2`: hardware adapters that are up, no filter rows, no loopback | `getifaddrs`, the `en` adapters | text "↓ 4.2 · ↑ 0.3 MB/s" |
+| Battery | `GetSystemPowerStatus`, only with a battery | IOKit power sources, only with a battery | percent; warn at 20 % and danger at 10 % while draining |
+| Uptime | `GetTickCount64` | `sysctl kern.boottime` | text "3 d 4 h" |
+
+NVML (`nvml.dll`) is loaded at run time from System32 only, so a PC without NVIDIA's driver has no NVML and falls back
+to PDH; the first GPU is read. Signatures checked against `nvml.h` (rust-nvml/nvml-wrapper, 2026-11-30); the windows-sys
+and libc declarations against the crate sources in the registry. CPU temperature is not offered: Windows needs a driver
+for it, and macOS has only private interfaces. Flare's own memory and the CPU clock were left out (see the plan).
+
+Costs measured on the development PC (RTX 5090, 32 logical CPUs, 2026-11-30, `the_readers_cost_on_this_machine`): every
+reader under 0.2 ms a tick except the network (`GetIfTable2`, 1.4 ms); everything together 1.6 ms; the probe 340 to
+780 ms (loading NVML, on its own thread); the PDH GPU fallback 3.8 ms to open and 2.8 ms a tick over 1181 engine
+instances. On the Mac mini (Apple Silicon): every reader under 0.25 ms, the probe 0.4 ms.

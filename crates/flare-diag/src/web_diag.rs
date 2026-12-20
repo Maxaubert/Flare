@@ -37,6 +37,7 @@ pub const WEB_KINDS: &[&str] = &[
     "web-cert",
     "web-permission",
     "web-nav",
+    "web-engine",
 ];
 /// The web kinds the reader counts as problems.
 pub const WEB_PROBLEMS: &[&str] = &["web-process", "web-load-failed", "web-cert"];

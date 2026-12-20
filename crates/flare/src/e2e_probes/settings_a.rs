@@ -65,7 +65,6 @@ fn settings_find_rect(ctx: &ProbeCtx, _arg: &Value) -> Result<Value, String> {
 fn source_name(s: Source) -> &'static str {
     match s {
         Source::Terminal => "terminal",
-        Source::Marks => "marks",
         Source::Dictation => "dictation",
         Source::Help => "help",
         Source::Diagnostics => "diagnostics",
@@ -136,11 +135,6 @@ fn settings_rows(ctx: &ProbeCtx, arg: &Value) -> Result<Value, String> {
         .filter(|i| i.chosen)
         .map(|i| i.id.to_string())
         .collect();
-    // The theme wall: its card count and how many rows of cards it wraps into (distinct `y`).
-    let cards: Vec<f32> = b.get_wall_cards().iter().map(|c| c.y).collect();
-    let mut wall_rows: Vec<i64> = cards.iter().map(|y| (y * 100.0).round() as i64).collect();
-    wall_rows.sort_unstable();
-    wall_rows.dedup();
     Ok(json!({
         "page": page,
         "count": rows.len(),
@@ -150,7 +144,6 @@ fn settings_rows(ctx: &ProbeCtx, arg: &Value) -> Result<Value, String> {
         "narrow": b.get_narrow(),
         "scroll_y": b.get_scroll_y(),
         "pane_h": b.get_pane_h(),
-        "wall": { "cards": cards.len(), "rows": wall_rows.len() },
     }))
 }
 
@@ -220,14 +213,7 @@ mod tests {
         let c = catalogue_json();
         let rows = c["rows"].as_array().unwrap();
         let sources: Vec<&str> = rows.iter().map(|r| r["source"].as_str().unwrap()).collect();
-        for s in [
-            "terminal",
-            "marks",
-            "dictation",
-            "help",
-            "diagnostics",
-            "app",
-        ] {
+        for s in ["terminal", "dictation", "help", "diagnostics", "app"] {
             assert!(sources.contains(&s), "the {s} source is listed");
         }
         let gpu = rows.iter().find(|r| r["id"] == "dictation-gpu").unwrap();

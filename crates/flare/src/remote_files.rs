@@ -298,6 +298,15 @@ pub fn is_reparse(m: &std::fs::Metadata) -> bool {
 /// The suffix of a file still being written.
 const PART: &str = ".flare-part";
 
+/// The key of a file being copied: inside a dropped folder it is its place there, so two of one name in two folders
+/// never meet.
+fn keyed(under: Option<&str>, n: &str) -> String {
+    match under {
+        Some(u) => format!("{u}/{n}"),
+        None => n.to_string(),
+    }
+}
+
 impl Uploads {
     /// Uploads under `root` (the run's folder: `<temp>/flare-remote/<run>`). Nothing is made until a file comes.
     pub fn new(root: PathBuf) -> Self {
@@ -439,43 +448,7 @@ impl Uploads {
         data: &[u8],
     ) -> Result<PutAnswer, CtlError> {
         let tab = tab_folder(tab)?;
-        let (dir, tree) = match under {
-            Some(u) => {
-                let (d, k) = self.under_dir(tab, u)?;
-                (Some(d), Some(k))
-            }
-            None => (None, None),
-        };
-        // A file inside a dropped folder is keyed by its place there, so two of one name in two folders never meet.
-        let keyed = |n: &str| match under {
-            Some(u) => format!("{u}/{n}"),
-            None => n.to_string(),
-        };
-        if let Some(k) = &tree {
-            let mut trees = self.trees();
-            let t = trees.entry(k.clone()).or_default();
-            if chunk == 0 && t.files >= FOLDER_FILES_MAX {
-                return Err(too_large(format!(
-                    "a folder holds at most {FOLDER_FILES_MAX} files here"
-                )));
-            }
-            if t.bytes + data.len() as u64 > FOLDER_MAX {
-                drop(trees);
-                if chunk > 0
-                    && let Some(p) = self.lk().remove(&(tab.to_string(), keyed(name)))
-                {
-                    let _ = std::fs::remove_file(&p.part); // sync-ok: the control channel's worker
-                }
-                return Err(too_large(format!(
-                    "a folder is at most {} MB here",
-                    FOLDER_MAX / (1024 * 1024)
-                )));
-            }
-            t.bytes += data.len() as u64;
-            if chunk == 0 {
-                t.files += 1;
-            }
-        }
+        // What the chunk says is checked before anything is counted (rule 1629).
         if chunks == 0 || chunks > FILE_CHUNKS_MAX {
             return Err(CtlError::new(
                 code::TOO_LARGE,
@@ -488,10 +461,80 @@ impl Uploads {
         if data.len() > FILE_CHUNK {
             return Err(bad(format!("a chunk is at most {} KB", FILE_CHUNK / 1024)));
         }
+        let (dir, tree) = match under {
+            Some(u) => {
+                let (d, k) = self.under_dir(tab, u)?;
+                (Some(d), Some(k))
+            }
+            None => (None, None),
+        };
+        if let Some(k) = &tree {
+            let mut trees = self.trees();
+            let t = trees.entry(k.clone()).or_default();
+            if chunk == 0 && t.files >= FOLDER_FILES_MAX {
+                return Err(too_large(format!(
+                    "a folder holds at most {FOLDER_FILES_MAX} files here"
+                )));
+            }
+            if t.bytes + data.len() as u64 > FOLDER_MAX {
+                drop(trees);
+                if chunk > 0
+                    && let Some(p) = self.lk().remove(&(tab.to_string(), keyed(under, name)))
+                {
+                    let _ = std::fs::remove_file(&p.part); // sync-ok: the control channel's worker
+                    self.give_back(k, p.bytes, 1);
+                }
+                return Err(too_large(format!(
+                    "a folder is at most {} MB here",
+                    FOLDER_MAX / (1024 * 1024)
+                )));
+            }
+            t.bytes += data.len() as u64;
+            if chunk == 0 {
+                t.files += 1;
+            }
+        }
+        self.put_chunk(tab, under, dir, name, chunk, chunks, data)
+            .map_err(|(e, dropped)| {
+                // Rule 1629 (audit 2026-12-15): a refused chunk counts nothing, and a dropped file gives back what
+                // its earlier chunks counted and its place.
+                if let Some(k) = &tree {
+                    let files =
+                        usize::from(chunk == 0) + usize::from(chunk > 0 && dropped.is_some());
+                    self.give_back(k, data.len() as u64 + dropped.unwrap_or(0), files);
+                }
+                e
+            })
+    }
+
+    /// A dropped folder's count goes down by `bytes` and `files`.
+    fn give_back(&self, tree: &(String, String), bytes: u64, files: usize) {
+        if let Some(t) = self.trees().get_mut(tree) {
+            t.bytes = t.bytes.saturating_sub(bytes);
+            t.files = t.files.saturating_sub(files);
+        }
+    }
+
+    /// [`Uploads::put_in`] once the chunk is counted: writes it. An error carries, when the file was dropped, the
+    /// bytes its earlier chunks counted.
+    #[allow(clippy::too_many_arguments)]
+    fn put_chunk(
+        &self,
+        tab: &str,
+        under: Option<&str>,
+        dir: Option<PathBuf>,
+        name: &str,
+        chunk: u32,
+        chunks: u32,
+        data: &[u8],
+    ) -> Result<PutAnswer, (CtlError, Option<u64>)> {
         let io = |e: std::io::Error| {
-            CtlError::new(
-                code::UNAVAILABLE,
-                format!("the file could not be written on the host: {e}"),
+            (
+                CtlError::new(
+                    code::UNAVAILABLE,
+                    format!("the file could not be written on the host: {e}"),
+                ),
+                None,
             )
         };
         let inner = dir.is_some();
@@ -512,15 +555,19 @@ impl Uploads {
                 put_name(name)
             };
             let kept = unique_name(&dir, &clean, |n| {
-                parts.contains_key(&(tab.to_string(), keyed(n)))
+                parts.contains_key(&(tab.to_string(), keyed(under, n)))
                     || (!inner && self.trees().contains_key(&(tab.to_string(), n.to_string())))
             });
             let done = dir.join(&kept);
             let part = dir.join(format!("{kept}{PART}"));
             // sync-ok: the control channel's worker writes the uploaded chunk, never the UI thread
             let mut f = std::fs::File::create(&part).map_err(io)?;
-            f.write_all(data).map_err(io)?;
-            key = (tab.to_string(), keyed(&kept));
+            if let Err(e) = f.write_all(data) {
+                drop(f);
+                let _ = std::fs::remove_file(&part); // sync-ok: the control channel's worker
+                return Err(io(e));
+            }
+            key = (tab.to_string(), keyed(under, &kept));
             parts.insert(
                 key.clone(),
                 Part {
@@ -532,27 +579,42 @@ impl Uploads {
                 },
             );
         } else {
-            key = (tab.to_string(), keyed(name));
-            let p = parts
-                .get_mut(&key)
-                .ok_or_else(|| bad("no file of that name is being copied to that tab"))?;
+            key = (tab.to_string(), keyed(under, name));
+            let p = parts.get_mut(&key).ok_or_else(|| {
+                (
+                    bad("no file of that name is being copied to that tab"),
+                    None,
+                )
+            })?;
             if p.next != chunk || p.chunks != chunks {
                 let p = parts.remove(&key).expect("checked above");
                 let _ = std::fs::remove_file(&p.part); // sync-ok: the control channel's worker
-                return Err(bad("a chunk came out of turn: send the file again"));
+                return Err((
+                    bad("a chunk came out of turn: send the file again"),
+                    Some(p.bytes),
+                ));
             }
-            p.bytes += data.len() as u64;
-            if p.bytes > FILE_MAX {
+            let total = p.bytes + data.len() as u64;
+            if total > FILE_MAX {
                 let p = parts.remove(&key).expect("checked above");
                 let _ = std::fs::remove_file(&p.part); // sync-ok: the control channel's worker
-                return Err(CtlError::new(code::TOO_LARGE, "that file is too big"));
+                return Err((
+                    CtlError::new(code::TOO_LARGE, "that file is too big"),
+                    Some(p.bytes),
+                ));
             }
             // sync-ok: the control channel's worker appends the uploaded chunk, never the UI thread
-            let mut f = std::fs::OpenOptions::new()
+            let wrote = std::fs::OpenOptions::new()
                 .append(true)
                 .open(&p.part)
-                .map_err(io)?;
-            f.write_all(data).map_err(io)?;
+                .and_then(|mut f| f.write_all(data));
+            if let Err(e) = wrote {
+                // Part of the chunk may be in: the file is dropped, to be sent again whole.
+                let p = parts.remove(&key).expect("checked above");
+                let _ = std::fs::remove_file(&p.part); // sync-ok: the control channel's worker
+                return Err((io(e).0, Some(p.bytes)));
+            }
+            p.bytes = total;
             p.next += 1;
         }
         // The answer names the file as the host kept it in its own folder.
@@ -566,7 +628,11 @@ impl Uploads {
         }
         let p = parts.remove(&key).expect("kept above");
         // sync-ok: the control channel's worker puts the finished file in place, never the UI thread
-        std::fs::rename(&p.part, &p.done).map_err(io)?;
+        if let Err(e) = std::fs::rename(&p.part, &p.done) {
+            let _ = std::fs::remove_file(&p.part); // sync-ok: the control channel's worker
+            let earlier = p.bytes.saturating_sub(data.len() as u64);
+            return Err((io(e).0, Some(earlier)));
+        }
         Ok(PutAnswer {
             name: plain(&key.1),
             host_path: Some(p.done),
@@ -1061,6 +1127,55 @@ mod tests {
                 .join("a.bin.flare-part")
                 .exists()
         );
+    }
+
+    /// Rule 1629 (audit 2026-12-15): a dropped folder counts only what it holds. A chunk that is refused counts
+    /// nothing, and a file that is dropped gives back its bytes and its place.
+    #[test]
+    fn a_refused_chunk_or_a_dropped_file_counts_nothing_against_the_folder() {
+        let root = tempfile::tempdir().unwrap();
+        let up = Uploads::new(root.path().join("run"));
+        up.make_folder("t1", "big", None).unwrap();
+        let key = ("t1".to_string(), "big".to_string());
+        let tally = |up: &Uploads| {
+            let trees = up.trees();
+            let t = trees.get(&key).unwrap();
+            (t.files, t.bytes)
+        };
+        // Refused before anything is written: no chunks, a chunk past the end, a chunk too big.
+        for (chunk, chunks, data) in [
+            (0, 0, b"aa".to_vec()),
+            (0, FILE_CHUNKS_MAX + 1, b"aa".to_vec()),
+            (1, 1, b"aa".to_vec()),
+            (0, 1, vec![0u8; FILE_CHUNK + 1]),
+        ] {
+            assert!(
+                up.put_in("t1", Some("big"), "a.bin", chunk, chunks, &data)
+                    .is_err()
+            );
+            assert_eq!(tally(&up), (0, 0), "{chunk} of {chunks}");
+        }
+        // A next chunk for a file that is not being copied.
+        assert!(
+            up.put_in("t1", Some("big"), "none.bin", 1, 2, b"aa")
+                .is_err()
+        );
+        assert_eq!(tally(&up), (0, 0));
+        // A file dropped for a chunk out of turn gives back what it held.
+        let a = up.put_in("t1", Some("big"), "a.bin", 0, 3, b"aa").unwrap();
+        assert_eq!(tally(&up), (1, 2));
+        assert!(up.put_in("t1", Some("big"), &a.name, 2, 3, b"cc").is_err());
+        assert_eq!(tally(&up), (0, 0));
+        // Sent again whole, it counts once.
+        let a = up.put_in("t1", Some("big"), "a.bin", 0, 2, b"aa").unwrap();
+        up.put_in("t1", Some("big"), &a.name, 1, 2, b"bb").unwrap();
+        assert_eq!(tally(&up), (1, 4));
+        // A file dropped at the folder's cap gives back what it held too.
+        let b = up.put_in("t1", Some("big"), "b.bin", 0, 2, b"bb").unwrap();
+        assert_eq!(tally(&up), (2, 6));
+        up.trees().get_mut(&key).unwrap().bytes = FOLDER_MAX - 1;
+        assert!(up.put_in("t1", Some("big"), &b.name, 1, 2, b"bb").is_err());
+        assert_eq!(tally(&up), (1, FOLDER_MAX - 3));
     }
 
     /// Rule 304: a closed tab's upload folder goes, and an earlier run's leftovers go after a day.

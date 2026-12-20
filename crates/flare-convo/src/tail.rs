@@ -240,7 +240,7 @@ impl Tail {
 /// The volume serial and file index of an open file: the identity that survives a rename but not a replacement.
 /// `None` when Windows will not say (the caller then cannot see a replacement, and keeps the offset).
 #[cfg(windows)]
-fn file_key(file: &File) -> Option<(u32, u64)> {
+pub fn file_key(file: &File) -> Option<(u32, u64)> {
     // SAFETY: the handle belongs to `file`, which lives across the call; `info` is a plain out-struct that the call
     // fills in full on success and that is read only after a success.
     unsafe {
@@ -255,7 +255,7 @@ fn file_key(file: &File) -> Option<(u32, u64)> {
 
 /// The device and inode of an open file off Windows: the same identity (a rename keeps it, a replacement does not).
 #[cfg(not(windows))]
-fn file_key(file: &File) -> Option<(u32, u64)> {
+pub fn file_key(file: &File) -> Option<(u32, u64)> {
     use std::os::unix::fs::MetadataExt;
     let meta = file.metadata().ok()?; // sync-ok: one fstat on the tail worker
     Some((u32::try_from(meta.dev()).ok()?, meta.ino()))

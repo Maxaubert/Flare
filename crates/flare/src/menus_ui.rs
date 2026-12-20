@@ -6,12 +6,13 @@
 
 use crate::tabs_ui::View;
 use flare_settings::kv::PrefStore;
+use flare_settings::new_tab::{RECENT_SHOWN_DEFAULT, hide_open_folders, recent_shown};
 use flare_settings::recent_roots::{
-    RECENT_SHOWN, pinned_roots, recent_labels, recent_roots, starter_fill, toggle_pin,
+    pinned_roots, recent_labels, recent_roots, starter_fill, toggle_pin,
 };
 use flare_tabs::places::place_rows;
 use flare_tabs::sidebar_rows::find_keeps;
-use flare_tabs::tip_place::{BoxF, TIP_SHOW_MS, TipSide, TipSpot, place_tip};
+use flare_tabs::tip_place::{BoxF, TIP_SHOW_MS, TIP_WARM_MS, TipKind, TipSide, TipSpot, place_tip};
 
 /// The glyph names a menu row may name, and the path each is drawn with (`ui/glyphs.slint`).
 pub const GLYPH_FOLDER_FILL: &str = "folder-fill";
@@ -155,6 +156,12 @@ pub struct MenuRowData {
     /// A plugin's brand logo drawn in place of the icon (its item in the tab menu, 2026-11-08): the path, filled in the
     /// colour (`#rrggbb`) on a white rounded tile.
     pub logo: Option<(String, String)>,
+    /// A pick acts and leaves the menu and its flyouts up (the Remote Control rows, rule 1527).
+    pub keep_open: bool,
+    /// A tick box in the icon slot (the Remote Control rows, rule 1520).
+    pub check: crate::remote_control::Check,
+    /// The ink of the hint: plain, progress (accent) or error.
+    pub hint_tone: crate::remote_control::Tone,
 }
 
 impl MenuRowData {
@@ -174,6 +181,9 @@ impl MenuRowData {
             parent: -1,
             icon_cmd: String::new(),
             logo: None,
+            keep_open: false,
+            check: crate::remote_control::Check::None,
+            hint_tone: crate::remote_control::Tone::Plain,
         }
     }
 
@@ -203,6 +213,8 @@ pub enum MenuKind {
     WebMore {
         tab: String,
     },
+    /// The Flare mark's menu (rule 1721): the rows that act on every session, then Settings.
+    Sessions,
 }
 
 /// The web bar's More menu (rule 1389): what each row does, carried with the row (its words change with the state, so
@@ -344,9 +356,10 @@ fn starter_hint(path: &str, home: &str) -> String {
 /// that exist) fill the empty spots; a real recent pushes one out. Nothing to list at all: a disabled note after the
 /// rule. Each row comes with what it opens ("" for the first row and the note, [`MACHINE_ROW`] and the id for a
 /// machine). Remote tabs' folders are not listed here.
-/// `open` holds the folders of the open local tabs (rule 1269): a folder among them is left out, a pin too (rule 1357),
-/// so the menu offers only folders that have no tab yet. A hidden folder's spot goes to the next older recent without a
-/// tab, then to a starter (rule 1298); no note appears for folders that are only hidden.
+/// `open` holds the folders of the open local tabs (rule 1269). While "Hide folders open in a tab" is on (rule 1470; off
+/// by default) a folder among them is left out, a pin too (rule 1357), so the menu offers only folders that have no tab
+/// yet. A hidden folder's spot goes to the next older recent without a tab, then to a starter (rule 1298); no note
+/// appears for folders that are only hidden. How many recents are listed is the Recent folders shown setting (rule 1470).
 pub fn plus_menu_rows(
     prefs: &PrefStore,
     starters: &[String],
@@ -399,11 +412,18 @@ fn folder_rows(
     open: &[String],
 ) -> Vec<(MenuRowData, String)> {
     let (pins, history) = (pinned_roots(prefs), recent_roots(prefs));
+    // Rule 1470 (Max, 2026-12-05): how many recents is the user's (1 to 30, 5 by default), and a folder with an open
+    // tab is left out only while "Hide folders open in a tab" is on (off by default, so they stay listed).
+    let shown = recent_shown(prefs) as usize;
+    let open: &[String] = if hide_open_folders(prefs) { open } else { &[] };
+    // The starters only fill the first five spots, as before the count could grow: a user who shows 30 and has
+    // eight recents sees no starters.
+    let starter_spots = shown.min(RECENT_SHOWN_DEFAULT as usize);
     let mut rows = Vec::new();
     // Rule 1269: a folder with an open tab is left out, and nothing known at all is the only time the note shows.
     let known = !pins.is_empty()
         || !history.is_empty()
-        || !starter_fill(&pins, &history, starters, RECENT_SHOWN).is_empty();
+        || !starter_fill(&pins, &history, starters, starter_spots).is_empty();
     // Rule 1357 (Max, 2026-11-21: his five pins all had a tab): a pin with an open tab is left out too.
     let pinned: Vec<String> = pins
         .iter()
@@ -416,9 +436,9 @@ fn folder_rows(
         .into_iter()
         .filter(|r| !is_open_folder(r, open))
         .collect();
-    let places = place_rows(&pinned, &recent);
+    let places = place_rows(&pinned, &recent, shown);
     // The starters are weighed against every pin, so a pinned starter is never offered as a starter.
-    let mut fill = starter_fill(&pins, &recent, starters, RECENT_SHOWN);
+    let mut fill = starter_fill(&pins, &recent, starters, starter_spots);
     fill.retain(|s| !is_open_folder(s, open));
     if !known {
         let mut note = MenuRowData::plain("No recent folders");
@@ -528,10 +548,25 @@ struct Pending {
     due: u64,
 }
 
-/// The tooltip timer: the pointer must rest `TIP_SHOW_MS` on an item before its tip shows.
+/// The tooltip timer (rule 1770). An icon tip shows at once; a name tip after the pointer rests `TIP_SHOW_MS`, or at
+/// once while a tip is open or `TIP_WARM_MS` after one went with the pointer, so a tip follows the pointer from item to
+/// item. A leave (an empty request) waits for the end of its round of hover changes ([`TipHost::settle`]): Slint tells
+/// the item the pointer entered before the one it left, so a leave in the same round as a request is the last item's
+/// and hides nothing.
+/// How far past its item's box the pointer may go before a tip whose leave never came goes anyway (rule 1774).
+const TIP_STRAY_PX: f64 = 8.0;
+
 pub struct TipHost {
     pending: Option<Pending>,
     shown: bool,
+    /// A name tip shows at once until then: a shown tip went because the pointer left its item.
+    warm_until: Option<u64>,
+    /// A leave was heard in this round.
+    leaving: bool,
+    /// A tip was asked for in this round.
+    asked: bool,
+    /// The wheel turned and the pointer has not moved since: items scrolled under it show no tip (rule 1773).
+    hushed: bool,
 }
 
 impl Default for TipHost {
@@ -545,40 +580,85 @@ impl TipHost {
         Self {
             pending: None,
             shown: false,
+            warm_until: None,
+            leaving: false,
+            asked: false,
+            hushed: false,
         }
     }
 
-    /// "" clears. The SAME text and box again does not restart the wait (nor hide a shown tip);
-    /// a different one does.
-    pub fn request(&mut self, text: &str, item: BoxF, prefer: TipSide, now: u64) {
+    /// "" is a leave, settled at the round's end. The SAME text and box again does not restart the wait (nor hide a
+    /// shown tip); a different one does, and is due at once for an icon, or for a name while a tip is open or warm.
+    pub fn request(&mut self, text: &str, item: BoxF, prefer: TipSide, kind: TipKind, now: u64) {
         if text.is_empty() {
-            self.clear();
+            self.leaving = true;
             return;
         }
+        self.asked = true;
         if let Some(p) = &self.pending
             && p.text == text
             && p.item == item
         {
             return;
         }
+        let open = self.shown || self.warm_until.is_some_and(|w| now < w);
+        let due = match kind {
+            TipKind::Name if !open => now + TIP_SHOW_MS,
+            _ => now,
+        };
         self.shown = false;
         self.pending = Some(Pending {
             text: text.to_string(),
             item,
             prefer,
-            due: now + TIP_SHOW_MS,
+            due,
         });
     }
 
-    /// A press, a key, a wheel, focus lost.
+    /// The end of a round of hover changes: a leave with no request beside it takes the tip away (and a shown one leaves
+    /// the next name tip warm). True when it did.
+    pub fn settle(&mut self, now: u64) -> bool {
+        let leave = self.leaving && !self.asked;
+        self.leaving = false;
+        self.asked = false;
+        if !leave {
+            return false;
+        }
+        if self.shown {
+            self.warm_until = Some(now + TIP_WARM_MS);
+        }
+        self.pending = None;
+        self.shown = false;
+        true
+    }
+
+    /// A round has news to settle.
+    pub fn unsettled(&self) -> bool {
+        self.leaving || self.asked
+    }
+
+    /// A press, a key, a wheel, focus lost: the tip goes, and the next name tip waits again.
     pub fn clear(&mut self) {
         self.pending = None;
         self.shown = false;
+        self.warm_until = None;
+        self.leaving = false;
+        self.asked = false;
     }
 
-    /// After `TIP_SHOW_MS`: the placed spot, once.
+    /// The wheel turned: no tip shows until the pointer moves ([`TipHost::moved`]).
+    pub fn quiet(&mut self) {
+        self.hushed = true;
+    }
+
+    /// The pointer moved: the quiet after a wheel ends. True when it did, so a tip asked for meanwhile can show.
+    pub fn moved(&mut self) -> bool {
+        std::mem::take(&mut self.hushed)
+    }
+
+    /// When it is due: the placed spot, once.
     pub fn poll(&mut self, now: u64, tip_size: (f64, f64), view: (f64, f64)) -> Option<TipSpot> {
-        if self.shown {
+        if self.shown || self.hushed {
             return None;
         }
         let p = self.pending.as_ref()?;
@@ -591,7 +671,7 @@ impl TipHost {
 
     /// When the next `poll` can answer, for the timer.
     pub fn next_due(&self) -> Option<u64> {
-        if self.shown {
+        if self.shown || self.hushed {
             return None;
         }
         self.pending.as_ref().map(|p| p.due)
@@ -599,6 +679,30 @@ impl TipHost {
 
     pub fn shown(&self) -> bool {
         self.shown
+    }
+
+    /// The pointer at (x, y) is well away from the item the tip is for (rule 1774): its item went or moved under a
+    /// still pointer, so Slint will never tell its leave. The tip goes as at a leave (a shown one leaves the next name
+    /// tip warm). True when it did.
+    pub fn strayed(&mut self, x: f64, y: f64, now: u64) -> bool {
+        let Some(p) = &self.pending else {
+            return false;
+        };
+        let b = p.item;
+        let m = TIP_STRAY_PX;
+        let inside = x >= b.left - m
+            && x <= b.left + b.width + m
+            && y >= b.top - m
+            && y <= b.top + b.height + m;
+        if inside {
+            return false;
+        }
+        if self.shown {
+            self.warm_until = Some(now + TIP_WARM_MS);
+        }
+        self.pending = None;
+        self.shown = false;
+        true
     }
 
     /// The text being waited on or shown.
@@ -611,6 +715,7 @@ impl TipHost {
 mod tests {
     use super::*;
     use crate::tabs_ui::{MarkRole, ViewInput, build_view};
+    use flare_settings::new_tab::{set_hide_open_folders, set_recent_shown};
     use flare_settings::recent_roots::remember_root;
     use flare_tabs::model::TabModel;
     use std::collections::HashMap;
@@ -860,11 +965,102 @@ mod tests {
         rows.iter().map(|(_, p)| p.as_str()).collect()
     }
 
+    /// Rule 1470 (Max, 2026-12-05: "add a toggle of whether or not to show already open folders in that view that
+    /// should by default be off, so that u still see folders in that list even if they are open as tabs"): with
+    /// "Hide folders open in a tab" off, the default, a folder with a tab is listed like any other, a pin too; on, it is
+    /// left out as rules 1269, 1298 and 1357 say.
+    #[test]
+    fn open_folders_stay_listed_until_hiding_them_is_switched_on() {
+        let prefs = PrefStore::memory();
+        for p in [r"C:\x\c", r"C:\x\b", r"C:\x\a", r"C:\x\p"] {
+            remember_root(&prefs, p);
+        }
+        toggle_pin(&prefs, r"C:\x\p");
+        let open = vec![r"C:\x\p".to_string(), r"C:\x\a".to_string()];
+        let rows = plus_menu_rows(&prefs, &[], "", &[], &open);
+        assert_eq!(
+            paths(&rows),
+            ["", r"C:\x\p", r"C:\x\a", r"C:\x\b", r"C:\x\c"],
+            "off by default: every folder is listed, open or not"
+        );
+        assert!(rows[1].0.trailing_filled, "the open pin stays pinned");
+        set_hide_open_folders(&prefs, true);
+        let rows = plus_menu_rows(&prefs, &[], "", &[], &open);
+        assert_eq!(paths(&rows), ["", r"C:\x\b", r"C:\x\c"]);
+        set_hide_open_folders(&prefs, false);
+        let rows = plus_menu_rows(&prefs, &[], "", &[], &open);
+        assert_eq!(rows.len(), 5, "back off: listed again");
+    }
+
+    /// Rule 1470 (Max, 2026-12-05: "maybe 30 folders with 5 as default"): the menu lists as many recents as the setting
+    /// says, 5 until it is changed and never more than 30; the pins come on top of them, as before.
+    #[test]
+    fn the_menu_lists_as_many_recents_as_the_setting_says() {
+        let prefs = PrefStore::memory();
+        for i in (0..40).rev() {
+            remember_root(&prefs, &format!(r"C:\r\f{i:02}"));
+        }
+        let count = |p: &PrefStore| plus_menu_rows(p, &[], "", &[], &[]).len() - 1;
+        assert_eq!(count(&prefs), 5, "five by default");
+        set_recent_shown(&prefs, 12);
+        assert_eq!(count(&prefs), 12);
+        set_recent_shown(&prefs, 30);
+        let rows = plus_menu_rows(&prefs, &[], "", &[], &[]);
+        assert_eq!(rows.len(), 31);
+        assert_eq!(rows[1].1, r"C:\r\f00", "the newest first");
+        assert_eq!(rows[30].1, r"C:\r\f29");
+        set_recent_shown(&prefs, 99);
+        assert_eq!(count(&prefs), 30, "never more than 30");
+        set_recent_shown(&prefs, 1);
+        assert_eq!(count(&prefs), 1);
+        toggle_pin(&prefs, r"C:\r\f39");
+        assert_eq!(count(&prefs), 2, "a pin comes on top of the count");
+        // Hiding open folders at 30: the older recents fill the open ones' spots, so the list stays full.
+        set_recent_shown(&prefs, 30);
+        toggle_pin(&prefs, r"C:\r\f39");
+        set_hide_open_folders(&prefs, true);
+        let open: Vec<String> = (0..5).map(|i| format!(r"C:\r\f{i:02}")).collect();
+        let rows = plus_menu_rows(&prefs, &[], "", &[], &open);
+        assert_eq!(rows.len(), 31);
+        assert_eq!(rows[1].1, r"C:\r\f05");
+        assert_eq!(rows[30].1, r"C:\r\f34");
+    }
+
+    /// Rule 1470: the starters (Documents, Downloads, ...) still fill only the first five spots, so a count of 30 with a
+    /// few recents lists no starter the user never opened.
+    #[test]
+    fn starters_fill_only_the_first_five_spots_whatever_the_count() {
+        let prefs = PrefStore::memory();
+        set_recent_shown(&prefs, 30);
+        let starters: Vec<String> = [
+            r"C:\u\Documents",
+            r"C:\u\Downloads",
+            r"C:\u\Desktop",
+            r"C:\u",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let rows = plus_menu_rows(&prefs, &starters, r"C:\u", &[], &[]);
+        assert_eq!(
+            rows.len(),
+            5,
+            "an empty history still gets the four starters"
+        );
+        for i in 0..8 {
+            remember_root(&prefs, &format!(r"C:\w\r{i}"));
+        }
+        let rows = plus_menu_rows(&prefs, &starters, r"C:\u", &[], &[]);
+        assert_eq!(rows.len(), 9, "eight recents, no starter");
+        assert!(rows.iter().all(|(_, p)| !p.starts_with(r"C:\u")));
+    }
+
     /// Rule 1269: a recent folder whose tab is open is left out of the folder menu (rule 1298: an older recent takes its
     /// spot, when there is one).
     #[test]
     fn an_open_tabs_recent_folder_is_left_out_of_the_menu() {
         let prefs = PrefStore::memory();
+        set_hide_open_folders(&prefs, true);
         for p in [r"C:\x\c", r"C:\x\b", r"C:\x\a"] {
             remember_root(&prefs, p);
         }
@@ -890,6 +1086,7 @@ mod tests {
     fn older_recents_fill_the_spots_of_folders_that_have_a_tab() {
         use crate::machines::Machine;
         let prefs = PrefStore::memory();
+        set_hide_open_folders(&prefs, true);
         let all: Vec<String> = (0..12).map(|i| format!(r"C:\g\r{i:02}")).collect();
         // remember_root puts the newest first: r00 ends up newest.
         for p in all.iter().rev() {
@@ -932,6 +1129,7 @@ mod tests {
     #[test]
     fn an_open_pinned_folder_is_left_out_and_comes_back_when_its_tab_closes() {
         let prefs = PrefStore::memory();
+        set_hide_open_folders(&prefs, true);
         for p in [r"C:\x\c", r"C:\x\b", r"C:\x\a", r"C:\x\p"] {
             remember_root(&prefs, p);
         }
@@ -946,6 +1144,7 @@ mod tests {
         assert!(rows[1].0.trailing_filled);
         // Max's menu: five pins, each with a tab. None is listed; the recents without a tab are.
         let max = PrefStore::memory();
+        set_hide_open_folders(&max, true);
         let pins: Vec<String> = (0..5).map(|i| format!(r"C:\g\pin{i}")).collect();
         for p in [r"C:\g\old2", r"C:\g\old1"] {
             remember_root(&max, p);
@@ -959,16 +1158,13 @@ mod tests {
         // A pinned starter with a tab is never offered as a starter either.
         let starters = vec![r"C:\s\one".to_string(), r"C:\s\two".to_string()];
         let s = PrefStore::memory();
+        set_hide_open_folders(&s, true);
         toggle_pin(&s, r"C:\s\one");
         let rows = plus_menu_rows(&s, &starters, "", &[], &[r"C:\s\one".to_string()]);
         assert_eq!(paths(&rows), ["", r"C:\s\two"]);
-        let rows = plus_menu_rows(
-            &PrefStore::memory(),
-            &starters,
-            "",
-            &[],
-            &[r"C:\s\one".to_string()],
-        );
+        let hiding = PrefStore::memory();
+        set_hide_open_folders(&hiding, true);
+        let rows = plus_menu_rows(&hiding, &starters, "", &[], &[r"C:\s\one".to_string()]);
         assert_eq!(paths(&rows), ["", r"C:\s\two"]);
     }
 
@@ -977,6 +1173,7 @@ mod tests {
     #[test]
     fn an_open_folder_matches_whatever_its_spelling() {
         let prefs = PrefStore::memory();
+        set_hide_open_folders(&prefs, true);
         remember_root(&prefs, r"C:\Work\App");
         for spelling in [r"C:\Work\App\", "C:/Work/App", r"\\?\C:\Work\App"] {
             let rows = plus_menu_rows(&prefs, &[], "", &[], &[spelling.to_string()]);
@@ -1257,76 +1454,234 @@ mod tests {
         }
     }
 
+    const VIEW: (f64, f64) = (1200.0, 800.0);
+    const SIZE: (f64, f64) = (80.0, 26.0);
+
     #[test]
-    fn a_tip_shows_after_one_second_and_only_once() {
+    fn a_name_tip_shows_after_its_rest_and_only_once() {
         let mut h = TipHost::new();
-        h.request("New tab", bx(500.0, 4.0, 32.0, 32.0), TipSide::Below, 0);
-        assert_eq!(h.next_due(), Some(1000));
-        assert!(h.poll(999, (80.0, 26.0), (1200.0, 800.0)).is_none());
-        assert!(h.poll(1000, (80.0, 26.0), (1200.0, 800.0)).is_some());
-        assert!(h.poll(1100, (80.0, 26.0), (1200.0, 800.0)).is_none());
+        h.request(
+            "C:\\w\\a",
+            bx(500.0, 4.0, 120.0, 32.0),
+            TipSide::Below,
+            TipKind::Name,
+            0,
+        );
+        assert_eq!(h.next_due(), Some(TIP_SHOW_MS));
+        assert!(h.poll(TIP_SHOW_MS - 1, SIZE, VIEW).is_none());
+        assert!(h.poll(TIP_SHOW_MS, SIZE, VIEW).is_some());
+        assert!(h.poll(TIP_SHOW_MS + 100, SIZE, VIEW).is_none());
         assert!(h.shown());
         assert_eq!(h.next_due(), None);
+    }
+
+    /// Rule 1770: an icon's tip is due the moment it is asked for.
+    #[test]
+    fn an_icon_tip_is_due_at_once() {
+        let mut h = TipHost::new();
+        h.request(
+            "New tab",
+            bx(500.0, 4.0, 32.0, 32.0),
+            TipSide::Below,
+            TipKind::Icon,
+            40,
+        );
+        assert_eq!(h.next_due(), Some(40));
+        assert!(h.poll(40, SIZE, VIEW).is_some());
     }
 
     #[test]
     fn the_same_request_does_not_restart_the_wait_a_new_one_does() {
         let item = bx(500.0, 4.0, 32.0, 32.0);
         let mut h = TipHost::new();
-        h.request("New tab", item, TipSide::Below, 0);
-        h.request("New tab", item, TipSide::Below, 600);
-        assert!(h.poll(1000, (80.0, 26.0), (1200.0, 800.0)).is_some());
+        h.request("a", item, TipSide::Below, TipKind::Name, 0);
+        h.request("a", item, TipSide::Below, TipKind::Name, 300);
+        assert!(h.poll(TIP_SHOW_MS, SIZE, VIEW).is_some());
 
         let mut g = TipHost::new();
-        g.request("New tab", item, TipSide::Below, 0);
-        g.request("Settings", item, TipSide::Below, 600);
-        assert!(g.poll(1000, (80.0, 26.0), (1200.0, 800.0)).is_none());
-        assert!(g.poll(1600, (80.0, 26.0), (1200.0, 800.0)).is_some());
+        g.request("a", item, TipSide::Below, TipKind::Name, 0);
+        g.request("b", item, TipSide::Below, TipKind::Name, 300);
+        assert!(g.poll(TIP_SHOW_MS, SIZE, VIEW).is_none());
+        assert!(g.poll(300 + TIP_SHOW_MS, SIZE, VIEW).is_some());
         // A different box with the same text restarts too.
         let mut k = TipHost::new();
-        k.request("New tab", item, TipSide::Below, 0);
-        k.request("New tab", bx(600.0, 4.0, 32.0, 32.0), TipSide::Below, 600);
-        assert!(k.poll(1000, (80.0, 26.0), (1200.0, 800.0)).is_none());
+        k.request("a", item, TipSide::Below, TipKind::Name, 0);
+        k.request(
+            "a",
+            bx(600.0, 4.0, 32.0, 32.0),
+            TipSide::Below,
+            TipKind::Name,
+            300,
+        );
+        assert!(k.poll(TIP_SHOW_MS, SIZE, VIEW).is_none());
     }
 
     #[test]
     fn a_clear_stops_a_pending_tip_and_hides_a_shown_one() {
         let item = bx(500.0, 4.0, 32.0, 32.0);
         let mut h = TipHost::new();
-        h.request("New tab", item, TipSide::Below, 0);
+        h.request("a", item, TipSide::Below, TipKind::Name, 0);
         h.clear();
-        assert!(h.poll(2000, (80.0, 26.0), (1200.0, 800.0)).is_none());
-        h.request("New tab", item, TipSide::Below, 0);
-        assert!(h.poll(1000, (80.0, 26.0), (1200.0, 800.0)).is_some());
+        assert!(h.poll(2000, SIZE, VIEW).is_none());
+        h.request("a", item, TipSide::Below, TipKind::Name, 0);
+        assert!(h.poll(TIP_SHOW_MS, SIZE, VIEW).is_some());
         assert!(h.shown());
         h.clear();
         assert!(!h.shown());
-        // An empty text is a clear.
-        h.request("New tab", item, TipSide::Below, 0);
-        h.request("", item, TipSide::Below, 10);
+        // A press leaves nothing warm: the next name tip waits again.
+        h.request("b", item, TipSide::Below, TipKind::Name, 2000);
+        assert_eq!(h.next_due(), Some(2000 + TIP_SHOW_MS));
+    }
+
+    /// Rule 1770: a leave alone takes the tip away at the round's end.
+    #[test]
+    fn a_leave_alone_hides_the_tip_when_its_round_ends() {
+        let item = bx(500.0, 4.0, 32.0, 32.0);
+        let mut h = TipHost::new();
+        h.request("New tab", item, TipSide::Below, TipKind::Icon, 0);
+        assert!(!h.settle(0), "a request alone hides nothing");
+        assert!(h.poll(0, SIZE, VIEW).is_some());
+        h.request("", item, TipSide::Below, TipKind::Icon, 100);
+        assert!(h.shown(), "not before the round ends");
+        assert!(h.settle(100));
+        assert!(!h.shown());
         assert_eq!(h.next_due(), None);
     }
 
+    /// Rule 1770: straight from one item to the next, the next tip shows at once, in either order of enter and leave.
     #[test]
-    fn a_tip_is_centred_six_below_and_inside_the_edge() {
+    fn a_tip_follows_the_pointer_to_the_next_item_at_once() {
+        let a = bx(100.0, 4.0, 120.0, 32.0);
+        let b = bx(220.0, 4.0, 120.0, 32.0);
+        for enter_first in [true, false] {
+            let mut h = TipHost::new();
+            h.request("A", a, TipSide::Below, TipKind::Name, 0);
+            assert!(h.poll(TIP_SHOW_MS, SIZE, VIEW).is_some());
+            h.settle(TIP_SHOW_MS);
+            let t = 2000;
+            if enter_first {
+                h.request("B", b, TipSide::Below, TipKind::Name, t);
+                h.request("", a, TipSide::Below, TipKind::Name, t);
+            } else {
+                h.request("", a, TipSide::Below, TipKind::Name, t);
+                h.request("B", b, TipSide::Below, TipKind::Name, t);
+            }
+            assert_eq!(h.next_due(), Some(t), "enter first: {enter_first}");
+            assert!(h.poll(t, SIZE, VIEW).is_some());
+            assert!(!h.settle(t), "the leave was A's: B stays");
+            assert!(h.shown());
+        }
+    }
+
+    /// Rule 1770: across a gap (the leave settles first), a name tip is still warm for a moment, then waits again.
+    #[test]
+    fn a_name_tip_is_warm_just_after_a_tip_went() {
+        let a = bx(100.0, 4.0, 32.0, 32.0);
+        let b = bx(140.0, 4.0, 120.0, 32.0);
         let mut h = TipHost::new();
-        h.request("New tab", bx(500.0, 4.0, 32.0, 32.0), TipSide::Below, 0);
-        let s = h.poll(1000, (80.0, 26.0), (1200.0, 800.0)).unwrap();
+        h.request("A", a, TipSide::Below, TipKind::Icon, 0);
+        assert!(h.poll(0, SIZE, VIEW).is_some());
+        h.settle(0);
+        h.request("", a, TipSide::Below, TipKind::Icon, 1000);
+        assert!(h.settle(1000));
+        h.request(
+            "B",
+            b,
+            TipSide::Below,
+            TipKind::Name,
+            1000 + TIP_WARM_MS - 1,
+        );
+        assert_eq!(h.next_due(), Some(1000 + TIP_WARM_MS - 1));
+        // Later than that, a name waits its rest.
+        let mut g = TipHost::new();
+        g.request("A", a, TipSide::Below, TipKind::Icon, 0);
+        assert!(g.poll(0, SIZE, VIEW).is_some());
+        g.settle(0);
+        g.request("", a, TipSide::Below, TipKind::Icon, 1000);
+        g.settle(1000);
+        g.request("B", b, TipSide::Below, TipKind::Name, 1000 + TIP_WARM_MS);
+        assert_eq!(g.next_due(), Some(1000 + TIP_WARM_MS + TIP_SHOW_MS));
+    }
+
+    /// Rule 1773: after the wheel, an item scrolled under the still pointer shows no tip until the pointer moves.
+    #[test]
+    fn after_the_wheel_no_tip_shows_until_the_pointer_moves() {
+        let mut h = TipHost::new();
+        h.quiet();
+        h.request(
+            "New tab",
+            bx(500.0, 4.0, 32.0, 32.0),
+            TipSide::Below,
+            TipKind::Icon,
+            10,
+        );
+        assert_eq!(h.next_due(), None);
+        assert!(h.poll(10, SIZE, VIEW).is_none());
+        assert!(h.moved());
+        assert!(!h.moved(), "once");
+        assert!(h.poll(20, SIZE, VIEW).is_some());
+    }
+
+    /// Rule 1774: a tip whose item went under a still pointer (no leave ever comes) goes once the pointer is well away
+    /// from the item, and a move over or just beside the item keeps it.
+    #[test]
+    fn a_tip_goes_when_the_pointer_strays_from_its_item() {
+        let item = bx(100.0, 10.0, 32.0, 32.0);
+        let mut h = TipHost::new();
+        h.request("New tab", item, TipSide::Below, TipKind::Icon, 0);
+        assert!(h.poll(0, SIZE, VIEW).is_some());
+        assert!(!h.strayed(116.0, 26.0, 10), "over the item");
+        assert!(!h.strayed(136.0, 26.0, 20), "just beside it");
+        assert!(h.shown());
+        assert!(h.strayed(200.0, 26.0, 30), "well away");
+        assert!(!h.shown());
+        assert_eq!(h.next_due(), None);
+        assert!(!h.strayed(300.0, 26.0, 40), "nothing left to hide");
+        // A waited-on name tip is dropped the same way, so it never shows at a place the pointer left.
+        let mut g = TipHost::new();
+        g.request("C:\\w", item, TipSide::Below, TipKind::Name, 0);
+        assert!(g.strayed(400.0, 300.0, 100));
+        assert!(g.poll(TIP_SHOW_MS, SIZE, VIEW).is_none());
+    }
+
+    #[test]
+    fn a_tip_is_centred_ten_below_and_inside_the_edge() {
+        let mut h = TipHost::new();
+        h.request(
+            "New tab",
+            bx(500.0, 4.0, 32.0, 32.0),
+            TipSide::Below,
+            TipKind::Icon,
+            0,
+        );
+        let s = h.poll(0, SIZE, VIEW).unwrap();
         assert_eq!(s.x + 40.0, 516.0);
-        assert_eq!(s.y, 42.0);
+        assert_eq!(s.y, 46.0);
         let mut c = TipHost::new();
-        c.request("Settings", bx(1130.0, 4.0, 32.0, 28.0), TipSide::Below, 0);
-        let s = c.poll(1000, (80.0, 26.0), (1200.0, 800.0)).unwrap();
+        c.request(
+            "Settings",
+            bx(1130.0, 4.0, 32.0, 28.0),
+            TipSide::Below,
+            TipKind::Icon,
+            0,
+        );
+        let s = c.poll(0, SIZE, VIEW).unwrap();
         assert!(s.x + 80.0 <= 1194.0);
     }
 
     #[test]
     fn a_sidebar_row_tip_sits_beside_the_row() {
         let mut h = TipHost::new();
-        h.request("C:\\a", bx(0.0, 100.0, 220.0, 46.0), TipSide::Right, 0);
-        let s = h.poll(1000, (120.0, 26.0), (1200.0, 800.0)).unwrap();
+        h.request(
+            "C:\\a",
+            bx(0.0, 100.0, 220.0, 46.0),
+            TipSide::Right,
+            TipKind::Name,
+            0,
+        );
+        let s = h.poll(TIP_SHOW_MS, (120.0, 26.0), VIEW).unwrap();
         assert_eq!(s.side, TipSide::Right);
-        assert_eq!(s.x, 226.0);
+        assert_eq!(s.x, 230.0);
     }
 
     #[test]

@@ -80,17 +80,30 @@ pub enum CtlOp {
         own: Option<String>,
     },
     /// `tabs.list` for a plugin that holds `tabs` (plugins phase 3): every shell tab with its folder, its agent's
-    /// kind, state and Claude session, and what its panel shows.
-    TabsWide,
+    /// kind, state and Claude session, and what its panel shows. With `questions` (the plugin holds `sessions` too,
+    /// `Grant::may_read_questions`), each tab in the question state also carries its pending question (question
+    /// bridge, phase 1).
+    TabsWide {
+        questions: bool,
+    },
+    /// The agent's own hooks report the question its tab is about to show (`convo.question`, question bridge phase 2).
+    /// Already cleaned and capped on the call thread.
+    HookQuestion {
+        tab: String,
+        question: crate::pending_question::HookQuestion,
+    },
     /// The tab's folder, so a relative path can be resolved the way the tab sees it.
     TabCwd {
         tab: String,
     },
     /// `panel.state`. `cwd` is the folder the agent's Claude session works in, which its prompt and worktree hooks
     /// send along (changes after review, 2026-11-11): vetted on the call thread, and only from the agent.
+    /// `tool` is true when the agent's `browser_state` tool asked (`"tool": true`, never a hook's call): the call is
+    /// part of the agent's turn, so the page's glow pulses as it does for navigate and open.
     PanelState {
         tab: String,
         cwd: Option<String>,
+        tool: bool,
     },
     /// `panel.state` with `"context": true`, which the agent's own prompt hook asks (rule 1268): the same answer with
     /// `context`, what the person marked in the panel. Answered when the page's selection is read, or without it after
@@ -140,11 +153,15 @@ pub enum CtlOp {
     BrowserOpen {
         tab: String,
         url: String,
+        /// The agent asked (its grant): the call is part of its turn and pulses the page's glow. A mod's or a
+        /// plugin's open never does.
+        agent: bool,
     },
-    /// `browser.navigate`. Answered when the page has loaded.
+    /// `browser.navigate`. Answered when the page has loaded. `agent` as for `BrowserOpen`.
     BrowserNavigate {
         tab: String,
         to: NavTo,
+        agent: bool,
     },
     /// `browser.look`, `click`, `type`, `press`, `scroll`, `wait` and `eval` (stage 4): the agent uses
     /// the tab's web panel. Answered by the browser's message when the work is done, or when the
@@ -254,6 +271,42 @@ pub enum CtlOp {
         /// As for `BadgeSet`.
         generation: u64,
     },
+    /// `tabs.answer` (session bridge, phase 3): the params checked on the call's thread; the tab, the question's id,
+    /// the live screen and the key are checked on the UI thread just before one digit is pressed.
+    TabAnswer {
+        plugin: String,
+        tab: String,
+        id: String,
+        digest: String,
+        answer: crate::plugin_answer::AnswerReq,
+        /// As for `BadgeSet`.
+        generation: u64,
+    },
+    /// The next step of a form answer that `TabAnswer` started (`{"running": run}`): the call's thread asks for it after
+    /// a short wait, until the answer is done or stops (`answer_glue::ctl_tab_answer_step`).
+    TabAnswerStep {
+        plugin: String,
+        tab: String,
+        run: u64,
+    },
+    /// `tabs.send` (session bridge, phase 3): one checked line for a Claude tab that waits for a message, then its
+    /// Enter, both checked again on the UI thread.
+    TabSend {
+        plugin: String,
+        tab: String,
+        text: String,
+        /// As for `BadgeSet`.
+        generation: u64,
+    },
+    /// A `tabs.answer` or `tabs.send` refused on the call's thread, for the plugin's refused log (the window writes
+    /// every line). Nobody waits for its answer.
+    LogRefused {
+        plugin: String,
+        tab: String,
+        action: String,
+        what: String,
+        err: CtlError,
+    },
     /// `bar.show` (plugins phase 6): the plugin's bar under the tab's terminal, checked on the call's thread (the plugin
     /// has a bar, the tab is one it may see, the rate). `busy` when another plugin's bar shows there.
     BarShow {
@@ -282,6 +335,30 @@ pub enum CtlOp {
     MotionClear {
         plugin: String,
         agent: AgentKind,
+    },
+    /// `chrome.tint {color}` (rule 1680): the plugin's tint of the top bar, a colour of Flare's list checked on the
+    /// call's thread; the newest tint wins. Answered with `{color}`, the tint in force now.
+    TintSet {
+        plugin: String,
+        colour: crate::plugin_chrome::TintColour,
+        /// As for `BadgeSet`.
+        generation: u64,
+    },
+    /// `chrome.tint {off: true}`: the plugin's tint goes (an older one of another plugin shows again).
+    TintClear {
+        plugin: String,
+    },
+    /// `limits.set {cpu}` (rule 1682): the plugin's limit on the tabs' programs, the cap checked on the call's thread;
+    /// the newest limit wins. Answered with `{cpu}`, the limit in force now.
+    LimitsSet {
+        plugin: String,
+        cpu: u8,
+        /// As for `BadgeSet`.
+        generation: u64,
+    },
+    /// `limits.clear`: the plugin's limit goes. Answered with `{cleared, cpu}`.
+    LimitsClear {
+        plugin: String,
     },
     /// `browser.fill.page` (the `fill` permission): the address of the tab's web page (never a mini-app's or a
     /// plugin's page). Answered with `{tab, url, host}`.
@@ -397,6 +474,11 @@ pub enum CtlOp {
     /// `remote.status` (remote sessions PR 4): every hidden session as the host's own marks say it (rules 294, 1303).
     /// Answered with `{tabs}`; the worker numbers it.
     RemoteStatus,
+    /// `remote.compact` (rule 1581): the hidden session's Claude is compacted by this window's own runner, as its tab
+    /// menu would. Answered with `{tab, result}`, `result` being `ok`, `busy` or `not_claude`.
+    RemoteCompact {
+        tab: String,
+    },
     /// `remote.find` (rule 1307): the hidden session that holds `open_id` (an id the worker checked), answered with
     /// `{tab}`. Only hidden sessions are searched, never a strip tab; `no_tab` when none holds it, `unavailable` while
     /// this window has not restored its saved tabs yet.
@@ -421,6 +503,24 @@ pub enum CtlOp {
     InstallStaged {
         sig: String,
         check: bool,
+    },
+    /// `usage.report` (sidebar quick view, rules 1400 to 1402): the numbers the tab's status line passed on, vetted
+    /// on the call thread. Answered at once with `{}`.
+    UsageReport {
+        tab: String,
+        report: crate::usage_feed::Report,
+        /// The tab's own context in use (rule 1531), for its menu's "Compact" row; never the quick view's.
+        context: crate::usage_feed::ContextNews,
+    },
+    /// `accounts.login` (rule 1604): "/login" was typed in this tab's Claude. Answered with `{result}`.
+    AccountLogin {
+        tab: String,
+    },
+    /// `usage.report` with `provider: "agy"` (provider tabs, rule 1463): agy's quota and plan from Flare's agy status
+    /// line helper, vetted on the call thread. Never lands on Claude.
+    AgyReport {
+        tab: String,
+        usage: crate::usage_feed::AiUsage,
     },
 }
 
@@ -450,7 +550,8 @@ impl std::fmt::Debug for CtlRequestBox {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self.0.op {
             CtlOp::Tabs { .. } => "CtlOp::Tabs",
-            CtlOp::TabsWide => "CtlOp::TabsWide",
+            CtlOp::TabsWide { .. } => "CtlOp::TabsWide",
+            CtlOp::HookQuestion { .. } => "CtlOp::HookQuestion",
             CtlOp::TabCwd { .. } => "CtlOp::TabCwd",
             CtlOp::PanelState { .. } => "CtlOp::PanelState",
             CtlOp::PanelContext { .. } => "CtlOp::PanelContext",
@@ -475,10 +576,18 @@ impl std::fmt::Debug for CtlRequestBox {
             CtlOp::ActionsSet { .. } => "CtlOp::ActionsSet",
             CtlOp::SessionOf { .. } => "CtlOp::SessionOf",
             CtlOp::TabInput { .. } => "CtlOp::TabInput",
+            CtlOp::TabAnswer { .. } => "CtlOp::TabAnswer",
+            CtlOp::TabAnswerStep { .. } => "CtlOp::TabAnswerStep",
+            CtlOp::TabSend { .. } => "CtlOp::TabSend",
+            CtlOp::LogRefused { .. } => "CtlOp::LogRefused",
             CtlOp::BarShow { .. } => "CtlOp::BarShow",
             CtlOp::BarHide { .. } => "CtlOp::BarHide",
             CtlOp::MotionSet { .. } => "CtlOp::MotionSet",
             CtlOp::MotionClear { .. } => "CtlOp::MotionClear",
+            CtlOp::TintSet { .. } => "CtlOp::TintSet",
+            CtlOp::TintClear { .. } => "CtlOp::TintClear",
+            CtlOp::LimitsSet { .. } => "CtlOp::LimitsSet",
+            CtlOp::LimitsClear { .. } => "CtlOp::LimitsClear",
             CtlOp::FillPage { .. } => "CtlOp::FillPage",
             CtlOp::Fill { .. } => "CtlOp::Fill",
             CtlOp::SecretAsk { .. } => "CtlOp::SecretAsk",
@@ -492,9 +601,13 @@ impl std::fmt::Debug for CtlRequestBox {
             CtlOp::RemoteRelease { .. } => "CtlOp::RemoteRelease",
             CtlOp::RemoteClose { .. } => "CtlOp::RemoteClose",
             CtlOp::RemoteStatus => "CtlOp::RemoteStatus",
+            CtlOp::RemoteCompact { .. } => "CtlOp::RemoteCompact",
             CtlOp::RemoteFind { .. } => "CtlOp::RemoteFind",
             CtlOp::OpenRemote { .. } => "CtlOp::OpenRemote",
             CtlOp::InstallStaged { .. } => "CtlOp::InstallStaged",
+            CtlOp::UsageReport { .. } => "CtlOp::UsageReport",
+            CtlOp::AccountLogin { .. } => "CtlOp::AccountLogin",
+            CtlOp::AgyReport { .. } => "CtlOp::AgyReport",
         })
     }
 }
@@ -511,7 +624,7 @@ pub fn real_resolve() -> Resolve {
 /// Which tab owns a secret (the session manager's answer, from any thread).
 pub type TabOf = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
-/// Is "Let mini apps use the network" on? Asked from any thread, at every request.
+/// Is "Let mini apps use the internet" on? Asked from any thread, at every request.
 pub type NetSwitch = Arc<dyn Fn() -> bool + Send + Sync>;
 
 /// What `view.html` and `view.diagram` need: where the apps' folders go, how a page named by path is
@@ -1045,7 +1158,11 @@ impl AppDispatcher {
         let now = (self.clock)();
         let mut map = self.surface_rate.lock().unwrap_or_else(|e| e.into_inner());
         if map.len() >= DECOR_BUCKETS_MAX && !map.contains_key(&name) {
-            map.clear();
+            // Only buckets that have refilled go: clearing a live one would hand its caller a fresh burst.
+            map.retain(|_, b| !b.idle(now));
+            if map.len() >= DECOR_BUCKETS_MAX {
+                return Err(CtlError::new(code::RATE_LIMITED, why()));
+            }
         }
         let ok = map
             .entry(name)
@@ -1327,6 +1444,188 @@ impl AppDispatcher {
         })
     }
 
+    /// `tabs.answer {tab, id, digest, kind, answer?, tool?, index?, label?}` (session bridge, phase 3): a plugin that
+    /// holds `input`, `tabs` and `sessions` answers the question a tab shows. Here the params are checked; the window
+    /// checks the tab, the id, the screen and the key just before it presses one digit (`answer_glue`).
+    /// A form answer (several ticks, a typed answer, the review) comes back `{"running": n}` after its first key: this
+    /// thread then waits [`crate::plugin_answer::FORM_STEP_MS`] and asks for the next step, until it is done or stops.
+    fn tabs_answer(&self, ctx: &CallContext, params: &Value) -> Result<Value, CtlError> {
+        let op = match self.tabs_answer_op(ctx, params) {
+            Ok(op) => op,
+            Err(e) => {
+                self.log_refused(ctx, "answer", params, &e);
+                return Err(e);
+            }
+        };
+        let (plugin, tab) = match &op {
+            CtlOp::TabAnswer { plugin, tab, .. } => (plugin.clone(), tab.clone()),
+            _ => (String::new(), String::new()),
+        };
+        let mut reply = self.ask(op)?;
+        while let Some(run) = reply.get("running").and_then(Value::as_u64) {
+            // sync-ok: a worker thread of the control channel waits between two looks at the screen
+            std::thread::sleep(Duration::from_millis(crate::plugin_answer::FORM_STEP_MS));
+            reply = self.ask(CtlOp::TabAnswerStep {
+                plugin: plugin.clone(),
+                tab: tab.clone(),
+                run,
+            })?;
+        }
+        Ok(reply)
+    }
+
+    /// The checked `tabs.answer`, or why it is refused here (logged by [`Self::tabs_answer`]). Spent from two buckets:
+    /// the plugin's, so made-up tab ids give no more calls, and the tab's, with no burst (one answer at a time).
+    fn tabs_answer_op(&self, ctx: &CallContext, params: &Value) -> Result<CtlOp, CtlError> {
+        use crate::plugin_sessions::INPUT_RATE;
+        let generation = self.generation_of(ctx);
+        let plugin = Self::plugin_caller(ctx, "answering a question")?;
+        Self::may_answer(ctx)?;
+        only_fields(
+            params,
+            &[
+                "tab", "id", "digest", "kind", "answer", "tool", "index", "label", "labels",
+                "text", "action", "form",
+            ],
+            "tabs.answer",
+        )?;
+        let tab = self.scoped_tab(ctx, params)?;
+        let short = |key: &str, what: &str| -> Result<String, CtlError> {
+            match str_param(params, key)? {
+                Some(s) if !s.is_empty() && s.len() <= 40 && s.is_ascii() => Ok(s.to_string()),
+                _ => Err(CtlError::new(
+                    code::BAD_PARAMS,
+                    format!("{key} is required: the {what} tabs.list gave"),
+                )),
+            }
+        };
+        let id = short("id", "question's id")?;
+        let digest = short("digest", "question's digest")?;
+        let answer = crate::plugin_answer::AnswerReq::from_params(params)?;
+        self.spend_surface(
+            format!("tabs.answer@{plugin}"),
+            INPUT_RATE,
+            "tabs.answer calls by one plugin",
+        )?;
+        self.spend_bucket(format!("tabs.answer:{tab}"), INPUT_RATE, 1.0, || {
+            "at most one tabs.answer call on a tab at a time, 2 a second".to_string()
+        })?;
+        Ok(CtlOp::TabAnswer {
+            plugin,
+            tab,
+            id,
+            digest,
+            answer,
+            generation,
+        })
+    }
+
+    /// `tabs.send {tab, text}` (session bridge, phase 3): one plain line for a Claude tab that waits for a message. Here
+    /// the text and the rate are checked; the window checks the tab is a Claude tab with its prompt box up and empty.
+    fn tabs_send(&self, ctx: &CallContext, params: &Value) -> Result<Value, CtlError> {
+        match self.tabs_send_op(ctx, params) {
+            Ok(op) => self.ask(op),
+            Err(e) => {
+                self.log_refused(ctx, "send", params, &e);
+                Err(e)
+            }
+        }
+    }
+
+    /// A refusal of `tabs.answer` or `tabs.send` on the call's thread, for the plugin's refused log (the window writes
+    /// it). Only a plugin's call is logged (an agent's has no plugin log; rule S3 refuses it anyway), and at most a
+    /// burst of 10 then 1 a second per plugin, so a flood of refused calls costs the window and the disk little.
+    fn log_refused(&self, ctx: &CallContext, action: &str, params: &Value, e: &CtlError) {
+        let Ok(plugin) = Self::plugin_caller(ctx, action) else {
+            return;
+        };
+        if self
+            .spend_bucket(format!("refused-log@{plugin}"), 1.0, 10.0, String::new)
+            .is_err()
+        {
+            return;
+        }
+        let s = |k: &str| params.get(k).and_then(Value::as_str).unwrap_or("");
+        let what = if action == "send" {
+            s("text").to_string()
+        } else {
+            let pick = match (params.get("index"), s("label")) {
+                (Some(i), _) => format!(" option {i}"),
+                (None, l) if !l.is_empty() => format!(" option \"{l}\""),
+                _ => match (params.get("labels"), params.get("text"), s("action")) {
+                    (Some(l), _, _) => format!(" options {l}"),
+                    (None, Some(t), _) => format!(" typed {t}"),
+                    (None, None, a) if !a.is_empty() => format!(" {a} ({})", s("form")),
+                    _ => String::new(),
+                },
+            };
+            format!(
+                "{} {} ({}){pick} to {}",
+                s("kind"),
+                s("answer"),
+                s("tool"),
+                s("id")
+            )
+        };
+        let (tx, _rx) = mpsc::channel();
+        (self.post)(UiMsg::Ctl(CtlRequestBox(CtlRequest {
+            op: CtlOp::LogRefused {
+                plugin,
+                tab: flare_ctl::text::clean_text(s("tab"), 64),
+                action: action.to_string(),
+                what: flare_ctl::text::clean_text(&what, crate::plugin_answer::LOG_WHAT_MAX),
+                err: e.clone(),
+            },
+            deadline: Instant::now() + UI_WAIT,
+            reply: tx,
+        })));
+    }
+
+    /// The checked `tabs.send`, or why it is refused here (logged by [`Self::tabs_send`]).
+    fn tabs_send_op(&self, ctx: &CallContext, params: &Value) -> Result<CtlOp, CtlError> {
+        use crate::plugin_sessions::INPUT_RATE;
+        let generation = self.generation_of(ctx);
+        let plugin = Self::plugin_caller(ctx, "sending a message")?;
+        Self::may_answer(ctx)?;
+        only_fields(params, &["tab", "text"], "tabs.send")?;
+        let tab = self.scoped_tab(ctx, params)?;
+        let text = match params.get("text") {
+            Some(Value::String(s)) => s.clone(),
+            _ => return Err(CtlError::new(code::BAD_PARAMS, "text is required")),
+        };
+        if let Some(why) = crate::plugin_answer::send_refusal(&text) {
+            return Err(CtlError::new(code::BAD_PARAMS, why));
+        }
+        self.spend_surface(
+            format!("tabs.send@{plugin}"),
+            INPUT_RATE,
+            "tabs.send calls by one plugin",
+        )?;
+        self.spend_surface(
+            format!("tabs.input:{tab}"),
+            INPUT_RATE,
+            "tabs.input and tabs.send calls on one tab",
+        )?;
+        Ok(CtlOp::TabSend {
+            plugin,
+            tab,
+            text,
+            generation,
+        })
+    }
+
+    /// `forbidden` unless the caller may answer and send (`input`, `tabs` and `sessions`); the pipe checked it already.
+    fn may_answer(ctx: &CallContext) -> Result<(), CtlError> {
+        if ctx.grant.may_answer() {
+            Ok(())
+        } else {
+            Err(CtlError::new(
+                code::FORBIDDEN,
+                "answering and sending need the input, tabs and sessions permissions together",
+            ))
+        }
+    }
+
     /// `bar.show {tab?}` and `bar.hide {tab?}` (plugins phase 6): the calling plugin's bar on the tab it names (one it may
     /// see) or its own; a background page names one. The plugin must have a bar it may show (its manifest's, with `bar`
     /// approved), and each is spent from its own second on that tab.
@@ -1420,6 +1719,92 @@ impl AppDispatcher {
             flare_ctl::decor::RATE_PER_TAB,
             "motion changes for one agent",
         )?;
+        self.ask(op)
+    }
+
+    /// `chrome.tint {color}` or `chrome.tint {off: true}` (rule 1680): Flare's top bar in a colour of Flare's own list,
+    /// by name and never a hex. A plugin's only (`chrome`); every param is checked here and the call is spent from the
+    /// plugin's second before the window is asked.
+    fn tint_call(&self, ctx: &CallContext, params: &Value) -> Result<Value, CtlError> {
+        use crate::plugin_chrome::TintColour;
+        let bad = |m: String| CtlError::new(code::BAD_PARAMS, m);
+        let generation = self.generation_of(ctx);
+        let plugin = Self::plugin_caller(ctx, "the top bar's tint")?;
+        only_fields(params, &["color", "off"], "chrome.tint")?;
+        let off = bool_param(params, "off")?.unwrap_or(false);
+        let colour = str_param(params, "color")?;
+        let op = match (colour, off) {
+            (Some(_), true) => return Err(bad("give color or off, not both".into())),
+            (None, false) => {
+                return Err(bad(format!(
+                    "color is required (one of {}), or off: true",
+                    TintColour::names()
+                )));
+            }
+            (None, true) => CtlOp::TintClear {
+                plugin: plugin.clone(),
+            },
+            (Some(c), false) => CtlOp::TintSet {
+                plugin: plugin.clone(),
+                colour: TintColour::parse(c).ok_or_else(|| {
+                    bad(format!(
+                        "color is a name of Flare's, one of {}",
+                        TintColour::names()
+                    ))
+                })?,
+                generation,
+            },
+        };
+        // Taking a tint away is never refused for rate: a plugin turning off must always be able to.
+        if !off {
+            self.spend_surface(
+                format!("chrome.tint:{plugin}"),
+                flare_ctl::decor::RATE_PER_TAB,
+                "tint changes",
+            )?;
+        }
+        self.ask(op)
+    }
+
+    /// `limits.set {cpu}` and `limits.clear {}` (rule 1682): the plugin's limit on the programs in Flare's tabs. A
+    /// plugin's only (`limits`); the cap is 5 to 100 (percent of the machine), checked here; Windows only, else
+    /// `unavailable` before the window is asked.
+    fn limits_call(
+        &self,
+        ctx: &CallContext,
+        method: Method,
+        params: &Value,
+    ) -> Result<Value, CtlError> {
+        use flare_term::limits::{CPU_MAX, CPU_MIN, Limiter, UNSUPPORTED};
+        let generation = self.generation_of(ctx);
+        let plugin = Self::plugin_caller(ctx, "a limit on the tabs' programs")?;
+        let op = if method == Method::LimitsSet {
+            only_fields(params, &["cpu"], "limits.set")?;
+            let range = || format!("cpu is a whole percent from {CPU_MIN} to {CPU_MAX}");
+            let cpu = params
+                .get("cpu")
+                .and_then(Value::as_u64)
+                .and_then(|c| u8::try_from(c).ok())
+                .filter(|c| (CPU_MIN..=CPU_MAX).contains(c))
+                .ok_or_else(|| CtlError::new(code::BAD_PARAMS, range()))?;
+            if !Limiter::supported() {
+                return Err(CtlError::new(code::UNAVAILABLE, UNSUPPORTED));
+            }
+            CtlOp::LimitsSet {
+                plugin: plugin.clone(),
+                cpu,
+                generation,
+            }
+        } else {
+            only_fields(params, &[], "limits.clear")?;
+            CtlOp::LimitsClear {
+                plugin: plugin.clone(),
+            }
+        };
+        // Lifting a limit is never refused for rate (rule 1682): only a set is spent.
+        if method == Method::LimitsSet {
+            self.spend_surface(format!("limits:{plugin}"), 2.0, "limit changes")?;
+        }
         self.ask(op)
     }
 
@@ -2822,7 +3207,7 @@ impl AppDispatcher {
                         styled.then_some(remote::SNAPSHOT_STYLED_MAX),
                     )
                     .ok_or_else(|| {
-                        CtlError::new(code::UNAVAILABLE, "that tab's shell is not running")
+                        CtlError::new(code::UNAVAILABLE, crate::remote_silence::NO_SHELL)
                     })?;
                 Ok(json!({
                     "tab": tab,
@@ -2840,6 +3225,11 @@ impl AppDispatcher {
                 only_fields(params, &["tab"], "remote.close")?;
                 let tab = remote_tab(params)?;
                 self.ask(CtlOp::RemoteClose { tab })
+            }
+            Method::RemoteCompact => {
+                only_fields(params, &["tab"], "remote.compact")?;
+                let tab = remote_tab(params)?;
+                self.ask(CtlOp::RemoteCompact { tab })
             }
             Method::RemoteStatus => {
                 // Rule 294: host-derived words only; the window says them, this thread numbers them.
@@ -3135,10 +3525,13 @@ impl Dispatcher for AppDispatcher {
             Method::ViewFile,
             Method::ViewText,
             Method::ConvoState,
+            Method::ConvoQuestion,
             Method::TabsBadgeSet,
             Method::TabsBadgeClear,
             Method::TabsProgressSet,
             Method::TabsProgressClear,
+            Method::UsageReport,
+            Method::AccountsLogin,
         ];
         // Mini-apps, and the audio player that is one, are listed only when this run can write them.
         if self.apps.is_some() {
@@ -3184,6 +3577,8 @@ impl Dispatcher for AppDispatcher {
                 Method::ActionsSet,
                 Method::SessionRead,
                 Method::TabsInput,
+                Method::TabsAnswer,
+                Method::TabsSend,
                 Method::StorageGet,
                 Method::StorageSet,
                 Method::BarShow,
@@ -3195,6 +3590,9 @@ impl Dispatcher for AppDispatcher {
                 Method::SecretAsk,
                 Method::SecretResult,
                 Method::NoticeShow,
+                Method::ChromeTint,
+                Method::LimitsSet,
+                Method::LimitsClear,
             ]);
         }
         all
@@ -3247,7 +3645,9 @@ impl AppDispatcher {
             Method::TabsList
                 if matches!(ctx.grant, Grant::Mod { .. }) && ctx.grant.may_act_on_any_tab() =>
             {
-                self.ask(CtlOp::TabsWide)
+                self.ask(CtlOp::TabsWide {
+                    questions: ctx.grant.may_read_questions(),
+                })
             }
             Method::TabsList => {
                 // The agent and a mod see their own tab only (id and title, never a screen: S3). Tab titles carry
@@ -3261,20 +3661,75 @@ impl AppDispatcher {
             Method::PanelState => {
                 // Only the agent's own hooks name its folder; anything odd is ignored, never an error, so a
                 // hook never fails over it.
-                let (cwd, context) = match ctx.grant {
+                let (cwd, context, tool) = match ctx.grant {
                     Grant::Agent { .. } => (
                         agent_folder(&params),
                         params.get("context").and_then(Value::as_bool) == Some(true),
+                        params.get("tool").and_then(Value::as_bool) == Some(true),
                     ),
-                    _ => (None, false),
+                    _ => (None, false, false),
                 };
                 let tab = Self::tab_of_call(ctx)?;
                 // What the person marked in the panel goes to the tab's own agent only (rule 1268).
                 if context {
                     self.ask(CtlOp::PanelContext { tab, cwd })
                 } else {
-                    self.ask(CtlOp::PanelState { tab, cwd })
+                    self.ask(CtlOp::PanelState { tab, cwd, tool })
                 }
+            }
+            Method::UsageReport => {
+                // The status line's numbers (rule 1401): only a tab's own token reports them, for that tab. The
+                // namespace already keeps every plugin out; the tab comes from the token, never from the call.
+                if !matches!(ctx.grant, Grant::Agent { .. }) {
+                    return Err(CtlError::new(
+                        code::FORBIDDEN,
+                        "usage.report is for a tab's own status line only",
+                    ));
+                }
+                let tab = Self::tab_of_call(ctx)?;
+                // `provider` (provider tabs): missing means Claude, so an older flare-mcp keeps working.
+                match params.get("provider").and_then(Value::as_str) {
+                    None | Some("claude") => {
+                        let report = crate::usage_feed::Report::from_params(
+                            &params,
+                            crate::usage_feed::unix_now(),
+                        );
+                        let context = crate::usage_feed::ContextNews::from_params(&params);
+                        self.ask(CtlOp::UsageReport {
+                            tab,
+                            report,
+                            context,
+                        })
+                    }
+                    Some("agy") => {
+                        let usage = crate::usage_feed::AiUsage {
+                            limits: params
+                                .get("quota")
+                                .map(crate::agy_usage::quota_limits)
+                                .unwrap_or_default(),
+                            plan: crate::agy_usage::plan_tier(params.get("plan_tier")),
+                            credits: None,
+                            at: None,
+                        };
+                        self.ask(CtlOp::AgyReport { tab, usage })
+                    }
+                    // Codex has no status line feed: nothing to take.
+                    Some("codex") => Ok(json!({})),
+                    Some(_) => Err(CtlError::new(code::BAD_PARAMS, "unknown provider")),
+                }
+            }
+            Method::AccountsLogin => {
+                // Rule 1604: only a tab's own token, for that tab; the tab is never a value in the call.
+                if !matches!(ctx.grant, Grant::Agent { .. }) {
+                    return Err(CtlError::new(
+                        code::FORBIDDEN,
+                        "accounts.login is for a tab's own Claude only",
+                    ));
+                }
+                only_fields(&params, &[], "accounts.login")?;
+                self.ask(CtlOp::AccountLogin {
+                    tab: Self::tab_of_call(ctx)?,
+                })
             }
             Method::PanelClose => self.ask(CtlOp::PanelClose {
                 tab: Self::tab_of_call(ctx)?,
@@ -3323,7 +3778,11 @@ impl AppDispatcher {
                             None => "about:blank".to_string(),
                         };
                         self.ask_until(
-                            CtlOp::BrowserOpen { tab, url },
+                            CtlOp::BrowserOpen {
+                                tab,
+                                url,
+                                agent: matches!(ctx.grant, Grant::Agent { .. }),
+                            },
                             Instant::now() + BROWSER_WAIT,
                             &ctx.cancel,
                         )
@@ -3361,7 +3820,11 @@ impl AppDispatcher {
                     .ok_or_else(|| CtlError::new(code::BAD_PARAMS, "url is required"))?;
                 let url = web_url(url)?;
                 self.ask_until(
-                    CtlOp::BrowserOpen { tab, url },
+                    CtlOp::BrowserOpen {
+                        tab,
+                        url,
+                        agent: matches!(ctx.grant, Grant::Agent { .. }),
+                    },
                     Instant::now() + BROWSER_WAIT,
                     &ctx.cancel,
                 )
@@ -3389,7 +3852,11 @@ impl AppDispatcher {
                     }
                 };
                 self.ask_until(
-                    CtlOp::BrowserNavigate { tab, to },
+                    CtlOp::BrowserNavigate {
+                        tab,
+                        to,
+                        agent: matches!(ctx.grant, Grant::Agent { .. }),
+                    },
                     Instant::now() + BROWSER_WAIT,
                     &ctx.cancel,
                 )
@@ -3422,6 +3889,26 @@ impl AppDispatcher {
             Method::ConvoState => self.ask(CtlOp::ConvoState {
                 tab: Self::tab_of_call(ctx)?,
             }),
+            Method::ConvoQuestion => {
+                // The agent's own hooks only (question bridge, phase 2): a plugin that holds `convo` cannot plant a
+                // question's options or tool on a tab. Everything is cleaned and capped here, whatever the hook did; a
+                // report with nothing usable is a bad request.
+                if !matches!(ctx.grant, Grant::Agent { .. }) {
+                    return Err(CtlError::new(
+                        code::FORBIDDEN,
+                        "convo.question is for the agent's own hooks only",
+                    ));
+                }
+                let tab = Self::tab_of_call(ctx)?;
+                let question = crate::pending_question::HookQuestion::from_params(&params)
+                    .ok_or_else(|| {
+                        CtlError::new(
+                            code::BAD_PARAMS,
+                            "convo.question needs a kind and its fields",
+                        )
+                    })?;
+                self.ask(CtlOp::HookQuestion { tab, question })
+            }
             Method::TabsBadgeSet
             | Method::TabsBadgeClear
             | Method::TabsProgressSet
@@ -3430,6 +3917,8 @@ impl AppDispatcher {
             Method::ActionsSet => self.actions_set(ctx, &params),
             Method::SessionRead => self.session_read(ctx, &params),
             Method::TabsInput => self.tabs_input(ctx, &params),
+            Method::TabsAnswer => self.tabs_answer(ctx, &params),
+            Method::TabsSend => self.tabs_send(ctx, &params),
             Method::StorageGet | Method::StorageSet => self.storage_call(ctx, method, &params),
             Method::BarShow | Method::BarHide => self.bar_call(ctx, method, &params),
             Method::AgentsMotionSet | Method::AgentsMotionClear => {
@@ -3445,6 +3934,8 @@ impl AppDispatcher {
             Method::SecretAsk => self.secret_ask(ctx, &params),
             Method::SecretResult => self.secret_result(ctx, &params),
             Method::NoticeShow => self.notice_show(ctx, &params),
+            Method::ChromeTint => self.tint_call(ctx, &params),
+            Method::LimitsSet | Method::LimitsClear => self.limits_call(ctx, method, &params),
             Method::ViewHtml => self.view_html(ctx, &params),
             Method::ViewDiagram => self.view_diagram(ctx, &params),
             Method::ViewImage => self.view_file(ctx, PanelKind::Image, &params),
@@ -3463,7 +3954,8 @@ impl AppDispatcher {
             | Method::RemoteConvo
             | Method::RemoteFetch
             | Method::RemotePut
-            | Method::RemoteFind => self.remote_call(ctx, method, &params),
+            | Method::RemoteFind
+            | Method::RemoteCompact => self.remote_call(ctx, method, &params),
             Method::OpenRemoteSession => self.open_remote(ctx, &params),
             Method::InstallStaged => self.install_staged(&params),
             Method::DeviceList
@@ -3773,10 +4265,10 @@ mod tests {
         let r = rig(
             move |op| {
                 match op {
-                    CtlOp::BrowserOpen { tab, url } => {
+                    CtlOp::BrowserOpen { tab, url, .. } => {
                         a.lock().unwrap().push(format!("open {tab} {url}"));
                     }
-                    CtlOp::BrowserNavigate { tab, to } => {
+                    CtlOp::BrowserNavigate { tab, to, .. } => {
                         a.lock().unwrap().push(format!("navigate {tab} {to:?}"));
                     }
                     _ => {}
@@ -4090,6 +4582,34 @@ mod tests {
             FILES,
         );
         (r.d.with_clock(still), r.ops, seen)
+    }
+
+    /// Rule 1444: made-up bucket names never reset a live bucket. With every slot holding a bucket that is still
+    /// counting, a new name is refused instead of the map being cleared, and the spent bucket stays spent.
+    #[test]
+    fn a_full_bucket_map_never_resets_a_live_bucket() {
+        let (d, _, _) = decor_rig();
+        let one = || "one".to_string();
+        assert!(
+            d.spend_bucket("tabs.answer:real".into(), 2.0, 1.0, one)
+                .is_ok()
+        );
+        assert!(
+            d.spend_bucket("tabs.answer:real".into(), 2.0, 1.0, one)
+                .is_err()
+        );
+        for i in 0..DECOR_BUCKETS_MAX {
+            let _ = d.spend_bucket(format!("tabs.answer:fake{i}"), 2.0, 1.0, one);
+        }
+        let e = d
+            .spend_bucket("tabs.answer:another".into(), 2.0, 1.0, one)
+            .unwrap_err();
+        assert_eq!(e.code, code::RATE_LIMITED);
+        assert!(
+            d.spend_bucket("tabs.answer:real".into(), 2.0, 1.0, one)
+                .is_err(),
+            "the real tab's bucket was not reset"
+        );
     }
 
     #[test]
@@ -4483,6 +5003,94 @@ mod tests {
                 "CtlOp::Tabs"
             ]
         );
+    }
+
+    /// Rule 1440: the wide list carries the pending questions only for a plugin that holds `sessions` too, by its pipe
+    /// or its page (both come through here); the agent never gets the wide list at all.
+    #[test]
+    fn only_a_plugin_with_tabs_and_sessions_asks_for_the_questions() {
+        let r = rig(
+            |op| match op {
+                CtlOp::TabsWide { questions } => Ok(json!({"questions": questions})),
+                _ => Ok(json!({"tabs": []})),
+            },
+            false,
+            FILES,
+        );
+        let asks = |c: &CallContext| r.d.call(c, Method::TabsList, json!({})).unwrap();
+        assert_eq!(
+            asks(&plugin(None, &[Permission::Tabs, Permission::Sessions])),
+            json!({"questions": true})
+        );
+        let mut page = plugin(Some("tab-1"), &[Permission::Tabs, Permission::Sessions]);
+        page.conn = 0;
+        assert_eq!(asks(&page), json!({"questions": true}));
+        assert_eq!(
+            asks(&plugin(None, &[Permission::Tabs])),
+            json!({"questions": false})
+        );
+        assert_eq!(
+            asks(&plugin(None, &[Permission::Tabs, Permission::Input])),
+            json!({"questions": false})
+        );
+        assert_eq!(asks(&agent_in_tab()), json!({"tabs": []}));
+        assert_eq!(
+            asks(&plugin(Some("tab-1"), &[Permission::Sessions])),
+            json!({"tabs": []})
+        );
+    }
+
+    /// Rule 1442: `convo.question` is the agent's own hooks', for its own tab, cleaned before it reaches the window; a
+    /// plugin that holds `convo` is refused, and so is a report with nothing usable.
+    #[test]
+    fn only_the_agents_hooks_report_a_question_and_only_for_its_own_tab() {
+        let got = Arc::new(Mutex::new(Vec::new()));
+        let seen = got.clone();
+        let r = rig(
+            move |op| {
+                if let CtlOp::HookQuestion { tab, question } = op {
+                    seen.lock().unwrap().push((tab.clone(), question.clone()));
+                }
+                Ok(json!({}))
+            },
+            false,
+            FILES,
+        );
+        let report = json!({"kind": "permission", "tool": "Bash\u{200b}", "detail": "ls\n-la", "tab": "tab-2"});
+        r.d.call(&agent_in_tab(), Method::ConvoQuestion, report.clone())
+            .unwrap();
+        assert_eq!(
+            got.lock().unwrap().as_slice(),
+            [(
+                "tab-1".to_string(),
+                crate::pending_question::HookQuestion::Permission {
+                    tool: "Bash".into(),
+                    detail: Some("ls -la".into()),
+                }
+            )]
+        );
+        let e =
+            r.d.call(
+                &plugin(Some("tab-1"), &[Permission::Convo, Permission::Tabs]),
+                Method::ConvoQuestion,
+                report.clone(),
+            )
+            .unwrap_err();
+        assert_eq!(e.code, code::FORBIDDEN);
+        let e =
+            r.d.call(
+                &agent_in_tab(),
+                Method::ConvoQuestion,
+                json!({"kind": "permission"}),
+            )
+            .unwrap_err();
+        assert_eq!(e.code, code::BAD_PARAMS);
+        // An agent with no tab has nothing to report on.
+        assert!(
+            r.d.call(&ctx(None, Grant::agent()), Method::ConvoQuestion, report)
+                .is_err()
+        );
+        assert_eq!(got.lock().unwrap().len(), 1);
     }
 
     #[test]
@@ -5279,6 +5887,141 @@ mod tests {
         }
     }
 
+    /// Rules 1400 and 1401: `usage.report` takes the tab from the caller's token, vets the numbers on the call
+    /// thread, and is answered only for a tab's own token: the app's UI is turned away, and a call with no tab is
+    /// `no_tab`.
+    #[test]
+    fn usage_report_is_vetted_and_only_a_tabs_own_token_sends_it() {
+        type Seen = (
+            String,
+            crate::usage_feed::Report,
+            crate::usage_feed::ContextNews,
+        );
+        let seen: Arc<Mutex<Vec<Seen>>> = Arc::new(Mutex::new(Vec::new()));
+        let got = seen.clone();
+        let r = rig(
+            move |op| {
+                if let CtlOp::UsageReport {
+                    tab,
+                    report,
+                    context,
+                } = op
+                {
+                    got.lock().unwrap().push((tab.clone(), *report, *context));
+                }
+                Ok(json!({}))
+            },
+            false,
+            FILES,
+        );
+        assert!(r.d.capabilities().contains(&Method::UsageReport));
+        let now = crate::usage_feed::unix_now();
+        r.d.call(
+            &agent_in_tab(),
+            Method::UsageReport,
+            json!({"five_hour": {"used": 162, "resets_at": now + 600}, "context": 41, "tab": "someone-else"}),
+        )
+        .unwrap();
+        let first = seen.lock().unwrap()[0].clone();
+        assert_eq!(
+            first.0,
+            agent_in_tab().tab.unwrap(),
+            "the token's tab, never the call's"
+        );
+        assert_eq!(first.1.five_hour.map(|l| l.used), Some(100.0));
+        assert_eq!(first.1.weekly, None);
+        // The context is the tab's own, apart from the limits (rules 1418 and 1531).
+        assert_eq!(first.2, crate::usage_feed::ContextNews::Used(41.0));
+        let ui = ctx(Some("tab-1"), Grant::Ui);
+        assert_eq!(
+            code_of(r.d.call(&ui, Method::UsageReport, json!({}))),
+            code::FORBIDDEN
+        );
+        let tabless = ctx(None, Grant::agent());
+        assert_eq!(
+            code_of(r.d.call(&tabless, Method::UsageReport, json!({}))),
+            code::NO_TAB
+        );
+        assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
+    /// Rule 1463: an agy report is its own op, never a Claude one; only the quota and the plan are taken.
+    #[test]
+    fn an_agy_report_never_lands_on_claude() {
+        let seen: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let got = seen.clone();
+        let r = rig(
+            move |op| {
+                got.lock().unwrap().push(match op {
+                    CtlOp::UsageReport { .. } => "claude".to_string(),
+                    CtlOp::AgyReport { usage, .. } => {
+                        format!("agy {} {:?}", usage.limits.len(), usage.plan.as_deref())
+                    }
+                    _ => "other".to_string(),
+                });
+                Ok(json!({}))
+            },
+            false,
+            FILES,
+        );
+        r.d.call(
+            &agent_in_tab(),
+            Method::UsageReport,
+            json!({"provider": "agy", "plan_tier": "Pro", "email": "a@b", "five_hour": {"used": 5, "resets_at": 1},
+                "quota": {"gemini-5h": {"remaining_fraction": 0.5}}}),
+        )
+        .unwrap();
+        r.d.call(
+            &agent_in_tab(),
+            Method::UsageReport,
+            json!({"provider": "codex"}),
+        )
+        .unwrap();
+        assert_eq!(
+            code_of(r.d.call(
+                &agent_in_tab(),
+                Method::UsageReport,
+                json!({"provider": "x"})
+            )),
+            code::BAD_PARAMS
+        );
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec!["agy 1 Some(\"Pro\")".to_string()]
+        );
+    }
+
+    /// Rule 1604: `accounts.login` is the token's tab's, takes no value, and is refused to everything without a tab's
+    /// token.
+    #[test]
+    fn a_login_is_asked_only_by_a_tabs_own_token() {
+        let seen: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let got = seen.clone();
+        let r = rig(
+            move |op| {
+                if let CtlOp::AccountLogin { tab } = op {
+                    got.lock().unwrap().push(tab.clone());
+                }
+                Ok(json!({"result": "opening"}))
+            },
+            false,
+            FILES,
+        );
+        assert!(r.d.capabilities().contains(&Method::AccountsLogin));
+        let a = r.d.call(&agent_in_tab(), Method::AccountsLogin, json!({}));
+        assert_eq!(a.unwrap(), json!({"result": "opening"}));
+        assert_eq!(
+            code_of(r.d.call(&agent_in_tab(), Method::AccountsLogin, json!({"tab": "x"}))),
+            code::BAD_PARAMS
+        );
+        let ui = ctx(Some("tab-1"), Grant::Ui);
+        assert_eq!(
+            code_of(r.d.call(&ui, Method::AccountsLogin, json!({}))),
+            code::FORBIDDEN
+        );
+        assert_eq!(*seen.lock().unwrap(), ["tab-1"]);
+    }
+
     /// Rule 1268: what the person marked in the panel (the quiet context) goes to the tab's own agent only. A plugin or
     /// the app asking with `context` gets the plain state.
     #[test]
@@ -5318,6 +6061,91 @@ mod tests {
         let seen = seen.lock().unwrap().clone();
         assert_eq!(seen[0], "context");
         assert!(seen[1..].iter().all(|s| *s == "state"), "{seen:?}");
+    }
+
+    /// The agent's `browser_state` tool (`"tool": true`) is a call of its turn and pulses the glow; a hook's call (no
+    /// `tool`), a plugin's or the app's own never is.
+    #[test]
+    fn only_the_agents_browser_state_tool_is_a_turn_call() {
+        let seen: Arc<Mutex<Vec<bool>>> = Arc::new(Mutex::new(Vec::new()));
+        let got = seen.clone();
+        let r = rig(
+            move |op| {
+                if let CtlOp::PanelState { tool, .. } = op {
+                    got.lock().unwrap().push(*tool);
+                }
+                Ok(json!({"open": false}))
+            },
+            false,
+            FILES,
+        );
+        let tool = json!({"tool": true});
+        r.d.call(&agent_in_tab(), Method::PanelState, tool.clone())
+            .unwrap();
+        r.d.call(&agent_in_tab(), Method::PanelState, json!({}))
+            .unwrap();
+        r.d.call(&agent_in_tab(), Method::PanelState, json!({"tool": 1}))
+            .unwrap();
+        let _ = r.d.call(
+            &plugin(Some("tab-1"), &[Permission::Tabs]),
+            Method::PanelState,
+            tool.clone(),
+        );
+        let _ =
+            r.d.call(&ctx(Some("tab-1"), Grant::Ui), Method::PanelState, tool);
+        let seen = seen.lock().unwrap().clone();
+        assert!(seen[0], "{seen:?}");
+        assert!(seen[1..].iter().all(|t| !*t), "{seen:?}");
+    }
+
+    /// Only the agent's own open and navigate (`browser.*` or `panel.open` web) are calls of its turn (they pulse the
+    /// page's glow); a plugin's `browser.open` or `browser.navigate` is not.
+    #[test]
+    fn only_the_agents_open_and_navigate_are_turn_calls() {
+        let seen: Arc<Mutex<Vec<(&'static str, bool)>>> = Arc::new(Mutex::new(Vec::new()));
+        let got = seen.clone();
+        let r = rig(
+            move |op| {
+                match op {
+                    CtlOp::BrowserOpen { agent, .. } => got.lock().unwrap().push(("open", *agent)),
+                    CtlOp::BrowserNavigate { agent, .. } => {
+                        got.lock().unwrap().push(("navigate", *agent));
+                    }
+                    _ => {}
+                }
+                Ok(json!({"url": "x"}))
+            },
+            false,
+            FILES,
+        );
+        let open = json!({"url": "https://a.example/"});
+        let nav = json!({"action": "reload"});
+        let web = json!({"kind": "web", "url": "https://a.example/"});
+        r.d.call(&agent_in_tab(), Method::BrowserOpen, open.clone())
+            .unwrap();
+        r.d.call(&agent_in_tab(), Method::BrowserNavigate, nav.clone())
+            .unwrap();
+        r.d.call(&agent_in_tab(), Method::PanelOpen, web.clone())
+            .unwrap();
+        let p = plugin(Some("tab-1"), &[Permission::Browser, Permission::Panel]);
+        r.d.call(&p, Method::BrowserOpen, open).unwrap();
+        r.d.call(&p, Method::BrowserNavigate, nav).unwrap();
+        // A plugin's `panel.open` web never reaches the page at all: a mod opens only its own panel.
+        assert_eq!(
+            code_of(r.d.call(&p, Method::PanelOpen, web)),
+            code::FORBIDDEN
+        );
+        let seen = seen.lock().unwrap().clone();
+        assert_eq!(
+            seen,
+            [
+                ("open", true),
+                ("navigate", true),
+                ("open", true),
+                ("open", false),
+                ("navigate", false),
+            ]
+        );
     }
 
     #[test]

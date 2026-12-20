@@ -1,4 +1,9 @@
 crates/flare-term/bundled/** binary
+# Raw terminal output recorded from Claude Code (rule 1570): the bytes as the pty gave them.
+crates/flare-term/tests/fixtures/claude_box/*.raw binary
+# The same from Codex and Antigravity (agy).
+crates/flare-term/tests/fixtures/codex_box/*.raw binary
+crates/flare-term/tests/fixtures/agy_box/*.raw binary
 docs/theme-sample.txt -text
 # The Claude Code plugin's hook (rule 58) is a batch file: cmd reads it line by line and is only
 # reliable with CRLF, whatever the checkout's own setting is.
@@ -11,3 +16,5 @@ assets/mermaid/mermaid.min.js -text
 # The Android agent helper (built by tools/android-agent/build.py; its hash is checked byte for byte).
 *.jar binary
 assets/three/viewer.js -text
+# The PawnIO module the CPU temperature helper loads (its SHA-256 is pinned byte for byte).
+*.bin binary

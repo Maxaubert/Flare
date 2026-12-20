@@ -775,13 +775,15 @@ const SIZED: [(&str, usize); 18] = [
     ("tabmark.slint", 7),
     // The fourth is the New tab arrow: `sidebar_new_tab_arrow_draws_at_full_size_at_every_scale`.
     ("sidebar.slint", 4),
-    ("menus.slint", 4),
+    // The fifth is the tick of a menu row's tick box (rule 1520): `menu_tick_draws_at_full_size_at_every_scale`.
+    ("menus.slint", 5),
     ("start.slint", 1),
     ("find.slint", 1),
     ("app.slint", 1),
     ("update.slint", 1),
-    ("dictation_pill.slint", 1),
-    ("dictation_widget.slint", 1),
+    // The chip's clipboard and struck mic share one (`kept_draws_the_clipboard_and_error_the_struck_mic_with_a_failed_edge`)
+    // and the check is the other (`done_draws_the_check_whole_after_450_ms`), ui_tests/dictation_chip.rs.
+    ("tape_chip.slint", 2),
     // The third is "Open in" (rule 1388): `the_launchers_glyphs_and_open_in_draw_at_full_size_at_every_scale`.
     ("panel.slint", 3),
     // The Layers glyph and a row's icon (rule 1384), the same test.
@@ -790,6 +792,10 @@ const SIZED: [(&str, usize); 18] = [
     ("decor.slint", 1),
     // The notice's close cross (rule 1275): `the_plugin_notices_close_cross_draws_at_full_size_at_every_scale`.
     ("plugin_notice.slint", 1),
+    // The dial's track and arc, and the checklist's tick (rules 1405, 1406):
+    // `ui_tests::quick_view::the_dials_and_the_box_tick_draw_at_full_size_at_every_scale`.
+    // The account menu's check (rule 1534): `ui_tests::quick_view::the_account_menus_check_draws_at_full_size_at_every_scale`.
+    ("quick_view.slint", 4),
 ];
 
 /// The hairline rules: straight rules or the sidebar's corner arcs, not glyphs, with no size test.

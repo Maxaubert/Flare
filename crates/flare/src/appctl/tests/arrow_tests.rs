@@ -81,6 +81,7 @@ fn up(f: &Fx, slot: &Slot) -> String {
     let rx = ask(
         f,
         CtlOp::BrowserOpen {
+            agent: true,
             tab: id.clone(),
             url: PAGE.into(),
         },
@@ -559,6 +560,7 @@ fn draw_arrow_starts_and_stops_from_the_more_menu() {
     let rx = ask(
         &f,
         CtlOp::BrowserOpen {
+            agent: true,
             tab: id.clone(),
             url: "about:blank".into(),
         },

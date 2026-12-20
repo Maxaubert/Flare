@@ -25,6 +25,9 @@ pub struct WheelContext {
     pub alt_screen: bool,
     pub alternate_scroll: bool,
     pub app_cursor: bool,
+    /// Shift is held: on the main screen the wheel moves the view even when a program owns the
+    /// mouse, as Shift gives the selection back (rules 156, 1710).
+    pub shift: bool,
 }
 
 /// `notches` > 0 is wheel up. `col` and `row` are the cell under the pointer.
@@ -53,6 +56,10 @@ fn step_action(
     }
     let up = notches > 0;
     let count = notches.unsigned_abs() as usize;
+    // Shift takes the wheel back on the main screen, where there is scrollback (rule 1710).
+    if ctx.shift && !ctx.alt_screen {
+        return WheelAction::ScrollView(notches * lines_per_step);
+    }
     if ctx.mouse != MouseTracking::None {
         if ctx.sgr_mouse {
             let button = if up { 64 } else { 65 };
@@ -123,7 +130,59 @@ mod tests {
             alt_screen: false,
             alternate_scroll: true,
             app_cursor: false,
+            shift: false,
         }
+    }
+
+    // Rule 1710: Shift+wheel on the main screen scrolls Flare's own view even when a program owns
+    // the mouse (AGY ignores wheel reports, so its question left the scrollback stuck).
+    #[test]
+    fn shift_wheel_scrolls_the_view_on_the_main_screen_even_when_a_program_owns_the_mouse() {
+        for sgr_mouse in [true, false] {
+            let owned = WheelContext {
+                mouse: MouseTracking::Vt200,
+                sgr_mouse,
+                shift: true,
+                ..ctx()
+            };
+            assert_eq!(wheel_action(1, &owned, 4, 9), WheelAction::ScrollView(3));
+            assert_eq!(wheel_action(-2, &owned, 4, 9), WheelAction::ScrollView(-6));
+            assert_eq!(
+                wheel_lines_action(2, &owned, 4, 9),
+                WheelAction::ScrollView(2)
+            );
+            assert_eq!(wheel_action(0, &owned, 4, 9), WheelAction::None);
+        }
+        let plain = WheelContext {
+            shift: true,
+            ..ctx()
+        };
+        assert_eq!(wheel_action(1, &plain, 0, 0), WheelAction::ScrollView(3));
+    }
+
+    // Rule 1710: the alternate screen has no scrollback, so Shift changes nothing there.
+    #[test]
+    fn shift_wheel_on_the_alt_screen_keeps_reports_and_arrows() {
+        let owned = WheelContext {
+            mouse: MouseTracking::Vt200,
+            sgr_mouse: true,
+            alt_screen: true,
+            shift: true,
+            ..ctx()
+        };
+        assert_eq!(
+            wheel_action(1, &owned, 4, 9),
+            WheelAction::Bytes(b"\x1b[<64;5;10M".to_vec())
+        );
+        let arrows = WheelContext {
+            alt_screen: true,
+            shift: true,
+            ..ctx()
+        };
+        assert_eq!(
+            wheel_action(-1, &arrows, 0, 0),
+            WheelAction::Bytes(b"\x1b[B\x1b[B\x1b[B".to_vec())
+        );
     }
 
     #[test]

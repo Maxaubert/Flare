@@ -15,7 +15,7 @@ fn def(id: &str) -> &'static RowDef {
 }
 
 /// The subtext of the log folder row while its path is not known.
-const FOLDER_UNKNOWN: &str = "Kept on this PC, never sent.";
+const FOLDER_UNKNOWN: &str = "Kept on this PC and never sent.";
 
 /// The Diagnostics page model: the verbose switch, the log folder and Mark a problem.
 pub fn build_diagnostics(env: &PageEnv<'_>) -> PageModel {
@@ -61,7 +61,10 @@ pub fn build_diagnostics(env: &PageEnv<'_>) -> PageModel {
     }
 }
 
-/// The About page model: the card, the version pill and the Slint badge. No update row.
+/// The credit for the live account switch (rule 1667; spec `2026-12-16-live-account-switch-design.md`, NOTICE).
+pub const HATS_CREDIT: &str = "Live account switching is based on Hats by Filip Sushko (github.com/zyuzka/hats), MIT licence.";
+
+/// The About page model: the card, the version pill, the Slint badge and the credit line. No update row.
 pub fn build_about(env: &PageEnv<'_>) -> PageModel {
     let (line_one, line_two) = about_lines(&env.version, &env.copyright);
     let version = plain_row(def("app-version"), Control::Pill(env.version.clone()));
@@ -78,6 +81,7 @@ pub fn build_about(env: &PageEnv<'_>) -> PageModel {
                 },
                 BlockModel::Row(version),
                 BlockModel::SlintBadge,
+                BlockModel::Note(HATS_CREDIT.to_string()),
             ],
         )],
     }
@@ -146,7 +150,7 @@ mod tests {
         with_env_fields("0.0.0", COPYRIGHT, diag(false, ""), false, |env| {
             let page = build_diagnostics(env);
             let r = row_of(&page, "diag-folder").expect("row");
-            assert_eq!(r.sub, "Kept on this PC, never sent.");
+            assert_eq!(r.sub, "Kept on this PC and never sent.");
             assert_eq!(r.buttons.len(), 1);
             assert_eq!(r.buttons[0].id, "open");
             assert_eq!(r.buttons[0].label, "Open folder");
@@ -186,7 +190,7 @@ mod tests {
             assert_eq!(page.sections.len(), 1);
             assert_eq!(page.sections[0].title, "");
             let blocks = &page.sections[0].blocks;
-            assert_eq!(blocks.len(), 3);
+            assert_eq!(blocks.len(), 4);
             match &blocks[0] {
                 BlockModel::AboutCard {
                     name,
@@ -207,6 +211,10 @@ mod tests {
                 other => panic!("second block is the version row, got {other:?}"),
             }
             assert!(matches!(blocks[2], BlockModel::SlintBadge));
+            match &blocks[3] {
+                BlockModel::Note(t) => assert_eq!(t, HATS_CREDIT),
+                other => panic!("the fourth block is the Hats credit, got {other:?}"),
+            }
         });
     }
 

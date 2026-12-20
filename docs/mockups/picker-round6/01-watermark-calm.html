@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Picker 01</title>
+<link rel="stylesheet" href="common.css">
+<style>
+/* Slint: outer Rectangle clip: true, radius 10; AppMark-path pair at 112 px, opacity 0.11, x/y pushed past the corner. */
+.v{width:256px;padding:6px}
+.v .wm{right:-26px;bottom:-40px;opacity:.11}
+.v .row{height:28px;padding:0 10px;gap:10px;border-radius:6px}
+.v .on{background:color-mix(in srgb,var(--accent) 14%,transparent)}
+.v .on .nm{font-weight:600}
+.v .on .dg{color:var(--accentink)}
+</style></head><body>
+<script src="art.js"></script>
+<script>
+window.VARIANT = { no: "01", name: "Watermark, calm", line: "Refined 10: a smaller two-tone flame in the theme's accent and accent-hi rises from the bottom right at 11 percent. Digit leads, picked row is a soft accent tint.",
+  render: H => `<div class="pk v"><span class="wm">${H.flame(112)}</span>${H.TABS.map(t => `<div class="row ${t.picked ? "on" : ""}">${H.dg(t)}${H.name(t)}</div>`).join("")}</div>` };
+</script>
+<script src="common.js"></script>
+</body></html>

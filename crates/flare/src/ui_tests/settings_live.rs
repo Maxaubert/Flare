@@ -18,8 +18,8 @@
 //!   open or not); the e2e `dictation` switches it on from the page and sees the engine start with
 //!   the page still in front.
 //!
-//! Rows Prism Terminal applies only later stay that way: the default shell and the exact status
-//! from Claude Code (new terminals), the folder for new tabs (the next new tab).
+//! Rows Prism Terminal applies only later stay that way: the default shell (new terminals), the
+//! folder for new tabs (the next new tab). Exact status from Claude Code has no row since 2026-12-04.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, VecDeque};
@@ -339,7 +339,10 @@ fn the_look_rows_change_the_window_while_settings_is_open() {
         f.still_open("the accent");
 
         let ground = f.theme().get_ground();
-        f.b().invoke_wall_pick("paper".into());
+        // The Theme menu's pick (rule 1751).
+        f.b()
+            .invoke_select_open_request("term-theme".into(), 600.0, 200.0, 200.0, 32.0);
+        f.b().invoke_select_chosen("paper".into());
         f.pump();
         // A dirty theme asks first; Discard lands the pick.
         if f.b().get_ask_open() {
@@ -443,6 +446,146 @@ fn the_diagnostics_rows_act_while_settings_is_open() {
     }
 }
 
+/// The drawn row with this id on the page in front, if any.
+fn drawn_row(f: &Fx, id: &str) -> Option<crate::SetRow> {
+    use slint::Model;
+    let sections = f.b().get_sections();
+    (0..sections.row_count())
+        .filter_map(|i| sections.row_data(i))
+        .flat_map(|s| {
+            let rows = s.rows;
+            (0..rows.row_count())
+                .filter_map(|j| rows.row_data(j))
+                .collect::<Vec<_>>()
+        })
+        .find(|r| r.id.as_str() == id)
+}
+
+/// Rule 1470 (Max, 2026-12-05): "Recent folders shown" is a stepper from 1 to 30 showing 5, and "Hide folders open in
+/// a tab" a switch that is off. The stepper's buttons and a typed number are stored clamped (words change nothing),
+/// the switch flips, and the page draws what is stored, all with Settings open. At 100% and 150%.
+/// `FLARE_SAVE_RECENT_PNG=<dir>` saves the Terminal page before and after.
+#[test]
+fn the_recent_folder_rows_apply_while_settings_is_open() {
+    use flare_settings::new_tab::{hide_open_folders, recent_shown};
+    for s in [1.0_f32, 1.5] {
+        let f = Fx::new(s);
+        f.page("terminal");
+        let save = |tag: &str| {
+            if let Ok(dir) = std::env::var("FLARE_SAVE_RECENT_PNG") {
+                let name = format!("settings-terminal-{tag}-{}.png", (s * 100.0) as u32);
+                f.h.render()
+                    .save_png(&std::path::Path::new(&dir).join(name))
+                    .unwrap();
+            }
+        };
+        let row = drawn_row(&f, "recent-shown").expect("the count row is drawn");
+        assert_eq!(row.kind, crate::SetKind::Stepper, "scale {s}");
+        assert_eq!((row.num, row.num_min, row.num_max), (5, 1, 30));
+        assert_eq!(row.label.as_str(), "Recent folders shown");
+        let hide = drawn_row(&f, "recent-hide-open").expect("the hide row is drawn");
+        assert_eq!(hide.kind, crate::SetKind::Switch);
+        assert!(!hide.on, "scale {s}: off by default");
+        save("default");
+
+        f.b().invoke_row_slide("recent-shown".into(), 6);
+        f.pump();
+        assert_eq!(recent_shown(&f.prefs), 6, "scale {s}: plus stores 6");
+        for (typed, kept) in [("12", 12), ("99", 30), ("abc", 30), ("0", 1), ("30", 30)] {
+            f.b().invoke_row_text("recent-shown".into(), typed.into());
+            f.pump();
+            assert_eq!(recent_shown(&f.prefs), kept, "scale {s}: typed {typed}");
+        }
+        assert_eq!(drawn_row(&f, "recent-shown").unwrap().num, 30);
+        f.switch("recent-hide-open", true);
+        assert!(hide_open_folders(&f.prefs), "scale {s}");
+        assert!(drawn_row(&f, "recent-hide-open").unwrap().on);
+        save("changed");
+        f.still_open("the recent folder rows");
+    }
+}
+
+/// Review of #370: the stepper drawn on the Terminal page, driven by the pointer and the keys. Every change draws the
+/// page again, so this holds that nothing is lost to the rebuild: a number typed without Enter is stored at once and
+/// survives a change on another row, the second key of "12" still lands in the field, and Space on the plus steps
+/// twice in a row. At 100% and 150%.
+#[test]
+fn the_recent_count_stepper_takes_clicks_and_keys_across_rebuilds() {
+    use flare_settings::new_tab::{hide_open_folders, recent_shown};
+    for s in [1.0_f32, 1.5] {
+        let f = Fx::new(s);
+        f.page("terminal");
+        // The shell list comes from a worker and adds the Default shell row above, which moves the stepper down: wait
+        // for it, so the clicks below land where the stepper stays.
+        let start = std::time::Instant::now();
+        while drawn_row(&f, "term-shell").is_none() {
+            assert!(
+                start.elapsed() < Duration::from_secs(20),
+                "scale {s}: the shell list never came"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+            f.pump();
+        }
+        // A drawn frame lays the page out, and the stepper reports where it landed.
+        let _ = f.h.render();
+        f.h.advance(0);
+        let (x, y) = (f.b().get_stepper_x(), f.b().get_stepper_y());
+        assert!(x > 0.0 && y > 0.0, "scale {s}: the stepper is at {x},{y}");
+        let mid = y + 16.0;
+        let (minus, field, plus) = (x + 16.0, x + 54.0, x + 108.0 - 16.0);
+        let type_keys = |keys: &str| {
+            for k in keys.chars() {
+                f.h.key_text(&k.to_string());
+                f.pump();
+            }
+        };
+
+        f.h.click(plus, mid);
+        f.pump();
+        assert_eq!(recent_shown(&f.prefs), 6, "scale {s}: plus");
+        f.h.click(minus, mid);
+        f.pump();
+        f.h.click(minus, mid);
+        f.pump();
+        assert_eq!(recent_shown(&f.prefs), 4, "scale {s}: minus twice");
+
+        // Type 12 with no Enter: each key lands in the field the rebuild made, and the number is stored at once.
+        f.h.click(field, mid);
+        f.pump();
+        f.h.key_with(false, true, "a");
+        f.pump();
+        type_keys("12");
+        assert_eq!(recent_shown(&f.prefs), 12, "scale {s}: typed 12");
+        // A change on another row draws the page again; 12 stays.
+        f.switch("recent-hide-open", true);
+        assert!(hide_open_folders(&f.prefs));
+        assert_eq!(
+            recent_shown(&f.prefs),
+            12,
+            "scale {s}: kept after the switch"
+        );
+        assert_eq!(drawn_row(&f, "recent-shown").unwrap().num, 12);
+
+        // Tab to the plus, then Space twice: the plus keeps the keys after each rebuild.
+        f.h.click(field, mid);
+        f.pump();
+        type_keys("\t  ");
+        assert_eq!(
+            recent_shown(&f.prefs),
+            14,
+            "scale {s}: Space twice on the plus"
+        );
+        // Shift+Tab back to the field, select all, and a big number is clamped.
+        f.h.key_with(true, false, "\t");
+        f.pump();
+        f.h.key_with(false, true, "a");
+        f.pump();
+        type_keys("99\n");
+        assert_eq!(recent_shown(&f.prefs), 30, "scale {s}: clamped");
+        f.still_open("the stepper");
+    }
+}
+
 /// The sweep's guard: every key a row stores and the look, the help panel and the dictation
 /// controller do not own reaches the tab view's own listener, so a row added later is live too.
 /// The owned keys are checked from the other side: the look keys are heard as a look change, and
@@ -491,5 +634,151 @@ fn every_other_row_key_reaches_the_main_window() {
     }
     // The help and dictation groups are named, so a key moved between owners is a deliberate edit.
     assert_eq!(flare_settings::help_prefs::HELP_KEYS.len(), 3);
-    assert_eq!(flare_dictation::prefs::KEYS.len(), 9);
+    assert_eq!(flare_dictation::prefs::KEYS.len(), 10);
+}
+
+/// Pumps until `done` (the accounts' workers answer through the queue).
+fn wait(f: &Fx, what: &str, done: impl Fn() -> bool) {
+    let end = std::time::Instant::now() + Duration::from_secs(5);
+    while !done() {
+        assert!(std::time::Instant::now() < end, "no {what} within 5 s");
+        std::thread::sleep(Duration::from_millis(5)); // sync-ok: test code only
+        f.pump();
+    }
+    f.pump();
+}
+
+/// Picks `label` in the row's own menu.
+fn pick_in_menu(f: &Fx, row: &str, label: &str) {
+    use slint::Model;
+    f.b()
+        .invoke_row_menu_request(row.into(), 600.0, 200.0, 24.0, 24.0);
+    f.pump();
+    let at = f
+        .b()
+        .get_row_menu_rows()
+        .iter()
+        .position(|r| r.label == label)
+        .unwrap_or_else(|| panic!("{label} in the menu of {row}"));
+    f.b().invoke_row_menu_picked(at as i32);
+    f.pump();
+}
+
+/// Rules 1600, 1601 and 1606, by the page's own controls: Remove on the default account in use asks, "Remove and sign
+/// out" signs out and the next account is in use; with Codex's only account gone its section says "No account" and
+/// adds one; a login two rows share is said. `FLARE_ACCOUNTS_SHOTS=<folder>` saves the three pictures.
+#[test]
+fn the_default_account_is_removed_from_the_page() {
+    use crate::accounts::{DEFAULT_ID, FakeIo};
+    use flare_settings::page::accounts::{EMPTY_PREFIX, REMOVE_BUTTON};
+    let shots = std::env::var("FLARE_ACCOUNTS_SHOTS")
+        .ok()
+        .map(std::path::PathBuf::from);
+    for s in [1.0_f32, 1.5] {
+        let f = Fx::new(s);
+        let shot = |name: &str| {
+            if let Some(dir) = &shots {
+                std::fs::create_dir_all(dir).expect("the folder"); // sync-ok: test code only
+                let pct = (s * 100.0) as u32;
+                f.h.render()
+                    .save_png(&dir.join(format!("{name}-{pct}.png")))
+                    .unwrap();
+            }
+        };
+        let io = Arc::new(FakeIo::sample(std::path::PathBuf::from("prof")));
+        let post: Post = {
+            let q = f.q.clone();
+            Arc::new(move |m| q.lock().unwrap().push_back(m))
+        };
+        let hub = Rc::new(RefCell::new(crate::accounts_page::AccountsHub::new(
+            io.clone(),
+            post,
+        )));
+        f.ctl.borrow_mut().set_accounts(hub.clone());
+        f._settings.borrow_mut().set_accounts(hub.clone());
+        hub.borrow().start();
+        f.page("accounts");
+        wait(&f, "read", || {
+            hub.borrow().loaded() && hub.borrow().signed_in("claude", DEFAULT_ID)
+        });
+        hub.borrow_mut().page_shown();
+        f._settings.borrow_mut().accounts_changed();
+        wait(&f, "check", || {
+            let rows = hub.borrow().info().rows;
+            rows.iter()
+                .all(|r| !matches!(r.status, crate::accounts::Status::Checking))
+        });
+        let plain = f.h.render();
+
+        let claude = format!("account:claude:{DEFAULT_ID}");
+        pick_in_menu(&f, &claude, "Remove account");
+        let asked = f.h.render();
+        assert!(
+            (0..asked.h).any(|y| (0..asked.w).any(|x| plain.px(x, y) != asked.px(x, y))),
+            "the question shows"
+        );
+        shot("settings-remove-default-question");
+        f.b()
+            .invoke_row_button(claude.as_str().into(), REMOVE_BUTTON.into());
+        wait(&f, "sign-out", || {
+            hub.borrow().store().claude.find(DEFAULT_ID).is_none()
+        });
+        assert!(io.calls().contains(&"sign-out claude".to_string()));
+        assert_eq!(hub.borrow().store().active_id("claude"), "3fa9c2d1");
+
+        let codex = format!("account:codex:{DEFAULT_ID}");
+        pick_in_menu(&f, &codex, "Remove account");
+        f.b()
+            .invoke_row_button(codex.as_str().into(), REMOVE_BUTTON.into());
+        wait(&f, "empty list", || hub.borrow().no_account("codex"));
+        shot("settings-no-account");
+
+        // The same login on two rows.
+        io.set_read("claude", "5be0a7c4", "work@company.com", "Pro");
+        hub.borrow_mut().forget_status("claude", "5be0a7c4");
+        hub.borrow_mut().page_shown();
+        wait(&f, "new read", || {
+            let rows = hub.borrow().info().rows;
+            rows.iter().any(|r| !r.note().is_empty())
+                && rows
+                    .iter()
+                    .all(|r| !matches!(r.status, crate::accounts::Status::Checking))
+        });
+        shot("settings-same-login");
+        // The line under the second row moves none of its columns: the logo stays level with the avatar, as in the first
+        // row (the avatars' light squares and Claude's orange logos, top to bottom, in their columns).
+        let img = f.h.render();
+        let middles = |x0: f32, x1: f32, is: &dyn Fn([u8; 4]) -> bool| {
+            let mut runs: Vec<(u32, u32)> = Vec::new();
+            for y in 0..img.h {
+                if !(f.h.phys(x0)..f.h.phys(x1)).any(|x| is(img.px(x, y))) {
+                    continue;
+                }
+                match runs.last_mut() {
+                    // The logo's thin rays leave gaps of a few px; two rows are 52 px apart.
+                    Some(r) if y - r.1 < f.h.phys(10.0) => r.1 = y,
+                    _ => runs.push((y, y)),
+                }
+            }
+            let mid = |r: &(u32, u32)| (r.0 + r.1) as f32 / 2.0;
+            runs.iter().map(mid).collect::<Vec<f32>>()
+        };
+        let avatars = middles(304.0, 328.0, &|p| p[..3].iter().all(|c| *c > 200));
+        let logos = middles(554.0, 568.0, &|p| {
+            crate::ui_harness::Frame::near(p, [217, 119, 87, 255], 12)
+        });
+        assert_eq!(logos.len(), 2, "scale {s}: {logos:?}");
+        // The first light run is the page's title.
+        for (a, l) in avatars.iter().skip(1).zip(&logos) {
+            assert!((a - l).abs() <= 2.0 * s, "scale {s}: {avatars:?} {logos:?}");
+        }
+
+        // Last: its sign-in tab comes to the front.
+        f.b()
+            .invoke_row_button(format!("{EMPTY_PREFIX}codex").into(), "add".into());
+        assert_eq!(hub.borrow().store().codex.adding.len(), 1, "Add account");
+        assert!(hub.borrow().no_account("codex"), "not before its sign-in");
+        crate::accounts::set_active_dir("claude", None);
+        crate::accounts::set_active_dir("codex", None);
+    }
 }

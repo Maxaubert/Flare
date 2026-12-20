@@ -14,7 +14,7 @@
 //! wears the brand exactly when the manifest has one, and the logo only with a logo; the card's Details button opens the
 //! sheet with a tile per permission and the facts, a dropdown opens on its tile; turning the agent tool off takes the
 //! tool from the agent and keeps the choice in `mods.json`, on gives it back; "Always allow" fills with no question
-//! and the sheet's warning says so; and no secret, value or choice is in a log.
+//! and its tile turns amber; and no secret, value or choice is in a log.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -25,7 +25,7 @@ use serde_json::{json, Value};
 
 use super::driver::{goto_page, open_settings, row};
 use super::input_b::{probe, prompt};
-use super::web::{channel_of, hello, launch_with, HOST, LOAD};
+use super::web::{channel_of, hello, HOST, LOAD};
 use crate::ctx::{App, Ctx, Launch};
 use crate::fake_fill_helper::{ACTION, ACTION_TITLE, CODE, PASS, TOOL, USER};
 use crate::tour::Tabs;
@@ -286,11 +286,9 @@ pub fn plugin_brand(ctx: &mut Ctx) -> Result<(), String> {
     Ok(())
 }
 
-/// `launch_with` with the light theme (the `paper` preset) when asked.
+/// `web::launch_with` with the tabs along the top (the tab menu is opened on the first tab's rectangle, which a tab in
+/// the sidebar does not have), and the light theme (the `paper` preset) when asked.
 fn launch(ctx: &mut Ctx, web: &Path, dpi: u32, light: bool) -> Result<App, String> {
-    if !light {
-        return launch_with(ctx, web, dpi, &[]);
-    }
     let alpha = ctx.ensure_world().alpha.clone();
     ctx.launch(Launch {
         renderer: Some("gpu"),
@@ -300,7 +298,12 @@ fn launch(ctx: &mut Ctx, web: &Path, dpi: u32, light: bool) -> Result<App, Strin
             "FLARE_E2E_WEB_ROOT".to_string(),
             web.to_string_lossy().into_owned(),
         )],
-        args: vec!["--theme".into(), "paper".into()],
+        args: if light {
+            vec!["--theme".into(), "paper".into()]
+        } else {
+            Vec::new()
+        },
+        tabs_along_the_top: true,
         ..Launch::default()
     })
 }
@@ -558,12 +561,10 @@ fn run(
             fs::read_to_string(profile.join("mods.json"))
                 .is_ok_and(|t| t.contains("\"fill\":\"always\""))
         });
-        let warned = sheet(app)["warnings"].as_str().is_some_and(|w| {
-            w.contains("Fills logins with no question") && !w.contains("after you approve")
-        });
+        // The amber tile is the sheet's only warning: its warning text went on 2026-11-08 (6fb22a6b).
         ctx.ok(
-            always && kept && tile_of(&sheet(app), "fill")["tone"] == json!(2) && warned,
-            format!("{pct}: Always allow is chosen, amber, kept with the switch, and the warning says so"),
+            always && kept && tile_of(&sheet(app), "fill")["tone"] == json!(2),
+            format!("{pct}: Always allow is chosen, amber, and kept with the switch"),
         );
         let call = agent_tool(&pipe, &token, "match");
         let answer = call.join().unwrap_or(Value::Null);

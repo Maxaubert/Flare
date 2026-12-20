@@ -2,6 +2,7 @@
 // SettingBlock.tsx. Rows take their height from Rust; nothing here measures a row to size itself.
 import { Theme, Px, SettingsInk, SettingsShape } from "../theme.slint";
 import { PluginLogo } from "../plugin_look.slint";
+import { TipKind } from "../tip.slint";
 
 // The 32 by 32 icon tile. `icon` is the SVG path data on a 24 unit box (settings icons.rs).
 export component SetIconTile inherits Rectangle {
@@ -31,7 +32,7 @@ export component SetIconTile inherits Rectangle {
 export component SetSubtext inherits Rectangle {
     in property <string> text;
     in property <bool> warn;
-    callback tip(string, length, length, length, length);
+    callback tip(string, length, length, length, length, TipKind);
     out property <bool> cut: probe.preferred-width > root.width + 0.5px;
     height: 16px;
     min-width: 0px;
@@ -54,9 +55,9 @@ export component SetSubtext inherits Rectangle {
     ta := TouchArea {
         changed has-hover => {
             if (self.has-hover && root.cut) {
-                root.tip(root.text, root.absolute-position.x, root.absolute-position.y, root.width, root.height);
+                root.tip(root.text, root.absolute-position.x, root.absolute-position.y, root.width, root.height, TipKind.name);
             } else if !self.has-hover {
-                root.tip("", 0px, 0px, 0px, 0px);
+                root.tip("", 0px, 0px, 0px, 0px, TipKind.icon);
             }
         }
     }
@@ -80,7 +81,7 @@ export component SetRowFrame inherits Rectangle {
     in property <float> flash;
     in property <bool> tap;
     callback tapped();
-    callback tip(string, length, length, length, length);
+    callback tip(string, length, length, length, length, TipKind);
 
     out property <length> label-x: text-col.absolute-position.x - root.absolute-position.x;
     out property <length> rule-x: root.after-block ? 0px : root.label-x;
@@ -137,7 +138,7 @@ export component SetRowFrame inherits Rectangle {
                 if root.sub != "": SetSubtext {
                     text: root.sub;
                     warn: root.warn;
-                    tip(a, b, c, d, e) => { root.tip(a, b, c, d, e); }
+                    tip(a, b, c, d, e, tk) => { root.tip(a, b, c, d, e, tk); }
                 }
             }
             @children
@@ -278,7 +279,7 @@ export component RowPreview inherits Window {
             tap: true;
             flash: root.flash;
             tapped => { root.taps += 1; }
-            tip(t, a, b, c, d) => { root.tip-count += 1; root.tip-text = t; }
+            tip(t, a, b, c, d, tk) => { root.tip-count += 1; root.tip-text = t; }
             VerticalLayout {
                 alignment: center;
                 Rectangle {
@@ -300,7 +301,7 @@ export component RowPreview inherits Window {
             icon: "M4 6h16v12H4z";
             label: "Folder";
             sub: "Pick the folder that new tabs open in.";
-            tip(t, a, b, c, d) => { root.tip-count += 1; root.tip-text = t; }
+            tip(t, a, b, c, d, tk) => { root.tip-count += 1; root.tip-text = t; }
         }
         r3 := SetRowFrame {
             x: 0px;

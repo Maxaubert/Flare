@@ -17,13 +17,14 @@ use crate::kv::PrefStore;
 use crate::look::{AgentColourState, AgentIndicator, LookStore};
 use crate::new_tab;
 use crate::page::appearance;
+use crate::quick_view;
 use crate::tab_layout;
 use crate::tab_switch;
 use crate::term_prefs;
 use crate::verb::DiagControlApi;
 use crate::window_colours::{
-    ACCENT, BACKGROUND, ColourPref, SECONDARY, read_window_colours, set_custom_window_colours,
-    set_window_edges_word,
+    ACCENT, BACKGROUND, ColourPref, SECONDARY, SURFACE, read_window_colours,
+    set_custom_window_colours, set_window_edges_word,
 };
 
 /// What the user did to a control.
@@ -61,12 +62,18 @@ pub enum AskAnswer {
 /// What the host must do beyond the store writes.
 #[derive(Debug, PartialEq)]
 pub enum Effect {
-    AskThemeSwitch { to: String },
+    AskThemeSwitch {
+        to: String,
+    },
     PickFolder,
     OpenDiagFolder,
     SetVerb(bool),
     Marked,
     Rebuild,
+    /// Custom in a window colour menu (theme menus, rule 1750): the full picker opens on that row.
+    OpenColourPicker {
+        row: String,
+    },
 }
 
 pub struct Ctx<'a> {
@@ -81,6 +88,7 @@ fn window_pref(row: &str) -> Option<&'static ColourPref> {
         "window-background" => Some(&BACKGROUND),
         "window-secondary" => Some(&SECONDARY),
         "window-accent" => Some(&ACCENT),
+        "window-surface" => Some(&SURFACE),
         _ => None,
     }
 }
@@ -125,9 +133,7 @@ pub fn apply(ctx: &Ctx, ev: Event) -> Vec<Effect> {
         }
         Event::WallPick { id } => wall_pick(ctx, id),
         Event::WallEdit { id } => {
-            let custom = ctx.look.custom();
-            let palette = palette_of(&id, custom.as_ref(), &ctx.look.theme_id());
-            ctx.look.set_draft(Some(with_ground_alpha(&palette)));
+            open_editor(ctx, &id);
             Vec::new()
         }
         Event::EditorSet { key, value } => {
@@ -163,9 +169,9 @@ pub fn apply(ctx: &Ctx, ev: Event) -> Vec<Effect> {
                         }
                         None => save_theme(ctx),
                     }
-                    ctx.look.land_theme(&id, false);
+                    switch_theme(ctx, &id);
                 }
-                (AskAnswer::Discard, Some(id)) => ctx.look.land_theme(&id, false),
+                (AskAnswer::Discard, Some(id)) => switch_theme(ctx, &id),
                 _ => {}
             }
             Vec::new()
@@ -188,15 +194,19 @@ fn switch(ctx: &Ctx, row: &str, on: bool) -> Vec<Effect> {
             ctx.diag.set_verbose(on);
             return vec![Effect::Rebuild];
         }
-        "agent-done-on" => agent_prefs::set_agent_done_on(p, on),
-        "agent-question-on" => agent_prefs::set_agent_question_on(p, on),
-        "agent-failed-on" => agent_prefs::set_agent_failed_on(p, on),
-        "agent-rainbow" => agent_prefs::set_agent_rainbow(p, on),
-        "agent-hooks" => agent_prefs::set_agent_hooks_on(p, on),
+        // Greyed with horizontal tabs (rule 1404): the stored choice stays as it was.
+        "quickview-on" if quick_view::quickview_switch_open(p) => {
+            quick_view::set_quickview_on(p, on)
+        }
+        "quickview-on" => {}
+        // The AIs in the quick view (provider tabs, rule 1469): the last tab shown cannot be hidden.
+        "quickview-ai-claude" | "quickview-ai-codex" | "quickview-ai-agy" => {
+            quick_view::set_ai_shown(p, &row["quickview-ai-".len()..], on);
+        }
         "taskbar-badge" => agent_prefs::set_taskbar_badge_on(p, on),
         "agent-guard" => agent_prefs::set_agent_guard(p, on),
+        "accounts-auto-switch" => agent_prefs::set_auto_switch_on(p, on),
         "agent-keys" => term_prefs::set_agent_keys(p, on),
-        "right-click-reports" => term_prefs::set_right_click_reports(p, on),
         "open-previews" => term_prefs::set_open_previews(p, on),
         "wrap-previews" => term_prefs::set_wrap_previews(p, on),
         "hover-thumbs" => term_prefs::set_hover_thumbs(p, on),
@@ -205,16 +215,60 @@ fn switch(ctx: &Ctx, row: &str, on: bool) -> Vec<Effect> {
         "dev-preview" => term_prefs::set_dev_preview(p, on),
         "notify-ask" => agent_prefs::set_notify_ask_on(p, on),
         "device-shutdown" => agent_prefs::set_device_shutdown_on_quit(p, on),
+        "git-info" => crate::sidebar::set_git_on(p, on),
+        // A tick of its list (rule 1532): greyed while the switch is off, so a press is ignored then.
+        id if id.starts_with("git-") => {
+            if crate::sidebar::git_on(p) {
+                crate::sidebar::set_git_tick(p, id, on);
+            }
+        }
         "help-enabled" => help_prefs::set_help_enabled(p, on),
+        "recent-hide-open" => new_tab::set_hide_open_folders(p, on),
         "term-caret-blink" => ctx.look.set_caret_blink(on),
         _ => {}
     }
     Vec::new()
 }
 
+/// The full editor on theme `id`: a draft of its palette.
+fn open_editor(ctx: &Ctx, id: &str) {
+    let custom = ctx.look.custom();
+    let palette = palette_of(id, custom.as_ref(), &ctx.look.theme_id());
+    ctx.look.set_draft(Some(with_ground_alpha(&palette)));
+}
+
+/// A pick in a window colour menu (rule 1750): Theme clears the row's pick, a named colour stores the colour it
+/// paints now, Custom asks the host for the full picker.
+fn colour_menu_pick(ctx: &Ctx, row: &str, option: &str) -> Vec<Effect> {
+    match option {
+        "theme" => colour_write(ctx, row, None),
+        "custom" => {
+            return vec![Effect::OpenColourPicker {
+                row: row.to_string(),
+            }];
+        }
+        id => {
+            let own = appearance::theme_colours(ctx.look, ctx.prefs);
+            let ground = appearance::named_ground(ctx.look, ctx.prefs, &own);
+            if let Some(v) = appearance::named_value(row, id, &ground) {
+                // A name that paints the theme's own colour is no pick: the row then follows the theme.
+                let same = appearance::own_of(row, &own)
+                    .is_some_and(|o| crate::window_colours::same_colour(&v, o));
+                colour_write(ctx, row, (!same).then_some(v.as_str()));
+            }
+        }
+    }
+    Vec::new()
+}
+
 fn choose(ctx: &Ctx, row: &str, option: &str) -> Vec<Effect> {
     let p = ctx.prefs;
+    if window_pref(row).is_some() {
+        return colour_menu_pick(ctx, row, option);
+    }
     match row {
+        // The Theme menu (rule 1751): over unsaved mark colours it asks first; the window picks stay (rule 1775).
+        "term-theme" => return wall_pick(ctx, option.to_string()),
         "tab-layout" => tab_layout::set_tab_layout_word(p, option),
         "tab-switch" => tab_switch::set_tab_switch_word(p, option),
         "window-edges" => set_window_edges_word(p, option),
@@ -242,8 +296,11 @@ fn choose(ctx: &Ctx, row: &str, option: &str) -> Vec<Effect> {
 }
 
 fn slide(ctx: &Ctx, row: &str, value: u32) {
-    if row == "term-font" {
-        ctx.look.set_font_pct(value);
+    match row {
+        "term-font" => ctx.look.set_font_pct(value),
+        // The stepper's new number (rule 1470), clamped to 1..=30 by the setter.
+        "recent-shown" => new_tab::set_recent_shown(ctx.prefs, value),
+        _ => {}
     }
 }
 
@@ -255,6 +312,10 @@ fn button_pressed(ctx: &Ctx, row: &str, button: &str) -> Vec<Effect> {
         }
         ("newtab-mode", "choose-folder") => vec![Effect::PickFolder],
         ("diag-folder", "open") => vec![Effect::OpenDiagFolder],
+        ("theme-edit", appearance::EDIT_BUTTON) => {
+            open_editor(ctx, &ctx.look.theme_id());
+            Vec::new()
+        }
         ("diag-mark", "mark") => {
             ctx.diag.mark();
             vec![Effect::Marked]
@@ -279,13 +340,48 @@ fn colour_write(ctx: &Ctx, row: &str, stored: Option<&str>) {
         if wanted == pref.get(ctx.prefs) {
             return;
         }
+        let named = named_dependents(ctx, row);
         pref.set(ctx.prefs, wanted.as_deref());
+        restore_named(ctx, named);
     } else if let Some(state) = agent_state(row) {
         if wanted.clone().unwrap_or_default() == ctx.look.agent_colour_choice(state) {
             return;
         }
         ctx.look
             .set_agent_colour(state, wanted.as_deref().unwrap_or(""));
+    }
+}
+
+/// The named Secondary and Surface picks measured on the ground a write to `row` changes (rule 1757): a Background or
+/// Accent write moves the ground, so each named pick is noted first and stored again on the new ground after. A pick
+/// that reads as Theme is noted too, so it is cleared and follows the theme. Custom picks stay as they are.
+fn named_dependents(ctx: &Ctx, row: &str) -> Vec<(&'static str, String)> {
+    if row != "window-background" && row != "window-accent" {
+        return Vec::new();
+    }
+    let own = appearance::theme_colours(ctx.look, ctx.prefs);
+    let ground = appearance::named_ground(ctx.look, ctx.prefs, &own);
+    [
+        ("window-secondary", &SECONDARY, own.secondary.as_str()),
+        ("window-surface", &SURFACE, own.surface.as_str()),
+    ]
+    .into_iter()
+    .filter_map(|(dep, pref, own)| {
+        let picked = pref.get(ctx.prefs).filter(|p| !p.is_empty())?;
+        let id = appearance::colour_pick(dep, Some(&picked), own, &ground);
+        (id != "custom").then_some((dep, id))
+    })
+    .collect()
+}
+
+/// Stores the noted named picks again on the ground in force now (rule 1757).
+fn restore_named(ctx: &Ctx, named: Vec<(&'static str, String)>) {
+    for (dep, id) in named {
+        if id == "theme" {
+            colour_write(ctx, dep, None);
+        } else {
+            colour_menu_pick(ctx, dep, &id);
+        }
     }
 }
 
@@ -296,12 +392,76 @@ fn save_theme(ctx: &Ctx) {
 }
 
 fn wall_pick(ctx: &Ctx, id: String) -> Vec<Effect> {
-    if ctx.look.pick_needs_ask() || appearance::extra_dirty(ctx.prefs, ctx.look) {
+    // The window colour picks stay across a switch (rule 1775), so only unsaved mark colours, which a preset
+    // still puts back to their defaults, ask first.
+    if ctx.look.pick_needs_ask() {
         *ctx.pending_pick.borrow_mut() = Some(id.clone());
         return vec![Effect::AskThemeSwitch { to: id }];
     }
-    ctx.look.land_theme(&id, false);
+    switch_theme(ctx, &id);
     Vec::new()
+}
+
+/// The window colour rows in the order their named colours depend on each other: an Accent tint, a Secondary and a
+/// Surface are measured on the Background and Accent in force.
+const COLOUR_ROWS: [&str; 4] = [
+    "window-background",
+    "window-accent",
+    "window-secondary",
+    "window-surface",
+];
+
+/// A theme switch that keeps the window colour picks (rule 1775). Each pick is read on the old theme first: one that
+/// reads as Theme is cleared (it follows the theme), a named pick is stored again as that name on the new theme's
+/// ground, and a Custom colour stays as set. A name that paints the new theme's own colour stores nothing.
+fn switch_theme(ctx: &Ctx, id: &str) {
+    let own = appearance::theme_colours(ctx.look, ctx.prefs);
+    let ground = appearance::named_ground(ctx.look, ctx.prefs, &own);
+    let noted: Vec<(&str, String)> = COLOUR_ROWS
+        .into_iter()
+        .filter_map(|row| {
+            let picked = window_pref(row)?.get(ctx.prefs).filter(|p| !p.is_empty())?;
+            let own = appearance::own_of(row, &own)?;
+            Some((
+                row,
+                appearance::colour_pick(row, Some(&picked), own, &ground),
+            ))
+        })
+        .collect();
+    for (row, pick) in &noted {
+        if pick == "theme"
+            && let Some(pref) = window_pref(row)
+        {
+            pref.set(ctx.prefs, None);
+        }
+    }
+    ctx.look.land_theme(id, false);
+    for (row, pick) in noted {
+        if pick != "theme" && pick != "custom" {
+            store_named(ctx, row, &pick);
+        }
+    }
+}
+
+/// Stores a named pick on the ground in force, measured afresh (the rows before it may have just moved it). Unlike
+/// `colour_menu_pick` it leaves the other rows alone: `switch_theme` stores each of them itself.
+fn store_named(ctx: &Ctx, row: &str, id: &str) {
+    let Some(pref) = window_pref(row) else { return };
+    let own = appearance::theme_colours(ctx.look, ctx.prefs);
+    let ground = appearance::named_ground(ctx.look, ctx.prefs, &own);
+    let Some(v) = appearance::named_value(row, id, &ground) else {
+        return;
+    };
+    let same =
+        appearance::own_of(row, &own).is_some_and(|o| crate::window_colours::same_colour(&v, o));
+    let stored = canonical_stored(Some(&v)).map(|c| {
+        if row == "window-background" {
+            opaque(&c, &c)
+        } else {
+            c
+        }
+    });
+    pref.set(ctx.prefs, if same { None } else { stored.as_deref() });
 }
 
 fn editor_set(ctx: &Ctx, key: &str, value: Option<&str>) {
@@ -325,7 +485,8 @@ fn editor_set(ctx: &Ctx, key: &str, value: Option<&str>) {
             let Some(i) = ANSI_KEYS.iter().position(|a| *a == k) else {
                 return;
             };
-            draft.ansi[i] = Some(colour.unwrap_or_else(|| "#888888".to_string()));
+            // None is Escape putting back a slot the draft never set: it stays unset (rule 1743).
+            draft.ansi[i] = colour;
         }
     }
     ctx.look.set_draft(Some(draft));
@@ -336,7 +497,7 @@ mod tests {
     use super::*;
     use crate::picker::CodeField;
     use crate::rows::{
-        APP_OPTIONS, DIAGNOSTICS_OPTIONS, DICTATION_OPTIONS, HELP_OPTIONS, MARK_OPTIONS, RowKind,
+        APP_OPTIONS, DIAGNOSTICS_OPTIONS, DICTATION_OPTIONS, HELP_OPTIONS, RowKind,
         TERMINAL_OPTIONS,
     };
     use crate::verb::FakeDiag;
@@ -399,6 +560,31 @@ mod tests {
     }
 
     const CUSTOM_JSON: &str = r##"{"bg":"#11111180","fg":"#eeeeee","cursor":"#ffffff","ansi":{}}"##;
+
+    /// Rule 1404: the quick view's switch is refused with horizontal tabs, so a press that slips past the greyed row
+    /// never changes the stored choice.
+    #[test]
+    fn the_quick_view_switch_changes_only_with_vertical_tabs() {
+        use crate::tab_layout::{TabLayout, set_tab_layout};
+        let r = Rig::new();
+        let flip = |on: bool| {
+            r.go(Event::Switch {
+                row: "quickview-on".into(),
+                on,
+            });
+        };
+        flip(false);
+        assert!(!quick_view::quickview_on(&r.prefs));
+        set_tab_layout(&r.prefs, TabLayout::Horizontal);
+        flip(true);
+        assert!(
+            !quick_view::quickview_on(&r.prefs),
+            "refused while horizontal"
+        );
+        set_tab_layout(&r.prefs, TabLayout::Vertical);
+        flip(true);
+        assert!(quick_view::quickview_on(&r.prefs));
+    }
 
     #[test]
     fn a_picked_agent_colour_is_a_change_to_save_and_back_is_clean() {
@@ -501,14 +687,105 @@ mod tests {
     }
 
     #[test]
-    fn a_clean_pick_lands_and_forgets_the_picked_window_colours() {
+    fn a_pick_lands_at_once_and_keeps_the_picked_window_colours() {
         let r = Rig::new();
         r.commit("window-accent", "#ff0000");
         r.save();
         assert!(!r.dirty());
         assert!(r.pick("dracula").is_empty());
         assert_eq!(r.look.theme_id(), "dracula");
-        assert_eq!(ACCENT.get(&r.prefs), None);
+        assert_eq!(ACCENT.get(&r.prefs).as_deref(), Some("#ff0000"));
+    }
+
+    fn menu(r: &Rig, row: &str, option: &str) {
+        r.go(Event::Choose {
+            row: row.into(),
+            option: option.into(),
+        });
+    }
+
+    /// The id the row's menu shows now.
+    fn reads(r: &Rig, row: &str) -> String {
+        let own = appearance::theme_colours(&r.look, &r.prefs);
+        let ground = appearance::named_ground(&r.look, &r.prefs, &own);
+        let picked = window_pref(row).and_then(|p| p.get(&r.prefs));
+        let own = appearance::own_of(row, &own).expect("a colour row");
+        appearance::colour_pick(row, picked.as_deref(), own, &ground)
+    }
+
+    /// Rule 1775: unsaved window picks ask nothing, and a switch keeps them.
+    #[test]
+    fn window_picks_over_a_switch_ask_nothing_and_stay() {
+        let r = Rig::new();
+        menu(&r, "window-accent", "teal");
+        r.commit("window-secondary", "#123456");
+        assert!(r.dirty());
+        assert!(r.pick("tokyonight").is_empty(), "no question");
+        assert_eq!(r.look.theme_id(), "tokyonight");
+        assert_eq!(reads(&r, "window-accent"), "teal");
+        assert_eq!(SECONDARY.get(&r.prefs).as_deref(), Some("#123456"));
+        assert!(r.dirty(), "the kept picks still light Save changes");
+    }
+
+    /// Rule 1775: a named pick keeps its name on the new theme, with the new theme's colour.
+    #[test]
+    fn named_picks_are_stored_again_on_the_new_theme() {
+        let r = Rig::new();
+        menu(&r, "window-background", "navy");
+        menu(&r, "window-accent", "plum");
+        menu(&r, "window-secondary", "accent-tint");
+        menu(&r, "window-surface", "raised");
+        let before = read_window_colours(&r.prefs);
+        r.pick("paper");
+        assert_eq!(r.look.theme_id(), "paper");
+        for (row, id) in [
+            ("window-background", "navy"),
+            ("window-accent", "plum"),
+            ("window-secondary", "accent-tint"),
+            ("window-surface", "raised"),
+        ] {
+            assert_eq!(reads(&r, row), id, "{row} keeps its name");
+        }
+        let after = read_window_colours(&r.prefs);
+        assert_ne!(
+            after.background, before.background,
+            "Navy on Paper is light"
+        );
+        assert_ne!(
+            after.surface, before.surface,
+            "Raised is measured on the new Background"
+        );
+        assert_eq!(after.accent, before.accent, "an Accent name is one colour");
+    }
+
+    /// Rule 1775: a Custom colour stays as set, byte for byte, even under a named Background that moves.
+    #[test]
+    fn custom_picks_stay_as_set_across_a_switch() {
+        let r = Rig::new();
+        menu(&r, "window-background", "navy");
+        r.commit("window-surface", "#2b3a4c");
+        r.commit("window-accent", "#e0e0e0");
+        r.pick("paper");
+        assert_eq!(SURFACE.get(&r.prefs).as_deref(), Some("#2b3a4c"));
+        assert_eq!(ACCENT.get(&r.prefs).as_deref(), Some("#e0e0e0"));
+        assert_eq!(reads(&r, "window-background"), "navy");
+    }
+
+    /// Rule 1775: a named pick that is the new theme's own colour stores nothing and reads Theme; a pick that read as
+    /// Theme follows the new theme.
+    #[test]
+    fn a_name_equal_to_the_new_themes_own_colour_reads_theme() {
+        let r = Rig::new();
+        r.pick("tokyonight");
+        menu(&r, "window-accent", "ember");
+        assert_eq!(reads(&r, "window-accent"), "ember");
+        r.pick("pt-default");
+        assert_eq!(ACCENT.get(&r.prefs), None, "Ember is Flare's own accent");
+        assert_eq!(reads(&r, "window-accent"), "theme");
+        menu(&r, "window-surface", "raised");
+        r.pick("tokyonight");
+        assert_eq!(reads(&r, "window-surface"), "raised");
+        assert_eq!(reads(&r, "window-accent"), "theme");
     }
 
     #[test]
@@ -588,15 +865,27 @@ mod tests {
     }
 
     #[test]
-    fn picking_custom_brings_back_its_kept_window_colours() {
+    fn picking_custom_fills_the_rows_with_no_pick_from_its_kept_colours() {
         let r = Rig::new();
         r.commit("window-accent", "#ff0000");
+        r.commit("window-secondary", "#222222");
         r.save();
         r.pick("dracula");
-        assert_eq!(ACCENT.get(&r.prefs), None);
+        assert_eq!(ACCENT.get(&r.prefs).as_deref(), Some("#ff0000"));
+        menu(&r, "window-accent", "theme");
+        r.commit("window-secondary", "#333333");
         r.pick("custom");
         assert_eq!(r.look.theme_id(), "custom");
-        assert_eq!(ACCENT.get(&r.prefs).as_deref(), Some("#ff0000"));
+        assert_eq!(
+            ACCENT.get(&r.prefs).as_deref(),
+            Some("#ff0000"),
+            "no pick: Custom's"
+        );
+        assert_eq!(
+            SECONDARY.get(&r.prefs).as_deref(),
+            Some("#333333"),
+            "a pick stays"
+        );
     }
 
     #[test]
@@ -640,7 +929,7 @@ mod tests {
         let d = r.look.draft().expect("draft");
         assert_eq!(d.bg, "#010203");
         assert_eq!(d.fg, "#fafafa");
-        assert_eq!(d.ansi[1].as_deref(), Some("#888888"));
+        assert_eq!(d.ansi[1], None, "an unset slot stays unset (rule 1743)");
         r.go(Event::EditorCancel);
         assert!(r.look.draft().is_none());
     }
@@ -684,7 +973,6 @@ mod tests {
         let r = Rig::new();
         let tables = [
             &TERMINAL_OPTIONS[..],
-            &MARK_OPTIONS[..],
             &DICTATION_OPTIONS[..],
             &HELP_OPTIONS[..],
             &DIAGNOSTICS_OPTIONS[..],
@@ -701,6 +989,8 @@ mod tests {
                 || def.id == "explorer-verb"
                 || def.id == "diag-verbose"
                 || def.id == "machines-sharing"
+                // The AIs in the quick view write one list (`set_ai_shown`), tested in `quick_view`.
+                || def.id.starts_with("quickview-ai-")
             {
                 continue;
             }
@@ -740,6 +1030,25 @@ mod tests {
             }),
             vec![Effect::PickFolder]
         );
+    }
+
+    /// Rule 1470: the stepper's number is stored clamped to 1..=30.
+    #[test]
+    fn the_recent_folder_count_is_stored_clamped() {
+        let r = Rig::new();
+        assert_eq!(new_tab::recent_shown(&r.prefs), 5);
+        for (sent, kept) in [(12, 12), (0, 1), (31, 30), (30, 30), (1, 1)] {
+            r.go(Event::Slide {
+                row: "recent-shown".into(),
+                value: sent,
+            });
+            assert_eq!(new_tab::recent_shown(&r.prefs), kept, "sent {sent}");
+        }
+        r.go(Event::Switch {
+            row: "recent-hide-open".into(),
+            on: true,
+        });
+        assert!(new_tab::hide_open_folders(&r.prefs));
     }
 
     #[test]

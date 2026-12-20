@@ -13,6 +13,9 @@ pub mod backend;
 #[cfg(target_os = "macos")]
 #[path = "macos/probe/mod.rs"]
 pub mod cef_probe;
+// The browsers' lives past their host (rule 1788): closing folders and the kept web panel browser.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub mod engines;
 pub mod fake;
 #[cfg(windows)]
 pub mod host;

@@ -8,6 +8,7 @@ import { Theme, Px, Motion } from "theme.slint";
 import { Glyphs } from "glyphs.slint";
 import { AppMarkColor } from "mark.slint";
 import { Place } from "types.slint";
+import { TipKind } from "tip.slint";
 
 // One row of the nav: a 16 px glyph, a name, an optional near-end text that takes the spare
 // width, an optional "Pinned" tag and an optional hint at the right (the key).
@@ -148,7 +149,7 @@ export component StartScreen inherits Rectangle {
     callback place-picked(string);
     callback settings();
     callback github();
-    callback tip(string, length, length, length, length); // a place row's full path
+    callback tip(string, length, length, length, length, TipKind); // a place row's full path
 
     // Where the New row landed (logical px); the tests read the nav from it.
     out property <length> new-y: new-row.absolute-position.y;
@@ -231,7 +232,7 @@ export component StartScreen inherits Rectangle {
                 pinned: p.pinned;
                 activated => { root.place-picked(p.path); }
                 hovered(h) => {
-                    root.tip(h ? p.path : "", self.absolute-position.x, self.absolute-position.y, self.width, self.height);
+                    root.tip(h ? p.path : "", self.absolute-position.x, self.absolute-position.y, self.width, self.height, TipKind.name);
                 }
             }
 
@@ -320,7 +321,7 @@ export component StartScreenPreview inherits Window {
     callback place-picked(string);
     callback settings();
     callback github();
-    callback tip(string, length, length, length, length);
+    callback tip(string, length, length, length, length, TipKind);
 
     sc := StartScreen {
         width: root.width;
@@ -334,6 +335,6 @@ export component StartScreenPreview inherits Window {
         place-picked(p) => { root.place-picked(p); }
         settings => { root.settings(); }
         github => { root.github(); }
-        tip(a, b, c, d, e) => { root.tip(a, b, c, d, e); }
+        tip(a, b, c, d, e, tk) => { root.tip(a, b, c, d, e, tk); }
     }
 }

@@ -3,11 +3,17 @@
 //! Port of Prism Terminal's `core/shared/settingsCopy.ts`. Settings copy is plain words: letters,
 //! digits, spaces, commas and full stops only. A subtext is at most eight words and names no key.
 //! The one row that breaks the word limit on purpose is Flare hotkeys (Max's own words, rule 1262).
+//! Since 2026-12-18 (rule 1741) a subtext also has no comma and no dash and is at most
+//! `SUB_MAX_CHARS` long (Max: "I'm not a fan of commas in descriptions of settings").
 
 /// A subtext is ONE short line: at most this many words.
 pub const SUB_MAX_WORDS: usize = 8;
 
-/// Plain copy: an ASCII letter or digit, a space, a comma or a full stop.
+/// A subtext is at most this many characters, so it stays one short line (rule 1741).
+pub const SUB_MAX_CHARS: usize = 70;
+
+/// Plain copy: an ASCII letter or digit, a space, a comma or a full stop. A subtext is held to more
+/// (`sub_problem`): no comma there.
 fn is_plain(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == ' ' || c == ',' || c == '.'
 }
@@ -71,6 +77,21 @@ pub fn copy_problem(text: &str) -> Option<String> {
     text.split(|c: char| !is_word_char(c))
         .find(|w| is_key_name(w))
         .map(|w| format!("names a key: {w}"))
+}
+
+/// What is wrong with the words under a row (any subtext the Settings window draws), or None
+/// (rule 1741): a comma, an en or em dash, or more than `SUB_MAX_CHARS` characters. Unlike
+/// `copy_problem` this checks only these, so a drawn sub such as a path or a reason may hold
+/// other symbols.
+pub fn sub_problem(text: &str) -> Option<String> {
+    if text.contains(',') {
+        return Some(format!("has a comma: {text}"));
+    }
+    if text.contains(['\u{2013}', '\u{2014}']) {
+        return Some(format!("has a dash: {text}"));
+    }
+    let n = text.chars().count();
+    (n > SUB_MAX_CHARS).then(|| format!("is {n} characters, over {SUB_MAX_CHARS}: {text}"))
 }
 
 /// Whether a subtext runs past `SUB_MAX_WORDS`.
@@ -267,7 +288,7 @@ mod tests {
     const ROWS: &str = include_str!("rows.rs");
 
     /// The Flare hotkeys row's subtext, Max's own words (2026-11-14, rule 1262): longer than eight on purpose.
-    const FLARE_HOTKEYS_SUB: &str = "Text box keys in agent prompts, and spare keys for tabs.";
+    const FLARE_HOTKEYS_SUB: &str = "Text box keys for agent prompts and spare tab keys.";
 
     /// Every settings source file under `crates/flare/ui/settings`, except `help_panel.slint`
     /// (its words are Prism Terminal's help panel copy, ported verbatim, not settings copy).
@@ -354,6 +375,16 @@ mod tests {
     }
 
     #[test]
+    fn a_sub_with_a_comma_a_dash_or_too_many_characters_is_refused() {
+        assert_eq!(sub_problem("Kept on this PC and never sent."), None);
+        assert!(sub_problem("Kept on this PC, never sent.").is_some());
+        assert!(sub_problem("Fast \u{2014} and accurate.").is_some());
+        assert!(sub_problem("Fast \u{2013} and accurate.").is_some());
+        assert_eq!(sub_problem(&"a".repeat(SUB_MAX_CHARS)), None);
+        assert!(sub_problem(&"a".repeat(SUB_MAX_CHARS + 1)).is_some());
+    }
+
+    #[test]
     fn a_label_is_checked_for_symbols_only() {
         assert_eq!(label_problem("Tab width"), None);
         assert_eq!(label_problem("Exact status from Claude Code"), None);
@@ -380,6 +411,7 @@ mod tests {
         }
         for t in subs.iter().cloned().chain(settings_descriptions(ROWS)) {
             assert_eq!(copy_problem(&t), None, "subtext {t}");
+            assert_eq!(sub_problem(&t), None, "subtext {t}");
         }
     }
 
@@ -423,6 +455,11 @@ mod tests {
             for t in subs.iter().chain(settings_descriptions(src).iter()) {
                 if copy_problem(t).is_some() {
                     problems.push(format!("{name}: {t}"));
+                }
+            }
+            for t in subs.iter().chain(settings_descriptions(src).iter()) {
+                if let Some(p) = sub_problem(t) {
+                    problems.push(format!("{name}: {p}"));
                 }
             }
             for t in &subs {

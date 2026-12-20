@@ -24,9 +24,9 @@ pub const LIMITED_TEXT: &str = "This model doesn't support all languages.";
 /// The title of the GPU row's Disable button.
 pub const GPU_OFF_TITLE: &str = "Turns GPU acceleration off and frees 675 MB of disk space.";
 /// The GPU row's note after the engine fell back to the CPU for this session.
-pub const GPU_FELL_BACK: &str = "It could not start, the CPU is used.";
+pub const GPU_FELL_BACK: &str = "It could not start. Flare uses the CPU.";
 /// The mode row's sub while the key is a toggle.
-const TOGGLE_SUB: &str = "One press starts, the next stops.";
+pub(crate) const TOGGLE_SUB: &str = "One press starts and the next one stops.";
 /// The id of the GPU pack in the store's status list.
 pub const GPU_PACK_ID: &str = "gpu-pack";
 
@@ -91,6 +91,8 @@ pub struct Prefs {
     /// The active model's id, `""` when none was chosen.
     pub model: String,
     pub anywhere: bool,
+    /// The chip's look: `blob`, `lava` or `pill` (rule 1690).
+    pub look: String,
 }
 
 impl Default for Prefs {
@@ -105,6 +107,7 @@ impl Default for Prefs {
             sounds: true,
             model: String::new(),
             anywhere: true,
+            look: "blob".to_string(),
         }
     }
 }
@@ -279,12 +282,14 @@ fn listening_rows(d: &DictationData) -> Vec<BlockModel> {
         name: "System default".to_string(),
         face: String::new(),
         vendor: String::new(),
+        ..Default::default()
     }];
     mic_options.extend(d.mics.iter().map(|(id, name)| Opt {
         id: id.clone(),
         name: name.clone(),
         face: String::new(),
         vendor: String::new(),
+        ..Default::default()
     }));
     // A saved microphone that is not listed (unplugged, or the listing has not arrived) reads as System default,
     // as PT's MicField does: the select draws only the option whose id equals the value.
@@ -331,6 +336,7 @@ fn listening_rows(d: &DictationData) -> Vec<BlockModel> {
                         name: name.to_string(),
                         face: String::new(),
                         vendor: String::new(),
+                        ..Default::default()
                     })
                     .collect(),
             },
@@ -356,7 +362,46 @@ fn while_rows(d: &DictationData) -> Vec<BlockModel> {
             switch_row(def("dictation-sounds"), d.prefs.sounds),
             on,
         )),
+        BlockModel::Row(dimmed(look_row(d), on)),
     ]
+}
+
+/// The look the chip wears while you dictate (rule 1690): the swelling blob, Lava, the Living pill or one of the round 5
+/// looks, in `flare_dictation::tape::ChipLook::ALL`'s order. A value the list does not know reads as the blob.
+pub const LOOKS: [(&str, &str); 9] = [
+    ("blob", "Swelling blob"),
+    ("lava", "Lava"),
+    ("pill", "Living pill"),
+    ("triad", "Triad"),
+    ("duotone", "Duotone"),
+    ("obsidian", "Obsidian"),
+    ("halo", "Halo"),
+    ("beads", "Beads"),
+    ("ring", "Breathing ring"),
+];
+
+fn look_row(d: &DictationData) -> RowModel {
+    let value = if LOOKS.iter().any(|(id, _)| *id == d.prefs.look) {
+        d.prefs.look.clone()
+    } else {
+        "blob".to_string()
+    };
+    plain_row(
+        def("dictation-look"),
+        Control::Select {
+            value,
+            options: LOOKS
+                .iter()
+                .map(|(id, name)| Opt {
+                    id: id.to_string(),
+                    name: name.to_string(),
+                    face: String::new(),
+                    vendor: String::new(),
+                    ..Default::default()
+                })
+                .collect(),
+        },
+    )
 }
 
 /// The media pause switch: off and dimmed, with the reason as its sub, where the system cannot pause (macOS).
@@ -452,7 +497,7 @@ pub fn gpu_row(d: &DictationData) -> GpuRow {
 fn anywhere_row(d: &DictationData) -> RowModel {
     let on = d.prefs.enabled;
     let mut row = RowModel {
-        row_tip: "Press the dictation key with any app in front. A widget shows what you say, then lets you pick a Claude session with a click or its number. Not in windows run as administrator.".to_string(),
+        row_tip: "Press the dictation key with any app in front. A widget shows your words and lets you pick a Claude session. Not in windows run as administrator.".to_string(),
         ..switch_row(def("dictation-anywhere"), d.prefs.anywhere && on)
     };
     if let Some(problem) = d
@@ -521,11 +566,14 @@ mod tests {
                 accent: String::new(),
                 background: String::new(),
                 secondary: String::new(),
+                surface: String::new(),
             },
             agent_colours: [String::new(), String::new(), String::new()],
             face_of,
             mods: None,
             machines: None,
+            temp_helper: None,
+            accounts: None,
         };
         f(&env)
     }
@@ -644,6 +692,84 @@ mod tests {
         out
     }
 
+    /// Rule 1690: the look row sits in While dictating with the nine looks; a stored value it does not know reads as
+    /// the blob, and it dims with dictation off like its neighbours.
+    #[test]
+    fn the_look_row_offers_every_look() {
+        with_env(true, |env| {
+            for (stored, shown) in [
+                ("blob", "blob"),
+                ("lava", "lava"),
+                ("pill", "pill"),
+                ("triad", "triad"),
+                ("duotone", "duotone"),
+                ("obsidian", "obsidian"),
+                ("halo", "halo"),
+                ("beads", "beads"),
+                ("ring", "ring"),
+                ("sun", "blob"),
+                ("", "blob"),
+            ] {
+                let mut d = data(true);
+                d.prefs.look = stored.to_string();
+                let s = sections(env, &d);
+                let while_ids: Vec<&str> = s
+                    .iter()
+                    .find(|x| x.id == "while")
+                    .unwrap()
+                    .blocks
+                    .iter()
+                    .filter_map(|b| match b {
+                        BlockModel::Row(r) => Some(r.id),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(
+                    while_ids,
+                    [
+                        "dictation-pause-media",
+                        "dictation-sounds",
+                        "dictation-look"
+                    ]
+                );
+                let row = rows(&s)
+                    .into_iter()
+                    .find(|r| r.id == "dictation-look")
+                    .unwrap();
+                assert_eq!(row.label, "Dictation look");
+                match &row.control {
+                    Control::Select { value, options } => {
+                        assert_eq!(value, shown, "{stored}");
+                        let names: Vec<&str> = options.iter().map(|o| o.name.as_str()).collect();
+                        assert_eq!(
+                            names,
+                            [
+                                "Swelling blob",
+                                "Lava",
+                                "Living pill",
+                                "Triad",
+                                "Duotone",
+                                "Obsidian",
+                                "Halo",
+                                "Beads",
+                                "Breathing ring"
+                            ]
+                        );
+                    }
+                    other => panic!("not a select: {other:?}"),
+                }
+                assert!(!row.off);
+            }
+            let s = sections(env, &data(false));
+            let row = rows(&s)
+                .into_iter()
+                .find(|r| r.id == "dictation-look")
+                .unwrap();
+            assert!(row.off, "dims with dictation off");
+        });
+        assert_eq!(Prefs::default().look, "blob");
+    }
+
     #[test]
     fn the_cards_come_in_pt_order_then_from_any_app() {
         with_env(true, |env| {
@@ -722,7 +848,7 @@ mod tests {
             let some = sections(env, &d);
             let master = rows(&some)[0];
             assert!(!master.warn);
-            assert_eq!(master.sub, "Speech to text on this PC, never sent.");
+            assert_eq!(master.sub, "Speech to text that stays on this PC.");
         });
     }
 
@@ -733,7 +859,7 @@ mod tests {
             let off = sections(env, &data(false));
             let master = rows(&off)[0];
             assert!(!master.warn);
-            assert_eq!(master.sub, "Speech to text on this PC, never sent.");
+            assert_eq!(master.sub, "Speech to text that stays on this PC.");
         });
     }
 

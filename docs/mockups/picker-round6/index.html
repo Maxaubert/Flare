@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Dictation picker, round 6: variations and combinations</title>
+<link rel="stylesheet" href="common.css">
+<style>
+body{overflow:auto}
+.wrap{max-width:680px;margin:64px auto;padding:22px 26px;border-radius:12px;background:rgba(18,19,21,.66);color:#eceef0}
+h1{font:600 18px/1.3 var(--ui);margin:0 0 4px}
+p{margin:0 0 16px;color:#c4c8cc;font-size:13px}
+h2{font:600 12.5px var(--ui);color:#dfe2e5;margin:18px 0 4px}
+ol{margin:0;padding:0;list-style:none}
+li{display:flex;gap:12px;align-items:baseline;padding:7px 0;border-top:1px solid rgba(255,255,255,.08)}
+li:first-child{border-top:0}
+li span.n{font:500 12px var(--ui);font-variant-numeric:tabular-nums;color:#9ea3a8;width:20px;flex:none}
+li a{font:600 13.5px var(--ui);color:#fff;text-decoration:none;flex:none;width:200px}
+li a:hover{text-decoration:underline;text-underline-offset:3px}
+li a:focus-visible{outline:2px solid #fff;outline-offset:2px;border-radius:3px}
+li em{font-style:normal;color:#b9bdc2;font-size:12.5px}
+</style></head><body>
+<nav class="seg" aria-label="Theme" id="seg"></nav>
+<div class="wrap">
+  <h1>Which tab gets the words: round 6</h1>
+  <p>Variations of the three you picked (flame watermark, flame cursor, agent marks) and their combinations. No status at all: every tab can take the words. The flame, the watermark and the outlines all take the theme's colours; switch theme in the corner to see Tokyo Night turn them blue.</p>
+  <div id="groups"></div>
+</div>
+<script>
+const Q = new URLSearchParams(location.search);
+const theme = ["dark", "light", "tokyonight"].includes(Q.get("theme")) ? Q.get("theme") : "dark";
+const GROUPS = [
+  ["Flame watermark", [
+    ["01-watermark-calm", "Watermark, calm", "Smaller two-tone flame, bottom right, 11 percent. Digit leads."],
+    ["02-watermark-tilt", "Watermark, tilted left", "Bigger flame leaning in from the bottom left, 8 percent. Digit on the right."]]],
+  ["Flame cursor", [
+    ["03-flame-cursor-still", "Flame cursor, two-tone", "The two-tone flame takes the picked row's digit. Still."],
+    ["04-flame-cursor-flicker", "Flame cursor, flickers", "Flame on the right in the digit's place, with a very slight flicker."]]],
+  ["Agent marks", [
+    ["05-agent-marks-brand", "Agent marks, brand colours", "Agents in their own colours. Accent outline on the pick."],
+    ["06-agent-marks-tinted", "Agent marks, theme-tinted", "Same layout, every mark in the theme's icon colour."]]],
+  ["Combinations", [
+    ["07-watermark-cursor", "Watermark + flame cursor", "Faint flame behind, small flame on the pick."],
+    ["08-marks-cursor-brand", "Marks + flame cursor, brand", "Brand-coloured agents; the flame takes the picked digit."],
+    ["09-watermark-marks-tinted", "Watermark + marks, tinted", "Tinted agents over a large faint flame from the right edge."],
+    ["10-all-three-calm", "All three, calm", "Tinted agents, small watermark, breathing flame cursor."],
+    ["11-all-three-brand-on-pick", "All three, brand on the pick", "Marks are tinted until picked, then show their own colours."]]],
+];
+document.getElementById("groups").innerHTML = GROUPS.map(([h, items]) => `<h2>${h}</h2><ol>` + items.map(([f, n, d]) =>
+  `<li><span class="n">${f.slice(0, 2)}</span><a href="${f}.html?theme=${theme}">${n}</a><em>${d}</em></li>`).join("") + `</ol>`).join("");
+document.getElementById("seg").innerHTML = [["dark", "PT Default"], ["light", "Peach (light)"], ["tokyonight", "Tokyo Night"]].map(([k, n]) =>
+  `<a href="?theme=${k}" aria-current="${k === theme}">${n}</a>`).join("");
+</script>
+</body></html>

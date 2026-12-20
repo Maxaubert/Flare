@@ -148,7 +148,7 @@ impl AppCtl {
     }
 
     /// Whether the plugin's live grant holds `p`.
-    fn plugin_holds(&self, plugin: &str, p: Permission) -> bool {
+    pub(super) fn plugin_holds(&self, plugin: &str, p: Permission) -> bool {
         self.mods.as_ref().is_some_and(|m| {
             matches!(
                 m.hub().grant_of_mod(plugin),
@@ -278,6 +278,8 @@ impl AppCtl {
     /// A plugin stopped: its share of the sessions starts afresh, and a tab nobody listens to is no longer followed.
     pub(super) fn sessions_plugin_off(&mut self, plugin: &str) {
         self.sessions.forget_plugin(plugin);
+        // A form answer it was typing stops here, logged (rule 1511).
+        self.sweep_form_runs(Some(plugin));
     }
 
     /// `session.read` on the UI thread: where the tab's Claude session is filed (the call's thread reads it).
@@ -311,6 +313,7 @@ impl AppCtl {
         enter: bool,
         generation: u64,
     ) -> Result<Value, CtlError> {
+        self.sweep_form_runs(None);
         if !self.is_shell_tab(&tab) {
             return Err(CtlError::new(code::NO_TAB, "that tab is closed"));
         }
@@ -321,6 +324,8 @@ impl AppCtl {
                 "typing into a terminal needs the input permission",
             ));
         }
+        self.form_not_running(&tab)?;
+        self.flare_not_typing(&tab)?;
         let Some(h) = self.handle_of(&tab) else {
             return Err(CtlError::new(
                 code::UNAVAILABLE,
@@ -338,6 +343,7 @@ impl AppCtl {
                     plugin,
                     tab,
                     generation,
+                    send: None,
                 })));
             };
             if let Err(e) = std::thread::Builder::new()
@@ -357,6 +363,8 @@ impl AppCtl {
         if !self.is_shell_tab(tab)
             || self.plugin_still_on(plugin, generation).is_err()
             || !self.plugin_holds(plugin, Permission::Input)
+            || self.form_not_running(tab).is_err()
+            || self.flare_not_typing(tab).is_err()
         {
             return;
         }
