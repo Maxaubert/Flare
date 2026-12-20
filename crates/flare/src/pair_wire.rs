@@ -420,6 +420,31 @@ mod tests {
         assert!(recv(&mut [0u8, 0, 0, 1, b'{'].as_slice()).is_err());
     }
 
+    /// The keys split from one shared secret, as fixed bytes computed outside Flare (RFC 5869 with Python's `hmac`): a
+    /// new hkdf or sha2 that gave others could not pair with a Flare already installed.
+    #[test]
+    fn the_pairing_keys_are_the_same_bytes_in_every_version() {
+        let shared: Vec<u8> = (0u8..32).collect();
+        let k = keys_of(&shared);
+        let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
+        assert_eq!(
+            hex(&k.confirm_viewer),
+            "1944f3af084913afac021588489102885f3777876534eb0c62aa2023db0d14e5"
+        );
+        assert_eq!(
+            hex(&k.confirm_host),
+            "3fe9300defed117016dbcd66abc9eddafc83f74c05b7841e75bfdec276a47a8d"
+        );
+        assert_eq!(
+            hex(&k.seal_viewer),
+            "f8d5404521013b8a123e74ec300b531c8a8137a45db3e45ae9f94a4930bc77d3"
+        );
+        assert_eq!(
+            hex(&k.seal_host),
+            "8c263a719a34eeafe24f992f8c8a99f7a2c460d6a2dc106c39eca65054328e11"
+        );
+    }
+
     #[test]
     fn a_code_is_six_digits_shown_in_two_threes() {
         assert_eq!(code_digits("482 913").as_deref(), Some("482913"));
