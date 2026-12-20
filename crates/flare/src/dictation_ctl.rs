@@ -2065,15 +2065,12 @@ impl Dict {
         // The tab in front asks a question: its words wait (or, for agy behind its gate, were copied). The widget says
         // so; no view follows here, so the end the paste left is cleared.
         if let Some(end) = self.paste_end.take() {
-            let (message, warn) = if end == EndKind::Quiet {
-                (flare_dictation::held::toast::HELD, false)
-            } else {
-                (flare_dictation::held::toast::AGY_GATE, true)
+            // Copied words: the widget gives the reason the window's toast just gave.
+            let (message, warn) = match &self.held_flash {
+                Some(flash) if end != EndKind::Quiet => flash.clone(),
+                _ => (flare_dictation::held::toast::HELD.to_string(), false),
             };
-            return self.svc_on(SvcEvent::Note {
-                message: message.into(),
-                warn,
-            });
+            return self.svc_on(SvcEvent::Note { message, warn });
         }
         if !had {
             self.svc_on(SvcEvent::Pasted(false));
@@ -5292,6 +5289,24 @@ mod tests {
         assert!(r.d.held_now().is_empty());
         assert_eq!(*r.host.copies.borrow(), ["fix it "]);
         assert_eq!(r.d.view.held_note, "Can't type into agy yet. Copied.");
+        assert_eq!(r.d.paste_end, Some(EndKind::Kept));
+    }
+
+    /// A Claude that asks before its session is known (its hooks off) has nobody to hold for: the words are copied once,
+    /// never pasted into the question.
+    #[test]
+    fn an_asking_claude_with_no_session_copies_the_words_and_types_nothing() {
+        let mut r = Rig::on_with_model(true);
+        *r.host.tabs.borrow_mut() = vec![SendTab {
+            session: None,
+            ..asking("t1", "Web")
+        }];
+        r.d.paste("t1", "fix it ");
+        assert!(r.host.pastes.borrow().is_empty(), "nothing at the question");
+        assert!(r.host.writes.borrow().is_empty());
+        assert!(r.d.held_now().is_empty());
+        assert_eq!(*r.host.copies.borrow(), ["fix it "]);
+        assert_eq!(r.d.view.held_note, "Question still open. Words copied.");
         assert_eq!(r.d.paste_end, Some(EndKind::Kept));
     }
 

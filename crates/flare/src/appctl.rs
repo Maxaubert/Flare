@@ -3064,7 +3064,8 @@ impl AppCtl {
         Arc::clone(&self.deps.term.clip_port)
     }
 
-    /// The tabs as the dictation send rules see them: the hub's, each named as the strip names it.
+    /// The tabs as the dictation send rules see them: the hub's, each named as the strip names it. A Claude whose screen
+    /// shows a question the mark has not seen yet asks all the same (rule 1798).
     pub(crate) fn dictation_tabs(&self) -> Vec<flare_dictation::route::SendTab> {
         let strip: Vec<(String, String)> = self
             .model
@@ -3074,7 +3075,16 @@ impl AppCtl {
             .map(|t| t.id.clone())
             .zip(self.model.labels())
             .collect();
-        self.hub.send_tabs_named(&strip)
+        let mut tabs = self.hub.send_tabs_named(&strip);
+        for t in &mut tabs {
+            if t.agent.as_deref() == Some("claude")
+                && t.state.as_deref() != Some("question")
+                && self.claude_asks_on_screen(&t.id)
+            {
+                t.state = Some("question".into());
+            }
+        }
+        tabs
     }
 
     /// The live terminal of a tab (dictation pastes through it; window flow tests send keys through it).

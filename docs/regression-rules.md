@@ -9162,3 +9162,15 @@ stays on the safe side (hold, refuse or copy, never type). Held by `codex_and_ag
 `a_pick_of_an_agy_tab_is_copied_while_its_gate_is_shut` (`service.rs`) and
 `an_asking_agy_tab_behind_its_gate_copies_the_words_at_once` (`dictation_ctl.rs`). Source: Max, 2026-12-15 (Q1: every
 agent tab is listed; Q10: agy rows stay listed and copy until the gate is proven).
+
+1798. **Dictation reads Claude's screen for a question; the tab's mark alone does not decide.** The mark comes from the
+hooks and from a watch that settles first, so a question can be on the screen while the tab still reads as working or
+idle, and a send with no prompt box to read ends in a timed Enter: that Enter would answer it. So `AppCtl::dictation_tabs`
+gives a local Claude tab the state `question` when `claude_asks_on_screen` says so (the watch, a question or permission
+box, or the account dialog of rule 1623, even with an old prompt box above it). It only ever adds the state. Every check
+of rules 182 and 1650 reads the tabs through it: the pick, the look at held words, the paste inside the window, and the
+check right before the Enter. A remote tab keeps the host's mark. An asking Claude whose session is not known has nobody
+to hold for, so words dictated inside the window are copied ("Question still open. Words copied."), never pasted into
+the question. Held by `dictation_sees_a_question_on_claudes_screen_before_the_mark_does`
+(`ui_tests/agent_flows/stage7_flows.rs`) and `an_asking_claude_with_no_session_copies_the_words_and_types_nothing`
+(`dictation_ctl.rs`). Source: the open note in the review of PR #414, closed while merging it, 2026-12-20.

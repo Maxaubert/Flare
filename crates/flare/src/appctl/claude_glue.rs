@@ -28,6 +28,22 @@ pub(crate) struct ClaudeAsk {
 }
 
 impl AppCtl {
+    /// Claude's screen in this local tab shows something an Enter would answer: a question or permission box, or the
+    /// account dialog (an old prompt box can still stand above that one, rule 1623). Read whatever the mark says, a
+    /// working tab included: dictation asks here right before it types (rule 1798). A remote tab has the host's mark.
+    pub(crate) fn claude_asks_on_screen(&self, id: &str) -> bool {
+        if self.hub.is_remote(id) {
+            return false;
+        }
+        if self.hub.question_up(id) {
+            return true;
+        }
+        self.handle_of(id).is_some_and(|h| {
+            flare_agent::question::account_mismatch_dialog(&h.screen_tail(ACCOUNT_DIALOG_ROWS))
+                || flare_agent::question::looks_like_question(&h.question_rows())
+        })
+    }
+
     /// What the rows know of one tab, read now.
     pub(crate) fn claude_facts(&self, id: &str) -> TabFacts {
         let tab = self.model.state.tabs.iter().find(|t| t.id == id);
