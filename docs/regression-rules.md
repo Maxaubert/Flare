@@ -9320,3 +9320,12 @@ prompt box included. Held by `a_plugin_never_types_beside_flares_own_command` (`
 `dictation_waits_for_a_typed_compact_and_for_a_panel_that_changed` (`remote_control_tests.rs`) and
 `a_remote_control_screen_is_up_whatever_its_rows_say` (`flare-agent`). Source: the review of the joined branch,
 2026-12-20.
+
+1801. **An agent's `.cmd` shim that PowerShell starts with arguments is that agent.** PowerShell runs `claude C` as
+`cmd.exe /c ""C:\npm\claude.cmd" C"`: one pair of quotes around the whole line, which cmd.exe takes off. Read as plain
+quoting, that pair turned the inner quotes inside out, `claude.cmd C` was one word, and the poll saw no agent: an image
+on Ctrl+V sent ^V, Shift+Enter submitted, and Ctrl+D and Ctrl+C reached an idle agent. A shim whose own child is a
+`claude.exe` or a `node` with the package path was still found by that child. `detect::without_cmd_quotes` takes the pair
+off, only after a `cmd` program and its `/c` or `/k`. Held by
+`a_shim_powershell_runs_with_arguments_is_still_an_agent` (`flare-agent`) and the e2e scenario `imagePaste`. Source: the
+scenario failed since the stricter matching of 2026-10-23 (b2131c2b); found 2026-12-20.
