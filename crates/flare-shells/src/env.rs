@@ -26,10 +26,12 @@ pub const PLUGIN_DIRS_SEP: &str = if cfg!(windows) { ";" } else { ":" };
 /// sets the switch instead of answering, so every shell gets it `on` unless the user set it already.
 pub const AGY_STATUS_VAR: &str = "AGY_CLI_OSC7501";
 /// Variables that name another session; a shell in a Flare tab never inherits them.
-pub const SESSION_MARKERS: [&str; 12] = [
+pub const SESSION_MARKERS: [&str; 13] = [
     "CLAUDECODE",
     "CLAUDE_CODE_CHILD_SESSION",
     "CLAUDE_CODE_SESSION_ID",
+    // Set while that session is on Remote Control: a Flare started from it would read every tab as on (rule 1799).
+    "CLAUDE_CODE_BRIDGE_SESSION_ID",
     "CLAUDE_CODE_ENTRYPOINT",
     "CLAUDE_CODE_EXECPATH",
     "CLAUDE_CODE_MESSAGING_SOCKET",
@@ -422,6 +424,7 @@ mod tests {
                     "CLAUDE_CODE_SESSION_ID",
                     "9fa24458-8fe5-4386-81d3-58cd302bee2d",
                 ),
+                ("CLAUDE_CODE_BRIDGE_SESSION_ID", "cse_x"),
                 ("CLAUDE_CODE_MESSAGING_SOCKET", "\\\\.\\pipe\\cc-msg-abc"),
                 ("CLAUDE_CODE_MESSAGING_TOKEN", "secret"),
                 ("CODEX_COMPANION_SESSION_ID", "x"),
@@ -437,6 +440,7 @@ mod tests {
             "CLAUDECODE",
             "CLAUDE_CODE_CHILD_SESSION",
             "CLAUDE_CODE_SESSION_ID",
+            "CLAUDE_CODE_BRIDGE_SESSION_ID",
             "CLAUDE_CODE_MESSAGING_SOCKET",
             "CLAUDE_CODE_MESSAGING_TOKEN",
             "CODEX_COMPANION_SESSION_ID",

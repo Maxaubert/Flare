@@ -92,7 +92,12 @@ export struct MenuRow { label: string, hint: string, icon: string, filled-icon: 
                         // The keys' way through the menu (rule 1724), each the target row's index PLUS ONE, 0 for none (so a
                         // row built with defaults goes nowhere): the next and the previous row of its level that is not
                         // greyed (wrapping), and a flyout row's first child that is not greyed. Set by `link_menu_rows`.
-                        nav-down: int, nav-up: int, nav-in: int }
+                        nav-down: int, nav-up: int, nav-in: int,
+                        // A tick box in the icon slot (rule 1520): 0 none, 1 empty, 2 ticked, 3 half, 4 working (a
+                        // spinner), 5 failed (an error border).
+                        check: int,
+                        // The hint's ink: 0 plain (dim), 1 progress (accent), 2 error.
+                        hint-tone: int }
 
 export struct OverflowRow { id: string, label: string, folder: string, needs: bool, loading: bool, settings: bool,
                             mark-state: int, mark-color: color, agent: int }

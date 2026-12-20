@@ -93,6 +93,7 @@ mod pulse_watch;
 mod quick_drag;
 mod quick_items;
 mod quiet_context;
+mod remote_control;
 mod remote_convo;
 mod remote_files;
 mod remote_folder;

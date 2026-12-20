@@ -775,7 +775,8 @@ const SIZED: [(&str, usize); 18] = [
     ("tabmark.slint", 7),
     // The fourth is the New tab arrow: `sidebar_new_tab_arrow_draws_at_full_size_at_every_scale`.
     ("sidebar.slint", 4),
-    ("menus.slint", 4),
+    // The fifth is the tick of a menu row's tick box (rule 1520): `menu_tick_draws_at_full_size_at_every_scale`.
+    ("menus.slint", 5),
     ("start.slint", 1),
     ("find.slint", 1),
     ("app.slint", 1),

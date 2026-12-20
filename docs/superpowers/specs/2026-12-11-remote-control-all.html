@@ -1,0 +1,379 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Flare: Claude Remote Control for all tabs, 8 takes</title>
+<style>
+:root{
+  --ground:#171717; --secondary:#0d0d0d; --text:#dedacf; --soft:#c2bfb5; --dim:#929089; --dim2:#716f6a;
+  --line:#ffffff17; --divider:#ffffff12; --hover:#ffffff0f; --control:#1e1e1d; --pressed:#3d3c39;
+  --accent:#fe8f34; --accent-hi:#f6a25b; --on-accent:#0b0b0f; --track:#5e5c59; --flat:#1f1f1e;
+  --ok:#52c27a; --err:#ff8a8d; --clawd:#d77757; --side-dim:#959390;
+}
+*{box-sizing:border-box}
+body{margin:0;background:#0b0b0b;color:var(--text);font:13px/1.4 "Segoe UI",system-ui,sans-serif}
+header{max-width:1000px;margin:0 auto;padding:22px 20px 6px}
+h1{font:600 17px "Segoe UI";margin:0 0 6px}
+.intro{color:var(--soft);font-size:12.5px;margin:0 0 4px;max-width:900px}
+.intro b{color:var(--text)}
+.legend{display:flex;flex-wrap:wrap;gap:14px;margin:10px 0 0;font-size:11.5px;color:var(--soft)}
+.legend span{display:inline-flex;align-items:center;gap:6px}
+.picks{position:sticky;top:0;z-index:50;background:#0b0b0bee;border-bottom:1px solid var(--line);padding:10px 20px}
+.picks .in{max-width:1000px;margin:0 auto;display:flex;align-items:center;gap:10px;font-size:12.5px}
+.picks output{font:600 12.5px "Cascadia Mono",Consolas,monospace;color:var(--accent-hi)}
+.btn{height:28px;padding:0 12px;border-radius:3px;background:var(--control);border:1px solid var(--divider);color:var(--text);font:600 12px "Segoe UI";cursor:pointer}
+.btn:hover{background:#2a2a29}
+.btn.on{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
+.var{max-width:1000px;margin:26px auto 0;padding:0 20px}
+.vhead{display:flex;align-items:center;gap:10px;margin:0 0 4px}
+.num{width:24px;height:24px;border-radius:12px;background:var(--pressed);display:grid;place-items:center;font:600 12px "Segoe UI";flex:none}
+.var.picked .num{background:var(--accent);color:var(--on-accent)}
+.vt{font:600 13.5px "Segoe UI"}
+.vhead .btn{margin-left:auto}
+.desc{font-size:12px;color:var(--soft);margin:0 0 4px 34px}
+.uses{font-size:11.5px;color:var(--dim);margin:0 0 8px 34px}
+.uses b{color:var(--soft);font-weight:600}
+
+/* the window */
+.win{position:relative;background:var(--ground);border:1px solid #2a2a29;border-radius:8px;overflow:hidden;height:430px;display:flex}
+.side{width:224px;background:var(--secondary);padding:8px 0;flex:none;display:flex;flex-direction:column;gap:4px;position:relative}
+.card{position:relative;margin:0 8px;height:46px;border-radius:8px;background:rgba(222,218,207,.03);display:flex;align-items:center;overflow:visible;cursor:default}
+.card:hover{background:rgba(222,218,207,.06)}
+.card.act{background:rgba(246,162,91,.14)}
+.band{width:46px;height:46px;border-radius:8px 0 0 8px;background:rgba(222,218,207,.05);display:grid;place-items:center;flex:none;position:relative}
+.band svg.ag{width:18px;height:18px}
+.names{flex:1;min-width:0;padding:0 6px 0 10px}
+.lab{font-size:13px;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.card.act .lab{font-weight:600}
+.fol{font-size:11.5px;color:var(--side-dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:flex;align-items:center;gap:4px}
+.end{display:flex;align-items:center;gap:6px;padding-right:8px;flex:none}
+.ring{width:14px;height:14px;border-radius:50%;border:1.5px solid var(--track);border-top-color:var(--accent);animation:sp 1s linear infinite}
+@keyframes sp{to{transform:rotate(360deg)}}
+.sidefoot{margin-top:auto;padding:6px 8px 0}
+.newtab{height:30px;border-radius:6px;display:flex;align-items:center;gap:8px;padding:0 10px;color:var(--soft);font-size:12.5px}
+.main{flex:1;min-width:0;display:flex;flex-direction:column}
+.term{flex:1;padding:14px 16px;font:12.5px/1.55 "Cascadia Mono",Consolas,monospace;color:var(--soft);overflow:hidden}
+.term .hdr{color:var(--dim);margin-bottom:8px}
+.term .p{color:var(--dim2)}
+.log{border-top:1px solid var(--line);padding:8px 14px;font-size:11.5px;color:var(--soft);min-height:52px;background:rgba(222,218,207,.02)}
+.log div:first-child{color:var(--text)}
+.ctl{display:flex;gap:8px;align-items:center;margin:8px 0 0;flex-wrap:wrap}
+.ctl .hint{font-size:11.5px;color:var(--dim)}
+
+/* the top strip */
+.stripcap{font-size:11.5px;color:var(--dim);margin:10px 0 4px 2px}
+.strip{height:36px;background:var(--ground);border:1px solid #2a2a29;border-radius:6px;display:flex;overflow:visible;position:relative}
+.stab{width:118px;height:100%;display:flex;align-items:center;gap:8px;padding:0 8px 0 10px;color:var(--dim);font-size:12px;position:relative;flex:none;border-right:1px solid var(--divider)}
+.stab:hover{background:var(--hover);color:var(--text)}
+.stab.act{color:var(--text);background:#1d1d1c}
+.stab .sl{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.stab svg.ag{width:16px;height:16px;flex:none}
+.stripend{margin-left:auto;display:flex;align-items:center;padding:0 8px}
+
+/* indicators */
+.pill{height:20px;min-width:22px;border-radius:10px;border:1px solid rgba(222,218,207,.22);display:inline-flex;align-items:center;justify-content:center;gap:3px;padding:0 4px;position:relative;cursor:pointer;flex:none}
+.pill svg{width:13px;height:13px;fill:none;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+.st-on{color:var(--ok)} .st-on.pill{border-color:rgba(82,194,122,.55)}
+.st-off{color:var(--dim2)}
+.st-wait{color:var(--accent-hi)} .st-wait.pill{border-color:rgba(246,162,91,.6)}
+.st-queued{color:var(--accent-hi)} .st-queued.pill{border-style:dashed;border-color:rgba(246,162,91,.6)}
+.st-fail{color:var(--err)} .st-fail.pill{border-color:rgba(255,138,141,.6)}
+.st-unknown{color:var(--dim2)} .st-unknown.pill{border-style:dashed}
+.pill svg{stroke:currentColor}
+.mini-spin{width:9px;height:9px;border-radius:50%;border:1.5px solid rgba(246,162,91,.35);border-top-color:var(--accent-hi);animation:sp .9s linear infinite;flex:none}
+.cdot{position:absolute;right:5px;bottom:5px;width:10px;height:10px;border-radius:50%;border:2px solid #0d0d0d;cursor:pointer;box-sizing:content-box}
+.cdot.st-on{background:var(--ok)} .cdot.st-off{background:#0d0d0d;box-shadow:inset 0 0 0 1.5px var(--dim2)}
+.cdot.st-wait{background:var(--accent-hi);animation:pulse 1.1s ease-in-out infinite} .cdot.st-queued{background:#0d0d0d;box-shadow:inset 0 0 0 1.5px var(--accent-hi)}
+.cdot.st-fail{background:var(--err)} .cdot.st-unknown{background:#0d0d0d;box-shadow:inset 0 0 0 1.5px var(--dim2);opacity:.7}
+.stab .cdot{position:absolute;left:20px;right:auto;bottom:6px;width:7px;height:7px;border-width:1.5px;border-color:var(--ground)}
+@keyframes pulse{50%{opacity:.35}}
+.word{font-size:11px;white-space:nowrap}
+.word b{font-weight:600}
+.schip{font:600 10.5px "Segoe UI";letter-spacing:.3px;padding:1px 5px;border-radius:8px;background:rgba(222,218,207,.06);flex:none;cursor:pointer}
+.sumchip{white-space:nowrap;height:24px;border-radius:12px;border:1px solid var(--divider);background:var(--control);display:inline-flex;align-items:center;gap:6px;padding:0 10px;font:600 11.5px "Segoe UI";color:var(--soft);cursor:pointer}
+.sumchip:hover{color:var(--text);background:#2a2a29}
+.sumchip svg{width:13px;height:13px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+.sidefoot .sumchip{width:100%;justify-content:flex-start;border-radius:6px;height:30px}
+/* tooltips: icon-only indicators only */
+:where([data-tip]){position:relative}
+[data-tip]:hover::after{content:attr(data-tip);position:absolute;bottom:calc(100% + 7px);left:50%;transform:translateX(-50%);background:var(--flat);border:1px solid var(--divider);border-radius:2px;padding:4px 8px;font:400 11.5px "Segoe UI";color:var(--text);white-space:pre;z-index:40;box-shadow:0 6px 18px #00000080;pointer-events:none}
+.card[data-tip]:hover::after{left:auto;right:-6px;transform:translateX(100%);bottom:auto;top:4px}
+
+/* the context menu */
+.menu{position:absolute;background:var(--flat);border:1px solid var(--divider);border-radius:2px;box-shadow:0 10px 28px #00000080;padding:1px;min-width:230px;z-index:30}
+.mrow{height:28px;display:flex;align-items:center;gap:8px;padding:0 11px;font-size:12px;color:var(--soft);cursor:default;white-space:nowrap}
+.mrow:hover,.mrow.exp{background:var(--hover);color:var(--text)}
+.mrow.dis{opacity:.5}.mrow.dis:hover{background:transparent;color:var(--soft)}
+.mrow .ic{width:13px;height:13px;flex:none;display:grid;place-items:center}
+.mrow .ic svg{width:13px;height:13px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;opacity:.8}
+.mrow .sp{flex:1;min-width:24px}
+.mrow .hint{font-size:10.5px;letter-spacing:.4px;color:var(--dim2)}
+.mrow .chev{width:11px;height:11px;fill:none;stroke:currentColor;stroke-width:2.2;opacity:.7}
+.mrow .mdot{width:7px;height:7px;border-radius:50%;flex:none}
+.mrow .mdot.st-on{background:var(--ok)} .mrow .mdot.st-off,.mrow .mdot.st-unknown{box-shadow:inset 0 0 0 1.5px var(--dim2)}
+.mrow .mdot.st-wait{background:var(--accent-hi)} .mrow .mdot.st-queued{box-shadow:inset 0 0 0 1.5px var(--accent-hi)} .mrow .mdot.st-fail{background:var(--err)}
+.mrow .chk{width:13px;color:var(--accent-hi);font-size:12px}
+.msep{height:1px;background:var(--divider);margin:0}
+.sw{width:28px;height:16px;border-radius:8px;background:var(--track);position:relative;flex:none}
+.sw::after{content:"";position:absolute;top:2px;left:2px;width:12px;height:12px;border-radius:50%;background:#fff;transition:left .15s}
+.sw.on{background:var(--accent)}.sw.on::after{left:14px;background:var(--on-accent)}
+.sw.mixed{background:linear-gradient(90deg,var(--accent) 50%,var(--track) 50%)}
+.sw.mixed::after{left:8px}
+.unm{font-size:9.5px;letter-spacing:.3px;color:var(--accent-hi);border:1px solid rgba(246,162,91,.4);border-radius:6px;padding:0 4px}
+.mnote{padding:5px 11px 6px;font-size:11px;color:var(--dim);white-space:normal;max-width:270px;line-height:1.35}
+@media (prefers-reduced-motion: reduce){
+  *,*::before,*::after{animation:none!important;transition:none!important}
+}
+</style></head><body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="claude" viewBox="0 0 24 24"><path fill="#d77757" d="M5 9h14v2h2v3h-2v2h-1v3h-2v-3h-2v3h-2v-3H10v3H8v-3H7v-2H5v-3H3v-3h2zm3 1v2h2v-2zm6 0v2h2v-2z"/></symbol>
+  <symbol id="shell" viewBox="0 0 24 24"><path d="M5 7l5 5-5 5M12 17h7" stroke="#c2bfb5" stroke-width="1.8" fill="none" stroke-linecap="round"/></symbol>
+</svg>
+<header>
+  <h1>Claude Remote Control for all tabs: 8 takes</h1>
+  <p class="intro">Right-click a tab, then use the new rows to connect every Claude tab to Remote Control. Each tab shows its state. In each window <b>Prism</b> is the tab you right-clicked. The menu is drawn open, so you can click its rows. Click a tab's indicator to cycle its state. <b>Make sonara idle</b> lets the queued tab go on.</p>
+  <p class="intro">Variants 1 to 4 change the <b>menu</b>, and all four use the same pill indicator. Variants 5 to 8 change the <b>indicator</b>, with the menu from 1 (or 3 in variant 7). Pick one of each, for example 2 and 5.</p>
+  <p class="intro">Remote Control already starts with each new session (<b>remoteControlAtStartup</b> is on), so the main job is to connect the tabs that are off or failed. When Flare cannot read a tab's state, it types nothing.</p>
+  <div class="legend">
+    <span><span class="pill st-on" style="cursor:default"></span>On</span>
+    <span><span class="pill st-off" style="cursor:default"></span>Off</span>
+    <span><span class="pill st-wait" style="cursor:default"></span>Turning on</span>
+    <span><span class="pill st-queued" style="cursor:default"></span>Queued: session busy</span>
+    <span><span class="pill st-fail" style="cursor:default"></span>Failed</span>
+    <span><span class="pill st-unknown" style="cursor:default"></span>Unknown: Flare types nothing</span>
+    <span style="color:var(--dim)">pwsh: not a Claude tab, so it has no indicator</span>
+  </div>
+</header>
+<div class="picks"><div class="in"><span>Your picks:</span><output id="out">Remote Control: none</output><button class="btn" id="copy" style="margin-left:auto">Copy picks</button></div></div>
+<main id="root"></main>
+
+<script>
+const G = {
+  phone:'<path d="M8.5 3h7A1.5 1.5 0 0 1 17 4.5v15a1.5 1.5 0 0 1-1.5 1.5h-7A1.5 1.5 0 0 1 7 19.5v-15A1.5 1.5 0 0 1 8.5 3zM11 17.5h2"/>',
+  phoneOff:'<path d="M8.5 3h7A1.5 1.5 0 0 1 17 4.5v15a1.5 1.5 0 0 1-1.5 1.5h-7A1.5 1.5 0 0 1 7 19.5v-15A1.5 1.5 0 0 1 8.5 3zM11 17.5h2M4 4l16 16"/>',
+  fail:'<path d="M8.5 3h7A1.5 1.5 0 0 1 17 4.5v15a1.5 1.5 0 0 1-1.5 1.5h-7A1.5 1.5 0 0 1 7 19.5v-15A1.5 1.5 0 0 1 8.5 3zM12 8v4.5M12 15.5v.01"/>',
+  clock:'<circle cx="12" cy="12" r="8"/><path d="M12 8v4l2.5 2"/>',
+  q:'<path d="M9.5 9a2.5 2.5 0 1 1 3.5 2.3c-.7.3-1 .9-1 1.6v.6M12 17v.01"/>',
+  close:'<path d="M6 6l12 12M18 6L6 18"/>',
+  folder:'<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
+  link:'<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>',
+  chev:'<path d="M9 6l6 6-6 6"/>'
+};
+const svg = (p,cls='') => `<svg viewBox="0 0 24 24" class="${cls}">${p}</svg>`;
+const WORD = {on:'On',off:'Off',wait:'Turning on',queued:'Queued: session busy',fail:'Failed',unknown:'Unknown',na:'Not a Claude tab'};
+const TIP = {on:'Claude Remote Control: on',off:'Claude Remote Control: off',wait:'Claude Remote Control: turning on',
+  queued:'Claude Remote Control: queued\nTyped when the session is idle',fail:'Claude Remote Control: failed',
+  unknown:'Claude Remote Control: unknown\nFlare cannot read it here, so it types nothing'};
+const CYCLE = ['on','off','wait','queued','fail','unknown'];
+const BASE = [
+  {id:'flare',name:'Flare',folder:'~/Github/Flare',kind:'claude',rc:'on',busy:false},
+  {id:'prism',name:'Prism',folder:'~/Github/Prism',kind:'claude',rc:'off',busy:false},
+  {id:'sonara',name:'sonara',folder:'~/Github/sonara',kind:'claude',rc:'off',busy:true},
+  {id:'api',name:'api',folder:'~/Github-loftspace/api',kind:'claude',rc:'on',busy:false},
+  {id:'docs',name:'docs',folder:'~/Github/docs',kind:'claude',rc:'fail',busy:false},
+  {id:'research',name:'research',folder:'~/research',kind:'claude',rc:'unknown',busy:false},
+  {id:'pwsh',name:'pwsh',folder:'~',kind:'shell',rc:'na',busy:false},
+];
+const VARS = [
+  {n:1,menu:'flyout',ind:'pill',title:'A row in the Claude sessions flyout',
+   desc:'One more child in the flyout Flare already has: "Turn on Claude Remote Control (3)", with "2 of 6 on" as its hint. The fewest new parts.',
+   uses:'Menu: existing <b>hint</b> field and flyout, no new component. Indicator: a phone glyph in the existing decor pill slot.'},
+  {n:2,menu:'switch',ind:'pill',title:'A switch row in the tab menu',
+   desc:'A top-level "Claude Remote Control" row in the Claude group, with "2 of 6" and a switch. A half-filled switch means some tabs are on. Clicking it turns on the rest. When all are on, it turns all off.',
+   uses:'Menu: needs a <b>new switch</b> in MenuItem. Turning off is not measured yet.'},
+  {n:3,menu:'own',ind:'pill',title:'Its own flyout: this tab, all tabs, turn off',
+   desc:'"Claude Remote Control 2/6" opens a flyout. It shows this tab\'s state, then rows to turn on this tab, turn on all, turn all off and copy the claude.ai link.',
+   uses:'Menu: existing flyout, <b>hint</b> and a status dot (new). The claude.ai link needs the hook env var.'},
+  {n:4,menu:'list',ind:'pill',title:'A checklist of every Claude tab',
+   desc:'The flyout lists each Claude tab with its dot and state word. Click a tab to connect it, or "Turn on all off tabs (3)" at the top.',
+   uses:'Menu: flyout rows with <b>hint</b> for the state word plus a new dot. Long with many tabs.'},
+  {n:5,menu:'flyout',ind:'dot',title:'A dot on the Claude icon',
+   desc:'A small dot on the corner of the agent icon: green when on, a hollow ring when off, pulsing while turning on, red when failed. A tooltip names the state.',
+   uses:'Indicator: a <b>new dot</b> on AgentIcon. Icon-only, so it gets a tooltip.'},
+  {n:6,menu:'flyout',ind:'word',title:'Words under the name',
+   desc:'The state as a word before the folder in the sidebar ("RC on"). In the top strip, a small "RC" chip in the state colour.',
+   uses:'Indicator: text in the folder line; the strip needs a <b>new chip</b>. Labeled, so no tooltip.'},
+  {n:7,menu:'own',ind:'quiet',title:'Show only problems, plus one summary',
+   desc:'On is normal, so on tabs show nothing. Only off, queued, turning on, failed and unknown tabs get a pill. A summary chip at the sidebar foot (or the strip end) says "2 of 6 on" and opens the menu.',
+   uses:'Indicator: the decor pill slot plus a <b>new summary chip</b>. Calm, but "nothing" has to mean "on".'},
+  {n:8,menu:'flyout',ind:'tip',title:'Tab tooltip and one count chip',
+   desc:'No mark on the tabs. The tab\'s own tooltip gets a line, "Claude Remote Control: on". One chip at the end of the strip and the sidebar foot shows "RC 2/6", and turns orange when one has failed.',
+   uses:'Indicator: the existing tab <b>tip</b> text plus one chip. Least clutter, but you must hover to see a single tab.'},
+];
+const S = {}; // per variant: tabs, log, picked
+const picks = new Set();
+function fresh(n){ S[n] = {tabs:BASE.map(t=>({...t})), log:['Right-click menu open on Prism.'], picked:S[n]?.picked||false}; }
+VARS.forEach(v=>fresh(v.n));
+
+const claudes = st => st.tabs.filter(t=>t.kind==='claude');
+const nOn = st => claudes(st).filter(t=>t.rc==='on').length;
+const toTurn = st => claudes(st).filter(t=>t.rc==='off'||t.rc==='fail');
+const nUnknown = st => claudes(st).filter(t=>t.rc==='unknown').length;
+
+function say(n,msg){ S[n].log.unshift(msg); S[n].log=S[n].log.slice(0,3); }
+function start(n,t){
+  if (t.busy){ t.rc='queued'; say(n,`${t.name} is busy. Flare waits until it is idle, then types /remote-control.`); return; }
+  t.rc='wait';
+  setTimeout(()=>{ if(t.rc==='wait'){ t.rc='on'; say(n,`${t.name}: the header shows /rc. On.`); render(n);} }, 1400);
+}
+function act(n,a,id){
+  const st=S[n];
+  if(a==='all'){
+    const list=toTurn(st);
+    if(!list.length){ say(n,'Nothing to turn on.'); }
+    else { say(n,`Typed /remote-control in ${list.filter(t=>!t.busy).map(t=>t.name).join(', ')||'no idle tab'}.` + (nUnknown(st)?` Skipped ${nUnknown(st)} with unknown state.`:'')); list.forEach(t=>start(n,t)); }
+  } else if(a==='one'){
+    const t=st.tabs.find(x=>x.id===id);
+    if(t && (t.rc==='off'||t.rc==='fail')){ start(n,t); if(t.rc==='wait') say(n,`Typed /remote-control in ${t.name}.`); }
+    else if(t && t.rc==='unknown') say(n,`${t.name}: state unknown, so Flare types nothing.`);
+  } else if(a==='offall'){
+    claudes(st).forEach(t=>{ if(t.rc==='on') t.rc='off'; });
+    say(n,'Turned off all. Not measured yet: step 0 must find the key that leaves the panel without a wrong Disconnect.');
+  } else if(a==='switch'){
+    if(toTurn(st).length) act(n,'all'); else act(n,'offall');
+    return;
+  } else if(a==='link'){
+    say(n,'Copied claude.ai/code/cse_... for Prism (from the hook env var).');
+  } else if(a==='idle'){
+    const t=st.tabs.find(x=>x.id==='sonara'); t.busy=false;
+    if(t.rc==='queued'){ say(n,'sonara is idle. Typed /remote-control.'); t.rc='wait'; setTimeout(()=>{ if(t.rc==='wait'){t.rc='on'; say(n,'sonara: the header shows /rc. On.'); render(n);} },1400); }
+    else say(n,'sonara is idle.');
+  } else if(a==='busy'){
+    const t=st.tabs.find(x=>x.id==='sonara'); t.busy=true; say(n,'sonara is working again.');
+  } else if(a==='cycle'){
+    const t=st.tabs.find(x=>x.id===id); if(t.kind!=='claude') return;
+    t.rc = CYCLE[(CYCLE.indexOf(t.rc)+1)%CYCLE.length];
+  } else if(a==='reset'){ fresh(n); }
+  else if(a==='pick'){ st.picked=!st.picked; st.picked?picks.add(n):picks.delete(n); showPicks(); }
+  render(n);
+}
+
+/* indicators */
+function pill(t){
+  const g = t.rc==='on'?svg(G.phone):t.rc==='off'?svg(G.phoneOff):t.rc==='fail'?svg(G.fail):t.rc==='queued'?svg(G.clock):t.rc==='unknown'?svg(G.q):'';
+  const sp = t.rc==='wait'?'<span class="mini-spin"></span>'+svg(G.phone):g;
+  return `<span class="pill st-${t.rc}" data-a="cycle" data-id="${t.id}" data-tip="${TIP[t.rc]}" role="img" aria-label="${TIP[t.rc]}">${sp}</span>`;
+}
+function ind(v,t,where){
+  if(t.kind!=='claude') return '';
+  if(v.ind==='pill') return pill(t);
+  if(v.ind==='quiet') return t.rc==='on'?'':pill(t);
+  if(v.ind==='word' && where==='strip'){
+    return `<span class="schip st-${t.rc}" data-a="cycle" data-id="${t.id}">RC</span>`;
+  }
+  return '';
+}
+const short = {on:'RC on',off:'RC off',wait:'RC turning on',queued:'RC queued',fail:'RC failed',unknown:'RC unknown'};
+function card(v,t,st){
+  const ag = t.kind==='claude'?'#claude':'#shell';
+  const dot = (v.ind==='dot' && t.kind==='claude')?`<span class="cdot st-${t.rc}" data-a="cycle" data-id="${t.id}" data-tip="${TIP[t.rc]}" role="img" aria-label="${TIP[t.rc]}"></span>`:'';
+  const fol = (v.ind==='word' && t.kind==='claude')
+    ? `<span class="word st-${t.rc}" data-a="cycle" data-id="${t.id}" style="cursor:pointer"><b>${short[t.rc]}</b></span><span style="color:var(--side-dim)">· ${t.folder}</span>`
+    : t.folder;
+  const tip = (v.ind==='tip') ? ` data-tip="${t.name}  ${t.folder}${t.kind==='claude'?'\n'+TIP[t.rc].split('\n')[0]:''}"` : '';
+  return `<div class="card${t.id==='prism'?' act':''}"${tip}${v.ind==='tip'&&t.kind==='claude'?` data-a="cycle" data-id="${t.id}"`:''}>
+    <div class="band"><svg class="ag"><use href="${ag}"/></svg>${dot}</div>
+    <div class="names"><div class="lab">${t.name}</div><div class="fol">${fol}</div></div>
+    <div class="end">${ind(v,t,'side')}${t.busy?'<span class="ring" title=""></span>':''}</div></div>`;
+}
+function stab(v,t){
+  const ag = t.kind==='claude'?'#claude':'#shell';
+  const dot = (v.ind==='dot' && t.kind==='claude')?`<span class="cdot st-${t.rc}" data-a="cycle" data-id="${t.id}" data-tip="${TIP[t.rc]}" role="img" aria-label="${TIP[t.rc]}"></span>`:'';
+  const tip = (v.ind==='tip') ? ` data-tip="${t.name}${t.kind==='claude'?'\n'+TIP[t.rc].split('\n')[0]:''}"` : '';
+  return `<div class="stab${t.id==='prism'?' act':''}"${tip}${v.ind==='tip'&&t.kind==='claude'?` data-a="cycle" data-id="${t.id}"`:''}><svg class="ag"><use href="${ag}"/></svg>${dot}<span class="sl">${t.name}</span>${ind(v,t,'strip')}${t.busy?'<span class="ring"></span>':''}</div>`;
+}
+function summary(v,st,where){
+  const total=claudes(st).length, on=nOn(st), bad=claudes(st).some(t=>t.rc==='fail');
+  if(v.ind==='quiet') return `<span class="sumchip"${bad?' style="color:var(--err)"':''}>${svg(G.phone)}${where==='strip'?`RC ${on}/${total}`:`Remote Control ${on} of ${total} on`}</span>`;
+  if(v.ind==='tip') return `<span class="sumchip"${bad?' style="color:var(--accent-hi);border-color:rgba(246,162,91,.45)"':''}>${svg(G.phone)}RC ${on}/${total}</span>`;
+  return '';
+}
+
+/* menus */
+const row = (o) => `<div class="mrow${o.dis?' dis':''}${o.exp?' exp':''}"${o.a?` data-a="${o.a}"`:''}${o.id?` data-id="${o.id}"`:''}><span class="ic">${o.ic||''}</span><span>${o.label}</span><span class="sp"></span>${o.extra||''}${o.hint?`<span class="hint">${o.hint}</span>`:''}${o.chev?svg(G.chev,'chev'):''}</div>`;
+function baseRows(groupRows){
+  return row({ic:svg(G.close),label:'Close tab',hint:'CTRL+W'}) + row({ic:svg(G.folder),label:'Copy folder path'})
+    + '<div class="msep"></div>' + row({label:'End Claude session'}) + groupRows;
+}
+function menus(v,st){
+  const total=claudes(st).length, on=nOn(st), n=toTurn(st).length, unk=nUnknown(st);
+  const prism=st.tabs.find(t=>t.id==='prism');
+  let main='', fly='', flyTop=0;
+  if(v.menu==='flyout'){
+    main = baseRows(row({label:'Claude sessions',chev:true,exp:true}));
+    flyTop = 3*28+1+1;
+    fly = row({label:`End all Claude sessions (${total})`}) + row({label:'Start Claude in all tabs (1)'})
+      + '<div class="msep"></div>'
+      + (n? row({ic:svg(G.phone),label:`Turn on Claude Remote Control (${n})`,hint:`${on} OF ${total} ON`,a:'all'})
+          : row({ic:svg(G.phone),label:'Claude Remote Control is on in every tab',hint:`${on} OF ${total} ON`,dis:true}))
+      + (unk?`<div class="mnote">${unk} tab with unknown state is skipped.</div>`:'');
+  } else if(v.menu==='switch'){
+    const cls = n===0&&on>0?'on':(on>0?'mixed':'');
+    main = baseRows(row({label:'Claude sessions',chev:true})
+      + row({ic:svg(G.phone),label:'Claude Remote Control',hint:`${on} OF ${total}`,a:'switch',extra:`<span class="sw ${cls}" style="margin-left:8px;order:9"></span>`}))
+      + (n===0?`<div class="mnote">All on. The switch turns all off <span class="unm">NOT MEASURED</span></div>`:'');
+  } else if(v.menu==='own'){
+    main = baseRows(row({label:'Claude sessions',chev:true}) + row({ic:svg(G.phone),label:'Claude Remote Control',hint:`${on}/${total}`,chev:true,exp:true}));
+    flyTop = 4*28+1+1;
+    fly = row({label:`This tab: ${WORD[prism.rc]}`,extra:`<span class="mdot st-${prism.rc}"></span>`,dis:true})
+      + (prism.rc==='off'||prism.rc==='fail'? row({label:'Turn on for this tab',a:'one',id:'prism'}) : '')
+      + (prism.rc==='on'? row({ic:svg(G.link),label:'Copy claude.ai link',a:'link'}) : '')
+      + '<div class="msep"></div>'
+      + (n? row({label:`Turn on for all tabs (${n})`,a:'all'}) : row({label:'Turn on for all tabs',dis:true}))
+      + (on? row({label:`Turn off for all tabs (${on})`,a:'offall',extra:'<span class="unm">NOT MEASURED</span>'}) : '')
+      + (unk?`<div class="mnote">${unk} tab with unknown state is skipped.</div>`:'');
+  } else if(v.menu==='list'){
+    main = baseRows(row({label:'Claude sessions',chev:true}) + row({ic:svg(G.phone),label:'Claude Remote Control',hint:`${on}/${total}`,chev:true,exp:true}));
+    flyTop = 4*28+1+1;
+    fly = (n? row({ic:svg(G.phone),label:`Turn on all off tabs (${n})`,a:'all'}) : row({ic:svg(G.phone),label:'All known tabs are on',dis:true}))
+      + '<div class="msep"></div>'
+      + claudes(st).map(t=>row({label:t.name,extra:`<span class="mdot st-${t.rc}" style="order:-1;margin-right:2px"></span>`,hint:WORD[t.rc].toUpperCase().replace(': SESSION BUSY',''),a:(t.rc==='off'||t.rc==='fail')?'one':'',id:t.id,dis:t.rc==='unknown'})).join('');
+  }
+  const mx=154, my=8+50+18;
+  return `<div class="menu" style="left:${mx}px;top:${my}px">${main}</div>`
+    + (fly?`<div class="menu" style="left:${mx+232}px;top:${my+flyTop-1}px;min-width:250px">${fly}</div>`:'');
+}
+
+function render(n){
+  const v=VARS[n-1], st=S[n], el=document.getElementById('v'+n);
+  el.classList.toggle('picked',st.picked);
+  el.querySelector('.pick').classList.toggle('on',st.picked);
+  el.querySelector('.pick').textContent = st.picked?'Picked':'Pick';
+  const sum = summary(v,st,'side'), sumS = summary(v,st,'strip');
+  el.querySelector('.win').innerHTML =
+    `<div class="side">${st.tabs.map(t=>card(v,t,st)).join('')}<div class="sidefoot">${sum||'<div class="newtab">+ New tab</div>'}</div></div>
+     <div class="main"><div class="term"><div class="hdr">Prism · Opus · ~/Github/Prism${st.tabs[1].rc==='on'?' · /rc':''}</div>
+       <div class="p">&gt; </div></div>
+       <div class="log">${st.log.map(l=>`<div>${l}</div>`).join('')}</div></div>
+     ${menus(v,st)}`;
+  el.querySelector('.strip').innerHTML = st.tabs.map(t=>stab(v,t)).join('') + (sumS?`<div class="stripend">${sumS}</div>`:'');
+  el.querySelector('[data-a="idle"]').textContent = st.tabs[2].busy ? 'Make sonara idle' : 'Make sonara busy';
+  el.querySelector('[data-a="idle"]').dataset.mode = st.tabs[2].busy ? 'idle' : 'busy';
+}
+function build(){
+  const root=document.getElementById('root');
+  root.innerHTML = VARS.map(v=>`<section class="var" id="v${v.n}">
+    <div class="vhead"><span class="num">${v.n}</span><span class="vt">${v.title}</span><button class="btn pick" data-a="pick">Pick</button></div>
+    <p class="desc">${v.desc}</p><p class="uses">${v.uses}</p>
+    <div class="win"></div>
+    <div class="stripcap">The same state in the top tab strip</div>
+    <div class="strip"></div>
+    <div class="ctl"><button class="btn" data-a="idle">Make sonara idle</button><button class="btn" data-a="reset">Reset</button><span class="hint">Click a menu row to act. Click a tab's indicator to cycle its state.</span></div>
+  </section>`).join('');
+  VARS.forEach(v=>render(v.n));
+  root.addEventListener('click',e=>{
+    const t=e.target.closest('[data-a]'); if(!t) return;
+    const sec=t.closest('.var'); const n=+sec.id.slice(1);
+    let a=t.dataset.a; if(a==='idle') a=t.dataset.mode||'idle';
+    if(!a) return;
+    act(n,a,t.dataset.id);
+  });
+}
+function text(){ const l=[...picks].sort((a,b)=>a-b); return 'Remote Control: '+(l.length?l.join(', '):'none'); }
+function showPicks(){ document.getElementById('out').textContent=text(); }
+document.getElementById('copy').addEventListener('click',()=>{
+  const s=text(); showPicks();
+  const fallback=()=>{ const ta=document.createElement('textarea'); ta.value=s; ta.style.position='fixed'; ta.style.opacity='0'; document.body.appendChild(ta); ta.select(); try{document.execCommand('copy');}catch(e){} ta.remove(); };
+  const done=()=>{ const b=document.getElementById('copy'); b.textContent='Copied'; setTimeout(()=>b.textContent='Copy picks',1200); };
+  if(navigator.clipboard&&navigator.clipboard.writeText){ navigator.clipboard.writeText(s).then(done,()=>{fallback();done();}); } else { fallback(); done(); }
+});
+build();
+</script>
+</body></html>

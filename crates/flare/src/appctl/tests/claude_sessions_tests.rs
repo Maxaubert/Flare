@@ -8,7 +8,8 @@ use slint::Model;
 use super::*;
 use crate::claude_sessions::{
     AFTER_TURN, CANCEL_COMPACT, CLOSE_ALL, COMPACT_ALL, COMPACT_TAB, END_ALL, END_TAB,
-    ENTER_AFTER_MS, INTERRUPT_SETTLE_MS, MANAGE, NO_SESSION, SETTINGS, START_ALL, START_TAB,
+    ENTER_AFTER_MS, INTERRUPT_SETTLE_MS, MANAGE, NO_SESSION, NONE_RUNNING, RC_ALL, RC_HEAD,
+    SETTINGS, START_ALL, START_TAB,
 };
 
 pub(super) const SID: &str = "5a1d0c2e-1111-4222-8333-94445555a666";
@@ -204,6 +205,9 @@ fn the_rows_follow_the_tabs_and_show_their_counts() {
             r(END_ALL, "1", false),
             r(START_ALL, "1", false),
             r(CLOSE_ALL, "3", false),
+            r(RC_HEAD, "0 of 1", false),
+            r(RC_ALL, "0 of 1 on", true),
+            r("a", "", true),
             r(SETTINGS, "Ctrl+,", false),
         ]
     );
@@ -228,6 +232,7 @@ fn nothing_to_act_on_greys_the_rows() {
         r(START_ALL, crate::claude_sessions::NO_IDLE_SHELL, true)
     );
     assert_eq!(rows[3], r(CLOSE_ALL, "1", false));
+    assert_eq!(rows[4], r(RC_HEAD, NONE_RUNNING, true));
 }
 
 /// Rule 1381: End all types "/exit" in each idle Claude, the Enter 300 ms later, and every tab stays open.

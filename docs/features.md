@@ -3406,6 +3406,19 @@ Follow-ups to A1 to A6 (PR #339).
   for Codex, agy or a plain shell. Rule 1531. Held by `claude_sessions.rs`'s tests and
   `appctl/tests/claude_sessions_tests.rs`. Mockup: `docs/mockups/2026-12-12-session-context.html` (main checkout).
 
+## Remote Control rows, 2026-12-11
+
+- **Tick the sessions you want on Remote Control** (Max, 2026-12-11: "a sub folder there called remote control where
+  you see all your sessions and can tick the ones you'd like to be remote control"; mockup variant 3). Since
+  2026-12-20 it sits in the Flare mark's menu (rule 1721): "Remote Control" ("N of M") opens a flyout with "All sessions"
+  and one row per Claude tab, each with a tick box. A Claude tab's "Manage session" has one tick for that tab. Ticked is on. A tick types `/remote-control` and Enter; an untick types
+  `/remote-control`, Enter, and walks Claude's status panel (Up, Up, Enter on "Disconnect this session"). Every key
+  waits for its measured screen; a busy session waits until idle; the menu stays open and the rows update in place.
+  The state comes from the turn hooks (connected or not, never the id) and the screen; with neither, the row is greyed.
+  No icon on the tabs. Rules 1520 to 1527 and 1799. Held by `remote_control.rs`'s tests in `flare-agent` and `flare`,
+  `appctl/tests/remote_control_tests.rs` and the menu tests. Design:
+  `docs/superpowers/specs/2026-12-11-remote-control-flyout-design.md`.
+
 ## The see-through window removed, 2026-11-28
 
 Max (2026-11-28): "remove the see through window feature. I want that feature but only for mac, and it should

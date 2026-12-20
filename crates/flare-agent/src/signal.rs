@@ -193,6 +193,29 @@ pub fn parse_agent_signal(data: &str) -> Option<AgentSignal> {
     }
 }
 
+/// The Remote Control report of a turn's own hooks (rule 1521): `rc=1` when `CLAUDE_CODE_BRIDGE_SESSION_ID` was set
+/// in the hook's environment (connected), `rc=0` when not. Only a valid UserPromptSubmit or Stop signal (`working` or
+/// `done`) carries it; any other word for it is no report. SessionStart has no `+sid`, so "still connecting" never
+/// reads as off.
+pub fn parse_bridge(data: &str) -> Option<bool> {
+    let signal = parse_agent_signal(data)?;
+    if !matches!(signal.state, HookState::Working | HookState::Done) {
+        return None;
+    }
+    let mut found = None;
+    for part in data.split(';').skip(1) {
+        if let Some(v) = part.strip_prefix("rc=") {
+            found = match (found, v) {
+                (None, "1") => Some(true),
+                (None, "0") => Some(false),
+                // Twice, or another word: no report.
+                _ => return None,
+            };
+        }
+    }
+    found
+}
+
 /// The words the tooltip shows for each known kind.
 fn kind_words(kind: &str) -> Option<&'static str> {
     Some(match kind {
@@ -227,6 +250,27 @@ pub fn failed_label(kind: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Rule 1521: the hook's Remote Control flag is read from a turn's own signal only, and only as 1 or 0.
+    #[test]
+    fn the_bridge_flag_is_read_only_from_a_turns_signal() {
+        let sid = "b44e954e-a9cf-4ba9-a3c0-99ec6795d1d9";
+        assert_eq!(
+            parse_bridge(&format!("flare-agent;state=working;session={sid};rc=1")),
+            Some(true)
+        );
+        assert_eq!(parse_bridge("flare-agent;state=done;rc=0"), Some(false));
+        assert_eq!(parse_bridge("flare-agent;state=done"), None);
+        assert_eq!(parse_bridge("flare-agent;state=question;rc=1"), None);
+        assert_eq!(parse_bridge("flare-agent;state=done;rc=yes"), None);
+        assert_eq!(parse_bridge("flare-agent;state=done;rc=1;rc=0"), None);
+        assert_eq!(parse_bridge("other-agent;state=done;rc=1"), None);
+        // The state still parses as before with the flag on it.
+        assert_eq!(
+            parse_agent_signal("flare-agent;state=done;rc=1").map(|s| s.state),
+            Some(HookState::Done)
+        );
+    }
 
     fn sig(state: HookState, kind: Option<&str>) -> Option<AgentSignal> {
         Some(AgentSignal {

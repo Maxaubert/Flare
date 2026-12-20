@@ -67,6 +67,8 @@ pub enum Why {
     Question,
     /// An End the person asked for is under way.
     Ending,
+    /// A Remote Control tick or untick is under way (rule 1799).
+    RemoteControl,
     /// The shell's prompt is in front, not Claude.
     AtPrompt,
     TextInBox,
@@ -92,6 +94,7 @@ impl Why {
             Why::Busy => "busy",
             Why::Question => "question",
             Why::Ending => "end-under-way",
+            Why::RemoteControl => "remote-control-under-way",
             Why::AtPrompt => "shell-at-prompt",
             Why::TextInBox => "text-in-box",
             Why::BoxNotRead => "box-not-read",
@@ -133,6 +136,9 @@ fn movable(f: &TabFacts) -> Result<(), Why> {
 fn at_rest(f: &TabFacts) -> Result<(), Why> {
     if f.held {
         return Err(Why::Ending);
+    }
+    if f.rc_job {
+        return Err(Why::RemoteControl);
     }
     if f.question {
         return Err(Why::Question);

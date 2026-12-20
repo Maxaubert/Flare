@@ -244,6 +244,7 @@ mod notice_glue;
 mod plugins_glue;
 pub(crate) mod quickview_glue;
 mod quiet_glue;
+mod rc_glue;
 mod remote_files_glue;
 mod remote_folder_glue;
 mod remote_glue;
@@ -785,6 +786,12 @@ pub struct AppCtl {
     auto_poll: bool,
     /// The tabs to leave a removed account: their checks, and the resumes that failed (rules 1608 and 1609).
     leaving: accounts_glue::Leaving,
+    /// The Remote Control rows' ticks and unticks under way (rules 1522 to 1524).
+    rc_run: crate::remote_control::RcRunner,
+    /// When the open menu's Remote Control rows were last written, and whether newer terminal output waits for a
+    /// write (the rows follow the screens at most every `RC_MENU_MS`).
+    rc_menu_at: Option<u64>,
+    rc_menu_dirty: bool,
     /// The busy Claude sessions question while it is on the dialog (rule 1382).
     claude_ask: Option<claude_glue::ClaudeAsk>,
     /// The remote tabs whose host answers `remote.compact`, with the context in use it said (rule 1581). A tab not
@@ -858,6 +865,7 @@ fn agent_menu_row(label: &str, icon: &'static str) -> (MenuRowData, String) {
             parent: -1,
             icon_cmd: String::new(),
             logo: None,
+            ..MenuRowData::plain("")
         },
         String::new(),
     )
@@ -1120,12 +1128,14 @@ pub(crate) fn menu_row(r: &MenuRowData) -> MenuRow {
         trailing_icon: r.trailing_icon.map_or("", glyph_path).into(),
         trailing_filled: r.trailing_filled,
         trailing_tip: r.trailing_tip.as_str().into(),
-        keep_open: false,
+        keep_open: r.keep_open,
         danger: false,
         group: r.group,
         flyout: r.flyout,
         flyout_pick: false,
         parent: r.parent,
+        check: r.check.code(),
+        hint_tone: r.hint_tone.code(),
         logo: r.logo.as_ref().map_or("", |(p, _)| p.as_str()).into(),
         logo_fill: r
             .logo
@@ -1397,6 +1407,9 @@ impl AppCtl {
             limit_tabs: std::collections::HashSet::new(),
             auto_poll: false,
             leaving: accounts_glue::Leaving::default(),
+            rc_run: crate::remote_control::RcRunner::default(),
+            rc_menu_at: None,
+            rc_menu_dirty: false,
             claude_ask: None,
             remote_compact: std::collections::HashMap::new(),
             app_launcher: Rc::new(crate::app_ask::RecordingLauncher::default()),
@@ -2730,6 +2743,7 @@ impl AppCtl {
         }
         for id in gone {
             self.hub.on_closed(&id);
+            self.rc_tab_gone(&id);
             // Whatever was put on the tab goes with it.
             self.decor.remove_tab(&id);
             self.plugin_tab_gone(&id);
@@ -3885,6 +3899,17 @@ impl AppCtl {
     }
 
     fn menu_picked(&mut self, i: i32) {
+        // A keep-open row (the Remote Control rows, rule 1527) acts and leaves the menu and its flyouts up: the menu is
+        // not taken, and its rows are set in place.
+        let keep = self.menu.as_ref().and_then(|m| {
+            let (row, path) = m.rows.get(usize::try_from(i).ok()?)?;
+            (row.keep_open && matches!(m.kind, MenuKind::Tab { .. } | MenuKind::Sessions))
+                .then(|| path.clone())
+        });
+        if let Some(path) = keep {
+            self.rc_menu_picked(&path);
+            return;
+        }
         let Some(m) = self.menu.take() else { return };
         self.push_menu();
         let Some((row, path)) = usize::try_from(i).ok().and_then(|i| m.rows.get(i)) else {
@@ -5703,6 +5728,7 @@ impl AppCtl {
             reveal,
             self.host_convo_due(),
             self.claude_next_due(),
+            self.rc_next_due(),
         ]
         .into_iter()
         .flatten()
@@ -5766,6 +5792,8 @@ impl AppCtl {
             self.sync_model_agents();
             changed = true;
         }
+        // Remote Control first: a compact or a move that waited for its job goes in the same step (rule 1799).
+        self.rc_step();
         self.claude_step();
         let resuming: Vec<_> = self
             .deps
@@ -6939,7 +6967,9 @@ impl AppCtl {
             self.push_term();
             self.wake_term();
         }
-        // The Claude sessions rows' ends follow the tabs' new state (rule 1381).
+        // The Claude sessions rows' ends follow the tabs' new state (rule 1381), and the Remote Control jobs and rows
+        // (rules 1522 to 1527), which go first (rule 1799).
+        self.rc_step();
         self.claude_step();
     }
 }
@@ -7107,6 +7137,7 @@ mod tests {
     mod arrow_tests;
     mod ask_tests;
     mod claude_sessions_tests;
+    mod remote_control_tests;
     // Rule 1118: a timer steps the slide without an OS window and on a Mac under --e2e only.
     #[test]
     fn a_timer_steps_the_slide_without_frames_and_in_a_mac_e2e_run() {

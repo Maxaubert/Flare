@@ -28,18 +28,24 @@ pub(crate) struct ClaudeAsk {
 }
 
 impl AppCtl {
-    /// Claude's screen in this local tab shows something an Enter would answer: a question or permission box, or the
-    /// account dialog (an old prompt box can still stand above that one, rule 1623). Read whatever the mark says, a
+    /// Claude's screen in this local tab shows something an Enter would answer: a question or permission box, a Remote
+    /// Control screen (rule 1799), or the account dialog (an old prompt box can still stand above that one, rule 1623). Read whatever the mark says, a
     /// working tab included: dictation asks here right before it types (rule 1798). A remote tab has the host's mark.
     pub(crate) fn claude_asks_on_screen(&self, id: &str) -> bool {
         if self.hub.is_remote(id) {
             return false;
         }
-        if self.hub.question_up(id) {
+        // A Remote Control job has typed its command here, or its status panel is up (rule 1799).
+        if self.hub.question_up(id) || self.rc_run.typing(id) {
             return true;
         }
         self.handle_of(id).is_some_and(|h| {
-            flare_agent::question::account_mismatch_dialog(&h.screen_tail(ACCOUNT_DIALOG_ROWS))
+            let screen = h.screen_rows();
+            flare_agent::remote_control::panel_step(&screen).is_some()
+                || flare_agent::remote_control::first_use_dialog(&screen)
+                || flare_agent::question::account_mismatch_dialog(
+                    &h.screen_tail(ACCOUNT_DIALOG_ROWS),
+                )
                 || flare_agent::question::looks_like_question(&h.question_rows())
         })
     }
@@ -110,6 +116,7 @@ impl AppCtl {
             busy,
             question,
             held: false,
+            rc_job: self.rc_run.has_job(id),
             prompt_box,
             account_dialog,
             at_prompt: self.hub.at_prompt(id),
@@ -163,7 +170,8 @@ impl AppCtl {
     pub(super) fn claude_menu_rows(&self, tab: &str, rows: &mut Vec<(MenuRowData, String)>) {
         let this = self.claude_facts(tab);
         let queued = self.claude_run.compact_queued(tab);
-        rows.extend(tab_rows(Some(&this), queued, rows.len()));
+        let rc = self.rc_sessions(std::slice::from_ref(&this));
+        rows.extend(tab_rows(Some(&this), queued, rc.first(), rows.len()));
     }
 
     /// The tabs "Close all sessions" closes: every tab of the strip (hidden sessions belong to other windows' openers).
@@ -192,6 +200,7 @@ impl AppCtl {
         let rows = mark_rows(
             &all,
             &self.claude_run.queued_compacts(),
+            &self.rc_sessions(&all),
             self.closable_tabs().len(),
             self.key_label_of(ChordId::Settings),
         );
@@ -371,6 +380,9 @@ impl AppCtl {
     }
 
     pub(super) fn claude_run_end(&mut self, ids: &[String], interrupt: bool) {
+        // One job a tab (rule 1524): a Remote Control job that waits goes first, with no key; a tab whose job is typing
+        // or in the status panel is left out of the End.
+        let ids = self.rc_cancel(ids);
         let facts: Vec<TabFacts> = ids.iter().map(|id| self.claude_facts(id)).collect();
         let now = self.now();
         let acts = self.claude_run.end(&facts, interrupt, now);

@@ -14,7 +14,7 @@ fn with_live_accounts(f: &Fx) -> Arc<crate::accounts::FakeIo> {
 }
 
 /// The sample's accounts with the live switch on (`relay`: the hidden fallback too), on `clock` when given.
-fn with_accounts_live(
+pub(super) fn with_accounts_live(
     f: &Fx,
     relay: bool,
     clock: Option<Arc<AtomicI64>>,

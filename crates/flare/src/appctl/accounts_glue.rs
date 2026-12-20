@@ -1149,6 +1149,8 @@ impl AppCtl {
         }
         crate::diag_ctl::crumb("account-move", &[("tab", crate::diag_ctl::txt(id))]);
         self.leaving.looks.remove(id);
+        // What was read of Remote Control was the old Claude's, even for the same session (rule 1799).
+        self.rc_tab_gone(id);
         self.note_spawn(id, cwd, session.is_some());
         self.hub.on_spawned(id, cwd, session);
         let kind = session.map(|_| AgentKind::Claude);

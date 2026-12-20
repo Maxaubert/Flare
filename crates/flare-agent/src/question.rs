@@ -145,10 +145,16 @@ pub(crate) fn input_box_up(rows: &[String]) -> bool {
     })
 }
 
-/// The rows between the two lowest borders on these rows: the prompt box's, when one is up.
-fn box_rows(rows: &[String]) -> Option<&[String]> {
+/// The two lowest borders on these rows, top and bottom: the prompt box's, when one is up.
+pub(crate) fn box_borders(rows: &[String]) -> Option<(usize, usize)> {
     let low = rows.iter().rposition(|r| RULE.is_match(r))?;
     let top = (0..low).rev().find(|i| box_top(rows, *i, low))?;
+    Some((top, low))
+}
+
+/// The rows between them.
+fn box_rows(rows: &[String]) -> Option<&[String]> {
+    let (top, low) = box_borders(rows)?;
     Some(&rows[top + 1..low])
 }
 
