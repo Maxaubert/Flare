@@ -709,7 +709,10 @@ impl AppCtl {
             Err(e) => {
                 let _ = reply.send(Err(e));
             }
-            Ok((tab, true)) => self.web.wait_for_load(&tab, reply, deadline, &wanted),
+            Ok((tab, true)) => {
+                let by = agent.then(|| crate::web_ctl::agent_label(self.agent_named(&tab)));
+                self.web.wait_for_load(&tab, reply, deadline, &wanted, by);
+            }
             Ok((tab, false)) => {
                 let s = self.web.snapshot(&tab);
                 let s = Settled {
@@ -831,7 +834,7 @@ impl AppCtl {
             return;
         }
         self.web
-            .wait_for_load_then(&tab, reply, deadline, &url, diagram);
+            .wait_for_load_then(&tab, reply, deadline, &url, diagram, None);
         self.web_moved();
     }
 

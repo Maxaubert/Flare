@@ -340,6 +340,8 @@ struct Pending {
     /// The page's sign-in was cancelled: the words the call ends with, and when at the latest
     /// ([`dialogs::SIGN_IN_END_MS`]). It waits for the cancelled navigation to end first.
     told: Option<(String, u64)>,
+    /// The agent that made the call, by its label; `None` for a mod's or a plugin's call, whose page is not the agent's.
+    agent: Option<String>,
 }
 
 /// A diagram page that has loaded: its tab, the call waiting and what the load said.
@@ -2290,8 +2292,9 @@ impl WebCtl {
         reply: Sender<Result<Value, CtlError>>,
         deadline: Instant,
         url: &str,
+        agent: Option<String>,
     ) {
-        self.wait_for_load_then(tab, reply, deadline, url, false);
+        self.wait_for_load_then(tab, reply, deadline, url, false, agent);
     }
 
     /// [`WebCtl::wait_for_load`], and for a `diagram` the answer is the page's own word on whether the
@@ -2303,6 +2306,7 @@ impl WebCtl {
         deadline: Instant,
         url: &str,
         diagram: bool,
+        agent: Option<String>,
     ) {
         let Some(t) = self.tabs.get_mut(tab) else {
             let _ = reply.send(Err(CtlError::new(
@@ -2319,6 +2323,7 @@ impl WebCtl {
             diagram,
             from: t.url.clone(),
             told: None,
+            agent,
         };
         if let Some(old) = t.pending.replace(pending) {
             let _ = old.reply.send(Err(CtlError::new(
@@ -4033,6 +4038,14 @@ impl WebCtl {
         } else {
             format!("{why}; open_page opens the page again")
         };
+        // Whether the agent was using the page as its browser died: its call running, or its own open or navigate waiting
+        // (a mod's is not the agent's). Read before both are answered.
+        let using = self.tabs.get(tab).and_then(|t| {
+            t.agent
+                .as_ref()
+                .map(|a| a.label.clone())
+                .or_else(|| t.pending.as_ref().and_then(|p| p.agent.clone()))
+        });
         self.end_agent(tab, &told);
         self.end_probe(tab, &told);
         let mut at = None;
@@ -4068,11 +4081,14 @@ impl WebCtl {
                 b.close(tab);
             }
             // The page the agent was using is still the agent's once it is back: a dialog it raises as it loads is
-            // not put in front of the person (rule 1781).
-            let owner = self
-                .tabs
-                .get(tab)
-                .map(|t| (t.agent_owns_until, t.agent_label.clone()));
+            // not put in front of the person (rules 1781 and 1797).
+            let owner = match using {
+                Some(label) => Some((now + dialogs::AGENT_OWNS_MS, Some(label))),
+                None => self
+                    .tabs
+                    .get(tab)
+                    .map(|t| (t.agent_owns_until, t.agent_label.clone())),
+            };
             self.replace_tab(tab, &url, None);
             if let Some((until, label)) = owner
                 && let Some(t) = self.tabs.get_mut(tab)

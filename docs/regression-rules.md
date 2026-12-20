@@ -9077,3 +9077,14 @@ letters, digits and `: . _ -`, 48 at most (`WebNote::described`). `FailedModule`
 `no_line_holds_an_address_a_path_a_query_or_a_login` (`web_ctl.rs`) and
 `a_process_description_keeps_a_name_and_never_a_path_or_an_address` (`backend.rs`). Windows only (the CEF host logs as
 before). Source: crash report 2026-12-19, plan item 7.
+
+1797. **A page opened again after its browser died stays the agent's when the agent was using it.** `WebCtl::page_gone` reads,
+before it answers the waiting calls, whether an agent call was running on the tab or the agent's own open or navigate was
+waiting (`Pending::agent`, the agent's label; `None` for a mod's or a plugin's call and a mini-app's load), and then gives
+the new page `agent_owns_until` of now plus `AGENT_OWNS_MS` and that label; with neither, the old page's own time and label
+go over as they were. So a dialog the page raises as it loads is told to the agent, not put in front of the person. Held by
+`a_browser_that_died_during_an_agent_call_leaves_the_reopened_page_the_agents`,
+`a_browser_that_died_during_the_agents_open_or_navigate_leaves_the_reopened_page_the_agents` and
+`a_browser_that_died_during_a_mods_open_or_navigate_leaves_the_page_the_persons` (`page_dialog_tests.rs`). Windows only in
+practice: the CEF host never says `BROWSER_ENDED`, so no page is opened again by itself there. Source: the last note on
+#426, 2026-12-19.

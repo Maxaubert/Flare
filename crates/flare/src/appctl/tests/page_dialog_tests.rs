@@ -1010,3 +1010,87 @@ fn a_page_the_agent_used_is_still_the_agents_after_its_browser_died() {
     assert_eq!(v["dialog"], "alert");
     assert_eq!(answers(&slot).last(), Some(&(142, true, String::new())));
 }
+
+/// What the page that is opened again raises as it loads, after its browser died with no dialog before it.
+fn welcome_after_the_crash(f: &Fx, slot: &Slot, tab: &str, id: u64) {
+    gone(f, slot, tab, flare_web::BROWSER_ENDED);
+    assert!(answers(slot).is_empty(), "no dialog was up");
+    f.h.advance(0);
+    f.pump();
+    finish(&fake(slot), tab, PAGE, 3);
+    f.pump();
+    dialog(slot, tab, id, DialogKind::Alert, "Welcome back");
+    f.pump();
+}
+
+fn the_dialog_is_the_agents(f: &Fx, slot: &Slot, tab: &str, id: u64) {
+    assert!(!f.h.comp.get_dialog_open(), "not the person's");
+    let v = press(f, tab, "Enter").try_recv().unwrap().unwrap();
+    assert_eq!(v["dialog"], "alert");
+    assert_eq!(answers(slot).last(), Some(&(id, true, String::new())));
+}
+
+/// Rule 1797: the browser died under a call of the agent's, with no dialog before: the page opened again is the agent's.
+#[test]
+fn a_browser_that_died_during_an_agent_call_leaves_the_reopened_page_the_agents() {
+    let (f, _h, _) = live(Opts::default());
+    let slot = with_fake(&f);
+    let id = up(&f, &slot);
+    let wait = running_wait(&f, &id);
+    welcome_after_the_crash(&f, &slot, &id, 151);
+    assert!(wait.try_recv().unwrap().is_err(), "told of the crash");
+    the_dialog_is_the_agents(&f, &slot, &id, 151);
+}
+
+/// Rule 1797: the same for the agent's own open and its navigate, which wait for a load and are no agent call.
+#[test]
+fn a_browser_that_died_during_the_agents_open_or_navigate_leaves_the_reopened_page_the_agents() {
+    for navigate in [false, true] {
+        let (f, _h, _) = live(Opts::default());
+        let slot = with_fake(&f);
+        let (id, rx) = waiting_on_a_load(&f, &slot, navigate, true);
+        welcome_after_the_crash(&f, &slot, &id, 161);
+        assert!(rx.try_recv().unwrap().is_err(), "told of the crash");
+        the_dialog_is_the_agents(&f, &slot, &id, 161);
+    }
+}
+
+/// Rule 1797: a mod's or a plugin's open or navigate is not the agent's: the reopened page asks the person.
+#[test]
+fn a_browser_that_died_during_a_mods_open_or_navigate_leaves_the_page_the_persons() {
+    for navigate in [false, true] {
+        let (f, _h, _) = live(Opts::default());
+        let slot = with_fake(&f);
+        let (id, rx) = waiting_on_a_load(&f, &slot, navigate, false);
+        welcome_after_the_crash(&f, &slot, &id, 171);
+        assert!(rx.try_recv().unwrap().is_err(), "told of the crash");
+        assert!(f.h.comp.get_dialog_open(), "the person's, not the agent's");
+        f.h.comp.invoke_dialog_confirm();
+        assert_eq!(answers(&slot).last(), Some(&(171, true, String::new())));
+    }
+}
+
+/// An open (or, on a page that is up, a navigate) that waits for its load, by the agent or by a mod.
+fn waiting_on_a_load(f: &Fx, slot: &Slot, navigate: bool, agent: bool) -> (String, Answer) {
+    let (id, op) = if navigate {
+        let id = up(f, slot);
+        let op = CtlOp::BrowserNavigate {
+            tab: id.clone(),
+            to: NavTo::Url(TWO.into()),
+            agent,
+        };
+        (id, op)
+    } else {
+        let id = f.ctl.borrow().front_id().unwrap();
+        let op = CtlOp::BrowserOpen {
+            tab: id.clone(),
+            url: PAGE.into(),
+            agent,
+        };
+        (id, op)
+    };
+    let rx = ask(f, op);
+    f.pump();
+    assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
+    (id, rx)
+}
