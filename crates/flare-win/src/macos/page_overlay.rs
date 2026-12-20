@@ -462,9 +462,9 @@ mod tests {
 
     #[test]
     fn the_glow_s_bands_tile_the_page_s_rectangle_in_points() {
-        // A page of 800 x 600 device pixels at (100, 80) at 2x: its bands, placed as the sprites place them, cover
-        // exactly the page's 400 x 300 points from (50, 40).
-        let frames: Vec<NSRect> = flare_surfaces::agent_glow::strips(800, 600, 2.0)
+        // A page of 1600 x 1200 device pixels at (100, 80) at 2x: its bands, placed as the sprites place them, cover
+        // exactly the page's 800 x 600 points from (50, 40).
+        let frames: Vec<NSRect> = flare_surfaces::agent_glow::strips(1600, 1200, 2.0)
             .iter()
             .map(|s| {
                 sprite_frame(
@@ -487,10 +487,10 @@ mod tests {
             .iter()
             .map(|f| f.origin.y + f.size.height)
             .fold(0.0, f64::max);
-        assert_eq!((min_x, min_y, max_x, max_y), (50.0, 40.0, 450.0, 340.0));
+        assert_eq!((min_x, min_y, max_x, max_y), (50.0, 40.0, 850.0, 640.0));
         let area: f64 = frames.iter().map(|f| f.size.width * f.size.height).sum();
         assert!(
-            area < 400.0 * 300.0 / 2.0,
+            area < 800.0 * 600.0 / 2.0,
             "only the bands, not the page: {area}"
         );
     }
