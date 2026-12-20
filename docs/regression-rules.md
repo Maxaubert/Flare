@@ -9320,3 +9320,9 @@ prompt box included. Held by `a_plugin_never_types_beside_flares_own_command` (`
 `dictation_waits_for_a_typed_compact_and_for_a_panel_that_changed` (`remote_control_tests.rs`) and
 `a_remote_control_screen_is_up_whatever_its_rows_say` (`flare-agent`). Source: the review of the joined branch,
 2026-12-20.
+
+1803. **ChatGPT's plan shows under the name it is sold as.** OpenAI's code for the smaller Pro plan is `prolite`; Flare
+showed it as "Prolite" in the quick view and on the accounts page. `codex_usage::plan_name` turns the code into the name
+for both readers (the usage answer and `auth.json`'s id token): `prolite` reads "Pro", another code keeps its own word
+with a capital. Held by `nulls_unlimited_and_junk` (`codex_usage.rs`) and
+`codex_shows_the_plan_under_the_name_it_is_sold_as` (`accounts.rs`). Source: Max, 2026-12-20.
