@@ -7036,10 +7036,10 @@ not answered; the review is answered by rule 1503. Held by
 2000 characters, any control character (tab, line breaks and the Unicode line and paragraph separators included: Flare
 presses the Enter), any invisible character (`flare_ctl::text::invisible`: zero-width, direction overrides, the
 byte-order mark, tags, variation selectors) and a text that starts with `/`, `!` or `#` (a slash command such as
-`/permissions`, bash mode, a memory). The window types it only into a tab whose agent is Claude, neither working nor
-asking (`busy`), with Claude's prompt box on screen and empty (a draft is `busy`), while the hub still sees the agent
+`/permissions`, bash mode, a memory). The window types it only into a tab whose agent is Claude and asks nothing
+(`busy`; one that works takes it since rule 1802), with Claude's prompt box on screen and empty (a draft is `busy`), while the hub still sees the agent
 in the tab (an old box above a shell takes nothing). Its Enter is pressed only if, 300 ms later, the plugin is still
-on, Claude still runs there and neither works nor asks, and the box holds that text (`plugin_answer::box_holds`: the
+on, Claude still runs there and asks nothing, and the box holds that text (`plugin_answer::box_holds`: the
 same characters with white space left out, or Claude Code's paste stand-in); else it is logged as not pressed. Held by
 `a_message_is_one_plain_line`, `the_box_holds_the_message_or_its_paste_stand_in` (`plugin_answer.rs`),
 `choices_and_messages_are_checked_before_flare` (`relay.rs`) and
@@ -9320,3 +9320,10 @@ prompt box included. Held by `a_plugin_never_types_beside_flares_own_command` (`
 `dictation_waits_for_a_typed_compact_and_for_a_panel_that_changed` (`remote_control_tests.rs`) and
 `a_remote_control_screen_is_up_whatever_its_rows_say` (`flare-agent`). Source: the review of the joined branch,
 2026-12-20.
+
+1802. **A message to a Claude that works is queued, not refused.** Claude Code takes typed words during a turn and reads
+them when it can, so `tabs.send` (the session bridge's `send_message`) types into a working Claude too, and answers
+`queued: true` with it. Every other check of rule 1448 stands, for the paste and again for the Enter: no question up, the
+prompt box on screen and empty, no job of Flare's own under way, and the box holding exactly the words. The hint Claude
+shows in an empty box while messages wait ("Press up to edit queued messages") counts as empty, so a second message goes
+in too. Held by `a_message_to_a_working_claude_is_queued` (`mods_tests/plugin_answer.rs`). Source: Max, 2026-12-20.

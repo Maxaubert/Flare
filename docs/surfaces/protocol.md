@@ -647,12 +647,12 @@ While Flare types a command of its own into the tab (a Remote Control tick, a Co
 and `tabs.input` are `busy` too. Notes on an option, a typed answer on a
 question with check boxes and "Chat about this" are not supported.
 
-`tabs.send` (rule 1448) types the text as a paste into a tab whose agent is Claude, neither working nor asking, with
-Claude's prompt box on screen and empty. Refused: any control character (Flare presses the Enter itself), any
+`tabs.send` (rule 1448) types the text as a paste into a tab whose agent is Claude and asks nothing, with Claude's
+prompt box on screen and empty. While Claude works it queues the message and the answer has `queued: true` (rule 1802). Refused: any control character (Flare presses the Enter itself), any
 invisible character (`flare_ctl::text::invisible`: zero-width, direction marks, the byte-order mark, tags, variation
 selectors, so an emoji with one too), more than 2000 characters, and a text that starts with `/`, `!` or `#` (a slash
-command, bash mode or a memory, not a message). Its Enter is pressed only if Claude still runs there and neither works
-nor asks, and the box now holds the text (the same characters once white space is left out, or Claude Code's
+command, bash mode or a memory, not a message). Its Enter is pressed only if Claude still runs there and asks
+nothing, and the box now holds the text (the same characters once white space is left out, or Claude Code's
 `[Pasted text #n ...]` stand-in).
 
 Logs (rule 1449). An answer or send that is carried out is a line in `<profile>\plugins-logs\<id>.actions.log`,
@@ -671,7 +671,7 @@ that have refilled are dropped; a live one is never reset, and a new name is `ra
 Errors: `bad_params` (a field that is not one, a refused text, an answer that is not `allow_once` or `deny`, no choice
 that may be pressed, a tab where Claude does not run), `forbidden` (not `input`, `tabs` and `sessions`, the agent),
 `no_tab`, `not_found` (the tab asks nothing, or not the listed question or prompt, or that prompt was answered
-already), `busy` (the agent works or asks, the prompt box is not up and empty, the tab was typed into in the last
+already), `busy` (the agent asks, the prompt box is not up and empty, the tab was typed into in the last
 second), `unauthorized` (switched off since the call was checked), `unavailable` (a remote tab, a shell not running, no
 actions log or a line that could not be written).
 
