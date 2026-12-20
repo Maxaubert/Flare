@@ -306,7 +306,7 @@ fn actions_are_pinned_to_major_tags_that_exist() {
         "actions/setup-dotnet@v6",
         "Swatinem/rust-cache@v2",
         "taiki-e/install-action@v2",
-        "actions/upload-artifact@v4",
+        "actions/upload-artifact@v7",
     ];
     let used: Vec<String> = wf
         .lines()
