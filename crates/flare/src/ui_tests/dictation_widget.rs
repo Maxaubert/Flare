@@ -1017,6 +1017,7 @@ fn the_window_grows_before_the_picker_and_shrinks_after_the_fold() {
     let displays = Rc::new(RefCell::new(monitor(0, 1.0)));
     let rig = Rig::new(0, displays);
     show(&listening("", 0.0));
+    crate::dictation_widget::force_motion();
     assert_eq!(crate::dictation_widget::snapshot().width, 80);
     show(&pick(vec![row("a", 1, None), row("b", 2, None)]));
     let s = crate::dictation_widget::snapshot();
@@ -1145,6 +1146,7 @@ fn a_hidden_widget_runs_no_clock() {
     let displays = Rc::new(RefCell::new(monitor(0, 1.0)));
     let rig = Rig::new(0, displays);
     show(&listening("", 0.4));
+    crate::dictation_widget::force_motion();
     assert!(
         crate::dictation_widget::clocks().0,
         "the frame clock runs while listening"
@@ -1189,6 +1191,7 @@ fn the_frame_clock_stops_when_the_chip_has_left() {
     let displays = Rc::new(RefCell::new(monitor(0, 1.0)));
     let rig = Rig::new(0, displays);
     show(&listening("", 0.4));
+    crate::dictation_widget::force_motion();
     show(&OverlayState::Sent { to: "tab 1".into() });
     assert!(
         crate::dictation_widget::clocks().0,
