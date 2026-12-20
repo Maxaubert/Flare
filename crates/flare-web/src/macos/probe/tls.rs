@@ -61,6 +61,9 @@ pub fn start(dir: &Path) -> Result<TlsServer, String> {
         .collect::<Result<_, _>>()
         .map_err(|e| e.to_string())?;
     let key = PrivateKeyDer::from_pem_file(&key).map_err(|e| e.to_string())?;
+    // rustls 0.23.49 marks ring deprecated because it has no post-quantum key exchange. This server is the probe's own,
+    // on loopback with a self-signed certificate, and ring is the provider ureq already brings.
+    #[allow(deprecated)]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let config = rustls::ServerConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()

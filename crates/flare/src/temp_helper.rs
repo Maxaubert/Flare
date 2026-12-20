@@ -24,6 +24,10 @@ pub const UPDATE: &str = "update";
 pub const REMOVE: &str = "remove";
 
 /// What the helper's pipe gave.
+#[cfg_attr(
+    not(windows),
+    allow(dead_code, reason = "only Windows' helper gives every one of them")
+)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reach {
     /// No pipe: not installed, or the service is not running.
@@ -37,6 +41,10 @@ pub enum Reach {
 }
 
 /// How an elevated run of the helper ended.
+#[cfg_attr(
+    not(windows),
+    allow(dead_code, reason = "only Windows' helper gives every one of them")
+)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Ran {
     Exit(u32),
