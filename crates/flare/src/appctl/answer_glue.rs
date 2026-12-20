@@ -427,12 +427,24 @@ impl AppCtl {
         generation: u64,
     ) -> Result<Value, CtlError> {
         self.sweep_form_runs(None);
-        if let Err(e) = self.tab_send_checked(&plugin, &tab, generation) {
+        let working = self.hub.indicator().working_ids().contains(&tab);
+        let checked = self
+            .tab_send_checked(&plugin, &tab, generation)
+            .and_then(|()| {
+                if working && plugin_answer::could_be_a_key(&text) {
+                    return Err(refuse(
+                        code::BUSY,
+                        "the agent is working, and a message this short could answer a prompt that comes up: use words, \
+                         or send it when the agent waits",
+                    ));
+                }
+                Ok(())
+            });
+        if let Err(e) = checked {
             let r = Err(e);
             let _ = self.log_plugin_action(&plugin, &tab, "send", &text, &Value::Null, &r);
             return r;
         }
-        let working = self.hub.indicator().working_ids().contains(&tab);
         let typed = Ok(json!({"typed": true}));
         if let Err(why) = self.log_plugin_action(&plugin, &tab, "send", &text, &Value::Null, &typed)
         {

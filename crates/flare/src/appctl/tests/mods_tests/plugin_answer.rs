@@ -348,6 +348,14 @@ fn a_message_to_a_working_claude_is_queued() {
             written(f, "C:\\a").ends_with(end.as_bytes())
         });
     }
+    // What a prompt would take as a key is not typed while a prompt can come up.
+    f.say("C:\\a", &paint(&prompt_box("")));
+    f.pump();
+    let before = written(&f, "C:\\a");
+    for (n, key) in [(5, "1"), (6, " 2 "), (7, "y"), (8, "12"), (9, "?!")] {
+        assert_eq!(code_of_reply(&send(n, key)), "busy", "{key:?}");
+    }
+    assert_eq!(written(&f, "C:\\a"), before);
     // A draft is never joined.
     f.say("C:\\a", &paint(&prompt_box("half a thought")));
     f.pump();

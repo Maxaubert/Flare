@@ -55,7 +55,7 @@ pub fn tools() -> Value {
         {
             "name": "send_message",
             "title": "Send a message to a Claude session",
-            "description": "Types one line (up to 2000 characters) into a Claude session whose prompt box is empty and presses Enter. A session that works takes it too: the answer then says queued, and Claude reads the message when it can. Refused while the session asks a question, while a draft is in its box, for a line that starts with /, ! or #, and for any control or invisible character. Logged in Flare.",
+            "description": "Types one line (up to 2000 characters) into a Claude session whose prompt box is empty and presses Enter. A session that works takes it too: the answer then says queued, and Claude reads the message when it can (a number or a single letter is refused then). Refused while the session asks a question, while a draft is in its box, for a line that starts with /, ! or #, and for any control or invisible character. Logged in Flare.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

@@ -9326,4 +9326,7 @@ them when it can, so `tabs.send` (the session bridge's `send_message`) types int
 `queued: true` with it. Every other check of rule 1448 stands, for the paste and again for the Enter: no question up, the
 prompt box on screen and empty, no job of Flare's own under way, and the box holding exactly the words. The hint Claude
 shows in an empty box while messages wait ("Press up to edit queued messages") counts as empty, so a second message goes
-in too. Held by `a_message_to_a_working_claude_is_queued` (`mods_tests/plugin_answer.rs`). Source: Max, 2026-12-20.
+in too. A permission prompt can come up between the look at the screen and the paste, so a text that could be a key of one
+(a number, one letter, only signs: `plugin_answer::could_be_a_key`) is `busy` while Claude works. What stays open: a
+prompt that comes up in the moments between the last look and the Enter would take that Enter. Held by
+`a_message_to_a_working_claude_is_queued` (`mods_tests/plugin_answer.rs`). Source: Max, 2026-12-20.
