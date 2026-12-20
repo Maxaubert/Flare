@@ -9169,8 +9169,9 @@ idle, and a send with no prompt box to read ends in a timed Enter: that Enter wo
 gives a local Claude tab the state `question` when `claude_asks_on_screen` says so (the watch, a question or permission
 box, or the account dialog of rule 1623, even with an old prompt box above it). It only ever adds the state. Every check
 of rules 182 and 1650 reads the tabs through it: the pick, the look at held words, the paste inside the window, and the
-check right before the Enter. A remote tab keeps the host's mark. An asking Claude whose session is not known has nobody
-to hold for, so words dictated inside the window are copied ("Question still open. Words copied."), never pasted into
-the question. Held by `dictation_sees_a_question_on_claudes_screen_before_the_mark_does`
+check right before the Enter. A remote tab keeps the host's mark. It asks only where the hub still names Claude: once
+the poll says it left, what it left on the screen asks nothing. An asking tab whose words cannot be held (a Claude whose
+session is not known, or an agent dictation does not know) gets nothing pasted inside the window: the words are copied
+("Question still open. Words copied."). Held by `dictation_sees_a_question_on_claudes_screen_before_the_mark_does`
 (`ui_tests/agent_flows/stage7_flows.rs`) and `an_asking_claude_with_no_session_copies_the_words_and_types_nothing`
 (`dictation_ctl.rs`). Source: the open note in the review of PR #414, closed while merging it, 2026-12-20.

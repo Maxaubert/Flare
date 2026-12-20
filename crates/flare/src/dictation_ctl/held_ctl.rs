@@ -135,8 +135,8 @@ impl Dict {
                 self.paste_end = Some(EndKind::Kept);
                 true
             }
-            // It asks, but there is nobody to hold for (a Claude whose session is not known): copied, never typed into
-            // the question (rule 1798).
+            // It asks, but its words cannot be held (a Claude whose session is not known, an agent dictation does not
+            // know): copied, never typed into the question (rule 1798).
             _ => {
                 self.keep_words(clean.to_string());
                 self.flash_held(toast::TIMEOUT.into(), true);

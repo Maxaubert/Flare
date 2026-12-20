@@ -615,6 +615,7 @@ fn a_click_looks_again_and_opens_nothing_when_the_port_changed_hands() {
 /// that comes back, even with words that quote a question above it, lets it take words again.
 #[test]
 fn dictation_sees_a_question_on_claudes_screen_before_the_mark_does() {
+    use flare_agent::kinds::DetectedAgent;
     use flare_dictation::route::{SendDecision, decide_into};
     let f = Fx::new();
     let id = f.tabs(&["C:\\work"])[0].clone();
@@ -659,4 +660,22 @@ fn dictation_sees_a_question_on_claudes_screen_before_the_mark_does() {
     // Answered: the box is back, and the question is only quoted above it.
     f.say("C:\\work", &paint(&format!("{ask}\r\n{bx}")));
     f.pump_until("answered", |f| matches!(decide(f), SendDecision::Ok(_)));
+    // Claude, which the process poll had found, quits and leaves a prompt on the screen: the tab is a shell again and
+    // asks nothing.
+    let poll = |f: &Fx, kind: Option<DetectedAgent>| {
+        let mut c = f.ctl.borrow_mut();
+        c.hub_mut().queue_poll_answer(&id, kind.is_some(), kind);
+        c.hub_mut().drain_poll();
+    };
+    poll(&f, Some(DetectedAgent::Claude));
+    f.say("C:\\work", &paint(ask));
+    f.pump_until("the last question", |f| {
+        matches!(decide(f), SendDecision::Wait(_))
+    });
+    poll(&f, None);
+    let tabs = f.ctl.borrow().dictation_tabs();
+    assert_eq!(
+        (tabs[0].agent.as_deref(), tabs[0].state.as_deref()),
+        (None, None)
+    );
 }
