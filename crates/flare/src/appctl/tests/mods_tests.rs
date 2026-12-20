@@ -1652,6 +1652,42 @@ fn a_background_page_that_does_not_answer_the_ping_in_ten_seconds_is_closed_and_
     assert_eq!(running(&f), ["pager"]);
 }
 
+/// 2026-12-08: a two-minute run of 5 to 54 s stalls of the window's thread stopped two healthy plugins (their
+/// answers waited in the queue behind the late rounds). A late round judges no page; the answer that then arrives
+/// still counts, and a page that stays silent through on-time rounds is still closed.
+#[test]
+fn a_ping_round_after_the_window_stalled_closes_no_background_page() {
+    let (f, _h, _) = live(Opts::default());
+    let slot = with_fake(&f);
+    let _w = world(&f, |r| plugin_with(r, "pager", &[], false));
+    turn(&f, "pager", true);
+    bg_up(&f, &slot, "pager");
+    let t0 = Instant::now();
+    let tick = |s: u64| f.ctl.borrow_mut().plugins_tick(t0 + Duration::from_secs(s));
+    tick(0);
+    let ping = bg_posts(&slot, "pager")
+        .into_iter()
+        .find(|v| v["t"] == "ping")
+        .expect("a ping");
+    // The window hangs for 54 s, then three more rounds come 15 s apart: none closes the page.
+    for s in [54, 69, 84] {
+        tick(s);
+        assert_eq!(bg_opens(&slot, "pager"), (1, 0), "late round at {s} s");
+    }
+    // The answer that waited in the queue counts.
+    bg_message(
+        &f,
+        &slot,
+        "pager",
+        &json!({"t": "pong", "id": ping["id"]}).to_string(),
+    );
+    assert!(!f.ctl.borrow().mods.as_ref().unwrap().ping_waiting("pager"));
+    // On-time rounds again: a ping left unanswered for ten seconds still closes it.
+    tick(94);
+    tick(104);
+    assert_eq!(bg_opens(&slot, "pager"), (2, 1));
+}
+
 #[test]
 fn a_tool_of_a_plugin_with_a_background_page_is_answered_there_and_no_panel_opens() {
     let (f, _h, _) = live(Opts::default());
