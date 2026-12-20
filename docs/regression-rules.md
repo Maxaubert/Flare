@@ -9305,3 +9305,18 @@ session is not known, or an agent dictation does not know) gets nothing pasted i
 ("Question still open. Words copied."). Held by `dictation_sees_a_question_on_claudes_screen_before_the_mark_does`
 (`ui_tests/agent_flows/stage7_flows.rs`) and `an_asking_claude_with_no_session_copies_the_words_and_types_nothing`
 (`dictation_ctl.rs`). Source: the open note in the review of PR #414, closed while merging it, 2026-12-20.
+
+1800. **Nothing else types into a tab while Flare types its own command there.** A Remote Control job past waiting, and a
+Compact or an End that has typed its word, own the tab until they are done (`AppCtl::flare_types_in`). Before this, a
+plugin's `tabs.input` Enter that was due in the middle of a tick sent the box as it stood ("hi/remote-control"), or would
+have pressed a choice of the status panel. So `tabs.send` and `tabs.input` answer `busy` then, and an Enter already on its
+way is not pressed (checked again when it is due). Dictation sees such a tab as one that asks (rule 1798): words wait. A
+Compact that only waits for the turn holds nothing. A Remote Control screen holds typing back by its frame alone
+(`remote_control::screen_up`: the panel's top edge with its title under it and no prompt box below, or the first-use
+question), so the QR code or a panel that a newer Claude words differently does too; keys are still pressed only on the
+exact measured panel (rule 1523). With such a screen up the session rows read no prompt box: two rules of a reply above the
+panel are not one. `tabs.send` also refuses on all that `claude_asks_on_screen` sees, the account dialog under an old
+prompt box included. Held by `a_plugin_never_types_beside_flares_own_command` (`mods_tests/plugin_answer.rs`),
+`dictation_waits_for_a_typed_compact_and_for_a_panel_that_changed` (`remote_control_tests.rs`) and
+`a_remote_control_screen_is_up_whatever_its_rows_say` (`flare-agent`). Source: the review of the joined branch,
+2026-12-20.

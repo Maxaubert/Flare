@@ -642,7 +642,9 @@ anything else stops the answer (`not_found`, "stopped after N of M keys"), nothi
 readable page, or with Claude's prompt box up; an unreadable screen ends as "result unknown". A run nobody steps any more is logged `answer-stopped` at the next answer, send or input, or when the plugin
 is turned off (rule 1511). A finished answer is an `answer-done` line. A question or form page counts only while its
 widget is the lowest thing on screen: rows under its hint (such as a permission box) give no prompt (rule 1507). While an answer runs the tab
-takes no other `tabs.answer`, `tabs.send` or `tabs.input` from a plugin (`busy`). Notes on an option, a typed answer on a
+takes no other `tabs.answer`, `tabs.send` or `tabs.input` from a plugin (`busy`).
+While Flare types a command of its own into the tab (a Remote Control tick, a Compact, an End; rule 1800), `tabs.send`
+and `tabs.input` are `busy` too. Notes on an option, a typed answer on a
 question with check boxes and "Chat about this" are not supported.
 
 `tabs.send` (rule 1448) types the text as a paste into a tab whose agent is Claude, neither working nor asking, with

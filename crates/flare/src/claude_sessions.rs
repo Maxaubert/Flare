@@ -953,6 +953,13 @@ impl Runner {
         self.jobs.contains_key(id)
     }
 
+    /// A job of tab `id` has typed its command: its Enter is due, or Claude is leaving after it (rule 1800).
+    pub fn typed(&self, id: &str) -> bool {
+        self.jobs
+            .get(id)
+            .is_some_and(|j| !matches!(j.phase, Phase::Idle { .. }))
+    }
+
     /// The tabs with a "Compact" job under way (rule 1581: a hidden session's is stepped with its own facts).
     pub fn compact_tabs(&self) -> Vec<String> {
         self.jobs

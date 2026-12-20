@@ -428,6 +428,98 @@ fn a_message_goes_only_to_a_waiting_claude_with_an_empty_box() {
     );
 }
 
+/// Rule 1800: while Flare types its own command into a tab (a Remote Control tick, a Compact), a plugin's message and
+/// its typing are refused, and an Enter that was already on its way is not pressed. A Remote Control panel left up
+/// takes no message either.
+#[test]
+fn a_plugin_never_types_beside_flares_own_command() {
+    use crate::claude_sessions::{Pick, RcPick};
+    let (f, a, _b) = two_tabs();
+    f.ctl.borrow_mut().on_grid_dims(140, 40);
+    let slot = with_fake(&f);
+    let _w = world(&f, |r| {
+        bare_plugin(r, "bridge", &["input", "tabs", "sessions"])
+    });
+    f.ctl
+        .borrow_mut()
+        .set_plugin_helpers(f.dir.path().join("plugins-logs"), "p".into());
+    turn(&f, "bridge", true);
+    bg_up(&f, &slot, "bridge");
+    f.say("C:\\a", TITLE_IDLE);
+    f.pump_until("the agent", |f| f.agent_here(&a));
+    f.say(
+        "C:\\a",
+        "\x1b]777;flare-agent;state=done;session=5a1d0c2e-1111-4222-8333-94445555a666;rc=0\x07",
+    );
+    f.say("C:\\a", &paint(&prompt_box("")));
+    f.pump_until("Remote Control reads off", |f| {
+        f.ctl.borrow().hub().rc_hook(&a).is_some()
+            && f.ctl.borrow().claude_facts(&a).prompt_box.as_deref() == Some("")
+    });
+    let call = |n: u64, method: &str, p: Value| spaced_call(&f, &slot, "bridge", n, method, p);
+    // Typing with an Enter, and a tick picked before the Enter is due.
+    let v = call(
+        1,
+        "tabs.input",
+        json!({"tab": a, "text": "hi", "enter": true}),
+    );
+    assert_eq!(v["result"]["typed"], true, "{v}");
+    f.ctl
+        .borrow_mut()
+        .rc_menu_picked(&RcPick::This(a.clone()).path());
+    let text = |f: &Fx| String::from_utf8_lossy(&written(f, "C:\\a")).into_owned();
+    let after_tick = text(&f);
+    assert!(after_tick.ends_with("hi/remote-control"), "{after_tick:?}");
+    for _ in 0..80 {
+        std::thread::sleep(Duration::from_millis(10)); // sync-ok: test code only, the Enter's worker waits 300 ms
+        f.pump();
+    }
+    assert_eq!(text(&f), after_tick, "the plugin's Enter is not pressed");
+    // The tick has typed and waits for its echo: the box still reads empty, and nothing joins the command.
+    let send = json!({"tab": a, "text": "Run the tests"});
+    let v = call(2, "tabs.send", send.clone());
+    assert_eq!(code_of_reply(&v), "busy", "{v}");
+    let v = call(3, "tabs.input", json!({"tab": a, "text": "more"}));
+    assert_eq!(code_of_reply(&v), "busy", "{v}");
+    assert_eq!(text(&f), after_tick);
+    // The tick gives up; a Compact's word does the same.
+    f.clock.set(f.clock.get() + 60_000);
+    f.ctl.borrow_mut().tick();
+    f.pump();
+    assert!(!f.ctl.borrow().rc_running(&a));
+    f.ctl.borrow_mut().session_pick(&a, Pick::CompactTab);
+    let after_compact = text(&f);
+    assert!(after_compact.ends_with("/compact"), "{after_compact:?}");
+    let v = call(4, "tabs.send", send.clone());
+    assert_eq!(code_of_reply(&v), "busy", "{v}");
+    let v = call(5, "tabs.input", json!({"tab": a, "text": "more"}));
+    assert_eq!(code_of_reply(&v), "busy", "{v}");
+    f.clock.set(f.clock.get() + 60_000);
+    f.ctl.borrow_mut().tick();
+    f.pump();
+    // A Remote Control panel is up under two rules of a reply, which read as an empty box.
+    let mut rows = prompt_box("");
+    rows.extend([
+        "▔".repeat(40),
+        "  Remote Control".to_string(),
+        String::new(),
+        "  ❯ Back".to_string(),
+    ]);
+    f.say("C:\\a", &paint(&rows));
+    f.pump_until("the panel", |f| {
+        let h = f.ctl.borrow().handle_of(&a).unwrap();
+        h.screen_rows().iter().any(|r| r == "  ❯ Back")
+    });
+    let v = call(6, "tabs.send", send.clone());
+    assert_eq!(code_of_reply(&v), "busy", "{v}");
+    assert_eq!(text(&f), after_compact);
+    // Closed: a message goes in again.
+    f.say("C:\\a", &paint(&prompt_box("")));
+    f.pump();
+    let v = call(7, "tabs.send", send);
+    assert_eq!(v["result"]["typed"], true, "{v}");
+}
+
 fn widget_screen(name: &str) -> Vec<String> {
     let all: Value = serde_json::from_str(include_str!(
         "../../../../../flare-agent/tests/fixtures/question_widget_screens.json"

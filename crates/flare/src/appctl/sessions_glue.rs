@@ -325,6 +325,7 @@ impl AppCtl {
             ));
         }
         self.form_not_running(&tab)?;
+        self.flare_not_typing(&tab)?;
         let Some(h) = self.handle_of(&tab) else {
             return Err(CtlError::new(
                 code::UNAVAILABLE,
@@ -363,6 +364,7 @@ impl AppCtl {
             || self.plugin_still_on(plugin, generation).is_err()
             || !self.plugin_holds(plugin, Permission::Input)
             || self.form_not_running(tab).is_err()
+            || self.flare_not_typing(tab).is_err()
         {
             return;
         }

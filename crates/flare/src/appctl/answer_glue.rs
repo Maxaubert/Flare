@@ -182,6 +182,18 @@ impl AppCtl {
         }
     }
 
+    /// `busy` while Flare itself types in `tab` (a Remote Control tick, a Compact, an End; rule 1800): words would join
+    /// its command, and an Enter would land on its panel.
+    pub(super) fn flare_not_typing(&self, tab: &str) -> Result<(), CtlError> {
+        if self.flare_types_in(tab) {
+            return Err(refuse(
+                code::BUSY,
+                "Flare is typing a command of its own into that tab: try again in a moment",
+            ));
+        }
+        Ok(())
+    }
+
     /// A form answer that passed every check: its plan logged whole, the prompt remembered as answered, its first key
     /// pressed, and the run kept for the call's thread to step (`{"running": n}`).
     #[allow(clippy::too_many_arguments)]
@@ -704,6 +716,13 @@ impl AppCtl {
         self.claude_here(tab)?;
         self.claude_waits(tab)?;
         self.form_not_running(tab)?;
+        self.flare_not_typing(tab)?;
+        if self.claude_asks_on_screen(tab) {
+            return Err(refuse(
+                code::BUSY,
+                "Claude shows something that waits for an answer, so nothing was typed",
+            ));
+        }
         let h = self
             .handle_of(tab)
             .ok_or_else(|| refuse(code::UNAVAILABLE, "that tab's shell is not running"))?;
@@ -787,6 +806,7 @@ impl AppCtl {
             && self.claude_here(tab).is_ok()
             && self.claude_waits(tab).is_ok()
             && self.form_not_running(tab).is_ok()
+            && !self.claude_asks_on_screen(tab)
             && self.handle_of(tab).is_some_and(|h| {
                 let rows = h.question_rows();
                 !looks_like_question(&rows)

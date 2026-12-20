@@ -186,6 +186,25 @@ pub fn panel_step(rows: &[String]) -> Option<PanelStep> {
     }
 }
 
+/// A Remote Control screen is up in place of the prompt box, measured or not: the panel's top edge with its title right
+/// under it, whatever the rest says (the QR code, words of a newer Claude), or the first-use question, with no prompt box
+/// under it. Only to hold typing back (rule 1800), never to press a key: [`panel_step`] is for that.
+pub fn screen_up(rows: &[String]) -> bool {
+    let rows = rows_norm(rows);
+    let panel = rows
+        .iter()
+        .rposition(|r| is_panel_rule(r))
+        .is_some_and(|edge| {
+            let under = &rows[edge + 1..];
+            under
+                .iter()
+                .find(|r| !r.trim().is_empty())
+                .is_some_and(|r| r.trim() == PANEL_TITLE)
+                && !crate::question::prompt_box_up(under)
+        });
+    panel || (first_use_dialog(&rows) && !crate::question::prompt_box_up(&rows))
+}
+
 /// The result of a `/remote-control` that is the last thing in the transcript: the row right under the transcript's
 /// `❯ /remote-control` echo, with nothing after it above the prompt box. `Some(true)` for "is active", `Some(false)`
 /// for "disconnected". Typing the command fires no hook, so this is newer than any hook report while it stands.
@@ -358,6 +377,36 @@ mod tests {
         let mut two = case("r2PanelOnShowQr");
         two[37] = "  ❯ Continue".into();
         assert_eq!(panel_step(&two), None);
+    }
+
+    /// Rule 1800: a panel whose words changed still holds typing back, though no key is pressed on it; a box under it,
+    /// or a reply that only names it, does not.
+    #[test]
+    fn a_remote_control_screen_is_up_whatever_its_rows_say() {
+        for name in ["fsPanelConnected", "r2PanelOnShowQr", "r2PanelOnDisconnect"] {
+            assert!(screen_up(&case(name)), "{name}");
+        }
+        for name in ["fsActiveIdle", "r2SlashMenuConnected", "r2AfterDisconnect"] {
+            assert!(!screen_up(&case(name)), "{name}");
+        }
+        let mut changed = case("r2PanelOnShowQr");
+        changed[38] = "  Something new".into();
+        assert_eq!(panel_step(&changed), None);
+        assert!(screen_up(&changed));
+        let rule = "─".repeat(40);
+        let mut closed = changed.clone();
+        closed.extend([rule.clone(), "❯ ".into(), rule]);
+        assert!(!screen_up(&closed), "the prompt box is back under it");
+        let mut ask = case("r2AfterDisconnect");
+        ask.extend(["❯ Enable Remote Control".into(), "  Never mind".into()]);
+        assert!(
+            first_use_dialog(&ask) && !screen_up(&ask),
+            "quoted, the box is up"
+        );
+        assert!(screen_up(&[
+            "❯ Enable Remote Control".to_string(),
+            "  Never mind".to_string()
+        ]));
     }
 
     /// Rules 1522 and 1523: the selected slash row says which way its Enter goes, in the measured words only.

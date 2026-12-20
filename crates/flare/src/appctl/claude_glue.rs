@@ -28,21 +28,25 @@ pub(crate) struct ClaudeAsk {
 }
 
 impl AppCtl {
+    /// Flare itself types in this tab now (rule 1800): a Remote Control job has typed its command or walks the status
+    /// panel, or a Compact or an End has typed its word. A job that only waits for the turn does not count.
+    pub(crate) fn flare_types_in(&self, id: &str) -> bool {
+        self.rc_run.typing(id) || self.claude_run.typed(id)
+    }
+
     /// Claude's screen in this local tab shows something an Enter would answer: a question or permission box, a Remote
-    /// Control screen (rule 1799), or the account dialog (an old prompt box can still stand above that one, rule 1623). Read whatever the mark says, a
-    /// working tab included: dictation asks here right before it types (rule 1798). A remote tab has the host's mark.
+    /// Control screen (rule 1799), or the account dialog (an old prompt box can still stand above that one, rule 1623);
+    /// or Flare itself types there (rule 1800). Read whatever the mark says, a working tab included: dictation and a
+    /// plugin's message ask here right before they type (rule 1798). A remote tab has the host's mark.
     pub(crate) fn claude_asks_on_screen(&self, id: &str) -> bool {
         if self.hub.is_remote(id) {
             return false;
         }
-        // A Remote Control job has typed its command here, or its status panel is up (rule 1799).
-        if self.hub.question_up(id) || self.rc_run.typing(id) {
+        if self.hub.question_up(id) || self.flare_types_in(id) {
             return true;
         }
         self.handle_of(id).is_some_and(|h| {
-            let screen = h.screen_rows();
-            flare_agent::remote_control::panel_step(&screen).is_some()
-                || flare_agent::remote_control::first_use_dialog(&screen)
+            flare_agent::remote_control::screen_up(&h.screen_rows())
                 || flare_agent::question::account_mismatch_dialog(
                     &h.screen_tail(ACCOUNT_DIALOG_ROWS),
                 )
@@ -97,13 +101,17 @@ impl AppCtl {
             && (self.hub.question_up(id)
                 || (!working && flare_agent::question::looks_like_question(&h.question_rows())));
         let busy = working || question;
-        let prompt_box = (claude && !busy && !account_dialog)
-            .then(|| {
-                flare_agent::question::prompt_text(
-                    &h.typed_tail(flare_agent::indicator::SCREEN_TAIL_ROWS),
-                )
-            })
-            .flatten();
+        // A Remote Control panel has no box: two rules of a reply above it are not one (rule 1800).
+        let prompt_box = (claude
+            && !busy
+            && !account_dialog
+            && !flare_agent::remote_control::screen_up(&h.screen_rows()))
+        .then(|| {
+            flare_agent::question::prompt_text(
+                &h.typed_tail(flare_agent::indicator::SCREEN_TAIL_ROWS),
+            )
+        })
+        .flatten();
         TabFacts {
             id: id.to_string(),
             local: true,

@@ -733,6 +733,59 @@ fn dictation_waits_while_a_tick_types_or_the_panel_is_up() {
     assert_ne!(state(&f).as_deref(), Some("question"), "closed");
 }
 
+/// Rule 1800: dictation also waits while a Compact's own word is typed and its Enter is due, and while a Remote Control
+/// screen Flare does not know by heart (its QR code, a panel whose words changed) is up. A Compact that only waits for
+/// the turn holds nothing.
+#[test]
+fn dictation_waits_for_a_typed_compact_and_for_a_panel_that_changed() {
+    let f = fx();
+    open(&f, &["C:\\a"]);
+    let a = claude(&f, "C:\\a", Some(""));
+    let state = |f: &Fx| f.ctl.borrow().dictation_tabs()[0].state.clone();
+    let asks = |f: &Fx| state(f).as_deref() == Some("question");
+    f.say("C:\\a", OSC_WORKING);
+    f.pump_until("working", |f| f.ctl.borrow().hub.working(&a));
+    let compact = |f: &Fx| {
+        f.ctl
+            .borrow_mut()
+            .session_pick(&a, crate::claude_sessions::Pick::CompactTab);
+        f.pump();
+    };
+    compact(&f);
+    assert_eq!(written(&f, "C:\\a"), "", "queued after the turn");
+    assert!(!asks(&f), "a queued compact holds nothing");
+    f.say("C:\\a", OSC_DONE);
+    f.pump_until("the command", |f| written(f, "C:\\a") == "/compact");
+    assert!(asks(&f), "typed, its Enter is due");
+    draw(&f, "C:\\a", Some(""), &[], Some("/compact"));
+    later(&f, ENTER_AFTER_MS);
+    assert_eq!(written(&f, "C:\\a"), "/compact\r");
+    draw(&f, "C:\\a", Some(""), &[], Some(""));
+    assert!(!asks(&f), "done");
+    // Two rules of a reply above the panel read as an empty prompt box; the panel is not the measured one.
+    let edge = "▔".repeat(40);
+    let changed = [
+        RULE,
+        "",
+        RULE,
+        edge.as_str(),
+        "  Remote Control",
+        "",
+        "  Scan with your phone",
+        "  ❯ Back",
+    ];
+    draw(&f, "C:\\a", Some(" · /rc"), &changed, None);
+    assert!(asks(&f), "a panel that changed");
+    // Nor does a session row type into it.
+    compact(&f);
+    later(&f, 1_000);
+    assert_eq!(
+        written(&f, "C:\\a"),
+        "/compact\r",
+        "nothing typed into the panel"
+    );
+}
+
 /// Rules 1730 and 1799: a live account switch (no relay) while a tick is under way ends no tab and breaks no tick: the
 /// same Claude goes on and the tick is read from its screen.
 #[test]
