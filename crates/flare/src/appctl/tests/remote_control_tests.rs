@@ -58,6 +58,13 @@ fn draw(f: &Fx, cwd: &str, header: Option<&str>, body: &[&str], text: Option<&st
             && got[..want.len()] == want[..]
             && got[want.len()..].iter().all(String::is_empty)
     });
+    seen(f);
+}
+
+/// The screen is fed on the reader's thread: its wake may come after the test saw the rows, so the controller takes a
+/// step of its own at the same time.
+fn seen(f: &Fx) {
+    later(f, 0);
 }
 
 const SLASH_CONNECT: &str =
@@ -405,6 +412,7 @@ fn draw_fixture(f: &Fx, cwd: &str, name: &str) {
         let got: Vec<String> = h.screen_rows().iter().map(|r| norm(r)).collect();
         got == want
     });
+    seen(f);
 }
 
 /// Rule 1523 on the measured screens themselves: the untick's keys, each only after the fixture screen it was sent on.
