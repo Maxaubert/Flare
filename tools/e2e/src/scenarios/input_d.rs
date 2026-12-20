@@ -677,6 +677,8 @@ pub fn drop_and_menu(ctx: &mut Ctx) -> Result<(), String> {
     let opts = Launch {
         renderer: Some("software"),
         folders: vec![alpha],
+        // Beside the sidebar the grid is too narrow for the prompt and the dropped path on one row.
+        tabs_along_the_top: true,
         ..Launch::default()
     };
     with_app(ctx, opts, move |ctx, app| {

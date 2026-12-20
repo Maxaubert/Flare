@@ -1123,17 +1123,11 @@ fn vertical_a(ctx: &mut Ctx, app: &mut App) -> Result<(), String> {
     let nav_w = num(&s["nav"]["w"]);
     let k = scale(app);
     let (frame_left, _, _, _) = ui_rect(app, "grid").unwrap_or((0.0, 0.0, 0.0, 0.0));
-    // The rows end under the last card; the empty panel below them must show nothing of the page.
+    // The rows end under the last card; the empty band below them, above the quick view card, must show nothing of the
+    // page.
     let rows_end = BAR_H + 50.0 + (rows(&s).len() as f64) * 50.0 + 12.0;
-    let leak = snap(ctx, app, "settings-narrow").is_some_and(|sn| {
-        let foot = num(&s["window"]["h"]) - 60.0;
-        region_clean(
-            &sn,
-            k,
-            (2.0, rows_end, nav_w - 12.0, foot - rows_end),
-            secondary,
-        )
-    });
+    let leak = snap(ctx, app, "settings-narrow")
+        .is_some_and(|sn| region_clean(&sn, k, (2.0, rows_end, nav_w - 12.0, 16.0), secondary));
     // PT: run.mjs:2371
     ctx.ok(
         opened && leak && frame_left >= num(&s["nav"]["right"]) - 1.0,
@@ -1254,10 +1248,10 @@ fn vertical_a(ctx: &mut Ctx, app: &mut App) -> Result<(), String> {
             let k = scale(app);
             // A question's ring breathes: a picture at its faintest shows too little ink, so each card is
             // looked at over a breath (up to six pictures, 250 ms apart) and counts once it shows its ring
-            // (the Mac runner caught infra's at its low once; rule 1119). Windows looks once, as before.
+            // (the Mac runner caught infra's at its low once, Windows 2 runs in 9 on 2026-12-20; rule 1119).
             let marked = [0usize, 2, 3, 4, 5];
             let mut seen = [false; 5];
-            let tries = if MAC_CAPTION { 6 } else { 1 };
+            let tries = 6;
             for attempt in 0..tries {
                 if let Some(sn) = snap(ctx, app, "side-ring") {
                     for (n, i) in marked.iter().enumerate() {
