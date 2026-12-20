@@ -15,6 +15,7 @@ pub mod engine;
 pub mod fetch_ureq;
 pub mod form;
 pub mod gpu;
+pub mod held;
 pub mod hmac;
 pub mod hotkey;
 #[cfg(windows)]

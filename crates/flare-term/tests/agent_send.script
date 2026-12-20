@@ -1,0 +1,20 @@
+-- The stages of the dictation send (2026-12-15 dictation spec, 5.3): record_the_send_fixtures_of_codex and _agy in
+-- agent_record.rs, at 120 columns. A paste with a line break, its Enter, and an Enter while a shell command runs.
+keys ^[[200~fix the build^Jthen run the tests^[[201~
+sleep 1500
+save paste-lines
+keys ^M
+sleep 2500
+save paste-sent
+type !ping -n 14 127.0.0.1
+sleep 500
+keys ^M
+sleep 2500
+keys ^[[200~queued words^[[201~
+sleep 800
+snap paste-working-typed
+keys ^M
+sleep 1500
+snap paste-working
+sleep 16000
+save paste-working-after

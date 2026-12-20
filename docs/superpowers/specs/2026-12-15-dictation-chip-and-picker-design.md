@@ -726,3 +726,24 @@ Previews beside the mockup: `docs/mockups/2026-12-17-chip-round4/rust-previews/`
 `pill-sheet.png` and `blob-sheet.png` (silent, talking, loud, working, done, error and kept over the mockup's dark and
 light grounds). `cargo test -p flare-dictation --lib form::tests::write_previews -- --ignored` writes them again, plus
 one file per state and ground that is not committed.
+
+### 13.3 Build notes for PR 2 and PR 3 (2026-12-16)
+
+PR 2 and PR 3 were built together in one PR (`feat/dictation-wait-then-send`), on PR 1 and PR #399. What differs from
+sections 5, 6 and 11:
+
+- **Recordings (Q9).** The send stages were recorded in the recorder's own sandbox home (stand-in key, a closed model
+  port, no login), not with Max's login. A real login would have written session files and refreshed tokens in the
+  real `~/.codex` and `~/.gemini`. The stages that need a model answer (an approval box, a question) are not recorded;
+  their state comes from the hooks and titles that already decide "asking", and the reader then holds.
+- **Recorded facts.** Codex 0.177.4 keeps a pasted line break as two lines, sends on one Enter and queues an Enter
+  given while a turn runs. agy 1.5.31 shows a pasted line break as the text `[13;5u` and also queues. Codex in vim
+  NORMAL mode takes a paste as keys, so its reader reading "vim mode" (no prompt) is what keeps it safe. agy did not
+  turn vim on from `"vim": true` in its settings, so its NORMAL mode is not recorded: the agy gate stays shut.
+- **Working Codex and agy tabs wait.** Both queue an Enter while working, but the held path is the proven one; typing
+  into a working Codex or agy is a later change.
+- **In-window holds.** A paste inside the window into an asking tab is held in "place" mode: after the answer the words
+  are pasted, never Enter, and the toast says "Words placed in X".
+- **Toast name.** agy's refusals name it by its display name, "Antigravity"; the gate toast says "agy" as in 4.1.
+- **Link.** A held answer is asked for with `hold` and answered with `held`; an older copy is never asked and refuses
+  as before. A link that drops after a `held` answer leaves the words with the copy that holds them.

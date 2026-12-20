@@ -646,7 +646,7 @@ fn blob_screenshots() {
         (
             "warning",
             OverlayState::Note {
-                message: "No Claude session, copied".into(),
+                message: "No agent tab to send to, copied".into(),
                 tone: Tone::Warn,
             },
         ),

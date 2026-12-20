@@ -833,9 +833,15 @@ tag `v<version>` with no in-place replacement (D15), and the placeholder icon (D
   shown and is sent (rule 1150). After a refused start or the 5-minute cap the next press starts a recording.
 - **Words that cannot be sent are kept** (owner, 2026-10-23, "Yes, build it"). A finished transcript that ends unsent
   (no Claude session, Esc or the 30 s timeout on the picker, a refused send, a copy of the app that has closed) is
-  copied to the clipboard and the note says so: "No Claude session, copied", "Not sent, copied", "Not sent: <why>,
+  copied to the clipboard and the note says so: "No agent tab to send to, copied", "Not sent, copied", "Not sent: <why>,
   copied". A failed copy keeps the old note. "Cancelled", "Heard nothing", pastes and successful sends copy nothing.
   Rule 186 lists every path and the tests (`SvcEffect::CopyText`).
+- **Wait, then send** (Max, 2026-12-15, Q8). Words for a tab whose agent asks a question are never typed into it: the
+  copy that owns the tab holds them and sends them once the question is answered (from another app with Enter; inside
+  the window placed at the prompt, never Enter). A short toast says so ("Question open. Sends after you answer.") with a
+  close button that copies the words; ten minutes, a closed tab, an ended agent, switching off and quitting copy them.
+  Claude, Codex and Antigravity (agy) tabs are listed; Codex and agy are typed into only through their measured prompt
+  reader, and agy picks copy until its vim mode can be read (rules 1650, 1651).
 - **One dictation for every Flare copy.** Copies talk over a local pipe that proves a shared key both ways. The pipe,
   lock and key are Flare's own; Prism and Prism Terminal are not on them (DIFF-20).
 - **The engine.** The bundled whisper.cpp engine (pinned, Authenticode-checked runtime DLLs, MIT notice), and Parakeet

@@ -136,10 +136,10 @@ fn the_accessible_labels_keep_the_old_words() {
     };
     let f = note("Typed into the tab in front", Tone::Quiet);
     assert_eq!((f.chip, f.toast.as_str()), (ChipFace::Done, ""));
-    let f = note("No Claude session, copied", Tone::Warn);
+    let f = note("No agent tab to send to, copied", Tone::Warn);
     assert_eq!(
         (f.chip, f.toast.as_str()),
-        (ChipFace::Kept, "No Claude session, copied")
+        (ChipFace::Kept, "No agent tab to send to, copied")
     );
     let f = note("The speech model is missing", Tone::Warn);
     assert_eq!(f.chip, ChipFace::Error);
@@ -463,12 +463,15 @@ fn a_flat_surface_paints_the_ground_behind_the_card() {
 #[test]
 fn a_kept_note_shows_its_toast_8_px_above_the_chip() {
     let state = OverlayState::Note {
-        message: "No Claude session, copied".into(),
+        message: "No agent tab to send to, copied".into(),
         tone: Tone::Warn,
     };
     for s in [1.0_f32, 1.5, 2.25] {
         let (h, _m) = card(s, &state);
-        assert_eq!(h.comp.get_toast().as_str(), "No Claude session, copied");
+        assert_eq!(
+            h.comp.get_toast().as_str(),
+            "No agent tab to send to, copied"
+        );
         let tw = h.comp.get_toast_w();
         let th = h.comp.get_toast_h();
         assert!(tw > 80.0 && th > 10.0, "scale {s}: {tw} x {th}");
@@ -1072,13 +1075,13 @@ fn a_note_sizes_the_window_for_its_toast_and_a_plain_end_leaves() {
     let rig = Rig::new(0, displays);
     show(&listening("", 0.0));
     show(&OverlayState::Note {
-        message: "No Claude session, copied".into(),
+        message: "No agent tab to send to, copied".into(),
         tone: Tone::Warn,
     });
     let s = crate::dictation_widget::snapshot();
     assert!(s.width > 80, "the window is wider for the toast: {s:?}");
     assert!(s.height > 72 + 8 + 10, "and taller: {s:?}");
-    assert_eq!(s.toast, "No Claude session, copied");
+    assert_eq!(s.toast, "No agent tab to send to, copied");
     for _ in 0..20 {
         crate::ui_harness::advance_clock(100);
     }
@@ -1352,7 +1355,7 @@ fn one_spot_for_every_face(look: flare_dictation::tape::ChipLook) {
         crate::dictation_widget::hide();
         // The anchor is the monitor's, the same at the next show.
         for (i, msg) in [
-            "No Claude session, copied",
+            "No agent tab to send to, copied",
             "Typed into Web, press Enter there",
             "Not sent, copied!",
         ]

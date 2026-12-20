@@ -577,7 +577,7 @@ checks or lists each drop with a reason in a `// DROPPED:` note in its scenario 
 | `dictationParakeet` | 11 | `scenarios/dictation.rs`, `dictation_parakeet` | 11 | 0 | ok |
 | `exitClosesTab` | 3 | `scenarios/lifecycle.rs`, `exit_closes_tab` | 3 | 0 | ok |
 | `promptLayout` | 2 | `scenarios/lifecycle.rs`, `prompt_layout` | 2 | 0 | ok |
-| `dictateAnywhere` | 9 | `scenarios/anywhere.rs`, `dictate_anywhere` | 9 | 0 | ok |
+| `dictateAnywhere` | 9 | `scenarios/anywhere.rs`, `dictate_anywhere` | 11 | 0 | ok |
 | `dictateTwoCopies` | 10 | `scenarios/anywhere.rs`, `dictate_two_copies` | 10 | 0 | ok |
 
 `settingsKeys` is judged by hand: the `reach` closure runs three walks (5 checks run, 3 DROPPED notes; 8 of 8 PT checks accounted).
