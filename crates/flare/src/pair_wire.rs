@@ -116,7 +116,8 @@ struct Keys {
 }
 
 fn keys_of(shared: &[u8]) -> Keys {
-    let hk = hkdf::Hkdf::<Sha256>::new(Some(b"flare-pair-v1"), shared);
+    // hkdf 0.13 takes the sha2 0.11 hash; the HMACs below stay on the 0.10 one SPAKE2 is built on.
+    let hk = hkdf::Hkdf::<sha2_hkdf::Sha256>::new(Some(b"flare-pair-v1"), shared);
     let out = |info: &[u8]| {
         let mut k = [0u8; 32];
         hk.expand(info, &mut k).expect("32 bytes is a valid length");
