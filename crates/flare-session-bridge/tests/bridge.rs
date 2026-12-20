@@ -176,6 +176,9 @@ fn real_children_and_orphans_are_refused() {
     let _ = child.kill();
     let _ = child.wait();
 
+    // Windows gives pids out again, so a program that was here before may name the starter's pid as its own (ended)
+    // parent. Such a one is no orphan of ours: it is older than this test, and it must never be ended below.
+    let before = live_parents().unwrap();
     let mut starter = {
         let mut c = Command::new("cmd.exe");
         c.raw_arg(r#"/d /c start "" /b ping -n 30 127.0.0.1"#);
@@ -189,7 +192,7 @@ fn real_children_and_orphans_are_refused() {
         let found = live_parents()
             .unwrap()
             .into_iter()
-            .find(|(_, parent)| *parent == starter_pid)
+            .find(|(pid, parent)| *parent == starter_pid && !before.contains_key(pid))
             .map(|(pid, _)| pid);
         if let Some(pid) = found {
             break pid;
