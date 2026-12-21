@@ -9356,3 +9356,11 @@ question. The Add a machine dialog's dropdown keeps Down to open. Held by
 `up_and_down_on_a_closed_select_step_through_its_options` and `a_step_skips_custom_and_stops_at_the_ends`
 (`settings_ctl.rs`), `a_stepping_trigger_steps_on_the_arrows_and_takes_the_keys_back` (`ui_tests/settings_select.rs`)
 and `down_walks_the_theme_menu_without_a_click` (`ui_tests/settings_flows.rs`). Source: Max, 2026-12-21 (issue #434).
+
+1809. **Dictation goes into a question's typed-answer row.** With Claude's question open and its cursor in the row where
+an answer is typed, dictation inside the window held the words ("Question open. Sends after you answer.") although
+Ctrl+V pastes there fine. Claude Code shows "ctrl+g to edit in" only while the cursor is in that row, so
+`question::question_typed_row` reads it and the in-tab paste goes in at once. On an option row the words still wait,
+as a typed letter could pick an answer. Held by `the_typed_answer_row_is_seen_by_its_edit_hint` (`flare-agent`
+`question.rs`) and `an_in_tab_paste_into_a_questions_typed_row_goes_in_at_once` (`dictation_ctl.rs`). Source: Max,
+2026-12-21.
