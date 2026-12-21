@@ -185,7 +185,7 @@ are added as milestones land.
   order. Held by `the_wall_is_custom_then_the_default_then_the_rest` and `a_fresh_store_wears_pt_default_at_100_percent`.
 - **Unset means the theme's.** Background, Accent and Secondary are optional; unset follows the
   theme. A theme pick forgets all three, except that Custom restores what it kept. Each row shows the
-  theme's colour until a pick, then a plain Reset forgets it. Held by `unset_colours_follow_the_theme_exactly`,
+  theme's colour until a pick, then a plain Reset forgets it. Held by `unset_overrides_wear_flare_exactly`,
   `custom_keeps_no_window_colours_until_save_keeps_some` and `accent_forgets_when_handed_none_and_tells_the_painter_both_times`.
 - **See-through 0 to 70** (removed 2026-11-28, see "The see-through window removed" below).
 - **Edges: None, Faint, Hairline (default), Solid.** The window line and the one-pixel DWM border step
@@ -3427,7 +3427,7 @@ Mac comes later as its own feature; nothing here blocks it.
 
 - **Every window is solid, on Windows and macOS.** The window wears its theme ground; no surface lets the desktop
   through. The main window is never created transparent, there is no DWM backdrop (acrylic) call and no Mac
-  `NSVisualEffectView`. Held by `the_window_sheet_is_always_opaque`, `every_theme_wears_an_opaque_ground`,
+  `NSVisualEffectView`. Held by `the_window_sheet_is_always_opaque`, `the_look_wears_an_opaque_ground`,
   `the_window_ground_is_the_opaque_solid_ground` and `the_main_window_is_never_created_transparent`.
 - **Gone from Settings.** The See-through row (`term-acrylic`) is not drawn and Find does not offer it; Save as
   Custom saves the theme and agent colours ("Saves the theme and agent colours as Custom"). Held by

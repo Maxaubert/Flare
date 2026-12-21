@@ -430,19 +430,38 @@ pub fn chrome_tokens_with_surface(
             // Kept when every ink drawn on a card reads on it, else moved by lightness only as far as that.
             // Away from the text: darker on a dark theme, lighter on a light one.
             let away = if light { "#ffffff" } else { "#000000" };
-            let body = hold_surface(
-                pick,
-                &[&fg, &text_soft, &side_text, &side_dim, &accent_ink],
+            // A picked text or dim is worn as picked, so the surface is not held for it: it may never read, and the
+            // hold would then run the surface all the way to black or white.
+            let mut body_inks: Vec<&str> = vec![&text_soft, &side_text, &side_dim, &accent_ink];
+            if text_pick.is_none() {
+                body_inks.insert(0, &fg);
+            }
+            let body = hold_surface(pick, &body_inks, TEXT_FLOOR, &fg, away);
+            let quiet_floor = if light { TEXT_FLOOR } else { QUIET_FLOOR };
+            let quiet_inks: Vec<&str> = if dim_pick.is_none() {
+                vec![&dim, &dim2, &icon]
+            } else if light {
+                vec![&dim2, &icon]
+            } else {
+                vec![&dim2]
+            };
+            let s = hold_surface(&body, &quiet_inks, quiet_floor, &fg, away);
+            let s = hold_surface(&s, &[&accent_hi, &track_held], QUIET_FLOOR, &fg, away);
+            // The form control: the same step off the surface it takes off the ground, held for the text (a picked
+            // text is not held for).
+            let step = if light { 0.09 - 0.036 } else { 0.0 };
+            let control_inks: Vec<&str> = if text_pick.is_none() {
+                vec![&fg]
+            } else {
+                Vec::new()
+            };
+            control = hold_surface(
+                &mix_hex(&s, &fg, step),
+                &control_inks,
                 TEXT_FLOOR,
                 &fg,
                 away,
             );
-            let quiet_floor = if light { TEXT_FLOOR } else { QUIET_FLOOR };
-            let s = hold_surface(&body, &[&dim, &dim2, &icon], quiet_floor, &fg, away);
-            let s = hold_surface(&s, &[&accent_hi, &track_held], QUIET_FLOOR, &fg, away);
-            // The form control: the same step off the surface it takes off the ground, held for the text.
-            let step = if light { 0.09 - 0.036 } else { 0.0 };
-            control = hold_surface(&mix_hex(&s, &fg, step), &[&fg], TEXT_FLOOR, &fg, away);
             if !light {
                 pressed = mix_hex(&control, &fg, 0.16);
                 pressed_held = ensure_contrast(&pressed_ink, &pressed, TEXT_FLOOR);

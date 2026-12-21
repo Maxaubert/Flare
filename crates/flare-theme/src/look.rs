@@ -497,6 +497,42 @@ mod tests {
     }
 
     #[test]
+    fn a_picked_surface_is_not_run_to_black_for_a_picked_text_or_dim() {
+        // The picks read badly on the surface on purpose: the surface is not held for a pick.
+        let surface = |f: &dyn Fn(&mut ColourOverrides)| {
+            let a = with(|o| {
+                o.surface = Some("#2a2a2a".into());
+                f(o);
+            });
+            (
+                a.chrome.extra["--f-surface"].clone(),
+                v(&a.chrome, "--p-control").to_string(),
+            )
+        };
+        let (plain, plain_control) = surface(&|_| {});
+        for (name, (got, control)) in [
+            ("text", surface(&|o| o.text = Some("#777777".into()))),
+            ("dim", surface(&|o| o.dim = Some("#555555".into()))),
+        ] {
+            // Held, if at all, only for the inks derived from a pick: a step or two, never toward black.
+            assert!(
+                contrast_ratio(&got, &plain) < 1.1,
+                "{name}: the surface {got} stays near {plain}"
+            );
+            assert!(
+                contrast_ratio(&control, &plain_control) < 1.1,
+                "{name}: the control {control} stays near {plain_control}"
+            );
+            if name == "dim" {
+                assert_eq!(
+                    got, plain,
+                    "dim: the dim inks alone do not move the surface"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn terminal_picks_never_move_the_chrome() {
         let unset = apply_look(&input());
         let a = with(|o| {
