@@ -154,6 +154,8 @@ pub fn apply_chrome(app: &AppWindow, look: &AppliedLook) {
     // The conversation panels' diff inks are the theme's terminal green and red (stage 6).
     let pal = palette_of(&look.term);
     let ink = |c: Rgba| Color::from_argb_u8(255, c.r, c.g, c.b);
+    // The terminal's ground: the page behind the grid and the resume skeleton wear it (a picked one shows no seam).
+    theme.set_term_ground(ink(pal.bg));
     let diff = ConvoInk::get(app);
     diff.set_added(ink(pal.ansi[2]));
     diff.set_removed(ink(pal.ansi[1]));
@@ -367,6 +369,32 @@ mod tests {
         assert_eq!(p.ansi[2], Palette::pt_default().ansi[2]);
         assert_eq!(p.ansi[2], Rgba::rgb(0xb1, 0xe9, 0x69));
         assert_eq!(p.ansi[1], Rgba::rgb(0xff, 0x61, 0x5a));
+    }
+
+    /// A picked Terminal background unlike the window Background: the page behind the grid wears the terminal's
+    /// ground, so a strip the grid does not cover (a frozen width) shows no seam of the window's ground.
+    #[test]
+    fn the_page_behind_the_grid_wears_a_picked_terminal_ground() {
+        let mut i = LookInput::default();
+        i.overrides.term_bg = Some("#203040".into());
+        let look = apply_look(&i);
+        for scale in [1.0_f32, 2.0] {
+            let h = Harness::new(scale, 1000, 640, || {
+                AppWindow::new().expect("the window builds")
+            });
+            apply_chrome(&h.comp, &look);
+            let theme = Theme::get(&h.comp);
+            assert_eq!(argb(theme.get_term_ground()), (255, 0x20, 0x30, 0x40));
+            assert_ne!(argb(theme.get_ground()), argb(theme.get_term_ground()));
+            h.comp.set_front_kind(0);
+            h.comp.set_grid_frozen_width(200.0);
+            let frame = h.render();
+            let px = frame.px(frame.w - (40.0 * scale) as u32, frame.h / 2);
+            assert!(
+                Frame::near(px, [0x20, 0x30, 0x40, 255], 2),
+                "scale {scale}: beside the grid {px:?}"
+            );
+        }
     }
 
     #[test]
