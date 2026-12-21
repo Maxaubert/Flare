@@ -244,7 +244,9 @@ jobs:
           E2E_FILTER: ${{ inputs.e2e_filter }}
           # The worlds under /tmp (/private/tmp/flare-e2e-*), not the long per-user /var/folders path, so a
           # path a scenario prints fits a row as it does on Windows.
-          TMPDIR: /tmp
+          # The real folder, never its link `/tmp`: .NET opens the temp folder itself with O_NOFOLLOW for a named mutex,
+          # so with `/tmp` PowerShell 7.6.11's PSReadLine fails at the first prompt (ENOTDIR) and no shell comes up.
+          TMPDIR: /private/tmp
       - name: Collect the worlds' logs
         if: failure()
         shell: bash
