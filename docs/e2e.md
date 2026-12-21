@@ -77,7 +77,7 @@ seconds. The exit code is 1 when any assertion failed.
 
 ## Themes retired (2026-12-21)
 
-Flare has no themes (regression rule 1809). The scenarios windowColoursSave, accentAsk, themeEditorLive, themeSwitch
+Flare has no themes (regression rule 1810). The scenarios windowColoursSave, accentAsk, themeEditorLive, themeSwitch
 and themeCards are retired in the ledger (`tools/e2e/src/bin/ledger.rs`, `RETIRED`). The scenarios that picked a theme
 pick a Background now: `driver::pick_background` chooses `paper` (the light one), `navy`, `black` or `flare` in the
 Background menu, and a launch that wanted a light window passes `--background #f6f4ee` (`--theme` is refused). The

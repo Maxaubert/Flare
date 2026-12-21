@@ -4094,7 +4094,7 @@ switch asked over unsaved picks and then cleared Background, Secondary, Accent a
 
 ## Colours without themes, 2026-12-21
 
-Rules 1806 to 1809. Max, 2026-12-21: no themes, one Flare look, and every colour can be changed from there. Spec:
+Rules 1806 to 1808 and 1810. Max, 2026-12-21: no themes, one Flare look, and every colour can be changed from there. Spec:
 `docs/superpowers/specs/2026-12-21-colours-without-themes-design.md`.
 
 - **One look.** Flare always starts from its own look (the `pt-default` preset). Nothing is a theme any more: the

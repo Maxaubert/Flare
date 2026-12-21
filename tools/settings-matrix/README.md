@@ -14,7 +14,7 @@ the three scripts here read it). The images are `<page>-<variant>-<pct>.png`:
 - Appearance with `picker`, `editor`, `ask` and `help`, and Terminal with `select` and `help`, at the
   same three scalings (no Appearance select image: Prism Terminal draws its theme as a wall of cards;
   Flare's wall and its `wall-expanded` image went with the theme menus, rule 1763). Flare renders no `editor`
-  or `ask` image since 2026-12-21: it has no theme editor and no switch question (rule 1809);
+  or `ask` image since 2026-12-21: it has no theme editor and no switch question (rule 1810);
 - a Find result (`find`, the text `colour`) for Appearance at the same three;
 - Appearance and Terminal (`plain`) at all eight scalings: 100, 125, 150, 175, 200, 225, 250, 300.
 
