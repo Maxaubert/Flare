@@ -9339,3 +9339,9 @@ in too. A permission prompt can come up between the look at the screen and the p
 (a number, one letter, only signs: `plugin_answer::could_be_a_key`) is `busy` while Claude works. What stays open: a
 prompt that comes up in the moments between the last look and the Enter would take that Enter. Held by
 `a_message_to_a_working_claude_is_queued` (`mods_tests/plugin_answer.rs`). Source: Max, 2026-12-20.
+
+1803. **ChatGPT's plan shows under the name it is sold as.** OpenAI's code for the smaller Pro plan is `prolite`; Flare
+showed it as "Prolite" in the quick view and on the accounts page. `codex_usage::plan_name` turns the code into the name
+for both readers (the usage answer and `auth.json`'s id token): `prolite` reads "Pro", another code keeps its own word
+with a capital. Held by `nulls_unlimited_and_junk` (`codex_usage.rs`) and
+`codex_shows_the_plan_under_the_name_it_is_sold_as` (`accounts.rs`). Source: Max, 2026-12-20.

@@ -319,7 +319,7 @@ pub fn codex_account_from(auth: &str) -> AccountRead {
         plan: c
             .pointer("/https:~1~1api.openai.com~1auth/chatgpt_plan_type")
             .and_then(Value::as_str)
-            .map(crate::usage_api::capital)
+            .map(crate::codex_usage::plan_name)
             .and_then(|p| flare_settings::accounts::clean_plan(&p)),
         login: false,
     }
@@ -2442,6 +2442,17 @@ mod tests {
             AccountRead::default()
         );
         assert!(!format!("{r:?}").contains("SECRET") && !format!("{r:?}").contains("name@"));
+    }
+
+    #[test]
+    fn codex_shows_the_plan_under_the_name_it_is_sold_as() {
+        for (code, name) in [("prolite", "Pro"), ("pro", "Pro"), ("plus", "Plus")] {
+            let claims =
+                format!(r#"{{"https://api.openai.com/auth":{{"chatgpt_plan_type":"{code}"}}}}"#);
+            let token = format!("{}.{}.sig", b64("{}"), b64(&claims));
+            let r = codex_account_from(&format!(r#"{{"tokens":{{"id_token":"{token}"}}}}"#));
+            assert_eq!(r.plan.as_deref(), Some(name), "{code}");
+        }
     }
 
     #[test]
