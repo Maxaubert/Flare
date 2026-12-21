@@ -423,7 +423,7 @@ fn picking_flares_own_colour_offers_no_reset_another_does_at(f: &Fx) {
         let r = f.row(id).expect("the row");
         assert_eq!(r.value, "custom", "{id}: another colour");
         assert!(r.reset, "{id}: a changed row offers Reset");
-        f.b().invoke_row_reset(id.into());
+        f.b().invoke_row_reset(id.into(), false);
         f.pump();
         assert_eq!(pref.get(&f.prefs), None, "{id}: Reset goes back to Flare");
     }
@@ -736,4 +736,68 @@ fn the_preview_tabs_answer_enter_and_space_at(f: &Fx) {
 #[test]
 fn the_preview_tabs_answer_enter_and_space() {
     every_scale(the_preview_tabs_answer_enter_and_space_at);
+}
+
+/// Space on whatever has the keys now; true when it opened `row`'s colour menu (so that menu had the keys).
+fn space_opens_the_menu_of(f: &Fx, row: &str) -> bool {
+    f.h.render();
+    f.h.advance(0);
+    f.h.key_text(" ");
+    f.pump();
+    let open = f.b().get_select_open() && f.b().get_select_row() == row;
+    if f.b().get_select_open() {
+        f.b().invoke_select_dismissed();
+        f.pump();
+    }
+    open
+}
+
+/// Rule 1807: Reset and Reset all pressed by key take the link away (or make it faint), so the keys go to the row's own
+/// menu (Reset) or the card's first menu (Reset all) once the page is drawn again; a press by mouse moves no keys.
+fn a_reset_by_key_hands_the_keys_to_the_row_at(f: &Fx) {
+    use flare_settings::page::appearance::{TERM_CARD, card_rows};
+    f.page("appearance");
+    f.event(Event::Choose {
+        row: "window-accent".into(),
+        option: "sky".into(),
+    });
+    assert!(f.row("window-accent").expect("the accent row").reset);
+    f.b().invoke_row_reset("window-accent".into(), false);
+    f.pump();
+    assert_eq!(ACCENT.get(&f.prefs), None, "Reset clears the pick");
+    assert_eq!(f.b().get_focus_id(), "", "a press by mouse moves no keys");
+
+    f.event(Event::Choose {
+        row: "window-accent".into(),
+        option: "sky".into(),
+    });
+    f.b().invoke_row_reset("window-accent".into(), true);
+    f.pump();
+    assert_eq!(ACCENT.get(&f.prefs), None);
+    assert!(
+        space_opens_the_menu_of(f, "window-accent"),
+        "after Reset by key the row's menu has the keys"
+    );
+    assert_eq!(f.b().get_focus_id(), "", "the row took the keys");
+
+    let first = card_rows(TERM_CARD).next().expect("a first row").id;
+    f.event(Event::Choose {
+        row: "term-fg".into(),
+        option: flare_theme::named_colours::named_list(
+            flare_theme::named_colours::ColourRow::TermFg,
+        )[0]
+        .id
+        .into(),
+    });
+    f.b().invoke_section_action(TERM_CARD.into(), true);
+    f.pump();
+    assert!(
+        space_opens_the_menu_of(f, first),
+        "after Reset all by key the card's first menu has the keys"
+    );
+}
+
+#[test]
+fn a_reset_by_key_hands_the_keys_to_the_row() {
+    every_scale(a_reset_by_key_hands_the_keys_to_the_row_at);
 }

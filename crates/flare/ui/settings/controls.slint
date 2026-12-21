@@ -848,12 +848,18 @@ export component SetResetLink inherits Rectangle {
             }
             return reject;
         }
+        focus-changed-event => {
+            if !self.has-focus {
+                root.by-key = false;
+            }
+        }
     }
 
     ta := TouchArea {
         width: parent.width;
         height: parent.height;
         clicked => {
+            root.by-key = false;
             root.clicked();
         }
     }
@@ -911,6 +917,11 @@ export component SetHeadingLink inherits Rectangle {
             }
             return reject;
         }
+        focus-changed-event => {
+            if !self.has-focus {
+                root.by-key = false;
+            }
+        }
     }
 
     ta := TouchArea {
@@ -918,6 +929,7 @@ export component SetHeadingLink inherits Rectangle {
         height: parent.height;
         enabled: root.on;
         clicked => {
+            root.by-key = false;
             root.clicked();
         }
     }

@@ -1114,11 +1114,12 @@ impl SettingsCtl {
             on_row_text,
             |c, id: SharedString, t: SharedString| c.row_text(&id, &t)
         );
-        on!(app, rc, on_row_reset, |c, id: SharedString| c.event(
-            Event::Reset {
-                row: id.to_string()
-            }
-        ));
+        on!(
+            app,
+            rc,
+            on_row_reset,
+            |c, id: SharedString, by_key: bool| c.reset_row(&id, by_key)
+        );
         on!(
             app,
             rc,
@@ -1154,11 +1155,12 @@ impl SettingsCtl {
                 c.close_select();
             }
         });
-        on!(app, rc, on_section_action, |c, id: SharedString| c.event(
-            Event::ResetAll {
-                card: id.to_string()
-            }
-        ));
+        on!(
+            app,
+            rc,
+            on_section_action,
+            |c, id: SharedString, by_key: bool| c.reset_card(&id, by_key)
+        );
         on!(app, rc, on_preview_tab_chosen, |c, i: i32| c.preview_tab(i));
         on!(app, rc, on_dict_ask_answered, |c, n: i32| c
             .dict_ask_answered(n));
@@ -2235,6 +2237,37 @@ impl SettingsCtl {
         };
         for e in effects {
             self.effect(e);
+        }
+    }
+
+    /// A row's Reset. Pressed by key, the link goes away with the pick, so the page is drawn again now and the keys
+    /// go to the row's own control (rule 1807).
+    fn reset_row(&mut self, row: &str, by_key: bool) {
+        self.event(Event::Reset {
+            row: row.to_string(),
+        });
+        if by_key {
+            self.focus_after_reset(row);
+        }
+    }
+
+    /// A Colours card's Reset all. Pressed by key, the link goes faint and takes no keys, so the page is drawn again
+    /// now and the keys go to the card's first row (rule 1807).
+    fn reset_card(&mut self, card: &str, by_key: bool) {
+        self.event(Event::ResetAll {
+            card: card.to_string(),
+        });
+        if by_key && let Some(first) = flare_settings::page::appearance::card_rows(card).next() {
+            self.focus_after_reset(first.id);
+        }
+    }
+
+    /// Draws the page again at once (so the coalesced change that follows draws nothing new) and hands the keys to
+    /// `row`'s control: the row takes them when it is made, or at once if it is already there.
+    fn focus_after_reset(&mut self, row: &str) {
+        self.rebuild();
+        if let Some(app) = self.weak.upgrade() {
+            app.global::<SettingsBridge>().set_focus_id(row.into());
         }
     }
 
@@ -3903,14 +3936,14 @@ mod tests {
                         f.b()
                             .invoke_colour_edited(id.as_str().into(), "#336699".into());
                         f.b().invoke_colour_committed(id.as_str().into());
-                        f.b().invoke_row_reset(id.as_str().into());
+                        f.b().invoke_row_reset(id.as_str().into(), false);
                     }
                     SetKind::Save => f.b().invoke_save_clicked(id.as_str().into()),
                     SetKind::ColourMenu => {
                         for o in r.options.iter().filter(|o| o.id != "custom") {
                             f.b().invoke_row_choose(id.as_str().into(), o.id.clone());
                         }
-                        f.b().invoke_row_reset(id.as_str().into());
+                        f.b().invoke_row_reset(id.as_str().into(), false);
                     }
                     _ => {}
                 }
@@ -3920,7 +3953,7 @@ mod tests {
             }
             for s in f.sections() {
                 if !s.action_label.is_empty() {
-                    f.b().invoke_section_action(s.id.clone());
+                    f.b().invoke_section_action(s.id.clone(), false);
                 }
             }
         }

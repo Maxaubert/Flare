@@ -159,7 +159,8 @@ export global SettingsBridge {
     callback row-button(string, string);
     // A text field's row and what is typed in it now (each keystroke).
     callback row-text(string, string);
-    callback row-reset(string);
+    // A row's Reset; the bool is a press by key, so the keys go to the row's control once the page is drawn again.
+    callback row-reset(string, bool);
     callback colour-edited(string, string);
     callback colour-committed(string);
     callback colour-escape(string);
@@ -173,7 +174,7 @@ export global SettingsBridge {
     callback row-menu-dismissed();
     callback save-clicked(string);
     // A section heading's action (each Colours card's Reset all, rule 1807), by section id.
-    callback section-action(string);
+    callback section-action(string, bool);
     callback preview-tab-chosen(int);
     callback picker-sv(float, float, bool);
     callback picker-hue-moved(float, bool);
@@ -359,8 +360,8 @@ component RowControls inherits HorizontalLayout {
     // A changed colour menu's Reset (rule 1807): back to Flare's colour.
     if root.data.kind == SetKind.colour-menu && root.data.reset: VerticalLayout {
         alignment: center;
-        SetResetLink {
-            clicked => { SettingsBridge.row-reset(root.data.id); }
+        mrl := SetResetLink {
+            clicked => { SettingsBridge.row-reset(root.data.id, mrl.keyboard-focus); }
         }
     }
     // A window colour menu while Custom is picked (rule 1756): the code field and swatch before the menu, so a code can
@@ -387,6 +388,13 @@ component RowControls inherits HorizontalLayout {
     if root.data.kind == SetKind.colour-menu: VerticalLayout {
         alignment: center;
         property <bool> want: root.wants;
+        // A Reset or Reset all pressed by key draws the page again, so this row can be made already wanting the keys.
+        init => {
+            if self.want {
+                cm.focus-me();
+                SettingsBridge.focus-id = "";
+            }
+        }
         changed want => {
             if self.want {
                 cm.focus-me();
@@ -487,8 +495,8 @@ component RowControls inherits HorizontalLayout {
     }
     if root.data.kind == SetKind.colour && root.data.reset: VerticalLayout {
         alignment: center;
-        SetResetLink {
-            clicked => { SettingsBridge.row-reset(root.data.id); }
+        crl := SetResetLink {
+            clicked => { SettingsBridge.row-reset(root.data.id, crl.keyboard-focus); }
         }
     }
     if root.data.kind == SetKind.colour: VerticalLayout {
@@ -645,12 +653,12 @@ export component SettingsView inherits Rectangle {
             }
             // The heading lays its children out from the left, so the action sits at the right edge here. Labelled, so
             // it has no tooltip.
-            if section.action-label != "": SetHeadingLink {
+            if section.action-label != "": hl := SetHeadingLink {
                 x: Px.snap(fr.content-x + fr.content-w - 2px - self.width);
                 y: Px.snap(section.title-y + (20px - self.height) / 2);
                 label: section.action-label;
                 on: section.action-on;
-                clicked => { SettingsBridge.section-action(section.id); }
+                clicked => { SettingsBridge.section-action(section.id, hl.keyboard-focus); }
             }
             SetPanel {
                 x: fr.content-x;

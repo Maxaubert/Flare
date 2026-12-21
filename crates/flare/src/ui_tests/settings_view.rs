@@ -160,7 +160,7 @@ fn make(scale: f32, sections: Vec<SetSection>) -> (Harness<SettingsPreview>, Log
     let l = log.clone();
     b.on_row_button(move |id, bid| l.borrow_mut().push(format!("button:{id}:{bid}")));
     let l = log.clone();
-    b.on_row_reset(move |id| l.borrow_mut().push(format!("reset:{id}")));
+    b.on_row_reset(move |id, _| l.borrow_mut().push(format!("reset:{id}")));
     let l = log.clone();
     b.on_colour_swatch(move |id, _, _, _, _| l.borrow_mut().push(format!("swatch:{id}")));
     let l = log.clone();
@@ -168,7 +168,7 @@ fn make(scale: f32, sections: Vec<SetSection>) -> (Harness<SettingsPreview>, Log
     let l = log.clone();
     b.on_save_clicked(move |id| l.borrow_mut().push(format!("save:{id}")));
     let l = log.clone();
-    b.on_section_action(move |id| l.borrow_mut().push(format!("action:{id}")));
+    b.on_section_action(move |id, _| l.borrow_mut().push(format!("action:{id}")));
     let l = log.clone();
     b.on_hit_chosen(move |i| l.borrow_mut().push(format!("hit:{i}")));
     let l = log.clone();
