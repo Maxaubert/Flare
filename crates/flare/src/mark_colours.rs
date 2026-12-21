@@ -130,26 +130,13 @@ mod tests {
     use flare_settings::kv::PrefStore;
     use flare_theme::agent_colours::theme_agent_colours;
     use flare_theme::ansi::contrast_ratio;
-    use flare_theme::edges::WindowEdges;
-    use flare_theme::look::{LookInput, apply_look};
-    use flare_theme::resolve::preset_accent;
 
     fn look_of(theme_id: &str) -> AppliedLook {
-        apply_look(&LookInput {
-            theme_id,
-            custom: None,
-            draft: None,
-            background: None,
-            accent: None,
-            secondary: None,
-            surface: None,
-            edges: WindowEdges::Hairline,
-        })
+        crate::chrome_apply::look_named(theme_id)
     }
 
     fn themed_of(look: &AppliedLook) -> AgentColours {
-        let accent = preset_accent(&look.theme_id, &look.theme_id, None, None);
-        theme_agent_colours(&look.term, accent.as_deref(), None, None)
+        theme_agent_colours(&look.term, flare_theme::look::base_accent(), None, None)
     }
 
     fn palette(look: &AppliedLook, picks: &Picks, rainbow: bool) -> MarkPalette {

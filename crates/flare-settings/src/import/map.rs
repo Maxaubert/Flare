@@ -441,6 +441,9 @@ fn candidate(check: &Check, raw: &str) -> Option<String> {
 fn accept(check: &Check, to: &str, raw: &str) -> Option<String> {
     let cand = candidate(check, raw)?;
     let store = PrefStore::memory();
+    // The look opens the store first: its one-time removal of the old theme prefs (2026-12-21) would
+    // otherwise remove the theme or Custom candidate before it is read back.
+    drop(LookStore::new(store.clone()));
     store.set(to, &cand);
     (read_back(to, &store)? == cand).then_some(cand)
 }

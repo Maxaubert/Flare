@@ -1474,16 +1474,7 @@ fn screenshots_of_the_card_and_the_popover() {
         let h = Harness::new(s, 1000, 720, || {
             AppWindow::new().expect("the window builds")
         });
-        let look = flare_theme::look::apply_look(&flare_theme::look::LookInput {
-            theme_id: flare_theme::preset::DEFAULT_TERM_THEME,
-            custom: None,
-            draft: None,
-            background: None,
-            accent: None,
-            secondary: None,
-            surface: None,
-            edges: flare_theme::edges::DEFAULT_WINDOW_EDGES,
-        });
+        let look = crate::chrome_apply::look_named(flare_theme::preset::HOST_DEFAULT_THEME);
         crate::chrome_apply::apply_chrome(&h.comp, &look);
         let c = &h.comp;
         c.set_layout_vertical(true);
@@ -1546,16 +1537,7 @@ fn window_with_account_as(s: f32, open: bool, email: Option<&str>) -> Harness<Ap
     let h = Harness::new(s, 1000, 720, || {
         AppWindow::new().expect("the window builds")
     });
-    let look = flare_theme::look::apply_look(&flare_theme::look::LookInput {
-        theme_id: flare_theme::preset::DEFAULT_TERM_THEME,
-        custom: None,
-        draft: None,
-        background: None,
-        accent: None,
-        secondary: None,
-        surface: None,
-        edges: flare_theme::edges::DEFAULT_WINDOW_EDGES,
-    });
+    let look = crate::chrome_apply::look_named(flare_theme::preset::HOST_DEFAULT_THEME);
     crate::chrome_apply::apply_chrome(&h.comp, &look);
     let c = &h.comp;
     c.set_layout_vertical(true);

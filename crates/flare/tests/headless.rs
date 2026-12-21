@@ -426,16 +426,7 @@ fn count_colour(img: &Decoded, colour: [u8; 3]) -> usize {
 fn the_find_scene_shows_the_match_fill() {
     let (_dir, img) = scene_png("term-find", "1");
     // The fills come from the worn theme (review #52), held to the theme's foreground.
-    let look = flare_theme::look::apply_look(&flare_theme::look::LookInput {
-        theme_id: "pt-default",
-        custom: None,
-        draft: None,
-        background: None,
-        accent: None,
-        secondary: None,
-        surface: None,
-        edges: flare_theme::edges::DEFAULT_WINDOW_EDGES,
-    });
+    let look = flare_theme::look::apply_look(&flare_theme::look::LookInput::default());
     let rgb = |hex: &str| {
         let n = u32::from_str_radix(&hex[1..7], 16).expect("a hex colour");
         [(n >> 16) as u8, (n >> 8) as u8, n as u8]

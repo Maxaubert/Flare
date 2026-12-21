@@ -9,9 +9,7 @@ use flare_render::grid::Grid;
 use flare_term::emulator::Emulator;
 use flare_theme::edges::DEFAULT_WINDOW_EDGES;
 use flare_theme::fonts::{base_font_px, font_families, font_id_or_default, font_pct_from};
-use flare_theme::look::{AppliedLook, LookInput, apply_look};
-use flare_theme::preset::{HOST_DEFAULT_THEME, find_preset, presets};
-use flare_theme::retired::live_theme_id;
+use flare_theme::look::{AppliedLook, ColourOverrides, LookInput, apply_look};
 
 use crate::config::LookOverrides;
 use crate::host::GridSource;
@@ -65,29 +63,17 @@ impl GridSource for StreamSource {
     }
 }
 
-/// The ids a `--theme` takes, in the order of the presets.
-pub fn valid_theme_ids() -> Vec<&'static str> {
-    presets().iter().map(|p| p.id).collect()
-}
-
-/// What the scene wears: pt-default and the defaults with the one-run overrides over them.
-/// An id that names no theme is an error that lists the valid ones.
+/// What the scene wears: Flare's look with the one-run window colour overrides over it. `--theme` is no longer
+/// worn (colours without themes, 2026-12-21).
 pub fn scene_look(o: &LookOverrides) -> Result<AppliedLook, String> {
-    let id = o.theme.as_deref().unwrap_or(HOST_DEFAULT_THEME);
-    if find_preset(live_theme_id(id)).is_none() {
-        return Err(format!(
-            "unknown theme '{id}': use one of {}",
-            valid_theme_ids().join(", ")
-        ));
-    }
     Ok(apply_look(&LookInput {
-        theme_id: id,
-        custom: None,
-        draft: None,
-        background: o.background.as_deref(),
-        accent: o.accent.as_deref(),
-        secondary: o.secondary.as_deref(),
-        surface: o.surface.as_deref(),
+        overrides: ColourOverrides {
+            background: o.background.clone(),
+            accent: o.accent.clone(),
+            secondary: o.secondary.clone(),
+            surface: o.surface.clone(),
+            ..ColourOverrides::default()
+        },
         edges: o.edges.unwrap_or(DEFAULT_WINDOW_EDGES),
     }))
 }
@@ -141,13 +127,11 @@ mod tests {
         }
     }
 
-    fn scene(theme: &str, scale: f32, painter: Painter, extra: &[&str]) -> Option<(Scene, Args)> {
+    fn scene(scale: f32, painter: Painter, extra: &[&str]) -> Option<(Scene, Args)> {
         let scale_text = scale.to_string();
         let mut argv = vec![
             "--scene",
             "theme-sample",
-            "--theme",
-            theme,
             "--scale",
             &scale_text,
             "--size",
@@ -276,52 +260,58 @@ mod tests {
         g
     }
 
-    fn check_theme(theme: &str, scale: f32, painter: Painter) {
-        let Some((s, args)) = scene(theme, scale, painter, &[]) else {
+    /// The looks the scene is checked in: Flare's own, a light ground, another accent.
+    const LOOKS: [(&str, &[&str]); 3] = [
+        ("flare", &[]),
+        ("light", &["--background", "#f6f4ee"]),
+        ("blue accent", &["--accent", "#2050ff"]),
+    ];
+
+    fn check_look(name: &str, extra: &[&str], scale: f32, painter: Painter) {
+        let Some((s, args)) = scene(scale, painter, extra) else {
             return;
         };
-        let look = scene_look(&args.look).expect("the theme is valid");
-        let label = format!("{theme} at {scale} on {}", painter.flag());
+        let look = scene_look(&args.look).expect("the look");
+        let label = format!("{name} at {scale} on {}", painter.flag());
         assert_scene(&s, &look, painter.tolerance(), &label);
     }
 
     #[test]
-    fn every_theme_draws_its_own_sixteen_at_100_150_and_225_on_both_painters() {
+    fn every_look_draws_its_own_sixteen_at_100_150_and_225_on_both_painters() {
         for painter in [Painter::Cpu, Painter::Gpu] {
-            for id in valid_theme_ids() {
+            for (name, extra) in LOOKS {
                 for scale in [1.0_f32, 1.5, 2.25] {
-                    check_theme(id, scale, painter);
+                    check_look(name, extra, scale, painter);
                 }
             }
         }
     }
 
     #[test]
-    fn three_themes_hold_at_all_eight_scales() {
+    fn two_looks_hold_at_all_eight_scales() {
         for painter in [Painter::Cpu, Painter::Gpu] {
-            for id in ["pt-default", "paper", "volt"] {
+            for (name, extra) in &LOOKS[..2] {
                 for scale in SCALES {
-                    check_theme(id, scale, painter);
+                    check_look(name, extra, scale, painter);
                 }
             }
         }
     }
 
     #[test]
-    fn a_theme_switch_in_place_repaints_without_moving_a_cell() {
-        let Some((s, args)) = scene("pt-default", 1.5, Painter::Cpu, &[]) else {
+    fn a_colour_change_in_place_repaints_without_moving_a_cell() {
+        let Some((s, args)) = scene(1.5, Painter::Cpu, &[]) else {
             return;
         };
-        let before_look = scene_look(&args.look).expect("pt-default");
-        let before = assert_scene(&s, &before_look, 0, "pt-default");
+        let before_look = scene_look(&args.look).expect("flare");
+        let before = assert_scene(&s, &before_look, 0, "flare");
         let before_frame = s.render();
-        let nord = scene_look(&LookOverrides {
-            theme: Some("nord".into()),
-            ..LookOverrides::default()
-        })
-        .expect("nord");
-        s.wear(&nord);
-        let after = assert_scene(&s, &nord, 0, "nord after the switch");
+        let mut picked = LookInput::default();
+        picked.overrides.background = Some("#2e3440".into());
+        picked.overrides.red = Some("#bf616a".into());
+        let other = apply_look(&picked);
+        s.wear(&other);
+        let after = assert_scene(&s, &other, 0, "picked colours after the change");
         assert_eq!(before.blocks, after.blocks);
         assert_eq!(before.cursor, after.cursor);
         assert_eq!(before.origin, after.origin);
@@ -368,28 +358,13 @@ mod tests {
     }
 
     #[test]
-    fn an_unknown_theme_names_the_valid_ids() {
-        let err = scene_look(&LookOverrides {
-            theme: Some("nope".into()),
+    fn the_theme_flag_is_no_longer_worn() {
+        let flare = scene_look(&LookOverrides::default()).expect("flare");
+        let nord = scene_look(&LookOverrides {
+            theme: Some("nord".into()),
             ..LookOverrides::default()
         })
-        .expect_err("nope is not a theme");
-        assert!(err.contains("nope"));
-        for id in valid_theme_ids() {
-            assert!(err.contains(id), "{err} lists {id}");
-        }
-        assert_eq!(valid_theme_ids().len(), 39);
-        assert!(!err.contains('\u{2014}'));
-    }
-
-    #[test]
-    fn a_retired_id_is_worn_as_its_replacement() {
-        let (old, new) = flare_theme::presets_data::RETIRED[0];
-        let look = scene_look(&LookOverrides {
-            theme: Some(old.into()),
-            ..LookOverrides::default()
-        })
-        .expect("a retired id still wears");
-        assert_eq!(look.theme_id, new);
+        .expect("a --theme is ignored");
+        assert_eq!(nord, flare);
     }
 }

@@ -3358,21 +3358,14 @@ pub fn agent_colours_in_force(prefs: &PrefStore) -> [String; 3] {
     use flare_settings::look::AgentColourState;
     use flare_theme::agent_colours::theme_agent_colours;
     use flare_theme::look::apply_look;
-    use flare_theme::resolve::preset_accent;
     let look = LookStore::new(prefs.clone());
     let snap = look.input_snapshot();
     let applied = apply_look(&snap.as_input());
-    let accent = preset_accent(
-        &applied.theme_id,
-        &applied.theme_id,
-        snap.custom.as_ref(),
-        snap.draft.as_ref(),
-    );
     let themed = theme_agent_colours(
         &applied.term,
-        accent.as_deref(),
-        snap.background.as_deref(),
-        snap.accent.as_deref(),
+        flare_theme::look::base_accent(),
+        snap.overrides.background.as_deref(),
+        snap.overrides.accent.as_deref(),
     );
     let pick = |state: AgentColourState, themed: &str| {
         let chosen = look.agent_colour_choice(state);

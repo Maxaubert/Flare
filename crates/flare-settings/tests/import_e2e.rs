@@ -206,12 +206,10 @@ fn a_pt_stable_profile_becomes_a_flare_profile_before_the_first_paint() {
         }
     }
 
+    // Colours without themes (2026-12-21): the first look over the store removes the theme and the Custom.
     let store = LookStore::new(open_store(d.path()));
-    assert_eq!(store.theme_id(), "custom");
-    assert_eq!(
-        store.custom().expect("the Custom theme").palette,
-        parse_custom(CUSTOM_JSON).unwrap().palette
-    );
+    assert_eq!(store.theme_id(), "pt-default");
+    assert!(store.custom().is_none());
 }
 
 #[test]

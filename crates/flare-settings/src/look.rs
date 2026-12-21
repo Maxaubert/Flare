@@ -5,12 +5,13 @@
 //! Over M3's `PrefStore`. Keys are `flare.term.*` (decision D9). The editor's draft is memory only.
 //! M7 builds the pages on this; M4 builds no UI for it.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use flare_theme::colour::canonical_stored;
 use flare_theme::edges::WindowEdges;
 use flare_theme::fonts::{font_id_or_default, font_pct_from};
-use flare_theme::look::{AppliedLook, LookInput, apply_look};
+use flare_theme::look::{AppliedLook, ColourOverrides, LookInput, apply_look};
 use flare_theme::preset::HOST_DEFAULT_THEME;
 use flare_theme::resolve::CustomPalette;
 use flare_theme::retired::live_theme_id;
@@ -20,9 +21,10 @@ use crate::custom_theme::{
 };
 use crate::kv::{EnumPref, PrefStore, Subscription, bool_pref_get, bool_pref_set, on_any_change};
 use crate::window_colours::{
-    ACCENT, BACKGROUND, EDGES_KEY, NO_COLOURS, SECONDARY, SURFACE, WindowColours,
-    custom_window_colours, read_window_colours, set_custom_window_colours, set_window_colours,
-    window_edges,
+    ACCENT, BACKGROUND, CUSTOM_COLOURS_KEY, DIM, EDGES_KEY, LINE, NO_COLOURS, SECONDARY, SURFACE,
+    TERM_BG, TERM_BLUE, TERM_CURSOR, TERM_CYAN, TERM_FG, TERM_GREEN, TERM_GREY, TERM_MAGENTA,
+    TERM_RED, TERM_YELLOW, TEXT, WindowColours, custom_window_colours, read_term_colours,
+    read_window_colours, set_custom_window_colours, set_window_colours, window_edges,
 };
 
 const THEME_KEY: &str = "flare.term.theme";
@@ -55,9 +57,14 @@ pub const CARET_SHAPES: [(&str, &str); 5] = [
     ("pill", "Pill"),
 ];
 
+/// The theme prefs of before colours without themes (2026-12-21): the look ignores them, and the first LookStore
+/// over a store removes them once (`LookStore::new`).
+pub const OLD_THEME_KEYS: [&str; 3] = [THEME_KEY, CUSTOM_KEY, CUSTOM_COLOURS_KEY];
+
 /// Every key on_look_change hears (the draft is heard besides): the theme, the custom theme, the font
-/// and its size, the caret, the indicator and the agent colours, the window colours, the edges.
-pub const LOOK_KEYS: [&str; 15] = [
+/// and its size, the caret, the indicator and the agent colours, the window colours, the edges and the terminal
+/// colours.
+pub const LOOK_KEYS: [&str; 28] = [
     THEME_KEY,
     CUSTOM_KEY,
     FONT_KEY,
@@ -73,6 +80,19 @@ pub const LOOK_KEYS: [&str; 15] = [
     SECONDARY.key,
     SURFACE.key,
     EDGES_KEY,
+    TEXT.key,
+    DIM.key,
+    LINE.key,
+    TERM_BG.key,
+    TERM_FG.key,
+    TERM_CURSOR.key,
+    TERM_RED.key,
+    TERM_GREEN.key,
+    TERM_YELLOW.key,
+    TERM_BLUE.key,
+    TERM_MAGENTA.key,
+    TERM_CYAN.key,
+    TERM_GREY.key,
 ];
 
 /// How an agent shows on its tab. Flare draws Ring and Minimal; the others read as the default.
@@ -134,31 +154,40 @@ pub struct SetupState {
     pub extras: Extras,
 }
 
-/// Owned copies of everything `LookInput` borrows.
+/// Everything `apply_look` reads from the store: the colour picks and the edges.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LookSnapshot {
-    pub theme_id: String,
-    pub custom: Option<CustomPalette>,
-    pub draft: Option<CustomPalette>,
-    pub background: Option<String>,
-    pub accent: Option<String>,
-    pub secondary: Option<String>,
-    pub surface: Option<String>,
+    pub overrides: ColourOverrides,
     pub edges: WindowEdges,
 }
 
 impl LookSnapshot {
-    /// The borrowed form `apply_look` takes.
-    pub fn as_input(&self) -> LookInput<'_> {
+    /// The form `apply_look` takes.
+    pub fn as_input(&self) -> LookInput {
         LookInput {
-            theme_id: &self.theme_id,
-            custom: self.custom.as_ref(),
-            draft: self.draft.as_ref(),
-            background: self.background.as_deref(),
-            accent: self.accent.as_deref(),
-            secondary: self.secondary.as_deref(),
-            surface: self.surface.as_deref(),
+            overrides: self.overrides.clone(),
             edges: self.edges,
+        }
+    }
+}
+
+/// Set once the old theme prefs were removed from a store (one per store and all its clones).
+#[derive(Default)]
+struct OldPrefsGone(AtomicBool);
+
+/// Removes the old theme prefs (`OLD_THEME_KEYS`) the first time it runs on a store; later calls do nothing. A key
+/// that is not there is not touched, so a store without them tells no listener.
+fn forget_old_theme_prefs(store: &PrefStore) {
+    if store
+        .shared::<OldPrefsGone>()
+        .0
+        .swap(true, Ordering::SeqCst)
+    {
+        return;
+    }
+    for k in OLD_THEME_KEYS {
+        if store.get(k).is_some() {
+            store.remove(k);
         }
     }
 }
@@ -189,14 +218,17 @@ pub struct LookStore {
 }
 
 impl LookStore {
+    /// The first LookStore over a store removes the old theme prefs once (2026-12-21).
     pub fn new(store: PrefStore) -> Self {
+        forget_old_theme_prefs(&store);
         Self {
             shared: store.shared::<DraftShared>(),
             store,
         }
     }
 
-    /// The theme in force: never set, empty or `style` is `pt-default`; a retired id is its replacement.
+    /// The theme in force: never set, empty or `style` is `pt-default`; a retired id is its replacement. The look
+    /// ignores it since colours without themes (2026-12-21); only the old Appearance rows still read it.
     pub fn theme_id(&self) -> String {
         match self.store.get(THEME_KEY) {
             Some(v) if !v.is_empty() && v != "style" => live_theme_id(&v).to_string(),
@@ -419,6 +451,9 @@ impl LookStore {
                         accent: fill(now.accent, kept.accent),
                         secondary: fill(now.secondary, kept.secondary),
                         surface: fill(now.surface, kept.surface),
+                        text: now.text,
+                        dim: now.dim,
+                        line: now.line,
                     },
                 );
             }
@@ -450,17 +485,30 @@ impl LookStore {
         })
     }
 
-    /// Owned copies of everything `apply_look` reads.
+    /// Owned copies of everything `apply_look` reads: the seven window and ten terminal picks and the edges.
     pub fn input_snapshot(&self) -> LookSnapshot {
-        let colours = read_window_colours(&self.store);
+        let w = read_window_colours(&self.store);
+        let t = read_term_colours(&self.store);
         LookSnapshot {
-            theme_id: self.theme_id(),
-            custom: self.custom().map(|c| c.palette),
-            draft: self.draft(),
-            background: colours.background,
-            accent: colours.accent,
-            secondary: colours.secondary,
-            surface: colours.surface,
+            overrides: ColourOverrides {
+                background: w.background,
+                secondary: w.secondary,
+                surface: w.surface,
+                accent: w.accent,
+                text: w.text,
+                dim: w.dim,
+                line: w.line,
+                term_bg: t.bg,
+                term_fg: t.fg,
+                cursor: t.cursor,
+                red: t.red,
+                green: t.green,
+                yellow: t.yellow,
+                blue: t.blue,
+                magenta: t.magenta,
+                cyan: t.cyan,
+                grey: t.grey,
+            },
             edges: window_edges(&self.store),
         }
     }
@@ -703,13 +751,19 @@ mod tests {
     }
 
     #[test]
-    fn a_custom_ground_alpha_never_makes_the_window_see_through() {
+    fn a_saved_custom_is_no_longer_worn() {
+        // Colours without themes (2026-12-21): the look is Flare's whatever theme or Custom is stored.
         let (_, l) = store();
+        let fresh = l.look();
         let mut c = parse_custom(CUSTOM_JSON).unwrap();
         c.palette.bg = "#12121205".into();
         l.save_custom(&c);
         l.set_theme_id("custom");
-        assert_eq!(l.look().chrome.vars["--p-bg"].len(), 7);
+        assert_eq!(l.look(), fresh);
+        l.set_theme_id("dracula");
+        assert_eq!(l.look(), fresh);
+        l.set_draft(Some(c.palette));
+        assert_eq!(l.look(), fresh);
     }
 
     #[test]
@@ -832,11 +886,6 @@ mod tests {
         l.set_draft(Some(d.clone()));
         assert_eq!(n.load(Ordering::SeqCst), 1);
         assert_eq!(l.draft(), Some(d));
-        let worn = l.look();
-        assert_ne!(
-            worn.term.cursor,
-            resolve_saved_theme("pt-default", None, None).cursor
-        );
         drop(sub);
         l.set_draft(None);
         assert_eq!(n.load(Ordering::SeqCst), 1);
@@ -945,6 +994,7 @@ mod tests {
             accent: Some("#ff8800".into()),
             secondary: Some("#2a2a2a".into()),
             surface: None,
+            ..crate::window_colours::NO_COLOURS
         };
         set_custom_window_colours(&p, Some(&kept));
         l.land_theme("nord", false);
@@ -969,6 +1019,7 @@ mod tests {
             accent: None,
             secondary: None,
             surface: None,
+            ..crate::window_colours::NO_COLOURS
         };
         set_custom_window_colours(&p, Some(&kept));
         set_window_colours(&p, &kept);
@@ -1001,23 +1052,79 @@ mod tests {
 
     #[test]
     fn look_reads_everything_through_apply_look() {
+        use crate::window_colours::{TERM_PREFS, WINDOW_PREFS};
         let (p, l) = store();
-        ACCENT.set(&p, Some("#e07a2f"));
-        BACKGROUND.set(&p, Some("#1a1b26"));
-        SECONDARY.set(&p, Some("#2a2a2a"));
+        // Seventeen different colours, one per pref, so a swapped pair would show.
+        let hex = |n: usize| {
+            format!(
+                "#{:02x}{:02x}{:02x}",
+                0x10 + n * 9,
+                0x80 - n * 3,
+                0x20 + n * 7
+            )
+        };
+        for (n, pref) in WINDOW_PREFS.iter().chain(TERM_PREFS.iter()).enumerate() {
+            pref.set(&p, Some(&hex(n)));
+        }
         set_window_edges(&p, WindowEdges::Solid);
         l.set_theme_id("dracula");
-        let want = apply_look(&LookInput {
-            theme_id: "dracula",
-            custom: None,
-            draft: None,
-            background: Some("#1a1b26"),
-            accent: Some("#e07a2f"),
-            secondary: Some("#2a2a2a"),
-            surface: None,
+        let want = LookInput {
+            overrides: ColourOverrides {
+                background: Some(hex(0)),
+                accent: Some(hex(1)),
+                secondary: Some(hex(2)),
+                surface: Some(hex(3)),
+                text: Some(hex(4)),
+                dim: Some(hex(5)),
+                line: Some(hex(6)),
+                term_bg: Some(hex(7)),
+                term_fg: Some(hex(8)),
+                cursor: Some(hex(9)),
+                red: Some(hex(10)),
+                green: Some(hex(11)),
+                yellow: Some(hex(12)),
+                blue: Some(hex(13)),
+                magenta: Some(hex(14)),
+                cyan: Some(hex(15)),
+                grey: Some(hex(16)),
+            },
             edges: WindowEdges::Solid,
-        });
-        assert_eq!(l.look(), want);
+        };
+        assert_eq!(l.input_snapshot().as_input(), want);
+        assert_eq!(l.look(), apply_look(&want));
+    }
+
+    #[test]
+    fn the_first_look_store_removes_the_old_theme_prefs_once() {
+        let p = PrefStore::memory();
+        p.set(THEME_KEY, "dracula");
+        p.set(CUSTOM_KEY, CUSTOM_JSON);
+        p.set(CUSTOM_COLOURS_KEY, r##"{"accent":"#ff8800"}"##);
+        p.set(FONT_KEY, "consolas");
+        let l = LookStore::new(p.clone());
+        for k in OLD_THEME_KEYS {
+            assert_eq!(p.get(k), None, "{k} is gone");
+        }
+        assert_eq!(
+            p.get(FONT_KEY).as_deref(),
+            Some("consolas"),
+            "the rest stays"
+        );
+        assert_eq!(l.theme_id(), "pt-default");
+        // Once per store: a theme set after the start survives another LookStore over it.
+        l.set_theme_id("nord");
+        let again = LookStore::new(p.clone());
+        assert_eq!(again.theme_id(), "nord");
+        assert_eq!(p.get(THEME_KEY).as_deref(), Some("nord"));
+    }
+
+    #[test]
+    fn a_store_without_old_theme_prefs_tells_no_listener() {
+        let p = PrefStore::memory();
+        let (n, cb) = counter();
+        let _subs = on_any_change(&p, &OLD_THEME_KEYS, cb);
+        let _l = LookStore::new(p.clone());
+        assert_eq!(n.load(Ordering::SeqCst), 0);
     }
 
     #[test]
@@ -1039,6 +1146,12 @@ mod tests {
         step(&|| BACKGROUND.set(&p, Some("#112233")));
         step(&|| SECONDARY.set(&p, Some("#112233")));
         step(&|| set_window_edges(&p, WindowEdges::Solid));
+        for pref in crate::window_colours::TERM_PREFS {
+            step(&|| pref.set(&p, Some("#445566")));
+        }
+        step(&|| TEXT.set(&p, Some("#445566")));
+        step(&|| DIM.set(&p, Some("#445566")));
+        step(&|| LINE.set(&p, Some("#445566")));
         step(&|| l.set_draft(None));
         drop(sub);
         l.set_theme_id("dracula");

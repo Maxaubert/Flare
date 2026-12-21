@@ -27,18 +27,7 @@ fn near(p: [u8; 4], w: [f32; 3], tol: f32) -> bool {
 /// A look's chrome tokens written into the preview's Theme (the ones the dialog draws with).
 fn paint(h: &Harness<RemoteFolderPreview>, id: &str) {
     use crate::chrome_apply::colour;
-    use flare_theme::edges::DEFAULT_WINDOW_EDGES;
-    use flare_theme::look::{LookInput, apply_look};
-    let l = apply_look(&LookInput {
-        theme_id: id,
-        custom: None,
-        draft: None,
-        background: None,
-        accent: None,
-        secondary: None,
-        surface: None,
-        edges: DEFAULT_WINDOW_EDGES,
-    });
+    let l = crate::chrome_apply::look_named(id);
     let tok = |n: &str| colour(&l.chrome.vars[n]);
     let t = h.comp.global::<crate::Theme>();
     t.set_light(l.light);

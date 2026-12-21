@@ -24,18 +24,7 @@ fn hex(c: slint::Color) -> String {
 }
 
 fn look(h: &Harness<AppWindow>, id: &str) {
-    use flare_theme::edges::DEFAULT_WINDOW_EDGES;
-    use flare_theme::look::{LookInput, apply_look};
-    let l = apply_look(&LookInput {
-        theme_id: id,
-        custom: None,
-        draft: None,
-        background: None,
-        accent: None,
-        secondary: None,
-        surface: None,
-        edges: DEFAULT_WINDOW_EDGES,
-    });
+    let l = crate::chrome_apply::look_named(id);
     crate::chrome_apply::apply_chrome(&h.comp, &l);
     h.advance(0);
 }

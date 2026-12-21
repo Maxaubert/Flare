@@ -1299,18 +1299,7 @@ fn host_rows() -> Vec<crate::SetOption> {
 /// A look's chrome tokens written into the select preview's Theme (the ones the menu draws with).
 fn paint_select(h: &Harness<crate::SelectPreview>, id: &str) {
     use crate::chrome_apply::colour;
-    use flare_theme::edges::DEFAULT_WINDOW_EDGES;
-    use flare_theme::look::{LookInput, apply_look};
-    let l = apply_look(&LookInput {
-        theme_id: id,
-        custom: None,
-        draft: None,
-        background: None,
-        accent: None,
-        secondary: None,
-        surface: None,
-        edges: DEFAULT_WINDOW_EDGES,
-    });
+    let l = crate::chrome_apply::look_named(id);
     let tok = |n: &str| colour(&l.chrome.vars[n]);
     let t = h.comp.global::<crate::Theme>();
     t.set_light(l.light);
@@ -1411,18 +1400,7 @@ fn an_ssh_hosts_row_draws_its_systems_logo_at_every_scale_in_both_looks() {
 
 /// A look written into the window's Theme the way the app writes it (rule 1281's menu tests).
 fn paint_app(h: &Harness<AppWindow>, id: &str) {
-    use flare_theme::edges::DEFAULT_WINDOW_EDGES;
-    use flare_theme::look::{LookInput, apply_look};
-    let l = apply_look(&LookInput {
-        theme_id: id,
-        custom: None,
-        draft: None,
-        background: None,
-        accent: None,
-        secondary: None,
-        surface: None,
-        edges: DEFAULT_WINDOW_EDGES,
-    });
+    let l = crate::chrome_apply::look_named(id);
     crate::chrome_apply::apply_chrome(&h.comp, &l);
     h.advance(0);
 }

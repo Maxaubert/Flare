@@ -204,6 +204,24 @@ pub fn apply_to_host(host: &mut GridHost, look: &AppliedLook) {
     host.set_look(grid_palette(look));
 }
 
+/// A preset's window colours (its ground, text and accent) as picks over Flare's look, for the tests that wear a
+/// light or another dark look since themes went (2026-12-21). `pt-default` is Flare's own look with nothing picked.
+#[cfg(test)]
+pub(crate) fn look_named(id: &str) -> AppliedLook {
+    use flare_theme::look::{ColourOverrides, LookInput, apply_look};
+    let p = flare_theme::preset::find_preset(id).unwrap_or_else(|| panic!("no preset {id}"));
+    let mut i = LookInput::default();
+    if id != flare_theme::preset::HOST_DEFAULT_THEME {
+        i.overrides = ColourOverrides {
+            background: Some(p.bg.to_string()),
+            text: Some(p.fg.to_string()),
+            accent: p.accent.map(str::to_string),
+            ..ColourOverrides::default()
+        };
+    }
+    apply_look(&i)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -213,7 +231,6 @@ mod tests {
     use flare_render::glyph::FakeGlyphs;
     use flare_render::grid::Grid;
     use flare_theme::chrome::CHROME_COLOUR_TOKENS;
-    use flare_theme::edges::DEFAULT_WINDOW_EDGES;
     use flare_theme::look::{LookInput, apply_look};
     use flare_theme::preset::find_preset;
     use flare_theme::resolve::resolve_preset;
@@ -236,16 +253,7 @@ mod tests {
     }
 
     fn look_of(id: &str) -> AppliedLook {
-        apply_look(&LookInput {
-            theme_id: id,
-            custom: None,
-            draft: None,
-            background: None,
-            accent: None,
-            secondary: None,
-            surface: None,
-            edges: DEFAULT_WINDOW_EDGES,
-        })
+        crate::chrome_apply::look_named(id)
     }
 
     fn argb(c: Color) -> (u8, u8, u8, u8) {
@@ -341,24 +349,9 @@ mod tests {
         let theme = palette_of(&look.term);
         assert_eq!((p.fg, p.bg, p.ansi), (theme.fg, theme.bg, theme.ansi));
 
-        let custom = flare_theme::resolve::CustomPalette {
-            bg: "#171717".into(),
-            fg: "#dedacf".into(),
-            cursor: "#ff00aa".into(),
-            selection: None,
-            ansi: Default::default(),
-            accent: Some("#fe8f34".into()),
-        };
-        let own = apply_look(&LookInput {
-            theme_id: "custom",
-            custom: Some(&custom),
-            draft: None,
-            background: None,
-            accent: None,
-            secondary: None,
-            surface: None,
-            edges: DEFAULT_WINDOW_EDGES,
-        });
+        let mut picked = LookInput::default();
+        picked.overrides.cursor = Some("#ff00aa".into());
+        let own = apply_look(&picked);
         assert_eq!(
             grid_palette(&own).cursor,
             Rgba::from_hex("#ff00aa").expect("hex")

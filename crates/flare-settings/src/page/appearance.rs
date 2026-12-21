@@ -53,6 +53,7 @@ fn own_colours(c: &ThemeColours) -> crate::window_colours::WindowColours {
         accent: Some(c.accent.clone()),
         secondary: Some(c.secondary.clone()),
         surface: Some(c.surface.clone()),
+        ..crate::window_colours::NO_COLOURS
     }
 }
 
@@ -893,6 +894,7 @@ mod tests {
                 accent: None,
                 secondary: None,
                 surface: None,
+                ..crate::window_colours::NO_COLOURS
             }),
         );
         assert!(!extra_dirty(&prefs, &look));

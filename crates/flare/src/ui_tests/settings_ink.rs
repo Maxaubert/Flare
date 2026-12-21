@@ -8,8 +8,7 @@
 //! text or fill (`fields.tsx`), kept as PT has them and listed below.
 
 use flare_theme::ansi::{contrast_ratio, mix_hex};
-use flare_theme::edges::DEFAULT_WINDOW_EDGES;
-use flare_theme::look::{AppliedLook, LookInput, apply_look};
+use flare_theme::look::AppliedLook;
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use crate::chrome_apply::colour;
@@ -27,16 +26,7 @@ const ROW_H: f32 = 58.0;
 const PANEL_Y: f32 = 50.0;
 
 fn look(id: &str) -> AppliedLook {
-    apply_look(&LookInput {
-        theme_id: id,
-        custom: None,
-        draft: None,
-        background: None,
-        accent: None,
-        secondary: None,
-        surface: None,
-        edges: DEFAULT_WINDOW_EDGES,
-    })
+    crate::chrome_apply::look_named(id)
 }
 
 /// A look's token as a `#rrggbb` string.
