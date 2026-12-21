@@ -2868,7 +2868,7 @@ Find never leads to a hidden section. The one Ring surface that still wears the 
 of an overflowing strip (`tabs_ui` `Dot.colour` is the row's `mark_color`); a pick made under Bar stays in force
 there, and with no pick they follow the theme. Same on Windows and the Mac. Native:
 `crates/flare-settings/src/page/agents.rs`, `find.rs`, `find_state.rs`, `crates/flare/src/settings_ctl.rs`. Held by
-`ring_draws_no_mark_colours_section`, `bar_draws_the_mark_colours_with_their_save`,
+`ring_draws_no_mark_colours_section`, `bar_draws_the_mark_colours_with_no_save`,
 `switching_the_indicator_hides_and_reshows_the_mark_colours`, `the_mark_colour_rows_are_indexed_only_for_bar`,
 `a_new_index_redoes_the_hits_of_the_query_in_the_field` and
 `the_mark_colours_show_and_are_found_only_with_bar_and_follow_the_switch_live`. Source: Max, "these should be hidden
@@ -3422,7 +3422,7 @@ and `a_prompt_redraw_reaches_the_sink_whole` (`session`). That session test runs
 stretched to 25 ms (`SessionOptions::redraw_settle`), so a loaded CI runner that stalls a thread past 2 ms cannot
 split the pair (macOS CI run 43258287798 split 3 of 20 at the real 2 ms); the real 2 ms is held on a fake clock
 by the `batcher` tests. Number 1188 was left for a parallel PR. Source: Max, 2026-11-12.
-1195. **A colour picker left open when Settings goes behind another tab is open again when it comes back, even
+1195. *(Retired 2026-12-21 by rule 1807: the themes, Save changes and Edit all colours are gone, and the tests named here were removed.)* **A colour picker left open when Settings goes behind another tab is open again when it comes back, even
 right after the theme editor closed.** Closing the editor asks the keys for its pencil for 600 ms
 (`pencil-pending`, app.slint), and a wall made in that time hands them over from the card's `init`; the pencil's
 `pencil-taken` is not wired, so the wait always ran its full 600 ms. A tab switch and back inside it rebuilt the wall
@@ -8648,7 +8648,7 @@ without pause (a spinner, a Remote Control status) is still read and its questio
 
 ## Window colours: Reset only for a real change, and the Surface colour (2026-12-17)
 
-1700. **A window colour row shows Reset only when its pick differs from the theme's colour.** Picking the theme's own
+1700. *(Retired 2026-12-21 by rule 1807: the themes, Save changes and Edit all colours are gone, and the tests named here were removed.)* **A window colour row shows Reset only when its pick differs from the theme's colour.** Picking the theme's own
 colour again (Max picked `#000000` on a theme whose Background is `#000000`) is no change: `colour_row` compares the
 pick with the colour the row shows for the theme through `same_colour` (case, `#rgb` against `#rrggbb` and an `ff` alpha
 against none compare equal; `window_colours.rs`). This holds for Background, Secondary, Accent and Surface. Held by
@@ -8657,12 +8657,12 @@ against none compare equal; `window_colours.rs`). This holds for Background, Sec
 picker's commit, `picking_the_themes_own_colour_offers_no_reset_another_does` (`ui_tests/settings_flows.rs`). Source: Max, 2026-12-17 ("it says
 reset even though you choose the same colour as it was").
 
-1701. **A pick equal to the theme's own colour does not light Save changes.** `extra_dirty` reads each pick, and each
+1701. *(Retired 2026-12-21 by rule 1807: the themes, Save changes and Edit all colours are gone, and the tests named here were removed.)* **A pick equal to the theme's own colour does not light Save changes.** `extra_dirty` reads each pick, and each
 colour Custom keeps, that equals the theme's colour (`theme_colours`, as the rows show it) as no pick
 (`without_theme_equal`) before `colours_differ`, so outside Custom such a pick is clean, and inside Custom a kept colour
 equal to the theme's and nothing picked agree both ways. Held by `a_pick_equal_to_the_themes_own_colour_does_not_light_save`.
 
-1702. **The Surface colour is the last window colour row.** "Surface colour", "Paints tab cards and settings cards.", stored under
+1702. *(Retired 2026-12-21 by rule 1807: the themes, Save changes and Edit all colours are gone, and the tests named here were removed.)* **The Surface colour is the last window colour row.** "Surface colour", "Paints tab cards and settings cards.", stored under
 `flare.window.surface` (unset follows the theme, junk reads as unset), opaque like Background and Secondary, after
 Accent on the Appearance page and in the row order, saved into Custom's `flare.window.customColours` with the others and
 restored with them, heard by the look (`LOOK_KEYS`). While nothing is picked the swatch shows the theme's own surface,
@@ -8855,7 +8855,7 @@ Max picked variant 9 of `docs/mockups/2026-12-18-theme-picker` ("Named menus in 
 Appearance page's wall: rules about the wall's cards, its Show all toggle and its pencil hold the wall component, which
 the page no longer draws.
 
-1750. **Named colours are worked out in Rust against the theme in force.** `flare_theme::named_colours` lists each slot's names
+1750. *(Retired 2026-12-21 by rule 1807: the themes, Save changes and Edit all colours are gone, and the tests named here were removed.)* **Named colours are worked out in Rust against the theme in force.** `flare_theme::named_colours` lists each slot's names
 and resolves one to `#rrggbb`: Accent names are fixed colours; Background names start from the theme's own ground and
 a tint keeps its lightness (dark on a dark theme, light on a light one, measured through `LIGHT_GROUND`); Secondary and
 Surface names are measured on the Background in force and Accent tint on the Accent in force. Held by
@@ -8863,7 +8863,7 @@ Surface names are measured on the Background in force and Accent tint on the Acc
 `background_tints_follow_the_themes_lightness` and `surface_and_secondary_are_measured_on_the_ground_in_force`
 (`named_colours.rs`).
 
-1751. **The Theme menu lists exactly eight themes.** Flare, Pitch, Graphite, Cinder, Tokyo Night, Catppuccin, Paper and
+1751. *(Retired 2026-12-21 by rule 1807: the themes, Save changes and Edit all colours are gone, and the tests named here were removed.)* **The Theme menu lists exactly eight themes.** Flare, Pitch, Graphite, Cinder, Tokyo Night, Catppuccin, Paper and
 Mist (`flare_theme::listed::LISTED_THEMES`), each with a dot of its ground and accent, then Custom once one is saved.
 PT Default is named Flare and Catppuccin Mocha Catppuccin; their ids are unchanged. A pick goes through `wall_pick`, so
 it asks first over unsaved mark colours (window colour picks stay, rule 1775). Save changes is the Theme section's
@@ -8872,33 +8872,33 @@ heading action. Held by `the_theme_menu_lists_exactly_the_eight_themes`, `the_th
 `eight_themes_are_listed_and_each_is_a_preset` (`listed.rs`) and `the_theme_menu_opens_with_the_eight_themes`
 (`settings_ctl.rs`).
 
-1752. **Edit all colours opens the full editor on the theme in force.** The last row of the Theme section; its labelled
+1752. *(Retired 2026-12-21 by rule 1807: the themes, Save changes and Edit all colours are gone, and the tests named here were removed.)* **Edit all colours opens the full editor on the theme in force.** The last row of the Theme section; its labelled
 Edit button (no tooltip) makes the same draft the wall's pencil made. Held by
 `edit_all_colours_opens_the_editor_on_the_theme_in_force`.
 
-1753. **A dropped theme still loads and the menu never lies about it.** The 31 themes the menu leaves out stay presets:
+1753. *(Retired 2026-12-21 by rule 1807: the themes, Save changes and Edit all colours are gone, and the tests named here were removed.)* **A dropped theme still loads and the menu never lies about it.** The 31 themes the menu leaves out stay presets:
 a saved one is worn as before, and the menu shows it as the current item after the eight until another is picked. A
 retired id still lands on its replacement, shown the same way. Find reaches the Theme row by each dropped name.
 Held by `a_hidden_saved_theme_still_loads_and_the_menu_shows_it`, `a_retired_saved_theme_still_loads` and the Theme
 row's keywords.
 
-1754. **Each colour row is a menu: Theme, the named colours, Custom.** A pick of a name stores the colour it resolves to
+1754. *(Retired 2026-12-21 by rule 1807: the themes, Save changes and Edit all colours are gone, and the tests named here were removed.)* **Each colour row is a menu: Theme, the named colours, Custom.** A pick of a name stores the colour it resolves to
 in the row's `flare.window.*` key (no new storage), and the menu reads the name back by comparing with `same_colour`.
 The row draws no Reset link; its Theme item is the reset. The menu is 200 px wide, holds the Accent's twelve items
 without scrolling (352 px), and moves with the keyboard like every Select. Held by
 `each_colour_menu_is_theme_the_names_then_custom`, `picking_a_named_colour_stores_and_paints_it` and
 `a_named_colour_from_the_menu_is_stored_and_painted`.
 
-1755. **Theme clears the pick, and a name equal to the theme's colour is no change.** Theme writes no colour (Reset's
+1755. *(Retired 2026-12-21 by rule 1807: the themes, Save changes and Edit all colours are gone, and the tests named here were removed.)* **Theme clears the pick, and a name equal to the theme's colour is no change.** Theme writes no colour (Reset's
 write). A named colour equal to the theme's own (Ember on Flare) reads Theme, shows no reset and does not light Save
 changes (rule 1701). Held by `theme_clears_the_pick` and `ember_on_flare_reads_theme_and_does_not_light_save`.
 
-1756. **Custom opens the full picker under the menu.** Custom stores nothing; it closes the menu and opens the colour
+1756. *(Retired 2026-12-21 by rule 1807: the themes, Save changes and Edit all colours are gone, and the tests named here were removed.)* **Custom opens the full picker under the menu.** Custom stores nothing; it closes the menu and opens the colour
 picker on that row's colour, anchored on the menu's trigger, and the picker stays open. A colour no name paints reads
 Custom and its dot shows it. Held by `custom_opens_the_picker` (`page/appearance.rs`) and
 `custom_in_a_colour_menu_opens_the_picker_under_the_menu` (`settings_ctl.rs`).
 
-1757. **Named colours follow their ground, and the Theme menu never shows a blank pick.** A named Secondary or Surface
+1757. *(Retired 2026-12-21 by rule 1807: the themes, Save changes and Edit all colours are gone, and the tests named here were removed.)* **Named colours follow their ground, and the Theme menu never shows a blank pick.** A named Secondary or Surface
 pick is stored again on the new ground when the Background or Accent changes (by menu, picker or typed code), so Raised
 stays raised and the menu keeps its name; a Custom pick stays as typed. A name that paints the theme's own colour stores
 nothing. A theme id no preset knows, or Custom with none saved, paints Flare and the menu shows Flare. Every saved
@@ -8906,7 +8906,7 @@ preset and retired id loads its colours and the menu shows it. Held by
 `named_secondary_and_surface_follow_a_new_background_and_accent`, `the_theme_menu_never_shows_a_blank_pick` and
 `every_saved_theme_loads_and_the_menu_shows_it` (`page/appearance.rs`).
 
-1763. **The theme wall is gone, and closing the editor gives the keys back to Edit all colours.** Nothing drew the wall
+1763. *(Retired 2026-12-21 by rule 1807: the themes, Save changes and Edit all colours are gone, and the tests named here were removed.)* **The theme wall is gone, and closing the editor gives the keys back to Edit all colours.** Nothing drew the wall
 of cards once the Theme menu came (rule 1751), so its code went: `flare_settings::wall`, `ThemeWallView`,
 `BlockModel::Wall`, the Show all toggle and its timer, and `--settings-open wall-expanded`. The theme order helpers
 (`flare_theme::order`) stay. When the full editor closes (Save, Cancel or Escape), focus returns to the Edit all colours
@@ -8917,7 +8917,7 @@ a hidden theme a scenario picked (Fawn, Volt, Nord, Campbell) is swapped for a l
 `edit_all_colours_opens_the_editor_seeded_from_the_theme_in_force` (`ui_tests/settings_flows.rs`), and in the e2e by
 `driver::pick_theme`, `driver::open_edit_all` and `driver::colour_menu_custom`.
 
-1775. **A theme switch keeps the window colour picks.** Max, 2026-12-18: the picks stay when the theme changes, as in
+1775. *(Retired 2026-12-21 by rule 1807: the themes, Save changes and Edit all colours are gone, and the tests named here were removed.)* **A theme switch keeps the window colour picks.** Max, 2026-12-18: the picks stay when the theme changes, as in
 variant 9 of the mockup. `actions::switch_theme` reads each of Background, Accent, Secondary and Surface on the old
 theme first. A pick that reads as Theme is cleared, so it follows the new theme. A named pick (Navy, Plum, Raised,
 Accent tint, Same as background and the rest) is stored again as that name on the new theme's ground, in the order
@@ -9342,3 +9342,39 @@ repaints at once. The first `LookStore` over a store removes `flare.term.theme`,
 `look_reads_everything_through_apply_look`, `on_look_change_hears_every_look_key_and_the_draft`,
 `the_first_look_store_removes_the_old_theme_prefs_once` and `a_store_without_old_theme_prefs_tells_no_listener`
 (`flare-settings` `look.rs`). Source: Max, 2026-12-21.
+
+1807. **Appearance has a Colours section: two cards of colour menus that save at once.** Under Sidebar, the Window
+colours card (Background, Sidebar, Cards, Accent, Text, Dim text, Lines) and the Terminal colours card (Terminal
+background, Terminal text, Cursor, Red, Green, Yellow, Blue, Magenta, Cyan, Grey) are built from one table
+(`appearance::COLOUR_ROWS`: row id, pref, colour, card). Each row is a menu: Flare first (Flare's own colour; for
+Terminal background "Same as background", the window Background in force), then a fixed list of named colours from
+`flare_theme::named_colours` (20 for Background and Accent, 10 to 12 shades and tints of the row's Flare colour for the
+others; no name paints the Flare colour or another name's colour, and no name is worked out from another pick), then
+Custom, which opens the colour picker. A pick writes the pref at once; the menu reads the pick from the pref alone (a
+named colour's id, else Custom). A pick of Flare's own colour stores nothing; only the accent keeps an alpha. Reset
+shows only on a changed row and clears it; each card's heading has Reset all, faint while the card has no pick, which
+clears that card's prefs only. The Theme menu, Edit all colours and Save changes left the page; the Agents page's Mark
+colours lost their Save changes too (a pick was already stored at once). The menus are Flare's own `SelectMenu` and
+paint in the colours in force. Held by `the_colour_cards_hold_their_rows_in_order_and_the_preview_last`,
+`each_menu_is_flare_the_fixed_names_then_custom`, `the_pick_is_read_from_the_pref_and_reset_shows_only_on_a_changed_row`,
+`terminal_background_follows_the_picked_background`, `reset_all_is_on_only_while_its_card_has_a_pick`
+(`flare-settings` `page/appearance.rs`), `a_named_pick_stores_its_fixed_colour_and_the_first_item_clears_it`,
+`custom_opens_the_picker_and_writes_nothing`, `reset_all_clears_only_its_card`,
+`a_pick_of_flares_own_colour_is_no_pick_and_only_the_accent_keeps_alpha` (`actions.rs`),
+`the_mark_colours_have_no_save_and_a_pick_is_kept_at_once` (`page/agents.rs`),
+`every_list_is_distinct_and_never_paints_the_flare_colour`,
+`background_and_accent_have_about_twenty_and_every_other_row_about_twelve` (`flare-theme` `named_colours.rs`),
+`a_named_colour_from_the_menu_is_stored_and_painted`, `settings_never_writes_a_key_the_pages_do_not_name`
+(`settings_ctl.rs`), `picking_flares_own_colour_offers_no_reset_another_does` (`ui_tests/settings_flows.rs`) and
+`a_colour_menu_paints_in_the_colours_in_force` (`ui_tests/settings_live.rs`). Source: Max, 2026-12-21.
+
+1808. **The terminal preview keeps one height on every tab and repaints with every terminal pick.** Under the Terminal
+colours rows, `TermPreview` (`ui/settings/preview.slint`) shows tabs Code, PowerShell (first), Git and Claude over the
+mockup's sample lines, drawn as runs of coloured text from the look in force (`term_preview.rs`: the terminal's text,
+ANSI colours, the accent and the caret). Its block is one constant height (`layout::TERM_PREVIEW_H`, room for 11
+lines; the longest sample has 10) and the sample is clipped, so switching tabs never changes its size or moves
+anything (Max, 2026-12-21). The tab buttons are focusable and Space or Enter picks one. Held by
+`the_preview_keeps_one_height_on_every_tab` (every scale: the page geometry and every pixel outside the preview are the
+same on all four tabs), `a_picked_terminal_red_repaints_the_preview` (every scale: the picked red is in the preview's
+pixels), `every_tab_fits_the_fixed_height_and_index_round_trips` and `a_red_run_takes_the_terminals_red`
+(`term_preview.rs`). Source: Max, 2026-12-21.
