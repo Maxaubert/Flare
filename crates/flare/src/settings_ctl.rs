@@ -243,7 +243,6 @@ pub fn control_kind(c: &Control) -> SetKind {
         Control::Slider { .. } => SetKind::Slider,
         Control::Stepper { .. } => SetKind::Stepper,
         Control::Colour { .. } => SetKind::Colour,
-        Control::Save { .. } => SetKind::Save,
         Control::Key { .. } => SetKind::Key,
         Control::Mic { .. } => SetKind::Mic,
         Control::Text { .. } => SetKind::Text,
@@ -468,10 +467,6 @@ pub fn to_slint_row(r: &RowModel, y: f64, h: f64, ctx: &RowCtx<'_>) -> SetRow {
             };
             out.code = code.into();
             out.code_wide = ctx.format != ColourFormat::Hex;
-        }
-        Control::Save { dirty, title } => {
-            out.save_dirty = *dirty;
-            out.save_title = title.as_str().into();
         }
         Control::Text { value, placeholder } => {
             out.value = value.as_str().into();
@@ -3390,13 +3385,6 @@ mod tests {
                 },
                 SetKind::Colour,
             ),
-            (
-                Control::Save {
-                    dirty: true,
-                    title: "Save changes".into(),
-                },
-                SetKind::Save,
-            ),
         ];
         for (control, kind) in cases {
             let row = to_slint_row(&model_row(control.clone()), 58.0, 58.0, &ctx);
@@ -3454,17 +3442,6 @@ mod tests {
         assert_eq!(r.code, "#fe8f34");
         assert_eq!(r.colour, slint::Color::from_rgb_u8(0xfe, 0x8f, 0x34));
         assert!(!r.code_wide);
-        let r = to_slint_row(
-            &model_row(Control::Save {
-                dirty: true,
-                title: "Save changes".into(),
-            }),
-            0.0,
-            58.0,
-            &ctx,
-        );
-        assert!(r.save_dirty);
-        assert_eq!(r.save_title, "Save changes");
     }
 
     #[test]

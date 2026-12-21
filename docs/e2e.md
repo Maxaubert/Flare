@@ -81,7 +81,7 @@ Flare has no themes (regression rule 1809). The scenarios windowColoursSave, acc
 and themeCards are retired in the ledger (`tools/e2e/src/bin/ledger.rs`, `RETIRED`). The scenarios that picked a theme
 pick a Background now: `driver::pick_background` chooses `paper` (the light one), `navy`, `black` or `flare` in the
 Background menu, and a launch that wanted a light window passes `--background #f6f4ee` (`--theme` is refused). The
-`settings.theme` and `picker.editor` probes are gone; `settings.picker` reports the colour picker.
+`settings.theme` and `picker.editor` probes are gone; `picker.state` reports the colour picker.
 
 ## Stand-ins
 

@@ -28,7 +28,6 @@ const ROW_PAD_RIGHT: f64 = 16.0;
 
 /// Adds this file's probes to `r`.
 pub fn register(r: &mut ProbeRegistry) {
-    r.add("settings.picker", settings_picker);
     r.add("settings.colours", settings_colours);
     r.add("settings.row", settings_row);
     r.add("settings.select", settings_select);
@@ -237,18 +236,6 @@ fn settings_select(ctx: &ProbeCtx, _arg: &Value) -> Result<Value, String> {
         "highlight": b.get_select_highlight(),
         "rect": Rect { x, y, w, h }.json(),
         "options": options,
-    }))
-}
-
-/// `settings.picker`: the colour picker: open, its label and its colours.
-fn settings_picker(ctx: &ProbeCtx, _arg: &Value) -> Result<Value, String> {
-    let b = ctx.app.global::<SettingsBridge>();
-    Ok(json!({
-        "open": b.get_picker_open(),
-        "label": b.get_picker_label().to_string(),
-        "now": hex8(b.get_picker_now()),
-        "start": hex8(b.get_picker_start()),
-        "solid": hex8(b.get_picker_solid()),
     }))
 }
 

@@ -514,7 +514,7 @@ the icon. Every size is held to a layout test (`layout::rows_match_prism_termina
   and focuses its first control. Tests: `settings_find::typing_each_label_opens_its_page_flashes_and_focuses_its_first_control`,
   `find_state::*`.
 - **Neutral controls (rule 78).** Only Save changes and an ON switch wear the accent. The chosen rail page is a
-  grey fill. Rendered pixels prove it (`settings_ink::no_other_settings_file_uses_the_accent_except_the_wall_and_help_marks`).
+  grey fill. Rendered pixels prove it (`settings_ink::no_other_settings_file_uses_the_accent_except_the_help_marks`).
 - **Plain words (rule 79).** Every label is plain, every subtext is at most eight words and names no key. The
   See-through row kept Prism Terminal's nine-word subtext (decision D5, O8) until the row went on 2026-11-28;
   the Flare hotkeys row is the one named exception now
@@ -3439,7 +3439,8 @@ Mac comes later as its own feature; nothing here blocks it.
 - **Old settings load and are ignored.** A stored `flare.term.seeThrough` is read by nothing and never written
   again; a saved Custom's `seeThrough` field is read no more and dropped on the next save. Held by
   `an_old_see_through_level_is_ignored_and_the_window_stays_solid`, `nothing_writes_the_old_see_through_level`,
-  `older_keys_are_read_no_more` and `an_old_see_through_level_leaves_the_window_solid`.
+  `older_keys_are_read_no_more` (gone with the Custom theme on 2026-12-21) and
+  `an_old_see_through_level_leaves_the_window_solid`.
 - **Prism Terminal's transparency imports as nothing.** `prism.term.acrylic`, `prism.term.opacity` and
   `prism.term.seeThrough` write nothing; a Custom loses its `acrylic`, `opacity` and `seeThrough` fields; the
   grounds the glass touched (the Custom's own, the picked Background, the Background a Custom keeps) are written

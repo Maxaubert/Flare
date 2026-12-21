@@ -24,6 +24,8 @@ if (-not $Shots) { $Shots = Join-Path $root 'docs\screenshots\m7' }
 $flare = Join-Path $Shots 'flare'
 $pt = Join-Path $Shots 'pt'
 $jobs = @((& node (Join-Path $root 'tools\pt-shot\pt-settings.mjs') --list) | ConvertFrom-Json | ForEach-Object { $_ })
+# No editor or ask image on Flare's side since 2026-12-21 (regression rule 1809: no themes).
+$jobs = @($jobs | Where-Object { $_.open -ne 'editor' -and $_.open -ne 'ask' })
 $tmp = Join-Path ([IO.Path]::GetTempPath()) ("settings-check-{0}" -f [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Force -Path $tmp | Out-Null
 

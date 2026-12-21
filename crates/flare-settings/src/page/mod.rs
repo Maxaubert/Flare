@@ -70,10 +70,6 @@ pub enum Control {
         range: AlphaRange,
         alpha_disabled: bool,
     },
-    Save {
-        dirty: bool,
-        title: String,
-    },
     /// The dictation key: the binding's text, or the prompt while the key is being captured.
     Key {
         text: String,

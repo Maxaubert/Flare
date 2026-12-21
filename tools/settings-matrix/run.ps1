@@ -43,6 +43,9 @@ $listJson = & node (Join-Path $root 'tools\pt-shot\pt-settings.mjs') --list
 if ($LASTEXITCODE -ne 0) { throw 'pt-settings.mjs --list failed' }
 $jobs = @($listJson | ConvertFrom-Json | ForEach-Object { $_ })
 if ($Only) { $jobs = @($jobs | Where-Object { $_.name -like "*$Only*" }) }
+# Flare has no theme editor and no switch question since 2026-12-21 (regression rule 1809): those images are
+# Prism Terminal's only.
+$jobs = @($jobs | Where-Object { $_.open -ne 'editor' -and $_.open -ne 'ask' })
 if ($jobs.Count -eq 0) { throw 'no image matches -Only' }
 
 $total = 0
