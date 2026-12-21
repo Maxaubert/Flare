@@ -949,3 +949,45 @@ fn edit_all_colours_opens_the_editor_seeded_from_the_theme_in_force() {
 fn closing_the_editor_gives_the_keys_back_to_edit_all_colours() {
     every_scale(closing_the_editor_gives_the_keys_back_to_edit_all_colours_at);
 }
+
+/// Rule 1804: in the window, Down on the focused Theme menu picks the next theme, and the row the rebuild drew has
+/// the keys, so a second Down picks the one after; a pick in the menu hands them back the same way.
+fn down_walks_the_theme_menu_without_a_click_at(f: &Fx) {
+    f.page("appearance");
+    f.h.render();
+    let ids = f.theme_ids();
+    let at = |f: &Fx| {
+        ids.iter()
+            .position(|i| *i == f.look.theme_id())
+            .expect("a listed theme")
+    };
+    let down = |f: &Fx| {
+        f.h.key_text(&String::from(char::from(slint::platform::Key::DownArrow)));
+        f.pump();
+        if f.b().get_ask_open() {
+            f.b().invoke_ask_answered(1);
+            f.pump();
+        }
+        f.h.advance(0);
+        f.h.render();
+    };
+    f.pick_theme(&ids[0]);
+    f.pump();
+    f.h.advance(0);
+    f.h.render();
+    assert_eq!(at(f), 0);
+    eprintln!(
+        "DBG focus-id after pick: {:?} ask {}",
+        f.b().get_focus_id(),
+        f.b().get_ask_open()
+    );
+    down(f);
+    assert_eq!(at(f), 1, "Down after a pick in the menu steps");
+    down(f);
+    assert_eq!(at(f), 2, "the rebuilt row kept the keys");
+}
+
+#[test]
+fn down_walks_the_theme_menu_without_a_click() {
+    every_scale(down_walks_the_theme_menu_without_a_click_at);
+}

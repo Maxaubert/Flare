@@ -115,6 +115,8 @@ export component DictMicField inherits HorizontalLayout {
     in property <bool> open;
     callback test-clicked();
     callback open-request(length, length, length, length);
+    callback step(int);
+    callback left();
     callback tip(string, length, length, length, length, TipKind);
     out property <length> track-x: track.absolute-position.x;
     out property <length> track-y: track.absolute-position.y;
@@ -126,6 +128,9 @@ export component DictMicField inherits HorizontalLayout {
     out property <length> select-x: sel.absolute-position.x;
     out property <length> select-w: sel.width;
 
+    public function focus-ring() {
+        sel.focus-ring();
+    }
     public function focus-me() {
         sel.focus-me();
     }
@@ -179,6 +184,9 @@ export component DictMicField inherits HorizontalLayout {
             label: root.label;
             sub: root.sub;
             open: root.open;
+            steps: true;
+            step(d) => { root.step(d); }
+            left => { root.left(); }
             open-request(x, y, w, h) => { root.open-request(x, y, w, h); }
         }
     }
